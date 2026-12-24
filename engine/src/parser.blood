@@ -1,0 +1,65 @@
+namespace quotient_engine.parser
+
+
+@derive(Copy, Eq)
+pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit }
+
+/// Original UTF-8 byte offsets, with an exclusive end.
+pub struct ParseError {
+    pub kind: ParseErrorKind,
+    pub message: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+priv fn at_token(kind: ParseErrorKind, message: str, token: quotient_engine.lexer.Token) -> ParseError {
+    ParseError { kind: kind, message: message.clone(), start: token.start, end: token.end }
+}
+
+priv fn at_end(end: u64) -> ParseError {
+    ParseError { kind: .UnexpectedEnd, message: "Expected expression", start: end, end: end }
+}
+
+priv fn integer(token: quotient_engine.lexer.Token) -> quotient_engine.ast.Expr fails { ParseError } {
+    let value: i64 = 0
+    for i in 0u64..token.text.len() {
+        let byte = token.text.byte(i)
+        if byte < 48 || byte > 57 {
+            fail at_token(.UnexpectedToken, "Expected integer literal", token)
+        }
+        let digit = (byte - 48).to_i64()
+        if value > (std.i64.MAX - digit) / 10 {
+            fail at_token(.NumberLimit, "Integer literal is too large", token)
+        }
+        value = value * 10 + digit
+    }
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn parse_tokens(tokens: Vec<quotient_engine.lexer.Token>, source_end: u64) -> quotient_engine.ast.Expr fails { ParseError } {
+    if tokens.is_empty() { fail at_end(source_end) }
+    let first = tokens[0u64]
+    let expression: quotient_engine.ast.Expr = match first.kind {
+        .Num => integer(first)?,
+        .Ident => .Var(first.text.clone()),
+        _ => fail at_token(.UnexpectedToken, "Expected expression", first),
+    }
+    if tokens.len() != 1u64 {
+        fail at_token(.UnexpectedToken, "Unexpected token after expression", tokens[1u64])
+    }
+    move expression
+}
+
+/// Parse symbolic input without evaluating it or invoking any function.
+pub fn parse(source: str) -> Result<quotient_engine.ast.Expr, ParseError> {
+    match quotient_engine.lexer.lex(source) {
+        .Err(error) => .Err(ParseError {
+            kind: .Lexical, message: error.message.clone(), start: error.start, end: error.end,
+        }),
+        .Ok(tokens) => try {
+            .Ok(parse_tokens(tokens, source.len())?)
+        } catch {
+            error => .Err(move error),
+        },
+    }
+}
