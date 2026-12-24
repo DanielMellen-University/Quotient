@@ -310,16 +310,32 @@ priv fn domain(mut cursor: Cursor) -> Vec<quotient_engine.ast.Expr> fails { Pars
     let opener = cursor.at
     cursor.at += 1u64
     let left = domain_operand(mut cursor, opener)?
-    if peek(cursor) is .Some(kind) {
+    let restrictions: Vec<quotient_engine.ast.Expr> = []
+    while peek(cursor) is .Some(kind) {
         if relation_op(kind) is .Some(_) {
             let at = cursor.at
             cursor.at += 1u64
             let right = domain_operand(mut cursor, opener)?
-            let bound = assemble(kind, move left, move right, cursor, at)?
-            expect_close(mut cursor, .RBrace, opener)?
-            return [move bound.expr]
+            let following = peek(cursor)
+            if following is .Some(next) && relation_op(next) is .Some(_) {
+                // An interior operand is shared semantically, but each AST edge owns it.
+                let copy = try {
+                    quotient_engine.ast.expr_clone(right.expr)?
+                } catch {
+                    _ => fail at_token(.DepthLimit, "Restriction operand exceeds AST limits", cursor.tokens[at]),
+                }
+                let bound = assemble(kind, move left, Node { expr: move copy, height: right.height }, cursor, at)?
+                restrictions.push(move bound.expr)
+                left = move right
+            } else {
+                let bound = assemble(kind, move left, move right, cursor, at)?
+                restrictions.push(move bound.expr)
+                expect_close(mut cursor, .RBrace, opener)?
+                return move restrictions
+            }
+        } else {
+            fail cursor_error(cursor, .ExpectedRelation, "Expected a comparison in the restriction")
         }
-        fail cursor_error(cursor, .ExpectedRelation, "Expected a comparison in the restriction")
     }
     fail unclosed(cursor, opener)
 }
