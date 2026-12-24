@@ -117,8 +117,17 @@ priv fn opposite_visible_sides(left: Point, right: Point, options: Options) -> b
     (right.y < options.y_min && left.y > options.y_max)
 }
 
-priv fn outside_chord(left: Point, mid: Point, right: Point) -> bool {
-    mid.y < left.y.min(right.y) || mid.y > left.y.max(right.y)
+priv fn pole_evidence(left: Point, mid: Point, right: Point, options: Options) -> bool {
+    let lo = left.y.min(right.y)
+    let hi = left.y.max(right.y)
+    if opposite_visible_sides(left, right, options) {
+        return mid.y < lo || mid.y > hi
+    }
+    // A high spike between two already offscreen endpoints can also be a pole
+    // with branches going to the same infinity, as with an even reciprocal power.
+    let span = options.y_max - options.y_min
+    (lo > options.y_max && mid.y - hi > span) ||
+    (hi < options.y_min && lo - mid.y > span)
 }
 
 priv fn can_split(depth: u64, reserved: u64, options: Options, mut work: Work) -> bool {
@@ -151,14 +160,13 @@ priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, dept
             let chord = (1.0 - fraction) * left.y + fraction * right.y
             let deviation = (mid.y - chord).abs() / (options.y_max - options.y_min)
             let turn = (slope_angle(left, mid, options) - slope_angle(mid, right, options)).abs()
-            let pole = opposite_visible_sides(left, right, options) && outside_chord(left, mid, right)
+            let pole = pole_evidence(left, mid, right, options)
             if pole || deviation > options.midpoint_tolerance || turn > options.slope_tolerance {
                 if can_split(depth, reserved, options, mut work) {
                     split(expr, left, mid, right, depth, reserved, options, mut work)?
                     return
                 }
-                // A finite branch flipping across the whole viewport with an overshooting
-                // midpoint is not safe to draw as one chord at the resolution limit.
+                // A finite but unresolved pole-like interval is not safe to draw as one chord.
                 if pole { gap(mut work) }
             }
         } else if left.y.is_finite() || mid.y.is_finite() || right.y.is_finite() {
