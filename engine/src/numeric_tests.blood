@@ -14,9 +14,17 @@ test "numeric uses explicit case-sensitive variables and types missing bindings"
     assert missing is .Err(.UnknownVariable)
 }
 
-priv fn eval_text(source: str, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 {
-    let .Ok(parsed) = quotient_engine.parser.parse(source) else { return std.f64.NAN }
-    quotient_engine.numeric.evaluate(parsed.statements[0u64].expression, vars, mode) ?? std.f64.NAN
+priv fn eval_text(source: str, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 needs { std.r#test.Asserts } {
+    let .Ok(parsed) = quotient_engine.parser.parse(source) else {
+        std.r#test.assert_msg(false, "Expected a parsed expression: $source")
+        return std.f64.NAN
+    }
+    let outcome = try quotient_engine.numeric.evaluate(parsed.statements[0u64].expression, vars, mode)
+    let .Ok(value) = outcome else {
+        std.r#test.assert_msg(false, "Expected a scalar outcome: $source")
+        return std.f64.NAN
+    }
+    value
 }
 
 test "numeric resolves parser constants and does not let bindings shadow them" {
@@ -221,4 +229,22 @@ test "numeric rejects oversized lookup storage even for one active binding" {
     assert vars.len() == 1u64
     let result = try quotient_engine.numeric.evaluate(.Var("x"), vars, .Rad)
     assert result is .Err(.BindingLimit)
+}
+
+test "numeric distinguishes unsupported symbolic shapes from successful real-domain NaN" {
+    let vars = Map.new<str, f64>()
+    let .Ok(rel) = quotient_engine.parser.parse("x=2") else {
+        assert false
+        return
+    }
+    let relation = try quotient_engine.numeric.evaluate(rel.statements[0u64].expression, vars, .Rad)
+    assert relation is .Err(.UnsupportedExpression)
+    let .Ok(matrix) = quotient_engine.parser.parse("[[1,2]]") else {
+        assert false
+        return
+    }
+    let array = try quotient_engine.numeric.evaluate(matrix.statements[0u64].expression, vars, .Rad)
+    assert array is .Err(.UnsupportedExpression)
+    assert eval_text("sqrt(-1)", vars, .Rad).is_nan()
+    assert eval_text("0/0", vars, .Rad).is_nan()
 }
