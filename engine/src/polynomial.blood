@@ -334,3 +334,63 @@ test "a Euclidean step divides leading coefficients exactly and strictly reduces
     assert left == 11u64
 }
 
+
+priv fn divide(a: Poly, d: Poly, mut remaining: u64) -> (Poly, Poly) fails { PolyError } {
+    let .Some(divisor_degree) = d.degree() else { fail .DivisionByZero }
+    let .Some(dividend_degree) = a.degree() else { return (Poly.zero(), Poly.zero()) }
+    if dividend_degree < divisor_degree { return (Poly.zero(), a.clone()) }
+    let r = a.clone()
+    let terms: Vec<(u64, quotient_engine.rational.Rational)> = []
+    while !r.is_zero() {
+        let .Some(top) = r.degree() else { fail .DivisionInvariant }
+        if top < divisor_degree { break }
+        let (next, power, factor) = cancel_leading(r, d, mut remaining)?
+        terms.push((power, move factor))
+        r = move next
+    }
+    let width = dividend_degree - divisor_degree + 1u64
+    let quotient: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(width)
+    let index = terms.len()
+    for power in 0u64..width {
+        if index > 0u64 {
+            let (at, value) = terms[index - 1u64]
+            if at == power {
+                quotient.push(value.clone())
+                index -= 1u64
+                continue
+            }
+        }
+        quotient.push(quotient_engine.rational.Rational.zero())
+    }
+    if index != 0u64 { fail .DivisionInvariant }
+    (Poly.new(move quotient)?, move r)
+}
+
+/// Returns (quotient, remainder). A zero divisor fails before considering the dividend.
+pub fn poly_div_rem(dividend: Poly, divisor: Poly) -> (Poly, Poly) fails { PolyError } {
+    let remaining = POLY_MAX_OPERATIONS
+    divide(dividend, divisor, mut remaining)?
+}
+
+test "Euclidean long division returns the ticket quotient and handles sparse rational gaps" {
+    let p = Poly.new([n(-1), n(0), n(0), n(1)])?
+    let d = Poly.new([n(-1), n(1)])?
+    let (q, r) = poly_div_rem(p, d)?
+    assert q == Poly.new([n(1), n(1), n(1)])?
+    assert r.is_zero()
+    let numerator = Poly.new([n(2), n(0), n(0), n(3)])?
+    let constant = Poly.constant(n(2))?
+    let (scaled, rem) = poly_div_rem(numerator, constant)?
+    assert rem.is_zero()
+    assert scaled == Poly.new([n(1), n(0), n(0), n(3).div(n(2))?])?
+    let (small, original) = poly_div_rem(d, constant)?
+    assert !small.is_zero() && original.is_zero()
+    let (no_quotient, remainder) = poly_div_rem(constant, p)?
+    assert no_quotient.is_zero() && remainder == constant
+    let refused = try {
+        let _ = poly_div_rem(Poly.zero(), Poly.zero())?
+        false
+    } catch { PolyError.DivisionByZero => true, _ => false }
+    assert refused
+}
+
