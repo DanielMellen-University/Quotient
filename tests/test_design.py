@@ -137,5 +137,31 @@ class DesignTest(unittest.TestCase):
                 self.assert_rejected(error)
 
 
+    def test_same_document_and_cross_file_heading_anchors(self):
+        (self.docs / "notes.md").write_text(
+            "# Notes\n\n## Built in Blood\n\n## Built in Blood\n\n## Résumé\n",
+            encoding="utf-8",
+        )
+        self.plan(PLAN + "[local](#1-section) [first](notes.md#built-in-blood) "
+                  "[duplicate](notes.md#built-in-blood-1) [encoded](notes.md#r%C3%A9sum%C3%A9)\n")
+        r = self.validate_fixture()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_missing_and_fenced_heading_anchors_fail(self):
+        for fragment in ("absent", "example-only"):
+            with self.subTest(fragment=fragment):
+                self.plan(PLAN + f"[bad](#{fragment})\n\x60\x60\x60markdown\n## Example only\n\x60\x60\x60\n")
+                self.assert_rejected("missing heading anchor")
+
+    def test_many_distinct_fragment_targets_cannot_bypass_the_lookup_budget(self):
+        links = []
+        for i in range(17):
+            path = self.docs / f"notes-{i}.md"
+            path.write_text("# Notes\n", encoding="utf-8")
+            links.append(f"[notes]({path.name}#notes)\n")
+        self.plan(PLAN + "".join(links))
+        self.assert_rejected("anchor checks exceed 16 distinct Markdown targets")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
