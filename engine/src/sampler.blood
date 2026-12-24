@@ -68,6 +68,7 @@ priv struct Work {
     evaluation_count: u64,
     point_limit_reached: bool,
     evaluation_limit_reached: bool,
+    evaluation_exhausted: bool,
     depth_limit_reached: bool,
 }
 
@@ -75,13 +76,14 @@ priv fn Work.new() -> Work {
     Work {
         variables: Map.new<str, f64>(), active: [], segments: [],
         point_count: 0u64, evaluation_count: 0u64,
-        point_limit_reached: false, evaluation_limit_reached: false, depth_limit_reached: false,
+        point_limit_reached: false, evaluation_limit_reached: false, evaluation_exhausted: false, depth_limit_reached: false,
     }
 }
 
 priv fn probe(expr: quotient_engine.ast.Expr, x: f64, options: Options, mut work: Work) -> Option<Point> fails { SampleError } {
     if work.evaluation_count == options.max_evaluations {
         work.evaluation_limit_reached = true
+        work.evaluation_exhausted = true
         return .None
     }
     work.evaluation_count += 1u64
@@ -119,7 +121,20 @@ priv fn outside_chord(left: Point, mid: Point, right: Point) -> bool {
     mid.y < left.y.min(right.y) || mid.y > left.y.max(right.y)
 }
 
-priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, depth: u64, options: Options, mut work: Work) fails { SampleError } {
+priv fn can_split(depth: u64, reserved: u64, options: Options, mut work: Work) -> bool {
+    if depth >= options.max_depth {
+        work.depth_limit_reached = true
+        return false
+    }
+    // Two more child probes, without spending the uniform grid's remaining probes.
+    if options.max_evaluations - work.evaluation_count < reserved + 2u64 {
+        work.evaluation_limit_reached = true
+        return false
+    }
+    true
+}
+
+priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, depth: u64, reserved: u64, options: Options, mut work: Work) fails { SampleError } {
     let x = left.x + (right.x - left.x) * 0.5
     if x <= left.x || x >= right.x {
         // No binary64 abscissa is available for inspection; do not draw an
@@ -138,22 +153,20 @@ priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, dept
             let turn = (slope_angle(left, mid, options) - slope_angle(mid, right, options)).abs()
             let pole = opposite_visible_sides(left, right, options) && outside_chord(left, mid, right)
             if pole || deviation > options.midpoint_tolerance || turn > options.slope_tolerance {
-                if depth < options.max_depth {
-                    split(expr, left, mid, right, depth, options, mut work)?
+                if can_split(depth, reserved, options, mut work) {
+                    split(expr, left, mid, right, depth, reserved, options, mut work)?
                     return
                 }
-                work.depth_limit_reached = true
                 // A finite branch flipping across the whole viewport with an overshooting
                 // midpoint is not safe to draw as one chord at the resolution limit.
                 if pole { gap(mut work) }
             }
         } else if left.y.is_finite() || mid.y.is_finite() || right.y.is_finite() {
             // Localize a visible domain edge, but do not exhaustively search wholly invalid triples.
-            if depth < options.max_depth {
-                split(expr, left, mid, right, depth, options, mut work)?
+            if can_split(depth, reserved, options, mut work) {
+                split(expr, left, mid, right, depth, reserved, options, mut work)?
                 return
             }
-            work.depth_limit_reached = true
         }
         if !mid.y.is_finite() || (!left.y.is_finite() && !right.y.is_finite()) {
             observe(mid, options, mut work)
@@ -162,10 +175,10 @@ priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, dept
     observe(right, options, mut work)
 }
 
-priv fn split(expr: quotient_engine.ast.Expr, left: Point, mid: Point, right: Point, depth: u64, options: Options, mut work: Work) fails { SampleError } {
-    interval(expr, left, mid, depth + 1u64, options, mut work)?
-    if !work.point_limit_reached && !work.evaluation_limit_reached {
-        interval(expr, mid, right, depth + 1u64, options, mut work)?
+priv fn split(expr: quotient_engine.ast.Expr, left: Point, mid: Point, right: Point, depth: u64, reserved: u64, options: Options, mut work: Work) fails { SampleError } {
+    interval(expr, left, mid, depth + 1u64, reserved, options, mut work)?
+    if !work.point_limit_reached && !work.evaluation_exhausted {
+        interval(expr, mid, right, depth + 1u64, reserved, options, mut work)?
     }
 }
 
@@ -203,8 +216,9 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
     }
     if base.get_view(0u64) is .Some(first) { observe(first, options, mut work) }
     let right = 1u64
-    while right < base.len() && !work.point_limit_reached && !work.evaluation_limit_reached {
-        interval(expr, base[right - 1u64], base[right], 0u64, options, mut work)?
+    while right < base.len() && !work.point_limit_reached && !work.evaluation_exhausted {
+        let remaining_intervals = base.len() - right - 1u64
+        interval(expr, base[right - 1u64], base[right], 0u64, remaining_intervals, options, mut work)?
         right += 1u64
     }
     gap(mut work)
