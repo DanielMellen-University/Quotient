@@ -490,6 +490,18 @@ priv fn read_ast(expression: quotient_engine.ast.Expr, variable: str, mut remain
             if name != variable { fail .NotPolynomial }
             Poly.monomial(n(1), 1u64)?
         },
+        .Add(terms) => {
+            let sum = Poly.zero()
+            for term in terms {
+                let next = read_ast(term, variable, mut remaining)?
+                sum = combine(sum, next, .Add, mut remaining)?
+            }
+            sum
+        },
+        .Neg(term) => {
+            let value = read_ast(std.Box.view(term), variable, mut remaining)?
+            combine(Poly.zero(), value, .Sub, mut remaining)?
+        },
         _ => fail .NotPolynomial,
     }
 }
@@ -521,5 +533,22 @@ test "polynomial AST conversion accepts exact leaves and refuses float mixed and
         false
     } catch { PolyError.AstLimit => true, _ => false }
     assert malformed
+}
+
+
+test "polynomial AST import folds nested signed sums and keeps nonzero fractions" {
+    let one_half = n(1).div(n(2))?
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let term: quotient_engine.ast.Expr = .Add([.Num(n(3)), x.clone()])
+    let negated: quotient_engine.ast.Expr = .Neg(quotient_engine.ast.boxed(term))
+    let expression: quotient_engine.ast.Expr = .Add([x.clone(), negated, .Num(one_half.clone())])
+    assert poly_from_ast(expression, "x")? == Poly.constant(n(-3).add(one_half)?)?
+    assert poly_from_ast(.Add([]), "x")?.is_zero()
+    let budget = 2u64
+    let refused = try {
+        let _ = read_ast(.Add([x.clone(), x.clone()]), "x", mut budget)?
+        false
+    } catch { PolyError.OperationLimit => true, _ => false }
+    assert refused
 }
 
