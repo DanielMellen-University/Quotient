@@ -1,7 +1,7 @@
 namespace quotient_engine.polynomial
 
 @derive(Copy, Eq)
-pub enum PolyError { DegreeLimit, CoefficientLimit, OperationLimit, DivisionByZero, DivisionInvariant, InvalidVariable, AstLimit }
+pub enum PolyError { DegreeLimit, CoefficientLimit, OperationLimit, DivisionByZero, DivisionInvariant, InvalidVariable, AstLimit, NotPolynomial }
 
 pub const POLY_MAX_DEGREE: u64 = 64u64
 pub const POLY_MAX_COEFFICIENT_BITS: u64 = 2048u64
@@ -479,5 +479,47 @@ test "polynomial AST output uses canonical order and rejects excessive repeated 
         false
     } catch { PolyError.AstLimit => true, _ => false }
     assert refused
+}
+
+
+priv fn read_ast(expression: quotient_engine.ast.Expr, variable: str, mut remaining: u64) -> Poly fails { PolyError } {
+    spend(mut remaining)?
+    match expression {
+        .Num(value) => Poly.constant(value)?,
+        .Var(name) => {
+            if name != variable { fail .NotPolynomial }
+            Poly.monomial(n(1), 1u64)?
+        },
+        _ => fail .NotPolynomial,
+    }
+}
+
+/// Convert a validated exact AST in the selected variable.
+pub fn poly_from_ast(expression: quotient_engine.ast.Expr, variable: str) -> Poly fails { PolyError } {
+    check_variable(variable)?
+    try { quotient_engine.ast.validate(expression)? } catch { _ => fail .AstLimit }
+    let remaining = POLY_MAX_OPERATIONS
+    read_ast(expression, variable, mut remaining)?
+}
+
+test "polynomial AST conversion accepts exact leaves and refuses float mixed and malformed leaves" {
+    let third = n(1).div(n(3))?
+    assert poly_from_ast(.Num(third.clone()), "t")? == Poly.constant(third)?
+    assert poly_from_ast(.Var("t"), "t")? == Poly.monomial(n(1), 1u64)?
+    let invalid_leaves: Vec<quotient_engine.ast.Expr> = [.Var("x"), .Float(1.0), .Const(.Pi)]
+    for expr in invalid_leaves {
+        let refused = try {
+            let _ = poly_from_ast(expr, "t")?
+            false
+        } catch { PolyError.NotPolynomial => true, _ => false }
+        assert refused
+    }
+    let invalid = quotient_engine.ast.boxed(.Num(n(1)))
+    let _ = invalid.take()
+    let malformed = try {
+        let _ = poly_from_ast(.Neg(move invalid), "t")?
+        false
+    } catch { PolyError.AstLimit => true, _ => false }
+    assert malformed
 }
 
