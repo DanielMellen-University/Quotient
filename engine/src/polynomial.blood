@@ -1,7 +1,7 @@
 namespace quotient_engine.polynomial
 
 @derive(Copy, Eq)
-pub enum PolyError { DegreeLimit, CoefficientLimit, OperationLimit, DivisionByZero, DivisionInvariant }
+pub enum PolyError { DegreeLimit, CoefficientLimit, OperationLimit, DivisionByZero, DivisionInvariant, InvalidVariable, AstLimit }
 
 pub const POLY_MAX_DEGREE: u64 = 64u64
 pub const POLY_MAX_COEFFICIENT_BITS: u64 = 2048u64
@@ -419,5 +419,49 @@ test "monic polynomial GCD finds the ticket factor and handles zero and rational
     assert poly_gcd(scaled, Poly.zero())? == factor
     assert poly_gcd(a, Poly.constant(n(7).div(n(3))?)?)? == Poly.constant(n(1))?
     assert poly_gcd(Poly.zero(), Poly.zero())?.is_zero()
+}
+
+
+priv fn check_variable(variable: str) fails { PolyError } {
+    if variable.is_empty() || variable.len() > quotient_engine.ast.MAX_EXPR_NAME_BYTES {
+        fail .InvalidVariable
+    }
+}
+
+priv fn term_ast(coefficient: quotient_engine.rational.Rational, degree: u64, variable: str) -> quotient_engine.ast.Expr {
+    if degree == 0u64 { return .Num(coefficient.clone()) }
+    let name: quotient_engine.ast.Expr = .Var(variable.clone())
+    let power: quotient_engine.ast.Expr = if degree == 1u64 {
+        name.clone()
+    } else {
+        .Pow(quotient_engine.ast.boxed(name.clone()), quotient_engine.ast.boxed(.Num(n(degree.to_i64()))))
+    }
+    if coefficient == n(1) { return power }
+    .Mul([.Num(coefficient.clone()), move power])
+}
+
+pub fn poly_to_ast(p: Poly, variable: str) -> quotient_engine.ast.Expr fails { PolyError } {
+    check_variable(variable)?
+    if p.is_zero() { return .Num(n(0)) }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    for power in 0u64..p.coefficients.len() {
+        let coefficient = p.coefficients[power]
+        if !coefficient.is_zero() { terms.push(term_ast(coefficient, power, variable)) }
+    }
+    let result: quotient_engine.ast.Expr = if terms.len() == 1u64 { terms[0u64].clone() } else { .Add(move terms) }
+    try { quotient_engine.ast.validate(result)? } catch { _ => fail .AstLimit }
+    result
+}
+
+test "polynomial AST emission omits zero positions and uses the requested variable" {
+    let p = Poly.new([n(2), n(0), n(1)])?
+    let ast = poly_to_ast(p, "t")?
+    assert quotient_engine.ast.to_text(ast)? == "2 + t^2"
+    assert quotient_engine.ast.to_text(poly_to_ast(Poly.zero(), "t")?)? == "0"
+    let invalid = try {
+        let _ = poly_to_ast(p, "")?
+        false
+    } catch { PolyError.InvalidVariable => true, _ => false }
+    assert invalid
 }
 
