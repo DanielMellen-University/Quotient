@@ -24,8 +24,10 @@ If the compiler or linker isn't on your PATH, set `BLOOD_CC` and
 compiler on later runs; the installer won't overwrite an existing destination.
 
 The checks build `build/engine/libquotient.so` and
-`build/engine/quotient.wasm`, load both, and read the version they report. The
-WebAssembly module must work without host imports. The [backlog](BACKLOG.md)
+`build/engine/quotient_engine.wasm`, load both, and read the version they
+report. The WebAssembly module must work without host imports, and the
+checks also exercise its JSON request boundary end to end; see the
+[engine API notes](docs/ENGINE_API.md). The [backlog](BACKLOG.md)
 lists what comes next.
 
 See the [toolchain notes](docs/TOOLCHAIN.md) for what is pinned and how to update it.
