@@ -2,15 +2,25 @@
 set -euo pipefail
 
 if [[ $# -gt 1 ]]; then
-  echo 'usage: bash scripts/check-sampler-wasm.sh [COMMIT]' >&2
+  echo 'usage: bash scripts/check-sampler-wasm.sh [COMMIT | --source-tree]' >&2
   exit 2
 fi
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-commit=$(git -C "$root" rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/quotient-sampler-wasm.XXXXXX")
 trap 'rm -rf -- "$fixture"' EXIT
-git -C "$root" archive --format=tar "$commit" | tar -xf - -C "$fixture"
+if [[ ${1:-} == --source-tree ]]; then
+  # CI checks out the exact PR SHA. The same mode also supports clean archives
+  # without .git, and copies source only, not build artifacts or local settings.
+  mkdir -- "$fixture/engine" "$fixture/ui"
+  cp -- "$root/workspace.blood" "$fixture/"
+  cp -- "$root/engine/lib.blood" "$root/engine/package.blood" "$root/engine/lexer.blood" "$fixture/engine/"
+  cp -R -- "$root/engine/src" "$fixture/engine/src"
+  cp -- "$root/ui/lib.blood" "$root/ui/package.blood" "$fixture/ui/"
+else
+  commit=$(git -C "$root" rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
+  git -C "$root" archive --format=tar "$commit" | tar -xf - -C "$fixture"
+fi
 cd -- "$fixture"
 export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
 case "$(blood --version)" in

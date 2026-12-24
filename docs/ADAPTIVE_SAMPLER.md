@@ -56,4 +56,6 @@ no UI or production ABI changes.
 Use `bash scripts/check-sampler-wasm.sh [COMMIT]` to run the four sampler
 fixtures against a temporary WASM build of the parser and sampler with the
 pinned toolchain. It asserts that the fixture has no host imports without
-requiring a sampler export in the production ABI.
+requiring a sampler export in the production ABI. The engine
+check also runs the sampler native test file by path, and invokes the WASM
+fixture in `--source-tree` mode on the checked-out revision.
