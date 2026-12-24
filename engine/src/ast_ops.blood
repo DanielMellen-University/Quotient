@@ -25,3 +25,83 @@ pub fn expr_clone(expr: Expr) -> Expr fails { ExprError } {
         _ => expr.clone(),
     }
 }
+
+priv fn same_box(a: Box<Expr>, b: Box<Expr>) -> bool {
+    same_tree(std.Box.view(a), std.Box.view(b))
+}
+
+priv fn same_list(a: Vec<Expr>, b: Vec<Expr>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if !same_tree(a[i], b[i]) { return false }
+    }
+    true
+}
+
+priv fn same_rows(a: Vec<Vec<Expr>>, b: Vec<Vec<Expr>>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if !same_list(a[i], b[i]) { return false }
+    }
+    true
+}
+
+priv fn same_bounds(a: Option<IntegralBounds>, b: Option<IntegralBounds>) -> bool {
+    match a {
+        .None => b.is_none(),
+        .Some(x) => if b is .Some(y) { same_box(x.lower, y.lower) && same_box(x.upper, y.upper) } else { false },
+    }
+}
+
+priv fn same_default(a: Option<Box<Expr>>, b: Option<Box<Expr>>) -> bool {
+    match a {
+        .None => b.is_none(),
+        .Some(x) => if b is .Some(y) { same_box(x, y) } else { false },
+    }
+}
+
+priv fn same_pieces(a: Vec<Piece>, b: Vec<Piece>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if !same_box(a[i].value, b[i].value) || !same_box(a[i].condition, b[i].condition) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_tree(a: Expr, b: Expr) -> bool {
+    match a {
+        .Num(x) => if b is .Num(y) { x == y } else { false },
+        .Float(x) => if b is .Float(y) { x.to_bits() == y.to_bits() } else { false },
+        .Var(x) => if b is .Var(y) { x == y } else { false },
+        .Const(x) => if b is .Const(y) { x == y } else { false },
+        .Add(x) => if b is .Add(y) { same_list(x, y) } else { false },
+        .Mul(x) => if b is .Mul(y) { same_list(x, y) } else { false },
+        .Div(al, ar) => if b is .Div(bl, br) { same_box(al, bl) && same_box(ar, br) } else { false },
+        .Pow(al, ar) => if b is .Pow(bl, br) { same_box(al, bl) && same_box(ar, br) } else { false },
+        .Neg(x) => if b is .Neg(y) { same_box(x, y) } else { false },
+        .Call(an, aa) => if b is .Call(bn, ba) { an == bn && same_list(aa, ba) } else { false },
+        .Rel(ao, al, ar) => if b is .Rel(bo, bl, br) {
+            ao == bo && same_box(al, bl) && same_box(ar, br)
+        } else { false },
+        .Deriv(ab, av, ao) => if b is .Deriv(bb, bv, bo) { av == bv && ao == bo && same_box(ab, bb) } else { false },
+        .Integral(ab, av, ad) => if b is .Integral(bb, bv, bd) {
+            av == bv && same_box(ab, bb) && same_bounds(ad, bd)
+        } else { false },
+        .Limit(ab, av, at, ad) => if b is .Limit(bb, bv, bt, bd) {
+            av == bv && ad == bd && same_box(ab, bb) && same_box(at, bt)
+        } else { false },
+        .Matrix(x) => if b is .Matrix(y) { same_rows(x, y) } else { false },
+        .Piecewise(ac, az) => if b is .Piecewise(bc, bz) {
+            same_pieces(ac, bc) && same_default(az, bz)
+        } else { false },
+    }
+}
+
+/// Structural equality is order-sensitive and compares Floats by their exact bits.
+pub fn expr_eq(a: Expr, b: Expr) -> bool fails { ExprError } {
+    validate(a)?
+    validate(b)?
+    same_tree(a, b)
+}
