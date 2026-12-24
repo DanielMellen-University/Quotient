@@ -146,7 +146,7 @@ priv fn compound_order(a: Expr, b: Expr) -> Ordering {
         .Div(al, ar) => if b is .Div(bl, br) { pair_order(al, ar, bl, br) } else { .Equal },
         .Neg(x) => if b is .Neg(y) { box_order(x, y) } else { .Equal },
         .Call(an, aa) => if b is .Call(bn, ba) { name_and_args(an, aa, bn, ba) } else { .Equal },
-        _ => .Equal,
+        _ => ordered_special(a, b),
     }
 }
 
@@ -163,4 +163,64 @@ test "calls and child lists compare lexically without permuting their arguments"
     let ratio1: Expr = .Div(boxed(exact(1)), boxed(exact(2)))
     let ratio2: Expr = .Div(boxed(exact(1)), boxed(exact(3)))
     assert core_order(ratio1, ratio2) == .Less
+}
+
+priv fn rel_rank(op: RelOp) -> u64 {
+    match op { .Eq => 0, .Ne => 1, .Lt => 2, .Le => 3, .Gt => 4, .Ge => 5 }
+}
+
+priv fn side_rank(side: LimitSide) -> u64 {
+    match side { .Both => 0, .Left => 1, .Right => 2 }
+}
+
+priv fn bounds_order(a: Option<IntegralBounds>, b: Option<IntegralBounds>) -> Ordering {
+    if a is .Some(x) {
+        if b is .Some(y) { return pair_order(x.lower, x.upper, y.lower, y.upper) }
+        return .Greater
+    }
+    if b.is_some() { .Less } else { .Equal }
+}
+
+priv fn ordered_special(a: Expr, b: Expr) -> Ordering {
+    match a {
+        .Rel(ao, al, ar) => if b is .Rel(bo, bl, br) {
+            let op = by_u64(rel_rank(ao), rel_rank(bo))
+            if op != .Equal { op } else { pair_order(al, ar, bl, br) }
+        } else { .Equal },
+        .Deriv(ab, av, ad) => if b is .Deriv(bb, bv, bd) {
+            let name = std.text.cmp(av, bv)
+            if name != .Equal { return name }
+            let steps = by_u64(ad.to_u64(), bd.to_u64())
+            if steps != .Equal { steps } else { box_order(ab, bb) }
+        } else { .Equal },
+        .Integral(ab, av, ai) => if b is .Integral(bb, bv, bi) {
+            let name = std.text.cmp(av, bv)
+            if name != .Equal { return name }
+            let limits = bounds_order(ai, bi)
+            if limits != .Equal { limits } else { box_order(ab, bb) }
+        } else { .Equal },
+        .Limit(ab, av, at, ad) => if b is .Limit(bb, bv, bt, bd) {
+            let name = std.text.cmp(av, bv)
+            if name != .Equal { return name }
+            let side = by_u64(side_rank(ad), side_rank(bd))
+            if side != .Equal { side } else { pair_order(at, ab, bt, bb) }
+        } else { .Equal },
+        _ => .Equal,
+    }
+}
+
+test "ordered calculus metadata and relational directions break ties" {
+    let x: Expr = .Var("x")
+    let rel1: Expr = .Rel(.Lt, boxed(x.clone()), boxed(exact(1)))
+    let rel2: Expr = .Rel(.Le, boxed(x.clone()), boxed(exact(1)))
+    let lim1: Expr = .Limit(boxed(x.clone()), "x", boxed(exact(1)), .Left)
+    let lim2: Expr = .Limit(boxed(x.clone()), "x", boxed(exact(1)), .Right)
+    let drv1: Expr = .Deriv(boxed(x.clone()), "x", 1u32)
+    let drv2: Expr = .Deriv(boxed(x.clone()), "x", 2u32)
+    let indef: Expr = .Integral(boxed(x.clone()), "x", .None)
+    let definite: Expr = .Integral(boxed(x.clone()), "x", .Some(IntegralBounds { lower: boxed(exact(0)), upper: boxed(exact(1)) }))
+    assert core_order(rel1, rel2) == .Less
+    assert core_order(lim1, lim2) == .Less
+    assert core_order(drv1, drv2) == .Less
+    assert core_order(indef, definite) == .Less
 }
