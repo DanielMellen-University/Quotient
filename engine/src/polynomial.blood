@@ -1,7 +1,7 @@
 namespace quotient_engine.polynomial
 
 @derive(Copy, Eq)
-pub enum PolyError { DegreeLimit, CoefficientLimit, OperationLimit, DivisionByZero, DivisionInvariant, InvalidVariable, AstLimit, NotPolynomial }
+pub enum PolyError { DegreeLimit, CoefficientLimit, OperationLimit, DivisionByZero, DivisionInvariant, InvalidVariable, AstLimit, NotPolynomial, UndefinedPower, ExponentLimit }
 
 pub const POLY_MAX_DEGREE: u64 = 64u64
 pub const POLY_MAX_COEFFICIENT_BITS: u64 = 2048u64
@@ -510,6 +510,13 @@ priv fn read_ast(expression: quotient_engine.ast.Expr, variable: str, mut remain
             }
             product
         },
+        .Pow(base, exponent) => {
+            let x = read_ast(std.Box.view(base), variable, mut remaining)?
+            let e = read_ast(std.Box.view(exponent), variable, mut remaining)?
+            let value = integer_exponent(e)?
+            if value < 0i64 { fail .NotPolynomial }
+            nonnegative_power(x, value.to_u64(), mut remaining)?
+        },
         _ => fail .NotPolynomial,
     }
 }
@@ -572,5 +579,59 @@ test "polynomial AST product expands scalar factors and still validates every ze
         false
     } catch { PolyError.NotPolynomial => true, _ => false }
     assert refused
+}
+
+
+priv fn integer_exponent(exponent: Poly) -> i64 fails { PolyError } {
+    if exponent.degree() is .Some(degree) {
+        if degree != 0u64 { fail .NotPolynomial }
+    }
+    let constant = exponent.coefficient(0u64)
+    if constant.denominator() != std.bigint.BigInt.one() { fail .NotPolynomial }
+    let value = try { constant.numerator().to_i64_checked()? } catch { _ => fail .ExponentLimit }
+    if value < -(POLY_MAX_DEGREE.to_i64()) || value > POLY_MAX_DEGREE.to_i64() { fail .ExponentLimit }
+    value
+}
+
+priv fn nonnegative_power(base: Poly, exponent: u64, mut remaining: u64) -> Poly fails { PolyError } {
+    if exponent == 0u64 && base.is_zero() { fail .UndefinedPower }
+    if base.degree() is .Some(degree) {
+        if degree * exponent > POLY_MAX_DEGREE { fail .DegreeLimit }
+    }
+    let power = exponent
+    let square = base.clone()
+    let result = Poly.constant(n(1))?
+    while power != 0u64 {
+        if (power & 1u64) != 0u64 { result = multiply(result, square, mut remaining)? }
+        power = power >> 1u64
+        if power != 0u64 { square = multiply(square, square, mut remaining)? }
+    }
+    result
+}
+
+priv fn pow_ast(base: quotient_engine.ast.Expr, exponent: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Pow(quotient_engine.ast.boxed(base.clone()), quotient_engine.ast.boxed(exponent.clone()))
+}
+
+test "polynomial AST powers expand exactly and reject fractional or overflowing exponents" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let base: quotient_engine.ast.Expr = .Add([x.clone(), .Num(n(1))])
+    assert poly_from_ast(pow_ast(base, .Num(n(3))), "x")? == Poly.new([n(1), n(3), n(3), n(1)])?
+    assert poly_from_ast(pow_ast(x.clone(), .Num(n(0))), "x")? == Poly.constant(n(1))?
+    let too_big = try {
+        let _ = poly_from_ast(pow_ast(x.clone(), .Num(n(65))), "x")?
+        false
+    } catch { PolyError.ExponentLimit => true, _ => false }
+    assert too_big
+    let fractional = try {
+        let _ = poly_from_ast(pow_ast(x.clone(), .Num(n(1).div(n(2))?)), "x")?
+        false
+    } catch { PolyError.NotPolynomial => true, _ => false }
+    assert fractional
+    let indeterminate = try {
+        let _ = poly_from_ast(pow_ast(.Num(n(0)), .Num(n(0))), "x")?
+        false
+    } catch { PolyError.UndefinedPower => true, _ => false }
+    assert indeterminate
 }
 
