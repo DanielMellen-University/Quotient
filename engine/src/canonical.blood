@@ -558,10 +558,10 @@ priv fn normalize_inner(e: Expr) -> Expr fails { CanonicalError } {
             if has_scalar_fence(e) { return .Div(normal_box(a)?, normal_box(b)?) }
             let numerator = normalize_inner(std.Box.view(a))?
             let denominator = normalize_inner(std.Box.view(b))?
-            let factors: Vec<Expr> = [move numerator, reciprocal_expr(denominator)?]
+            let factors: Vec<Expr> = [move numerator, fold_power(denominator, exact(-1))?]
             normalize_ready_product(factors)?
         },
-        .Pow(a, b) => .Pow(normal_box(a)?, normal_box(b)?),
+        .Pow(a, b) => fold_power(normalize_inner(std.Box.view(a))?, normalize_inner(std.Box.view(b))?)?,
         .Call(name, args) => .Call(name.clone(), normal_list(args)?),
         _ => e.clone(),
     }
@@ -604,16 +604,6 @@ priv fn normalize_ready_product(xs: Vec<Expr>) -> Expr fails { CanonicalError } 
     fold_constants(.Product, terms)?
 }
 
-priv fn reciprocal_expr(base: Expr) -> Expr fails { CanonicalError } {
-    if base is .Num(n) {
-        if !n.is_zero() {
-            let inverse = try { quotient_engine.rational.Rational.one().div(n)? } catch { _ => fail .NumericLimit }
-            return .Num(move inverse)
-        }
-    }
-    power_for(base, exact(-1))
-}
-
 test "normalize subtraction and reciprocal syntax while keeping a zero denominator visible" {
     let a: Expr = .Var("a")
     let b: Expr = .Var("b")
@@ -629,4 +619,38 @@ test "normalize subtraction and reciprocal syntax while keeping a zero denominat
     let singular: Expr = .Div(boxed(exact(0)), boxed(exact(0)))
     let .Mul(kept) = canonicalize(singular)? else { assert false; return }
     assert kept.len() == 2u64 && expr_eq(kept[1], power_for(exact(0), exact(-1)))?
+}
+
+priv const CANONICAL_POW_MAX: i64 = 64i64
+
+priv fn fold_power(base: Expr, exponent: Expr) -> Expr fails { CanonicalError } {
+    if base is .Num(n) {
+        if exponent is .Num(r) {
+            if r.denominator() == std.bigint.BigInt.one() {
+                let e = try { r.numerator().to_i64_checked()? } catch { _ => return power_for(base, exponent) }
+                // Leave 0^0 and zero to any negative power symbolic. Do not
+                // ask the rational power routine for a value at those points.
+                if e >= -CANONICAL_POW_MAX && e <= CANONICAL_POW_MAX && (!n.is_zero() || e > 0) {
+                    let value = try { n.pow_i64(e)? } catch { _ => fail .NumericLimit }
+                    if number_bits(value).is_none() { fail .NumericLimit }
+                    return .Num(move value)
+                }
+            }
+        }
+    }
+    power_for(base, exponent)
+}
+
+test "bounded exact powers fold but zero undefined and unreduced symbolic exponents survive" {
+    let negative = power_for(exact(2), exact(-3))
+    let .Num(x) = canonicalize(negative)? else { assert false; return }
+    assert x.to_str() == "1/8"
+    let zero_zero = power_for(exact(0), exact(0))
+    let inverse_zero = power_for(exact(0), exact(-1))
+    assert expr_eq(canonicalize(zero_zero)?, zero_zero)?
+    assert expr_eq(canonicalize(inverse_zero)?, inverse_zero)?
+    let wide = power_for(exact(2), exact(65))
+    assert expr_eq(canonicalize(wide)?, wide)?
+    let .Num(z) = canonicalize(power_for(exact(0), exact(2)))? else { assert false; return }
+    assert z.is_zero()
 }
