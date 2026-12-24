@@ -12,6 +12,7 @@ pub struct Curve {
     pub point_limit_reached: bool,
     pub evaluation_count: u64,
     pub evaluation_limit_reached: bool,
+    pub depth_limit_reached: bool,
 }
 
 @derive(Copy, Eq)
@@ -24,7 +25,7 @@ pub enum SampleError {
 pub const MAX_BASE_INTERVALS: u64 = 512u64
 pub const MAX_POINTS: u64 = 8192u64
 pub const MAX_EVALUATIONS: u64 = 16384u64
-priv const MAX_DEPTH: u64 = 8u64
+pub const MAX_DEPTH: u64 = 16u64
 
 @derive(Copy)
 pub struct Options {
@@ -35,11 +36,12 @@ pub struct Options {
     pub base_intervals: u64,
     pub max_points: u64,
     pub max_evaluations: u64,
+    pub max_depth: u64,
     pub mode: quotient_engine.numeric.AngleMode,
 }
 
 pub fn Options.new(x_min: f64, x_max: f64) -> Options {
-    Options { x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0, base_intervals: 48u64, max_points: 2048u64, max_evaluations: 4096u64, mode: .Rad }
+    Options { x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0, base_intervals: 48u64, max_points: 2048u64, max_evaluations: 4096u64, max_depth: 8u64, mode: .Rad }
 }
 
 priv fn valid_axis(lo: f64, hi: f64) -> bool {
@@ -64,13 +66,14 @@ priv struct Work {
     evaluation_count: u64,
     point_limit_reached: bool,
     evaluation_limit_reached: bool,
+    depth_limit_reached: bool,
 }
 
 priv fn Work.new() -> Work {
     Work {
         variables: Map.new<str, f64>(), active: [], segments: [],
         point_count: 0u64, evaluation_count: 0u64,
-        point_limit_reached: false, evaluation_limit_reached: false,
+        point_limit_reached: false, evaluation_limit_reached: false, depth_limit_reached: false,
     }
 }
 
@@ -106,12 +109,15 @@ priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, dept
         if left.y.is_finite() && mid.y.is_finite() && right.y.is_finite() {
             let chord = 0.5 * left.y + 0.5 * right.y
             let deviation = (mid.y - chord).abs() / (options.y_max - options.y_min)
-            if deviation > 0.002 && depth < MAX_DEPTH {
-                interval(expr, left, mid, depth + 1u64, options, mut work)?
-                if !work.point_limit_reached && !work.evaluation_limit_reached {
-                    interval(expr, mid, right, depth + 1u64, options, mut work)?
+            if deviation > 0.002 {
+                if depth < options.max_depth {
+                    interval(expr, left, mid, depth + 1u64, options, mut work)?
+                    if !work.point_limit_reached && !work.evaluation_limit_reached {
+                        interval(expr, mid, right, depth + 1u64, options, mut work)?
+                    }
+                    return
                 }
-                return
+                work.depth_limit_reached = true
             }
         }
         if !mid.y.is_finite() || (!left.y.is_finite() && !right.y.is_finite()) {
@@ -128,7 +134,8 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
     }
     if options.base_intervals == 0u64 || options.base_intervals > MAX_BASE_INTERVALS ||
         options.max_points == 0u64 || options.max_points > MAX_POINTS ||
-        options.max_evaluations == 0u64 || options.max_evaluations > MAX_EVALUATIONS {
+        options.max_evaluations == 0u64 || options.max_evaluations > MAX_EVALUATIONS ||
+        options.max_depth > MAX_DEPTH {
         fail .InvalidOptions
     }
     let x_min = options.x_min
@@ -160,6 +167,6 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
     Curve {
         segments: move work.segments, point_count: work.point_count,
         point_limit_reached: work.point_limit_reached, evaluation_count: work.evaluation_count,
-        evaluation_limit_reached: work.evaluation_limit_reached,
+        evaluation_limit_reached: work.evaluation_limit_reached, depth_limit_reached: work.depth_limit_reached,
     }
 }
