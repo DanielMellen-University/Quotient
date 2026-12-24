@@ -1,0 +1,31 @@
+# Quotient
+
+Quotient is a work-in-progress equation solver and graphing calculator in one app.
+The current scaffold builds a small Blood engine for Linux and WebAssembly; it
+does not solve equations or draw graphs yet.
+
+## Build and test
+
+On x86-64 Linux, install Clang 19, LLD 19 (with `wasm-ld`), Git, curl, Python 3
+and Node.js 22. The commands below install the verified Blood 0.0.21 release
+inside this checkout and run the same engine checks as CI.
+
+```sh
+mkdir -p build
+bash scripts/install-blood.sh "$PWD/build/blood"
+export PATH="$PWD/build/blood/toolchains/v0.0.21:$PATH"
+export BLOOD_CC="$(command -v clang-19)"
+export BLOOD_WASM_LD="$(command -v wasm-ld-19 || command -v wasm-ld)"
+bash scripts/check-engine.sh
+```
+
+If the compiler or linker isn't on your PATH, set `BLOOD_CC` and
+`BLOOD_WASM_LD` to the full paths before running the checks. Reuse the installed
+compiler on later runs; the installer won't overwrite an existing destination.
+
+The checks build `build/engine/libquotient.so` and
+`build/engine/quotient.wasm`, load both, and read the version they report. The
+WebAssembly module must work without host imports. The [backlog](BACKLOG.md)
+lists what comes next.
+
+See the [toolchain notes](docs/TOOLCHAIN.md) for what is pinned and how to update it.

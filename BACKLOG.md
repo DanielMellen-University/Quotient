@@ -1,0 +1,123 @@
+# Quotient backlog
+
+AgentBoard is the source of truth for scope, dependencies, and status. This
+index mirrors the Quotient ticket IDs and titles without duplicating those
+rules. A completion marker links the merged work by PR number.
+
+- **QT-001:** Monorepo scaffold, BACKLOG.md, README stub, and Blood 0.0.21 Linux CI (done, #1)
+- **QT-002:** Add docs/DESIGN.md from AgentBoard plan and ADR 0001 (Blood-first UI + Flutter fallback)
+- **QT-003:** Exact arithmetic: BigInt Euclid gcd/lcm and reduced Rational type
+- **QT-004:** Math expression lexer with spans and Unicode normalization
+- **QT-005:** Recursive AST enum with Box helpers, equality, cloning, and formatters
+- **QT-006:** Pratt parser with operator precedence, implicit multiplication, and syntax errors
+- **QT-007:** Clean engine::api module with versioned JSON contract and WASM cdylib ABI
+- **QT-008:** Engine test harness: golden runner, property helpers, and parser fuzz target
+- **QT-009:** UI Spike (Go/No-Go): Blood ui.web + Linux desktop prototype against the polish bar
+- **QT-010:** Minimalist design system in Blood pkg/ui (tokens, light/dark palettes, motion)
+- **QT-011:** Blood ui.App&lt;Msg&gt; shell with Solve and Graph tabs and responsive layout
+- **QT-012:** Keyboard-first math input bar in Blood pkg/ui with live validation and error underlines
+- **QT-013:** Custom math typesetter v1 in Blood pkg/ui (fractions, exponents, subscripts, radicals)
+- **QT-014:** [Fallback only if QT-009 is no-go] Flutter 3.50.4 web scaffold and typed dart:js_interop WASM bridge
+- **QT-015:** [Fallback only if QT-009 is no-go] Flutter minimalist design system, Solve/Graph shell, and math input bar
+- **QT-016:** [Fallback only if QT-009 is no-go] Flutter pure-Dart math typesetter v1 and base graph canvas
+- **QT-017:** Fast f64 numeric evaluator with variable bindings, constants, and elementary functions
+- **QT-018:** Adaptive 1D curve sampler with curvature subdivision and asymptote splitting
+- **QT-019:** Batch curve evaluation API (direct Blood slice + WASM flat f64 endpoint)
+- **QT-020:** Parametric curve sampler (x(t), y(t)) with adaptive parameter stepping
+- **QT-021:** Polar curve sampler (r = f(theta)) with Cartesian projection
+- **QT-022:** Implicit curve solver using marching squares with saddle disambiguation
+- **QT-023:** 2D inequality region evaluator for explicit and implicit shading
+- **QT-024:** Viewport root finder (bracketing, Brent refinement, and even-multiplicity check)
+- **QT-025:** Viewport local extrema finder (minima and maxima)
+- **QT-026:** Pairwise curve intersection finder within the active viewport
+- **QT-027:** Expression classifier and free-parameter detector
+- **QT-028:** Graph viewport state and world/screen coordinate transforms in Blood ui
+- **QT-029:** GPU graph canvas grid: adaptive 1-2-5 gridlines, labeled axes, and smart ticks
+- **QT-030:** Smooth pan, cursor-centered wheel zoom, pinch zoom, and inertia on GPU canvas
+- **QT-031:** Multi-curve GPU renderer for explicit, parametric, and polar curves
+- **QT-032:** Implicit curve and shaded inequality GPU renderer
+- **QT-033:** Left expression rail in Blood ui: add, edit, reorder, visibility, and colors
+- **QT-034:** Parameter sliders with auto-detection, bounds editor, and animation loop
+- **QT-035:** Clickable points of interest (roots, intercepts, extrema, intersections)
+- **QT-036:** Curve hover crosshair, live coordinate trace, and snap-to-POI
+- **QT-037:** Polar grid mode and floating viewport controls (home, zoom, bounds popover)
+- **QT-038:** Domain restrictions and piecewise function plotting support
+- **QT-039:** Canonical expression form (deterministic ordering, flattening, rational folding)
+- **QT-040:** Step recorder infrastructure with plain-English templates and sub-steps
+- **QT-041:** Algebraic simplifier rewrite system with step-by-step recording
+- **QT-042:** Exact radical simplification and denominator rationalization with steps
+- **QT-043:** Expression expansion engine (distributive law and binomial expansion) with steps
+- **QT-044:** Univariate polynomial algebra (arithmetic, Euclidean division, and polynomial GCD)
+- **QT-045:** Factoring engine I: GCF, difference of squares, and quadratics over Q with steps
+- **QT-046:** Factoring engine II: grouping, sum/diff of cubes, and Rational Root Theorem
+- **QT-047:** Rational expression simplification, common denominators, and partial fractions prep
+- **QT-048:** Linear equation solver with exact rational steps, identities, and contradictions
+- **QT-049:** Quadratic equation solver (factoring, quadratic formula, exact radicals, complex)
+- **QT-050:** Higher-degree polynomial equation solver (deflation and biquadratics)
+- **QT-051:** Rational and radical equation solver with extraneous root verification
+- **QT-052:** Exponential and logarithmic equation solver with domain checks
+- **QT-053:** Systems of linear equations solver using exact rational Gaussian elimination
+- **QT-054:** Nonlinear 2x2 systems solver (symbolic substitution and 2D Newton fallback)
+- **QT-055:** Numeric root-finding fallback for transcendental equations with step notes
+- **QT-056:** Inequality solver (linear, polynomial sign chart, rational, interval notation)
+- **QT-057:** Trigonometric simplification and exact special-angle identities with steps
+- **QT-058:** Basic trigonometric equation solver (principal and periodic solutions)
+- **QT-059:** Solve API router in engine::api and WASM with automatic intent detection
+- **QT-060:** Solve tab workspace in Blood ui: input bar, action chips, and minimalist result card
+- **QT-061:** Step-by-step solution viewer with collapsible cards and expandable sub-steps
+- **QT-062:** Exact/decimal answer toggle, copy as text or LaTeX, and verification badge
+- **QT-063:** Collapsible interactive math keypad drawer (Algebra, Trig, Calculus, Greek)
+- **QT-064:** Number-line interval visualizer for solved inequalities
+- **QT-065:** Differentiation engine I: constant, power, sum, product, and quotient rules with steps
+- **QT-066:** Differentiation engine II: chain rule, trig, inverse trig, exp, and log derivatives
+- **QT-067:** Higher-order derivatives and symbolic critical/inflection point analysis
+- **QT-068:** Implicit differentiation (dy/dx) and tangent line equation generator
+- **QT-069:** Partial derivatives and gradient vector computation for multivariable expressions
+- **QT-070:** Indefinite integration I: linearity, power rule, and elementary table with steps
+- **QT-071:** Indefinite integration II: u-substitution detector with step-by-step variable change
+- **QT-072:** Indefinite integration III: integration by parts (LIATE, tabular, and cyclic)
+- **QT-073:** Indefinite integration IV: rational functions via long division and partial fractions
+- **QT-074:** Definite integrals: Fundamental Theorem of Calculus plus adaptive Simpson fallback
+- **QT-075:** Limits engine I: direct substitution, 0/0 cancellation/rationalization, one-sided
+- **QT-076:** Limits engine II: L'Hopital's rule and limits at infinity
+- **QT-077:** Taylor and Maclaurin series expansion around center a to order n with steps
+- **QT-078:** First-order ODE solver (separable and linear integrating-factor equations)
+- **QT-079:** Calculus API router in engine::api and WASM (diff, integrate, limit, series, ode)
+- **QT-080:** Custom math typesetter v2 in Blood ui (integrals, d/dx, limits, sums, matrices)
+- **QT-081:** Solve tab calculus actions and structured parameter helpers
+- **QT-082:** Calculus step cards: u-substitution callout box and integration-by-parts table
+- **QT-083:** Interactive tangent-line and secant-line explorer on the Graph canvas
+- **QT-084:** Definite integral shaded area-under-curve overlay with draggable bounds [a, b]
+- **QT-085:** Shared workspace state linking Solve and Graph tabs with context preservation
+- **QT-086:** Solve-to-Graph one-click handoff: plot solved equations, inequalities, and systems with pinned answers
+- **QT-087:** Graph-to-Solve one-click handoff: click a curve for derivative, integral, roots, or extrema with steps
+- **QT-088:** Interactive Taylor polynomial comparison slider on the Graph canvas
+- **QT-089:** Function data tables: auto-generate (x, f(x)), inline edit, and plot table points
+- **QT-090:** Statistics and regression engine: summary stats and linear/polynomial/exponential fits
+- **QT-091:** Table regression UI: fit curve to points, show equation + R^2, and plot residual overlay
+- **QT-092:** Matrix algebra engine: add, multiply, transpose, determinant, inverse, and RREF with steps
+- **QT-093:** Matrix editor and Solve tab matrix operations UI
+- **QT-094:** Local workspace persistence (localStorage / desktop files) and session history
+- **QT-095:** Shareable URL hash encoding and JSON workspace import/export
+- **QT-096:** Export graph as high-DPI PNG or standalone SVG
+- **QT-097:** Settings drawer: angle mode, theme, decimal precision, grid style, high contrast
+- **QT-098:** Split-screen Solve + Graph mode on wide desktop viewports
+- **QT-099:** Custom user-defined functions (f(x) = ...) and recursive composition guard
+- **QT-100:** Command palette (Ctrl/Cmd+K) and full keyboard shortcut map
+- **QT-101:** Curated example gallery (algebra, calculus, polar roses, implicit curves, Taylor)
+- **QT-102:** Engine memory audit, WASM leak check, and binary size budget enforcement
+- **QT-103:** Engine performance benchmark suite verifying 100k-point eval and solve latency budgets
+- **QT-104:** Comprehensive 200+ golden test suite across algebra, calculus, matrices, and edge cases
+- **QT-105:** Parser and ABI fuzzing campaign with regression corpus (zero panics/traps)
+- **QT-106:** Graph canvas 60 fps optimization: dev frame-time HUD and geometry caching for 20 curves
+- **QT-107:** Accessibility audit: WCAG AA contrast, keyboard navigation, focus rings, spoken-math ARIA
+- **QT-108:** Visual polish pass: micro-animations, empty/error states, and light/dark golden suite
+- **QT-109:** Minimalist first-run onboarding hints and interactive keyboard shortcut sheet
+- **QT-110:** Mobile and narrow-viewport responsive pass (bottom sheet rail and touch controls)
+- **QT-111:** GitHub Pages deployment workflow for the production web build
+- **QT-112:** End-to-end Playwright browser smoke tests against the real production web build
+- **QT-113:** Demo GIFs and screenshots (Solve steps, Graph pan/zoom, sliders, implicit, tab linking)
+- **QT-114:** Complete README.md with live demo link, architecture overview, benchmarks, and build guide
+- **QT-115:** Plain-English interview walkthrough (docs/WALKTHROUGH.md)
+- **QT-116:** Pre-release bug bash, error-message polish, and clean-checkout verification
+- **QT-117:** Release prep v1.0.0 (version bump, CHANGELOG.md, verified web bundle, READY FOR PUBLISH)

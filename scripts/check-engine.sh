@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -gt 1 ]]; then
+  echo "usage: bash scripts/check-engine.sh [OUTPUT_DIR]" >&2
+  exit 2
+fi
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+out=${1:-"$root/build/engine"}
+mkdir -p -- "$out"
+out=$(cd -- "$out" && pwd -P)
+
+# The engine scaffold has no remote package dependencies or compiler auto-downloads.
+export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+version=$(blood --version)
+case "$version" in
+  "blood 0.0.21" | "blood 0.0.21 "*) ;;
+  *) printf 'Expected Blood 0.0.21, got %s\n' "$version" >&2; exit 1 ;;
+esac
+
+cd -- "$root"
+blood check
+
+cd -- "$root/engine"
+BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
+blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
+blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt s -o "$out/quotient.wasm"
+python3 "$root/scripts/check-native.py" "$out/libquotient.so"
+node "$root/scripts/check-wasm.mjs" "$out/quotient.wasm"
