@@ -41,3 +41,9 @@ or matrix, or an invalid tree yields a typed error. Tree validation enforces
 the existing AST depth, node and name-byte budgets before traversal; binding
 maps are limited to 1,024 live entries and a capacity of 8,192 slots.
 Exact numbers use the existing rounded rational-to-binary64 conversion.
+
+To verify production-bytecode isolation and exercise this evaluator inside a
+test-only module, run `bash scripts/check-numeric-wasm.sh [COMMIT]` with the
+pinned toolchain. The smoke compiles a temporary copy, adds only an isolated
+fixture export, asserts that it has no host imports, and executes the parser and
+scalar evaluator with Node.js. The original checkout's ABI is not changed.
