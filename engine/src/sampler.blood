@@ -117,7 +117,32 @@ priv fn opposite_visible_sides(left: Point, right: Point, options: Options) -> b
     (right.y < options.y_min && left.y > options.y_max)
 }
 
-priv fn pole_evidence(left: Point, mid: Point, right: Point, options: Options) -> bool {
+priv struct Shoulders {
+    before: Option<Point>,
+    after: Option<Point>,
+}
+
+priv fn countertrend(left: Point, right: Point, shoulders: Shoulders) -> bool {
+    let falling_jump = right.y < left.y
+    let observed = false
+    if shoulders.before is .Some(before) {
+        if before.y.is_finite() {
+            let supports = if falling_jump { before.y < left.y } else { before.y > left.y }
+            if !supports { return false }
+            observed = true
+        }
+    }
+    if shoulders.after is .Some(after) {
+        if after.y.is_finite() {
+            let supports = if falling_jump { after.y > right.y } else { after.y < right.y }
+            if !supports { return false }
+            observed = true
+        }
+    }
+    observed
+}
+
+priv fn pole_evidence(left: Point, mid: Point, right: Point, turn: f64, shoulders: Shoulders, options: Options) -> bool {
     let lo = left.y.min(right.y)
     let hi = left.y.max(right.y)
     let above = mid.y - hi
@@ -129,6 +154,14 @@ priv fn pole_evidence(left: Point, mid: Point, right: Point, options: Options) -
     // Require both a substantial swing and independent bracket overshoot.
     let overshoot = if swing >= 2.0 * span { 0.125 * span } else { 0.25 * span }
     if swing >= 0.5 * span && (above > overshoot || below > overshoot) {
+        return true
+    }
+    // A coarse interval can have modest finite endpoints with a very distant
+    // midpoint. Reuse adjacent observations to distinguish a sudden reversal
+    // between similarly moving branches from an ordinary smooth turnaround.
+    let excursion = above.max(below)
+    if swing >= 0.125 * span && excursion > span && excursion > 2.0 * swing &&
+        turn.is_finite() && turn > 1.0 && countertrend(left, right, shoulders) {
         return true
     }
     // An offscreen spike can also approach the same infinity on both sides.
@@ -148,7 +181,7 @@ priv fn can_split(depth: u64, reserved: u64, options: Options, mut work: Work) -
     true
 }
 
-priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, depth: u64, reserved: u64, options: Options, mut work: Work) fails { SampleError } {
+priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, depth: u64, reserved: u64, shoulders: Shoulders, options: Options, mut work: Work) fails { SampleError } {
     let x = left.x + (right.x - left.x) * 0.5
     if x <= left.x || x >= right.x {
         // No binary64 abscissa is available for inspection; do not draw an
@@ -165,10 +198,10 @@ priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, dept
             let chord = (1.0 - fraction) * left.y + fraction * right.y
             let deviation = (mid.y - chord).abs() / (options.y_max - options.y_min)
             let turn = (slope_angle(left, mid, options) - slope_angle(mid, right, options)).abs()
-            let pole = pole_evidence(left, mid, right, options)
+            let pole = pole_evidence(left, mid, right, turn, shoulders, options)
             if pole || deviation > options.midpoint_tolerance || turn > options.slope_tolerance {
                 if can_split(depth, reserved, options, mut work) {
-                    split(expr, left, mid, right, depth, reserved, options, mut work)?
+                    split(expr, left, mid, right, depth, reserved, shoulders, options, mut work)?
                     return
                 }
                 // A finite but unresolved pole-like interval is not safe to draw as one chord.
@@ -177,7 +210,7 @@ priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, dept
         } else if left.y.is_finite() || mid.y.is_finite() || right.y.is_finite() {
             // Localize a visible domain edge, but do not exhaustively search wholly invalid triples.
             if can_split(depth, reserved, options, mut work) {
-                split(expr, left, mid, right, depth, reserved, options, mut work)?
+                split(expr, left, mid, right, depth, reserved, shoulders, options, mut work)?
                 return
             }
         }
@@ -190,11 +223,13 @@ priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, dept
     observe(right, options, mut work)
 }
 
-priv fn split(expr: quotient_engine.ast.Expr, left: Point, mid: Point, right: Point, depth: u64, reserved: u64, options: Options, mut work: Work) fails { SampleError } {
+priv fn split(expr: quotient_engine.ast.Expr, left: Point, mid: Point, right: Point, depth: u64, reserved: u64, shoulders: Shoulders, options: Options, mut work: Work) fails { SampleError } {
     // Cover the sibling once before spending extra curvature work down this side.
-    interval(expr, left, mid, depth + 1u64, reserved + 1u64, options, mut work)?
+    let left_shoulders = Shoulders { before: shoulders.before, after: .Some(right) }
+    interval(expr, left, mid, depth + 1u64, reserved + 1u64, left_shoulders, options, mut work)?
     if !work.point_limit_reached && !work.evaluation_exhausted {
-        interval(expr, mid, right, depth + 1u64, reserved, options, mut work)?
+        let right_shoulders = Shoulders { before: .Some(left), after: shoulders.after }
+        interval(expr, mid, right, depth + 1u64, reserved, right_shoulders, options, mut work)?
     }
 }
 
@@ -234,7 +269,9 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
     let right = 1u64
     while right < base.len() && !work.point_limit_reached && !work.evaluation_exhausted {
         let remaining_intervals = base.len() - right - 1u64
-        interval(expr, base[right - 1u64], base[right], 0u64, remaining_intervals, options, mut work)?
+        let before: Option<Point> = if right >= 2u64 { base.get_cloned(right - 2u64) } else { .None }
+        let shoulders = Shoulders { before: before, after: base.get_cloned(right + 1u64) }
+        interval(expr, base[right - 1u64], base[right], 0u64, remaining_intervals, shoulders, options, mut work)?
         right += 1u64
     }
     gap(mut work)
