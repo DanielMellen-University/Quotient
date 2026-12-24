@@ -134,11 +134,38 @@ priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     }
 }
 
-priv fn parse_bp(mut cursor: Cursor, _min_bp: u64, depth: u64) -> Node fails { ParseError } {
+priv fn joined_height(a: Node, b: Node) -> u64 {
+    (if a.height > b.height { a.height } else { b.height }) + 1u64
+}
+
+priv fn combine_sum(move left: Node, move right: Node) -> Node {
+    let height = joined_height(left, right)
+    Node { expr: .Add([move left.expr, move right.expr]), height: height }
+}
+
+priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { ParseError } {
     if depth > MAX_PARSE_DEPTH {
         fail cursor_error(cursor, .DepthLimit, "Expression nesting is too deep")
     }
-    prefix(mut cursor, depth)?
+    let left = prefix(mut cursor, depth)?
+    while min_bp <= 10u64 {
+        if peek(cursor) is .Some(op) {
+            if op != .Plus && op != .Minus { break }
+            let at = cursor.at
+            cursor.at += 1u64
+            let right = parse_bp(mut cursor, 11u64, depth + 1u64)?
+            if op == .Minus {
+                let height = right.height + 1u64
+                check_height(height, cursor, at)?
+                right = Node {
+                    expr: .Neg(quotient_engine.ast.boxed(move right.expr)), height: height,
+                }
+            }
+            check_height(joined_height(left, right), cursor, at)?
+            left = combine_sum(move left, move right)
+        } else { break }
+    }
+    move left
 }
 
 priv fn parse_tokens(move tokens: Vec<quotient_engine.lexer.Token>, source_end: u64) -> quotient_engine.ast.Expr fails { ParseError } {
