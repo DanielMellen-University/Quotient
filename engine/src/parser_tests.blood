@@ -1,0 +1,263 @@
+namespace quotient_engine.parser_tests
+
+
+priv fn parse(source: str) -> Result<quotient_engine.ast.Expr, quotient_engine.parser.ParseError> {
+    match quotient_engine.parser.parse(source) {
+        .Ok(parsed) => {
+            let expression = try {
+                quotient_engine.ast.expr_clone(parsed.statements[0u64].expression)?
+             } catch { _ => return .Err(quotient_engine.parser.ParseError {
+                kind: .DepthLimit, message: "Parser emitted an invalid AST", start: 0u64, end: 0u64,
+            }) }
+            .Ok(move expression)
+        },
+        .Err(error) => .Err(move error),
+    }
+}
+
+priv fn text(source: str) -> str {
+    if parse(source) is .Ok(expr) {
+        let formatted = try { quotient_engine.ast.to_text(expr)? } catch { _ => "<format error>" }
+        return move formatted
+    }
+    "<parse error>"
+}
+
+test "parse preserves an identifier and exact integer" {
+    assert text("theta2") == "theta2"
+    assert text("12345") == "12345"
+}
+
+test "parse maps lexer and end errors to original byte coordinates" {
+    assert parse(" ") is .Err(error) && error.kind == .UnexpectedEnd && error.start == 1u64 && error.end == 1u64
+    assert parse("π @") is .Err(error) && error.kind == .Lexical && error.start == 3u64 && error.end == 4u64
+}
+
+test "decimal and scientific leaves are exact and never use machine-rounded floats" {
+    assert text("9223372036854775808") == "9223372036854775808"
+    assert text("1.25e−1") == "1/8"
+    assert text(".5") == "1/2"
+    assert text("2.5E+2") == "250"
+    assert parse("1e129") is .Err(error) && error.kind == .NumberLimit && error.start == 0u64 && error.end == 5u64
+}
+
+test "lexer-normalized pi and known constant names retain typed AST identity" {
+    assert parse("π") is .Ok(.Const(.Pi))
+    assert parse("pi") is .Ok(.Const(.Pi))
+    assert parse("e") is .Ok(.Const(.E))
+    assert parse("i") is .Ok(.Const(.I))
+    assert parse("inf") is .Ok(.Const(.Inf))
+    assert parse("pi2") is .Ok(.Var(name)) && name == "pi2"
+}
+
+test "prefix signs create symbolic negatives without folding the magnitude" {
+    assert parse("-x") is .Ok(.Neg(_))
+    assert parse("−3") is .Ok(.Neg(_))
+    assert parse("+x") is .Ok(.Var(name)) && name == "x"
+    assert parse("+") is .Err(error) && error.kind == .UnexpectedEnd && error.start == 1u64 && error.end == 1u64
+}
+
+test "addition and subtraction associate to the left and retain a symbolic negation" {
+    assert parse("a-b+c") is .Ok(.Add(parts)) && parts.len() == 2u64 && parts[0u64] is .Add(_)
+    assert parse("a-b") is .Ok(.Add(parts)) && parts.len() == 2u64 && parts[1u64] is .Neg(_)
+}
+
+test "unexpected operator points to the offending original character" {
+    assert parse("2 + * 3") is .Err(error) && error.kind == .UnexpectedToken && error.start == 4u64 && error.end == 5u64
+    assert parse("2 + × 3") is .Err(error) && error.kind == .UnexpectedToken && error.start == 4u64 && error.end == 6u64
+}
+
+test "explicit multiplication binds more tightly than addition" {
+    assert parse("a+b*c") is .Ok(.Add(parts)) && parts[1u64] is .Mul(_)
+    assert parse("a*b+c") is .Ok(.Add(parts)) && parts[0u64] is .Mul(_)
+    assert parse("a×b*c") is .Ok(.Mul(parts)) && parts[0u64] is .Mul(_)
+}
+
+test "division shares multiplication precedence and never evaluates a denominator" {
+    assert parse("a÷b*c") is .Ok(.Mul(parts)) && parts[0u64] is .Div(_, _)
+    assert parse("a*b/0") is .Ok(.Div(left, _)) && std.Box.view(left) is .Mul(_)
+    assert parse("0/0") is .Ok(.Div(_, _))
+}
+
+test "parentheses override precedence and preserve the opening span if unmatched" {
+    assert parse("(a+b)*c") is .Ok(.Mul(parts)) && parts[0u64] is .Add(_)
+    assert parse("π + (2") is .Err(error) && error.kind == .UnclosedDelimiter && error.start == 5u64 && error.end == 6u64
+    assert parse("(x + (") is .Err(error) && error.kind == .UnclosedDelimiter && error.start == 5u64 && error.end == 6u64
+    assert parse("(x]") is .Err(error) && error.kind == .MismatchedDelimiter && error.start == 2u64 && error.end == 3u64
+}
+
+test "power associates to the right and binds tighter than prefix minus" {
+    assert parse("2^3^2") is .Ok(.Pow(_, exponent)) && std.Box.view(exponent) is .Pow(_, _)
+    assert parse("-x^2") is .Ok(.Neg(body)) && std.Box.view(body) is .Pow(_, _)
+    assert parse("(-x)^2") is .Ok(.Pow(base, _)) && std.Box.view(base) is .Neg(_)
+    assert parse("a^-b^c") is .Ok(.Pow(_, exponent)) && std.Box.view(exponent) is .Neg(body) && std.Box.view(body) is .Pow(_, _)
+}
+
+test "postfix factorial binds before power and is symbolic, including repeat postfixes" {
+    assert parse("n!") is .Ok(.Call(name, args)) && name == "factorial" && args[0u64] is .Var(_)
+    assert parse("n!!") is .Ok(.Call(name, args)) && name == "factorial" && args[0u64] is .Call(_, _)
+    assert parse("n!^2") is .Ok(.Pow(base, _)) && std.Box.view(base) is .Call(_, _)
+    assert parse("-n!") is .Ok(.Neg(body)) && std.Box.view(body) is .Call(_, _)
+}
+
+test "relations are less binding than arithmetic and keep distinct operators" {
+    assert parse("x+y=3") is .Ok(.Rel(.Eq, left, _)) && std.Box.view(left) is .Add(_)
+    assert parse("x<2") is .Ok(.Rel(.Lt, _, _))
+    assert parse("x≤2") is .Ok(.Rel(.Le, _, _))
+    assert parse("x>2") is .Ok(.Rel(.Gt, _, _))
+    assert parse("x>=2") is .Ok(.Rel(.Ge, _, _))
+    assert parse("x < y < z") is .Err(error) && error.kind == .UnexpectedToken && error.start == 6u64 && error.end == 7u64
+}
+
+test "juxtaposition multiplies symbols and grouped factors but does not join numbers" {
+    assert parse("2x") is .Ok(.Mul(parts)) && parts[0u64] is .Num(_) && parts[1u64] is .Var(_)
+    assert parse("(x+1)(x-1)") is .Ok(.Mul(parts)) && parts[0u64] is .Add(_) && parts[1u64] is .Add(_)
+    assert parse("x pi") is .Ok(.Mul(parts)) && parts[1u64] is .Const(.Pi)
+    assert parse("2x^2") is .Ok(.Mul(parts)) && parts[1u64] is .Pow(_, _)
+    assert parse("2 3") is .Err(error) && error.kind == .UnexpectedToken && error.start == 2u64 && error.end == 3u64
+}
+
+test "adjacent nonconstant name plus parenthesis is a function call, not multiplication" {
+    assert parse("sin(x)") is .Ok(.Call(name, args)) && name == "sin" && args.len() == 1u64
+    assert parse("f(x+1)") is .Ok(.Call(name, args)) && name == "f" && args[0u64] is .Add(_)
+    assert parse("2sin(x)") is .Ok(.Mul(parts)) && parts[1u64] is .Call(_, _)
+    assert parse("f (x)") is .Ok(.Mul(_))
+    assert parse("pi(x)") is .Ok(.Mul(_))
+    assert parse("√(x)") is .Ok(.Call(name, _)) && name == "sqrt"
+}
+
+test "call commas belong to arguments, with no silently empty argument" {
+    assert parse("f()") is .Ok(.Call(_, args)) && args.is_empty()
+    assert parse("f(x,g(y,z))") is .Ok(.Call(_, args)) && args.len() == 2u64 && args[1u64] is .Call(_, _)
+    assert parse("f(x,)") is .Err(error) && error.kind == .UnexpectedToken && error.start == 4u64 && error.end == 5u64
+    assert parse("f(x,") is .Err(error) && error.kind == .UnclosedDelimiter && error.start == 1u64 && error.end == 2u64
+}
+
+test "domain restrictions retain the primary AST and a separate unevaluated relation" {
+    assert quotient_engine.parser.parse("x^2 {x >= 0}") is .Ok(result) &&
+        result.statements.len() == 1u64 &&
+        result.statements[0u64].expression is .Pow(_, _) &&
+        result.statements[0u64].restrictions.len() == 1u64 &&
+        result.statements[0u64].restrictions[0u64] is .Rel(.Ge, _, _)
+    assert parse("x {x}") is .Err(error) && error.kind == .ExpectedRelation && error.start == 4u64 && error.end == 5u64
+    assert parse("x {x>=0") is .Err(error) && error.kind == .UnclosedDelimiter && error.start == 2u64 && error.end == 3u64
+}
+
+test "domain chains retain each comparison and independently owned middle operand" {
+    let document = quotient_engine.parser.parse("x^2 {0 <= x <= 3}")
+    assert document is .Ok(result) && result.statements[0u64].restrictions.len() == 2u64
+    if document is .Ok(result) {
+        let bounds = result.statements[0u64].restrictions
+        assert bounds[0u64] is .Rel(.Le, _, mid) && std.Box.view(mid) is .Var(name) && name == "x"
+        assert bounds[1u64] is .Rel(.Le, mid, _) && std.Box.view(mid) is .Var(name) && name == "x"
+    }
+    assert parse("u {a<b+c≤d>e}") is .Ok(_)
+    assert parse("x {0 <= x <=}") is .Err(error) && error.start == 12u64 && error.end == 13u64
+}
+
+test "top-level commas separate equations without consuming argument commas" {
+    let system = quotient_engine.parser.parse("x + y = 3, x - y = 1")
+    assert system is .Ok(result) && result.statements.len() == 2u64 &&
+        result.statements[0u64].expression is .Rel(.Eq, _, _) &&
+        result.statements[1u64].expression is .Rel(.Eq, _, _)
+    assert quotient_engine.parser.parse("f(x,y)=z, g(z){0<=z}") is .Ok(result) &&
+        result.statements.len() == 2u64 && result.statements[0u64].restrictions.is_empty() &&
+        result.statements[1u64].restrictions.len() == 1u64
+    assert parse("x, ") is .Err(error) && error.kind == .UnexpectedEnd && error.start == 3u64 && error.end == 3u64
+    assert parse("x,,y") is .Err(error) && error.kind == .UnexpectedToken && error.start == 2u64 && error.end == 3u64
+}
+
+test "matrix literals preserve rectangular row order and nested expression syntax" {
+    assert parse("[[1,2],[3,4]]") is .Ok(.Matrix(rows)) &&
+        rows.len() == 2u64 && rows[0u64].len() == 2u64 && rows[1u64].len() == 2u64 &&
+        rows[1u64][0u64] is .Num(value) && value.to_str() == "3"
+    assert parse("[[f(x,y), z+1]]") is .Ok(.Matrix(rows)) &&
+        rows[0u64][0u64] is .Call(_, _) && rows[0u64][1u64] is .Add(_)
+    assert parse("[[1],[2,3]]") is .Err(error) && error.kind == .RaggedMatrix &&
+        error.start == 5u64 && error.end == 6u64
+}
+
+test "matrix errors identify the empty entry, malformed row or innermost unclosed bracket" {
+    assert parse("[]") is .Err(error) && error.kind == .EmptyMatrix && error.start == 1u64 && error.end == 2u64
+    assert parse("[[]]") is .Err(error) && error.kind == .EmptyRow && error.start == 2u64 && error.end == 3u64
+    assert parse("[[1,]]") is .Err(error) && error.kind == .MissingEntry && error.start == 4u64 && error.end == 5u64
+    assert parse("[[1],]") is .Err(error) && error.kind == .MissingEntry && error.start == 5u64 && error.end == 6u64
+    assert parse("[[1,") is .Err(error) && error.kind == .UnclosedDelimiter && error.start == 1u64 && error.end == 2u64
+    assert parse("[[1]") is .Err(error) && error.kind == .UnclosedDelimiter && error.start == 0u64 && error.end == 1u64
+}
+
+test "source and token limits refuse original UTF-8 spans at their thresholds" {
+    let padding = " ".repeat(8191u64)
+    let large = padding.concat("π")
+    assert parse(large) is .Err(error) && error.kind == .InputLimit &&
+        error.start == 8191u64 && error.end == 8193u64
+    let max_input = padding.concat("x")
+    assert parse(max_input) is .Ok(.Var(_))
+    let dense = "x,".repeat(512u64).concat("π")
+    assert parse(dense) is .Err(error) && error.kind == .TokenLimit && error.start == 1024u64 && error.end == 1026u64
+    let just_fits = "x,".repeat(511u64).concat("+x")
+    assert quotient_engine.parser.parse(just_fits) is .Ok(doc) && doc.statements.len() == 512u64
+}
+
+test "mismatched closers point to the present token rather than the opener" {
+    assert parse("f(π]") is .Err(error) && error.kind == .MismatchedDelimiter && error.start == 4u64 && error.end == 5u64
+    assert parse("x {π ≤ 3)") is .Err(error) && error.kind == .MismatchedDelimiter && error.start == 11u64 && error.end == 12u64
+    assert parse("[[π}]") is .Err(error) && error.kind == .MismatchedDelimiter && error.start == 4u64 && error.end == 5u64
+}
+
+test "right recursion and produced left-fold tree depth have separate refusal boundaries" {
+    let nesting = "(".repeat(31u64).concat("x").concat(")".repeat(31u64))
+    let extra = "(".repeat(32u64).concat("x").concat(")".repeat(32u64))
+    assert parse(nesting) is .Ok(.Var(_))
+    assert parse(extra) is .Err(error) && error.kind == .DepthLimit && error.start == 32u64 && error.end == 33u64
+
+    let power = "x^".repeat(32u64).concat("x")
+    assert parse(power) is .Err(error) && error.kind == .DepthLimit && error.start == 64u64 && error.end == 65u64
+
+    let limit = "x+".repeat(63u64).concat("x")
+    assert parse(limit) is .Ok(.Add(_))
+    let long = "x+".repeat(64u64).concat("x")
+    assert parse(long) is .Err(error) && error.kind == .DepthLimit && error.start == 127u64 && error.end == 128u64
+
+    let many_postfixes = "n".concat("!".repeat(64u64))
+    assert parse(many_postfixes) is .Err(error) && error.kind == .DepthLimit && error.start == 64u64 && error.end == 65u64
+}
+
+test "mixed syntax keeps nested comma ownership and independent domain clauses" {
+    let source = "2f([[1,2],[3,4]],x)! = y {0≤x<π}, (x+1)(x-1)=0"
+    let parsed = quotient_engine.parser.parse(source)
+    assert parsed is .Ok(doc) && doc.statements.len() == 2u64
+    if parsed is .Ok(doc) {
+        assert doc.statements[0u64].restrictions.len() == 2u64
+        assert doc.statements[1u64].restrictions.is_empty()
+        let first = doc.statements[0u64].expression
+        if first is .Rel(.Eq, lhs, _) {
+            let left = std.Box.view(lhs)
+            if left is .Mul(factors) && factors[1u64] is .Call(postfix, payload) {
+                assert postfix == "factorial" && payload[0u64] is .Call(name, args) &&
+                    name == "f" && args.len() == 2u64 && args[0u64] is .Matrix(_)
+            } else { assert false }
+        } else { assert false }
+    }
+}
+
+test "malformed mathematical fragments return bounded original byte slices" {
+    let starts = ["", "π", "x^", "f(", "[[", "x {", "2 + ", "x, "]
+    let ends = ["", "(", "]", "}", ",", "!", "≤", "×", "λ", "0", "1e99999"]
+    for start in starts {
+        for end in ends {
+            let source = start.concat(end)
+            if quotient_engine.parser.parse(source) is .Err(error) {
+                assert error.start <= error.end && error.end <= source.len()
+                assert source.floor_char_boundary(error.start) == error.start
+                assert source.floor_char_boundary(error.end) == error.end
+            }
+        }
+    }
+}
+
+test "unsupported glued inequality is not silently read as factorial equality" {
+    assert parse("π!=x") is .Err(error) && error.kind == .UnexpectedToken &&
+        error.start == 2u64 && error.end == 4u64
+    assert parse("n! = x") is .Ok(.Rel(.Eq, lhs, _)) && std.Box.view(lhs) is .Call("factorial", _)
+}

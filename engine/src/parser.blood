@@ -1,0 +1,475 @@
+namespace quotient_engine.parser
+
+
+@derive(Copy, Eq)
+pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit, DepthLimit, UnclosedDelimiter, MismatchedDelimiter, ExpectedRelation, RaggedMatrix, EmptyMatrix, EmptyRow, MissingEntry, InputLimit, TokenLimit }
+
+/// Original UTF-8 byte offsets, with an exclusive end.
+pub struct ParseError {
+    pub kind: ParseErrorKind,
+    pub message: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// One unevaluated statement and the conjunctive restrictions attached to it.
+pub struct Statement {
+    pub expression: quotient_engine.ast.Expr,
+    pub restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+/// A nonempty ordered list of statements. Commas inside calls or matrices do not split it.
+pub struct Parsed {
+    pub statements: Vec<Statement>,
+}
+
+priv fn at_token(kind: ParseErrorKind, message: str, token: quotient_engine.lexer.Token) -> ParseError {
+    ParseError { kind: kind, message: message.clone(), start: token.start, end: token.end }
+}
+
+priv fn at_end(end: u64) -> ParseError {
+    ParseError { kind: .UnexpectedEnd, message: "Expected expression", start: end, end: end }
+}
+
+pub const MAX_LITERAL_BYTES: u64 = 128u64
+pub const MAX_DECIMAL_EXPONENT: i64 = 128
+
+priv fn number(token: quotient_engine.lexer.Token) -> quotient_engine.ast.Expr fails { ParseError } {
+    if token.text.len() > MAX_LITERAL_BYTES {
+        fail at_token(.NumberLimit, "Numeric literal exceeds the length limit", token)
+    }
+    let ten = std.bigint.BigInt.from_i64(10)
+    let value = std.bigint.BigInt.zero()
+    let fractional: i64 = 0
+    let after_point = false
+    let at: u64 = 0
+    while at < token.text.len() {
+        let byte = token.text.byte(at)
+        if byte == 69 || byte == 101 { break }
+        if byte == 46 {
+            after_point = true
+        } else {
+            value = value.mul(ten).add(std.bigint.BigInt.from_i64((byte - 48).to_i64()))
+            if after_point { fractional += 1 }
+        }
+        at += 1u64
+    }
+    let exponent: i64 = 0
+    if at < token.text.len() {
+        at += 1u64
+        let negative = token.text.byte(at) == 45
+        if negative || token.text.byte(at) == 43 { at += 1u64 }
+        while at < token.text.len() {
+            exponent = exponent * 10 + (token.text.byte(at) - 48).to_i64()
+            if exponent > MAX_DECIMAL_EXPONENT {
+                fail at_token(.NumberLimit, "Decimal exponent exceeds the limit", token)
+            }
+            at += 1u64
+        }
+        if negative { exponent = -exponent }
+    }
+    let scale = exponent - fractional
+    let denominator = std.bigint.BigInt.one()
+    let i: i64 = 0
+    while i < scale { value = value.mul(ten); i += 1 }
+    while i > scale { denominator = denominator.mul(ten); i -= 1 }
+    let exact = try {
+        quotient_engine.rational.Rational.new(value, denominator)?
+    } catch {
+        _ => fail at_token(.NumberLimit, "Numeric literal exceeds the exact arithmetic limit", token),
+    }
+    .Num(move exact)
+}
+
+priv fn symbol(name: str) -> quotient_engine.ast.Expr {
+    match name {
+        "pi" => .Const(.Pi),
+        "e" => .Const(.E),
+        "i" => .Const(.I),
+        "inf" => .Const(.Inf),
+        _ => .Var(name.clone()),
+    }
+}
+
+pub const MAX_PARSE_DEPTH: u64 = 32u64
+
+priv struct Cursor {
+    tokens: Vec<quotient_engine.lexer.Token>,
+    at: u64,
+    source_end: u64,
+}
+
+priv struct Node {
+    expr: quotient_engine.ast.Expr,
+    height: u64,
+}
+
+priv fn peek(cursor: Cursor) -> Option<quotient_engine.lexer.TokenKind> {
+    if cursor.at == cursor.tokens.len() { .None }
+    else { .Some(cursor.tokens[cursor.at].kind) }
+}
+
+priv fn cursor_error(cursor: Cursor, kind: ParseErrorKind, message: str) -> ParseError {
+    if cursor.at == cursor.tokens.len() {
+        ParseError { kind: kind, message: message.clone(), start: cursor.source_end, end: cursor.source_end }
+    } else {
+        at_token(kind, message, cursor.tokens[cursor.at])
+    }
+}
+
+priv fn leaf(move expr: quotient_engine.ast.Expr) -> Node {
+    Node { expr: move expr, height: 1u64 }
+}
+
+priv fn check_height(height: u64, cursor: Cursor, operator: u64) fails { ParseError } {
+    if height > quotient_engine.ast.MAX_EXPR_DEPTH {
+        fail at_token(.DepthLimit, "Expression tree is too deep", cursor.tokens[operator])
+    }
+}
+
+priv fn unclosed(cursor: Cursor, opener: u64) -> ParseError {
+    let message = match cursor.tokens[opener].kind {
+        .LBrace => "Unclosed domain restriction",
+        .LBracket => "Unclosed matrix or row",
+        _ => "Unclosed parenthesis",
+    }
+    at_token(.UnclosedDelimiter, message, cursor.tokens[opener])
+}
+
+priv fn expect_close(mut cursor: Cursor, close: quotient_engine.lexer.TokenKind, opener: u64) fails { ParseError } {
+    if peek(cursor) is .Some(kind) {
+        if kind != close {
+            let message = match close {
+                .RBrace => "Expected closing brace",
+                .RBracket => "Expected closing bracket",
+                _ => "Expected closing parenthesis",
+            }
+            let error: ParseErrorKind = if kind == .RParen || kind == .RBracket || kind == .RBrace {
+                .MismatchedDelimiter
+            } else { .UnexpectedToken }
+            fail cursor_error(cursor, error, message)
+        }
+        cursor.at += 1u64
+    } else { fail unclosed(cursor, opener) }
+}
+
+priv fn group(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    let expression = try {
+        parse_bp(mut cursor, 0u64, depth + 1u64)?
+    } catch {
+        error => {
+            if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+            fail move error
+        },
+    }
+    expect_close(mut cursor, .RParen, opener)?
+    move expression
+}
+
+priv fn call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseError } {
+    let opener = cursor.at
+    cursor.at += 1u64
+    let args: Vec<quotient_engine.ast.Expr> = []
+    let max_child: u64 = 0u64
+    if !(peek(cursor) is .Some(.RParen)) {
+        loop {
+            let arg = try {
+                parse_bp(mut cursor, 0u64, depth + 1u64)?
+            } catch {
+                error => {
+                    if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+                    fail move error
+                },
+            }
+            if arg.height > max_child { max_child = arg.height }
+            args.push(move arg.expr)
+            if !(peek(cursor) is .Some(.Comma)) { break }
+            cursor.at += 1u64
+        }
+    }
+    expect_close(mut cursor, .RParen, opener)?
+    let height = max_child + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Call(cursor.tokens[token].text.clone(), move args), height: height }
+}
+
+priv fn name_or_call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseError } {
+    let name = symbol(cursor.tokens[token].text)
+    if name is .Var(_) && peek(cursor) is .Some(.LParen) &&
+        cursor.tokens[token].end == cursor.tokens[cursor.at].start {
+        return call(mut cursor, token, depth)?
+    }
+    leaf(move name)
+}
+
+priv struct Row {
+    cells: Vec<quotient_engine.ast.Expr>,
+    height: u64,
+}
+
+priv fn matrix_row(mut cursor: Cursor, opener: u64, depth: u64) -> Row fails { ParseError } {
+    if peek(cursor) is .Some(.RBracket) {
+        fail cursor_error(cursor, .EmptyRow, "Matrix rows must contain at least one entry")
+    }
+    let cells: Vec<quotient_engine.ast.Expr> = []
+    let maximum: u64 = 0u64
+    loop {
+        let cell = try {
+            parse_bp(mut cursor, 0u64, depth + 1u64)?
+        } catch {
+            error => {
+                if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+                fail move error
+            },
+        }
+        if cell.height > maximum { maximum = cell.height }
+        cells.push(move cell.expr)
+        if !(peek(cursor) is .Some(.Comma)) { break }
+        cursor.at += 1u64
+        if peek(cursor) is .Some(.RBracket) || peek(cursor) is .Some(.Comma) {
+            fail cursor_error(cursor, .MissingEntry, "Expected a matrix entry after the comma")
+        }
+    }
+    expect_close(mut cursor, .RBracket, opener)?
+    Row { cells: move cells, height: maximum }
+}
+
+priv fn matrix(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    if peek(cursor) is .Some(.RBracket) {
+        fail cursor_error(cursor, .EmptyMatrix, "A matrix must contain at least one bracketed row")
+    }
+    let rows: Vec<Vec<quotient_engine.ast.Expr>> = []
+    let columns: u64 = 0u64
+    let maximum: u64 = 0u64
+    loop {
+        if !(peek(cursor) is .Some(.LBracket)) {
+            if peek(cursor) is .None { fail unclosed(cursor, opener) }
+            fail cursor_error(cursor, .UnexpectedToken, "Expected a bracketed matrix row")
+        }
+        let open_row = cursor.at
+        cursor.at += 1u64
+        let row = matrix_row(mut cursor, open_row, depth)?
+        if rows.is_empty() { columns = row.cells.len() }
+        if row.cells.len() != columns {
+            fail at_token(.RaggedMatrix, "Matrix rows must all have the same width", cursor.tokens[open_row])
+        }
+        if row.height > maximum { maximum = row.height }
+        rows.push(move row.cells)
+        if !(peek(cursor) is .Some(.Comma)) { break }
+        cursor.at += 1u64
+        if peek(cursor) is .Some(.RBracket) || peek(cursor) is .Some(.Comma) {
+            fail cursor_error(cursor, .MissingEntry, "Expected a matrix row after the comma")
+        }
+    }
+    expect_close(mut cursor, .RBracket, opener)?
+    let height = maximum + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Matrix(move rows), height: height }
+}
+
+priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
+    if cursor.at == cursor.tokens.len() { fail at_end(cursor.source_end) }
+    let at = cursor.at
+    cursor.at += 1u64
+    match cursor.tokens[at].kind {
+        .Num => leaf(number(cursor.tokens[at])?),
+        .Ident => name_or_call(mut cursor, at, depth)?,
+        .Minus => {
+            let child = parse_bp(mut cursor, 30u64, depth + 1u64)?
+            let height = child.height + 1u64
+            check_height(height, cursor, at)?
+            Node { expr: .Neg(quotient_engine.ast.boxed(move child.expr)), height: height }
+        },
+        .Plus => parse_bp(mut cursor, 30u64, depth + 1u64)?,
+        .LParen => group(mut cursor, at, depth)?,
+        .LBracket => matrix(mut cursor, at, depth)?,
+        _ => fail at_token(.UnexpectedToken, "Expected expression", cursor.tokens[at]),
+    }
+}
+
+priv fn joined_height(a: Node, b: Node) -> u64 {
+    (if a.height > b.height { a.height } else { b.height }) + 1u64
+}
+
+priv fn relation_op(op: quotient_engine.lexer.TokenKind) -> Option<quotient_engine.ast.RelOp> {
+    match op {
+        .Eq => .Some(.Eq),
+        .Lt => .Some(.Lt),
+        .Le => .Some(.Le),
+        .Gt => .Some(.Gt),
+        .Ge => .Some(.Ge),
+        _ => .None,
+    }
+}
+
+/// Left and right Pratt binding powers. A higher RHS minimum gives left associativity.
+priv fn infix(op: quotient_engine.lexer.TokenKind) -> Option<(u64, u64)> {
+    match op {
+        .Eq | .Lt | .Le | .Gt | .Ge => .Some((5u64, 6u64)),
+        .Plus | .Minus => .Some((10u64, 11u64)),
+        .Star | .Slash => .Some((20u64, 21u64)),
+        .Caret => .Some((40u64, 40u64)),
+        _ => .None,
+    }
+}
+
+priv fn assemble(op: quotient_engine.lexer.TokenKind, move left: Node, move right: Node, cursor: Cursor, at: u64) -> Node fails { ParseError } {
+    let right = if op == .Minus {
+        let height = right.height + 1u64
+        check_height(height, cursor, at)?
+        Node { expr: .Neg(quotient_engine.ast.boxed(move right.expr)), height: height }
+    } else { move right }
+    let height = joined_height(left, right)
+    check_height(height, cursor, at)?
+    let expr: quotient_engine.ast.Expr = if relation_op(op) is .Some(relation) {
+        if left.expr is .Rel(_, _, _) {
+            fail at_token(.UnexpectedToken, "A chained comparison belongs in a domain restriction", cursor.tokens[at])
+        }
+        .Rel(relation, quotient_engine.ast.boxed(move left.expr), quotient_engine.ast.boxed(move right.expr))
+    } else if op == .Star {
+        .Mul([move left.expr, move right.expr])
+    } else if op == .Slash {
+        .Div(quotient_engine.ast.boxed(move left.expr), quotient_engine.ast.boxed(move right.expr))
+    } else if op == .Caret {
+        .Pow(quotient_engine.ast.boxed(move left.expr), quotient_engine.ast.boxed(move right.expr))
+    } else {
+        .Add([move left.expr, move right.expr])
+    }
+    Node { expr: move expr, height: height }
+}
+
+priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { ParseError } {
+    if depth > MAX_PARSE_DEPTH {
+        fail cursor_error(cursor, .DepthLimit, "Expression nesting is too deep")
+    }
+    let left = prefix(mut cursor, depth)?
+    while peek(cursor) is .Some(op) {
+        if op == .Bang && 50u64 >= min_bp {
+            let at = cursor.at
+            let next = at + 1u64
+            if next < cursor.tokens.len() && cursor.tokens[next].kind == .Eq &&
+                cursor.tokens[at].end == cursor.tokens[next].start {
+                // Do not silently read an unsupported inequality as factorial/equality.
+                fail ParseError {
+                    kind: .UnexpectedToken, message: "The != operator is not supported; separate factorial from equality",
+                    start: cursor.tokens[at].start, end: cursor.tokens[next].end,
+                }
+            }
+            let height = left.height + 1u64
+            check_height(height, cursor, at)?
+            cursor.at += 1u64
+            left = Node { expr: .Call("factorial", [move left.expr]), height: height }
+            continue
+        }
+        if infix(op) is .Some((lbp, rbp)) {
+            if lbp < min_bp { break }
+            let at = cursor.at
+            cursor.at += 1u64
+            let right = parse_bp(mut cursor, rbp, depth + 1u64)?
+            left = assemble(op, move left, move right, cursor, at)?
+        } else if (op == .Ident || op == .LParen) && 20u64 >= min_bp {
+            let at = cursor.at
+            // Juxtaposition has the same binding as an explicit star. Its operand
+            // consumes the next token; no synthetic token changes source spans.
+            let right = parse_bp(mut cursor, 21u64, depth + 1u64)?
+            left = assemble(.Star, move left, move right, cursor, at)?
+        } else { break }
+    }
+    move left
+}
+
+priv fn domain_operand(mut cursor: Cursor, opener: u64) -> Node fails { ParseError } {
+    try {
+        parse_bp(mut cursor, 6u64, 1u64)?
+    } catch {
+        error => {
+            if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+            fail move error
+        },
+    }
+}
+
+priv fn domain(mut cursor: Cursor) -> Vec<quotient_engine.ast.Expr> fails { ParseError } {
+    let opener = cursor.at
+    cursor.at += 1u64
+    let left = domain_operand(mut cursor, opener)?
+    let restrictions: Vec<quotient_engine.ast.Expr> = []
+    while peek(cursor) is .Some(kind) {
+        if relation_op(kind) is .Some(_) {
+            let at = cursor.at
+            cursor.at += 1u64
+            let right = domain_operand(mut cursor, opener)?
+            let following = peek(cursor)
+            if following is .Some(next) && relation_op(next) is .Some(_) {
+                // An interior operand is shared semantically, but each AST edge owns it.
+                let copy = try {
+                    quotient_engine.ast.expr_clone(right.expr)?
+                } catch {
+                    _ => fail at_token(.DepthLimit, "Restriction operand exceeds AST limits", cursor.tokens[at]),
+                }
+                let bound = assemble(kind, move left, Node { expr: move copy, height: right.height }, cursor, at)?
+                restrictions.push(move bound.expr)
+                left = move right
+            } else {
+                let bound = assemble(kind, move left, move right, cursor, at)?
+                restrictions.push(move bound.expr)
+                expect_close(mut cursor, .RBrace, opener)?
+                return move restrictions
+            }
+        } else {
+            fail cursor_error(cursor, .ExpectedRelation, "Expected a comparison in the restriction")
+        }
+    }
+    fail unclosed(cursor, opener)
+}
+
+priv fn statement(mut cursor: Cursor) -> Statement fails { ParseError } {
+    let expression = parse_bp(mut cursor, 0u64, 1u64)?
+    let restrictions: Vec<quotient_engine.ast.Expr> =
+        if peek(cursor) is .Some(.LBrace) { domain(mut cursor)? } else { [] }
+    Statement { expression: move expression.expr, restrictions: move restrictions }
+}
+
+priv fn parse_tokens(move tokens: Vec<quotient_engine.lexer.Token>, source_end: u64) -> Parsed fails { ParseError } {
+    let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source_end }
+    let entries: Vec<Statement> = []
+    entries.push(statement(mut cursor)?)
+    while peek(cursor) is .Some(.Comma) {
+        cursor.at += 1u64
+        entries.push(statement(mut cursor)?)
+    }
+    if peek(cursor) is .Some(_) {
+        fail cursor_error(cursor, .UnexpectedToken, "Unexpected token after expression")
+    }
+    Parsed { statements: move entries }
+}
+
+/// Parsing covers a deliberately smaller resource envelope than standalone lexing.
+pub const MAX_PARSE_BYTES: u64 = 8192u64
+pub const MAX_PARSE_TOKENS: u64 = 1024u64
+
+/// Parse symbolic input without evaluating it or invoking any function.
+pub fn parse(source: str) -> Result<Parsed, ParseError> {
+    if source.len() > MAX_PARSE_BYTES {
+        let start = source.floor_char_boundary(MAX_PARSE_BYTES)
+        let end = start + std.text.decode_char(source, start).len
+        return .Err(ParseError {
+            kind: .InputLimit, message: "Expression exceeds the parser byte limit", start: start, end: end,
+        })
+    }
+    match quotient_engine.lexer.lex(source) {
+        .Err(error) => .Err(ParseError {
+            kind: .Lexical, message: error.message.clone(), start: error.start, end: error.end,
+        }),
+        .Ok(tokens) => {
+            if tokens.len() > MAX_PARSE_TOKENS {
+                return .Err(at_token(.TokenLimit, "Expression exceeds the parser token limit", tokens[MAX_PARSE_TOKENS]))
+            }
+            try {
+                .Ok(parse_tokens(move tokens, source.len())?)
+            } catch {
+                error => .Err(move error),
+            }
+        },
+    }
+}
