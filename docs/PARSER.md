@@ -14,7 +14,9 @@ prefix signs, multiplication/division/juxtaposition, addition/subtraction,
 and relations. Explicit and implicit multiplication share left-associative
 precedence with division, so `1/2x` means `(1/2)*x`. Parentheses override
 precedence. Factorial is a symbolic `Call("factorial", …)`; subtraction is
-an addition with a symbolic negative operand.
+an addition with a symbolic negative operand. The unsupported spelling
+`!=` is rejected rather than interpreted as factorial followed by equality;
+write `n! = x` for that equality.
 
 `f(x+1)` is a call because a nonconstant identifier touches `(`.
 With intervening whitespace, `f (x+1)` is multiplication. Constants
