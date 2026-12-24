@@ -35,6 +35,8 @@ class NativeSmokeTest(unittest.TestCase):
             'unsigned quotient_engine_version_byte(unsigned i) {\n'
             '  return i < 9 ? version[i] : 256;\n'
             '}\n'
+            'unsigned quotient_version(void) { return 1; }\n'
+            'unsigned long quotient_call(const char *p, unsigned long n) { return 0; }\n'
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("unexpected native version: b'9.9.9-dev'", result.stderr)
@@ -46,9 +48,25 @@ class NativeSmokeTest(unittest.TestCase):
             'unsigned quotient_engine_version_byte(unsigned i) {\n'
             '  return i < 9 ? version[i] : 0;\n'
             '}\n'
+            'unsigned quotient_version(void) { return 1; }\n'
+            'unsigned long quotient_call(const char *p, unsigned long n) { return 0; }\n'
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("did not reject out-of-range offsets", result.stderr)
+
+
+    def test_wrong_protocol_version_is_rejected(self) -> None:
+        result = self.run_checker(
+            'const unsigned char version[] = "0.1.0-dev";\n'
+            'unsigned quotient_engine_version_length(void) { return 9; }\n'
+            'unsigned quotient_engine_version_byte(unsigned i) {\n'
+            '  return i < 9 ? version[i] : 256;\n'
+            '}\n'
+            'unsigned quotient_version(void) { return 2; }\n'
+            'unsigned long quotient_call(const char *p, unsigned long n) { return 0; }\n'
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexpected native protocol version: 2", result.stderr)
 
 
 if __name__ == "__main__":

@@ -25,7 +25,17 @@ def main() -> None:
         raise SystemExit(f"unexpected native version: {reported!r}")
     if byte(reported_length) != 256 or byte(0xFFFFFFFF) != 256:
         raise SystemExit("native version accessor did not reject out-of-range offsets")
-    print(f"Native engine smoke: {reported.decode('ascii')}")
+    # The JSON boundary exports must exist natively too. quotient_call's
+    # packed return value is a wasm32 shape, so only its presence and the
+    # protocol version are checked here; native hosts use the typed API.
+    protocol = engine.quotient_version
+    protocol.argtypes = []
+    protocol.restype = ctypes.c_uint32
+    if protocol() != 1:
+        raise SystemExit(f"unexpected native protocol version: {protocol()}")
+    if not hasattr(engine, "quotient_call"):
+        raise SystemExit("native engine is missing the quotient_call export")
+    print(f"Native engine smoke: {reported.decode('ascii')}, protocol 1")
 
 
 if __name__ == "__main__":
