@@ -734,3 +734,46 @@ test "Euclidean polynomial division reconstructs 100 seeded rational pairs with 
     assert verified == 100u64 && nonzero_remainders > 0u64
 }
 
+
+priv fn parsed_fixture(source: str) -> quotient_engine.ast.Expr fails { PolyError } {
+    if quotient_engine.parser.parse(source) is .Ok(parsed) {
+        if parsed.statements.len() == 1u64 && parsed.statements[0u64].restrictions.is_empty() {
+            return parsed.statements[0u64].expression.clone()
+        }
+    }
+    fail .NotPolynomial
+}
+
+test "parsed ticket division and GCD round trip through the real canonical polynomial AST" {
+    let p = poly_from_ast(parsed_fixture("x^3 - 1")?, "x")?
+    let d = poly_from_ast(parsed_fixture("x - 1")?, "x")?
+    let (q, r) = poly_div_rem(p, d)?
+    assert r.is_zero()
+    assert q == poly_from_ast(parsed_fixture("x^2 + x + 1")?, "x")?
+    let emitted = poly_to_ast(q, "t")?
+    assert poly_from_ast(emitted, "t")? == q
+    assert poly_from_ast(parsed_fixture(quotient_engine.ast.canonical_text(emitted)?)?, "t")? == q
+    let a = poly_from_ast(parsed_fixture("x^2 - 1")?, "x")?
+    let b = poly_from_ast(parsed_fixture("x^2 - 2x + 1")?, "x")?
+    assert poly_gcd(a, b)? == d
+    let raw = parsed_fixture("x/3 - 1/2")?
+    let normalized = quotient_engine.ast.canonicalize(raw)?
+    assert poly_from_ast(raw, "x")? == poly_from_ast(normalized, "x")?
+}
+
+test "coefficient growth or high-degree powers fail before returning a partial polynomial" {
+    let big = quotient_engine.rational.Rational.new(std.bigint.BigInt.one().shl(POLY_MAX_COEFFICIENT_BITS - 1u64), std.bigint.BigInt.one())?
+    let a = Poly.constant(big)?
+    let overflow = try {
+        let _ = poly_mul(a, Poly.constant(n(2))?)?
+        false
+    } catch { PolyError.CoefficientLimit => true, _ => false }
+    assert overflow
+    let command = parsed_fixture("(x^16)^5")?
+    let excessive_degree = try {
+        let _ = poly_from_ast(command, "x")?
+        false
+    } catch { PolyError.DegreeLimit => true, _ => false }
+    assert excessive_degree
+}
+
