@@ -549,8 +549,18 @@ priv fn normalize_inner(e: Expr) -> Expr fails { CanonicalError } {
     match e {
         .Add(xs) => if has_scalar_fence(e) { .Add(normal_list(xs)?) } else { normalize_group(.Sum, xs)? },
         .Mul(xs) => if has_scalar_fence(e) { .Mul(normal_list(xs)?) } else { normalize_group(.Product, xs)? },
-        .Neg(x) => .Neg(normal_box(x)?),
-        .Div(a, b) => .Div(normal_box(a)?, normal_box(b)?),
+        .Neg(x) => {
+            if has_scalar_fence(e) { return .Neg(normal_box(x)?) }
+            let factors: Vec<Expr> = [exact(-1), normalize_inner(std.Box.view(x))?]
+            normalize_ready_product(factors)?
+        },
+        .Div(a, b) => {
+            if has_scalar_fence(e) { return .Div(normal_box(a)?, normal_box(b)?) }
+            let numerator = normalize_inner(std.Box.view(a))?
+            let denominator = normalize_inner(std.Box.view(b))?
+            let factors: Vec<Expr> = [move numerator, reciprocal_expr(denominator)?]
+            normalize_ready_product(factors)?
+        },
         .Pow(a, b) => .Pow(normal_box(a)?, normal_box(b)?),
         .Call(name, args) => .Call(name.clone(), normal_list(args)?),
         _ => e.clone(),
@@ -580,4 +590,43 @@ test "normalize associative products and sums without crossing approximate group
     assert expr_eq(canonicalize(unsorted)?, sum)?
     let fractional: Expr = .Add([.Float(1.0e65), .Add([.Float(-1.0e65), .Float(1.0)])])
     assert expr_eq(canonicalize(fractional)?, fractional)?
+}
+
+priv fn normalize_ready_product(xs: Vec<Expr>) -> Expr fails { CanonicalError } {
+    let terms: Vec<Expr> = []
+    for x in xs {
+        if x is .Mul(items) {
+            for item in items { push_term(item, mut terms)? }
+        } else {
+            push_term(x, mut terms)?
+        }
+    }
+    fold_constants(.Product, terms)?
+}
+
+priv fn reciprocal_expr(base: Expr) -> Expr fails { CanonicalError } {
+    if base is .Num(n) {
+        if !n.is_zero() {
+            let inverse = try { quotient_engine.rational.Rational.one().div(n)? } catch { _ => fail .NumericLimit }
+            return .Num(move inverse)
+        }
+    }
+    power_for(base, exact(-1))
+}
+
+test "normalize subtraction and reciprocal syntax while keeping a zero denominator visible" {
+    let a: Expr = .Var("a")
+    let b: Expr = .Var("b")
+    let subtraction: Expr = .Add([a.clone(), .Neg(boxed(b.clone()))])
+    let expected: Expr = .Add([a.clone(), .Mul([exact(-1), b.clone()])])
+    assert expr_eq(canonicalize(subtraction)?, expected)?
+    let divided: Expr = .Div(boxed(a.clone()), boxed(b.clone()))
+    let product: Expr = .Mul([a.clone(), power_for(b, exact(-1))])
+    assert expr_eq(canonicalize(divided)?, product)?
+    let quotient: Expr = .Div(boxed(exact(2)), boxed(exact(3)))
+    let .Num(n) = canonicalize(quotient)? else { assert false; return }
+    assert n.to_str() == "2/3"
+    let singular: Expr = .Div(boxed(exact(0)), boxed(exact(0)))
+    let .Mul(kept) = canonicalize(singular)? else { assert false; return }
+    assert kept.len() == 2u64 && expr_eq(kept[1], power_for(exact(0), exact(-1)))?
 }
