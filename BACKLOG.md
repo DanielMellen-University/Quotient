@@ -4,7 +4,7 @@ AgentBoard is the source of truth for scope, dependencies, and status. This
 index mirrors the Quotient ticket IDs and titles without duplicating those
 rules. A completion marker links the merged work by PR number.
 
-- **QT-001:** Monorepo scaffold, BACKLOG.md, README stub, and Blood 0.0.21 Linux CI
+- **QT-001:** Monorepo scaffold, BACKLOG.md, README stub, and Blood 0.0.21 Linux CI (done, #1)
 - **QT-002:** Add docs/DESIGN.md from AgentBoard plan and ADR 0001 (Blood-first UI + Flutter fallback)
 - **QT-003:** Exact arithmetic: BigInt Euclid gcd/lcm and reduced Rational type
 - **QT-004:** Math expression lexer with spans and Unicode normalization
