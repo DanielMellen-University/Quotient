@@ -693,3 +693,81 @@ test "normalize arithmetic within ordered objects without reordering an outer ma
     let .Rel(op, lhs, rhs) = canonicalize(relation)? else { assert false; return }
     assert op == .Lt && expr_eq(std.Box.view(lhs), expected)? && expr_eq(std.Box.view(rhs), exact(1))?
 }
+
+priv fn inverse_display_base(e: Expr) -> Option<Expr> {
+    if e is .Pow(base, exponent) {
+        if std.Box.view(exponent) is .Num(n) {
+            if n == quotient_engine.rational.Rational.from_i64(-1) {
+                return .Some(std.Box.get(base))
+            }
+        }
+    }
+    .None
+}
+
+priv fn display_list(xs: Vec<Expr>) -> Vec<Expr> {
+    let out: Vec<Expr> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(display_shape(x)) }
+    out
+}
+
+priv fn display_product(xs: Vec<Expr>) -> Expr {
+    let top: Vec<Expr> = []
+    let bottom: Vec<Expr> = []
+    let negative = false
+    for x in xs {
+        if inverse_display_base(x) is .Some(base) {
+            bottom.push(display_shape(base))
+        } else if x is .Num(n) {
+            if n.is_negative() { negative = !negative }
+            let magnitude = n.abs()
+            if magnitude != quotient_engine.rational.Rational.one() { top.push(.Num(move magnitude)) }
+        } else {
+            top.push(display_shape(x))
+        }
+    }
+    let numerator = if top.is_empty() { exact(1) } else { assemble_terms(.Product, top) }
+    let positive: Expr = if bottom.is_empty() {
+        numerator.clone()
+    } else {
+        .Div(boxed(numerator.clone()), boxed(assemble_terms(.Product, bottom)))
+    }
+    if negative { .Neg(boxed(move positive)) } else { positive }
+}
+
+priv fn display_shape(e: Expr) -> Expr {
+    if has_scalar_fence(e) { return e.clone() }
+    if inverse_display_base(e) is .Some(base) {
+        return .Div(boxed(exact(1)), boxed(display_shape(base)))
+    }
+    match e {
+        .Mul(xs) => display_product(xs),
+        .Add(xs) => .Add(display_list(xs)),
+        .Pow(a, b) => .Pow(boxed(display_shape(std.Box.view(a))), boxed(display_shape(std.Box.view(b)))),
+        .Neg(x) => .Neg(boxed(display_shape(std.Box.view(x)))),
+        .Call(name, args) => .Call(name.clone(), display_list(args)),
+        _ => e.clone(),
+    }
+}
+
+priv fn checked_text(e: Expr) -> str fails { CanonicalError } {
+    try { to_text(e)? } catch { _ => fail .OutputLimit }
+}
+
+/// Format a normalized copy; quotient and unary-minus syntax are
+/// reconstructed for display only, not fed back to ordering or folding.
+pub fn canonical_text(e: Expr) -> str fails { CanonicalError } {
+    let normal = canonicalize(e)?
+    checked_text(display_shape(normal))?
+}
+
+test "canonical display retains fraction notation while internal division is a product" {
+    let a: Expr = .Var("a")
+    let b: Expr = .Var("b")
+    let c: Expr = .Var("c")
+    let d: Expr = .Div(boxed(a.clone()), boxed(.Mul([c.clone(), b.clone()])))
+    assert canonicalize(d)? is .Mul(_)
+    assert canonical_text(d)? == "a / (b * c)"
+    assert canonical_text(.Div(boxed(exact(0)), boxed(exact(0))))? == "0 / 0"
+    assert canonical_text(.Neg(boxed(b.clone())))? == "-b"
+}
