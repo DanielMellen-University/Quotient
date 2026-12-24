@@ -563,6 +563,23 @@ priv fn normalize_inner(e: Expr) -> Expr fails { CanonicalError } {
         },
         .Pow(a, b) => fold_power(normalize_inner(std.Box.view(a))?, normalize_inner(std.Box.view(b))?)?,
         .Call(name, args) => .Call(name.clone(), normal_list(args)?),
+        .Rel(op, a, b) => .Rel(op, normal_box(a)?, normal_box(b)?),
+        .Deriv(body, variable, times) => .Deriv(normal_box(body)?, variable.clone(), times),
+        .Integral(body, variable, bounds) => .Integral(normal_box(body)?, variable.clone(), normal_bounds(bounds)?),
+        .Limit(body, variable, target, side) => .Limit(normal_box(body)?, variable.clone(), normal_box(target)?, side),
+        .Matrix(rows) => {
+            let out: Vec<Vec<Expr>> = Vec.with_capacity(rows.len())
+            for row in rows { out.push(normal_list(row)?) }
+            .Matrix(move out)
+        },
+        .Piecewise(cases, otherwise) => {
+            let out: Vec<Piece> = Vec.with_capacity(cases.len())
+            for arm in cases {
+                out.push(Piece { value: normal_box(arm.value)?, condition: normal_box(arm.condition)? })
+            }
+            let default_value: Option<Box<Expr>> = if otherwise is .Some(x) { .Some(normal_box(x)?) } else { .None }
+            .Piecewise(move out, move default_value)
+        },
         _ => e.clone(),
     }
 }
@@ -653,4 +670,26 @@ test "bounded exact powers fold but zero undefined and unreduced symbolic expone
     assert expr_eq(canonicalize(wide)?, wide)?
     let .Num(z) = canonicalize(power_for(exact(0), exact(2)))? else { assert false; return }
     assert z.is_zero()
+}
+
+priv fn normal_bounds(bounds: Option<IntegralBounds>) -> Option<IntegralBounds> fails { CanonicalError } {
+    if bounds is .Some(interval) {
+        return .Some(IntegralBounds { lower: normal_box(interval.lower)?, upper: normal_box(interval.upper)? })
+    }
+    .None
+}
+
+test "normalize arithmetic within ordered objects without reordering an outer matrix product" {
+    let x: Expr = .Var("x")
+    let m1: Expr = .Matrix([[.Add([x.clone(), exact(2), exact(3)])]])
+    let m2: Expr = .Matrix([[exact(1)]])
+    let product: Expr = .Mul([m1.clone(), m2.clone()])
+    let .Mul(normal) = canonicalize(product)? else { assert false; return }
+    assert expr_eq(normal[1], m2)?
+    let .Matrix(first) = normal[0] else { assert false; return }
+    let expected: Expr = .Add([exact(5), x.clone()])
+    assert expr_eq(first[0][0], expected)?
+    let relation: Expr = .Rel(.Lt, boxed(.Add([x.clone(), exact(2), exact(3)])), boxed(exact(1)))
+    let .Rel(op, lhs, rhs) = canonicalize(relation)? else { assert false; return }
+    assert op == .Lt && expr_eq(std.Box.view(lhs), expected)? && expr_eq(std.Box.view(rhs), exact(1))?
 }
