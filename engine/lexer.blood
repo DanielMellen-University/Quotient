@@ -1,0 +1,188 @@
+namespace quotient_engine.lexer
+
+@derive(Copy, Eq)
+pub enum TokenKind { Num, Ident, Plus, Minus, Star, Slash, Caret, Bang, Eq, Lt, Le, Gt, Ge, LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Pipe }
+
+pub struct Token {
+    pub kind: TokenKind,
+    pub text: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+@derive(Copy, Eq)
+pub enum LexErrorKind { InvalidCharacter, MalformedNumber, InputTooLong, TooManyTokens }
+
+pub struct LexError {
+    pub kind: LexErrorKind,
+    pub message: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+priv fn digit(byte: u8) -> bool { byte >= 48 && byte <= 57 }
+
+priv fn ascii_space(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }
+
+priv fn starts_ident(byte: u8) -> bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+}
+
+priv fn scan_ident(source: str, at: u64) -> u64 {
+    let end = at + 1
+    while end < source.len() {
+        let byte = source.byte(end)
+        if !starts_ident(byte) && !digit(byte) { break }
+        end += 1
+    }
+    end
+}
+
+priv fn scan_digits(source: str, at: u64) -> u64 {
+    let end = at
+    while end < source.len() && digit(source.byte(end)) { end += 1 }
+    end
+}
+
+priv fn scan_mantissa(source: str, at: u64) -> u64 {
+    let digits_end = scan_digits(source, at)
+    if digits_end < source.len() && source.byte(digits_end) == 46 {
+        let end = scan_digits(source, digits_end + 1)
+        if digits_end > at || end > digits_end + 1 { return end }
+    }
+    digits_end
+}
+
+priv fn scan_exponent(source: str, at: u64) -> u64 {
+    if at >= source.len() { return at }
+    let marker = source.byte(at)
+    if marker != 69 && marker != 101 { return at }
+    let digits_at = at + 1
+    if digits_at < source.len() {
+        let sign = source.byte(digits_at)
+        if sign == 43 || sign == 45 {
+            digits_at += 1
+        } else {
+            let scalar = std.text.decode_char(source, digits_at)
+            if scalar.c == 8722 { digits_at += scalar.len }
+        }
+    }
+    let end = scan_digits(source, digits_at)
+    if end == digits_at { at } else { end }
+}
+
+priv fn ascii_punctuation(byte: u8) -> Option<TokenKind> {
+    match byte {
+        43 => .Some(.Plus),
+        45 => .Some(.Minus),
+        42 => .Some(.Star),
+        47 => .Some(.Slash),
+        94 => .Some(.Caret),
+        33 => .Some(.Bang),
+        61 => .Some(.Eq),
+        60 => .Some(.Lt),
+        62 => .Some(.Gt),
+        40 => .Some(.LParen),
+        41 => .Some(.RParen),
+        91 => .Some(.LBracket),
+        93 => .Some(.RBracket),
+        123 => .Some(.LBrace),
+        125 => .Some(.RBrace),
+        44 => .Some(.Comma),
+        124 => .Some(.Pipe),
+        _ => .None,
+    }
+}
+
+priv fn normalized_glyph(code: std.text.Char) -> Option<(TokenKind, str)> {
+    match code {
+        215 => .Some((.Star, "*")),
+        247 => .Some((.Slash, "/")),
+        8722 => .Some((.Minus, "-")),
+        8804 => .Some((.Le, "<=")),
+        8805 => .Some((.Ge, ">=")),
+        960 => .Some((.Ident, "pi")),
+        8730 => .Some((.Ident, "sqrt")),
+        _ => .None,
+    }
+}
+
+pub const MAX_INPUT_BYTES: u64 = 65536
+pub const MAX_TOKENS: u64 = 16384
+
+priv fn append_token(mut tokens: Vec<Token>, move token: Token) -> Option<LexError> {
+    if tokens.len() >= MAX_TOKENS {
+        return .Some(LexError {
+            kind: .TooManyTokens, message: "Expression exceeds the token limit",
+            start: token.start, end: token.end,
+        })
+    }
+    tokens.push(move token)
+    .None
+}
+
+pub fn lex(source: str) -> Result<Vec<Token>, LexError> {
+    if source.len() > MAX_INPUT_BYTES {
+        let at = source.floor_char_boundary(MAX_INPUT_BYTES)
+        let end = at + std.text.decode_char(source, at).len
+        return .Err(LexError { kind: .InputTooLong, message: "Expression exceeds the input byte limit", start: at, end: end })
+    }
+    let tokens: Vec<Token> = []
+    let at: u64 = 0
+    while at < source.len() {
+        if ascii_space(source.byte(at)) {
+            at += 1
+            continue
+        }
+        if starts_ident(source.byte(at)) {
+            let end = scan_ident(source, at)
+            if append_token(mut tokens, Token { kind: .Ident, text: source[at..end].clone(), start: at, end: end }) is .Some(error) { return .Err(move error) }
+            at = end
+            continue
+        }
+        let byte = source.byte(at)
+        if (byte == 60 || byte == 62) && at + 1 < source.len() && source.byte(at + 1) == 61 {
+            let kind: TokenKind = if byte == 60 { .Le } else { .Ge }
+            let end = at + 2
+            if append_token(mut tokens, Token { kind: kind, text: source[at..end].clone(), start: at, end: end }) is .Some(error) { return .Err(move error) }
+            at = end
+            continue
+        }
+        if ascii_punctuation(source.byte(at)) is .Some(kind) {
+            let end = at + 1
+            if append_token(mut tokens, Token { kind: kind, text: source[at..end].clone(), start: at, end: end }) is .Some(error) { return .Err(move error) }
+            at = end
+            continue
+        }
+        if byte >= 128 {
+            let scalar = std.text.decode_char(source, at)
+            let end = at + scalar.len
+            if std.text.is_whitespace(scalar.c) {
+                at = end
+                continue
+            }
+            if normalized_glyph(scalar.c) is .Some((kind, text)) {
+                if append_token(mut tokens, Token { kind: kind, text: text, start: at, end: end }) is .Some(error) { return .Err(move error) }
+                at = end
+                continue
+            }
+            return .Err(LexError { kind: .InvalidCharacter, message: "Invalid character", start: at, end: end })
+        }
+        let mantissa_end = scan_mantissa(source, at)
+        if mantissa_end == at {
+            return .Err(LexError { kind: .InvalidCharacter, message: "Invalid character", start: at, end: at + 1 })
+        }
+        let end = scan_exponent(source, mantissa_end)
+        if end < source.len() && source.byte(end) == 46 {
+            return .Err(LexError {
+                kind: .MalformedNumber, message: "Unexpected decimal point",
+                start: end, end: end + 1,
+            })
+        }
+        let raw = source[at..end].clone()
+        let text = if raw.contains("−") { raw.replace("−", "-") } else { raw }
+        if append_token(mut tokens, Token { kind: .Num, text: text, start: at, end: end }) is .Some(error) { return .Err(move error) }
+        at = end
+    }
+    .Ok(move tokens)
+}
