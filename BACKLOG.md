@@ -5,7 +5,7 @@ index mirrors the Quotient ticket IDs and titles without duplicating those
 rules. A completion marker links the merged work by PR number.
 
 - **QT-001:** Monorepo scaffold, BACKLOG.md, README stub, and Blood 0.0.21 Linux CI (done, #1)
-- **QT-002:** Add docs/DESIGN.md from AgentBoard plan and ADR 0001 (Blood-first UI + Flutter fallback)
+- **QT-002:** Add docs/DESIGN.md from AgentBoard plan and ADR 0001 (Blood-first UI + Flutter fallback) (done, #2)
 - **QT-003:** Exact arithmetic: BigInt Euclid gcd/lcm and reduced Rational type (done, #4)
 - **QT-004:** Math expression lexer with spans and Unicode normalization (done, #3)
 - **QT-005:** Recursive AST enum with Box helpers, equality, cloning, and formatters (done, #5)
