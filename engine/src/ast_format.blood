@@ -1,0 +1,180 @@
+namespace quotient_engine.ast
+
+@derive(Copy, Eq)
+priv enum RenderStyle { Text, Latex }
+
+pub const MAX_EXPR_OUTPUT_BYTES: u64 = 131_072u64
+
+priv const REL_PREC: u8 = 1u8
+priv const ADD_PREC: u8 = 2u8
+priv const MUL_PREC: u8 = 3u8
+priv const NEG_PREC: u8 = 4u8
+priv const POW_PREC: u8 = 5u8
+priv const ATOM_PREC: u8 = 6u8
+
+priv fn append(mut out: str, part: str) fails { ExprError } {
+    if part.len() > MAX_EXPR_OUTPUT_BYTES - out.len() { fail .OutputLimit }
+    out.push(part)
+}
+
+priv fn precedence(expr: Expr) -> u8 {
+    match expr {
+        .Rel(_, _, _) => REL_PREC,
+        .Add(_) => ADD_PREC,
+        .Mul(_) | .Div(_, _) => MUL_PREC,
+        .Neg(_) => NEG_PREC,
+        .Pow(_, _) => POW_PREC,
+        .Num(number) => if number.denominator() != std.bigint.BigInt.one() {
+            MUL_PREC
+        } else if number.is_negative() { NEG_PREC } else { ATOM_PREC },
+        .Float(number) => if (number.to_bits() >> 63u64) != 0u64 { NEG_PREC } else { ATOM_PREC },
+        _ => ATOM_PREC,
+    }
+}
+
+priv fn render_name(name: str, style: RenderStyle, mut out: str) fails { ExprError } {
+    if style == .Text { append(mut out, name)?; return }
+    if name.len() == 1u64 {
+        let c = name.byte(0u64)
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { append(mut out, name)?; return }
+    }
+    append(mut out, "\\mathrm{")?
+    let at = 0u64
+    while at < name.len() {
+        let scalar = std.text.decode_char(name, at)
+        let finish = at + scalar.len
+        match scalar.c {
+            35 => append(mut out, "\\#")?,
+            36 => append(mut out, "\\$")?,
+            37 => append(mut out, "\\%")?,
+            38 => append(mut out, "\\&")?,
+            92 => append(mut out, "\\backslash{}")?,
+            94 => append(mut out, "\\textasciicircum{}")?,
+            95 => append(mut out, "\\_")?,
+            123 => append(mut out, "\\{")?,
+            125 => append(mut out, "\\}")?,
+            126 => append(mut out, "\\textasciitilde{}")?,
+            _ => append(mut out, name[at..finish].clone())?,
+        }
+        at = finish
+    }
+    append(mut out, "}")?
+}
+
+priv fn render_num(n: quotient_engine.rational.Rational, style: RenderStyle, mut out: str) fails { ExprError } {
+    let denominator = n.denominator()
+    if style == .Text || denominator == std.bigint.BigInt.one() {
+        append(mut out, n.to_str())?
+        return
+    }
+    if n.is_negative() { append(mut out, "-")? }
+    append(mut out, "\\frac{")?
+    append(mut out, n.numerator().abs().to_str())?
+    append(mut out, "}{")?
+    append(mut out, denominator.to_str())?
+    append(mut out, "}")?
+}
+
+priv fn render_float(n: f64, style: RenderStyle, mut out: str) fails { ExprError } {
+    let bits = n.to_bits()
+    let magnitude = bits & 0x7fff_ffff_ffff_ffffu64
+    if magnitude > 0x7ff0_0000_0000_0000u64 {
+        append(mut out, if style == .Latex { "\\mathrm{NaN}" } else { "NaN" })?
+    } else if magnitude == 0x7ff0_0000_0000_0000u64 {
+        if bits != magnitude { append(mut out, "-")? }
+        append(mut out, if style == .Latex { "\\infty" } else { "inf" })?
+    } else {
+        append(mut out, std.text.show(n))?
+    }
+}
+
+priv fn render_const(c: MathConst, style: RenderStyle, mut out: str) fails { ExprError } {
+    let name = match c {
+        .Pi => if style == .Latex { "\\pi" } else { "pi" },
+        .E => "e",
+        .I => "i",
+        .Inf => if style == .Latex { "\\infty" } else { "inf" },
+    }
+    append(mut out, name)?
+}
+
+priv fn render_box(child: Box<Expr>, minimum: u8, style: RenderStyle, mut out: str) fails { ExprError } {
+    render(std.Box.view(child), minimum, style, mut out)?
+}
+
+priv fn render_list(children: Vec<Expr>, minimum: u8, separator: str, style: RenderStyle, mut out: str) fails { ExprError } {
+    for index in 0u64..children.len() {
+        if index > 0u64 { append(mut out, separator)? }
+        render(children[index], minimum, style, mut out)?
+    }
+}
+
+priv fn render_fraction(n: Box<Expr>, d: Box<Expr>, style: RenderStyle, mut out: str) fails { ExprError } {
+    if style == .Latex {
+        append(mut out, "\\frac{")?
+        render_box(n, 0u8, style, mut out)?
+        append(mut out, "}{")?
+        render_box(d, 0u8, style, mut out)?
+        append(mut out, "}")?
+    } else {
+        render_box(n, MUL_PREC, style, mut out)?
+        append(mut out, " / ")?
+        render_box(d, MUL_PREC + 1u8, style, mut out)?
+    }
+}
+
+priv fn render_power(base: Box<Expr>, exponent: Box<Expr>, style: RenderStyle, mut out: str) fails { ExprError } {
+    render_box(base, POW_PREC + 1u8, style, mut out)?
+    if style == .Latex {
+        append(mut out, "^{")?
+        render_box(exponent, 0u8, style, mut out)?
+        append(mut out, "}")?
+    } else {
+        append(mut out, "^")?
+        render_box(exponent, POW_PREC, style, mut out)?
+    }
+}
+
+priv fn render(expr: Expr, minimum: u8, style: RenderStyle, mut out: str) fails { ExprError } {
+    let grouped = precedence(expr) < minimum
+    if grouped { append(mut out, if style == .Latex { "\\left(" } else { "(" })? }
+    match expr {
+        .Num(n) => render_num(n, style, mut out)?,
+        .Float(n) => render_float(n, style, mut out)?,
+        .Var(name) => render_name(name, style, mut out)?,
+        .Const(c) => render_const(c, style, mut out)?,
+        .Add(children) => {
+            if children.is_empty() { append(mut out, "0")? }
+            else { render_list(children, ADD_PREC, " + ", style, mut out)? }
+        },
+        .Mul(children) => {
+            if children.is_empty() { append(mut out, "1")? }
+            else {
+                let separator = if style == .Latex { " \\cdot " } else { " * " }
+                render_list(children, MUL_PREC + 1u8, separator, style, mut out)?
+            }
+        },
+        .Div(n, d) => render_fraction(n, d, style, mut out)?,
+        .Pow(base, exponent) => render_power(base, exponent, style, mut out)?,
+        .Neg(child) => {
+            append(mut out, "-")?
+            render_box(child, NEG_PREC + 1u8, style, mut out)?
+        },
+        _ => fail .PendingFormat,
+    }
+    if grouped { append(mut out, if style == .Latex { "\\right)" } else { ")" })? }
+}
+
+pub fn to_text(expr: Expr) -> str fails { ExprError } {
+    validate(expr)?
+    let out: str = ""
+    render(expr, 0u8, .Text, mut out)?
+    out
+}
+
+pub fn to_latex(expr: Expr) -> str fails { ExprError } {
+    validate(expr)?
+    let out: str = ""
+    render(expr, 0u8, .Latex, mut out)?
+    out
+}
