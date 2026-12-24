@@ -454,3 +454,48 @@ test "fences detect approximate and matrix operands without evaluating calls" {
     assert !has_scalar_fence(complex)
     assert has_scalar_fence(infinity)
 }
+
+@derive(Copy, Eq)
+priv enum Commute { Sum, Product }
+
+priv fn assemble_terms(kind: Commute, xs: Vec<Expr>) -> Expr {
+    if xs.len() == 1u64 { return xs[0u64].clone() }
+    if kind == .Sum { .Add(xs.clone()) } else { .Mul(xs.clone()) }
+}
+
+priv fn fold_constants(kind: Commute, xs: Vec<Expr>) -> Expr fails { CanonicalError } {
+    let sorted = sort_terms(xs)?
+    let identity = quotient_engine.rational.Rational.from_i64(if kind == .Sum { 0 } else { 1 })
+    let total = identity.clone()
+    let other: Vec<Expr> = []
+    for item in sorted {
+        if item is .Num(n) {
+            total = try {
+                if kind == .Sum { total.add(n)? } else { total.mul(n)? }
+            } catch { _ => fail .NumericLimit }
+            if number_bits(total).is_none() { fail .NumericLimit }
+        } else {
+            other.push(item.clone())
+        }
+    }
+    if other.is_empty() { return .Num(move total) }
+    if total == identity { return assemble_terms(kind, other) }
+    // In particular, do not discard nonconstant factors from 0 * f(x):
+    // they may be undefined for some x.
+    let combined: Vec<Expr> = Vec.with_capacity(other.len() + 1u64)
+    combined.push(.Num(move total))
+    for node in other { combined.push(node.clone()) }
+    assemble_terms(kind, combined)
+}
+
+test "exact fold preserves rational fractions and zero times an unknown factor" {
+    let two_thirds = quotient_engine.rational.Rational.from_i64(2).div(quotient_engine.rational.Rational.from_i64(3))?
+    let one_sixth = quotient_engine.rational.Rational.one().div(quotient_engine.rational.Rational.from_i64(6))?
+    let addends: Vec<Expr> = [.Num(move two_thirds), .Num(move one_sixth)]
+    let .Num(total) = fold_constants(.Sum, addends)? else { assert false; return }
+    assert total.to_str() == "5/6"
+    let x: Expr = .Var("x")
+    let factors: Vec<Expr> = [x.clone(), exact(0), exact(7)]
+    let .Mul(product) = fold_constants(.Product, factors)? else { assert false; return }
+    assert product.len() == 2u64 && expr_eq(product[0], exact(0))? && expr_eq(product[1], x)?
+}
