@@ -59,12 +59,14 @@ and `error` is an object:
   "ok": false,
   "result": null,
   "steps": [],
-  "error": { "code": "INVALID_JSON", "message": "...", "start": 0, "end": 0 }
+  "error": { "code": "INVALID_JSON", "kind": "", "message": "...", "start": 0, "end": 0 }
 }
 ```
 
 `start` and `end` are UTF-8 byte offsets into the math input for
-`PARSE_ERROR`, and `0` for every other code. Error codes:
+`PARSE_ERROR`, and `0` for every other code. `kind` names the parser error
+kind for `PARSE_ERROR` (for example `UnexpectedToken` or
+`UnclosedDelimiter`) and is empty for every other code. Error codes:
 
 | Code | Meaning |
 | --- | --- |
