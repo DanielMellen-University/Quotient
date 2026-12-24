@@ -2,7 +2,7 @@ namespace quotient_engine.parser
 
 
 @derive(Copy, Eq)
-pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit, DepthLimit, UnclosedDelimiter }
+pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit, DepthLimit, UnclosedDelimiter, ExpectedRelation }
 
 /// Original UTF-8 byte offsets, with an exclusive end.
 pub struct ParseError {
@@ -10,6 +10,17 @@ pub struct ParseError {
     pub message: str,
     pub start: u64,
     pub end: u64,
+}
+
+/// One unevaluated statement and the conjunctive restrictions attached to it.
+pub struct Statement {
+    pub expression: quotient_engine.ast.Expr,
+    pub restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+/// A nonempty ordered list of statements. Commas inside calls or matrices do not split it.
+pub struct Parsed {
+    pub statements: Vec<Statement>,
 }
 
 priv fn at_token(kind: ParseErrorKind, message: str, token: quotient_engine.lexer.Token) -> ParseError {
@@ -117,12 +128,19 @@ priv fn check_height(height: u64, cursor: Cursor, operator: u64) fails { ParseEr
 }
 
 priv fn unclosed(cursor: Cursor, opener: u64) -> ParseError {
-    at_token(.UnclosedDelimiter, "Unclosed parenthesis", cursor.tokens[opener])
+    let message = match cursor.tokens[opener].kind {
+        .LBrace => "Unclosed domain restriction",
+        _ => "Unclosed parenthesis",
+    }
+    at_token(.UnclosedDelimiter, message, cursor.tokens[opener])
 }
 
 priv fn expect_close(mut cursor: Cursor, close: quotient_engine.lexer.TokenKind, opener: u64) fails { ParseError } {
     if peek(cursor) is .Some(kind) {
-        if kind != close { fail cursor_error(cursor, .UnexpectedToken, "Expected closing parenthesis") }
+        if kind != close {
+            let message = if close == .RBrace { "Expected closing brace" } else { "Expected closing parenthesis" }
+            fail cursor_error(cursor, .UnexpectedToken, message)
+        }
         cursor.at += 1u64
     } else { fail unclosed(cursor, opener) }
 }
@@ -277,17 +295,53 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
     move left
 }
 
-priv fn parse_tokens(move tokens: Vec<quotient_engine.lexer.Token>, source_end: u64) -> quotient_engine.ast.Expr fails { ParseError } {
-    let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source_end }
+priv fn domain_operand(mut cursor: Cursor, opener: u64) -> Node fails { ParseError } {
+    try {
+        parse_bp(mut cursor, 6u64, 1u64)?
+    } catch {
+        error => {
+            if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+            fail move error
+        },
+    }
+}
+
+priv fn domain(mut cursor: Cursor) -> Vec<quotient_engine.ast.Expr> fails { ParseError } {
+    let opener = cursor.at
+    cursor.at += 1u64
+    let left = domain_operand(mut cursor, opener)?
+    if peek(cursor) is .Some(kind) {
+        if relation_op(kind) is .Some(_) {
+            let at = cursor.at
+            cursor.at += 1u64
+            let right = domain_operand(mut cursor, opener)?
+            let bound = assemble(kind, move left, move right, cursor, at)?
+            expect_close(mut cursor, .RBrace, opener)?
+            return [move bound.expr]
+        }
+        fail cursor_error(cursor, .ExpectedRelation, "Expected a comparison in the restriction")
+    }
+    fail unclosed(cursor, opener)
+}
+
+priv fn statement(mut cursor: Cursor) -> Statement fails { ParseError } {
     let expression = parse_bp(mut cursor, 0u64, 1u64)?
+    let restrictions: Vec<quotient_engine.ast.Expr> =
+        if peek(cursor) is .Some(.LBrace) { domain(mut cursor)? } else { [] }
+    Statement { expression: move expression.expr, restrictions: move restrictions }
+}
+
+priv fn parse_tokens(move tokens: Vec<quotient_engine.lexer.Token>, source_end: u64) -> Parsed fails { ParseError } {
+    let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source_end }
+    let entry = statement(mut cursor)?
     if peek(cursor) is .Some(_) {
         fail cursor_error(cursor, .UnexpectedToken, "Unexpected token after expression")
     }
-    move expression.expr
+    Parsed { statements: [move entry] }
 }
 
 /// Parse symbolic input without evaluating it or invoking any function.
-pub fn parse(source: str) -> Result<quotient_engine.ast.Expr, ParseError> {
+pub fn parse(source: str) -> Result<Parsed, ParseError> {
     match quotient_engine.lexer.lex(source) {
         .Err(error) => .Err(ParseError {
             kind: .Lexical, message: error.message.clone(), start: error.start, end: error.end,
