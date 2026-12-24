@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import re
 import sys
+from urllib.parse import unquote, urlsplit
 
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +14,11 @@ MAX_BYTES = 128 * 1024
 MAX_LINE = 4096
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)")
+
+INLINE_LINK = re.compile(r"(?<!\\)\[[^\[\]\n]+\]\([ \t]*")
+TARGET = r'(?:<([^<>]+)>|([^\s()<>]+))'
+OPTIONAL_TITLE = r"""(?:[ \t]+(?:"[^"]*"|'[^']*'))?"""
+INLINE_END = re.compile(TARGET + OPTIONAL_TITLE + r"[ \t]*\)")
 
 
 class DesignError(ValueError):
@@ -79,6 +85,69 @@ def check_headings(lines, relative, title):
             raise DesignError(f"{relative}: expected H2 sections 1 through 11 in order; got {detail}")
 
 
+def without_inline_code(line):
+    """Mask paired backtick runs without searching the same suffix repeatedly."""
+    runs = list(re.finditer(r"\x60+", line))
+    future = {}
+    matches = {}
+    for index in range(len(runs) - 1, -1, -1):
+        length = len(runs[index][0])
+        if length in future:
+            matches[index] = future[length]
+        future[length] = index
+    index = end = 0
+    parts = []
+    while index < len(runs):
+        if index not in matches:
+            index += 1
+            continue
+        close = matches[index]
+        start = runs[index].start()
+        parts.append(line[end:start])
+        end = runs[close].end()
+        parts.append(" " * (end - start))
+        index = close + 1
+    parts.append(line[end:])
+    return "".join(parts)
+
+
+def check_destination(root, relative, number, destination):
+    location = f"{relative}:{number}"
+    if any(ord(char) < 32 or ord(char) == 127 for char in destination) or "\\" in destination:
+        raise DesignError(f"{location}: malformed link destination {destination!r}")
+    try:
+        parsed = urlsplit(destination)
+        if parsed.scheme:
+            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or parsed.username is not None or parsed.password is not None
+                    or any(char.isspace() for char in destination)):
+                raise ValueError("expected an HTTP(S) URL without credentials")
+            _ = parsed.port
+            return
+        if parsed.netloc or parsed.path.startswith("/"):
+            raise ValueError("expected a repository-relative link")
+        path = unquote(parsed.path, errors="strict")
+        if path.startswith("/") or "\\" in path or any(ord(char) < 32 or ord(char) == 127 for char in path):
+            raise ValueError("expected a repository-relative path without control characters")
+    except (ValueError, UnicodeError) as error:
+        raise DesignError(f"{location}: malformed link {destination!r}: {error}") from error
+    target = (root / relative.parent / path).resolve() if path else (root / relative).resolve()
+    if not target.is_relative_to(root):
+        raise DesignError(f"{location}: link leaves the repository: {destination!r}")
+    if not target.exists():
+        raise DesignError(f"{location}: missing link target {destination!r}")
+
+
+def check_links(root, relative, lines):
+    for number, line in lines:
+        cleaned = without_inline_code(line)
+        for link in INLINE_LINK.finditer(cleaned):
+            tail = INLINE_END.match(cleaned, link.end())
+            if not tail:
+                raise DesignError(f"{relative}:{number}: malformed inline Markdown link")
+            check_destination(root, relative, number, tail[1] or tail[2])
+
+
 def check(root):
     for relative, title in (
         (DESIGN, "Quotient Design Plan"),
@@ -86,6 +155,7 @@ def check(root):
     ):
         lines = list(prose_lines(read_document(root, relative), relative))
         check_headings(lines, relative, title)
+        check_links(root, relative, lines)
 
 
 def main():
@@ -97,7 +167,7 @@ def main():
     except (OSError, ValueError) as error:
         print(f"Design check: {error}", file=sys.stderr)
         return 1
-    print("Design check: required documents and headings are valid")
+    print("Design check: required headings and inline links are valid")
     return 0
 
 
