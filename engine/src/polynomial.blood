@@ -1,9 +1,11 @@
 namespace quotient_engine.polynomial
 
 @derive(Copy, Eq)
-pub enum PolyError { DegreeLimit }
+pub enum PolyError { DegreeLimit, CoefficientLimit }
 
 pub const POLY_MAX_DEGREE: u64 = 64u64
+pub const POLY_MAX_COEFFICIENT_BITS: u64 = 2048u64
+priv const POLY_MAX_TOTAL_BITS: u64 = 32768u64
 
 /// Dense exact coefficients in ascending degree order. Zero has no slots.
 pub struct Poly {
@@ -19,6 +21,7 @@ priv fn trim_zero_tail(mut values: Vec<quotient_engine.rational.Rational>) {
 pub fn Poly.new(move values: Vec<quotient_engine.rational.Rational>) -> Poly fails { PolyError } {
     if values.len() > POLY_MAX_DEGREE + 1u64 { fail .DegreeLimit }
     trim_zero_tail(mut values)
+    check_coefficient_budget(values)?
     Poly { coefficients: move values }
 }
 
@@ -43,7 +46,42 @@ test "polynomial constructor rejects oversized raw coefficient containers" {
     let too_wide = try {
         let _ = Poly.new(move slots)?
         false
-    } catch { PolyError.DegreeLimit => true }
+    } catch { PolyError.DegreeLimit => true, _ => false }
     assert too_wide
+}
+
+
+priv fn checked_coefficient(value: quotient_engine.rational.Rational) -> u64 fails { PolyError } {
+    let numerator = value.numerator().bit_len()
+    let denominator = value.denominator().bit_len()
+    if numerator > POLY_MAX_COEFFICIENT_BITS || denominator > POLY_MAX_COEFFICIENT_BITS { fail .CoefficientLimit }
+    numerator + denominator
+}
+
+priv fn check_coefficient_budget(values: Vec<quotient_engine.rational.Rational>) fails { PolyError } {
+    let remaining = POLY_MAX_TOTAL_BITS
+    for value in values {
+        let bits = checked_coefficient(value)?
+        if bits > remaining { fail .CoefficientLimit }
+        remaining -= bits
+    }
+}
+
+test "polynomial coefficient budget rejects one large rational and too many valid large coefficients" {
+    let huge = quotient_engine.rational.Rational.new(std.bigint.BigInt.one().shl(POLY_MAX_COEFFICIENT_BITS), std.bigint.BigInt.one())?
+    let oversize = try {
+        let _ = Poly.new([huge])?
+        false
+    } catch { PolyError.CoefficientLimit => true, _ => false }
+    assert oversize
+    let boundary = quotient_engine.rational.Rational.new(std.bigint.BigInt.one().shl(POLY_MAX_COEFFICIENT_BITS - 1u64), std.bigint.BigInt.one())?
+    assert !Poly.new([boundary.clone()])?.is_zero()
+    let many: Vec<quotient_engine.rational.Rational> = []
+    for _ in 0u64..17u64 { many.push(boundary.clone()) }
+    let aggregate = try {
+        let _ = Poly.new(move many)?
+        false
+    } catch { PolyError.CoefficientLimit => true, _ => false }
+    assert aggregate
 }
 
