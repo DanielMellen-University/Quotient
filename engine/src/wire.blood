@@ -53,7 +53,9 @@ pub fn handle_request(request: [u8]) -> str {
         .Ok(env) => env,
         .Err(error) => return failure(error),
     }
-    let response = if envelope.op == "version" {
+    let response = if envelope.op == "parse" {
+        parse_operation(envelope.input)
+    } else if envelope.op == "version" {
         if envelope.input.len() != 0u64 {
             failure(quotient_engine.json.request_error(
                 "INVALID_REQUEST", "The version operation takes an empty input"))
@@ -68,4 +70,48 @@ pub fn handle_request(request: [u8]) -> str {
             "OUTPUT_LIMIT", "Response exceeds the 262144 byte limit"))
     }
     response
+}
+
+priv fn render_statements(parsed: quotient_engine.parser.Parsed, style: quotient_engine.api.FormatStyle) -> Result<str, quotient_engine.json.RequestError> {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < parsed.statements.len() {
+        if at > 0u64 { out.push_str("; ") }
+        match quotient_engine.api.format(parsed.statements[at].expression, style) {
+            .Ok(rendered) => out.push_str(rendered),
+            .Err(_) => return .Err(quotient_engine.json.request_error(
+                "FORMAT_ERROR", "Expression could not be rendered within limits")),
+        }
+        at += 1u64
+    }
+    .Ok(std.bytes.Bytes.into_str(move out) ?? "")
+}
+
+priv fn parse_operation(input: str) -> str {
+    let parsed = match quotient_engine.api.parse(input) {
+        .Ok(doc) => doc,
+        .Err(error) => return failure(quotient_engine.json.RequestError {
+            code: "PARSE_ERROR",
+            message: error.message.clone(),
+            start: error.start,
+            end: error.end,
+        }),
+    }
+    let text = match render_statements(parsed, .Text) {
+        .Ok(rendered) => rendered,
+        .Err(error) => return failure(error),
+    }
+    let latex = match render_statements(parsed, .Latex) {
+        .Ok(rendered) => rendered,
+        .Err(error) => return failure(error),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"statements\":")
+    out.push_u64(parsed.statements.len())
+    out.push_str(",\"text\":")
+    quotient_engine.json.write_string(mut out, text)
+    out.push_str(",\"latex\":")
+    quotient_engine.json.write_string(mut out, latex)
+    out.push_byte(125)
+    success(std.bytes.Bytes.into_str(move out) ?? "{}")
 }
