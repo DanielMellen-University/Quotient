@@ -18,6 +18,9 @@ case "$version" in
   *) printf 'Expected Blood 0.0.21, got %s\n' "$version" >&2; exit 1 ;;
 esac
 
+cd -- "$root"
+blood check
+
 cd -- "$root/engine"
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
