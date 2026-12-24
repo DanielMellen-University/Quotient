@@ -1,0 +1,33 @@
+namespace quotient_engine.abi
+
+/// Host buffer allocation, provided by the Blood runtime. On
+/// wasm32-unknown-unknown these resolve to the module's own `blood_alloc`
+/// export and the C `memcpy`, so the module keeps zero host imports. The
+/// response buffer allocated here is therefore freed by the host with the
+/// same `blood_free` export it uses for its request buffer.
+extern service HostAlloc {
+    fn alloc(n: u32, align: u32) -> u32 = "blood_alloc";
+    fn copy(dst: u32, src: [u8]) -> u32 = "memcpy";
+}
+
+/// JSON protocol version for hosts that cannot call the typed API.
+@export("quotient_version")
+pub fn quotient_version() -> u32 {
+    quotient_engine.api.protocol_version()
+}
+
+/// Run one JSON request (docs/ENGINE_API.md) and return the response
+/// location packed as `(response_ptr << 32) | response_len`, or 0 when the
+/// response buffer could not be allocated. The slice parameter is the
+/// wasm32 `(ptr, len)` pair; the host owns both buffers and frees each with
+/// `blood_free(ptr, len)`. Malformed JSON returns an error envelope and
+/// never traps.
+@export("quotient_call")
+pub fn quotient_call(request: [u8]) -> u64 needs { HostAlloc } {
+    let response = quotient_engine.wire.handle_request(request)
+    let length = response.len().to_u32()
+    let ptr = HostAlloc.alloc(length, 1)
+    if ptr == 0 { return 0 }
+    let _ = HostAlloc.copy(ptr, response)
+    (ptr.to_u64() << 32u64) | length.to_u64()
+}

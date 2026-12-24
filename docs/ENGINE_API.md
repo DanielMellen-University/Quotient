@@ -145,6 +145,12 @@ Ownership rules:
   allocated buffer, is host misuse and may trap. Every well-formed buffer
   containing malformed JSON returns an error envelope instead.
 
+The packed return value is a wasm32 shape. The native Linux cdylib also
+exports `quotient_version`, but native hosts should use the typed Blood API
+rather than `quotient_call`; a small C shim (`engine/blood_alloc_shim.c`)
+provides the allocation names the native link needs, because the Blood
+runtime only exports them on wasm32.
+
 The gzipped module must stay at or below 120,000 bytes. The Node check in
 `scripts/check-engine-api-wasm.mjs` measures the actual gzip size and
 exercises the allocation, call, and free cycle end to end. CI runs it through
