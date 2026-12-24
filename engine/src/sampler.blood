@@ -55,6 +55,60 @@ priv fn ordinate(expr: quotient_engine.ast.Expr, x: f64, mut variables: Map<str,
     }
 }
 
+priv struct Work {
+    variables: Map<str, f64>,
+    active: Vec<Point>,
+    segments: Vec<Vec<Point>>,
+    point_count: u64,
+    evaluation_count: u64,
+    point_limit_reached: bool,
+    evaluation_limit_reached: bool,
+}
+
+priv fn Work.new() -> Work {
+    Work {
+        variables: Map.new<str, f64>(), active: [], segments: [],
+        point_count: 0u64, evaluation_count: 0u64,
+        point_limit_reached: false, evaluation_limit_reached: false,
+    }
+}
+
+priv fn probe(expr: quotient_engine.ast.Expr, x: f64, options: Options, mut work: Work) -> Option<Point> fails { SampleError } {
+    if work.evaluation_count == options.max_evaluations {
+        work.evaluation_limit_reached = true
+        return .None
+    }
+    work.evaluation_count += 1u64
+    let y = ordinate(expr, x, mut work.variables, options.mode)?
+    .Some(Point { x: x, y: y })
+}
+
+priv fn gap(mut work: Work) {
+    if !work.active.is_empty() { work.segments.push(std.mem.take(mut work.active)) }
+}
+
+priv fn observe(point: Point, options: Options, mut work: Work) {
+    if !point.y.is_finite() {
+        gap(mut work)
+    } else if work.point_count == options.max_points {
+        work.point_limit_reached = true
+    } else {
+        work.active.push(point)
+        work.point_count += 1u64
+    }
+}
+
+priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, options: Options, mut work: Work) fails { SampleError } {
+    let x = left.x + (right.x - left.x) * 0.5
+    if x > left.x && x < right.x {
+        let .Some(mid) = probe(expr, x, options, mut work)? else { return }
+        if !mid.y.is_finite() || (!left.y.is_finite() && !right.y.is_finite()) {
+            observe(mid, options, mut work)
+        }
+    }
+    observe(right, options, mut work)
+}
+
 /// Sample the explicit scalar function of x over a finite viewport.
 pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails { SampleError } {
     if !valid_axis(options.x_min, options.x_max) || !valid_axis(options.y_min, options.y_max) {
@@ -68,13 +122,8 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
     let x_min = options.x_min
     let x_max = options.x_max
     let span = x_max - x_min
-    let variables = Map.new<str, f64>()
-    let evaluation_count = 0u64
-    let evaluation_limit_reached = false
-    let point_count = 0u64
-    let point_limit_reached = false
-    let line: Vec<Point> = []
-    let segments: Vec<Vec<Point>> = []
+    let work = Work.new()
+    let base: Vec<Point> = []
     let previous = std.f64.NEG_INFINITY
     let at = 0u64
     while at <= options.base_intervals {
@@ -83,29 +132,22 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
             else { (x_min + span * (at.to_f64() / options.base_intervals.to_f64())).min(x_max) }
         // A finite viewport can be narrower than the number of grid divisions.
         if x > previous {
-            if evaluation_count == options.max_evaluations {
-                evaluation_limit_reached = true
-                break
-            }
-            evaluation_count += 1u64
-            let y = ordinate(expr, x, mut variables, options.mode)?
-            if y.is_finite() {
-                if point_count == options.max_points {
-                    point_limit_reached = true
-                    break
-                }
-                line.push(Point { x: x, y: y })
-                point_count += 1u64
-            } else if !line.is_empty() {
-                segments.push(std.mem.take(mut line))
-            }
+            let .Some(point) = probe(expr, x, options, mut work)? else { break }
+            base.push(point)
             previous = x
         }
         at += 1u64
     }
-    if !line.is_empty() { segments.push(move line) }
+    if base.get_view(0u64) is .Some(first) { observe(first, options, mut work) }
+    let right = 1u64
+    while right < base.len() && !work.point_limit_reached && !work.evaluation_limit_reached {
+        interval(expr, base[right - 1u64], base[right], options, mut work)?
+        right += 1u64
+    }
+    gap(mut work)
     Curve {
-        segments: move segments, point_count: point_count, point_limit_reached: point_limit_reached,
-        evaluation_count: evaluation_count, evaluation_limit_reached: evaluation_limit_reached,
+        segments: move work.segments, point_count: work.point_count,
+        point_limit_reached: work.point_limit_reached, evaluation_count: work.evaluation_count,
+        evaluation_limit_reached: work.evaluation_limit_reached,
     }
 }
