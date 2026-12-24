@@ -140,13 +140,49 @@ priv fn group(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { Parse
     move expression
 }
 
+priv fn call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseError } {
+    let opener = cursor.at
+    cursor.at += 1u64
+    let args: Vec<quotient_engine.ast.Expr> = []
+    let max_child: u64 = 0u64
+    if !(peek(cursor) is .Some(.RParen)) {
+        loop {
+            let arg = try {
+                parse_bp(mut cursor, 0u64, depth + 1u64)?
+            } catch {
+                error => {
+                    if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+                    fail move error
+                },
+            }
+            if arg.height > max_child { max_child = arg.height }
+            args.push(move arg.expr)
+            if !(peek(cursor) is .Some(.Comma)) { break }
+            cursor.at += 1u64
+        }
+    }
+    expect_close(mut cursor, .RParen, opener)?
+    let height = max_child + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Call(cursor.tokens[token].text.clone(), move args), height: height }
+}
+
+priv fn name_or_call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseError } {
+    let name = symbol(cursor.tokens[token].text)
+    if name is .Var(_) && peek(cursor) is .Some(.LParen) &&
+        cursor.tokens[token].end == cursor.tokens[cursor.at].start {
+        return call(mut cursor, token, depth)?
+    }
+    leaf(move name)
+}
+
 priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     if cursor.at == cursor.tokens.len() { fail at_end(cursor.source_end) }
     let at = cursor.at
     cursor.at += 1u64
     match cursor.tokens[at].kind {
         .Num => leaf(number(cursor.tokens[at])?),
-        .Ident => leaf(symbol(cursor.tokens[at].text)),
+        .Ident => name_or_call(mut cursor, at, depth)?,
         .Minus => {
             let child = parse_bp(mut cursor, 30u64, depth + 1u64)?
             let height = child.height + 1u64
