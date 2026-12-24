@@ -13,10 +13,30 @@ pub struct Curve {
 @derive(Copy, Eq)
 pub enum SampleError {
     InvalidViewport,
+    InvalidOptions,
     Evaluation(quotient_engine.numeric.EvalError),
 }
 
-pub const BASE_INTERVALS: u64 = 48u64
+pub const MAX_BASE_INTERVALS: u64 = 512u64
+
+@derive(Copy)
+pub struct Options {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    pub base_intervals: u64,
+    pub mode: quotient_engine.numeric.AngleMode,
+}
+
+pub fn Options.new(x_min: f64, x_max: f64) -> Options {
+    Options { x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0, base_intervals: 48u64, mode: .Rad }
+}
+
+priv fn valid_axis(lo: f64, hi: f64) -> bool {
+    let span = hi - lo
+    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
+}
 
 priv fn ordinate(expr: quotient_engine.ast.Expr, x: f64, mut variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { SampleError } {
     variables.insert("x", x)
@@ -28,23 +48,28 @@ priv fn ordinate(expr: quotient_engine.ast.Expr, x: f64, mut variables: Map<str,
 }
 
 /// Sample the explicit scalar function of x over a finite viewport.
-pub fn sample(expr: quotient_engine.ast.Expr, x_min: f64, x_max: f64, mode: quotient_engine.numeric.AngleMode) -> Curve fails { SampleError } {
-    let span = x_max - x_min
-    if !x_min.is_finite() || !x_max.is_finite() || !span.is_finite() || span <= 0.0 {
+pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails { SampleError } {
+    if !valid_axis(options.x_min, options.x_max) || !valid_axis(options.y_min, options.y_max) {
         fail .InvalidViewport
     }
+    if options.base_intervals == 0u64 || options.base_intervals > MAX_BASE_INTERVALS {
+        fail .InvalidOptions
+    }
+    let x_min = options.x_min
+    let x_max = options.x_max
+    let span = x_max - x_min
     let variables = Map.new<str, f64>()
     let line: Vec<Point> = []
     let segments: Vec<Vec<Point>> = []
     let previous = std.f64.NEG_INFINITY
     let at = 0u64
-    while at <= BASE_INTERVALS {
+    while at <= options.base_intervals {
         let x = if at == 0u64 { x_min }
-            else if at == BASE_INTERVALS { x_max }
-            else { (x_min + span * (at.to_f64() / BASE_INTERVALS.to_f64())).min(x_max) }
+            else if at == options.base_intervals { x_max }
+            else { (x_min + span * (at.to_f64() / options.base_intervals.to_f64())).min(x_max) }
         // A finite viewport can be narrower than the number of grid divisions.
         if x > previous {
-            let y = ordinate(expr, x, mut variables, mode)?
+            let y = ordinate(expr, x, mut variables, options.mode)?
             if y.is_finite() { line.push(Point { x: x, y: y }) }
             else if !line.is_empty() { segments.push(std.mem.take(mut line)) }
             previous = x
