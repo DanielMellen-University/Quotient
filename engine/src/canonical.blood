@@ -413,3 +413,44 @@ test "balanced index merging is deterministic with reverse orders and equal keys
     }
     assert sort_terms([])?.is_empty()
 }
+
+/// Do not apply scalar reassociation when an explicit approximate or
+/// non-scalar operand is visible. Unknown variable types are otherwise
+/// treated as scalar by this symbolic pass.
+priv fn has_scalar_fence(e: Expr) -> bool {
+    match e {
+        .Float(_) | .Matrix(_) | .Rel(_, _, _) | .Piecewise(_, _) => true,
+        .Const(c) => c == .Inf,
+        .Add(xs) | .Mul(xs) | .Call(_, xs) => {
+            for x in xs { if has_scalar_fence(x) { return true } }
+            false
+        },
+        .Div(a, b) | .Pow(a, b) | .Limit(a, _, b, _) => {
+            has_scalar_fence(std.Box.view(a)) || has_scalar_fence(std.Box.view(b))
+        },
+        .Neg(x) | .Deriv(x, _, _) => has_scalar_fence(std.Box.view(x)),
+        .Integral(body, _, bounds) => {
+            if has_scalar_fence(std.Box.view(body)) { return true }
+            if bounds is .Some(interval) {
+                return has_scalar_fence(std.Box.view(interval.lower)) || has_scalar_fence(std.Box.view(interval.upper))
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+test "fences detect approximate and matrix operands without evaluating calls" {
+    let a: Expr = .Var("a")
+    let floating: Expr = .Float(0.5)
+    let matrix: Expr = .Matrix([[exact(1)]])
+    let call: Expr = .Call("f", [a.clone(), floating])
+    assert !has_scalar_fence(a)
+    assert has_scalar_fence(call)
+    let group: Expr = .Mul([matrix, a.clone()])
+    assert has_scalar_fence(group)
+    let complex: Expr = .Const(.I)
+    let infinity: Expr = .Const(.Inf)
+    assert !has_scalar_fence(complex)
+    assert has_scalar_fence(infinity)
+}
