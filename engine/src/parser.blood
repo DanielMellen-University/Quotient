@@ -2,7 +2,7 @@ namespace quotient_engine.parser
 
 
 @derive(Copy, Eq)
-pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit, DepthLimit }
+pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit, DepthLimit, UnclosedDelimiter }
 
 /// Original UTF-8 byte offsets, with an exclusive end.
 pub struct ParseError {
@@ -116,6 +116,30 @@ priv fn check_height(height: u64, cursor: Cursor, operator: u64) fails { ParseEr
     }
 }
 
+priv fn unclosed(cursor: Cursor, opener: u64) -> ParseError {
+    at_token(.UnclosedDelimiter, "Unclosed parenthesis", cursor.tokens[opener])
+}
+
+priv fn expect_close(mut cursor: Cursor, close: quotient_engine.lexer.TokenKind, opener: u64) fails { ParseError } {
+    if peek(cursor) is .Some(kind) {
+        if kind != close { fail cursor_error(cursor, .UnexpectedToken, "Expected closing parenthesis") }
+        cursor.at += 1u64
+    } else { fail unclosed(cursor, opener) }
+}
+
+priv fn group(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    let expression = try {
+        parse_bp(mut cursor, 0u64, depth + 1u64)?
+    } catch {
+        error => {
+            if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+            fail move error
+        },
+    }
+    expect_close(mut cursor, .RParen, opener)?
+    move expression
+}
+
 priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     if cursor.at == cursor.tokens.len() { fail at_end(cursor.source_end) }
     let at = cursor.at
@@ -130,6 +154,7 @@ priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
             Node { expr: .Neg(quotient_engine.ast.boxed(move child.expr)), height: height }
         },
         .Plus => parse_bp(mut cursor, 30u64, depth + 1u64)?,
+        .LParen => group(mut cursor, at, depth)?,
         _ => fail at_token(.UnexpectedToken, "Expected expression", cursor.tokens[at]),
     }
 }
