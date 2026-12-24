@@ -24,6 +24,7 @@ pub enum SampleError {
 pub const MAX_BASE_INTERVALS: u64 = 512u64
 pub const MAX_POINTS: u64 = 8192u64
 pub const MAX_EVALUATIONS: u64 = 16384u64
+priv const MAX_DEPTH: u64 = 8u64
 
 @derive(Copy)
 pub struct Options {
@@ -98,10 +99,21 @@ priv fn observe(point: Point, options: Options, mut work: Work) {
     }
 }
 
-priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, options: Options, mut work: Work) fails { SampleError } {
+priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, depth: u64, options: Options, mut work: Work) fails { SampleError } {
     let x = left.x + (right.x - left.x) * 0.5
     if x > left.x && x < right.x {
         let .Some(mid) = probe(expr, x, options, mut work)? else { return }
+        if left.y.is_finite() && mid.y.is_finite() && right.y.is_finite() {
+            let chord = 0.5 * left.y + 0.5 * right.y
+            let deviation = (mid.y - chord).abs() / (options.y_max - options.y_min)
+            if deviation > 0.002 && depth < MAX_DEPTH {
+                interval(expr, left, mid, depth + 1u64, options, mut work)?
+                if !work.point_limit_reached && !work.evaluation_limit_reached {
+                    interval(expr, mid, right, depth + 1u64, options, mut work)?
+                }
+                return
+            }
+        }
         if !mid.y.is_finite() || (!left.y.is_finite() && !right.y.is_finite()) {
             observe(mid, options, mut work)
         }
@@ -141,7 +153,7 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
     if base.get_view(0u64) is .Some(first) { observe(first, options, mut work) }
     let right = 1u64
     while right < base.len() && !work.point_limit_reached && !work.evaluation_limit_reached {
-        interval(expr, base[right - 1u64], base[right], options, mut work)?
+        interval(expr, base[right - 1u64], base[right], 0u64, options, mut work)?
         right += 1u64
     }
     gap(mut work)
