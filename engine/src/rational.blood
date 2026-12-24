@@ -1,0 +1,244 @@
+namespace quotient_engine.rational
+
+/// Nonnegative Euclidean greatest common divisor. The gcd of two zeros is zero.
+pub fn bigint_gcd(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    let x = a.abs()
+    let y = b.abs()
+    while !y.is_zero() {
+        // The loop condition rules out BigInt's zero-divisor error.
+        let remainder = x.rem(y) ?? std.bigint.BigInt.zero()
+        x = move y
+        y = move remainder
+    }
+    x
+}
+
+priv fn quotient_nonzero(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt
+    requires !b.is_zero()
+{
+    // The precondition discharges BigInt's only division error.
+    a.div(b) ?? std.bigint.BigInt.zero()
+}
+
+/// Nonnegative least common multiple; either zero argument makes the result zero.
+pub fn bigint_lcm(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    if a.is_zero() || b.is_zero() { return std.bigint.BigInt.zero() }
+    let common = bigint_gcd(a, b)
+    quotient_nonzero(a, common).mul(b).abs()
+}
+
+@derive(Copy, Eq)
+pub enum RationalError { ZeroDenominator, DivisionByZero, SizeLimit }
+
+/// Resource limit per exact component, not a machine-integer representation limit.
+pub const MAX_RATIONAL_BITS: u64 = 65_536u64
+
+/// Reduced exact number. The denominator is positive, and zero is always 0/1.
+pub struct Rational {
+    priv num: std.bigint.BigInt,
+    priv den: std.bigint.BigInt,
+}
+
+priv fn rational_zero() -> Rational {
+    Rational { num: std.bigint.BigInt.zero(), den: std.bigint.BigInt.one() }
+}
+
+priv fn check_component_size(num: std.bigint.BigInt, den: std.bigint.BigInt) fails { RationalError } {
+    if num.bit_len() > MAX_RATIONAL_BITS || den.bit_len() > MAX_RATIONAL_BITS { fail .SizeLimit }
+}
+
+/// Canonicalization is also used for bounded intermediate arithmetic below.
+priv fn normalize_nonzero_den(num: std.bigint.BigInt, den: std.bigint.BigInt) -> Rational
+    requires !den.is_zero()
+{
+    if num.is_zero() { return rational_zero() }
+    let common = bigint_gcd(num, den)
+    let n = quotient_nonzero(num, common)
+    let d = quotient_nonzero(den, common)
+    if d.is_neg() {
+        Rational { num: n.neg(), den: d.neg() }
+    } else {
+        Rational { num: move n, den: move d }
+    }
+}
+
+/// Bounds nonzero raw components before taking a potentially expensive gcd.
+pub fn Rational.new(num: std.bigint.BigInt, den: std.bigint.BigInt) -> Rational fails { RationalError } {
+    if den.is_zero() { fail .ZeroDenominator }
+    if num.is_zero() { return rational_zero() }
+    check_component_size(num, den)?
+    normalize_nonzero_den(num, den)
+}
+
+pub fn Rational.numerator(x: Rational) -> std.bigint.BigInt { x.num.clone() }
+pub fn Rational.denominator(x: Rational) -> std.bigint.BigInt { x.den.clone() }
+
+pub fn Rational.from_i64(n: i64) -> Rational {
+    Rational { num: std.bigint.BigInt.from_i64(n), den: std.bigint.BigInt.one() }
+}
+
+pub fn Rational.zero() -> Rational { rational_zero() }
+pub fn Rational.one() -> Rational { Rational.from_i64(1) }
+pub fn Rational.is_zero(x: Rational) -> bool { x.num.is_zero() }
+pub fn Rational.is_negative(x: Rational) -> bool { x.num.is_neg() }
+
+pub fn Rational.neg(x: Rational) -> Rational {
+    Rational { num: x.num.neg(), den: x.den.clone() }
+}
+
+pub fn Rational.abs(x: Rational) -> Rational {
+    Rational { num: x.num.abs(), den: x.den.clone() }
+}
+
+/// Add with the least common denominator before reducing the result.
+pub fn Rational.add(a: Rational, b: Rational) -> Rational fails { RationalError } {
+    if a.is_zero() { return b.clone() }
+    if b.is_zero() { return a.clone() }
+    let common = bigint_gcd(a.den, b.den)
+    let left_scale = quotient_nonzero(b.den, common)
+    let right_scale = quotient_nonzero(a.den, common)
+    let n = a.num.mul(left_scale).add(b.num.mul(right_scale))
+    let d = a.den.mul(left_scale)
+    let r = normalize_nonzero_den(n, d)
+    check_component_size(r.num, r.den)?
+    r
+}
+
+pub fn Rational.sub(a: Rational, b: Rational) -> Rational fails { RationalError } {
+    a.add(b.neg())?
+}
+
+/// Cancel opposite numerator/denominator factors before multiplying.
+pub fn Rational.mul(a: Rational, b: Rational) -> Rational fails { RationalError } {
+    if a.is_zero() || b.is_zero() { return rational_zero() }
+    let left = bigint_gcd(a.num, b.den)
+    let right = bigint_gcd(b.num, a.den)
+    let n = quotient_nonzero(a.num, left).mul(quotient_nonzero(b.num, right))
+    let d = quotient_nonzero(a.den, right).mul(quotient_nonzero(b.den, left))
+    check_component_size(n, d)?
+    Rational { num: move n, den: move d }
+}
+
+priv fn reciprocal(x: Rational) -> Rational fails { RationalError } {
+    if x.is_zero() { fail .DivisionByZero }
+    if x.is_negative() {
+        Rational { num: x.den.neg(), den: x.num.abs() }
+    } else {
+        Rational { num: x.den.clone(), den: x.num.clone() }
+    }
+}
+
+pub fn Rational.div(a: Rational, b: Rational) -> Rational fails { RationalError } {
+    a.mul(reciprocal(b)?)?
+}
+
+impl std.Eq for Rational {
+    fn eq(a: Self, b: Self) -> bool {
+        // Canonical terms give each exact value one representation.
+        a.num == b.num && a.den == b.den
+    }
+}
+
+impl std.Ord for Rational {
+    fn cmp(a: Self, b: Self) -> Ordering {
+        if a.den == b.den { return a.num.cmp(b.num) }
+        if a.is_negative() != b.is_negative() {
+            return if a.is_negative() { .Less } else { .Greater }
+        }
+        let common = bigint_gcd(a.den, b.den)
+        let left = a.num.mul(quotient_nonzero(b.den, common))
+        let right = b.num.mul(quotient_nonzero(a.den, common))
+        left.cmp(right)
+    }
+
+    fn unordered(_x: Self) -> bool { false }
+}
+
+/// Plain exact notation: integers omit /1, other values use numerator/denominator.
+pub fn Rational.to_str(x: Rational) -> str {
+    let s = x.num.to_str()
+    if x.den == std.bigint.BigInt.one() { return s }
+    s.push("/")
+    s.push(x.den.to_str())
+    s
+}
+
+/// Exact signed integer power. Growth beyond the component budget fails distinctly.
+pub fn Rational.pow_i64(x: Rational, exponent: i64) -> Rational fails { RationalError } {
+    if exponent == 0 { return Rational.one() }
+    let b = if exponent < 0 { reciprocal(x)? } else { x.clone() }
+    if b.is_zero() { return rational_zero() }
+    // -(MIN + 1) is representable; the final + 1 is unsigned.
+    let magnitude = if exponent < 0 { (-(exponent + 1i64)).to_u64() + 1u64 } else { exponent.to_u64() }
+    let bits = std.num.max(b.num.bit_len(), b.den.bit_len())
+    if bits <= 1u64 {
+        return if b.is_negative() && (magnitude & 1u64) != 0u64 {
+            Rational.from_i64(-1)
+        } else {
+            Rational.one()
+        }
+    }
+    // An m-bit magnitude has at least 2^(m-1). Reject impossible results before
+    // passing an exponent to BigInt; admissible intermediate growth is at most 2x.
+    if magnitude > (MAX_RATIONAL_BITS - 1u64) / (bits - 1u64) { fail .SizeLimit }
+    let e = magnitude.to_u32()
+    let n = b.num.pow(e)
+    let d = b.den.pow(e)
+    check_component_size(n, d)?
+    Rational { num: move n, den: move d }
+}
+
+/// Divide nonnegative integers, rounding a remainder exactly halfway toward even.
+priv fn rounded_significand(n: std.bigint.BigInt, d: std.bigint.BigInt) -> u64
+    requires !d.is_zero()
+{
+    let (q, r) = n.div_rem(d) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+    // Only called with a scale that keeps the quotient at or below 53 bits.
+    let whole = q.to_u64_wrapping()
+    let relation = r.shl(1).cmp(d)
+    if (relation is .Greater) || ((relation is .Equal) && (whole & 1u64) != 0u64) {
+        whole + 1u64
+    } else {
+        whole
+    }
+}
+
+/// Round a rational to IEEE-754 binary64 without separately converting its parts.
+pub fn Rational.to_f64(x: Rational) -> f64 {
+    if x.is_zero() { return 0.0 }
+    let sign: u64 = if x.is_negative() { 0x8000_0000_0000_0000u64 } else { 0u64 }
+    let infinity: u64 = 0x7ff0_0000_0000_0000u64
+    let n = x.num.abs()
+    let d = x.den.clone()
+    // This bit-length difference is the binary exponent or one more; short-circuit
+    // outside the representable window before creating any shifts.
+    let exponent: i64 = n.bit_len().to_i64() - d.bit_len().to_i64()
+    if exponent > 1024 { return std.f64.from_bits(sign | infinity) }
+    if exponent < -1075 { return std.f64.from_bits(sign) }
+    let below = if exponent >= 0 {
+        n < d.shl(exponent.to_u64())
+    } else {
+        n.shl((-exponent).to_u64()) < d
+    }
+    if below { exponent -= 1 }
+    if exponent > 1023 { return std.f64.from_bits(sign | infinity) }
+    if exponent < -1022 {
+        // All subnormals use the same 2^-1074 quantum. Rounding can also
+        // produce signed zero or carry into the smallest normal.
+        return std.f64.from_bits(sign | rounded_significand(n.shl(1074), d))
+    }
+    let shift: i64 = 52 - exponent
+    let significand = if shift >= 0 {
+        rounded_significand(n.shl(shift.to_u64()), d)
+    } else {
+        rounded_significand(n, d.shl((-shift).to_u64()))
+    }
+    let hidden = 1u64 << 52u64
+    if significand == (hidden << 1u64) {
+        significand = hidden
+        exponent += 1
+        if exponent > 1023 { return std.f64.from_bits(sign | infinity) }
+    }
+    let biased = (exponent + 1023).to_u64()
+    std.f64.from_bits(sign | (biased << 52u64) | (significand - hidden))
+}
