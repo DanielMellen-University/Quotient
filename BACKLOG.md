@@ -42,7 +42,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-036:** Curve hover crosshair, live coordinate trace, and snap-to-POI
 - **QT-037:** Polar grid mode and floating viewport controls (home, zoom, bounds popover)
 - **QT-038:** Domain restrictions and piecewise function plotting support
-- **QT-039:** Canonical expression form (deterministic ordering, flattening, rational folding)
+- **QT-039:** Canonical expression form (deterministic ordering, flattening, rational folding) (done, #9)
 - **QT-040:** Step recorder infrastructure with plain-English templates and sub-steps
 - **QT-041:** Algebraic simplifier rewrite system with step-by-step recording
 - **QT-042:** Exact radical simplification and denominator rationalization with steps
