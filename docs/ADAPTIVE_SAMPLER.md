@@ -32,6 +32,8 @@ from doing more work. There is no host or clock dependency.
 A sampled NaN or infinity always breaks the polyline. For poles between
 samples, the sampler also breaks unresolved viewport-crossing jumps with an
 overshooting midpoint and unresolved same-side spikes beyond the viewport.
+A large endpoint swing with substantial overshoot can also be a pole even
+when one endpoint is still onscreen. Steepness alone does not cause a break.
 A full-height jump between neighboring representable x values is left
 disconnected when there is no midpoint to inspect. These are conservative
 numerical heuristics, not a proof of continuity: a narrow feature that falls

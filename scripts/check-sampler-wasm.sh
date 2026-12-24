@@ -46,6 +46,13 @@ priv fn smoke() -> u32 fails { quotient_engine.sampler.SampleError } {
     for p in tangent.segments[1u64] { if p.x.abs() >= std.f64.PI / 2.0 || !p.y.is_finite() { return 5 } }
     let root = sample("sqrt(x)", quotient_engine.sampler.Options.new(-2.0, 4.0))?
     if root.segments.len() != 1u64 || root.segments[0u64][0u64].x != 0.0 { return 6 }
+    let tight = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    tight.base_intervals = 32u64
+    tight.max_evaluations = 65u64
+    let shifted = sample("tan(x+0.07)+2", tight)?
+    if shifted.evaluation_count != 65u64 || shifted.segments.len() != 5u64 { return 10 }
+    let steep = sample("500x+17", tight)?
+    if steep.evaluation_count != 65u64 || steep.segments.len() != 1u64 { return 11 }
     let limited = quotient_engine.sampler.Options.new(-1.0, 1.0)
     limited.base_intervals = 24u64
     limited.max_points = 24u64
@@ -69,5 +76,5 @@ const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const code = new WebAssembly.Instance(module).exports.quotient_sampler_fixture();
 assert.equal(code, 0, `Sampler WASM smoke fixture failed (expected 0, got ${code})`);
-console.log('Sampler WASM smoke: reciprocal, tangent poles, sqrt boundary, bounded oscillation, and zero host imports');
+console.log('Sampler WASM smoke: reciprocal, tangent poles, sqrt boundary, bounded oscillation, tight-budget shifted poles and steep line, zero host imports');
 NODE
