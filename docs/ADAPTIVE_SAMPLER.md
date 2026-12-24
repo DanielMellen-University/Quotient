@@ -30,10 +30,12 @@ the numeric evaluator, including nonfinite results, and when a limit kept it
 from doing more work. There is no host or clock dependency.
 
 A sampled NaN or infinity always breaks the polyline. For poles between
-samples, the sampler also breaks unresolved viewport-crossing jumps with an
-overshooting midpoint and unresolved same-side spikes beyond the viewport.
-A large endpoint swing with substantial overshoot can also be a pole even
-when one endpoint is still onscreen. Steepness alone does not cause a break.
+samples, the sampler also breaks unresolved jumps with both a material endpoint
+swing and substantial midpoint overshoot. This check compares differences
+against the viewport height rather than classifying the endpoint signs or
+positions relative to its center. An especially large swing needs a smaller
+overshoot, but steepness or bowing alone does not cause a break. An unresolved
+same-side spike entirely beyond the viewport is an additional conservative case.
 A full-height jump between neighboring representable x values is left
 disconnected when there is no midpoint to inspect. These are conservative
 numerical heuristics, not a proof of continuity: a narrow feature that falls
