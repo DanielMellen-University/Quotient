@@ -104,7 +104,7 @@ priv fn core_order(a: Expr, b: Expr) -> Ordering {
             return core_order(std.Box.view(ar), std.Box.view(br))
         }
     }
-    .Equal
+    compound_order(a, b)
 }
 
 test "power order compares exact degree before lexical base" {
@@ -114,4 +114,53 @@ test "power order compares exact degree before lexical base" {
     assert core_order(power_for(x, exact(2)), power_for(y, exact(2))) == .Less
     assert core_order(power_for(y, exact(2)), power_for(y, x)) == .Less
     assert core_order(power_for(y, x), power_for(y, x)) == .Equal
+}
+
+priv fn box_order(a: Box<Expr>, b: Box<Expr>) -> Ordering {
+    core_order(std.Box.view(a), std.Box.view(b))
+}
+
+priv fn list_order(a: Vec<Expr>, b: Vec<Expr>) -> Ordering {
+    let common = std.num.min(a.len(), b.len())
+    for i in 0u64..common {
+        let order = core_order(a[i], b[i])
+        if order != .Equal { return order }
+    }
+    by_u64(a.len(), b.len())
+}
+
+priv fn pair_order(al: Box<Expr>, ar: Box<Expr>, bl: Box<Expr>, br: Box<Expr>) -> Ordering {
+    let first = box_order(al, bl)
+    if first != .Equal { first } else { box_order(ar, br) }
+}
+
+priv fn name_and_args(an: str, aa: Vec<Expr>, bn: str, ba: Vec<Expr>) -> Ordering {
+    let name = std.text.cmp(an, bn)
+    if name != .Equal { name } else { list_order(aa, ba) }
+}
+
+priv fn compound_order(a: Expr, b: Expr) -> Ordering {
+    match a {
+        .Add(x) => if b is .Add(y) { list_order(x, y) } else { .Equal },
+        .Mul(x) => if b is .Mul(y) { list_order(x, y) } else { .Equal },
+        .Div(al, ar) => if b is .Div(bl, br) { pair_order(al, ar, bl, br) } else { .Equal },
+        .Neg(x) => if b is .Neg(y) { box_order(x, y) } else { .Equal },
+        .Call(an, aa) => if b is .Call(bn, ba) { name_and_args(an, aa, bn, ba) } else { .Equal },
+        _ => .Equal,
+    }
+}
+
+test "calls and child lists compare lexically without permuting their arguments" {
+    let x: Expr = .Var("x")
+    let y: Expr = .Var("y")
+    let a: Expr = .Call("f", [x.clone(), y.clone()])
+    let b: Expr = .Call("f", [y.clone(), x.clone()])
+    let short: Expr = .Call("f", [x.clone()])
+    let other: Expr = .Call("g", [x.clone()])
+    assert core_order(a, b) == .Less
+    assert core_order(short, a) == .Less
+    assert core_order(a, other) == .Less
+    let ratio1: Expr = .Div(boxed(exact(1)), boxed(exact(2)))
+    let ratio2: Expr = .Div(boxed(exact(1)), boxed(exact(3)))
+    assert core_order(ratio1, ratio2) == .Less
 }
