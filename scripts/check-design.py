@@ -20,6 +20,10 @@ TARGET = r'(?:<([^<>]+)>|([^\s()<>]+))'
 OPTIONAL_TITLE = r"""(?:[ \t]+(?:"[^"]*"|'[^']*'))?"""
 INLINE_END = re.compile(TARGET + OPTIONAL_TITLE + r"[ \t]*\)")
 
+REFERENCE_LABEL = re.compile(r"^ {0,3}\[([^\[\]^\n]+)\]:[ \t]*")
+REFERENCE_END = re.compile(TARGET + OPTIONAL_TITLE + r"[ \t]*$")
+FULL_REFERENCE = re.compile(r"(?<!\\)\[([^\[\]\n]+)\]\[([^\[\]\n]*)\]")
+
 
 class DesignError(ValueError):
     """A document does not meet the scaffold's sanity rules."""
@@ -138,14 +142,36 @@ def check_destination(root, relative, number, destination):
         raise DesignError(f"{location}: missing link target {destination!r}")
 
 
+def reference_key(label):
+    return " ".join(label.split()).casefold()
+
+
 def check_links(root, relative, lines):
+    references = set()
+    uses = []
     for number, line in lines:
         cleaned = without_inline_code(line)
+        label = REFERENCE_LABEL.match(cleaned)
+        if label:
+            tail = REFERENCE_END.match(cleaned, label.end())
+            if not tail:
+                raise DesignError(f"{relative}:{number}: malformed Markdown reference definition")
+            key = reference_key(label[1])
+            if not key or key in references:
+                raise DesignError(f"{relative}:{number}: empty or duplicate Markdown reference {label[1]!r}")
+            references.add(key)
+            check_destination(root, relative, number, tail[1] or tail[2])
+            continue
         for link in INLINE_LINK.finditer(cleaned):
             tail = INLINE_END.match(cleaned, link.end())
             if not tail:
                 raise DesignError(f"{relative}:{number}: malformed inline Markdown link")
             check_destination(root, relative, number, tail[1] or tail[2])
+        for use in FULL_REFERENCE.finditer(cleaned):
+            uses.append((number, use[2] or use[1]))
+    for number, label in uses:
+        if reference_key(label) not in references:
+            raise DesignError(f"{relative}:{number}: undefined Markdown reference {label!r}")
 
 
 def check(root):
@@ -167,7 +193,7 @@ def main():
     except (OSError, ValueError) as error:
         print(f"Design check: {error}", file=sys.stderr)
         return 1
-    print("Design check: required headings and inline links are valid")
+    print("Design check: required headings and links are valid")
     return 0
 
 

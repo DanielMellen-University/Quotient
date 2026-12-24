@@ -117,5 +117,25 @@ class DesignTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
+    def test_named_reference_definitions_are_checked(self):
+        (self.docs / "notes.md").write_text("# Notes\n", encoding="utf-8")
+        self.plan(PLAN + '[See notes][DESIGN notes] and [design notes][].\n'
+                  '[design notes]: notes.md "local notes"\n')
+        r = self.validate_fixture()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_missing_or_unsafe_reference_definitions_fail(self):
+        cases = (
+            ("[source][decision]\n", "undefined Markdown reference"),
+            ("[source][decision]\n[decision]: missing.md\n", "missing link target"),
+            ("[decision]: ../../../example.md\n", "link leaves the repository"),
+            ("[x]: https://example.invalid\n[X]: https://example.invalid\n", "duplicate Markdown reference"),
+        )
+        for suffix, error in cases:
+            with self.subTest(suffix=suffix):
+                self.plan(PLAN + suffix)
+                self.assert_rejected(error)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
