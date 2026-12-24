@@ -758,7 +758,11 @@ priv fn checked_text(e: Expr) -> str fails { CanonicalError } {
 /// reconstructed for display only, not fed back to ordering or folding.
 pub fn canonical_text(e: Expr) -> str fails { CanonicalError } {
     let normal = canonicalize(e)?
-    checked_text(display_shape(normal))?
+    let formatted = display_shape(normal)
+    if !has_scalar_fence(normal) {
+        if formatted is .Add(children) { return signed_sum_text(children)? }
+    }
+    checked_text(formatted)?
 }
 
 test "canonical display retains fraction notation while internal division is a product" {
@@ -770,4 +774,49 @@ test "canonical display retains fraction notation while internal division is a p
     assert canonical_text(d)? == "a / (b * c)"
     assert canonical_text(.Div(boxed(exact(0)), boxed(exact(0))))? == "0 / 0"
     assert canonical_text(.Neg(boxed(b.clone())))? == "-b"
+}
+
+priv fn sign_split(term: Expr) -> (bool, Expr) {
+    if term is .Neg(child) { return (true, std.Box.get(child)) }
+    if term is .Num(n) {
+        if n.is_negative() { return (true, .Num(n.abs())) }
+    }
+    (false, term.clone())
+}
+
+priv fn bounded_text_push(mut out: str, part: str) fails { CanonicalError } {
+    if part.len() > MAX_EXPR_OUTPUT_BYTES - out.len() { fail .OutputLimit }
+    out.push(part)
+}
+
+priv fn signed_sum_text(xs: Vec<Expr>) -> str fails { CanonicalError } {
+    if xs.is_empty() { return "0" }
+    let out = ""
+    for i in 0u64..xs.len() {
+        let (negative, magnitude) = sign_split(xs[i])
+        let separator = if i == 0u64 {
+            if negative { "-" } else { "" }
+        } else if negative { " - " } else { " + " }
+        bounded_text_push(mut out, separator)?
+        let value = checked_text(magnitude)?
+        if magnitude is .Add(_) {
+            bounded_text_push(mut out, "(")?
+            bounded_text_push(mut out, value)?
+            bounded_text_push(mut out, ")")?
+        } else {
+            bounded_text_push(mut out, value)?
+        }
+    }
+    out
+}
+
+test "subtraction display uses signs and preserves grouping without changing order keys" {
+    let a: Expr = .Var("a")
+    let b: Expr = .Var("b")
+    let input: Expr = .Add([a.clone(), .Neg(boxed(b.clone()))])
+    assert canonical_text(input)? == "a - b"
+    let grouped: Expr = .Add([a.clone(), .Neg(boxed(.Add([b.clone(), exact(2)])))])
+    assert canonical_text(grouped)? == "a - (2 + b)"
+    let with_number: Expr = .Add([a.clone(), exact(-4)])
+    assert canonical_text(with_number)? == "-4 + a"
 }
