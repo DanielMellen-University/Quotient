@@ -41,3 +41,40 @@ test "canonical ordering categories put numbers constants names and powers befor
     assert by_u64(rank(symbol), rank(p)) == .Less
     assert by_u64(rank(p), rank(call)) == .Less
 }
+
+priv fn constant_rank(c: MathConst) -> u64 {
+    match c { .Pi => 0, .E => 1, .I => 2, .Inf => 3 }
+}
+
+/// IEEE encoding key: monotonic for finite values and deterministic for
+/// signed zeros, infinities and NaN payloads, without floating comparison.
+priv fn float_key(x: f64) -> u64 {
+    let bits = x.to_bits()
+    if bits >> 63u64 == 1u64 { ~bits } else { bits ^ 0x8000_0000_0000_0000u64 }
+}
+
+priv fn primitive_order(a: Expr, b: Expr) -> Ordering {
+    let tags = by_u64(rank(a), rank(b))
+    if tags != .Equal { return tags }
+    match a {
+        .Num(x) => if b is .Num(y) { x.cmp(y) } else { .Equal },
+        .Float(x) => if b is .Float(y) { by_u64(float_key(x), float_key(y)) } else { .Equal },
+        .Const(x) => if b is .Const(y) { by_u64(constant_rank(x), constant_rank(y)) } else { .Equal },
+        .Var(x) => if b is .Var(y) { std.text.cmp(x, y) } else { .Equal },
+        _ => .Equal,
+    }
+}
+
+test "leaf order uses numerical rationals, exact float bits and lexical identifiers" {
+    let a: Expr = .Var("alpha")
+    let b: Expr = .Var("beta")
+    assert primitive_order(a, b) == .Less
+    assert primitive_order(b, a) == .Greater
+    let negative_zero: Expr = .Float(-0.0)
+    let positive_zero: Expr = .Float(0.0)
+    assert primitive_order(negative_zero, positive_zero) == .Less
+    assert primitive_order(exact(-100), exact(-2)) == .Less
+    let fraction: Expr = .Num(quotient_engine.rational.Rational.from_i64(3).div(quotient_engine.rational.Rational.from_i64(2))?)
+    assert primitive_order(fraction, exact(2)) == .Less
+    assert primitive_order(exact(2), fraction) == .Greater
+}
