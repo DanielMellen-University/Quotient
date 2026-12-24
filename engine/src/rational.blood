@@ -28,7 +28,10 @@ pub fn bigint_lcm(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigI
 }
 
 @derive(Copy, Eq)
-pub enum RationalError { ZeroDenominator }
+pub enum RationalError { ZeroDenominator, SizeLimit }
+
+/// Resource limit per exact component, not a machine-integer representation limit.
+pub const MAX_RATIONAL_BITS: u64 = 65_536u64
 
 /// Reduced exact number. The denominator is positive, and zero is always 0/1.
 pub struct Rational {
@@ -40,8 +43,14 @@ priv fn rational_zero() -> Rational {
     Rational { num: std.bigint.BigInt.zero(), den: std.bigint.BigInt.one() }
 }
 
-pub fn Rational.new(num: std.bigint.BigInt, den: std.bigint.BigInt) -> Rational fails { RationalError } {
-    if den.is_zero() { fail .ZeroDenominator }
+priv fn check_component_size(num: std.bigint.BigInt, den: std.bigint.BigInt) fails { RationalError } {
+    if num.bit_len() > MAX_RATIONAL_BITS || den.bit_len() > MAX_RATIONAL_BITS { fail .SizeLimit }
+}
+
+/// Canonicalization is also used for bounded intermediate arithmetic below.
+priv fn normalize_nonzero_den(num: std.bigint.BigInt, den: std.bigint.BigInt) -> Rational
+    requires !den.is_zero()
+{
     if num.is_zero() { return rational_zero() }
     let common = bigint_gcd(num, den)
     let n = quotient_nonzero(num, common)
@@ -51,6 +60,14 @@ pub fn Rational.new(num: std.bigint.BigInt, den: std.bigint.BigInt) -> Rational 
     } else {
         Rational { num: move n, den: move d }
     }
+}
+
+/// Bounds nonzero raw components before taking a potentially expensive gcd.
+pub fn Rational.new(num: std.bigint.BigInt, den: std.bigint.BigInt) -> Rational fails { RationalError } {
+    if den.is_zero() { fail .ZeroDenominator }
+    if num.is_zero() { return rational_zero() }
+    check_component_size(num, den)?
+    normalize_nonzero_den(num, den)
 }
 
 pub fn Rational.numerator(x: Rational) -> std.bigint.BigInt { x.num.clone() }
