@@ -1,0 +1,175 @@
+namespace quotient_engine.wire
+
+/// Render a success envelope around an already-rendered result object.
+/// `steps` is empty in protocol version 1; solver operations fill it in a
+/// later revision.
+pub fn success(result: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"v\":1,\"ok\":true,\"result\":")
+    out.push_str(result)
+    out.push_str(",\"steps\":[],\"error\":null}")
+    std.bytes.Bytes.into_str(move out) ?? "{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":\"OUTPUT_LIMIT\",\"message\":\"Response could not be rendered\",\"start\":0,\"end\":0}}"
+}
+
+/// Render a failure envelope. The code and message are escaped like any
+/// other string, so parser messages containing quotes stay valid JSON.
+pub fn failure(error: quotient_engine.json.RequestError) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":")
+    quotient_engine.json.write_string(mut out, error.code)
+    out.push_str(",\"kind\":")
+    quotient_engine.json.write_string(mut out, error.kind)
+    out.push_str(",\"message\":")
+    quotient_engine.json.write_string(mut out, error.message)
+    out.push_str(",\"start\":")
+    out.push_u64(error.start)
+    out.push_str(",\"end\":")
+    out.push_u64(error.end)
+    out.push_str("}}")
+    std.bytes.Bytes.into_str(move out) ?? "{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":\"OUTPUT_LIMIT\",\"message\":\"Response could not be rendered\",\"start\":0,\"end\":0}}"
+}
+
+priv fn version_result() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"engine\":")
+    quotient_engine.json.write_string(mut out, quotient_engine.api.version())
+    out.push_str(",\"protocol\":")
+    out.push_u64(quotient_engine.api.protocol_version().to_u64())
+    out.push_byte(125)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
+
+/// Run one JSON request and return the JSON response. This is the single
+/// entry point behind the WASM `quotient_call` export; it never fails, so
+/// malformed input becomes an error envelope instead of a trap.
+pub fn handle_request(request: [u8]) -> str {
+    if request.len() > quotient_engine.api.MAX_REQUEST_BYTES {
+        return failure(quotient_engine.json.request_error(
+            "REQUEST_TOO_LARGE", "Request exceeds the 32768 byte limit"))
+    }
+    if !std.bytes.is_valid_utf8(request) {
+        return failure(quotient_engine.json.syntax_error("Request is not valid UTF-8"))
+    }
+    let source = std.text.from_utf8_slice(request) ?? ""
+    let envelope = match quotient_engine.json.parse_envelope(source) {
+        .Ok(env) => env,
+        .Err(error) => return failure(error),
+    }
+    let response = if envelope.op == "parse" {
+        parse_operation(envelope.input)
+    } else if envelope.op == "format" {
+        format_operation(envelope.input)
+    } else if envelope.op == "version" {
+        if envelope.input.len() != 0u64 {
+            failure(quotient_engine.json.request_error(
+                "INVALID_REQUEST", "The version operation takes an empty input"))
+        } else {
+            success(version_result())
+        }
+    } else {
+        failure(quotient_engine.json.request_error("UNKNOWN_OP", "Unknown operation"))
+    }
+    if response.len() > quotient_engine.api.MAX_RESPONSE_BYTES {
+        return failure(quotient_engine.json.request_error(
+            "OUTPUT_LIMIT", "Response exceeds the 262144 byte limit"))
+    }
+    response
+}
+
+priv fn render_statements(parsed: quotient_engine.parser.Parsed, style: quotient_engine.api.FormatStyle) -> Result<str, quotient_engine.json.RequestError> {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < parsed.statements.len() {
+        if at > 0u64 { out.push_str("; ") }
+        match quotient_engine.api.format(parsed.statements[at].expression, style) {
+            .Ok(rendered) => out.push_str(rendered),
+            .Err(_) => return .Err(quotient_engine.json.request_error(
+                "FORMAT_ERROR", "Expression could not be rendered within limits")),
+        }
+        at += 1u64
+    }
+    .Ok(std.bytes.Bytes.into_str(move out) ?? "")
+}
+
+priv fn parse_operation(input: str) -> str {
+    let parsed = match quotient_engine.api.parse(input) {
+        .Ok(doc) => doc,
+        .Err(error) => return failure(quotient_engine.json.RequestError {
+            code: "PARSE_ERROR",
+            kind: parse_error_kind_name(error.kind),
+            message: error.message.clone(),
+            start: error.start,
+            end: error.end,
+        }),
+    }
+    let text = match render_statements(parsed, .Text) {
+        .Ok(rendered) => rendered,
+        .Err(error) => return failure(error),
+    }
+    let latex = match render_statements(parsed, .Latex) {
+        .Ok(rendered) => rendered,
+        .Err(error) => return failure(error),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"statements\":")
+    out.push_u64(parsed.statements.len())
+    out.push_str(",\"text\":")
+    quotient_engine.json.write_string(mut out, text)
+    out.push_str(",\"latex\":")
+    quotient_engine.json.write_string(mut out, latex)
+    out.push_byte(125)
+    success(std.bytes.Bytes.into_str(move out) ?? "{}")
+}
+
+priv fn format_operation(input: str) -> str {
+    let parsed = match quotient_engine.api.parse(input) {
+        .Ok(doc) => doc,
+        .Err(error) => return failure(quotient_engine.json.RequestError {
+            code: "PARSE_ERROR",
+            kind: parse_error_kind_name(error.kind),
+            message: error.message.clone(),
+            start: error.start,
+            end: error.end,
+        }),
+    }
+    if parsed.statements.len() != 1u64 {
+        return failure(quotient_engine.json.request_error(
+            "MULTIPLE_STATEMENTS", "The format operation takes exactly one statement"))
+    }
+    let text = match render_statements(parsed, .Text) {
+        .Ok(rendered) => rendered,
+        .Err(error) => return failure(error),
+    }
+    let latex = match render_statements(parsed, .Latex) {
+        .Ok(rendered) => rendered,
+        .Err(error) => return failure(error),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"text\":")
+    quotient_engine.json.write_string(mut out, text)
+    out.push_str(",\"latex\":")
+    quotient_engine.json.write_string(mut out, latex)
+    out.push_byte(125)
+    success(std.bytes.Bytes.into_str(move out) ?? "{}")
+}
+
+/// Stable wire name for each parser error kind. Exhaustive on purpose: a new
+/// parser kind must choose its wire name here before it can ship.
+priv fn parse_error_kind_name(kind: quotient_engine.parser.ParseErrorKind) -> str {
+    match kind {
+        .Lexical => "Lexical",
+        .UnexpectedToken => "UnexpectedToken",
+        .UnexpectedEnd => "UnexpectedEnd",
+        .NumberLimit => "NumberLimit",
+        .DepthLimit => "DepthLimit",
+        .UnclosedDelimiter => "UnclosedDelimiter",
+        .MismatchedDelimiter => "MismatchedDelimiter",
+        .ExpectedRelation => "ExpectedRelation",
+        .RaggedMatrix => "RaggedMatrix",
+        .EmptyMatrix => "EmptyMatrix",
+        .EmptyRow => "EmptyRow",
+        .MissingEntry => "MissingEntry",
+        .InputLimit => "InputLimit",
+        .TokenLimit => "TokenLimit",
+    }
+}

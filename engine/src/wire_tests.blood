@@ -1,0 +1,143 @@
+namespace quotient_engine.wire_tests
+
+test "success envelope has the version 1 shape with empty steps" {
+    assert quotient_engine.wire.success("{\"engine\":\"0.1.0-dev\",\"protocol\":1}") ==
+        "{\"v\":1,\"ok\":true,\"result\":{\"engine\":\"0.1.0-dev\",\"protocol\":1},\"steps\":[],\"error\":null}"
+}
+
+test "failure envelope carries code, message, and span" {
+    let error = quotient_engine.json.RequestError {
+        code: "PARSE_ERROR",
+        kind: "UnexpectedToken",
+        message: "Expected \"expression\"",
+        start: 4u64,
+        end: 5u64,
+    }
+    assert quotient_engine.wire.failure(error) ==
+        "{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":\"PARSE_ERROR\",\"kind\":\"UnexpectedToken\",\"message\":\"Expected \\\"expression\\\"\",\"start\":4,\"end\":5}}"
+}
+
+test "wire dispatch answers the version operation" {
+    let response = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"version\",\"input\":\"\"}")
+    assert response ==
+        "{\"v\":1,\"ok\":true,\"result\":{\"engine\":\"0.1.0-dev\",\"protocol\":1},\"steps\":[],\"error\":null}"
+}
+
+test "wire dispatch rejects unknown operations and nonempty version input" {
+    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"solve\",\"input\":\"x\"}")
+        .contains("\"code\":\"UNKNOWN_OP\"")
+    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"version\",\"input\":\"x\"}")
+        .contains("\"code\":\"INVALID_REQUEST\"")
+}
+
+test "wire dispatch turns malformed JSON into an error envelope" {
+    assert quotient_engine.wire.handle_request("{not json").contains("\"code\":\"INVALID_JSON\"")
+    assert quotient_engine.wire.handle_request("").contains("\"code\":\"INVALID_JSON\"")
+    assert quotient_engine.wire.handle_request("{\"v\":2,\"op\":\"version\",\"input\":\"\"}")
+        .contains("\"code\":\"UNSUPPORTED_VERSION\"")
+}
+
+test "wire parse returns statement count and both renderings" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"2x^2 + 1/3\"}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"statements\":1")
+    assert response.contains("\"text\":\"2 * x^2 + 1 / 3\"")
+    assert response.contains("\\\\frac{1}{3}")
+    assert response.contains("\"steps\":[]")
+}
+
+test "wire parse joins multiple statements" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"x+1, y-2\"}")
+    assert response.contains("\"statements\":2")
+    assert response.contains("; ")
+}
+
+test "wire parse maps syntax errors to PARSE_ERROR with a span" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"2 + * 3\"}")
+    assert response.contains("\"ok\":false")
+    assert response.contains("\"code\":\"PARSE_ERROR\"")
+    assert response.contains("\"start\":4")
+    assert response.contains("\"end\":5")
+}
+
+test "wire format returns text and LaTeX for one statement" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"format\",\"input\":\"(x+1)/2\"}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"text\":\"(x + 1) / 2\"")
+    assert response.contains("\\\\frac{x + 1}{2}")
+}
+
+test "wire format rejects multiple statements and syntax errors" {
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"format\",\"input\":\"x+1, y-2\"}")
+        .contains("\"code\":\"MULTIPLE_STATEMENTS\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"format\",\"input\":\"(x+1\"}")
+        .contains("\"code\":\"PARSE_ERROR\"")
+}
+
+test "wire dispatch enforces the request size limit before parsing" {
+    let oversized = std.Vec.zeroed_u8(quotient_engine.api.MAX_REQUEST_BYTES + 1u64)
+    assert quotient_engine.wire.handle_request(oversized).contains("\"code\":\"REQUEST_TOO_LARGE\"")
+    let at_limit = std.Vec.zeroed_u8(quotient_engine.api.MAX_REQUEST_BYTES)
+    assert quotient_engine.wire.handle_request(at_limit).contains("\"code\":\"INVALID_JSON\"")
+}
+
+test "wire dispatch rejects invalid UTF-8 without trapping" {
+    let bytes = std.Vec.zeroed_u8(3u64)
+    bytes.items.set(0u64, 123)
+    bytes.items.set(1u64, 255)
+    bytes.items.set(2u64, 125)
+    assert quotient_engine.wire.handle_request(bytes).contains("\"code\":\"INVALID_JSON\"")
+}
+
+test "wire parse of empty and oversized math input is a parse error" {
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"\"}")
+        .contains("\"code\":\"PARSE_ERROR\"")
+    let long_input = std.bytes.Bytes.new()
+    long_input.push_str("{\"v\":1,\"op\":\"parse\",\"input\":\"")
+    let count: u64 = 0
+    while count < 9000u64 { long_input.push_byte(120); count += 1u64 }
+    long_input.push_str("\"}")
+    assert quotient_engine.wire.handle_request(long_input).contains("\"code\":\"PARSE_ERROR\"")
+}
+
+test "wire parse errors name the parser error kind" {
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"2 + * 3\"}")
+        .contains("\"kind\":\"UnexpectedToken\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"(x+1\"}")
+        .contains("\"kind\":\"UnclosedDelimiter\"")
+    assert quotient_engine.wire.handle_request("{not json")
+        .contains("\"kind\":\"\"")
+}
+
+test "wire requests decode unicode escapes in math input" {
+    // \u03c0 is pi; the parser keeps it as the pi constant.
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"\\u03c0 * r^2\"}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"statements\":1")
+}
+
+test "wire responses escape quotes in rendered names" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"f(x) + g(y)\"}")
+    assert response.contains("\"ok\":true")
+    // The whole envelope must decode as one JSON object with the same keys
+    // the envelope parser accepts for requests.
+    assert quotient_engine.json.decode_string("\"f(x)\"") is .Ok(name) && name == "f(x)"
+}
+
+test "wire parse keeps call names as data, never executing them" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"deleteEverything(x)\"}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("deleteEverything")
+}

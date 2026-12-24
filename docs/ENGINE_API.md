@@ -1,0 +1,157 @@
+# Engine API and WASM boundary
+
+Quotient exposes the math engine at two levels:
+
+1. A typed Blood module, `quotient_engine.api`, that the Blood UI calls
+   directly with no JSON overhead.
+2. A versioned JSON contract over a small WASM (and native cdylib) ABI for
+   tests, a future CLI, and the Flutter fallback if the UI spike is a no-go.
+
+No operation evaluates, solves, or graphs anything yet. Call names in parsed
+input are kept as data, never executed.
+
+## Typed Blood API
+
+```blood
+quotient_engine.api.version() -> str
+quotient_engine.api.protocol_version() -> u32
+quotient_engine.api.parse(source: str)
+    -> Result<quotient_engine.parser.Parsed, quotient_engine.parser.ParseError>
+quotient_engine.api.format(expr: quotient_engine.ast.Expr, style: FormatStyle)
+    -> Result<str, quotient_engine.ast.ExprError>
+```
+
+`version()` is the engine identity (`0.1.0-dev`). `protocol_version()` is the
+JSON wire version described below (currently `1`). They change independently.
+
+## JSON contract, version 1
+
+A request is one JSON object with exactly three keys, each appearing once:
+
+```json
+{ "v": 1, "op": "parse", "input": "2x^2 + 1/3" }
+```
+
+- `v` is the integer protocol version. Only `1` is supported.
+- `op` is one of `version`, `parse`, or `format`.
+- `input` is a string. It must be empty for `version`. For `parse` and
+  `format` it is math source text, subject to the parser limits
+  (8192 bytes, 1024 tokens, bounded depth).
+
+Unknown, duplicate, or missing keys are rejected, as are wrong value types,
+trailing content after the object, unescaped control characters, invalid
+string escapes, lone UTF-16 surrogates in `\u` escapes, and invalid UTF-8.
+Requests larger than 32,768 bytes are rejected before parsing.
+
+Every response is one JSON object with the same shape:
+
+```json
+{ "v": 1, "ok": true, "result": { }, "steps": [], "error": null }
+```
+
+`steps` is always an empty array in version 1; solver operations will fill it
+in a later protocol revision. On failure `ok` is `false`, `result` is `null`,
+and `error` is an object:
+
+```json
+{
+  "v": 1,
+  "ok": false,
+  "result": null,
+  "steps": [],
+  "error": { "code": "INVALID_JSON", "kind": "", "message": "...", "start": 0, "end": 0 }
+}
+```
+
+`start` and `end` are UTF-8 byte offsets into the math input for
+`PARSE_ERROR`, and `0` for every other code. `kind` names the parser error
+kind for `PARSE_ERROR` (for example `UnexpectedToken` or
+`UnclosedDelimiter`) and is empty for every other code. Error codes:
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_JSON` | The request is not syntactically valid JSON. |
+| `INVALID_REQUEST` | Valid JSON, but not a valid version 1 envelope. |
+| `UNSUPPORTED_VERSION` | `v` is an integer other than `1`. |
+| `UNKNOWN_OP` | `op` is not `version`, `parse`, or `format`. |
+| `REQUEST_TOO_LARGE` | The request exceeds 32,768 bytes. |
+| `PARSE_ERROR` | The math input did not parse; see `start` and `end`. |
+| `FORMAT_ERROR` | A parsed expression could not be rendered within limits. |
+| `MULTIPLE_STATEMENTS` | `format` received more than one statement. |
+| `OUTPUT_LIMIT` | The response would exceed 262,144 bytes. |
+
+Malformed JSON and math syntax errors return an error envelope. They never
+trap the WASM module.
+
+### Operations
+
+`version` returns the engine identity and protocol version:
+
+```json
+{ "engine": "0.1.0-dev", "protocol": 1 }
+```
+
+`parse` accepts one or more statements and returns their count plus the plain
+text and LaTeX rendering of each statement expression, joined with `; `.
+Statement restrictions are retained by the typed API but are not rendered in
+version 1.
+
+```json
+{ "statements": 1, "text": "2 * x^2 + 1 / 3", "latex": "2 x^{2} + \\frac{1}{3}" }
+```
+
+`format` accepts exactly one statement and returns only its renderings:
+
+```json
+{ "text": "(x + 1) / 2", "latex": "\\frac{x + 1}{2}" }
+```
+
+## WASM ABI
+
+Build the standalone module with no host imports:
+
+```sh
+cd engine
+blood build quotient_engine --target wasm32-unknown-unknown \
+  --emit cdylib --opt s -o quotient_engine.wasm
+```
+
+Exports used by hosts:
+
+| Export | Signature | Meaning |
+| --- | --- | --- |
+| `memory` | memory | The module linear memory. |
+| `blood_alloc` | `(len: u32, align: u32) -> u32` | Allocate `len` bytes; `0` on failure. |
+| `blood_free` | `(ptr: u32, len: u32) -> ()` | Free a buffer from `blood_alloc` or `quotient_call`. |
+| `quotient_version` | `() -> u32` | JSON protocol version, currently `1`. |
+| `quotient_call` | `(ptr: u32, len: u32) -> u64` | Run one JSON request. |
+
+`quotient_call` returns the response location packed into a `u64`:
+`(response_ptr << 32) | response_len`. In JavaScript the return value is a
+`BigInt`; convert each half with `Number()`. A return of `0` means the
+response could not be allocated.
+
+Ownership rules:
+
+- The host allocates the request buffer with `blood_alloc(len, 1)`, writes
+  the UTF-8 JSON bytes, and frees it with `blood_free(ptr, len)` after the
+  call.
+- The response buffer is owned by the host after the call and must be freed
+  exactly once with `blood_free(response_ptr, response_len)`.
+- Pointers are only valid until the matching `blood_free`. Rebuild any
+  `Uint8Array` view over `memory.buffer` after a call, because allocation may
+  grow memory and detach the old buffer.
+- Passing a null pointer with a nonzero length, or a length beyond the
+  allocated buffer, is host misuse and may trap. Every well-formed buffer
+  containing malformed JSON returns an error envelope instead.
+
+The packed return value is a wasm32 shape. The native Linux cdylib also
+exports `quotient_version`, but native hosts should use the typed Blood API
+rather than `quotient_call`; a small C shim (`engine/blood_alloc_shim.c`)
+provides the allocation names the native link needs, because the Blood
+runtime only exports them on wasm32.
+
+The gzipped module must stay at or below 120,000 bytes. The Node check in
+`scripts/check-engine-api-wasm.mjs` measures the actual gzip size and
+exercises the allocation, call, and free cycle end to end. CI runs it through
+`scripts/check-engine.sh`.

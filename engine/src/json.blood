@@ -1,0 +1,323 @@
+namespace quotient_engine.json
+
+/// Append `value` to `out` as a quoted, escaped JSON string.
+///
+/// The input is a Blood `str`, so it is already valid UTF-8. Bytes at or
+/// above 0x20 pass through unchanged apart from the quote and backslash;
+/// control characters use the short escapes where JSON defines them and
+/// `\u00XX` otherwise. This never emits a raw control byte, so the output is
+/// always a syntactically valid JSON string.
+pub fn write_string(mut out: std.bytes.Bytes, value: str) {
+    out.push_byte(34)
+    let at: u64 = 0
+    while at < value.len() {
+        let byte = value.byte(at)
+        match byte {
+            34 => out.push_str("\\\""),
+            92 => out.push_str("\\\\"),
+            8 => out.push_str("\\b"),
+            9 => out.push_str("\\t"),
+            10 => out.push_str("\\n"),
+            12 => out.push_str("\\f"),
+            13 => out.push_str("\\r"),
+            _ => {
+                if byte < 32 {
+                    out.push_str("\\u00")
+                    out.push_hex(byte.to_u64(), 2u64, std.enc.Case.Lower)
+                } else {
+                    out.push_byte(byte)
+                }
+            },
+        }
+        at += 1u64
+    }
+    out.push_byte(34)
+}
+
+/// Render `value` as a standalone quoted JSON string.
+pub fn quoted(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    write_string(mut out, value)
+    // The writer only appends ASCII escapes and bytes copied from a valid
+    // UTF-8 string, so conversion cannot fail; fall back to an empty string
+    // rather than trapping if that invariant is ever broken.
+    std.bytes.Bytes.into_str(move out) ?? "\"\""
+}
+
+/// A rejected wire request. `code` is the stable machine-readable code from
+/// docs/ENGINE_API.md; `start` and `end` are byte offsets into the math
+/// input for parse errors and zero otherwise.
+pub struct RequestError {
+    pub code: str,
+    /// Parser error kind name for PARSE_ERROR, empty for other codes.
+    pub kind: str,
+    pub message: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Build a request error with no math-input span.
+pub fn request_error(code: str, message: str) -> RequestError {
+    RequestError { code: code.clone(), kind: "", message: message.clone(), start: 0u64, end: 0u64 }
+}
+
+/// Build an INVALID_JSON error for syntactically malformed requests.
+pub fn syntax_error(message: str) -> RequestError {
+    request_error("INVALID_JSON", message)
+}
+
+priv struct Cursor {
+    src: str,
+    at: u64,
+}
+
+priv fn skip_ws(mut cursor: Cursor) {
+    while cursor.at < cursor.src.len() {
+        let byte = cursor.src.byte(cursor.at)
+        if byte == 32 || byte == 9 || byte == 10 || byte == 13 {
+            cursor.at += 1u64
+        } else {
+            return
+        }
+    }
+}
+
+/// Current byte, or 0 at end of input. A raw NUL byte is never valid JSON
+/// outside a string and is a rejected control character inside one, so the
+/// sentinel cannot be confused with valid content.
+priv fn peek(cursor: Cursor) -> u8 {
+    if cursor.at >= cursor.src.len() { 0 } else { cursor.src.byte(cursor.at) }
+}
+
+priv fn expect(mut cursor: Cursor, byte: u8, message: str) fails { RequestError } {
+    if peek(cursor) != byte { fail syntax_error(message) }
+    cursor.at += 1u64
+}
+
+priv fn hex_digit(byte: u8) -> u32 fails { RequestError } {
+    if byte >= 48 && byte <= 57 { (byte - 48).to_u32() }
+    else if byte >= 97 && byte <= 102 { (byte - 87).to_u32() }
+    else if byte >= 65 && byte <= 70 { (byte - 55).to_u32() }
+    else { fail syntax_error("Invalid hex digit in unicode escape") }
+}
+
+priv fn hex4(mut cursor: Cursor) -> u32 fails { RequestError } {
+    let value: u32 = 0
+    let count: u64 = 0
+    while count < 4u64 {
+        if cursor.at >= cursor.src.len() { fail syntax_error("Truncated unicode escape") }
+        value = value * 16 + hex_digit(cursor.src.byte(cursor.at))?
+        cursor.at += 1u64
+        count += 1u64
+    }
+    value
+}
+
+/// Parse one JSON string at the cursor, decoding every escape. Rejects
+/// unterminated strings, unescaped control characters, unknown escapes, and
+/// lone UTF-16 surrogates. The request was validated as UTF-8 before this
+/// runs, so raw bytes copied through keep the result valid UTF-8.
+priv fn parse_string(mut cursor: Cursor) -> str fails { RequestError } {
+    expect(mut cursor, 34, "Expected a JSON string")?
+    let out = std.bytes.Bytes.new()
+    while true {
+        if cursor.at >= cursor.src.len() { fail syntax_error("Unterminated JSON string") }
+        let byte = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        if byte == 34 {
+            break
+        } else if byte == 92 {
+            if cursor.at >= cursor.src.len() { fail syntax_error("Unterminated JSON escape") }
+            let escaped = cursor.src.byte(cursor.at)
+            cursor.at += 1u64
+            match escaped {
+                34 => out.push_byte(34),
+                92 => out.push_byte(92),
+                47 => out.push_byte(47),
+                98 => out.push_byte(8),
+                102 => out.push_byte(12),
+                110 => out.push_byte(10),
+                114 => out.push_byte(13),
+                116 => out.push_byte(9),
+                117 => {
+                    let first = hex4(mut cursor)?
+                    if first >= 0xD800 && first <= 0xDBFF {
+                        // High surrogate: a low surrogate escape must follow.
+                        if cursor.at + 1u64 >= cursor.src.len() ||
+                            cursor.src.byte(cursor.at) != 92 ||
+                            cursor.src.byte(cursor.at + 1u64) != 117 {
+                            fail syntax_error("Lone high surrogate in unicode escape")
+                        }
+                        cursor.at += 2u64
+                        let second = hex4(mut cursor)?
+                        if second < 0xDC00 || second > 0xDFFF {
+                            fail syntax_error("High surrogate not followed by a low surrogate")
+                        }
+                        let scalar = 0x10000 + (first - 0xD800) * 0x400 + (second - 0xDC00)
+                        let _ = out.push_scalar(scalar)
+                    } else if first >= 0xDC00 && first <= 0xDFFF {
+                        fail syntax_error("Lone low surrogate in unicode escape")
+                    } else {
+                        let _ = out.push_scalar(first)
+                    }
+                },
+                _ => fail syntax_error("Unknown JSON string escape"),
+            }
+        } else if byte < 32 {
+            fail syntax_error("Unescaped control character in JSON string")
+        } else {
+            out.push_byte(byte)
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? fail syntax_error("Decoded JSON string is not valid UTF-8")
+}
+
+/// Decode a complete JSON string document, rejecting trailing content.
+/// Exposed for tests and tooling; the envelope parser uses the same code.
+pub fn decode_string(source: str) -> Result<str, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        let value = parse_string(mut cursor)?
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after JSON string") }
+        .Ok(move value)
+    } catch { error => .Err(error) }
+}
+
+/// One validated version 1 request envelope.
+pub struct Envelope {
+    pub op: str,
+    pub input: str,
+}
+
+priv fn is_value_start(byte: u8) -> bool {
+    byte == 34 || byte == 123 || byte == 91 || byte == 45 ||
+        (byte >= 48 && byte <= 57) || byte == 116 || byte == 102 || byte == 110
+}
+
+/// Parse the `v` value: a strict JSON number that must be the integer
+/// protocol version. Other integers are UNSUPPORTED_VERSION; a non-integer
+/// number or non-number is INVALID_REQUEST; malformed numbers are
+/// INVALID_JSON.
+priv fn parse_version(mut cursor: Cursor) fails { RequestError } {
+    let byte = peek(cursor)
+    if !(byte == 45 || (byte >= 48 && byte <= 57)) {
+        if is_value_start(byte) {
+            fail request_error("INVALID_REQUEST", "Envelope v must be an integer")
+        }
+        fail syntax_error("Expected a JSON value for envelope v")
+    }
+    let negative = byte == 45
+    if negative { cursor.at += 1u64 }
+    if peek(cursor) < 48 || peek(cursor) > 57 {
+        fail syntax_error("Malformed JSON number for envelope v")
+    }
+    let value: u64 = 0
+    if peek(cursor) == 48 {
+        cursor.at += 1u64
+        if peek(cursor) >= 48 && peek(cursor) <= 57 {
+            fail syntax_error("Leading zero in JSON number for envelope v")
+        }
+    } else {
+        while peek(cursor) >= 48 && peek(cursor) <= 57 {
+            // Saturate far above any real protocol version instead of
+            // overflowing on a hostile digit run.
+            if value < 1000000u64 {
+                value = value * 10u64 + (peek(cursor) - 48).to_u64()
+            }
+            cursor.at += 1u64
+        }
+    }
+    if peek(cursor) == 46 || peek(cursor) == 101 || peek(cursor) == 69 {
+        // Consume a well-formed fraction/exponent so a malformed one is
+        // still reported as INVALID_JSON, then reject the non-integer.
+        if peek(cursor) == 46 {
+            cursor.at += 1u64
+            if peek(cursor) < 48 || peek(cursor) > 57 {
+                fail syntax_error("Malformed JSON fraction for envelope v")
+            }
+            while peek(cursor) >= 48 && peek(cursor) <= 57 { cursor.at += 1u64 }
+        }
+        if peek(cursor) == 101 || peek(cursor) == 69 {
+            cursor.at += 1u64
+            if peek(cursor) == 43 || peek(cursor) == 45 { cursor.at += 1u64 }
+            if peek(cursor) < 48 || peek(cursor) > 57 {
+                fail syntax_error("Malformed JSON exponent for envelope v")
+            }
+            while peek(cursor) >= 48 && peek(cursor) <= 57 { cursor.at += 1u64 }
+        }
+        fail request_error("INVALID_REQUEST", "Envelope v must be an integer")
+    }
+    if negative || value != quotient_engine.api.PROTOCOL_VERSION.to_u64() {
+        fail request_error("UNSUPPORTED_VERSION", "Unsupported protocol version")
+    }
+}
+
+priv fn parse_string_field(mut cursor: Cursor, field: str) -> str fails { RequestError } {
+    if peek(cursor) != 34 {
+        if is_value_start(peek(cursor)) {
+            fail request_error("INVALID_REQUEST", "${field} must be a string")
+        }
+        fail syntax_error("Expected a JSON value")
+    }
+    parse_string(mut cursor)?
+}
+
+/// Parse and validate one version 1 request envelope: a JSON object with
+/// exactly the keys `v`, `op`, and `input`, each once, and nothing after it.
+pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        expect(mut cursor, 123, "Request must be a JSON object")?
+        let seen_version = false
+        let op = ""
+        let input = ""
+        let seen_op = false
+        let seen_input = false
+        skip_ws(mut cursor)
+        if peek(cursor) == 125 {
+            cursor.at += 1u64
+        } else {
+            while true {
+                skip_ws(mut cursor)
+                if peek(cursor) != 34 { fail syntax_error("Expected an envelope key") }
+                let key = parse_string(mut cursor)?
+                skip_ws(mut cursor)
+                expect(mut cursor, 58, "Expected ':' after envelope key")?
+                skip_ws(mut cursor)
+                if key == "v" {
+                    if seen_version { fail request_error("INVALID_REQUEST", "Duplicate envelope key v") }
+                    seen_version = true
+                    parse_version(mut cursor)?
+                } else if key == "op" {
+                    if seen_op { fail request_error("INVALID_REQUEST", "Duplicate envelope key op") }
+                    seen_op = true
+                    op = parse_string_field(mut cursor, "Envelope op")?
+                } else if key == "input" {
+                    if seen_input { fail request_error("INVALID_REQUEST", "Duplicate envelope key input") }
+                    seen_input = true
+                    input = parse_string_field(mut cursor, "Envelope input")?
+                } else {
+                    fail request_error("INVALID_REQUEST", "Unknown envelope key")
+                }
+                skip_ws(mut cursor)
+                if peek(cursor) == 44 {
+                    cursor.at += 1u64
+                } else if peek(cursor) == 125 {
+                    cursor.at += 1u64
+                    break
+                } else {
+                    fail syntax_error("Expected ',' or '}' in request envelope")
+                }
+            }
+        }
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after request envelope") }
+        if !seen_version || !seen_op || !seen_input {
+            fail request_error("INVALID_REQUEST", "Envelope requires v, op, and input")
+        }
+        .Ok(Envelope { op: move op, input: move input })
+    } catch { error => .Err(error) }
+}
