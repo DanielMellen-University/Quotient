@@ -110,6 +110,15 @@ priv fn slope_angle(left: Point, right: Point, options: Options) -> f64 {
     dy.atan2(dx)
 }
 
+priv fn opposite_visible_sides(left: Point, right: Point, options: Options) -> bool {
+    (left.y < options.y_min && right.y > options.y_max) ||
+    (right.y < options.y_min && left.y > options.y_max)
+}
+
+priv fn outside_chord(left: Point, mid: Point, right: Point) -> bool {
+    mid.y < left.y.min(right.y) || mid.y > left.y.max(right.y)
+}
+
 priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, depth: u64, options: Options, mut work: Work) fails { SampleError } {
     let x = left.x + (right.x - left.x) * 0.5
     if x > left.x && x < right.x {
@@ -118,12 +127,16 @@ priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, dept
             let chord = 0.5 * left.y + 0.5 * right.y
             let deviation = (mid.y - chord).abs() / (options.y_max - options.y_min)
             let turn = (slope_angle(left, mid, options) - slope_angle(mid, right, options)).abs()
-            if deviation > options.midpoint_tolerance || turn > options.slope_tolerance {
+            let pole = opposite_visible_sides(left, right, options) && outside_chord(left, mid, right)
+            if pole || deviation > options.midpoint_tolerance || turn > options.slope_tolerance {
                 if depth < options.max_depth {
                     split(expr, left, mid, right, depth, options, mut work)?
                     return
                 }
                 work.depth_limit_reached = true
+                // A finite branch flipping across the whole viewport with an overshooting
+                // midpoint is not safe to draw as one chord at the resolution limit.
+                if pole { gap(mut work) }
             }
         } else if left.y.is_finite() || mid.y.is_finite() || right.y.is_finite() {
             // Localize a visible domain edge, but do not exhaustively search wholly invalid triples.
