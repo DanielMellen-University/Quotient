@@ -2,7 +2,7 @@ namespace quotient_engine.parser
 
 
 @derive(Copy, Eq)
-pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit, DepthLimit, UnclosedDelimiter, ExpectedRelation }
+pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit, DepthLimit, UnclosedDelimiter, ExpectedRelation, RaggedMatrix }
 
 /// Original UTF-8 byte offsets, with an exclusive end.
 pub struct ParseError {
@@ -130,6 +130,7 @@ priv fn check_height(height: u64, cursor: Cursor, operator: u64) fails { ParseEr
 priv fn unclosed(cursor: Cursor, opener: u64) -> ParseError {
     let message = match cursor.tokens[opener].kind {
         .LBrace => "Unclosed domain restriction",
+        .LBracket => "Unclosed matrix or row",
         _ => "Unclosed parenthesis",
     }
     at_token(.UnclosedDelimiter, message, cursor.tokens[opener])
@@ -138,7 +139,11 @@ priv fn unclosed(cursor: Cursor, opener: u64) -> ParseError {
 priv fn expect_close(mut cursor: Cursor, close: quotient_engine.lexer.TokenKind, opener: u64) fails { ParseError } {
     if peek(cursor) is .Some(kind) {
         if kind != close {
-            let message = if close == .RBrace { "Expected closing brace" } else { "Expected closing parenthesis" }
+            let message = match close {
+                .RBrace => "Expected closing brace",
+                .RBracket => "Expected closing bracket",
+                _ => "Expected closing parenthesis",
+            }
             fail cursor_error(cursor, .UnexpectedToken, message)
         }
         cursor.at += 1u64
@@ -194,6 +199,59 @@ priv fn name_or_call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails {
     leaf(move name)
 }
 
+priv struct Row {
+    cells: Vec<quotient_engine.ast.Expr>,
+    height: u64,
+}
+
+priv fn matrix_row(mut cursor: Cursor, opener: u64, depth: u64) -> Row fails { ParseError } {
+    let cells: Vec<quotient_engine.ast.Expr> = []
+    let maximum: u64 = 0u64
+    loop {
+        let cell = try {
+            parse_bp(mut cursor, 0u64, depth + 1u64)?
+        } catch {
+            error => {
+                if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+                fail move error
+            },
+        }
+        if cell.height > maximum { maximum = cell.height }
+        cells.push(move cell.expr)
+        if !(peek(cursor) is .Some(.Comma)) { break }
+        cursor.at += 1u64
+    }
+    expect_close(mut cursor, .RBracket, opener)?
+    Row { cells: move cells, height: maximum }
+}
+
+priv fn matrix(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    let rows: Vec<Vec<quotient_engine.ast.Expr>> = []
+    let columns: u64 = 0u64
+    let maximum: u64 = 0u64
+    loop {
+        if !(peek(cursor) is .Some(.LBracket)) {
+            if peek(cursor) is .None { fail unclosed(cursor, opener) }
+            fail cursor_error(cursor, .UnexpectedToken, "Expected a bracketed matrix row")
+        }
+        let open_row = cursor.at
+        cursor.at += 1u64
+        let row = matrix_row(mut cursor, open_row, depth)?
+        if rows.is_empty() { columns = row.cells.len() }
+        if row.cells.len() != columns {
+            fail at_token(.RaggedMatrix, "Matrix rows must all have the same width", cursor.tokens[open_row])
+        }
+        if row.height > maximum { maximum = row.height }
+        rows.push(move row.cells)
+        if !(peek(cursor) is .Some(.Comma)) { break }
+        cursor.at += 1u64
+    }
+    expect_close(mut cursor, .RBracket, opener)?
+    let height = maximum + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Matrix(move rows), height: height }
+}
+
 priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     if cursor.at == cursor.tokens.len() { fail at_end(cursor.source_end) }
     let at = cursor.at
@@ -209,6 +267,7 @@ priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
         },
         .Plus => parse_bp(mut cursor, 30u64, depth + 1u64)?,
         .LParen => group(mut cursor, at, depth)?,
+        .LBracket => matrix(mut cursor, at, depth)?,
         _ => fail at_token(.UnexpectedToken, "Expected expression", cursor.tokens[at]),
     }
 }
