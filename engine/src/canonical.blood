@@ -205,7 +205,7 @@ priv fn ordered_special(a: Expr, b: Expr) -> Ordering {
             let side = by_u64(side_rank(ad), side_rank(bd))
             if side != .Equal { side } else { pair_order(at, ab, bt, bb) }
         } else { .Equal },
-        _ => .Equal,
+        _ => aggregate_order(a, b),
     }
 }
 
@@ -223,4 +223,55 @@ test "ordered calculus metadata and relational directions break ties" {
     assert core_order(lim1, lim2) == .Less
     assert core_order(drv1, drv2) == .Less
     assert core_order(indef, definite) == .Less
+}
+
+priv fn default_order(a: Option<Box<Expr>>, b: Option<Box<Expr>>) -> Ordering {
+    if a is .Some(x) {
+        if b is .Some(y) { return box_order(x, y) }
+        return .Greater
+    }
+    if b.is_some() { .Less } else { .Equal }
+}
+
+priv fn matrix_order(a: Vec<Vec<Expr>>, b: Vec<Vec<Expr>>) -> Ordering {
+    let common = std.num.min(a.len(), b.len())
+    for row in 0u64..common {
+        let order = list_order(a[row], b[row])
+        if order != .Equal { return order }
+    }
+    by_u64(a.len(), b.len())
+}
+
+priv fn piece_order(a: Vec<Piece>, b: Vec<Piece>) -> Ordering {
+    let common = std.num.min(a.len(), b.len())
+    for index in 0u64..common {
+        let x = a[index]
+        let y = b[index]
+        let order = pair_order(x.condition, x.value, y.condition, y.value)
+        if order != .Equal { return order }
+    }
+    by_u64(a.len(), b.len())
+}
+
+priv fn aggregate_order(a: Expr, b: Expr) -> Ordering {
+    match a {
+        .Matrix(x) => if b is .Matrix(y) { matrix_order(x, y) } else { .Equal },
+        .Piecewise(ac, az) => if b is .Piecewise(bc, bz) {
+            let result = piece_order(ac, bc)
+            if result != .Equal { result } else { default_order(az, bz) }
+        } else { .Equal },
+        _ => .Equal,
+    }
+}
+
+test "matrix cells and piecewise conditions defaults are distinct comparison keys" {
+    let mx: Expr = .Matrix([[exact(1), exact(2)]])
+    let my: Expr = .Matrix([[exact(1), exact(3)]])
+    let pc: Expr = .Piecewise([Piece { value: boxed(exact(1)), condition: boxed(exact(0)) }], .None)
+    let pd: Expr = .Piecewise([Piece { value: boxed(exact(1)), condition: boxed(exact(0)) }], .Some(boxed(exact(0))))
+    let pe: Expr = .Piecewise([Piece { value: boxed(exact(1)), condition: boxed(exact(1)) }], .None)
+    assert core_order(mx, my) == .Less
+    assert core_order(pc, pd) == .Less
+    assert core_order(pc, pe) == .Less
+    assert core_order(pd, pd) == .Equal
 }
