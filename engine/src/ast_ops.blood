@@ -1,0 +1,169 @@
+namespace quotient_engine.ast
+
+/// A checked owned read. Box.get copies the value while preserving its source box.
+pub fn boxed_child(child: Box<Expr>) -> Expr fails { ExprError } {
+    if child.is_empty() { fail .EmptyBox }
+    validate(std.Box.view(child))?
+    std.Box.get(child)
+}
+
+/// Clone only after structural validation. Each boxed allocation is independently owned.
+pub fn expr_clone(expr: Expr) -> Expr fails { ExprError } {
+    validate(expr)?
+    match expr {
+        .Var(name) => .Var(name.clone()),
+        .Div(left, right) => .Div(boxed(std.Box.get(left)), boxed(std.Box.get(right))),
+        .Pow(left, right) => .Pow(boxed(std.Box.get(left)), boxed(std.Box.get(right))),
+        .Neg(child) => .Neg(boxed(std.Box.get(child))),
+        .Call(name, args) => .Call(name.clone(), args.clone()),
+        .Rel(op, left, right) => .Rel(op, boxed(std.Box.get(left)), boxed(std.Box.get(right))),
+        .Deriv(body, variable, order) => .Deriv(boxed(std.Box.get(body)), variable.clone(), order),
+        .Integral(body, variable, bounds) => .Integral(boxed(std.Box.get(body)), variable.clone(), bounds.clone()),
+        .Limit(body, variable, target, side) => .Limit(
+            boxed(std.Box.get(body)), variable.clone(), boxed(std.Box.get(target)), side
+        ),
+        _ => expr.clone(),
+    }
+}
+
+priv fn same_box(a: Box<Expr>, b: Box<Expr>) -> bool {
+    same_tree(std.Box.view(a), std.Box.view(b))
+}
+
+priv fn same_list(a: Vec<Expr>, b: Vec<Expr>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if !same_tree(a[i], b[i]) { return false }
+    }
+    true
+}
+
+priv fn same_rows(a: Vec<Vec<Expr>>, b: Vec<Vec<Expr>>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if !same_list(a[i], b[i]) { return false }
+    }
+    true
+}
+
+priv fn same_bounds(a: Option<IntegralBounds>, b: Option<IntegralBounds>) -> bool {
+    match a {
+        .None => b.is_none(),
+        .Some(x) => if b is .Some(y) { same_box(x.lower, y.lower) && same_box(x.upper, y.upper) } else { false },
+    }
+}
+
+priv fn same_default(a: Option<Box<Expr>>, b: Option<Box<Expr>>) -> bool {
+    match a {
+        .None => b.is_none(),
+        .Some(x) => if b is .Some(y) { same_box(x, y) } else { false },
+    }
+}
+
+priv fn same_pieces(a: Vec<Piece>, b: Vec<Piece>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if !same_box(a[i].value, b[i].value) || !same_box(a[i].condition, b[i].condition) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_tree(a: Expr, b: Expr) -> bool {
+    match a {
+        .Num(x) => if b is .Num(y) { x == y } else { false },
+        .Float(x) => if b is .Float(y) { x.to_bits() == y.to_bits() } else { false },
+        .Var(x) => if b is .Var(y) { x == y } else { false },
+        .Const(x) => if b is .Const(y) { x == y } else { false },
+        .Add(x) => if b is .Add(y) { same_list(x, y) } else { false },
+        .Mul(x) => if b is .Mul(y) { same_list(x, y) } else { false },
+        .Div(al, ar) => if b is .Div(bl, br) { same_box(al, bl) && same_box(ar, br) } else { false },
+        .Pow(al, ar) => if b is .Pow(bl, br) { same_box(al, bl) && same_box(ar, br) } else { false },
+        .Neg(x) => if b is .Neg(y) { same_box(x, y) } else { false },
+        .Call(an, aa) => if b is .Call(bn, ba) { an == bn && same_list(aa, ba) } else { false },
+        .Rel(ao, al, ar) => if b is .Rel(bo, bl, br) {
+            ao == bo && same_box(al, bl) && same_box(ar, br)
+        } else { false },
+        .Deriv(ab, av, ao) => if b is .Deriv(bb, bv, bo) { av == bv && ao == bo && same_box(ab, bb) } else { false },
+        .Integral(ab, av, ad) => if b is .Integral(bb, bv, bd) {
+            av == bv && same_box(ab, bb) && same_bounds(ad, bd)
+        } else { false },
+        .Limit(ab, av, at, ad) => if b is .Limit(bb, bv, bt, bd) {
+            av == bv && ad == bd && same_box(ab, bb) && same_box(at, bt)
+        } else { false },
+        .Matrix(x) => if b is .Matrix(y) { same_rows(x, y) } else { false },
+        .Piecewise(ac, az) => if b is .Piecewise(bc, bz) {
+            same_pieces(ac, bc) && same_default(az, bz)
+        } else { false },
+    }
+}
+
+/// Structural equality is order-sensitive and compares Floats by their exact bits.
+pub fn expr_eq(a: Expr, b: Expr) -> bool fails { ExprError } {
+    validate(a)?
+    validate(b)?
+    same_tree(a, b)
+}
+
+priv fn add_free(name: str, bound: Vec<str>, mut names: Vec<str>) {
+    if !bound.contains(name) && !names.contains(name) { names.push(name.clone()) }
+}
+
+priv fn collect_list(args: Vec<Expr>, mut bound: Vec<str>, mut names: Vec<str>) {
+    for arg in args { collect_free(arg, mut bound, mut names) }
+}
+
+priv fn collect_box(child: Box<Expr>, mut bound: Vec<str>, mut names: Vec<str>) {
+    collect_free(std.Box.view(child), mut bound, mut names)
+}
+
+priv fn collect_free(expr: Expr, mut bound: Vec<str>, mut names: Vec<str>) {
+    match expr {
+        .Num(_) | .Float(_) | .Const(_) => (),
+        .Var(name) => add_free(name, bound, mut names),
+        .Add(args) | .Mul(args) | .Call(_, args) => collect_list(args, mut bound, mut names),
+        .Div(left, right) | .Pow(left, right) | .Rel(_, left, right) => {
+            collect_box(left, mut bound, mut names)
+            collect_box(right, mut bound, mut names)
+        },
+        .Neg(child) | .Deriv(child, _, _) => collect_box(child, mut bound, mut names),
+        .Integral(body, variable, bounds) => {
+            if bounds is .Some(interval) {
+                bound.push(variable.clone())
+                collect_box(body, mut bound, mut names)
+                let _ = bound.pop() ?? ""
+                collect_box(interval.lower, mut bound, mut names)
+                collect_box(interval.upper, mut bound, mut names)
+            } else {
+                collect_box(body, mut bound, mut names)
+                add_free(variable, bound, mut names)
+            }
+        },
+        .Limit(body, variable, target, _) => {
+            bound.push(variable.clone())
+            collect_box(body, mut bound, mut names)
+            let _ = bound.pop() ?? ""
+            collect_box(target, mut bound, mut names)
+        },
+        .Matrix(rows) => {
+            for row in rows { collect_list(row, mut bound, mut names) }
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                collect_box(piece.value, mut bound, mut names)
+                collect_box(piece.condition, mut bound, mut names)
+            }
+            if otherwise is .Some(default_value) { collect_box(default_value, mut bound, mut names) }
+        },
+    }
+}
+
+/// Unique free variables in first occurrence order, with locally bound names excluded.
+pub fn free_vars(expr: Expr) -> Vec<str> fails { ExprError } {
+    validate(expr)?
+    let bound = Vec.new<str>()
+    let names = Vec.new<str>()
+    collect_free(expr, mut bound, mut names)
+    names
+}
