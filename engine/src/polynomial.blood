@@ -214,3 +214,44 @@ test "polynomial subtraction handles unequal widths and exact self-cancellation"
     assert poly_sub(b, b)?.is_zero()
 }
 
+
+priv fn multiply(a: Poly, b: Poly, mut remaining: u64) -> Poly fails { PolyError } {
+    if a.is_zero() || b.is_zero() { return Poly.zero() }
+    let da = a.coefficients.len() - 1u64
+    let db = b.coefficients.len() - 1u64
+    let degree = da + db
+    if degree > POLY_MAX_DEGREE { fail .DegreeLimit }
+    let values: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(degree + 1u64)
+    for power in 0u64..(degree + 1u64) {
+        let start = if power > db { power - db } else { 0u64 }
+        let end = std.num.min(da, power)
+        let sum = quotient_engine.rational.Rational.zero()
+        for left in start..(end + 1u64) {
+            let term = arithmetic(.Mul, a.coefficients[left], b.coefficients[power - left], mut remaining)?
+            sum = arithmetic(.Add, sum, term, mut remaining)?
+        }
+        values.push(move sum)
+    }
+    Poly.new(move values)?
+}
+
+pub fn poly_mul(a: Poly, b: Poly) -> Poly fails { PolyError } {
+    let remaining = POLY_MAX_OPERATIONS
+    multiply(a, b, mut remaining)?
+}
+
+test "polynomial convolution keeps missing terms and refuses a product beyond the degree limit" {
+    let half = n(1).div(n(2))?
+    let a = Poly.new([half.neg(), half.clone()])?
+    let b = Poly.new([n(2), n(2)])?
+    assert poly_mul(a, b)? == Poly.new([n(-1), n(0), n(1)])?
+    assert poly_mul(a, Poly.zero())?.is_zero()
+    let high = Poly.monomial(n(1), POLY_MAX_DEGREE)?
+    let x = Poly.monomial(n(1), 1u64)?
+    let exceeded = try {
+        let _ = poly_mul(high, x)?
+        false
+    } catch { PolyError.DegreeLimit => true, _ => false }
+    assert exceeded
+}
+
