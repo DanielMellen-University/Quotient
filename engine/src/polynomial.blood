@@ -1,7 +1,7 @@
 namespace quotient_engine.polynomial
 
 @derive(Copy, Eq)
-pub enum PolyError { DegreeLimit, CoefficientLimit, OperationLimit, DivisionByZero }
+pub enum PolyError { DegreeLimit, CoefficientLimit, OperationLimit, DivisionByZero, DivisionInvariant }
 
 pub const POLY_MAX_DEGREE: u64 = 64u64
 pub const POLY_MAX_COEFFICIENT_BITS: u64 = 2048u64
@@ -298,5 +298,39 @@ test "polynomial monic normalization handles negative leads and zero unambiguous
     assert poly_monic(p)? == expected
     assert poly_monic(Poly.constant(n(-2))?)? == Poly.constant(n(1))?
     assert poly_monic(Poly.zero())?.is_zero()
+}
+
+
+priv fn cancel_leading(dividend: Poly, divisor: Poly, mut remaining: u64) -> (Poly, u64, quotient_engine.rational.Rational) fails { PolyError } {
+    let .Some(top) = dividend.degree() else { fail .DivisionInvariant }
+    let .Some(bottom) = divisor.degree() else { fail .DivisionByZero }
+    if top < bottom { fail .DivisionInvariant }
+    let shift = top - bottom
+    let factor = arithmetic(.Div, dividend.coefficients[top], divisor.coefficients[bottom], mut remaining)?
+    let reduced: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(top + 1u64)
+    for power in 0u64..(top + 1u64) {
+        let original = dividend.coefficients[power]
+        if power < shift {
+            reduced.push(original.clone())
+        } else {
+            let scaled = arithmetic(.Mul, divisor.coefficients[power - shift], factor, mut remaining)?
+            reduced.push(arithmetic(.Sub, original, scaled, mut remaining)?)
+        }
+    }
+    let answer = Poly.new(move reduced)?
+    if answer.degree() is .Some(next) {
+        if next >= top { fail .DivisionInvariant }
+    }
+    (move answer, shift, move factor)
+}
+
+test "a Euclidean step divides leading coefficients exactly and strictly reduces degree" {
+    let dividend = Poly.new([n(1), n(3), n(2)])?
+    let divisor = Poly.new([n(1), n(1)])?
+    let left = 16u64
+    let (r, shift, factor) = cancel_leading(dividend, divisor, mut left)?
+    assert r == divisor
+    assert shift == 1u64 && factor == n(2)
+    assert left == 11u64
 }
 
