@@ -12,6 +12,7 @@ DESIGN = Path("docs/DESIGN.md")
 DECISION = Path("docs/adr/0001-blood-ui-and-flutter-fallback.md")
 MAX_BYTES = 128 * 1024
 MAX_LINE = 4096
+MAX_ANCHOR_DOCUMENTS = 16
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)")
 
@@ -115,7 +116,30 @@ def without_inline_code(line):
     return "".join(parts)
 
 
-def check_destination(root, relative, number, destination):
+def markdown_anchors(root, target, cache):
+    """Recognize simple GitHub-style anchors for ATX headings."""
+    if target not in cache:
+        if len(cache) >= MAX_ANCHOR_DOCUMENTS:
+            raise DesignError(f"anchor checks exceed {MAX_ANCHOR_DOCUMENTS} distinct Markdown targets")
+        relative = target.relative_to(root)
+        result = set()
+        next_suffix = {}
+        for _, _, label in headings(prose_lines(read_document(root, relative), relative), relative):
+            base = re.sub(r"[^\w -]", "", label.lower()).strip().replace(" ", "-")
+            if not base:
+                continue
+            anchor = base
+            suffix = next_suffix.get(base, 1)
+            while anchor in result:
+                anchor = f"{base}-{suffix}"
+                suffix += 1
+            next_suffix[base] = suffix
+            result.add(anchor)
+        cache[target] = result
+    return cache[target]
+
+
+def check_destination(root, relative, number, destination, anchor_cache):
     location = f"{relative}:{number}"
     if any(ord(char) < 32 or ord(char) == 127 for char in destination) or "\\" in destination:
         raise DesignError(f"{location}: malformed link destination {destination!r}")
@@ -131,6 +155,7 @@ def check_destination(root, relative, number, destination):
         if parsed.netloc or parsed.path.startswith("/"):
             raise ValueError("expected a repository-relative link")
         path = unquote(parsed.path, errors="strict")
+        fragment = unquote(parsed.fragment, errors="strict")
         if path.startswith("/") or "\\" in path or any(ord(char) < 32 or ord(char) == 127 for char in path):
             raise ValueError("expected a repository-relative path without control characters")
     except (ValueError, UnicodeError) as error:
@@ -140,13 +165,16 @@ def check_destination(root, relative, number, destination):
         raise DesignError(f"{location}: link leaves the repository: {destination!r}")
     if not target.exists():
         raise DesignError(f"{location}: missing link target {destination!r}")
+    if fragment and target.suffix.lower() in {'.md', '.markdown'}:
+        if fragment not in markdown_anchors(root, target, anchor_cache):
+            raise DesignError(f"{location}: missing heading anchor {destination!r}")
 
 
 def reference_key(label):
     return " ".join(label.split()).casefold()
 
 
-def check_links(root, relative, lines):
+def check_links(root, relative, lines, anchor_cache):
     references = set()
     uses = []
     for number, line in lines:
@@ -160,13 +188,13 @@ def check_links(root, relative, lines):
             if not key or key in references:
                 raise DesignError(f"{relative}:{number}: empty or duplicate Markdown reference {label[1]!r}")
             references.add(key)
-            check_destination(root, relative, number, tail[1] or tail[2])
+            check_destination(root, relative, number, tail[1] or tail[2], anchor_cache)
             continue
         for link in INLINE_LINK.finditer(cleaned):
             tail = INLINE_END.match(cleaned, link.end())
             if not tail:
                 raise DesignError(f"{relative}:{number}: malformed inline Markdown link")
-            check_destination(root, relative, number, tail[1] or tail[2])
+            check_destination(root, relative, number, tail[1] or tail[2], anchor_cache)
         for use in FULL_REFERENCE.finditer(cleaned):
             uses.append((number, use[2] or use[1]))
     for number, label in uses:
@@ -175,13 +203,14 @@ def check_links(root, relative, lines):
 
 
 def check(root):
+    anchor_cache = {}
     for relative, title in (
         (DESIGN, "Quotient Design Plan"),
         (DECISION, "ADR 0001: Try Blood's UI before the Flutter fallback"),
     ):
         lines = list(prose_lines(read_document(root, relative), relative))
         check_headings(lines, relative, title)
-        check_links(root, relative, lines)
+        check_links(root, relative, lines, anchor_cache)
 
 
 def main():
