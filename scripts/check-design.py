@@ -39,7 +39,10 @@ def read_document(root, relative):
         data = file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise DesignError(f"{relative}: exceeds {MAX_BYTES} byte limit")
-    return data.decode("utf-8")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise DesignError(f"{relative}: expected UTF-8 Markdown") from error
 
 
 def prose_lines(data, relative):

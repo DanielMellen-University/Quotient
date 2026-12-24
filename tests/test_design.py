@@ -163,5 +163,19 @@ class DesignTest(unittest.TestCase):
         self.assert_rejected("anchor checks exceed 16 distinct Markdown targets")
 
 
+    def test_size_and_line_budgets_fail_before_markdown_scanning(self):
+        for suffix, error in (
+            (("short line\n" * 13000), "exceeds 131072 byte limit"),
+            ("x" * 4097 + "\n", "exceeds 4096 character line limit"),
+        ):
+            with self.subTest(error=error):
+                self.plan(PLAN + suffix)
+                self.assert_rejected(error)
+
+    def test_invalid_utf8_gets_a_document_specific_diagnostic(self):
+        (self.docs / "DESIGN.md").write_bytes(b"\xff\xfe")
+        self.assert_rejected("docs/DESIGN.md: expected UTF-8 Markdown")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
