@@ -250,3 +250,38 @@ test "sampler separates an off-grid reciprocal-square pole approaching the same 
     for p in curve.segments[0u64] { assert p.x < 0.1234 && p.y.is_finite() }
     for p in curve.segments[1u64] { assert p.x > 0.1234 && p.y.is_finite() }
 }
+
+test "sampler keeps oscillatory sin of a reciprocal within hard work and storage limits" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    options.base_intervals = 24u64
+    options.max_points = 37u64
+    options.max_evaluations = 72u64
+    options.max_depth = quotient_engine.sampler.MAX_DEPTH
+    options.midpoint_tolerance = 1e-8
+    let curve = configured("sin(1/x)", options)?
+    assert curve.point_count > 0u64 && curve.point_count <= options.max_points
+    assert curve.evaluation_count <= options.max_evaluations
+    assert curve.point_limit_reached || curve.evaluation_limit_reached
+    let count = 0u64
+    let previous = -2.0
+    for line in curve.segments {
+        assert !line.is_empty()
+        let negative = line[0u64].x < 0.0
+        for p in line {
+            assert p.x > previous && p.x.is_finite() && p.y.is_finite()
+            assert p.x != 0.0 && (p.x < 0.0) == negative
+            assert p.y.abs() <= 1.0
+            previous = p.x
+            count += 1u64
+        }
+    }
+    assert count == curve.point_count
+}
+
+test "sampler does not turn errors from unsupported math into misleading empty curves" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    let unknown = try configured("notBuiltin(x)", options)
+    let missing = try configured("t+1", options)
+    assert unknown is .Err(.Evaluation(.UnknownFunction))
+    assert missing is .Err(.Evaluation(.UnknownVariable))
+}
