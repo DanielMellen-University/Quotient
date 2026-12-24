@@ -1,0 +1,283 @@
+namespace quotient_engine.sampler
+
+@derive(Copy)
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub struct Curve {
+    pub segments: Vec<Vec<Point>>,
+    pub point_count: u64,
+    pub point_limit_reached: bool,
+    pub evaluation_count: u64,
+    pub evaluation_limit_reached: bool,
+    pub depth_limit_reached: bool,
+}
+
+@derive(Copy, Eq)
+pub enum SampleError {
+    InvalidViewport,
+    InvalidOptions,
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+pub const MAX_BASE_INTERVALS: u64 = 512u64
+pub const MAX_POINTS: u64 = 8192u64
+pub const MAX_EVALUATIONS: u64 = 16384u64
+pub const MAX_DEPTH: u64 = 16u64
+
+@derive(Copy)
+pub struct Options {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    pub base_intervals: u64,
+    pub max_points: u64,
+    pub max_evaluations: u64,
+    pub max_depth: u64,
+    pub midpoint_tolerance: f64,
+    pub slope_tolerance: f64,
+    pub mode: quotient_engine.numeric.AngleMode,
+}
+
+pub fn Options.new(x_min: f64, x_max: f64) -> Options {
+    Options { x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0, base_intervals: 48u64, max_points: 2048u64, max_evaluations: 4096u64, max_depth: 8u64, midpoint_tolerance: 0.002, slope_tolerance: 0.12, mode: .Rad }
+}
+
+priv fn valid_axis(lo: f64, hi: f64) -> bool {
+    let span = hi - lo
+    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
+}
+
+priv fn ordinate(expr: quotient_engine.ast.Expr, x: f64, mut variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { SampleError } {
+    variables.insert("x", x)
+    try {
+        quotient_engine.numeric.evaluate(expr, variables, mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+}
+
+priv struct Work {
+    variables: Map<str, f64>,
+    active: Vec<Point>,
+    segments: Vec<Vec<Point>>,
+    point_count: u64,
+    evaluation_count: u64,
+    point_limit_reached: bool,
+    evaluation_limit_reached: bool,
+    evaluation_exhausted: bool,
+    depth_limit_reached: bool,
+}
+
+priv fn Work.new() -> Work {
+    Work {
+        variables: Map.new<str, f64>(), active: [], segments: [],
+        point_count: 0u64, evaluation_count: 0u64,
+        point_limit_reached: false, evaluation_limit_reached: false, evaluation_exhausted: false, depth_limit_reached: false,
+    }
+}
+
+priv fn probe(expr: quotient_engine.ast.Expr, x: f64, options: Options, mut work: Work) -> Option<Point> fails { SampleError } {
+    if work.evaluation_count == options.max_evaluations {
+        work.evaluation_limit_reached = true
+        work.evaluation_exhausted = true
+        return .None
+    }
+    work.evaluation_count += 1u64
+    let y = ordinate(expr, x, mut work.variables, options.mode)?
+    .Some(Point { x: x, y: y })
+}
+
+priv fn gap(mut work: Work) {
+    if !work.active.is_empty() { work.segments.push(std.mem.take(mut work.active)) }
+}
+
+priv fn observe(point: Point, options: Options, mut work: Work) {
+    if !point.y.is_finite() {
+        gap(mut work)
+    } else if work.point_count == options.max_points {
+        work.point_limit_reached = true
+    } else {
+        work.active.push(point)
+        work.point_count += 1u64
+    }
+}
+
+priv fn slope_angle(left: Point, right: Point, options: Options) -> f64 {
+    let dx = (right.x - left.x) / (options.x_max - options.x_min)
+    let dy = (right.y - left.y) / (options.y_max - options.y_min)
+    dy.atan2(dx)
+}
+
+priv fn opposite_visible_sides(left: Point, right: Point, options: Options) -> bool {
+    (left.y < options.y_min && right.y > options.y_max) ||
+    (right.y < options.y_min && left.y > options.y_max)
+}
+
+priv struct Shoulders {
+    before: Option<Point>,
+    after: Option<Point>,
+}
+
+priv fn countertrend(left: Point, right: Point, shoulders: Shoulders) -> bool {
+    let falling_jump = right.y < left.y
+    let observed = false
+    if shoulders.before is .Some(before) {
+        if before.y.is_finite() {
+            let supports = if falling_jump { before.y < left.y } else { before.y > left.y }
+            if !supports { return false }
+            observed = true
+        }
+    }
+    if shoulders.after is .Some(after) {
+        if after.y.is_finite() {
+            let supports = if falling_jump { after.y > right.y } else { after.y < right.y }
+            if !supports { return false }
+            observed = true
+        }
+    }
+    observed
+}
+
+priv fn pole_evidence(left: Point, mid: Point, right: Point, turn: f64, shoulders: Shoulders, options: Options) -> bool {
+    let lo = left.y.min(right.y)
+    let hi = left.y.max(right.y)
+    let above = mid.y - hi
+    let below = lo - mid.y
+    let span = options.y_max - options.y_min
+    let swing = hi - lo
+    // Compare differences, not signs or positions relative to the viewport
+    // center: a vertical translation does not move a pole in x.
+    // Require both a substantial swing and independent bracket overshoot.
+    let overshoot = if swing >= 2.0 * span { 0.125 * span } else { 0.25 * span }
+    if swing >= 0.5 * span && (above > overshoot || below > overshoot) {
+        return true
+    }
+    // A coarse interval can have modest finite endpoints with a very distant
+    // midpoint. Reuse adjacent observations to distinguish a sudden reversal
+    // between similarly moving branches from an ordinary smooth turnaround.
+    let excursion = above.max(below)
+    if swing >= 0.125 * span && excursion > span && excursion > 2.0 * swing &&
+        turn.is_finite() && turn > 1.0 && countertrend(left, right, shoulders) {
+        return true
+    }
+    // An offscreen spike can also approach the same infinity on both sides.
+    (lo > options.y_max && above > span) || (hi < options.y_min && below > span)
+}
+
+priv fn can_split(depth: u64, reserved: u64, options: Options, mut work: Work) -> bool {
+    if depth >= options.max_depth {
+        work.depth_limit_reached = true
+        return false
+    }
+    // Two more child probes, without spending the uniform grid's remaining probes.
+    if options.max_evaluations - work.evaluation_count < reserved + 2u64 {
+        work.evaluation_limit_reached = true
+        return false
+    }
+    true
+}
+
+priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, depth: u64, reserved: u64, shoulders: Shoulders, options: Options, mut work: Work) fails { SampleError } {
+    let x = left.x + (right.x - left.x) * 0.5
+    if x <= left.x || x >= right.x {
+        // No binary64 abscissa is available for inspection; do not draw an
+        // unverified full-height chord across the viewport in that case.
+        if left.y.is_finite() && right.y.is_finite() && opposite_visible_sides(left, right, options) {
+            gap(mut work)
+        }
+    } else {
+        let .Some(mid) = probe(expr, x, options, mut work)? else { return }
+        if left.y.is_finite() && mid.y.is_finite() && right.y.is_finite() {
+            // The rounded x can lie off the true midpoint by a substantial
+            // fraction on few-ULP intervals; interpolate at the x we evaluated.
+            let fraction = (mid.x - left.x) / (right.x - left.x)
+            let chord = (1.0 - fraction) * left.y + fraction * right.y
+            let deviation = (mid.y - chord).abs() / (options.y_max - options.y_min)
+            let turn = (slope_angle(left, mid, options) - slope_angle(mid, right, options)).abs()
+            let pole = pole_evidence(left, mid, right, turn, shoulders, options)
+            if pole || deviation > options.midpoint_tolerance || turn > options.slope_tolerance {
+                if can_split(depth, reserved, options, mut work) {
+                    split(expr, left, mid, right, depth, reserved, shoulders, options, mut work)?
+                    return
+                }
+                // A finite but unresolved pole-like interval is not safe to draw as one chord.
+                if pole { gap(mut work) }
+            }
+        } else if left.y.is_finite() || mid.y.is_finite() || right.y.is_finite() {
+            // Localize a visible domain edge, but do not exhaustively search wholly invalid triples.
+            if can_split(depth, reserved, options, mut work) {
+                split(expr, left, mid, right, depth, reserved, shoulders, options, mut work)?
+                return
+            }
+        }
+        if !mid.y.is_finite() || !left.y.is_finite() || !right.y.is_finite() {
+            // Even when no further split is affordable, keep the finite part we
+            // actually observed on either side of a mixed-domain terminal interval.
+            observe(mid, options, mut work)
+        }
+    }
+    observe(right, options, mut work)
+}
+
+priv fn split(expr: quotient_engine.ast.Expr, left: Point, mid: Point, right: Point, depth: u64, reserved: u64, shoulders: Shoulders, options: Options, mut work: Work) fails { SampleError } {
+    // Cover the sibling once before spending extra curvature work down this side.
+    let left_shoulders = Shoulders { before: shoulders.before, after: .Some(right) }
+    interval(expr, left, mid, depth + 1u64, reserved + 1u64, left_shoulders, options, mut work)?
+    if !work.point_limit_reached && !work.evaluation_exhausted {
+        let right_shoulders = Shoulders { before: .Some(left), after: shoulders.after }
+        interval(expr, mid, right, depth + 1u64, reserved, right_shoulders, options, mut work)?
+    }
+}
+
+/// Sample the explicit scalar function of x over a finite viewport.
+pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails { SampleError } {
+    if !valid_axis(options.x_min, options.x_max) || !valid_axis(options.y_min, options.y_max) {
+        fail .InvalidViewport
+    }
+    if options.base_intervals == 0u64 || options.base_intervals > MAX_BASE_INTERVALS ||
+        options.max_points == 0u64 || options.max_points > MAX_POINTS ||
+        options.max_evaluations == 0u64 || options.max_evaluations > MAX_EVALUATIONS ||
+        options.max_depth > MAX_DEPTH ||
+        !options.midpoint_tolerance.is_finite() || options.midpoint_tolerance <= 0.0 ||
+        !options.slope_tolerance.is_finite() || options.slope_tolerance <= 0.0 || options.slope_tolerance > std.f64.PI {
+        fail .InvalidOptions
+    }
+    let x_min = options.x_min
+    let x_max = options.x_max
+    let span = x_max - x_min
+    let work = Work.new()
+    let base: Vec<Point> = []
+    let previous = std.f64.NEG_INFINITY
+    let at = 0u64
+    while at <= options.base_intervals {
+        let x = if at == 0u64 { x_min }
+            else if at == options.base_intervals { x_max }
+            else { (x_min + span * (at.to_f64() / options.base_intervals.to_f64())).min(x_max) }
+        // A finite viewport can be narrower than the number of grid divisions.
+        if x > previous {
+            let .Some(point) = probe(expr, x, options, mut work)? else { break }
+            base.push(point)
+            previous = x
+        }
+        at += 1u64
+    }
+    if base.get_view(0u64) is .Some(first) { observe(first, options, mut work) }
+    let right = 1u64
+    while right < base.len() && !work.point_limit_reached && !work.evaluation_exhausted {
+        let remaining_intervals = base.len() - right - 1u64
+        let before: Option<Point> = if right >= 2u64 { base.get_cloned(right - 2u64) } else { .None }
+        let shoulders = Shoulders { before: before, after: base.get_cloned(right + 1u64) }
+        interval(expr, base[right - 1u64], base[right], 0u64, remaining_intervals, shoulders, options, mut work)?
+        right += 1u64
+    }
+    gap(mut work)
+    Curve {
+        segments: move work.segments, point_count: work.point_count,
+        point_limit_reached: work.point_limit_reached, evaluation_count: work.evaluation_count,
+        evaluation_limit_reached: work.evaluation_limit_reached, depth_limit_reached: work.depth_limit_reached,
+    }
+}

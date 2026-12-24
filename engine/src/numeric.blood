@@ -1,0 +1,168 @@
+namespace quotient_engine.numeric
+
+@derive(Copy, Eq)
+pub enum AngleMode { Rad, Deg }
+
+@derive(Copy, Eq)
+pub enum EvalError { UnsupportedExpression, UnknownVariable, InvalidExpression(quotient_engine.ast.ExprError), BindingLimit, UnknownFunction, WrongArity }
+
+/// Bound hash lookup work even when a caller supplies a prebuilt variable map.
+pub const MAX_BINDINGS: u64 = 1024u64
+/// Also bound preallocation and probing storage for sparsely populated maps.
+pub const MAX_BINDING_CAPACITY: u64 = 8192u64
+
+/// Evaluate a scalar expression with explicit bindings and angle units.
+pub fn evaluate(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angle_mode: AngleMode) -> f64 fails { EvalError } {
+    if variables.len() > MAX_BINDINGS || variables.capacity() > MAX_BINDING_CAPACITY {
+        fail .BindingLimit
+    }
+    try {
+        quotient_engine.ast.validate(expr)?
+    } catch {
+        error => fail .InvalidExpression(error),
+    }
+    eval_node(expr, variables, angle_mode)?
+}
+
+priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angle_mode: AngleMode) -> f64 fails { EvalError } {
+    match expr {
+        .Num(number) => number.to_f64(),
+        .Float(value) => value,
+        .Const(constant) => match constant {
+            .Pi => std.f64.PI,
+            .E => std.f64.E,
+            .Inf => std.f64.INFINITY,
+            .I => std.f64.NAN,
+        },
+        .Var(name) => {
+            // The parser already tags pi and e. It still represents tau as a name.
+            if name == "pi" { return std.f64.PI }
+            if name == "e" { return std.f64.E }
+            if name == "tau" { return std.f64.TAU }
+            let .Some(value) = variables.lookup_str(name) else { fail .UnknownVariable }
+            value
+        },
+        .Add(parts) => {
+            let .Some(first) = parts.get_view(0u64) else { return 0.0 }
+            let total = eval_node(first, variables, angle_mode)?
+            let at = 1u64
+            while at < parts.len() {
+                total += eval_node(parts[at], variables, angle_mode)?
+                at += 1u64
+            }
+            total
+        },
+        .Mul(parts) => {
+            let total: f64 = 1.0
+            for part in parts { total *= eval_node(part, variables, angle_mode)? }
+            total
+        },
+        .Neg(child) => -eval_node(std.Box.view(child), variables, angle_mode)?,
+        .Div(left, right) => {
+            let numerator = eval_node(std.Box.view(left), variables, angle_mode)?
+            let denominator = eval_node(std.Box.view(right), variables, angle_mode)?
+            numerator / denominator
+        },
+        .Pow(left, right) => {
+            let base = eval_node(std.Box.view(left), variables, angle_mode)?
+            let exponent = eval_node(std.Box.view(right), variables, angle_mode)?
+            base.pow(exponent)
+        },
+        .Call(name, args) => eval_call(name, args, variables, angle_mode)?,
+        _ => fail .UnsupportedExpression,
+    }
+}
+
+priv enum Unary { Round, Ceil, Floor, Abs, Sqrt, Exp, Log10, Ln, Tanh, Cosh, Sinh, Atan, Acos, Asin, Cot, Sec, Csc, Sin, Cos, Tan }
+
+priv fn unary(name: str) -> Unary fails { EvalError } {
+    match name {
+        "sin" => .Sin,
+        "cos" => .Cos,
+        "tan" => .Tan,
+        "csc" => .Csc,
+        "sec" => .Sec,
+        "cot" => .Cot,
+        "asin" => .Asin,
+        "acos" => .Acos,
+        "atan" => .Atan,
+        "sinh" => .Sinh,
+        "cosh" => .Cosh,
+        "tanh" => .Tanh,
+        "ln" => .Ln,
+        "log10" => .Log10,
+        "exp" => .Exp,
+        "sqrt" => .Sqrt,
+        "abs" => .Abs,
+        "floor" => .Floor,
+        "ceil" => .Ceil,
+        "round" => .Round,
+        _ => fail .UnknownFunction,
+    }
+}
+
+priv fn rad_input(value: f64, mode: AngleMode) -> f64 {
+    match mode {
+        .Rad => value,
+        .Deg => {
+            // Reduce whole turns before the inexact degree-to-radian scale.
+            let magnitude = value.abs()
+            let degrees = if magnitude >= 360.0 && magnitude.is_finite() {
+                std.f64.copysign(magnitude.rem_euclid(360.0), value)
+            } else { value }
+            degrees * (std.f64.PI / 180.0)
+        },
+    }
+}
+
+priv fn angle_output(radians: f64, mode: AngleMode) -> f64 {
+    match mode {
+        .Rad => radians,
+        .Deg => radians * (180.0 / std.f64.PI),
+    }
+}
+
+priv fn apply(operation: Unary, x: f64, mode: AngleMode) -> f64 {
+    match operation {
+        .Csc => 1.0 / rad_input(x, mode).sin(),
+        .Sec => 1.0 / rad_input(x, mode).cos(),
+        .Cot => 1.0 / rad_input(x, mode).tan(),
+        .Asin => if x.abs() > 1.0 { std.f64.NAN } else { angle_output(x.asin(), mode) },
+        .Acos => if x.abs() > 1.0 { std.f64.NAN } else { angle_output(x.acos(), mode) },
+        .Atan => angle_output(x.atan(), mode),
+        .Sinh => x.sinh(),
+        .Cosh => x.cosh(),
+        .Tanh => x.tanh(),
+        .Ln => if x < 0.0 { std.f64.NAN } else { x.ln() },
+        .Log10 => if x < 0.0 { std.f64.NAN } else { x.log10() },
+        .Exp => x.exp(),
+        .Sqrt => x.sqrt(),
+        .Abs => x.abs(),
+        .Floor => x.floor(),
+        .Ceil => x.ceil(),
+        .Round => x.round(),
+        .Sin => rad_input(x, mode).sin(),
+        .Cos => rad_input(x, mode).cos(),
+        .Tan => rad_input(x, mode).tan(),
+    }
+}
+
+priv fn eval_call(name: str, args: Vec<quotient_engine.ast.Expr>, variables: Map<str, f64>, mode: AngleMode) -> f64 fails { EvalError } {
+    if name == "min" || name == "max" { return extremum(args, variables, mode, name == "min")? }
+    // Resolve only built-ins and check arity before evaluating arguments.
+    let operation = unary(name)?
+    if args.len() != 1u64 { fail .WrongArity }
+    apply(operation, eval_node(args[0u64], variables, mode)?, mode)
+}
+
+priv fn extremum(args: Vec<quotient_engine.ast.Expr>, variables: Map<str, f64>, mode: AngleMode, minimum: bool) -> f64 fails { EvalError } {
+    let .Some(first) = args.get_view(0u64) else { fail .WrongArity }
+    let best = eval_node(first, variables, mode)?
+    let at = 1u64
+    while at < args.len() {
+        let value = eval_node(args[at], variables, mode)?
+        best = if minimum { best.minimum(value) } else { best.maximum(value) }
+        at += 1u64
+    }
+    best
+}

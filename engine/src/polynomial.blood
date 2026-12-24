@@ -1,0 +1,798 @@
+namespace quotient_engine.polynomial
+
+@derive(Copy, Eq)
+pub enum PolyError { DegreeLimit, CoefficientLimit, OperationLimit, DivisionByZero, DivisionInvariant, InvalidVariable, AstLimit, NotPolynomial, UndefinedPower, ExponentLimit }
+
+pub const POLY_MAX_DEGREE: u64 = 64u64
+pub const POLY_MAX_COEFFICIENT_BITS: u64 = 2048u64
+priv const POLY_MAX_TOTAL_BITS: u64 = 32768u64
+
+/// Dense exact coefficients in ascending degree order. Zero has no slots.
+pub struct Poly {
+    priv coefficients: Vec<quotient_engine.rational.Rational>,
+}
+
+priv fn trim_zero_tail(mut values: Vec<quotient_engine.rational.Rational>) {
+    while !values.is_empty() && values[values.len() - 1u64].is_zero() {
+        let _ = values.pop() ?? quotient_engine.rational.Rational.zero()
+    }
+}
+
+pub fn Poly.new(move values: Vec<quotient_engine.rational.Rational>) -> Poly fails { PolyError } {
+    if values.len() > POLY_MAX_DEGREE + 1u64 { fail .DegreeLimit }
+    trim_zero_tail(mut values)
+    check_coefficient_budget(values)?
+    Poly { coefficients: move values }
+}
+
+pub fn Poly.zero() -> Poly { Poly { coefficients: [] } }
+pub fn Poly.is_zero(p: Poly) -> bool { p.coefficients.is_empty() }
+
+priv fn n(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+
+test "polynomial trims only trailing zero slots and has a unique zero representation" {
+    let p = Poly.new([n(4), n(0), n(2), n(0), n(0)])?
+    assert p.coefficients.len() == 3u64
+    assert p.coefficients[0u64] == n(4)
+    assert p.coefficients[1u64] == n(0)
+    assert p.coefficients[2u64] == n(2)
+    assert Poly.new([n(0), n(0)])?.is_zero()
+    assert Poly.new([])?.is_zero() && Poly.zero().is_zero()
+}
+
+test "polynomial constructor rejects oversized raw coefficient containers" {
+    let slots: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(POLY_MAX_DEGREE + 2u64)
+    for _ in 0u64..(POLY_MAX_DEGREE + 2u64) { slots.push(n(0)) }
+    let too_wide = try {
+        let _ = Poly.new(move slots)?
+        false
+    } catch { PolyError.DegreeLimit => true, _ => false }
+    assert too_wide
+}
+
+
+priv fn checked_coefficient(value: quotient_engine.rational.Rational) -> u64 fails { PolyError } {
+    let numerator = value.numerator().bit_len()
+    let denominator = value.denominator().bit_len()
+    if numerator > POLY_MAX_COEFFICIENT_BITS || denominator > POLY_MAX_COEFFICIENT_BITS { fail .CoefficientLimit }
+    numerator + denominator
+}
+
+priv fn check_coefficient_budget(values: Vec<quotient_engine.rational.Rational>) fails { PolyError } {
+    let remaining = POLY_MAX_TOTAL_BITS
+    for value in values {
+        let bits = checked_coefficient(value)?
+        if bits > remaining { fail .CoefficientLimit }
+        remaining -= bits
+    }
+}
+
+test "polynomial coefficient budget rejects one large rational and too many valid large coefficients" {
+    let huge = quotient_engine.rational.Rational.new(std.bigint.BigInt.one().shl(POLY_MAX_COEFFICIENT_BITS), std.bigint.BigInt.one())?
+    let oversize = try {
+        let _ = Poly.new([huge])?
+        false
+    } catch { PolyError.CoefficientLimit => true, _ => false }
+    assert oversize
+    let boundary = quotient_engine.rational.Rational.new(std.bigint.BigInt.one().shl(POLY_MAX_COEFFICIENT_BITS - 1u64), std.bigint.BigInt.one())?
+    assert !Poly.new([boundary.clone()])?.is_zero()
+    let many: Vec<quotient_engine.rational.Rational> = []
+    for _ in 0u64..17u64 { many.push(boundary.clone()) }
+    let aggregate = try {
+        let _ = Poly.new(move many)?
+        false
+    } catch { PolyError.CoefficientLimit => true, _ => false }
+    assert aggregate
+}
+
+
+/// The zero polynomial has no degree, while a nonzero constant has degree zero.
+pub fn Poly.degree(p: Poly) -> Option<u64> {
+    if p.is_zero() { .None } else { .Some(p.coefficients.len() - 1u64) }
+}
+
+/// Absent degrees denote exact zero; no allocation proportional to the index.
+pub fn Poly.coefficient(p: Poly, degree: u64) -> quotient_engine.rational.Rational {
+    if degree >= p.coefficients.len() { return quotient_engine.rational.Rational.zero() }
+    p.coefficients[degree].clone()
+}
+
+pub fn Poly.constant(value: quotient_engine.rational.Rational) -> Poly fails { PolyError } {
+    Poly.new([value.clone()])?
+}
+
+pub fn Poly.monomial(value: quotient_engine.rational.Rational, degree: u64) -> Poly fails { PolyError } {
+    if degree > POLY_MAX_DEGREE { fail .DegreeLimit }
+    if value.is_zero() { return Poly.zero() }
+    let positions: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(degree + 1u64)
+    for _ in 0u64..degree { positions.push(quotient_engine.rational.Rational.zero()) }
+    positions.push(value.clone())
+    Poly.new(move positions)?
+}
+
+impl std.Eq for Poly {
+    fn eq(a: Self, b: Self) -> bool {
+        if a.coefficients.len() != b.coefficients.len() { return false }
+        for index in 0u64..a.coefficients.len() {
+            if a.coefficients[index] != b.coefficients[index] { return false }
+        }
+        true
+    }
+}
+
+test "polynomial degree coefficients and equality use exact normalized dense slots" {
+    assert Poly.zero().degree().is_none()
+    assert Poly.constant(n(2))?.degree() == .Some(0u64)
+    let p = Poly.monomial(n(7), 3u64)?
+    assert p.degree() == .Some(3u64)
+    assert p.coefficient(0u64) == n(0) && p.coefficient(3u64) == n(7)
+    assert p.coefficient(0xffff_ffff_ffff_ffffu64) == n(0)
+    assert p == Poly.new([n(0), n(0), n(0), n(7), n(0)])?
+    assert p != Poly.new([n(0), n(0), n(7)])?
+}
+
+
+pub const POLY_MAX_OPERATIONS: u64 = 65536u64
+
+priv fn spend(mut remaining: u64) fails { PolyError } {
+    if remaining == 0u64 { fail .OperationLimit }
+    remaining -= 1u64
+}
+
+@derive(Copy, Eq)
+priv enum Arithmetic { Add, Sub, Mul, Div }
+
+priv fn arithmetic(kind: Arithmetic, a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational, mut remaining: u64) -> quotient_engine.rational.Rational fails { PolyError } {
+    spend(mut remaining)?
+    let result = try {
+        match kind {
+            .Add => a.add(b)?,
+            .Sub => a.sub(b)?,
+            .Mul => a.mul(b)?,
+            .Div => a.div(b)?,
+        }
+    } catch {
+        quotient_engine.rational.RationalError.DivisionByZero => fail .DivisionByZero,
+        _ => fail .CoefficientLimit,
+    }
+    let _ = checked_coefficient(result)?
+    result
+}
+
+test "polynomial rational primitives share a budget and distinguish zero divisors" {
+    let budget = 1u64
+    assert arithmetic(.Add, n(2), n(3), mut budget)? == n(5)
+    assert budget == 0u64
+    let spent = try {
+        let _ = arithmetic(.Mul, n(4), n(2), mut budget)?
+        false
+    } catch { PolyError.OperationLimit => true, _ => false }
+    assert spent
+    let left = 1u64
+    let zero_divisor = try {
+        let _ = arithmetic(.Div, n(1), n(0), mut left)?
+        false
+    } catch { PolyError.DivisionByZero => true, _ => false }
+    assert zero_divisor
+}
+
+
+priv fn combine(a: Poly, b: Poly, kind: Arithmetic, mut remaining: u64) -> Poly fails { PolyError } {
+    let width = std.num.max(a.coefficients.len(), b.coefficients.len())
+    let values: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(width)
+    for power in 0u64..width {
+        values.push(arithmetic(kind, a.coefficient(power), b.coefficient(power), mut remaining)?)
+    }
+    Poly.new(move values)?
+}
+
+pub fn poly_add(a: Poly, b: Poly) -> Poly fails { PolyError } {
+    let remaining = POLY_MAX_OPERATIONS
+    combine(a, b, .Add, mut remaining)?
+}
+
+test "polynomial addition folds fractional terms and trims a canceled leading term" {
+    let one_half = n(1).div(n(2))?
+    let a = Poly.new([one_half.clone(), n(2), n(4)])?
+    let b = Poly.new([one_half.clone(), n(0), n(-4)])?
+    let expected = Poly.new([n(1), n(2)])?
+    assert poly_add(a, b)? == expected
+    assert poly_add(Poly.zero(), expected)? == expected
+}
+
+
+pub fn poly_sub(a: Poly, b: Poly) -> Poly fails { PolyError } {
+    let remaining = POLY_MAX_OPERATIONS
+    combine(a, b, .Sub, mut remaining)?
+}
+
+test "polynomial subtraction handles unequal widths and exact self-cancellation" {
+    let a = Poly.new([n(1)])?
+    let b = Poly.new([n(2), n(0), n(-3)])?
+    assert poly_sub(a, b)? == Poly.new([n(-1), n(0), n(3)])?
+    assert poly_sub(b, a)? == Poly.new([n(1), n(0), n(-3)])?
+    assert poly_sub(b, b)?.is_zero()
+}
+
+
+priv fn multiply(a: Poly, b: Poly, mut remaining: u64) -> Poly fails { PolyError } {
+    if a.is_zero() || b.is_zero() { return Poly.zero() }
+    let da = a.coefficients.len() - 1u64
+    let db = b.coefficients.len() - 1u64
+    let degree = da + db
+    if degree > POLY_MAX_DEGREE { fail .DegreeLimit }
+    let values: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(degree + 1u64)
+    for power in 0u64..(degree + 1u64) {
+        let start = if power > db { power - db } else { 0u64 }
+        let end = std.num.min(da, power)
+        let sum = quotient_engine.rational.Rational.zero()
+        for left in start..(end + 1u64) {
+            let term = arithmetic(.Mul, a.coefficients[left], b.coefficients[power - left], mut remaining)?
+            sum = arithmetic(.Add, sum, term, mut remaining)?
+        }
+        values.push(move sum)
+    }
+    Poly.new(move values)?
+}
+
+pub fn poly_mul(a: Poly, b: Poly) -> Poly fails { PolyError } {
+    let remaining = POLY_MAX_OPERATIONS
+    multiply(a, b, mut remaining)?
+}
+
+test "polynomial convolution keeps missing terms and refuses a product beyond the degree limit" {
+    let half = n(1).div(n(2))?
+    let a = Poly.new([half.neg(), half.clone()])?
+    let b = Poly.new([n(2), n(2)])?
+    assert poly_mul(a, b)? == Poly.new([n(-1), n(0), n(1)])?
+    assert poly_mul(a, Poly.zero())?.is_zero()
+    let high = Poly.monomial(n(1), POLY_MAX_DEGREE)?
+    let x = Poly.monomial(n(1), 1u64)?
+    let exceeded = try {
+        let _ = poly_mul(high, x)?
+        false
+    } catch { PolyError.DegreeLimit => true, _ => false }
+    assert exceeded
+}
+
+
+/// Formal derivative with respect to the polynomial's implicit variable.
+pub fn poly_deriv(p: Poly) -> Poly fails { PolyError } {
+    if p.coefficients.len() < 2u64 { return Poly.zero() }
+    let remaining = POLY_MAX_OPERATIONS
+    let values: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(p.coefficients.len() - 1u64)
+    for power in 1u64..p.coefficients.len() {
+        values.push(arithmetic(.Mul, p.coefficients[power], n(power.to_i64()), mut remaining)?)
+    }
+    Poly.new(move values)?
+}
+
+test "polynomial derivative preserves rational coefficients and maps constants to zero" {
+    let third = n(1).div(n(3))?
+    let p = Poly.new([n(7), n(0), third.clone(), n(-4)])?
+    assert poly_deriv(p)? == Poly.new([n(0), n(2).mul(third)?, n(-12)])?
+    assert poly_deriv(Poly.constant(n(5))?)?.is_zero()
+    assert poly_deriv(Poly.zero())?.is_zero()
+}
+
+
+priv fn make_monic(p: Poly, mut remaining: u64) -> Poly fails { PolyError } {
+    let .Some(degree) = p.degree() else { return Poly.zero() }
+    let leading = p.coefficients[degree].clone()
+    let values: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(degree + 1u64)
+    for value in p.coefficients {
+        values.push(arithmetic(.Div, value, leading, mut remaining)?)
+    }
+    Poly.new(move values)?
+}
+
+/// Zero remains zero. A nonzero constant is normalized to one.
+pub fn poly_monic(p: Poly) -> Poly fails { PolyError } {
+    let remaining = POLY_MAX_OPERATIONS
+    make_monic(p, mut remaining)?
+}
+
+test "polynomial monic normalization handles negative leads and zero unambiguously" {
+    let p = Poly.new([n(3), n(0), n(-6)])?
+    let expected = Poly.new([n(-1).div(n(2))?, n(0), n(1)])?
+    assert poly_monic(p)? == expected
+    assert poly_monic(Poly.constant(n(-2))?)? == Poly.constant(n(1))?
+    assert poly_monic(Poly.zero())?.is_zero()
+}
+
+
+priv fn cancel_leading(dividend: Poly, divisor: Poly, mut remaining: u64) -> (Poly, u64, quotient_engine.rational.Rational) fails { PolyError } {
+    let .Some(top) = dividend.degree() else { fail .DivisionInvariant }
+    let .Some(bottom) = divisor.degree() else { fail .DivisionByZero }
+    if top < bottom { fail .DivisionInvariant }
+    let shift = top - bottom
+    let factor = arithmetic(.Div, dividend.coefficients[top], divisor.coefficients[bottom], mut remaining)?
+    let reduced: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(top + 1u64)
+    for power in 0u64..(top + 1u64) {
+        let original = dividend.coefficients[power]
+        if power < shift {
+            reduced.push(original.clone())
+        } else {
+            let scaled = arithmetic(.Mul, divisor.coefficients[power - shift], factor, mut remaining)?
+            reduced.push(arithmetic(.Sub, original, scaled, mut remaining)?)
+        }
+    }
+    let answer = Poly.new(move reduced)?
+    if answer.degree() is .Some(next) {
+        if next >= top { fail .DivisionInvariant }
+    }
+    (move answer, shift, move factor)
+}
+
+test "a Euclidean step divides leading coefficients exactly and strictly reduces degree" {
+    let dividend = Poly.new([n(1), n(3), n(2)])?
+    let divisor = Poly.new([n(1), n(1)])?
+    let left = 16u64
+    let (r, shift, factor) = cancel_leading(dividend, divisor, mut left)?
+    assert r == divisor
+    assert shift == 1u64 && factor == n(2)
+    assert left == 11u64
+}
+
+
+priv fn divide(a: Poly, d: Poly, mut remaining: u64) -> (Poly, Poly) fails { PolyError } {
+    let .Some(divisor_degree) = d.degree() else { fail .DivisionByZero }
+    let .Some(dividend_degree) = a.degree() else { return (Poly.zero(), Poly.zero()) }
+    if dividend_degree < divisor_degree { return (Poly.zero(), a.clone()) }
+    let r = a.clone()
+    let terms: Vec<(u64, quotient_engine.rational.Rational)> = []
+    while !r.is_zero() {
+        let .Some(top) = r.degree() else { fail .DivisionInvariant }
+        if top < divisor_degree { break }
+        let (next, power, factor) = cancel_leading(r, d, mut remaining)?
+        terms.push((power, move factor))
+        r = move next
+    }
+    let width = dividend_degree - divisor_degree + 1u64
+    let quotient: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(width)
+    let index = terms.len()
+    for power in 0u64..width {
+        if index > 0u64 {
+            let (at, value) = terms[index - 1u64]
+            if at == power {
+                quotient.push(value.clone())
+                index -= 1u64
+                continue
+            }
+        }
+        quotient.push(quotient_engine.rational.Rational.zero())
+    }
+    if index != 0u64 { fail .DivisionInvariant }
+    (Poly.new(move quotient)?, move r)
+}
+
+/// Returns (quotient, remainder). A zero divisor fails before considering the dividend.
+pub fn poly_div_rem(dividend: Poly, divisor: Poly) -> (Poly, Poly) fails { PolyError } {
+    let remaining = POLY_MAX_OPERATIONS
+    divide(dividend, divisor, mut remaining)?
+}
+
+test "Euclidean long division returns the ticket quotient and handles sparse rational gaps" {
+    let p = Poly.new([n(-1), n(0), n(0), n(1)])?
+    let d = Poly.new([n(-1), n(1)])?
+    let (q, r) = poly_div_rem(p, d)?
+    assert q == Poly.new([n(1), n(1), n(1)])?
+    assert r.is_zero()
+    let numerator = Poly.new([n(2), n(0), n(0), n(3)])?
+    let constant = Poly.constant(n(2))?
+    let (scaled, rem) = poly_div_rem(numerator, constant)?
+    assert rem.is_zero()
+    assert scaled == Poly.new([n(1), n(0), n(0), n(3).div(n(2))?])?
+    let (small, original) = poly_div_rem(d, constant)?
+    assert !small.is_zero() && original.is_zero()
+    let (no_quotient, remainder) = poly_div_rem(constant, p)?
+    assert no_quotient.is_zero() && remainder == constant
+    let refused = try {
+        let _ = poly_div_rem(Poly.zero(), Poly.zero())?
+        false
+    } catch { PolyError.DivisionByZero => true, _ => false }
+    assert refused
+}
+
+
+/// Monic GCD over the rationals; gcd(0,0) is zero.
+pub fn poly_gcd(a: Poly, b: Poly) -> Poly fails { PolyError } {
+    let remaining = POLY_MAX_OPERATIONS
+    let left = a.clone()
+    let right = b.clone()
+    while !right.is_zero() {
+        let (_, remainder) = divide(left, right, mut remaining)?
+        left = move right
+        right = move remainder
+    }
+    make_monic(left, mut remaining)?
+}
+
+test "monic polynomial GCD finds the ticket factor and handles zero and rational units" {
+    let a = Poly.new([n(-1), n(0), n(1)])?
+    let b = Poly.new([n(1), n(-2), n(1)])?
+    let factor = Poly.new([n(-1), n(1)])?
+    assert poly_gcd(a, b)? == factor
+    assert poly_gcd(b, a)? == factor
+    let scaled = Poly.new([n(2), n(-2)])?
+    assert poly_gcd(Poly.zero(), scaled)? == factor
+    assert poly_gcd(scaled, Poly.zero())? == factor
+    assert poly_gcd(a, Poly.constant(n(7).div(n(3))?)?)? == Poly.constant(n(1))?
+    assert poly_gcd(Poly.zero(), Poly.zero())?.is_zero()
+}
+
+
+priv fn check_variable(variable: str) fails { PolyError } {
+    if variable.is_empty() || variable.len() > quotient_engine.ast.MAX_EXPR_NAME_BYTES {
+        fail .InvalidVariable
+    }
+}
+
+priv fn term_ast(coefficient: quotient_engine.rational.Rational, degree: u64, variable: str) -> quotient_engine.ast.Expr {
+    if degree == 0u64 { return .Num(coefficient.clone()) }
+    let name: quotient_engine.ast.Expr = .Var(variable.clone())
+    let power: quotient_engine.ast.Expr = if degree == 1u64 {
+        name.clone()
+    } else {
+        .Pow(quotient_engine.ast.boxed(name.clone()), quotient_engine.ast.boxed(.Num(n(degree.to_i64()))))
+    }
+    if coefficient == n(1) { return power }
+    .Mul([.Num(coefficient.clone()), move power])
+}
+
+pub fn poly_to_ast(p: Poly, variable: str) -> quotient_engine.ast.Expr fails { PolyError } {
+    check_variable(variable)?
+    if p.is_zero() { return .Num(n(0)) }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    for power in 0u64..p.coefficients.len() {
+        let coefficient = p.coefficients[power]
+        if !coefficient.is_zero() { terms.push(term_ast(coefficient, power, variable)) }
+    }
+    let result: quotient_engine.ast.Expr = if terms.len() == 1u64 { terms[0u64].clone() } else { .Add(move terms) }
+    try { quotient_engine.ast.canonicalize(result)? } catch { _ => fail .AstLimit }
+}
+
+test "polynomial AST emission omits zero positions and uses the requested variable" {
+    let p = Poly.new([n(2), n(0), n(1)])?
+    let ast = poly_to_ast(p, "t")?
+    assert quotient_engine.ast.to_text(ast)? == "2 + t^2"
+    assert quotient_engine.ast.to_text(poly_to_ast(Poly.zero(), "t")?)? == "0"
+    let invalid = try {
+        let _ = poly_to_ast(p, "")?
+        false
+    } catch { PolyError.InvalidVariable => true, _ => false }
+    assert invalid
+}
+
+
+test "polynomial AST output uses canonical order and rejects excessive repeated name bytes" {
+    let half = n(1).div(n(2))?
+    let p = Poly.new([half.neg(), n(-1), n(0), n(1)])?
+    let expression = poly_to_ast(p, "u")?
+    let again = quotient_engine.ast.canonicalize(expression)?
+    assert quotient_engine.ast.expr_eq(expression, again)?
+    assert quotient_engine.ast.canonical_text(expression)? == "-1/2 + u^3 - u"
+    let huge = std.text.with_capacity(9000u64)
+    for _ in 0u64..9000u64 { huge.push("u") }
+    let refused = try {
+        let _ = poly_to_ast(p, huge)?
+        false
+    } catch { PolyError.AstLimit => true, _ => false }
+    assert refused
+}
+
+
+priv fn read_ast(expression: quotient_engine.ast.Expr, variable: str, mut remaining: u64) -> Poly fails { PolyError } {
+    spend(mut remaining)?
+    match expression {
+        .Num(value) => Poly.constant(value)?,
+        .Var(name) => {
+            if name != variable { fail .NotPolynomial }
+            Poly.monomial(n(1), 1u64)?
+        },
+        .Add(terms) => {
+            let sum = Poly.zero()
+            for term in terms {
+                let next = read_ast(term, variable, mut remaining)?
+                sum = combine(sum, next, .Add, mut remaining)?
+            }
+            sum
+        },
+        .Neg(term) => {
+            let value = read_ast(std.Box.view(term), variable, mut remaining)?
+            combine(Poly.zero(), value, .Sub, mut remaining)?
+        },
+        .Mul(terms) => {
+            let product = Poly.constant(n(1))?
+            for term in terms {
+                let next = read_ast(term, variable, mut remaining)?
+                product = multiply(product, next, mut remaining)?
+            }
+            product
+        },
+        .Pow(base, exponent) => {
+            let x = read_ast(std.Box.view(base), variable, mut remaining)?
+            let e = read_ast(std.Box.view(exponent), variable, mut remaining)?
+            let value = integer_exponent(e)?
+            exact_power(x, value, mut remaining)?
+        },
+        .Div(numerator, denominator) => {
+            let a = read_ast(std.Box.view(numerator), variable, mut remaining)?
+            let d = read_ast(std.Box.view(denominator), variable, mut remaining)?
+            if d.degree() is .Some(degree) {
+                if degree != 0u64 { fail .NotPolynomial }
+            }
+            divide_by_constant(a, d.coefficient(0u64), mut remaining)?
+        },
+        _ => fail .NotPolynomial,
+    }
+}
+
+/// Convert a validated exact AST in the selected variable.
+pub fn poly_from_ast(expression: quotient_engine.ast.Expr, variable: str) -> Poly fails { PolyError } {
+    check_variable(variable)?
+    try { quotient_engine.ast.validate(expression)? } catch { _ => fail .AstLimit }
+    let remaining = POLY_MAX_OPERATIONS
+    read_ast(expression, variable, mut remaining)?
+}
+
+test "polynomial AST conversion accepts exact leaves and refuses float mixed and malformed leaves" {
+    let third = n(1).div(n(3))?
+    assert poly_from_ast(.Num(third.clone()), "t")? == Poly.constant(third)?
+    assert poly_from_ast(.Var("t"), "t")? == Poly.monomial(n(1), 1u64)?
+    let invalid_leaves: Vec<quotient_engine.ast.Expr> = [.Var("x"), .Float(1.0), .Const(.Pi)]
+    for expr in invalid_leaves {
+        let refused = try {
+            let _ = poly_from_ast(expr, "t")?
+            false
+        } catch { PolyError.NotPolynomial => true, _ => false }
+        assert refused
+    }
+    let invalid = quotient_engine.ast.boxed(.Num(n(1)))
+    let _ = invalid.take()
+    let malformed = try {
+        let _ = poly_from_ast(.Neg(move invalid), "t")?
+        false
+    } catch { PolyError.AstLimit => true, _ => false }
+    assert malformed
+}
+
+
+test "polynomial AST import folds nested signed sums and keeps nonzero fractions" {
+    let one_half = n(1).div(n(2))?
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let term: quotient_engine.ast.Expr = .Add([.Num(n(3)), x.clone()])
+    let negated: quotient_engine.ast.Expr = .Neg(quotient_engine.ast.boxed(term))
+    let expression: quotient_engine.ast.Expr = .Add([x.clone(), negated, .Num(one_half.clone())])
+    assert poly_from_ast(expression, "x")? == Poly.constant(n(-3).add(one_half)?)?
+    assert poly_from_ast(.Add([]), "x")?.is_zero()
+    let budget = 2u64
+    let refused = try {
+        let _ = read_ast(.Add([x.clone(), x.clone()]), "x", mut budget)?
+        false
+    } catch { PolyError.OperationLimit => true, _ => false }
+    assert refused
+}
+
+
+test "polynomial AST product expands scalar factors and still validates every zero product operand" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let left: quotient_engine.ast.Expr = .Add([x.clone(), .Num(n(-1))])
+    let right: quotient_engine.ast.Expr = .Add([x.clone(), .Num(n(1))])
+    assert poly_from_ast(.Mul([left, right]), "x")? == Poly.new([n(-1), n(0), n(1)])?
+    assert poly_from_ast(.Mul([]), "x")? == Poly.constant(n(1))?
+    let refused = try {
+        let _ = poly_from_ast(.Mul([.Num(n(0)), .Call("sin", [x])]), "x")?
+        false
+    } catch { PolyError.NotPolynomial => true, _ => false }
+    assert refused
+}
+
+
+priv fn integer_exponent(exponent: Poly) -> i64 fails { PolyError } {
+    if exponent.degree() is .Some(degree) {
+        if degree != 0u64 { fail .NotPolynomial }
+    }
+    let constant = exponent.coefficient(0u64)
+    if constant.denominator() != std.bigint.BigInt.one() { fail .NotPolynomial }
+    let value = try { constant.numerator().to_i64_checked()? } catch { _ => fail .ExponentLimit }
+    if value < -(POLY_MAX_DEGREE.to_i64()) || value > POLY_MAX_DEGREE.to_i64() { fail .ExponentLimit }
+    value
+}
+
+priv fn nonnegative_power(base: Poly, exponent: u64, mut remaining: u64) -> Poly fails { PolyError } {
+    if exponent == 0u64 && base.is_zero() { fail .UndefinedPower }
+    if base.degree() is .Some(degree) {
+        if degree * exponent > POLY_MAX_DEGREE { fail .DegreeLimit }
+    }
+    let power = exponent
+    let square = base.clone()
+    let result = Poly.constant(n(1))?
+    while power != 0u64 {
+        if (power & 1u64) != 0u64 { result = multiply(result, square, mut remaining)? }
+        power = power >> 1u64
+        if power != 0u64 { square = multiply(square, square, mut remaining)? }
+    }
+    result
+}
+
+priv fn pow_ast(base: quotient_engine.ast.Expr, exponent: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Pow(quotient_engine.ast.boxed(base.clone()), quotient_engine.ast.boxed(exponent.clone()))
+}
+
+test "polynomial AST powers expand exactly and reject fractional or overflowing exponents" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let base: quotient_engine.ast.Expr = .Add([x.clone(), .Num(n(1))])
+    assert poly_from_ast(pow_ast(base, .Num(n(3))), "x")? == Poly.new([n(1), n(3), n(3), n(1)])?
+    assert poly_from_ast(pow_ast(x.clone(), .Num(n(0))), "x")? == Poly.constant(n(1))?
+    let too_big = try {
+        let _ = poly_from_ast(pow_ast(x.clone(), .Num(n(65))), "x")?
+        false
+    } catch { PolyError.ExponentLimit => true, _ => false }
+    assert too_big
+    let fractional = try {
+        let _ = poly_from_ast(pow_ast(x.clone(), .Num(n(1).div(n(2))?)), "x")?
+        false
+    } catch { PolyError.NotPolynomial => true, _ => false }
+    assert fractional
+    let indeterminate = try {
+        let _ = poly_from_ast(pow_ast(.Num(n(0)), .Num(n(0))), "x")?
+        false
+    } catch { PolyError.UndefinedPower => true, _ => false }
+    assert indeterminate
+}
+
+
+priv fn divide_by_constant(p: Poly, divisor: quotient_engine.rational.Rational, mut remaining: u64) -> Poly fails { PolyError } {
+    if divisor.is_zero() { fail .DivisionByZero }
+    let values: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(p.coefficients.len())
+    for value in p.coefficients {
+        values.push(arithmetic(.Div, value, divisor, mut remaining)?)
+    }
+    Poly.new(move values)?
+}
+
+test "polynomial AST division accepts nonzero constant denominators but refuses possible poles" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let real: quotient_engine.ast.Expr = .Div(quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(.Num(n(3))))
+    assert poly_from_ast(real, "x")? == Poly.new([n(0), n(1).div(n(3))?])?
+    let zero_denominator: quotient_engine.ast.Expr = .Add([x.clone(), .Neg(quotient_engine.ast.boxed(x.clone()))])
+    let by_zero = try {
+        let _ = poly_from_ast(.Div(quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(zero_denominator)), "x")?
+        false
+    } catch { PolyError.DivisionByZero => true, _ => false }
+    assert by_zero
+    let quotient_with_pole: quotient_engine.ast.Expr = .Div(quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(x.clone()))
+    let polynomial_looking = try {
+        let _ = poly_from_ast(quotient_with_pole, "x")?
+        false
+    } catch { PolyError.NotPolynomial => true, _ => false }
+    assert polynomial_looking
+}
+
+
+priv fn exact_power(base: Poly, exponent: i64, mut remaining: u64) -> Poly fails { PolyError } {
+    if exponent >= 0i64 { return nonnegative_power(base, exponent.to_u64(), mut remaining)? }
+    if base.degree() is .Some(degree) {
+        if degree != 0u64 { fail .NotPolynomial }
+    }
+    let inverse = arithmetic(.Div, n(1), base.coefficient(0u64), mut remaining)?
+    nonnegative_power(Poly.constant(inverse)?, (-exponent).to_u64(), mut remaining)?
+}
+
+test "canonical reciprocal syntax accepts exact negative constant powers and refuses undefined ones" {
+    let two_thirds = n(2).div(n(3))?
+    assert poly_from_ast(pow_ast(.Num(two_thirds), .Num(n(-2))), "x")? == Poly.constant(n(9).div(n(4))?)?
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let reciprocal = try {
+        let _ = poly_from_ast(pow_ast(x, .Num(n(-1))), "x")?
+        false
+    } catch { PolyError.NotPolynomial => true, _ => false }
+    assert reciprocal
+    let zero_inverse = try {
+        let _ = poly_from_ast(pow_ast(.Num(n(0)), .Num(n(-1))), "x")?
+        false
+    } catch { PolyError.DivisionByZero => true, _ => false }
+    assert zero_inverse
+}
+
+
+priv fn next_fixture(mut state: u64, modulus: u64) -> u64 {
+    state = (1103515245u64 * state + 12345u64) % 2147483648u64
+    (state >> 8u64) % modulus
+}
+
+priv fn sample_poly(degree: u64, mut seed: u64) -> Poly fails { PolyError } {
+    let values: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(degree + 1u64)
+    let budget = POLY_MAX_OPERATIONS
+    for power in 0u64..(degree + 1u64) {
+        let numerator = next_fixture(mut seed, 15u64).to_i64() - 7i64
+        let denominator = next_fixture(mut seed, 7u64).to_i64() + 1i64
+        let term = if power == degree && numerator == 0i64 { 1i64 } else { numerator }
+        values.push(arithmetic(.Div, n(term), n(denominator), mut budget)?)
+    }
+    Poly.new(move values)?
+}
+
+test "Euclidean polynomial division reconstructs 100 seeded rational pairs with strictly smaller remainders" {
+    let state = 77031u64
+    let verified = 0u64
+    let nonzero_remainders = 0u64
+    for _ in 0u64..100u64 {
+        let left_degree = next_fixture(mut state, 9u64)
+        let right_degree = next_fixture(mut state, 6u64)
+        let p = sample_poly(left_degree, mut state)?
+        let d = sample_poly(right_degree, mut state)?
+        let (q, r) = poly_div_rem(p, d)?
+        assert poly_add(poly_mul(q, d)?, r)? == p
+        if r.degree() is .Some(remainder_degree) {
+            assert remainder_degree < right_degree
+            nonzero_remainders += 1u64
+        }
+        verified += 1u64
+    }
+    assert verified == 100u64 && nonzero_remainders > 0u64
+}
+
+
+priv fn parsed_fixture(source: str) -> quotient_engine.ast.Expr fails { PolyError } {
+    if quotient_engine.parser.parse(source) is .Ok(parsed) {
+        if parsed.statements.len() == 1u64 && parsed.statements[0u64].restrictions.is_empty() {
+            return parsed.statements[0u64].expression.clone()
+        }
+    }
+    fail .NotPolynomial
+}
+
+test "parsed ticket division and GCD round trip through the real canonical polynomial AST" {
+    let p = poly_from_ast(parsed_fixture("x^3 - 1")?, "x")?
+    let d = poly_from_ast(parsed_fixture("x - 1")?, "x")?
+    let (q, r) = poly_div_rem(p, d)?
+    assert r.is_zero()
+    assert q == poly_from_ast(parsed_fixture("x^2 + x + 1")?, "x")?
+    let emitted = poly_to_ast(q, "t")?
+    assert poly_from_ast(emitted, "t")? == q
+    assert poly_from_ast(parsed_fixture(quotient_engine.ast.canonical_text(emitted)?)?, "t")? == q
+    let a = poly_from_ast(parsed_fixture("x^2 - 1")?, "x")?
+    let b = poly_from_ast(parsed_fixture("x^2 - 2x + 1")?, "x")?
+    assert poly_gcd(a, b)? == d
+    let raw = parsed_fixture("x/3 - 1/2")?
+    let normalized = quotient_engine.ast.canonicalize(raw)?
+    assert poly_from_ast(raw, "x")? == poly_from_ast(normalized, "x")?
+}
+
+test "coefficient growth or high-degree powers fail before returning a partial polynomial" {
+    let big = quotient_engine.rational.Rational.new(std.bigint.BigInt.one().shl(POLY_MAX_COEFFICIENT_BITS - 1u64), std.bigint.BigInt.one())?
+    let a = Poly.constant(big)?
+    let overflow = try {
+        let _ = poly_mul(a, Poly.constant(n(2))?)?
+        false
+    } catch { PolyError.CoefficientLimit => true, _ => false }
+    assert overflow
+    let command = parsed_fixture("(x^16)^5")?
+    let excessive_degree = try {
+        let _ = poly_from_ast(command, "x")?
+        false
+    } catch { PolyError.DegreeLimit => true, _ => false }
+    assert excessive_degree
+}
+
+
+test "parser and canonicalizer cannot hide an undefined AST factor from polynomial import" {
+    let invalid: Vec<(str, PolyError)> = [
+        ("0*(1/x)", .NotPolynomial),
+        ("(1/x)^0", .NotPolynomial),
+        ("0/(x-x)", .DivisionByZero),
+        ("(0)^0", .UndefinedPower),
+    ]
+    for pair in invalid {
+        let (source, wanted) = pair
+        let normalized = quotient_engine.ast.canonicalize(parsed_fixture(source)?)?
+        let outcome = try {
+            let _ = poly_from_ast(normalized, "x")?
+            false
+        } catch { error => error == wanted }
+        assert outcome
+    }
+}
+

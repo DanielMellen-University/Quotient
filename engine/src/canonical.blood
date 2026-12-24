@@ -1,0 +1,907 @@
+namespace quotient_engine.ast
+
+
+/// Canonical ranks use node tags, not a pretty-printed string.
+priv fn rank(e: Expr) -> u64 {
+    match e {
+        .Num(_) => 0
+        .Float(_) => 1
+        .Const(_) => 2
+        .Var(_) => 3
+        .Pow(_, _) => 4
+        .Call(_, _) => 5
+        .Mul(_) => 6
+        .Add(_) => 7
+        .Div(_, _) => 8
+        .Neg(_) => 9
+        .Rel(_, _, _) => 10
+        .Deriv(_, _, _) => 11
+        .Integral(_, _, _) => 12
+        .Limit(_, _, _, _) => 13
+        .Matrix(_) => 14
+        .Piecewise(_, _) => 15
+    }
+}
+
+priv fn by_u64(a: u64, b: u64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn exact(n: i64) -> Expr { .Num(quotient_engine.rational.Rational.from_i64(n)) }
+
+test "canonical ordering categories put numbers constants names and powers before calls" {
+    let number = exact(1)
+    let floating: Expr = .Float(1.0)
+    let symbol: Expr = .Const(.Pi)
+    let variable: Expr = .Var("x")
+    let p: Expr = .Pow(quotient_engine.ast.boxed(variable.clone()), quotient_engine.ast.boxed(exact(2)))
+    let call: Expr = .Call("sin", [move variable])
+    assert by_u64(rank(number), rank(floating)) == .Less
+    assert by_u64(rank(floating), rank(symbol)) == .Less
+    assert by_u64(rank(symbol), rank(p)) == .Less
+    assert by_u64(rank(p), rank(call)) == .Less
+}
+
+priv fn constant_rank(c: MathConst) -> u64 {
+    match c { .Pi => 0, .E => 1, .I => 2, .Inf => 3 }
+}
+
+/// IEEE encoding key: monotonic for finite values and deterministic for
+/// signed zeros, infinities and NaN payloads, without floating comparison.
+priv fn float_key(x: f64) -> u64 {
+    let bits = x.to_bits()
+    if bits >> 63u64 == 1u64 { ~bits } else { bits ^ 0x8000_0000_0000_0000u64 }
+}
+
+priv fn primitive_order(a: Expr, b: Expr) -> Ordering {
+    let tags = by_u64(rank(a), rank(b))
+    if tags != .Equal { return tags }
+    match a {
+        .Num(x) => if b is .Num(y) { x.cmp(y) } else { .Equal },
+        .Float(x) => if b is .Float(y) { by_u64(float_key(x), float_key(y)) } else { .Equal },
+        .Const(x) => if b is .Const(y) { by_u64(constant_rank(x), constant_rank(y)) } else { .Equal },
+        .Var(x) => if b is .Var(y) { std.text.cmp(x, y) } else { .Equal },
+        _ => .Equal,
+    }
+}
+
+test "leaf order uses numerical rationals, exact float bits and lexical identifiers" {
+    let a: Expr = .Var("alpha")
+    let b: Expr = .Var("beta")
+    assert primitive_order(a, b) == .Less
+    assert primitive_order(b, a) == .Greater
+    let negative_zero: Expr = .Float(-0.0)
+    let positive_zero: Expr = .Float(0.0)
+    assert primitive_order(negative_zero, positive_zero) == .Less
+    assert primitive_order(exact(-100), exact(-2)) == .Less
+    let fraction: Expr = .Num(quotient_engine.rational.Rational.from_i64(3).div(quotient_engine.rational.Rational.from_i64(2))?)
+    assert primitive_order(fraction, exact(2)) == .Less
+    assert primitive_order(exact(2), fraction) == .Greater
+}
+
+priv fn degree_order(a: Expr, b: Expr) -> Ordering {
+    if a is .Num(x) {
+        if b is .Num(y) { return x.cmp(y) }
+        return .Less
+    }
+    if b is .Num(_) { return .Greater }
+    primitive_order(a, b)
+}
+
+priv fn power_for(base: Expr, exponent: Expr) -> Expr {
+    .Pow(boxed(base.clone()), boxed(exponent.clone()))
+}
+
+priv fn core_order(a: Expr, b: Expr) -> Ordering {
+    let first = primitive_order(a, b)
+    if first != .Equal { return first }
+    if a is .Pow(al, ar) {
+        if b is .Pow(bl, br) {
+            let by_degree = degree_order(std.Box.view(ar), std.Box.view(br))
+            if by_degree != .Equal { return by_degree }
+            let by_base = core_order(std.Box.view(al), std.Box.view(bl))
+            if by_base != .Equal { return by_base }
+            return core_order(std.Box.view(ar), std.Box.view(br))
+        }
+    }
+    compound_order(a, b)
+}
+
+test "power order compares exact degree before lexical base" {
+    let x: Expr = .Var("x")
+    let y: Expr = .Var("y")
+    assert core_order(power_for(y, exact(2)), power_for(x, exact(3))) == .Less
+    assert core_order(power_for(x, exact(2)), power_for(y, exact(2))) == .Less
+    assert core_order(power_for(y, exact(2)), power_for(y, x)) == .Less
+    assert core_order(power_for(y, x), power_for(y, x)) == .Equal
+}
+
+priv fn box_order(a: Box<Expr>, b: Box<Expr>) -> Ordering {
+    core_order(std.Box.view(a), std.Box.view(b))
+}
+
+priv fn list_order(a: Vec<Expr>, b: Vec<Expr>) -> Ordering {
+    let common = std.num.min(a.len(), b.len())
+    for i in 0u64..common {
+        let order = core_order(a[i], b[i])
+        if order != .Equal { return order }
+    }
+    by_u64(a.len(), b.len())
+}
+
+priv fn pair_order(al: Box<Expr>, ar: Box<Expr>, bl: Box<Expr>, br: Box<Expr>) -> Ordering {
+    let first = box_order(al, bl)
+    if first != .Equal { first } else { box_order(ar, br) }
+}
+
+priv fn name_and_args(an: str, aa: Vec<Expr>, bn: str, ba: Vec<Expr>) -> Ordering {
+    let name = std.text.cmp(an, bn)
+    if name != .Equal { name } else { list_order(aa, ba) }
+}
+
+priv fn compound_order(a: Expr, b: Expr) -> Ordering {
+    match a {
+        .Add(x) => if b is .Add(y) { list_order(x, y) } else { .Equal },
+        .Mul(x) => if b is .Mul(y) { list_order(x, y) } else { .Equal },
+        .Div(al, ar) => if b is .Div(bl, br) { pair_order(al, ar, bl, br) } else { .Equal },
+        .Neg(x) => if b is .Neg(y) { box_order(x, y) } else { .Equal },
+        .Call(an, aa) => if b is .Call(bn, ba) { name_and_args(an, aa, bn, ba) } else { .Equal },
+        _ => ordered_special(a, b),
+    }
+}
+
+test "calls and child lists compare lexically without permuting their arguments" {
+    let x: Expr = .Var("x")
+    let y: Expr = .Var("y")
+    let a: Expr = .Call("f", [x.clone(), y.clone()])
+    let b: Expr = .Call("f", [y.clone(), x.clone()])
+    let short: Expr = .Call("f", [x.clone()])
+    let other: Expr = .Call("g", [x.clone()])
+    assert core_order(a, b) == .Less
+    assert core_order(short, a) == .Less
+    assert core_order(a, other) == .Less
+    let ratio1: Expr = .Div(boxed(exact(1)), boxed(exact(2)))
+    let ratio2: Expr = .Div(boxed(exact(1)), boxed(exact(3)))
+    assert core_order(ratio1, ratio2) == .Less
+}
+
+priv fn rel_rank(op: RelOp) -> u64 {
+    match op { .Eq => 0, .Ne => 1, .Lt => 2, .Le => 3, .Gt => 4, .Ge => 5 }
+}
+
+priv fn side_rank(side: LimitSide) -> u64 {
+    match side { .Both => 0, .Left => 1, .Right => 2 }
+}
+
+priv fn bounds_order(a: Option<IntegralBounds>, b: Option<IntegralBounds>) -> Ordering {
+    if a is .Some(x) {
+        if b is .Some(y) { return pair_order(x.lower, x.upper, y.lower, y.upper) }
+        return .Greater
+    }
+    if b.is_some() { .Less } else { .Equal }
+}
+
+priv fn ordered_special(a: Expr, b: Expr) -> Ordering {
+    match a {
+        .Rel(ao, al, ar) => if b is .Rel(bo, bl, br) {
+            let op = by_u64(rel_rank(ao), rel_rank(bo))
+            if op != .Equal { op } else { pair_order(al, ar, bl, br) }
+        } else { .Equal },
+        .Deriv(ab, av, ad) => if b is .Deriv(bb, bv, bd) {
+            let name = std.text.cmp(av, bv)
+            if name != .Equal { return name }
+            let steps = by_u64(ad.to_u64(), bd.to_u64())
+            if steps != .Equal { steps } else { box_order(ab, bb) }
+        } else { .Equal },
+        .Integral(ab, av, ai) => if b is .Integral(bb, bv, bi) {
+            let name = std.text.cmp(av, bv)
+            if name != .Equal { return name }
+            let limits = bounds_order(ai, bi)
+            if limits != .Equal { limits } else { box_order(ab, bb) }
+        } else { .Equal },
+        .Limit(ab, av, at, ad) => if b is .Limit(bb, bv, bt, bd) {
+            let name = std.text.cmp(av, bv)
+            if name != .Equal { return name }
+            let side = by_u64(side_rank(ad), side_rank(bd))
+            if side != .Equal { side } else { pair_order(at, ab, bt, bb) }
+        } else { .Equal },
+        _ => aggregate_order(a, b),
+    }
+}
+
+test "ordered calculus metadata and relational directions break ties" {
+    let x: Expr = .Var("x")
+    let rel1: Expr = .Rel(.Lt, boxed(x.clone()), boxed(exact(1)))
+    let rel2: Expr = .Rel(.Le, boxed(x.clone()), boxed(exact(1)))
+    let lim1: Expr = .Limit(boxed(x.clone()), "x", boxed(exact(1)), .Left)
+    let lim2: Expr = .Limit(boxed(x.clone()), "x", boxed(exact(1)), .Right)
+    let drv1: Expr = .Deriv(boxed(x.clone()), "x", 1u32)
+    let drv2: Expr = .Deriv(boxed(x.clone()), "x", 2u32)
+    let indef: Expr = .Integral(boxed(x.clone()), "x", .None)
+    let definite: Expr = .Integral(boxed(x.clone()), "x", .Some(IntegralBounds { lower: boxed(exact(0)), upper: boxed(exact(1)) }))
+    assert core_order(rel1, rel2) == .Less
+    assert core_order(lim1, lim2) == .Less
+    assert core_order(drv1, drv2) == .Less
+    assert core_order(indef, definite) == .Less
+}
+
+priv fn default_order(a: Option<Box<Expr>>, b: Option<Box<Expr>>) -> Ordering {
+    if a is .Some(x) {
+        if b is .Some(y) { return box_order(x, y) }
+        return .Greater
+    }
+    if b.is_some() { .Less } else { .Equal }
+}
+
+priv fn matrix_order(a: Vec<Vec<Expr>>, b: Vec<Vec<Expr>>) -> Ordering {
+    let common = std.num.min(a.len(), b.len())
+    for row in 0u64..common {
+        let order = list_order(a[row], b[row])
+        if order != .Equal { return order }
+    }
+    by_u64(a.len(), b.len())
+}
+
+priv fn piece_order(a: Vec<Piece>, b: Vec<Piece>) -> Ordering {
+    let common = std.num.min(a.len(), b.len())
+    for index in 0u64..common {
+        let x = a[index]
+        let y = b[index]
+        let order = pair_order(x.condition, x.value, y.condition, y.value)
+        if order != .Equal { return order }
+    }
+    by_u64(a.len(), b.len())
+}
+
+priv fn aggregate_order(a: Expr, b: Expr) -> Ordering {
+    match a {
+        .Matrix(x) => if b is .Matrix(y) { matrix_order(x, y) } else { .Equal },
+        .Piecewise(ac, az) => if b is .Piecewise(bc, bz) {
+            let result = piece_order(ac, bc)
+            if result != .Equal { result } else { default_order(az, bz) }
+        } else { .Equal },
+        _ => .Equal,
+    }
+}
+
+test "matrix cells and piecewise conditions defaults are distinct comparison keys" {
+    let mx: Expr = .Matrix([[exact(1), exact(2)]])
+    let my: Expr = .Matrix([[exact(1), exact(3)]])
+    let pc: Expr = .Piecewise([Piece { value: boxed(exact(1)), condition: boxed(exact(0)) }], .None)
+    let pd: Expr = .Piecewise([Piece { value: boxed(exact(1)), condition: boxed(exact(0)) }], .Some(boxed(exact(0))))
+    let pe: Expr = .Piecewise([Piece { value: boxed(exact(1)), condition: boxed(exact(1)) }], .None)
+    assert core_order(mx, my) == .Less
+    assert core_order(pc, pd) == .Less
+    assert core_order(pc, pe) == .Less
+    assert core_order(pd, pd) == .Equal
+}
+
+@derive(Copy, Eq)
+pub enum CanonicalError {
+    InvalidTree
+    NumericLimit
+    OperandLimit
+    OutputLimit
+}
+
+priv const CANONICAL_COMPONENT_BITS: u64 = 4096u64
+priv const CANONICAL_TOTAL_BITS: u64 = 131_072u64
+priv const CANONICAL_TERMS: u64 = 1024u64
+
+priv fn number_bits(n: quotient_engine.rational.Rational) -> Option<u64> {
+    let num = n.numerator().bit_len()
+    let den = n.denominator().bit_len()
+    if num > CANONICAL_COMPONENT_BITS || den > CANONICAL_COMPONENT_BITS { return .None }
+    .Some(num + den)
+}
+
+priv fn spend_numeric(e: Expr, mut remaining: u64) fails { CanonicalError } {
+    match e {
+        .Num(n) => {
+            let .Some(bits) = number_bits(n) else { fail .NumericLimit }
+            if bits > remaining { fail .NumericLimit }
+            remaining -= bits
+        },
+        .Float(_) | .Var(_) | .Const(_) => (),
+        .Add(xs) | .Mul(xs) | .Call(_, xs) => {
+            for x in xs { spend_numeric(x, mut remaining)? }
+        },
+        .Div(a, b) | .Pow(a, b) | .Rel(_, a, b) | .Limit(a, _, b, _) => {
+            spend_numeric(std.Box.view(a), mut remaining)?
+            spend_numeric(std.Box.view(b), mut remaining)?
+        },
+        .Neg(x) | .Deriv(x, _, _) => spend_numeric(std.Box.view(x), mut remaining)?,
+        .Integral(body, _, interval) => {
+            spend_numeric(std.Box.view(body), mut remaining)?
+            if interval is .Some(bounds) {
+                spend_numeric(std.Box.view(bounds.lower), mut remaining)?
+                spend_numeric(std.Box.view(bounds.upper), mut remaining)?
+            }
+        },
+        .Matrix(rows) => {
+            for row in rows {
+                for x in row { spend_numeric(x, mut remaining)? }
+            }
+        },
+        .Piecewise(cases, otherwise) => {
+            for item in cases {
+                spend_numeric(std.Box.view(item.value), mut remaining)?
+                spend_numeric(std.Box.view(item.condition), mut remaining)?
+            }
+            if otherwise is .Some(x) { spend_numeric(std.Box.view(x), mut remaining)? }
+        },
+    }
+}
+
+priv fn guard(e: Expr) fails { CanonicalError } {
+    try { validate(e)? } catch { _ => fail .InvalidTree }
+    let remaining = CANONICAL_TOTAL_BITS
+    spend_numeric(e, mut remaining)?
+}
+
+/// Structural order on valid, bounded trees. No textual hashing or evaluation.
+pub fn canonical_order(a: Expr, b: Expr) -> Ordering fails { CanonicalError } {
+    guard(a)?
+    guard(b)?
+    core_order(a, b)
+}
+
+test "canonical compare refuses empty boxes and oversized exact components before arithmetic" {
+    let box = boxed(exact(1))
+    let _ = box.take()
+    let invalid: Expr = .Neg(move box)
+    let bad_tree = try {
+        let _ = canonical_order(invalid, exact(1))?
+        false
+    } catch { CanonicalError.InvalidTree => true, _ => false }
+    assert bad_tree
+    let big = std.bigint.BigInt.from_i64(2).pow(4096u32)
+    let n = quotient_engine.rational.Rational.new(big, std.bigint.BigInt.one())?
+    let large: Expr = .Num(move n)
+    let too_large = try {
+        let _ = canonical_order(large, exact(1))?
+        false
+    } catch { CanonicalError.NumericLimit => true, _ => false }
+    assert too_large
+}
+
+/// Bottom-up stable merge of small indices, not copies of expression
+/// subtrees at every comparison. The caller already validated the tree.
+priv fn sort_terms(xs: Vec<Expr>) -> Vec<Expr> fails { CanonicalError } {
+    let len = xs.len()
+    if len > CANONICAL_TERMS { fail .OperandLimit }
+    let positions: Vec<u64> = Vec.with_capacity(len)
+    for i in 0u64..len { positions.push(i) }
+    let width = 1u64
+    while width < len {
+        let output: Vec<u64> = Vec.with_capacity(len)
+        let start = 0u64
+        while start < len {
+            let center = std.num.min(start + width, len)
+            let end = std.num.min(center + width, len)
+            let left = start
+            let right = center
+            while left < center || right < end {
+                if right == end || (left < center && core_order(xs[positions[left]], xs[positions[right]]) != .Greater) {
+                    output.push(positions[left])
+                    left += 1u64
+                } else {
+                    output.push(positions[right])
+                    right += 1u64
+                }
+            }
+            start = end
+        }
+        positions = move output
+        width *= 2u64
+    }
+    let output: Vec<Expr> = Vec.with_capacity(len)
+    for i in positions { output.push(xs[i].clone()) }
+    output
+}
+
+test "balanced index merging is deterministic with reverse orders and equal keys" {
+    let a: Expr = .Var("a")
+    let z: Expr = .Var("z")
+    let given: Vec<Expr> = [z.clone(), exact(2), a.clone(), exact(-1), a.clone(), z.clone(), exact(2)]
+    let sorted = sort_terms(given)?
+    let other: Vec<Expr> = [exact(2), z.clone(), a.clone(), exact(-1), a.clone(), exact(2), z.clone()]
+    let reversed = sort_terms(other)?
+    assert list_order(sorted, reversed) == .Equal
+    for i in 1u64..sorted.len() {
+        assert core_order(sorted[i - 1u64], sorted[i]) != .Greater
+    }
+    assert sort_terms([])?.is_empty()
+}
+
+/// Do not apply scalar reassociation when an explicit approximate or
+/// non-scalar operand is visible. Unknown variable types are otherwise
+/// treated as scalar by this symbolic pass.
+priv fn has_scalar_fence(e: Expr) -> bool {
+    match e {
+        .Float(_) | .Matrix(_) | .Rel(_, _, _) | .Piecewise(_, _) => true,
+        .Const(c) => c == .Inf,
+        .Add(xs) | .Mul(xs) | .Call(_, xs) => {
+            for x in xs { if has_scalar_fence(x) { return true } }
+            false
+        },
+        .Div(a, b) | .Pow(a, b) | .Limit(a, _, b, _) => {
+            has_scalar_fence(std.Box.view(a)) || has_scalar_fence(std.Box.view(b))
+        },
+        .Neg(x) | .Deriv(x, _, _) => has_scalar_fence(std.Box.view(x)),
+        .Integral(body, _, bounds) => {
+            if has_scalar_fence(std.Box.view(body)) { return true }
+            if bounds is .Some(interval) {
+                return has_scalar_fence(std.Box.view(interval.lower)) || has_scalar_fence(std.Box.view(interval.upper))
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+test "fences detect approximate and matrix operands without evaluating calls" {
+    let a: Expr = .Var("a")
+    let floating: Expr = .Float(0.5)
+    let matrix: Expr = .Matrix([[exact(1)]])
+    let call: Expr = .Call("f", [a.clone(), floating])
+    assert !has_scalar_fence(a)
+    assert has_scalar_fence(call)
+    let group: Expr = .Mul([matrix, a.clone()])
+    assert has_scalar_fence(group)
+    let complex: Expr = .Const(.I)
+    let infinity: Expr = .Const(.Inf)
+    assert !has_scalar_fence(complex)
+    assert has_scalar_fence(infinity)
+}
+
+@derive(Copy, Eq)
+priv enum Commute { Sum, Product }
+
+priv fn assemble_terms(kind: Commute, xs: Vec<Expr>) -> Expr {
+    if xs.len() == 1u64 { return xs[0u64].clone() }
+    if kind == .Sum { .Add(xs.clone()) } else { .Mul(xs.clone()) }
+}
+
+priv fn fold_constants(kind: Commute, xs: Vec<Expr>) -> Expr fails { CanonicalError } {
+    let sorted = sort_terms(xs)?
+    let identity = quotient_engine.rational.Rational.from_i64(if kind == .Sum { 0 } else { 1 })
+    let total = identity.clone()
+    let other: Vec<Expr> = []
+    for item in sorted {
+        if item is .Num(n) {
+            total = try {
+                if kind == .Sum { total.add(n)? } else { total.mul(n)? }
+            } catch { _ => fail .NumericLimit }
+            if number_bits(total).is_none() { fail .NumericLimit }
+        } else {
+            other.push(item.clone())
+        }
+    }
+    if other.is_empty() { return .Num(move total) }
+    if total == identity { return assemble_terms(kind, other) }
+    // In particular, do not discard nonconstant factors from 0 * f(x):
+    // they may be undefined for some x.
+    let combined: Vec<Expr> = Vec.with_capacity(other.len() + 1u64)
+    combined.push(.Num(move total))
+    for node in other { combined.push(node.clone()) }
+    assemble_terms(kind, combined)
+}
+
+test "exact fold preserves rational fractions and zero times an unknown factor" {
+    let two_thirds = quotient_engine.rational.Rational.from_i64(2).div(quotient_engine.rational.Rational.from_i64(3))?
+    let one_sixth = quotient_engine.rational.Rational.one().div(quotient_engine.rational.Rational.from_i64(6))?
+    let addends: Vec<Expr> = [.Num(move two_thirds), .Num(move one_sixth)]
+    let .Num(total) = fold_constants(.Sum, addends)? else { assert false; return }
+    assert total.to_str() == "5/6"
+    let x: Expr = .Var("x")
+    let factors: Vec<Expr> = [x.clone(), exact(0), exact(7)]
+    let .Mul(product) = fold_constants(.Product, factors)? else { assert false; return }
+    assert product.len() == 2u64 && expr_eq(product[0], exact(0))? && expr_eq(product[1], x)?
+}
+
+priv fn push_term(expr: Expr, mut out: Vec<Expr>) fails { CanonicalError } {
+    if out.len() >= CANONICAL_TERMS { fail .OperandLimit }
+    out.push(expr.clone())
+}
+
+priv fn collect_flat(kind: Commute, expr: Expr, mut out: Vec<Expr>) fails { CanonicalError } {
+    // Flatten the original scalar chain *before* folding subgroups.
+    if kind == .Sum {
+        if expr is .Add(children) {
+            for child in children { collect_flat(kind, child, mut out)? }
+            return
+        }
+    } else if expr is .Mul(children) {
+        for child in children { collect_flat(kind, child, mut out)? }
+        return
+    }
+    let n = normalize_inner(expr)?
+    if kind == .Sum {
+        if n is .Add(children) {
+            for child in children { push_term(child, mut out)? }
+            return
+        }
+    } else if n is .Mul(children) {
+        for child in children { push_term(child, mut out)? }
+        return
+    }
+    push_term(n, mut out)?
+}
+
+priv fn normalize_group(kind: Commute, xs: Vec<Expr>) -> Expr fails { CanonicalError } {
+    let terms: Vec<Expr> = []
+    for x in xs { collect_flat(kind, x, mut terms)? }
+    fold_constants(kind, terms)?
+}
+
+priv fn normal_list(xs: Vec<Expr>) -> Vec<Expr> fails { CanonicalError } {
+    let output: Vec<Expr> = Vec.with_capacity(xs.len())
+    for x in xs { output.push(normalize_inner(x)?) }
+    output
+}
+
+priv fn normal_box(box: Box<Expr>) -> Box<Expr> fails { CanonicalError } {
+    boxed(normalize_inner(std.Box.view(box))?)
+}
+
+priv fn normalize_inner(e: Expr) -> Expr fails { CanonicalError } {
+    match e {
+        .Add(xs) => if has_scalar_fence(e) { .Add(normal_list(xs)?) } else { normalize_group(.Sum, xs)? },
+        .Mul(xs) => if has_scalar_fence(e) { .Mul(normal_list(xs)?) } else { normalize_group(.Product, xs)? },
+        .Neg(x) => {
+            if has_scalar_fence(e) { return .Neg(normal_box(x)?) }
+            let factors: Vec<Expr> = [exact(-1), normalize_inner(std.Box.view(x))?]
+            normalize_ready_product(factors)?
+        },
+        .Div(a, b) => {
+            if has_scalar_fence(e) { return .Div(normal_box(a)?, normal_box(b)?) }
+            let numerator = normalize_inner(std.Box.view(a))?
+            let denominator = normalize_inner(std.Box.view(b))?
+            let factors: Vec<Expr> = [move numerator, fold_power(denominator, exact(-1))?]
+            normalize_ready_product(factors)?
+        },
+        .Pow(a, b) => fold_power(normalize_inner(std.Box.view(a))?, normalize_inner(std.Box.view(b))?)?,
+        .Call(name, args) => .Call(name.clone(), normal_list(args)?),
+        .Rel(op, a, b) => .Rel(op, normal_box(a)?, normal_box(b)?),
+        .Deriv(body, variable, times) => .Deriv(normal_box(body)?, variable.clone(), times),
+        .Integral(body, variable, bounds) => .Integral(normal_box(body)?, variable.clone(), normal_bounds(bounds)?),
+        .Limit(body, variable, target, side) => .Limit(normal_box(body)?, variable.clone(), normal_box(target)?, side),
+        .Matrix(rows) => {
+            let out: Vec<Vec<Expr>> = Vec.with_capacity(rows.len())
+            for row in rows { out.push(normal_list(row)?) }
+            .Matrix(move out)
+        },
+        .Piecewise(cases, otherwise) => {
+            let out: Vec<Piece> = Vec.with_capacity(cases.len())
+            for arm in cases {
+                out.push(Piece { value: normal_box(arm.value)?, condition: normal_box(arm.condition)? })
+            }
+            let default_value: Option<Box<Expr>> = if otherwise is .Some(x) { .Some(normal_box(x)?) } else { .None }
+            .Piecewise(move out, move default_value)
+        },
+        _ => e.clone(),
+    }
+}
+
+/// Bounded scalar normal form. This is an internal AST operation, not an
+/// evaluator or a new exported native/WASM entry point.
+pub fn canonicalize(tree: Expr) -> Expr fails { CanonicalError } {
+    guard(tree)?
+    let normal = normalize_inner(tree)?
+    try { validate(normal)? } catch { _ => fail .OutputLimit }
+    let remaining = CANONICAL_TOTAL_BITS
+    spend_numeric(normal, mut remaining)?
+    normal
+}
+
+test "normalize associative products and sums without crossing approximate groups" {
+    let a: Expr = .Var("a")
+    let b: Expr = .Var("b")
+    let c: Expr = .Var("c")
+    let unrolled: Expr = .Mul([c.clone(), .Mul([b.clone(), a.clone()])])
+    let normal: Expr = .Mul([a.clone(), b.clone(), c.clone()])
+    assert expr_eq(canonicalize(unrolled)?, normal)?
+    let unsorted: Expr = .Add([a.clone(), .Add([exact(2), b.clone(), exact(3)])])
+    let sum: Expr = .Add([exact(5), a.clone(), b.clone()])
+    assert expr_eq(canonicalize(unsorted)?, sum)?
+    let fractional: Expr = .Add([.Float(1.0e65), .Add([.Float(-1.0e65), .Float(1.0)])])
+    assert expr_eq(canonicalize(fractional)?, fractional)?
+}
+
+priv fn normalize_ready_product(xs: Vec<Expr>) -> Expr fails { CanonicalError } {
+    let terms: Vec<Expr> = []
+    for x in xs {
+        if x is .Mul(items) {
+            for item in items { push_term(item, mut terms)? }
+        } else {
+            push_term(x, mut terms)?
+        }
+    }
+    fold_constants(.Product, terms)?
+}
+
+test "normalize subtraction and reciprocal syntax while keeping a zero denominator visible" {
+    let a: Expr = .Var("a")
+    let b: Expr = .Var("b")
+    let subtraction: Expr = .Add([a.clone(), .Neg(boxed(b.clone()))])
+    let expected: Expr = .Add([a.clone(), .Mul([exact(-1), b.clone()])])
+    assert expr_eq(canonicalize(subtraction)?, expected)?
+    let divided: Expr = .Div(boxed(a.clone()), boxed(b.clone()))
+    let product: Expr = .Mul([a.clone(), power_for(b, exact(-1))])
+    assert expr_eq(canonicalize(divided)?, product)?
+    let quotient: Expr = .Div(boxed(exact(2)), boxed(exact(3)))
+    let .Num(n) = canonicalize(quotient)? else { assert false; return }
+    assert n.to_str() == "2/3"
+    let singular: Expr = .Div(boxed(exact(0)), boxed(exact(0)))
+    let .Mul(kept) = canonicalize(singular)? else { assert false; return }
+    assert kept.len() == 2u64 && expr_eq(kept[1], power_for(exact(0), exact(-1)))?
+}
+
+priv const CANONICAL_POW_MAX: i64 = 64i64
+
+priv fn fold_power(base: Expr, exponent: Expr) -> Expr fails { CanonicalError } {
+    if base is .Num(n) {
+        if exponent is .Num(r) {
+            if r.denominator() == std.bigint.BigInt.one() {
+                let e = try { r.numerator().to_i64_checked()? } catch { _ => return power_for(base, exponent) }
+                // Leave 0^0 and zero to any negative power symbolic. Do not
+                // ask the rational power routine for a value at those points.
+                if e >= -CANONICAL_POW_MAX && e <= CANONICAL_POW_MAX && (!n.is_zero() || e > 0) {
+                    let value = try { n.pow_i64(e)? } catch { _ => fail .NumericLimit }
+                    if number_bits(value).is_none() { fail .NumericLimit }
+                    return .Num(move value)
+                }
+            }
+        }
+    }
+    power_for(base, exponent)
+}
+
+test "bounded exact powers fold but zero undefined and unreduced symbolic exponents survive" {
+    let negative = power_for(exact(2), exact(-3))
+    let .Num(x) = canonicalize(negative)? else { assert false; return }
+    assert x.to_str() == "1/8"
+    let zero_zero = power_for(exact(0), exact(0))
+    let inverse_zero = power_for(exact(0), exact(-1))
+    assert expr_eq(canonicalize(zero_zero)?, zero_zero)?
+    assert expr_eq(canonicalize(inverse_zero)?, inverse_zero)?
+    let wide = power_for(exact(2), exact(65))
+    assert expr_eq(canonicalize(wide)?, wide)?
+    let .Num(z) = canonicalize(power_for(exact(0), exact(2)))? else { assert false; return }
+    assert z.is_zero()
+}
+
+priv fn normal_bounds(bounds: Option<IntegralBounds>) -> Option<IntegralBounds> fails { CanonicalError } {
+    if bounds is .Some(interval) {
+        return .Some(IntegralBounds { lower: normal_box(interval.lower)?, upper: normal_box(interval.upper)? })
+    }
+    .None
+}
+
+test "normalize arithmetic within ordered objects without reordering an outer matrix product" {
+    let x: Expr = .Var("x")
+    let m1: Expr = .Matrix([[.Add([x.clone(), exact(2), exact(3)])]])
+    let m2: Expr = .Matrix([[exact(1)]])
+    let product: Expr = .Mul([m1.clone(), m2.clone()])
+    let .Mul(normal) = canonicalize(product)? else { assert false; return }
+    assert expr_eq(normal[1], m2)?
+    let .Matrix(first) = normal[0] else { assert false; return }
+    let expected: Expr = .Add([exact(5), x.clone()])
+    assert expr_eq(first[0][0], expected)?
+    let relation: Expr = .Rel(.Lt, boxed(.Add([x.clone(), exact(2), exact(3)])), boxed(exact(1)))
+    let .Rel(op, lhs, rhs) = canonicalize(relation)? else { assert false; return }
+    assert op == .Lt && expr_eq(std.Box.view(lhs), expected)? && expr_eq(std.Box.view(rhs), exact(1))?
+}
+
+priv fn inverse_display_base(e: Expr) -> Option<Expr> {
+    if e is .Pow(base, exponent) {
+        if std.Box.view(exponent) is .Num(n) {
+            if n == quotient_engine.rational.Rational.from_i64(-1) {
+                return .Some(std.Box.get(base))
+            }
+        }
+    }
+    .None
+}
+
+priv fn display_list(xs: Vec<Expr>) -> Vec<Expr> {
+    let out: Vec<Expr> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(display_shape(x)) }
+    out
+}
+
+priv fn display_product(xs: Vec<Expr>) -> Expr {
+    let top: Vec<Expr> = []
+    let bottom: Vec<Expr> = []
+    let negative = false
+    for x in xs {
+        if inverse_display_base(x) is .Some(base) {
+            bottom.push(display_shape(base))
+        } else if x is .Num(n) {
+            if n.is_negative() { negative = !negative }
+            let magnitude = n.abs()
+            if magnitude != quotient_engine.rational.Rational.one() { top.push(.Num(move magnitude)) }
+        } else {
+            top.push(display_shape(x))
+        }
+    }
+    let numerator = if top.is_empty() { exact(1) } else { assemble_terms(.Product, top) }
+    let positive: Expr = if bottom.is_empty() {
+        numerator.clone()
+    } else {
+        .Div(boxed(numerator.clone()), boxed(assemble_terms(.Product, bottom)))
+    }
+    if negative { .Neg(boxed(move positive)) } else { positive }
+}
+
+priv fn display_shape(e: Expr) -> Expr {
+    if has_scalar_fence(e) { return e.clone() }
+    if inverse_display_base(e) is .Some(base) {
+        return .Div(boxed(exact(1)), boxed(display_shape(base)))
+    }
+    match e {
+        .Mul(xs) => display_product(xs),
+        .Add(xs) => .Add(display_list(xs)),
+        .Pow(a, b) => .Pow(boxed(display_shape(std.Box.view(a))), boxed(display_shape(std.Box.view(b)))),
+        .Neg(x) => .Neg(boxed(display_shape(std.Box.view(x)))),
+        .Call(name, args) => .Call(name.clone(), display_list(args)),
+        _ => e.clone(),
+    }
+}
+
+priv fn checked_text(e: Expr) -> str fails { CanonicalError } {
+    try { to_text(e)? } catch { _ => fail .OutputLimit }
+}
+
+/// Format a normalized copy; quotient and unary-minus syntax are
+/// reconstructed for display only, not fed back to ordering or folding.
+pub fn canonical_text(e: Expr) -> str fails { CanonicalError } {
+    let normal = canonicalize(e)?
+    let formatted = display_shape(normal)
+    if !has_scalar_fence(normal) {
+        if formatted is .Add(children) { return signed_sum_text(children)? }
+    }
+    checked_text(formatted)?
+}
+
+test "canonical display retains fraction notation while internal division is a product" {
+    let a: Expr = .Var("a")
+    let b: Expr = .Var("b")
+    let c: Expr = .Var("c")
+    let d: Expr = .Div(boxed(a.clone()), boxed(.Mul([c.clone(), b.clone()])))
+    assert canonicalize(d)? is .Mul(_)
+    assert canonical_text(d)? == "a / (b * c)"
+    assert canonical_text(.Div(boxed(exact(0)), boxed(exact(0))))? == "0 / 0"
+    assert canonical_text(.Neg(boxed(b.clone())))? == "-b"
+}
+
+priv fn sign_split(term: Expr) -> (bool, Expr) {
+    if term is .Neg(child) { return (true, std.Box.get(child)) }
+    if term is .Num(n) {
+        if n.is_negative() { return (true, .Num(n.abs())) }
+    }
+    (false, term.clone())
+}
+
+priv fn bounded_text_push(mut out: str, part: str) fails { CanonicalError } {
+    if part.len() > MAX_EXPR_OUTPUT_BYTES - out.len() { fail .OutputLimit }
+    out.push(part)
+}
+
+priv fn signed_sum_text(xs: Vec<Expr>) -> str fails { CanonicalError } {
+    if xs.is_empty() { return "0" }
+    let out = ""
+    for i in 0u64..xs.len() {
+        let (negative, magnitude) = sign_split(xs[i])
+        let separator = if i == 0u64 {
+            if negative { "-" } else { "" }
+        } else if negative { " - " } else { " + " }
+        bounded_text_push(mut out, separator)?
+        let value = checked_text(magnitude)?
+        if magnitude is .Add(_) {
+            bounded_text_push(mut out, "(")?
+            bounded_text_push(mut out, value)?
+            bounded_text_push(mut out, ")")?
+        } else {
+            bounded_text_push(mut out, value)?
+        }
+    }
+    out
+}
+
+test "subtraction display uses signs and preserves grouping without changing order keys" {
+    let a: Expr = .Var("a")
+    let b: Expr = .Var("b")
+    let input: Expr = .Add([a.clone(), .Neg(boxed(b.clone()))])
+    assert canonical_text(input)? == "a - b"
+    let grouped: Expr = .Add([a.clone(), .Neg(boxed(.Add([b.clone(), exact(2)])))])
+    assert canonical_text(grouped)? == "a - (2 + b)"
+    let with_number: Expr = .Add([a.clone(), exact(-4)])
+    assert canonical_text(with_number)? == "-4 + a"
+}
+
+priv fn fixture_expression(text: str) -> Expr fails { CanonicalError } {
+    if quotient_engine.parser.parse(text) is .Ok(parsed) {
+        if parsed.statements.len() == 1u64 && parsed.statements[0u64].restrictions.is_empty() {
+            return parsed.statements[0u64].expression.clone()
+        }
+    }
+    fail .InvalidTree
+}
+
+test "parser integration normalizes the ticket's implicit products and rational example" {
+    let first = canonicalize(fixture_expression("x + 1 + 2x")?)?
+    let other = canonicalize(fixture_expression("2x + x + 1")?)?
+    assert expr_eq(first, other)?
+    assert canonical_order(first, other)? == .Equal
+    assert expr_eq(canonicalize(fixture_expression("a*b*c")?)?, canonicalize(fixture_expression("c*a*b")?)?)?
+    assert canonical_text(fixture_expression("2/3 + 1/6")?)? == "5/6"
+}
+
+priv fn reversed_order(o: Ordering) -> Ordering {
+    match o { .Less => .Greater, .Greater => .Less, .Equal => .Equal }
+}
+
+test "structural comparator is reflexive antisymmetric and transitive across a mixed corpus" {
+    let forms: Vec<Expr> = [
+        exact(-1), exact(0), exact(7), .Float(-0.0), .Float(0.0),
+        .Const(.Pi), .Var("a"), .Var("z"),
+        power_for(.Var("x"), exact(-2)), power_for(.Var("x"), exact(2)),
+        .Call("f", [exact(1)]), .Call("f", [exact(2)]),
+        .Add([exact(0), .Var("x")]), .Mul([.Var("a"), .Var("x")]),
+        .Matrix([[exact(1), exact(2)]]),
+    ]
+    for a in forms {
+        assert core_order(a, a) == .Equal
+        for b in forms {
+            let ab = core_order(a, b)
+            assert ab == reversed_order(core_order(b, a))
+            assert (ab == .Equal) == expr_eq(a, b)?
+            if ab != .Greater {
+                for c in forms {
+                    if core_order(b, c) != .Greater { assert core_order(a, c) != .Greater }
+                }
+            }
+        }
+    }
+}
+
+test "normalization is idempotent and retains singular factors through folding" {
+    for source in ["x + 1 + 2x", "b/(c/d)", "0*(1/x)", "a/0", "0^-1", "0^0", "2/3 + 1/6", "f(c+b,b+a)"] {
+        let n = canonicalize(fixture_expression(source)?)?
+        assert expr_eq(n, canonicalize(n)?)?
+    }
+    let singular = canonicalize(fixture_expression("0*(1/x)")?)?
+    let .Mul(items) = singular else { assert false; return }
+    assert items.len() == 2u64
+    assert expr_eq(items[0], exact(0))?
+    assert expr_eq(items[1], power_for(.Var("x"), exact(-1)))?
+    let undefined_zero_divisor = canonicalize(fixture_expression("0/(x-x)")?)?
+    assert undefined_zero_divisor is .Mul(_)
+}
+
+test "flat operand limits are enforced without changing a small complete chain" {
+    let huge: Vec<Expr> = Vec.with_capacity(CANONICAL_TERMS + 1u64)
+    for _ in 0u64..CANONICAL_TERMS + 1u64 { huge.push(.Var("x")) }
+    let large: Expr = .Add(move huge)
+    let limited = try {
+        let _ = canonicalize(large)?
+        false
+    } catch { CanonicalError.OperandLimit => true, _ => false }
+    assert limited
+    let small: Expr = .Add([exact(1), .Add([exact(2), exact(3)])])
+    assert expr_eq(canonicalize(small)?, exact(6))?
+}
+
+test "size growth fails explicitly rather than silently rounding an exact result" {
+    let bits = std.bigint.BigInt.from_i64(2).pow(3072u32)
+    let n = quotient_engine.rational.Rational.new(bits, std.bigint.BigInt.one())?
+    let factor: Expr = .Num(move n)
+    let product: Expr = .Mul([factor.clone(), factor.clone()])
+    let limited = try {
+        let _ = canonicalize(product)?
+        false
+    } catch { CanonicalError.NumericLimit => true, _ => false }
+    assert limited
+}

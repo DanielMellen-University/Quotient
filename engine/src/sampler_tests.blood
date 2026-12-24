@@ -1,0 +1,407 @@
+namespace quotient_engine.sampler_tests
+
+priv fn sample(source: str, x_min: f64, x_max: f64) -> quotient_engine.sampler.Curve fails { quotient_engine.sampler.SampleError } {
+    configured(source, quotient_engine.sampler.Options.new(x_min, x_max))?
+}
+
+priv fn configured(source: str, options: quotient_engine.sampler.Options) -> quotient_engine.sampler.Curve fails { quotient_engine.sampler.SampleError } {
+    let .Ok(parsed) = quotient_engine.parser.parse(source) else { fail .InvalidViewport }
+    quotient_engine.sampler.sample(parsed.statements[0u64].expression, options)?
+}
+
+test "sampler begins with a uniform grid including both viewport endpoints" {
+    let curve = sample("2x+1", -3.0, 3.0)?
+    assert curve.segments.len() == 1u64
+    let line = curve.segments[0u64]
+    assert line.len() == 49u64
+    let i = 0u64
+    while i < line.len() {
+        let x = -3.0 + i.to_f64() / 8.0
+        assert line[i].x == x && line[i].y == 2.0 * x + 1.0
+        i += 1u64
+    }
+}
+
+test "sampler skips grid points that round to the same x on a narrow viewport" {
+    let lo = 1.0f64
+    let hi = std.f64.from_bits(lo.to_bits() + 1u64)
+    let curve = sample("x", lo, hi)?
+    assert curve.segments.len() == 1u64
+    let line = curve.segments[0u64]
+    assert line.len() == 2u64
+    assert line[0u64].x == lo && line[1u64].x == hi
+}
+
+test "sampler never joins opposite sides of a reciprocal pole sampled at zero" {
+    let curve = sample("1/x", -5.0, 5.0)?
+    assert curve.segments.len() == 2u64
+    for p in curve.segments[0u64] { assert p.x < 0.0 && p.y.is_finite() }
+    for p in curve.segments[1u64] { assert p.x > 0.0 && p.y.is_finite() }
+}
+
+test "sampler starts sqrt at the finite zero after the invalid negative domain" {
+    let curve = sample("sqrt(x)", -2.0, 4.0)?
+    assert curve.segments.len() == 1u64
+    let line = curve.segments[0u64]
+    assert line[0u64].x == 0.0 && line[0u64].y == 0.0
+    assert line[line.len() - 1u64].x == 4.0
+    let empty = sample("sqrt(-1)", -2.0, 4.0)?
+    assert empty.segments.is_empty()
+}
+
+test "sampler accepts a caller grid and angle mode and rejects invalid viewport or grid" {
+    let options = quotient_engine.sampler.Options.new(0.0, 90.0)
+    options.base_intervals = 3u64
+    options.mode = .Deg
+    let curve = configured("sin(x)", options)?
+    let found = false
+    for p in curve.segments[0u64] {
+        if p.x == 30.0 && (p.y - 0.5).abs() < 1e-12 { found = true }
+    }
+    assert found
+    options.base_intervals = 0u64
+    let bad_grid = try configured("x", options)
+    assert bad_grid is .Err(.InvalidOptions)
+    options.base_intervals = 3u64
+    options.y_min = std.f64.NEG_INFINITY
+    let bad_y = try configured("x", options)
+    assert bad_y is .Err(.InvalidViewport)
+    let bad_x = try sample("x", -std.f64.MAX, std.f64.MAX)
+    assert bad_x is .Err(.InvalidViewport)
+}
+
+test "sampler shares a point ceiling across all disconnected runs" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    options.base_intervals = 8u64
+    options.max_points = 6u64
+    options.max_depth = 0u64
+    options.y_min = -1e6
+    options.y_max = 1e6
+    let curve = configured("1/x", options)?
+    assert curve.point_limit_reached && curve.point_count == 6u64
+    assert curve.segments.len() == 2u64
+    assert curve.segments[0u64].len() == 5u64 && curve.segments[1u64].len() == 1u64
+}
+
+test "sampler charges invalid ordinates to an independent evaluation budget" {
+    let options = quotient_engine.sampler.Options.new(-2.0, 4.0)
+    options.max_evaluations = 3u64
+    let curve = configured("sqrt(x)", options)?
+    assert curve.evaluation_count == 3u64 && curve.evaluation_limit_reached
+    assert curve.point_count == 0u64 && curve.segments.is_empty()
+    assert !curve.point_limit_reached
+    options.max_evaluations = quotient_engine.sampler.MAX_EVALUATIONS + 1u64
+    let too_large = try configured("x", options)
+    assert too_large is .Err(.InvalidOptions)
+}
+
+test "sampler inspects a midpoint even if both uniform endpoints are finite" {
+    let options = quotient_engine.sampler.Options.new(0.0, 1.0)
+    options.base_intervals = 1u64
+    let curve = configured("1/(x-0.5)", options)?
+    assert curve.evaluation_count > 3u64
+    assert curve.segments.len() == 2u64
+    assert curve.segments[0u64][0u64].x == 0.0
+    for p in curve.segments[0u64] { assert p.x < 0.5 }
+    for p in curve.segments[1u64] { assert p.x > 0.5 }
+}
+
+test "sampler adds points for curved intervals while retaining a line's base grid" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    options.base_intervals = 2u64
+    let line = configured("2x+1", options)?
+    let curve = configured("x^2", options)?
+    assert line.point_count == 3u64 && line.evaluation_count == 5u64
+    assert curve.segments.len() == 1u64 && curve.point_count > line.point_count
+    let previous = -2.0
+    for p in curve.segments[0u64] {
+        assert p.x > previous && (p.y - p.x * p.x).abs() < 1e-12
+        previous = p.x
+    }
+    assert previous == 1.0
+}
+
+test "sampler makes subdivision depth explicit and reports unresolved refinement at the cap" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    options.base_intervals = 1u64
+    options.max_depth = 0u64
+    let coarse = configured("x^2", options)?
+    assert coarse.point_count == 2u64 && coarse.evaluation_count == 3u64 && coarse.depth_limit_reached
+    options.max_depth = 1u64
+    let refined = configured("x^2", options)?
+    assert refined.point_count == 3u64 && refined.evaluation_count == 5u64
+    options.max_depth = quotient_engine.sampler.MAX_DEPTH + 1u64
+    let bad = try configured("x^2", options)
+    assert bad is .Err(.InvalidOptions)
+}
+
+test "sampler applies configurable deviation in units of the vertical viewport span" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    options.base_intervals = 1u64
+    options.midpoint_tolerance = 0.1
+    options.slope_tolerance = std.f64.PI
+    let far = configured("x^2", options)?
+    assert far.point_count == 2u64
+    options.y_min = -1.0
+    options.y_max = 1.0
+    let near = configured("x^2", options)?
+    assert near.point_count > far.point_count
+    options.midpoint_tolerance = std.f64.NAN
+    let bad = try configured("x^2", options)
+    assert bad is .Err(.InvalidOptions)
+}
+
+test "sampler resolves a slope-angle kink even below the midpoint error threshold" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    options.base_intervals = 1u64
+    options.midpoint_tolerance = 1.0
+    options.y_min = -1.0
+    options.y_max = 1.0
+    let kink = configured("abs(x)", options)?
+    assert kink.point_count == 3u64
+    assert kink.segments[0u64][1u64].x == 0.0
+    let slope = configured("x*10000", options)?
+    assert slope.point_count == 2u64 && slope.segments.len() == 1u64
+}
+
+test "sampler localizes an off-grid finite domain edge without emitting invalid data" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    options.base_intervals = 1u64
+    let curve = configured("sqrt(x-0.1)", options)?
+    assert curve.segments.len() == 1u64
+    let first = curve.segments[0u64][0u64]
+    assert first.x >= 0.1 && first.x < 0.11 && first.y.is_finite()
+}
+
+test "sampler splits tan at both off-grid poles on the specified viewport" {
+    let curve = sample("tan(x)", -4.0, 4.0)?
+    let left = -std.f64.PI / 2.0
+    let right = std.f64.PI / 2.0
+    assert curve.segments.len() == 3u64
+    for p in curve.segments[0u64] { assert p.x < left && p.y.is_finite() }
+    for p in curve.segments[1u64] { assert p.x > left && p.x < right && p.y.is_finite() }
+    for p in curve.segments[2u64] { assert p.x > right && p.y.is_finite() }
+    assert curve.segments[0u64][0u64].x == -4.0
+    let tail = curve.segments[2u64]
+    assert tail[tail.len() - 1u64].x == 4.0
+}
+
+test "sampler avoids an unverified full-viewport jump between neighboring representable x values" {
+    let x = 1.0f64
+    let next = std.f64.from_bits(x.to_bits() + 1u64)
+    let options = quotient_engine.sampler.Options.new(x, next)
+    options.base_intervals = 1u64
+    let curve = configured("(x-1)*1e18-100", options)?
+    assert curve.evaluation_count == 2u64 && curve.point_count == 2u64
+    assert curve.segments.len() == 2u64
+}
+
+test "sampler computes deviation at the actual rounded midpoint, not at an imaginary half step" {
+    let x = 1.0f64
+    let far = std.f64.from_bits(x.to_bits() + 3u64)
+    let options = quotient_engine.sampler.Options.new(x, far)
+    options.base_intervals = 1u64
+    options.midpoint_tolerance = 0.01
+    let curve = configured("(x-1)*1e15", options)?
+    assert curve.segments.len() == 1u64 && curve.point_count == 2u64
+    assert curve.evaluation_count == 3u64 && !curve.depth_limit_reached
+}
+
+test "sampler reserves later uniform probes rather than exhausting the curve in its first bend" {
+    let options = quotient_engine.sampler.Options.new(0.0, 4.0)
+    options.base_intervals = 4u64
+    options.max_evaluations = 9u64
+    options.y_min = -1.0
+    options.y_max = 1.0
+    let curve = configured("x^2", options)?
+    assert curve.evaluation_limit_reached && curve.evaluation_count == 9u64
+    assert curve.point_count == 5u64 && curve.segments[0u64][4u64].x == 4.0
+    assert !curve.point_limit_reached
+}
+
+test "sampler reserves the right sibling when left descendants could consume the remaining evaluations" {
+    let options = quotient_engine.sampler.Options.new(0.0, 1.0)
+    options.base_intervals = 1u64
+    options.max_evaluations = 7u64
+    options.midpoint_tolerance = 1e-12
+    let curve = configured("x^2", options)?
+    assert curve.evaluation_limit_reached && curve.evaluation_count == 7u64
+    assert curve.segments.len() == 1u64
+    let line = curve.segments[0u64]
+    assert line.len() == 4u64
+    assert line[0u64].x == 0.0 && line[line.len() - 1u64].x == 1.0
+}
+
+test "sampler retains the observed finite half-interval at a terminal domain edge" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 3.0)
+    options.base_intervals = 1u64
+    options.max_depth = 0u64
+    let curve = configured("sqrt(x)", options)?
+    assert curve.segments.len() == 1u64 && curve.point_count == 2u64 && curve.depth_limit_reached
+    assert curve.segments[0u64][0u64].x == 1.0
+    assert curve.segments[0u64][1u64].x == 3.0
+}
+
+test "sampler separates an off-grid reciprocal-square pole approaching the same infinity" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    options.base_intervals = 3u64
+    let curve = configured("1/(x-0.1234)^2", options)?
+    assert curve.segments.len() == 2u64
+    for p in curve.segments[0u64] { assert p.x < 0.1234 && p.y.is_finite() }
+    for p in curve.segments[1u64] { assert p.x > 0.1234 && p.y.is_finite() }
+}
+
+test "sampler keeps oscillatory sin of a reciprocal within hard work and storage limits" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    options.base_intervals = 24u64
+    options.max_points = 37u64
+    options.max_evaluations = 72u64
+    options.max_depth = quotient_engine.sampler.MAX_DEPTH
+    options.midpoint_tolerance = 1e-8
+    let curve = configured("sin(1/x)", options)?
+    assert curve.point_count > 0u64 && curve.point_count <= options.max_points
+    assert curve.evaluation_count <= options.max_evaluations
+    assert curve.point_limit_reached || curve.evaluation_limit_reached
+    let count = 0u64
+    let previous = -2.0
+    for line in curve.segments {
+        assert !line.is_empty()
+        let negative = line[0u64].x < 0.0
+        for p in line {
+            assert p.x > previous && p.x.is_finite() && p.y.is_finite()
+            assert p.x != 0.0 && (p.x < 0.0) == negative
+            assert p.y.abs() <= 1.0
+            previous = p.x
+            count += 1u64
+        }
+    }
+    assert count == curve.point_count
+}
+
+test "sampler does not turn errors from unsupported math into misleading empty curves" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    let unknown = try configured("notBuiltin(x)", options)
+    let missing = try configured("t+1", options)
+    assert unknown is .Err(.Evaluation(.UnknownFunction))
+    assert missing is .Err(.Evaluation(.UnknownVariable))
+}
+
+priv fn tan_branches(curve: quotient_engine.sampler.Curve, shift: f64) -> bool {
+    // [-5, 5] includes all four tangent poles at ±pi/2 and ±3pi/2.
+    let poles: Vec<f64> = [-1.5 * std.f64.PI - shift, -0.5 * std.f64.PI - shift,
+        0.5 * std.f64.PI - shift, 1.5 * std.f64.PI - shift]
+    if curve.segments.len() != 5u64 { return false }
+    let index = 0u64
+    for line in curve.segments {
+        if line.is_empty() { return false }
+        for point in line {
+            if !point.y.is_finite() { return false }
+            if index > 0u64 && point.x <= poles[index - 1u64] { return false }
+            if index < poles.len() && point.x >= poles[index] { return false }
+        }
+        index += 1u64
+    }
+    let last = curve.segments[4u64]
+    curve.segments[0u64][0u64].x == -5.0 && last[last.len() - 1u64].x == 5.0
+}
+
+test "sampler disconnects tangent poles when only the uniform probes fit the budget" {
+    let options = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    options.max_evaluations = 97u64
+    let curve = configured("tan(x)", options)?
+    assert curve.evaluation_count == 97u64 && curve.evaluation_limit_reached
+    assert tan_branches(curve, 0.0)
+}
+
+test "sampler separates shifted off-grid poles under a smaller budget but keeps a steep line" {
+    let options = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    options.base_intervals = 32u64
+    options.max_evaluations = 65u64
+    let shifted = configured("tan(x+0.07)+2", options)?
+    assert shifted.evaluation_count == 65u64 && shifted.evaluation_limit_reached
+    assert tan_branches(shifted, 0.07)
+    let affine = configured("500x+17", options)?
+    assert affine.segments.len() == 1u64 && affine.point_count == 33u64
+    assert affine.evaluation_count == 65u64 && !affine.evaluation_limit_reached
+    let line = affine.segments[0u64]
+    assert line[0u64].x == -5.0 && line[32u64].x == 5.0
+}
+
+test "sampler separates positive vertical translation at a tight budget" {
+    let options = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    options.max_evaluations = 97u64
+    let curve = configured("tan(x)+10.5", options)?
+    assert curve.evaluation_count == 97u64 && curve.evaluation_limit_reached
+    assert tan_branches(curve, 0.0)
+}
+
+test "sampler separates negative vertical translation at a tight budget" {
+    let options = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    options.max_evaluations = 97u64
+    let curve = configured("tan(x)-10.5", options)?
+    assert curve.evaluation_count == 97u64 && curve.evaluation_limit_reached
+    assert tan_branches(curve, 0.0)
+}
+
+test "sampler retains smooth bowed chords without both material swing and strong overshoot" {
+    let options = quotient_engine.sampler.Options.new(-1.0, 2.0)
+    options.base_intervals = 1u64
+    options.max_evaluations = 3u64
+    options.y_min = -2.0
+    options.y_max = 3.0
+    let moderate = configured("x^2+10.5", options)?
+    assert moderate.evaluation_limit_reached && moderate.evaluation_count == 3u64
+    assert moderate.segments.len() == 1u64 && moderate.point_count == 2u64
+    options.x_max = 1.0
+    options.y_min = -3.0
+    options.y_max = 3.0
+    let strong_bow = configured("5*(x-0.125)^2", options)?
+    assert strong_bow.evaluation_limit_reached && strong_bow.evaluation_count == 3u64
+    assert strong_bow.segments.len() == 1u64 && strong_bow.point_count == 2u64
+}
+
+test "sampler protects translated poles close to a coarse grid endpoint" {
+    let options = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    options.base_intervals = 32u64
+    options.max_evaluations = 65u64
+    let negative = configured("tan(x)-10.5", options)?
+    let shifted = configured("tan(x+0.07)+10.5", options)?
+    assert negative.evaluation_count == 65u64 && negative.evaluation_limit_reached
+    assert shifted.evaluation_count == 65u64 && shifted.evaluation_limit_reached
+    assert tan_branches(negative, 0.0) && tan_branches(shifted, 0.07)
+}
+
+test "sampler separates all ordinary tangent poles with sixteen intervals and thirty-three evaluations" {
+    let options = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    options.base_intervals = 16u64
+    options.max_evaluations = 33u64
+    let curve = configured("tan(x)", options)?
+    assert curve.evaluation_count == 33u64 && curve.evaluation_limit_reached
+    assert tan_branches(curve, 0.0)
+}
+
+test "sampler retains a strong smooth bowl whose neighboring slopes oppose each other" {
+    let options = quotient_engine.sampler.Options.new(-2.0, 2.0)
+    options.base_intervals = 4u64
+    options.max_evaluations = 9u64
+    // The central bracket swings only five units but its midpoint overshoots
+    // by nearly 250. Its observed shoulders correctly identify a turnaround.
+    let bowl = configured("1000*(x-0.4975)^2", options)?
+    assert bowl.evaluation_count == 9u64 && bowl.evaluation_limit_reached
+    assert bowl.segments.len() == 1u64 && bowl.point_count == 5u64
+    let line = bowl.segments[0u64]
+    assert line[0u64].x == -2.0 && line[4u64].x == 2.0
+}
+
+test "sampler retains all four pole boundaries on a translated and shifted sixteen-interval grid" {
+    let options = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    options.base_intervals = 16u64
+    options.max_evaluations = 33u64
+    let shifted = configured("tan(x+0.01)+10.5", options)?
+    let negative = configured("tan(x)-10.5", options)?
+    assert shifted.evaluation_count == 33u64 && negative.evaluation_count == 33u64
+    assert tan_branches(shifted, 0.01) && tan_branches(negative, 0.0)
+    let affine = configured("500x+17", options)?
+    assert affine.segments.len() == 1u64 && affine.point_count == 17u64
+    assert affine.evaluation_count == 33u64
+}

@@ -5,7 +5,7 @@ index mirrors the Quotient ticket IDs and titles without duplicating those
 rules. A completion marker links the merged work by PR number.
 
 - **QT-001:** Monorepo scaffold, BACKLOG.md, README stub, and Blood 0.0.21 Linux CI (done, #1)
-- **QT-002:** Add docs/DESIGN.md from AgentBoard plan and ADR 0001 (Blood-first UI + Flutter fallback)
+- **QT-002:** Add docs/DESIGN.md from AgentBoard plan and ADR 0001 (Blood-first UI + Flutter fallback) (done, #2)
 - **QT-003:** Exact arithmetic: BigInt Euclid gcd/lcm and reduced Rational type (done, #4)
 - **QT-004:** Math expression lexer with spans and Unicode normalization (done, #3)
 - **QT-005:** Recursive AST enum with Box helpers, equality, cloning, and formatters (done, #5)
@@ -20,8 +20,8 @@ rules. A completion marker links the merged work by PR number.
 - **QT-014:** [Fallback only if QT-009 is no-go] Flutter 3.50.4 web scaffold and typed dart:js_interop WASM bridge
 - **QT-015:** [Fallback only if QT-009 is no-go] Flutter minimalist design system, Solve/Graph shell, and math input bar
 - **QT-016:** [Fallback only if QT-009 is no-go] Flutter pure-Dart math typesetter v1 and base graph canvas
-- **QT-017:** Fast f64 numeric evaluator with variable bindings, constants, and elementary functions
-- **QT-018:** Adaptive 1D curve sampler with curvature subdivision and asymptote splitting
+- **QT-017:** Fast f64 numeric evaluator with variable bindings, constants, and elementary functions (done, #8)
+- **QT-018:** Adaptive 1D curve sampler with curvature subdivision and asymptote splitting (done, #10)
 - **QT-019:** Batch curve evaluation API (direct Blood slice + WASM flat f64 endpoint)
 - **QT-020:** Parametric curve sampler (x(t), y(t)) with adaptive parameter stepping
 - **QT-021:** Polar curve sampler (r = f(theta)) with Cartesian projection
@@ -42,12 +42,12 @@ rules. A completion marker links the merged work by PR number.
 - **QT-036:** Curve hover crosshair, live coordinate trace, and snap-to-POI
 - **QT-037:** Polar grid mode and floating viewport controls (home, zoom, bounds popover)
 - **QT-038:** Domain restrictions and piecewise function plotting support
-- **QT-039:** Canonical expression form (deterministic ordering, flattening, rational folding)
+- **QT-039:** Canonical expression form (deterministic ordering, flattening, rational folding) (done, #9)
 - **QT-040:** Step recorder infrastructure with plain-English templates and sub-steps
 - **QT-041:** Algebraic simplifier rewrite system with step-by-step recording
 - **QT-042:** Exact radical simplification and denominator rationalization with steps
 - **QT-043:** Expression expansion engine (distributive law and binomial expansion) with steps
-- **QT-044:** Univariate polynomial algebra (arithmetic, Euclidean division, and polynomial GCD)
+- **QT-044:** Univariate polynomial algebra (arithmetic, Euclidean division, and polynomial GCD) (done, #11)
 - **QT-045:** Factoring engine I: GCF, difference of squares, and quadratics over Q with steps
 - **QT-046:** Factoring engine II: grouping, sum/diff of cubes, and Rational Root Theorem
 - **QT-047:** Rational expression simplification, common denominators, and partial fractions prep

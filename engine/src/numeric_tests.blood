@@ -1,0 +1,250 @@
+namespace quotient_engine.numeric_tests
+
+test "numeric evaluates a floating-point leaf without changing it" {
+    let vars = Map.new<str, f64>()
+    let value = quotient_engine.numeric.evaluate(.Float(1.25), vars, .Rad) ?? std.f64.NAN
+    assert value == 1.25
+}
+
+test "numeric uses explicit case-sensitive variables and types missing bindings" {
+    let vars = Map.new<str, f64>()
+    vars.insert("theta", -1.25)
+    assert (quotient_engine.numeric.evaluate(.Var("theta"), vars, .Deg) ?? 0.0) == -1.25
+    let missing = try quotient_engine.numeric.evaluate(.Var("Theta"), vars, .Rad)
+    assert missing is .Err(.UnknownVariable)
+}
+
+priv fn eval_text(source: str, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 needs { std.r#test.Asserts } {
+    let .Ok(parsed) = quotient_engine.parser.parse(source) else {
+        std.r#test.assert_msg(false, "Expected a parsed expression: $source")
+        return std.f64.NAN
+    }
+    let outcome = try quotient_engine.numeric.evaluate(parsed.statements[0u64].expression, vars, mode)
+    let .Ok(value) = outcome else {
+        std.r#test.assert_msg(false, "Expected a scalar outcome: $source")
+        return std.f64.NAN
+    }
+    value
+}
+
+test "numeric resolves parser constants and does not let bindings shadow them" {
+    let vars = Map.new<str, f64>()
+    vars.insert("pi", 1.0)
+    vars.insert("e", 1.0)
+    vars.insert("tau", 1.0)
+    assert eval_text("π", vars, .Rad) == std.f64.PI
+    assert eval_text("e", vars, .Rad) == std.f64.E
+    assert eval_text("tau", vars, .Deg) == std.f64.TAU
+    assert eval_text("inf", vars, .Rad) == std.f64.INFINITY
+    assert eval_text("i", vars, .Rad).is_nan()
+}
+
+test "numeric converts parsed exact decimal leaves directly to binary64" {
+    let vars = Map.new<str, f64>()
+    assert eval_text("1.25e-1", vars, .Rad) == 0.125
+    assert eval_text("123456789012345678901234567890", vars, .Deg) == 1.2345678901234568e29
+    let big = std.bigint.BigInt.one().shl(4096u64)
+    let rational = quotient_engine.rational.Rational.new(big.add(std.bigint.BigInt.one()), big)?
+    let value = quotient_engine.numeric.evaluate(.Num(move rational), vars, .Rad)?
+    assert value == 1.0
+}
+
+test "numeric rejects invalid typed trees before inspecting boxed children" {
+    let vars = Map.new<str, f64>()
+    let child = quotient_engine.ast.boxed(.Float(1.0))
+    let _ = child.take()
+    let invalid: quotient_engine.ast.Expr = .Neg(move child)
+    let result = try quotient_engine.numeric.evaluate(invalid, vars, .Rad)
+    assert result is .Err(.InvalidExpression(.EmptyBox))
+    let oversized: quotient_engine.ast.Expr = .Var("x".repeat(quotient_engine.ast.MAX_EXPR_NAME_BYTES + 1u64))
+    let named = try quotient_engine.numeric.evaluate(oversized, vars, .Rad)
+    assert named is .Err(.InvalidExpression(.NameLimit))
+}
+
+test "numeric caps work on prebuilt caller binding maps" {
+    let vars = Map.new<str, f64>()
+    let at = 0u64
+    while at < quotient_engine.numeric.MAX_BINDINGS {
+        vars.insert("v${at}", at.to_f64())
+        at += 1u64
+    }
+    assert quotient_engine.numeric.evaluate(.Var("v1023"), vars, .Rad)? == 1023.0
+    vars.insert("too-many", 0.0)
+    let result = try quotient_engine.numeric.evaluate(.Float(1.0), vars, .Rad)
+    assert result is .Err(.BindingLimit)
+}
+
+test "numeric folds additive AST children in order and preserves singleton negative zero" {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", 1.25)
+    assert eval_text("1+2+x", vars, .Rad) == 4.25
+    let value = quotient_engine.numeric.evaluate(.Add([.Float(-0.0)]), vars, .Rad)?
+    assert value.to_bits() == 0x8000_0000_0000_0000u64
+    assert quotient_engine.numeric.evaluate(.Add([]), vars, .Rad)? == 0.0
+}
+
+test "numeric composes products with binding lookup and operator precedence" {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", 4.0)
+    assert eval_text("1+2x*3", vars, .Rad) == 25.0
+    assert quotient_engine.numeric.evaluate(.Mul([]), vars, .Rad)? == 1.0
+    let bad = try quotient_engine.numeric.evaluate(.Mul([.Float(0.0), .Var("missing")]), vars, .Rad)
+    assert bad is .Err(.UnknownVariable)
+}
+
+test "numeric evaluates nested unary negation including signed zeros" {
+    let vars = Map.new<str, f64>()
+    assert eval_text("2--3", vars, .Rad) == 5.0
+    assert eval_text("-(2*3)", vars, .Rad) == -6.0
+    assert eval_text("-0", vars, .Rad).to_bits() == 0x8000_0000_0000_0000u64
+}
+
+test "numeric division uses IEEE infinities, NaN and signed zero" {
+    let vars = Map.new<str, f64>()
+    assert eval_text("1/0", vars, .Rad) == std.f64.INFINITY
+    assert eval_text("-1/0", vars, .Rad) == std.f64.NEG_INFINITY
+    assert eval_text("1/(-0)", vars, .Rad) == std.f64.NEG_INFINITY
+    assert eval_text("0/0", vars, .Rad).is_nan()
+    assert eval_text("1/(-inf)", vars, .Rad).to_bits() == 0x8000_0000_0000_0000u64
+    assert eval_text("1/(2*3)", vars, .Rad) == (1.0f64 / 6.0f64)
+}
+
+test "numeric powers follow the parsed AST and real domain" {
+    let vars = Map.new<str, f64>()
+    assert eval_text("2^3^2", vars, .Rad) == 512.0
+    assert eval_text("2^-2", vars, .Rad) == 0.25
+    assert eval_text("-2^2", vars, .Rad) == -4.0
+    assert eval_text("(-2)^3", vars, .Rad) == -8.0
+    assert eval_text("(-2)^0.5", vars, .Rad).is_nan()
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-12 }
+
+test "numeric forward trigonometry uses radians or degrees explicitly" {
+    let vars = Map.new<str, f64>()
+    assert near(eval_text("sin(pi/6)", vars, .Rad), 0.5)
+    assert near(eval_text("sin(30)", vars, .Deg), 0.5)
+    assert near(eval_text("cos(60)", vars, .Deg), 0.5)
+    assert near(eval_text("tan(pi/4)", vars, .Rad), 1.0)
+    assert !near(eval_text("sin(30)", vars, .Rad), 0.5)
+}
+
+test "numeric dispatch rejects unknown call names and wrong arity before visiting arguments" {
+    let vars = Map.new<str, f64>()
+    vars.insert("notBuiltin", 42.0)
+    let unknown = try quotient_engine.numeric.evaluate(.Call("notBuiltin", [.Var("missing")]), vars, .Rad)
+    assert unknown is .Err(.UnknownFunction)
+    let arity = try quotient_engine.numeric.evaluate(.Call("sin", [.Var("missing"), .Float(1.0)]), vars, .Rad)
+    assert arity is .Err(.WrongArity)
+    let empty = try quotient_engine.numeric.evaluate(.Call("sin", []), vars, .Rad)
+    assert empty is .Err(.WrongArity)
+}
+
+test "numeric reciprocal trig shares the units and IEEE zero behavior" {
+    let vars = Map.new<str, f64>()
+    assert near(eval_text("csc(pi/6)", vars, .Rad), 2.0)
+    assert near(eval_text("sec(60)", vars, .Deg), 2.0)
+    assert near(eval_text("cot(45)", vars, .Deg), 1.0)
+    assert eval_text("csc(0)", vars, .Rad) == std.f64.INFINITY
+    assert eval_text("cot(-0)", vars, .Deg) == std.f64.NEG_INFINITY
+}
+
+test "numeric inverse trig converts outputs, not its unitless inputs" {
+    let vars = Map.new<str, f64>()
+    assert near(eval_text("asin(0.5)", vars, .Deg), 30.0)
+    assert near(eval_text("acos(0)", vars, .Rad), std.f64.PI / 2.0)
+    assert near(eval_text("atan(1)", vars, .Deg), 45.0)
+    assert near(eval_text("atan(inf)", vars, .Deg), 90.0)
+    assert eval_text("asin(1.01)", vars, .Deg).is_nan()
+    assert eval_text("acos(-2)", vars, .Rad).is_nan()
+}
+
+test "numeric hyperbolic functions take dimensionless inputs regardless of angle mode" {
+    let vars = Map.new<str, f64>()
+    assert near(eval_text("sinh(1)", vars, .Deg), 1.1752011936438014)
+    assert near(eval_text("cosh(1)", vars, .Rad), 1.5430806348152437)
+    assert near(eval_text("tanh(-1)", vars, .Deg), -0.7615941559557649)
+    assert eval_text("sinh(1)", vars, .Deg) == eval_text("sinh(1)", vars, .Rad)
+    assert eval_text("tanh(inf)", vars, .Rad) == 1.0
+}
+
+test "numeric logarithms distinguish negative inputs, zero poles and ordinary values" {
+    let vars = Map.new<str, f64>()
+    assert near(eval_text("ln(e^3)", vars, .Rad), 3.0)
+    assert near(eval_text("log10(1000)", vars, .Deg), 3.0)
+    assert near(eval_text("exp(1)", vars, .Rad), std.f64.E)
+    assert eval_text("ln(-2)", vars, .Rad).is_nan()
+    assert eval_text("log10(-2)", vars, .Rad).is_nan()
+    assert eval_text("ln(0)", vars, .Rad) == std.f64.NEG_INFINITY
+    assert eval_text("log10(0)", vars, .Rad) == std.f64.NEG_INFINITY
+    assert eval_text("exp(-inf)", vars, .Rad) == 0.0
+}
+
+test "numeric sqrt does not escape the real domain and abs clears a zero sign" {
+    let vars = Map.new<str, f64>()
+    assert eval_text("sqrt(9)", vars, .Rad) == 3.0
+    assert eval_text("sqrt(-1)", vars, .Rad).is_nan()
+    assert eval_text("sqrt(-0)", vars, .Rad).to_bits() == 0x8000_0000_0000_0000u64
+    assert eval_text("abs(-4)", vars, .Deg) == 4.0
+    assert eval_text("abs(-0)", vars, .Rad).to_bits() == 0u64
+    assert eval_text("abs(-inf)", vars, .Rad) == std.f64.INFINITY
+}
+
+test "numeric rounding operations retain distinct directions and half behavior" {
+    let vars = Map.new<str, f64>()
+    assert eval_text("floor(-1.2)", vars, .Rad) == -2.0
+    assert eval_text("ceil(-1.2)", vars, .Rad) == -1.0
+    assert eval_text("round(1.5)", vars, .Rad) == 2.0
+    assert eval_text("round(-1.5)", vars, .Rad) == -2.0
+    assert eval_text("round(-0.1)", vars, .Rad).to_bits() == 0x8000_0000_0000_0000u64
+    assert eval_text("floor(inf)", vars, .Rad) == std.f64.INFINITY
+}
+
+test "numeric min and max handle all arguments, propagate NaN and choose signed zeros" {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", -3.0)
+    assert eval_text("min(3,x,1)", vars, .Rad) == -3.0
+    assert eval_text("max(3,x,8)", vars, .Rad) == 8.0
+    assert eval_text("min(x)", vars, .Rad) == -3.0
+    assert eval_text("min(0,-0)", vars, .Rad).to_bits() == 0x8000_0000_0000_0000u64
+    assert eval_text("max(-0,0)", vars, .Rad).to_bits() == 0u64
+    assert eval_text("min(3,sqrt(-1),8)", vars, .Rad).is_nan()
+    assert eval_text("max(3,sqrt(-1),8)", vars, .Rad).is_nan()
+    let empty = try quotient_engine.numeric.evaluate(.Call("max", []), vars, .Rad)
+    assert empty is .Err(.WrongArity)
+}
+
+test "numeric retains degree periodicity before scale conversion for large angles" {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", 3166593487994910.0)
+    assert near(eval_text("sin(x)", vars, .Deg), 0.5)
+    assert near(eval_text("sin(-x)", vars, .Deg), -0.5)
+    assert eval_text("sin(-360)", vars, .Deg).to_bits() == 0x8000_0000_0000_0000u64
+    assert eval_text("sin(inf)", vars, .Deg).is_nan()
+}
+
+test "numeric rejects oversized lookup storage even for one active binding" {
+    let vars = Map.with_capacity<str, f64>(quotient_engine.numeric.MAX_BINDING_CAPACITY + 1u64)
+    vars.insert("x", 1.0)
+    assert vars.len() == 1u64
+    let result = try quotient_engine.numeric.evaluate(.Var("x"), vars, .Rad)
+    assert result is .Err(.BindingLimit)
+}
+
+test "numeric distinguishes unsupported symbolic shapes from successful real-domain NaN" {
+    let vars = Map.new<str, f64>()
+    let .Ok(rel) = quotient_engine.parser.parse("x=2") else {
+        assert false
+        return
+    }
+    let relation = try quotient_engine.numeric.evaluate(rel.statements[0u64].expression, vars, .Rad)
+    assert relation is .Err(.UnsupportedExpression)
+    let .Ok(matrix) = quotient_engine.parser.parse("[[1,2]]") else {
+        assert false
+        return
+    }
+    let array = try quotient_engine.numeric.evaluate(matrix.statements[0u64].expression, vars, .Rad)
+    assert array is .Err(.UnsupportedExpression)
+    assert eval_text("sqrt(-1)", vars, .Rad).is_nan()
+    assert eval_text("0/0", vars, .Rad).is_nan()
+}
