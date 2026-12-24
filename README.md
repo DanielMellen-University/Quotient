@@ -29,3 +29,10 @@ WebAssembly module must work without host imports. The [backlog](BACKLOG.md)
 lists what comes next.
 
 See the [toolchain notes](docs/TOOLCHAIN.md) for what is pinned and how to update it.
+
+## Design
+
+The [design plan](docs/DESIGN.md) covers the proposed engine, graphing UI and
+release milestones. The [first decision record](docs/adr/0001-blood-ui-and-flutter-fallback.md)
+explains what the Blood UI prototype needs to prove before Flutter web is
+considered. Neither frontend is implemented in this checkout.
