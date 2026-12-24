@@ -1,0 +1,415 @@
+namespace quotient_engine.ast_tests
+
+test "AST leaves distinguish exact numbers, floats, identifiers and constants" {
+    let n: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.from_i64(42))
+    let f: quotient_engine.ast.Expr = .Float(0.5)
+    let v: quotient_engine.ast.Expr = .Var("theta")
+    let c: quotient_engine.ast.Expr = .Const(.Pi)
+    let .Num(exact) = n else { assert false; return }
+    let .Float(floating) = f else { assert false; return }
+    let .Var(name) = v else { assert false; return }
+    let .Const(constant) = c else { assert false; return }
+    assert exact.to_str() == "42"
+    assert floating == 0.5 && name.clone() == "theta"
+    assert constant == quotient_engine.ast.MathConst.Pi
+}
+
+test "boxed arithmetic retains the numerator tree and denominator independently" {
+    let one: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.one())
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let terms: Vec<quotient_engine.ast.Expr> = [move x, move one]
+    let sum: quotient_engine.ast.Expr = .Add(move terms)
+    let two: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.from_i64(2))
+    let div: quotient_engine.ast.Expr = .Div(
+        quotient_engine.ast.boxed(move sum), quotient_engine.ast.boxed(move two)
+    )
+    let .Div(numerator, denominator) = div else { assert false; return }
+    let .Add(addends) = std.Box.get(numerator) else { assert false; return }
+    let .Num(exact) = std.Box.get(denominator) else { assert false; return }
+    assert addends.len() == 2 && exact.to_str() == "2"
+    assert !denominator.is_empty()
+}
+
+test "validation accepts a populated power and reports an emptied child safely" {
+    let base: quotient_engine.ast.Expr = .Var("x")
+    let exponent: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.from_i64(2))
+    let pow: quotient_engine.ast.Expr = .Pow(
+        quotient_engine.ast.boxed(move base), quotient_engine.ast.boxed(move exponent)
+    )
+    quotient_engine.ast.validate(pow)?
+    let child: quotient_engine.ast.Expr = .Float(1.0)
+    let b = quotient_engine.ast.boxed(move child)
+    let _ = b.take()
+    let invalid: quotient_engine.ast.Expr = .Neg(move b)
+    let rejected = try {
+        quotient_engine.ast.validate(invalid)?
+        false
+    } catch { quotient_engine.ast.ExprError.EmptyBox => true, _ => false }
+    assert rejected
+}
+
+test "calls own a function label and an ordered argument list" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let args: Vec<quotient_engine.ast.Expr> = [move x]
+    let expr: quotient_engine.ast.Expr = .Call("sin", move args)
+    quotient_engine.ast.validate(expr)?
+    let .Call(name, owned) = expr else { assert false; return }
+    assert name.clone() == "sin" && owned.len() == 1
+}
+
+test "relations retain a typed comparator rather than a parsed string" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let one: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.one())
+    let expr: quotient_engine.ast.Expr = .Rel(
+        .Le, quotient_engine.ast.boxed(move x), quotient_engine.ast.boxed(move one)
+    )
+    quotient_engine.ast.validate(expr)?
+    let .Rel(operator, _, _) = expr else { assert false; return }
+    assert operator == quotient_engine.ast.RelOp.Le
+}
+
+test "derivative syntax stores variable and order without evaluating it" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let expr: quotient_engine.ast.Expr = .Deriv(quotient_engine.ast.boxed(move x), "x", 2u32)
+    quotient_engine.ast.validate(expr)?
+    let .Deriv(body, name, order) = expr else { assert false; return }
+    assert !body.is_empty() && name.clone() == "x" && order == 2
+}
+
+test "definite and indefinite integrals distinguish optional bounds" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let a: quotient_engine.ast.Expr = .Var("a")
+    let b: quotient_engine.ast.Expr = .Var("b")
+    let bounds = quotient_engine.ast.IntegralBounds {
+        lower: quotient_engine.ast.boxed(move a), upper: quotient_engine.ast.boxed(move b),
+    }
+    let definite: quotient_engine.ast.Expr = .Integral(
+        quotient_engine.ast.boxed(x.clone()), "x", .Some(move bounds)
+    )
+    let indefinite: quotient_engine.ast.Expr = .Integral(quotient_engine.ast.boxed(move x), "x", .None)
+    quotient_engine.ast.validate(definite)?
+    quotient_engine.ast.validate(indefinite)?
+    let .Integral(_, _, .Some(interval)) = definite else { assert false; return }
+    assert !interval.lower.is_empty() && !interval.upper.is_empty()
+    assert indefinite is .Integral(_, _, .None)
+}
+
+test "limit syntax keeps a typed approach direction and destination tree" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let zero: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.zero())
+    let limit: quotient_engine.ast.Expr = .Limit(
+        quotient_engine.ast.boxed(move x), "x", quotient_engine.ast.boxed(move zero), .Right
+    )
+    quotient_engine.ast.validate(limit)?
+    let .Limit(_, name, target, side) = limit else { assert false; return }
+    assert name.clone() == "x" && !target.is_empty()
+    assert side == quotient_engine.ast.LimitSide.Right
+}
+
+test "matrix owns rows and refuses a mismatched row width" {
+    let a: Vec<quotient_engine.ast.Expr> = [.Var("a"), .Var("b")]
+    let b: Vec<quotient_engine.ast.Expr> = [.Var("c"), .Var("d")]
+    let rows: Vec<Vec<quotient_engine.ast.Expr>> = [a.clone(), move b]
+    let matrix: quotient_engine.ast.Expr = .Matrix(move rows)
+    quotient_engine.ast.validate(matrix)?
+    let short: Vec<quotient_engine.ast.Expr> = [.Var("c")]
+    let ragged_rows: Vec<Vec<quotient_engine.ast.Expr>> = [move a, move short]
+    let ragged: quotient_engine.ast.Expr = .Matrix(move ragged_rows)
+    let rejected = try {
+        quotient_engine.ast.validate(ragged)?
+        false
+    } catch { quotient_engine.ast.ExprError.RaggedMatrix => true, _ => false }
+    assert rejected
+}
+
+test "piecewise syntax keeps cases and a separate possible default" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let p: quotient_engine.ast.Expr = .Var("p")
+    let default_value: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.zero())
+    let case = quotient_engine.ast.Piece {
+        value: quotient_engine.ast.boxed(move x), condition: quotient_engine.ast.boxed(move p),
+    }
+    let cases: Vec<quotient_engine.ast.Piece> = [move case]
+    let expr: quotient_engine.ast.Expr = .Piecewise(
+        move cases, .Some(quotient_engine.ast.boxed(move default_value))
+    )
+    quotient_engine.ast.validate(expr)?
+    let .Piecewise(entries, .Some(otherwise)) = expr else { assert false; return }
+    assert entries.len() == 1 && !otherwise.is_empty()
+}
+
+test "depth, node and aggregate name budgets fail with distinct typed errors" {
+    let deep: quotient_engine.ast.Expr = .Var("x")
+    for _ in 0u64..(quotient_engine.ast.MAX_EXPR_DEPTH - 1u64) {
+        deep = .Neg(quotient_engine.ast.boxed(move deep))
+    }
+    quotient_engine.ast.validate(deep)?
+    deep = .Neg(quotient_engine.ast.boxed(move deep))
+    let depth = try {
+        quotient_engine.ast.validate(deep)?
+        false
+    } catch { quotient_engine.ast.ExprError.DepthLimit => true, _ => false }
+
+    let children = Vec.with_capacity<quotient_engine.ast.Expr>(quotient_engine.ast.MAX_EXPR_NODES)
+    for _ in 0u64..quotient_engine.ast.MAX_EXPR_NODES { children.push(.Var("x")) }
+    let wide: quotient_engine.ast.Expr = .Add(move children)
+    let nodes = try {
+        quotient_engine.ast.validate(wide)?
+        false
+    } catch { quotient_engine.ast.ExprError.NodeLimit => true, _ => false }
+
+    let name = std.text.with_capacity(quotient_engine.ast.MAX_EXPR_NAME_BYTES + 1u64)
+    for _ in 0u64..(quotient_engine.ast.MAX_EXPR_NAME_BYTES + 1u64) { name.push("x") }
+    let long_name: quotient_engine.ast.Expr = .Var(move name)
+    let bytes = try {
+        quotient_engine.ast.validate(long_name)?
+        false
+    } catch { quotient_engine.ast.ExprError.NameLimit => true, _ => false }
+
+    assert depth && nodes && bytes
+}
+
+test "API clone outlives its original tree and keeps an owned matched string" {
+    let copied = {
+        let z: quotient_engine.ast.Expr = .Var("a_non_inline_symbol_name_has_an_owner")
+        let neg: quotient_engine.ast.Expr = .Neg(quotient_engine.ast.boxed(move z))
+        quotient_engine.ast.expr_clone(neg)?
+    }
+    let .Neg(child) = copied else { assert false; return }
+    let .Var(name) = quotient_engine.ast.boxed_child(child)? else { assert false; return }
+    assert name.clone() == "a_non_inline_symbol_name_has_an_owner"
+    assert !child.is_empty()
+}
+
+test "checked box getter does not try to copy an emptied allocation" {
+    let leaf: quotient_engine.ast.Expr = .Var("gone")
+    let child = quotient_engine.ast.boxed(move leaf)
+    let _ = child.take()
+    let rejected = try {
+        let _ = quotient_engine.ast.boxed_child(child)?
+        false
+    } catch { quotient_engine.ast.ExprError.EmptyBox => true, _ => false }
+    assert rejected
+}
+
+test "structural equality distinguishes operators, child order and floating bits" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let n: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.from_i64(2))
+    let q: quotient_engine.ast.Expr = .Div(quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(n.clone()))
+    let swapped: quotient_engine.ast.Expr = .Div(
+        quotient_engine.ast.boxed(n.clone()), quotient_engine.ast.boxed(x.clone())
+    )
+    let p: quotient_engine.ast.Expr = .Pow(quotient_engine.ast.boxed(move x), quotient_engine.ast.boxed(move n))
+    assert quotient_engine.ast.expr_eq(q, quotient_engine.ast.expr_clone(q)?)?
+    assert !quotient_engine.ast.expr_eq(q, swapped)?
+    assert !quotient_engine.ast.expr_eq(q, p)?
+    let zero: quotient_engine.ast.Expr = .Float(0.0)
+    let neg_zero: quotient_engine.ast.Expr = .Float(std.f64.from_bits(0x8000_0000_0000_0000u64))
+    let nan: quotient_engine.ast.Expr = .Float(std.f64.from_bits(0x7ff8_0000_0000_0042u64))
+    let distinct_nan: quotient_engine.ast.Expr = .Float(std.f64.from_bits(0x7ff8_0000_0000_0043u64))
+    assert !quotient_engine.ast.expr_eq(zero, neg_zero)?
+    assert quotient_engine.ast.expr_eq(nan, quotient_engine.ast.expr_clone(nan)?)?
+    assert !quotient_engine.ast.expr_eq(nan, distinct_nan)?
+}
+
+test "free variables are unique and stable and do not include the function label" {
+    let args: Vec<quotient_engine.ast.Expr> = [.Var("z"), .Var("x"), .Var("z")]
+    let q: quotient_engine.ast.Expr = .Call("sin", move args)
+    let names = quotient_engine.ast.free_vars(q)?
+    assert names.len() == 2 && names[0] == "z" && names[1] == "x"
+}
+
+test "definite integrals bind only the body while limits leave the target unbound" {
+    let terms: Vec<quotient_engine.ast.Expr> = [.Var("x"), .Var("y")]
+    let body: quotient_engine.ast.Expr = .Add(move terms)
+    let bound_x: quotient_engine.ast.Expr = .Var("x")
+    let z: quotient_engine.ast.Expr = .Var("z")
+    let interval = quotient_engine.ast.IntegralBounds {
+        lower: quotient_engine.ast.boxed(move bound_x), upper: quotient_engine.ast.boxed(move z),
+    }
+    let integral: quotient_engine.ast.Expr = .Integral(
+        quotient_engine.ast.boxed(body.clone()), "x", .Some(move interval)
+    )
+    let names = quotient_engine.ast.free_vars(integral)?
+    assert names.len() == 3 && names[0] == "y" && names[1] == "x" && names[2] == "z"
+
+    let target: quotient_engine.ast.Expr = .Var("x")
+    let limit: quotient_engine.ast.Expr = .Limit(
+        quotient_engine.ast.boxed(move body), "x", quotient_engine.ast.boxed(move target), .Both
+    )
+    let at = quotient_engine.ast.free_vars(limit)?
+    assert at.len() == 2 && at[0] == "y" && at[1] == "x"
+}
+
+test "required quotient and power fixtures render exactly in text and LaTeX" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let one: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.one())
+    let two: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.from_i64(2))
+    let terms: Vec<quotient_engine.ast.Expr> = [x.clone(), move one]
+    let sum: quotient_engine.ast.Expr = .Add(move terms)
+    let divided: quotient_engine.ast.Expr = .Div(
+        quotient_engine.ast.boxed(move sum), quotient_engine.ast.boxed(two.clone())
+    )
+    let powered: quotient_engine.ast.Expr = .Pow(quotient_engine.ast.boxed(move x), quotient_engine.ast.boxed(move two))
+    assert quotient_engine.ast.to_text(divided)? == "(x + 1) / 2"
+    assert quotient_engine.ast.to_latex(divided)? == "\\frac{x + 1}{2}"
+    assert quotient_engine.ast.to_text(powered)? == "x^2"
+    assert quotient_engine.ast.to_latex(powered)? == "x^{2}"
+}
+
+test "named calls and typed relationships render in both modes" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let two: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.from_i64(2))
+    let cmp: quotient_engine.ast.Expr = .Rel(
+        .Le, quotient_engine.ast.boxed(move x), quotient_engine.ast.boxed(move two)
+    )
+    let args: Vec<quotient_engine.ast.Expr> = [move cmp]
+    let call: quotient_engine.ast.Expr = .Call("f", move args)
+    assert quotient_engine.ast.to_text(call)? == "f(x <= 2)"
+    assert quotient_engine.ast.to_latex(call)? == "f\\left(x \\le 2\\right)"
+}
+
+test "derivative rendering names the coordinate and preserves its order" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let diff: quotient_engine.ast.Expr = .Deriv(quotient_engine.ast.boxed(move x), "x", 2u32)
+    assert quotient_engine.ast.to_text(diff)? == "diff(x, x, 2)"
+    assert quotient_engine.ast.to_latex(diff)? == "\\frac{\\mathrm{d}^{2}}{\\mathrm{d}x^{2}}\\,\\left(x\\right)"
+}
+
+test "integral formatting distinguishes omitted bounds from an interval" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let zero: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.zero())
+    let one: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.one())
+    let bounds = quotient_engine.ast.IntegralBounds {
+        lower: quotient_engine.ast.boxed(move zero), upper: quotient_engine.ast.boxed(move one),
+    }
+    let definite: quotient_engine.ast.Expr = .Integral(
+        quotient_engine.ast.boxed(x.clone()), "x", .Some(move bounds)
+    )
+    let indefinite: quotient_engine.ast.Expr = .Integral(quotient_engine.ast.boxed(move x), "x", .None)
+    assert quotient_engine.ast.to_text(definite)? == "integral(x, x, 0, 1)"
+    assert quotient_engine.ast.to_latex(definite)? == "\\int_{0}^{1}\\,x\\,\\mathrm{d}x"
+    assert quotient_engine.ast.to_text(indefinite)? == "integral(x, x)"
+    assert quotient_engine.ast.to_latex(indefinite)? == "\\int\\,x\\,\\mathrm{d}x"
+}
+
+test "limit formatting shows one-sided approach on the target" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let zero: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.zero())
+    let q: quotient_engine.ast.Expr = .Limit(
+        quotient_engine.ast.boxed(move x), "x", quotient_engine.ast.boxed(move zero), .Right
+    )
+    assert quotient_engine.ast.to_text(q)? == "limit(x, x -> 0+)"
+    assert quotient_engine.ast.to_latex(q)? == "\\lim_{x \\to 0^{+}}\\,\\left(x\\right)"
+}
+
+test "matrix rendering preserves row and column boundaries" {
+    let a: Vec<quotient_engine.ast.Expr> = [.Var("a"), .Var("b")]
+    let b: Vec<quotient_engine.ast.Expr> = [.Var("c"), .Var("d")]
+    let rows: Vec<Vec<quotient_engine.ast.Expr>> = [move a, move b]
+    let matrix: quotient_engine.ast.Expr = .Matrix(move rows)
+    assert quotient_engine.ast.to_text(matrix)? == "[[a, b], [c, d]]"
+    assert quotient_engine.ast.to_latex(matrix)? == "\\begin{bmatrix}a & b \\\\ c & d\\end{bmatrix}"
+    assert quotient_engine.ast.expr_eq(matrix, quotient_engine.ast.expr_clone(matrix)?)?
+}
+
+test "piecewise rendering preserves branch condition and default without evaluation" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let zero: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.zero())
+    let positive: quotient_engine.ast.Expr = .Rel(
+        .Gt, quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(zero.clone())
+    )
+    let c = quotient_engine.ast.Piece {
+        value: quotient_engine.ast.boxed(move x), condition: quotient_engine.ast.boxed(move positive),
+    }
+    let cases: Vec<quotient_engine.ast.Piece> = [move c]
+    let func: quotient_engine.ast.Expr = .Piecewise(
+        move cases, .Some(quotient_engine.ast.boxed(move zero))
+    )
+    assert quotient_engine.ast.to_text(func)? == "piecewise(x if x > 0; 0 otherwise)"
+    assert quotient_engine.ast.to_latex(func)? == "\\begin{cases}x & \\text{if }x > 0 \\\\ 0 & \\text{otherwise}\\end{cases}"
+    assert quotient_engine.ast.expr_eq(func, quotient_engine.ast.expr_clone(func)?)?
+}
+
+test "formatting distinguishes power association, signed bases, and nested denominators" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let y: quotient_engine.ast.Expr = .Var("y")
+    let z: quotient_engine.ast.Expr = .Var("z")
+    let left_power: quotient_engine.ast.Expr = .Pow(
+        quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(y.clone())
+    )
+    let left: quotient_engine.ast.Expr = .Pow(quotient_engine.ast.boxed(move left_power), quotient_engine.ast.boxed(z.clone()))
+    assert quotient_engine.ast.to_text(left)? == "(x^y)^z"
+
+    let right_power: quotient_engine.ast.Expr = .Pow(
+        quotient_engine.ast.boxed(y.clone()), quotient_engine.ast.boxed(z.clone())
+    )
+    let right: quotient_engine.ast.Expr = .Pow(quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(move right_power))
+    assert quotient_engine.ast.to_text(right)? == "x^y^z"
+
+    let n: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.from_i64(-2))
+    let two: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.from_i64(2))
+    let signed_base: quotient_engine.ast.Expr = .Pow(
+        quotient_engine.ast.boxed(move n), quotient_engine.ast.boxed(move two)
+    )
+    assert quotient_engine.ast.to_text(signed_base)? == "(-2)^2"
+    assert quotient_engine.ast.to_latex(signed_base)? == "\\left(-2\\right)^{2}"
+
+    let denominator: quotient_engine.ast.Expr = .Div(
+        quotient_engine.ast.boxed(move y), quotient_engine.ast.boxed(move z)
+    )
+    let division: quotient_engine.ast.Expr = .Div(
+        quotient_engine.ast.boxed(move x), quotient_engine.ast.boxed(move denominator)
+    )
+    assert quotient_engine.ast.to_text(division)? == "x / (y / z)"
+}
+
+test "LaTeX quotes symbol special characters and retains Unicode text" {
+    let x: quotient_engine.ast.Expr = .Var("α_1\\alpha{b}%")
+    assert quotient_engine.ast.to_text(x)? == "α_1\\alpha{b}%"
+    assert quotient_engine.ast.to_latex(x)? == "\\mathrm{α\\_1\\backslash{}alpha\\{b\\}\\%}"
+    let half = quotient_engine.rational.Rational.new(
+        std.bigint.BigInt.from_i64(-1), std.bigint.BigInt.from_i64(2)
+    )?
+    let n: quotient_engine.ast.Expr = .Num(move half)
+    assert quotient_engine.ast.to_text(n)? == "-1/2"
+    assert quotient_engine.ast.to_latex(n)? == "-\\frac{1}{2}"
+}
+
+test "escaping expansion cannot take LaTeX output beyond its byte budget" {
+    let name = std.text.with_capacity(quotient_engine.ast.MAX_EXPR_NAME_BYTES)
+    for _ in 0u64..quotient_engine.ast.MAX_EXPR_NAME_BYTES { name.push("\\") }
+    let wide: quotient_engine.ast.Expr = .Var(move name)
+    let text = quotient_engine.ast.to_text(wide)?
+    assert text.len() == quotient_engine.ast.MAX_EXPR_NAME_BYTES
+    let rejected = try {
+        let _ = quotient_engine.ast.to_latex(wide)?
+        false
+    } catch { quotient_engine.ast.ExprError.OutputLimit => true, _ => false }
+    assert rejected
+}
+
+test "nested binders preserve scope after shadowing and derivatives do not bind" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let y: quotient_engine.ast.Expr = .Var("y")
+    let z: quotient_engine.ast.Expr = .Var("z")
+    let inner_terms: Vec<quotient_engine.ast.Expr> = [x.clone(), y.clone()]
+    let sum: quotient_engine.ast.Expr = .Add(move inner_terms)
+    let interval = quotient_engine.ast.IntegralBounds {
+        lower: quotient_engine.ast.boxed(x.clone()), upper: quotient_engine.ast.boxed(z.clone()),
+    }
+    let integral: quotient_engine.ast.Expr = .Integral(
+        quotient_engine.ast.boxed(move sum), "x", .Some(move interval)
+    )
+    let after_terms: Vec<quotient_engine.ast.Expr> = [move integral, x.clone()]
+    let body: quotient_engine.ast.Expr = .Add(move after_terms)
+    let outer: quotient_engine.ast.Expr = .Limit(
+        quotient_engine.ast.boxed(move body), "x", quotient_engine.ast.boxed(x.clone()), .Both
+    )
+    let names = quotient_engine.ast.free_vars(outer)?
+    assert names.len() == 3 && names[0] == "y" && names[1] == "z" && names[2] == "x"
+
+    let diff: quotient_engine.ast.Expr = .Deriv(quotient_engine.ast.boxed(move x), "x", 1u32)
+    let deriv_vars = quotient_engine.ast.free_vars(diff)?
+    assert deriv_vars.len() == 1 && deriv_vars[0] == "x"
+}

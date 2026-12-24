@@ -1,0 +1,142 @@
+namespace quotient_engine.ast
+
+@derive(Copy, Eq)
+pub enum MathConst { Pi, E, I, Inf }
+
+@derive(Copy, Eq)
+pub enum RelOp { Eq, Ne, Lt, Le, Gt, Ge }
+
+@derive(Copy, Eq)
+pub enum LimitSide { Both, Left, Right }
+
+/// Lower and upper expressions of a definite integral.
+pub struct IntegralBounds {
+    pub lower: Box<Expr>,
+    pub upper: Box<Expr>,
+}
+
+/// One case of an unevaluated piecewise expression.
+pub struct Piece {
+    pub value: Box<Expr>,
+    pub condition: Box<Expr>,
+}
+
+/// The symbolic tree retains exact and floating-point leaves separately.
+pub enum Expr {
+    Num(quotient_engine.rational.Rational),
+    Float(f64),
+    Var(str),
+    Const(MathConst),
+    Add(Vec<Expr>),
+    Mul(Vec<Expr>),
+    Div(Box<Expr>, Box<Expr>),
+    Pow(Box<Expr>, Box<Expr>),
+    Neg(Box<Expr>),
+    Call(str, Vec<Expr>),
+    Rel(RelOp, Box<Expr>, Box<Expr>),
+    Deriv(Box<Expr>, str, u32),
+    Integral(Box<Expr>, str, Option<IntegralBounds>),
+    Limit(Box<Expr>, str, Box<Expr>, LimitSide),
+    Matrix(Vec<Vec<Expr>>),
+    Piecewise(Vec<Piece>, Option<Box<Expr>>),
+}
+
+/// Move an expression into its own independent child allocation.
+pub fn boxed(move child: Expr) -> Box<Expr> { std.Box.new(move child) }
+
+pub const MAX_EXPR_DEPTH: u64 = 64u64
+pub const MAX_EXPR_NODES: u64 = 4096u64
+pub const MAX_EXPR_NAME_BYTES: u64 = 16_384u64
+
+@derive(Copy, Eq)
+pub enum ExprError { DepthLimit, NodeLimit, NameLimit, EmptyBox, RaggedMatrix, OutputLimit }
+
+priv struct Budget {
+    nodes: u64,
+    name_bytes: u64,
+}
+
+priv fn spend_node(mut budget: Budget) fails { ExprError } {
+    if budget.nodes == 0u64 { fail .NodeLimit }
+    budget.nodes -= 1u64
+}
+
+priv fn spend_name(name: str, mut budget: Budget) fails { ExprError } {
+    if name.len() > budget.name_bytes { fail .NameLimit }
+    budget.name_bytes -= name.len()
+}
+
+priv fn visit_box(child: Box<Expr>, depth: u64, mut budget: Budget) fails { ExprError } {
+    if child.is_empty() { fail .EmptyBox }
+    // Check limits without cloning the subtree or calling get on an empty box.
+    visit(std.Box.view(child), depth, mut budget)?
+}
+
+priv fn visit_list(children: Vec<Expr>, depth: u64, mut budget: Budget) fails { ExprError } {
+    if children.len() > budget.nodes { fail .NodeLimit }
+    for child in children { visit(child, depth, mut budget)? }
+}
+
+priv fn visit(expr: Expr, depth: u64, mut budget: Budget) fails { ExprError } {
+    if depth > MAX_EXPR_DEPTH { fail .DepthLimit }
+    spend_node(mut budget)?
+    match expr {
+        .Num(_) | .Float(_) | .Const(_) => (),
+        .Var(name) => spend_name(name, mut budget)?,
+        .Add(children) | .Mul(children) => visit_list(children, depth + 1u64, mut budget)?,
+        .Div(left, right) | .Pow(left, right) | .Rel(_, left, right) => {
+            visit_box(left, depth + 1u64, mut budget)?
+            visit_box(right, depth + 1u64, mut budget)?
+        },
+        .Neg(child) => visit_box(child, depth + 1u64, mut budget)?,
+        .Piecewise(cases, otherwise) => {
+            if cases.len() > budget.nodes { fail .NodeLimit }
+            for piece in cases {
+                spend_node(mut budget)?
+                visit_box(piece.value, depth + 1u64, mut budget)?
+                visit_box(piece.condition, depth + 1u64, mut budget)?
+            }
+            if otherwise is .Some(default_value) {
+                visit_box(default_value, depth + 1u64, mut budget)?
+            }
+        },
+        .Matrix(rows) => {
+            if !rows.is_empty() {
+                if rows.len() > budget.nodes { fail .NodeLimit }
+                let columns = rows[0u64].len()
+                for row in rows {
+                    spend_node(mut budget)?
+                    if row.len() != columns { fail .RaggedMatrix }
+                    visit_list(row, depth + 1u64, mut budget)?
+                }
+            }
+        },
+        .Limit(body, variable, target, _) => {
+            spend_name(variable, mut budget)?
+            visit_box(body, depth + 1u64, mut budget)?
+            visit_box(target, depth + 1u64, mut budget)?
+        },
+        .Integral(body, variable, bounds) => {
+            spend_name(variable, mut budget)?
+            visit_box(body, depth + 1u64, mut budget)?
+            if bounds is .Some(interval) {
+                visit_box(interval.lower, depth + 1u64, mut budget)?
+                visit_box(interval.upper, depth + 1u64, mut budget)?
+            }
+        },
+        .Deriv(body, variable, _) => {
+            spend_name(variable, mut budget)?
+            visit_box(body, depth + 1u64, mut budget)?
+        },
+        .Call(name, arguments) => {
+            spend_name(name, mut budget)?
+            visit_list(arguments, depth + 1u64, mut budget)?
+        },
+    }
+}
+
+/// Check structural bounds before cloning, comparing, or rendering user-created trees.
+pub fn validate(expr: Expr) fails { ExprError } {
+    let budget = Budget { nodes: MAX_EXPR_NODES, name_bytes: MAX_EXPR_NAME_BYTES }
+    visit(expr, 1u64, mut budget)?
+}

@@ -1,0 +1,299 @@
+namespace quotient_engine.rational_tests
+
+priv fn bi(n: i64) -> std.bigint.BigInt {
+    std.bigint.BigInt.from_i64(n)
+}
+
+test "Euclid gcd handles sign and both zeros" {
+    assert quotient_engine.rational.bigint_gcd(bi(54), bi(24)) == bi(6)
+    assert quotient_engine.rational.bigint_gcd(bi(-54), bi(24)) == bi(6)
+    assert quotient_engine.rational.bigint_gcd(bi(54), bi(-24)) == bi(6)
+    assert quotient_engine.rational.bigint_gcd(bi(-24), bi(-54)) == bi(6)
+    assert quotient_engine.rational.bigint_gcd(bi(-54), bi(0)) == bi(54)
+    assert quotient_engine.rational.bigint_gcd(bi(0), bi(-54)) == bi(54)
+    assert quotient_engine.rational.bigint_gcd(bi(0), bi(0)) == bi(0)
+}
+
+test "Euclid lcm divides the shared factor before multiplying" {
+    assert quotient_engine.rational.bigint_lcm(bi(21), bi(6)) == bi(42)
+    assert quotient_engine.rational.bigint_lcm(bi(-6), bi(21)) == bi(42)
+    assert quotient_engine.rational.bigint_lcm(bi(-6), bi(-21)) == bi(42)
+    assert quotient_engine.rational.bigint_lcm(bi(0), bi(21)) == bi(0)
+    assert quotient_engine.rational.bigint_lcm(bi(21), bi(0)) == bi(0)
+    assert quotient_engine.rational.bigint_lcm(bi(0), bi(0)) == bi(0)
+}
+
+test "canonical rational reduces signs and represents zero as zero over one" {
+    let x = quotient_engine.rational.Rational.new(bi(-6), bi(9))?
+    assert x.numerator() == bi(-2) && x.denominator() == bi(3)
+    let y = quotient_engine.rational.Rational.new(bi(6), bi(-9))?
+    assert y.numerator() == bi(-2) && y.denominator() == bi(3)
+    let z = quotient_engine.rational.Rational.new(bi(-6), bi(-9))?
+    assert z.numerator() == bi(2) && z.denominator() == bi(3)
+    let zero = quotient_engine.rational.Rational.new(bi(0), bi(-9))?
+    assert zero.numerator() == bi(0) && zero.denominator() == bi(1)
+}
+
+test "zero denominators are typed errors, including zero over zero" {
+    let bad = try {
+        let _ = quotient_engine.rational.Rational.new(bi(7), bi(0))?
+        false
+    } catch { quotient_engine.rational.RationalError.ZeroDenominator => true, _ => false }
+    let zero_bad = try {
+        let _ = quotient_engine.rational.Rational.new(bi(0), bi(0))?
+        false
+    } catch { quotient_engine.rational.RationalError.ZeroDenominator => true, _ => false }
+    assert bad && zero_bad
+}
+
+test "construction checks the bit budget without compromising canonical zero" {
+    let limit = quotient_engine.rational.MAX_RATIONAL_BITS
+    let largest_bit = bi(1).shl(limit - 1u64)
+    let too_wide = bi(1).shl(limit)
+    let at_limit = quotient_engine.rational.Rational.new(largest_bit, bi(1))?
+    assert at_limit.numerator() == largest_bit
+    let rejected = try {
+        let _ = quotient_engine.rational.Rational.new(too_wide, bi(1))?
+        false
+    } catch { quotient_engine.rational.RationalError.SizeLimit => true, _ => false }
+    assert rejected
+    let zero = quotient_engine.rational.Rational.new(bi(0), too_wide)?
+    assert zero.numerator() == bi(0) && zero.denominator() == bi(1)
+}
+
+test "exact integer and identity constructors preserve both signed i64 bounds" {
+    let lo = quotient_engine.rational.Rational.from_i64(std.i64.MIN)
+    let hi = quotient_engine.rational.Rational.from_i64(std.i64.MAX)
+    assert lo.numerator() == bi(std.i64.MIN) && lo.denominator() == bi(1)
+    assert hi.numerator() == bi(std.i64.MAX) && hi.denominator() == bi(1)
+    assert lo.is_negative() && !hi.is_negative()
+    assert quotient_engine.rational.Rational.zero().is_zero()
+    assert quotient_engine.rational.Rational.one().numerator() == bi(1)
+}
+
+test "negation and magnitude preserve reduction and positive zero" {
+    let x = quotient_engine.rational.Rational.new(bi(-8), bi(12))?
+    let a = x.abs()
+    let b = x.neg()
+    assert a.numerator() == bi(2) && a.denominator() == bi(3)
+    assert b.numerator() == bi(2) && b.denominator() == bi(3)
+    assert b.neg().numerator() == bi(-2)
+    let zero = quotient_engine.rational.Rational.zero().neg()
+    assert zero.is_zero() && !zero.is_negative() && zero.denominator() == bi(1)
+}
+
+test "fraction addition is exact and cancellation returns canonical zero" {
+    let a = quotient_engine.rational.Rational.new(bi(1), bi(3))?
+    let b = quotient_engine.rational.Rational.new(bi(1), bi(6))?
+    let sum = a.add(b)?
+    assert sum.numerator() == bi(1) && sum.denominator() == bi(2)
+    let zero = a.add(a.neg())?
+    assert zero.is_zero() && zero.denominator() == bi(1)
+}
+
+test "subtraction preserves operand order without rounding" {
+    let a = quotient_engine.rational.Rational.new(bi(5), bi(12))?
+    let b = quotient_engine.rational.Rational.new(bi(7), bi(18))?
+    let forward = a.sub(b)?
+    let reverse = b.sub(a)?
+    assert forward.numerator() == bi(1) && forward.denominator() == bi(36)
+    assert reverse.numerator() == bi(-1) && reverse.denominator() == bi(36)
+    let zero = a.sub(a)?
+    assert zero.is_zero() && zero.denominator() == bi(1)
+}
+
+test "multiplication cancels factors on both sides before combining" {
+    let a = quotient_engine.rational.Rational.new(bi(6), bi(35))?
+    let b = quotient_engine.rational.Rational.new(bi(-14), bi(15))?
+    let product = a.mul(b)?
+    assert product.numerator() == bi(-4) && product.denominator() == bi(25)
+    let zero = b.mul(quotient_engine.rational.Rational.zero())?
+    assert zero.is_zero() && zero.denominator() == bi(1)
+}
+
+test "division reduces a large exact quotient and rejects zero over one" {
+    let large = bi(10).pow(40)
+    let small = bi(10).pow(39)
+    let a = quotient_engine.rational.Rational.new(large, bi(1))?
+    let b = quotient_engine.rational.Rational.new(small, bi(1))?
+    let ten = a.div(b)?
+    assert ten.numerator() == bi(10) && ten.denominator() == bi(1)
+    let negative = a.div(b.neg())?
+    assert negative.numerator() == bi(-10) && negative.denominator() == bi(1)
+    let rejected = try {
+        let _ = a.div(quotient_engine.rational.Rational.zero())?
+        false
+    } catch { quotient_engine.rational.RationalError.DivisionByZero => true, _ => false }
+    assert rejected
+}
+
+test "exact equality uses the canonical representation" {
+    let a = quotient_engine.rational.Rational.new(bi(4), bi(6))?
+    let b = quotient_engine.rational.Rational.new(bi(-8), bi(-12))?
+    let c = quotient_engine.rational.Rational.new(bi(3), bi(4))?
+    let zero = quotient_engine.rational.Rational.new(bi(0), bi(17))?
+    assert a == b && a != c
+    assert zero == quotient_engine.rational.Rational.zero()
+}
+
+test "ordering distinguishes exact values closer than a floating-point ulp" {
+    let scale = bi(1).shl(200)
+    let above = quotient_engine.rational.Rational.new(scale.add(bi(1)), scale)?
+    let below = quotient_engine.rational.Rational.new(scale.sub(bi(1)), scale)?
+    let one = quotient_engine.rational.Rational.one()
+    assert below < one && above > one
+    assert above.neg() < one.neg() && below.neg() > one.neg()
+    assert quotient_engine.rational.Rational.zero() < below
+    assert quotient_engine.rational.Rational.zero() > above.neg()
+    let a = quotient_engine.rational.Rational.new(bi(-3), bi(7))?
+    let b = quotient_engine.rational.Rational.new(bi(-2), bi(5))?
+    assert a < b && b > a
+}
+
+test "exact string formatting uses reduced terms and omits an integer denominator" {
+    let a = quotient_engine.rational.Rational.new(bi(-6), bi(9))?
+    let big = quotient_engine.rational.Rational.new(bi(10).pow(40), bi(1))?
+    assert a.to_str() == "-2/3"
+    assert big.to_str() == "10000000000000000000000000000000000000000"
+    assert quotient_engine.rational.Rational.zero().to_str() == "0"
+}
+
+test "signed powers stay exact, including the inverse of squared two thirds" {
+    let a = quotient_engine.rational.Rational.new(bi(2), bi(3))?
+    assert (a.pow_i64(-2)?).to_str() == "9/4"
+    assert (a.pow_i64(3)?).to_str() == "8/27"
+    assert (a.neg().pow_i64(-3)?).to_str() == "-27/8"
+    assert (a.neg().pow_i64(0)?).to_str() == "1"
+    assert (quotient_engine.rational.Rational.zero().pow_i64(0)?).to_str() == "1"
+}
+
+test "minimum i64 exponents, zero and maximum exact power use checked paths" {
+    let zero = quotient_engine.rational.Rational.zero()
+    let one = quotient_engine.rational.Rational.one()
+    let minus_one = one.neg()
+    assert (zero.pow_i64(std.i64.MAX)?).is_zero()
+    assert one.pow_i64(std.i64.MIN)? == one
+    assert minus_one.pow_i64(std.i64.MIN)? == one
+    assert minus_one.pow_i64(std.i64.MAX)? == minus_one
+    let bad = try {
+        let _ = zero.pow_i64(-1)?
+        false
+    } catch { quotient_engine.rational.RationalError.DivisionByZero => true, _ => false }
+    assert bad
+    let two = quotient_engine.rational.Rational.from_i64(2)
+    let budget = quotient_engine.rational.MAX_RATIONAL_BITS.to_i64()
+    let boundary = two.pow_i64(budget - 1)?
+    assert boundary.numerator().bit_len() == budget.to_u64()
+    let oversized = try {
+        let _ = two.pow_i64(std.i64.MIN)?
+        false
+    } catch { quotient_engine.rational.RationalError.SizeLimit => true, _ => false }
+    assert oversized
+}
+
+test "binary64 conversion rounds exact normal midpoints to even" {
+    let half = quotient_engine.rational.Rational.new(bi(-1), bi(2))?
+    let three = quotient_engine.rational.Rational.from_i64(3)
+    assert half.to_f64() == -0.5 && three.to_f64() == 3.0
+    let thirds = quotient_engine.rational.Rational.new(bi(1), bi(3))?
+    assert thirds.to_f64() == (1.0f64 / 3.0f64)
+    let unit = bi(1).shl(53)
+    let first_tie = quotient_engine.rational.Rational.new(unit.add(bi(1)), unit)?
+    let second_tie = quotient_engine.rational.Rational.new(unit.add(bi(3)), unit)?
+    assert first_tie.to_f64().to_bits() == 0x3ff0_0000_0000_0000u64
+    assert second_tie.to_f64().to_bits() == 0x3ff0_0000_0000_0002u64
+    assert second_tie.neg().to_f64().to_bits() == 0xbff0_0000_0000_0002u64
+    let carry = quotient_engine.rational.Rational.new(unit.add(unit).sub(bi(1)), unit)?
+    assert carry.to_f64() == 2.0
+}
+
+test "binary64 conversion handles subnormal ties and both zero signs" {
+    let unit = bi(1).shl(1074)
+    let sub = quotient_engine.rational.Rational.new(bi(1), unit)?
+    assert sub.to_f64().to_bits() == 1u64
+    let half_unit = unit.shl(1)
+    let half = quotient_engine.rational.Rational.new(bi(1), half_unit)?
+    let one_and_half = quotient_engine.rational.Rational.new(bi(3), half_unit)?
+    assert half.to_f64().to_bits() == 0u64
+    assert half.neg().to_f64().to_bits() == 0x8000_0000_0000_0000u64
+    assert one_and_half.to_f64().to_bits() == 2u64
+    let midpoint_n = bi(1).shl(53).sub(bi(1))
+    let boundary = quotient_engine.rational.Rational.new(midpoint_n, half_unit)?
+    assert boundary.to_f64().to_bits() == 0x0010_0000_0000_0000u64
+}
+
+test "binary64 conversion avoids infinity over infinity for large finite ratios" {
+    let scale = bi(1).shl(4096)
+    let ratio = quotient_engine.rational.Rational.new(scale.add(bi(1)), scale.sub(bi(1)))?
+    assert ratio.to_f64() == 1.0 && ratio.neg().to_f64() == -1.0
+    let max_significand = bi(1).shl(53).sub(bi(1))
+    let max_integer = max_significand.shl(971)
+    let max_finite = quotient_engine.rational.Rational.new(max_integer, bi(1))?
+    assert max_finite.to_f64().to_bits() == 0x7fef_ffff_ffff_ffffu64
+    let cutoff = max_integer.add(bi(1).shl(970))
+    let overflow = quotient_engine.rational.Rational.new(cutoff, bi(1))?
+    assert overflow.to_f64().to_bits() == 0x7ff0_0000_0000_0000u64
+    assert overflow.neg().to_f64().to_bits() == 0xfff0_0000_0000_0000u64
+    let below_cutoff = quotient_engine.rational.Rational.new(cutoff.sub(bi(1)), bi(1))?
+    assert below_cutoff.to_f64().to_bits() == 0x7fef_ffff_ffff_ffffu64
+}
+
+test "gcd and lcm retain an exact shared factor beyond machine integers" {
+    let scale = bi(10).pow(40).add(bi(7))
+    let a = scale.mul(bi(-21))
+    let b = scale.mul(bi(6))
+    let gcd = quotient_engine.rational.bigint_gcd(a, b)
+    let lcm = quotient_engine.rational.bigint_lcm(a, b)
+    assert gcd == scale.mul(bi(3))
+    assert lcm == scale.mul(bi(42))
+    assert gcd.mul(lcm) == a.mul(b).abs()
+    assert a.rem(gcd)?.is_zero() && b.rem(gcd)?.is_zero()
+    assert lcm.rem(a)?.is_zero() && lcm.rem(b)?.is_zero()
+}
+
+priv fn strictly_reduced(value: quotient_engine.rational.Rational) -> bool {
+    let n = value.numerator()
+    let d = value.denominator()
+    d.is_pos() && quotient_engine.rational.bigint_gcd(n, d) == bi(1)
+}
+
+test "signed arithmetic agrees with a small exact integer oracle" {
+    for an in -3i64..4i64 {
+        for bn in -3i64..4i64 {
+            let a = quotient_engine.rational.Rational.new(bi(an), bi(3))?
+            let b = quotient_engine.rational.Rational.new(bi(bn), bi(5))?
+            let sum = a.add(b)?
+            let difference = a.sub(b)?
+            let product = a.mul(b)?
+            assert sum.numerator().mul(bi(15)) == sum.denominator().mul(bi(an * 5 + bn * 3))
+            assert difference.numerator().mul(bi(15)) == difference.denominator().mul(bi(an * 5 - bn * 3))
+            assert product.numerator().mul(bi(15)) == product.denominator().mul(bi(an * bn))
+            assert strictly_reduced(sum) && strictly_reduced(difference) && strictly_reduced(product)
+            if bn != 0 {
+                let quotient = a.div(b)?
+                assert quotient.numerator().mul(bi(bn * 3)) == quotient.denominator().mul(bi(an * 5))
+                assert strictly_reduced(quotient)
+            }
+        }
+    }
+}
+
+test "exact arithmetic returns a size error only after considering cancellation" {
+    let limit = quotient_engine.rational.MAX_RATIONAL_BITS
+    let scale = bi(1).shl(limit - 1u64)
+    let large = quotient_engine.rational.Rational.new(scale, bi(1))?
+    let inverse = quotient_engine.rational.Rational.new(bi(1), scale)?
+    assert large.mul(inverse)? == quotient_engine.rational.Rational.one()
+    assert large.sub(large)?.is_zero()
+    let folded = inverse.add(inverse)?
+    assert folded.numerator() == bi(1) && folded.denominator() == scale.shr(1)
+    let sum_too_large = try {
+        let _ = large.add(large)?
+        false
+    } catch { quotient_engine.rational.RationalError.SizeLimit => true, _ => false }
+    let product_too_large = try {
+        let _ = large.mul(quotient_engine.rational.Rational.from_i64(2))?
+        false
+    } catch { quotient_engine.rational.RationalError.SizeLimit => true, _ => false }
+    assert sum_too_large && product_too_large
+}

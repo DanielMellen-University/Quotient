@@ -23,7 +23,12 @@ blood check
 
 cd -- "$root/engine"
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
+printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood'
+BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
 blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt s -o "$out/quotient.wasm"
 python3 "$root/scripts/check-native.py" "$out/libquotient.so"
 node "$root/scripts/check-wasm.mjs" "$out/quotient.wasm"
+
+printf '%s\n' '+ bash scripts/check-sampler-wasm.sh --source-tree'
+bash "$root/scripts/check-sampler-wasm.sh" --source-tree

@@ -1,0 +1,247 @@
+namespace quotient_engine.lexer
+
+test "integer tokens preserve source text and half-open byte offsets" {
+    let .Ok(tokens) = lex(" 007 42") else { assert false; return }
+    assert tokens.len() == 2
+    let .Some(first) = tokens.get_view(0) else { assert false; return }
+    let .Some(second) = tokens.get_view(1) else { assert false; return }
+    assert first.kind == .Num
+    assert first.text == "007"
+    assert first.start == 1 && first.end == 4
+    assert second.kind == .Num && second.text == "42"
+    assert second.start == 5 && second.end == 7
+}
+
+test "a rejected character has an exact byte span" {
+    let .Err(error) = lex("3 @ 4") else { assert false; return }
+    assert error.start == 2 && error.end == 3
+    assert error.message == "Invalid character"
+}
+
+test "identifiers preserve case and remain separate after an integer" {
+    let .Ok(tokens) = lex("2x sin theta_a9") else { assert false; return }
+    assert tokens.len() == 4
+    let .Some(x) = tokens.get_view(1) else { assert false; return }
+    let .Some(sin) = tokens.get_view(2) else { assert false; return }
+    let .Some(theta) = tokens.get_view(3) else { assert false; return }
+    assert x.kind == .Ident && x.text == "x" && x.start == 1 && x.end == 2
+    assert sin.kind == .Ident && sin.text == "sin"
+    assert theta.kind == .Ident && theta.text == "theta_a9"
+}
+
+test "arithmetic punctuation remains separate from adjacent tokens" {
+    let .Ok(tokens) = lex("+-*/^") else { assert false; return }
+    let expected: Vec<TokenKind> = [.Plus, .Minus, .Star, .Slash, .Caret]
+    assert tokens.len() == expected.len()
+    for index in 0..expected.len() {
+        let .Some(token) = tokens.get_view(index) else { assert false; return }
+        assert token.kind == expected[index]
+        assert token.start == index && token.end == index + 1
+    }
+}
+
+test "factorial and strict or equal relations are lexical tokens" {
+    let .Ok(tokens) = lex("!=<>") else { assert false; return }
+    let expected: Vec<TokenKind> = [.Bang, .Eq, .Lt, .Gt]
+    assert tokens.len() == expected.len()
+    for index in 0..expected.len() {
+        let .Some(token) = tokens.get_view(index) else { assert false; return }
+        assert token.kind == expected[index] && token.start == index && token.end == index + 1
+    }
+}
+
+test "non-strict ASCII relations consume two bytes and leave the following token" {
+    let .Ok(tokens) = lex("x<=3>=y") else { assert false; return }
+    assert tokens.len() == 5
+    let .Some(left) = tokens.get_view(1) else { assert false; return }
+    let .Some(right) = tokens.get_view(3) else { assert false; return }
+    assert left.kind == .Le && left.text == "<=" && left.start == 1 && left.end == 3
+    assert right.kind == .Ge && right.text == ">=" && right.start == 4 && right.end == 6
+}
+
+test "absolute-value bars and every grouping delimiter remain distinct" {
+    let .Ok(tokens) = lex("()[]{},|") else { assert false; return }
+    let expected: Vec<TokenKind> = [.LParen, .RParen, .LBracket, .RBracket, .LBrace, .RBrace, .Comma, .Pipe]
+    assert tokens.len() == expected.len()
+    for index in 0..expected.len() {
+        let .Some(token) = tokens.get_view(index) else { assert false; return }
+        assert token.kind == expected[index] && token.start == index && token.end == index + 1
+    }
+}
+
+test "space tabs and line breaks do not create tokens" {
+    let .Ok(tokens) = lex("\tx\r\n 2\t") else { assert false; return }
+    assert tokens.len() == 2
+    let .Some(first) = tokens.get_view(0) else { assert false; return }
+    let .Some(second) = tokens.get_view(1) else { assert false; return }
+    assert first.start == 1 && first.end == 2
+    assert second.start == 5 && second.end == 6
+}
+
+test "empty or ASCII whitespace input returns an empty token stream" {
+    let .Ok(empty) = lex("") else { assert false; return }
+    let .Ok(spaces) = lex(" \n\t\r") else { assert false; return }
+    assert empty.is_empty() && spaces.is_empty()
+}
+
+test "decimal mantissas keep their original text and require a digit" {
+    let .Ok(tokens) = lex("1.50 .5 2.") else { assert false; return }
+    assert tokens.len() == 3
+    let .Some(first) = tokens.get_view(0) else { assert false; return }
+    let .Some(second) = tokens.get_view(1) else { assert false; return }
+    let .Some(third) = tokens.get_view(2) else { assert false; return }
+    assert first.kind == .Num && first.text == "1.50"
+    assert second.kind == .Num && second.text == ".5"
+    assert third.kind == .Num && third.text == "2."
+    let .Err(error) = lex(".") else { assert false; return }
+    assert error.start == 0 && error.end == 1
+}
+
+test "valid scientific notation is one number, including its sign" {
+    let .Ok(tokens) = lex("1.5e-3 2E+4 .5e2") else { assert false; return }
+    assert tokens.len() == 3
+    let .Some(a) = tokens.get_view(0) else { assert false; return }
+    let .Some(b) = tokens.get_view(1) else { assert false; return }
+    let .Some(c) = tokens.get_view(2) else { assert false; return }
+    assert a.kind == .Num && a.text == "1.5e-3" && a.start == 0 && a.end == 6
+    assert b.kind == .Num && b.text == "2E+4"
+    assert c.kind == .Num && c.text == ".5e2"
+}
+
+test "Euler e and an adjacent identifier are not incomplete number tokens" {
+    let .Ok(tokens) = lex("2e+3e 5exp") else { assert false; return }
+    assert tokens.len() == 4
+    let .Some(number) = tokens.get_view(0) else { assert false; return }
+    let .Some(euler) = tokens.get_view(1) else { assert false; return }
+    let .Some(function) = tokens.get_view(3) else { assert false; return }
+    assert number.kind == .Num && number.text == "2e+3"
+    assert euler.kind == .Ident && euler.text == "e"
+    assert function.kind == .Ident && function.text == "exp"
+}
+
+test "Unicode arithmetic maps to ASCII kinds and text with original byte spans" {
+    let .Ok(tokens) = lex("×÷−") else { assert false; return }
+    assert tokens.len() == 3
+    let .Some(times) = tokens.get_view(0) else { assert false; return }
+    let .Some(div) = tokens.get_view(1) else { assert false; return }
+    let .Some(minus) = tokens.get_view(2) else { assert false; return }
+    assert times.kind == .Star && times.text == "*" && times.start == 0 && times.end == 2
+    assert div.kind == .Slash && div.text == "/" && div.start == 2 && div.end == 4
+    assert minus.kind == .Minus && minus.text == "-" && minus.start == 4 && minus.end == 7
+}
+
+test "Unicode comparison text can shrink but its original span cannot" {
+    let .Ok(tokens) = lex("x≤≥0") else { assert false; return }
+    assert tokens.len() == 4
+    let .Some(le) = tokens.get_view(1) else { assert false; return }
+    let .Some(ge) = tokens.get_view(2) else { assert false; return }
+    let .Some(zero) = tokens.get_view(3) else { assert false; return }
+    assert le.kind == .Le && le.text == "<=" && le.start == 1 && le.end == 4
+    assert ge.kind == .Ge && ge.text == ">=" && ge.start == 4 && ge.end == 7
+    assert zero.kind == .Num && zero.start == 7 && zero.end == 8
+}
+
+test "pi and radical glyphs never merge into adjacent identifiers" {
+    let .Ok(tokens) = lex("3π√x") else { assert false; return }
+    assert tokens.len() == 4
+    let .Some(pi) = tokens.get_view(1) else { assert false; return }
+    let .Some(radical) = tokens.get_view(2) else { assert false; return }
+    let .Some(x) = tokens.get_view(3) else { assert false; return }
+    assert pi.kind == .Ident && pi.text == "pi" && pi.start == 1 && pi.end == 3
+    assert radical.kind == .Ident && radical.text == "sqrt" && radical.start == 3 && radical.end == 6
+    assert x.kind == .Ident && x.text == "x" && x.start == 6 && x.end == 7
+}
+
+test "pasted Unicode spaces advance the original byte position" {
+    let .Ok(tokens) = lex("x  y") else { assert false; return }
+    assert tokens.len() == 2
+    let .Some(y) = tokens.get_view(1) else { assert false; return }
+    assert y.text == "y" && y.start == 6 && y.end == 7
+}
+
+test "zero-width space is not silently discarded" {
+    let .Err(error) = lex("x​y") else { assert false; return }
+    assert error.start == 1 && error.end == 4
+}
+
+test "a Unicode exponent minus normalizes without changing source extent" {
+    let .Ok(tokens) = lex("1.5e−3x") else { assert false; return }
+    assert tokens.len() == 2
+    let .Some(number) = tokens.get_view(0) else { assert false; return }
+    let .Some(x) = tokens.get_view(1) else { assert false; return }
+    assert number.kind == .Num && number.text == "1.5e-3" && number.start == 0 && number.end == 8
+    assert x.kind == .Ident && x.start == 8 && x.end == 9
+}
+
+test "structured lexical errors select one unsupported scalar, not one UTF-8 byte" {
+    let .Err(error) = lex("3π🙂+@") else { assert false; return }
+    assert error.kind == .InvalidCharacter
+    assert error.start == 3 && error.end == 7
+    let .Err(ascii) = lex("3 @ 4") else { assert false; return }
+    assert ascii.kind == .InvalidCharacter && ascii.start == 2 && ascii.end == 3
+}
+
+test "input budget allows the exact boundary and highlights a crossing scalar" {
+    let source = ""
+    for offset in 0..(MAX_INPUT_BYTES - 1) { source.push(" ") }
+    source.push("a")
+    let .Ok(tokens) = lex(source) else { assert false; return }
+    assert tokens.len() == 1
+    let crossing = source[0..(MAX_INPUT_BYTES - 1)].clone()
+    crossing.push("π")
+    let .Err(error) = lex(crossing) else { assert false; return }
+    assert error.kind == .InputTooLong
+    assert error.start == MAX_INPUT_BYTES - 1 && error.end == MAX_INPUT_BYTES + 1
+}
+
+test "exact token budget passes and whitespace does not count toward it" {
+    let source = ""
+    for offset in 0..MAX_TOKENS { source.push("+") }
+    source.push(" ")
+    let .Ok(tokens) = lex(source) else { assert false; return }
+    assert tokens.len() == MAX_TOKENS
+    source.push("≤")
+    let .Err(error) = lex(source) else { assert false; return }
+    assert error.kind == .TooManyTokens
+    assert error.start == MAX_TOKENS + 1 && error.end == MAX_TOKENS + 4
+}
+
+test "second decimal points fail at their own byte instead of beginning another number" {
+    let .Err(decimal) = lex("1.2.3") else { assert false; return }
+    assert decimal.kind == .MalformedNumber && decimal.start == 3 && decimal.end == 4
+    let .Err(exponent) = lex("1e2.3") else { assert false; return }
+    assert exponent.kind == .MalformedNumber && exponent.start == 3 && exponent.end == 4
+    let .Ok(two) = lex("1.2 .3") else { assert false; return }
+    assert two.len() == 2
+}
+
+test "ticket expression has exactly nine tokens in original byte order" {
+    let source = "2x^2 - 3π ≤ 0"
+    let .Ok(tokens) = lex(source) else { assert false; return }
+    let kinds: Vec<TokenKind> = [.Num, .Ident, .Caret, .Num, .Minus, .Num, .Ident, .Le, .Num]
+    let texts: Vec<str> = ["2", "x", "^", "2", "-", "3", "pi", "<=", "0"]
+    let starts: Vec<u64> = [0, 1, 2, 3, 5, 7, 8, 11, 15]
+    let ends: Vec<u64> = [1, 2, 3, 4, 6, 8, 10, 14, 16]
+    assert tokens.len() == 9
+    for i in 0..tokens.len() {
+        let .Some(token) = tokens.get_view(i) else { assert false; return }
+        assert token.kind == kinds[i] && token.text == texts[i]
+        assert token.start == starts[i] && token.end == ends[i]
+        assert source.is_char_boundary(token.start) && source.is_char_boundary(token.end)
+    }
+}
+
+priv fn temporary_expression() -> Result<Vec<Token>, LexError> {
+    let source = "long_variable_name_for_a_graph"
+    source.push(" + π")
+    lex(source)
+}
+
+test "owned token texts survive the original heap-backed expression" {
+    let .Ok(tokens) = temporary_expression() else { assert false; return }
+    assert tokens.len() == 3
+    let .Some(name) = tokens.get_view(0) else { assert false; return }
+    let .Some(pi) = tokens.get_view(2) else { assert false; return }
+    assert name.kind == .Ident && name.text == "long_variable_name_for_a_graph"
+    assert pi.kind == .Ident && pi.text == "pi"
+}
