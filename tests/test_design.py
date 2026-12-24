@@ -78,5 +78,44 @@ class DesignTest(unittest.TestCase):
         self.assert_rejected("unclosed fenced code block")
 
 
+    def test_existing_relative_links_and_http_links_pass(self):
+        (self.root / "README.md").write_text("# Overview\n", encoding="utf-8")
+        (self.docs / "spaced name.md").write_text("# Read me\n", encoding="utf-8")
+        self.plan(PLAN + '[root](../README.md) [space](spaced%20name.md "read me")\n'
+                  '[remote](https://quotient-fixture.invalid/never-requested)\n')
+        r = self.validate_fixture()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_missing_and_malformed_inline_links_fail(self):
+        for link, error in (
+            ("[missing](NOT_WRITTEN.md)", "missing link target"),
+            ("[unfinished](NOT_WRITTEN.md", "malformed inline Markdown link"),
+            ("[bad scheme](file:///tmp/unreferenced)", "expected an HTTP(S) URL"),
+            ("[bad host](http:///broken)", "expected an HTTP(S) URL"),
+        ):
+            with self.subTest(link=link):
+                self.plan(PLAN + link + "\n")
+                self.assert_rejected(error)
+
+    def test_percent_encoded_parent_traversal_is_rejected(self):
+        self.plan(PLAN + "[escape](%2e%2e/%2e%2e/elsewhere.md)\n")
+        self.assert_rejected("link leaves the repository")
+
+    def test_symlink_outside_the_repo_is_rejected(self):
+        outside = tempfile.TemporaryDirectory(prefix="quotient-test-outside-")
+        self.addCleanup(outside.cleanup)
+        external = Path(outside.name) / "outside.md"
+        external.write_text("# Synthetic outside fixture\n", encoding="utf-8")
+        (self.docs / "outside.md").symlink_to(external)
+        self.plan(PLAN + "[escape](outside.md)\n")
+        self.assert_rejected("link leaves the repository")
+
+    def test_inline_code_and_fences_do_not_create_links(self):
+        self.plan(PLAN + "\x60[example](missing.md)\x60\n"
+                  "\x60\x60\x60markdown\n[example](missing.md)\n\x60\x60\x60\n")
+        r = self.validate_fixture()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
