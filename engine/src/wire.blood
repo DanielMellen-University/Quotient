@@ -55,6 +55,8 @@ pub fn handle_request(request: [u8]) -> str {
     }
     let response = if envelope.op == "parse" {
         parse_operation(envelope.input)
+    } else if envelope.op == "format" {
+        format_operation(envelope.input)
     } else if envelope.op == "version" {
         if envelope.input.len() != 0u64 {
             failure(quotient_engine.json.request_error(
@@ -109,6 +111,37 @@ priv fn parse_operation(input: str) -> str {
     out.push_str("{\"statements\":")
     out.push_u64(parsed.statements.len())
     out.push_str(",\"text\":")
+    quotient_engine.json.write_string(mut out, text)
+    out.push_str(",\"latex\":")
+    quotient_engine.json.write_string(mut out, latex)
+    out.push_byte(125)
+    success(std.bytes.Bytes.into_str(move out) ?? "{}")
+}
+
+priv fn format_operation(input: str) -> str {
+    let parsed = match quotient_engine.api.parse(input) {
+        .Ok(doc) => doc,
+        .Err(error) => return failure(quotient_engine.json.RequestError {
+            code: "PARSE_ERROR",
+            message: error.message.clone(),
+            start: error.start,
+            end: error.end,
+        }),
+    }
+    if parsed.statements.len() != 1u64 {
+        return failure(quotient_engine.json.request_error(
+            "MULTIPLE_STATEMENTS", "The format operation takes exactly one statement"))
+    }
+    let text = match render_statements(parsed, .Text) {
+        .Ok(rendered) => rendered,
+        .Err(error) => return failure(error),
+    }
+    let latex = match render_statements(parsed, .Latex) {
+        .Ok(rendered) => rendered,
+        .Err(error) => return failure(error),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"text\":")
     quotient_engine.json.write_string(mut out, text)
     out.push_str(",\"latex\":")
     quotient_engine.json.write_string(mut out, latex)
