@@ -38,11 +38,12 @@ pub struct Options {
     pub max_evaluations: u64,
     pub max_depth: u64,
     pub midpoint_tolerance: f64,
+    pub slope_tolerance: f64,
     pub mode: quotient_engine.numeric.AngleMode,
 }
 
 pub fn Options.new(x_min: f64, x_max: f64) -> Options {
-    Options { x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0, base_intervals: 48u64, max_points: 2048u64, max_evaluations: 4096u64, max_depth: 8u64, midpoint_tolerance: 0.002, mode: .Rad }
+    Options { x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0, base_intervals: 48u64, max_points: 2048u64, max_evaluations: 4096u64, max_depth: 8u64, midpoint_tolerance: 0.002, slope_tolerance: 0.12, mode: .Rad }
 }
 
 priv fn valid_axis(lo: f64, hi: f64) -> bool {
@@ -103,6 +104,12 @@ priv fn observe(point: Point, options: Options, mut work: Work) {
     }
 }
 
+priv fn slope_angle(left: Point, right: Point, options: Options) -> f64 {
+    let dx = (right.x - left.x) / (options.x_max - options.x_min)
+    let dy = (right.y - left.y) / (options.y_max - options.y_min)
+    dy.atan2(dx)
+}
+
 priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, depth: u64, options: Options, mut work: Work) fails { SampleError } {
     let x = left.x + (right.x - left.x) * 0.5
     if x > left.x && x < right.x {
@@ -110,7 +117,8 @@ priv fn interval(expr: quotient_engine.ast.Expr, left: Point, right: Point, dept
         if left.y.is_finite() && mid.y.is_finite() && right.y.is_finite() {
             let chord = 0.5 * left.y + 0.5 * right.y
             let deviation = (mid.y - chord).abs() / (options.y_max - options.y_min)
-            if deviation > options.midpoint_tolerance {
+            let turn = (slope_angle(left, mid, options) - slope_angle(mid, right, options)).abs()
+            if deviation > options.midpoint_tolerance || turn > options.slope_tolerance {
                 if depth < options.max_depth {
                     interval(expr, left, mid, depth + 1u64, options, mut work)?
                     if !work.point_limit_reached && !work.evaluation_limit_reached {
@@ -137,7 +145,8 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
         options.max_points == 0u64 || options.max_points > MAX_POINTS ||
         options.max_evaluations == 0u64 || options.max_evaluations > MAX_EVALUATIONS ||
         options.max_depth > MAX_DEPTH ||
-        !options.midpoint_tolerance.is_finite() || options.midpoint_tolerance <= 0.0 {
+        !options.midpoint_tolerance.is_finite() || options.midpoint_tolerance <= 0.0 ||
+        !options.slope_tolerance.is_finite() || options.slope_tolerance <= 0.0 || options.slope_tolerance > std.f64.PI {
         fail .InvalidOptions
     }
     let x_min = options.x_min
