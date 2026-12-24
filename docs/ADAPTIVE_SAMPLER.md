@@ -44,3 +44,8 @@ The native fixtures cover `1/x`, `tan(x)`, `sqrt(x)`, and `sin(1/x)`,
 including finite order, domain boundaries, separate pole branches, and
 independent output and evaluation caps. This is an engine-only module, with
 no UI or production ABI changes.
+
+Use `bash scripts/check-sampler-wasm.sh [COMMIT]` to run the four sampler
+fixtures against a temporary WASM build of the parser and sampler with the
+pinned toolchain. It asserts that the fixture has no host imports without
+requiring a sampler export in the production ABI.

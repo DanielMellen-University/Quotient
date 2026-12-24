@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -gt 1 ]]; then
+  echo 'usage: bash scripts/check-sampler-wasm.sh [COMMIT]' >&2
+  exit 2
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+commit=$(git -C "$root" rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/quotient-sampler-wasm.XXXXXX")
+trap 'rm -rf -- "$fixture"' EXIT
+git -C "$root" archive --format=tar "$commit" | tar -xf - -C "$fixture"
+cd -- "$fixture"
+export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+case "$(blood --version)" in
+  "blood 0.0.21" | "blood 0.0.21 "*) ;;
+  *) echo 'Expected Blood 0.0.21' >&2; exit 1 ;;
+esac
+
+# Only this temporary copy exports a harness; the shipped ABI is untouched.
+python3 - <<'PY'
+from pathlib import Path
+manifest = Path("engine/package.blood")
+contents = manifest.read_text()
+marker = '"quotient_engine_version_byte"'
+assert contents.count(marker) == 1
+manifest.write_text(contents.replace(marker, marker + ', "quotient_sampler_fixture"'))
+PY
+
+cat > engine/src/sampler_wasm_fixture.blood <<'BLOOD'
+namespace quotient_engine.sampler_wasm_fixture
+
+priv fn sample(source: str, options: quotient_engine.sampler.Options) -> quotient_engine.sampler.Curve fails { quotient_engine.sampler.SampleError } {
+    let .Ok(parsed) = quotient_engine.parser.parse(source) else { fail .InvalidOptions }
+    quotient_engine.sampler.sample(parsed.statements[0u64].expression, options)?
+}
+
+priv fn smoke() -> u32 fails { quotient_engine.sampler.SampleError } {
+    let rational = sample("1/x", quotient_engine.sampler.Options.new(-5.0, 5.0))?
+    if rational.segments.len() != 2u64 { return 1 }
+    for p in rational.segments[0u64] { if p.x >= 0.0 || !p.y.is_finite() { return 2 } }
+    for p in rational.segments[1u64] { if p.x <= 0.0 || !p.y.is_finite() { return 3 } }
+    let tangent = sample("tan(x)", quotient_engine.sampler.Options.new(-4.0, 4.0))?
+    if tangent.segments.len() != 3u64 { return 4 }
+    for p in tangent.segments[1u64] { if p.x.abs() >= std.f64.PI / 2.0 || !p.y.is_finite() { return 5 } }
+    let root = sample("sqrt(x)", quotient_engine.sampler.Options.new(-2.0, 4.0))?
+    if root.segments.len() != 1u64 || root.segments[0u64][0u64].x != 0.0 { return 6 }
+    let limited = quotient_engine.sampler.Options.new(-1.0, 1.0)
+    limited.base_intervals = 24u64
+    limited.max_points = 24u64
+    limited.max_evaluations = 64u64
+    let difficult = sample("sin(1/x)", limited)?
+    if difficult.point_count > 24u64 || difficult.evaluation_count > 64u64 { return 7 }
+    if !difficult.point_limit_reached && !difficult.evaluation_limit_reached { return 8 }
+    0
+}
+
+@export("quotient_sampler_fixture")
+pub fn fixture() -> u32 { smoke() ?? 9 }
+BLOOD
+
+cd engine
+blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt s -o "$fixture/sampler.wasm"
+node --input-type=module - "$fixture/sampler.wasm" <<'NODE'
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const module = new WebAssembly.Module(readFileSync(process.argv[2]));
+assert.deepEqual(WebAssembly.Module.imports(module), []);
+const code = new WebAssembly.Instance(module).exports.quotient_sampler_fixture();
+assert.equal(code, 0, `Sampler WASM smoke fixture failed (expected 0, got ${code})`);
+console.log('Sampler WASM smoke: reciprocal, tangent poles, sqrt boundary, bounded oscillation, and zero host imports');
+NODE
