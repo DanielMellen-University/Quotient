@@ -36,3 +36,17 @@ The [design plan](docs/DESIGN.md) covers the proposed engine, graphing UI and
 release milestones. The [first decision record](docs/adr/0001-blood-ui-and-flutter-fallback.md)
 explains what the Blood UI prototype needs to prove before Flutter web is
 considered. Neither frontend is implemented in this checkout.
+
+To check the design docs without building the engine or requesting external
+links, run:
+
+```sh
+python3 scripts/check-design.py
+python3 tests/test_design.py
+```
+
+The first command checks titles, numbered sections, and local Markdown links,
+including simple heading anchors. It checks only the syntax of HTTP(S) links.
+The tests also check that the mirror still matches the approved revision
+pinned in the decision record. If the approved plan changes, update that pin
+and the mirror together.
