@@ -20,27 +20,61 @@ priv fn at_end(end: u64) -> ParseError {
     ParseError { kind: .UnexpectedEnd, message: "Expected expression", start: end, end: end }
 }
 
-priv fn integer(token: quotient_engine.lexer.Token) -> quotient_engine.ast.Expr fails { ParseError } {
-    let value: i64 = 0
-    for i in 0u64..token.text.len() {
-        let byte = token.text.byte(i)
-        if byte < 48 || byte > 57 {
-            fail at_token(.UnexpectedToken, "Expected integer literal", token)
-        }
-        let digit = (byte - 48).to_i64()
-        if value > (std.i64.MAX - digit) / 10 {
-            fail at_token(.NumberLimit, "Integer literal is too large", token)
-        }
-        value = value * 10 + digit
+pub const MAX_LITERAL_BYTES: u64 = 128u64
+pub const MAX_DECIMAL_EXPONENT: i64 = 128
+
+priv fn number(token: quotient_engine.lexer.Token) -> quotient_engine.ast.Expr fails { ParseError } {
+    if token.text.len() > MAX_LITERAL_BYTES {
+        fail at_token(.NumberLimit, "Numeric literal exceeds the length limit", token)
     }
-    .Num(quotient_engine.rational.Rational.from_i64(value))
+    let ten = std.bigint.BigInt.from_i64(10)
+    let value = std.bigint.BigInt.zero()
+    let fractional: i64 = 0
+    let after_point = false
+    let at: u64 = 0
+    while at < token.text.len() {
+        let byte = token.text.byte(at)
+        if byte == 69 || byte == 101 { break }
+        if byte == 46 {
+            after_point = true
+        } else {
+            value = value.mul(ten).add(std.bigint.BigInt.from_i64((byte - 48).to_i64()))
+            if after_point { fractional += 1 }
+        }
+        at += 1u64
+    }
+    let exponent: i64 = 0
+    if at < token.text.len() {
+        at += 1u64
+        let negative = token.text.byte(at) == 45
+        if negative || token.text.byte(at) == 43 { at += 1u64 }
+        while at < token.text.len() {
+            exponent = exponent * 10 + (token.text.byte(at) - 48).to_i64()
+            if exponent > MAX_DECIMAL_EXPONENT {
+                fail at_token(.NumberLimit, "Decimal exponent exceeds the limit", token)
+            }
+            at += 1u64
+        }
+        if negative { exponent = -exponent }
+    }
+    let scale = exponent - fractional
+    let denominator = std.bigint.BigInt.one()
+    let i: i64 = 0
+    while i < scale { value = value.mul(ten); i += 1 }
+    while i > scale { denominator = denominator.mul(ten); i -= 1 }
+    let exact = try {
+        quotient_engine.rational.Rational.new(value, denominator)?
+    } catch {
+        _ => fail at_token(.NumberLimit, "Numeric literal exceeds the exact arithmetic limit", token),
+    }
+    .Num(move exact)
 }
 
 priv fn parse_tokens(tokens: Vec<quotient_engine.lexer.Token>, source_end: u64) -> quotient_engine.ast.Expr fails { ParseError } {
     if tokens.is_empty() { fail at_end(source_end) }
     let first = tokens[0u64]
     let expression: quotient_engine.ast.Expr = match first.kind {
-        .Num => integer(first)?,
+        .Num => number(first)?,
         .Ident => .Var(first.text.clone()),
         _ => fail at_token(.UnexpectedToken, "Expected expression", first),
     }
