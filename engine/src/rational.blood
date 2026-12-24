@@ -187,3 +187,58 @@ pub fn Rational.pow_i64(x: Rational, exponent: i64) -> Rational fails { Rational
     check_component_size(n, d)?
     Rational { num: move n, den: move d }
 }
+
+/// Divide nonnegative integers, rounding a remainder exactly halfway toward even.
+priv fn rounded_significand(n: std.bigint.BigInt, d: std.bigint.BigInt) -> u64
+    requires !d.is_zero()
+{
+    let (q, r) = n.div_rem(d) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+    // Only called with a scale that keeps the quotient at or below 53 bits.
+    let whole = q.to_u64_wrapping()
+    let relation = r.shl(1).cmp(d)
+    if (relation is .Greater) || ((relation is .Equal) && (whole & 1u64) != 0u64) {
+        whole + 1u64
+    } else {
+        whole
+    }
+}
+
+/// Round a rational to IEEE-754 binary64 without separately converting its parts.
+pub fn Rational.to_f64(x: Rational) -> f64 {
+    if x.is_zero() { return 0.0 }
+    let sign: u64 = if x.is_negative() { 0x8000_0000_0000_0000u64 } else { 0u64 }
+    let infinity: u64 = 0x7ff0_0000_0000_0000u64
+    let n = x.num.abs()
+    let d = x.den.clone()
+    // This bit-length difference is the binary exponent or one more; short-circuit
+    // outside the representable window before creating any shifts.
+    let exponent: i64 = n.bit_len().to_i64() - d.bit_len().to_i64()
+    if exponent > 1024 { return std.f64.from_bits(sign | infinity) }
+    if exponent < -1075 { return std.f64.from_bits(sign) }
+    let below = if exponent >= 0 {
+        n < d.shl(exponent.to_u64())
+    } else {
+        n.shl((-exponent).to_u64()) < d
+    }
+    if below { exponent -= 1 }
+    if exponent > 1023 { return std.f64.from_bits(sign | infinity) }
+    if exponent < -1022 {
+        // All subnormals use the same 2^-1074 quantum. Rounding can also
+        // produce signed zero or carry into the smallest normal.
+        return std.f64.from_bits(sign | rounded_significand(n.shl(1074), d))
+    }
+    let shift: i64 = 52 - exponent
+    let significand = if shift >= 0 {
+        rounded_significand(n.shl(shift.to_u64()), d)
+    } else {
+        rounded_significand(n, d.shl((-shift).to_u64()))
+    }
+    let hidden = 1u64 << 52u64
+    if significand == (hidden << 1u64) {
+        significand = hidden
+        exponent += 1
+        if exponent > 1023 { return std.f64.from_bits(sign | infinity) }
+    }
+    let biased = (exponent + 1023).to_u64()
+    std.f64.from_bits(sign | (biased << 52u64) | (significand - hidden))
+}
