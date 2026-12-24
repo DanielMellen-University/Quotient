@@ -32,6 +32,23 @@ lists what comes next.
 
 See the [toolchain notes](docs/TOOLCHAIN.md) for what is pinned and how to update it.
 
+## Engine API
+
+The Blood UI calls the typed `quotient_engine.api` module directly
+(`version`, `parse`, `format`) with no JSON overhead. Tests, a future CLI,
+and the Flutter fallback use the same operations through a versioned JSON
+envelope over the WASM exports `blood_alloc`, `blood_free`,
+`quotient_version`, and `quotient_call`:
+
+```json
+{ "v": 1, "op": "parse", "input": "2x^2 + 1/3" }
+```
+
+Malformed JSON returns an `INVALID_JSON` error envelope instead of trapping,
+and the gzipped module is held to a 120,000 byte budget. The full contract,
+error codes, and buffer ownership rules are in the
+[engine API notes](docs/ENGINE_API.md).
+
 ## Design
 
 The [design plan](docs/DESIGN.md) covers the proposed engine, graphing UI and
