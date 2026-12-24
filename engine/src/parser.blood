@@ -2,7 +2,7 @@ namespace quotient_engine.parser
 
 
 @derive(Copy, Eq)
-pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit, DepthLimit, UnclosedDelimiter, ExpectedRelation, RaggedMatrix, EmptyMatrix, EmptyRow, MissingEntry }
+pub enum ParseErrorKind { Lexical, UnexpectedToken, UnexpectedEnd, NumberLimit, DepthLimit, UnclosedDelimiter, ExpectedRelation, RaggedMatrix, EmptyMatrix, EmptyRow, MissingEntry, InputLimit, TokenLimit }
 
 /// Original UTF-8 byte offsets, with an exclusive end.
 pub struct ParseError {
@@ -432,16 +432,32 @@ priv fn parse_tokens(move tokens: Vec<quotient_engine.lexer.Token>, source_end: 
     Parsed { statements: move entries }
 }
 
+/// Parsing covers a deliberately smaller resource envelope than standalone lexing.
+pub const MAX_PARSE_BYTES: u64 = 8192u64
+pub const MAX_PARSE_TOKENS: u64 = 1024u64
+
 /// Parse symbolic input without evaluating it or invoking any function.
 pub fn parse(source: str) -> Result<Parsed, ParseError> {
+    if source.len() > MAX_PARSE_BYTES {
+        let start = source.floor_char_boundary(MAX_PARSE_BYTES)
+        let end = start + std.text.decode_char(source, start).len
+        return .Err(ParseError {
+            kind: .InputLimit, message: "Expression exceeds the parser byte limit", start: start, end: end,
+        })
+    }
     match quotient_engine.lexer.lex(source) {
         .Err(error) => .Err(ParseError {
             kind: .Lexical, message: error.message.clone(), start: error.start, end: error.end,
         }),
-        .Ok(tokens) => try {
-            .Ok(parse_tokens(move tokens, source.len())?)
-        } catch {
-            error => .Err(move error),
+        .Ok(tokens) => {
+            if tokens.len() > MAX_PARSE_TOKENS {
+                return .Err(at_token(.TokenLimit, "Expression exceeds the parser token limit", tokens[MAX_PARSE_TOKENS]))
+            }
+            try {
+                .Ok(parse_tokens(move tokens, source.len())?)
+            } catch {
+                error => .Err(move error),
+            }
         },
     }
 }
