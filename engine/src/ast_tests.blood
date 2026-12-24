@@ -137,3 +137,34 @@ test "piecewise syntax keeps cases and a separate possible default" {
     let .Piecewise(entries, .Some(otherwise)) = expr else { assert false; return }
     assert entries.len() == 1 && !otherwise.is_empty()
 }
+
+test "depth, node and aggregate name budgets fail with distinct typed errors" {
+    let deep: quotient_engine.ast.Expr = .Var("x")
+    for _ in 0u64..(quotient_engine.ast.MAX_EXPR_DEPTH - 1u64) {
+        deep = .Neg(quotient_engine.ast.boxed(move deep))
+    }
+    quotient_engine.ast.validate(deep)?
+    deep = .Neg(quotient_engine.ast.boxed(move deep))
+    let depth = try {
+        quotient_engine.ast.validate(deep)?
+        false
+    } catch { quotient_engine.ast.ExprError.DepthLimit => true, _ => false }
+
+    let children = Vec.with_capacity<quotient_engine.ast.Expr>(quotient_engine.ast.MAX_EXPR_NODES)
+    for _ in 0u64..quotient_engine.ast.MAX_EXPR_NODES { children.push(.Var("x")) }
+    let wide: quotient_engine.ast.Expr = .Add(move children)
+    let nodes = try {
+        quotient_engine.ast.validate(wide)?
+        false
+    } catch { quotient_engine.ast.ExprError.NodeLimit => true, _ => false }
+
+    let name = std.text.with_capacity(quotient_engine.ast.MAX_EXPR_NAME_BYTES + 1u64)
+    for _ in 0u64..(quotient_engine.ast.MAX_EXPR_NAME_BYTES + 1u64) { name.push("x") }
+    let long_name: quotient_engine.ast.Expr = .Var(move name)
+    let bytes = try {
+        quotient_engine.ast.validate(long_name)?
+        false
+    } catch { quotient_engine.ast.ExprError.NameLimit => true, _ => false }
+
+    assert depth && nodes && bytes
+}
