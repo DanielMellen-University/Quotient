@@ -8,6 +8,8 @@ pub struct Point {
 
 pub struct Curve {
     pub segments: Vec<Vec<Point>>,
+    pub point_count: u64,
+    pub point_limit_reached: bool,
 }
 
 @derive(Copy, Eq)
@@ -18,6 +20,7 @@ pub enum SampleError {
 }
 
 pub const MAX_BASE_INTERVALS: u64 = 512u64
+pub const MAX_POINTS: u64 = 8192u64
 
 @derive(Copy)
 pub struct Options {
@@ -26,11 +29,12 @@ pub struct Options {
     pub y_min: f64,
     pub y_max: f64,
     pub base_intervals: u64,
+    pub max_points: u64,
     pub mode: quotient_engine.numeric.AngleMode,
 }
 
 pub fn Options.new(x_min: f64, x_max: f64) -> Options {
-    Options { x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0, base_intervals: 48u64, mode: .Rad }
+    Options { x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0, base_intervals: 48u64, max_points: 2048u64, mode: .Rad }
 }
 
 priv fn valid_axis(lo: f64, hi: f64) -> bool {
@@ -52,13 +56,16 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
     if !valid_axis(options.x_min, options.x_max) || !valid_axis(options.y_min, options.y_max) {
         fail .InvalidViewport
     }
-    if options.base_intervals == 0u64 || options.base_intervals > MAX_BASE_INTERVALS {
+    if options.base_intervals == 0u64 || options.base_intervals > MAX_BASE_INTERVALS ||
+        options.max_points == 0u64 || options.max_points > MAX_POINTS {
         fail .InvalidOptions
     }
     let x_min = options.x_min
     let x_max = options.x_max
     let span = x_max - x_min
     let variables = Map.new<str, f64>()
+    let point_count = 0u64
+    let point_limit_reached = false
     let line: Vec<Point> = []
     let segments: Vec<Vec<Point>> = []
     let previous = std.f64.NEG_INFINITY
@@ -70,12 +77,20 @@ pub fn sample(expr: quotient_engine.ast.Expr, options: Options) -> Curve fails {
         // A finite viewport can be narrower than the number of grid divisions.
         if x > previous {
             let y = ordinate(expr, x, mut variables, options.mode)?
-            if y.is_finite() { line.push(Point { x: x, y: y }) }
-            else if !line.is_empty() { segments.push(std.mem.take(mut line)) }
+            if y.is_finite() {
+                if point_count == options.max_points {
+                    point_limit_reached = true
+                    break
+                }
+                line.push(Point { x: x, y: y })
+                point_count += 1u64
+            } else if !line.is_empty() {
+                segments.push(std.mem.take(mut line))
+            }
             previous = x
         }
         at += 1u64
     }
     if !line.is_empty() { segments.push(move line) }
-    Curve { segments: move segments }
+    Curve { segments: move segments, point_count: point_count, point_limit_reached: point_limit_reached }
 }
