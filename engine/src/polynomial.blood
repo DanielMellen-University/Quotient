@@ -517,6 +517,14 @@ priv fn read_ast(expression: quotient_engine.ast.Expr, variable: str, mut remain
             if value < 0i64 { fail .NotPolynomial }
             nonnegative_power(x, value.to_u64(), mut remaining)?
         },
+        .Div(numerator, denominator) => {
+            let a = read_ast(std.Box.view(numerator), variable, mut remaining)?
+            let d = read_ast(std.Box.view(denominator), variable, mut remaining)?
+            if d.degree() is .Some(degree) {
+                if degree != 0u64 { fail .NotPolynomial }
+            }
+            divide_by_constant(a, d.coefficient(0u64), mut remaining)?
+        },
         _ => fail .NotPolynomial,
     }
 }
@@ -633,5 +641,33 @@ test "polynomial AST powers expand exactly and reject fractional or overflowing 
         false
     } catch { PolyError.UndefinedPower => true, _ => false }
     assert indeterminate
+}
+
+
+priv fn divide_by_constant(p: Poly, divisor: quotient_engine.rational.Rational, mut remaining: u64) -> Poly fails { PolyError } {
+    if divisor.is_zero() { fail .DivisionByZero }
+    let values: Vec<quotient_engine.rational.Rational> = Vec.with_capacity(p.coefficients.len())
+    for value in p.coefficients {
+        values.push(arithmetic(.Div, value, divisor, mut remaining)?)
+    }
+    Poly.new(move values)?
+}
+
+test "polynomial AST division accepts nonzero constant denominators but refuses possible poles" {
+    let x: quotient_engine.ast.Expr = .Var("x")
+    let real: quotient_engine.ast.Expr = .Div(quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(.Num(n(3))))
+    assert poly_from_ast(real, "x")? == Poly.new([n(0), n(1).div(n(3))?])?
+    let zero_denominator: quotient_engine.ast.Expr = .Add([x.clone(), .Neg(quotient_engine.ast.boxed(x.clone()))])
+    let by_zero = try {
+        let _ = poly_from_ast(.Div(quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(zero_denominator)), "x")?
+        false
+    } catch { PolyError.DivisionByZero => true, _ => false }
+    assert by_zero
+    let quotient_with_pole: quotient_engine.ast.Expr = .Div(quotient_engine.ast.boxed(x.clone()), quotient_engine.ast.boxed(x.clone()))
+    let polynomial_looking = try {
+        let _ = poly_from_ast(quotient_with_pole, "x")?
+        false
+    } catch { PolyError.NotPolynomial => true, _ => false }
+    assert polynomial_looking
 }
 
