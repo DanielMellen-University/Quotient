@@ -499,3 +499,85 @@ test "exact fold preserves rational fractions and zero times an unknown factor" 
     let .Mul(product) = fold_constants(.Product, factors)? else { assert false; return }
     assert product.len() == 2u64 && expr_eq(product[0], exact(0))? && expr_eq(product[1], x)?
 }
+
+priv fn push_term(expr: Expr, mut out: Vec<Expr>) fails { CanonicalError } {
+    if out.len() >= CANONICAL_TERMS { fail .OperandLimit }
+    out.push(expr.clone())
+}
+
+priv fn collect_flat(kind: Commute, expr: Expr, mut out: Vec<Expr>) fails { CanonicalError } {
+    // Flatten the original scalar chain *before* folding subgroups.
+    if kind == .Sum {
+        if expr is .Add(children) {
+            for child in children { collect_flat(kind, child, mut out)? }
+            return
+        }
+    } else if expr is .Mul(children) {
+        for child in children { collect_flat(kind, child, mut out)? }
+        return
+    }
+    let n = normalize_inner(expr)?
+    if kind == .Sum {
+        if n is .Add(children) {
+            for child in children { push_term(child, mut out)? }
+            return
+        }
+    } else if n is .Mul(children) {
+        for child in children { push_term(child, mut out)? }
+        return
+    }
+    push_term(n, mut out)?
+}
+
+priv fn normalize_group(kind: Commute, xs: Vec<Expr>) -> Expr fails { CanonicalError } {
+    let terms: Vec<Expr> = []
+    for x in xs { collect_flat(kind, x, mut terms)? }
+    fold_constants(kind, terms)?
+}
+
+priv fn normal_list(xs: Vec<Expr>) -> Vec<Expr> fails { CanonicalError } {
+    let output: Vec<Expr> = Vec.with_capacity(xs.len())
+    for x in xs { output.push(normalize_inner(x)?) }
+    output
+}
+
+priv fn normal_box(box: Box<Expr>) -> Box<Expr> fails { CanonicalError } {
+    boxed(normalize_inner(std.Box.view(box))?)
+}
+
+priv fn normalize_inner(e: Expr) -> Expr fails { CanonicalError } {
+    match e {
+        .Add(xs) => if has_scalar_fence(e) { .Add(normal_list(xs)?) } else { normalize_group(.Sum, xs)? },
+        .Mul(xs) => if has_scalar_fence(e) { .Mul(normal_list(xs)?) } else { normalize_group(.Product, xs)? },
+        .Neg(x) => .Neg(normal_box(x)?),
+        .Div(a, b) => .Div(normal_box(a)?, normal_box(b)?),
+        .Pow(a, b) => .Pow(normal_box(a)?, normal_box(b)?),
+        .Call(name, args) => .Call(name.clone(), normal_list(args)?),
+        _ => e.clone(),
+    }
+}
+
+/// Bounded scalar normal form. This is an internal AST operation, not an
+/// evaluator or a new exported native/WASM entry point.
+pub fn canonicalize(tree: Expr) -> Expr fails { CanonicalError } {
+    guard(tree)?
+    let normal = normalize_inner(tree)?
+    try { validate(normal)? } catch { _ => fail .OutputLimit }
+    let remaining = CANONICAL_TOTAL_BITS
+    spend_numeric(normal, mut remaining)?
+    normal
+}
+
+test "normalize associative products and sums without crossing approximate groups" {
+    let a: Expr = .Var("a")
+    let b: Expr = .Var("b")
+    let c: Expr = .Var("c")
+    let unrolled: Expr = .Mul([c.clone(), .Mul([b.clone(), a.clone()])])
+    let normal: Expr = .Mul([a.clone(), b.clone(), c.clone()])
+    assert expr_eq(canonicalize(unrolled)?, normal)?
+    let unsorted: Expr = .Add([a.clone(), .Add([exact(2), b.clone(), exact(3)])])
+    let sum: Expr = .Add([exact(5), a.clone(), b.clone()])
+    assert expr_eq(canonicalize(unsorted)?, sum)?
+    let fractional: Expr = .Add([.Float(1.0e65), .Add([.Float(-1.0e65), .Float(1.0)])])
+    assert expr_eq(canonicalize(fractional)?, fractional)?
+}
