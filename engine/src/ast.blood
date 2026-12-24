@@ -18,3 +18,57 @@ pub enum Expr {
 
 /// Move an expression into its own independent child allocation.
 pub fn boxed(move child: Expr) -> Box<Expr> { std.Box.new(move child) }
+
+pub const MAX_EXPR_DEPTH: u64 = 64u64
+pub const MAX_EXPR_NODES: u64 = 4096u64
+pub const MAX_EXPR_NAME_BYTES: u64 = 16_384u64
+
+@derive(Copy, Eq)
+pub enum ExprError { DepthLimit, NodeLimit, NameLimit, EmptyBox }
+
+priv struct Budget {
+    nodes: u64,
+    name_bytes: u64,
+}
+
+priv fn spend_node(mut budget: Budget) fails { ExprError } {
+    if budget.nodes == 0u64 { fail .NodeLimit }
+    budget.nodes -= 1u64
+}
+
+priv fn spend_name(name: str, mut budget: Budget) fails { ExprError } {
+    if name.len() > budget.name_bytes { fail .NameLimit }
+    budget.name_bytes -= name.len()
+}
+
+priv fn visit_box(child: Box<Expr>, depth: u64, mut budget: Budget) fails { ExprError } {
+    if child.is_empty() { fail .EmptyBox }
+    // Check limits without cloning the subtree or calling get on an empty box.
+    visit(std.Box.view(child), depth, mut budget)?
+}
+
+priv fn visit_list(children: Vec<Expr>, depth: u64, mut budget: Budget) fails { ExprError } {
+    if children.len() > budget.nodes { fail .NodeLimit }
+    for child in children { visit(child, depth, mut budget)? }
+}
+
+priv fn visit(expr: Expr, depth: u64, mut budget: Budget) fails { ExprError } {
+    if depth > MAX_EXPR_DEPTH { fail .DepthLimit }
+    spend_node(mut budget)?
+    match expr {
+        .Num(_) | .Float(_) | .Const(_) => (),
+        .Var(name) => spend_name(name, mut budget)?,
+        .Add(children) | .Mul(children) => visit_list(children, depth + 1u64, mut budget)?,
+        .Div(left, right) | .Pow(left, right) => {
+            visit_box(left, depth + 1u64, mut budget)?
+            visit_box(right, depth + 1u64, mut budget)?
+        },
+        .Neg(child) => visit_box(child, depth + 1u64, mut budget)?,
+    }
+}
+
+/// Check structural bounds before cloning, comparing, or rendering user-created trees.
+pub fn validate(expr: Expr) fails { ExprError } {
+    let budget = Budget { nodes: MAX_EXPR_NODES, name_bytes: MAX_EXPR_NAME_BYTES }
+    visit(expr, 1u64, mut budget)?
+}
