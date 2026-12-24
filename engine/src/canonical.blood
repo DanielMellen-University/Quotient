@@ -364,3 +364,52 @@ test "canonical compare refuses empty boxes and oversized exact components befor
     } catch { CanonicalError.NumericLimit => true, _ => false }
     assert too_large
 }
+
+/// Bottom-up stable merge of small indices, not copies of expression
+/// subtrees at every comparison. The caller already validated the tree.
+priv fn sort_terms(xs: Vec<Expr>) -> Vec<Expr> fails { CanonicalError } {
+    let len = xs.len()
+    if len > CANONICAL_TERMS { fail .OperandLimit }
+    let positions: Vec<u64> = Vec.with_capacity(len)
+    for i in 0u64..len { positions.push(i) }
+    let width = 1u64
+    while width < len {
+        let output: Vec<u64> = Vec.with_capacity(len)
+        let start = 0u64
+        while start < len {
+            let center = std.num.min(start + width, len)
+            let end = std.num.min(center + width, len)
+            let left = start
+            let right = center
+            while left < center || right < end {
+                if right == end || (left < center && core_order(xs[positions[left]], xs[positions[right]]) != .Greater) {
+                    output.push(positions[left])
+                    left += 1u64
+                } else {
+                    output.push(positions[right])
+                    right += 1u64
+                }
+            }
+            start = end
+        }
+        positions = move output
+        width *= 2u64
+    }
+    let output: Vec<Expr> = Vec.with_capacity(len)
+    for i in positions { output.push(xs[i].clone()) }
+    output
+}
+
+test "balanced index merging is deterministic with reverse orders and equal keys" {
+    let a: Expr = .Var("a")
+    let z: Expr = .Var("z")
+    let given: Vec<Expr> = [z.clone(), exact(2), a.clone(), exact(-1), a.clone(), z.clone(), exact(2)]
+    let sorted = sort_terms(given)?
+    let other: Vec<Expr> = [exact(2), z.clone(), a.clone(), exact(-1), a.clone(), exact(2), z.clone()]
+    let reversed = sort_terms(other)?
+    assert list_order(sorted, reversed) == .Equal
+    for i in 1u64..sorted.len() {
+        assert core_order(sorted[i - 1u64], sorted[i]) != .Greater
+    }
+    assert sort_terms([])?.is_empty()
+}
