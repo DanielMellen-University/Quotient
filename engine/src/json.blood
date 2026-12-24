@@ -182,3 +182,140 @@ pub fn decode_string(source: str) -> Result<str, RequestError> {
         .Ok(move value)
     } catch { error => .Err(error) }
 }
+
+/// One validated version 1 request envelope.
+pub struct Envelope {
+    pub op: str,
+    pub input: str,
+}
+
+priv fn is_value_start(byte: u8) -> bool {
+    byte == 34 || byte == 123 || byte == 91 || byte == 45 ||
+        (byte >= 48 && byte <= 57) || byte == 116 || byte == 102 || byte == 110
+}
+
+/// Parse the `v` value: a strict JSON number that must be the integer
+/// protocol version. Other integers are UNSUPPORTED_VERSION; a non-integer
+/// number or non-number is INVALID_REQUEST; malformed numbers are
+/// INVALID_JSON.
+priv fn parse_version(mut cursor: Cursor) fails { RequestError } {
+    let byte = peek(cursor)
+    if !(byte == 45 || (byte >= 48 && byte <= 57)) {
+        if is_value_start(byte) {
+            fail request_error("INVALID_REQUEST", "Envelope v must be an integer")
+        }
+        fail syntax_error("Expected a JSON value for envelope v")
+    }
+    let negative = byte == 45
+    if negative { cursor.at += 1u64 }
+    if peek(cursor) < 48 || peek(cursor) > 57 {
+        fail syntax_error("Malformed JSON number for envelope v")
+    }
+    let value: u64 = 0
+    if peek(cursor) == 48 {
+        cursor.at += 1u64
+        if peek(cursor) >= 48 && peek(cursor) <= 57 {
+            fail syntax_error("Leading zero in JSON number for envelope v")
+        }
+    } else {
+        while peek(cursor) >= 48 && peek(cursor) <= 57 {
+            // Saturate far above any real protocol version instead of
+            // overflowing on a hostile digit run.
+            if value < 1000000u64 {
+                value = value * 10u64 + (peek(cursor) - 48).to_u64()
+            }
+            cursor.at += 1u64
+        }
+    }
+    if peek(cursor) == 46 || peek(cursor) == 101 || peek(cursor) == 69 {
+        // Consume a well-formed fraction/exponent so a malformed one is
+        // still reported as INVALID_JSON, then reject the non-integer.
+        if peek(cursor) == 46 {
+            cursor.at += 1u64
+            if peek(cursor) < 48 || peek(cursor) > 57 {
+                fail syntax_error("Malformed JSON fraction for envelope v")
+            }
+            while peek(cursor) >= 48 && peek(cursor) <= 57 { cursor.at += 1u64 }
+        }
+        if peek(cursor) == 101 || peek(cursor) == 69 {
+            cursor.at += 1u64
+            if peek(cursor) == 43 || peek(cursor) == 45 { cursor.at += 1u64 }
+            if peek(cursor) < 48 || peek(cursor) > 57 {
+                fail syntax_error("Malformed JSON exponent for envelope v")
+            }
+            while peek(cursor) >= 48 && peek(cursor) <= 57 { cursor.at += 1u64 }
+        }
+        fail request_error("INVALID_REQUEST", "Envelope v must be an integer")
+    }
+    if negative || value != quotient_engine.api.PROTOCOL_VERSION.to_u64() {
+        fail request_error("UNSUPPORTED_VERSION", "Unsupported protocol version")
+    }
+}
+
+priv fn parse_string_field(mut cursor: Cursor, field: str) -> str fails { RequestError } {
+    if peek(cursor) != 34 {
+        if is_value_start(peek(cursor)) {
+            fail request_error("INVALID_REQUEST", "${field} must be a string")
+        }
+        fail syntax_error("Expected a JSON value")
+    }
+    parse_string(mut cursor)?
+}
+
+/// Parse and validate one version 1 request envelope: a JSON object with
+/// exactly the keys `v`, `op`, and `input`, each once, and nothing after it.
+pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        expect(mut cursor, 123, "Request must be a JSON object")?
+        let seen_version = false
+        let op = ""
+        let input = ""
+        let seen_op = false
+        let seen_input = false
+        skip_ws(mut cursor)
+        if peek(cursor) == 125 {
+            cursor.at += 1u64
+        } else {
+            while true {
+                skip_ws(mut cursor)
+                if peek(cursor) != 34 { fail syntax_error("Expected an envelope key") }
+                let key = parse_string(mut cursor)?
+                skip_ws(mut cursor)
+                expect(mut cursor, 58, "Expected ':' after envelope key")?
+                skip_ws(mut cursor)
+                if key == "v" {
+                    if seen_version { fail request_error("INVALID_REQUEST", "Duplicate envelope key v") }
+                    seen_version = true
+                    parse_version(mut cursor)?
+                } else if key == "op" {
+                    if seen_op { fail request_error("INVALID_REQUEST", "Duplicate envelope key op") }
+                    seen_op = true
+                    op = parse_string_field(mut cursor, "Envelope op")?
+                } else if key == "input" {
+                    if seen_input { fail request_error("INVALID_REQUEST", "Duplicate envelope key input") }
+                    seen_input = true
+                    input = parse_string_field(mut cursor, "Envelope input")?
+                } else {
+                    fail request_error("INVALID_REQUEST", "Unknown envelope key")
+                }
+                skip_ws(mut cursor)
+                if peek(cursor) == 44 {
+                    cursor.at += 1u64
+                } else if peek(cursor) == 125 {
+                    cursor.at += 1u64
+                    break
+                } else {
+                    fail syntax_error("Expected ',' or '}' in request envelope")
+                }
+            }
+        }
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after request envelope") }
+        if !seen_version || !seen_op || !seen_input {
+            fail request_error("INVALID_REQUEST", "Envelope requires v, op, and input")
+        }
+        .Ok(Envelope { op: move op, input: move input })
+    } catch { error => .Err(error) }
+}
