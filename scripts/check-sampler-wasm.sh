@@ -62,6 +62,16 @@ priv fn smoke() -> u32 fails { quotient_engine.sampler.SampleError } {
     bow_options.y_max = 3.0
     let bowed = sample("x^2+10.5", bow_options)?
     if bowed.point_count != 2u64 || bowed.segments.len() != 1u64 { return 13 }
+    let coarse = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    coarse.base_intervals = 16u64
+    coarse.max_evaluations = 33u64
+    let four_poles = sample("tan(x+0.01)+10.5", coarse)?
+    if four_poles.evaluation_count != 33u64 || four_poles.segments.len() != 5u64 { return 14 }
+    let strong_bow = quotient_engine.sampler.Options.new(-2.0, 2.0)
+    strong_bow.base_intervals = 4u64
+    strong_bow.max_evaluations = 9u64
+    let bowl = sample("1000*(x-0.4975)^2", strong_bow)?
+    if bowl.evaluation_count != 9u64 || bowl.point_count != 5u64 || bowl.segments.len() != 1u64 { return 15 }
     let limited = quotient_engine.sampler.Options.new(-1.0, 1.0)
     limited.base_intervals = 24u64
     limited.max_points = 24u64
