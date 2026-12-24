@@ -138,9 +138,29 @@ priv fn joined_height(a: Node, b: Node) -> u64 {
     (if a.height > b.height { a.height } else { b.height }) + 1u64
 }
 
-priv fn combine_sum(move left: Node, move right: Node) -> Node {
+/// Left and right Pratt binding powers. A higher RHS minimum gives left associativity.
+priv fn infix(op: quotient_engine.lexer.TokenKind) -> Option<(u64, u64)> {
+    match op {
+        .Plus | .Minus => .Some((10u64, 11u64)),
+        .Star => .Some((20u64, 21u64)),
+        _ => .None,
+    }
+}
+
+priv fn assemble(op: quotient_engine.lexer.TokenKind, move left: Node, move right: Node, cursor: Cursor, at: u64) -> Node fails { ParseError } {
+    let right = if op == .Minus {
+        let height = right.height + 1u64
+        check_height(height, cursor, at)?
+        Node { expr: .Neg(quotient_engine.ast.boxed(move right.expr)), height: height }
+    } else { move right }
     let height = joined_height(left, right)
-    Node { expr: .Add([move left.expr, move right.expr]), height: height }
+    check_height(height, cursor, at)?
+    let expr: quotient_engine.ast.Expr = if op == .Star {
+        .Mul([move left.expr, move right.expr])
+    } else {
+        .Add([move left.expr, move right.expr])
+    }
+    Node { expr: move expr, height: height }
 }
 
 priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { ParseError } {
@@ -148,21 +168,13 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
         fail cursor_error(cursor, .DepthLimit, "Expression nesting is too deep")
     }
     let left = prefix(mut cursor, depth)?
-    while min_bp <= 10u64 {
-        if peek(cursor) is .Some(op) {
-            if op != .Plus && op != .Minus { break }
+    while peek(cursor) is .Some(op) {
+        if infix(op) is .Some((lbp, rbp)) {
+            if lbp < min_bp { break }
             let at = cursor.at
             cursor.at += 1u64
-            let right = parse_bp(mut cursor, 11u64, depth + 1u64)?
-            if op == .Minus {
-                let height = right.height + 1u64
-                check_height(height, cursor, at)?
-                right = Node {
-                    expr: .Neg(quotient_engine.ast.boxed(move right.expr)), height: height,
-                }
-            }
-            check_height(joined_height(left, right), cursor, at)?
-            left = combine_sum(move left, move right)
+            let right = parse_bp(mut cursor, rbp, depth + 1u64)?
+            left = assemble(op, move left, move right, cursor, at)?
         } else { break }
     }
     move left
