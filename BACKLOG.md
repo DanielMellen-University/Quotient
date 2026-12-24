@@ -20,7 +20,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-014:** [Fallback only if QT-009 is no-go] Flutter 3.50.4 web scaffold and typed dart:js_interop WASM bridge
 - **QT-015:** [Fallback only if QT-009 is no-go] Flutter minimalist design system, Solve/Graph shell, and math input bar
 - **QT-016:** [Fallback only if QT-009 is no-go] Flutter pure-Dart math typesetter v1 and base graph canvas
-- **QT-017:** Fast f64 numeric evaluator with variable bindings, constants, and elementary functions
+- **QT-017:** Fast f64 numeric evaluator with variable bindings, constants, and elementary functions (done, #8)
 - **QT-018:** Adaptive 1D curve sampler with curvature subdivision and asymptote splitting
 - **QT-019:** Batch curve evaluation API (direct Blood slice + WASM flat f64 endpoint)
 - **QT-020:** Parametric curve sampler (x(t), y(t)) with adaptive parameter stepping
