@@ -5,6 +5,7 @@ pub enum SimplifyError {
     Arithmetic(quotient_engine.rational.RationalError),
     Explanation(quotient_engine.steps.StepError),
     RewriteLimit,
+    DivisionByZero,
 }
 
 pub struct Simplified {
@@ -65,11 +66,24 @@ priv fn negative(child: quotient_engine.ast.Expr) -> Option<Rewrite> {
     .None
 }
 
+priv fn divide(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    if right is .Num(denominator) {
+        if denominator.is_zero() { fail .DivisionByZero }
+        if left is .Num(numerator) {
+            let exact = try { numerator.div(denominator)? } catch { error => fail .Arithmetic(error) }
+            return changed(.Num(move exact), .ReduceFraction)
+        }
+        if is_integer(right, 1) { return changed(left.clone(), .Simplify) }
+    }
+    .None
+}
+
 priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     match expr {
         .Add(terms) => add_identity(terms),
         .Mul(factors) => mul_identity(factors),
         .Neg(child) => negative(std.Box.view(child)),
+        .Div(left, right) => divide(std.Box.view(left), std.Box.view(right))?,
         _ => .None,
     }
 }
@@ -215,4 +229,13 @@ test "rewrites in both quotient and power operands keep their parent" {
         let r = simplify(parse_one("(x+0)^(y*1)"))?
         show(r.expression)?.text == "x^y" && r.steps.step_count() == 2u64
     } catch { _ => false }
+}
+
+test "a numeric fraction is exact and a zero denominator is never cancelled" {
+    assert try {
+        let r = simplify(parse_one("6/8"))?
+        show(r.expression)?.text == "3/4" && r.steps.step_count() > 0u64
+    } catch { _ => false }
+    assert try { let _ = simplify(parse_one("0/0"))?; false } catch { error => error is .DivisionByZero }
+    assert try { let _ = simplify(parse_one("x/0"))?; false } catch { error => error is .DivisionByZero }
 }
