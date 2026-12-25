@@ -36,5 +36,10 @@ node --test "$root/engine/tests/harness.test.mjs"
 printf '%s\n' '+ node engine/tests/run-goldens.mjs QUOTIENT_ENGINE.WASM'
 node "$root/engine/tests/run-goldens.mjs" "$out/quotient_engine.wasm"
 
+printf '%s\n' '+ node engine/tests/run-wasm-corpus.mjs QUOTIENT_ENGINE.WASM'
+node "$root/engine/tests/run-wasm-corpus.mjs" "$out/quotient_engine.wasm"
+printf '%s\n' '+ bash engine/tests/check-native-corpus.sh'
+bash "$root/engine/tests/check-native-corpus.sh"
+
 printf '%s\n' '+ bash scripts/check-sampler-wasm.sh --source-tree'
 bash "$root/scripts/check-sampler-wasm.sh" --source-tree
