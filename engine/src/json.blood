@@ -321,3 +321,49 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
         .Ok(Envelope { op: move op, input: move input })
     } catch { error => .Err(error) }
 }
+
+priv fn is_digit(byte: u8) -> bool { byte >= 48 && byte <= 57 }
+
+priv fn digit_run(mut cursor: Cursor, message: str) fails { RequestError } {
+    if !is_digit(peek(cursor)) { fail syntax_error(message) }
+    while is_digit(peek(cursor)) { cursor.at += 1u64 }
+}
+
+/// Read RFC 8259 decimal syntax first, then convert only the bounded token.
+priv fn finite_number(mut cursor: Cursor) -> f64 fails { RequestError } {
+    let start = cursor.at
+    if peek(cursor) == 45 { cursor.at += 1u64 }
+    if peek(cursor) == 48 {
+        cursor.at += 1u64
+        if is_digit(peek(cursor)) { fail syntax_error("Leading zero in JSON number") }
+    } else {
+        digit_run(mut cursor, "Expected a JSON number")?
+    }
+    if peek(cursor) == 46 {
+        cursor.at += 1u64
+        digit_run(mut cursor, "Expected JSON fraction digits")?
+    }
+    if peek(cursor) == 69 || peek(cursor) == 101 {
+        cursor.at += 1u64
+        if peek(cursor) == 43 || peek(cursor) == 45 { cursor.at += 1u64 }
+        digit_run(mut cursor, "Expected JSON exponent digits")?
+    }
+    if cursor.at - start > 64u64 {
+        fail request_error("INVALID_REQUEST", "JSON number exceeds 64 bytes")
+    }
+    let .Some(token) = cursor.src.get_view(start, cursor.at) else { fail syntax_error("Invalid JSON number") }
+    let value = std.num.parse_f64(token) ?? fail request_error("INVALID_REQUEST", "JSON number is out of range")
+    if !value.is_finite() { fail request_error("INVALID_REQUEST", "JSON number must be finite") }
+    value
+}
+
+pub fn decode_finite_number(source: str) -> Result<f64, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        let value = finite_number(mut cursor)?
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing JSON number content") }
+        .Ok(value)
+    } catch { error => .Err(error) }
+}
