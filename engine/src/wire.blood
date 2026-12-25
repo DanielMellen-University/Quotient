@@ -1,13 +1,16 @@
 namespace quotient_engine.wire
 
 /// Render a success envelope around an already-rendered result object.
-/// `steps` is empty in protocol version 1; solver operations fill it in a
-/// later revision.
-pub fn success(result: str) -> str {
+/// Operations without an explanation retain the original empty array.
+pub fn success(result: str) -> str { success_with_steps(result, "[]") }
+
+priv fn success_with_steps(result: str, steps: str) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"v\":1,\"ok\":true,\"result\":")
     out.push_str(result)
-    out.push_str(",\"steps\":[],\"error\":null}")
+    out.push_str(",\"steps\":")
+    out.push_str(steps)
+    out.push_str(",\"error\":null}")
     std.bytes.Bytes.into_str(move out) ?? "{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":\"OUTPUT_LIMIT\",\"message\":\"Response could not be rendered\",\"start\":0,\"end\":0}}"
 }
 
@@ -61,6 +64,8 @@ pub fn handle_request(request: [u8]) -> str {
         format_operation(envelope.input)
     } else if envelope.op == "classify" {
         classify_operation(envelope.input)
+    } else if envelope.op == "record_steps" {
+        record_steps_operation(envelope.input)
     } else if envelope.op == "version" {
         if envelope.input.len() != 0u64 {
             failure(quotient_engine.json.request_error(
@@ -201,4 +206,36 @@ priv fn parse_error_kind_name(kind: quotient_engine.parser.ParseErrorKind) -> st
         .InputLimit => "InputLimit",
         .TokenLimit => "TokenLimit",
     }
+}
+
+priv fn step_input_failure(error: quotient_engine.api.StepInputError) -> quotient_engine.json.RequestError {
+    match error {
+        .Parse(parsed) => parse_failure(parsed),
+        .Statement => quotient_engine.json.request_error("INVALID_STEPS", "Use one unrestricted expression per step endpoint"),
+        .ActionLimit => quotient_engine.json.request_error("STEP_LIMIT", "Step input exceeds the 256 action limit"),
+        .Log(reason) => match reason {
+            .SnapshotLimit => quotient_engine.json.request_error("STEP_LIMIT", "A display form exceeds the 2048 byte limit"),
+            .GroupDepth => quotient_engine.json.request_error("STEP_LIMIT", "Step groups are nested too deeply"),
+            .StepLimit => quotient_engine.json.request_error("STEP_LIMIT", "The explanation has too many steps"),
+            .DisplayLimit => quotient_engine.json.request_error("STEP_LIMIT", "The explanation has too much display text"),
+            .Format => quotient_engine.json.request_error("FORMAT_ERROR", "A step endpoint could not be rendered"),
+            .NoOpenGroup => quotient_engine.json.request_error("INVALID_STEPS", "No step group is open"),
+            .UnclosedGroup => quotient_engine.json.request_error("INVALID_STEPS", "A step group was left open"),
+        },
+    }
+}
+
+priv fn record_steps_operation(input: str) -> str {
+    let actions = match quotient_engine.json.parse_step_program(input) {
+        .Ok(value) => value,
+        .Err(error) => return failure(error),
+    }
+    try {
+        let recorded = quotient_engine.api.record_steps(actions)?
+        let result = std.bytes.Bytes.new()
+        result.push_str("{\"step_count\":")
+        result.push_u64(recorded.step_count)
+        result.push_byte(125)
+        success_with_steps(std.bytes.Bytes.into_str(move result) ?? "{}", recorded.json)
+    } catch { error => failure(step_input_failure(error)) }
 }

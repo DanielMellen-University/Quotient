@@ -321,3 +321,75 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
         .Ok(Envelope { op: move op, input: move input })
     } catch { error => .Err(error) }
 }
+
+/// A step program is a strict JSON array of short string tuples. It lives
+/// inside the v1 envelope's existing string input; old operations are unchanged.
+pub const MAX_STEP_PROGRAM_BYTES: u64 = 24576u64
+
+priv fn step_tuple(mut cursor: Cursor) -> Vec<str> fails { RequestError } {
+    expect(mut cursor, 91, "Each step action must be a JSON array")?
+    skip_ws(mut cursor)
+    let fields: Vec<str> = []
+    if peek(cursor) == 93 {
+        cursor.at += 1u64
+        return fields
+    }
+    while true {
+        if fields.len() == 4u64 { fail request_error("INVALID_STEPS", "A step action has too many fields") }
+        fields.push(parse_string_field(mut cursor, "Step action field")?)
+        skip_ws(mut cursor)
+        if peek(cursor) == 93 {
+            cursor.at += 1u64
+            break
+        }
+        expect(mut cursor, 44, "Expected ',' or ']' in a step action")?
+        skip_ws(mut cursor)
+    }
+    fields
+}
+
+priv fn step_action(fields: Vec<str>) -> quotient_engine.api.StepAction fails { RequestError } {
+    if fields.is_empty() { fail request_error("INVALID_STEPS", "A step action requires an operation") }
+    let op = fields[0]
+    if op == "end" && fields.len() == 2u64 { return .End(fields[1].clone()) }
+    if (op == "begin" && fields.len() == 3u64) || (op == "push" && fields.len() == 4u64) {
+        let rule = quotient_engine.steps.rule_from_key(fields[1]) ?? fail request_error("INVALID_STEPS", "Unknown step rule")
+        if op == "begin" { return .Begin(rule, fields[2].clone()) }
+        return .Push(rule, fields[2].clone(), fields[3].clone())
+    }
+    fail request_error("INVALID_STEPS", "Unknown step action or wrong number of fields")
+}
+
+pub fn parse_step_program(source: str) -> Result<Vec<quotient_engine.api.StepAction>, RequestError> {
+    try {
+        if source.len() > MAX_STEP_PROGRAM_BYTES {
+            fail request_error("STEP_LIMIT", "Step input exceeds the 24576 byte limit")
+        }
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        let actions: Vec<quotient_engine.api.StepAction> = []
+        skip_ws(mut cursor)
+        expect(mut cursor, 91, "Step input must be a JSON array")?
+        skip_ws(mut cursor)
+        if peek(cursor) == 93 {
+            cursor.at += 1u64
+        } else {
+            while true {
+                if actions.len() == quotient_engine.api.MAX_STEP_ACTIONS {
+                    fail request_error("STEP_LIMIT", "Step input exceeds the 256 action limit")
+                }
+                let fields = step_tuple(mut cursor)?
+                actions.push(step_action(fields)?)
+                skip_ws(mut cursor)
+                if peek(cursor) == 93 {
+                    cursor.at += 1u64
+                    break
+                }
+                expect(mut cursor, 44, "Expected ',' or ']' in step input")?
+                skip_ws(mut cursor)
+            }
+        }
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after step input") }
+        .Ok(move actions)
+    } catch { error => .Err(error) }
+}

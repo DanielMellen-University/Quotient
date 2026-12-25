@@ -1,0 +1,460 @@
+namespace quotient_engine.steps
+
+/// Stable rule identifiers shared by the solver and wire presenters.
+@derive(Copy, Eq)
+pub enum Rule { Simplify, CombineLikeTerms, ReduceFraction, Distribute, Factor, Substitute, Balance, Evaluate }
+
+pub fn rule_key(rule: Rule) -> str {
+    match rule {
+        .Simplify => "simplify",
+        .CombineLikeTerms => "combine_like_terms",
+        .ReduceFraction => "reduce_fraction",
+        .Distribute => "distribute",
+        .Factor => "factor",
+        .Substitute => "substitute",
+        .Balance => "balance",
+        .Evaluate => "evaluate",
+    }
+}
+
+test "solver rule identifiers are stable and distinct" {
+    assert rule_key(.Simplify) == "simplify"
+    assert rule_key(.CombineLikeTerms) == "combine_like_terms"
+    assert rule_key(.ReduceFraction) == "reduce_fraction"
+    assert rule_key(.Distribute) == "distribute"
+    assert rule_key(.Factor) == "factor"
+    assert rule_key(.Substitute) == "substitute"
+    assert rule_key(.Balance) == "balance"
+    assert rule_key(.Evaluate) == "evaluate"
+}
+
+/// Short titles and explanations meant to be read alongside the math.
+pub struct Template {
+    pub title: str,
+    pub explanation: str,
+}
+
+pub fn template(rule: Rule) -> Template {
+    match rule {
+        .Simplify => Template { title: "Simplify the expression", explanation: "Rewrite the expression in a simpler form without changing its value." },
+        .CombineLikeTerms => Template { title: "Combine matching terms", explanation: "Add the numbers in front of terms with the same variables and powers." },
+        .ReduceFraction => Template { title: "Reduce the fraction", explanation: "Divide the top and bottom by the same nonzero factor." },
+        .Distribute => Template { title: "Multiply through the parentheses", explanation: "Multiply each term inside the parentheses by the factor outside." },
+        .Factor => Template { title: "Write as a product", explanation: "Rewrite the expression as factors multiplied together." },
+        .Substitute => Template { title: "Substitute a value", explanation: "Replace the variable with its known value or expression." },
+        .Balance => Template { title: "Keep the equation balanced", explanation: "Make the same change to both sides of the equation." },
+        .Evaluate => Template { title: "Calculate the result", explanation: "Carry out the arithmetic to find the value." },
+    }
+}
+
+test "templates supply readable complete sentences without em dashes" {
+    let rules: Vec<Rule> = [.Simplify, .CombineLikeTerms, .ReduceFraction, .Distribute, .Factor, .Substitute, .Balance, .Evaluate]
+    for rule in rules {
+        let words = template(rule)
+        assert words.title.len() > 0u64
+        assert words.explanation.byte(words.explanation.len() - 1u64) == 46
+        assert !words.title.contains("—")
+        assert !words.explanation.contains("—")
+    }
+}
+
+/// One expression in the two forms used by the result presenter.
+pub struct Snapshot {
+    pub text: str,
+    pub latex: str,
+}
+
+pub fn snapshot(text: str, latex: str) -> Snapshot {
+    Snapshot { text: text.clone(), latex: latex.clone() }
+}
+
+/// A displayed transition with any smaller transitions that explain it.
+pub struct Step {
+    pub rule: Rule,
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub before_latex: str,
+    pub after_text: str,
+    pub after_latex: str,
+    pub substeps: Vec<Step>,
+}
+
+priv fn transition(rule: Rule, before: Snapshot, after: Snapshot) -> Step {
+    let words = template(rule)
+    Step {
+        rule: rule,
+        title: move words.title,
+        explanation: move words.explanation,
+        before_text: before.text.clone(),
+        before_latex: before.latex.clone(),
+        after_text: after.text.clone(),
+        after_latex: after.latex.clone(),
+        substeps: [],
+    }
+}
+
+test "a leaf keeps distinct text and latex for both sides" {
+    let leaf = transition(.ReduceFraction, snapshot("2/4", "\\frac{2}{4}"), snapshot("1/2", "\\frac{1}{2}"))
+    assert leaf.rule == .ReduceFraction
+    assert leaf.title == "Reduce the fraction"
+    assert leaf.before_text == "2/4"
+    assert leaf.before_latex == "\\frac{2}{4}"
+    assert leaf.after_text == "1/2"
+    assert leaf.after_latex == "\\frac{1}{2}"
+    assert leaf.substeps.len() == 0u64
+}
+
+@derive(Copy, Eq)
+pub enum StepError { SnapshotLimit, Format, GroupDepth, StepLimit, DisplayLimit, NoOpenGroup, UnclosedGroup }
+
+/// One text or LaTeX representation can occupy at most 2 KiB.
+pub const MAX_SNAPSHOT_FORM_BYTES: u64 = 2048u64
+
+pub fn validate_snapshot(value: Snapshot) fails { StepError } {
+    if value.text.len() > MAX_SNAPSHOT_FORM_BYTES || value.latex.len() > MAX_SNAPSHOT_FORM_BYTES {
+        fail .SnapshotLimit
+    }
+}
+
+pub fn same_snapshot(before: Snapshot, after: Snapshot) -> bool {
+    before.text == after.text && before.latex == after.latex
+}
+
+test "snapshot identity checks both displayed forms and validates byte bounds" {
+    let a = snapshot("x", "x")
+    assert same_snapshot(a, snapshot("x", "x"))
+    assert !same_snapshot(a, snapshot("x", "y"))
+    assert !same_snapshot(a, snapshot("y", "x"))
+    let bytes = std.bytes.Bytes.new()
+    for i in 0u64..2048u64 { bytes.push_byte(120) }
+    let exact = std.bytes.Bytes.into_str(bytes.clone()) ?? ""
+    assert try { validate_snapshot(snapshot(exact, ""))?; true } catch { _ => false }
+    bytes.push_byte(120)
+    let excess = std.bytes.Bytes.into_str(move bytes) ?? ""
+    assert try { validate_snapshot(snapshot("", excess))?; false } catch { error => error == .SnapshotLimit }
+}
+
+/// Render both forms from the same validated AST, preserving rendering failure.
+pub fn snapshot_expr(expr: quotient_engine.ast.Expr) -> Snapshot fails { StepError } {
+    let value = try {
+        Snapshot {
+            text: quotient_engine.ast.to_text(expr)?,
+            latex: quotient_engine.ast.to_latex(expr)?,
+        }
+    } catch { _ => fail .Format }
+    validate_snapshot(value)?
+    value
+}
+
+test "typed expressions produce consistent text and LaTeX snapshots" {
+    let parsed = quotient_engine.parser.parse("x/2")
+    if parsed is .Ok(doc) {
+        let shown = try { snapshot_expr(doc.statements[0].expression)? } catch { _ => snapshot("", "") }
+        assert shown.text == "x / 2"
+        assert shown.latex == "\\frac{x}{2}"
+    } else { assert false }
+}
+
+priv struct Group {
+    rule: Rule,
+    before: Snapshot,
+    parent: Vec<Step>,
+}
+
+pub const MAX_STEPS: u64 = 128u64
+
+pub const MAX_LOG_DISPLAY_BYTES: u64 = 24576u64
+
+pub const MAX_GROUP_DEPTH: u64 = 12u64
+
+/// Ordered explanation recorder. The stored steps cannot be mutated by a caller.
+pub struct StepLog {
+    current: Vec<Step>,
+    groups: Vec<Group>,
+    count: u64,
+    display_bytes: u64,
+}
+
+pub fn StepLog.new() -> StepLog { StepLog { current: [], groups: [], count: 0u64, display_bytes: 0u64 } }
+
+pub fn StepLog.push(mut log: StepLog, rule: Rule, before: Snapshot, after: Snapshot) -> bool fails { StepError } {
+    validate_snapshot(before)?
+    validate_snapshot(after)?
+    if same_snapshot(before, after) { return false }
+    reserve_node(log)?
+    let bytes = snapshot_bytes(before) + snapshot_bytes(after)
+    reserve_display(log, bytes)?
+    log.current.push(transition(rule, before, after))
+    log.display_bytes += bytes
+    log.count += 1u64
+    true
+}
+
+priv fn StepLog.items(log: StepLog) -> Vec<Step> { log.current.clone() }
+
+test "recorder adds leaves in the order they were supplied" {
+    let log = StepLog.new()
+    let count = try {
+        let _ = log.push(.Substitute, snapshot("x + 1", "x+1"), snapshot("1 + 1", "1+1"))?
+        let _ = log.push(.Evaluate, snapshot("1 + 1", "1+1"), snapshot("2", "2"))?
+        log.items().len()
+    } catch { _ => 0u64 }
+    assert count == 2u64
+    let items = log.items()
+    assert items[0].rule == .Substitute
+    assert items[1].after_text == "2"
+}
+
+test "identical transitions do not add redundant entries" {
+    let log = StepLog.new()
+    let a = snapshot("x", "x")
+    assert try { !log.push(.Simplify, a, a)? } catch { _ => false }
+    assert log.items().is_empty()
+    assert try { log.push(.Simplify, a, snapshot("x", "x{}"))? } catch { _ => false }
+    assert log.items().len() == 1u64
+}
+
+/// Begin collecting children for one larger transition.
+pub fn StepLog.begin_group(mut log: StepLog, rule: Rule, before: Snapshot) fails { StepError } {
+    validate_snapshot(before)?
+    if log.groups.len() == MAX_GROUP_DEPTH { fail .GroupDepth }
+    reserve_node(log)?
+    let bytes = snapshot_bytes(before)
+    reserve_display(log, bytes)?
+    let frame = Group { rule: rule, before: before.clone(), parent: std.mem.take(mut log.current) }
+    log.groups.push(move frame)
+    log.display_bytes += bytes
+}
+
+pub fn StepLog.depth(log: StepLog) -> u64 { log.groups.len() }
+
+test "opening a group preserves the parent and enforces its depth bound" {
+    let log = StepLog.new()
+    let x = snapshot("x", "x")
+    assert try { log.push(.Evaluate, x, snapshot("2", "2"))? } catch { _ => false }
+    for i in 0u64..MAX_GROUP_DEPTH {
+        assert try { log.begin_group(.Simplify, x)?; true } catch { _ => false }
+        assert log.depth() == i + 1u64
+        assert log.items().is_empty()
+    }
+    assert try { log.begin_group(.Simplify, x)?; false } catch { error => error == .GroupDepth }
+    assert log.depth() == MAX_GROUP_DEPTH
+}
+
+/// Close the most recent group, keeping its children in their original order.
+pub fn StepLog.end_group(mut log: StepLog, after: Snapshot) -> bool fails { StepError } {
+    validate_snapshot(after)?
+    if log.groups.is_empty() { fail .NoOpenGroup }
+    let before = log.groups[log.groups.len() - 1u64].before
+    let unchanged = same_snapshot(before, after)
+    let before_bytes = snapshot_bytes(before)
+    let after_bytes = snapshot_bytes(after)
+    if !unchanged { reserve_display(log, after_bytes)? }
+    let frame = log.groups.pop() ?? fail .NoOpenGroup
+    let children = std.mem.take(mut log.current)
+    log.current = move frame.parent
+    if unchanged {
+        log.display_bytes -= before_bytes
+        for child in children { log.current.push(child.clone()) }
+        return false
+    }
+    let group = transition(frame.rule, frame.before, after)
+    group.substeps = move children
+    log.current.push(move group)
+    log.display_bytes += after_bytes
+    log.count += 1u64
+    true
+}
+
+test "closing nested groups preserves depth, sibling order, and both endpoints" {
+    let log = StepLog.new()
+    let a = snapshot("a", "a")
+    let b = snapshot("b", "b")
+    let c = snapshot("c", "c")
+    assert try { log.begin_group(.Simplify, a)?; log.begin_group(.Factor, a)?; true } catch { _ => false }
+    assert try { log.push(.Distribute, a, b)? } catch { _ => false }
+    assert try { log.end_group(b)? } catch { _ => false }
+    assert try { log.push(.Evaluate, b, c)? } catch { _ => false }
+    assert try { log.end_group(c)? } catch { _ => false }
+    let items = log.items()
+    assert log.depth() == 0u64
+    assert items.len() == 1u64
+    assert items[0].after_text == "c"
+    assert items[0].substeps.len() == 2u64
+    assert items[0].substeps[0].substeps[0].after_text == "b"
+    assert items[0].substeps[1].rule == .Evaluate
+    assert try { let _ = log.end_group(c)?; false } catch { error => error == .NoOpenGroup }
+}
+
+test "an unchanged group is omitted while meaningful children remain visible" {
+    let log = StepLog.new()
+    let a = snapshot("a", "a")
+    let b = snapshot("b", "b")
+    assert try {
+        log.begin_group(.Simplify, a)?
+        let _ = log.push(.Distribute, a, b)?
+        let _ = log.push(.Factor, b, a)?
+        !log.end_group(a)?
+    } catch { _ => false }
+    let items = log.items()
+    assert items.len() == 2u64
+    assert items[0].rule == .Distribute
+    assert items[1].rule == .Factor
+}
+
+priv fn reserve_node(log: StepLog) fails { StepError } {
+    // Every open group reserves a place so it can always be closed.
+    if log.count + log.groups.len() >= MAX_STEPS { fail .StepLimit }
+}
+
+test "an open group reserves its place and no-op leaves consume none" {
+    let log = StepLog.new()
+    let a = snapshot("a", "a")
+    let b = snapshot("b", "b")
+    assert try { log.begin_group(.Simplify, a)?; true } catch { _ => false }
+    for i in 0u64..(MAX_STEPS - 1u64) {
+        assert try { log.push(.Evaluate, a, b)? } catch { _ => false }
+    }
+    assert try { !log.push(.Simplify, a, a)? } catch { _ => false }
+    assert try { let _ = log.push(.Evaluate, a, b)?; false } catch { error => error == .StepLimit }
+    assert try { log.end_group(b)? } catch { _ => false }
+    assert log.items()[0].substeps.len() == MAX_STEPS - 1u64
+}
+
+priv fn snapshot_bytes(value: Snapshot) -> u64 { value.text.len() + value.latex.len() }
+
+priv fn reserve_display(log: StepLog, bytes: u64) fails { StepError } {
+    // These are raw display bytes. JSON escaping can expand them by at most
+    // six, leaving room below protocol v1's response cap for the step fields.
+    if bytes > MAX_LOG_DISPLAY_BYTES - log.display_bytes { fail .DisplayLimit }
+}
+
+test "display budget refuses a group close without disturbing its contents" {
+    let log = StepLog.new()
+    let bytes = std.bytes.Bytes.new()
+    for i in 0u64..2048u64 { bytes.push_byte(120) }
+    let wide = std.bytes.Bytes.into_str(move bytes) ?? ""
+    let a = snapshot(wide, wide)
+    let b = snapshot("y", "y")
+    assert try { log.begin_group(.Simplify, a)?; true } catch { _ => false }
+    for i in 0u64..4u64 {
+        assert try { log.push(.Evaluate, a, b)? } catch { _ => false }
+    }
+    assert try { log.push(.Evaluate, snapshot(wide, ""), b)? } catch { _ => false }
+    assert try { let _ = log.end_group(snapshot(wide, "different"))?; false } catch { error => error == .DisplayLimit }
+    assert log.depth() == 1u64
+    assert try { !log.end_group(a)? } catch { _ => false }
+    assert log.depth() == 0u64
+    assert log.items().len() == 5u64
+}
+
+/// Return complete top-level steps. A half-open explanation is not publishable.
+pub fn StepLog.finish(log: StepLog) -> Vec<Step> fails { StepError } {
+    if !log.groups.is_empty() { fail .UnclosedGroup }
+    log.items()
+}
+
+test "finish rejects unfinished groups without discarding the recorder" {
+    let log = StepLog.new()
+    let a = snapshot("a", "a")
+    assert try {
+        log.begin_group(.Simplify, a)?
+        true
+    } catch { _ => false }
+    assert try { let _ = log.finish()?; false } catch { error => error == .UnclosedGroup }
+    assert try { !log.end_group(a)? } catch { _ => false }
+    assert try { log.finish()?.is_empty() } catch { _ => false }
+}
+
+priv fn write_fields(mut out: std.bytes.Bytes, entry: Step) {
+    out.push_str("{\"rule\":")
+    quotient_engine.json.write_string(mut out, rule_key(entry.rule))
+    out.push_str(",\"title\":")
+    quotient_engine.json.write_string(mut out, entry.title)
+    out.push_str(",\"explanation\":")
+    quotient_engine.json.write_string(mut out, entry.explanation)
+    out.push_str(",\"before_text\":")
+    quotient_engine.json.write_string(mut out, entry.before_text)
+    out.push_str(",\"before_latex\":")
+    quotient_engine.json.write_string(mut out, entry.before_latex)
+    out.push_str(",\"after_text\":")
+    quotient_engine.json.write_string(mut out, entry.after_text)
+    out.push_str(",\"after_latex\":")
+    quotient_engine.json.write_string(mut out, entry.after_latex)
+}
+
+test "the wire fields escape display text and LaTeX while preserving Unicode" {
+    let data = transition(.Evaluate, snapshot("x\"\nπ", "\\pi"), snapshot("1", "1"))
+    let out = std.bytes.Bytes.new()
+    write_fields(mut out, data)
+    let encoded = std.bytes.Bytes.into_str(move out) ?? ""
+    assert encoded.contains("\"before_text\":\"x\\\"\\nπ\"")
+    assert encoded.contains("\"before_latex\":\"\\\\pi\"")
+    assert encoded.contains("\"rule\":\"evaluate\"")
+}
+
+priv fn write_list(mut out: std.bytes.Bytes, entries: Vec<Step>) {
+    out.push_byte(91)
+    for at in 0u64..entries.len() {
+        if at != 0u64 { out.push_byte(44) }
+        let entry = entries[at]
+        write_fields(mut out, entry)
+        out.push_str(",\"substeps\":")
+        write_list(mut out, entry.substeps)
+        out.push_byte(125)
+    }
+    out.push_byte(93)
+}
+
+/// Serialize the completed log as the protocol's steps array.
+pub fn StepLog.to_json(log: StepLog) -> str fails { StepError } {
+    if !log.groups.is_empty() { fail .UnclosedGroup }
+    let out = std.bytes.Bytes.new()
+    write_list(mut out, log.current)
+    std.bytes.Bytes.into_str(move out) ?? fail .Format
+}
+
+test "nested serialization includes ordered substeps and explicit empty leaves" {
+    let log = StepLog.new()
+    let x = snapshot("x+0", "x+0")
+    let y = snapshot("x", "x")
+    assert try { log.to_json()? == "[]" } catch { _ => false }
+    assert try { log.begin_group(.Simplify, x)?; true } catch { _ => false }
+    assert try { let _ = log.to_json()?; false } catch { error => error == .UnclosedGroup }
+    assert try {
+        let _ = log.push(.CombineLikeTerms, x, y)?
+        let _ = log.end_group(y)?
+        let encoded = log.to_json()?
+        encoded.contains("\"substeps\":[{\"rule\":\"combine_like_terms\"") &&
+            encoded.contains("\"after_latex\":\"x\",\"substeps\":[]}]}]")
+    } catch { _ => false }
+}
+
+/// Decode only supported stable rule names. Caller-provided prose is not a rule.
+pub fn rule_from_key(key: str) -> Option<Rule> {
+    match key {
+        "simplify" => .Some(.Simplify),
+        "combine_like_terms" => .Some(.CombineLikeTerms),
+        "reduce_fraction" => .Some(.ReduceFraction),
+        "distribute" => .Some(.Distribute),
+        "factor" => .Some(.Factor),
+        "substitute" => .Some(.Substitute),
+        "balance" => .Some(.Balance),
+        "evaluate" => .Some(.Evaluate),
+        _ => .None,
+    }
+}
+
+test "rule keys round trip and arbitrary titles are not accepted as rules" {
+    let rules: Vec<Rule> = [.Simplify, .CombineLikeTerms, .ReduceFraction, .Distribute, .Factor, .Substitute, .Balance, .Evaluate]
+    for rule in rules {
+        let decoded = rule_from_key(rule_key(rule))
+        if decoded is .Some(candidate) { assert candidate == rule } else { assert false }
+    }
+    assert rule_from_key("Multiply the values").is_none()
+    assert rule_from_key("Simplify").is_none()
+}
+
+/// Total number of retained steps including all nested child steps.
+pub fn StepLog.step_count(log: StepLog) -> u64 { log.count }

@@ -35,7 +35,7 @@ A request is one JSON object with exactly three keys, each appearing once:
 ```
 
 - `v` is the integer protocol version. Only `1` is supported.
-- `op` is one of `version`, `parse`, `format`, or `classify`.
+- `op` is one of `version`, `parse`, `format`, `classify`, or `record_steps`.
 - `input` is a string. It must be empty for `version`. For `parse`,
   `format`, and `classify` it is math source text, subject to the parser limits
   (8192 bytes, 1024 tokens, bounded depth).
@@ -51,8 +51,8 @@ Every response is one JSON object with the same shape:
 { "v": 1, "ok": true, "result": { }, "steps": [], "error": null }
 ```
 
-`steps` is always an empty array in version 1; solver operations will fill it
-in a later protocol revision. On failure `ok` is `false`, `result` is `null`,
+`steps` is empty for operations without a recorded explanation. On failure
+`steps` is empty, `ok` is `false`, `result` is `null`,
 and `error` is an object:
 
 ```json
@@ -81,6 +81,8 @@ kind for `PARSE_ERROR` (for example `UnexpectedToken` or
 | `CLASSIFY_ERROR` | A graph row is not scalar, or classification exceeds structural limits. |
 | `FORMAT_ERROR` | A parsed expression could not be rendered within limits. |
 | `MULTIPLE_STATEMENTS` | `format` received more than one statement. |
+| `INVALID_STEPS` | An unsupported rule or action, invalid group order, or non-single-statement step endpoint. |
+| `STEP_LIMIT` | Step input or recorded display data exceeds its bounds. |
 | `OUTPUT_LIMIT` | The response would exceed 262,144 bytes. |
 
 Malformed JSON and math syntax errors return an error envelope. They never
@@ -191,3 +193,52 @@ exercises the allocation, call, and free cycle end to end. CI runs it through
 
 The [engine test harness](../engine/tests/README.md) describes how to add
 versioned goldens and run the shared native and WASM parser corpus locally.
+
+## Recorded solver explanations
+
+Typed solvers can create `quotient_engine.steps.StepLog.new()`, append a
+transition with `push`, and use paired `begin_group` and `end_group` calls
+for nested explanations. `snapshot_expr` renders both plain text and LaTeX
+from a checked AST. A solver that already has both renderings may use
+`snapshot` instead. `finish` returns typed `Step` records, and `to_json`
+returns the same shape as the protocol's `steps` array. Both reject
+unfinished groups. Each leaf or group uses a fixed, plain-English template
+selected by its rule. Identical display pairs are omitted; if an unchanged
+group has meaningful changes inside, those children remain in order.
+
+`quotient_engine.api.record_steps` accepts typed `StepAction` values with
+math-source endpoints and builds the same log. Its wire operation,
+`record_steps`, takes a JSON **string** containing an array of action
+tuples. Use `JSON.stringify(actions)` for `input`; the version 1 envelope
+itself still has exactly three keys. The action forms are:
+
+- `["push", rule, before, after]`: record one change.
+- `["begin", rule, before]`: open a group.
+- `["end", after]`: close the most recent group.
+
+For example:
+
+```js
+const actions = [
+  ["begin", "simplify", "1+1"],
+  ["push", "evaluate", "1+1", "2"],
+  ["end", "2"],
+];
+const request = { v: 1, op: "record_steps", input: JSON.stringify(actions) };
+```
+
+The response has `result: { step_count: 2 }` and a `steps` array with
+the `simplify` parent and its `evaluate` child. Each item has
+`rule`, `title`, `explanation`, `before_text`, `before_latex`,
+`after_text`, `after_latex`, and `substeps`. A leaf has a
+`substeps: []` array. This API records the supplied transformations; it
+does not solve them or certify their algebraic correctness. Invalid math
+uses `PARSE_ERROR`, with byte offsets relative to the offending endpoint.
+A failed program never returns a partial explanation.
+
+Supported rule IDs: `simplify`, `combine_like_terms`, `reduce_fraction`,
+`distribute`, `factor`, `substitute`, `balance`, and `evaluate`. A log
+allows up to 256 actions, 128 retained steps including groups, and 12
+open groups; each display form can be at most 2,048 bytes, the combined
+raw display data at most 24,576 bytes, and the inner step input at most
+24,576 bytes. The outer protocol request and response bounds also apply.

@@ -1,0 +1,51 @@
+namespace quotient_engine.step_wire_tests
+
+test "step tuples parse decoded Unicode math and stable rule keys" {
+    let action = quotient_engine.json.parse_step_program(" [[\"push\",\"evaluate\",\"\\u03c0+0\",\"π\"]] \n")
+    if action is .Ok(values) {
+        assert values.len() == 1u64
+        if values[0] is .Push(rule, before, after) {
+            assert rule == .Evaluate
+            assert before == "π+0"
+            assert after == "π"
+        } else { assert false }
+    } else { assert false }
+}
+
+test "step tuple decoder rejects invalid arities, rules, types, and trailing content" {
+    let invalid: Vec<str> = [
+        "[[]]", "[[\"end\",\"x\",\"y\"]]", "[[\"begin\",\"invent\",\"x\"]]",
+        "[[\"push\",\"evaluate\",\"x\",\"2\",\"extra\"]]", "[[\"end\",3]]",
+        "[] []", "[[\"end\",\"x\"],]", "[[\"end\",\"x\",]]",
+    ]
+    for input in invalid {
+        if quotient_engine.json.parse_step_program(input) is .Err(error) {
+            assert error.code == "INVALID_STEPS" || error.code == "INVALID_REQUEST" || error.code == "INVALID_JSON"
+        } else { assert false }
+    }
+}
+
+priv fn step_response(program: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"v\":1,\"op\":\"record_steps\",\"input\":")
+    quotient_engine.json.write_string(mut bytes, program)
+    bytes.push_byte(125)
+    quotient_engine.wire.handle_request(std.bytes.Bytes.into_str(move bytes) ?? "")
+}
+
+test "wire recorder places nested explanation in the standard steps array" {
+    let response = step_response("[[\"begin\",\"simplify\",\"x+0\"],[\"push\",\"evaluate\",\"x+0\",\"x\"],[\"end\",\"x\"]]")
+    assert response.contains("\"result\":{\"step_count\":2}")
+    assert response.contains("\"steps\":[{\"rule\":\"simplify\"")
+    assert response.contains("\"substeps\":[{\"rule\":\"evaluate\"")
+    assert response.contains("\"error\":null")
+}
+
+test "wire rejects bad math and leaves the public steps array empty" {
+    let partial = step_response("[[\"push\",\"evaluate\",\"1+1\",\"2\"],[\"push\",\"evaluate\",\"x+\",\"0\"]]")
+    assert partial.contains("\"ok\":false,\"result\":null,\"steps\":[]")
+    assert partial.contains("\"code\":\"PARSE_ERROR\"")
+    assert partial.contains("\"start\":2,\"end\":2")
+    let multi = step_response("[[\"push\",\"evaluate\",\"x,y\",\"x\"]]")
+    assert multi.contains("\"code\":\"INVALID_STEPS\"")
+}
