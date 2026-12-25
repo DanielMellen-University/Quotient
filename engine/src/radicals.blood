@@ -356,3 +356,65 @@ test "like roots combine exactly and unlike roots remain separate" {
     let .Some(cancelled) = combine_like([root.clone(), .Neg(quotient_engine.ast.boxed(root.clone()))])? else { assert false; return }
     assert quotient_engine.ast.to_text(cancelled)? == "0"
 }
+
+priv fn integer_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0u64 {
+        let next = x % y
+        x = y
+        y = next
+    }
+    x
+}
+
+priv fn multiply_terms(a: Term, b: Term) -> Option<Term> fails { RadicalError } {
+    if a.degree != b.degree { return .None }
+    let common = if a.degree == 2u64 { integer_gcd(a.radicand, b.radicand) } else { 1u64 }
+    // For already reduced square roots, take common factors out before
+    // multiplying. This keeps equal large square-free radicands tractable.
+    let left = a.radicand / common
+    let right = b.radicand / common
+    if left > MAX_RADICAND / right { return .None }
+    let parts = extract((left * right).to_i64(), a.degree)?
+    let outside = quotient_engine.rational.Rational.from_i64(common.to_i64() * parts.outside)
+    let value = rational_mul(rational_mul(a.coefficient, b.coefficient)?, outside)?
+    .Some(Term { coefficient: move value, radicand: parts.inside, degree: a.degree })
+}
+
+priv fn product(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(1i64) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Mul(move terms)
+}
+
+pub fn multiply_roots(factors: Vec<quotient_engine.ast.Expr>) -> Option<quotient_engine.ast.Expr> fails { RadicalError } {
+    let roots: Vec<Option<Term>> = []
+    for factor in factors { roots.push(read_term(factor)?) }
+    for i in 0u64..roots.len() {
+        if roots[i] is .Some(left) {
+            for j in i + 1u64..roots.len() {
+                if roots[j] is .Some(right) {
+                    if multiply_terms(left, right)? is .Some(term) {
+                        let combined: Vec<quotient_engine.ast.Expr> = []
+                        for k in 0u64..factors.len() {
+                            if k == i { combined.push(term_expression(term)?) }
+                            else if k != j { combined.push(factors[k].clone()) }
+                        }
+                        return .Some(product(move combined))
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+test "products simplify only matching exact real roots within their work bound" {
+    let .Some(result) = multiply_roots([build_root(2u64, 2u64), build_root(6u64, 2u64)])? else { assert false; return }
+    assert quotient_engine.ast.to_text(result)? == "2 * sqrt(3)"
+    let .Some(equal) = multiply_roots([build_root(999_983u64, 2u64), build_root(999_983u64, 2u64)])? else { assert false; return }
+    assert quotient_engine.ast.to_text(equal)? == "999983"
+    assert multiply_roots([build_root(999_983u64, 2u64), build_root(999_979u64, 2u64)])?.is_none()
+    assert multiply_roots([build_root(2u64, 2u64), build_root(6u64, 3u64)])?.is_none()
+}
