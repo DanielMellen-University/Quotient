@@ -37,3 +37,59 @@ test "step snapshot uses math parsing rather than trusting display text" {
     assert try { let _ = step_snapshot("x, y")?; false } catch { error => error is .Statement }
     assert try { let _ = step_snapshot("x+")?; false } catch { error => error is .Parse(_) }
 }
+
+pub struct RecordedSteps {
+    pub step_count: u64,
+    pub json: str,
+}
+
+priv fn apply_step(mut log: quotient_engine.steps.StepLog, action: StepAction) fails { StepInputError } {
+    match action {
+        .Push(rule, source, target) => {
+            let before = step_snapshot(source)?
+            let after = step_snapshot(target)?
+            let _ = try { log.push(rule, before, after)? } catch { error => fail .Log(error) }
+        },
+        .Begin(rule, source) => {
+            let before = step_snapshot(source)?
+            try { log.begin_group(rule, before)? } catch { error => fail .Log(error) }
+        },
+        .End(target) => {
+            let after = step_snapshot(target)?
+            let _ = try { log.end_group(after)? } catch { error => fail .Log(error) }
+        },
+    }
+}
+
+/// Build a complete explanation using the same recorder as native solvers.
+pub fn record_steps(actions: Vec<StepAction>) -> RecordedSteps fails { StepInputError } {
+    if actions.len() > MAX_STEP_ACTIONS { fail .ActionLimit }
+    let log = quotient_engine.steps.StepLog.new()
+    for action in actions { apply_step(mut log, action)? }
+    let json = try { log.to_json()? } catch { error => fail .Log(error) }
+    RecordedSteps { step_count: log.step_count(), json: move json }
+}
+
+test "the typed API builds nested explanations and omits formatted no-ops" {
+    let actions: Vec<StepAction> = [
+        .Begin(.Simplify, "x+1+1"),
+        .Begin(.CombineLikeTerms, "1+1"),
+        .Push(.Simplify, "x", " x "),
+        .Push(.Evaluate, "1+1", "2"),
+        .End("2"),
+        .End("x+2"),
+    ]
+    assert try {
+        let result = record_steps(actions)?
+        result.step_count == 3u64 &&
+            result.json.contains("\"substeps\":[{\"rule\":\"combine_like_terms\"") &&
+            result.json.contains("\"substeps\":[{\"rule\":\"evaluate\"")
+    } catch { _ => false }
+}
+
+test "the typed API refuses an unclosed explanation rather than returning partial steps" {
+    let actions: Vec<StepAction> = [.Begin(.Simplify, "x+0")]
+    assert try { let _ = record_steps(actions)?; false } catch {
+        error => if error is .Log(reason) { reason == .UnclosedGroup } else { false },
+    }
+}
