@@ -97,6 +97,7 @@ priv struct Cursor {
     tokens: Vec<quotient_engine.lexer.Token>,
     at: u64,
     source_end: u64,
+    expansion_juxtaposition: bool,
 }
 
 priv struct Node {
@@ -193,10 +194,47 @@ priv fn call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseEr
     Node { expr: .Call(cursor.tokens[token].text.clone(), move args), height: height }
 }
 
+// In the explicit Expand operation, conventional coefficient-variable-group
+// spelling such as 3x(x+1) means multiplication. The normal parser and
+// other named calls keep their existing grammar and original byte offsets.
+priv fn algebra_group(cursor: Cursor, token: u64) -> bool {
+    if !cursor.expansion_juxtaposition || token == 0u64 { return false }
+    let name = cursor.tokens[token].text
+    if name != "x" && name != "y" && name != "z" { return false }
+    let before = cursor.tokens[token - 1u64]
+    if before.kind != .Num || before.end != cursor.tokens[token].start { return false }
+    let matching = false
+    let additive = false
+    let depth = 1u64
+    let i = cursor.at + 1u64
+    while i < cursor.tokens.len() {
+        let next = cursor.tokens[i]
+        if depth == 1u64 {
+            if next.kind == .Comma { return false }
+            if i > cursor.at + 1u64 && (next.kind == .Plus || next.kind == .Minus) {
+                let prior = cursor.tokens[i - 1u64].kind
+                if prior == .Num || prior == .Ident || prior == .RParen || prior == .Bang { additive = true }
+            }
+            if next.kind == .Ident && next.text == name {
+                let followed_by_call = i + 1u64 < cursor.tokens.len() &&
+                    cursor.tokens[i + 1u64].kind == .LParen && cursor.tokens[i + 1u64].start == next.end
+                if !followed_by_call { matching = true }
+            }
+        }
+        if next.kind == .LParen { depth += 1u64 }
+        if next.kind == .RParen {
+            depth -= 1u64
+            if depth == 0u64 { return matching && additive }
+        }
+        i += 1u64
+    }
+    false
+}
+
 priv fn name_or_call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseError } {
     let name = symbol(cursor.tokens[token].text)
     if name is .Var(_) && peek(cursor) is .Some(.LParen) &&
-        cursor.tokens[token].end == cursor.tokens[cursor.at].start {
+        cursor.tokens[token].end == cursor.tokens[cursor.at].start && !algebra_group(cursor, token) {
         return call(mut cursor, token, depth)?
     }
     leaf(move name)
@@ -425,13 +463,16 @@ priv fn domain(mut cursor: Cursor) -> Vec<quotient_engine.ast.Expr> fails { Pars
 
 priv fn statement(mut cursor: Cursor) -> Statement fails { ParseError } {
     let expression = parse_bp(mut cursor, 0u64, 1u64)?
+    let expansion_mode = cursor.expansion_juxtaposition
+    cursor.expansion_juxtaposition = false
     let restrictions: Vec<quotient_engine.ast.Expr> =
         if peek(cursor) is .Some(.LBrace) { domain(mut cursor)? } else { [] }
+    cursor.expansion_juxtaposition = expansion_mode
     Statement { expression: move expression.expr, restrictions: move restrictions }
 }
 
-priv fn parse_tokens(move tokens: Vec<quotient_engine.lexer.Token>, source_end: u64) -> Parsed fails { ParseError } {
-    let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source_end }
+priv fn parse_tokens(move tokens: Vec<quotient_engine.lexer.Token>, source_end: u64, expansion_juxtaposition: bool) -> Parsed fails { ParseError } {
+    let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source_end, expansion_juxtaposition: expansion_juxtaposition }
     let entries: Vec<Statement> = []
     entries.push(statement(mut cursor)?)
     while peek(cursor) is .Some(.Comma) {
@@ -472,8 +513,31 @@ priv fn bounded_tokens(source: str) -> Vec<quotient_engine.lexer.Token> fails { 
 pub fn parse(source: str) -> Result<Parsed, ParseError> {
     try {
         let tokens = bounded_tokens(source)?
-        .Ok(parse_tokens(move tokens, source.len())?)
+        .Ok(parse_tokens(move tokens, source.len(), false)?)
     } catch { error => .Err(move error) }
+}
+
+/// Parse literal algebra for typed expansion with scoped coefficient juxtaposition.
+pub fn parse_expansion(source: str) -> Result<Parsed, ParseError> {
+    try {
+        let tokens = bounded_tokens(source)?
+        .Ok(parse_tokens(move tokens, source.len(), true)?)
+    } catch { error => .Err(move error) }
+}
+
+test "expansion-only coefficient juxtaposition leaves normal parse and opaque names intact" {
+    let .Ok(legacy) = parse("3x(x^2-4x+5)") else { assert false; return }
+    let .Ok(algebra) = parse_expansion("3x(x^2-4x+5)") else { assert false; return }
+    let .Mul(legacy_factors) = legacy.statements[0u64].expression else { assert false; return }
+    assert legacy_factors[1u64] is .Call(_, _)
+    let .Mul(algebra_factors) = algebra.statements[0u64].expression else { assert false; return }
+    assert algebra_factors[1u64] is .Add(_)
+    for source in ["2f(x+1)", "2x(t+1)", "2x(x,1)", "2x(-x)", "2*sin(x+1)"] {
+        let .Ok(normal) = parse(source) else { assert false; return }
+        let .Ok(scoped) = parse_expansion(source) else { assert false; return }
+        assert quotient_engine.ast.expr_eq(normal.statements[0u64].expression, scoped.statements[0u64].expression)?
+    }
+    assert parse_expansion("3x(x+☃)") is .Err(error) && error.start == 5u64 && error.end == 8u64
 }
 
 pub struct CoordinatePair {
@@ -521,7 +585,7 @@ priv fn coordinate_pair(mut cursor: Cursor) -> CoordinatePair fails { ParseError
 pub fn parse_graph(source: str) -> Result<GraphInput, ParseError> {
     try {
         let tokens = bounded_tokens(source)?
-        let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source.len() }
+        let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source.len(), expansion_juxtaposition: false }
         let item: GraphInput = if has_coordinate_comma(cursor) {
             .Pair(coordinate_pair(mut cursor)?)
         } else { .Single(statement(mut cursor)?) }
