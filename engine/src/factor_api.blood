@@ -1,0 +1,70 @@
+namespace quotient_engine.api
+
+pub enum FactorInputError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    Variable,
+    Factoring(quotient_engine.factoring.FactorError),
+}
+
+pub struct FactoredInput {
+    pub result: quotient_engine.factoring.Factored,
+    /// The caller still applies these original restrictions to the answer.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+/// Factor one exact univariate polynomial without evaluating user-supplied names.
+pub fn factor_source(source: str) -> FactoredInput fails { FactorInputError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => move document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let names = try { quotient_engine.ast.free_vars(entry.expression)? } catch { _ => fail .Variable }
+    if names.len() > 1u64 { fail .Variable }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    let result = try { quotient_engine.factoring.factor(entry.expression, variable)? } catch { e => fail .Factoring(e) }
+    FactoredInput { result: move result, original_restrictions: entry.restrictions.clone() }
+}
+
+test "typed factoring infers a single variable and retains original restrictions" {
+    let answer = factor_source("4t^2-25{t<4}")?
+    assert quotient_engine.ast.to_text(answer.result.expression)? == "(2 * t + -5) * (2 * t + 5)"
+    assert answer.original_restrictions.len() == 1u64
+    assert quotient_engine.ast.to_text(answer.original_restrictions[0u64])? == "t < 4"
+}
+
+test "typed factoring distinguishes malformed multivariable and non-polynomial inputs" {
+    assert try { let _ = factor_source("x+☃")?; false } catch { e => e is .Parse(_) }
+    assert try { let _ = factor_source("x,y")?; false } catch { e => e is .Statement }
+    assert try { let _ = factor_source("x*y+x")?; false } catch { e => e is .Variable }
+    for source in ["x/x", "x^0", "0^0", "0*f(x)", "x/(2-2)", "x^(-1)", "x^(1/2)"] {
+        assert try { let _ = factor_source(source)?; false } catch {
+            e => if e is .Factoring(reason) { reason is .Domain } else { false },
+        }
+    }
+    for source in ["0", "-5", "3x^2"] {
+        let actual = factor_source(source)?
+        assert actual.result.steps.step_count() == 0u64
+        assert actual.result.note.is_none()
+    }
+}
+
+test "factoring a signed rational polynomial keeps a continuous common-factor and quadratic trace" {
+    let source = "-1/2*x^2-5/4*x+3/4{x>0}"
+    let input = factor_source(source)?
+    let parsed = match quotient_engine.parser.parse(source) { .Ok(doc) => move doc, .Err(_) => { assert false; return } }
+    let original = parsed.statements[0u64].expression
+    let result = input.result
+    let expanded = quotient_engine.expansion.expand(result.expression)?
+    assert quotient_engine.polynomial.poly_from_ast(expanded.expression, "x")? == quotient_engine.polynomial.poly_from_ast(original, "x")?
+    let steps = result.steps.finish()?
+    assert steps.len() == 2u64
+    assert steps[0u64].rule == .FactorGcf && steps[1u64].rule == .FactorRationalQuadratic
+    assert steps[0u64].before_text == quotient_engine.ast.to_text(original)?
+    assert steps[0u64].after_text == steps[1u64].before_text
+    assert steps[0u64].after_latex == steps[1u64].before_latex
+    assert steps[1u64].after_text == quotient_engine.ast.to_text(result.expression)?
+    assert input.original_restrictions.len() == 1u64 && result.note.is_none()
+}

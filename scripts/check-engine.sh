@@ -78,6 +78,23 @@ for suite in expansion:13 expand_api:5 parser:1; do
   printf 'Expansion native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
 
+# Require all direct factoring and typed API tests to run, not a filtered suite.
+for suite in factoring:12 factor_api:3; do
+  file="src/${suite%:*}.blood"
+  minimum=${suite#*:}
+  log="$out/test-${suite%:*}.log"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  test "${#names[@]}" -ge "$minimum"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+  done
+  printf 'Factoring native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
+
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood'
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood
 # Pin minimum focused coverage, and require every declared test to execute.
@@ -120,6 +137,9 @@ bash "$root/scripts/check-radicals-wasm.sh"
 printf '%s\n' '+ bash scripts/check-expansion-wasm.sh'
 
 bash "$root/scripts/check-expansion-wasm.sh"
+
+printf '%s\n' '+ bash scripts/check-factoring-wasm.sh'
+bash "$root/scripts/check-factoring-wasm.sh"
 
 # QT-009: build the ui.web prototype and Linux desktop entry in CI.
 bash "$root/scripts/check-ui.sh" "$out/ui"

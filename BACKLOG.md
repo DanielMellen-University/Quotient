@@ -48,7 +48,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-042:** Exact radical simplification and denominator rationalization with steps (done, #17)
 - **QT-043:** Expression expansion engine (distributive law and binomial expansion) with steps (done, #18)
 - **QT-044:** Univariate polynomial algebra (arithmetic, Euclidean division, and polynomial GCD) (done, #11)
-- **QT-045:** Factoring engine I: GCF, difference of squares, and quadratics over Q with steps
+- **QT-045:** Factoring engine I: GCF, difference of squares, and quadratics over Q with steps (done, #19)
 - **QT-046:** Factoring engine II: grouping, sum/diff of cubes, and Rational Root Theorem
 - **QT-047:** Rational expression simplification, common denominators, and partial fractions prep
 - **QT-048:** Linear equation solver with exact rational steps, identities, and contradictions
