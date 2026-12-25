@@ -134,6 +134,33 @@ priv fn flatten_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrit
     if nested { changed(product(move flat), .Simplify) } else { .None }
 }
 
+priv fn total_real(tree: quotient_engine.ast.Expr) -> bool {
+    match tree {
+        .Num(_) | .Var(_) | .Const(.Pi) | .Const(.E) => true,
+        .Add(items) | .Mul(items) => {
+            for item in items { if !total_real(item) { return false } }
+            true
+        },
+        .Neg(x) => total_real(std.Box.view(x)),
+        .Pow(base, exponent) => {
+            if exponent_of(std.Box.view(exponent)) is .Some(n) {
+                n > 0i64 && total_real(std.Box.view(base))
+            } else { false }
+        },
+        // A call, quotient, or nonpositive/nonintegral power can have holes.
+        _ => false,
+    }
+}
+
+priv fn absorb_zero(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    let has_zero = false
+    for factor in factors {
+        if !total_real(factor) { return .None }
+        if is_integer(factor, 0) { has_zero = true }
+    }
+    if has_zero { changed(integer(0), .Simplify) } else { .None }
+}
+
 priv fn fold_exact_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
     let value = quotient_engine.rational.Rational.one()
     let seen = 0u64
@@ -359,6 +386,8 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
         .Mul(factors) => {
             let identity = mul_identity(factors)
             if identity.is_some() { return move identity }
+            let zero = absorb_zero(factors)
+            if zero.is_some() { return move zero }
             let flattened = flatten_product(factors)
             if flattened.is_some() { return move flattened }
             let exact = fold_exact_product(factors)?
@@ -677,4 +706,17 @@ test "signed like terms and separated constants combine with named explanatory s
         let r = simplify(parse_one("2x+3+5x-1"))?
         show(r.expression)?.text == "7 * x + 2" && r.steps.step_count() > 0u64
     } catch { _ => false }
+}
+
+test "zero absorbs everywhere-defined factors but never an unproven pole or call" {
+    assert try {
+        let r = simplify(parse_one("0*(x+1)^2"))?
+        is_integer(r.expression, 0)
+    } catch { _ => false }
+    for source in ["0*(1/x)", "0*ln(x)", "0*x^(-2)", "0*x^(1/2)"] {
+        assert try {
+            let r = simplify(parse_one(source))?
+            r.expression is .Mul(_) && !is_integer(r.expression, 0)
+        } catch { _ => false }
+    }
 }
