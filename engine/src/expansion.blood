@@ -3,6 +3,7 @@ namespace quotient_engine.expansion
 pub enum ExpandError {
     Shape(quotient_engine.ast.ExprError),
     Explanation(quotient_engine.steps.StepError),
+    Simplification(quotient_engine.simplifier.SimplifyError),
     RewriteLimit,
     ExponentLimit,
     WorkLimit,
@@ -128,6 +129,8 @@ priv fn record(mut steps: quotient_engine.steps.StepLog, rule: quotient_engine.s
 pub struct Expanded {
     pub expression: quotient_engine.ast.Expr,
     pub steps: quotient_engine.steps.StepLog,
+    /// Conditions introduced when exact simplification removes a domain hole.
+    pub required_nonzero: Vec<quotient_engine.ast.Expr>,
 }
 
 pub const MAX_DISTRIBUTIONS: u64 = 32u64
@@ -187,7 +190,7 @@ priv fn distribute_nested(tree: quotient_engine.ast.Expr) -> Option<quotient_eng
 }
 
 /// Expand a product into summands and record whole-expression transitions.
-pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
+priv fn expand_raw(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
     checked(tree)?
     check_sum_budget(tree)?
     let steps = quotient_engine.steps.StepLog.new()
@@ -197,7 +200,7 @@ pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } 
             .Some(PowerRewrite { next: move distributed, rule: .Distribute })
         } else { rewrite_power(current)? }
         let .Some(found) = transition else {
-            return Expanded { expression: move current, steps: move steps }
+            return Expanded { expression: move current, steps: move steps, required_nonzero: [] }
         }
         if count == MAX_DISTRIBUTIONS { fail .RewriteLimit }
         checked(found.next)?
@@ -210,7 +213,7 @@ pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } 
 
 test "two additive factors produce each cross product and a continuous trace" {
     let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*(c+d)") else { assert false; return }
-    let result = expand(parsed.statements[0u64].expression)?
+    let result = expand_raw(parsed.statements[0u64].expression)?
     let steps = result.steps.finish()?
     assert steps.len() == 3u64
     assert steps[0u64].before_text == "(a + b) * (c + d)"
@@ -222,14 +225,14 @@ test "two additive factors produce each cross product and a continuous trace" {
 
 test "left-associated factors can expose an inner distributive rewrite" {
     let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*c*d") else { assert false; return }
-    let result = expand(parsed.statements[0u64].expression)?
+    let result = expand_raw(parsed.statements[0u64].expression)?
     assert result.steps.step_count() == 2u64
     assert quotient_engine.ast.to_text(result.expression)? == "(a * c) * d + (b * c) * d"
 }
 
 test "subtraction of an additive group distributes its minus sign" {
     let .Ok(parsed) = quotient_engine.parser.parse("x-(y+z)") else { assert false; return }
-    let result = expand(parsed.statements[0u64].expression)?
+    let result = expand_raw(parsed.statements[0u64].expression)?
     assert result.steps.step_count() == 1u64
     assert quotient_engine.ast.to_text(result.expression)? == "x + -1 * y + -1 * z"
 }
@@ -237,7 +240,7 @@ test "subtraction of an additive group distributes its minus sign" {
 test "polynomial work in a numerator preserves its denominator" {
     let .Ok(parsed) = quotient_engine.parser.parse("(a*(b+c))/(a+d)") else { assert false; return }
     let original = parsed.statements[0u64].expression
-    let result = expand(original)?
+    let result = expand_raw(original)?
     let .Div(top, denominator) = result.expression else { assert false; return }
     let .Div(_, original_denominator) = original else { assert false; return }
     assert quotient_engine.ast.expr_eq(std.Box.view(denominator), std.Box.view(original_denominator))?
@@ -248,7 +251,7 @@ test "denominator products and function arguments are opaque to distribution" {
     for source in ["1/((a+b)*c)", "f(a*(b+c))"] {
         let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
         let original = parsed.statements[0u64].expression
-        let result = expand(original)?
+        let result = expand_raw(original)?
         assert quotient_engine.ast.expr_eq(original, result.expression)?
         assert result.steps.step_count() == 0u64
     }
@@ -256,7 +259,7 @@ test "denominator products and function arguments are opaque to distribution" {
 
 test "distribution rejects nonscalar inputs instead of applying scalar laws" {
     let .Ok(parsed) = quotient_engine.parser.parse("x=3") else { assert false; return }
-    assert try { let _ = expand(parsed.statements[0u64].expression)?; false } catch { e => e is .UnsupportedExpression }
+    assert try { let _ = expand_raw(parsed.statements[0u64].expression)?; false } catch { e => e is .UnsupportedExpression }
 }
 
 test "repeated factors are charged before allocating an oversized cross product" {
@@ -272,7 +275,7 @@ test "nesting sums cannot evade the top-level term budget" {
     let side: Vec<quotient_engine.ast.Expr> = []
     for _ in 0u64..13u64 { side.push(.Var("x")) }
     let expression: quotient_engine.ast.Expr = .Add([.Add(side.clone()), .Add(move side)])
-    assert try { let _ = expand(expression)?; false } catch { e => e is .WorkLimit }
+    assert try { let _ = expand_raw(expression)?; false } catch { e => e is .WorkLimit }
 }
 
 pub const MAX_EXPONENT: i64 = 12i64
@@ -394,7 +397,7 @@ priv fn rewrite_power(tree: quotient_engine.ast.Expr) -> Option<PowerRewrite> fa
 
 test "the expansion traces the binomial step inside the full expression" {
     let .Ok(parsed) = quotient_engine.parser.parse("2+(x+y)^3") else { assert false; return }
-    let result = expand(parsed.statements[0u64].expression)?
+    let result = expand_raw(parsed.statements[0u64].expression)?
     let steps = result.steps.finish()?
     assert steps.len() == 1u64
     assert quotient_engine.steps.rule_key(steps[0u64].rule) == "binomial_expansion"
@@ -404,7 +407,7 @@ test "the expansion traces the binomial step inside the full expression" {
 
 test "a positive integer power applies to every factor without estimating" {
     let .Ok(parsed) = quotient_engine.parser.parse("(2x)^3") else { assert false; return }
-    let result = expand(parsed.statements[0u64].expression)?
+    let result = expand_raw(parsed.statements[0u64].expression)?
     assert quotient_engine.ast.to_text(result.expression)? == "2^3 * x^3"
     let trace = result.steps.finish()?
     assert trace.len() == 1u64
@@ -414,6 +417,40 @@ test "a positive integer power applies to every factor without estimating" {
 test "even and odd powers of a negative factor preserve the correct sign" {
     let .Ok(even) = quotient_engine.parser.parse("(-x)^2") else { assert false; return }
     let .Ok(odd) = quotient_engine.parser.parse("(-x)^3") else { assert false; return }
-    assert quotient_engine.ast.to_text(expand(even.statements[0u64].expression)?.expression)? == "x^2"
-    assert quotient_engine.ast.to_text(expand(odd.statements[0u64].expression)?.expression)? == "-x^3"
+    assert quotient_engine.ast.to_text(expand_raw(even.statements[0u64].expression)?.expression)? == "x^2"
+    assert quotient_engine.ast.to_text(expand_raw(odd.statements[0u64].expression)?.expression)? == "-x^3"
+}
+
+priv fn copy_simplifier_steps(mut trace: quotient_engine.steps.StepLog, log: quotient_engine.steps.StepLog) fails { ExpandError } {
+    let entries = try { log.finish()? } catch { error => fail .Explanation(error) }
+    for step in entries {
+        let before = quotient_engine.steps.snapshot(step.before_text, step.before_latex)
+        let after = quotient_engine.steps.snapshot(step.after_text, step.after_latex)
+        let _ = try { trace.push(step.rule, before, after)? } catch { error => fail .Explanation(error) }
+    }
+}
+
+/// Expand exact scalar algebra and retain both distribution and collection steps.
+pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
+    let distributed = expand_raw(tree)?
+    let result = try { quotient_engine.simplifier.simplify(distributed.expression)? } catch { error => fail .Simplification(error) }
+    let trace = distributed.steps.clone()
+    copy_simplifier_steps(mut trace, result.steps)?
+    Expanded { expression: result.expression.clone(), steps: move trace, required_nonzero: result.required_nonzero.clone() }
+}
+
+test "expansion and collection leave a continuous explanatory chain" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(x+2)*(x-3)") else { assert false; return }
+    let original = parsed.statements[0u64].expression
+    let result = expand(original)?
+    let entries = result.steps.finish()?
+    assert entries.len() > 3u64
+    assert entries[0u64].before_text == quotient_engine.ast.to_text(original)?
+    assert entries[entries.len() - 1u64].after_text == quotient_engine.ast.to_text(result.expression)?
+    let combined = false
+    for i in 0u64..entries.len() {
+        if i > 0u64 { assert entries[i-1u64].after_text == entries[i].before_text }
+        if quotient_engine.steps.rule_key(entries[i].rule) == "combine_like_terms" { combined = true }
+    }
+    assert combined
 }
