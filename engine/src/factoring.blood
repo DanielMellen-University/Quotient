@@ -86,3 +86,67 @@ test "content extraction recomposes a signed fractional polynomial exactly" {
     let outside = quotient_engine.polynomial.Poly.monomial(parts.coefficient, parts.power)?
     assert quotient_engine.polynomial.poly_mul(outside, parts.rest)? == p
 }
+
+priv const MAX_SOURCE_NODES: u64 = 512u64
+
+/// Returns whether the syntax is variable-free. Unlike polynomial conversion,
+/// this preflight does not discard a denominator hole or a zero-power hole.
+priv fn total_shape(expression: quotient_engine.ast.Expr, mut remaining: u64) -> bool fails { FactorError } {
+    if remaining == 0u64 { fail .Domain }
+    remaining -= 1u64
+    match expression {
+        .Num(value) => { check_coefficient(value)?; true },
+        .Var(_) => false,
+        .Neg(child) => total_shape(std.Box.view(child), mut remaining)?,
+        .Add(items) | .Mul(items) => {
+            let constant = true
+            for item in items {
+                let child_constant = total_shape(item, mut remaining)?
+                constant = constant && child_constant
+            }
+            constant
+        },
+        .Div(left, right) => {
+            let constant = total_shape(std.Box.view(left), mut remaining)?
+            if !total_shape(std.Box.view(right), mut remaining)? { fail .Domain }
+            constant
+        },
+        .Pow(base, exponent) => {
+            let child = std.Box.view(base)
+            let e = std.Box.view(exponent)
+            let .Num(exact) = e else { fail .Domain }
+            check_coefficient(exact)?
+            if exact.denominator() != std.bigint.BigInt.one() || exact.is_negative() { fail .Domain }
+            if exact.is_zero() {
+                let .Num(value) = child else { fail .Domain }
+                if value.is_zero() { fail .Domain }
+            }
+            total_shape(child, mut remaining)?
+        },
+        _ => fail .Domain,
+    }
+}
+
+priv fn total_polynomial(expression: quotient_engine.ast.Expr, variable: str) -> quotient_engine.polynomial.Poly fails { FactorError } {
+    try { quotient_engine.ast.validate(expression)? } catch { _ => fail .Domain }
+    let remaining = MAX_SOURCE_NODES
+    let _ = total_shape(expression, mut remaining)?
+    try { quotient_engine.polynomial.poly_from_ast(expression, variable)? } catch {
+        quotient_engine.polynomial.PolyError.DivisionByZero | quotient_engine.polynomial.PolyError.UndefinedPower => fail .Domain,
+        _ => fail .Polynomial,
+    }
+}
+
+test "factoring preflight retains domain by refusing unsafe quotients and zero powers" {
+    for source in ["x/x", "0*(1/x)", "x^0", "0^0", "x^(-1)", "x^(1/2)", "x/(2-2)", "0*f(x)"] {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let rejected = try {
+            let _ = total_polynomial(parsed.statements[0u64].expression, "x")?
+            false
+        } catch { e => e is .Domain }
+        assert rejected
+    }
+    let .Ok(parsed) = quotient_engine.parser.parse("x/(1+2)+3^0") else { assert false; return }
+    let p = total_polynomial(parsed.statements[0u64].expression, "x")?
+    assert p == quotient_engine.polynomial.Poly.new([n(1), n(1).div(n(3))?])?
+}
