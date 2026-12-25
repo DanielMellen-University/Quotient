@@ -10,6 +10,7 @@ pub enum SimplifyError {
     UndefinedPower,
     RestrictionLimit,
     PowerLimit,
+    OperandLimit,
 }
 
 pub struct Simplified {
@@ -520,6 +521,29 @@ priv fn scalar(tree: quotient_engine.ast.Expr) -> bool {
     }
 }
 
+pub const MAX_OPERANDS: u64 = 128u64
+pub const MAX_EXACT_BITS: u64 = 4096u64
+
+priv fn check_work(tree: quotient_engine.ast.Expr) fails { SimplifyError } {
+    match tree {
+        .Num(number) => {
+            if number.numerator().bit_len() > MAX_EXACT_BITS || number.denominator().bit_len() > MAX_EXACT_BITS {
+                fail .Arithmetic(.SizeLimit)
+            }
+        },
+        .Add(items) | .Mul(items) | .Call(_, items) => {
+            if items.len() > MAX_OPERANDS { fail .OperandLimit }
+            for item in items { check_work(item)? }
+        },
+        .Div(a, b) | .Pow(a, b) => {
+            check_work(std.Box.view(a))?
+            check_work(std.Box.view(b))?
+        },
+        .Neg(x) => check_work(std.Box.view(x))?,
+        _ => (),
+    }
+}
+
 priv fn checked(tree: quotient_engine.ast.Expr) fails { SimplifyError } {
     try { quotient_engine.ast.validate(tree)? } catch { error => fail .Shape(error) }
 }
@@ -542,6 +566,7 @@ priv fn add_nonzero(mut restrictions: Vec<quotient_engine.ast.Expr>, basis: quot
 pub fn simplify(tree: quotient_engine.ast.Expr) -> Simplified fails { SimplifyError } {
     checked(tree)?
     if !scalar(tree) { fail .UnsupportedExpression }
+    check_work(tree)?
     let current = tree.clone()
     let steps = quotient_engine.steps.StepLog.new()
     let restrictions: Vec<quotient_engine.ast.Expr> = []
@@ -551,6 +576,7 @@ pub fn simplify(tree: quotient_engine.ast.Expr) -> Simplified fails { SimplifyEr
             .Some(rewrite) => {
                 if count == MAX_REWRITES { fail .RewriteLimit }
                 checked(rewrite.next)?
+                check_work(rewrite.next)?
                 for basis in rewrite.nonzero { add_nonzero(mut restrictions, basis)? }
                 let before = show(current)?
                 let after = show(rewrite.next)?
@@ -791,4 +817,25 @@ test "symbolic quotient power laws preserve each cancelled denominator zero" {
         let r = simplify(parse_one("x^2/x^5"))?
         show(r.expression)?.text == "1 / x^3" && r.required_nonzero.is_empty()
     } catch { _ => false }
+}
+
+test "oversized operand lists and exact inputs have distinct resource errors" {
+    let many: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..MAX_OPERANDS+1u64 { many.push(integer(2)) }
+    let sum_tree: quotient_engine.ast.Expr = .Add(move many)
+    assert try { let _ = simplify(sum_tree)?; false } catch { error => error is .OperandLimit }
+    let huge = std.bigint.BigInt.from_i64(2).pow(4096u32)
+    let rational = quotient_engine.rational.Rational.new(huge, std.bigint.BigInt.one())?
+    let large: quotient_engine.ast.Expr = .Num(move rational)
+    assert try { let _ = simplify(large)?; false } catch {
+        error => if error is .Arithmetic(reason) { reason == .SizeLimit } else { false },
+    }
+}
+
+test "arithmetic guards also cover increased arity after flattening" {
+    let row: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..MAX_OPERANDS { row.push(.Var("x${i}")) }
+    let inner: quotient_engine.ast.Expr = .Mul(move row)
+    let outer: quotient_engine.ast.Expr = .Mul([inner, .Var("y")])
+    assert try { let _ = simplify(outer)?; false } catch { error => error is .OperandLimit }
 }
