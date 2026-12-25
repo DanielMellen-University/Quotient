@@ -1,0 +1,229 @@
+namespace quotient_engine.classifier
+
+/// The graph rail can ask for a structural classification without sampling.
+@derive(Copy, Eq)
+pub enum Kind { Constant, Explicit, Implicit, Parametric, Polar, Inequality, SliderDef }
+
+/// Stable public spellings used by both presentation layers.
+pub fn kind_name(kind: Kind) -> str {
+    match kind {
+        .Constant => "constant",
+        .Explicit => "explicit",
+        .Implicit => "implicit",
+        .Parametric => "parametric",
+        .Polar => "polar",
+        .Inequality => "inequality",
+        .SliderDef => "slider_def",
+    }
+}
+
+/// Coordinates that do not apply to a particular kind are absent.
+pub struct Classification {
+    pub kind: Kind,
+    pub dependent_var: Option<str>,
+    pub independent_var: Option<str>,
+    pub free_params: Vec<str>,
+}
+
+priv fn reserved(name: str) -> bool {
+    name == "pi" || name == "e" || name == "i" || name == "inf" ||
+        name == "tau" || name == "factorial" || quotient_engine.numeric.is_function_name(name)
+}
+
+priv fn append_names(names: Vec<str>, bound: Vec<str>, mut out: Vec<str>) {
+    for name in names {
+        if !reserved(name) && !bound.contains(name) && !out.contains(name) {
+            out.push(name.clone())
+        }
+    }
+}
+
+/// Unique unbound names, retaining the AST's first-use order.
+pub fn parameters(expr: quotient_engine.ast.Expr, bound: Vec<str>) -> Vec<str> fails { quotient_engine.ast.ExprError } {
+    let out: Vec<str> = []
+    let names = quotient_engine.ast.free_vars(expr)?
+    append_names(names, bound, mut out)
+    out
+}
+
+priv fn result(kind: Kind, move dependent: Option<str>, move independent: Option<str>, move params: Vec<str>) -> Classification {
+    Classification {
+        kind: kind, dependent_var: move dependent, independent_var: move independent,
+        free_params: move params,
+    }
+}
+
+priv fn cartesian_parameters(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    append_names(names, ["x", "y"], mut out)
+    out
+}
+
+priv fn cartesian_axis(expr: quotient_engine.ast.Expr, other: Vec<str>) -> Option<str> {
+    if expr is .Var(name) && (name == "x" || name == "y") && !other.contains(name) {
+        return .Some(name.clone())
+    }
+    .None
+}
+
+priv fn axis_result(kind: Kind, axis: str, move params: Vec<str>) -> Classification {
+    result(kind, .Some(axis.clone()), .Some(if axis == "x" { "y" } else { "x" }), move params)
+}
+
+priv fn radius_side(expr: quotient_engine.ast.Expr, other: Vec<str>) -> bool {
+    expr is .Var(name) && name == "r" &&
+        !other.contains("r") && !other.contains("x") && !other.contains("y")
+}
+
+priv fn signed_literal(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Num(_) { return true }
+    if expr is .Float(value) { return value.is_finite() }
+    if expr is .Neg(child) {
+        let value = std.Box.view(child)
+        return value is .Num(_) || (value is .Float(real) && real.is_finite())
+    }
+    false
+}
+
+priv fn slider_name(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Option<str> {
+    if left is .Var(name) && name != "x" && name != "y" && name != "r" &&
+        name != "theta" && name != "t" && !reserved(name) && signed_literal(right) {
+        return .Some(name.clone())
+    }
+    .None
+}
+
+priv fn equality(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Classification fails { quotient_engine.ast.ExprError } {
+    if slider_name(left, right) is .Some(name) {
+        return result(.SliderDef, .Some(move name), .None, [])
+    }
+    let lnames = quotient_engine.ast.free_vars(left)?
+    let rnames = quotient_engine.ast.free_vars(right)?
+    let params: Vec<str> = []
+    if radius_side(left, rnames) || radius_side(right, lnames) {
+        append_names(lnames, ["r", "theta"], mut params)
+        append_names(rnames, ["r", "theta"], mut params)
+        return result(.Polar, .Some("r"), .Some("theta"), move params)
+    }
+    append_names(lnames, ["x", "y"], mut params)
+    append_names(rnames, ["x", "y"], mut params)
+    if cartesian_axis(left, rnames) is .Some(axis) { return axis_result(.Explicit, axis, move params) }
+    if cartesian_axis(right, lnames) is .Some(axis) { return axis_result(.Explicit, axis, move params) }
+    result(.Implicit, .None, .None, move params)
+}
+
+priv fn inequality(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Classification fails { quotient_engine.ast.ExprError } {
+    let lnames = quotient_engine.ast.free_vars(left)?
+    let rnames = quotient_engine.ast.free_vars(right)?
+    let params: Vec<str> = []
+    append_names(lnames, ["x", "y"], mut params)
+    append_names(rnames, ["x", "y"], mut params)
+    if cartesian_axis(left, rnames) is .Some(axis) { return axis_result(.Inequality, axis, move params) }
+    if cartesian_axis(right, lnames) is .Some(axis) { return axis_result(.Inequality, axis, move params) }
+    result(.Inequality, .None, .None, move params)
+}
+
+/// Classify an expression in the ordinary Cartesian graph context.
+pub fn classify_expression(expr: quotient_engine.ast.Expr) -> Classification fails { quotient_engine.ast.ExprError } {
+    let names = quotient_engine.ast.free_vars(expr)?
+    if expr is .Rel(op, left, right) {
+        if op == .Eq { return equality(std.Box.view(left), std.Box.view(right))? }
+        return inequality(std.Box.view(left), std.Box.view(right))?
+    }
+    let params = cartesian_parameters(names)
+    if names.contains("y") { return result(.Implicit, .None, .None, move params) }
+    if names.contains("x") { return result(.Explicit, .Some("y"), .Some("x"), move params) }
+    result(.Constant, .None, .None, move params)
+}
+
+/// A pair has two dependent coordinates, not one dependent variable.
+pub fn classify_pair(first: quotient_engine.ast.Expr, second: quotient_engine.ast.Expr) -> Classification fails { quotient_engine.ast.ExprError } {
+    let params: Vec<str> = []
+    append_names(quotient_engine.ast.free_vars(first)?, ["t"], mut params)
+    append_names(quotient_engine.ast.free_vars(second)?, ["t"], mut params)
+    result(.Parametric, .None, .Some("t"), move params)
+}
+
+priv fn graph_bindings(shape: Classification) -> Vec<str> {
+    match shape.kind {
+        .Polar => ["r", "theta"],
+        .Parametric => ["t"],
+        .SliderDef => if shape.dependent_var is .Some(name) { ["x", "y", name.clone()] } else { ["x", "y"] },
+        _ => ["x", "y"],
+    }
+}
+
+/// Restrictions can refer to sliders but do not change a row's graph kind.
+pub fn append_restriction_parameters(mut shape: Classification, restrictions: Vec<quotient_engine.ast.Expr>) fails { quotient_engine.ast.ExprError } {
+    let bound = graph_bindings(shape)
+    for restriction in restrictions {
+        append_names(quotient_engine.ast.free_vars(restriction)?, bound, mut shape.free_params)
+    }
+}
+
+pub enum ClassifyError {
+    Parse(quotient_engine.parser.ParseError),
+    Expression(quotient_engine.ast.ExprError),
+    Unsupported,
+}
+
+priv fn classify_graph(graph: quotient_engine.parser.GraphInput) -> Classification fails { quotient_engine.ast.ExprError } {
+    match graph {
+        .Single(row) => {
+            let shape = classify_expression(row.expression)?
+            append_restriction_parameters(mut shape, row.restrictions)?
+            move shape
+        },
+        .Pair(pair) => {
+            let shape = classify_pair(pair.first, pair.second)?
+            append_restriction_parameters(mut shape, pair.restrictions)?
+            move shape
+        },
+    }
+}
+
+// Shape checks operate on parser-owned trees within its byte, token and depth limits.
+priv fn scalar_value(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Num(_) | .Float(_) | .Var(_) | .Const(_) => true,
+        .Add(values) | .Mul(values) | .Call(_, values) => {
+            for value in values {
+                if !scalar_value(value) { return false }
+            }
+            true
+        },
+        .Div(left, right) | .Pow(left, right) => scalar_value(std.Box.view(left)) && scalar_value(std.Box.view(right)),
+        .Neg(child) => scalar_value(std.Box.view(child)),
+        _ => false,
+    }
+}
+
+priv fn graph_value(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Rel(_, left, right) { return scalar_value(std.Box.view(left)) && scalar_value(std.Box.view(right)) }
+    scalar_value(expr)
+}
+
+priv fn graph_restrictions(restrictions: Vec<quotient_engine.ast.Expr>) -> bool {
+    for restriction in restrictions {
+        if !graph_value(restriction) { return false }
+    }
+    true
+}
+
+priv fn supports_graph(graph: quotient_engine.parser.GraphInput) -> bool {
+    match graph {
+        .Single(row) => graph_value(row.expression) && graph_restrictions(row.restrictions),
+        .Pair(pair) => scalar_value(pair.first) && scalar_value(pair.second) && graph_restrictions(pair.restrictions),
+    }
+}
+
+/// Classify one graph row, without evaluating or running its expression.
+pub fn classify_source(source: str) -> Result<Classification, ClassifyError> {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => move parsed,
+        .Err(error) => return .Err(.Parse(move error)),
+    }
+    if !supports_graph(graph) { return .Err(.Unsupported) }
+    try { .Ok(classify_graph(graph)?) }
+    catch { error => .Err(.Expression(error)) }
+}

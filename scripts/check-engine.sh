@@ -43,6 +43,16 @@ for suite in steps:16 step_api:3 step_wire_tests:4; do
 done
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood'
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood
+# Pin minimum focused coverage, and require every declared test to execute.
+for spec in classifier_tests:10 graph_parser_tests:5; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$out/test-${spec%:*}.log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$out/test-${spec%:*}.log"
+done
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
 blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt s -o "$out/quotient_engine.wasm"
 python3 "$root/scripts/check-native.py" "$out/libquotient.so"
@@ -53,9 +63,9 @@ printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"
 printf '%s\n' '+ node engine/tests/run-goldens.mjs QUOTIENT_ENGINE.WASM'
 node "$root/engine/tests/run-goldens.mjs" "$out/quotient_engine.wasm"
+
 printf '%s\n' '+ node engine/tests/check-step-log-wasm.mjs QUOTIENT_ENGINE.WASM'
 node "$root/engine/tests/check-step-log-wasm.mjs" "$out/quotient_engine.wasm"
-
 printf '%s\n' '+ node engine/tests/run-wasm-corpus.mjs QUOTIENT_ENGINE.WASM'
 node "$root/engine/tests/run-wasm-corpus.mjs" "$out/quotient_engine.wasm"
 printf '%s\n' '+ bash engine/tests/check-native-corpus.sh'

@@ -8,4 +8,9 @@ if (process.argv.length !== 3) {
 }
 const { call } = openEngine(readFileSync(process.argv[2]));
 const directory = fileURLToPath(new URL("./goldens/", import.meta.url));
-console.log(`Quotient goldens: ${runGoldens(call, readGoldens(directory))} passed (actual quotient_call)`);
+const cases = readGoldens(directory);
+const graphCases = cases.filter(({ label, op }) => label.startsWith("classify.json#") && op === "classify");
+if (graphCases.length < 20) throw new Error("classification golden coverage below 20 cases");
+const count = runGoldens(call, cases);
+console.log(`Quotient goldens: ${count} passed (actual quotient_call)`);
+console.log(`Quotient classify.json: ${graphCases.length} passed (actual quotient_call)`);

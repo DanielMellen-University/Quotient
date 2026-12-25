@@ -1,0 +1,158 @@
+namespace quotient_engine.classifier_tests
+
+test "graph kinds retain stable wire spellings" {
+    assert quotient_engine.classifier.kind_name(.Constant) == "constant"
+    assert quotient_engine.classifier.kind_name(.Explicit) == "explicit"
+    assert quotient_engine.classifier.kind_name(.Implicit) == "implicit"
+    assert quotient_engine.classifier.kind_name(.Parametric) == "parametric"
+    assert quotient_engine.classifier.kind_name(.Polar) == "polar"
+    assert quotient_engine.classifier.kind_name(.Inequality) == "inequality"
+    assert quotient_engine.classifier.kind_name(.SliderDef) == "slider_def"
+}
+
+priv fn expression(source: str) -> quotient_engine.ast.Expr {
+    let .Ok(parsed) = quotient_engine.api.parse(source) else {
+        assert false
+        return .Var("")
+    }
+    let item = parsed.statements[0u64]
+    try { quotient_engine.ast.expr_clone(item.expression)? }
+    catch { _ => { assert false; .Var("") } }
+}
+
+test "free parameter order excludes constants, call names, and known functions" {
+    let names = try {
+        quotient_engine.classifier.parameters(expression("b + sin(x) + a + b + pi + e + tau + ln + user(a)"), ["x"])?
+    } catch { _ => { assert false; Vec.new<str>() } }
+    assert names.len() == 2u64 && names[0u64] == "b" && names[1u64] == "a"
+}
+
+test "a function's arguments, but not its name, may be parameters" {
+    let names = try {
+        quotient_engine.classifier.parameters(expression("cos(beta) + max(alpha, beta) + helper(gamma)"), [])?
+    } catch { _ => { assert false; Vec.new<str>() } }
+    assert names.len() == 3u64 && names[0u64] == "beta" && names[1u64] == "alpha" && names[2u64] == "gamma"
+}
+
+priv fn classified(source: str) -> quotient_engine.classifier.Classification {
+    try { quotient_engine.classifier.classify_expression(expression(source))? }
+    catch { _ => {
+        assert false
+        quotient_engine.classifier.Classification {
+            kind: .Constant, dependent_var: .None, independent_var: .None, free_params: [],
+        }
+    } }
+}
+
+test "bare noncoordinate input classifies as a constant with slider names" {
+    let shape = classified("a + pi + 3")
+    assert shape.kind == .Constant && shape.dependent_var is .None && shape.independent_var is .None
+    assert shape.free_params.len() == 1u64 && shape.free_params[0u64] == "a"
+    let constant = classified("−2.5")
+    assert constant.kind == .Constant && constant.free_params.is_empty()
+}
+
+test "bare Cartesian inputs distinguish scalar graphs from two variable residuals" {
+    let explicit = classified("sin(x) + a")
+    assert explicit.kind == .Explicit && explicit.dependent_var is .Some(y) && y == "y"
+    assert explicit.independent_var is .Some(x) && x == "x"
+    assert explicit.free_params.len() == 1u64 && explicit.free_params[0u64] == "a"
+    let implicit = classified("x + y - k")
+    assert implicit.kind == .Implicit && implicit.dependent_var is .None && implicit.independent_var is .None
+    assert implicit.free_params.len() == 1u64 && implicit.free_params[0u64] == "k"
+}
+
+test "implicit equations find parameters across both sides without reserving r" {
+    let circle = classified("x^2 + y^2 = r^2")
+    assert circle.kind == .Implicit && circle.dependent_var is .None && circle.independent_var is .None
+    assert circle.free_params.len() == 1u64 && circle.free_params[0u64] == "r"
+    let all = classified("b*x + y^2 = a + b")
+    assert all.kind == .Implicit && all.free_params.len() == 2u64
+    assert all.free_params[0u64] == "b" && all.free_params[1u64] == "a"
+}
+
+test "an isolated y yields an explicit graph unless its definition reuses y" {
+    let explicit = classified("y = a*x^2 + b")
+    assert explicit.kind == .Explicit && explicit.dependent_var is .Some(y) && y == "y"
+    assert explicit.independent_var is .Some(x) && x == "x"
+    assert explicit.free_params.len() == 2u64 && explicit.free_params[0u64] == "a" && explicit.free_params[1u64] == "b"
+    let recurrence = classified("y = x + y + p")
+    assert recurrence.kind == .Implicit && recurrence.free_params.len() == 1u64 && recurrence.free_params[0u64] == "p"
+}
+
+test "isolated x defines y as the independent coordinate" {
+    let vertical = classified("x = k")
+    assert vertical.kind == .Explicit && vertical.dependent_var is .Some(x) && x == "x"
+    assert vertical.independent_var is .Some(y) && y == "y"
+    assert vertical.free_params.len() == 1u64 && vertical.free_params[0u64] == "k"
+    let recurrence = classified("x = x + y")
+    assert recurrence.kind == .Implicit && recurrence.free_params.is_empty()
+}
+
+test "a coordinate isolated on the right still classifies as explicit" {
+    let reverse = classified("a*x^2+b = y")
+    assert reverse.kind == .Explicit && reverse.dependent_var is .Some(y) && y == "y"
+    assert reverse.free_params.len() == 2u64 && reverse.free_params[0u64] == "a" && reverse.free_params[1u64] == "b"
+    let identity = classified("x = y")
+    assert identity.kind == .Explicit && identity.dependent_var is .Some(x) && x == "x"
+}
+
+test "radius definitions use polar axes and preserve only remaining parameters" {
+    let polar = classified("r = a*cos(theta)")
+    assert polar.kind == .Polar && polar.dependent_var is .Some(r) && r == "r"
+    assert polar.independent_var is .Some(theta) && theta == "theta"
+    assert polar.free_params.len() == 1u64 && polar.free_params[0u64] == "a"
+    let flipped = classified("2+sin(theta) = r")
+    assert flipped.kind == .Polar && flipped.free_params.is_empty()
+    let cartesian = classified("r = x^2 + y^2")
+    assert cartesian.kind == .Implicit && cartesian.free_params.len() == 1u64 && cartesian.free_params[0u64] == "r"
+}
+
+test "inequalities distinguish an isolated boundary from an implicit region" {
+    let line = classified("y < 2x")
+    assert line.kind == .Inequality && line.dependent_var is .Some(y) && y == "y"
+    assert line.independent_var is .Some(x) && x == "x" && line.free_params.is_empty()
+    let circle = classified("x^2+y^2 ≤ radius^2")
+    assert circle.kind == .Inequality && circle.dependent_var is .None && circle.independent_var is .None
+    assert circle.free_params.len() == 1u64 && circle.free_params[0u64] == "radius"
+    let reverse = classified("k >= x")
+    assert reverse.kind == .Inequality && reverse.dependent_var is .Some(u) && u == "x"
+    assert reverse.free_params.len() == 1u64 && reverse.free_params[0u64] == "k"
+}
+
+test "slider definitions bind a noncoordinate identifier to one signed literal" {
+    let slider = classified("a = 2.5")
+    assert slider.kind == .SliderDef && slider.dependent_var is .Some(a) && a == "a"
+    assert slider.independent_var is .None && slider.free_params.is_empty()
+    assert classified("gain = −1.5e−2").kind == .SliderDef
+    assert classified("2.5 = a").kind == .Implicit
+    assert classified("a = b + 2").kind == .Implicit
+    assert classified("sin = 2.5").kind == .Implicit
+    assert classified("y = 2.5").kind == .Explicit
+    assert classified("r = 2.5").kind == .Polar
+}
+
+test "parametric coordinate leaves are united in source order without their shared parameter" {
+    let pair = try {
+        quotient_engine.classifier.classify_pair(expression("b*cos(t)"), expression("a*sin(t)+b+e"))?
+    } catch { _ => {
+        assert false
+        quotient_engine.classifier.Classification {
+            kind: .Constant, dependent_var: .None, independent_var: .None, free_params: [],
+        }
+    } }
+    assert pair.kind == .Parametric && pair.dependent_var is .None
+    assert pair.independent_var is .Some(t) && t == "t"
+    assert pair.free_params.len() == 2u64 && pair.free_params[0u64] == "b" && pair.free_params[1u64] == "a"
+}
+
+test "domain restrictions append names in order without counting graph coordinates" {
+    let .Ok(.Single(row)) = quotient_engine.parser.parse_graph("b*x+a {lo<x<hi+b}") else { assert false; return }
+    let initial = classified("b*x+a")
+    try {
+        quotient_engine.classifier.append_restriction_parameters(mut initial, row.restrictions)?
+    } catch { _ => assert false }
+    assert initial.kind == .Explicit && initial.free_params.len() == 4u64
+    assert initial.free_params[0u64] == "b" && initial.free_params[1u64] == "a"
+    assert initial.free_params[2u64] == "lo" && initial.free_params[3u64] == "hi"
+}

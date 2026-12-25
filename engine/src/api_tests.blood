@@ -37,3 +37,57 @@ test "typed API retains statement restrictions for the UI" {
         assert parsed.statements[0u64].restrictions[0u64] is .Rel(.Ge, _, _)
     } else { assert false }
 }
+
+test "typed classifier recognizes all graph kinds and precise foreign syntax errors" {
+    assert quotient_engine.api.classify("y = a*x^2 + b") is .Ok(exp) && exp.kind == .Explicit
+    assert quotient_engine.api.classify("x^2 + y^2 = r^2") is .Ok(imp) && imp.kind == .Implicit
+    assert quotient_engine.api.classify("r = a*cos(theta)") is .Ok(polar) && polar.kind == .Polar
+    assert quotient_engine.api.classify("(cos(t), a*sin(t))") is .Ok(pair) && pair.kind == .Parametric &&
+        pair.free_params.len() == 1u64 && pair.free_params[0u64] == "a"
+    assert quotient_engine.api.classify("y < 2x") is .Ok(ineq) && ineq.kind == .Inequality
+    assert quotient_engine.api.classify("a = 2.5") is .Ok(slider) && slider.kind == .SliderDef
+    assert quotient_engine.api.classify("e + pi") is .Ok(constant) && constant.kind == .Constant
+    assert quotient_engine.api.classify("π, y") is .Err(.Parse(error)) &&
+        error.kind == .UnexpectedToken && error.start == 2u64 && error.end == 3u64
+}
+
+test "typed graph classification carries polar and parametric domain names" {
+    assert quotient_engine.api.classify("(cos(t), a*sin(t)) {lo <= t <= hi}") is .Ok(pair) &&
+        pair.free_params.len() == 3u64 && pair.free_params[0u64] == "a" &&
+        pair.free_params[1u64] == "lo" && pair.free_params[2u64] == "hi"
+    assert quotient_engine.api.classify("r = a*cos(theta) {theta < cutoff}") is .Ok(polar) &&
+        polar.free_params.len() == 2u64 && polar.free_params[0u64] == "a" &&
+        polar.free_params[1u64] == "cutoff"
+}
+
+test "graph classification rejects matrices and nested relations without evaluating calls" {
+    assert quotient_engine.api.classify("[[x]]") is .Err(.Unsupported)
+    assert quotient_engine.api.classify("(x < 2, t)") is .Err(.Unsupported)
+    assert quotient_engine.api.classify("f(y = x)") is .Err(.Unsupported)
+    assert quotient_engine.api.classify("unknown(x)+a") is .Ok(shape) &&
+        shape.kind == .Explicit && shape.free_params.len() == 1u64 && shape.free_params[0u64] == "a"
+}
+
+test "graph classification inherits the exact UTF-8 input and token resource limits" {
+    let buffer = std.bytes.Bytes.new()
+    let at = 0u64
+    while at < quotient_engine.parser.MAX_PARSE_BYTES - 1u64 {
+        buffer.push_byte(120)
+        at += 1u64
+    }
+    buffer.push_str("π")
+    let too_wide = std.bytes.Bytes.into_str(move buffer) ?? ""
+    assert quotient_engine.api.classify(too_wide) is .Err(.Parse(wide)) &&
+        wide.kind == .InputLimit && wide.start == 8191u64 && wide.end == 8193u64
+
+    let tokens = std.bytes.Bytes.new()
+    let count = 0u64
+    while count < quotient_engine.parser.MAX_PARSE_TOKENS / 2u64 {
+        tokens.push_str("x+")
+        count += 1u64
+    }
+    tokens.push_str("x")
+    let too_many = std.bytes.Bytes.into_str(move tokens) ?? ""
+    assert quotient_engine.api.classify(too_many) is .Err(.Parse(many)) &&
+        many.kind == .TokenLimit && many.start == 1024u64 && many.end == 1025u64
+}

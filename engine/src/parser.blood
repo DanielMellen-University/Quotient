@@ -448,28 +448,86 @@ priv fn parse_tokens(move tokens: Vec<quotient_engine.lexer.Token>, source_end: 
 pub const MAX_PARSE_BYTES: u64 = 8192u64
 pub const MAX_PARSE_TOKENS: u64 = 1024u64
 
-/// Parse symbolic input without evaluating it or invoking any function.
-pub fn parse(source: str) -> Result<Parsed, ParseError> {
+priv fn bounded_tokens(source: str) -> Vec<quotient_engine.lexer.Token> fails { ParseError } {
     if source.len() > MAX_PARSE_BYTES {
         let start = source.floor_char_boundary(MAX_PARSE_BYTES)
         let end = start + std.text.decode_char(source, start).len
-        return .Err(ParseError {
+        fail ParseError {
             kind: .InputLimit, message: "Expression exceeds the parser byte limit", start: start, end: end,
-        })
+        }
     }
-    match quotient_engine.lexer.lex(source) {
-        .Err(error) => .Err(ParseError {
+    let tokens = match quotient_engine.lexer.lex(source) {
+        .Err(error) => fail ParseError {
             kind: .Lexical, message: error.message.clone(), start: error.start, end: error.end,
-        }),
-        .Ok(tokens) => {
-            if tokens.len() > MAX_PARSE_TOKENS {
-                return .Err(at_token(.TokenLimit, "Expression exceeds the parser token limit", tokens[MAX_PARSE_TOKENS]))
-            }
-            try {
-                .Ok(parse_tokens(move tokens, source.len())?)
-            } catch {
-                error => .Err(move error),
-            }
         },
+        .Ok(tokens) => move tokens,
     }
+    if tokens.len() > MAX_PARSE_TOKENS {
+        fail at_token(.TokenLimit, "Expression exceeds the parser token limit", tokens[MAX_PARSE_TOKENS])
+    }
+    move tokens
+}
+
+/// Parse symbolic input without evaluating it or invoking any function.
+pub fn parse(source: str) -> Result<Parsed, ParseError> {
+    try {
+        let tokens = bounded_tokens(source)?
+        .Ok(parse_tokens(move tokens, source.len())?)
+    } catch { error => .Err(move error) }
+}
+
+pub struct CoordinatePair {
+    pub first: quotient_engine.ast.Expr,
+    pub second: quotient_engine.ast.Expr,
+    pub restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+pub enum GraphInput { Single(Statement), Pair(CoordinatePair) }
+
+/// A comma belongs to the outer pair only if no nested delimiter owns it.
+priv fn has_coordinate_comma(cursor: Cursor) -> bool {
+    if !(peek(cursor) is .Some(.LParen)) { return false }
+    let depth = 0u64
+    for token in cursor.tokens {
+        match token.kind {
+            .LParen | .LBracket | .LBrace => depth += 1u64,
+            .RParen | .RBracket | .RBrace => {
+                if depth <= 1u64 { return false }
+                depth -= 1u64
+            },
+            .Comma => if depth == 1u64 { return true },
+            _ => (),
+        }
+    }
+    false
+}
+
+priv fn coordinate_pair(mut cursor: Cursor) -> CoordinatePair fails { ParseError } {
+    let opener = cursor.at
+    cursor.at += 1u64
+    let first = parse_bp(mut cursor, 0u64, 2u64)?
+    if !(peek(cursor) is .Some(.Comma)) {
+        fail cursor_error(cursor, .UnexpectedToken, "Expected comma between coordinates")
+    }
+    cursor.at += 1u64
+    let second = parse_bp(mut cursor, 0u64, 2u64)?
+    expect_close(mut cursor, .RParen, opener)?
+    let restrictions: Vec<quotient_engine.ast.Expr> =
+        if peek(cursor) is .Some(.LBrace) { domain(mut cursor)? } else { [] }
+    CoordinatePair { first: move first.expr, second: move second.expr, restrictions: move restrictions }
+}
+
+/// Graph rows take one statement or an explicitly parenthesized pair.
+pub fn parse_graph(source: str) -> Result<GraphInput, ParseError> {
+    try {
+        let tokens = bounded_tokens(source)?
+        let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source.len() }
+        let item: GraphInput = if has_coordinate_comma(cursor) {
+            .Pair(coordinate_pair(mut cursor)?)
+        } else { .Single(statement(mut cursor)?) }
+        if peek(cursor) is .Some(_) {
+            fail cursor_error(cursor, .UnexpectedToken, "Expected exactly one graph statement")
+        }
+        .Ok(move item)
+    } catch { error => .Err(move error) }
 }
