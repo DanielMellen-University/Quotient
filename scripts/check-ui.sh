@@ -22,6 +22,7 @@ export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
 export BLOOD_CC="$root/scripts/clang-ui.py"
 
 cd -- "$root"
+python3 scripts/design_golden.py --check
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
 bash scripts/build-ui-web.sh "$out/web"
