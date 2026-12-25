@@ -104,3 +104,19 @@ test("malformed UTF-8 and incomplete golden envelopes are rejected before execut
     expected: { ...sample.expected, ok: false } }]));
   assert.throws(() => readGoldens(path), /invalid\.json#1: a rejected fixture needs null result/);
 });
+
+test("plot goldens accept only object input while parse goldens retain string input", (t) => {
+  const path = directory(t);
+  const name = join(path, "plot.json");
+  const input = { expressions: ["x"], xMin: 0, xMax: 1 };
+  const plot = { op: "plot_explicit", input, expected: sample.expected };
+  writeFileSync(name, JSON.stringify([plot]));
+  assert.equal(runGoldens(({ input: actual }) => {
+    assert.deepEqual(actual, input);
+    return sample.expected;
+  }, readGoldens(path)), 1);
+  writeFileSync(name, JSON.stringify([{ ...plot, input: "x" }]));
+  assert.throws(() => readGoldens(path), /plot input must be an object/);
+  writeFileSync(name, JSON.stringify([{ ...sample, input }]));
+  assert.throws(() => readGoldens(path), /input must be a string/);
+});
