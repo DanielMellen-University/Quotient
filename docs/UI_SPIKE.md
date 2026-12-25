@@ -33,7 +33,7 @@ separately in Node through the same `openWindow` host the browser uses.
 | Math input latency | Keystroke to paint at or below 25 ms; selection, backspace, arrows work | p95 16.9 ms over 20 inserts (one frame); typing, backspace and select-all verified in the field; arrow keys use the native HTML input caret | Pass |
 | Initial bundle | At or below 4 MB gzipped | 281,549 bytes gzipped total (Wasm surface 237,475, host JS and shader the rest) | Pass |
 | Accessibility | Keyboard focus traversal, screen reader names on tabs and input | Tab order: Dark mode, Solve, Graph, Math input; names exposed for both tabs, the input, the dark toggle (role switch) and graph tools | Pass |
-| Linux CI build | Reproducible `ui.web` build on GitHub Actions Ubuntu; desktop verified or documented | `scripts/check-ui.sh` runs from the existing CI entry point: check, 16 unit tests, web bundle with budget, desktop build; desktop binary runs and exits 2 headless without wgpu-native | Pass with desktop window unverified |
+| Linux CI build | Reproducible `ui.web` build on GitHub Actions Ubuntu; desktop verified or documented | `scripts/check-ui.sh` runs from the existing CI entry point: check, 18 unit tests, web bundle with budget, desktop build; desktop binary runs and exits 2 headless without wgpu-native | Pass with desktop window unverified |
 
 ## Screenshots
 
@@ -72,6 +72,11 @@ Solve tab at 2x DPR, light mode:
   window needs Clang 19+, Vulkan, wgpu-native v29 and the Wayland, XCB,
   xkbcommon, FreeType, HarfBuzz and Fontconfig development packages;
   that window is unverified.
+- The release Wasm link needs half float helpers on wasm-ld 19:
+  `__extendhfsf2` and `__truncsfhf2` were undefined in CI while newer
+  linkers resolve them from compiler-rt. `ui/half_shim.blood` provides
+  them and `scripts/wasm-ld-ui.py` allows multiple definitions so both
+  linker generations link.
 - Building `pkg/ui` on Linux needs GNU inline assembly for its
   `.deplibs` entries, while Blood passes `-fno-gnu-inline-asm`.
   `scripts/clang-ui.py` filters that one flag; without it the native
