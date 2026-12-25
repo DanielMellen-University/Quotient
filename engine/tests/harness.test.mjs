@@ -47,3 +47,14 @@ test("parser corpus is repeatable, distinct, and sensitive to the selected seed"
   assert.throws(() => parserCorpus(-1), /seed must be a u32/);
   assert.throws(() => parserCorpus(0x100000000), /seed must be a u32/);
 });
+
+test("generated Unicode errors target UTF-8 bytes, not JavaScript code units", () => {
+  const cases = parserCorpus().filter(({ family }) => family === "unicode-invalid");
+  const widths = new Set();
+  for (const { input, expected: { start, end, kind } } of cases) {
+    assert.equal(kind, "Lexical");
+    assert.equal(end, Buffer.byteLength(input));
+    widths.add(end - start);
+  }
+  assert.deepEqual([...widths].sort(), [2, 4]);
+});

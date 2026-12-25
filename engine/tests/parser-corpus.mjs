@@ -12,11 +12,19 @@ function seeded(seed) {
 
 const ok = (input, statements = 1) => ({ input, expected: { statements } });
 const err = (input, kind, start, end) => ({ input, expected: { kind, start, end } });
+const unsupportedGlyphs = ["α", "𝑥", "🙂"];
+const mathGlyphs = ["≤", "≥", "×", "÷", "−"];
 const families = [
   ["arithmetic", (n, m) => ok(`(${n}+x)*${m}`)],
   ["missing-operand", (n, m) => err(`${n}+*${m}`, "UnexpectedToken", n.length + 1, n.length + 2)],
   ["matrix", (n, m) => ok(`[[${n},${m}],[0,1]]`)],
   ["statement-list", (n, m) => ok(`${n}, ${m}`, 2)],
+  ["unicode-math", (n, m) => ok(`${n} ${mathGlyphs[Number(m) % mathGlyphs.length]} ${m}`)],
+  ["unicode-invalid", (n, m) => {
+    const glyph = unsupportedGlyphs[Number(m) % unsupportedGlyphs.length];
+    const prefix = `${n} + `;
+    return err(prefix + glyph, "Lexical", prefix.length, prefix.length + Buffer.byteLength(glyph));
+  }],
 ];
 
 export function parserCorpus(seed = CORPUS_SEED) {
