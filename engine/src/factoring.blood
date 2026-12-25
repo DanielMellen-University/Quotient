@@ -330,6 +330,410 @@ test "quadratic factors restore the leading coefficient and render repeated fact
     assert total_polynomial(assemble_quadratic(scaled, symmetric, "x")?, "x")? == scaled
 }
 
+
+/// A bounded exact signed cube root for classroom-size coefficients.
+priv fn integer_cube(value: std.bigint.BigInt) -> Option<std.bigint.BigInt> fails { FactorError } {
+    let magnitude = if value.is_neg() { value.neg() } else { value.clone() }
+    let bits = magnitude.bit_len()
+    if bits > MAX_FACTOR_BITS { fail .CoefficientLimit }
+    let one = std.bigint.BigInt.one()
+    let low = std.bigint.BigInt.zero()
+    let high = one.shl((bits + 2u64) / 3u64)
+    while low.add(one) != high {
+        let middle = low.add(high).shr(1u64)
+        let square = middle.mul(middle)
+        match square.mul(middle).cmp(magnitude) {
+            .Equal => return .Some(if value.is_neg() { middle.neg() } else { move middle }),
+            .Less => low = move middle,
+            .Greater => high = move middle,
+        }
+    }
+    if low.mul(low).mul(low) != magnitude { return .None }
+    .Some(if value.is_neg() { low.neg() } else { move low })
+}
+
+priv fn rational_cube(value: quotient_engine.rational.Rational) -> Option<quotient_engine.rational.Rational> fails { FactorError } {
+    let .Some(top) = integer_cube(value.numerator())? else { return .None }
+    let .Some(bottom) = integer_cube(value.denominator())? else { return .None }
+    let root = try { quotient_engine.rational.Rational.new(top, bottom)? } catch { _ => fail .CoefficientLimit }
+    check_coefficient(root)?
+    .Some(move root)
+}
+
+test "exact signed rational cubes need exact numerator and denominator roots" {
+    assert rational_cube(n(27).div(n(64))?)? == .Some(n(3).div(n(4))?)
+    assert rational_cube(n(-8).div(n(125))?)? == .Some(n(-2).div(n(5))?)
+    assert rational_cube(n(0))? == .Some(n(0))
+    assert rational_cube(n(8).div(n(9))?)?.is_none()
+    assert rational_cube(n(-26))?.is_none()
+}
+
+
+priv struct CubePair {
+    a: quotient_engine.rational.Rational,
+    a_power: u64,
+    b: quotient_engine.rational.Rational,
+    b_power: u64,
+}
+
+/// Identify two nonzero monomial cubes, taking the sign in the second root.
+priv fn cube_pair(poly: quotient_engine.polynomial.Poly) -> Option<CubePair> fails { FactorError } {
+    let .Some(degree) = poly.degree() else { return .None }
+    if degree < 3u64 || degree % 3u64 != 0u64 { return .None }
+    let .Some(a) = rational_cube(poly.coefficient(degree))? else { return .None }
+    let second: Option<u64> = .None
+    for k in 0u64..degree {
+        if poly.coefficient(k).is_zero() { continue }
+        if second.is_some() || k % 3u64 != 0u64 { return .None }
+        second = .Some(k)
+    }
+    let .Some(k) = second else { return .None }
+    let .Some(b) = rational_cube(poly.coefficient(k))? else { return .None }
+    .Some(CubePair { a: move a, a_power: degree / 3u64, b: move b, b_power: k / 3u64 })
+}
+
+test "cube recognition distinguishes two exact monomials from similar inputs" {
+    let .Some(pair) = cube_pair(quotient_engine.polynomial.Poly.new([n(-8), n(0), n(0), n(1)])?)? else { assert false; return }
+    assert pair.a == n(1) && pair.a_power == 1u64
+    assert pair.b == n(-2) && pair.b_power == 0u64
+    let .Some(signed) = cube_pair(quotient_engine.polynomial.Poly.new([n(27), n(0), n(0), n(8)])?)? else { assert false; return }
+    assert signed.a == n(2) && signed.b == n(3)
+    assert cube_pair(quotient_engine.polynomial.Poly.new([n(2), n(0), n(0), n(1)])?)?.is_none()
+    assert cube_pair(quotient_engine.polynomial.Poly.new([n(8), n(0), n(1), n(1)])?)?.is_none()
+}
+
+
+priv fn cube_product(pair: CubePair, variable: str) -> quotient_engine.ast.Expr fails { FactorError } {
+    let a2 = try { pair.a.mul(pair.a)? } catch { _ => fail .CoefficientLimit }
+    let ab = try { pair.a.mul(pair.b)?.neg() } catch { _ => fail .CoefficientLimit }
+    let b2 = try { pair.b.mul(pair.b)? } catch { _ => fail .CoefficientLimit }
+    check_coefficient(a2)?
+    check_coefficient(ab)?
+    check_coefficient(b2)?
+    .Mul([
+        .Add([term(pair.a, pair.a_power, variable), term(pair.b, pair.b_power, variable)]),
+        .Add([term(a2, 2u64 * pair.a_power, variable), term(ab, pair.a_power + pair.b_power, variable), term(b2, 2u64 * pair.b_power, variable)]),
+    ])
+}
+
+test "sum and difference of cubes reconstruct the original exact coefficients" {
+    let fixtures: Vec<(str, str)> = [
+        ("x^3-8", "(x + -2) * (x^2 + 2 * x + 4)"),
+        ("8x^3+27", "(2 * x + 3) * (4 * x^2 + -(6 * x) + 9)"),
+    ]
+    for (source, expected) in fixtures {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let input = parsed.statements[0u64].expression
+        let poly = total_polynomial(input, "x")?
+        let .Some(pair) = cube_pair(poly)? else { assert false; return }
+        let product = cube_product(pair, "x")?
+        assert quotient_engine.ast.to_text(product)? == expected
+        verify_recomposition(poly, product, "x")?
+    }
+}
+
+
+priv fn pair_content(poly: quotient_engine.polynomial.Poly, left: u64, right: u64) -> Content fails { FactorError } {
+    let a = try { quotient_engine.polynomial.Poly.monomial(poly.coefficient(left), left)? } catch { _ => fail .Polynomial }
+    let b = try { quotient_engine.polynomial.Poly.monomial(poly.coefficient(right), right)? } catch { _ => fail .Polynomial }
+    let pair = try { quotient_engine.polynomial.poly_add(a, b)? } catch { _ => fail .Polynomial }
+    split_content(pair)?
+}
+
+priv fn four_powers(poly: quotient_engine.polynomial.Poly) -> Option<Vec<u64>> {
+    let .Some(degree) = poly.degree() else { return .None }
+    let degrees: Vec<u64> = []
+    for i in 0u64..(degree + 1u64) {
+        let k = degree - i
+        if poly.coefficient(k).is_zero() { continue }
+        if degrees.len() == 4u64 { return .None }
+        degrees.push(k)
+    }
+    if degrees.len() == 4u64 { .Some(move degrees) } else { .None }
+}
+
+test "four-term grouping uses only actual nonzero terms" {
+    let p = quotient_engine.polynomial.Poly.new([n(6), n(3), n(2), n(1)])?
+    let .Some(powers) = four_powers(p) else { assert false; return }
+    assert powers == [3u64, 2u64, 1u64, 0u64]
+    let a = pair_content(p, powers[0u64], powers[1u64])?
+    let b = pair_content(p, powers[2u64], powers[3u64])?
+    assert a.coefficient == n(1) && a.power == 2u64
+    assert b.coefficient == n(3) && b.power == 0u64
+    assert a.rest == b.rest && a.rest == quotient_engine.polynomial.Poly.new([n(2), n(1)])?
+    assert four_powers(quotient_engine.polynomial.Poly.new([n(1), n(2), n(3), n(4), n(5)])?).is_none()
+}
+
+
+/// Try the three partitions into pairs, in stable descending-degree order.
+priv fn grouped_product(poly: quotient_engine.polynomial.Poly, variable: str) -> Option<quotient_engine.ast.Expr> fails { FactorError } {
+    let .Some(powers) = four_powers(poly) else { return .None }
+    for (i, j, k) in [(1u64, 2u64, 3u64), (2u64, 1u64, 3u64), (3u64, 1u64, 2u64)] {
+        let a = pair_content(poly, powers[0u64], powers[i])?
+        let b = pair_content(poly, powers[j], powers[k])?
+        if a.rest != b.rest { continue }
+        let shared = descending(a.rest, variable)
+        let remaining: quotient_engine.ast.Expr = .Add([
+            term(a.coefficient, a.power, variable),
+            term(b.coefficient, b.power, variable),
+        ])
+        return .Some(.Mul([move shared, move remaining]))
+    }
+    .None
+}
+
+test "grouping finds adjacent and signed pairs and refuses unequal remainders" {
+    let p = quotient_engine.polynomial.Poly.new([n(6), n(3), n(2), n(1)])?
+    let .Some(product) = grouped_product(p, "x")? else { assert false; return }
+    assert quotient_engine.ast.to_text(product)? == "(x + 2) * (x^2 + 3)"
+    verify_recomposition(p, product, "x")?
+    let interleaved = quotient_engine.polynomial.Poly.new([n(-6), n(3), n(-4), n(2)])?
+    let .Some(signed) = grouped_product(interleaved, "x")? else { assert false; return }
+    verify_recomposition(interleaved, signed, "x")?
+    assert grouped_product(quotient_engine.polynomial.Poly.new([n(1), n(1), n(2), n(1)])?, "x")?.is_none()
+}
+
+
+/// One exact synthetic division by the monic factor x - root.
+priv fn synthetic(poly: quotient_engine.polynomial.Poly, root: quotient_engine.rational.Rational) -> (quotient_engine.polynomial.Poly, quotient_engine.rational.Rational) fails { FactorError } {
+    let degree = poly.degree() ?? 0u64
+    if degree == 0u64 { return (quotient_engine.polynomial.Poly.zero(), poly.coefficient(0u64)) }
+    let reversed: Vec<quotient_engine.rational.Rational> = []
+    let carry = poly.coefficient(degree)
+    check_coefficient(root)?
+    check_coefficient(carry)?
+    for index in 0u64..degree {
+        let k = degree - index - 1u64
+        reversed.push(carry.clone())
+        carry = try { carry.mul(root)?.add(poly.coefficient(k))? } catch { _ => fail .CoefficientLimit }
+        check_coefficient(carry)?
+    }
+    let terms: Vec<quotient_engine.rational.Rational> = []
+    for index in 0u64..degree {
+        terms.push(reversed[degree - index - 1u64].clone())
+    }
+    let quotient = try { quotient_engine.polynomial.Poly.new(move terms)? } catch { _ => fail .Polynomial }
+    (move quotient, move carry)
+}
+
+test "synthetic division computes an exact quotient and remainder for rational and failed trials" {
+    let p = quotient_engine.polynomial.Poly.new([n(-6), n(11), n(-6), n(1)])?
+    let (quotient, remainder) = synthetic(p, n(1))?
+    assert quotient == quotient_engine.polynomial.Poly.new([n(6), n(-5), n(1)])?
+    assert remainder == n(0)
+    let (_, miss) = synthetic(p, n(-1))?
+    assert miss == n(-24)
+    let (fractional, failed) = synthetic(p, n(1).div(n(2))?)?
+    let line = quotient_engine.polynomial.Poly.new([n(-1).div(n(2))?, n(1)])?
+    let product = quotient_engine.polynomial.poly_mul(fractional, line)?
+    assert quotient_engine.polynomial.poly_add(product, quotient_engine.polynomial.Poly.constant(failed)?)? == p
+}
+
+
+priv const MAX_ROOT_ENDPOINT: u64 = 65536u64
+
+/// Try only positive divisors of a bounded classroom integer.
+priv fn small_divisors(value: u64) -> Option<Vec<u64>> {
+    if value == 0u64 || value > MAX_ROOT_ENDPOINT { return .None }
+    let lower: Vec<u64> = []
+    let upper: Vec<u64> = []
+    let d = 1u64
+    while d <= value / d {
+        if value % d == 0u64 {
+            lower.push(d)
+            let sibling = value / d
+            if sibling != d { upper.push(sibling) }
+        }
+        d += 1u64
+    }
+    for i in 0u64..upper.len() { lower.push(upper[upper.len() - i - 1u64]) }
+    .Some(move lower)
+}
+
+test "small positive divisors are ordered and squares do not duplicate their middle divisor" {
+    assert small_divisors(1u64) == .Some([1u64])
+    assert small_divisors(36u64) == .Some([1u64, 2u64, 3u64, 4u64, 6u64, 9u64, 12u64, 18u64, 36u64])
+    let .Some(at_limit) = small_divisors(MAX_ROOT_ENDPOINT) else { assert false; return }
+    assert at_limit.len() == 17u64 && at_limit[16u64] == MAX_ROOT_ENDPOINT
+    assert small_divisors(0u64).is_none()
+    assert small_divisors(MAX_ROOT_ENDPOINT + 1u64).is_none()
+}
+
+
+priv const MAX_ROOT_DEGREE: u64 = 12u64
+
+priv fn candidate_endpoint(value: quotient_engine.rational.Rational) -> Option<u64> {
+    if value.denominator() != std.bigint.BigInt.one() { return .None }
+    let magnitude = value.abs()
+    let converted = try { magnitude.numerator().to_i64_checked()? } catch { _ => return .None }
+    if converted <= 0i64 || converted > MAX_ROOT_ENDPOINT.to_i64() { return .None }
+    .Some(converted.to_u64())
+}
+
+priv struct RootDivisors {
+    numerators: Vec<u64>,
+    denominators: Vec<u64>,
+}
+
+/// Normalize exact rational coefficients before applying the endpoint theorem.
+priv fn root_divisors(poly: quotient_engine.polynomial.Poly) -> Option<RootDivisors> fails { FactorError } {
+    let degree = poly.degree() ?? 0u64
+    if degree == 0u64 || degree > MAX_ROOT_DEGREE || poly.coefficient(0u64).is_zero() { return .None }
+    let primitive = split_content(poly)?.rest
+    let .Some(top) = candidate_endpoint(primitive.coefficient(0u64)) else { return .None }
+    let .Some(bottom) = candidate_endpoint(primitive.coefficient(degree)) else { return .None }
+    let .Some(numerators) = small_divisors(top) else { return .None }
+    let .Some(denominators) = small_divisors(bottom) else { return .None }
+    .Some(RootDivisors { numerators: move numerators, denominators: move denominators })
+}
+
+test "rational root endpoints come from the primitive integral polynomial" {
+    let p = quotient_engine.polynomial.Poly.new([n(-3).div(n(14))?, n(5).div(n(7))?, n(0), n(2).div(n(7))?])?
+    let .Some(divisors) = root_divisors(p)? else { assert false; return }
+    assert divisors.numerators == [1u64, 3u64] && divisors.denominators == [1u64, 2u64, 4u64]
+    assert root_divisors(quotient_engine.polynomial.Poly.new([n(65537), n(0), n(0), n(1)])?)?.is_none()
+}
+
+
+priv const MAX_ROOT_COMBINATIONS: u64 = 2048u64
+
+priv fn small_gcd(first: u64, second: u64) -> u64 {
+    let a = first
+    let b = second
+    while b != 0u64 {
+        let r = a % b
+        a = b
+        b = r
+    }
+    a
+}
+
+/// A degree above the ceiling or too many pairs is not an irreducibility proof.
+priv fn root_candidates(poly: quotient_engine.polynomial.Poly) -> Option<Vec<quotient_engine.rational.Rational>> fails { FactorError } {
+    let degree = poly.degree() ?? 0u64
+    if degree == 0u64 || degree > MAX_ROOT_DEGREE { return .None }
+    if poly.coefficient(0u64).is_zero() { return .Some([n(0)]) }
+    let .Some(divisors) = root_divisors(poly)? else { return .None }
+    if divisors.numerators.len() * divisors.denominators.len() > MAX_ROOT_COMBINATIONS { return .None }
+    let candidates: Vec<quotient_engine.rational.Rational> = []
+    for top in divisors.numerators {
+        for bottom in divisors.denominators {
+            if small_gcd(top, bottom) != 1u64 { continue }
+            let positive = try { n(top.to_i64()).div(n(bottom.to_i64()))? } catch { _ => fail .CoefficientLimit }
+            candidates.push(positive.clone())
+            candidates.push(positive.neg())
+        }
+    }
+    .Some(move candidates)
+}
+
+test "positive and negative reduced rational candidates appear once in a stable order" {
+    let p = quotient_engine.polynomial.Poly.new([n(2), n(1), n(0), n(2)])?
+    let .Some(candidates) = root_candidates(p)? else { assert false; return }
+    assert candidates == [n(1), n(-1), n(1).div(n(2))?, n(-1).div(n(2))?, n(2), n(-2)]
+    let zero = quotient_engine.polynomial.Poly.new([n(0), n(1), n(1)])?
+    assert root_candidates(zero)? == .Some([n(0)])
+}
+
+
+/// One actual substitution into the current remaining polynomial.
+pub struct RootTrial {
+    pub degree: u64,
+    pub value: quotient_engine.rational.Rational,
+    pub remainder: quotient_engine.rational.Rational,
+}
+
+pub fn RootTrial.is_root(trial: RootTrial) -> bool { trial.remainder.is_zero() }
+
+pub fn RootTrial.explanation(trial: RootTrial) -> str {
+    if trial.is_root() {
+        "Substitution gives zero, so this value is a root."
+    } else {
+        "Substitution gives a nonzero remainder, so this value is not a root."
+    }
+}
+
+priv fn try_root(poly: quotient_engine.polynomial.Poly, value: quotient_engine.rational.Rational) -> (RootTrial, quotient_engine.polynomial.Poly) fails { FactorError } {
+    let (quotient, remainder) = synthetic(poly, value)?
+    (RootTrial { degree: poly.degree() ?? 0u64, value: value.clone(), remainder: move remainder }, move quotient)
+}
+
+test "root trial records an exact substitution instead of a fictitious rewrite" {
+    let p = quotient_engine.polynomial.Poly.new([n(-6), n(11), n(-6), n(1)])?
+    let (failed, _) = try_root(p, n(-1))?
+    assert failed.degree == 3u64 && failed.value == n(-1) && failed.remainder == n(-24) && !failed.is_root()
+    assert failed.explanation().contains("not a root")
+    let (valid, quotient) = try_root(p, n(1))?
+    assert valid.is_root() && valid.remainder == n(0) && valid.explanation().contains("is a root")
+    assert quotient == quotient_engine.polynomial.Poly.new([n(6), n(-5), n(1)])?
+}
+
+
+priv const MAX_ROOT_TRIALS: u64 = 96u64
+
+priv enum SearchRoot {
+    Found(quotient_engine.rational.Rational, quotient_engine.polynomial.Poly),
+    Exhausted,
+    Limited,
+}
+
+priv fn search_root(poly: quotient_engine.polynomial.Poly, mut trials: Vec<RootTrial>) -> SearchRoot fails { FactorError } {
+    let .Some(candidates) = root_candidates(poly)? else { return .Limited }
+    for value in candidates {
+        if trials.len() >= MAX_ROOT_TRIALS { return .Limited }
+        let (trial, quotient) = try_root(poly, value)?
+        let found = trial.is_root()
+        trials.push(move trial)
+        if found { return .Found(value.clone(), move quotient) }
+    }
+    .Exhausted
+}
+
+test "root search records each actual trial and respects one shared budget" {
+    let trials: Vec<RootTrial> = []
+    let p = quotient_engine.polynomial.Poly.new([n(-2), n(0), n(0), n(1)])?
+    assert search_root(p, mut trials)? is .Exhausted
+    assert trials.len() == 4u64 && trials[0u64].value == n(1) && trials[1u64].value == n(-1)
+    for item in trials { assert !item.is_root() }
+    let next = quotient_engine.polynomial.Poly.new([n(-6), n(11), n(-6), n(1)])?
+    let .Found(root, quotient) = search_root(next, mut trials)? else { assert false; return }
+    assert root == n(1) && quotient.degree() == .Some(2u64)
+    assert trials.len() == 5u64 && trials[4u64].is_root()
+    while trials.len() < MAX_ROOT_TRIALS {
+        let (trial, _) = try_root(next, n(-1))?
+        trials.push(move trial)
+    }
+    assert search_root(next, mut trials)? is .Limited
+    assert trials.len() == MAX_ROOT_TRIALS
+}
+
+
+priv fn monic_root_factor(root: quotient_engine.rational.Rational, variable: str) -> quotient_engine.ast.Expr {
+    let x: quotient_engine.ast.Expr = .Var(variable.clone())
+    if root.is_zero() { return x }
+    .Add([move x, .Num(root.neg())])
+}
+
+/// Rebuild all factors and the current remainder without losing a leading scale.
+priv fn root_product(roots: Vec<quotient_engine.rational.Rational>, rest: quotient_engine.polynomial.Poly, variable: str) -> quotient_engine.ast.Expr {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    for root in roots { factors.push(monic_root_factor(root, variable)) }
+    let residual = descending(rest, variable)
+    if rest.degree() != .Some(0u64) || rest.coefficient(0u64) != n(1) { factors.push(residual) }
+    if factors.is_empty() { return .Num(n(1)) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
+
+test "rational root products keep multiplicity, signs, and the leading scale" {
+    let half = n(1).div(n(2))?
+    let rest = quotient_engine.polynomial.Poly.new([n(-9), n(3)])?
+    let body = root_product([half.clone(), half.clone(), n(0)], rest, "t")
+    let original = quotient_engine.polynomial.Poly.new([n(0), n(-9).div(n(4))?, n(39).div(n(4))?, n(-12), n(3)])?
+    verify_recomposition(original, body, "t")?
+    assert quotient_engine.ast.to_text(monic_root_factor(n(-2), "t"))? == "t + 2"
+}
+
 @derive(Copy, Eq)
 priv enum Pattern { DifferenceOfSquares, SquareTrinomial, Quadratic }
 
@@ -362,6 +766,8 @@ test "pattern selection names only the identities that actually apply" {
 pub struct Factored {
     pub expression: quotient_engine.ast.Expr,
     pub steps: quotient_engine.steps.StepLog,
+    /// Ordered evidence only for substitutions actually tried by the root search.
+    pub root_trials: Vec<RootTrial>,
     /// Notes are not fictitious before/after transformations.
     pub note: Option<str>,
 }
@@ -379,6 +785,39 @@ priv fn worth_extracting(parts: Content) -> bool {
         (parts.rest.degree() ?? 0u64) != 0u64
 }
 
+
+priv fn factor_by_roots(original: quotient_engine.polynomial.Poly, parts: Content,
+    before: quotient_engine.ast.Expr, move initial_log: quotient_engine.steps.StepLog, variable: str) -> Factored fails { FactorError } {
+    let log = move initial_log
+    let trials: Vec<RootTrial> = []
+    let roots: Vec<quotient_engine.rational.Rational> = []
+    let rest = parts.rest.clone()
+    let current = before.clone()
+    let note: Option<str> = .None
+    while (rest.degree() ?? 0u64) > 1u64 {
+        match search_root(rest, mut trials)? {
+            .Found(value, quotient) => {
+                roots.push(move value)
+                let body = root_product(roots, quotient, variable)
+                let next = with_content(parts, body, variable)
+                verify_recomposition(original, next, variable)?
+                trace(mut log, .FactorRootDeflate, current, next)?
+                current = move next
+                rest = move quotient
+            },
+            .Exhausted => {
+                note = .Some("None of the rational-root candidates was a root of the remaining polynomial. This does not rule out higher-degree factors.")
+                break
+            },
+            .Limited => {
+                note = .Some("The rational-root search reached a size or trial limit. The remaining polynomial was left unchanged.")
+                break
+            },
+        }
+    }
+    Factored { expression: move current, steps: move log, root_trials: move trials, note: move note }
+}
+
 pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored fails { FactorError } {
     let poly = total_polynomial(expression, variable)?
     let parts = split_content(poly)?
@@ -391,11 +830,26 @@ pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored f
     } else {
         expression.clone()
     }
+    if cube_pair(parts.rest)? is .Some(pair) {
+        let factored = with_content(parts, cube_product(pair, variable)?, variable)
+        verify_recomposition(poly, factored, variable)?
+        trace(mut log, .FactorCubes, result, factored)?
+        return Factored { expression: move factored, steps: move log, root_trials: [], note: .None }
+    }
+    if grouped_product(parts.rest, variable)? is .Some(grouped) {
+        let factored = with_content(parts, grouped, variable)
+        verify_recomposition(poly, factored, variable)?
+        trace(mut log, .FactorGrouping, result, factored)?
+        return Factored { expression: move factored, steps: move log, root_trials: [], note: .None }
+    }
+    if (parts.rest.degree() ?? 0u64) >= 3u64 {
+        return factor_by_roots(poly, parts, result, move log, variable)?
+    }
     if parts.rest.degree() != .Some(2u64) {
-        return Factored { expression: move result, steps: move log, note: .None }
+        return Factored { expression: move result, steps: move log, root_trials: [], note: .None }
     }
     let .Some(roots) = quadratic_roots(parts.rest)? else {
-        return Factored { expression: move result, steps: move log,
+        return Factored { expression: move result, steps: move log, root_trials: [],
             note: .Some("The quadratic cannot be factored into linear factors with rational coefficients.") }
     }
     let rule: quotient_engine.steps.Rule = match pattern(parts.rest, roots)? {
@@ -406,7 +860,7 @@ pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored f
     let factored = with_content(parts, assemble_quadratic(parts.rest, roots, variable)?, variable)
     verify_recomposition(poly, factored, variable)?
     trace(mut log, rule, result, factored)?
-    Factored { expression: move factored, steps: move log, note: .None }
+    Factored { expression: move factored, steps: move log, root_trials: [], note: .None }
 }
 
 test "public factoring extracts numeric and variable content with a genuine step" {
@@ -494,4 +948,131 @@ test "an irreducible remaining quadratic keeps the actual GCF step and a separat
     assert quotient_engine.ast.to_text(result.expression)? == "2 * (x^2 + 1)"
     assert result.steps.step_count() == 1u64
     assert result.note.is_some()
+}
+
+test "higher degree factoring records signed cubes as a genuine continuous step" {
+    for source in ["x^3-8", "8x^3+27", "-2x*(x^3-8)"] {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let original = parsed.statements[0u64].expression
+        let result = factor(original, "x")?
+        let steps = result.steps.finish()?
+        assert steps.len() >= 1u64 && steps[steps.len() - 1u64].rule == .FactorCubes
+        assert steps[0u64].before_text == quotient_engine.ast.to_text(original)?
+        verify_recomposition(total_polynomial(original, "x")?, result.expression, "x")?
+    }
+}
+
+test "factoring by grouping records the named four-term polynomial with exact recomposition" {
+    let .Ok(parsed) = quotient_engine.parser.parse("x^3+2x^2+3x+6") else { assert false; return }
+    let original = parsed.statements[0u64].expression
+    let result = factor(original, "x")?
+    let steps = result.steps.finish()?
+    assert quotient_engine.ast.to_text(result.expression)? == "(x + 2) * (x^2 + 3)"
+    assert steps.len() == 1u64 && steps[0u64].rule == .FactorGrouping
+    assert steps[0u64].after_text == quotient_engine.ast.to_text(result.expression)?
+    verify_recomposition(total_polynomial(original, "x")?, result.expression, "x")?
+}
+
+test "pattern transformations do not report substitutions they never tested" {
+    for source in ["x^3-8", "x^3+2x^2+3x+6", "2x^2+5x-3", "x^2+1"] {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let result = factor(parsed.statements[0u64].expression, "x")?
+        assert result.root_trials.is_empty()
+    }
+}
+
+test "the named cubic keeps an ordered exact trial ledger and continuous deflation steps" {
+    let .Ok(parsed) = quotient_engine.parser.parse("x^3-6x^2+11x-6") else { assert false; return }
+    let original = parsed.statements[0u64].expression
+    let result = factor(original, "x")?
+    assert quotient_engine.ast.to_text(result.expression)? == "(x + -1) * (x + -2) * (x + -3)"
+    assert result.note.is_none() && result.root_trials.len() == 4u64
+    assert result.root_trials[0u64].degree == 3u64 && result.root_trials[0u64].is_root()
+    assert result.root_trials[1u64].degree == 2u64 && !result.root_trials[1u64].is_root()
+    assert result.root_trials[2u64].value == n(-1) && result.root_trials[2u64].remainder == n(12)
+    assert result.root_trials[3u64].value == n(2) && result.root_trials[3u64].is_root()
+    let steps = result.steps.finish()?
+    assert steps.len() == 2u64 && steps[0u64].rule == .FactorRootDeflate && steps[1u64].rule == .FactorRootDeflate
+    assert steps[0u64].before_text == quotient_engine.ast.to_text(original)?
+    assert steps[0u64].after_text == steps[1u64].before_text && steps[0u64].after_latex == steps[1u64].before_latex
+    assert steps[1u64].after_text == quotient_engine.ast.to_text(result.expression)?
+    verify_recomposition(total_polynomial(original, "x")?, result.expression, "x")?
+}
+
+test "higher-degree rational factoring preserves repeated signed roots and their leading scale" {
+    let .Ok(parsed) = quotient_engine.parser.parse("2x^4+9x^3+14x^2+9x+2") else { assert false; return }
+    let input = parsed.statements[0u64].expression
+    let result = factor(input, "x")?
+    verify_recomposition(total_polynomial(input, "x")?, result.expression, "x")?
+    assert result.note.is_none()
+    let successes: Vec<quotient_engine.rational.Rational> = []
+    for trial in result.root_trials {
+        if trial.is_root() { successes.push(trial.value.clone()) }
+    }
+    assert successes == [n(-1), n(-1), n(-1).div(n(2))?]
+    let steps = result.steps.finish()?
+    assert steps.len() == 3u64 && steps[0u64].rule == .FactorRootDeflate
+    assert steps[0u64].after_text == steps[1u64].before_text && steps[1u64].after_text == steps[2u64].before_text
+    assert total_polynomial(result.expression, "x")?.coefficient(4u64) == n(2)
+}
+
+test "a zero root uses the exact content step before testing nonzero candidates" {
+    let .Ok(parsed) = quotient_engine.parser.parse("x^4-6x^3+11x^2-6x") else { assert false; return }
+    let input = parsed.statements[0u64].expression
+    let result = factor(input, "x")?
+    verify_recomposition(total_polynomial(input, "x")?, result.expression, "x")?
+    let steps = result.steps.finish()?
+    assert steps.len() == 3u64 && steps[0u64].rule == .FactorGcf
+    assert steps[0u64].after_text == steps[1u64].before_text
+    for trial in result.root_trials { assert !trial.value.is_zero() }
+}
+
+test "root search exhaustion is distinct from hitting the endpoint or degree ceiling" {
+    for source in ["x^3+x+65537", "x^13+x+1"] {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let input = parsed.statements[0u64].expression
+        let result = factor(input, "x")?
+        assert quotient_engine.ast.expr_eq(result.expression, input)?
+        assert result.root_trials.is_empty() && result.steps.step_count() == 0u64
+        assert (result.note ?? "").contains("limit")
+        assert !(result.note ?? "").contains("irreducible")
+    }
+    let .Ok(parsed) = quotient_engine.parser.parse("x^3+x+1") else { assert false; return }
+    let input = parsed.statements[0u64].expression
+    let result = factor(input, "x")?
+    assert quotient_engine.ast.expr_eq(result.expression, input)?
+    assert result.root_trials.len() == 2u64 && result.steps.step_count() == 0u64
+    assert (result.note ?? "").contains("does not rule out higher-degree factors")
+}
+
+test "a partial deflation retains the exact unfactored residual and its honest search note" {
+    let .Ok(parsed) = quotient_engine.parser.parse("x^4-2x^3+3x^2+2x-4") else { assert false; return }
+    let input = parsed.statements[0u64].expression
+    let result = factor(input, "x")?
+    verify_recomposition(total_polynomial(input, "x")?, result.expression, "x")?
+    assert result.steps.step_count() >= 1u64 && result.note.is_some()
+    let last = result.root_trials[result.root_trials.len() - 1u64]
+    assert !last.is_root()
+}
+
+test "bounded signed higher-degree products round trip after exact factoring" {
+    for i in 1u64..13u64 {
+        let a = n(i.to_i64()).div(n(2))?
+        let b = n(i.to_i64() + 1i64).neg().div(n(3))?
+        let c = n(i.to_i64() + 2i64)
+        let one = n(1)
+        let a_poly = quotient_engine.polynomial.Poly.new([a.neg(), one.clone()])?
+        let b_poly = quotient_engine.polynomial.Poly.new([b.neg(), one.clone()])?
+        let c_poly = quotient_engine.polynomial.Poly.new([c.neg(), one.clone()])?
+        let initial = quotient_engine.polynomial.poly_mul(a_poly, b_poly)?
+        let initial = quotient_engine.polynomial.poly_mul(initial, c_poly)?
+        let scale = if i % 2u64 == 0u64 { n(-3) } else { n(3) }
+        let original = quotient_engine.polynomial.poly_mul(initial, quotient_engine.polynomial.Poly.constant(scale)?)?
+        let factored = factor(descending(original, "z"), "z")?
+        assert factored.steps.step_count() > 0u64
+        verify_recomposition(original, factored.expression, "z")?
+        for trial in factored.root_trials {
+            assert trial.is_root() == trial.remainder.is_zero()
+        }
+    }
 }

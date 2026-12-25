@@ -83,7 +83,7 @@ for suite in expansion:13 expand_api:5 parser:1; do
 done
 
 # Require all direct factoring and typed API tests to run, not a filtered suite.
-for suite in factoring:12 factor_api:3; do
+for suite in factoring:29 factor_api:5; do
   file="src/${suite%:*}.blood"
   minimum=${suite#*:}
   log="$out/test-${suite%:*}.log"
@@ -96,6 +96,10 @@ for suite in factoring:12 factor_api:3; do
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
   done
+  if [[ ${suite%:*} == factoring ]]; then
+    grep -Fq '.the named cubic keeps an ordered exact trial ledger and continuous deflation steps (depth 0, Direct) native' "$log"
+    grep -Fq '.root search exhaustion is distinct from hitting the endpoint or degree ceiling (depth 0, Direct) native' "$log"
+  fi
   printf 'Factoring native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
 

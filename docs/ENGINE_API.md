@@ -272,7 +272,8 @@ A failed program never returns a partial explanation.
 Supported rule IDs: `simplify`, `combine_like_terms`, `reduce_fraction`,
 `distribute`, `factor`, `substitute`, `balance`, `evaluate`, `zero_power`,
 `multiply_powers`, `power_of_power`, `extract_radical`, `combine_radicals`, `multiply_radicals`, `rationalize_radical`, `binomial_expansion`, and `power_of_product`, plus `factor_gcf`, `factor_difference_squares`,
-`factor_square_trinomial`, and `factor_rational_quadratic`. A log allows up to 256 actions,
+`factor_square_trinomial`, `factor_rational_quadratic`, `factor_cubes`, `factor_grouping`, and
+`factor_root_deflate`. A log allows up to 256 actions,
 128 retained steps including groups, and 12
 open groups; each display form can be at most 2,048 bytes, the combined
 raw display data at most 24,576 bytes, and the inner step input at most
@@ -346,9 +347,26 @@ The engine takes out signed rational coefficient content and any common
 variable power. It then tries to factor a quadratic remainder over the
 rationals. It distinguishes differences of squares, square trinomials, and
 the general case using exact rational roots. An irreducible quadratic stays
-unfactored and carries a note rather than an invented rewrite. For a remaining degree
-above two, this operation only extracts a common factor. Every emitted
-rewrite is checked by exactly recomposing the polynomial coefficients.
+unfactored and carries a note rather than an invented rewrite. Above degree two,
+the engine recognizes signed sums and differences of monomial cubes and
+four-term grouping. Otherwise, it tries reduced signed rational candidates
+from the divisors of the primitive polynomial's constant and leading terms.
+When a substitution is exactly zero, synthetic division produces the linear
+factor and exact remainder polynomial. Every emitted rewrite is checked by
+exactly recomposing the polynomial coefficients.
+
+The typed result's `root_trials` array records the degree of the remaining
+polynomial, tested `value`, and exact `remainder` in the order tried.
+`explanation()` distinguishes a successful substitution from a nonzero remainder.
+A failed trial is evidence, not an expression rewrite. A zero factor already
+removed with the common variable power does not generate a fictitious trial.
+
+The rational-root search handles degree at most 12 for the remaining
+polynomial, primitive endpoint magnitudes at most 65,536, at most 2,048
+numerator/denominator pairs per search, and at most 96 actual substitutions
+across a request. On exhaustion or a search limit, the optional note explains
+why the residual was left alone. No rational root is not proof against
+higher-degree factors. This is not a general polynomial factorization engine.
 
 Only exact polynomial shapes are accepted. Exponents must be nonnegative integer literals. Calls and symbolic denominators are refused.
 Zero powers without a nonzero rational literal base are also
