@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { cpus } from "node:os";
+import { performance } from "node:perf_hooks";
 
 const path = process.argv[2];
 if (!path || process.argv.length !== 3) {
@@ -110,3 +112,29 @@ withBatch("2x", [0, 1], ({ expr, input, out, codeLength, count, read }) => {
   assert.equal(read(1), 363.125);
 });
 console.log("Quotient flat f64 WASM buffers: null, length, alignment, alias and range guards passed");
+
+
+withBatch("x^3 - 2x + 1", samples, ({ run }) => {
+  // Includes the export call, UTF-8/parse, bounds validation, input and output
+  // copies, and the evaluation. Excludes instantiation and host buffer setup.
+  // The median is the budget gate; max/p95 remain visible under runner jitter.
+  const warmups = 30;
+  const measurements = 35;
+  for (let i = 0; i < warmups; i++) assert.equal(run(), 0);
+  const elapsed = [];
+  for (let i = 0; i < measurements; i++) {
+    const start = performance.now();
+    const status = run();
+    elapsed.push(performance.now() - start);
+    assert.equal(status, 0);
+  }
+  elapsed.sort((a, b) => a - b);
+  const median = elapsed[Math.floor(measurements / 2)];
+  const p95 = elapsed[Math.ceil(measurements * 0.95) - 1];
+  const host = cpus()[0]?.model ?? process.arch;
+  console.log("Quotient batch timing: " + JSON.stringify({
+    samples: N, warmups, measurements, node: process.version, host,
+    medianMs: median, p95Ms: p95, maxMs: elapsed.at(-1),
+  }));
+  assert.ok(median < 2, "10,000 point warmed WASM median must be under 2 ms");
+});
