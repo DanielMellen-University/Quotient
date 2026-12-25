@@ -112,3 +112,7 @@ bash "$root/scripts/check-simplifier-wasm.sh"
 
 printf '%s\n' '+ bash scripts/check-radicals-wasm.sh'
 bash "$root/scripts/check-radicals-wasm.sh"
+
+printf '%s\n' '+ bash scripts/check-expansion-wasm.sh'
+
+bash "$root/scripts/check-expansion-wasm.sh"
