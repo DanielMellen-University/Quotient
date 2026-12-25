@@ -43,3 +43,49 @@ test "settings toggle flips only the settings flag" {
     let _ = quotient_ui.on(mut s, quotient_ui.Msg.ToggleSettings, move c2)
     assert !s.settings_open
 }
+
+fn frame_names(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn control_center(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader, label: str) -> (f32, f32) {
+    let text = frame_names(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len {
+            if text[at..at + len] == label {
+                return (c.x + c.w * 0.5, c.y + c.h * 0.5)
+            }
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn click_label(mut surf: ui.web.Surface<quotient_ui.Msg>, mut model: quotient_ui.Model, label: str, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let (cx, cy) = control_center(mut surf, hdr, label)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+}
+
+test "clicking Graph then Solve switches tabs on the surface" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.Model { input: "x^2 + 1" }
+    click_label(mut surf, mut model, "Graph", 1000u64)
+    assert model.tab is quotient_ui.Tab.Graph
+    assert model.input == "x^2 + 1"
+    click_label(mut surf, mut model, "Solve", 2000u64)
+    assert model.tab is quotient_ui.Tab.Solve
+    assert model.input == "x^2 + 1"
+}
