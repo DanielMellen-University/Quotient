@@ -59,6 +59,12 @@ pub fn handle_request(request: [u8]) -> str {
         parse_operation(envelope.input)
     } else if envelope.op == "format" {
         format_operation(envelope.input)
+    } else if envelope.op == "plot_explicit" {
+        if envelope.plot is .Some(plot) {
+            plot_operation(plot)
+        } else {
+            failure(quotient_engine.json.request_error("INVALID_REQUEST", "Plot input must be an object"))
+        }
     } else if envelope.op == "version" {
         if envelope.input.len() != 0u64 {
             failure(quotient_engine.json.request_error(
@@ -172,4 +178,60 @@ priv fn parse_error_kind_name(kind: quotient_engine.parser.ParseErrorKind) -> st
         .InputLimit => "InputLimit",
         .TokenLimit => "TokenLimit",
     }
+}
+
+priv fn plot_operation(input: quotient_engine.json.PlotInput) -> str {
+    let expressions: Vec<quotient_engine.ast.Expr> = []
+    for source in input.expressions {
+        let expression = match (try quotient_engine.api.parse_explicit(source)) {
+            .Ok(expression) => expression.clone(),
+            .Err(.Parse(error)) => return failure(quotient_engine.json.RequestError {
+                code: "PARSE_ERROR", kind: parse_error_kind_name(error.kind),
+                message: error.message.clone(), start: error.start, end: error.end,
+            }),
+            .Err(.Shape) => return failure(quotient_engine.json.request_error(
+                "PLOT_EXPRESSION_SHAPE", "Plot each curve as one explicit scalar expression")),
+        }
+        expressions.push(move expression)
+    }
+    let plot = match (try quotient_engine.api.plot_explicit(expressions.view_of(), input.bindings, input.options)) {
+        .Ok(plot) => plot.clone(),
+        .Err(.ExpressionLimit) => return failure(quotient_engine.json.request_error(
+            "PLOT_EXPRESSION_LIMIT", "Provide between one and twenty expressions")),
+        .Err(.InvalidBinding) => return failure(quotient_engine.json.request_error(
+            "PLOT_BINDING_ERROR", "Plot slider name or value is invalid")),
+        .Err(.PointLimit) => return failure(quotient_engine.json.request_error(
+            "OUTPUT_LIMIT", "Plot exceeds the combined point limit")),
+        .Err(.Curve(_, .InvalidViewport)) => return failure(quotient_engine.json.request_error(
+            "PLOT_VIEWPORT_ERROR", "Plot viewport must have two increasing finite axes")),
+        .Err(.Curve(_, .InvalidOptions)) => return failure(quotient_engine.json.request_error(
+            "PLOT_VIEWPORT_ERROR", "Plot sampling options are invalid")),
+        .Err(.Curve(index, .Evaluation(_))) => return failure(quotient_engine.json.request_error(
+            "PLOT_EVALUATION_ERROR", "Plot expression ${index + 1u64} cannot be evaluated")),
+    }
+    let out = "{\"segments\":["
+    let segment_index = 0u64
+    for line in plot.segments {
+        if segment_index > 0u64 { std.text.push_byte(mut out, 44) }
+        segment_index += 1u64
+        std.text.push_byte(mut out, 91)
+        let point_index = 0u64
+        for p in line {
+            if point_index > 0u64 { std.text.push_byte(mut out, 44) }
+            point_index += 1u64
+            std.text.push_byte(mut out, 91)
+            std.text.push_f64_shortest_compact(mut out, p.x)
+            std.text.push_byte(mut out, 44)
+            std.text.push_f64_shortest_compact(mut out, p.y)
+            std.text.push_byte(mut out, 93)
+            if out.len() > quotient_engine.api.MAX_RESPONSE_BYTES - 128u64 {
+                return failure(quotient_engine.json.request_error("OUTPUT_LIMIT", "Plot exceeds the response byte limit"))
+            }
+        }
+        std.text.push_byte(mut out, 93)
+    }
+    std.text.push(mut out, "],\"pointCount\":")
+    std.text.push_u64(mut out, plot.point_count)
+    std.text.push_byte(mut out, 125)
+    success(out)
 }
