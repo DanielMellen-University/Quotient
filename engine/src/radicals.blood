@@ -43,3 +43,47 @@ test "bounded power checks before multiplying rather than wrapping" {
     assert power_at_most(1001u64, 2u64, 1_000_000u64).is_none()
     assert power_at_most(2u64, 16u64, 65_535u64).is_none()
 }
+
+@derive(Copy, Eq)
+pub enum RadicalError { DegreeLimit, RadicandLimit, NegativeEven }
+
+pub struct PowerParts {
+    pub outside: i64,
+    pub inside: u64,
+}
+
+/// Return the largest exact kth-power divisor and a kth-power-free residual,
+/// without a general-purpose integer factorization routine.
+pub fn extract(radicand: i64, degree: u64) -> PowerParts fails { RadicalError } {
+    if degree < 2u64 || degree > MAX_ROOT_DEGREE { fail .DegreeLimit }
+    let maximum = MAX_RADICAND.to_i64()
+    if radicand < -maximum || radicand > maximum { fail .RadicandLimit }
+    if radicand < 0i64 && degree % 2u64 == 0u64 { fail .NegativeEven }
+    if radicand == 0i64 { return PowerParts { outside: 0i64, inside: 1u64 } }
+    let n = if radicand < 0i64 { (-radicand).to_u64() } else { radicand.to_u64() }
+    let candidate = floor_root(n, degree)
+    while candidate > 1u64 {
+        let divisor = power_at_most(candidate, degree, n) ?? 1u64
+        if n % divisor == 0u64 {
+            let signed = candidate.to_i64()
+            return PowerParts { outside: if radicand < 0i64 { -signed } else { signed }, inside: n / divisor }
+        }
+        candidate -= 1u64
+    }
+    PowerParts { outside: if radicand < 0i64 { -1i64 } else { 1i64 }, inside: n }
+}
+
+test "perfect power extraction leaves a power free radicand with the odd sign outside" {
+    let a = extract(72i64, 2u64)?
+    assert a.outside == 6i64 && a.inside == 2u64
+    let b = extract(-54i64, 3u64)?
+    assert b.outside == -3i64 && b.inside == 2u64
+    let c = extract(81i64, 4u64)?
+    assert c.outside == 3i64 && c.inside == 1u64
+}
+
+test "extraction reports size degree and real domain limits before searching" {
+    assert try { let _ = extract(1_000_001i64, 2u64)?; false } catch { error => error == .RadicandLimit }
+    assert try { let _ = extract(-2i64, 4u64)?; false } catch { error => error == .NegativeEven }
+    assert try { let _ = extract(16i64, 1u64)?; false } catch { error => error == .DegreeLimit }
+}
