@@ -430,13 +430,29 @@ priv fn copy_simplifier_steps(mut trace: quotient_engine.steps.StepLog, log: quo
     }
 }
 
+priv fn display_term(tree: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExpandError } {
+    let ordinary = try { quotient_engine.simplifier.normalize_monomial(tree)? } catch { error => fail .Simplification(error) }
+    if ordinary is .Some(term) { move term } else { tree.clone() }
+}
+
+priv fn normalize_sum(tree: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExpandError } {
+    if tree is .Add(terms) {
+        let rows: Vec<quotient_engine.ast.Expr> = []
+        for term in terms { rows.push(display_term(term)?) }
+        return sum(move rows)
+    }
+    display_term(tree)?
+}
+
 /// Expand exact scalar algebra and retain both distribution and collection steps.
 pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
     let distributed = expand_raw(tree)?
     let result = try { quotient_engine.simplifier.simplify(distributed.expression)? } catch { error => fail .Simplification(error) }
     let trace = distributed.steps.clone()
     copy_simplifier_steps(mut trace, result.steps)?
-    Expanded { expression: result.expression.clone(), steps: move trace, required_nonzero: result.required_nonzero.clone() }
+    let formatted = normalize_sum(result.expression)?
+    record(mut trace, .Simplify, result.expression, formatted)?
+    Expanded { expression: move formatted, steps: move trace, required_nonzero: result.required_nonzero.clone() }
 }
 
 test "expansion and collection leave a continuous explanatory chain" {
@@ -453,4 +469,15 @@ test "expansion and collection leave a continuous explanatory chain" {
         if quotient_engine.steps.rule_key(entries[i].rule) == "combine_like_terms" { combined = true }
     }
     assert combined
+}
+
+test "the three requested examples display exact collected powers and coefficients" {
+    let inputs: Vec<str> = ["(x+2)(x-3)", "(2x-1)^3", "3x(x^2-4x+5)"]
+    let outputs: Vec<str> = ["x^2 + -x + -6", "8 * x^3 + -(12 * x^2) + 6 * x + -1", "3 * x^3 + -(12 * x^2) + 15 * x"]
+    for i in 0u64..inputs.len() {
+        let .Ok(parsed) = quotient_engine.parser.parse_expansion(inputs[i]) else { assert false; return }
+        let result = expand(parsed.statements[0u64].expression)?
+        assert quotient_engine.ast.to_text(result.expression)? == outputs[i]
+        assert result.steps.step_count() > 0u64
+    }
 }
