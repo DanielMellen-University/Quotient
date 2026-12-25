@@ -57,7 +57,9 @@ release milestones. The [first decision record](docs/adr/0001-blood-ui-and-flutt
 explains what the Blood UI prototype needed to prove before Flutter web was
 considered, and the [UI spike report](docs/UI_SPIKE.md) records the measured
 GO verdict: Quotient stays all-Blood. Run `bash scripts/check-ui.sh` to build
-and test the prototype.
+and test the prototype. The [design system](docs/DESIGN_SYSTEM.md) defines
+the light and dark tokens, curve palette, typography, motion, and reusable
+Q components the shell is built from.
 
 To check the design docs without building the engine or requesting external
 links, run:
