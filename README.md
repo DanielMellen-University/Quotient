@@ -1,8 +1,9 @@
 # Quotient
 
 Quotient is a work-in-progress equation solver and graphing calculator in one app.
-The current scaffold builds a small Blood engine for Linux and WebAssembly; it
-does not solve equations or draw graphs yet.
+The current scaffold builds a Blood engine for Linux and WebAssembly plus a
+Blood `pkg/ui` prototype with Solve and Graph tabs; it does not solve
+equations yet.
 
 ## Build and test
 
@@ -53,8 +54,10 @@ error codes, and buffer ownership rules are in the
 
 The [design plan](docs/DESIGN.md) covers the proposed engine, graphing UI and
 release milestones. The [first decision record](docs/adr/0001-blood-ui-and-flutter-fallback.md)
-explains what the Blood UI prototype needs to prove before Flutter web is
-considered. Neither frontend is implemented in this checkout.
+explains what the Blood UI prototype needed to prove before Flutter web was
+considered, and the [UI spike report](docs/UI_SPIKE.md) records the measured
+GO verdict: Quotient stays all-Blood. Run `bash scripts/check-ui.sh` to build
+and test the prototype.
 
 To check the design docs without building the engine or requesting external
 links, run:

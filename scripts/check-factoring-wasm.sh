@@ -15,7 +15,10 @@ cp -- "$root/workspace.blood" "$fixture/"
 cp -- "$root/engine/lib.blood" "$root/engine/package.blood" "$root/engine/lexer.blood" \
   "$root/engine/blood_alloc_shim.c" "$fixture/engine/"
 cp -R -- "$root/engine/src" "$fixture/engine/src"
-cp -- "$root/ui/lib.blood" "$root/ui/package.blood" "$fixture/ui/"
+# Stub UI package: fixtures test the engine only and must not need the
+# external pkg/ui dependencies or package.lock.
+printf 'Package {\n    name: "quotient_ui"\n    caps: []\n}\n' > "$fixture/ui/package.blood"
+printf 'namespace quotient_ui\n' > "$fixture/ui/lib.blood"
 cd -- "$fixture"
 export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
 case "$(blood --version)" in

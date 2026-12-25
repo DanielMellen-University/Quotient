@@ -10,8 +10,16 @@ out=${1:-"$root/build/engine"}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 
-# The engine scaffold has no remote package dependencies or compiler auto-downloads.
-export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+# The engine has no remote package dependencies. The UI spike depends on
+# Blood pkg/ui and ui.web at the pinned release tag, verified by
+# package.lock; fetch those first, then run the engine checks offline.
+export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+# Workspace native tests include the UI package, whose Linux host needs
+# GNU inline assembly; route every C compile through the wrapper.
+export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
+export BLOOD_CC="$root/scripts/clang-ui.py"
+(cd -- "$root" && blood pkg fetch)
+export BLOOD_OFFLINE=1
 version=$(blood --version)
 case "$version" in
   "blood 0.0.21" | "blood 0.0.21 "*) ;;
@@ -140,3 +148,6 @@ bash "$root/scripts/check-expansion-wasm.sh"
 
 printf '%s\n' '+ bash scripts/check-factoring-wasm.sh'
 bash "$root/scripts/check-factoring-wasm.sh"
+
+# QT-009: build the ui.web prototype and Linux desktop entry in CI.
+bash "$root/scripts/check-ui.sh" "$out/ui"
