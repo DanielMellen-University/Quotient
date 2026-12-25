@@ -35,3 +35,15 @@ test("goldens preserve stable file order and attach a full mismatch diff", (t) =
   assert.throws(() => runGoldens(() => ({ v: 1, ok: false }), cases),
     /a.json#1 parse "x":[\s\S]*\+.*false[\s\S]*-.*true/);
 });
+
+import { CASE_COUNT, CORPUS_SEED, parserCorpus } from "./parser-corpus.mjs";
+
+test("parser corpus is repeatable, distinct, and sensitive to the selected seed", () => {
+  const cases = parserCorpus();
+  assert.equal(cases.length, CASE_COUNT);
+  assert.equal(new Set(cases.map(({ input }) => input)).size, CASE_COUNT);
+  assert.deepEqual(cases, parserCorpus(CORPUS_SEED));
+  assert.notDeepEqual(cases, parserCorpus(CORPUS_SEED + 1));
+  assert.throws(() => parserCorpus(-1), /seed must be a u32/);
+  assert.throws(() => parserCorpus(0x100000000), /seed must be a u32/);
+});
