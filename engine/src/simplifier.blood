@@ -9,6 +9,7 @@ pub enum SimplifyError {
     UnsupportedExpression,
     UndefinedPower,
     RestrictionLimit,
+    PowerLimit,
 }
 
 pub struct Simplified {
@@ -184,6 +185,51 @@ priv fn power(base: quotient_engine.ast.Expr, exponent: quotient_engine.ast.Expr
     .None
 }
 
+priv const MAX_SYMBOLIC_POWER: i64 = 1024i64
+
+priv struct VariablePower {
+    name: str,
+    degree: i64,
+}
+
+priv fn variable_power(expr: quotient_engine.ast.Expr) -> Option<VariablePower> {
+    if expr is .Var(name) { return .Some(VariablePower { name: name.clone(), degree: 1i64 }) }
+    if expr is .Pow(base, exponent) {
+        if std.Box.view(base) is .Var(name) {
+            if exponent_of(std.Box.view(exponent)) is .Some(degree) {
+                if degree > 0i64 { return .Some(VariablePower { name: name.clone(), degree: degree }) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn variable_expr(name: str, degree: i64) -> quotient_engine.ast.Expr {
+    if degree == 1i64 { return .Var(name.clone()) }
+    binary(.Power, .Var(name.clone()), integer(degree))
+}
+
+priv fn multiply_powers(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    for i in 0u64..factors.len() {
+        if variable_power(factors[i]) is .Some(a) {
+            for j in i + 1u64..factors.len() {
+                if variable_power(factors[j]) is .Some(b) {
+                    if a.name == b.name {
+                        if a.degree > MAX_SYMBOLIC_POWER || b.degree > MAX_SYMBOLIC_POWER - a.degree { fail .PowerLimit }
+                        let combined: Vec<quotient_engine.ast.Expr> = []
+                        for k in 0u64..factors.len() {
+                            if k == i { combined.push(variable_expr(a.name, a.degree + b.degree)) }
+                            else if k != j { combined.push(factors[k].clone()) }
+                        }
+                        return changed(product(move combined), .MultiplyPowers)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
 priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     match expr {
         .Add(terms) => {
@@ -196,7 +242,9 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
             let identity = mul_identity(factors)
             if identity.is_some() { return move identity }
             let flattened = flatten_product(factors)
-            if flattened.is_some() { move flattened } else { fold_exact_product(factors)? }
+            if flattened.is_some() { return move flattened }
+            let exact = fold_exact_product(factors)?
+            if exact.is_some() { move exact } else { multiply_powers(factors)? }
         },
         .Neg(child) => negative(std.Box.view(child)),
         .Div(left, right) => divide(std.Box.view(left), std.Box.view(right))?,
@@ -466,4 +514,16 @@ test "zero exponent reports its original nonzero domain even in nested expressio
         let r = simplify(parse_one("pi^0"))?
         is_integer(r.expression, 1) && r.required_nonzero.is_empty()
     } catch { _ => false }
+}
+
+test "positive powers of the same symbol combine without excluding zero" {
+    assert try {
+        let r = simplify(parse_one("x^2*x^3"))?
+        let got = variable_power(r.expression)
+        if got is .Some(result) {
+            result.degree == 5i64 && result.name == "x" && r.required_nonzero.is_empty() &&
+                r.steps.to_json()?.contains("Add the exponents")
+        } else { false }
+    } catch { _ => false }
+    assert try { let _ = simplify(parse_one("x^1024*x"))?; false } catch { error => error is .PowerLimit }
 }
