@@ -68,6 +68,14 @@ pub fn fixture() -> u32 {
         exact && entries[entries.len() - 1u64].after_text == "x^2 + -x + -6"
     } catch { _ => false }
     if !continuous { return 8 }
+    if !matches("((x+y)^2)^2", "x^4 + 4 * x^3 * y + 6 * x^2 * y^2 + 4 * x * y^3 + y^4") { return 9 }
+    let normalized_domain = try {
+        let actual = quotient_engine.api.expand_source("(x+y)^((t/t)+2)")?
+        quotient_engine.ast.to_text(actual.result.expression)? == "x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3" &&
+            actual.result.required_nonzero.len() == 1u64 &&
+            quotient_engine.ast.to_text(actual.result.required_nonzero[0u64])? == "t"
+    } catch { _ => false }
+    if !normalized_domain { return 10 }
     0
 }
 BLOOD
@@ -81,5 +89,5 @@ const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const code = new WebAssembly.Instance(module).exports.quotient_expansion_fixture();
 assert.equal(code, 0, `Typed expansion WASM fixture failed (expected 0, got ${code})`);
-console.log('Expansion WASM fixture: 8/8 exact distribution, binomial, domain, bound and trace checks; zero host imports');
+console.log('Expansion WASM fixture: 10/10 exact distribution, normalized powers, domain, bound and trace checks; zero host imports');
 NODE

@@ -309,7 +309,9 @@ In this operation only, an attached numeric coefficient and coordinate letter
 before an additive group naming that letter at its outer level (for example `3x(x+1)`) imply
 multiplication. The general parser and other function calls are unchanged.
 It distributes scalar products, expands binomial powers of degrees 2 through
-12, and uses the exact simplifier to collect like terms. For example, the
+12, and uses the exact simplifier to collect like terms. If exact algebra
+reveals an integer power, such as in `((x+y)^2)^2` or `(x+y)^(1+2)`, the
+engine expands it in a later bounded pass. For example, the
 expanded forms of `(x+2)(x-3)`, `(2x-1)^3`, and `3x(x^2-4x+5)` are
 `x^2-x-6`, `8x^3-12x^2+6x-1`, and `3x^3-12x^2+15x`.
 The AST's text formatter may render subtraction as addition of a negative.
@@ -321,8 +323,9 @@ retains domain conditions if it removes a potential hole. Noninteger or
 negative powers are not expanded. This is scalar algebra, not a numeric
 fallback or an equation solver. The traversal limits working expressions to
 512 nodes, projected sums to 24 terms, products to 24 factors, polynomial
-degree to 64 and the expansion pass count to 32, subject also to the exact
-coefficient and existing StepLog bounds. A typed failure yields no partial
+degree to 64, and the total number of distribution and power rewrites to 32
+across at most four exact normalization passes. Exact coefficient, accumulated
+condition, and existing StepLog bounds also apply. A typed failure yields no partial
 result. `ExpandInputError` distinguishes parse, statement and rewrite errors.
 
 The production JSON operation list and exports are unchanged. The focused
