@@ -81,6 +81,62 @@ priv fn negative(child: quotient_engine.ast.Expr) -> Option<Rewrite> {
     .None
 }
 
+priv fn cancel_monomials(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    let .Some(a) = monomial(left)? else { return .None }
+    let .Some(b) = monomial(right)? else { return .None }
+    if b.coefficient.is_zero() { fail .DivisionByZero }
+    let numerator: Vec<VariablePower> = []
+    let denominator: Vec<VariablePower> = []
+    let nonzero: Vec<quotient_engine.ast.Expr> = []
+    let i = 0u64
+    let j = 0u64
+    let cancelled = false
+    while i < a.ordered.len() || j < b.ordered.len() {
+        if i == a.ordered.len() {
+            denominator.push(b.ordered[j].clone())
+            j += 1u64
+        } else if j == b.ordered.len() {
+            numerator.push(a.ordered[i].clone())
+            i += 1u64
+        } else {
+            let top = a.ordered[i]
+            let bottom = b.ordered[j]
+            match std.text.cmp(top.name, bottom.name) {
+                .Less => {
+                    numerator.push(top.clone())
+                    i += 1u64
+                },
+                .Greater => {
+                    denominator.push(bottom.clone())
+                    j += 1u64
+                },
+                .Equal => {
+                    cancelled = true
+                    if top.degree > bottom.degree {
+                        numerator.push(VariablePower { name: top.name.clone(), degree: top.degree - bottom.degree })
+                    } else if top.degree < bottom.degree {
+                        denominator.push(VariablePower { name: top.name.clone(), degree: bottom.degree - top.degree })
+                    }
+                    // Retain the original condition when the denominator no
+                    // longer contains this variable after cancellation.
+                    if top.degree >= bottom.degree { nonzero.push(.Var(bottom.name.clone())) }
+                    i += 1u64
+                    j += 1u64
+                },
+            }
+        }
+    }
+    if !cancelled { return .None }
+    let coefficient = try { a.coefficient.div(b.coefficient)? } catch { error => fail .Arithmetic(error) }
+    let top = from_monomial(coefficient, numerator)
+    let result = if denominator.is_empty() {
+        move top
+    } else {
+        binary(.Divide, move top, from_monomial(quotient_engine.rational.Rational.one(), denominator))
+    }
+    assuming(move result, .ReduceFraction, move nonzero)
+}
+
 priv fn divide(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     if right is .Num(denominator) {
         if denominator.is_zero() { fail .DivisionByZero }
@@ -90,7 +146,7 @@ priv fn divide(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) 
         }
         if is_integer(right, 1) { return changed(left.clone(), .Simplify) }
     }
-    .None
+    cancel_monomials(left, right)?
 }
 
 priv fn flatten_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
@@ -719,4 +775,20 @@ test "zero absorbs everywhere-defined factors but never an unproven pole or call
             r.expression is .Mul(_) && !is_integer(r.expression, 0)
         } catch { _ => false }
     }
+}
+
+test "symbolic quotient power laws preserve each cancelled denominator zero" {
+    for source in ["x^5/x^2", "(2x^3*3x^2)/(6x)", "x/x"] {
+        assert try {
+            let r = simplify(parse_one(source))?
+            let expected = if source == "x^5/x^2" { "x^3" } else if source == "x/x" { "1" } else { "x^4" }
+            show(r.expression)?.text == expected && r.required_nonzero.len() == 1u64 &&
+                show(r.required_nonzero[0u64])?.text == "x" &&
+                r.steps.to_json()?.contains("same nonzero factor")
+        } catch { _ => false }
+    }
+    assert try {
+        let r = simplify(parse_one("x^2/x^5"))?
+        show(r.expression)?.text == "1 / x^3" && r.required_nonzero.is_empty()
+    } catch { _ => false }
 }
