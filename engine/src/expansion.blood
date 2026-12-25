@@ -1,0 +1,58 @@
+namespace quotient_engine.expansion
+
+pub enum ExpandError {
+    Shape(quotient_engine.ast.ExprError),
+    WorkLimit,
+}
+
+pub const MAX_TERMS: u64 = 24u64
+pub const MAX_FACTORS: u64 = 24u64
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.is_empty() { return integer(1) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(0) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+priv fn checked(tree: quotient_engine.ast.Expr) fails { ExpandError } {
+    try { quotient_engine.ast.validate(tree)? } catch { error => fail .Shape(error) }
+}
+
+priv fn distribute_pair(factor: quotient_engine.ast.Expr, terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { ExpandError } {
+    if terms.len() > MAX_TERMS { fail .WorkLimit }
+    if terms.is_empty() { return product([factor.clone(), integer(0)]) }
+    let rows: Vec<quotient_engine.ast.Expr> = []
+    for term in terms { rows.push(product([factor.clone(), term.clone()])) }
+    let result = sum(move rows)
+    checked(result)?
+    move result
+}
+
+/// One distribution of the trailing sum, without collecting terms.
+pub fn distribute_once(tree: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
+    checked(tree)?
+    if tree is .Mul(factors) {
+        if factors.len() == 2u64 {
+            if factors[1u64] is .Add(terms) {
+                return .Some(distribute_pair(factors[0u64], terms)?)
+            }
+        }
+    }
+    .None
+}
+
+test "a factor multiplies every summand in input order" {
+    let .Ok(parsed) = quotient_engine.parser.parse("a*(b+c)") else { assert false; return }
+    let .Some(expanded) = distribute_once(parsed.statements[0u64].expression)? else { assert false; return }
+    assert quotient_engine.ast.to_text(expanded)? == "a * b + a * c"
+}
