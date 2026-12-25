@@ -16,7 +16,10 @@ if [[ ${1:-} == --source-tree ]]; then
   cp -- "$root/workspace.blood" "$fixture/"
   cp -- "$root/engine/lib.blood" "$root/engine/package.blood" "$root/engine/lexer.blood" "$fixture/engine/"
   cp -R -- "$root/engine/src" "$fixture/engine/src"
-  cp -- "$root/ui/lib.blood" "$root/ui/package.blood" "$fixture/ui/"
+  # Stub UI package: fixtures test the engine only and must not need the
+# external pkg/ui dependencies or package.lock.
+printf 'Package {\n    name: "quotient_ui"\n    caps: []\n}\n' > "$fixture/ui/package.blood"
+printf 'namespace quotient_ui\n' > "$fixture/ui/lib.blood"
 else
   commit=$(git -C "$root" rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
   git -C "$root" archive --format=tar "$commit" | tar -xf - -C "$fixture"
