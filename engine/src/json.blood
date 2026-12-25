@@ -443,3 +443,71 @@ pub fn decode_slider_bindings(source: str) -> Result<Map<str, f64>, RequestError
         .Ok(move values)
     } catch { error => .Err(error) }
 }
+
+pub struct PlotInput {
+    pub expressions: Vec<str>,
+    pub bindings: Map<str, f64>,
+    pub options: quotient_engine.sampler.Options,
+}
+
+priv fn plot_input(mut cursor: Cursor) -> PlotInput fails { RequestError } {
+    expect(mut cursor, 123, "Plot input must be a JSON object")?
+    skip_ws(mut cursor)
+    let expressions: Vec<str> = []
+    let bindings = Map.new<str, f64>()
+    let options = quotient_engine.sampler.Options.new(0.0, 0.0)
+    let fields: u32 = 0
+    while peek(cursor) != 125 {
+        let key = parse_string(mut cursor)?
+        let bit: u32 = match key {
+            "expressions" => 1,
+            "bindings" => 2,
+            "xMin" => 4,
+            "xMax" => 8,
+            "yMin" => 16,
+            "yMax" => 32,
+            "angleMode" => 64,
+            _ => fail request_error("INVALID_REQUEST", "Unknown plot input key"),
+        }
+        if (fields & bit) != 0 { fail request_error("INVALID_REQUEST", "Duplicate plot input key") }
+        fields |= bit
+        skip_ws(mut cursor)
+        expect(mut cursor, 58, "Expected ':' after plot input key")?
+        skip_ws(mut cursor)
+        match key {
+            "expressions" => { expressions = curve_sources(mut cursor)? },
+            "bindings" => { bindings = slider_bindings(mut cursor)? },
+            "xMin" => { options.x_min = finite_number(mut cursor)? },
+            "xMax" => { options.x_max = finite_number(mut cursor)? },
+            "yMin" => { options.y_min = finite_number(mut cursor)? },
+            "yMax" => { options.y_max = finite_number(mut cursor)? },
+            _ => {
+                let mode = parse_string_field(mut cursor, "Plot angleMode")?
+                options.mode = match mode {
+                    "rad" => .Rad,
+                    "deg" => .Deg,
+                    _ => fail request_error("INVALID_REQUEST", "Plot angleMode must be rad or deg"),
+                }
+            },
+        }
+        skip_ws(mut cursor)
+        if peek(cursor) == 125 { break }
+        expect(mut cursor, 44, "Expected ',' or '}' in plot input")?
+        skip_ws(mut cursor)
+        if peek(cursor) == 125 { fail syntax_error("Trailing comma in plot input") }
+    }
+    expect(mut cursor, 125, "Expected end of plot input")?
+    if (fields & 13) != 13 { fail request_error("INVALID_REQUEST", "Plot input requires expressions, xMin and xMax") }
+    PlotInput { expressions: move expressions, bindings: move bindings, options: options }
+}
+
+pub fn decode_plot_input(source: str) -> Result<PlotInput, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        let input = plot_input(mut cursor)?
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing plot input content") }
+        .Ok(move input)
+    } catch { error => .Err(error) }
+}
