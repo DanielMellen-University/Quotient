@@ -361,9 +361,53 @@ priv fn finite_number(mut cursor: Cursor) -> f64 fails { RequestError } {
         fail request_error("INVALID_REQUEST", "JSON number exceeds 64 bytes")
     }
     let .Some(token) = cursor.src.get_view(start, cursor.at) else { fail syntax_error("Invalid JSON number") }
-    let value = std.num.parse_f64(token) ?? fail request_error("INVALID_REQUEST", "JSON number is out of range")
+    let value = binary64_decimal(token)?
     if !value.is_finite() { fail request_error("INVALID_REQUEST", "JSON number must be finite") }
     value
+}
+
+/// Reuse the exact rational-to-binary64 path for already checked decimals.
+/// This avoids an independent conversion implementation in the WASM bundle.
+priv fn binary64_decimal(token: str) -> f64 fails { RequestError } {
+    let ten = std.bigint.BigInt.from_i64(10)
+    let negative = token.byte(0u64) == 45
+    let number = std.bigint.BigInt.zero()
+    let fractional: i64 = 0
+    let at = if negative { 1u64 } else { 0u64 }
+    let decimal = false
+    while at < token.len() {
+        let byte = token.byte(at)
+        if byte == 69 || byte == 101 { break }
+        if byte == 46 {
+            decimal = true
+        } else {
+            number = number.mul(ten).add(std.bigint.BigInt.from_i64((byte - 48).to_i64()))
+            if decimal { fractional += 1 }
+        }
+        at += 1u64
+    }
+    let exponent: i64 = 0
+    if at < token.len() {
+        at += 1u64
+        let minus = token.byte(at) == 45
+        if minus || token.byte(at) == 43 { at += 1u64 }
+        while at < token.len() {
+            exponent = exponent * 10 + (token.byte(at) - 48).to_i64()
+            if exponent > 400 {
+                fail request_error("INVALID_REQUEST", "JSON exponent exceeds the supported range")
+            }
+            at += 1u64
+        }
+        if minus { exponent = -exponent }
+    }
+    let scale = exponent - fractional
+    let denominator = if scale < 0 { ten.pow((-scale).to_u32()) } else { std.bigint.BigInt.one() }
+    if scale > 0 { number = number.mul(ten.pow(scale.to_u32())) }
+    let exact = try {
+        quotient_engine.rational.Rational.new(number, denominator)?
+    } catch { _ => fail request_error("INVALID_REQUEST", "JSON number is out of range") }
+    let rounded = exact.to_f64()
+    if negative { -rounded } else { rounded }
 }
 
 pub fn decode_finite_number(source: str) -> Result<f64, RequestError> {
