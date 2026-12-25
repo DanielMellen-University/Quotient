@@ -11,6 +11,7 @@ pub enum SimplifyError {
     RestrictionLimit,
     PowerLimit,
     OperandLimit,
+    Radical(quotient_engine.radicals.RadicalError),
 }
 
 pub struct Simplified {
@@ -464,6 +465,10 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
         .Neg(child) => negative(std.Box.view(child)),
         .Div(left, right) => divide(std.Box.view(left), std.Box.view(right))?,
         .Pow(base, exponent) => power(std.Box.view(base), std.Box.view(exponent))?,
+        .Call(_, _) => {
+            let result = try { quotient_engine.radicals.reduce_integer_root(expr)? } catch { error => fail .Radical(error) }
+            if result is .Some(next) { changed(move next, .ExtractRadical) } else { .None }
+        },
         _ => .None,
     }
 }
@@ -883,4 +888,16 @@ test "zero rejects negative rational and out-of-machine-range exact exponents" {
     for source in ["0^(-1/2)", "0^(-9223372036854775809)"] {
         assert try { let _ = simplify(parse_one(source))?; false } catch { error => error is .UndefinedPower }
     }
+}
+
+test "standalone roots record exact extraction in the ordinary simplifier" {
+    let square = simplify(parse_one("sqrt(72)"))?
+    let perfect = simplify(parse_one("sqrt(49)"))?
+    let cube = simplify(parse_one("cbrt(54)"))?
+    assert show(square.expression)?.text == "6 * sqrt(2)"
+    assert show(perfect.expression)?.text == "7"
+    assert show(cube.expression)?.text == "3 * cbrt(2)"
+    let log = square.steps.finish()?
+    assert log.len() == 1u64 && log[0u64].rule == .ExtractRadical
+    assert log[0u64].before_text == "sqrt(72)" && log[0u64].after_text == "6 * sqrt(2)"
 }
