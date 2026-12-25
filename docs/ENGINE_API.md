@@ -271,7 +271,7 @@ A failed program never returns a partial explanation.
 
 Supported rule IDs: `simplify`, `combine_like_terms`, `reduce_fraction`,
 `distribute`, `factor`, `substitute`, `balance`, `evaluate`, `zero_power`,
-`multiply_powers`, `power_of_power`, `extract_radical`, and `combine_radicals`. A log allows up to 256 actions,
+`multiply_powers`, `power_of_power`, `extract_radical`, `combine_radicals`, and `multiply_radicals`. A log allows up to 256 actions,
 128 retained steps including groups, and 12
 open groups; each display form can be at most 2,048 bytes, the combined
 raw display data at most 24,576 bytes, and the inner step input at most
