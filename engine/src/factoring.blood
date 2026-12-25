@@ -1,0 +1,497 @@
+namespace quotient_engine.factoring
+
+@derive(Copy, Eq)
+pub enum FactorError { CoefficientLimit, Polynomial, Domain, Trace, Invariant }
+
+priv const MAX_FACTOR_BITS: u64 = 256u64
+priv fn n(value: i64) -> quotient_engine.rational.Rational {
+    quotient_engine.rational.Rational.from_i64(value)
+}
+
+priv fn check_coefficient(value: quotient_engine.rational.Rational) fails { FactorError } {
+    if value.numerator().bit_len() > MAX_FACTOR_BITS || value.denominator().bit_len() > MAX_FACTOR_BITS {
+        fail .CoefficientLimit
+    }
+}
+
+/// Positive rational content: gcd of numerators divided by lcm of denominators.
+priv fn numeric_content(poly: quotient_engine.polynomial.Poly, degree: u64) -> quotient_engine.rational.Rational fails { FactorError } {
+    let numerator = std.bigint.BigInt.zero()
+    let denominator = std.bigint.BigInt.one()
+    for i in 0u64..(degree + 1u64) {
+        let value = poly.coefficient(i)
+        check_coefficient(value)?
+        if !value.is_zero() {
+            numerator = quotient_engine.rational.bigint_gcd(numerator, value.numerator())
+            denominator = quotient_engine.rational.bigint_lcm(denominator, value.denominator())
+            if denominator.bit_len() > MAX_FACTOR_BITS { fail .CoefficientLimit }
+        }
+    }
+    try { quotient_engine.rational.Rational.new(numerator, denominator)? } catch { _ => fail .CoefficientLimit }
+}
+
+test "rational numeric content uses absolute numerators and common denominators" {
+    let p = quotient_engine.polynomial.Poly.new([n(0), n(-3).div(n(4))?, n(9).div(n(10))?])?
+    assert numeric_content(p, 2u64)? == n(3).div(n(20))?
+    let q = quotient_engine.polynomial.Poly.new([n(0), n(9), n(6)])?
+    assert numeric_content(q, 2u64)? == n(3)
+}
+
+/// Smallest degree whose coefficient is nonzero. Zero has no common power.
+priv fn common_order(poly: quotient_engine.polynomial.Poly) -> u64 {
+    let .Some(degree) = poly.degree() else { return 0u64 }
+    for k in 0u64..(degree + 1u64) {
+        if !poly.coefficient(k).is_zero() { return k }
+    }
+    0u64
+}
+
+test "common variable power stops at the first nonzero coefficient" {
+    assert common_order(quotient_engine.polynomial.Poly.zero()) == 0u64
+    assert common_order(quotient_engine.polynomial.Poly.new([n(-2), n(0), n(6)])?) == 0u64
+    assert common_order(quotient_engine.polynomial.Poly.new([n(0), n(0), n(9), n(6)])?) == 2u64
+    assert common_order(quotient_engine.polynomial.Poly.monomial(n(3), 8u64)?) == 8u64
+}
+
+priv struct Content {
+    coefficient: quotient_engine.rational.Rational,
+    power: u64,
+    rest: quotient_engine.polynomial.Poly,
+}
+
+/// Take the sign of the leading term so the primitive polynomial leads positive.
+priv fn split_content(poly: quotient_engine.polynomial.Poly) -> Content fails { FactorError } {
+    let .Some(degree) = poly.degree() else {
+        return Content { coefficient: n(1), power: 0u64, rest: quotient_engine.polynomial.Poly.zero() }
+    }
+    let content = numeric_content(poly, degree)?
+    let signed = if poly.coefficient(degree).is_negative() { content.neg() } else { content.clone() }
+    let power = common_order(poly)
+    let reduced: Vec<quotient_engine.rational.Rational> = []
+    for k in power..(degree + 1u64) {
+        let value = try { poly.coefficient(k).div(signed)? } catch { _ => fail .CoefficientLimit }
+        check_coefficient(value)?
+        reduced.push(move value)
+    }
+    let rest = try { quotient_engine.polynomial.Poly.new(move reduced)? } catch { _ => fail .Polynomial }
+    Content { coefficient: move signed, power, rest: move rest }
+}
+
+test "content extraction recomposes a signed fractional polynomial exactly" {
+    let p = quotient_engine.polynomial.Poly.new([n(0), n(0), n(9).div(n(10))?, n(-3).div(n(4))?])?
+    let parts = split_content(p)?
+    assert parts.coefficient == n(-3).div(n(20))?
+    assert parts.power == 2u64
+    assert parts.rest == quotient_engine.polynomial.Poly.new([n(-6), n(5)])?
+    let outside = quotient_engine.polynomial.Poly.monomial(parts.coefficient, parts.power)?
+    assert quotient_engine.polynomial.poly_mul(outside, parts.rest)? == p
+}
+
+priv const MAX_SOURCE_NODES: u64 = 512u64
+
+/// Returns whether the syntax is variable-free. Unlike polynomial conversion,
+/// this preflight does not discard a denominator hole or a zero-power hole.
+priv fn total_shape(expression: quotient_engine.ast.Expr, mut remaining: u64) -> bool fails { FactorError } {
+    if remaining == 0u64 { fail .Domain }
+    remaining -= 1u64
+    match expression {
+        .Num(value) => { check_coefficient(value)?; true },
+        .Var(_) => false,
+        .Neg(child) => total_shape(std.Box.view(child), mut remaining)?,
+        .Add(items) | .Mul(items) => {
+            let constant = true
+            for item in items {
+                let child_constant = total_shape(item, mut remaining)?
+                constant = constant && child_constant
+            }
+            constant
+        },
+        .Div(left, right) => {
+            let constant = total_shape(std.Box.view(left), mut remaining)?
+            if !total_shape(std.Box.view(right), mut remaining)? { fail .Domain }
+            constant
+        },
+        .Pow(base, exponent) => {
+            let child = std.Box.view(base)
+            let e = std.Box.view(exponent)
+            let .Num(exact) = e else { fail .Domain }
+            check_coefficient(exact)?
+            if exact.denominator() != std.bigint.BigInt.one() || exact.is_negative() { fail .Domain }
+            if exact.is_zero() {
+                let .Num(value) = child else { fail .Domain }
+                if value.is_zero() { fail .Domain }
+            }
+            total_shape(child, mut remaining)?
+        },
+        _ => fail .Domain,
+    }
+}
+
+priv fn total_polynomial(expression: quotient_engine.ast.Expr, variable: str) -> quotient_engine.polynomial.Poly fails { FactorError } {
+    try { quotient_engine.ast.validate(expression)? } catch { _ => fail .Domain }
+    let remaining = MAX_SOURCE_NODES
+    let _ = total_shape(expression, mut remaining)?
+    try { quotient_engine.polynomial.poly_from_ast(expression, variable)? } catch {
+        quotient_engine.polynomial.PolyError.DivisionByZero | quotient_engine.polynomial.PolyError.UndefinedPower => fail .Domain,
+        _ => fail .Polynomial,
+    }
+}
+
+test "factoring preflight retains domain by refusing unsafe quotients and zero powers" {
+    for source in ["x/x", "0*(1/x)", "x^0", "0^0", "x^(-1)", "x^(1/2)", "x/(2-2)", "0*f(x)"] {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let rejected = try {
+            let _ = total_polynomial(parsed.statements[0u64].expression, "x")?
+            false
+        } catch { e => e is .Domain }
+        assert rejected
+    }
+    let .Ok(parsed) = quotient_engine.parser.parse("x/(1+2)+3^0") else { assert false; return }
+    let p = total_polynomial(parsed.statements[0u64].expression, "x")?
+    assert p == quotient_engine.polynomial.Poly.new([n(1), n(1).div(n(3))?])?
+}
+
+priv fn term(coefficient: quotient_engine.rational.Rational, power: u64, variable: str) -> quotient_engine.ast.Expr {
+    if power == 0u64 { return .Num(coefficient.clone()) }
+    let base: quotient_engine.ast.Expr = .Var(variable.clone())
+    let raised: quotient_engine.ast.Expr = if power == 1u64 { base.clone() }
+        else { .Pow(quotient_engine.ast.boxed(base.clone()), quotient_engine.ast.boxed(.Num(n(power.to_i64())))) }
+    let magnitude = coefficient.abs()
+    let value: quotient_engine.ast.Expr = if magnitude == n(1) { move raised } else { .Mul([.Num(move magnitude), move raised]) }
+    if coefficient.is_negative() { .Neg(quotient_engine.ast.boxed(move value)) } else { move value }
+}
+
+priv fn descending(poly: quotient_engine.polynomial.Poly, variable: str) -> quotient_engine.ast.Expr {
+    let .Some(degree) = poly.degree() else { return .Num(n(0)) }
+    let items: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..(degree + 1u64) {
+        let k = degree - i
+        let value = poly.coefficient(k)
+        if !value.is_zero() { items.push(term(value, k, variable)) }
+    }
+    if items.len() == 1u64 { items[0u64].clone() } else { .Add(move items) }
+}
+
+priv fn with_content(parts: Content, body: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr {
+    if parts.coefficient == n(1) && parts.power == 0u64 { return body.clone() }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    if parts.coefficient != n(1) { factors.push(.Num(parts.coefficient.clone())) }
+    if parts.power != 0u64 { factors.push(term(n(1), parts.power, variable)) }
+    if body is .Mul(children) {
+        for child in children { factors.push(child.clone()) }
+    } else {
+        factors.push(body.clone())
+    }
+    .Mul(move factors)
+}
+
+test "school-order AST emits a visible greatest common factor without changing coefficients" {
+    let p = quotient_engine.polynomial.Poly.new([n(0), n(0), n(9), n(6)])?
+    let parts = split_content(p)?
+    let factored = with_content(parts, descending(parts.rest, "x"), "x")
+    assert quotient_engine.ast.to_text(factored)? == "3 * x^2 * (2 * x + 3)"
+    assert total_polynomial(factored, "x")? == p
+}
+
+/// Only the exact nonnegative square root, using a bounded binary search.
+priv fn integer_square(value: std.bigint.BigInt) -> Option<std.bigint.BigInt> fails { FactorError } {
+    if value.is_neg() { return .None }
+    let bits = value.bit_len()
+    // The discriminant may be wider than one coefficient, but not unbounded.
+    if bits > 2u64 * MAX_FACTOR_BITS + 4u64 { fail .CoefficientLimit }
+    let one = std.bigint.BigInt.one()
+    let low = std.bigint.BigInt.zero()
+    let high = one.shl((bits + 1u64) / 2u64)
+    while low.add(one) != high {
+        let mid = low.add(high).shr(1u64)
+        match mid.mul(mid).cmp(value) {
+            .Equal => return .Some(move mid),
+            .Less => low = move mid,
+            .Greater => high = move mid,
+        }
+    }
+    if low.mul(low) == value { .Some(move low) } else { .None }
+}
+
+test "exact square detection rejects neighboring values and never rounds" {
+    let one = std.bigint.BigInt.one()
+    let large = one.shl(180u64).add(one)
+    let square = large.mul(large)
+    let .Some(root) = integer_square(square)? else { assert false; return }
+    assert root == large
+    assert integer_square(square.add(one))?.is_none()
+    assert integer_square(one.neg())?.is_none()
+    assert integer_square(std.bigint.BigInt.zero())? == .Some(std.bigint.BigInt.zero())
+}
+
+priv fn rational_square(value: quotient_engine.rational.Rational) -> Option<quotient_engine.rational.Rational> fails { FactorError } {
+    let .Some(top) = integer_square(value.numerator())? else { return .None }
+    let .Some(bottom) = integer_square(value.denominator())? else { return .None }
+    let root = try { quotient_engine.rational.Rational.new(top, bottom)? } catch { _ => fail .CoefficientLimit }
+    check_coefficient(root)?
+    .Some(move root)
+}
+
+test "a reduced rational square needs exact roots in both components" {
+    assert rational_square(n(49).div(n(81))?)? == .Some(n(7).div(n(9))?)
+    assert rational_square(n(4).div(n(3))?)?.is_none()
+    assert rational_square(n(-1).div(n(4))?)?.is_none()
+    assert rational_square(n(0))? == .Some(n(0))
+}
+
+priv struct RationalRoots {
+    lower: quotient_engine.rational.Rational,
+    upper: quotient_engine.rational.Rational,
+}
+
+priv fn quadratic_roots(poly: quotient_engine.polynomial.Poly) -> Option<RationalRoots> fails { FactorError } {
+    if poly.degree() != .Some(2u64) { return .None }
+    let a = poly.coefficient(2u64)
+    let b = poly.coefficient(1u64)
+    let c = poly.coefficient(0u64)
+    check_coefficient(a)?
+    check_coefficient(b)?
+    check_coefficient(c)?
+    let discriminant = try { b.mul(b)?.sub(n(4).mul(a)?.mul(c)?)? } catch { _ => fail .CoefficientLimit }
+    let .Some(root) = rational_square(discriminant)? else { return .None }
+    let den = try { n(2).mul(a)? } catch { _ => fail .CoefficientLimit }
+    let first = try { b.neg().sub(root)?.div(den)? } catch { _ => fail .CoefficientLimit }
+    let second = try { b.neg().add(root)?.div(den)? } catch { _ => fail .CoefficientLimit }
+    check_coefficient(first)?
+    check_coefficient(second)?
+    if (first.cmp(second)) is .Greater {
+        .Some(RationalRoots { lower: move second, upper: move first })
+    } else {
+        .Some(RationalRoots { lower: move first, upper: move second })
+    }
+}
+
+test "bounded quadratic roots distinguish rational repeated and irreducible cases" {
+    let roots = quadratic_roots(quotient_engine.polynomial.Poly.new([n(-3), n(5), n(2)])?)?
+    let .Some(pair) = roots else { assert false; return }
+    assert pair.lower == n(-3) && pair.upper == n(1).div(n(2))?
+    let .Some(repeated) = quadratic_roots(quotient_engine.polynomial.Poly.new([n(-9), n(-6), n(-1)])?)? else { assert false; return }
+    assert repeated.lower == n(-3) && repeated.upper == n(-3)
+    assert quadratic_roots(quotient_engine.polynomial.Poly.new([n(1), n(0), n(1)])?)?.is_none()
+    assert quadratic_roots(quotient_engine.polynomial.Poly.new([n(-2), n(0), n(1)])?)?.is_none()
+}
+
+priv fn rational_integer(value: std.bigint.BigInt) -> quotient_engine.rational.Rational fails { FactorError } {
+    try { quotient_engine.rational.Rational.new(value, std.bigint.BigInt.one())? } catch { _ => fail .CoefficientLimit }
+}
+
+/// For root n/d, emit the primitive linear factor d*x - n.
+priv fn primitive_linear(root: quotient_engine.rational.Rational, variable: str) -> quotient_engine.ast.Expr fails { FactorError } {
+    let leading = rational_integer(root.denominator())?
+    let constant = rational_integer(root.numerator().neg())?
+    let line = term(leading, 1u64, variable)
+    if constant.is_zero() { return line }
+    .Add([move line, .Num(move constant)])
+}
+
+test "primitive linear factors retain rational roots and the numerator sign" {
+    let root = n(1).div(n(2))?
+    let polynomial = total_polynomial(primitive_linear(root, "t")?, "t")?
+    assert polynomial == quotient_engine.polynomial.Poly.new([n(-1), n(2)])?
+    assert total_polynomial(primitive_linear(n(-3), "x")?, "x")? == quotient_engine.polynomial.Poly.new([n(3), n(1)])?
+    assert quotient_engine.ast.to_text(primitive_linear(n(0), "x")?)? == "x"
+}
+
+priv fn assemble_quadratic(poly: quotient_engine.polynomial.Poly, pair: RationalRoots, variable: str) -> quotient_engine.ast.Expr fails { FactorError } {
+    let first = primitive_linear(pair.upper, variable)?
+    let second = primitive_linear(pair.lower, variable)?
+    let scale_den = pair.upper.denominator().mul(pair.lower.denominator())
+    let divisor = rational_integer(scale_den)?
+    let scale = try { poly.coefficient(2u64).div(divisor)? } catch { _ => fail .CoefficientLimit }
+    check_coefficient(scale)?
+    let product: quotient_engine.ast.Expr = if pair.upper == pair.lower {
+        .Pow(quotient_engine.ast.boxed(move first), quotient_engine.ast.boxed(.Num(n(2))))
+    } else {
+        .Mul([move first, move second])
+    }
+    if scale == n(1) { return product }
+    .Mul([.Num(move scale), move product])
+}
+
+test "quadratic factors restore the leading coefficient and render repeated factors as squares" {
+    let target = quotient_engine.polynomial.Poly.new([n(-3), n(5), n(2)])?
+    let .Some(roots) = quadratic_roots(target)? else { assert false; return }
+    let product = assemble_quadratic(target, roots, "x")?
+    assert quotient_engine.ast.to_text(product)? == "(2 * x + -1) * (x + 3)"
+    assert total_polynomial(product, "x")? == target
+    let repeated = quotient_engine.polynomial.Poly.new([n(9), n(6), n(1)])?
+    let .Some(double) = quadratic_roots(repeated)? else { assert false; return }
+    let square = assemble_quadratic(repeated, double, "x")?
+    assert quotient_engine.ast.to_text(square)? == "(x + 3)^2"
+    assert total_polynomial(square, "x")? == repeated
+    let half = n(1).div(n(2))?
+    let scaled = quotient_engine.polynomial.Poly.new([half.neg(), n(0), half])?
+    let .Some(symmetric) = quadratic_roots(scaled)? else { assert false; return }
+    assert total_polynomial(assemble_quadratic(scaled, symmetric, "x")?, "x")? == scaled
+}
+
+@derive(Copy, Eq)
+priv enum Pattern { DifferenceOfSquares, SquareTrinomial, Quadratic }
+
+priv fn pattern(poly: quotient_engine.polynomial.Poly, roots: RationalRoots) -> Pattern fails { FactorError } {
+    let middle = poly.coefficient(1u64)
+    let constant = poly.coefficient(0u64)
+    if roots.lower == roots.upper && !middle.is_zero() && !constant.is_zero() {
+        return .SquareTrinomial
+    }
+    if middle.is_zero() && constant.is_negative()
+        && rational_square(poly.coefficient(2u64))?.is_some()
+        && rational_square(constant.neg())?.is_some() {
+        return .DifferenceOfSquares
+    }
+    .Quadratic
+}
+
+test "pattern selection names only the identities that actually apply" {
+    let difference = quotient_engine.polynomial.Poly.new([n(-25), n(0), n(4)])?
+    let .Some(pair) = quadratic_roots(difference)? else { assert false; return }
+    assert pattern(difference, pair)? == .DifferenceOfSquares
+    let square = quotient_engine.polynomial.Poly.new([n(9), n(6), n(1)])?
+    let .Some(same) = quadratic_roots(square)? else { assert false; return }
+    assert pattern(square, same)? == .SquareTrinomial
+    let ordinary = quotient_engine.polynomial.Poly.new([n(-3), n(5), n(2)])?
+    let .Some(distinct) = quadratic_roots(ordinary)? else { assert false; return }
+    assert pattern(ordinary, distinct)? == .Quadratic
+}
+
+pub struct Factored {
+    pub expression: quotient_engine.ast.Expr,
+    pub steps: quotient_engine.steps.StepLog,
+    /// Notes are not fictitious before/after transformations.
+    pub note: Option<str>,
+}
+
+priv fn trace(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { FactorError } {
+    try {
+        let left = quotient_engine.steps.snapshot_expr(before)?
+        let right = quotient_engine.steps.snapshot_expr(after)?
+        let _ = log.push(rule, left, right)?
+    } catch { _ => fail .Trace }
+}
+
+priv fn worth_extracting(parts: Content) -> bool {
+    (parts.coefficient != n(1) || parts.power != 0u64) &&
+        (parts.rest.degree() ?? 0u64) != 0u64
+}
+
+pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored fails { FactorError } {
+    let poly = total_polynomial(expression, variable)?
+    let parts = split_content(poly)?
+    let log = quotient_engine.steps.StepLog.new()
+    let result = if worth_extracting(parts) {
+        let extracted = with_content(parts, descending(parts.rest, variable), variable)
+        verify_recomposition(poly, extracted, variable)?
+        trace(mut log, .FactorGcf, expression, extracted)?
+        move extracted
+    } else {
+        expression.clone()
+    }
+    if parts.rest.degree() != .Some(2u64) {
+        return Factored { expression: move result, steps: move log, note: .None }
+    }
+    let .Some(roots) = quadratic_roots(parts.rest)? else {
+        return Factored { expression: move result, steps: move log,
+            note: .Some("The quadratic cannot be factored into linear factors with rational coefficients.") }
+    }
+    let rule: quotient_engine.steps.Rule = match pattern(parts.rest, roots)? {
+        .DifferenceOfSquares => .FactorDifferenceSquares,
+        .SquareTrinomial => .FactorSquareTrinomial,
+        .Quadratic => .FactorRationalQuadratic,
+    }
+    let factored = with_content(parts, assemble_quadratic(parts.rest, roots, variable)?, variable)
+    verify_recomposition(poly, factored, variable)?
+    trace(mut log, rule, result, factored)?
+    Factored { expression: move factored, steps: move log, note: .None }
+}
+
+test "public factoring extracts numeric and variable content with a genuine step" {
+    let .Ok(parsed) = quotient_engine.parser.parse("6x^3+9x^2") else { assert false; return }
+    let result = factor(parsed.statements[0u64].expression, "x")?
+    assert quotient_engine.ast.to_text(result.expression)? == "3 * x^2 * (2 * x + 3)"
+    let steps = result.steps.finish()?
+    assert steps.len() == 1u64 && steps[0u64].rule == .FactorGcf
+    assert steps[0u64].after_text == "3 * x^2 * (2 * x + 3)"
+}
+
+test "all quadratic factoring patterns produce exact named outputs and honest notes" {
+    let items: Vec<(str, str, quotient_engine.steps.Rule)> = [
+        ("x^2-9", "(x + -3) * (x + 3)", .FactorDifferenceSquares),
+        ("4x^2-25", "(2 * x + -5) * (2 * x + 5)", .FactorDifferenceSquares),
+        ("x^2+6x+9", "(x + 3)^2", .FactorSquareTrinomial),
+        ("2x^2+5x-3", "(2 * x + -1) * (x + 3)", .FactorRationalQuadratic),
+    ]
+    for (source, text, rule) in items {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let input = parsed.statements[0u64].expression
+        let result = factor(input, "x")?
+        assert quotient_engine.ast.to_text(result.expression)? == text
+        assert total_polynomial(result.expression, "x")? == total_polynomial(input, "x")?
+        let steps = result.steps.finish()?
+        assert steps.len() == 1u64 && steps[0u64].rule == rule
+        assert result.note.is_none()
+    }
+    let .Ok(parsed) = quotient_engine.parser.parse("x^2+1") else { assert false; return }
+    let input = parsed.statements[0u64].expression
+    let irreducible = factor(input, "x")?
+    assert quotient_engine.ast.expr_eq(input, irreducible.expression)?
+    assert irreducible.steps.step_count() == 0u64 && irreducible.note.is_some()
+}
+
+/// Refuse a prospective transform unless its exact coefficients match the source.
+priv fn verify_recomposition(original: quotient_engine.polynomial.Poly, output: quotient_engine.ast.Expr, variable: str) fails { FactorError } {
+    let reconstructed = total_polynomial(output, variable)?
+    if reconstructed != original { fail .Invariant }
+}
+
+test "the recomposition guard rejects a wrong algebraic output" {
+    let original = quotient_engine.polynomial.Poly.new([n(1), n(0), n(1)])?
+    assert try {
+        verify_recomposition(original, .Var("x"), "x")?
+        false
+    } catch { e => e is .Invariant }
+}
+
+test "fifty generated factorable quadratics expand back to their exact signed rational coefficients" {
+    let signatures: Vec<quotient_engine.polynomial.Poly> = []
+    for i in 0u64..50u64 {
+        let left = quotient_engine.polynomial.Poly.new([n((i + 1u64).to_i64()).neg(), n((i % 5u64 + 1u64).to_i64())])?
+        let right = quotient_engine.polynomial.Poly.new([n((i % 7u64 + 1u64).to_i64()), n((i % 3u64 + 1u64).to_i64())])?
+        let sign = if i % 2u64 == 0u64 { 1i64 } else { -1i64 }
+        let scale = quotient_engine.polynomial.Poly.constant(n(sign).div(n((i % 4u64 + 1u64).to_i64()))?)?
+        let raw = quotient_engine.polynomial.poly_mul(left, right)?
+        let original = quotient_engine.polynomial.poly_mul(scale, raw)?
+        for prior in signatures { assert prior != original }
+        signatures.push(original.clone())
+        let factored = factor(descending(original, "x"), "x")?
+        assert factored.steps.step_count() > 0u64
+        assert factored.note.is_none()
+        let expanded = quotient_engine.expansion.expand(factored.expression)?
+        assert total_polynomial(expanded.expression, "x")? == original
+        assert expanded.required_nonzero.is_empty()
+    }
+    assert signatures.len() == 50u64
+}
+
+test "bounded factoring refuses oversized exact inputs and nonconstant denominator syntax" {
+    let large = std.bigint.BigInt.one().shl(MAX_FACTOR_BITS)
+    let coefficient = quotient_engine.rational.Rational.new(large, std.bigint.BigInt.one())?
+    assert try { let _ = factor(.Num(coefficient), "x")?; false } catch { e => e is .CoefficientLimit }
+    let too_many: Vec<quotient_engine.ast.Expr> = []
+    for _ in 0u64..MAX_SOURCE_NODES { too_many.push(.Num(n(1))) }
+    assert try { let _ = factor(.Add(move too_many), "x")?; false } catch { e => e is .Domain }
+    let .Ok(parsed) = quotient_engine.parser.parse("x/(x-x+2)") else { assert false; return }
+    assert try { let _ = factor(parsed.statements[0u64].expression, "x")?; false } catch { e => e is .Domain }
+}
+
+test "an irreducible remaining quadratic keeps the actual GCF step and a separate note" {
+    let .Ok(parsed) = quotient_engine.parser.parse("2x^2+2") else { assert false; return }
+    let result = factor(parsed.statements[0u64].expression, "x")?
+    assert quotient_engine.ast.to_text(result.expression)? == "2 * (x^2 + 1)"
+    assert result.steps.step_count() == 1u64
+    assert result.note.is_some()
+}

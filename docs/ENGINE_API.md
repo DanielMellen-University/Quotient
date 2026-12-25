@@ -271,7 +271,8 @@ A failed program never returns a partial explanation.
 
 Supported rule IDs: `simplify`, `combine_like_terms`, `reduce_fraction`,
 `distribute`, `factor`, `substitute`, `balance`, `evaluate`, `zero_power`,
-`multiply_powers`, `power_of_power`, `extract_radical`, `combine_radicals`, `multiply_radicals`, `rationalize_radical`, `binomial_expansion`, and `power_of_product`. A log allows up to 256 actions,
+`multiply_powers`, `power_of_power`, `extract_radical`, `combine_radicals`, `multiply_radicals`, `rationalize_radical`, `binomial_expansion`, and `power_of_product`, plus `factor_gcf`, `factor_difference_squares`,
+`factor_square_trinomial`, and `factor_rational_quadratic`. A log allows up to 256 actions,
 128 retained steps including groups, and 12
 open groups; each display form can be at most 2,048 bytes, the combined
 raw display data at most 24,576 bytes, and the inner step input at most
@@ -332,3 +333,25 @@ The production JSON operation list and exports are unchanged. The focused
 WASM test compiles a temporary fixture for the typed API and checks that its
 module has no host imports. Run it and the named native tests through
 `bash scripts/check-engine.sh`.
+
+
+### Exact polynomial factoring (typed engine)
+
+`quotient_engine.api.factor_source(source)` accepts one exact univariate
+polynomial and returns its factored expression, a `StepLog`, an optional note,
+and the original source restrictions. Keep those restrictions attached to the
+answer. Constants and monomials do not gain artificial explanation steps.
+
+The engine takes out signed rational coefficient content and any common
+variable power. It then tries to factor a quadratic remainder over the
+rationals. It distinguishes differences of squares, square trinomials, and
+the general case using exact rational roots. An irreducible quadratic stays
+unfactored and carries a note rather than an invented rewrite. For a remaining degree
+above two, this operation only extracts a common factor. Every emitted
+rewrite is checked by exactly recomposing the polynomial coefficients.
+
+Only exact polynomial shapes are accepted. Exponents must be nonnegative integer literals. Calls and symbolic denominators are refused.
+Zero powers without a nonzero rational literal base are also
+refused rather than having their domains silently widened. Input work and exact
+coefficient sizes are bounded, along with the existing polynomial limits.
+This typed feature adds no production JSON operation or WASM export.
