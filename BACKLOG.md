@@ -46,7 +46,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-040:** Step recorder infrastructure with plain-English templates and sub-steps (done, #15)
 - **QT-041:** Algebraic simplifier rewrite system with step-by-step recording (done, #16)
 - **QT-042:** Exact radical simplification and denominator rationalization with steps (done, #17)
-- **QT-043:** Expression expansion engine (distributive law and binomial expansion) with steps
+- **QT-043:** Expression expansion engine (distributive law and binomial expansion) with steps (done, #18)
 - **QT-044:** Univariate polynomial algebra (arithmetic, Euclidean division, and polynomial GCD) (done, #11)
 - **QT-045:** Factoring engine I: GCF, difference of squares, and quadratics over Q with steps
 - **QT-046:** Factoring engine II: grouping, sum/diff of cubes, and Rational Root Theorem
