@@ -107,6 +107,18 @@ priv fn fold_exact_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> 
     changed(sum(move remaining), .Evaluate)
 }
 
+priv fn flatten_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    let flat: Vec<quotient_engine.ast.Expr> = []
+    let nested = false
+    for factor in factors {
+        if factor is .Mul(children) {
+            for child in children { flat.push(child.clone()) }
+            nested = true
+        } else { flat.push(factor.clone()) }
+    }
+    if nested { changed(product(move flat), .Simplify) } else { .None }
+}
+
 priv fn fold_exact_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
     let value = quotient_engine.rational.Rational.one()
     let seen = 0u64
@@ -139,7 +151,9 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
         },
         .Mul(factors) => {
             let identity = mul_identity(factors)
-            if identity.is_some() { move identity } else { fold_exact_product(factors)? }
+            if identity.is_some() { return move identity }
+            let flattened = flatten_product(factors)
+            if flattened.is_some() { move flattened } else { fold_exact_product(factors)? }
         },
         .Neg(child) => negative(std.Box.view(child)),
         .Div(left, right) => divide(std.Box.view(left), std.Box.view(right))?,
@@ -325,6 +339,16 @@ test "nested sums collect numeric terms across parentheses" {
         let r = simplify(parse_one("x+(2+(y+3))"))?
         if r.expression is .Add(parts) {
             parts.len() == 3u64 && is_integer(parts[2u64], 5)
+        } else { false }
+    } catch { _ => false }
+}
+
+test "nested scalar products expose exact factors without distributing" {
+    assert try {
+        let r = simplify(parse_one("x*(2*(3*y))"))?
+        if r.expression is .Mul(factors) {
+            factors.len() == 3u64 && is_integer(factors[1u64], 6) &&
+                factors[0u64] is .Var(_) && factors[2u64] is .Var(_)
         } else { false }
     } catch { _ => false }
 }
