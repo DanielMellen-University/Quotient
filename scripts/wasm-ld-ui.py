@@ -18,4 +18,7 @@ if not real or os.path.abspath(real) == os.path.abspath(__file__):
 if not real:
     sys.stderr.write("wasm-ld-ui: no wasm-ld found\n")
     raise SystemExit(1)
-os.execv(real, [real, "--allow-multiple-definition", *sys.argv[1:]])
+import subprocess
+help_out = subprocess.run([real, "--help"], capture_output=True, text=True).stdout
+extra = ["--allow-multiple-definition"] if "--allow-multiple-definition" in help_out else []
+os.execv(real, [real, *extra, *sys.argv[1:]])
