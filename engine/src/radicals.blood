@@ -541,3 +541,45 @@ test "small exact extraction always reconstructs its input and leaves no larger 
 pub fn is_known_zero_term(tree: quotient_engine.ast.Expr) -> bool fails { RadicalError } {
     if read_term(tree)? is .Some(term) { term.coefficient.is_zero() } else { false }
 }
+
+priv struct TwoSquareRoots {
+    first: Term,
+    second: Term,
+}
+
+priv fn read_two_square_roots(tree: quotient_engine.ast.Expr) -> Option<TwoSquareRoots> fails { RadicalError } {
+    let .Add(items) = tree else { return .None }
+    if items.len() != 2u64 { return .None }
+    let .Some(a) = read_term(items[0u64])? else { return .None }
+    let .Some(b) = read_term(items[1u64])? else { return .None }
+    if a.degree != 2u64 || b.degree != 2u64 || a.radicand == b.radicand ||
+        a.coefficient.is_zero() || b.coefficient.is_zero() { return .None }
+    .Some(TwoSquareRoots { first: move a, second: move b })
+}
+
+priv fn squared_value(term: Term) -> quotient_engine.rational.Rational fails { RadicalError } {
+    let coefficient = rational_mul(term.coefficient, term.coefficient)?
+    rational_mul(coefficient, quotient_engine.rational.Rational.from_i64(term.radicand.to_i64()))?
+}
+
+priv fn two_root_inverse(numerator: quotient_engine.rational.Rational, denominator: TwoSquareRoots) -> quotient_engine.ast.Expr fails { RadicalError } {
+    let a = denominator.first
+    let b = denominator.second
+    let norm = rational_add(squared_value(a)?, squared_value(b)?.neg())?
+    let left = rational_div(rational_mul(numerator, a.coefficient)?, norm)?
+    let right = rational_div(rational_mul(numerator, b.coefficient.neg())?, norm)?
+    let x = term_expression(Term { coefficient: left.clone(), radicand: a.radicand, degree: 2u64 })?
+    let y = term_expression(Term { coefficient: right.clone(), radicand: b.radicand, degree: 2u64 })?
+    if left.is_negative() && !right.is_negative() { sum([move y, move x]) }
+    else { sum([move x, move y]) }
+}
+
+test "two distinct exact square roots use a nonzero rational difference of squares" {
+    let a = build_root(2u64, 2u64)
+    let b = build_root(3u64, 2u64)
+    let .Some(pair) = read_two_square_roots(sum([a.clone(), b.clone()]))? else { assert false; return }
+    let inverse = two_root_inverse(quotient_engine.rational.Rational.one(), pair)?
+    assert quotient_engine.ast.to_text(inverse)? == "sqrt(3) + -sqrt(2)"
+    assert read_two_square_roots(sum([a.clone(), a.clone()]))?.is_none()
+    assert read_two_square_roots(sum([a, build_root(3u64, 3u64)]))?.is_none()
+}
