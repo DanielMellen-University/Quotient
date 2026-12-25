@@ -106,7 +106,7 @@ test "a leaf keeps distinct text and latex for both sides" {
 }
 
 @derive(Copy, Eq)
-pub enum StepError { SnapshotLimit, Format, GroupDepth, NoOpenGroup, UnclosedGroup }
+pub enum StepError { SnapshotLimit, Format, GroupDepth, StepLimit, NoOpenGroup, UnclosedGroup }
 
 /// One text or LaTeX representation can occupy at most 2 KiB.
 pub const MAX_SNAPSHOT_FORM_BYTES: u64 = 2048u64
@@ -162,21 +162,26 @@ priv struct Group {
     parent: Vec<Step>,
 }
 
+pub const MAX_STEPS: u64 = 128u64
+
 pub const MAX_GROUP_DEPTH: u64 = 12u64
 
 /// Ordered explanation recorder. The stored steps cannot be mutated by a caller.
 pub struct StepLog {
     current: Vec<Step>,
     groups: Vec<Group>,
+    count: u64,
 }
 
-pub fn StepLog.new() -> StepLog { StepLog { current: [], groups: [] } }
+pub fn StepLog.new() -> StepLog { StepLog { current: [], groups: [], count: 0u64 } }
 
 pub fn StepLog.push(mut log: StepLog, rule: Rule, before: Snapshot, after: Snapshot) -> bool fails { StepError } {
     validate_snapshot(before)?
     validate_snapshot(after)?
     if same_snapshot(before, after) { return false }
+    reserve_node(log)?
     log.current.push(transition(rule, before, after))
+    log.count += 1u64
     true
 }
 
@@ -208,6 +213,7 @@ test "identical transitions do not add redundant entries" {
 pub fn StepLog.begin_group(mut log: StepLog, rule: Rule, before: Snapshot) fails { StepError } {
     validate_snapshot(before)?
     if log.groups.len() == MAX_GROUP_DEPTH { fail .GroupDepth }
+    reserve_node(log)?
     let frame = Group { rule: rule, before: before.clone(), parent: std.mem.take(mut log.current) }
     log.groups.push(move frame)
 }
@@ -240,6 +246,7 @@ pub fn StepLog.end_group(mut log: StepLog, after: Snapshot) -> bool fails { Step
     let group = transition(frame.rule, frame.before, after)
     group.substeps = move children
     log.current.push(move group)
+    log.count += 1u64
     true
 }
 
@@ -277,4 +284,23 @@ test "an unchanged group is omitted while meaningful children remain visible" {
     assert items.len() == 2u64
     assert items[0].rule == .Distribute
     assert items[1].rule == .Factor
+}
+
+priv fn reserve_node(log: StepLog) fails { StepError } {
+    // Every open group reserves a place so it can always be closed.
+    if log.count + log.groups.len() >= MAX_STEPS { fail .StepLimit }
+}
+
+test "an open group reserves its place and no-op leaves consume none" {
+    let log = StepLog.new()
+    let a = snapshot("a", "a")
+    let b = snapshot("b", "b")
+    assert try { log.begin_group(.Simplify, a)?; true } catch { _ => false }
+    for i in 0u64..(MAX_STEPS - 1u64) {
+        assert try { log.push(.Evaluate, a, b)? } catch { _ => false }
+    }
+    assert try { !log.push(.Simplify, a, a)? } catch { _ => false }
+    assert try { let _ = log.push(.Evaluate, a, b)?; false } catch { error => error == .StepLimit }
+    assert try { log.end_group(b)? } catch { _ => false }
+    assert log.items()[0].substeps.len() == MAX_STEPS - 1u64
 }
