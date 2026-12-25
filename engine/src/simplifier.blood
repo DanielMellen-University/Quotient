@@ -214,6 +214,68 @@ priv fn variable_power(expr: quotient_engine.ast.Expr) -> Option<VariablePower> 
     .None
 }
 
+priv struct Monomial {
+    coefficient: quotient_engine.rational.Rational,
+    ordered: Vec<VariablePower>,
+}
+
+priv fn remember_power(mut ordered: Vec<VariablePower>, factor: VariablePower) fails { SimplifyError } {
+    let rows: Vec<VariablePower> = []
+    let found = false
+    for old in ordered {
+        if found { rows.push(old.clone()) }
+        else {
+            match std.text.cmp(factor.name, old.name) {
+                .Less => {
+                    rows.push(factor.clone())
+                    rows.push(old.clone())
+                    found = true
+                },
+                .Equal => {
+                    if factor.degree > MAX_SYMBOLIC_POWER - old.degree { fail .PowerLimit }
+                    rows.push(VariablePower { name: old.name.clone(), degree: factor.degree + old.degree })
+                    found = true
+                },
+                .Greater => rows.push(old.clone()),
+            }
+        }
+    }
+    if !found { rows.push(factor.clone()) }
+    ordered = move rows
+}
+
+priv fn gather_monomial(tree: quotient_engine.ast.Expr, mut value: Monomial) -> bool fails { SimplifyError } {
+    match tree {
+        .Num(number) => {
+            value.coefficient = try { value.coefficient.mul(number)? } catch { error => fail .Arithmetic(error) }
+            true
+        },
+        .Neg(child) => {
+            value.coefficient = value.coefficient.neg()
+            gather_monomial(std.Box.view(child), mut value)?
+        },
+        .Mul(factors) => {
+            for factor in factors {
+                if !gather_monomial(factor, mut value)? { return false }
+            }
+            true
+        },
+        _ => {
+            if variable_power(tree) is .Some(factor) {
+                if factor.degree > MAX_SYMBOLIC_POWER { return false }
+                remember_power(mut value.ordered, factor)?
+                true
+            } else { false }
+        },
+    }
+}
+
+priv fn monomial(tree: quotient_engine.ast.Expr) -> Option<Monomial> fails { SimplifyError } {
+    let value = Monomial { coefficient: quotient_engine.rational.Rational.one(), ordered: [] }
+    if !gather_monomial(tree, mut value)? { return .None }
+    .Some(move value)
+}
+
 priv fn variable_expr(name: str, degree: i64) -> quotient_engine.ast.Expr {
     if degree == 1i64 { return .Var(name.clone()) }
     binary(.Power, .Var(name.clone()), integer(degree))
@@ -546,4 +608,16 @@ test "a positive integer power of a power multiplies its exponents" {
         } else { false }
     } catch { _ => false }
     assert try { let _ = simplify(parse_one("(x^1024)^2"))?; false } catch { error => error is .PowerLimit }
+}
+
+test "monomial recognition collects exact signs and ordered named powers" {
+    assert try {
+        if monomial(parse_one("-(2*y*x^2*x)"))? is .Some(value) {
+            value.coefficient == quotient_engine.rational.Rational.from_i64(-2) &&
+                value.ordered.len() == 2u64 && value.ordered[0u64].name == "x" &&
+                value.ordered[0u64].degree == 3i64 && value.ordered[1u64].name == "y"
+        } else { false }
+    } catch { _ => false }
+    assert try { monomial(parse_one("sin(x)"))?.is_none() } catch { _ => false }
+    assert try { monomial(parse_one("1/x"))?.is_none() } catch { _ => false }
 }
