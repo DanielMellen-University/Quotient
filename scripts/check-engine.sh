@@ -73,3 +73,6 @@ bash "$root/engine/tests/check-native-corpus.sh"
 
 printf '%s\n' '+ bash scripts/check-sampler-wasm.sh --source-tree'
 bash "$root/scripts/check-sampler-wasm.sh" --source-tree
+
+printf '%s\n' '+ bash scripts/check-simplifier-wasm.sh'
+bash "$root/scripts/check-simplifier-wasm.sh"
