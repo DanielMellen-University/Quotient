@@ -30,7 +30,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-024:** Viewport root finder (bracketing, Brent refinement, and even-multiplicity check)
 - **QT-025:** Viewport local extrema finder (minima and maxima)
 - **QT-026:** Pairwise curve intersection finder within the active viewport
-- **QT-027:** Expression classifier and free-parameter detector
+- **QT-027:** Expression classifier and free-parameter detector (done, #14)
 - **QT-028:** Graph viewport state and world/screen coordinate transforms in Blood ui
 - **QT-029:** GPU graph canvas grid: adaptive 1-2-5 gridlines, labeled axes, and smart ticks
 - **QT-030:** Smooth pan, cursor-centered wheel zoom, pinch zoom, and inertia on GPU canvas

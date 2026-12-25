@@ -7,7 +7,7 @@ Quotient exposes the math engine at two levels:
 2. A versioned JSON contract over a small WASM (and native cdylib) ABI for
    tests, a future CLI, and the Flutter fallback if the UI spike is a no-go.
 
-No operation evaluates, solves, or graphs anything yet. Call names in parsed
+The wire operations here do not evaluate, solve, or sample expressions. Call names in parsed
 input are kept as data, never executed.
 
 ## Typed Blood API
@@ -19,6 +19,8 @@ quotient_engine.api.parse(source: str)
     -> Result<quotient_engine.parser.Parsed, quotient_engine.parser.ParseError>
 quotient_engine.api.format(expr: quotient_engine.ast.Expr, style: FormatStyle)
     -> Result<str, quotient_engine.ast.ExprError>
+quotient_engine.api.classify(source: str)
+    -> Result<quotient_engine.classifier.Classification, quotient_engine.classifier.ClassifyError>
 ```
 
 `version()` is the engine identity (`0.1.0-dev`). `protocol_version()` is the
@@ -33,9 +35,9 @@ A request is one JSON object with exactly three keys, each appearing once:
 ```
 
 - `v` is the integer protocol version. Only `1` is supported.
-- `op` is one of `version`, `parse`, or `format`.
-- `input` is a string. It must be empty for `version`. For `parse` and
-  `format` it is math source text, subject to the parser limits
+- `op` is one of `version`, `parse`, `format`, or `classify`.
+- `input` is a string. It must be empty for `version`. For `parse`,
+  `format`, and `classify` it is math source text, subject to the parser limits
   (8192 bytes, 1024 tokens, bounded depth).
 
 Unknown, duplicate, or missing keys are rejected, as are wrong value types,
@@ -73,9 +75,10 @@ kind for `PARSE_ERROR` (for example `UnexpectedToken` or
 | `INVALID_JSON` | The request is not syntactically valid JSON. |
 | `INVALID_REQUEST` | Valid JSON, but not a valid version 1 envelope. |
 | `UNSUPPORTED_VERSION` | `v` is an integer other than `1`. |
-| `UNKNOWN_OP` | `op` is not `version`, `parse`, or `format`. |
+| `UNKNOWN_OP` | `op` is not one of the supported operations. |
 | `REQUEST_TOO_LARGE` | The request exceeds 32,768 bytes. |
 | `PARSE_ERROR` | The math input did not parse; see `start` and `end`. |
+| `CLASSIFY_ERROR` | A graph row is not scalar, or classification exceeds structural limits. |
 | `FORMAT_ERROR` | A parsed expression could not be rendered within limits. |
 | `MULTIPLE_STATEMENTS` | `format` received more than one statement. |
 | `OUTPUT_LIMIT` | The response would exceed 262,144 bytes. |
@@ -105,6 +108,36 @@ version 1.
 ```json
 { "text": "(x + 1) / 2", "latex": "\\frac{x + 1}{2}" }
 ```
+
+`classify` accepts exactly one graph row, including a parenthesized coordinate pair.
+The typed variant returns the same information without JSON. Values are not evaluated.
+
+```json
+{ "v": 1, "op": "classify", "input": "y = a*x^2 + b" }
+```
+
+```json
+{ "kind": "explicit", "dependentVar": "y", "independentVar": "x", "freeParams": ["a", "b"] }
+```
+
+| Kind | Example | Dependent | Independent |
+| --- | --- | --- | --- |
+| `explicit` | `y = a*x^2 + b` or bare `sin(x)` | Isolated axis, `y` for a bare expression of `x` | Other Cartesian axis |
+| `implicit` | `x^2 + y^2 = r^2` | `null` | `null` |
+| `parametric` | `(cos(t), a*sin(t))` | `null` (two coordinates) | `t` |
+| `polar` | `r = a*cos(theta)` | `r` | `theta` |
+| `inequality` | `y < 2x` or `x^2 + y^2 <= 4` | Isolated axis, or `null` | Other axis, or `null` |
+| `constant` | `pi + 2` or `a + b` without a Cartesian coordinate | `null` | `null` |
+| `slider_def` | `a = -2.5` | Defined slider name | `null` |
+
+A slider definition has a nonreserved identifier on the left and a signed
+numeric literal on the right. The defined name does not appear in
+`freeParams`. An isolated radius is polar only when the other side does
+not use Cartesian coordinates or depend on the radius itself.
+Names are unique and ordered by first appearance: the body first, then any
+trailing domain restrictions. Role-specific coordinates, built-in constants,
+and function names are excluded. Unknown call names are never evaluated.
+Matrices and nested relations are not graphable scalar values.
 
 ## WASM ABI
 

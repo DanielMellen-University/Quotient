@@ -59,6 +59,8 @@ pub fn handle_request(request: [u8]) -> str {
         parse_operation(envelope.input)
     } else if envelope.op == "format" {
         format_operation(envelope.input)
+    } else if envelope.op == "classify" {
+        classify_operation(envelope.input)
     } else if envelope.op == "version" {
         if envelope.input.len() != 0u64 {
             failure(quotient_engine.json.request_error(
@@ -94,13 +96,7 @@ priv fn render_statements(parsed: quotient_engine.parser.Parsed, style: quotient
 priv fn parse_operation(input: str) -> str {
     let parsed = match quotient_engine.api.parse(input) {
         .Ok(doc) => doc,
-        .Err(error) => return failure(quotient_engine.json.RequestError {
-            code: "PARSE_ERROR",
-            kind: parse_error_kind_name(error.kind),
-            message: error.message.clone(),
-            start: error.start,
-            end: error.end,
-        }),
+        .Err(error) => return failure(parse_failure(error)),
     }
     let text = match render_statements(parsed, .Text) {
         .Ok(rendered) => rendered,
@@ -124,13 +120,7 @@ priv fn parse_operation(input: str) -> str {
 priv fn format_operation(input: str) -> str {
     let parsed = match quotient_engine.api.parse(input) {
         .Ok(doc) => doc,
-        .Err(error) => return failure(quotient_engine.json.RequestError {
-            code: "PARSE_ERROR",
-            kind: parse_error_kind_name(error.kind),
-            message: error.message.clone(),
-            start: error.start,
-            end: error.end,
-        }),
+        .Err(error) => return failure(parse_failure(error)),
     }
     if parsed.statements.len() != 1u64 {
         return failure(quotient_engine.json.request_error(
@@ -150,6 +140,45 @@ priv fn format_operation(input: str) -> str {
     out.push_str(",\"latex\":")
     quotient_engine.json.write_string(mut out, latex)
     out.push_byte(125)
+    success(std.bytes.Bytes.into_str(move out) ?? "{}")
+}
+
+priv fn parse_failure(error: quotient_engine.parser.ParseError) -> quotient_engine.json.RequestError {
+    quotient_engine.json.RequestError {
+        code: "PARSE_ERROR", kind: parse_error_kind_name(error.kind),
+        message: error.message.clone(), start: error.start, end: error.end,
+    }
+}
+
+priv fn write_optional_string(mut out: std.bytes.Bytes, name: Option<str>) {
+    if name is .Some(value) { quotient_engine.json.write_string(mut out, value) }
+    else { out.push_str("null") }
+}
+
+priv fn classify_operation(input: str) -> str {
+    let shape = match quotient_engine.api.classify(input) {
+        .Ok(value) => move value,
+        .Err(.Parse(error)) => return failure(parse_failure(error)),
+        .Err(.Unsupported) => return failure(quotient_engine.json.request_error(
+            "CLASSIFY_ERROR", "Graph rows require scalar coordinates and relations")),
+        .Err(.Expression(_)) => return failure(quotient_engine.json.request_error(
+            "CLASSIFY_ERROR", "Expression could not be classified within limits")),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"kind\":")
+    quotient_engine.json.write_string(mut out, quotient_engine.classifier.kind_name(shape.kind))
+    out.push_str(",\"dependentVar\":")
+    write_optional_string(mut out, shape.dependent_var)
+    out.push_str(",\"independentVar\":")
+    write_optional_string(mut out, shape.independent_var)
+    out.push_str(",\"freeParams\":[")
+    let first = true
+    for name in shape.free_params {
+        if !first { out.push_byte(44) }
+        first = false
+        quotient_engine.json.write_string(mut out, name)
+    }
+    out.push_str("]}")
     success(std.bytes.Bytes.into_str(move out) ?? "{}")
 }
 
