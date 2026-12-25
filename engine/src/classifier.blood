@@ -125,11 +125,11 @@ priv fn inequality(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Ex
 
 /// Classify an expression in the ordinary Cartesian graph context.
 pub fn classify_expression(expr: quotient_engine.ast.Expr) -> Classification fails { quotient_engine.ast.ExprError } {
+    let names = quotient_engine.ast.free_vars(expr)?
     if expr is .Rel(op, left, right) {
         if op == .Eq { return equality(std.Box.view(left), std.Box.view(right))? }
         return inequality(std.Box.view(left), std.Box.view(right))?
     }
-    let names = quotient_engine.ast.free_vars(expr)?
     let params = cartesian_parameters(names)
     if names.contains("y") { return result(.Implicit, .None, .None, move params) }
     if names.contains("x") { return result(.Explicit, .Some("y"), .Some("x"), move params) }
@@ -164,6 +164,7 @@ pub fn append_restriction_parameters(mut shape: Classification, restrictions: Ve
 pub enum ClassifyError {
     Parse(quotient_engine.parser.ParseError),
     Expression(quotient_engine.ast.ExprError),
+    Unsupported,
 }
 
 priv fn classify_graph(graph: quotient_engine.parser.GraphInput) -> Classification fails { quotient_engine.ast.ExprError } {
@@ -181,12 +182,48 @@ priv fn classify_graph(graph: quotient_engine.parser.GraphInput) -> Classificati
     }
 }
 
+// Shape checks operate on parser-owned trees within its byte, token and depth limits.
+priv fn scalar_value(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Num(_) | .Float(_) | .Var(_) | .Const(_) => true,
+        .Add(values) | .Mul(values) | .Call(_, values) => {
+            for value in values {
+                if !scalar_value(value) { return false }
+            }
+            true
+        },
+        .Div(left, right) | .Pow(left, right) => scalar_value(std.Box.view(left)) && scalar_value(std.Box.view(right)),
+        .Neg(child) => scalar_value(std.Box.view(child)),
+        _ => false,
+    }
+}
+
+priv fn graph_value(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Rel(_, left, right) { return scalar_value(std.Box.view(left)) && scalar_value(std.Box.view(right)) }
+    scalar_value(expr)
+}
+
+priv fn graph_restrictions(restrictions: Vec<quotient_engine.ast.Expr>) -> bool {
+    for restriction in restrictions {
+        if !graph_value(restriction) { return false }
+    }
+    true
+}
+
+priv fn supports_graph(graph: quotient_engine.parser.GraphInput) -> bool {
+    match graph {
+        .Single(row) => graph_value(row.expression) && graph_restrictions(row.restrictions),
+        .Pair(pair) => scalar_value(pair.first) && scalar_value(pair.second) && graph_restrictions(pair.restrictions),
+    }
+}
+
 /// Classify one graph row, without evaluating or running its expression.
 pub fn classify_source(source: str) -> Result<Classification, ClassifyError> {
     let graph = match quotient_engine.parser.parse_graph(source) {
         .Ok(parsed) => move parsed,
         .Err(error) => return .Err(.Parse(move error)),
     }
+    if !supports_graph(graph) { return .Err(.Unsupported) }
     try { .Ok(classify_graph(graph)?) }
     catch { error => .Err(.Expression(error)) }
 }
