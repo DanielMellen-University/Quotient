@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# QT-009 UI checks: type check, unit tests, ui.web bundle build with the
+# UI checks (QT-009 spike, QT-010 design, QT-011 shell): type check, unit tests, ui.web bundle build with the
 # 4 MB gzipped budget, and a Linux desktop build that is run headless.
 # Desktop exit 2 (no window could open) is expected without wgpu-native
 # and a display; exit 0 is a clean close. Anything else fails.
@@ -23,6 +23,7 @@ export BLOOD_CC="$root/scripts/clang-ui.py"
 
 cd -- "$root"
 python3 scripts/design_golden.py --check
+python3 scripts/shell_golden.py --check
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
 bash scripts/build-ui-web.sh "$out/web"
