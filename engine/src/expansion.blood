@@ -4,6 +4,7 @@ pub enum ExpandError {
     Shape(quotient_engine.ast.ExprError),
     Explanation(quotient_engine.steps.StepError),
     RewriteLimit,
+    ExponentLimit,
     WorkLimit,
     UnsupportedExpression,
 }
@@ -269,4 +270,50 @@ test "nesting sums cannot evade the top-level term budget" {
     for _ in 0u64..13u64 { side.push(.Var("x")) }
     let expression: quotient_engine.ast.Expr = .Add([.Add(side.clone()), .Add(move side)])
     assert try { let _ = expand(expression)?; false } catch { e => e is .WorkLimit }
+}
+
+pub const MAX_EXPONENT: i64 = 12i64
+
+priv fn power(base: quotient_engine.ast.Expr, degree: i64) -> quotient_engine.ast.Expr {
+    if degree == 1i64 { return base.clone() }
+    .Pow(quotient_engine.ast.boxed(base.clone()), quotient_engine.ast.boxed(integer(degree)))
+}
+
+priv fn binomial(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr, degree: i64) -> quotient_engine.ast.Expr fails { ExpandError } {
+    if degree < 2i64 || degree > MAX_EXPONENT { fail .ExponentLimit }
+    let rows: Vec<quotient_engine.ast.Expr> = []
+    let coefficient = 1i64
+    let offset = 0i64
+    let work = MAX_WORK_NODES - 1u64
+    while offset <= degree {
+        // Charge the product, scalar coefficient and both potential powers.
+        if work < 6u64 { fail .WorkLimit }
+        work -= 6u64
+        let factors: Vec<quotient_engine.ast.Expr> = []
+        if coefficient != 1i64 { factors.push(integer(coefficient)) }
+        if offset < degree {
+            measure(a, mut work)?
+            factors.push(power(a, degree - offset))
+        }
+        if offset > 0i64 {
+            measure(b, mut work)?
+            factors.push(power(b, offset))
+        }
+        rows.push(product(move factors))
+        // The cap (12) bounds both the coefficient and intermediate product.
+        if offset < degree { coefficient = coefficient * (degree - offset) / (offset + 1i64) }
+        offset += 1i64
+    }
+    let result = sum(move rows)
+    checked(result)?
+    move result
+}
+
+test "a cube has exact binomial coefficients and does not introduce zero powers" {
+    let expanded = binomial(.Var("x"), .Var("y"), 3i64)?
+    assert quotient_engine.ast.to_text(expanded)? == "x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3"
+}
+
+test "binomial coefficient work is capped before consuming a huge exponent" {
+    assert try { let _ = binomial(.Var("a"), .Var("b"), MAX_EXPONENT + 1i64)?; false } catch { e => e is .ExponentLimit }
 }
