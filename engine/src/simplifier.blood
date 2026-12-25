@@ -88,10 +88,31 @@ priv fn rewrite_list(args: Vec<quotient_engine.ast.Expr>, product_kind: bool) ->
     .None
 }
 
+@derive(Copy, Eq)
+priv enum Binary { Divide, Power }
+
+priv fn binary(kind: Binary, move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    let a = quotient_engine.ast.boxed(move left)
+    let b = quotient_engine.ast.boxed(move right)
+    if kind == .Divide { .Div(move a, move b) } else { .Pow(move a, move b) }
+}
+
+priv fn rewrite_pair(a: Box<quotient_engine.ast.Expr>, b: Box<quotient_engine.ast.Expr>, kind: Binary) -> Option<Rewrite> fails { SimplifyError } {
+    if rewrite_once(std.Box.view(a))? is .Some(found) {
+        return changed(binary(kind, found.next.clone(), std.Box.get(b)), found.rule)
+    }
+    if rewrite_once(std.Box.view(b))? is .Some(found) {
+        return changed(binary(kind, std.Box.get(a), found.next.clone()), found.rule)
+    }
+    .None
+}
+
 priv fn rewrite_once(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     let child: Option<Rewrite> = match expr {
         .Add(args) => rewrite_list(args, false)?,
         .Mul(args) => rewrite_list(args, true)?,
+        .Div(left, right) => rewrite_pair(left, right, .Divide)?,
+        .Pow(left, right) => rewrite_pair(left, right, .Power)?,
         .Neg(inside) => if rewrite_once(std.Box.view(inside))? is .Some(found) {
             changed(.Neg(quotient_engine.ast.boxed(found.next.clone())), found.rule)
         } else { .None },
@@ -182,5 +203,16 @@ test "exact and double negations retain value and get an explanation" {
     assert try {
         let r = simplify(parse_one("-(-x)"))?
         show(r.expression)?.text == "x" && r.steps.step_count() > 0u64
+    } catch { _ => false }
+}
+
+test "rewrites in both quotient and power operands keep their parent" {
+    assert try {
+        let r = simplify(parse_one("(x+0)/(y*1)"))?
+        show(r.expression)?.text == "x / y" && r.steps.step_count() == 2u64
+    } catch { _ => false }
+    assert try {
+        let r = simplify(parse_one("(x+0)^(y*1)"))?
+        show(r.expression)?.text == "x^y" && r.steps.step_count() == 2u64
     } catch { _ => false }
 }
