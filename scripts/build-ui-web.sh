@@ -11,6 +11,8 @@ out=$(cd -- "$out" && pwd -P)
 cp -- "$root/ui/web/host/"{abi.js,trap.js,host.js,window.js,render.js,editor.js,ui.wgsl} "$out/"
 
 cd -- "$root"
+export UI_WASM_LD=${UI_WASM_LD:-${BLOOD_WASM_LD:-$(command -v wasm-ld)}}
+export BLOOD_WASM_LD="$root/scripts/wasm-ld-ui.py"
 blood build quotient_ui --target wasm32-unknown-unknown --emit cdylib --opt s \
     -o "$out/surface.wasm"
 cp -- "$root/ui/web/index.html" "$out/index.html"

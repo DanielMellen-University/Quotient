@@ -1,0 +1,66 @@
+/// Half float conversion helpers for the ui.web Wasm link. pkg/ui colors
+/// carry f16 channels; wasm-ld 19 (the CI linker) leaves __extendhfsf2
+/// and __truncsfhf2 undefined, while newer linkers resolve them from
+/// compiler-rt. Providing them here keeps the release Wasm build linking
+/// on both. Conversions follow IEEE 754 binary16, round to nearest even.
+namespace quotient_ui
+
+pub fn half_to_f32(h: u16) -> f32 {
+    let bits = h.to_u32()
+    let sign = (bits & 0x8000u32) << 16u32
+    let exp = (bits >> 10u32) & 0x1fu32
+    let frac = bits & 0x3ffu32
+    if exp == 0u32 {
+        if frac == 0u32 { return std.f32.from_bits(sign) }
+        // Subnormal: normalize into a normal f32.
+        let e: i32 = -14
+        let f = frac
+        while (f & 0x400u32) == 0u32 {
+            f = f << 1u32
+            e -= 1
+        }
+        let out = sign | ((e + 127).to_u32() << 23u32) | ((f & 0x3ffu32) << 13u32)
+        return std.f32.from_bits(out)
+    }
+    if exp == 31u32 {
+        // Infinity or NaN; keep a quiet NaN payload.
+        let payload = if frac == 0u32 { 0u32 } else { 0x400000u32 | (frac << 13u32) }
+        return std.f32.from_bits(sign | 0x7f800000u32 | payload)
+    }
+    std.f32.from_bits(sign | ((exp + 112u32) << 23u32) | (frac << 13u32))
+}
+
+pub fn f32_to_half(x: f32) -> u16 {
+    let bits = x.to_bits()
+    let sign = ((bits >> 16u32) & 0x8000u32)
+    let exp = ((bits >> 23u32) & 0xffu32).to_i32() - 127
+    let frac = bits & 0x7fffffu32
+    if exp >= 16 {
+        // Overflow to infinity, except NaN stays NaN.
+        if exp == 128 && frac != 0u32 { return (sign | 0x7e00u32).to_u16() }
+        return (sign | 0x7c00u32).to_u16()
+    }
+    if exp < -24 {
+        return sign.to_u16()
+    }
+    if exp < -14 {
+        // Subnormal half: shift the implicit bit in, round to nearest even.
+        let m = frac | 0x800000u32
+        let shift = (-14 - exp + 13).to_u32()
+        let half = m >> shift
+        let rest = m & ((1u32 << shift) - 1u32)
+        let halfway = 1u32 << (shift - 1u32)
+        if rest > halfway || (rest == halfway && (half & 1u32) == 1u32) { half += 1u32 }
+        return (sign | half).to_u16()
+    }
+    let half = sign | ((exp + 15).to_u32() << 10u32) | (frac >> 13u32)
+    let rest = frac & 0x1fffu32
+    if rest > 0x1000u32 || (rest == 0x1000u32 && (half & 1u32) == 1u32) { half += 1u32 }
+    half.to_u16()
+}
+
+@export("__extendhfsf2")
+pub fn extend_hf_sf(h: u16) -> f32 { half_to_f32(h) }
+
+@export("__truncsfhf2")
+pub fn trunc_sf_hf(x: f32) -> u16 { f32_to_half(x) }
