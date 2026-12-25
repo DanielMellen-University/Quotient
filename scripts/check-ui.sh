@@ -18,7 +18,7 @@ out=$(cd -- "$out" && pwd -P)
 # against package.lock, so this step cannot run offline like the engine.
 unset BLOOD_OFFLINE
 export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
-export UI_CLANG=${BLOOD_CC:-$(command -v clang)}
+export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
 export BLOOD_CC="$root/scripts/clang-ui.py"
 
 cd -- "$root"

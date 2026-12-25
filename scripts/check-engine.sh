@@ -14,6 +14,10 @@ out=$(cd -- "$out" && pwd -P)
 # Blood pkg/ui and ui.web at the pinned release tag, verified by
 # package.lock; fetch those first, then run the engine checks offline.
 export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+# Workspace native tests include the UI package, whose Linux host needs
+# GNU inline assembly; route every C compile through the wrapper.
+export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
+export BLOOD_CC="$root/scripts/clang-ui.py"
 (cd -- "$root" && blood pkg fetch)
 export BLOOD_OFFLINE=1
 version=$(blood --version)
