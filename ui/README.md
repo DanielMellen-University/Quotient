@@ -15,6 +15,14 @@ all-Blood.
 - `viewport.blood`, `graph.blood`, `input.blood`, `typeset.blood`: pure
   pan and zoom math, curve sampling, input validation and fraction
   layout, each with unit tests.
+- `design.blood`, `components.blood`, `showcase.blood`: the QT-010
+  minimalist design system. Theme tokens for light and dark, spacing,
+  typography and motion tokens, QButton, QChip, QSurfaceCard, QDivider
+  and QSegmentedTab over `ui.kit`, and a component showcase with
+  headless golden tests. See
+  [docs/DESIGN_SYSTEM.md](../docs/DESIGN_SYSTEM.md). Fonts use system
+  stacks naming Inter, STIX Two Math and JetBrains Mono first; no font
+  files are bundled.
 - `web/index.html`: browser host page for the assembled bundle.
 
 ## Build and test
