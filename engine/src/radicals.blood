@@ -72,7 +72,7 @@ test "bounded power checks before multiplying rather than wrapping" {
 }
 
 @derive(Copy, Eq)
-pub enum RadicalError { DegreeLimit, RadicandLimit, NegativeEven, ExpressionLimit }
+pub enum RadicalError { DegreeLimit, RadicandLimit, NegativeEven, ExpressionLimit, Arithmetic(quotient_engine.rational.RationalError) }
 
 pub struct PowerParts {
     pub outside: i64,
@@ -216,4 +216,52 @@ test "unit radical terms keep their normalized radicand degree and sign" {
     assert term.coefficient == quotient_engine.rational.Rational.from_i64(-1i64)
     assert term.radicand == 3u64 && term.degree == 2u64
     assert read_signed_root(.Call("sqrt", [.Var("x")])).is_none()
+}
+
+priv const MAX_COEFFICIENT_BITS: u64 = 4096u64
+
+priv fn checked_number(value: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { RadicalError } {
+    if value.numerator().bit_len() > MAX_COEFFICIENT_BITS ||
+        value.denominator().bit_len() > MAX_COEFFICIENT_BITS { fail .Arithmetic(.SizeLimit) }
+    value.clone()
+}
+
+priv fn rational_mul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { RadicalError } {
+    let left = checked_number(a)?
+    let right = checked_number(b)?
+    let number = try { left.mul(right)? } catch { error => fail .Arithmetic(error) }
+    checked_number(number)?
+}
+
+priv fn read_term(tree: quotient_engine.ast.Expr) -> Option<Term> fails { RadicalError } {
+    if tree is .Neg(child) {
+        let .Some(inside) = read_term(std.Box.view(child))? else { return .None }
+        return .Some(Term { coefficient: inside.coefficient.neg(), radicand: inside.radicand, degree: inside.degree })
+    }
+    if tree is .Mul(factors) {
+        // Establish that exactly one factor is a root before computing coefficients.
+        let radical: Option<Term> = .None
+        for factor in factors {
+            if !(factor is .Num(_)) {
+                if radical.is_some() { return .None }
+                let .Some(root) = read_signed_root(factor) else { return .None }
+                radical = .Some(move root)
+            }
+        }
+        let .Some(term) = radical else { return .None }
+        let coefficient = term.coefficient.clone()
+        for factor in factors {
+            if factor is .Num(number) { coefficient = rational_mul(coefficient, number)? }
+        }
+        return .Some(Term { coefficient: move coefficient, radicand: term.radicand, degree: term.degree })
+    }
+    unit_term(tree)
+}
+
+test "radical terms accept only exact scalar factors and one root" {
+    let root = build_root(3u64, 2u64)
+    let .Some(term) = read_term(.Mul([integer(2i64), root.clone(), integer(-3i64)]))? else { assert false; return }
+    assert term.coefficient == quotient_engine.rational.Rational.from_i64(-6i64)
+    assert read_term(.Mul([root.clone(), root.clone()]))?.is_none()
+    assert read_term(.Mul([root.clone(), .Var("x")]))?.is_none()
 }
