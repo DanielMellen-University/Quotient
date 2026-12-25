@@ -1,0 +1,37 @@
+namespace quotient_engine.api
+
+pub enum ExpandInputError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    Rewrite(quotient_engine.expansion.ExpandError),
+}
+
+pub struct ExpandedInput {
+    pub result: quotient_engine.expansion.Expanded,
+    /// Original source restrictions still apply alongside result.required_nonzero.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+/// Expand one exact scalar expression. It does not evaluate user calls.
+pub fn expand_source(source: str) -> ExpandedInput fails { ExpandInputError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => move document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let result = try { quotient_engine.expansion.expand(entry.expression)? } catch { error => fail .Rewrite(error) }
+    ExpandedInput { result: move result, original_restrictions: entry.restrictions.clone() }
+}
+
+test "typed expansion preserves source restrictions without evaluating user calls" {
+    let result = expand_source("2*(f(x)+1){x<3}")?
+    assert result.original_restrictions.len() == 1u64
+    assert quotient_engine.ast.to_text(result.original_restrictions[0u64])? == "x < 3"
+    assert quotient_engine.ast.to_text(result.result.expression)? == "2 * f(x) + 2"
+}
+
+test "typed expansion distinguishes malformed input and multiple statements" {
+    assert try { let _ = expand_source("a*(b+")?; false } catch { e => e is .Parse(_) }
+    assert try { let _ = expand_source("x,y")?; false } catch { e => e is .Statement }
+}
