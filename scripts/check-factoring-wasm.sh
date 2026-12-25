@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 0 ]]; then
+  echo 'usage: bash scripts/check-factoring-wasm.sh' >&2
+  exit 2
+fi
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/quotient-factoring-wasm.XXXXXX")
+trap 'rm -rf -- "$fixture"' EXIT
+
+# Test the typed API in a temporary module without exporting a production op.
+mkdir -p -- "$fixture/engine" "$fixture/ui"
+cp -- "$root/workspace.blood" "$fixture/"
+cp -- "$root/engine/lib.blood" "$root/engine/package.blood" "$root/engine/lexer.blood" \
+  "$root/engine/blood_alloc_shim.c" "$fixture/engine/"
+cp -R -- "$root/engine/src" "$fixture/engine/src"
+cp -- "$root/ui/lib.blood" "$root/ui/package.blood" "$fixture/ui/"
+cd -- "$fixture"
+export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+case "$(blood --version)" in
+  "blood 0.0.21" | "blood 0.0.21 "*) ;;
+  *) echo 'Expected Blood 0.0.21' >&2; exit 1 ;;
+esac
+python3 - <<'PY'
+from pathlib import Path
+p = Path("engine/package.blood")
+manifest = p.read_text()
+marker = '"quotient_engine_version_byte"'
+assert manifest.count(marker) == 1
+p.write_text(manifest.replace(marker, marker + ', "quotient_factoring_fixture"'))
+PY
+cat > engine/src/factoring_wasm_fixture.blood <<'BLOOD'
+namespace quotient_engine.factoring_wasm_fixture
+
+priv fn matches(source: str, text: str, rule: quotient_engine.steps.Rule) -> bool {
+    try {
+        let actual = quotient_engine.api.factor_source(source)?
+        let result = actual.result
+        let steps = result.steps.finish()?
+        quotient_engine.ast.to_text(result.expression)? == text &&
+            steps.len() == 1u64 && steps[0u64].rule == rule && result.note.is_none()
+    } catch { _ => false }
+}
+
+@export("quotient_factoring_fixture")
+pub fn fixture() -> u32 {
+    if !matches("6x^3+9x^2", "3 * x^2 * (2 * x + 3)", .FactorGcf) { return 1 }
+    if !matches("x^2-9", "(x + -3) * (x + 3)", .FactorDifferenceSquares) { return 2 }
+    if !matches("4x^2-25", "(2 * x + -5) * (2 * x + 5)", .FactorDifferenceSquares) { return 3 }
+    if !matches("x^2+6x+9", "(x + 3)^2", .FactorSquareTrinomial) { return 4 }
+    if !matches("2x^2+5x-3", "(2 * x + -1) * (x + 3)", .FactorRationalQuadratic) { return 5 }
+    let irreducible = try {
+        let actual = quotient_engine.api.factor_source("x^2+1")?
+        quotient_engine.ast.to_text(actual.result.expression)? == "x^2 + 1" &&
+            actual.result.steps.step_count() == 0u64 && actual.result.note.is_some()
+    } catch { _ => false }
+    if !irreducible { return 6 }
+    0
+}
+BLOOD
+cd engine
+blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt s -o "$fixture/factoring.wasm"
+node --input-type=module - "$fixture/factoring.wasm" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const module = new WebAssembly.Module(readFileSync(process.argv[2]));
+assert.deepEqual(WebAssembly.Module.imports(module), []);
+const code = new WebAssembly.Instance(module).exports.quotient_factoring_fixture();
+assert.equal(code, 0, `Typed factoring WASM fixture failed (expected 0, got ${code})`);
+console.log('Factoring WASM fixture: 6/6 exact patterns and irreducibility checks; zero host imports');
+NODE
