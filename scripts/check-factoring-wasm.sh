@@ -78,6 +78,28 @@ pub fn fixture() -> u32 {
         e => if e is .Factoring(reason) { reason is .Domain } else { false },
     }
     if !zeropower { return 9 }
+    if !matches("x^3-8", "(x + -2) * (x^2 + 2 * x + 4)", .FactorCubes) { return 10 }
+    if !matches("8x^3+27", "(2 * x + 3) * (4 * x^2 + -(6 * x) + 9)", .FactorCubes) { return 11 }
+    if !matches("x^3+2x^2+3x+6", "(x + 2) * (x^2 + 3)", .FactorGrouping) { return 12 }
+    let synthetic = try {
+        let actual = quotient_engine.api.factor_source("t^3-6t^2+11t-6{t>0}")?
+        let steps = actual.result.steps.finish()?
+        let trials = actual.result.root_trials
+        quotient_engine.ast.to_text(actual.result.expression)? == "(t + -1) * (t + -2) * (t + -3)" &&
+            actual.original_restrictions.len() == 1u64 && steps.len() == 2u64 &&
+            steps[0u64].rule == .FactorRootDeflate && steps[1u64].rule == .FactorRootDeflate &&
+            steps[0u64].after_text == steps[1u64].before_text &&
+            trials.len() == 4u64 && trials[0u64].is_root() && !trials[1u64].is_root() &&
+            !trials[2u64].is_root() && trials[3u64].is_root()
+    } catch { _ => false }
+    if !synthetic { return 13 }
+    let bounded = try {
+        let limited = quotient_engine.api.factor_source("x^13+x+1")?
+        let exhausted = quotient_engine.api.factor_source("x^3+x+1")?
+        limited.result.root_trials.is_empty() && (limited.result.note ?? "").contains("limit") &&
+            exhausted.result.root_trials.len() == 2u64 && (exhausted.result.note ?? "").contains("higher-degree")
+    } catch { _ => false }
+    if !bounded { return 14 }
     0
 }
 BLOOD
@@ -91,5 +113,5 @@ const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const code = new WebAssembly.Instance(module).exports.quotient_factoring_fixture();
 assert.equal(code, 0, `Typed factoring WASM fixture failed (expected 0, got ${code})`);
-console.log('Factoring WASM fixture: 9/9 exact patterns, irreducibility, signed recomposition, trace and domain checks; zero host imports');
+console.log('Factoring WASM fixture: 14/14 exact patterns, irreducibility, signed recomposition, root evidence, bounds, trace and domain checks; zero host imports');
 NODE

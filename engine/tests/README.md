@@ -79,3 +79,11 @@ bash engine/tests/check-native-corpus.sh
 
 The native fixture is synthetic source created only in a temporary directory.
 It does not add I/O capabilities, exports or runtime code to the engine.
+
+## Verify typed polynomial factoring
+
+Run `bash scripts/check-engine.sh` to require all direct native factoring tests, the
+existing ABI and parser cases, and the temporary typed factoring WASM fixture.
+The fixture now checks cube identities, grouping, exact rational trials and
+deflation, restrictions, and distinct exhausted/limited searches without adding
+any production export.
