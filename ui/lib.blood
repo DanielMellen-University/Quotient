@@ -10,6 +10,11 @@ pub enum Msg {
     PickTab { index: u64 }
     ToggleDark
     Input { text: str }
+    DragStart { x: f32, y: f32 }
+    DragMove { x: f32, y: f32 }
+    DragEnd
+    ZoomAt { x: f32, y: f32, factor: f32 }
+    ResetView
 }
 
 pub struct Model {
@@ -17,6 +22,9 @@ pub struct Model {
     pub dark: bool = true
     pub input: str = "sin(x)"
     pub viewport: quotient_ui.viewport.Viewport = quotient_ui.viewport.Viewport {}
+    pub dragging: bool = false
+    pub drag_x: f32 = 0.0
+    pub drag_y: f32 = 0.0
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
@@ -39,6 +47,19 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         Msg.PickTab { index } => { s.tab = if index == 0u64 { Tab.Solve } else { Tab.Graph } }
         Msg.ToggleDark => { s.dark = !s.dark }
         Msg.Input { text } => { s.input = move text }
+        Msg.DragStart { x, y } => { s.dragging = true; s.drag_x = x; s.drag_y = y }
+        Msg.DragMove { x, y } => {
+            if s.dragging {
+                s.viewport = quotient_ui.viewport.pan(mut s.viewport, x - s.drag_x, y - s.drag_y)
+                s.drag_x = x
+                s.drag_y = y
+            }
+        }
+        Msg.DragEnd => { s.dragging = false }
+        Msg.ZoomAt { x, y, factor } => {
+            s.viewport = quotient_ui.viewport.zoom_at(mut s.viewport, GRAPH_W, GRAPH_H, x, y, factor)
+        }
+        Msg.ResetView => { s.viewport = quotient_ui.viewport.Viewport {}; s.dragging = false }
     }
     move cmds
 }
@@ -87,5 +108,20 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme) {
     v.canvas_styled("graph", ui.Size { w: GRAPH_W, h: GRAPH_H }, bg) { mut c, _ =>
         paint_graph(vp, accent, grid, axis, mut c)
     }
-    v.text("graph-label", "y = sin(x), drag to pan, scroll to zoom", v.style(ui.Style { color: .Some(t.muted) }))
+    v.on_input(|move e| {
+        match e.kind {
+            ui.InputKind.Down { .. } => ui.Reply.Send(Msg.DragStart { x: e.x, y: e.y })
+            ui.InputKind.Move => ui.Reply.Send(Msg.DragMove { x: e.x, y: e.y })
+            ui.InputKind.Up { .. } => ui.Reply.Send(Msg.DragEnd)
+            ui.InputKind.Cancel => ui.Reply.Send(Msg.DragEnd)
+            ui.InputKind.Wheel { dy, .. } => ui.Reply.Send(Msg.ZoomAt { x: e.x, y: e.y, factor: std.f32.exp(-dy * 0.002) })
+            _ => ui.Reply.Pass
+        }
+    })
+    v.row("graph-tools", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text("graph-label", "y = sin(x), drag to pan, scroll to zoom", v.style(ui.Style { color: .Some(t.muted) }))
+        v.button("zoom-in", "Zoom in", Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 1.25 })
+        v.button("zoom-out", "Zoom out", Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 0.8 })
+        v.button("reset-view", "Reset view", Msg.ResetView)
+    }
 }
