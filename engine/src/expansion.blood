@@ -9,6 +9,7 @@ pub enum ExpandError {
     WorkLimit,
     UnsupportedExpression,
     CoefficientLimit,
+    DegreeLimit,
 }
 
 pub const MAX_TERMS: u64 = 24u64
@@ -156,6 +157,54 @@ priv fn check_sum_budget(tree: quotient_engine.ast.Expr) fails { ExpandError } {
     charge_summands(tree, mut slots)?
 }
 
+pub const MAX_EXPANDED_DEGREE: u64 = 64u64
+
+priv fn polynomial_degree(tree: quotient_engine.ast.Expr) -> Option<u64> fails { ExpandError } {
+    match tree {
+        .Num(_) | .Const(.Pi) | .Const(.E) => .Some(0u64),
+        .Var(_) => .Some(1u64),
+        .Neg(x) => polynomial_degree(std.Box.view(x))?,
+        .Add(items) => {
+            let degree = 0u64
+            let complete = true
+            for item in items {
+                if polynomial_degree(item)? is .Some(next) {
+                    if next > degree { degree = next }
+                } else { complete = false }
+            }
+            if complete { .Some(degree) } else { .None }
+        },
+        .Mul(items) => {
+            let degree = 0u64
+            let complete = true
+            for item in items {
+                if polynomial_degree(item)? is .Some(next) {
+                    if next > MAX_EXPANDED_DEGREE - degree { fail .DegreeLimit }
+                    degree += next
+                } else { complete = false }
+            }
+            if complete { .Some(degree) } else { .None }
+        },
+        .Div(numerator, _) => {
+            let _ = polynomial_degree(std.Box.view(numerator))?
+            .None
+        },
+        .Pow(base, exponent) => {
+            let .Some(inner) = polynomial_degree(std.Box.view(base))? else { return .None }
+            if std.Box.view(exponent) is .Num(n) {
+                if !n.is_negative() && n.denominator() == std.bigint.BigInt.one() {
+                    if inner == 0u64 { return .Some(0u64) }
+                    let count = try { n.numerator().to_i64_checked()? } catch { _ => fail .DegreeLimit }
+                    if count.to_u64() > MAX_EXPANDED_DEGREE / inner { fail .DegreeLimit }
+                    return .Some(inner * count.to_u64())
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
 priv fn distribute_items(items: Vec<quotient_engine.ast.Expr>, multiply: bool) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
     if items.len() > (if multiply { MAX_FACTORS } else { MAX_TERMS }) { fail .WorkLimit }
     for i in 0u64..items.len() {
@@ -200,6 +249,7 @@ priv fn distribute_nested(tree: quotient_engine.ast.Expr) -> Option<quotient_eng
 priv fn expand_raw(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
     checked(tree)?
     check_sum_budget(tree)?
+    let _ = polynomial_degree(tree)?
     let steps = quotient_engine.steps.StepLog.new()
     let current = tree.clone()
     for count in 0u64..MAX_DISTRIBUTIONS + 1u64 {
@@ -493,4 +543,13 @@ test "exact coefficient limits are checked before distribution duplicates the co
     let value = quotient_engine.rational.Rational.from_i64(2).pow_i64(4096i64)?
     let expr: quotient_engine.ast.Expr = .Mul([.Num(move value), .Add([.Var("x"), .Var("y")])])
     assert try { let _ = expand(expr)?; false } catch { e => e is .CoefficientLimit }
+}
+
+test "expansion refuses excessive total polynomial degree without an intermediate result" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(x^20+y^21)^4") else { assert false; return }
+    assert try { let _ = expand(parsed.statements[0u64].expression)?; false } catch { e => e is .DegreeLimit }
+    let .Ok(fraction) = quotient_engine.parser.parse("1/x+(x^20+y^21)^4/(1+x)") else { assert false; return }
+    assert try { let _ = expand(fraction.statements[0u64].expression)?; false } catch { e => e is .DegreeLimit }
+    let .Ok(in_range) = quotient_engine.parser.parse("(x^16+y)^4") else { assert false; return }
+    assert try { let _ = expand(in_range.statements[0u64].expression)?; true } catch { _ => false }
 }
