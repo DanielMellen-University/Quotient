@@ -74,9 +74,10 @@ Solve tab at 2x DPR, light mode:
   that window is unverified.
 - The release Wasm link needs half float helpers on wasm-ld 19:
   `__extendhfsf2` and `__truncsfhf2` were undefined in CI while newer
-  linkers resolve them from compiler-rt. `ui/half_shim.blood` provides
-  them and `scripts/wasm-ld-ui.py` allows multiple definitions so both
-  linker generations link.
+  linkers resolve them from the Blood runtime. The browser host
+  provides them as env imports (patched `ui/web/host/window.js`),
+  `scripts/wasm-ld-ui.py` links with `--allow-undefined`, and
+  `ui/half_shim.blood` pins the conversion semantics in tests.
 - Building `pkg/ui` on Linux needs GNU inline assembly for its
   `.deplibs` entries, while Blood passes `-fno-gnu-inline-asm`.
   `scripts/clang-ui.py` filters that one flag; without it the native

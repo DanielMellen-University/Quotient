@@ -37,9 +37,58 @@ function toBasisU64(basis, fallback) {
 // The control names, ordering, values and clipped positions all come from Blood.
 // Every plane buffer grows lazily on demand via `blood_alloc` / `blood_free` so no
 // fixed item cap exists and unused planes allocate nothing.
+
+// Quotient patch: half float helpers for wasm-ld 19 links, which leave
+// __extendhfsf2 and __truncsfhf2 undefined (newer linkers resolve them
+// from the Blood runtime and import nothing). IEEE 754 binary16,
+// round to nearest even. See docs/UI_SPIKE.md.
+const f32view = new DataView(new ArrayBuffer(4))
+function extendHfsf2(h) {
+  const sign = (h & 0x8000) << 16
+  const exp = (h >> 10) & 0x1f
+  const frac = h & 0x3ff
+  let bits
+  if (exp === 0) {
+    if (frac === 0) bits = sign
+    else {
+      let e = -14, f = frac
+      while ((f & 0x400) === 0) { f <<= 1; e-- }
+      bits = sign | ((e + 127) << 23) | ((f & 0x3ff) << 13)
+    }
+  } else if (exp === 31) {
+    bits = sign | 0x7f800000 | (frac ? 0x400000 | (frac << 13) : 0)
+  } else {
+    bits = sign | ((exp + 112) << 23) | (frac << 13)
+  }
+  f32view.setUint32(0, bits >>> 0)
+  return f32view.getFloat32(0)
+}
+function truncSfhf2(x) {
+  f32view.setFloat32(0, x)
+  const bits = f32view.getUint32(0)
+  const sign = (bits >> 16) & 0x8000
+  const exp = ((bits >> 23) & 0xff) - 127
+  const frac = bits & 0x7fffff
+  if (exp >= 16) return exp === 128 && frac ? sign | 0x7e00 : sign | 0x7c00
+  if (exp < -24) return sign
+  if (exp < -14) {
+    const m = frac | 0x800000
+    const shift = -14 - exp + 13
+    let half = m >> shift
+    const rest = m & ((1 << shift) - 1)
+    const halfway = 1 << (shift - 1)
+    if (rest > halfway || (rest === halfway && (half & 1))) half++
+    return sign | half
+  }
+  let half = sign | ((exp + 15) << 10) | (frac >> 13)
+  const rest = frac & 0x1fff
+  if (rest > 0x1000 || (rest === 0x1000 && (half & 1))) half++
+  return half
+}
+
 export async function openWindow(bytes, width, height, reduced) {
-  const { module, instance: { exports: e } } = await WebAssembly.instantiate(bytes, {})
-  if (WebAssembly.Module.imports(module).length) throw Error('Unexpected imports')
+  const { module, instance: { exports: e } } = await WebAssembly.instantiate(bytes, { env: { __extendhfsf2: extendHfsf2, __truncsfhf2: truncSfhf2 } })
+  if (WebAssembly.Module.imports(module).some(i => i.module !== 'env' || !['__extendhfsf2', '__truncsfhf2'].includes(i.name))) throw Error('Unexpected imports')
   let dead = false
   let lastFocus = 0n
   let lastFocusRev = 0n
