@@ -28,23 +28,30 @@ priv fn checked(tree: quotient_engine.ast.Expr) fails { ExpandError } {
     try { quotient_engine.ast.validate(tree)? } catch { error => fail .Shape(error) }
 }
 
-priv fn distribute_pair(factor: quotient_engine.ast.Expr, terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { ExpandError } {
-    if terms.len() > MAX_TERMS { fail .WorkLimit }
-    if terms.is_empty() { return product([factor.clone(), integer(0)]) }
-    let rows: Vec<quotient_engine.ast.Expr> = []
-    for term in terms { rows.push(product([factor.clone(), term.clone()])) }
-    let result = sum(move rows)
-    checked(result)?
-    move result
+priv fn product_at(factors: Vec<quotient_engine.ast.Expr>, index: u64, term: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    let result: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..factors.len() {
+        result.push(if i == index { term.clone() } else { factors[i].clone() })
+    }
+    product(move result)
 }
 
-/// One distribution of the trailing sum, without collecting terms.
+/// Distribute over the first additive factor, without reordering the others.
 pub fn distribute_once(tree: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
     checked(tree)?
     if tree is .Mul(factors) {
-        if factors.len() == 2u64 {
-            if factors[1u64] is .Add(terms) {
-                return .Some(distribute_pair(factors[0u64], terms)?)
+        if factors.len() > MAX_FACTORS { fail .WorkLimit }
+        if factors.len() > 1u64 {
+            for i in 0u64..factors.len() {
+                if factors[i] is .Add(terms) {
+                    if terms.len() > MAX_TERMS { fail .WorkLimit }
+                    if terms.is_empty() { return .Some(product_at(factors, i, integer(0))) }
+                    let rows: Vec<quotient_engine.ast.Expr> = []
+                    for term in terms { rows.push(product_at(factors, i, term)) }
+                    let result = sum(move rows)
+                    checked(result)?
+                    return .Some(move result)
+                }
             }
         }
     }
@@ -55,4 +62,16 @@ test "a factor multiplies every summand in input order" {
     let .Ok(parsed) = quotient_engine.parser.parse("a*(b+c)") else { assert false; return }
     let .Some(expanded) = distribute_once(parsed.statements[0u64].expression)? else { assert false; return }
     assert quotient_engine.ast.to_text(expanded)? == "a * b + a * c"
+}
+
+test "distribution expands a leading sum in a product without moving other factors" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*c") else { assert false; return }
+    let .Some(expanded) = distribute_once(parsed.statements[0u64].expression)? else { assert false; return }
+    assert quotient_engine.ast.to_text(expanded)? == "a * c + b * c"
+}
+
+test "one distribution preserves the other additive factor for a later pass" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*(c+d)") else { assert false; return }
+    let .Some(expanded) = distribute_once(parsed.statements[0u64].expression)? else { assert false; return }
+    assert quotient_engine.ast.to_text(expanded)? == "a * (c + d) + b * (c + d)"
 }
