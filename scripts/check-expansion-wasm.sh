@@ -47,6 +47,27 @@ pub fn fixture() -> u32 {
     if !matches("(2x-1)^3", "8 * x^3 + -(12 * x^2) + 6 * x + -1") { return 2 }
     if !matches("3x(x^2-4x+5)", "3 * x^3 + -(12 * x^2) + 15 * x") { return 3 }
     if !matches("a*(b+c)", "a * b + a * c") { return 4 }
+    let domain = try {
+        let actual = quotient_engine.api.expand_source("(x+y)^0{x<2}")?
+        actual.original_restrictions.len() == 1u64 &&
+            actual.result.required_nonzero.len() == 1u64 &&
+            quotient_engine.ast.to_text(actual.result.required_nonzero[0u64])? == "x + y"
+    } catch { _ => false }
+    if !domain { return 5 }
+    let zero = try { let _ = quotient_engine.api.expand_source("0^0")?; false } catch { e => e is .Rewrite(_) }
+    if !zero { return 6 }
+    let bound = try { let _ = quotient_engine.api.expand_source("(x+y)^13")?; false } catch {
+        e => if e is .Rewrite(reason) { reason is .ExponentLimit } else { false },
+    }
+    if !bound { return 7 }
+    let continuous = try {
+        let actual = quotient_engine.api.expand_source("(x+2)(x-3)")?
+        let entries = actual.result.steps.finish()?
+        let exact = entries.len() > 3u64
+        for i in 1u64..entries.len() { exact = exact && entries[i-1u64].after_text == entries[i].before_text }
+        exact && entries[entries.len() - 1u64].after_text == "x^2 + -x + -6"
+    } catch { _ => false }
+    if !continuous { return 8 }
     0
 }
 BLOOD
@@ -60,5 +81,5 @@ const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const code = new WebAssembly.Instance(module).exports.quotient_expansion_fixture();
 assert.equal(code, 0, `Typed expansion WASM fixture failed (expected 0, got ${code})`);
-console.log('Expansion WASM fixture: 4/4 exact distribution and binomial results; zero host imports');
+console.log('Expansion WASM fixture: 8/8 exact distribution, binomial, domain, bound and trace checks; zero host imports');
 NODE
