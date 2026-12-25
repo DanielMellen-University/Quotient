@@ -111,6 +111,12 @@ priv fn distribute_items(items: Vec<quotient_engine.ast.Expr>, multiply: bool) -
 
 priv fn distribute_nested(tree: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
     if tree is .Add(terms) { return distribute_items(terms, false)? }
+    if tree is .Div(top, bottom) {
+        // A numerator rewrite keeps the original denominator and its holes.
+        if distribute_nested(std.Box.view(top))? is .Some(next) {
+            return .Some(.Div(quotient_engine.ast.boxed(move next), bottom.clone()))
+        }
+    }
     if tree is .Neg(boxed) {
         let child = std.Box.view(boxed)
         if child is .Add(terms) {
@@ -170,4 +176,24 @@ test "subtraction of an additive group distributes its minus sign" {
     let result = expand(parsed.statements[0u64].expression)?
     assert result.steps.step_count() == 1u64
     assert quotient_engine.ast.to_text(result.expression)? == "x + -1 * y + -1 * z"
+}
+
+test "polynomial work in a numerator preserves its denominator" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a*(b+c))/(a+d)") else { assert false; return }
+    let original = parsed.statements[0u64].expression
+    let result = expand(original)?
+    let .Div(top, denominator) = result.expression else { assert false; return }
+    let .Div(_, original_denominator) = original else { assert false; return }
+    assert quotient_engine.ast.expr_eq(std.Box.view(denominator), std.Box.view(original_denominator))?
+    assert quotient_engine.ast.to_text(std.Box.view(top))? == "a * b + a * c"
+}
+
+test "denominator products and function arguments are opaque to distribution" {
+    for source in ["1/((a+b)*c)", "f(a*(b+c))"] {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let original = parsed.statements[0u64].expression
+        let result = expand(original)?
+        assert quotient_engine.ast.expr_eq(original, result.expression)?
+        assert result.steps.step_count() == 0u64
+    }
 }
