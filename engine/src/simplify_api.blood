@@ -1,0 +1,45 @@
+namespace quotient_engine.api
+
+pub enum SimplifyInputError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    Rewrite(quotient_engine.simplifier.SimplifyError),
+}
+
+pub struct SimplifiedInput {
+    pub result: quotient_engine.simplifier.Simplified,
+    /// The caller retains both these and result.required_nonzero.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+/// Simplify one exact scalar input without evaluating its variable or call names.
+pub fn simplify_source(source: str) -> SimplifiedInput fails { SimplifyInputError } {
+    let parsed = match parse(source) {
+        .Ok(document) => move document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let result = try { quotient_engine.simplifier.simplify(entry.expression)? } catch { error => fail .Rewrite(error) }
+    SimplifiedInput { result: move result, original_restrictions: entry.restrictions.clone() }
+}
+
+test "typed simplification retains source domain restrictions and lost denominator conditions" {
+    assert try {
+        let result = simplify_source("(2x^3*3x^2)/(6x){x<5}")?
+        quotient_engine.ast.to_text(result.result.expression)? == "x^4" &&
+            result.original_restrictions.len() == 1u64 &&
+            quotient_engine.ast.to_text(result.original_restrictions[0u64])? == "x < 5" &&
+            result.result.required_nonzero.len() == 1u64 &&
+            quotient_engine.ast.to_text(result.result.required_nonzero[0u64])? == "x" &&
+            result.result.steps.step_count() > 0u64
+    } catch { _ => false }
+}
+
+test "typed simplification distinguishes parse statement and arithmetic failures" {
+    assert try { let _ = simplify_source("x+☃")?; false } catch { error => error is .Parse(_) }
+    assert try { let _ = simplify_source("x,y")?; false } catch { error => error is .Statement }
+    assert try { let _ = simplify_source("0/(1-1)")?; false } catch {
+        error => if error is .Rewrite(reason) { reason is .DivisionByZero } else { false },
+    }
+}
