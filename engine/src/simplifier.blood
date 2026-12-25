@@ -563,18 +563,23 @@ priv fn add_nonzero(mut restrictions: Vec<quotient_engine.ast.Expr>, basis: quot
     restrictions.push(basis.clone())
 }
 
+/// Terminate at a fixed point or report the pass budget without a partial result.
 pub fn simplify(tree: quotient_engine.ast.Expr) -> Simplified fails { SimplifyError } {
+    simplify_with_limit(tree, MAX_REWRITES)?
+}
+
+priv fn simplify_with_limit(tree: quotient_engine.ast.Expr, max_rewrites: u64) -> Simplified fails { SimplifyError } {
     checked(tree)?
     if !scalar(tree) { fail .UnsupportedExpression }
     check_work(tree)?
     let current = tree.clone()
     let steps = quotient_engine.steps.StepLog.new()
     let restrictions: Vec<quotient_engine.ast.Expr> = []
-    for count in 0u64..MAX_REWRITES + 1u64 {
+    for count in 0u64..max_rewrites + 1u64 {
         match rewrite_once(current)? {
             .None => return Simplified { expression: move current, steps: move steps, required_nonzero: move restrictions },
             .Some(rewrite) => {
-                if count == MAX_REWRITES { fail .RewriteLimit }
+                if count == max_rewrites { fail .RewriteLimit }
                 checked(rewrite.next)?
                 check_work(rewrite.next)?
                 for basis in rewrite.nonzero { add_nonzero(mut restrictions, basis)? }
@@ -838,4 +843,14 @@ test "arithmetic guards also cover increased arity after flattening" {
     let inner: quotient_engine.ast.Expr = .Mul(move row)
     let outer: quotient_engine.ast.Expr = .Mul([inner, .Var("y")])
     assert try { let _ = simplify(outer)?; false } catch { error => error is .OperandLimit }
+}
+
+test "rewrite fuel fails closed and a finished expression is idempotent" {
+    assert try { let _ = simplify_with_limit(parse_one("1*(x+0)"), 1u64)?; false } catch { error => error is .RewriteLimit }
+    assert try {
+        let first = simplify(parse_one("2x+3+5x-1"))?
+        let second = simplify(first.expression)?
+        let same = quotient_engine.ast.expr_eq(first.expression, second.expression)?
+        same && second.steps.step_count() == 0u64
+    } catch { _ => false }
 }
