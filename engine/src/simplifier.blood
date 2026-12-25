@@ -67,6 +67,30 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
     }
 }
 
+priv fn rewrite_list(args: Vec<quotient_engine.ast.Expr>, product_kind: bool) -> Option<Rewrite> fails { SimplifyError } {
+    for index in 0u64..args.len() {
+        if rewrite_once(args[index])? is .Some(found) {
+            let result: Vec<quotient_engine.ast.Expr> = []
+            for i in 0u64..args.len() {
+                result.push(if i == index { found.next.clone() } else { args[i].clone() })
+            }
+            let next: quotient_engine.ast.Expr = if product_kind { .Mul(move result) } else { .Add(move result) }
+            return changed(move next, found.rule)
+        }
+    }
+    .None
+}
+
+priv fn rewrite_once(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    let child: Option<Rewrite> = match expr {
+        .Add(args) => rewrite_list(args, false)?,
+        .Mul(args) => rewrite_list(args, true)?,
+        _ => .None,
+    }
+    if child.is_some() { return move child }
+    local(expr)?
+}
+
 /// One rewrite at a time keeps the displayed explanation in expression order.
 pub const MAX_REWRITES: u64 = 96u64
 
@@ -83,7 +107,7 @@ pub fn simplify(tree: quotient_engine.ast.Expr) -> Simplified fails { SimplifyEr
     let current = tree.clone()
     let steps = quotient_engine.steps.StepLog.new()
     for count in 0u64..MAX_REWRITES + 1u64 {
-        match local(current)? {
+        match rewrite_once(current)? {
             .None => return Simplified { expression: move current, steps: move steps },
             .Some(rewrite) => {
                 if count == MAX_REWRITES { fail .RewriteLimit }
@@ -128,5 +152,14 @@ test "multiplicative one is removed without erasing the other factor" {
     assert try {
         let result = simplify(parse_one("1*(1/x)"))?
         show(result.expression)?.text == "1 / x" && result.steps.step_count() == 1u64
+    } catch { _ => false }
+}
+
+test "nested arithmetic is explained as a sequence of whole-expression steps" {
+    assert try {
+        let result = simplify(parse_one("1*(x+0)"))?
+        let log = result.steps.finish()?
+        log.len() == 2u64 && show(result.expression)?.text == "x" &&
+            log[0u64].after_text == "1 * x" && log[1u64].before_text == log[0u64].after_text
     } catch { _ => false }
 }
