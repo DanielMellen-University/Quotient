@@ -106,7 +106,7 @@ test "a leaf keeps distinct text and latex for both sides" {
 }
 
 @derive(Copy, Eq)
-pub enum StepError { SnapshotLimit, Format }
+pub enum StepError { SnapshotLimit, Format, GroupDepth, NoOpenGroup, UnclosedGroup }
 
 /// One text or LaTeX representation can occupy at most 2 KiB.
 pub const MAX_SNAPSHOT_FORM_BYTES: u64 = 2048u64
@@ -156,12 +156,21 @@ test "typed expressions produce consistent text and LaTeX snapshots" {
     } else { assert false }
 }
 
+priv struct Group {
+    rule: Rule,
+    before: Snapshot,
+    parent: Vec<Step>,
+}
+
+pub const MAX_GROUP_DEPTH: u64 = 12u64
+
 /// Ordered explanation recorder. The stored steps cannot be mutated by a caller.
 pub struct StepLog {
     current: Vec<Step>,
+    groups: Vec<Group>,
 }
 
-pub fn StepLog.new() -> StepLog { StepLog { current: [] } }
+pub fn StepLog.new() -> StepLog { StepLog { current: [], groups: [] } }
 
 pub fn StepLog.push(mut log: StepLog, rule: Rule, before: Snapshot, after: Snapshot) -> bool fails { StepError } {
     validate_snapshot(before)?
@@ -193,4 +202,27 @@ test "identical transitions do not add redundant entries" {
     assert log.items().is_empty()
     assert try { log.push(.Simplify, a, snapshot("x", "x{}"))? } catch { _ => false }
     assert log.items().len() == 1u64
+}
+
+/// Begin collecting children for one larger transition.
+pub fn StepLog.begin_group(mut log: StepLog, rule: Rule, before: Snapshot) fails { StepError } {
+    validate_snapshot(before)?
+    if log.groups.len() == MAX_GROUP_DEPTH { fail .GroupDepth }
+    let frame = Group { rule: rule, before: before.clone(), parent: std.mem.take(mut log.current) }
+    log.groups.push(move frame)
+}
+
+pub fn StepLog.depth(log: StepLog) -> u64 { log.groups.len() }
+
+test "opening a group preserves the parent and enforces its depth bound" {
+    let log = StepLog.new()
+    let x = snapshot("x", "x")
+    assert try { log.push(.Evaluate, x, snapshot("2", "2"))? } catch { _ => false }
+    for i in 0u64..MAX_GROUP_DEPTH {
+        assert try { log.begin_group(.Simplify, x)?; true } catch { _ => false }
+        assert log.depth() == i + 1u64
+        assert log.items().is_empty()
+    }
+    assert try { log.begin_group(.Simplify, x)?; false } catch { error => error == .GroupDepth }
+    assert log.depth() == MAX_GROUP_DEPTH
 }
