@@ -390,7 +390,21 @@ pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored f
     } else {
         expression.clone()
     }
-    Factored { expression: move result, steps: move log, note: .None }
+    if parts.rest.degree() != .Some(2u64) {
+        return Factored { expression: move result, steps: move log, note: .None }
+    }
+    let .Some(roots) = quadratic_roots(parts.rest)? else {
+        return Factored { expression: move result, steps: move log,
+            note: .Some("The quadratic cannot be factored into linear factors with rational coefficients.") }
+    }
+    let rule: quotient_engine.steps.Rule = match pattern(parts.rest, roots)? {
+        .DifferenceOfSquares => .FactorDifferenceSquares,
+        .SquareTrinomial => .FactorSquareTrinomial,
+        .Quadratic => .FactorRationalQuadratic,
+    }
+    let factored = with_content(parts, assemble_quadratic(parts.rest, roots, variable)?, variable)
+    trace(mut log, rule, result, factored)?
+    Factored { expression: move factored, steps: move log, note: .None }
 }
 
 test "public factoring extracts numeric and variable content with a genuine step" {
@@ -400,4 +414,28 @@ test "public factoring extracts numeric and variable content with a genuine step
     let steps = result.steps.finish()?
     assert steps.len() == 1u64 && steps[0u64].rule == .FactorGcf
     assert steps[0u64].after_text == "3 * x^2 * (2 * x + 3)"
+}
+
+test "all quadratic factoring patterns produce exact named outputs and honest notes" {
+    let items: Vec<(str, str, quotient_engine.steps.Rule)> = [
+        ("x^2-9", "(x + -3) * (x + 3)", .FactorDifferenceSquares),
+        ("4x^2-25", "(2 * x + -5) * (2 * x + 5)", .FactorDifferenceSquares),
+        ("x^2+6x+9", "(x + 3)^2", .FactorSquareTrinomial),
+        ("2x^2+5x-3", "(2 * x + -1) * (x + 3)", .FactorRationalQuadratic),
+    ]
+    for (source, text, rule) in items {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let input = parsed.statements[0u64].expression
+        let result = factor(input, "x")?
+        assert quotient_engine.ast.to_text(result.expression)? == text
+        assert total_polynomial(result.expression, "x")? == total_polynomial(input, "x")?
+        let steps = result.steps.finish()?
+        assert steps.len() == 1u64 && steps[0u64].rule == rule
+        assert result.note.is_none()
+    }
+    let .Ok(parsed) = quotient_engine.parser.parse("x^2+1") else { assert false; return }
+    let input = parsed.statements[0u64].expression
+    let irreducible = factor(input, "x")?
+    assert quotient_engine.ast.expr_eq(input, irreducible.expression)?
+    assert irreducible.steps.step_count() == 0u64 && irreducible.note.is_some()
 }
