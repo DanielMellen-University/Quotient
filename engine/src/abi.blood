@@ -31,3 +31,41 @@ pub fn quotient_call(request: [u8]) -> u64 needs { HostAlloc } {
     let _ = HostAlloc.copy(ptr, response)
     (ptr.to_u64() << 32u64) | length.to_u64()
 }
+
+extern service BatchMemory {
+    fn pages() -> u32 = "quotient_batch_pages";
+    fn heap() -> u32 = "quotient_batch_heap";
+    fn read_expr(mut dest: [u8], source: u32) = "quotient_batch_read_expr";
+    fn read_xs(mut dest: [f64], source: u32) = "quotient_batch_read_xs";
+    fn write_ys(dest: u32, values: [f64]) = "quotient_batch_write_ys";
+}
+
+/// Flat wasm32 f64 ABI. All pointers are checked as integers before C
+/// receives them. Never expose a borrowed slice over a host offset to Blood.
+/// On failure the host's output remains untouched.
+@export("quotient_eval_batch")
+pub fn quotient_eval_batch(expr_ptr: u32, expr_len: u32, xs_ptr: u32, count: u32, out_ptr: u32) -> i32 needs { BatchMemory } {
+    let pages = BatchMemory.pages().to_u64()
+    if pages == 0u64 { return -6 }
+    if !quotient_engine.batch_memory.valid(expr_ptr, expr_len, xs_ptr, count, out_ptr,
+                                             BatchMemory.heap().to_u64(), pages * 65536u64) {
+        return -1
+    }
+    let bytes = Vec.filled<u8>(expr_len.to_u64(), 0)
+    BatchMemory.read_expr(mut bytes.view_of_mut(), expr_ptr)
+    let .Ok(source) = try std.text.from_utf8_slice(bytes.view_of()) else { return -2 }
+    let xs = Vec.filled<f64>(count.to_u64(), 0.0)
+    BatchMemory.read_xs(mut xs.view_of_mut(), xs_ptr)
+    let result = try quotient_engine.api.eval_batch(source, xs.view_of())
+    let .Ok(ys) = result else {
+        return match result {
+            .Err(.Source(_)) => -2,
+            .Err(.Evaluation(.Evaluation(_))) => -3,
+            .Err(.Evaluation(.NonfiniteInput)) => -4,
+            .Err(.Evaluation(.ProgramLimit)) => -5,
+            _ => -1,
+        }
+    }
+    BatchMemory.write_ys(out_ptr, ys.view_of())
+    0
+}

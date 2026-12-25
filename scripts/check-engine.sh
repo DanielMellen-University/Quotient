@@ -28,11 +28,19 @@ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property
 grep -Eq '^ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-properties.log"
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood'
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood
+for suite in src/plot_tests.blood src/batch_tests.blood src/batch_memory.blood; do
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$suite"
+  log="$out/test-${suite##*/}.log"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$suite" | tee "$log"
+  grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
+done
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
 blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt s -o "$out/quotient_engine.wasm"
 python3 "$root/scripts/check-native.py" "$out/libquotient.so"
 node "$root/scripts/check-wasm.mjs" "$out/quotient_engine.wasm"
 node "$root/scripts/check-engine-api-wasm.mjs" "$out/quotient_engine.wasm"
+printf '%s\n' '+ node scripts/check-batch-wasm.mjs QUOTIENT_ENGINE.WASM'
+node "$root/scripts/check-batch-wasm.mjs" "$out/quotient_engine.wasm"
 
 printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"

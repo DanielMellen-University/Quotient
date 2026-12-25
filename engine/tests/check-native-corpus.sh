@@ -13,7 +13,7 @@ trap 'rm -rf -- "$fixture"' EXIT
 # or a WASM copy. No fixture code, files or permissions enter the shipped ABI.
 mkdir -p -- "$fixture/engine/tests" "$fixture/ui"
 cp -- "$root/workspace.blood" "$fixture/"
-cp -- "$root/engine/"*.blood "$root/engine/blood_alloc_shim.c" "$fixture/engine/"
+cp -- "$root/engine/"*.blood "$root/engine/blood_alloc_shim.c" "$root/engine/batch_memory.c" "$fixture/engine/"
 cp -R -- "$root/engine/src" "$fixture/engine/src"
 cp -- "$root/ui/lib.blood" "$root/ui/package.blood" "$fixture/ui/"
 node "$root/engine/tests/write-native-corpus.mjs" "$fixture/engine/tests/generated_corpus.blood"

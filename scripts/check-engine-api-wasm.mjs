@@ -44,6 +44,43 @@ const formatted = call({ v: 1, op: "format", input: "(x+1)/2" });
 assert.equal(formatted.ok, true, JSON.stringify(formatted));
 assert.equal(formatted.result.text, "(x + 1) / 2");
 
+const plotted = call({
+  v: 1, op: "plot_explicit",
+  input: { expressions: ["a*x", "x+a"], bindings: { a: 2 }, xMin: -1, xMax: 1 },
+});
+assert.equal(plotted.ok, true, JSON.stringify(plotted));
+assert.equal(plotted.result.pointCount, 98);
+assert.equal(plotted.result.segments.length, 2);
+for (const [x, y] of plotted.result.segments[0]) assert.equal(y, 2 * x);
+for (const [x, y] of plotted.result.segments[1]) assert.equal(y, x + 2);
+
+const acrossPole = call({
+  v: 1, op: "plot_explicit",
+  input: { expressions: ["1/x"], xMin: -1, xMax: 1 },
+});
+assert.equal(acrossPole.ok, true, JSON.stringify(acrossPole));
+assert.equal(acrossPole.result.segments.length, 2);
+assert.ok(acrossPole.result.segments[0].every(([x, y]) => x < 0 && Number.isFinite(y)));
+assert.ok(acrossPole.result.segments[1].every(([x, y]) => x > 0 && Number.isFinite(y)));
+
+const expressions = Array.from({ length: 20 }, (_, i) => "x + " + i);
+const many = call({
+  v: 1, op: "plot_explicit",
+  input: { expressions, xMin: -1, xMax: 1 },
+});
+assert.equal(many.ok, true, JSON.stringify(many));
+assert.equal(many.result.pointCount, 980);
+assert.equal(many.result.segments.length, 20);
+for (let i = 0; i < expressions.length; i++) {
+  for (const [x, y] of many.result.segments[i]) assert.equal(y, x + i);
+}
+const tooMany = call({
+  v: 1, op: "plot_explicit",
+  input: { expressions: [...expressions, "x"], xMin: -1, xMax: 1 },
+});
+assert.equal(tooMany.ok, false);
+assert.equal(tooMany.error.code, "PLOT_EXPRESSION_LIMIT");
+
 const malformed = callRaw(encoder.encode("{not json"));
 assert.equal(malformed.ok, false);
 assert.equal(malformed.error.code, "INVALID_JSON");

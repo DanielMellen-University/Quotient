@@ -1,0 +1,166 @@
+namespace quotient_engine.numeric
+
+pub const MAX_BATCH_POINTS: u64 = 16384u64
+pub const MAX_BATCH_INSTRUCTIONS: u64 = 512u64
+
+@derive(Copy, Eq)
+pub enum BatchError { InvalidCount, NonfiniteInput, ProgramLimit, Evaluation(EvalError) }
+
+@derive(Copy)
+priv enum BatchOp { Abscissa, Literal(f64), Add, Mul, Neg, Div, Pow, Square, Cube, Apply(Unary), Min, Max }
+
+/// Constructible only by the bounded compiler. The stack depth never
+/// exceeds the instruction count, and every program leaves one ordinate.
+pub struct BatchProgram {
+    priv code: Vec<BatchOp>,
+}
+
+priv fn emit(mut code: Vec<BatchOp>, op: BatchOp) fails { BatchError } {
+    if code.len() == MAX_BATCH_INSTRUCTIONS { fail .ProgramLimit }
+    code.push(op)
+}
+
+priv fn batch_lower(expr: quotient_engine.ast.Expr, mut code: Vec<BatchOp>) fails { BatchError } {
+    match expr {
+        .Num(number) => emit(mut code, .Literal(number.to_f64()))?,
+        .Float(value) => emit(mut code, .Literal(value))?,
+        .Const(constant) => emit(mut code, .Literal(match constant {
+            .Pi => std.f64.PI, .E => std.f64.E, .Inf => std.f64.INFINITY, .I => std.f64.NAN,
+        }))?,
+        .Var(name) => {
+            match name {
+                "x" => emit(mut code, .Abscissa)?,
+                "e" => emit(mut code, .Literal(std.f64.E))?,
+                "pi" => emit(mut code, .Literal(std.f64.PI))?,
+                "tau" => emit(mut code, .Literal(std.f64.TAU))?,
+                _ => fail .Evaluation(.UnknownVariable),
+            }
+        },
+        .Neg(child) => {
+            batch_lower(std.Box.view(child), mut code)?
+            emit(mut code, .Neg)?
+        },
+        .Add(parts) => {
+            let .Some(first) = parts.get_view(0u64) else {
+                emit(mut code, .Literal(0.0))?
+                return
+            }
+            batch_lower(first, mut code)?
+            let index = 1u64
+            while index < parts.len() {
+                batch_lower(parts[index], mut code)?
+                emit(mut code, .Add)?
+                index += 1u64
+            }
+        },
+        .Mul(parts) => {
+            // Match the scalar evaluator's left fold and leading +1.
+            emit(mut code, .Literal(1.0))?
+            for part in parts {
+                batch_lower(part, mut code)?
+                emit(mut code, .Mul)?
+            }
+        },
+        .Div(left, right) => {
+            batch_lower(std.Box.view(left), mut code)?
+            batch_lower(std.Box.view(right), mut code)?
+            emit(mut code, .Div)?
+        },
+        .Pow(left, right) => {
+            batch_lower(std.Box.view(left), mut code)?
+            let exponent = std.Box.view(right)
+            if exponent is .Num(number) {
+                let n = number.to_f64()
+                if n == 2.0 { emit(mut code, .Square)?; return }
+                if n == 3.0 { emit(mut code, .Cube)?; return }
+            }
+            batch_lower(exponent, mut code)?
+            emit(mut code, .Pow)?
+        },
+        .Call(name, arguments) => {
+            if name == "min" || name == "max" {
+                let .Some(first) = arguments.get_view(0u64) else { fail .Evaluation(.WrongArity) }
+                batch_lower(first, mut code)?
+                let index = 1u64
+                while index < arguments.len() {
+                    batch_lower(arguments[index], mut code)?
+                    emit(mut code, if name == "min" { .Min } else { .Max })?
+                    index += 1u64
+                }
+            } else {
+                let operation = try { unary(name)? } catch { error => fail .Evaluation(error) }
+                if arguments.len() != 1u64 { fail .Evaluation(.WrongArity) }
+                batch_lower(arguments[0u64], mut code)?
+                emit(mut code, .Apply(operation))?
+            }
+        },
+        _ => fail .Evaluation(.UnsupportedExpression),
+    }
+}
+
+pub fn compile_batch(expr: quotient_engine.ast.Expr) -> BatchProgram fails { BatchError } {
+    try { quotient_engine.ast.validate(expr)? } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+    let code: Vec<BatchOp> = []
+    batch_lower(expr, mut code)?
+    BatchProgram { code: move code }
+}
+
+priv fn run_batch_point(program: BatchProgram, x: f64, mut stack: [f64; 512]) -> f64 {
+    let top = 0u64
+    for op in program.code {
+        match op {
+            .Abscissa => { stack[top] = x; top += 1u64 },
+            .Literal(value) => { stack[top] = value; top += 1u64 },
+            .Apply(operation) => { stack[top - 1u64] = apply(operation, stack[top - 1u64], .Rad) },
+            .Min => {
+                stack[top - 2u64] = stack[top - 2u64].minimum(stack[top - 1u64])
+                top -= 1u64
+            },
+            .Max => {
+                stack[top - 2u64] = stack[top - 2u64].maximum(stack[top - 1u64])
+                top -= 1u64
+            },
+            .Neg => { stack[top - 1u64] = -stack[top - 1u64] },
+            .Square => {
+                let value = stack[top - 1u64]
+                stack[top - 1u64] = value * value
+            },
+            .Cube => {
+                let value = stack[top - 1u64]
+                stack[top - 1u64] = (value * value) * value
+            },
+            .Div => {
+                stack[top - 2u64] = stack[top - 2u64] / stack[top - 1u64]
+                top -= 1u64
+            },
+            .Pow => {
+                stack[top - 2u64] = stack[top - 2u64].pow(stack[top - 1u64])
+                top -= 1u64
+            },
+            .Add => {
+                stack[top - 2u64] = stack[top - 2u64] + stack[top - 1u64]
+                top -= 1u64
+            },
+            .Mul => {
+                stack[top - 2u64] = stack[top - 2u64] * stack[top - 1u64]
+                top -= 1u64
+            },
+        }
+    }
+    stack[0u64]
+}
+
+/// Evaluate one prevalidated scalar program at a bounded slice of finite x
+/// coordinates. Domain gaps are retained as IEEE nonfinite ordinates.
+pub fn evaluate_batch(program: BatchProgram, xs: [f64]) -> Vec<f64> fails { BatchError } {
+    if xs.is_empty() || xs.len() > MAX_BATCH_POINTS { fail .InvalidCount }
+    let stack: [f64; 512] = [0.0; 512]
+    let ys = Vec.with_capacity<f64>(xs.len())
+    for x in xs {
+        if !x.is_finite() { fail .NonfiniteInput }
+        ys.push(run_batch_point(program, x, mut stack))
+    }
+    ys
+}

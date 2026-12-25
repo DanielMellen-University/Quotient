@@ -15,6 +15,7 @@ if [[ ${1:-} == --source-tree ]]; then
   mkdir -- "$fixture/engine" "$fixture/ui"
   cp -- "$root/workspace.blood" "$fixture/"
   cp -- "$root/engine/lib.blood" "$root/engine/package.blood" "$root/engine/lexer.blood" "$fixture/engine/"
+  cp -- "$root/engine/batch_memory.c" "$fixture/engine/"
   cp -R -- "$root/engine/src" "$fixture/engine/src"
   cp -- "$root/ui/lib.blood" "$root/ui/package.blood" "$fixture/ui/"
 else

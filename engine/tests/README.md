@@ -79,3 +79,22 @@ bash engine/tests/check-native-corpus.sh
 
 The native fixture is synthetic source created only in a temporary directory.
 It does not add I/O capabilities, exports or runtime code to the engine.
+
+## Check explicit plots and flat batches
+
+The same existing CI entry runs typed plot, prepared batch, and memory
+layout suites and requires each to execute. The explicit-plot goldens use
+structured input and pin the point order and error envelope; earlier
+format/parse/version fixtures still require string input. The standalone
+WASM batch check exercises valid and rejected calls on the actual module:
+
+```sh
+node scripts/check-batch-wasm.mjs build/engine/quotient_engine.wasm
+```
+
+It verifies all 10,000 cubic ordinates within 1e-12, confirms output remains
+unchanged on rejected calls, and checks zero host imports. The performance
+gate measures the median of 35 complete calls after 30 warmups on the
+current runner: parse, validate, copy, evaluate, write. The gate is below
+2 ms for that fixture, not a guarantee of frame rate or all-expression
+performance. The output identifies the host, Node version, p95 and max.

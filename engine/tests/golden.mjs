@@ -43,7 +43,11 @@ export function readGoldens(directory) {
       assert.ok(plainObject(test), `${label}: expected an object`);
       assert.deepEqual(Object.keys(test).sort(), ["expected", "input", "op"],
         `${label}: required fixture keys are input, op, expected`);
-      assert.equal(typeof test.input, "string", `${label}: input must be a string`);
+      if (test.op === "plot_explicit") {
+        assert.ok(plainObject(test.input), `${label}: plot input must be an object`);
+      } else {
+        assert.equal(typeof test.input, "string", `${label}: input must be a string`);
+      }
       assert.ok(typeof test.op === "string" && test.op.length > 0,
         `${label}: op must be a nonempty string`);
       validateExpected(test.expected, label);
