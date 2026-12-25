@@ -31,5 +31,10 @@ python3 "$root/scripts/check-native.py" "$out/libquotient.so"
 node "$root/scripts/check-wasm.mjs" "$out/quotient_engine.wasm"
 node "$root/scripts/check-engine-api-wasm.mjs" "$out/quotient_engine.wasm"
 
+printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
+node --test "$root/engine/tests/harness.test.mjs"
+printf '%s\n' '+ node engine/tests/run-goldens.mjs QUOTIENT_ENGINE.WASM'
+node "$root/engine/tests/run-goldens.mjs" "$out/quotient_engine.wasm"
+
 printf '%s\n' '+ bash scripts/check-sampler-wasm.sh --source-tree'
 bash "$root/scripts/check-sampler-wasm.sh" --source-tree
