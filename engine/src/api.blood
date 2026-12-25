@@ -36,3 +36,46 @@ pub fn format(expr: quotient_engine.ast.Expr, style: FormatStyle) -> Result<str,
         .Ok(move rendered)
     } catch { error => .Err(error) }
 }
+
+pub const MAX_PLOT_EXPRESSIONS: u64 = 20u64
+pub const MAX_PLOT_POINTS: u64 = 8192u64
+pub const MAX_PLOT_BINDINGS: u64 = 64u64
+
+pub struct Plot {
+    pub segments: Vec<Vec<quotient_engine.sampler.Point>>,
+    pub point_count: u64,
+}
+
+@derive(Copy, Eq)
+pub enum PlotError { ExpressionLimit, InvalidBinding, PointLimit, Curve(u64, quotient_engine.sampler.SampleError) }
+
+/// Sample ordered explicit scalar curves against one viewport and slider
+/// environment. Segments remain separate at discontinuities and between
+/// expressions, never joining the ends of distinct curves.
+pub fn plot_explicit(expressions: [quotient_engine.ast.Expr], bindings: Map<str, f64>, options: quotient_engine.sampler.Options) -> Plot fails { PlotError } {
+    if expressions.is_empty() || expressions.len() > MAX_PLOT_EXPRESSIONS {
+        fail .ExpressionLimit
+    }
+    if bindings.len() > MAX_PLOT_BINDINGS || bindings.capacity() > quotient_engine.numeric.MAX_BINDING_CAPACITY {
+        fail .InvalidBinding
+    }
+    for (name, value) in bindings.entries() {
+        if name.len() == 0u64 || name.len() > 128u64 || name == "x" ||
+            name == "pi" || name == "e" || name == "tau" || !value.is_finite() {
+            fail .InvalidBinding
+        }
+    }
+    let segments: Vec<Vec<quotient_engine.sampler.Point>> = []
+    let point_count = 0u64
+    let index = 0u64
+    for expression in expressions {
+        let curve = try {
+            quotient_engine.sampler.sample_with_bindings(expression, options, bindings)?
+        } catch { error => fail .Curve(index, error) }
+        if curve.point_count > MAX_PLOT_POINTS - point_count { fail .PointLimit }
+        point_count += curve.point_count
+        segments.append_move(move curve.segments)
+        index += 1u64
+    }
+    Plot { segments: move segments, point_count: point_count }
+}
