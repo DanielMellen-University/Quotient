@@ -281,6 +281,50 @@ priv fn variable_expr(name: str, degree: i64) -> quotient_engine.ast.Expr {
     binary(.Power, .Var(name.clone()), integer(degree))
 }
 
+priv fn same_variables(a: Vec<VariablePower>, b: Vec<VariablePower>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].name != b[i].name || a[i].degree != b[i].degree { return false }
+    }
+    true
+}
+
+priv fn from_monomial(number: quotient_engine.rational.Rational, variables: Vec<VariablePower>) -> quotient_engine.ast.Expr {
+    if number.is_zero() || variables.is_empty() { return .Num(number.clone()) }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    let magnitude = number.abs()
+    if magnitude != quotient_engine.rational.Rational.one() { factors.push(.Num(move magnitude)) }
+    for variable in variables { factors.push(variable_expr(variable.name, variable.degree)) }
+    let positive = product(move factors)
+    if number.is_negative() { .Neg(quotient_engine.ast.boxed(move positive)) } else { move positive }
+}
+
+priv fn combine_terms(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    let keys: Vec<Option<Monomial>> = []
+    for term in terms { keys.push(monomial(term)?) }
+    for i in 0u64..terms.len() {
+        if keys[i] is .Some(a) {
+            if !a.ordered.is_empty() {
+                for j in i + 1u64..terms.len() {
+                    if keys[j] is .Some(b) {
+                        if same_variables(a.ordered, b.ordered) {
+                            let c = try { a.coefficient.add(b.coefficient)? } catch { error => fail .Arithmetic(error) }
+                            let combined: Vec<quotient_engine.ast.Expr> = []
+                            for k in 0u64..terms.len() {
+                                if k == i {
+                                    if !c.is_zero() { combined.push(from_monomial(c, a.ordered)) }
+                                } else if k != j { combined.push(terms[k].clone()) }
+                            }
+                            return changed(sum(move combined), .CombineLikeTerms)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
 priv fn multiply_powers(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
     for i in 0u64..factors.len() {
         if variable_power(factors[i]) is .Some(a) {
@@ -308,7 +352,9 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
             let identity = add_identity(terms)
             if identity.is_some() { return move identity }
             let flattened = flatten_sum(terms)
-            if flattened.is_some() { move flattened } else { fold_exact_sum(terms)? }
+            if flattened.is_some() { return move flattened }
+            let exact = fold_exact_sum(terms)?
+            if exact.is_some() { move exact } else { combine_terms(terms)? }
         },
         .Mul(factors) => {
             let identity = mul_identity(factors)
@@ -620,4 +666,15 @@ test "monomial recognition collects exact signs and ordered named powers" {
     } catch { _ => false }
     assert try { monomial(parse_one("sin(x)"))?.is_none() } catch { _ => false }
     assert try { monomial(parse_one("1/x"))?.is_none() } catch { _ => false }
+}
+
+test "signed like terms and separated constants combine with named explanatory steps" {
+    assert try {
+        let r = simplify(parse_one("3x+2x-x"))?
+        show(r.expression)?.text == "4 * x" && r.steps.to_json()?.contains("Combine matching terms")
+    } catch { _ => false }
+    assert try {
+        let r = simplify(parse_one("2x+3+5x-1"))?
+        show(r.expression)?.text == "7 * x + 2" && r.steps.step_count() > 0u64
+    } catch { _ => false }
 }
