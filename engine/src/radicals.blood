@@ -265,3 +265,32 @@ test "radical terms accept only exact scalar factors and one root" {
     assert read_term(.Mul([root.clone(), root.clone()]))?.is_none()
     assert read_term(.Mul([root.clone(), .Var("x")]))?.is_none()
 }
+
+priv fn rational_div(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { RadicalError } {
+    let left = checked_number(a)?
+    let right = checked_number(b)?
+    let number = try { left.div(right)? } catch { error => fail .Arithmetic(error) }
+    checked_number(number)?
+}
+
+priv fn exact_component(value: std.bigint.BigInt) -> quotient_engine.ast.Expr fails { RadicalError } {
+    let number = try { quotient_engine.rational.Rational.new(value, std.bigint.BigInt.one())? } catch { error => fail .Arithmetic(error) }
+    .Num(move number)
+}
+
+priv fn term_expression(term: Term) -> quotient_engine.ast.Expr fails { RadicalError } {
+    if term.radicand == 1u64 || term.coefficient.is_zero() { return .Num(term.coefficient.clone()) }
+    let magnitude = term.coefficient.abs()
+    let radical = build_root(term.radicand, term.degree)
+    let scaled: quotient_engine.ast.Expr = if magnitude.numerator() == std.bigint.BigInt.one() { move radical }
+    else { .Mul([exact_component(magnitude.numerator())?, move radical]) }
+    let result: quotient_engine.ast.Expr = if magnitude.denominator() == std.bigint.BigInt.one() { move scaled }
+    else { .Div(quotient_engine.ast.boxed(move scaled), quotient_engine.ast.boxed(exact_component(magnitude.denominator())?)) }
+    if term.coefficient.is_negative() { .Neg(quotient_engine.ast.boxed(move result)) } else { move result }
+}
+
+test "radical coefficients render exact fractions with a rational denominator" {
+    let coefficient = rational_div(quotient_engine.rational.Rational.one(), quotient_engine.rational.Rational.from_i64(2i64))?
+    let term = Term { coefficient: move coefficient, degree: 2u64, radicand: 2u64 }
+    assert quotient_engine.ast.to_text(term_expression(term)?)? == "sqrt(2) / 2"
+}
