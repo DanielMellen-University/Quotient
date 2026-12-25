@@ -11,7 +11,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-005:** Recursive AST enum with Box helpers, equality, cloning, and formatters (done, #5)
 - **QT-006:** Pratt parser with operator precedence, implicit multiplication, and syntax errors (done, #6)
 - **QT-007:** Clean engine::api module with versioned JSON contract and WASM cdylib ABI (done, #7)
-- **QT-008:** Engine test harness: golden runner, property helpers, and parser fuzz target
+- **QT-008:** Engine test harness: golden runner, property helpers, and parser fuzz target (done, #12)
 - **QT-009:** UI Spike (Go/No-Go): Blood ui.web + Linux desktop prototype against the polish bar
 - **QT-010:** Minimalist design system in Blood pkg/ui (tokens, light/dark palettes, motion)
 - **QT-011:** Blood ui.App&lt;Msg&gt; shell with Solve and Graph tabs and responsive layout
