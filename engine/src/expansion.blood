@@ -8,6 +8,7 @@ pub enum ExpandError {
     ExponentLimit,
     WorkLimit,
     UnsupportedExpression,
+    CoefficientLimit,
 }
 
 pub const MAX_TERMS: u64 = 24u64
@@ -35,7 +36,13 @@ priv fn measure(tree: quotient_engine.ast.Expr, mut remaining: u64) fails { Expa
     if remaining == 0u64 { fail .WorkLimit }
     remaining -= 1u64
     match tree {
-        .Num(_) | .Var(_) | .Const(.Pi) | .Const(.E) => (),
+        .Num(number) => {
+            if number.numerator().bit_len() > quotient_engine.simplifier.MAX_EXACT_BITS ||
+                number.denominator().bit_len() > quotient_engine.simplifier.MAX_EXACT_BITS {
+                fail .CoefficientLimit
+            }
+        },
+        .Var(_) | .Const(.Pi) | .Const(.E) => (),
         .Add(items) | .Mul(items) | .Call(_, items) => {
             for item in items { measure(item, mut remaining)? }
         },
@@ -480,4 +487,10 @@ test "the three requested examples display exact collected powers and coefficien
         assert quotient_engine.ast.to_text(result.expression)? == outputs[i]
         assert result.steps.step_count() > 0u64
     }
+}
+
+test "exact coefficient limits are checked before distribution duplicates the coefficient" {
+    let value = quotient_engine.rational.Rational.from_i64(2).pow_i64(4096i64)?
+    let expr: quotient_engine.ast.Expr = .Mul([.Num(move value), .Add([.Var("x"), .Var("y")])])
+    assert try { let _ = expand(expr)?; false } catch { e => e is .CoefficientLimit }
 }
