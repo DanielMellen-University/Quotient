@@ -1,6 +1,6 @@
 # Quotient UI
 
-Blood `pkg/ui` prototype from the QT-009 spike: Solve and Graph tabs, math
+Blood `pkg/ui` app shell (QT-011, on the QT-009 spike): Solve and Graph tabs, math
 input with live validation, pannable and zoomable `y = sin(x)` graph,
 light and dark mode, and a typeset fraction. The verdict and measurements
 are in [docs/UI_SPIKE.md](../docs/UI_SPIKE.md): GO, Quotient stays
@@ -23,6 +23,12 @@ all-Blood.
   [docs/DESIGN_SYSTEM.md](../docs/DESIGN_SYSTEM.md). Fonts use system
   stacks naming Inter, STIX Two Math and JetBrains Mono first; no font
   files are bundled.
+- `shell.blood`, `shell_tests.blood`: QT-011 responsive layout
+  (desktop 1280x800, narrow 430x900), Alt+1 and Alt+2 tab shortcuts,
+  state preservation, and surface interaction tests that click the
+  real controls. See [docs/APP_SHELL.md](../docs/APP_SHELL.md).
+  Shell SVG goldens for both sizes in light and dark live in
+  `goldens/` and are checked by `scripts/shell_golden.py`.
 - `web/index.html`: browser host page for the assembled bundle.
 
 ## Build and test
