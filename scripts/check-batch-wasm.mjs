@@ -87,3 +87,26 @@ withBatch("1/x", [-2, 0, 2], ({ run, read }) => {
   assert.deepEqual([read(0), read(1), read(2)], [-0.5, Infinity, 0.5]);
 });
 console.log("Quotient flat f64 WASM status: malformed, unsupported, nonfinite, and budget guards; output unchanged");
+
+withBatch("2x", [0, 1], ({ expr, input, out, codeLength, count, read }) => {
+  const outside = engine.memory.buffer.byteLength;
+  const run = (...args) => assert.equal(engine.quotient_eval_batch(...args), -1);
+  run(0, codeLength, input, count, out);
+  run(expr, 0, input, count, out);
+  run(expr, 8193, input, count, out);
+  run(expr, codeLength, input, 0, out);
+  run(expr, codeLength, input, 16_385, out);
+  run(expr, codeLength, input + 1, count, out);
+  run(expr, codeLength, input, count, out + 1);
+  run(expr, codeLength, input, count, input);
+  run(input, codeLength, input, count, out);
+  run(out, codeLength, input, count, out);
+  run(outside, codeLength, input, count, out);
+  run(expr, codeLength, outside - 8, count, out);
+  run(expr, codeLength, input, count, outside - 8);
+  run(expr, codeLength, input, count, -8);
+  run(expr, codeLength, input, -1, out);
+  assert.equal(read(0), 363.125);
+  assert.equal(read(1), 363.125);
+});
+console.log("Quotient flat f64 WASM buffers: null, length, alignment, alias and range guards passed");
