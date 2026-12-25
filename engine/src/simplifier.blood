@@ -59,10 +59,17 @@ priv fn add_identity(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
     changed(sum(move kept), .Simplify)
 }
 
+priv fn negative(child: quotient_engine.ast.Expr) -> Option<Rewrite> {
+    if child is .Num(n) { return changed(.Num(n.neg()), .Evaluate) }
+    if child is .Neg(inner) { return changed(std.Box.get(inner), .Simplify) }
+    .None
+}
+
 priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     match expr {
         .Add(terms) => add_identity(terms),
         .Mul(factors) => mul_identity(factors),
+        .Neg(child) => negative(std.Box.view(child)),
         _ => .None,
     }
 }
@@ -85,6 +92,9 @@ priv fn rewrite_once(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { 
     let child: Option<Rewrite> = match expr {
         .Add(args) => rewrite_list(args, false)?,
         .Mul(args) => rewrite_list(args, true)?,
+        .Neg(inside) => if rewrite_once(std.Box.view(inside))? is .Some(found) {
+            changed(.Neg(quotient_engine.ast.boxed(found.next.clone())), found.rule)
+        } else { .None },
         _ => .None,
     }
     if child.is_some() { return move child }
@@ -161,5 +171,16 @@ test "nested arithmetic is explained as a sequence of whole-expression steps" {
         let log = result.steps.finish()?
         log.len() == 2u64 && show(result.expression)?.text == "x" &&
             log[0u64].after_text == "1 * x" && log[1u64].before_text == log[0u64].after_text
+    } catch { _ => false }
+}
+
+test "exact and double negations retain value and get an explanation" {
+    assert try {
+        let r = simplify(parse_one("-(-3)"))?
+        is_integer(r.expression, 3) && r.steps.step_count() > 0u64
+    } catch { _ => false }
+    assert try {
+        let r = simplify(parse_one("-(-x)"))?
+        show(r.expression)?.text == "x" && r.steps.step_count() > 0u64
     } catch { _ => false }
 }
