@@ -276,3 +276,25 @@ Supported rule IDs: `simplify`, `combine_like_terms`, `reduce_fraction`,
 open groups; each display form can be at most 2,048 bytes, the combined
 raw display data at most 24,576 bytes, and the inner step input at most
 24,576 bytes. The outer protocol request and response bounds also apply.
+
+### Exact radicals in the typed simplifier
+
+The same typed `simplify_source` entry point reduces real integer radicals and
+records each visible rewrite. It recognizes `sqrt(n)`, `cbrt(n)`, and
+`root(n, k)` (radicand first). For example, square and cube roots reduce
+`sqrt(72)` to `6 * sqrt(2)` and `cbrt(54)` to `3 * cbrt(2)`.
+Matching terms and products stay exact. The engine converts `1/sqrt(2)`
+to `sqrt(2)/2` and `1/(1 + sqrt(2))` to `sqrt(2) - 1`. The current AST
+text formatter renders the latter sum as `sqrt(2) + -1`; both displays
+denote the same exact value.
+
+Extraction supports integer radicands from -1,000,000 to 1,000,000 and
+integer degrees 2 through 16, with at most 32 visible root forms in a
+simplification. Definite negative even roots, zero denominators, and
+out-of-budget exact roots fail explicitly. Negative odd roots remain
+real. Unknown signs, unsupported degrees with symbolic values,
+unsupported fractional radicands, and products outside the bounded
+radicand range are not replaced with decimals. Rationalization applies to
+a single known square root or a two-term sum with one rational term and
+one known square-root term. Symbolic radicands remain unchanged.
+The production JSON operations and WASM exports are unchanged.
