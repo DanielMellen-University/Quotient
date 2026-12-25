@@ -78,9 +78,29 @@ priv fn divide(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) 
     .None
 }
 
+priv fn fold_exact_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    let value = quotient_engine.rational.Rational.zero()
+    let seen = 0u64
+    let remaining: Vec<quotient_engine.ast.Expr> = []
+    for term in terms {
+        if term is .Num(n) {
+            value = try { value.add(n)? } catch { error => fail .Arithmetic(error) }
+            seen += 1u64
+        } else {
+            remaining.push(term.clone())
+        }
+    }
+    if seen < 2u64 { return .None }
+    if !value.is_zero() || remaining.is_empty() { remaining.push(.Num(move value)) }
+    changed(sum(move remaining), .Evaluate)
+}
+
 priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     match expr {
-        .Add(terms) => add_identity(terms),
+        .Add(terms) => {
+            let identity = add_identity(terms)
+            if identity.is_some() { move identity } else { fold_exact_sum(terms)? }
+        },
         .Mul(factors) => mul_identity(factors),
         .Neg(child) => negative(std.Box.view(child)),
         .Div(left, right) => divide(std.Box.view(left), std.Box.view(right))?,
@@ -238,4 +258,14 @@ test "a numeric fraction is exact and a zero denominator is never cancelled" {
     } catch { _ => false }
     assert try { let _ = simplify(parse_one("0/0"))?; false } catch { error => error is .DivisionByZero }
     assert try { let _ = simplify(parse_one("x/0"))?; false } catch { error => error is .DivisionByZero }
+}
+
+test "fraction sums use exact denominators and keep a continuous explanation" {
+    assert try {
+        let r = simplify(parse_one("1/3+1/6"))?
+        let result = show(r.expression)?
+        let data = r.steps.finish()?
+        result.text == "1/2" && data.len() > 0u64 &&
+            data[data.len()-1u64].after_text == result.text
+    } catch { _ => false }
 }
