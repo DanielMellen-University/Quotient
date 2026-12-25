@@ -14,7 +14,7 @@ pub enum Msg {
     DragStart { x: f32, y: f32 }
     DragMove { x: f32, y: f32 }
     DragEnd
-    ZoomAt { x: f32, y: f32, factor: f32 }
+    ZoomAt { x: f32, y: f32, w: f32, h: f32, factor: f32 }
     ResetView
     PanBy { dx: f32, dy: f32 }
 }
@@ -44,7 +44,7 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
             settings_panel(s, mut v, t)
         }
         if s.tab is Tab.Graph {
-            graph_canvas(s, mut v, t, s.dark)
+            graph_canvas(s, mut v, t, s.dark, layout)
         } else {
             solve_tab(s, mut v, t, s.dark)
         }
@@ -122,8 +122,8 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         Msg.DragEnd => { s.dragging = false }
-        Msg.ZoomAt { x, y, factor } => {
-            s.viewport = quotient_ui.viewport.zoom_at(mut s.viewport, GRAPH_W, GRAPH_H, x, y, factor)
+        Msg.ZoomAt { x, y, w, h, factor } => {
+            s.viewport = quotient_ui.viewport.zoom_at(mut s.viewport, w, h, x, y, factor)
         }
         Msg.ResetView => { s.viewport = quotient_ui.viewport.Viewport {}; s.dragging = false }
         Msg.PanBy { dx, dy } => { s.viewport = quotient_ui.viewport.pan(mut s.viewport, dx, dy) }
@@ -137,6 +137,8 @@ pub fn main() -> u8 {
     provide { ui.WindowHost } { ui.run("Quotient", 880.0, 600.0, Model {}, draw, on) }
 }
 
+/// Fallback graph size before the first resize; live frames use
+/// the shell layout graph size for the actual viewport.
 pub const GRAPH_W: f32 = 820.0
 pub const GRAPH_H: f32 = 420.0
 
@@ -144,20 +146,20 @@ pub const GRAPH_H: f32 = 420.0
 /// graph container. Quads paint on both ui.web renderers; canvas strokes
 /// only paint on WebGPU and are dropped by the Canvas 2D fallback, which
 /// left the graph blank in headless Chromium (see docs/UI_SPIKE.md).
-pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui.Color, axis: ui.Color, mut v: ui.View<Msg>) {
-    let segs = quotient_ui.graph.sin_segments(vp, GRAPH_W, GRAPH_H)
-    for x in quotient_ui.graph.grid_xs(vp, GRAPH_W, GRAPH_H) {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, GRAPH_H), fill: grid })
+pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui.Color, axis: ui.Color, gw: f32, gh: f32, mut v: ui.View<Msg>) {
+    let segs = quotient_ui.graph.sin_segments(vp, gw, gh)
+    for x in quotient_ui.graph.grid_xs(vp, gw, gh) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, gh), fill: grid })
     }
-    for y in quotient_ui.graph.grid_ys(vp, GRAPH_W, GRAPH_H) {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, GRAPH_W, 1.0), fill: grid })
+    for y in quotient_ui.graph.grid_ys(vp, gw, gh) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, gw, 1.0), fill: grid })
     }
-    let origin = quotient_ui.viewport.to_canvas(vp, GRAPH_W, GRAPH_H, 0.0, 0.0)
-    if origin.0 >= 0.0 && origin.0 <= GRAPH_W {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(origin.0, 0.0, 1.5, GRAPH_H), fill: axis })
+    let origin = quotient_ui.viewport.to_canvas(vp, gw, gh, 0.0, 0.0)
+    if origin.0 >= 0.0 && origin.0 <= gw {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(origin.0, 0.0, 1.5, gh), fill: axis })
     }
-    if origin.1 >= 0.0 && origin.1 <= GRAPH_H {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, origin.1, GRAPH_W, 1.5), fill: axis })
+    if origin.1 >= 0.0 && origin.1 <= gh {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, origin.1, gw, 1.5), fill: axis })
     }
     for seg in segs {
         let x = if seg.x0 < seg.x1 { seg.x0 } else { seg.x1 }
@@ -174,15 +176,17 @@ pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui
     }
 }
 
-fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
+fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: quotient_ui.shell.ShellLayout) {
+    let gw = layout.graph_w
+    let gh = layout.graph_h
     let tokens = quotient_ui.design.tokens(dark)
     let vp = s.viewport
     let accent = quotient_ui.design.curve_color(0u64)
     let grid = tokens.hairline
     let axis = tokens.muted
     let bg = v.style(ui.Style { bg: .Some(t.surface), radius: 10.0 })
-    v.stack("graph", ui.Box { w: .Fixed { pt: GRAPH_W }, h: .Fixed { pt: GRAPH_H }, style: bg }) { mut v =>
-        paint_graph(vp, accent, grid, axis, mut v)
+    v.stack("graph", ui.Box { w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, style: bg }) { mut v =>
+        paint_graph(vp, accent, grid, axis, gw, gh, mut v)
         v.spacer("graph-hit", .Fill, .Fill)
     }
     v.on_input(|move e| {
@@ -191,14 +195,14 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
             ui.InputKind.Move => ui.Reply.Send(Msg.DragMove { x: e.x, y: e.y })
             ui.InputKind.Up { .. } => ui.Reply.Send(Msg.DragEnd)
             ui.InputKind.Cancel => ui.Reply.Send(Msg.DragEnd)
-            ui.InputKind.Wheel { dy, .. } => ui.Reply.Send(Msg.ZoomAt { x: e.x, y: e.y, factor: std.f32.exp(-dy * 0.002) })
+            ui.InputKind.Wheel { dy, .. } => ui.Reply.Send(Msg.ZoomAt { x: e.x, y: e.y, w: gw, h: gh, factor: std.f32.exp(-dy * 0.002) })
             ui.InputKind.Key { key, .. } => match key {
                 ui.KeyIn.Left => ui.Reply.Send(Msg.PanBy { dx: 24.0, dy: 0.0 })
                 ui.KeyIn.Right => ui.Reply.Send(Msg.PanBy { dx: -24.0, dy: 0.0 })
                 ui.KeyIn.Up => ui.Reply.Send(Msg.PanBy { dx: 0.0, dy: 24.0 })
                 ui.KeyIn.Down => ui.Reply.Send(Msg.PanBy { dx: 0.0, dy: -24.0 })
-                ui.KeyIn.Char { ch: 43u32 } => ui.Reply.Send(Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 1.25 })
-                ui.KeyIn.Char { ch: 45u32 } => ui.Reply.Send(Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 0.8 })
+                ui.KeyIn.Char { ch: 43u32 } => ui.Reply.Send(Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 1.25 })
+                ui.KeyIn.Char { ch: 45u32 } => ui.Reply.Send(Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 0.8 })
                 ui.KeyIn.Char { ch: 48u32 } => ui.Reply.Send(Msg.ResetView)
                 _ => ui.Reply.Pass
             }
@@ -208,8 +212,8 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
     v.row("graph-tools", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         v.text("graph-label", "y = sin(x), drag to pan, scroll to zoom", v.style(ui.Style { color: .Some(t.muted) }))
         let tool_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 8.0, pad: ui.Insets.xy(10.0, 5.0) })
-        v.button_styled("zoom-in", "Zoom in", tool_st, Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 1.25 })
-        v.button_styled("zoom-out", "Zoom out", tool_st, Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 0.8 })
+        v.button_styled("zoom-in", "Zoom in", tool_st, Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 1.25 })
+        v.button_styled("zoom-out", "Zoom out", tool_st, Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 0.8 })
         v.button_styled("reset-view", "Reset view", tool_st, Msg.ResetView)
     }
 }
