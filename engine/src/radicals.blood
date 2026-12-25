@@ -1,0 +1,587 @@
+namespace quotient_engine.radicals
+
+/// Classroom-sized integer radicands only. Even the square-root search
+/// never considers a candidate above one thousand.
+pub const MAX_RADICAND: u64 = 1_000_000u64
+pub const MAX_ROOT_DEGREE: u64 = 16u64
+/// Keep repeated bounded exact extraction tractable in one expression.
+pub const MAX_ROOT_FORMS: u64 = 32u64
+
+priv fn spend_roots(tree: quotient_engine.ast.Expr, mut remaining: u64) fails { RadicalError } {
+    match tree {
+        .Call(name, args) => {
+            if is_root_call(name, args.len()) {
+                if remaining == 0u64 { fail .ExpressionLimit }
+                remaining -= 1u64
+                for arg in args { spend_roots(arg, mut remaining)? }
+            }
+        },
+        .Add(items) | .Mul(items) => for item in items { spend_roots(item, mut remaining)? },
+        .Div(a, b) | .Pow(a, b) => {
+            spend_roots(std.Box.view(a), mut remaining)?
+            spend_roots(std.Box.view(b), mut remaining)?
+        },
+        .Neg(x) => spend_roots(std.Box.view(x), mut remaining)?,
+        _ => (),
+    }
+}
+
+/// Called after the ordinary AST validator, before each rewrite search.
+pub fn check_work(tree: quotient_engine.ast.Expr) fails { RadicalError } {
+    let remaining = MAX_ROOT_FORMS
+    spend_roots(tree, mut remaining)?
+}
+
+/// Compute base^degree only when it fits the supplied small integer bound.
+priv fn power_at_most(base: u64, degree: u64, limit: u64) -> Option<u64> {
+    if base == 0u64 { return .Some(0u64) }
+    let product = 1u64
+    for _ in 0u64..degree {
+        if product > limit / base { return .None }
+        product *= base
+    }
+    .Some(product)
+}
+
+priv fn floor_root(n: u64, degree: u64) -> u64 {
+    let lo = 0u64
+    let hi = n + 1u64
+    while hi - lo > 1u64 {
+        let candidate = lo + (hi - lo) / 2u64
+        if power_at_most(candidate, degree, n).is_some() {
+            lo = candidate
+        } else {
+            hi = candidate
+        }
+    }
+    lo
+}
+
+test "integer root search handles neighboring powers and the classroom ceiling" {
+    assert floor_root(48u64, 2u64) == 6u64
+    assert floor_root(49u64, 2u64) == 7u64
+    assert floor_root(63u64, 3u64) == 3u64
+    assert floor_root(64u64, 3u64) == 4u64
+    assert floor_root(1_000_000u64, 2u64) == 1_000u64
+}
+
+test "bounded power checks before multiplying rather than wrapping" {
+    assert power_at_most(1000u64, 2u64, 1_000_000u64) == .Some(1_000_000u64)
+    assert power_at_most(1001u64, 2u64, 1_000_000u64).is_none()
+    assert power_at_most(2u64, 16u64, 65_535u64).is_none()
+}
+
+@derive(Copy, Eq)
+pub enum RadicalError { DegreeLimit, RadicandLimit, NegativeEven, ExpressionLimit, Arithmetic(quotient_engine.rational.RationalError) }
+
+pub struct PowerParts {
+    pub outside: i64,
+    pub inside: u64,
+}
+
+/// Return the largest exact kth-power divisor and a kth-power-free residual,
+/// without a general-purpose integer factorization routine.
+pub fn extract(radicand: i64, degree: u64) -> PowerParts fails { RadicalError } {
+    if degree < 2u64 || degree > MAX_ROOT_DEGREE { fail .DegreeLimit }
+    let maximum = MAX_RADICAND.to_i64()
+    if radicand < -maximum || radicand > maximum { fail .RadicandLimit }
+    if radicand < 0i64 && degree % 2u64 == 0u64 { fail .NegativeEven }
+    if radicand == 0i64 { return PowerParts { outside: 0i64, inside: 1u64 } }
+    let n = if radicand < 0i64 { (-radicand).to_u64() } else { radicand.to_u64() }
+    let candidate = floor_root(n, degree)
+    while candidate > 1u64 {
+        let divisor = power_at_most(candidate, degree, n) ?? 1u64
+        if n % divisor == 0u64 {
+            let signed = candidate.to_i64()
+            return PowerParts { outside: if radicand < 0i64 { -signed } else { signed }, inside: n / divisor }
+        }
+        candidate -= 1u64
+    }
+    PowerParts { outside: if radicand < 0i64 { -1i64 } else { 1i64 }, inside: n }
+}
+
+test "perfect power extraction leaves a power free radicand with the odd sign outside" {
+    let a = extract(72i64, 2u64)?
+    assert a.outside == 6i64 && a.inside == 2u64
+    let b = extract(-54i64, 3u64)?
+    assert b.outside == -3i64 && b.inside == 2u64
+    let c = extract(81i64, 4u64)?
+    assert c.outside == 3i64 && c.inside == 1u64
+}
+
+test "extraction reports size degree and real domain limits before searching" {
+    assert try { let _ = extract(1_000_001i64, 2u64)?; false } catch { error => error == .RadicandLimit }
+    assert try { let _ = extract(-2i64, 4u64)?; false } catch { error => error == .NegativeEven }
+    assert try { let _ = extract(16i64, 1u64)?; false } catch { error => error == .DegreeLimit }
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn integral(tree: quotient_engine.ast.Expr) -> Option<i64> {
+    if tree is .Num(value) {
+        if value.denominator() == std.bigint.BigInt.one() {
+            return try { .Some(value.numerator().to_i64_checked()?) } catch { _ => .None }
+        }
+    }
+    .None
+}
+
+priv fn build_root(radicand: u64, degree: u64) -> quotient_engine.ast.Expr {
+    let value = integer(radicand.to_i64())
+    if degree == 2u64 { return .Call("sqrt", [move value]) }
+    if degree == 3u64 { return .Call("cbrt", [move value]) }
+    .Call("root", [move value, integer(degree.to_i64())])
+}
+
+priv fn build_parts(parts: PowerParts, degree: u64) -> quotient_engine.ast.Expr {
+    if parts.outside == 0i64 || parts.inside == 1u64 { return integer(parts.outside) }
+    let radical = build_root(parts.inside, degree)
+    if parts.outside == 1i64 { return move radical }
+    if parts.outside == -1i64 { return .Neg(quotient_engine.ast.boxed(move radical)) }
+    let factor = if parts.outside < 0i64 { -parts.outside } else { parts.outside }
+    let result: quotient_engine.ast.Expr = .Mul([integer(factor), move radical])
+    if parts.outside < 0i64 { .Neg(quotient_engine.ast.boxed(move result)) } else { move result }
+}
+
+/// Reduce an exact integer root. A positive power-free root is already final.
+pub fn reduce_integer_root(tree: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { RadicalError } {
+    let .Call(name, args) = tree else { return .None }
+    let degree = if name == "sqrt" && args.len() == 1u64 { 2u64 }
+    else if name == "cbrt" && args.len() == 1u64 { 3u64 }
+    else if name == "root" && args.len() == 2u64 {
+        let .Some(k) = integral(args[1u64]) else {
+            if args[1u64] is .Num(_) { fail .DegreeLimit }
+            return .None
+        }
+        if k < 2i64 || k > MAX_ROOT_DEGREE.to_i64() { fail .DegreeLimit }
+        k.to_u64()
+    } else { return .None }
+    let .Some(n) = integral(args[0u64]) else {
+        if args[0u64] is .Num(value) {
+            if value.is_negative() && degree % 2u64 == 0u64 { fail .NegativeEven }
+            if value.denominator() == std.bigint.BigInt.one() { fail .RadicandLimit }
+        } else if degree % 2u64 == 0u64 {
+            if read_term(args[0u64])? is .Some(known) {
+                if known.coefficient.is_negative() { fail .NegativeEven }
+            }
+        }
+        return .None
+    }
+    let parts = extract(n, degree)?
+    if parts.outside == 1i64 && parts.inside != 1u64 { return .None }
+    .Some(build_parts(parts, degree))
+}
+
+test "AST reduction builds exact square cube and nth roots without decimals" {
+    let .Some(a) = reduce_integer_root(.Call("sqrt", [integer(72i64)]))? else { assert false; return }
+    let .Some(b) = reduce_integer_root(.Call("cbrt", [integer(54i64)]))? else { assert false; return }
+    let .Some(c) = reduce_integer_root(.Call("root", [integer(48i64), integer(4i64)]))? else { assert false; return }
+    assert quotient_engine.ast.to_text(a)? == "6 * sqrt(2)"
+    assert quotient_engine.ast.to_text(b)? == "3 * cbrt(2)"
+    assert quotient_engine.ast.to_text(c)? == "2 * root(3, 4)"
+    assert reduce_integer_root(.Call("sqrt", [integer(2i64)]))?.is_none()
+}
+
+/// Only the documented root forms recurse into their operands.
+pub fn is_root_call(name: str, arity: u64) -> bool {
+    ((name == "sqrt" || name == "cbrt") && arity == 1u64) ||
+        (name == "root" && arity == 2u64)
+}
+
+/// A single exact rational multiple of one normalized root.
+priv struct Term {
+    coefficient: quotient_engine.rational.Rational,
+    radicand: u64,
+    degree: u64,
+}
+
+priv fn unit_term(tree: quotient_engine.ast.Expr) -> Option<Term> {
+    let .Call(name, args) = tree else { return .None }
+    if !is_root_call(name, args.len()) { return .None }
+    let .Some(n) = integral(args[0u64]) else { return .None }
+    if n <= 1i64 || n > MAX_RADICAND.to_i64() { return .None }
+    let k = if name == "sqrt" { 2i64 }
+    else if name == "cbrt" { 3i64 }
+    else { integral(args[1u64]) ?? 0i64 }
+    if k < 2i64 || k > MAX_ROOT_DEGREE.to_i64() { return .None }
+    .Some(Term { coefficient: quotient_engine.rational.Rational.one(), radicand: n.to_u64(), degree: k.to_u64() })
+}
+
+priv fn read_signed_root(tree: quotient_engine.ast.Expr) -> Option<Term> {
+    if tree is .Neg(child) {
+        let .Some(term) = read_signed_root(std.Box.view(child)) else { return .None }
+        return .Some(Term { coefficient: term.coefficient.neg(), radicand: term.radicand, degree: term.degree })
+    }
+    unit_term(tree)
+}
+
+test "unit radical terms keep their normalized radicand degree and sign" {
+    let a: quotient_engine.ast.Expr = .Neg(quotient_engine.ast.boxed(build_root(3u64, 2u64)))
+    let .Some(term) = read_signed_root(a) else { assert false; return }
+    assert term.coefficient == quotient_engine.rational.Rational.from_i64(-1i64)
+    assert term.radicand == 3u64 && term.degree == 2u64
+    assert read_signed_root(.Call("sqrt", [.Var("x")])).is_none()
+}
+
+priv const MAX_COEFFICIENT_BITS: u64 = 4096u64
+
+priv fn checked_number(value: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { RadicalError } {
+    if value.numerator().bit_len() > MAX_COEFFICIENT_BITS ||
+        value.denominator().bit_len() > MAX_COEFFICIENT_BITS { fail .Arithmetic(.SizeLimit) }
+    value.clone()
+}
+
+priv fn rational_mul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { RadicalError } {
+    let left = checked_number(a)?
+    let right = checked_number(b)?
+    let number = try { left.mul(right)? } catch { error => fail .Arithmetic(error) }
+    checked_number(number)?
+}
+
+priv fn read_term(tree: quotient_engine.ast.Expr) -> Option<Term> fails { RadicalError } {
+    if tree is .Neg(child) {
+        let .Some(inside) = read_term(std.Box.view(child))? else { return .None }
+        return .Some(Term { coefficient: inside.coefficient.neg(), radicand: inside.radicand, degree: inside.degree })
+    }
+    if tree is .Div(a, b) {
+        let .Num(bottom) = std.Box.view(b) else { return .None }
+        let .Some(top) = read_term(std.Box.view(a))? else { return .None }
+        return .Some(Term { coefficient: rational_div(top.coefficient, bottom)?, radicand: top.radicand, degree: top.degree })
+    }
+    if tree is .Mul(factors) {
+        // Establish that exactly one factor is a root before computing coefficients.
+        let radical: Option<Term> = .None
+        for factor in factors {
+            if !(factor is .Num(_)) {
+                if radical.is_some() { return .None }
+                let .Some(root) = read_signed_root(factor) else { return .None }
+                radical = .Some(move root)
+            }
+        }
+        let .Some(term) = radical else { return .None }
+        let coefficient = term.coefficient.clone()
+        for factor in factors {
+            if factor is .Num(number) { coefficient = rational_mul(coefficient, number)? }
+        }
+        return .Some(Term { coefficient: move coefficient, radicand: term.radicand, degree: term.degree })
+    }
+    unit_term(tree)
+}
+
+test "radical terms accept only exact scalar factors and one root" {
+    let root = build_root(3u64, 2u64)
+    let .Some(term) = read_term(.Mul([integer(2i64), root.clone(), integer(-3i64)]))? else { assert false; return }
+    assert term.coefficient == quotient_engine.rational.Rational.from_i64(-6i64)
+    assert read_term(.Mul([root.clone(), root.clone()]))?.is_none()
+    assert read_term(.Mul([root.clone(), .Var("x")]))?.is_none()
+}
+
+priv fn rational_div(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { RadicalError } {
+    let left = checked_number(a)?
+    let right = checked_number(b)?
+    let number = try { left.div(right)? } catch { error => fail .Arithmetic(error) }
+    checked_number(number)?
+}
+
+priv fn exact_component(value: std.bigint.BigInt) -> quotient_engine.ast.Expr fails { RadicalError } {
+    let number = try { quotient_engine.rational.Rational.new(value, std.bigint.BigInt.one())? } catch { error => fail .Arithmetic(error) }
+    .Num(move number)
+}
+
+priv fn term_expression(term: Term) -> quotient_engine.ast.Expr fails { RadicalError } {
+    if term.radicand == 1u64 || term.coefficient.is_zero() { return .Num(term.coefficient.clone()) }
+    let magnitude = term.coefficient.abs()
+    let radical = build_root(term.radicand, term.degree)
+    let scaled: quotient_engine.ast.Expr = if magnitude.numerator() == std.bigint.BigInt.one() { move radical }
+    else { .Mul([exact_component(magnitude.numerator())?, move radical]) }
+    let result: quotient_engine.ast.Expr = if magnitude.denominator() == std.bigint.BigInt.one() { move scaled }
+    else { .Div(quotient_engine.ast.boxed(move scaled), quotient_engine.ast.boxed(exact_component(magnitude.denominator())?)) }
+    if term.coefficient.is_negative() { .Neg(quotient_engine.ast.boxed(move result)) } else { move result }
+}
+
+test "radical coefficients render exact fractions with a rational denominator" {
+    let coefficient = rational_div(quotient_engine.rational.Rational.one(), quotient_engine.rational.Rational.from_i64(2i64))?
+    let term = Term { coefficient: move coefficient, degree: 2u64, radicand: 2u64 }
+    assert quotient_engine.ast.to_text(term_expression(term)?)? == "sqrt(2) / 2"
+}
+
+test "rationalized terms can participate in later exact radical arithmetic" {
+    let term = Term { coefficient: rational_div(quotient_engine.rational.Rational.from_i64(-3i64), quotient_engine.rational.Rational.from_i64(7i64))?, degree: 3u64, radicand: 2u64 }
+    let .Some(restored) = read_term(term_expression(term)?)? else { assert false; return }
+    assert restored.coefficient == term.coefficient && restored.degree == term.degree && restored.radicand == term.radicand
+}
+
+priv fn rational_add(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { RadicalError } {
+    let left = checked_number(a)?
+    let right = checked_number(b)?
+    let number = try { left.add(right)? } catch { error => fail .Arithmetic(error) }
+    checked_number(number)?
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(0i64) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+/// Combine just one pair at a time so the caller records the real rewrite.
+pub fn combine_like(terms: Vec<quotient_engine.ast.Expr>) -> Option<quotient_engine.ast.Expr> fails { RadicalError } {
+    let roots: Vec<Option<Term>> = []
+    for term in terms { roots.push(read_term(term)?) }
+    for i in 0u64..roots.len() {
+        if roots[i] is .Some(left) {
+            for j in i + 1u64..roots.len() {
+                if roots[j] is .Some(right) {
+                    if left.degree == right.degree && left.radicand == right.radicand {
+                        let value = rational_add(left.coefficient, right.coefficient)?
+                        let combined: Vec<quotient_engine.ast.Expr> = []
+                        for k in 0u64..terms.len() {
+                            if k == i {
+                                if !value.is_zero() {
+                                    combined.push(term_expression(Term { coefficient: value.clone(), radicand: left.radicand, degree: left.degree })?)
+                                }
+                            } else if k != j { combined.push(terms[k].clone()) }
+                        }
+                        return .Some(sum(move combined))
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+test "like roots combine exactly and unlike roots remain separate" {
+    let root = build_root(3u64, 2u64)
+    let two: quotient_engine.ast.Expr = .Mul([integer(2i64), root.clone()])
+    let five: quotient_engine.ast.Expr = .Mul([integer(5i64), root.clone()])
+    let .Some(result) = combine_like([two, five])? else { assert false; return }
+    assert quotient_engine.ast.to_text(result)? == "7 * sqrt(3)"
+    assert combine_like([root.clone(), build_root(3u64, 3u64)])?.is_none()
+    let .Some(cancelled) = combine_like([root.clone(), .Neg(quotient_engine.ast.boxed(root.clone()))])? else { assert false; return }
+    assert quotient_engine.ast.to_text(cancelled)? == "0"
+}
+
+priv fn integer_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0u64 {
+        let next = x % y
+        x = y
+        y = next
+    }
+    x
+}
+
+priv fn multiply_terms(a: Term, b: Term) -> Option<Term> fails { RadicalError } {
+    if a.degree != b.degree { return .None }
+    let common = if a.degree == 2u64 { integer_gcd(a.radicand, b.radicand) } else { 1u64 }
+    // For already reduced square roots, take common factors out before
+    // multiplying. This keeps equal large square-free radicands tractable.
+    let left = a.radicand / common
+    let right = b.radicand / common
+    if left > MAX_RADICAND / right { return .None }
+    let parts = extract((left * right).to_i64(), a.degree)?
+    let outside = quotient_engine.rational.Rational.from_i64(common.to_i64() * parts.outside)
+    let value = rational_mul(rational_mul(a.coefficient, b.coefficient)?, outside)?
+    .Some(Term { coefficient: move value, radicand: parts.inside, degree: a.degree })
+}
+
+priv fn product(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(1i64) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Mul(move terms)
+}
+
+pub fn multiply_roots(factors: Vec<quotient_engine.ast.Expr>) -> Option<quotient_engine.ast.Expr> fails { RadicalError } {
+    let roots: Vec<Option<Term>> = []
+    for factor in factors { roots.push(read_term(factor)?) }
+    for i in 0u64..roots.len() {
+        if roots[i] is .Some(left) {
+            for j in i + 1u64..roots.len() {
+                if roots[j] is .Some(right) {
+                    if multiply_terms(left, right)? is .Some(term) {
+                        let combined: Vec<quotient_engine.ast.Expr> = []
+                        for k in 0u64..factors.len() {
+                            if k == i { combined.push(term_expression(term)?) }
+                            else if k != j { combined.push(factors[k].clone()) }
+                        }
+                        return .Some(product(move combined))
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+test "products simplify only matching exact real roots within their work bound" {
+    let .Some(result) = multiply_roots([build_root(2u64, 2u64), build_root(6u64, 2u64)])? else { assert false; return }
+    assert quotient_engine.ast.to_text(result)? == "2 * sqrt(3)"
+    let .Some(equal) = multiply_roots([build_root(999_983u64, 2u64), build_root(999_983u64, 2u64)])? else { assert false; return }
+    assert quotient_engine.ast.to_text(equal)? == "999983"
+    assert multiply_roots([build_root(999_983u64, 2u64), build_root(999_979u64, 2u64)])?.is_none()
+    assert multiply_roots([build_root(2u64, 2u64), build_root(6u64, 3u64)])?.is_none()
+}
+
+priv fn monomial_inverse(numerator: quotient_engine.rational.Rational, term: Term) -> quotient_engine.ast.Expr fails { RadicalError } {
+    let d = quotient_engine.rational.Rational.from_i64(term.radicand.to_i64())
+    let scale = rational_mul(term.coefficient, d)?
+    let coefficient = rational_div(numerator, scale)?
+    term_expression(Term { coefficient: move coefficient, radicand: term.radicand, degree: 2u64 })?
+}
+
+test "single-root rationalization retains signs and exact denominator scale" {
+    let .Some(a) = read_term(build_root(2u64, 2u64))? else { assert false; return }
+    assert quotient_engine.ast.to_text(monomial_inverse(quotient_engine.rational.Rational.one(), a)?)? == "sqrt(2) / 2"
+    let bottom: quotient_engine.ast.Expr = .Mul([integer(-3i64), build_root(2u64, 2u64)])
+    let .Some(b) = read_term(bottom)? else { assert false; return }
+    assert quotient_engine.ast.to_text(monomial_inverse(quotient_engine.rational.Rational.from_i64(2i64), b)?)? == "-(sqrt(2) / 3)"
+}
+
+priv struct QuadraticDenominator {
+    rational: quotient_engine.rational.Rational,
+    root: Term,
+}
+
+priv fn read_quadratic(tree: quotient_engine.ast.Expr) -> Option<QuadraticDenominator> fails { RadicalError } {
+    let .Add(items) = tree else { return .None }
+    if items.len() != 2u64 { return .None }
+    for i in 0u64..2u64 {
+        if items[i] is .Num(value) {
+            let .Some(root) = read_term(items[1u64 - i])? else { return .None }
+            if root.degree == 2u64 && !root.coefficient.is_zero() {
+                return .Some(QuadraticDenominator { rational: value.clone(), root: move root })
+            }
+        }
+    }
+    .None
+}
+
+priv fn conjugate_inverse(numerator: quotient_engine.rational.Rational, denominator: QuadraticDenominator) -> quotient_engine.ast.Expr fails { RadicalError } {
+    let a = denominator.rational
+    let b = denominator.root.coefficient
+    let d = quotient_engine.rational.Rational.from_i64(denominator.root.radicand.to_i64())
+    let norm = rational_add(rational_mul(a, a)?, rational_mul(rational_mul(b, b)?, d)?.neg())?
+    // Exact rational division refuses a zero norm, never substituting a float.
+    let constant = rational_div(rational_mul(numerator, a)?, norm)?
+    let coefficient = rational_div(rational_mul(numerator, b.neg())?, norm)?
+    let term = term_expression(Term { coefficient: move coefficient, radicand: denominator.root.radicand, degree: 2u64 })?
+    if constant.is_zero() { return move term }
+    if constant.is_negative() {
+        let subtract: quotient_engine.ast.Expr = .Neg(quotient_engine.ast.boxed(.Num(constant.abs())))
+        return sum([move term, move subtract])
+    }
+    sum([.Num(move constant), move term])
+}
+
+test "binomial conjugates remain exact for both signs and input orientations" {
+    let root = build_root(2u64, 2u64)
+    let .Some(a) = read_quadratic(sum([integer(1i64), root.clone()]))? else { assert false; return }
+    assert quotient_engine.ast.to_text(conjugate_inverse(quotient_engine.rational.Rational.one(), a)?)? == "sqrt(2) + -1"
+    let .Some(b) = read_quadratic(sum([.Neg(quotient_engine.ast.boxed(root.clone())), integer(1i64)]))? else { assert false; return }
+    assert quotient_engine.ast.to_text(conjugate_inverse(quotient_engine.rational.Rational.one(), b)?)? == "-sqrt(2) + -1"
+    assert read_quadratic(sum([integer(1i64), build_root(2u64, 3u64)]))?.is_none()
+}
+
+/// Rationalize only denominators known to contain exact real square roots.
+pub fn rationalize(numerator: quotient_engine.ast.Expr, denominator: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { RadicalError } {
+    let scalar = if numerator is .Num(value) { value.clone() } else { quotient_engine.rational.Rational.one() }
+    let exact: quotient_engine.ast.Expr = if read_term(denominator)? is .Some(root) {
+        if root.degree != 2u64 { return .None }
+        monomial_inverse(scalar, root)?
+    } else if read_quadratic(denominator)? is .Some(binomial) {
+        conjugate_inverse(scalar, binomial)?
+    } else if read_two_square_roots(denominator)? is .Some(pair) {
+        two_root_inverse(scalar, pair)?
+    } else { return .None }
+    if numerator is .Num(_) { return .Some(move exact) }
+    // A symbolic numerator is retained intact; its definedness is unchanged.
+    .Some(product([numerator.clone(), move exact]))
+}
+
+test "rationalization retains a symbolic numerator and leaves unknown roots alone" {
+    let .Some(result) = rationalize(.Var("x"), build_root(2u64, 2u64))? else { assert false; return }
+    assert quotient_engine.ast.to_text(result)? == "x * (sqrt(2) / 2)"
+    assert rationalize(integer(1i64), .Call("sqrt", [.Var("x")]))?.is_none()
+}
+
+test "definite negative fractional or radical operands fail for real even roots" {
+    assert reduce_integer_root(.Call("root", [integer(2i64), integer(2i64)]))?.is_none()
+    let half = rational_div(quotient_engine.rational.Rational.from_i64(-1i64), quotient_engine.rational.Rational.from_i64(2i64))?
+    assert try { let _ = reduce_integer_root(.Call("sqrt", [.Num(half.clone())]))?; false } catch {
+        error => error == .NegativeEven,
+    }
+    let negative_root: quotient_engine.ast.Expr = .Neg(quotient_engine.ast.boxed(build_root(2u64, 3u64)))
+    assert try { let _ = reduce_integer_root(.Call("sqrt", [negative_root.clone()]))?; false } catch {
+        error => error == .NegativeEven,
+    }
+    assert try { let _ = reduce_integer_root(.Call("root", [integer(8i64), .Num(half.clone())]))?; false } catch {
+        error => error == .DegreeLimit,
+    }
+}
+
+test "small exact extraction always reconstructs its input and leaves no larger power divisor" {
+    for n in 1u64..257u64 {
+        for degree in 2u64..7u64 {
+            let result = extract(n.to_i64(), degree)?
+            let outside_power = power_at_most(result.outside.to_u64(), degree, n) ?? 0u64
+            assert outside_power * result.inside == n
+            let remaining = floor_root(result.inside, degree)
+            for candidate in 2u64..remaining + 1u64 {
+                let divisor = power_at_most(candidate, degree, result.inside) ?? 1u64
+                assert result.inside % divisor != 0u64
+            }
+        }
+    }
+}
+
+/// Recognize zero times a known real root without declaring an arbitrary
+/// symbolic root total or absorbing its possible domain failure.
+pub fn is_known_zero_term(tree: quotient_engine.ast.Expr) -> bool fails { RadicalError } {
+    if read_term(tree)? is .Some(term) { term.coefficient.is_zero() } else { false }
+}
+
+priv struct TwoSquareRoots {
+    first: Term,
+    second: Term,
+}
+
+priv fn read_two_square_roots(tree: quotient_engine.ast.Expr) -> Option<TwoSquareRoots> fails { RadicalError } {
+    let .Add(items) = tree else { return .None }
+    if items.len() != 2u64 { return .None }
+    let .Some(a) = read_term(items[0u64])? else { return .None }
+    let .Some(b) = read_term(items[1u64])? else { return .None }
+    if a.degree != 2u64 || b.degree != 2u64 || a.radicand == b.radicand ||
+        a.coefficient.is_zero() || b.coefficient.is_zero() { return .None }
+    .Some(TwoSquareRoots { first: move a, second: move b })
+}
+
+priv fn squared_value(term: Term) -> quotient_engine.rational.Rational fails { RadicalError } {
+    let coefficient = rational_mul(term.coefficient, term.coefficient)?
+    rational_mul(coefficient, quotient_engine.rational.Rational.from_i64(term.radicand.to_i64()))?
+}
+
+priv fn two_root_inverse(numerator: quotient_engine.rational.Rational, denominator: TwoSquareRoots) -> quotient_engine.ast.Expr fails { RadicalError } {
+    let a = denominator.first
+    let b = denominator.second
+    let norm = rational_add(squared_value(a)?, squared_value(b)?.neg())?
+    let left = rational_div(rational_mul(numerator, a.coefficient)?, norm)?
+    let right = rational_div(rational_mul(numerator, b.coefficient.neg())?, norm)?
+    let x = term_expression(Term { coefficient: left.clone(), radicand: a.radicand, degree: 2u64 })?
+    let y = term_expression(Term { coefficient: right.clone(), radicand: b.radicand, degree: 2u64 })?
+    if left.is_negative() && !right.is_negative() { sum([move y, move x]) }
+    else { sum([move x, move y]) }
+}
+
+test "two distinct exact square roots use a nonzero rational difference of squares" {
+    let a = build_root(2u64, 2u64)
+    let b = build_root(3u64, 2u64)
+    let .Some(pair) = read_two_square_roots(sum([a.clone(), b.clone()]))? else { assert false; return }
+    let inverse = two_root_inverse(quotient_engine.rational.Rational.one(), pair)?
+    assert quotient_engine.ast.to_text(inverse)? == "sqrt(3) + -sqrt(2)"
+    assert read_two_square_roots(sum([a.clone(), a.clone()]))?.is_none()
+    assert read_two_square_roots(sum([a, build_root(3u64, 3u64)]))?.is_none()
+}

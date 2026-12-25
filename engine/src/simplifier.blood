@@ -11,6 +11,7 @@ pub enum SimplifyError {
     RestrictionLimit,
     PowerLimit,
     OperandLimit,
+    Radical(quotient_engine.radicals.RadicalError),
 }
 
 pub struct Simplified {
@@ -149,6 +150,8 @@ priv fn divide(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) 
         }
         if is_integer(right, 1) { return changed(left.clone(), .Simplify) }
     }
+    let radical = try { quotient_engine.radicals.rationalize(left, right)? } catch { error => fail .Radical(error) }
+    if radical is .Some(result) { return changed(move result, .RationalizeRadical) }
     cancel_monomials(left, right)?
 }
 
@@ -449,7 +452,10 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
             let flattened = flatten_sum(terms)
             if flattened.is_some() { return move flattened }
             let exact = fold_exact_sum(terms)?
-            if exact.is_some() { move exact } else { combine_terms(terms)? }
+            if exact.is_some() { return move exact }
+            let radical = try { quotient_engine.radicals.combine_like(terms)? } catch { error => fail .Radical(error) }
+            if radical is .Some(result) { return changed(move result, .CombineRadicals) }
+            combine_terms(terms)?
         },
         .Mul(factors) => {
             let identity = mul_identity(factors)
@@ -459,11 +465,20 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
             let flattened = flatten_product(factors)
             if flattened.is_some() { return move flattened }
             let exact = fold_exact_product(factors)?
-            if exact.is_some() { move exact } else { multiply_powers(factors)? }
+            if exact.is_some() { return move exact }
+            let known_zero = try { quotient_engine.radicals.is_known_zero_term(expr)? } catch { error => fail .Radical(error) }
+            if known_zero { return changed(integer(0), .Simplify) }
+            let radical = try { quotient_engine.radicals.multiply_roots(factors)? } catch { error => fail .Radical(error) }
+            if radical is .Some(result) { return changed(move result, .MultiplyRadicals) }
+            multiply_powers(factors)?
         },
         .Neg(child) => negative(std.Box.view(child)),
         .Div(left, right) => divide(std.Box.view(left), std.Box.view(right))?,
         .Pow(base, exponent) => power(std.Box.view(base), std.Box.view(exponent))?,
+        .Call(_, _) => {
+            let result = try { quotient_engine.radicals.reduce_integer_root(expr)? } catch { error => fail .Radical(error) }
+            if result is .Some(next) { changed(move next, .ExtractRadical) } else { .None }
+        },
         _ => .None,
     }
 }
@@ -501,10 +516,25 @@ priv fn rewrite_pair(a: Box<quotient_engine.ast.Expr>, b: Box<quotient_engine.as
     .None
 }
 
+priv fn rewrite_root_args(name: str, args: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    if !quotient_engine.radicals.is_root_call(name, args.len()) { return .None }
+    for index in 0u64..args.len() {
+        if rewrite_once(args[index])? is .Some(found) {
+            let result: Vec<quotient_engine.ast.Expr> = []
+            for i in 0u64..args.len() {
+                result.push(if i == index { found.next.clone() } else { args[i].clone() })
+            }
+            return lift(.Call(name.clone(), move result), found)
+        }
+    }
+    .None
+}
+
 priv fn rewrite_once(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     let child: Option<Rewrite> = match expr {
         .Add(args) => rewrite_list(args, false)?,
         .Mul(args) => rewrite_list(args, true)?,
+        .Call(name, args) => rewrite_root_args(name, args)?,
         .Div(left, right) => rewrite_pair(left, right, .Divide)?,
         .Pow(left, right) => rewrite_pair(left, right, .Power)?,
         .Neg(inside) => if rewrite_once(std.Box.view(inside))? is .Some(found) {
@@ -589,6 +619,7 @@ priv fn simplify_with_limit(tree: quotient_engine.ast.Expr, max_rewrites: u64) -
     let steps = quotient_engine.steps.StepLog.new()
     let restrictions: Vec<quotient_engine.ast.Expr> = []
     for count in 0u64..max_rewrites + 1u64 {
+        try { quotient_engine.radicals.check_work(current)? } catch { error => fail .Radical(error) }
         match rewrite_once(current)? {
             .None => return Simplified { expression: move current, steps: move steps, required_nonzero: move restrictions },
             .Some(rewrite) => {
@@ -882,5 +913,76 @@ test "coefficient growth is bounded before a later cancellation could hide it" {
 test "zero rejects negative rational and out-of-machine-range exact exponents" {
     for source in ["0^(-1/2)", "0^(-9223372036854775809)"] {
         assert try { let _ = simplify(parse_one(source))?; false } catch { error => error is .UndefinedPower }
+    }
+}
+
+test "standalone roots record exact extraction in the ordinary simplifier" {
+    let square = simplify(parse_one("sqrt(72)"))?
+    let perfect = simplify(parse_one("sqrt(49)"))?
+    let cube = simplify(parse_one("cbrt(54)"))?
+    assert show(square.expression)?.text == "6 * sqrt(2)"
+    assert show(perfect.expression)?.text == "7"
+    assert show(cube.expression)?.text == "3 * cbrt(2)"
+    let log = square.steps.finish()?
+    assert log.len() == 1u64 && log[0u64].rule == .ExtractRadical
+    assert log[0u64].before_text == "sqrt(72)" && log[0u64].after_text == "6 * sqrt(2)"
+}
+
+test "closed root arguments simplify while symbolic domains and opaque calls stay intact" {
+    assert show(simplify(parse_one("sqrt(18+54)"))?.expression)?.text == "6 * sqrt(2)"
+    assert show(simplify(parse_one("sqrt(x)"))?.expression)?.text == "sqrt(x)"
+    let conditional = simplify(parse_one("sqrt(x^0)"))?
+    assert show(conditional.expression)?.text == "1"
+    assert conditional.required_nonzero.len() == 1u64
+    assert show(conditional.required_nonzero[0u64])?.text == "x"
+    assert show(simplify(parse_one("ln(1+1)"))?.expression)?.text == "ln(1 + 1)"
+}
+
+test "root work is bounded and definite negative even roots fail explicitly" {
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    for _ in 0u64..33u64 { terms.push(parse_one("sqrt(2)")) }
+    assert try { let _ = simplify(.Add(move terms))?; false } catch {
+        error => if error is .Radical(reason) { reason == .ExpressionLimit } else { false },
+    }
+    assert try { let _ = simplify(parse_one("sqrt(-4)"))?; false } catch {
+        error => if error is .Radical(reason) { reason == .NegativeEven } else { false },
+    }
+}
+
+test "like radicals combine in the engine with a root specific explanation" {
+    let r = simplify(parse_one("2*sqrt(3)+5*sqrt(3)"))?
+    assert show(r.expression)?.text == "7 * sqrt(3)"
+    let log = r.steps.finish()?
+    assert log.len() == 1u64 && log[0u64].rule == .CombineRadicals
+    assert log[0u64].explanation.contains("same degree")
+    assert show(simplify(parse_one("sqrt(8)+sqrt(2)"))?.expression)?.text == "3 * sqrt(2)"
+}
+
+test "products keep unlike or unknown real roots uncombined" {
+    let r = simplify(parse_one("sqrt(2)*sqrt(6)"))?
+    assert show(r.expression)?.text == "2 * sqrt(3)"
+    let log = r.steps.finish()?
+    assert log.len() == 1u64 && log[0u64].rule == .MultiplyRadicals
+    assert show(simplify(parse_one("sqrt(x)*sqrt(x)"))?.expression)?.text == "sqrt(x) * sqrt(x)"
+    assert show(simplify(parse_one("cbrt(-2)*cbrt(4)"))?.expression)?.text == "-2"
+}
+
+test "simplifier rationalizes monomial and binomial denominators with truthful steps" {
+    let single = simplify(parse_one("1/sqrt(2)"))?
+    assert show(single.expression)?.text == "sqrt(2) / 2"
+    assert single.required_nonzero.is_empty()
+    let paired = simplify(parse_one("1/(1+sqrt(2))"))?
+    assert show(paired.expression)?.text == "sqrt(2) + -1"
+    let log = paired.steps.finish()?
+    assert log.len() == 1u64 && log[0u64].rule == .RationalizeRadical
+    assert log[0u64].explanation.contains("nonzero")
+    assert show(simplify(parse_one("1/sqrt(x)"))?.expression)?.text == "1 / sqrt(x)"
+}
+
+test "zero times known roots collapses without removing an unknown root domain" {
+    assert show(simplify(parse_one("0*sqrt(2)"))?.expression)?.text == "0"
+    assert show(simplify(parse_one("0*sqrt(x)"))?.expression)?.text == "0 * sqrt(x)"
+    assert try { let _ = simplify(parse_one("1/(0*sqrt(2))"))?; false } catch {
+        error => error is .DivisionByZero,
     }
 }

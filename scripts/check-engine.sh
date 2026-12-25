@@ -42,7 +42,7 @@ for suite in steps:16 step_api:3 step_wire_tests:4; do
   printf 'StepLog native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
 # Require every direct simplifier test, not only a green package summary.
-for suite in simplifier:18 simplify_api:4; do
+for suite in simplifier:18 simplify_api:6 radicals:10; do
   file="src/${suite%:*}.blood"
   minimum=${suite#*:}
   log="$out/test-${suite%:*}.log"
@@ -92,3 +92,6 @@ bash "$root/scripts/check-sampler-wasm.sh" --source-tree
 
 printf '%s\n' '+ bash scripts/check-simplifier-wasm.sh'
 bash "$root/scripts/check-simplifier-wasm.sh"
+
+printf '%s\n' '+ bash scripts/check-radicals-wasm.sh'
+bash "$root/scripts/check-radicals-wasm.sh"
