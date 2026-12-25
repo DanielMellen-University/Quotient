@@ -81,29 +81,37 @@ pub fn main() -> u8 {
 pub const GRAPH_W: f32 = 820.0
 pub const GRAPH_H: f32 = 420.0
 
-/// Paints grid, axes and y = sin(x) into the graph canvas. Stroke count:
-/// at most 200 curve segments plus 128 grid lines would exceed the 256
-/// canvas cap, so grid lines are drawn only when they fit the budget.
-pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui.Color, axis: ui.Color, mut c: ui.canvas.Ctx) {
+/// Paints grid, axes and y = sin(x) as paint_rect quads inside the open
+/// graph container. Quads paint on both ui.web renderers; canvas strokes
+/// only paint on WebGPU and are dropped by the Canvas 2D fallback, which
+/// left the graph blank in headless Chromium (see docs/UI_SPIKE.md).
+pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui.Color, axis: ui.Color, mut v: ui.View<Msg>) {
     let segs = quotient_ui.graph.sin_segments(vp, GRAPH_W, GRAPH_H)
-    let xs = quotient_ui.graph.grid_xs(vp, GRAPH_W, GRAPH_H)
-    let ys = quotient_ui.graph.grid_ys(vp, GRAPH_W, GRAPH_H)
-    let grid_style = ui.canvas.StrokeStyle { width: 1.0, ink: grid }
-    if segs.len() + xs.len() + ys.len() + 2u64 <= 256u64 {
-        for x in xs { c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, GRAPH_H), grid_style) }
-        for y in ys { c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(GRAPH_W, y), grid_style) }
+    for x in quotient_ui.graph.grid_xs(vp, GRAPH_W, GRAPH_H) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, GRAPH_H), fill: grid })
     }
-    let axis_style = ui.canvas.StrokeStyle { width: 1.5, ink: axis }
+    for y in quotient_ui.graph.grid_ys(vp, GRAPH_W, GRAPH_H) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, GRAPH_W, 1.0), fill: grid })
+    }
     let origin = quotient_ui.viewport.to_canvas(vp, GRAPH_W, GRAPH_H, 0.0, 0.0)
     if origin.0 >= 0.0 && origin.0 <= GRAPH_W {
-        c.line(ui.canvas.Pt.new(origin.0, 0.0), ui.canvas.Pt.new(origin.0, GRAPH_H), axis_style)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(origin.0, 0.0, 1.5, GRAPH_H), fill: axis })
     }
     if origin.1 >= 0.0 && origin.1 <= GRAPH_H {
-        c.line(ui.canvas.Pt.new(0.0, origin.1), ui.canvas.Pt.new(GRAPH_W, origin.1), axis_style)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, origin.1, GRAPH_W, 1.5), fill: axis })
     }
-    let curve = ui.canvas.StrokeStyle { width: 2.5, ink: accent, caps: ui.CAP_ROUND }
     for seg in segs {
-        c.line(ui.canvas.Pt.new(seg.x0, seg.y0), ui.canvas.Pt.new(seg.x1, seg.y1), curve)
+        let x = if seg.x0 < seg.x1 { seg.x0 } else { seg.x1 }
+        let y = if seg.y0 < seg.y1 { seg.y0 } else { seg.y1 }
+        let w = seg.x1 - seg.x0
+        let h = seg.y1 - seg.y0
+        let aw = if w < 0.0 { -w } else { w }
+        let ah = if h < 0.0 { -h } else { h }
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(x - 1.25, y - 1.25, aw + 2.5, ah + 2.5)
+            fill: accent
+            radius: 1.25
+        })
     }
 }
 
@@ -113,8 +121,9 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme) {
     let grid = t.border
     let axis = t.muted
     let bg = v.style(ui.Style { bg: .Some(t.surface), radius: 10.0 })
-    v.canvas_styled("graph", ui.Size { w: GRAPH_W, h: GRAPH_H }, bg) { mut c, _ =>
-        paint_graph(vp, accent, grid, axis, mut c)
+    v.stack("graph", ui.Box { w: .Fixed { pt: GRAPH_W }, h: .Fixed { pt: GRAPH_H }, style: bg }) { mut v =>
+        paint_graph(vp, accent, grid, axis, mut v)
+        v.spacer("graph-hit", .Fill, .Fill)
     }
     v.on_input(|move e| {
         match e.kind {
