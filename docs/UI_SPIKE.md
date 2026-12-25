@@ -82,9 +82,9 @@ Solve tab at 2x DPR, light mode:
   graph tools.
 - UI dependencies are fetched at the pinned Blood v0.0.21 tag and
   verified against `package.lock`, so the UI check cannot run offline
-  like the engine checks. The browser host JS and shader are fetched at
-  the pinned revision and hash verified by `scripts/build-ui-web.sh`
-  instead of being vendored.
+  like the engine checks. The browser host JS and shader are vendored
+  unmodified under `ui/web/host` with their MIT license, after a CI run
+  failed fetching them from raw.githubusercontent.com with curl exit 22.
 - The graph canvas is a fixed 820 by 420 point surface in the spike.
   Responsive sizing belongs to QT-011.
 
