@@ -1,4 +1,4 @@
-/// Quotient UI spike shell: Solve and Graph tabs over one shared model.
+/// Quotient app shell (QT-011): Solve and Graph tabs over one shared model.
 /// The same draw and on functions back the Linux desktop window and the
 /// ui.web browser surface, so both targets render identical frames.
 namespace quotient_ui
@@ -9,11 +9,12 @@ pub enum Tab { Solve, Graph }
 pub enum Msg {
     PickTab { index: u64 }
     ToggleDark
+    ToggleSettings
     Input { text: str }
     DragStart { x: f32, y: f32 }
     DragMove { x: f32, y: f32 }
     DragEnd
-    ZoomAt { x: f32, y: f32, factor: f32 }
+    ZoomAt { x: f32, y: f32, w: f32, h: f32, factor: f32 }
     ResetView
     PanBy { dx: f32, dy: f32 }
 }
@@ -21,6 +22,7 @@ pub enum Msg {
 pub struct Model {
     pub tab: Tab = Tab.Solve
     pub dark: bool = true
+    pub settings_open: bool = false
     pub input: str = "sin(x)"
     pub viewport: quotient_ui.viewport.Viewport = quotient_ui.viewport.Viewport {}
     pub dragging: bool = false
@@ -31,32 +33,85 @@ pub struct Model {
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
     let tokens = quotient_ui.design.tokens(s.dark)
     let t = quotient_ui.design.to_ui_theme(tokens)
-    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_5) })
-    v.col("root", ui.Box { h: .Fill, gap: quotient_ui.design.SPACE_4, style: root }) { mut v =>
-        v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, Msg.PickTab { index: 0u64 })
-        v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, Msg.PickTab { index: 1u64 })
-        v.row("header", ui.Box { gap: 16.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-            v.text("title", "Quotient", v.style(ui.Style { color: .Some(t.text), font: ui.Font { scale: 1.5 } }))
-            // Styled button instead of ui.kit.switch: the kit switch label
-            // paints near-white in light mode in the web host.
-            let toggle_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 8.0, pad: ui.Insets.xy(12.0, 6.0) })
-            v.button_styled("dark-mode", if s.dark { "Dark mode: on" } else { "Dark mode: off" }, toggle_st, Msg.ToggleDark)
-            v.describe_switch(s.dark)
-        }
-        quotient_ui.components.q_segmented_tab(mut v, "tabs", ["Solve", "Graph"], if s.tab is Tab.Solve { 0u64 } else { 1u64 }, tokens, |i| Msg.PickTab { index: i })
+    let layout = quotient_ui.shell.layout_for(v.width(), v.height())
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(layout.pad) })
+    v.col("root", ui.Box { h: .Fill, gap: layout.gap, align: .Center, style: root }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { opt: true }, Msg.PickTab { index: quotient_ui.shell.shortcut_tab(49u32, true) })
+        v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { opt: true }, Msg.PickTab { index: quotient_ui.shell.shortcut_tab(50u32, true) })
+        top_bar(s, mut v, t, tokens, layout)
         quotient_ui.components.q_divider(mut v, "tabs-divider", tokens)
-        if s.tab is Tab.Graph {
-            graph_canvas(s, mut v, t, s.dark)
-        } else {
-            solve_tab(s, mut v, t, s.dark)
+        if s.settings_open {
+            settings_panel(s, mut v, t)
         }
+        if s.tab is Tab.Graph {
+            graph_canvas(s, mut v, t, s.dark, layout)
+        } else {
+            solve_tab(s, mut v, t, s.dark, layout)
+        }
+    }
+}
+
+/// Top bar: Quotient wordmark on the left, the Solve | Graph
+/// segmented control centered between spacers, and the theme toggle
+/// plus settings trigger on the right. Narrow widths stack: wordmark
+/// and actions first, then the segmented control centered below.
+fn top_bar(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_ui.design.ThemeTokens, layout: quotient_ui.shell.ShellLayout) {
+    if layout.mode is quotient_ui.shell.LayoutMode.Narrow {
+        v.col("header", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_3 }) { mut v =>
+            v.row("header-row", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_3, align: .Center }) { mut v =>
+                wordmark(mut v, t)
+                v.spacer("header-left", .Fill, .Fixed { pt: 1.0 })
+                top_actions(s, mut v, t)
+            }
+            v.row("header-tabs", ui.Box { w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                quotient_ui.components.q_segmented_tab(mut v, "tabs", ["Solve", "Graph"], quotient_ui.shell.tab_index(s.tab), tokens, |i| Msg.PickTab { index: i })
+            }
+        }
+    } else {
+        v.row("header", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_3, align: .Center }) { mut v =>
+            wordmark(mut v, t)
+            v.spacer("header-left", .Fill, .Fixed { pt: 1.0 })
+            quotient_ui.components.q_segmented_tab(mut v, "tabs", ["Solve", "Graph"], quotient_ui.shell.tab_index(s.tab), tokens, |i| Msg.PickTab { index: i })
+            v.spacer("header-right", .Fill, .Fixed { pt: 1.0 })
+            top_actions(s, mut v, t)
+        }
+    }
+}
+
+fn wordmark(mut v: ui.View<Msg>, t: ui.Theme) {
+    v.text("title", "Quotient", v.style(ui.Style {
+        color: .Some(t.text)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_TITLE)
+    }))
+}
+
+/// Theme toggle and settings trigger. Styled buttons instead of
+/// ui.kit.switch: the kit switch label paints near-white in light
+/// mode in the web host (QT-009).
+fn top_actions(s: Model, mut v: ui.View<Msg>, t: ui.Theme) {
+    let btn_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: quotient_ui.design.RADIUS_CONTROL, pad: ui.Insets.xy(12.0, 6.0) })
+    v.button_styled("dark-mode", if s.dark { "Dark mode: on" } else { "Dark mode: off" }, btn_st, Msg.ToggleDark)
+    v.describe_switch(s.dark)
+    v.button_styled("settings", "Settings", btn_st, Msg.ToggleSettings)
+}
+
+/// Settings panel opened from the top bar trigger: appearance state,
+/// tab shortcuts, and a close action. It overlays nothing and holds
+/// no state of its own, so closing it loses nothing in either tab.
+fn settings_panel(s: Model, mut v: ui.View<Msg>, t: ui.Theme) {
+    quotient_ui.components.q_titled_card(mut v, "settings-panel", "Settings", s.dark) { mut v =>
+        v.text("settings-theme", if s.dark { "Appearance: Dark" } else { "Appearance: Light" }, v.style(ui.Style { color: .Some(t.text) }))
+        v.text("settings-shortcuts", "Shortcuts: Alt+1 Solve, Alt+2 Graph", v.style(ui.Style { color: .Some(t.muted) }))
+        let btn_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: quotient_ui.design.RADIUS_CONTROL, pad: ui.Insets.xy(12.0, 6.0) })
+        v.button_styled("settings-close", "Close settings", btn_st, Msg.ToggleSettings)
     }
 }
 
 pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
-        Msg.PickTab { index } => { s.tab = if index == 0u64 { Tab.Solve } else { Tab.Graph } }
+        Msg.PickTab { index } => { s.tab = quotient_ui.shell.tab_for_index(index) }
         Msg.ToggleDark => { s.dark = !s.dark }
+        Msg.ToggleSettings => { s.settings_open = !s.settings_open }
         Msg.Input { text } => { s.input = move text }
         Msg.DragStart { x, y } => { s.dragging = true; s.drag_x = x; s.drag_y = y }
         Msg.DragMove { x, y } => {
@@ -67,8 +122,8 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         Msg.DragEnd => { s.dragging = false }
-        Msg.ZoomAt { x, y, factor } => {
-            s.viewport = quotient_ui.viewport.zoom_at(mut s.viewport, GRAPH_W, GRAPH_H, x, y, factor)
+        Msg.ZoomAt { x, y, w, h, factor } => {
+            s.viewport = quotient_ui.viewport.zoom_at(mut s.viewport, w, h, x, y, factor)
         }
         Msg.ResetView => { s.viewport = quotient_ui.viewport.Viewport {}; s.dragging = false }
         Msg.PanBy { dx, dy } => { s.viewport = quotient_ui.viewport.pan(mut s.viewport, dx, dy) }
@@ -79,9 +134,11 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
 /// Linux desktop entry point. Returns 2 when no window can open, which is
 /// the expected result on a headless host without the Linux UI libraries.
 pub fn main() -> u8 {
-    provide { ui.WindowHost } { ui.run("Quotient", 880.0, 600.0, Model {}, draw, on) }
+    provide { ui.WindowHost } { ui.run("Quotient", quotient_ui.shell.DESKTOP_W, quotient_ui.shell.DESKTOP_H, Model {}, draw, on) }
 }
 
+/// Fallback graph size before the first resize; live frames use
+/// the shell layout graph size for the actual viewport.
 pub const GRAPH_W: f32 = 820.0
 pub const GRAPH_H: f32 = 420.0
 
@@ -89,20 +146,20 @@ pub const GRAPH_H: f32 = 420.0
 /// graph container. Quads paint on both ui.web renderers; canvas strokes
 /// only paint on WebGPU and are dropped by the Canvas 2D fallback, which
 /// left the graph blank in headless Chromium (see docs/UI_SPIKE.md).
-pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui.Color, axis: ui.Color, mut v: ui.View<Msg>) {
-    let segs = quotient_ui.graph.sin_segments(vp, GRAPH_W, GRAPH_H)
-    for x in quotient_ui.graph.grid_xs(vp, GRAPH_W, GRAPH_H) {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, GRAPH_H), fill: grid })
+pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui.Color, axis: ui.Color, gw: f32, gh: f32, mut v: ui.View<Msg>) {
+    let segs = quotient_ui.graph.sin_segments(vp, gw, gh)
+    for x in quotient_ui.graph.grid_xs(vp, gw, gh) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, gh), fill: grid })
     }
-    for y in quotient_ui.graph.grid_ys(vp, GRAPH_W, GRAPH_H) {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, GRAPH_W, 1.0), fill: grid })
+    for y in quotient_ui.graph.grid_ys(vp, gw, gh) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, gw, 1.0), fill: grid })
     }
-    let origin = quotient_ui.viewport.to_canvas(vp, GRAPH_W, GRAPH_H, 0.0, 0.0)
-    if origin.0 >= 0.0 && origin.0 <= GRAPH_W {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(origin.0, 0.0, 1.5, GRAPH_H), fill: axis })
+    let origin = quotient_ui.viewport.to_canvas(vp, gw, gh, 0.0, 0.0)
+    if origin.0 >= 0.0 && origin.0 <= gw {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(origin.0, 0.0, 1.5, gh), fill: axis })
     }
-    if origin.1 >= 0.0 && origin.1 <= GRAPH_H {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, origin.1, GRAPH_W, 1.5), fill: axis })
+    if origin.1 >= 0.0 && origin.1 <= gh {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, origin.1, gw, 1.5), fill: axis })
     }
     for seg in segs {
         let x = if seg.x0 < seg.x1 { seg.x0 } else { seg.x1 }
@@ -119,15 +176,17 @@ pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui
     }
 }
 
-fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
+fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: quotient_ui.shell.ShellLayout) {
+    let gw = layout.graph_w
+    let gh = layout.graph_h
     let tokens = quotient_ui.design.tokens(dark)
     let vp = s.viewport
     let accent = quotient_ui.design.curve_color(0u64)
     let grid = tokens.hairline
     let axis = tokens.muted
     let bg = v.style(ui.Style { bg: .Some(t.surface), radius: 10.0 })
-    v.stack("graph", ui.Box { w: .Fixed { pt: GRAPH_W }, h: .Fixed { pt: GRAPH_H }, style: bg }) { mut v =>
-        paint_graph(vp, accent, grid, axis, mut v)
+    v.stack("graph", ui.Box { w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, style: bg }) { mut v =>
+        paint_graph(vp, accent, grid, axis, gw, gh, mut v)
         v.spacer("graph-hit", .Fill, .Fill)
     }
     v.on_input(|move e| {
@@ -136,30 +195,38 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
             ui.InputKind.Move => ui.Reply.Send(Msg.DragMove { x: e.x, y: e.y })
             ui.InputKind.Up { .. } => ui.Reply.Send(Msg.DragEnd)
             ui.InputKind.Cancel => ui.Reply.Send(Msg.DragEnd)
-            ui.InputKind.Wheel { dy, .. } => ui.Reply.Send(Msg.ZoomAt { x: e.x, y: e.y, factor: std.f32.exp(-dy * 0.002) })
+            ui.InputKind.Wheel { dy, .. } => ui.Reply.Send(Msg.ZoomAt { x: e.x, y: e.y, w: gw, h: gh, factor: std.f32.exp(-dy * 0.002) })
             ui.InputKind.Key { key, .. } => match key {
                 ui.KeyIn.Left => ui.Reply.Send(Msg.PanBy { dx: 24.0, dy: 0.0 })
                 ui.KeyIn.Right => ui.Reply.Send(Msg.PanBy { dx: -24.0, dy: 0.0 })
                 ui.KeyIn.Up => ui.Reply.Send(Msg.PanBy { dx: 0.0, dy: 24.0 })
                 ui.KeyIn.Down => ui.Reply.Send(Msg.PanBy { dx: 0.0, dy: -24.0 })
-                ui.KeyIn.Char { ch: 43u32 } => ui.Reply.Send(Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 1.25 })
-                ui.KeyIn.Char { ch: 45u32 } => ui.Reply.Send(Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 0.8 })
+                ui.KeyIn.Char { ch: 43u32 } => ui.Reply.Send(Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 1.25 })
+                ui.KeyIn.Char { ch: 45u32 } => ui.Reply.Send(Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 0.8 })
                 ui.KeyIn.Char { ch: 48u32 } => ui.Reply.Send(Msg.ResetView)
                 _ => ui.Reply.Pass
             }
             _ => ui.Reply.Pass
         }
     })
-    v.row("graph-tools", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.text("graph-label", "y = sin(x), drag to pan, scroll to zoom", v.style(ui.Style { color: .Some(t.muted) }))
+    let narrow = layout.mode is quotient_ui.shell.LayoutMode.Narrow
+    v.row("graph-tools", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        v.text("graph-label", if narrow { "y = sin(x)" } else { "y = sin(x), drag to pan, scroll to zoom" }, v.style(ui.Style { color: .Some(t.muted) }))
+        v.spacer("graph-tools-spacer", .Fill, .Fixed { pt: 1.0 })
         let tool_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 8.0, pad: ui.Insets.xy(10.0, 5.0) })
-        v.button_styled("zoom-in", "Zoom in", tool_st, Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 1.25 })
-        v.button_styled("zoom-out", "Zoom out", tool_st, Msg.ZoomAt { x: GRAPH_W * 0.5, y: GRAPH_H * 0.5, factor: 0.8 })
+        v.button_styled("zoom-in", "Zoom in", tool_st, Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 1.25 })
+        v.button_styled("zoom-out", "Zoom out", tool_st, Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 0.8 })
         v.button_styled("reset-view", "Reset view", tool_st, Msg.ResetView)
     }
 }
 
-fn solve_tab(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
+fn solve_tab(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: quotient_ui.shell.ShellLayout) {
+    v.col("solve", ui.Box { w: .Fixed { pt: layout.content_w }, gap: layout.gap }) { mut v =>
+        solve_body(s, mut v, t, dark)
+    }
+}
+
+fn solve_body(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
     let tokens = quotient_ui.design.tokens(dark)
     v.text("solve-label", "Expression", v.style(ui.Style { color: .Some(t.muted) }))
     let field_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 8.0 })
