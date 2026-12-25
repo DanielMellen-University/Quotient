@@ -1,0 +1,886 @@
+namespace quotient_engine.simplifier
+
+pub enum SimplifyError {
+    Shape(quotient_engine.ast.ExprError),
+    Arithmetic(quotient_engine.rational.RationalError),
+    Explanation(quotient_engine.steps.StepError),
+    RewriteLimit,
+    DivisionByZero,
+    UnsupportedExpression,
+    UndefinedPower,
+    RestrictionLimit,
+    PowerLimit,
+    OperandLimit,
+}
+
+pub struct Simplified {
+    pub expression: quotient_engine.ast.Expr,
+    pub steps: quotient_engine.steps.StepLog,
+    /// Each expression must be defined and nonzero on the returned domain.
+    pub required_nonzero: Vec<quotient_engine.ast.Expr>,
+}
+
+priv struct Rewrite {
+    next: quotient_engine.ast.Expr,
+    rule: quotient_engine.steps.Rule,
+    nonzero: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn is_integer(value: quotient_engine.ast.Expr, expected: i64) -> bool {
+    if value is .Num(n) { n == quotient_engine.rational.Rational.from_i64(expected) } else { false }
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(0) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.is_empty() { return integer(1) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
+
+priv fn mul_identity(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    let kept: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        if !is_integer(factor, 1) { kept.push(factor.clone()) }
+    }
+    if kept.len() == factors.len() && kept.len() > 1u64 { return .None }
+    changed(product(move kept), .Simplify)
+}
+
+priv fn changed(move next: quotient_engine.ast.Expr, rule: quotient_engine.steps.Rule) -> Option<Rewrite> {
+    .Some(Rewrite { next: move next, rule: rule, nonzero: [] })
+}
+
+priv fn lift(move next: quotient_engine.ast.Expr, found: Rewrite) -> Option<Rewrite> {
+    .Some(Rewrite { next: move next, rule: found.rule, nonzero: found.nonzero.clone() })
+}
+
+priv fn assuming(move next: quotient_engine.ast.Expr, rule: quotient_engine.steps.Rule, move nonzero: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    .Some(Rewrite { next: move next, rule: rule, nonzero: move nonzero })
+}
+
+priv fn add_identity(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    let kept: Vec<quotient_engine.ast.Expr> = []
+    for term in terms {
+        if !is_integer(term, 0) { kept.push(term.clone()) }
+    }
+    if kept.len() == terms.len() && kept.len() > 1u64 { return .None }
+    changed(sum(move kept), .Simplify)
+}
+
+priv fn negative(child: quotient_engine.ast.Expr) -> Option<Rewrite> {
+    if child is .Num(n) { return changed(.Num(n.neg()), .Evaluate) }
+    if child is .Neg(inner) { return changed(std.Box.get(inner), .Simplify) }
+    .None
+}
+
+priv fn cancel_monomials(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    let .Some(a) = monomial(left)? else { return .None }
+    let .Some(b) = monomial(right)? else { return .None }
+    if b.coefficient.is_zero() { fail .DivisionByZero }
+    let numerator: Vec<VariablePower> = []
+    let denominator: Vec<VariablePower> = []
+    let nonzero: Vec<quotient_engine.ast.Expr> = []
+    let i = 0u64
+    let j = 0u64
+    let cancelled = false
+    while i < a.ordered.len() || j < b.ordered.len() {
+        if i == a.ordered.len() {
+            denominator.push(b.ordered[j].clone())
+            j += 1u64
+        } else if j == b.ordered.len() {
+            numerator.push(a.ordered[i].clone())
+            i += 1u64
+        } else {
+            let top = a.ordered[i]
+            let bottom = b.ordered[j]
+            match std.text.cmp(top.name, bottom.name) {
+                .Less => {
+                    numerator.push(top.clone())
+                    i += 1u64
+                },
+                .Greater => {
+                    denominator.push(bottom.clone())
+                    j += 1u64
+                },
+                .Equal => {
+                    cancelled = true
+                    if top.degree > bottom.degree {
+                        numerator.push(VariablePower { name: top.name.clone(), degree: top.degree - bottom.degree })
+                    } else if top.degree < bottom.degree {
+                        denominator.push(VariablePower { name: top.name.clone(), degree: bottom.degree - top.degree })
+                    }
+                    // Retain the original condition when the denominator no
+                    // longer contains this variable after cancellation.
+                    if top.degree >= bottom.degree { nonzero.push(.Var(bottom.name.clone())) }
+                    i += 1u64
+                    j += 1u64
+                },
+            }
+        }
+    }
+    if !cancelled { return .None }
+    let coefficient = try { a.coefficient.div(b.coefficient)? } catch { error => fail .Arithmetic(error) }
+    check_exact_number(coefficient)?
+    let top = from_monomial(coefficient, numerator)
+    let result = if denominator.is_empty() {
+        move top
+    } else {
+        binary(.Divide, move top, from_monomial(quotient_engine.rational.Rational.one(), denominator))
+    }
+    assuming(move result, .ReduceFraction, move nonzero)
+}
+
+priv fn divide(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    if right is .Num(denominator) {
+        if denominator.is_zero() { fail .DivisionByZero }
+        if left is .Num(numerator) {
+            let exact = try { numerator.div(denominator)? } catch { error => fail .Arithmetic(error) }
+            check_exact_number(exact)?
+            return changed(.Num(move exact), .ReduceFraction)
+        }
+        if is_integer(right, 1) { return changed(left.clone(), .Simplify) }
+    }
+    cancel_monomials(left, right)?
+}
+
+priv fn flatten_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    let flat: Vec<quotient_engine.ast.Expr> = []
+    let nested = false
+    for term in terms {
+        if term is .Add(children) {
+            for child in children { flat.push(child.clone()) }
+            nested = true
+        } else { flat.push(term.clone()) }
+    }
+    if nested { changed(sum(move flat), .Simplify) } else { .None }
+}
+
+priv fn fold_exact_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    let value = quotient_engine.rational.Rational.zero()
+    let seen = 0u64
+    let remaining: Vec<quotient_engine.ast.Expr> = []
+    for term in terms {
+        if term is .Num(n) {
+            value = try { value.add(n)? } catch { error => fail .Arithmetic(error) }
+            check_exact_number(value)?
+            seen += 1u64
+        } else {
+            remaining.push(term.clone())
+        }
+    }
+    if seen < 2u64 { return .None }
+    if !value.is_zero() || remaining.is_empty() { remaining.push(.Num(move value)) }
+    changed(sum(move remaining), .Evaluate)
+}
+
+priv fn flatten_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    let flat: Vec<quotient_engine.ast.Expr> = []
+    let nested = false
+    for factor in factors {
+        if factor is .Mul(children) {
+            for child in children { flat.push(child.clone()) }
+            nested = true
+        } else { flat.push(factor.clone()) }
+    }
+    if nested { changed(product(move flat), .Simplify) } else { .None }
+}
+
+priv fn total_real(tree: quotient_engine.ast.Expr) -> bool {
+    match tree {
+        .Num(_) | .Var(_) | .Const(.Pi) | .Const(.E) => true,
+        .Add(items) | .Mul(items) => {
+            for item in items { if !total_real(item) { return false } }
+            true
+        },
+        .Neg(x) => total_real(std.Box.view(x)),
+        .Pow(base, exponent) => {
+            if exponent_of(std.Box.view(exponent)) is .Some(n) {
+                n > 0i64 && total_real(std.Box.view(base))
+            } else { false }
+        },
+        // A call, quotient, or nonpositive/nonintegral power can have holes.
+        _ => false,
+    }
+}
+
+priv fn absorb_zero(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    let has_zero = false
+    for factor in factors {
+        if !total_real(factor) { return .None }
+        if is_integer(factor, 0) { has_zero = true }
+    }
+    if has_zero { changed(integer(0), .Simplify) } else { .None }
+}
+
+priv fn fold_exact_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    let value = quotient_engine.rational.Rational.one()
+    let seen = 0u64
+    let remaining: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        if factor is .Num(n) {
+            value = try { value.mul(n)? } catch { error => fail .Arithmetic(error) }
+            check_exact_number(value)?
+            seen += 1u64
+        } else {
+            remaining.push(factor.clone())
+        }
+    }
+    if seen < 2u64 { return .None }
+    let combined: Vec<quotient_engine.ast.Expr> = []
+    // Keep 0 times a nonconstant factor, whose domain may not be total.
+    if value != quotient_engine.rational.Rational.one() || remaining.is_empty() {
+        combined.push(.Num(move value))
+    }
+    for factor in remaining { combined.push(factor.clone()) }
+    changed(product(move combined), .Evaluate)
+}
+
+priv fn exponent_of(expr: quotient_engine.ast.Expr) -> Option<i64> {
+    if expr is .Num(n) {
+        if n.denominator() == std.bigint.BigInt.one() {
+            return try { .Some(n.numerator().to_i64_checked()?) } catch { _ => .None }
+        }
+    }
+    .None
+}
+
+priv fn power(base: quotient_engine.ast.Expr, exponent: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    if is_integer(base, 0) {
+        if exponent is .Num(value) {
+            if value.is_zero() || value.is_negative() { fail .UndefinedPower }
+        }
+    }
+    if exponent_of(exponent) is .Some(n) {
+        if n == 1i64 { return changed(base.clone(), .Simplify) }
+        if base is .Num(value) {
+            if n >= -64i64 && n <= 64i64 {
+                let exact = try { value.pow_i64(n)? } catch { error => fail .Arithmetic(error) }
+                check_exact_number(exact)?
+                return changed(.Num(move exact), .Evaluate)
+            }
+        }
+        if n > 1i64 {
+            if base is .Pow(core, inner) {
+                if exponent_of(std.Box.view(inner)) is .Some(m) {
+                    if m > 0i64 {
+                        if n > MAX_SYMBOLIC_POWER || m > MAX_SYMBOLIC_POWER / n { fail .PowerLimit }
+                        return changed(binary(.Power, std.Box.get(core), integer(m * n)), .PowerOfPower)
+                    }
+                }
+            }
+        }
+        if n == 0i64 {
+            if base is .Const(.Pi) || base is .Const(.E) {
+                return changed(integer(1), .ZeroPower)
+            }
+            return assuming(integer(1), .ZeroPower, [base.clone()])
+        }
+    }
+    .None
+}
+
+priv const MAX_SYMBOLIC_POWER: i64 = 1024i64
+
+priv struct VariablePower {
+    name: str,
+    degree: i64,
+}
+
+priv fn variable_power(expr: quotient_engine.ast.Expr) -> Option<VariablePower> {
+    if expr is .Var(name) { return .Some(VariablePower { name: name.clone(), degree: 1i64 }) }
+    if expr is .Pow(base, exponent) {
+        if std.Box.view(base) is .Var(name) {
+            if exponent_of(std.Box.view(exponent)) is .Some(degree) {
+                if degree > 0i64 { return .Some(VariablePower { name: name.clone(), degree: degree }) }
+            }
+        }
+    }
+    .None
+}
+
+priv struct Monomial {
+    coefficient: quotient_engine.rational.Rational,
+    ordered: Vec<VariablePower>,
+}
+
+priv fn remember_power(mut ordered: Vec<VariablePower>, factor: VariablePower) fails { SimplifyError } {
+    let rows: Vec<VariablePower> = []
+    let found = false
+    for old in ordered {
+        if found { rows.push(old.clone()) }
+        else {
+            match std.text.cmp(factor.name, old.name) {
+                .Less => {
+                    rows.push(factor.clone())
+                    rows.push(old.clone())
+                    found = true
+                },
+                .Equal => {
+                    if factor.degree > MAX_SYMBOLIC_POWER - old.degree { fail .PowerLimit }
+                    rows.push(VariablePower { name: old.name.clone(), degree: factor.degree + old.degree })
+                    found = true
+                },
+                .Greater => rows.push(old.clone()),
+            }
+        }
+    }
+    if !found { rows.push(factor.clone()) }
+    ordered = move rows
+}
+
+priv fn gather_monomial(tree: quotient_engine.ast.Expr, mut value: Monomial) -> bool fails { SimplifyError } {
+    match tree {
+        .Num(number) => {
+            value.coefficient = try { value.coefficient.mul(number)? } catch { error => fail .Arithmetic(error) }
+            check_exact_number(value.coefficient)?
+            true
+        },
+        .Neg(child) => {
+            value.coefficient = value.coefficient.neg()
+            gather_monomial(std.Box.view(child), mut value)?
+        },
+        .Mul(factors) => {
+            for factor in factors {
+                if !gather_monomial(factor, mut value)? { return false }
+            }
+            true
+        },
+        _ => {
+            if variable_power(tree) is .Some(factor) {
+                if factor.degree > MAX_SYMBOLIC_POWER { return false }
+                remember_power(mut value.ordered, factor)?
+                true
+            } else { false }
+        },
+    }
+}
+
+priv fn monomial(tree: quotient_engine.ast.Expr) -> Option<Monomial> fails { SimplifyError } {
+    let value = Monomial { coefficient: quotient_engine.rational.Rational.one(), ordered: [] }
+    if !gather_monomial(tree, mut value)? { return .None }
+    .Some(move value)
+}
+
+priv fn variable_expr(name: str, degree: i64) -> quotient_engine.ast.Expr {
+    if degree == 1i64 { return .Var(name.clone()) }
+    binary(.Power, .Var(name.clone()), integer(degree))
+}
+
+priv fn same_variables(a: Vec<VariablePower>, b: Vec<VariablePower>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].name != b[i].name || a[i].degree != b[i].degree { return false }
+    }
+    true
+}
+
+priv fn from_monomial(number: quotient_engine.rational.Rational, variables: Vec<VariablePower>) -> quotient_engine.ast.Expr {
+    if number.is_zero() || variables.is_empty() { return .Num(number.clone()) }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    let magnitude = number.abs()
+    if magnitude != quotient_engine.rational.Rational.one() { factors.push(.Num(move magnitude)) }
+    for variable in variables { factors.push(variable_expr(variable.name, variable.degree)) }
+    let positive = product(move factors)
+    if number.is_negative() { .Neg(quotient_engine.ast.boxed(move positive)) } else { move positive }
+}
+
+priv fn combine_terms(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    let keys: Vec<Option<Monomial>> = []
+    for term in terms { keys.push(monomial(term)?) }
+    for i in 0u64..terms.len() {
+        if keys[i] is .Some(a) {
+            if !a.ordered.is_empty() {
+                for j in i + 1u64..terms.len() {
+                    if keys[j] is .Some(b) {
+                        if same_variables(a.ordered, b.ordered) {
+                            let c = try { a.coefficient.add(b.coefficient)? } catch { error => fail .Arithmetic(error) }
+                            check_exact_number(c)?
+                            let combined: Vec<quotient_engine.ast.Expr> = []
+                            for k in 0u64..terms.len() {
+                                if k == i {
+                                    if !c.is_zero() { combined.push(from_monomial(c, a.ordered)) }
+                                } else if k != j { combined.push(terms[k].clone()) }
+                            }
+                            return changed(sum(move combined), .CombineLikeTerms)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn multiply_powers(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    for i in 0u64..factors.len() {
+        if variable_power(factors[i]) is .Some(a) {
+            for j in i + 1u64..factors.len() {
+                if variable_power(factors[j]) is .Some(b) {
+                    if a.name == b.name {
+                        if a.degree > MAX_SYMBOLIC_POWER || b.degree > MAX_SYMBOLIC_POWER - a.degree { fail .PowerLimit }
+                        let combined: Vec<quotient_engine.ast.Expr> = []
+                        for k in 0u64..factors.len() {
+                            if k == i { combined.push(variable_expr(a.name, a.degree + b.degree)) }
+                            else if k != j { combined.push(factors[k].clone()) }
+                        }
+                        return changed(product(move combined), .MultiplyPowers)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    match expr {
+        .Add(terms) => {
+            let identity = add_identity(terms)
+            if identity.is_some() { return move identity }
+            let flattened = flatten_sum(terms)
+            if flattened.is_some() { return move flattened }
+            let exact = fold_exact_sum(terms)?
+            if exact.is_some() { move exact } else { combine_terms(terms)? }
+        },
+        .Mul(factors) => {
+            let identity = mul_identity(factors)
+            if identity.is_some() { return move identity }
+            let zero = absorb_zero(factors)
+            if zero.is_some() { return move zero }
+            let flattened = flatten_product(factors)
+            if flattened.is_some() { return move flattened }
+            let exact = fold_exact_product(factors)?
+            if exact.is_some() { move exact } else { multiply_powers(factors)? }
+        },
+        .Neg(child) => negative(std.Box.view(child)),
+        .Div(left, right) => divide(std.Box.view(left), std.Box.view(right))?,
+        .Pow(base, exponent) => power(std.Box.view(base), std.Box.view(exponent))?,
+        _ => .None,
+    }
+}
+
+priv fn rewrite_list(args: Vec<quotient_engine.ast.Expr>, product_kind: bool) -> Option<Rewrite> fails { SimplifyError } {
+    for index in 0u64..args.len() {
+        if rewrite_once(args[index])? is .Some(found) {
+            let result: Vec<quotient_engine.ast.Expr> = []
+            for i in 0u64..args.len() {
+                result.push(if i == index { found.next.clone() } else { args[i].clone() })
+            }
+            let next: quotient_engine.ast.Expr = if product_kind { .Mul(move result) } else { .Add(move result) }
+            return lift(move next, found)
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+priv enum Binary { Divide, Power }
+
+priv fn binary(kind: Binary, move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    let a = quotient_engine.ast.boxed(move left)
+    let b = quotient_engine.ast.boxed(move right)
+    if kind == .Divide { .Div(move a, move b) } else { .Pow(move a, move b) }
+}
+
+priv fn rewrite_pair(a: Box<quotient_engine.ast.Expr>, b: Box<quotient_engine.ast.Expr>, kind: Binary) -> Option<Rewrite> fails { SimplifyError } {
+    if rewrite_once(std.Box.view(a))? is .Some(found) {
+        return lift(binary(kind, found.next.clone(), std.Box.get(b)), found)
+    }
+    if rewrite_once(std.Box.view(b))? is .Some(found) {
+        return lift(binary(kind, std.Box.get(a), found.next.clone()), found)
+    }
+    .None
+}
+
+priv fn rewrite_once(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    let child: Option<Rewrite> = match expr {
+        .Add(args) => rewrite_list(args, false)?,
+        .Mul(args) => rewrite_list(args, true)?,
+        .Div(left, right) => rewrite_pair(left, right, .Divide)?,
+        .Pow(left, right) => rewrite_pair(left, right, .Power)?,
+        .Neg(inside) => if rewrite_once(std.Box.view(inside))? is .Some(found) {
+            lift(.Neg(quotient_engine.ast.boxed(found.next.clone())), found)
+        } else { .None },
+        _ => .None,
+    }
+    if child.is_some() { return move child }
+    local(expr)?
+}
+
+/// One rewrite at a time keeps the displayed explanation in expression order.
+pub const MAX_REWRITES: u64 = 96u64
+
+priv fn scalar(tree: quotient_engine.ast.Expr) -> bool {
+    match tree {
+        .Num(_) | .Var(_) | .Const(.Pi) | .Const(.E) => true,
+        .Add(items) | .Mul(items) | .Call(_, items) => {
+            for item in items { if !scalar(item) { return false } }
+            true
+        },
+        .Div(a, b) | .Pow(a, b) => scalar(std.Box.view(a)) && scalar(std.Box.view(b)),
+        .Neg(x) => scalar(std.Box.view(x)),
+        _ => false,
+    }
+}
+
+pub const MAX_OPERANDS: u64 = 128u64
+pub const MAX_EXACT_BITS: u64 = 4096u64
+
+priv fn check_exact_number(number: quotient_engine.rational.Rational) fails { SimplifyError } {
+    if number.numerator().bit_len() > MAX_EXACT_BITS || number.denominator().bit_len() > MAX_EXACT_BITS {
+        fail .Arithmetic(.SizeLimit)
+    }
+}
+
+priv fn check_work(tree: quotient_engine.ast.Expr) fails { SimplifyError } {
+    match tree {
+        .Num(number) => check_exact_number(number)?,
+        .Add(items) | .Mul(items) | .Call(_, items) => {
+            if items.len() > MAX_OPERANDS { fail .OperandLimit }
+            for item in items { check_work(item)? }
+        },
+        .Div(a, b) | .Pow(a, b) => {
+            check_work(std.Box.view(a))?
+            check_work(std.Box.view(b))?
+        },
+        .Neg(x) => check_work(std.Box.view(x))?,
+        _ => (),
+    }
+}
+
+priv fn checked(tree: quotient_engine.ast.Expr) fails { SimplifyError } {
+    try { quotient_engine.ast.validate(tree)? } catch { error => fail .Shape(error) }
+}
+
+priv fn show(tree: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { SimplifyError } {
+    try { quotient_engine.steps.snapshot_expr(tree)? } catch { error => fail .Explanation(error) }
+}
+
+pub const MAX_NONZERO: u64 = 32u64
+
+priv fn add_nonzero(mut restrictions: Vec<quotient_engine.ast.Expr>, basis: quotient_engine.ast.Expr) fails { SimplifyError } {
+    for item in restrictions {
+        let same = try { quotient_engine.ast.expr_eq(item, basis)? } catch { error => fail .Shape(error) }
+        if same { return }
+    }
+    if restrictions.len() == MAX_NONZERO { fail .RestrictionLimit }
+    restrictions.push(basis.clone())
+}
+
+/// Terminate at a fixed point or report the pass budget without a partial result.
+pub fn simplify(tree: quotient_engine.ast.Expr) -> Simplified fails { SimplifyError } {
+    simplify_with_limit(tree, MAX_REWRITES)?
+}
+
+priv fn simplify_with_limit(tree: quotient_engine.ast.Expr, max_rewrites: u64) -> Simplified fails { SimplifyError } {
+    checked(tree)?
+    if !scalar(tree) { fail .UnsupportedExpression }
+    check_work(tree)?
+    let current = tree.clone()
+    let steps = quotient_engine.steps.StepLog.new()
+    let restrictions: Vec<quotient_engine.ast.Expr> = []
+    for count in 0u64..max_rewrites + 1u64 {
+        match rewrite_once(current)? {
+            .None => return Simplified { expression: move current, steps: move steps, required_nonzero: move restrictions },
+            .Some(rewrite) => {
+                if count == max_rewrites { fail .RewriteLimit }
+                checked(rewrite.next)?
+                check_work(rewrite.next)?
+                for basis in rewrite.nonzero { add_nonzero(mut restrictions, basis)? }
+                let before = show(current)?
+                let after = show(rewrite.next)?
+                let _ = try { steps.push(rewrite.rule, before, after)? } catch { error => fail .Explanation(error) }
+                current = move rewrite.next
+            },
+        }
+    }
+    fail .RewriteLimit
+}
+
+priv fn parse_one(source: str) -> quotient_engine.ast.Expr {
+    match quotient_engine.parser.parse(source) {
+        .Ok(parsed) => parsed.statements[0u64].expression.clone(),
+        .Err(_) => integer(-999999),
+    }
+}
+
+test "adding zero returns the other term and records the full transition" {
+    let expr = parse_one("x+0")
+    assert try {
+        let result = simplify(expr)?
+        let output = show(result.expression)?
+        let json = result.steps.to_json()?
+        output.text == "x" && result.steps.step_count() == 1u64 &&
+            json.contains("\"before_text\":\"x + 0\"") && json.contains("\"after_text\":\"x\"")
+    } catch { _ => false }
+}
+
+test "already simplified leaves have an empty log" {
+    let expr = parse_one("x")
+    assert try {
+        let result = simplify(expr)?
+        show(result.expression)?.text == "x" && result.steps.step_count() == 0u64
+    } catch { _ => false }
+}
+
+test "multiplicative one is removed without erasing the other factor" {
+    assert try {
+        let result = simplify(parse_one("1*(1/x)"))?
+        show(result.expression)?.text == "1 / x" && result.steps.step_count() == 1u64
+    } catch { _ => false }
+}
+
+test "nested arithmetic is explained as a sequence of whole-expression steps" {
+    assert try {
+        let result = simplify(parse_one("1*(x+0)"))?
+        let log = result.steps.finish()?
+        log.len() == 2u64 && show(result.expression)?.text == "x" &&
+            log[0u64].after_text == "1 * x" && log[1u64].before_text == log[0u64].after_text
+    } catch { _ => false }
+}
+
+test "exact and double negations retain value and get an explanation" {
+    assert try {
+        let r = simplify(parse_one("-(-3)"))?
+        is_integer(r.expression, 3) && r.steps.step_count() > 0u64
+    } catch { _ => false }
+    assert try {
+        let r = simplify(parse_one("-(-x)"))?
+        show(r.expression)?.text == "x" && r.steps.step_count() > 0u64
+    } catch { _ => false }
+}
+
+test "rewrites in both quotient and power operands keep their parent" {
+    assert try {
+        let r = simplify(parse_one("(x+0)/(y*1)"))?
+        show(r.expression)?.text == "x / y" && r.steps.step_count() == 2u64
+    } catch { _ => false }
+    assert try {
+        let r = simplify(parse_one("(x+0)^(y*1)"))?
+        show(r.expression)?.text == "x^y" && r.steps.step_count() == 2u64
+    } catch { _ => false }
+}
+
+test "a numeric fraction is exact and a zero denominator is never cancelled" {
+    assert try {
+        let r = simplify(parse_one("6/8"))?
+        show(r.expression)?.text == "3/4" && r.steps.step_count() > 0u64
+    } catch { _ => false }
+    assert try { let _ = simplify(parse_one("0/0"))?; false } catch { error => error is .DivisionByZero }
+    assert try { let _ = simplify(parse_one("x/0"))?; false } catch { error => error is .DivisionByZero }
+}
+
+test "fraction sums use exact denominators and keep a continuous explanation" {
+    assert try {
+        let r = simplify(parse_one("1/3+1/6"))?
+        let result = show(r.expression)?
+        let data = r.steps.finish()?
+        result.text == "1/2" && data.len() > 0u64 &&
+            data[data.len()-1u64].after_text == result.text
+    } catch { _ => false }
+}
+
+test "exact products multiply rational factors but retain an opaque pole" {
+    assert try {
+        let output = simplify(parse_one("(2/3)*(9/4)"))?
+        show(output.expression)?.text == "3/2"
+    } catch { _ => false }
+    assert try {
+        let output = simplify(parse_one("0*(1/x)"))?
+        output.expression is .Mul(_)
+    } catch { _ => false }
+}
+
+test "nested sums collect numeric terms across parentheses" {
+    assert try {
+        let r = simplify(parse_one("x+(2+(y+3))"))?
+        if r.expression is .Add(parts) {
+            parts.len() == 3u64 && is_integer(parts[2u64], 5)
+        } else { false }
+    } catch { _ => false }
+}
+
+test "nested scalar products expose exact factors without distributing" {
+    assert try {
+        let r = simplify(parse_one("x*(2*(3*y))"))?
+        if r.expression is .Mul(factors) {
+            factors.len() == 3u64 && is_integer(factors[1u64], 6) &&
+                factors[0u64] is .Var(_) && factors[2u64] is .Var(_)
+        } else { false }
+    } catch { _ => false }
+}
+
+test "symbolic scalars are accepted but matrix and relation algebra is fenced" {
+    assert try { let _ = simplify(parse_one("x=1"))?; false } catch { error => error is .UnsupportedExpression }
+    let matrix: quotient_engine.ast.Expr = .Matrix([[integer(1), integer(2)]])
+    let mixed: quotient_engine.ast.Expr = .Mul([matrix, integer(1)])
+    assert try { let _ = simplify(mixed)?; false } catch { error => error is .UnsupportedExpression }
+    assert try {
+        let r = simplify(parse_one("sin(x)+0"))?
+        r.expression is .Call(_, _)
+    } catch { _ => false }
+}
+
+test "a first power is its base and zero to a nonpositive power is undefined" {
+    assert try {
+        let r = simplify(parse_one("(1/x)^1"))?
+        r.expression is .Div(_, _) && r.steps.step_count() == 1u64
+    } catch { _ => false }
+    assert try { let _ = simplify(parse_one("0^0"))?; false } catch { error => error is .UndefinedPower }
+    assert try { let _ = simplify(parse_one("0^(-2)"))?; false } catch { error => error is .UndefinedPower }
+}
+
+test "bounded integer powers of rational constants remain exact" {
+    assert try {
+        let r = simplify(parse_one("(2/3)^(-2)"))?
+        show(r.expression)?.text == "9/4"
+    } catch { _ => false }
+    assert try {
+        let r = simplify(parse_one("2^65"))?
+        r.expression is .Pow(_, _)
+    } catch { _ => false }
+}
+
+test "zero exponent reports its original nonzero domain even in nested expressions" {
+    assert try {
+        let r = simplify(parse_one("x^0+x^0"))?
+        is_integer(r.expression, 2) && r.required_nonzero.len() == 1u64 &&
+            show(r.required_nonzero[0u64])?.text == "x" &&
+            r.steps.to_json()?.contains("nonzero base")
+    } catch { _ => false }
+    assert try {
+        let r = simplify(parse_one("pi^0"))?
+        is_integer(r.expression, 1) && r.required_nonzero.is_empty()
+    } catch { _ => false }
+}
+
+test "positive powers of the same symbol combine without excluding zero" {
+    assert try {
+        let r = simplify(parse_one("x^2*x^3"))?
+        let got = variable_power(r.expression)
+        if got is .Some(result) {
+            result.degree == 5i64 && result.name == "x" && r.required_nonzero.is_empty() &&
+                r.steps.to_json()?.contains("Add the exponents")
+        } else { false }
+    } catch { _ => false }
+    assert try { let _ = simplify(parse_one("x^1024*x"))?; false } catch { error => error is .PowerLimit }
+}
+
+test "a positive integer power of a power multiplies its exponents" {
+    assert try {
+        let r = simplify(parse_one("(x^2)^3"))?
+        if variable_power(r.expression) is .Some(result) {
+            result.degree == 6i64 && r.steps.to_json()?.contains("Multiply the exponents")
+        } else { false }
+    } catch { _ => false }
+    assert try { let _ = simplify(parse_one("(x^1024)^2"))?; false } catch { error => error is .PowerLimit }
+}
+
+test "monomial recognition collects exact signs and ordered named powers" {
+    assert try {
+        if monomial(parse_one("-(2*y*x^2*x)"))? is .Some(value) {
+            value.coefficient == quotient_engine.rational.Rational.from_i64(-2) &&
+                value.ordered.len() == 2u64 && value.ordered[0u64].name == "x" &&
+                value.ordered[0u64].degree == 3i64 && value.ordered[1u64].name == "y"
+        } else { false }
+    } catch { _ => false }
+    assert try { monomial(parse_one("sin(x)"))?.is_none() } catch { _ => false }
+    assert try { monomial(parse_one("1/x"))?.is_none() } catch { _ => false }
+}
+
+test "signed like terms and separated constants combine with named explanatory steps" {
+    assert try {
+        let r = simplify(parse_one("3x+2x-x"))?
+        show(r.expression)?.text == "4 * x" && r.steps.to_json()?.contains("Combine matching terms")
+    } catch { _ => false }
+    assert try {
+        let r = simplify(parse_one("2x+3+5x-1"))?
+        show(r.expression)?.text == "7 * x + 2" && r.steps.step_count() > 0u64
+    } catch { _ => false }
+}
+
+test "zero absorbs everywhere-defined factors but never an unproven pole or call" {
+    assert try {
+        let r = simplify(parse_one("0*(x+1)^2"))?
+        is_integer(r.expression, 0)
+    } catch { _ => false }
+    for source in ["0*(1/x)", "0*ln(x)", "0*x^(-2)", "0*x^(1/2)"] {
+        assert try {
+            let r = simplify(parse_one(source))?
+            r.expression is .Mul(_) && !is_integer(r.expression, 0)
+        } catch { _ => false }
+    }
+}
+
+test "symbolic quotient power laws preserve each cancelled denominator zero" {
+    for source in ["x^5/x^2", "(2x^3*3x^2)/(6x)", "x/x"] {
+        assert try {
+            let r = simplify(parse_one(source))?
+            let expected = if source == "x^5/x^2" { "x^3" } else if source == "x/x" { "1" } else { "x^4" }
+            show(r.expression)?.text == expected && r.required_nonzero.len() == 1u64 &&
+                show(r.required_nonzero[0u64])?.text == "x" &&
+                r.steps.to_json()?.contains("same nonzero factor")
+        } catch { _ => false }
+    }
+    assert try {
+        let r = simplify(parse_one("x^2/x^5"))?
+        show(r.expression)?.text == "1 / x^3" && r.required_nonzero.is_empty()
+    } catch { _ => false }
+}
+
+test "oversized operand lists and exact inputs have distinct resource errors" {
+    let many: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..MAX_OPERANDS+1u64 { many.push(integer(2)) }
+    let sum_tree: quotient_engine.ast.Expr = .Add(move many)
+    assert try { let _ = simplify(sum_tree)?; false } catch { error => error is .OperandLimit }
+    let huge = std.bigint.BigInt.from_i64(2).pow(4096u32)
+    let rational = quotient_engine.rational.Rational.new(huge, std.bigint.BigInt.one())?
+    let large: quotient_engine.ast.Expr = .Num(move rational)
+    assert try { let _ = simplify(large)?; false } catch {
+        error => if error is .Arithmetic(reason) { reason == .SizeLimit } else { false },
+    }
+}
+
+test "arithmetic guards also cover increased arity after flattening" {
+    let row: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..MAX_OPERANDS { row.push(.Var("x${i}")) }
+    let inner: quotient_engine.ast.Expr = .Mul(move row)
+    let outer: quotient_engine.ast.Expr = .Mul([inner, .Var("y")])
+    assert try { let _ = simplify(outer)?; false } catch { error => error is .OperandLimit }
+}
+
+test "rewrite fuel fails closed and a finished expression is idempotent" {
+    assert try { let _ = simplify_with_limit(parse_one("1*(x+0)"), 1u64)?; false } catch { error => error is .RewriteLimit }
+    assert try {
+        let first = simplify(parse_one("2x+3+5x-1"))?
+        let second = simplify(first.expression)?
+        let same = quotient_engine.ast.expr_eq(first.expression, second.expression)?
+        same && second.steps.step_count() == 0u64
+    } catch { _ => false }
+}
+
+test "coefficient growth is bounded before a later cancellation could hide it" {
+    let raw = std.bigint.BigInt.one().shl(4095u64)
+    let r = quotient_engine.rational.Rational.new(raw, std.bigint.BigInt.one())?
+    let input: quotient_engine.ast.Expr = .Add([
+        .Num(r.clone()), .Num(r.clone()), .Num(r.neg()), .Num(r.neg()),
+    ])
+    assert try { let _ = simplify(input)?; false } catch {
+        error => if error is .Arithmetic(reason) { reason == .SizeLimit } else { false },
+    }
+}
+
+test "zero rejects negative rational and out-of-machine-range exact exponents" {
+    for source in ["0^(-1/2)", "0^(-9223372036854775809)"] {
+        assert try { let _ = simplify(parse_one(source))?; false } catch { error => error is .UndefinedPower }
+    }
+}

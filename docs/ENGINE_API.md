@@ -21,10 +21,43 @@ quotient_engine.api.format(expr: quotient_engine.ast.Expr, style: FormatStyle)
     -> Result<str, quotient_engine.ast.ExprError>
 quotient_engine.api.classify(source: str)
     -> Result<quotient_engine.classifier.Classification, quotient_engine.classifier.ClassifyError>
+quotient_engine.api.simplify_source(source: str)
+    -> SimplifiedInput fails { SimplifyInputError }
+quotient_engine.simplifier.simplify(tree: quotient_engine.ast.Expr)
+    -> Simplified fails { SimplifyError }
 ```
 
 `version()` is the engine identity (`0.1.0-dev`). `protocol_version()` is the
 JSON wire version described below (currently `1`). They change independently.
+
+### Exact scalar simplification
+
+The typed simplifier accepts one real scalar expression and returns the rewritten
+AST, a `StepLog`, and a list of expressions that must remain **defined and
+nonzero**. The source wrapper also returns the original domain restrictions.
+Apply both sets to the result. For example, `x^5 / x^2` becomes `x^3` only where
+`x` is nonzero; the rewrite does not fill the hole at zero. Similarly, `x^0`
+becomes `1` with the original nonzero-base condition. Numeric `0^0`, zero to a
+negative exact rational power, and division by an exact zero return typed errors
+when reached by the scalar rewrites.
+
+The supported rules include neutral elements, signed exact rational arithmetic,
+collection of matching monomials, and positive-integer multiplication,
+nesting, and cancellation of variable powers. Opaque function names remain
+data, and the simplifier does not discard a factor merely because it is
+multiplied by zero when that factor may be undefined. It does not distribute
+products, solve equations, operate on matrices, or approximate exact values.
+
+Steps show before/after text and LaTeX for the entire expression. If only the
+tree layout changed and its displays are identical, no redundant visible step
+is emitted. A fixed rewrite budget (96), a 128-operand bound per container,
+4,096-bit exact components, bounded powers, domain conditions, and existing
+AST and StepLog limits prevent unbounded growth. Exhausting a limit gives a
+typed failure, not a partially simplified answer.
+
+This is a typed engine API, not a new `quotient_call` operation. The temporary
+compiled WASM fixture exercises the same implementation on that target without
+changing the production export or request envelope.
 
 ## JSON contract, version 1
 
@@ -237,8 +270,9 @@ uses `PARSE_ERROR`, with byte offsets relative to the offending endpoint.
 A failed program never returns a partial explanation.
 
 Supported rule IDs: `simplify`, `combine_like_terms`, `reduce_fraction`,
-`distribute`, `factor`, `substitute`, `balance`, and `evaluate`. A log
-allows up to 256 actions, 128 retained steps including groups, and 12
+`distribute`, `factor`, `substitute`, `balance`, `evaluate`, `zero_power`,
+`multiply_powers`, and `power_of_power`. A log allows up to 256 actions,
+128 retained steps including groups, and 12
 open groups; each display form can be at most 2,048 bytes, the combined
 raw display data at most 24,576 bytes, and the inner step input at most
 24,576 bytes. The outer protocol request and response bounds also apply.
