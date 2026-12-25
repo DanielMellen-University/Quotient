@@ -25,6 +25,22 @@ const families = [
     const prefix = `${n} + `;
     return err(prefix + glyph, "Lexical", prefix.length, prefix.length + Buffer.byteLength(glyph));
   }],
+  ["nested-valid", (n, m) => {
+    const depth = 1 + Number(m) % 30;
+    return ok("(".repeat(depth) + n + ")".repeat(depth));
+  }],
+  ["nested-limit", (n, m) => {
+    const depth = 34 + Number(m) % 17;
+    return err("(".repeat(depth) + n + ")".repeat(depth), "DepthLimit", 32, 33);
+  }],
+  ["unclosed", (n, m) => {
+    const depth = 1 + Number(m) % 24;
+    return err("(".repeat(depth) + n + ")".repeat(depth - 1), "UnclosedDelimiter", 0, 1);
+  }],
+  ["literal-limit", (n) => {
+    const input = `1e${n}`;
+    return err(input, "NumberLimit", 0, input.length);
+  }],
 ];
 
 export function parserCorpus(seed = CORPUS_SEED) {

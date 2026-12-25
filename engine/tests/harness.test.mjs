@@ -58,3 +58,17 @@ test("generated Unicode errors target UTF-8 bytes, not JavaScript code units", (
   }
   assert.deepEqual([...widths].sort(), [2, 4]);
 });
+
+test("bounded corpus has ten balanced families and valid expected ranges", () => {
+  const counts = new Map();
+  for (const { family, input, expected } of parserCorpus()) {
+    const bytes = Buffer.byteLength(input);
+    assert.ok(bytes > 0 && bytes < 128);
+    counts.set(family, (counts.get(family) ?? 0) + 1);
+    if ("kind" in expected) {
+      assert.ok(expected.start >= 0 && expected.end > expected.start && expected.end <= bytes);
+    }
+  }
+  assert.equal(counts.size, 10);
+  for (const count of counts.values()) assert.equal(count, 500);
+});
