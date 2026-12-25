@@ -205,6 +205,37 @@ priv fn polynomial_degree(tree: quotient_engine.ast.Expr) -> Option<u64> fails {
     }
 }
 
+priv fn projected_terms(tree: quotient_engine.ast.Expr) -> u64 fails { ExpandError } {
+    match tree {
+        .Add(items) => {
+            let terms = 0u64
+            for item in items {
+                let count = projected_terms(item)?
+                if count > MAX_TERMS - terms { fail .WorkLimit }
+                terms += count
+            }
+            if terms == 0u64 { 1u64 } else { terms }
+        },
+        .Mul(items) => {
+            let terms = 1u64
+            for item in items {
+                let count = projected_terms(item)?
+                if count > MAX_TERMS / terms { fail .WorkLimit }
+                terms *= count
+            }
+            terms
+        },
+        .Neg(child) => projected_terms(std.Box.view(child))?,
+        .Div(top, _) => {
+            // The numerator still does work even though the fraction is one
+            // summand in any surrounding expression.
+            let _ = projected_terms(std.Box.view(top))?
+            1u64
+        },
+        _ => 1u64,
+    }
+}
+
 priv fn distribute_items(items: Vec<quotient_engine.ast.Expr>, multiply: bool) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
     if items.len() > (if multiply { MAX_FACTORS } else { MAX_TERMS }) { fail .WorkLimit }
     for i in 0u64..items.len() {
@@ -250,6 +281,7 @@ priv fn expand_raw(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandErr
     checked(tree)?
     check_sum_budget(tree)?
     let _ = polynomial_degree(tree)?
+    let _ = projected_terms(tree)?
     let steps = quotient_engine.steps.StepLog.new()
     let current = tree.clone()
     for count in 0u64..MAX_DISTRIBUTIONS + 1u64 {
@@ -552,4 +584,9 @@ test "expansion refuses excessive total polynomial degree without an intermediat
     assert try { let _ = expand(fraction.statements[0u64].expression)?; false } catch { e => e is .DegreeLimit }
     let .Ok(in_range) = quotient_engine.parser.parse("(x^16+y)^4") else { assert false; return }
     assert try { let _ = expand(in_range.statements[0u64].expression)?; true } catch { _ => false }
+}
+
+test "projected cross products enforce the sum budget before traversing rewrites" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a+b+c+d+e)*(f+g+h+k+j)") else { assert false; return }
+    assert try { let _ = expand(parsed.statements[0u64].expression)?; false } catch { e => e is .WorkLimit }
 }
