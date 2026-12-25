@@ -87,3 +87,65 @@ test "extraction reports size degree and real domain limits before searching" {
     assert try { let _ = extract(-2i64, 4u64)?; false } catch { error => error == .NegativeEven }
     assert try { let _ = extract(16i64, 1u64)?; false } catch { error => error == .DegreeLimit }
 }
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn integral(tree: quotient_engine.ast.Expr) -> Option<i64> {
+    if tree is .Num(value) {
+        if value.denominator() == std.bigint.BigInt.one() {
+            return try { .Some(value.numerator().to_i64_checked()?) } catch { _ => .None }
+        }
+    }
+    .None
+}
+
+priv fn build_root(radicand: u64, degree: u64) -> quotient_engine.ast.Expr {
+    let value = integer(radicand.to_i64())
+    if degree == 2u64 { return .Call("sqrt", [move value]) }
+    if degree == 3u64 { return .Call("cbrt", [move value]) }
+    .Call("root", [move value, integer(degree.to_i64())])
+}
+
+priv fn build_parts(parts: PowerParts, degree: u64) -> quotient_engine.ast.Expr {
+    if parts.outside == 0i64 || parts.inside == 1u64 { return integer(parts.outside) }
+    let radical = build_root(parts.inside, degree)
+    if parts.outside == 1i64 { return move radical }
+    if parts.outside == -1i64 { return .Neg(quotient_engine.ast.boxed(move radical)) }
+    let factor = if parts.outside < 0i64 { -parts.outside } else { parts.outside }
+    let result: quotient_engine.ast.Expr = .Mul([integer(factor), move radical])
+    if parts.outside < 0i64 { .Neg(quotient_engine.ast.boxed(move result)) } else { move result }
+}
+
+/// Reduce an exact integer root. A positive power-free root is already final.
+pub fn reduce_integer_root(tree: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { RadicalError } {
+    let .Call(name, args) = tree else { return .None }
+    let degree = if name == "sqrt" && args.len() == 1u64 { 2u64 }
+    else if name == "cbrt" && args.len() == 1u64 { 3u64 }
+    else if name == "root" && args.len() == 2u64 {
+        let .Some(k) = integral(args[1u64]) else { return .None }
+        if k < 2i64 || k > MAX_ROOT_DEGREE.to_i64() { fail .DegreeLimit }
+        k.to_u64()
+    } else { return .None }
+    let .Some(n) = integral(args[0u64]) else {
+        if args[0u64] is .Num(value) {
+            if value.denominator() == std.bigint.BigInt.one() { fail .RadicandLimit }
+        }
+        return .None
+    }
+    let parts = extract(n, degree)?
+    if parts.outside == 1i64 && parts.inside != 1u64 && name != "root" { return .None }
+    if parts.outside == 1i64 && parts.inside != 1u64 && degree > 3u64 { return .None }
+    .Some(build_parts(parts, degree))
+}
+
+test "AST reduction builds exact square cube and nth roots without decimals" {
+    let .Some(a) = reduce_integer_root(.Call("sqrt", [integer(72i64)]))? else { assert false; return }
+    let .Some(b) = reduce_integer_root(.Call("cbrt", [integer(54i64)]))? else { assert false; return }
+    let .Some(c) = reduce_integer_root(.Call("root", [integer(48i64), integer(4i64)]))? else { assert false; return }
+    assert quotient_engine.ast.to_text(a)? == "6 * sqrt(2)"
+    assert quotient_engine.ast.to_text(b)? == "3 * cbrt(2)"
+    assert quotient_engine.ast.to_text(c)? == "2 * root(3, 4)"
+    assert reduce_integer_root(.Call("sqrt", [integer(2i64)]))?.is_none()
+}
