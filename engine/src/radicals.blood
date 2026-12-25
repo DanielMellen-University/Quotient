@@ -305,3 +305,54 @@ test "rationalized terms can participate in later exact radical arithmetic" {
     let .Some(restored) = read_term(term_expression(term)?)? else { assert false; return }
     assert restored.coefficient == term.coefficient && restored.degree == term.degree && restored.radicand == term.radicand
 }
+
+priv fn rational_add(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { RadicalError } {
+    let left = checked_number(a)?
+    let right = checked_number(b)?
+    let number = try { left.add(right)? } catch { error => fail .Arithmetic(error) }
+    checked_number(number)?
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(0i64) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+/// Combine just one pair at a time so the caller records the real rewrite.
+pub fn combine_like(terms: Vec<quotient_engine.ast.Expr>) -> Option<quotient_engine.ast.Expr> fails { RadicalError } {
+    let roots: Vec<Option<Term>> = []
+    for term in terms { roots.push(read_term(term)?) }
+    for i in 0u64..roots.len() {
+        if roots[i] is .Some(left) {
+            for j in i + 1u64..roots.len() {
+                if roots[j] is .Some(right) {
+                    if left.degree == right.degree && left.radicand == right.radicand {
+                        let value = rational_add(left.coefficient, right.coefficient)?
+                        let combined: Vec<quotient_engine.ast.Expr> = []
+                        for k in 0u64..terms.len() {
+                            if k == i {
+                                if !value.is_zero() {
+                                    combined.push(term_expression(Term { coefficient: value.clone(), radicand: left.radicand, degree: left.degree })?)
+                                }
+                            } else if k != j { combined.push(terms[k].clone()) }
+                        }
+                        return .Some(sum(move combined))
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+test "like roots combine exactly and unlike roots remain separate" {
+    let root = build_root(3u64, 2u64)
+    let two: quotient_engine.ast.Expr = .Mul([integer(2i64), root.clone()])
+    let five: quotient_engine.ast.Expr = .Mul([integer(5i64), root.clone()])
+    let .Some(result) = combine_like([two, five])? else { assert false; return }
+    assert quotient_engine.ast.to_text(result)? == "7 * sqrt(3)"
+    assert combine_like([root.clone(), build_root(3u64, 3u64)])?.is_none()
+    let .Some(cancelled) = combine_like([root.clone(), .Neg(quotient_engine.ast.boxed(root.clone()))])? else { assert false; return }
+    assert quotient_engine.ast.to_text(cancelled)? == "0"
+}
