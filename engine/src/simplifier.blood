@@ -1,0 +1,109 @@
+namespace quotient_engine.simplifier
+
+pub enum SimplifyError {
+    Shape(quotient_engine.ast.ExprError),
+    Arithmetic(quotient_engine.rational.RationalError),
+    Explanation(quotient_engine.steps.StepError),
+    RewriteLimit,
+}
+
+pub struct Simplified {
+    pub expression: quotient_engine.ast.Expr,
+    pub steps: quotient_engine.steps.StepLog,
+}
+
+priv struct Rewrite {
+    next: quotient_engine.ast.Expr,
+    rule: quotient_engine.steps.Rule,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn is_integer(value: quotient_engine.ast.Expr, expected: i64) -> bool {
+    if value is .Num(n) { n == quotient_engine.rational.Rational.from_i64(expected) } else { false }
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(0) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+priv fn changed(move next: quotient_engine.ast.Expr, rule: quotient_engine.steps.Rule) -> Option<Rewrite> {
+    .Some(Rewrite { next: move next, rule: rule })
+}
+
+priv fn add_identity(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    let kept: Vec<quotient_engine.ast.Expr> = []
+    for term in terms {
+        if !is_integer(term, 0) { kept.push(term.clone()) }
+    }
+    if kept.len() == terms.len() && kept.len() > 1u64 { return .None }
+    changed(sum(move kept), .Simplify)
+}
+
+priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    match expr {
+        .Add(terms) => add_identity(terms),
+        _ => .None,
+    }
+}
+
+/// One rewrite at a time keeps the displayed explanation in expression order.
+pub const MAX_REWRITES: u64 = 96u64
+
+priv fn checked(tree: quotient_engine.ast.Expr) fails { SimplifyError } {
+    try { quotient_engine.ast.validate(tree)? } catch { error => fail .Shape(error) }
+}
+
+priv fn show(tree: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { SimplifyError } {
+    try { quotient_engine.steps.snapshot_expr(tree)? } catch { error => fail .Explanation(error) }
+}
+
+pub fn simplify(tree: quotient_engine.ast.Expr) -> Simplified fails { SimplifyError } {
+    checked(tree)?
+    let current = tree.clone()
+    let steps = quotient_engine.steps.StepLog.new()
+    for count in 0u64..MAX_REWRITES + 1u64 {
+        match local(current)? {
+            .None => return Simplified { expression: move current, steps: move steps },
+            .Some(rewrite) => {
+                if count == MAX_REWRITES { fail .RewriteLimit }
+                checked(rewrite.next)?
+                let before = show(current)?
+                let after = show(rewrite.next)?
+                let _ = try { steps.push(rewrite.rule, before, after)? } catch { error => fail .Explanation(error) }
+                current = move rewrite.next
+            },
+        }
+    }
+    fail .RewriteLimit
+}
+
+priv fn parse_one(source: str) -> quotient_engine.ast.Expr {
+    match quotient_engine.parser.parse(source) {
+        .Ok(parsed) => parsed.statements[0u64].expression.clone(),
+        .Err(_) => integer(-999999),
+    }
+}
+
+test "adding zero returns the other term and records the full transition" {
+    let expr = parse_one("x+0")
+    assert try {
+        let result = simplify(expr)?
+        let output = show(result.expression)?
+        let json = result.steps.to_json()?
+        output.text == "x" && result.steps.step_count() == 1u64 &&
+            json.contains("\"before_text\":\"x + 0\"") && json.contains("\"after_text\":\"x\"")
+    } catch { _ => false }
+}
+
+test "already simplified leaves have an empty log" {
+    let expr = parse_one("x")
+    assert try {
+        let result = simplify(expr)?
+        show(result.expression)?.text == "x" && result.steps.step_count() == 0u64
+    } catch { _ => false }
+}
