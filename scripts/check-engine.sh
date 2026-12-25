@@ -10,8 +10,12 @@ out=${1:-"$root/build/engine"}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 
-# The engine scaffold has no remote package dependencies or compiler auto-downloads.
-export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+# The engine has no remote package dependencies. The UI spike depends on
+# Blood pkg/ui and ui.web at the pinned release tag, verified by
+# package.lock; fetch those first, then run the engine checks offline.
+export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+(cd -- "$root" && blood pkg fetch)
+export BLOOD_OFFLINE=1
 version=$(blood --version)
 case "$version" in
   "blood 0.0.21" | "blood 0.0.21 "*) ;;
@@ -116,3 +120,6 @@ bash "$root/scripts/check-radicals-wasm.sh"
 printf '%s\n' '+ bash scripts/check-expansion-wasm.sh'
 
 bash "$root/scripts/check-expansion-wasm.sh"
+
+# QT-009: build the ui.web prototype and Linux desktop entry in CI.
+bash "$root/scripts/check-ui.sh" "$out/ui"
