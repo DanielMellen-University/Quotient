@@ -92,3 +92,6 @@ bash "$root/scripts/check-sampler-wasm.sh" --source-tree
 
 printf '%s\n' '+ bash scripts/check-simplifier-wasm.sh'
 bash "$root/scripts/check-simplifier-wasm.sh"
+
+printf '%s\n' '+ bash scripts/check-radicals-wasm.sh'
+bash "$root/scripts/check-radicals-wasm.sh"
