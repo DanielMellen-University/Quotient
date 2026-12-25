@@ -78,6 +78,18 @@ priv fn divide(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) 
     .None
 }
 
+priv fn flatten_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+    let flat: Vec<quotient_engine.ast.Expr> = []
+    let nested = false
+    for term in terms {
+        if term is .Add(children) {
+            for child in children { flat.push(child.clone()) }
+            nested = true
+        } else { flat.push(term.clone()) }
+    }
+    if nested { changed(sum(move flat), .Simplify) } else { .None }
+}
+
 priv fn fold_exact_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
     let value = quotient_engine.rational.Rational.zero()
     let seen = 0u64
@@ -121,7 +133,9 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
     match expr {
         .Add(terms) => {
             let identity = add_identity(terms)
-            if identity.is_some() { move identity } else { fold_exact_sum(terms)? }
+            if identity.is_some() { return move identity }
+            let flattened = flatten_sum(terms)
+            if flattened.is_some() { move flattened } else { fold_exact_sum(terms)? }
         },
         .Mul(factors) => {
             let identity = mul_identity(factors)
@@ -303,5 +317,14 @@ test "exact products multiply rational factors but retain an opaque pole" {
     assert try {
         let output = simplify(parse_one("0*(1/x)"))?
         output.expression is .Mul(_)
+    } catch { _ => false }
+}
+
+test "nested sums collect numeric terms across parentheses" {
+    assert try {
+        let r = simplify(parse_one("x+(2+(y+3))"))?
+        if r.expression is .Add(parts) {
+            parts.len() == 3u64 && is_integer(parts[2u64], 5)
+        } else { false }
     } catch { _ => false }
 }
