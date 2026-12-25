@@ -59,7 +59,9 @@ considered, and the [UI spike report](docs/UI_SPIKE.md) records the measured
 GO verdict: Quotient stays all-Blood. Run `bash scripts/check-ui.sh` to build
 and test the prototype. The [design system](docs/DESIGN_SYSTEM.md) defines
 the light and dark tokens, curve palette, typography, motion, and reusable
-Q components the shell is built from.
+Q components the shell is built from, and the [app shell](docs/APP_SHELL.md)
+covers the Solve and Graph top bar, Alt+1 and Alt+2 shortcuts, and the
+responsive desktop and narrow layouts.
 
 To check the design docs without building the engine or requesting external
 links, run:
