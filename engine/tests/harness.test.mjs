@@ -72,3 +72,24 @@ test("bounded corpus has ten balanced families and valid expected ranges", () =>
   assert.equal(counts.size, 10);
   for (const count of counts.values()) assert.equal(count, 500);
 });
+
+import { nativeCorpusTests } from "./native-corpus.mjs";
+
+test("native corpus source has exactly ten suites with forty verified blocks", () => {
+  const source = nativeCorpusTests();
+  assert.equal(source, nativeCorpusTests());
+  assert.equal((source.match(/^test "typed parser corpus .*: 500 cases"/gm) ?? []).length, 10);
+  const blocks = source.split("\n").filter((line) => line.startsWith("    assert verify("));
+  assert.equal(blocks.length, 40);
+  const rows = blocks.flatMap((line) => JSON.parse(line.slice("    assert verify(".length, -") == 125u64".length)).split("\n"));
+  assert.equal(rows.length, CASE_COUNT);
+  const expected = new Map(parserCorpus().map(({ input, expected }) => [input, expected]));
+  for (const row of rows) {
+    const [kind, statements, start, end, input] = row.split("|");
+    const outcome = kind === "ok" ? { statements: Number(statements) }
+      : { kind, start: Number(start), end: Number(end) };
+    assert.deepEqual(outcome, expected.get(input));
+    expected.delete(input);
+  }
+  assert.equal(expected.size, 0);
+});
