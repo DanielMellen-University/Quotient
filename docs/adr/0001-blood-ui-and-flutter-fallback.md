@@ -1,6 +1,7 @@
 # ADR 0001: Try Blood's UI before the Flutter fallback
 
-**Status:** Accepted direction. The QT-009 go/no-go decision is pending.
+**Status:** Accepted. QT-009 measured GO on December 24, 2026; see
+[docs/UI_SPIKE.md](../UI_SPIKE.md). The Flutter fallback stays dormant.
 
 **Source:** The [approved design plan](../DESIGN.md) is a verbatim mirror of
 [AgentBoard revision 1f352149f10d90b250c676b7e5c9414d77d327c4][source],
