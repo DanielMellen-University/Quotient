@@ -56,6 +56,28 @@ pub fn fixture() -> u32 {
             actual.result.steps.step_count() == 0u64 && actual.result.note.is_some()
     } catch { _ => false }
     if !irreducible { return 6 }
+    let restricted = try {
+        let actual = quotient_engine.api.factor_source("-1/2*t^2-5/4*t+3/4{t>0}")?
+        let steps = actual.result.steps.finish()?
+        let expanded = quotient_engine.expansion.expand(actual.result.expression)?
+        let expected = quotient_engine.polynomial.Poly.new([
+            quotient_engine.rational.Rational.from_i64(3).div(quotient_engine.rational.Rational.from_i64(4))?,
+            quotient_engine.rational.Rational.from_i64(-5).div(quotient_engine.rational.Rational.from_i64(4))?,
+            quotient_engine.rational.Rational.from_i64(-1).div(quotient_engine.rational.Rational.from_i64(2))?,
+        ])?
+        quotient_engine.polynomial.poly_from_ast(expanded.expression, "t")? == expected &&
+            actual.original_restrictions.len() == 1u64 && steps.len() == 2u64 &&
+            steps[0u64].after_text == steps[1u64].before_text && steps[0u64].after_latex == steps[1u64].before_latex
+    } catch { _ => false }
+    if !restricted { return 7 }
+    let hole = try { let _ = quotient_engine.api.factor_source("x/x")?; false } catch {
+        e => if e is .Factoring(reason) { reason is .Domain } else { false },
+    }
+    if !hole { return 8 }
+    let zeropower = try { let _ = quotient_engine.api.factor_source("x^0")?; false } catch {
+        e => if e is .Factoring(reason) { reason is .Domain } else { false },
+    }
+    if !zeropower { return 9 }
     0
 }
 BLOOD
@@ -69,5 +91,5 @@ const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const code = new WebAssembly.Instance(module).exports.quotient_factoring_fixture();
 assert.equal(code, 0, `Typed factoring WASM fixture failed (expected 0, got ${code})`);
-console.log('Factoring WASM fixture: 6/6 exact patterns and irreducibility checks; zero host imports');
+console.log('Factoring WASM fixture: 9/9 exact patterns, irreducibility, signed recomposition, trace and domain checks; zero host imports');
 NODE
