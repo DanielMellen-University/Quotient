@@ -38,7 +38,8 @@ nonzero**. The source wrapper also returns the original domain restrictions.
 Apply both sets to the result. For example, `x^5 / x^2` becomes `x^3` only where
 `x` is nonzero; the rewrite does not fill the hole at zero. Similarly, `x^0`
 becomes `1` with the original nonzero-base condition. Numeric `0^0`, zero to a
-negative integer power, and division by an exact zero return typed errors.
+negative exact rational power, and division by an exact zero return typed errors
+when reached by the scalar rewrites.
 
 The supported rules include neutral elements, signed exact rational arithmetic,
 collection of matching monomials, and positive-integer multiplication,
