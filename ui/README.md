@@ -1,15 +1,34 @@
-# Blood UI workspace stub
+# Quotient UI
 
-This package reserves the UI namespace without requiring a browser,
-graphics libraries, or a Linux display. It currently exposes no entry point.
-Run `blood check` from the workspace root to check the empty package along
-with the engine.
+Blood `pkg/ui` prototype from the QT-009 spike: Solve and Graph tabs, math
+input with live validation, pannable and zoomable `y = sin(x)` graph,
+light and dark mode, and a typeset fraction. The verdict and measurements
+are in [docs/UI_SPIKE.md](../docs/UI_SPIKE.md): GO, Quotient stays
+all-Blood.
 
-QT-009 will test Blood's [native toolkit][ui] and [browser adapter][web]. Both
-links point to the same revision as the pinned Blood 0.0.21 release.
-That spike should add the actual dependencies, measure the polish gates,
-and record the go/no-go result. This ticket does not choose or scaffold
-the Flutter fallback.
+## Layout
 
-[ui]: https://github.com/anomalyco/blood/tree/37743b769c9addf5c6ed0357caede6d6e8979992/pkg/ui
-[web]: https://github.com/anomalyco/blood/tree/37743b769c9addf5c6ed0357caede6d6e8979992/pkg/ui/web
+- `lib.blood`: model, messages, draw and update shared by both targets,
+  plus the Linux desktop entry point (`quotient_ui.main`).
+- `web_frame.blood`: `ui.web` browser surface exports (`open_surface`
+  and friends) driven by the Blood JavaScript host.
+- `viewport.blood`, `graph.blood`, `input.blood`, `typeset.blood`: pure
+  pan and zoom math, curve sampling, input validation and fraction
+  layout, each with unit tests.
+- `web/index.html`: browser host page for the assembled bundle.
+
+## Build and test
+
+From the repository root, with Blood 0.0.21 on PATH:
+
+```sh
+bash scripts/check-ui.sh
+```
+
+That checks and tests the package, builds the browser bundle into
+`build/ui-check/web` with the 4 MB gzipped budget, builds the Linux
+desktop binary and runs it headless. Serve the bundle directory over
+HTTP or localhost to open it in a browser. The desktop window needs
+wgpu-native v29, Vulkan and the Wayland, XCB, xkbcommon, FreeType,
+HarfBuzz and Fontconfig development packages; without them the binary
+exits 2 with an explanation instead of opening a window.
