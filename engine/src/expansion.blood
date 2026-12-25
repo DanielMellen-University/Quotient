@@ -193,14 +193,17 @@ pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } 
     let steps = quotient_engine.steps.StepLog.new()
     let current = tree.clone()
     for count in 0u64..MAX_DISTRIBUTIONS + 1u64 {
-        let .Some(next) = distribute_nested(current)? else {
+        let transition: Option<PowerRewrite> = if distribute_nested(current)? is .Some(distributed) {
+            .Some(PowerRewrite { next: move distributed, rule: .Distribute })
+        } else { rewrite_power(current)? }
+        let .Some(found) = transition else {
             return Expanded { expression: move current, steps: move steps }
         }
         if count == MAX_DISTRIBUTIONS { fail .RewriteLimit }
-        checked(next)?
-        check_sum_budget(next)?
-        record(mut steps, .Distribute, current, next)?
-        current = move next
+        checked(found.next)?
+        check_sum_budget(found.next)?
+        record(mut steps, found.rule, current, found.next)?
+        current = found.next.clone()
     }
     fail .RewriteLimit
 }
@@ -316,4 +319,68 @@ test "a cube has exact binomial coefficients and does not introduce zero powers"
 
 test "binomial coefficient work is capped before consuming a huge exponent" {
     assert try { let _ = binomial(.Var("a"), .Var("b"), MAX_EXPONENT + 1i64)?; false } catch { e => e is .ExponentLimit }
+}
+
+priv struct PowerRewrite {
+    next: quotient_engine.ast.Expr,
+    rule: quotient_engine.steps.Rule,
+}
+
+priv fn applicable_exponent(exponent: quotient_engine.ast.Expr) -> Option<i64> fails { ExpandError } {
+    if exponent is .Num(n) {
+        if n.denominator() == std.bigint.BigInt.one() && !n.is_negative() {
+            let degree = try { n.numerator().to_i64_checked()? } catch { _ => fail .ExponentLimit }
+            if degree > MAX_EXPONENT { fail .ExponentLimit }
+            if degree >= 2i64 { return .Some(degree) }
+        }
+    }
+    .None
+}
+
+priv fn rewrite_power_items(items: Vec<quotient_engine.ast.Expr>, multiply: bool) -> Option<PowerRewrite> fails { ExpandError } {
+    for i in 0u64..items.len() {
+        if rewrite_power(items[i])? is .Some(found) {
+            let next: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..items.len() { next.push(if i == j { found.next.clone() } else { items[j].clone() }) }
+            return .Some(PowerRewrite {
+                next: if multiply { product(move next) } else { sum(move next) },
+                rule: found.rule,
+            })
+        }
+    }
+    .None
+}
+
+priv fn rewrite_power(tree: quotient_engine.ast.Expr) -> Option<PowerRewrite> fails { ExpandError } {
+    match tree {
+        .Add(terms) => rewrite_power_items(terms, false)?,
+        .Mul(factors) => rewrite_power_items(factors, true)?,
+        .Neg(child) => if rewrite_power(std.Box.view(child))? is .Some(found) {
+            .Some(PowerRewrite { next: .Neg(quotient_engine.ast.boxed(found.next.clone())), rule: found.rule })
+        } else { .None },
+        .Div(top, bottom) => if rewrite_power(std.Box.view(top))? is .Some(found) {
+            .Some(PowerRewrite { next: .Div(quotient_engine.ast.boxed(found.next.clone()), bottom.clone()), rule: found.rule })
+        } else { .None },
+        .Pow(base, exponent) => {
+            if std.Box.view(base) is .Add(terms) {
+                if terms.len() == 2u64 {
+                    if applicable_exponent(std.Box.view(exponent))? is .Some(degree) {
+                        return .Some(PowerRewrite { next: binomial(terms[0u64], terms[1u64], degree)?, rule: .BinomialExpansion })
+                    }
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+test "the expansion traces the binomial step inside the full expression" {
+    let .Ok(parsed) = quotient_engine.parser.parse("2+(x+y)^3") else { assert false; return }
+    let result = expand(parsed.statements[0u64].expression)?
+    let steps = result.steps.finish()?
+    assert steps.len() == 1u64
+    assert quotient_engine.steps.rule_key(steps[0u64].rule) == "binomial_expansion"
+    assert steps[0u64].before_text == "2 + (x + y)^3"
+    assert steps[0u64].after_text == "2 + x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3"
 }
