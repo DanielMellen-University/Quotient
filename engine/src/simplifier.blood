@@ -506,10 +506,25 @@ priv fn rewrite_pair(a: Box<quotient_engine.ast.Expr>, b: Box<quotient_engine.as
     .None
 }
 
+priv fn rewrite_root_args(name: str, args: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    if !quotient_engine.radicals.is_root_call(name, args.len()) { return .None }
+    for index in 0u64..args.len() {
+        if rewrite_once(args[index])? is .Some(found) {
+            let result: Vec<quotient_engine.ast.Expr> = []
+            for i in 0u64..args.len() {
+                result.push(if i == index { found.next.clone() } else { args[i].clone() })
+            }
+            return lift(.Call(name.clone(), move result), found)
+        }
+    }
+    .None
+}
+
 priv fn rewrite_once(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     let child: Option<Rewrite> = match expr {
         .Add(args) => rewrite_list(args, false)?,
         .Mul(args) => rewrite_list(args, true)?,
+        .Call(name, args) => rewrite_root_args(name, args)?,
         .Div(left, right) => rewrite_pair(left, right, .Divide)?,
         .Pow(left, right) => rewrite_pair(left, right, .Power)?,
         .Neg(inside) => if rewrite_once(std.Box.view(inside))? is .Some(found) {
@@ -900,4 +915,14 @@ test "standalone roots record exact extraction in the ordinary simplifier" {
     let log = square.steps.finish()?
     assert log.len() == 1u64 && log[0u64].rule == .ExtractRadical
     assert log[0u64].before_text == "sqrt(72)" && log[0u64].after_text == "6 * sqrt(2)"
+}
+
+test "closed root arguments simplify while symbolic domains and opaque calls stay intact" {
+    assert show(simplify(parse_one("sqrt(18+54)"))?.expression)?.text == "6 * sqrt(2)"
+    assert show(simplify(parse_one("sqrt(x)"))?.expression)?.text == "sqrt(x)"
+    let conditional = simplify(parse_one("sqrt(x^0)"))?
+    assert show(conditional.expression)?.text == "1"
+    assert conditional.required_nonzero.len() == 1u64
+    assert show(conditional.required_nonzero[0u64])?.text == "x"
+    assert show(simplify(parse_one("ln(1+1)"))?.expression)?.text == "ln(1 + 1)"
 }
