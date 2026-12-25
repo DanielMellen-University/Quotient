@@ -6,6 +6,7 @@ pub enum SimplifyError {
     Explanation(quotient_engine.steps.StepError),
     RewriteLimit,
     DivisionByZero,
+    UnsupportedExpression,
 }
 
 pub struct Simplified {
@@ -212,6 +213,19 @@ priv fn rewrite_once(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { 
 /// One rewrite at a time keeps the displayed explanation in expression order.
 pub const MAX_REWRITES: u64 = 96u64
 
+priv fn scalar(tree: quotient_engine.ast.Expr) -> bool {
+    match tree {
+        .Num(_) | .Var(_) | .Const(.Pi) | .Const(.E) => true,
+        .Add(items) | .Mul(items) | .Call(_, items) => {
+            for item in items { if !scalar(item) { return false } }
+            true
+        },
+        .Div(a, b) | .Pow(a, b) => scalar(std.Box.view(a)) && scalar(std.Box.view(b)),
+        .Neg(x) => scalar(std.Box.view(x)),
+        _ => false,
+    }
+}
+
 priv fn checked(tree: quotient_engine.ast.Expr) fails { SimplifyError } {
     try { quotient_engine.ast.validate(tree)? } catch { error => fail .Shape(error) }
 }
@@ -222,6 +236,7 @@ priv fn show(tree: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot f
 
 pub fn simplify(tree: quotient_engine.ast.Expr) -> Simplified fails { SimplifyError } {
     checked(tree)?
+    if !scalar(tree) { fail .UnsupportedExpression }
     let current = tree.clone()
     let steps = quotient_engine.steps.StepLog.new()
     for count in 0u64..MAX_REWRITES + 1u64 {
@@ -350,5 +365,16 @@ test "nested scalar products expose exact factors without distributing" {
             factors.len() == 3u64 && is_integer(factors[1u64], 6) &&
                 factors[0u64] is .Var(_) && factors[2u64] is .Var(_)
         } else { false }
+    } catch { _ => false }
+}
+
+test "symbolic scalars are accepted but matrix and relation algebra is fenced" {
+    assert try { let _ = simplify(parse_one("x=1"))?; false } catch { error => error is .UnsupportedExpression }
+    let matrix: quotient_engine.ast.Expr = .Matrix([[integer(1), integer(2)]])
+    let mixed: quotient_engine.ast.Expr = .Mul([matrix, integer(1)])
+    assert try { let _ = simplify(mixed)?; false } catch { error => error is .UnsupportedExpression }
+    assert try {
+        let r = simplify(parse_one("sin(x)+0"))?
+        r.expression is .Call(_, _)
     } catch { _ => false }
 }
