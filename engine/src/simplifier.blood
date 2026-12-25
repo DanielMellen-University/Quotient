@@ -129,6 +129,7 @@ priv fn cancel_monomials(left: quotient_engine.ast.Expr, right: quotient_engine.
     }
     if !cancelled { return .None }
     let coefficient = try { a.coefficient.div(b.coefficient)? } catch { error => fail .Arithmetic(error) }
+    check_exact_number(coefficient)?
     let top = from_monomial(coefficient, numerator)
     let result = if denominator.is_empty() {
         move top
@@ -143,6 +144,7 @@ priv fn divide(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) 
         if denominator.is_zero() { fail .DivisionByZero }
         if left is .Num(numerator) {
             let exact = try { numerator.div(denominator)? } catch { error => fail .Arithmetic(error) }
+            check_exact_number(exact)?
             return changed(.Num(move exact), .ReduceFraction)
         }
         if is_integer(right, 1) { return changed(left.clone(), .Simplify) }
@@ -169,6 +171,7 @@ priv fn fold_exact_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> 
     for term in terms {
         if term is .Num(n) {
             value = try { value.add(n)? } catch { error => fail .Arithmetic(error) }
+            check_exact_number(value)?
             seen += 1u64
         } else {
             remaining.push(term.clone())
@@ -225,6 +228,7 @@ priv fn fold_exact_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rew
     for factor in factors {
         if factor is .Num(n) {
             value = try { value.mul(n)? } catch { error => fail .Arithmetic(error) }
+            check_exact_number(value)?
             seen += 1u64
         } else {
             remaining.push(factor.clone())
@@ -256,6 +260,7 @@ priv fn power(base: quotient_engine.ast.Expr, exponent: quotient_engine.ast.Expr
         if base is .Num(value) {
             if n >= -64i64 && n <= 64i64 {
                 let exact = try { value.pow_i64(n)? } catch { error => fail .Arithmetic(error) }
+                check_exact_number(exact)?
                 return changed(.Num(move exact), .Evaluate)
             }
         }
@@ -332,6 +337,7 @@ priv fn gather_monomial(tree: quotient_engine.ast.Expr, mut value: Monomial) -> 
     match tree {
         .Num(number) => {
             value.coefficient = try { value.coefficient.mul(number)? } catch { error => fail .Arithmetic(error) }
+            check_exact_number(value.coefficient)?
             true
         },
         .Neg(child) => {
@@ -393,6 +399,7 @@ priv fn combine_terms(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> f
                     if keys[j] is .Some(b) {
                         if same_variables(a.ordered, b.ordered) {
                             let c = try { a.coefficient.add(b.coefficient)? } catch { error => fail .Arithmetic(error) }
+                            check_exact_number(c)?
                             let combined: Vec<quotient_engine.ast.Expr> = []
                             for k in 0u64..terms.len() {
                                 if k == i {
@@ -524,13 +531,15 @@ priv fn scalar(tree: quotient_engine.ast.Expr) -> bool {
 pub const MAX_OPERANDS: u64 = 128u64
 pub const MAX_EXACT_BITS: u64 = 4096u64
 
+priv fn check_exact_number(number: quotient_engine.rational.Rational) fails { SimplifyError } {
+    if number.numerator().bit_len() > MAX_EXACT_BITS || number.denominator().bit_len() > MAX_EXACT_BITS {
+        fail .Arithmetic(.SizeLimit)
+    }
+}
+
 priv fn check_work(tree: quotient_engine.ast.Expr) fails { SimplifyError } {
     match tree {
-        .Num(number) => {
-            if number.numerator().bit_len() > MAX_EXACT_BITS || number.denominator().bit_len() > MAX_EXACT_BITS {
-                fail .Arithmetic(.SizeLimit)
-            }
-        },
+        .Num(number) => check_exact_number(number)?,
         .Add(items) | .Mul(items) | .Call(_, items) => {
             if items.len() > MAX_OPERANDS { fail .OperandLimit }
             for item in items { check_work(item)? }
@@ -853,4 +862,15 @@ test "rewrite fuel fails closed and a finished expression is idempotent" {
         let same = quotient_engine.ast.expr_eq(first.expression, second.expression)?
         same && second.steps.step_count() == 0u64
     } catch { _ => false }
+}
+
+test "coefficient growth is bounded before a later cancellation could hide it" {
+    let raw = std.bigint.BigInt.one().shl(4095u64)
+    let r = quotient_engine.rational.Rational.new(raw, std.bigint.BigInt.one())?
+    let input: quotient_engine.ast.Expr = .Add([
+        .Num(r.clone()), .Num(r.clone()), .Num(r.neg()), .Num(r.neg()),
+    ])
+    assert try { let _ = simplify(input)?; false } catch {
+        error => if error is .Arithmetic(reason) { reason == .SizeLimit } else { false },
+    }
 }
