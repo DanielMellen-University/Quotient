@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { readGoldens, runGoldens } from "./golden.mjs";
+import { nativeCorpusTests } from "./native-corpus.mjs";
+import { CASE_COUNT, CORPUS_SEED, parserCorpus } from "./parser-corpus.mjs";
 
 function directory(t) {
   const path = mkdtempSync(join(tmpdir(), "quotient-golden-"));
@@ -11,7 +13,8 @@ function directory(t) {
   return path;
 }
 
-const sample = { input: "x", op: "parse", expected: { v: 1, ok: true } };
+const sample = { input: "x", op: "parse",
+  expected: { v: 1, ok: true, result: { text: "x" }, steps: [], error: null } };
 
 test("goldens require at least one nonempty JSON fixture", (t) => {
   const path = directory(t);
@@ -30,13 +33,11 @@ test("goldens preserve stable file order and attach a full mismatch diff", (t) =
   assert.deepEqual(cases.map(({ label }) => label), ["a.json#1", "z.json#1"]);
   assert.equal(runGoldens((request) => {
     assert.deepEqual(request, { v: 1, op: "parse", input: "x" });
-    return { ok: true, v: 1 };
+    return { ...sample.expected };
   }, cases), 2);
-  assert.throws(() => runGoldens(() => ({ v: 1, ok: false }), cases),
+  assert.throws(() => runGoldens(() => ({ ...sample.expected, ok: false }), cases),
     /a.json#1 parse "x":[\s\S]*\+.*false[\s\S]*-.*true/);
 });
-
-import { CASE_COUNT, CORPUS_SEED, parserCorpus } from "./parser-corpus.mjs";
 
 test("parser corpus is repeatable, distinct, and sensitive to the selected seed", () => {
   const cases = parserCorpus();
@@ -73,8 +74,6 @@ test("bounded corpus has ten balanced families and valid expected ranges", () =>
   for (const count of counts.values()) assert.equal(count, 500);
 });
 
-import { nativeCorpusTests } from "./native-corpus.mjs";
-
 test("native corpus source has exactly ten suites with forty verified blocks", () => {
   const source = nativeCorpusTests();
   assert.equal(source, nativeCorpusTests());
@@ -92,4 +91,16 @@ test("native corpus source has exactly ten suites with forty verified blocks", (
     expected.delete(input);
   }
   assert.equal(expected.size, 0);
+});
+
+test("malformed UTF-8 and incomplete golden envelopes are rejected before execution", (t) => {
+  const path = directory(t);
+  const fixture = join(path, "invalid.json");
+  writeFileSync(fixture, Uint8Array.of(0x5b, 0xff, 0x5d));
+  assert.throws(() => readGoldens(path), /invalid\.json: cannot read fixture JSON/);
+  writeFileSync(fixture, JSON.stringify([{ ...sample, expected: { v: 1, ok: true } }]));
+  assert.throws(() => readGoldens(path), /invalid\.json#1: expected must contain the complete v1 envelope/);
+  writeFileSync(fixture, JSON.stringify([{ ...sample,
+    expected: { ...sample.expected, ok: false } }]));
+  assert.throws(() => readGoldens(path), /invalid\.json#1: a rejected fixture needs null result/);
 });

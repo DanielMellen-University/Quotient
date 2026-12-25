@@ -7,6 +7,24 @@ function plainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+function validateExpected(expected, label) {
+  assert.ok(plainObject(expected), `${label}: expected must be an envelope object`);
+  assert.deepEqual(Object.keys(expected).sort(), ["error", "ok", "result", "steps", "v"],
+    `${label}: expected must contain the complete v1 envelope`);
+  assert.equal(expected.v, 1, `${label}: expected envelope must use v1`);
+  assert.equal(typeof expected.ok, "boolean", `${label}: expected.ok must be boolean`);
+  assert.ok(Array.isArray(expected.steps), `${label}: expected.steps must be an array`);
+  if (expected.ok) {
+    assert.ok(plainObject(expected.result) && expected.error === null,
+      `${label}: a successful fixture needs a result object and null error`);
+  } else {
+    assert.ok(expected.result === null && plainObject(expected.error),
+      `${label}: a rejected fixture needs null result and an error object`);
+  }
+}
+
 export function readGoldens(directory) {
   const files = readdirSync(directory, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
@@ -15,7 +33,7 @@ export function readGoldens(directory) {
   return files.flatMap((file) => {
     let cases;
     try {
-      cases = JSON.parse(readFileSync(join(directory, file), "utf-8"));
+      cases = JSON.parse(utf8.decode(readFileSync(join(directory, file))));
     } catch (error) {
       throw new Error(`${file}: cannot read fixture JSON: ${error.message}`, { cause: error });
     }
@@ -28,7 +46,7 @@ export function readGoldens(directory) {
       assert.equal(typeof test.input, "string", `${label}: input must be a string`);
       assert.ok(typeof test.op === "string" && test.op.length > 0,
         `${label}: op must be a nonempty string`);
-      assert.ok(plainObject(test.expected), `${label}: expected must be an envelope object`);
+      validateExpected(test.expected, label);
       return { label, ...test };
     });
   });
