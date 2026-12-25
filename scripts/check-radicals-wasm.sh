@@ -65,6 +65,7 @@ pub fn fixture() -> u32 {
         error => if error is .Rewrite(reason) { reason is .DivisionByZero } else { false },
     }
     if !zero_product { return 11 }
+    if !matches("1/(sqrt(2)+sqrt(3))", "sqrt(3) + -sqrt(2)") { return 12 }
     0
 }
 BLOOD
@@ -78,5 +79,5 @@ const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const code = new WebAssembly.Instance(module).exports.quotient_radicals_fixture();
 assert.equal(code, 0, `Typed radicals WASM fixture failed (expected 0, got ${code})`);
-console.log('Radicals WASM fixture: 11/11 exact results and real-domain boundary cases; zero host imports');
+console.log('Radicals WASM fixture: 12/12 exact results and real-domain boundary cases; zero host imports');
 NODE

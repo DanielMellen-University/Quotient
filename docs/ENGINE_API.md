@@ -295,6 +295,8 @@ out-of-budget exact roots fail explicitly. Negative odd roots remain
 real. Unknown signs, unsupported degrees with symbolic values,
 unsupported fractional radicands, and products outside the bounded
 radicand range are not replaced with decimals. Rationalization applies to
-a single known square root or a two-term sum with one rational term and
-one known square-root term. Symbolic radicands remain unchanged.
+a single known square root, a two-term sum with one rational term and
+one known square-root term, or a sum of two distinct known square-root
+terms. For example, `1/(sqrt(2) + sqrt(3))` becomes `sqrt(3) - sqrt(2)`.
+Symbolic radicands remain unchanged.
 The production JSON operations and WASM exports are unchanged.
