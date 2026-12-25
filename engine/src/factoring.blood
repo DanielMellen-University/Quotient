@@ -358,3 +358,46 @@ test "pattern selection names only the identities that actually apply" {
     let .Some(distinct) = quadratic_roots(ordinary)? else { assert false; return }
     assert pattern(ordinary, distinct)? == .Quadratic
 }
+
+pub struct Factored {
+    pub expression: quotient_engine.ast.Expr,
+    pub steps: quotient_engine.steps.StepLog,
+    /// Notes are not fictitious before/after transformations.
+    pub note: Option<str>,
+}
+
+priv fn trace(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { FactorError } {
+    try {
+        let left = quotient_engine.steps.snapshot_expr(before)?
+        let right = quotient_engine.steps.snapshot_expr(after)?
+        let _ = log.push(rule, left, right)?
+    } catch { _ => fail .Trace }
+}
+
+priv fn worth_extracting(parts: Content) -> bool {
+    (parts.coefficient != n(1) || parts.power != 0u64) &&
+        (parts.rest.degree() ?? 0u64) != 0u64
+}
+
+pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored fails { FactorError } {
+    let poly = total_polynomial(expression, variable)?
+    let parts = split_content(poly)?
+    let log = quotient_engine.steps.StepLog.new()
+    let result = if worth_extracting(parts) {
+        let extracted = with_content(parts, descending(parts.rest, variable), variable)
+        trace(mut log, .FactorGcf, expression, extracted)?
+        move extracted
+    } else {
+        expression.clone()
+    }
+    Factored { expression: move result, steps: move log, note: .None }
+}
+
+test "public factoring extracts numeric and variable content with a genuine step" {
+    let .Ok(parsed) = quotient_engine.parser.parse("6x^3+9x^2") else { assert false; return }
+    let result = factor(parsed.statements[0u64].expression, "x")?
+    assert quotient_engine.ast.to_text(result.expression)? == "3 * x^2 * (2 * x + 3)"
+    let steps = result.steps.finish()?
+    assert steps.len() == 1u64 && steps[0u64].rule == .FactorGcf
+    assert steps[0u64].after_text == "3 * x^2 * (2 * x + 3)"
+}
