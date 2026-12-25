@@ -766,6 +766,8 @@ test "pattern selection names only the identities that actually apply" {
 pub struct Factored {
     pub expression: quotient_engine.ast.Expr,
     pub steps: quotient_engine.steps.StepLog,
+    /// Ordered evidence only for substitutions actually tried by the root search.
+    pub root_trials: Vec<RootTrial>,
     /// Notes are not fictitious before/after transformations.
     pub note: Option<str>,
 }
@@ -799,19 +801,19 @@ pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored f
         let factored = with_content(parts, cube_product(pair, variable)?, variable)
         verify_recomposition(poly, factored, variable)?
         trace(mut log, .FactorCubes, result, factored)?
-        return Factored { expression: move factored, steps: move log, note: .None }
+        return Factored { expression: move factored, steps: move log, root_trials: [], note: .None }
     }
     if grouped_product(parts.rest, variable)? is .Some(grouped) {
         let factored = with_content(parts, grouped, variable)
         verify_recomposition(poly, factored, variable)?
         trace(mut log, .FactorGrouping, result, factored)?
-        return Factored { expression: move factored, steps: move log, note: .None }
+        return Factored { expression: move factored, steps: move log, root_trials: [], note: .None }
     }
     if parts.rest.degree() != .Some(2u64) {
-        return Factored { expression: move result, steps: move log, note: .None }
+        return Factored { expression: move result, steps: move log, root_trials: [], note: .None }
     }
     let .Some(roots) = quadratic_roots(parts.rest)? else {
-        return Factored { expression: move result, steps: move log,
+        return Factored { expression: move result, steps: move log, root_trials: [],
             note: .Some("The quadratic cannot be factored into linear factors with rational coefficients.") }
     }
     let rule: quotient_engine.steps.Rule = match pattern(parts.rest, roots)? {
@@ -822,7 +824,7 @@ pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored f
     let factored = with_content(parts, assemble_quadratic(parts.rest, roots, variable)?, variable)
     verify_recomposition(poly, factored, variable)?
     trace(mut log, rule, result, factored)?
-    Factored { expression: move factored, steps: move log, note: .None }
+    Factored { expression: move factored, steps: move log, root_trials: [], note: .None }
 }
 
 test "public factoring extracts numeric and variable content with a genuine step" {
@@ -933,4 +935,12 @@ test "factoring by grouping records the named four-term polynomial with exact re
     assert steps.len() == 1u64 && steps[0u64].rule == .FactorGrouping
     assert steps[0u64].after_text == quotient_engine.ast.to_text(result.expression)?
     verify_recomposition(total_polynomial(original, "x")?, result.expression, "x")?
+}
+
+test "pattern transformations do not report substitutions they never tested" {
+    for source in ["x^3-8", "x^3+2x^2+3x+6", "2x^2+5x-3", "x^2+1"] {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let result = factor(parsed.statements[0u64].expression, "x")?
+        assert result.root_trials.is_empty()
+    }
 }
