@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 0 ]]; then
+  echo 'usage: bash engine/tests/check-native-corpus.sh' >&2
+  exit 2
+fi
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/quotient-native-corpus.XXXXXX")
+trap 'rm -rf -- "$fixture"' EXIT
+
+# Compile a fixture from the exact checked-out engine, not a second parser
+# or a WASM copy. No fixture code, files or permissions enter the shipped ABI.
+mkdir -p -- "$fixture/engine/tests" "$fixture/ui"
+cp -- "$root/workspace.blood" "$fixture/"
+cp -- "$root/engine/"*.blood "$root/engine/blood_alloc_shim.c" "$fixture/engine/"
+cp -R -- "$root/engine/src" "$fixture/engine/src"
+cp -- "$root/ui/lib.blood" "$root/ui/package.blood" "$fixture/ui/"
+node "$root/engine/tests/write-native-corpus.mjs" "$fixture/engine/tests/generated_corpus.blood"
+
+cd -- "$fixture/engine"
+export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off BLOOD_NO_VERDICT_CACHE=1
+printf '%s\n' '+ blood test --engine native --show-output tests/generated_corpus.blood'
+blood test --engine native --show-output tests/generated_corpus.blood | tee "$fixture/result.log"
+# A zero-test, skipped, refused or filtered run cannot satisfy this gate.
+grep -Eq '^ok listed=0 picked=10 executed=10 passed=10 failed=0 skipped=0 refused=0[[:space:]]*$' "$fixture/result.log"
+printf '%s\n' 'Quotient native parser corpus: 5000 passed (10 families; direct typed engine::api)'
