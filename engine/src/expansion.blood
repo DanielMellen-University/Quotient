@@ -131,6 +131,20 @@ pub struct Expanded {
 
 pub const MAX_DISTRIBUTIONS: u64 = 32u64
 
+priv fn charge_summands(tree: quotient_engine.ast.Expr, mut slots: u64) fails { ExpandError } {
+    if tree is .Add(items) {
+        for item in items { charge_summands(item, mut slots)? }
+    } else {
+        if slots == 0u64 { fail .WorkLimit }
+        slots -= 1u64
+    }
+}
+
+priv fn check_sum_budget(tree: quotient_engine.ast.Expr) fails { ExpandError } {
+    let slots = MAX_TERMS
+    charge_summands(tree, mut slots)?
+}
+
 priv fn distribute_items(items: Vec<quotient_engine.ast.Expr>, multiply: bool) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
     if items.len() > (if multiply { MAX_FACTORS } else { MAX_TERMS }) { fail .WorkLimit }
     for i in 0u64..items.len() {
@@ -174,6 +188,7 @@ priv fn distribute_nested(tree: quotient_engine.ast.Expr) -> Option<quotient_eng
 /// Expand a product into summands and record whole-expression transitions.
 pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
     checked(tree)?
+    check_sum_budget(tree)?
     let steps = quotient_engine.steps.StepLog.new()
     let current = tree.clone()
     for count in 0u64..MAX_DISTRIBUTIONS + 1u64 {
@@ -182,6 +197,7 @@ pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } 
         }
         if count == MAX_DISTRIBUTIONS { fail .RewriteLimit }
         checked(next)?
+        check_sum_budget(next)?
         record(mut steps, .Distribute, current, next)?
         current = move next
     }
@@ -246,4 +262,11 @@ test "repeated factors are charged before allocating an oversized cross product"
     for _ in 0u64..MAX_TERMS { terms.push(.Var("y")) }
     let expression = product([.Mul(move factors), .Add(move terms)])
     assert try { let _ = distribute_once(expression)?; false } catch { e => e is .WorkLimit }
+}
+
+test "nesting sums cannot evade the top-level term budget" {
+    let side: Vec<quotient_engine.ast.Expr> = []
+    for _ in 0u64..13u64 { side.push(.Var("x")) }
+    let expression: quotient_engine.ast.Expr = .Add([.Add(side.clone()), .Add(move side)])
+    assert try { let _ = expand(expression)?; false } catch { e => e is .WorkLimit }
 }
