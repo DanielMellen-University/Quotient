@@ -119,6 +119,26 @@ try {
     return samples
   })()`)
 
+  // Editing behavior: type, arrow left, backspace, select all.
+  const editing = await evaluate(`(async () => {
+    const input = document.querySelector('#access input, #access-overlay input')
+    if (!input) return {}
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+    document.execCommand('insertText', false, '+1')
+    await new Promise(r => requestAnimationFrame(r))
+    const afterType = input.value
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    const caretAfterArrow = input.selectionStart
+    document.execCommand('delete', false)
+    await new Promise(r => requestAnimationFrame(r))
+    const afterBackspace = input.value
+    input.select()
+    const selection = [input.selectionStart, input.selectionEnd]
+    return { afterType, caretAfterArrow, afterBackspace, selection }
+  })()`)
+  await evaluate(`window.__longtasks = 0; new PerformanceObserver(list => { window.__longtasks += list.getEntries().length }).observe({ entryTypes: ['longtask'] })`)
+
   const shots = []
   shots.push(await shot('solve-1x.png'))
 
@@ -177,6 +197,8 @@ try {
     inputLatencyMs: { samples: inputLatency.length, p95: p95(inputLatency), max: Math.max(...inputLatency) },
     panFrameMs: { samples: panFrames.length, p95: p95(panFrames), max: Math.max(...panFrames) },
     zoomFrameMs: { samples: zoomFrames.length, p95: p95(zoomFrames), max: Math.max(...zoomFrames) },
+    editing,
+    longtasksDuringGraph: await evaluate(`window.__longtasks || 0`),
     screenshots: shots,
   }, null, 2))
 } finally {
