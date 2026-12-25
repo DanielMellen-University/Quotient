@@ -151,19 +151,26 @@ pub fn reduce_integer_root(tree: quotient_engine.ast.Expr) -> Option<quotient_en
     let degree = if name == "sqrt" && args.len() == 1u64 { 2u64 }
     else if name == "cbrt" && args.len() == 1u64 { 3u64 }
     else if name == "root" && args.len() == 2u64 {
-        let .Some(k) = integral(args[1u64]) else { return .None }
+        let .Some(k) = integral(args[1u64]) else {
+            if args[1u64] is .Num(_) { fail .DegreeLimit }
+            return .None
+        }
         if k < 2i64 || k > MAX_ROOT_DEGREE.to_i64() { fail .DegreeLimit }
         k.to_u64()
     } else { return .None }
     let .Some(n) = integral(args[0u64]) else {
         if args[0u64] is .Num(value) {
+            if value.is_negative() && degree % 2u64 == 0u64 { fail .NegativeEven }
             if value.denominator() == std.bigint.BigInt.one() { fail .RadicandLimit }
+        } else if degree % 2u64 == 0u64 {
+            if read_term(args[0u64])? is .Some(known) {
+                if known.coefficient.is_negative() { fail .NegativeEven }
+            }
         }
         return .None
     }
     let parts = extract(n, degree)?
-    if parts.outside == 1i64 && parts.inside != 1u64 && name != "root" { return .None }
-    if parts.outside == 1i64 && parts.inside != 1u64 && degree > 3u64 { return .None }
+    if parts.outside == 1i64 && parts.inside != 1u64 { return .None }
     .Some(build_parts(parts, degree))
 }
 
@@ -497,4 +504,19 @@ test "rationalization retains a symbolic numerator and leaves unknown roots alon
     let .Some(result) = rationalize(.Var("x"), build_root(2u64, 2u64))? else { assert false; return }
     assert quotient_engine.ast.to_text(result)? == "x * (sqrt(2) / 2)"
     assert rationalize(integer(1i64), .Call("sqrt", [.Var("x")]))?.is_none()
+}
+
+test "definite negative fractional or radical operands fail for real even roots" {
+    assert reduce_integer_root(.Call("root", [integer(2i64), integer(2i64)]))?.is_none()
+    let half = rational_div(quotient_engine.rational.Rational.from_i64(-1i64), quotient_engine.rational.Rational.from_i64(2i64))?
+    assert try { let _ = reduce_integer_root(.Call("sqrt", [.Num(half.clone())]))?; false } catch {
+        error => error == .NegativeEven,
+    }
+    let negative_root: quotient_engine.ast.Expr = .Neg(quotient_engine.ast.boxed(build_root(2u64, 3u64)))
+    assert try { let _ = reduce_integer_root(.Call("sqrt", [negative_root.clone()]))?; false } catch {
+        error => error == .NegativeEven,
+    }
+    assert try { let _ = reduce_integer_root(.Call("root", [integer(8i64), .Num(half.clone())]))?; false } catch {
+        error => error == .DegreeLimit,
+    }
 }
