@@ -226,3 +226,35 @@ test "opening a group preserves the parent and enforces its depth bound" {
     assert try { log.begin_group(.Simplify, x)?; false } catch { error => error == .GroupDepth }
     assert log.depth() == MAX_GROUP_DEPTH
 }
+
+/// Close the most recent group, keeping its children in their original order.
+pub fn StepLog.end_group(mut log: StepLog, after: Snapshot) -> bool fails { StepError } {
+    validate_snapshot(after)?
+    let frame = log.groups.pop() ?? fail .NoOpenGroup
+    let children = std.mem.take(mut log.current)
+    log.current = move frame.parent
+    let group = transition(frame.rule, frame.before, after)
+    group.substeps = move children
+    log.current.push(move group)
+    true
+}
+
+test "closing nested groups preserves depth, sibling order, and both endpoints" {
+    let log = StepLog.new()
+    let a = snapshot("a", "a")
+    let b = snapshot("b", "b")
+    let c = snapshot("c", "c")
+    assert try { log.begin_group(.Simplify, a)?; log.begin_group(.Factor, a)?; true } catch { _ => false }
+    assert try { log.push(.Distribute, a, b)? } catch { _ => false }
+    assert try { log.end_group(b)? } catch { _ => false }
+    assert try { log.push(.Evaluate, b, c)? } catch { _ => false }
+    assert try { log.end_group(c)? } catch { _ => false }
+    let items = log.items()
+    assert log.depth() == 0u64
+    assert items.len() == 1u64
+    assert items[0].after_text == "c"
+    assert items[0].substeps.len() == 2u64
+    assert items[0].substeps[0].substeps[0].after_text == "b"
+    assert items[0].substeps[1].rule == .Evaluate
+    assert try { let _ = log.end_group(c)?; false } catch { error => error == .NoOpenGroup }
+}
