@@ -150,3 +150,45 @@ test "factoring preflight retains domain by refusing unsafe quotients and zero p
     let p = total_polynomial(parsed.statements[0u64].expression, "x")?
     assert p == quotient_engine.polynomial.Poly.new([n(1), n(1).div(n(3))?])?
 }
+
+priv fn term(coefficient: quotient_engine.rational.Rational, power: u64, variable: str) -> quotient_engine.ast.Expr {
+    if power == 0u64 { return .Num(coefficient.clone()) }
+    let base: quotient_engine.ast.Expr = .Var(variable.clone())
+    let raised: quotient_engine.ast.Expr = if power == 1u64 { base.clone() }
+        else { .Pow(quotient_engine.ast.boxed(base.clone()), quotient_engine.ast.boxed(.Num(n(power.to_i64())))) }
+    let magnitude = coefficient.abs()
+    let value: quotient_engine.ast.Expr = if magnitude == n(1) { move raised } else { .Mul([.Num(move magnitude), move raised]) }
+    if coefficient.is_negative() { .Neg(quotient_engine.ast.boxed(move value)) } else { move value }
+}
+
+priv fn descending(poly: quotient_engine.polynomial.Poly, variable: str) -> quotient_engine.ast.Expr {
+    let .Some(degree) = poly.degree() else { return .Num(n(0)) }
+    let items: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..(degree + 1u64) {
+        let k = degree - i
+        let value = poly.coefficient(k)
+        if !value.is_zero() { items.push(term(value, k, variable)) }
+    }
+    if items.len() == 1u64 { items[0u64].clone() } else { .Add(move items) }
+}
+
+priv fn with_content(parts: Content, body: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr {
+    if parts.coefficient == n(1) && parts.power == 0u64 { return body.clone() }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    if parts.coefficient != n(1) { factors.push(.Num(parts.coefficient.clone())) }
+    if parts.power != 0u64 { factors.push(term(n(1), parts.power, variable)) }
+    if body is .Mul(children) {
+        for child in children { factors.push(child.clone()) }
+    } else {
+        factors.push(body.clone())
+    }
+    .Mul(move factors)
+}
+
+test "school-order AST emits a visible greatest common factor without changing coefficients" {
+    let p = quotient_engine.polynomial.Poly.new([n(0), n(0), n(9), n(6)])?
+    let parts = split_content(p)?
+    let factored = with_content(parts, descending(parts.rest, "x"), "x")
+    assert quotient_engine.ast.to_text(factored)? == "3 * x^2 * (2 * x + 3)"
+    assert total_polynomial(factored, "x")? == p
+}
