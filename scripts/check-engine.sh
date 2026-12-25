@@ -26,6 +26,21 @@ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood'
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood | tee "$out/test-properties.log"
 grep -Eq '^ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-properties.log"
+for suite in steps:16 step_api:3 step_wire_tests:4; do
+  file="src/${suite%:*}.blood"
+  minimum=${suite#*:}
+  log="$out/test-${suite%:*}.log"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  test "${#names[@]}" -ge "$minimum"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+  done
+  printf 'StepLog native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood'
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
@@ -38,6 +53,8 @@ printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"
 printf '%s\n' '+ node engine/tests/run-goldens.mjs QUOTIENT_ENGINE.WASM'
 node "$root/engine/tests/run-goldens.mjs" "$out/quotient_engine.wasm"
+printf '%s\n' '+ node engine/tests/check-step-log-wasm.mjs QUOTIENT_ENGINE.WASM'
+node "$root/engine/tests/check-step-log-wasm.mjs" "$out/quotient_engine.wasm"
 
 printf '%s\n' '+ node engine/tests/run-wasm-corpus.mjs QUOTIENT_ENGINE.WASM'
 node "$root/engine/tests/run-wasm-corpus.mjs" "$out/quotient_engine.wasm"
