@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
+import { openEngine } from "../engine/tests/wasm-client.mjs";
 
 const path = process.argv[2];
 if (!path || process.argv.length !== 3) {
@@ -23,52 +24,8 @@ assert.ok(
   `gzipped quotient_engine.wasm is ${gzipped} bytes, over the 120000 byte budget`,
 );
 
-const module = new WebAssembly.Module(bytes);
-assert.deepEqual(
-  WebAssembly.Module.imports(module),
-  [],
-  "engine must not import WASI or a host function",
-);
-const exported = new Set(WebAssembly.Module.exports(module).map((entry) => entry.name));
-for (const name of ["memory", "blood_alloc", "blood_free", "quotient_version", "quotient_call"]) {
-  assert.ok(exported.has(name), `missing WASM export ${name}`);
-}
-
-const engine = new WebAssembly.Instance(module, {}).exports;
-if (engine.__wasm_call_ctors) engine.__wasm_call_ctors();
-assert.equal(engine.quotient_version(), 1, "protocol version must be 1");
-
+const { call, callRaw, memoryBytes } = openEngine(bytes);
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
-
-function callRaw(requestBytes) {
-  const requestPtr = engine.blood_alloc(requestBytes.length, 1) >>> 0;
-  assert.notEqual(requestPtr, 0, "blood_alloc failed for the request buffer");
-  try {
-    new Uint8Array(engine.memory.buffer).set(requestBytes, requestPtr);
-    const packed = engine.quotient_call(requestPtr, requestBytes.length);
-    assert.equal(typeof packed, "bigint", "quotient_call must return a u64 BigInt");
-    const responsePtr = Number(packed >> 32n);
-    const responseLength = Number(packed & 0xffffffffn);
-    assert.notEqual(responsePtr, 0, "quotient_call could not allocate the response");
-    try {
-      // Rebuild the view after the call: allocation may have grown memory.
-      const response = new Uint8Array(engine.memory.buffer).slice(
-        responsePtr,
-        responsePtr + responseLength,
-      );
-      return JSON.parse(decoder.decode(response));
-    } finally {
-      engine.blood_free(responsePtr, responseLength);
-    }
-  } finally {
-    engine.blood_free(requestPtr, requestBytes.length);
-  }
-}
-
-function call(request) {
-  return callRaw(encoder.encode(JSON.stringify(request)));
-}
 
 const version = call({ v: 1, op: "version", input: "" });
 assert.equal(version.v, 1);
@@ -116,13 +73,13 @@ assert.equal(oversized.error.code, "REQUEST_TOO_LARGE");
 
 // Repeated alloc/call/free cycles must stay stable and leak-free enough
 // that memory does not grow without bound.
-const memoryBefore = engine.memory.buffer.byteLength;
+const memoryBefore = memoryBytes();
 for (let index = 0; index < 200; index += 1) {
   const response = call({ v: 1, op: "parse", input: `x^${index % 40} + ${index}` });
   assert.equal(response.ok, true, JSON.stringify(response));
 }
 assert.ok(
-  engine.memory.buffer.byteLength <= memoryBefore + 1_048_576,
+  memoryBytes() <= memoryBefore + 1_048_576,
   "repeated calls grew WASM memory by more than 1 MiB",
 );
 
