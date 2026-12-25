@@ -33,6 +33,8 @@ blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt 
 python3 "$root/scripts/check-native.py" "$out/libquotient.so"
 node "$root/scripts/check-wasm.mjs" "$out/quotient_engine.wasm"
 node "$root/scripts/check-engine-api-wasm.mjs" "$out/quotient_engine.wasm"
+printf '%s\n' '+ node scripts/check-batch-wasm.mjs QUOTIENT_ENGINE.WASM'
+node "$root/scripts/check-batch-wasm.mjs" "$out/quotient_engine.wasm"
 
 printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"

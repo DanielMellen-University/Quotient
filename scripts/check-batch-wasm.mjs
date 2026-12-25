@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const path = process.argv[2];
+if (!path || process.argv.length !== 3) {
+  throw new Error("usage: node scripts/check-batch-wasm.mjs QUOTIENT_ENGINE.WASM");
+}
+
+const module = new WebAssembly.Module(readFileSync(path));
+assert.deepEqual(WebAssembly.Module.imports(module), []);
+const engine = new WebAssembly.Instance(module, {}).exports;
+engine.__wasm_call_ctors?.();
+assert.equal(typeof engine.quotient_eval_batch, "function");
+for (const { name } of WebAssembly.Module.exports(module)) {
+  assert.ok(!name.startsWith("quotient_batch_"), "C memory shims must stay private");
+}
+
+const encoder = new TextEncoder();
+const view = () => new DataView(engine.memory.buffer);
+
+function withBatch(source, xs, action) {
+  const code = typeof source === "string" ? encoder.encode(source) : source;
+  const allocated = [];
+  const allocate = (length, alignment) => {
+    const ptr = engine.blood_alloc(length, alignment) >>> 0;
+    assert.ok(ptr, "WASM host allocation failed");
+    allocated.push([ptr, length]);
+    return ptr;
+  };
+  const bytes = xs.length * 8;
+  try {
+    const expr = allocate(code.length, 1);
+    const input = allocate(bytes, 8);
+    const out = allocate(bytes, 8);
+    new Uint8Array(engine.memory.buffer, expr, code.length).set(code);
+    for (let i = 0; i < xs.length; i++) {
+      view().setFloat64(input + 8 * i, xs[i], true);
+      view().setFloat64(out + 8 * i, 363.125, true);
+    }
+    return action({
+      expr, input, out, codeLength: code.length, count: xs.length,
+      run: () => engine.quotient_eval_batch(expr, code.length, input, xs.length, out),
+      read: index => view().getFloat64(out + 8 * index, true),
+    });
+  } finally {
+    for (const [ptr, length] of allocated.reverse()) engine.blood_free(ptr, length);
+  }
+}
+
+const N = 10_000;
+const samples = Float64Array.from({ length: N }, (_, i) => -4 + i * (8 / (N - 1)));
+withBatch("x^3 - 2x + 1", samples, ({ run, read }) => {
+  assert.equal(run(), 0, "valid flat batch returned an error");
+  for (let i = 0; i < samples.length; i++) {
+    const x = samples[i];
+    const expected = (x * x) * x - 2 * x + 1;
+    assert.ok(Math.abs(read(i) - expected) <= 1e-12, "cubic ordinate mismatch at index " + i);
+  }
+});
+console.log("Quotient flat f64 WASM batch: 10,000 cubic points within 1e-12, zero host imports");
