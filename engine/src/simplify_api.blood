@@ -43,3 +43,40 @@ test "typed simplification distinguishes parse statement and arithmetic failures
         error => if error is .Rewrite(reason) { reason is .DivisionByZero } else { false },
     }
 }
+
+test "sampled exact-algebra rewrites agree with original values on their stated domain" {
+    let expressions: Vec<str> = [
+        "2x+3+5x-1", "(2x^3*3x^2)/(6x)", "1/3+1/6", "(x^2)^3", "x^2*x^3",
+        "3*x*y-2*y*x", "(9*x^3*y^2)/(3*y*x^2)", "x^0+x^0", "(2/3)^(-2)",
+    ]
+    for source in expressions {
+        let .Ok(parsed) = parse(source) else { assert false; return }
+        let simplified = simplify_source(source)?
+        for x in [-3.0f64, -1.0, 0.0, 0.5, 1.0, 2.0, 3.0] {
+            for y in [-2.0f64, -0.5, 0.0, 1.0, 2.0] {
+                let values = Map.new<str, f64>()
+                values.insert("x", x)
+                values.insert("y", y)
+                let allowed = true
+                for condition in simplified.result.required_nonzero {
+                    let value = quotient_engine.numeric.evaluate(condition, values, .Rad)?
+                    allowed = allowed && value.is_finite() && value != 0.0
+                }
+                if allowed {
+                    let before = quotient_engine.numeric.evaluate(parsed.statements[0u64].expression, values, .Rad)?
+                    let after = quotient_engine.numeric.evaluate(simplified.result.expression, values, .Rad)?
+                    assert (before - after).abs() < 0.000000001
+                }
+            }
+        }
+    }
+}
+
+test "multivariate cancellation keeps disappearing factors and remaining denominator holes" {
+    assert try {
+        let r = simplify_source("(x^2*y)/(x*y^2*z)")?
+        quotient_engine.ast.to_text(r.result.expression)? == "x / (y * z)" &&
+            r.result.required_nonzero.len() == 1u64 &&
+            quotient_engine.ast.to_text(r.result.required_nonzero[0u64])? == "x"
+    } catch { _ => false }
+}
