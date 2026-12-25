@@ -95,13 +95,38 @@ priv fn fold_exact_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> 
     changed(sum(move remaining), .Evaluate)
 }
 
+priv fn fold_exact_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
+    let value = quotient_engine.rational.Rational.one()
+    let seen = 0u64
+    let remaining: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        if factor is .Num(n) {
+            value = try { value.mul(n)? } catch { error => fail .Arithmetic(error) }
+            seen += 1u64
+        } else {
+            remaining.push(factor.clone())
+        }
+    }
+    if seen < 2u64 { return .None }
+    let combined: Vec<quotient_engine.ast.Expr> = []
+    // Keep 0 times a nonconstant factor, whose domain may not be total.
+    if value != quotient_engine.rational.Rational.one() || remaining.is_empty() {
+        combined.push(.Num(move value))
+    }
+    for factor in remaining { combined.push(factor.clone()) }
+    changed(product(move combined), .Evaluate)
+}
+
 priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     match expr {
         .Add(terms) => {
             let identity = add_identity(terms)
             if identity.is_some() { move identity } else { fold_exact_sum(terms)? }
         },
-        .Mul(factors) => mul_identity(factors),
+        .Mul(factors) => {
+            let identity = mul_identity(factors)
+            if identity.is_some() { move identity } else { fold_exact_product(factors)? }
+        },
         .Neg(child) => negative(std.Box.view(child)),
         .Div(left, right) => divide(std.Box.view(left), std.Box.view(right))?,
         _ => .None,
@@ -267,5 +292,16 @@ test "fraction sums use exact denominators and keep a continuous explanation" {
         let data = r.steps.finish()?
         result.text == "1/2" && data.len() > 0u64 &&
             data[data.len()-1u64].after_text == result.text
+    } catch { _ => false }
+}
+
+test "exact products multiply rational factors but retain an opaque pole" {
+    assert try {
+        let output = simplify(parse_one("(2/3)*(9/4)"))?
+        show(output.expression)?.text == "3/2"
+    } catch { _ => false }
+    assert try {
+        let output = simplify(parse_one("0*(1/x)"))?
+        output.expression is .Mul(_)
     } catch { _ => false }
 }
