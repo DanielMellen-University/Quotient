@@ -5,6 +5,7 @@ pub enum ExpandError {
     Explanation(quotient_engine.steps.StepError),
     RewriteLimit,
     WorkLimit,
+    UnsupportedExpression,
 }
 
 pub const MAX_TERMS: u64 = 24u64
@@ -26,8 +27,42 @@ priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Ex
     .Add(move terms)
 }
 
+pub const MAX_WORK_NODES: u64 = 512u64
+
+priv fn measure(tree: quotient_engine.ast.Expr, mut remaining: u64) fails { ExpandError } {
+    if remaining == 0u64 { fail .WorkLimit }
+    remaining -= 1u64
+    match tree {
+        .Num(_) | .Var(_) | .Const(.Pi) | .Const(.E) => (),
+        .Add(items) | .Mul(items) | .Call(_, items) => {
+            for item in items { measure(item, mut remaining)? }
+        },
+        .Div(a, b) | .Pow(a, b) => {
+            measure(std.Box.view(a), mut remaining)?
+            measure(std.Box.view(b), mut remaining)?
+        },
+        .Neg(x) => measure(std.Box.view(x), mut remaining)?,
+        _ => fail .UnsupportedExpression,
+    }
+}
+
 priv fn checked(tree: quotient_engine.ast.Expr) fails { ExpandError } {
     try { quotient_engine.ast.validate(tree)? } catch { error => fail .Shape(error) }
+    let remaining = MAX_WORK_NODES
+    measure(tree, mut remaining)?
+}
+
+priv fn projected_product(factors: Vec<quotient_engine.ast.Expr>, index: u64, terms: Vec<quotient_engine.ast.Expr>) fails { ExpandError } {
+    // Charge every repeated factor before cloning any output rows.
+    let left = MAX_WORK_NODES - 1u64
+    for term in terms {
+        if left == 0u64 { fail .WorkLimit }
+        left -= 1u64
+        measure(term, mut left)?
+        for i in 0u64..factors.len() {
+            if i != index { measure(factors[i], mut left)? }
+        }
+    }
 }
 
 priv fn product_at(factors: Vec<quotient_engine.ast.Expr>, index: u64, term: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
@@ -48,6 +83,7 @@ pub fn distribute_once(tree: quotient_engine.ast.Expr) -> Option<quotient_engine
                 if factors[i] is .Add(terms) {
                     if terms.len() > MAX_TERMS { fail .WorkLimit }
                     if terms.is_empty() { return .Some(product_at(factors, i, integer(0))) }
+                    projected_product(factors, i, terms)?
                     let rows: Vec<quotient_engine.ast.Expr> = []
                     for term in terms { rows.push(product_at(factors, i, term)) }
                     let result = sum(move rows)
@@ -196,4 +232,18 @@ test "denominator products and function arguments are opaque to distribution" {
         assert quotient_engine.ast.expr_eq(original, result.expression)?
         assert result.steps.step_count() == 0u64
     }
+}
+
+test "distribution rejects nonscalar inputs instead of applying scalar laws" {
+    let .Ok(parsed) = quotient_engine.parser.parse("x=3") else { assert false; return }
+    assert try { let _ = expand(parsed.statements[0u64].expression)?; false } catch { e => e is .UnsupportedExpression }
+}
+
+test "repeated factors are charged before allocating an oversized cross product" {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    for _ in 0u64..MAX_FACTORS { factors.push(.Var("x")) }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    for _ in 0u64..MAX_TERMS { terms.push(.Var("y")) }
+    let expression = product([.Mul(move factors), .Add(move terms)])
+    assert try { let _ = distribute_once(expression)?; false } catch { e => e is .WorkLimit }
 }
