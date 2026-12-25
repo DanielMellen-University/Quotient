@@ -393,3 +393,40 @@ test "the wire fields escape display text and LaTeX while preserving Unicode" {
     assert encoded.contains("\"before_latex\":\"\\\\pi\"")
     assert encoded.contains("\"rule\":\"evaluate\"")
 }
+
+priv fn write_list(mut out: std.bytes.Bytes, entries: Vec<Step>) {
+    out.push_byte(91)
+    for at in 0u64..entries.len() {
+        if at != 0u64 { out.push_byte(44) }
+        let entry = entries[at]
+        write_fields(mut out, entry)
+        out.push_str(",\"substeps\":")
+        write_list(mut out, entry.substeps)
+        out.push_byte(125)
+    }
+    out.push_byte(93)
+}
+
+/// Serialize the completed log as the protocol's steps array.
+pub fn StepLog.to_json(log: StepLog) -> str fails { StepError } {
+    if !log.groups.is_empty() { fail .UnclosedGroup }
+    let out = std.bytes.Bytes.new()
+    write_list(mut out, log.current)
+    std.bytes.Bytes.into_str(move out) ?? fail .Format
+}
+
+test "nested serialization includes ordered substeps and explicit empty leaves" {
+    let log = StepLog.new()
+    let x = snapshot("x+0", "x+0")
+    let y = snapshot("x", "x")
+    assert try { log.to_json()? == "[]" } catch { _ => false }
+    assert try { log.begin_group(.Simplify, x)?; true } catch { _ => false }
+    assert try { let _ = log.to_json()?; false } catch { error => error == .UnclosedGroup }
+    assert try {
+        let _ = log.push(.CombineLikeTerms, x, y)?
+        let _ = log.end_group(y)?
+        let encoded = log.to_json()?
+        encoded.contains("\"substeps\":[{\"rule\":\"combine_like_terms\"") &&
+            encoded.contains("\"after_latex\":\"x\",\"substeps\":[]}]}]")
+    } catch { _ => false }
+}
