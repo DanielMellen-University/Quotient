@@ -330,6 +330,44 @@ test "quadratic factors restore the leading coefficient and render repeated fact
     assert total_polynomial(assemble_quadratic(scaled, symmetric, "x")?, "x")? == scaled
 }
 
+
+/// A bounded exact signed cube root for classroom-size coefficients.
+priv fn integer_cube(value: std.bigint.BigInt) -> Option<std.bigint.BigInt> fails { FactorError } {
+    let magnitude = if value.is_neg() { value.neg() } else { value.clone() }
+    let bits = magnitude.bit_len()
+    if bits > MAX_FACTOR_BITS { fail .CoefficientLimit }
+    let one = std.bigint.BigInt.one()
+    let low = std.bigint.BigInt.zero()
+    let high = one.shl((bits + 2u64) / 3u64)
+    while low.add(one) != high {
+        let middle = low.add(high).shr(1u64)
+        let square = middle.mul(middle)
+        match square.mul(middle).cmp(magnitude) {
+            .Equal => return .Some(if value.is_neg() { middle.neg() } else { move middle }),
+            .Less => low = move middle,
+            .Greater => high = move middle,
+        }
+    }
+    if low.mul(low).mul(low) != magnitude { return .None }
+    .Some(if value.is_neg() { low.neg() } else { move low })
+}
+
+priv fn rational_cube(value: quotient_engine.rational.Rational) -> Option<quotient_engine.rational.Rational> fails { FactorError } {
+    let .Some(top) = integer_cube(value.numerator())? else { return .None }
+    let .Some(bottom) = integer_cube(value.denominator())? else { return .None }
+    let root = try { quotient_engine.rational.Rational.new(top, bottom)? } catch { _ => fail .CoefficientLimit }
+    check_coefficient(root)?
+    .Some(move root)
+}
+
+test "exact signed rational cubes need exact numerator and denominator roots" {
+    assert rational_cube(n(27).div(n(64))?)? == .Some(n(3).div(n(4))?)
+    assert rational_cube(n(-8).div(n(125))?)? == .Some(n(-2).div(n(5))?)
+    assert rational_cube(n(0))? == .Some(n(0))
+    assert rational_cube(n(8).div(n(9))?)?.is_none()
+    assert rational_cube(n(-26))?.is_none()
+}
+
 @derive(Copy, Eq)
 priv enum Pattern { DifferenceOfSquares, SquareTrinomial, Quadratic }
 
