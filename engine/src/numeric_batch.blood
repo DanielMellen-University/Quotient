@@ -7,7 +7,7 @@ pub const MAX_BATCH_INSTRUCTIONS: u64 = 512u64
 pub enum BatchError { InvalidCount, NonfiniteInput, ProgramLimit, Evaluation(EvalError) }
 
 @derive(Copy)
-priv enum BatchOp { Abscissa, Literal(f64), Add, Mul, Neg }
+priv enum BatchOp { Abscissa, Literal(f64), Add, Mul, Neg, Div, Pow, Square, Cube }
 
 /// Constructible only by the bounded compiler. The stack depth never
 /// exceeds the instruction count, and every program leaves one ordinate.
@@ -61,6 +61,22 @@ priv fn batch_lower(expr: quotient_engine.ast.Expr, mut code: Vec<BatchOp>) fail
                 emit(mut code, .Mul)?
             }
         },
+        .Div(left, right) => {
+            batch_lower(std.Box.view(left), mut code)?
+            batch_lower(std.Box.view(right), mut code)?
+            emit(mut code, .Div)?
+        },
+        .Pow(left, right) => {
+            batch_lower(std.Box.view(left), mut code)?
+            let exponent = std.Box.view(right)
+            if exponent is .Num(number) {
+                let n = number.to_f64()
+                if n == 2.0 { emit(mut code, .Square)?; return }
+                if n == 3.0 { emit(mut code, .Cube)?; return }
+            }
+            batch_lower(exponent, mut code)?
+            emit(mut code, .Pow)?
+        },
         _ => fail .Evaluation(.UnsupportedExpression),
     }
 }
@@ -81,6 +97,22 @@ priv fn run_batch_point(program: BatchProgram, x: f64, mut stack: [f64; 512]) ->
             .Abscissa => { stack[top] = x; top += 1u64 },
             .Literal(value) => { stack[top] = value; top += 1u64 },
             .Neg => { stack[top - 1u64] = -stack[top - 1u64] },
+            .Square => {
+                let value = stack[top - 1u64]
+                stack[top - 1u64] = value * value
+            },
+            .Cube => {
+                let value = stack[top - 1u64]
+                stack[top - 1u64] = (value * value) * value
+            },
+            .Div => {
+                stack[top - 2u64] = stack[top - 2u64] / stack[top - 1u64]
+                top -= 1u64
+            },
+            .Pow => {
+                stack[top - 2u64] = stack[top - 2u64].pow(stack[top - 1u64])
+                top -= 1u64
+            },
             .Add => {
                 stack[top - 2u64] = stack[top - 2u64] + stack[top - 1u64]
                 top -= 1u64
