@@ -7,6 +7,7 @@ pub enum SimplifyError {
     RewriteLimit,
     DivisionByZero,
     UnsupportedExpression,
+    UndefinedPower,
 }
 
 pub struct Simplified {
@@ -142,6 +143,23 @@ priv fn fold_exact_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rew
     changed(product(move combined), .Evaluate)
 }
 
+priv fn exponent_of(expr: quotient_engine.ast.Expr) -> Option<i64> {
+    if expr is .Num(n) {
+        if n.denominator() == std.bigint.BigInt.one() {
+            return try { .Some(n.numerator().to_i64_checked()?) } catch { _ => .None }
+        }
+    }
+    .None
+}
+
+priv fn power(base: quotient_engine.ast.Expr, exponent: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    if exponent_of(exponent) is .Some(n) {
+        if n == 1i64 { return changed(base.clone(), .Simplify) }
+        if n <= 0i64 && is_integer(base, 0) { fail .UndefinedPower }
+    }
+    .None
+}
+
 priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     match expr {
         .Add(terms) => {
@@ -158,6 +176,7 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
         },
         .Neg(child) => negative(std.Box.view(child)),
         .Div(left, right) => divide(std.Box.view(left), std.Box.view(right))?,
+        .Pow(base, exponent) => power(std.Box.view(base), std.Box.view(exponent))?,
         _ => .None,
     }
 }
@@ -377,4 +396,13 @@ test "symbolic scalars are accepted but matrix and relation algebra is fenced" {
         let r = simplify(parse_one("sin(x)+0"))?
         r.expression is .Call(_, _)
     } catch { _ => false }
+}
+
+test "a first power is its base and zero to a nonpositive power is undefined" {
+    assert try {
+        let r = simplify(parse_one("(1/x)^1"))?
+        r.expression is .Div(_, _) && r.steps.step_count() == 1u64
+    } catch { _ => false }
+    assert try { let _ = simplify(parse_one("0^0"))?; false } catch { error => error is .UndefinedPower }
+    assert try { let _ = simplify(parse_one("0^(-2)"))?; false } catch { error => error is .UndefinedPower }
 }
