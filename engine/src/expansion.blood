@@ -2,6 +2,8 @@ namespace quotient_engine.expansion
 
 pub enum ExpandError {
     Shape(quotient_engine.ast.ExprError),
+    Explanation(quotient_engine.steps.StepError),
+    RewriteLimit,
     WorkLimit,
 }
 
@@ -74,4 +76,66 @@ test "one distribution preserves the other additive factor for a later pass" {
     let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*(c+d)") else { assert false; return }
     let .Some(expanded) = distribute_once(parsed.statements[0u64].expression)? else { assert false; return }
     assert quotient_engine.ast.to_text(expanded)? == "a * (c + d) + b * (c + d)"
+}
+
+priv fn show(tree: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { ExpandError } {
+    try { quotient_engine.steps.snapshot_expr(tree)? } catch { error => fail .Explanation(error) }
+}
+
+priv fn record(mut steps: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { ExpandError } {
+    let start = show(before)?
+    let end = show(after)?
+    let _ = try { steps.push(rule, start, end)? } catch { error => fail .Explanation(error) }
+}
+
+pub struct Expanded {
+    pub expression: quotient_engine.ast.Expr,
+    pub steps: quotient_engine.steps.StepLog,
+}
+
+pub const MAX_DISTRIBUTIONS: u64 = 32u64
+
+priv fn distribute_nested(tree: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
+    if tree is .Add(terms) {
+        if terms.len() > MAX_TERMS { fail .WorkLimit }
+        for i in 0u64..terms.len() {
+            if distribute_nested(terms[i])? is .Some(next) {
+                let result: Vec<quotient_engine.ast.Expr> = []
+                for j in 0u64..terms.len() {
+                    result.push(if i == j { next.clone() } else { terms[j].clone() })
+                }
+                return .Some(sum(move result))
+            }
+        }
+    }
+    distribute_once(tree)?
+}
+
+/// Expand a product into summands and record whole-expression transitions.
+pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
+    checked(tree)?
+    let steps = quotient_engine.steps.StepLog.new()
+    let current = tree.clone()
+    for count in 0u64..MAX_DISTRIBUTIONS + 1u64 {
+        let .Some(next) = distribute_nested(current)? else {
+            return Expanded { expression: move current, steps: move steps }
+        }
+        if count == MAX_DISTRIBUTIONS { fail .RewriteLimit }
+        checked(next)?
+        record(mut steps, .Distribute, current, next)?
+        current = move next
+    }
+    fail .RewriteLimit
+}
+
+test "two additive factors produce each cross product and a continuous trace" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*(c+d)") else { assert false; return }
+    let result = expand(parsed.statements[0u64].expression)?
+    let steps = result.steps.finish()?
+    assert steps.len() == 3u64
+    assert steps[0u64].before_text == "(a + b) * (c + d)"
+    assert steps[0u64].after_text == steps[1u64].before_text
+    assert steps[1u64].after_text == steps[2u64].before_text
+    assert steps[2u64].after_text == quotient_engine.ast.to_text(result.expression)?
+    assert steps[2u64].after_text == "a * c + a * d + b * c + b * d"
 }
