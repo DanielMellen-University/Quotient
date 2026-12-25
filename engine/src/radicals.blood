@@ -433,3 +433,48 @@ test "single-root rationalization retains signs and exact denominator scale" {
     let .Some(b) = read_term(bottom)? else { assert false; return }
     assert quotient_engine.ast.to_text(monomial_inverse(quotient_engine.rational.Rational.from_i64(2i64), b)?)? == "-(sqrt(2) / 3)"
 }
+
+priv struct QuadraticDenominator {
+    rational: quotient_engine.rational.Rational,
+    root: Term,
+}
+
+priv fn read_quadratic(tree: quotient_engine.ast.Expr) -> Option<QuadraticDenominator> fails { RadicalError } {
+    let .Add(items) = tree else { return .None }
+    if items.len() != 2u64 { return .None }
+    for i in 0u64..2u64 {
+        if items[i] is .Num(value) {
+            let .Some(root) = read_term(items[1u64 - i])? else { return .None }
+            if root.degree == 2u64 && !root.coefficient.is_zero() {
+                return .Some(QuadraticDenominator { rational: value.clone(), root: move root })
+            }
+        }
+    }
+    .None
+}
+
+priv fn conjugate_inverse(numerator: quotient_engine.rational.Rational, denominator: QuadraticDenominator) -> quotient_engine.ast.Expr fails { RadicalError } {
+    let a = denominator.rational
+    let b = denominator.root.coefficient
+    let d = quotient_engine.rational.Rational.from_i64(denominator.root.radicand.to_i64())
+    let norm = rational_add(rational_mul(a, a)?, rational_mul(rational_mul(b, b)?, d)?.neg())?
+    // Exact rational division refuses a zero norm, never substituting a float.
+    let constant = rational_div(rational_mul(numerator, a)?, norm)?
+    let coefficient = rational_div(rational_mul(numerator, b.neg())?, norm)?
+    let term = term_expression(Term { coefficient: move coefficient, radicand: denominator.root.radicand, degree: 2u64 })?
+    if constant.is_zero() { return move term }
+    if constant.is_negative() {
+        let subtract: quotient_engine.ast.Expr = .Neg(quotient_engine.ast.boxed(.Num(constant.abs())))
+        return sum([move term, move subtract])
+    }
+    sum([.Num(move constant), move term])
+}
+
+test "binomial conjugates remain exact for both signs and input orientations" {
+    let root = build_root(2u64, 2u64)
+    let .Some(a) = read_quadratic(sum([integer(1i64), root.clone()]))? else { assert false; return }
+    assert quotient_engine.ast.to_text(conjugate_inverse(quotient_engine.rational.Rational.one(), a)?)? == "sqrt(2) + -1"
+    let .Some(b) = read_quadratic(sum([.Neg(quotient_engine.ast.boxed(root.clone())), integer(1i64)]))? else { assert false; return }
+    assert quotient_engine.ast.to_text(conjugate_inverse(quotient_engine.rational.Rational.one(), b)?)? == "-sqrt(2) + -1"
+    assert read_quadratic(sum([integer(1i64), build_root(2u64, 3u64)]))?.is_none()
+}
