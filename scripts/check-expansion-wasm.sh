@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 0 ]]; then
+  echo 'usage: bash scripts/check-expansion-wasm.sh' >&2
+  exit 2
+fi
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/quotient-expansion-wasm.XXXXXX")
+trap 'rm -rf -- "$fixture"' EXIT
+
+# Test the typed API in a temporary module without exporting a production op.
+mkdir -p -- "$fixture/engine" "$fixture/ui"
+cp -- "$root/workspace.blood" "$fixture/"
+cp -- "$root/engine/lib.blood" "$root/engine/package.blood" "$root/engine/lexer.blood" \
+  "$root/engine/blood_alloc_shim.c" "$fixture/engine/"
+cp -R -- "$root/engine/src" "$fixture/engine/src"
+cp -- "$root/ui/lib.blood" "$root/ui/package.blood" "$fixture/ui/"
+cd -- "$fixture"
+export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+case "$(blood --version)" in
+  "blood 0.0.21" | "blood 0.0.21 "*) ;;
+  *) echo 'Expected Blood 0.0.21' >&2; exit 1 ;;
+esac
+python3 - <<'PY'
+from pathlib import Path
+p = Path("engine/package.blood")
+manifest = p.read_text()
+marker = '"quotient_engine_version_byte"'
+assert manifest.count(marker) == 1
+p.write_text(manifest.replace(marker, marker + ', "quotient_expansion_fixture"'))
+PY
+cat > engine/src/expansion_wasm_fixture.blood <<'BLOOD'
+namespace quotient_engine.expansion_wasm_fixture
+
+priv fn matches(source: str, text: str) -> bool {
+    try {
+        let actual = quotient_engine.api.expand_source(source)?
+        let result = actual.result
+        quotient_engine.ast.to_text(result.expression)? == text && result.steps.step_count() > 0u64
+    } catch { _ => false }
+}
+
+@export("quotient_expansion_fixture")
+pub fn fixture() -> u32 {
+    if !matches("(x+2)(x-3)", "x^2 + -x + -6") { return 1 }
+    if !matches("(2x-1)^3", "8 * x^3 + -(12 * x^2) + 6 * x + -1") { return 2 }
+    if !matches("3x(x^2-4x+5)", "3 * x^3 + -(12 * x^2) + 15 * x") { return 3 }
+    if !matches("a*(b+c)", "a * b + a * c") { return 4 }
+    let domain = try {
+        let actual = quotient_engine.api.expand_source("(x+y)^0{x<2}")?
+        actual.original_restrictions.len() == 1u64 &&
+            actual.result.required_nonzero.len() == 1u64 &&
+            quotient_engine.ast.to_text(actual.result.required_nonzero[0u64])? == "x + y"
+    } catch { _ => false }
+    if !domain { return 5 }
+    let zero = try { let _ = quotient_engine.api.expand_source("0^0")?; false } catch { e => e is .Rewrite(_) }
+    if !zero { return 6 }
+    let bound = try { let _ = quotient_engine.api.expand_source("(x+y)^13")?; false } catch {
+        e => if e is .Rewrite(reason) { reason is .ExponentLimit } else { false },
+    }
+    if !bound { return 7 }
+    let continuous = try {
+        let actual = quotient_engine.api.expand_source("(x+2)(x-3)")?
+        let entries = actual.result.steps.finish()?
+        let exact = entries.len() > 3u64
+        for i in 1u64..entries.len() { exact = exact && entries[i-1u64].after_text == entries[i].before_text }
+        exact && entries[entries.len() - 1u64].after_text == "x^2 + -x + -6"
+    } catch { _ => false }
+    if !continuous { return 8 }
+    if !matches("((x+y)^2)^2", "x^4 + 4 * x^3 * y + 6 * x^2 * y^2 + 4 * x * y^3 + y^4") { return 9 }
+    let normalized_domain = try {
+        let actual = quotient_engine.api.expand_source("(x+y)^((t/t)+2)")?
+        quotient_engine.ast.to_text(actual.result.expression)? == "x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3" &&
+            actual.result.required_nonzero.len() == 1u64 &&
+            quotient_engine.ast.to_text(actual.result.required_nonzero[0u64])? == "t"
+    } catch { _ => false }
+    if !normalized_domain { return 10 }
+    0
+}
+BLOOD
+cd engine
+blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt s -o "$fixture/expansion.wasm"
+node --input-type=module - "$fixture/expansion.wasm" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const module = new WebAssembly.Module(readFileSync(process.argv[2]));
+assert.deepEqual(WebAssembly.Module.imports(module), []);
+const code = new WebAssembly.Instance(module).exports.quotient_expansion_fixture();
+assert.equal(code, 0, `Typed expansion WASM fixture failed (expected 0, got ${code})`);
+console.log('Expansion WASM fixture: 10/10 exact distribution, normalized powers, domain, bound and trace checks; zero host imports');
+NODE

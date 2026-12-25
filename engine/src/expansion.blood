@@ -1,0 +1,663 @@
+namespace quotient_engine.expansion
+
+pub enum ExpandError {
+    Shape(quotient_engine.ast.ExprError),
+    Explanation(quotient_engine.steps.StepError),
+    Simplification(quotient_engine.simplifier.SimplifyError),
+    RewriteLimit,
+    ExponentLimit,
+    ConditionLimit,
+    WorkLimit,
+    UnsupportedExpression,
+    CoefficientLimit,
+    DegreeLimit,
+}
+
+pub const MAX_TERMS: u64 = 24u64
+pub const MAX_FACTORS: u64 = 24u64
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.is_empty() { return integer(1) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(0) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+pub const MAX_WORK_NODES: u64 = 512u64
+
+priv fn measure(tree: quotient_engine.ast.Expr, mut remaining: u64) fails { ExpandError } {
+    if remaining == 0u64 { fail .WorkLimit }
+    remaining -= 1u64
+    match tree {
+        .Num(number) => {
+            if number.numerator().bit_len() > quotient_engine.simplifier.MAX_EXACT_BITS ||
+                number.denominator().bit_len() > quotient_engine.simplifier.MAX_EXACT_BITS {
+                fail .CoefficientLimit
+            }
+        },
+        .Var(_) | .Const(.Pi) | .Const(.E) => (),
+        .Add(items) | .Mul(items) | .Call(_, items) => {
+            for item in items { measure(item, mut remaining)? }
+        },
+        .Div(a, b) | .Pow(a, b) => {
+            measure(std.Box.view(a), mut remaining)?
+            measure(std.Box.view(b), mut remaining)?
+        },
+        .Neg(x) => measure(std.Box.view(x), mut remaining)?,
+        _ => fail .UnsupportedExpression,
+    }
+}
+
+priv fn checked(tree: quotient_engine.ast.Expr) fails { ExpandError } {
+    try { quotient_engine.ast.validate(tree)? } catch { error => fail .Shape(error) }
+    let remaining = MAX_WORK_NODES
+    measure(tree, mut remaining)?
+}
+
+priv fn projected_product(factors: Vec<quotient_engine.ast.Expr>, index: u64, terms: Vec<quotient_engine.ast.Expr>) fails { ExpandError } {
+    // Charge every repeated factor before cloning any output rows.
+    let left = MAX_WORK_NODES - 1u64
+    for term in terms {
+        if left == 0u64 { fail .WorkLimit }
+        left -= 1u64
+        measure(term, mut left)?
+        for i in 0u64..factors.len() {
+            if i != index { measure(factors[i], mut left)? }
+        }
+    }
+}
+
+priv fn product_at(factors: Vec<quotient_engine.ast.Expr>, index: u64, term: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    let result: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..factors.len() {
+        result.push(if i == index { term.clone() } else { factors[i].clone() })
+    }
+    product(move result)
+}
+
+/// Distribute over the first additive factor, without reordering the others.
+pub fn distribute_once(tree: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
+    checked(tree)?
+    if tree is .Mul(factors) {
+        if factors.len() > MAX_FACTORS { fail .WorkLimit }
+        if factors.len() > 1u64 {
+            for i in 0u64..factors.len() {
+                if factors[i] is .Add(terms) {
+                    if terms.len() > MAX_TERMS { fail .WorkLimit }
+                    if terms.is_empty() { return .Some(product_at(factors, i, integer(0))) }
+                    projected_product(factors, i, terms)?
+                    let rows: Vec<quotient_engine.ast.Expr> = []
+                    for term in terms { rows.push(product_at(factors, i, term)) }
+                    let result = sum(move rows)
+                    checked(result)?
+                    return .Some(move result)
+                }
+            }
+        }
+    }
+    .None
+}
+
+test "a factor multiplies every summand in input order" {
+    let .Ok(parsed) = quotient_engine.parser.parse("a*(b+c)") else { assert false; return }
+    let .Some(expanded) = distribute_once(parsed.statements[0u64].expression)? else { assert false; return }
+    assert quotient_engine.ast.to_text(expanded)? == "a * b + a * c"
+}
+
+test "distribution expands a leading sum in a product without moving other factors" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*c") else { assert false; return }
+    let .Some(expanded) = distribute_once(parsed.statements[0u64].expression)? else { assert false; return }
+    assert quotient_engine.ast.to_text(expanded)? == "a * c + b * c"
+}
+
+test "one distribution preserves the other additive factor for a later pass" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*(c+d)") else { assert false; return }
+    let .Some(expanded) = distribute_once(parsed.statements[0u64].expression)? else { assert false; return }
+    assert quotient_engine.ast.to_text(expanded)? == "a * (c + d) + b * (c + d)"
+}
+
+priv fn show(tree: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { ExpandError } {
+    try { quotient_engine.steps.snapshot_expr(tree)? } catch { error => fail .Explanation(error) }
+}
+
+priv fn record(mut steps: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { ExpandError } {
+    let start = show(before)?
+    let end = show(after)?
+    let _ = try { steps.push(rule, start, end)? } catch { error => fail .Explanation(error) }
+}
+
+pub struct Expanded {
+    pub expression: quotient_engine.ast.Expr,
+    pub steps: quotient_engine.steps.StepLog,
+    /// Conditions introduced when exact simplification removes a domain hole.
+    pub required_nonzero: Vec<quotient_engine.ast.Expr>,
+}
+
+pub const MAX_DISTRIBUTIONS: u64 = 32u64
+pub const MAX_NORMALIZATION_PASSES: u64 = 4u64
+
+priv fn charge_summands(tree: quotient_engine.ast.Expr, mut slots: u64) fails { ExpandError } {
+    if tree is .Add(items) {
+        for item in items { charge_summands(item, mut slots)? }
+    } else {
+        if slots == 0u64 { fail .WorkLimit }
+        slots -= 1u64
+    }
+}
+
+priv fn check_sum_budget(tree: quotient_engine.ast.Expr) fails { ExpandError } {
+    let slots = MAX_TERMS
+    charge_summands(tree, mut slots)?
+}
+
+pub const MAX_EXPANDED_DEGREE: u64 = 64u64
+
+priv fn polynomial_degree(tree: quotient_engine.ast.Expr) -> Option<u64> fails { ExpandError } {
+    match tree {
+        .Num(_) | .Const(.Pi) | .Const(.E) => .Some(0u64),
+        .Var(_) => .Some(1u64),
+        .Neg(x) => polynomial_degree(std.Box.view(x))?,
+        .Add(items) => {
+            let degree = 0u64
+            let complete = true
+            for item in items {
+                if polynomial_degree(item)? is .Some(next) {
+                    if next > degree { degree = next }
+                } else { complete = false }
+            }
+            if complete { .Some(degree) } else { .None }
+        },
+        .Mul(items) => {
+            let degree = 0u64
+            let complete = true
+            for item in items {
+                if polynomial_degree(item)? is .Some(next) {
+                    if next > MAX_EXPANDED_DEGREE - degree { fail .DegreeLimit }
+                    degree += next
+                } else { complete = false }
+            }
+            if complete { .Some(degree) } else { .None }
+        },
+        .Div(numerator, _) => {
+            let _ = polynomial_degree(std.Box.view(numerator))?
+            .None
+        },
+        .Pow(base, exponent) => {
+            let .Some(inner) = polynomial_degree(std.Box.view(base))? else { return .None }
+            if std.Box.view(exponent) is .Num(n) {
+                if !n.is_negative() && n.denominator() == std.bigint.BigInt.one() {
+                    if inner == 0u64 { return .Some(0u64) }
+                    let count = try { n.numerator().to_i64_checked()? } catch { _ => fail .DegreeLimit }
+                    if count.to_u64() > MAX_EXPANDED_DEGREE / inner { fail .DegreeLimit }
+                    return .Some(inner * count.to_u64())
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn projected_terms(tree: quotient_engine.ast.Expr) -> u64 fails { ExpandError } {
+    match tree {
+        .Add(items) => {
+            let terms = 0u64
+            for item in items {
+                let count = projected_terms(item)?
+                if count > MAX_TERMS - terms { fail .WorkLimit }
+                terms += count
+            }
+            if terms == 0u64 { 1u64 } else { terms }
+        },
+        .Mul(items) => {
+            let terms = 1u64
+            for item in items {
+                let count = projected_terms(item)?
+                if count > MAX_TERMS / terms { fail .WorkLimit }
+                terms *= count
+            }
+            terms
+        },
+        .Neg(child) => projected_terms(std.Box.view(child))?,
+        .Div(top, _) => {
+            // The numerator still does work even though the fraction is one
+            // summand in any surrounding expression.
+            let _ = projected_terms(std.Box.view(top))?
+            1u64
+        },
+        _ => 1u64,
+    }
+}
+
+priv fn distribute_items(items: Vec<quotient_engine.ast.Expr>, multiply: bool) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
+    if items.len() > (if multiply { MAX_FACTORS } else { MAX_TERMS }) { fail .WorkLimit }
+    for i in 0u64..items.len() {
+        if distribute_nested(items[i])? is .Some(next) {
+            let result: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..items.len() {
+                result.push(if i == j { next.clone() } else { items[j].clone() })
+            }
+            return .Some(if multiply { product(move result) } else { sum(move result) })
+        }
+    }
+    .None
+}
+
+priv fn distribute_nested(tree: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
+    if tree is .Add(terms) { return distribute_items(terms, false)? }
+    if tree is .Div(top, bottom) {
+        // A numerator rewrite keeps the original denominator and its holes.
+        if distribute_nested(std.Box.view(top))? is .Some(next) {
+            return .Some(.Div(quotient_engine.ast.boxed(move next), bottom.clone()))
+        }
+    }
+    if tree is .Neg(boxed) {
+        let child = std.Box.view(boxed)
+        if child is .Add(terms) {
+            if terms.len() > MAX_TERMS { fail .WorkLimit }
+            return distribute_once(product([integer(-1), std.Box.get(boxed)]))?
+        }
+        if distribute_nested(child)? is .Some(next) {
+            return .Some(.Neg(quotient_engine.ast.boxed(move next)))
+        }
+    }
+    if tree is .Mul(factors) {
+        let direct = distribute_once(tree)?
+        if direct.is_some() { return move direct }
+        return distribute_items(factors, true)?
+    }
+    .None
+}
+
+/// Expand a product into summands and record whole-expression transitions.
+priv fn expand_phase(tree: quotient_engine.ast.Expr, mut remaining: u64) -> Expanded fails { ExpandError } {
+    checked(tree)?
+    check_sum_budget(tree)?
+    let _ = polynomial_degree(tree)?
+    let _ = projected_terms(tree)?
+    let steps = quotient_engine.steps.StepLog.new()
+    let current = tree.clone()
+    loop {
+        let transition: Option<PowerRewrite> = if distribute_nested(current)? is .Some(distributed) {
+            .Some(PowerRewrite { next: move distributed, rule: .Distribute })
+        } else { rewrite_power(current)? }
+        let .Some(found) = transition else {
+            return Expanded { expression: move current, steps: move steps, required_nonzero: [] }
+        }
+        if remaining == 0u64 { fail .RewriteLimit }
+        remaining -= 1u64
+        checked(found.next)?
+        check_sum_budget(found.next)?
+        record(mut steps, found.rule, current, found.next)?
+        current = found.next.clone()
+    }
+}
+
+priv fn expand_raw(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
+    let remaining = MAX_DISTRIBUTIONS
+    expand_phase(tree, mut remaining)?
+}
+
+test "two additive factors produce each cross product and a continuous trace" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*(c+d)") else { assert false; return }
+    let result = expand_raw(parsed.statements[0u64].expression)?
+    let steps = result.steps.finish()?
+    assert steps.len() == 3u64
+    assert steps[0u64].before_text == "(a + b) * (c + d)"
+    assert steps[0u64].after_text == steps[1u64].before_text
+    assert steps[1u64].after_text == steps[2u64].before_text
+    assert steps[2u64].after_text == quotient_engine.ast.to_text(result.expression)?
+    assert steps[2u64].after_text == "a * c + a * d + b * c + b * d"
+}
+
+test "left-associated factors can expose an inner distributive rewrite" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a+b)*c*d") else { assert false; return }
+    let result = expand_raw(parsed.statements[0u64].expression)?
+    assert result.steps.step_count() == 2u64
+    assert quotient_engine.ast.to_text(result.expression)? == "(a * c) * d + (b * c) * d"
+}
+
+test "subtraction of an additive group distributes its minus sign" {
+    let .Ok(parsed) = quotient_engine.parser.parse("x-(y+z)") else { assert false; return }
+    let result = expand_raw(parsed.statements[0u64].expression)?
+    assert result.steps.step_count() == 1u64
+    assert quotient_engine.ast.to_text(result.expression)? == "x + -1 * y + -1 * z"
+}
+
+test "polynomial work in a numerator preserves its denominator" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a*(b+c))/(a+d)") else { assert false; return }
+    let original = parsed.statements[0u64].expression
+    let result = expand_raw(original)?
+    let .Div(top, denominator) = result.expression else { assert false; return }
+    let .Div(_, original_denominator) = original else { assert false; return }
+    assert quotient_engine.ast.expr_eq(std.Box.view(denominator), std.Box.view(original_denominator))?
+    assert quotient_engine.ast.to_text(std.Box.view(top))? == "a * b + a * c"
+}
+
+test "denominator products and function arguments are opaque to distribution" {
+    for source in ["1/((a+b)*c)", "f(a*(b+c))"] {
+        let .Ok(parsed) = quotient_engine.parser.parse(source) else { assert false; return }
+        let original = parsed.statements[0u64].expression
+        let result = expand_raw(original)?
+        assert quotient_engine.ast.expr_eq(original, result.expression)?
+        assert result.steps.step_count() == 0u64
+    }
+}
+
+test "distribution rejects nonscalar inputs instead of applying scalar laws" {
+    let .Ok(parsed) = quotient_engine.parser.parse("x=3") else { assert false; return }
+    assert try { let _ = expand_raw(parsed.statements[0u64].expression)?; false } catch { e => e is .UnsupportedExpression }
+}
+
+test "repeated factors are charged before allocating an oversized cross product" {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    for _ in 0u64..MAX_FACTORS { factors.push(.Var("x")) }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    for _ in 0u64..MAX_TERMS { terms.push(.Var("y")) }
+    let expression = product([.Mul(move factors), .Add(move terms)])
+    assert try { let _ = distribute_once(expression)?; false } catch { e => e is .WorkLimit }
+}
+
+test "nesting sums cannot evade the top-level term budget" {
+    let side: Vec<quotient_engine.ast.Expr> = []
+    for _ in 0u64..13u64 { side.push(.Var("x")) }
+    let expression: quotient_engine.ast.Expr = .Add([.Add(side.clone()), .Add(move side)])
+    assert try { let _ = expand_raw(expression)?; false } catch { e => e is .WorkLimit }
+}
+
+pub const MAX_EXPONENT: i64 = 12i64
+
+priv fn power(base: quotient_engine.ast.Expr, degree: i64) -> quotient_engine.ast.Expr {
+    if degree == 1i64 { return base.clone() }
+    .Pow(quotient_engine.ast.boxed(base.clone()), quotient_engine.ast.boxed(integer(degree)))
+}
+
+priv fn binomial(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr, degree: i64) -> quotient_engine.ast.Expr fails { ExpandError } {
+    if degree < 2i64 || degree > MAX_EXPONENT { fail .ExponentLimit }
+    let rows: Vec<quotient_engine.ast.Expr> = []
+    let coefficient = 1i64
+    let offset = 0i64
+    let work = MAX_WORK_NODES - 1u64
+    while offset <= degree {
+        // Charge the product, scalar coefficient and both potential powers.
+        if work < 6u64 { fail .WorkLimit }
+        work -= 6u64
+        let factors: Vec<quotient_engine.ast.Expr> = []
+        if coefficient != 1i64 { factors.push(integer(coefficient)) }
+        if offset < degree {
+            measure(a, mut work)?
+            factors.push(power(a, degree - offset))
+        }
+        if offset > 0i64 {
+            measure(b, mut work)?
+            factors.push(power(b, offset))
+        }
+        rows.push(product(move factors))
+        // The cap (12) bounds both the coefficient and intermediate product.
+        if offset < degree { coefficient = coefficient * (degree - offset) / (offset + 1i64) }
+        offset += 1i64
+    }
+    let result = sum(move rows)
+    checked(result)?
+    move result
+}
+
+test "a cube has exact binomial coefficients and does not introduce zero powers" {
+    let expanded = binomial(.Var("x"), .Var("y"), 3i64)?
+    assert quotient_engine.ast.to_text(expanded)? == "x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3"
+}
+
+test "binomial coefficient work is capped before consuming a huge exponent" {
+    assert try { let _ = binomial(.Var("a"), .Var("b"), MAX_EXPONENT + 1i64)?; false } catch { e => e is .ExponentLimit }
+}
+
+priv struct PowerRewrite {
+    next: quotient_engine.ast.Expr,
+    rule: quotient_engine.steps.Rule,
+}
+
+priv fn applicable_exponent(exponent: quotient_engine.ast.Expr) -> Option<i64> fails { ExpandError } {
+    if exponent is .Num(n) {
+        if n.denominator() == std.bigint.BigInt.one() && !n.is_negative() {
+            let degree = try { n.numerator().to_i64_checked()? } catch { _ => fail .ExponentLimit }
+            if degree > MAX_EXPONENT { fail .ExponentLimit }
+            if degree >= 2i64 { return .Some(degree) }
+        }
+    }
+    .None
+}
+
+priv fn rewrite_power_items(items: Vec<quotient_engine.ast.Expr>, multiply: bool) -> Option<PowerRewrite> fails { ExpandError } {
+    for i in 0u64..items.len() {
+        if rewrite_power(items[i])? is .Some(found) {
+            let next: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..items.len() { next.push(if i == j { found.next.clone() } else { items[j].clone() }) }
+            return .Some(PowerRewrite {
+                next: if multiply { product(move next) } else { sum(move next) },
+                rule: found.rule,
+            })
+        }
+    }
+    .None
+}
+
+priv fn rewrite_power(tree: quotient_engine.ast.Expr) -> Option<PowerRewrite> fails { ExpandError } {
+    match tree {
+        .Add(terms) => rewrite_power_items(terms, false)?,
+        .Mul(factors) => rewrite_power_items(factors, true)?,
+        .Neg(child) => if rewrite_power(std.Box.view(child))? is .Some(found) {
+            .Some(PowerRewrite { next: .Neg(quotient_engine.ast.boxed(found.next.clone())), rule: found.rule })
+        } else { .None },
+        .Div(top, bottom) => if rewrite_power(std.Box.view(top))? is .Some(found) {
+            .Some(PowerRewrite { next: .Div(quotient_engine.ast.boxed(found.next.clone()), bottom.clone()), rule: found.rule })
+        } else { .None },
+        .Pow(base, exponent) => {
+            if std.Box.view(base) is .Neg(child) {
+                if applicable_exponent(std.Box.view(exponent))? is .Some(degree) {
+                    let powered = power(std.Box.view(child), degree)
+                    let signed: quotient_engine.ast.Expr = if degree % 2i64 == 0i64 { move powered } else { .Neg(quotient_engine.ast.boxed(move powered)) }
+                    return .Some(PowerRewrite { next: move signed, rule: .PowerOfProduct })
+                }
+            }
+            if std.Box.view(base) is .Mul(factors) {
+                if factors.len() > MAX_FACTORS { fail .WorkLimit }
+                if factors.len() > 1u64 {
+                    if applicable_exponent(std.Box.view(exponent))? is .Some(degree) {
+                        let rows: Vec<quotient_engine.ast.Expr> = []
+                        for factor in factors { rows.push(power(factor, degree)) }
+                        return .Some(PowerRewrite { next: product(move rows), rule: .PowerOfProduct })
+                    }
+                }
+            }
+            if std.Box.view(base) is .Add(terms) {
+                if terms.len() == 2u64 {
+                    if applicable_exponent(std.Box.view(exponent))? is .Some(degree) {
+                        return .Some(PowerRewrite { next: binomial(terms[0u64], terms[1u64], degree)?, rule: .BinomialExpansion })
+                    }
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+test "the expansion traces the binomial step inside the full expression" {
+    let .Ok(parsed) = quotient_engine.parser.parse("2+(x+y)^3") else { assert false; return }
+    let result = expand_raw(parsed.statements[0u64].expression)?
+    let steps = result.steps.finish()?
+    assert steps.len() == 1u64
+    assert quotient_engine.steps.rule_key(steps[0u64].rule) == "binomial_expansion"
+    assert steps[0u64].before_text == "2 + (x + y)^3"
+    assert steps[0u64].after_text == "2 + x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3"
+}
+
+test "a positive integer power applies to every factor without estimating" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(2x)^3") else { assert false; return }
+    let result = expand_raw(parsed.statements[0u64].expression)?
+    assert quotient_engine.ast.to_text(result.expression)? == "2^3 * x^3"
+    let trace = result.steps.finish()?
+    assert trace.len() == 1u64
+    assert quotient_engine.steps.rule_key(trace[0u64].rule) == "power_of_product"
+}
+
+test "even and odd powers of a negative factor preserve the correct sign" {
+    let .Ok(even) = quotient_engine.parser.parse("(-x)^2") else { assert false; return }
+    let .Ok(odd) = quotient_engine.parser.parse("(-x)^3") else { assert false; return }
+    assert quotient_engine.ast.to_text(expand_raw(even.statements[0u64].expression)?.expression)? == "x^2"
+    assert quotient_engine.ast.to_text(expand_raw(odd.statements[0u64].expression)?.expression)? == "-x^3"
+}
+
+priv fn copy_simplifier_steps(mut trace: quotient_engine.steps.StepLog, log: quotient_engine.steps.StepLog) fails { ExpandError } {
+    let entries = try { log.finish()? } catch { error => fail .Explanation(error) }
+    for step in entries {
+        let before = quotient_engine.steps.snapshot(step.before_text, step.before_latex)
+        let after = quotient_engine.steps.snapshot(step.after_text, step.after_latex)
+        let _ = try { trace.push(step.rule, before, after)? } catch { error => fail .Explanation(error) }
+    }
+}
+
+priv fn display_term(tree: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExpandError } {
+    let ordinary = try { quotient_engine.simplifier.normalize_monomial(tree)? } catch { error => fail .Simplification(error) }
+    if ordinary is .Some(term) { move term } else { tree.clone() }
+}
+
+priv fn normalize_sum(tree: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExpandError } {
+    if tree is .Add(terms) {
+        let rows: Vec<quotient_engine.ast.Expr> = []
+        for term in terms { rows.push(display_term(term)?) }
+        return sum(move rows)
+    }
+    display_term(tree)?
+}
+
+priv fn same_tree(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { ExpandError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { error => fail .Shape(error) }
+}
+
+priv fn retain_conditions(mut collected: Vec<quotient_engine.ast.Expr>, extra: Vec<quotient_engine.ast.Expr>) fails { ExpandError } {
+    for condition in extra {
+        let found = false
+        for saved in collected {
+            if same_tree(saved, condition)? { found = true; break }
+        }
+        if !found {
+            if collected.len() == quotient_engine.simplifier.MAX_NONZERO { fail .ConditionLimit }
+            collected.push(condition.clone())
+        }
+    }
+}
+
+/// Expand exact scalar algebra, including powers exposed by exact normalization.
+pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
+    checked(tree)?
+    let current = tree.clone()
+    let trace = quotient_engine.steps.StepLog.new()
+    let conditions: Vec<quotient_engine.ast.Expr> = []
+    let remaining = MAX_DISTRIBUTIONS
+    for _ in 0u64..MAX_NORMALIZATION_PASSES {
+        let distributed = expand_phase(current, mut remaining)?
+        copy_simplifier_steps(mut trace, distributed.steps)?
+        let result = try { quotient_engine.simplifier.simplify(distributed.expression)? } catch { error => fail .Simplification(error) }
+        copy_simplifier_steps(mut trace, result.steps)?
+        retain_conditions(mut conditions, result.required_nonzero)?
+        if same_tree(distributed.expression, result.expression)? {
+            let formatted = normalize_sum(result.expression)?
+            checked(formatted)?
+            record(mut trace, .Simplify, result.expression, formatted)?
+            return Expanded { expression: move formatted, steps: move trace, required_nonzero: move conditions }
+        }
+        // The simplifier can expose a binomial after folding an exponent or
+        // collapsing a power of a power. Re-expand it with the same budgets.
+        current = result.expression.clone()
+    }
+    fail .RewriteLimit
+}
+
+test "expansion and collection leave a continuous explanatory chain" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(x+2)*(x-3)") else { assert false; return }
+    let original = parsed.statements[0u64].expression
+    let result = expand(original)?
+    let entries = result.steps.finish()?
+    assert entries.len() > 3u64
+    assert entries[0u64].before_text == quotient_engine.ast.to_text(original)?
+    assert entries[entries.len() - 1u64].after_text == quotient_engine.ast.to_text(result.expression)?
+    let combined = false
+    for i in 0u64..entries.len() {
+        if i > 0u64 { assert entries[i-1u64].after_text == entries[i].before_text }
+        if quotient_engine.steps.rule_key(entries[i].rule) == "combine_like_terms" { combined = true }
+    }
+    assert combined
+}
+
+test "the three requested examples display exact collected powers and coefficients" {
+    let inputs: Vec<str> = ["(x+2)(x-3)", "(2x-1)^3", "3x(x^2-4x+5)"]
+    let outputs: Vec<str> = ["x^2 + -x + -6", "8 * x^3 + -(12 * x^2) + 6 * x + -1", "3 * x^3 + -(12 * x^2) + 15 * x"]
+    for i in 0u64..inputs.len() {
+        let .Ok(parsed) = quotient_engine.parser.parse_expansion(inputs[i]) else { assert false; return }
+        let result = expand(parsed.statements[0u64].expression)?
+        assert quotient_engine.ast.to_text(result.expression)? == outputs[i]
+        assert result.steps.step_count() > 0u64
+    }
+}
+
+test "exact coefficient limits are checked before distribution duplicates the coefficient" {
+    let value = quotient_engine.rational.Rational.from_i64(2).pow_i64(4096i64)?
+    let expr: quotient_engine.ast.Expr = .Mul([.Num(move value), .Add([.Var("x"), .Var("y")])])
+    assert try { let _ = expand(expr)?; false } catch { e => e is .CoefficientLimit }
+}
+
+test "expansion refuses excessive total polynomial degree without an intermediate result" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(x^20+y^21)^4") else { assert false; return }
+    assert try { let _ = expand(parsed.statements[0u64].expression)?; false } catch { e => e is .DegreeLimit }
+    let .Ok(fraction) = quotient_engine.parser.parse("1/x+(x^20+y^21)^4/(1+x)") else { assert false; return }
+    assert try { let _ = expand(fraction.statements[0u64].expression)?; false } catch { e => e is .DegreeLimit }
+    let .Ok(in_range) = quotient_engine.parser.parse("(x^16+y)^4") else { assert false; return }
+    assert try { let _ = expand(in_range.statements[0u64].expression)?; true } catch { _ => false }
+}
+
+test "projected cross products enforce the sum budget before traversing rewrites" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(a+b+c+d+e)*(f+g+h+k+j)") else { assert false; return }
+    assert try { let _ = expand(parsed.statements[0u64].expression)?; false } catch { e => e is .WorkLimit }
+}
+
+test "normalized integer exponents re-enter the bounded expansion path with matching trace endpoints" {
+    let inputs: Vec<str> = ["((x+y)^2)^2", "(x+y)^(1+2)"]
+    let outputs: Vec<str> = ["x^4 + 4 * x^3 * y + 6 * x^2 * y^2 + 4 * x * y^3 + y^4", "x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3"]
+    for i in 0u64..inputs.len() {
+        let .Ok(parsed) = quotient_engine.parser.parse(inputs[i]) else { assert false; return }
+        let original = parsed.statements[0u64].expression
+        let expanded = expand(original)?
+        assert quotient_engine.ast.to_text(expanded.expression)? == outputs[i]
+        let trace = expanded.steps.finish()?
+        assert trace.len() >= 2u64
+        assert trace[0u64].before_text == quotient_engine.ast.to_text(original)?
+        assert trace[trace.len() - 1u64].after_text == outputs[i]
+        let binomial_seen = false
+        for step in 0u64..trace.len() {
+            if step > 0u64 { assert trace[step-1u64].after_text == trace[step].before_text }
+            if quotient_engine.steps.rule_key(trace[step].rule) == "binomial_expansion" { binomial_seen = true }
+        }
+        assert binomial_seen
+    }
+}
+
+test "normalized powers preserve discarded denominator conditions and enforce the same exponent limit" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(x+y)^((t/t)+2)") else { assert false; return }
+    let result = expand(parsed.statements[0u64].expression)?
+    assert quotient_engine.ast.to_text(result.expression)? == "x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3"
+    assert result.required_nonzero.len() == 1u64
+    assert quotient_engine.ast.to_text(result.required_nonzero[0u64])? == "t"
+
+    let .Ok(large) = quotient_engine.parser.parse("(x+y)^(8+5)") else { assert false; return }
+    assert try { let _ = expand(large.statements[0u64].expression)?; false } catch { e => e is .ExponentLimit }
+}

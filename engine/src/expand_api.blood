@@ -1,0 +1,86 @@
+namespace quotient_engine.api
+
+pub enum ExpandInputError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    Rewrite(quotient_engine.expansion.ExpandError),
+}
+
+pub struct ExpandedInput {
+    pub result: quotient_engine.expansion.Expanded,
+    /// Original source restrictions still apply alongside result.required_nonzero.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+/// Expand one exact scalar expression. It does not evaluate user calls.
+pub fn expand_source(source: str) -> ExpandedInput fails { ExpandInputError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => move document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let result = try { quotient_engine.expansion.expand(entry.expression)? } catch { error => fail .Rewrite(error) }
+    ExpandedInput { result: move result, original_restrictions: entry.restrictions.clone() }
+}
+
+test "typed expansion preserves source restrictions without evaluating user calls" {
+    let result = expand_source("2*(f(x)+1){x<3}")?
+    assert result.original_restrictions.len() == 1u64
+    assert quotient_engine.ast.to_text(result.original_restrictions[0u64])? == "x < 3"
+    assert quotient_engine.ast.to_text(result.result.expression)? == "2 * f(x) + 2"
+}
+
+test "typed expansion distinguishes malformed input and multiple statements" {
+    assert try { let _ = expand_source("a*(b+")?; false } catch { e => e is .Parse(_) }
+    assert try { let _ = expand_source("x,y")?; false } catch { e => e is .Statement }
+}
+
+test "undefined original expressions do not become polynomial constants" {
+    for source in ["0^0", "0*(1/0)", "(x+1)*(0^0)"] {
+        assert try { let _ = expand_source(source)?; false } catch { e => e is .Rewrite(_) }
+    }
+    for source in ["0*(1/x)", "0*f(x)", "(x+y)^(-1)", "(x+y)^(1/2)"] {
+        let expanded = expand_source(source)?
+        assert quotient_engine.ast.to_text(expanded.result.expression)? != "0"
+    }
+}
+
+test "an expanded zero power still requires its original base to be defined and nonzero" {
+    let expanded = expand_source("((x+1)*(x-1))^0{x<4}")?
+    assert quotient_engine.ast.to_text(expanded.result.expression)? == "1"
+    assert expanded.original_restrictions.len() == 1u64
+    assert expanded.result.required_nonzero.len() == 1u64
+    assert quotient_engine.ast.to_text(expanded.result.required_nonzero[0u64])? == "(x + 1) * (x + -1)"
+}
+
+test "expanded algebra agrees with the original on a signed grid" {
+    for source in ["(x+2)(x-3)", "(2x-1)^3", "3x(x^2-4x+5)", "(x+y)^4", "1/(x+1)+2*(x+y)", "(x+y)*(x-y)", "(1/2*x+1/3)^3"] {
+        let .Ok(parsed) = quotient_engine.parser.parse_expansion(source) else { assert false; return }
+        let original = parsed.statements[0u64].expression
+        let expanded = expand_source(source)?
+        for x in [-3.0f64, -0.5, 0.0, 0.5, 2.0, 4.0] {
+            for y in [-2.0f64, -0.5, 0.0, 0.5, 3.0] {
+                let values = Map.new<str, f64>()
+                values.insert("x", x)
+                values.insert("y", y)
+                let before = quotient_engine.numeric.evaluate(original, values, .Rad)?
+                let after = quotient_engine.numeric.evaluate(expanded.result.expression, values, .Rad)?
+                assert (before - after).abs() < 0.000000001
+            }
+        }
+    }
+}
+
+test "the maximum binomial degree preserves all terms and both endpoint powers" {
+    let result = expand_source("(x+y)^12")?
+    let .Add(terms) = result.result.expression else { assert false; return }
+    assert terms.len() == 13u64
+    assert quotient_engine.ast.to_text(terms[0u64])? == "x^12"
+    assert quotient_engine.ast.to_text(terms[6u64])? == "924 * x^6 * y^6"
+    assert quotient_engine.ast.to_text(terms[12u64])? == "y^12"
+    let beyond = try { let _ = expand_source("(x+y)^13")?; false } catch {
+        e => if e is .Rewrite(reason) { reason is .ExponentLimit } else { false },
+    }
+    assert beyond
+}
