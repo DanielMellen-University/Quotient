@@ -6,6 +6,7 @@ pub enum ExpandError {
     Simplification(quotient_engine.simplifier.SimplifyError),
     RewriteLimit,
     ExponentLimit,
+    ConditionLimit,
     WorkLimit,
     UnsupportedExpression,
     CoefficientLimit,
@@ -142,6 +143,7 @@ pub struct Expanded {
 }
 
 pub const MAX_DISTRIBUTIONS: u64 = 32u64
+pub const MAX_NORMALIZATION_PASSES: u64 = 4u64
 
 priv fn charge_summands(tree: quotient_engine.ast.Expr, mut slots: u64) fails { ExpandError } {
     if tree is .Add(items) {
@@ -277,27 +279,32 @@ priv fn distribute_nested(tree: quotient_engine.ast.Expr) -> Option<quotient_eng
 }
 
 /// Expand a product into summands and record whole-expression transitions.
-priv fn expand_raw(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
+priv fn expand_phase(tree: quotient_engine.ast.Expr, mut remaining: u64) -> Expanded fails { ExpandError } {
     checked(tree)?
     check_sum_budget(tree)?
     let _ = polynomial_degree(tree)?
     let _ = projected_terms(tree)?
     let steps = quotient_engine.steps.StepLog.new()
     let current = tree.clone()
-    for count in 0u64..MAX_DISTRIBUTIONS + 1u64 {
+    loop {
         let transition: Option<PowerRewrite> = if distribute_nested(current)? is .Some(distributed) {
             .Some(PowerRewrite { next: move distributed, rule: .Distribute })
         } else { rewrite_power(current)? }
         let .Some(found) = transition else {
             return Expanded { expression: move current, steps: move steps, required_nonzero: [] }
         }
-        if count == MAX_DISTRIBUTIONS { fail .RewriteLimit }
+        if remaining == 0u64 { fail .RewriteLimit }
+        remaining -= 1u64
         checked(found.next)?
         check_sum_budget(found.next)?
         record(mut steps, found.rule, current, found.next)?
         current = found.next.clone()
     }
-    fail .RewriteLimit
+}
+
+priv fn expand_raw(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
+    let remaining = MAX_DISTRIBUTIONS
+    expand_phase(tree, mut remaining)?
 }
 
 test "two additive factors produce each cross product and a continuous trace" {
@@ -533,15 +540,47 @@ priv fn normalize_sum(tree: quotient_engine.ast.Expr) -> quotient_engine.ast.Exp
     display_term(tree)?
 }
 
-/// Expand exact scalar algebra and retain both distribution and collection steps.
+priv fn same_tree(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { ExpandError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { error => fail .Shape(error) }
+}
+
+priv fn retain_conditions(mut collected: Vec<quotient_engine.ast.Expr>, extra: Vec<quotient_engine.ast.Expr>) fails { ExpandError } {
+    for condition in extra {
+        let found = false
+        for saved in collected {
+            if same_tree(saved, condition)? { found = true; break }
+        }
+        if !found {
+            if collected.len() == quotient_engine.simplifier.MAX_NONZERO { fail .ConditionLimit }
+            collected.push(condition.clone())
+        }
+    }
+}
+
+/// Expand exact scalar algebra, including powers exposed by exact normalization.
 pub fn expand(tree: quotient_engine.ast.Expr) -> Expanded fails { ExpandError } {
-    let distributed = expand_raw(tree)?
-    let result = try { quotient_engine.simplifier.simplify(distributed.expression)? } catch { error => fail .Simplification(error) }
-    let trace = distributed.steps.clone()
-    copy_simplifier_steps(mut trace, result.steps)?
-    let formatted = normalize_sum(result.expression)?
-    record(mut trace, .Simplify, result.expression, formatted)?
-    Expanded { expression: move formatted, steps: move trace, required_nonzero: result.required_nonzero.clone() }
+    checked(tree)?
+    let current = tree.clone()
+    let trace = quotient_engine.steps.StepLog.new()
+    let conditions: Vec<quotient_engine.ast.Expr> = []
+    let remaining = MAX_DISTRIBUTIONS
+    for _ in 0u64..MAX_NORMALIZATION_PASSES {
+        let distributed = expand_phase(current, mut remaining)?
+        copy_simplifier_steps(mut trace, distributed.steps)?
+        let result = try { quotient_engine.simplifier.simplify(distributed.expression)? } catch { error => fail .Simplification(error) }
+        copy_simplifier_steps(mut trace, result.steps)?
+        retain_conditions(mut conditions, result.required_nonzero)?
+        if same_tree(distributed.expression, result.expression)? {
+            let formatted = normalize_sum(result.expression)?
+            checked(formatted)?
+            record(mut trace, .Simplify, result.expression, formatted)?
+            return Expanded { expression: move formatted, steps: move trace, required_nonzero: move conditions }
+        }
+        // The simplifier can expose a binomial after folding an exponent or
+        // collapsing a power of a power. Re-expand it with the same budgets.
+        current = result.expression.clone()
+    }
+    fail .RewriteLimit
 }
 
 test "expansion and collection leave a continuous explanatory chain" {
@@ -589,4 +628,36 @@ test "expansion refuses excessive total polynomial degree without an intermediat
 test "projected cross products enforce the sum budget before traversing rewrites" {
     let .Ok(parsed) = quotient_engine.parser.parse("(a+b+c+d+e)*(f+g+h+k+j)") else { assert false; return }
     assert try { let _ = expand(parsed.statements[0u64].expression)?; false } catch { e => e is .WorkLimit }
+}
+
+test "normalized integer exponents re-enter the bounded expansion path with matching trace endpoints" {
+    let inputs: Vec<str> = ["((x+y)^2)^2", "(x+y)^(1+2)"]
+    let outputs: Vec<str> = ["x^4 + 4 * x^3 * y + 6 * x^2 * y^2 + 4 * x * y^3 + y^4", "x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3"]
+    for i in 0u64..inputs.len() {
+        let .Ok(parsed) = quotient_engine.parser.parse(inputs[i]) else { assert false; return }
+        let original = parsed.statements[0u64].expression
+        let expanded = expand(original)?
+        assert quotient_engine.ast.to_text(expanded.expression)? == outputs[i]
+        let trace = expanded.steps.finish()?
+        assert trace.len() >= 2u64
+        assert trace[0u64].before_text == quotient_engine.ast.to_text(original)?
+        assert trace[trace.len() - 1u64].after_text == outputs[i]
+        let binomial_seen = false
+        for step in 0u64..trace.len() {
+            if step > 0u64 { assert trace[step-1u64].after_text == trace[step].before_text }
+            if quotient_engine.steps.rule_key(trace[step].rule) == "binomial_expansion" { binomial_seen = true }
+        }
+        assert binomial_seen
+    }
+}
+
+test "normalized powers preserve discarded denominator conditions and enforce the same exponent limit" {
+    let .Ok(parsed) = quotient_engine.parser.parse("(x+y)^((t/t)+2)") else { assert false; return }
+    let result = expand(parsed.statements[0u64].expression)?
+    assert quotient_engine.ast.to_text(result.expression)? == "x^3 + 3 * x^2 * y + 3 * x * y^2 + y^3"
+    assert result.required_nonzero.len() == 1u64
+    assert quotient_engine.ast.to_text(result.required_nonzero[0u64])? == "t"
+
+    let .Ok(large) = quotient_engine.parser.parse("(x+y)^(8+5)") else { assert false; return }
+    assert try { let _ = expand(large.statements[0u64].expression)?; false } catch { e => e is .ExponentLimit }
 }
