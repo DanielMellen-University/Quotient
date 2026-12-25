@@ -1,0 +1,118 @@
+namespace quotient_engine.tests.property_tests
+
+test "fixed seed generator repeats its published vector" {
+    let rng = quotient_engine.tests.property_helpers.seeded(12345u32)
+    let replay = quotient_engine.tests.property_helpers.seeded(12345u32)
+    let expected = [87628868u64, 71072467u64, 2332836374u64, 2726892157u64, 3908547000u64, 483019191u64]
+    for item in expected {
+        assert quotient_engine.tests.property_helpers.next(mut rng) == item
+        assert quotient_engine.tests.property_helpers.next(mut replay) == item
+    }
+}
+
+priv fn bi(n: i64) -> std.bigint.BigInt { std.bigint.BigInt.from_i64(n) }
+
+priv fn magnitude(n: i64) -> i64 { if n < 0i64 { -n } else { n } }
+
+priv fn gcd_i64(a: i64, b: i64) -> i64 {
+    let x = magnitude(a)
+    let y = magnitude(b)
+    while y != 0i64 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+test "seeded rationals preserve value and canonical sign against an integer oracle" {
+    let rng = quotient_engine.tests.property_helpers.seeded(12345u32)
+    let positives = 0u64
+    let negatives = 0u64
+    let zeros = 0u64
+    for _ in 0u64..256u64 {
+        let sample = quotient_engine.tests.property_helpers.rational(mut rng)?
+        let common = gcd_i64(sample.numerator, sample.denominator)
+        let sign = if sample.denominator < 0i64 { -1i64 } else { 1i64 }
+        assert sample.value.numerator() == bi(sample.numerator / common * sign)
+        assert sample.value.denominator() == bi(magnitude(sample.denominator) / common)
+        if sample.numerator > 0i64 { positives += 1u64 }
+        if sample.numerator < 0i64 { negatives += 1u64 }
+        if sample.numerator == 0i64 { zeros += 1u64 }
+    }
+    assert positives > 0u64 && negatives > 0u64 && zeros > 0u64
+}
+
+priv fn assert_value(value: quotient_engine.rational.Rational, numerator: i64, denominator: i64) -> bool {
+    value.numerator().mul(bi(denominator)) == value.denominator().mul(bi(numerator))
+}
+
+test "seeded rational addition and subtraction agree with cross products" {
+    let rng = quotient_engine.tests.property_helpers.seeded(27491u32)
+    for _ in 0u64..256u64 {
+        let a = quotient_engine.tests.property_helpers.rational(mut rng)?
+        let b = quotient_engine.tests.property_helpers.rational(mut rng)?
+        let left = a.numerator * b.denominator
+        let right = b.numerator * a.denominator
+        let denominator = a.denominator * b.denominator
+        assert assert_value(a.value.add(b.value)?, left + right, denominator)
+        assert assert_value(a.value.sub(b.value)?, left - right, denominator)
+        assert a.value.add(b.value)?.sub(b.value)? == a.value
+    }
+}
+
+test "seeded rational multiplication and division preserve exact values" {
+    let rng = quotient_engine.tests.property_helpers.seeded(92713u32)
+    let zero_divisors = 0u64
+    let quotients = 0u64
+    for _ in 0u64..256u64 {
+        let a = quotient_engine.tests.property_helpers.rational(mut rng)?
+        let b = quotient_engine.tests.property_helpers.rational(mut rng)?
+        assert assert_value(a.value.mul(b.value)?, a.numerator * b.numerator, a.denominator * b.denominator)
+        if b.numerator != 0i64 {
+            let q = a.value.div(b.value)?
+            assert assert_value(q, a.numerator * b.denominator, a.denominator * b.numerator)
+            assert q.mul(b.value)? == a.value
+            quotients += 1u64
+        } else {
+            let rejected = try { let _ = a.value.div(b.value)?; false }
+                catch { quotient_engine.rational.RationalError.DivisionByZero => true, _ => false }
+            assert rejected
+            zero_divisors += 1u64
+        }
+    }
+    assert quotients > 0u64 && zero_divisors > 0u64
+}
+
+test "same seed generates equal bounded ASTs and clones" {
+    let rng = quotient_engine.tests.property_helpers.seeded(45721u32)
+    let replay = quotient_engine.tests.property_helpers.seeded(45721u32)
+    let branches = 0u64
+    let leaves = 0u64
+    for t in 0u64..128u64 {
+        let expr = quotient_engine.tests.property_helpers.expression(t % 4u64, mut rng)
+        let replayed = quotient_engine.tests.property_helpers.expression(t % 4u64, mut replay)
+        let clone = quotient_engine.ast.expr_clone(expr)?
+        assert quotient_engine.ast.expr_eq(expr, clone)?
+        assert quotient_engine.ast.expr_eq(expr, replayed)?
+        if expr is .Var(_) || expr is .Num(_) || expr is .Const(_) { leaves += 1u64 }
+        else { branches += 1u64 }
+    }
+    assert branches > 0u64 && leaves > 0u64
+}
+
+test "seeded trees produce deterministic text and LaTeX through typed format" {
+    let rng = quotient_engine.tests.property_helpers.seeded(17342u32)
+    for _ in 0u64..128u64 {
+        let expr = quotient_engine.tests.property_helpers.expression(3u64, mut rng)
+        let clone = quotient_engine.ast.expr_clone(expr)?
+        let text = quotient_engine.api.format(expr, .Text)
+        let latex = quotient_engine.api.format(expr, .Latex)
+        if text is .Ok(plain) && latex is .Ok(rendered) {
+            assert !plain.is_empty() && !rendered.is_empty()
+            assert quotient_engine.api.format(clone, .Text) is .Ok(copy) && copy == plain
+            assert quotient_engine.api.format(clone, .Latex) is .Ok(copy) && copy == rendered
+            assert quotient_engine.api.parse(plain) is .Ok(doc) && doc.statements.len() == 1u64
+        } else { assert false }
+    }
+}

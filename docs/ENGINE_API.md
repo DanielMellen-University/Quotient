@@ -155,3 +155,6 @@ The gzipped module must stay at or below 120,000 bytes. The Node check in
 `scripts/check-engine-api-wasm.mjs` measures the actual gzip size and
 exercises the allocation, call, and free cycle end to end. CI runs it through
 `scripts/check-engine.sh`.
+
+The [engine test harness](../engine/tests/README.md) describes how to add
+versioned goldens and run the shared native and WASM parser corpus locally.

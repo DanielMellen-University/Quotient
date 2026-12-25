@@ -23,6 +23,9 @@ blood check
 
 cd -- "$root/engine"
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
+printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood'
+BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood | tee "$out/test-properties.log"
+grep -Eq '^ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-properties.log"
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood'
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
@@ -30,6 +33,16 @@ blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt 
 python3 "$root/scripts/check-native.py" "$out/libquotient.so"
 node "$root/scripts/check-wasm.mjs" "$out/quotient_engine.wasm"
 node "$root/scripts/check-engine-api-wasm.mjs" "$out/quotient_engine.wasm"
+
+printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
+node --test "$root/engine/tests/harness.test.mjs"
+printf '%s\n' '+ node engine/tests/run-goldens.mjs QUOTIENT_ENGINE.WASM'
+node "$root/engine/tests/run-goldens.mjs" "$out/quotient_engine.wasm"
+
+printf '%s\n' '+ node engine/tests/run-wasm-corpus.mjs QUOTIENT_ENGINE.WASM'
+node "$root/engine/tests/run-wasm-corpus.mjs" "$out/quotient_engine.wasm"
+printf '%s\n' '+ bash engine/tests/check-native-corpus.sh'
+bash "$root/engine/tests/check-native-corpus.sh"
 
 printf '%s\n' '+ bash scripts/check-sampler-wasm.sh --source-tree'
 bash "$root/scripts/check-sampler-wasm.sh" --source-tree
