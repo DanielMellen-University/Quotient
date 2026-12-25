@@ -785,6 +785,39 @@ priv fn worth_extracting(parts: Content) -> bool {
         (parts.rest.degree() ?? 0u64) != 0u64
 }
 
+
+priv fn factor_by_roots(original: quotient_engine.polynomial.Poly, parts: Content,
+    before: quotient_engine.ast.Expr, move initial_log: quotient_engine.steps.StepLog, variable: str) -> Factored fails { FactorError } {
+    let log = move initial_log
+    let trials: Vec<RootTrial> = []
+    let roots: Vec<quotient_engine.rational.Rational> = []
+    let rest = parts.rest.clone()
+    let current = before.clone()
+    let note: Option<str> = .None
+    while (rest.degree() ?? 0u64) > 1u64 {
+        match search_root(rest, mut trials)? {
+            .Found(value, quotient) => {
+                roots.push(move value)
+                let body = root_product(roots, quotient, variable)
+                let next = with_content(parts, body, variable)
+                verify_recomposition(original, next, variable)?
+                trace(mut log, .FactorRootDeflate, current, next)?
+                current = move next
+                rest = move quotient
+            },
+            .Exhausted => {
+                note = .Some("None of the rational-root candidates was a root of the remaining polynomial. This does not rule out higher-degree factors.")
+                break
+            },
+            .Limited => {
+                note = .Some("The rational-root search reached a size or trial limit. The remaining polynomial was left unchanged.")
+                break
+            },
+        }
+    }
+    Factored { expression: move current, steps: move log, root_trials: move trials, note: move note }
+}
+
 pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored fails { FactorError } {
     let poly = total_polynomial(expression, variable)?
     let parts = split_content(poly)?
@@ -808,6 +841,9 @@ pub fn factor(expression: quotient_engine.ast.Expr, variable: str) -> Factored f
         verify_recomposition(poly, factored, variable)?
         trace(mut log, .FactorGrouping, result, factored)?
         return Factored { expression: move factored, steps: move log, root_trials: [], note: .None }
+    }
+    if (parts.rest.degree() ?? 0u64) >= 3u64 {
+        return factor_by_roots(poly, parts, result, move log, variable)?
     }
     if parts.rest.degree() != .Some(2u64) {
         return Factored { expression: move result, steps: move log, root_trials: [], note: .None }
@@ -943,4 +979,22 @@ test "pattern transformations do not report substitutions they never tested" {
         let result = factor(parsed.statements[0u64].expression, "x")?
         assert result.root_trials.is_empty()
     }
+}
+
+test "the named cubic keeps an ordered exact trial ledger and continuous deflation steps" {
+    let .Ok(parsed) = quotient_engine.parser.parse("x^3-6x^2+11x-6") else { assert false; return }
+    let original = parsed.statements[0u64].expression
+    let result = factor(original, "x")?
+    assert quotient_engine.ast.to_text(result.expression)? == "(x + -1) * (x + -2) * (x + -3)"
+    assert result.note.is_none() && result.root_trials.len() == 4u64
+    assert result.root_trials[0u64].degree == 3u64 && result.root_trials[0u64].is_root()
+    assert result.root_trials[1u64].degree == 2u64 && !result.root_trials[1u64].is_root()
+    assert result.root_trials[2u64].value == n(-1) && result.root_trials[2u64].remainder == n(12)
+    assert result.root_trials[3u64].value == n(2) && result.root_trials[3u64].is_root()
+    let steps = result.steps.finish()?
+    assert steps.len() == 2u64 && steps[0u64].rule == .FactorRootDeflate && steps[1u64].rule == .FactorRootDeflate
+    assert steps[0u64].before_text == quotient_engine.ast.to_text(original)?
+    assert steps[0u64].after_text == steps[1u64].before_text && steps[0u64].after_latex == steps[1u64].before_latex
+    assert steps[1u64].after_text == quotient_engine.ast.to_text(result.expression)?
+    verify_recomposition(total_polynomial(original, "x")?, result.expression, "x")?
 }
