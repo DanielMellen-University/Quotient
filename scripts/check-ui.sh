@@ -51,3 +51,4 @@ if [[ $code -ne 0 && $code -ne 2 ]]; then
   printf 'unexpected desktop exit code %s\n' "$code" >&2
   exit 1
 fi
+printf '%s\n' 'check-ui: all UI checks passed'
