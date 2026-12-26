@@ -15,6 +15,8 @@ out=$(cd -- "$out" && pwd -P)
 # which runs as its own CI step; nothing here touches the network.
 export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
 printf '%s\n' 'check-engine: offline, engine only'
+printf '%s\n' '+ python3 tests/test_ci_split.py'
+python3 "$root/tests/test_ci_split.py"
 version=$(blood --version)
 case "$version" in
   "blood 0.0.21" | "blood 0.0.21 "*) ;;
