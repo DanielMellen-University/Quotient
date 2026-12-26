@@ -32,6 +32,7 @@ cd -- "$root"
 # longer fetches them, so this script owns its own dependencies.
 printf '%s\n' '+ blood pkg fetch'
 blood pkg fetch
+printf '%s\n' '+ python3 scripts/design_golden.py --check'
 python3 scripts/design_golden.py --check
 printf '%s\n' '+ python3 tests/test_design_golden.py'
 python3 tests/test_design_golden.py
