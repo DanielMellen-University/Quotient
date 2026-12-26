@@ -42,6 +42,10 @@ def main():
           "check-ui.sh must run tests/test_design_golden.py (I015)")
     check("unset BLOOD_OFFLINE" in ui,
           "check-ui.sh must not inherit the engine offline flag")
+    check(ui.index("blood pkg fetch") < ui.index("blood check ui/"),
+          "check-ui.sh must fetch before checking the UI package")
+    check("tests/test_ci_split.py" in engine,
+          "check-engine.sh must run the CI split guard")
     readme = read("README.md")
     check("bash scripts/check-engine.sh" in readme,
           "README must document the engine check")
