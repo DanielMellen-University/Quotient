@@ -148,4 +148,4 @@ bash "$root/scripts/check-expansion-wasm.sh"
 
 printf '%s\n' '+ bash scripts/check-factoring-wasm.sh'
 bash "$root/scripts/check-factoring-wasm.sh"
-
+printf '%s\n' 'check-engine: all engine checks passed'
