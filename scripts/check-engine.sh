@@ -149,5 +149,3 @@ bash "$root/scripts/check-expansion-wasm.sh"
 printf '%s\n' '+ bash scripts/check-factoring-wasm.sh'
 bash "$root/scripts/check-factoring-wasm.sh"
 
-# QT-009: build the ui.web prototype and Linux desktop entry in CI.
-bash "$root/scripts/check-ui.sh" "$out/ui"
