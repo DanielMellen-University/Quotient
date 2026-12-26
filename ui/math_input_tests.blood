@@ -121,3 +121,39 @@ test "selection clipboard and undo edits keep analysis live" {
     assert quotient_ui.input_text(model) == "sin(x)/x"
     assert model.analysis.preview == "sin(x) / x"
 }
+
+fn control_id(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader, label: str) -> u64 {
+    let text = frame_names(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            return c.id
+        }
+    }
+    0u64
+}
+
+test "browser arrow and selection edits move the caret on the surface" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("x + 1")
+    focus_math_bar(mut surf, mut model)
+    let hdr = surf.step_with(mut model, 1900u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let id = control_id(mut surf, hdr, "Math input")
+    assert id != 0u64
+    // Browser arrows and shift-selection arrive as EDIT_SELECT edits
+    // carrying the new anchor and caret in UTF-8 bytes.
+    let empty: [u8] = []
+    assert surf.edit_with(mut model, id, 2000u64, model.math.rev, ui.web.EDIT_SELECT, 3u32, 3u32, empty, quotient_ui.draw, quotient_ui.on)
+    assert model.math.selection.caret == 3u64
+    type_on_surface(mut surf, mut model, "2", 2200u64)
+    assert quotient_ui.input_text(model) == "x +2 1"
+    let hdr2 = surf.step_with(mut model, 3000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let id2 = control_id(mut surf, hdr2, "Math input")
+    assert surf.edit_with(mut model, id2, 3100u64, model.math.rev, ui.web.EDIT_SELECT, 4u32, 6u32, empty, quotient_ui.draw, quotient_ui.on)
+    assert model.math.selected() == " 1"
+}
