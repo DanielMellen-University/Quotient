@@ -22,7 +22,8 @@ case "$version" in
 esac
 
 cd -- "$root"
-blood check
+printf '%s\n' '+ blood check engine/'
+blood check engine/
 
 cd -- "$root/engine"
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
