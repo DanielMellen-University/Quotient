@@ -35,6 +35,7 @@ blood pkg fetch
 python3 scripts/design_golden.py --check
 printf '%s\n' '+ python3 tests/test_design_golden.py'
 python3 tests/test_design_golden.py
+printf '%s\n' '+ python3 scripts/shell_golden.py --check'
 python3 scripts/shell_golden.py --check
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
