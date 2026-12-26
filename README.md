@@ -20,6 +20,13 @@ export BLOOD_WASM_LD="$(command -v wasm-ld-19 || command -v wasm-ld)"
 bash scripts/check-engine.sh
 ```
 
+The engine check is offline and engine-only. The UI prototype has its
+own check, which fetches the pinned Blood UI packages itself:
+
+```sh
+bash scripts/check-ui.sh
+```
+
 If the compiler or linker isn't on your PATH, set `BLOOD_CC` and
 `BLOOD_WASM_LD` to the full paths before running the checks. Reuse the installed
 compiler on later runs; the installer won't overwrite an existing destination.
