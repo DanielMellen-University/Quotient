@@ -25,11 +25,22 @@ case "$version" in
   *) printf 'Expected Blood 0.0.21, got %s\n' "$version" >&2; exit 1 ;;
 esac
 
-cd -- "$root"
+# Stage an engine-only tree with a stub UI package: the real workspace
+# lockfile pins the Blood UI dependencies, and Blood validates it even
+# for engine-only commands, which would force a fetch here (I016).
+stage="$out/stage"
+rm -rf -- "$stage"
+mkdir -p -- "$stage/ui"
+cp -- "$root/workspace.blood" "$stage/"
+cp -R -- "$root/engine" "$stage/engine"
+printf 'Package {\n    name: "quotient_ui"\n    caps: []\n}\n' > "$stage/ui/package.blood"
+printf 'namespace quotient_ui\n' > "$stage/ui/lib.blood"
+
+cd -- "$stage"
 printf '%s\n' '+ blood check engine/'
 blood check engine/
 
-cd -- "$root/engine"
+cd -- "$stage/engine"
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood'
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood | tee "$out/test-properties.log"
