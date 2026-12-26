@@ -22,6 +22,10 @@ export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
 export BLOOD_CC="$root/scripts/clang-ui.py"
 
 cd -- "$root"
+# Fetch the pinned Blood UI packages here (I016): the engine check no
+# longer fetches them, so this script owns its own dependencies.
+printf '%s\n' '+ blood pkg fetch'
+blood pkg fetch
 python3 scripts/design_golden.py --check
 python3 scripts/shell_golden.py --check
 blood check ui/
