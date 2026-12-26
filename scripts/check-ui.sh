@@ -20,6 +20,11 @@ unset BLOOD_OFFLINE
 export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
 export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
 export BLOOD_CC="$root/scripts/clang-ui.py"
+version=$(blood --version)
+case "$version" in
+  "blood 0.0.21" | "blood 0.0.21 "*) ;;
+  *) printf 'Expected Blood 0.0.21, got %s\n' "$version" >&2; exit 1 ;;
+esac
 
 cd -- "$root"
 # Fetch the pinned Blood UI packages here (I016): the engine check no
