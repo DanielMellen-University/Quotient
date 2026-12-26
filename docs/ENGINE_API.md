@@ -333,7 +333,8 @@ result. `ExpandInputError` distinguishes parse, statement and rewrite errors.
 The production JSON operation list and exports are unchanged. The focused
 WASM test compiles a temporary fixture for the typed API and checks that its
 module has no host imports. Run it and the named native tests through
-`bash scripts/check-engine.sh`.
+`bash scripts/check-engine.sh`, which is offline and engine-only;
+UI checks run separately through `bash scripts/check-ui.sh`.
 
 
 ### Exact polynomial factoring (typed engine)
