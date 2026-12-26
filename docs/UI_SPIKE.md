@@ -33,7 +33,7 @@ separately in Node through the same `openWindow` host the browser uses.
 | Math input latency | Keystroke to paint at or below 25 ms; selection, backspace, arrows work | p95 16.9 ms over 20 inserts (one frame); typing, backspace and select-all verified in the field; arrow keys use the native HTML input caret | Pass |
 | Initial bundle | At or below 4 MB gzipped | 281,549 bytes gzipped total (Wasm surface 237,475, host JS and shader the rest) | Pass |
 | Accessibility | Keyboard focus traversal, screen reader names on tabs and input | Tab order: Dark mode, Solve, Graph, Math input; names exposed for both tabs, the input, the dark toggle (role switch) and graph tools | Pass |
-| Linux CI build | Reproducible `ui.web` build on GitHub Actions Ubuntu; desktop verified or documented | `scripts/check-ui.sh` runs from the existing CI entry point: check, 18 unit tests, web bundle with budget, desktop build; desktop binary runs and exits 2 headless without wgpu-native | Pass with desktop window unverified |
+| Linux CI build | Reproducible `ui.web` build on GitHub Actions Ubuntu; desktop verified or documented | `scripts/check-ui.sh` runs as its own CI step (I016 split from the engine check): check, 18 unit tests, web bundle with budget, desktop build; desktop binary runs and exits 2 headless without wgpu-native | Pass with desktop window unverified |
 
 ## Screenshots
 
