@@ -10,16 +10,11 @@ out=${1:-"$root/build/engine"}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 
-# The engine has no remote package dependencies. The UI spike depends on
-# Blood pkg/ui and ui.web at the pinned release tag, verified by
-# package.lock; fetch those first, then run the engine checks offline.
-export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
-# Workspace native tests include the UI package, whose Linux host needs
-# GNU inline assembly; route every C compile through the wrapper.
-export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
-export BLOOD_CC="$root/scripts/clang-ui.py"
-(cd -- "$root" && blood pkg fetch)
-export BLOOD_OFFLINE=1
+# The engine has no remote package dependencies, so this check runs
+# fully offline (I016). The UI packages are fetched by check-ui.sh,
+# which runs as its own CI step; nothing here touches the network.
+export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+printf '%s\n' 'check-engine: offline, engine only'
 version=$(blood --version)
 case "$version" in
   "blood 0.0.21" | "blood 0.0.21 "*) ;;
