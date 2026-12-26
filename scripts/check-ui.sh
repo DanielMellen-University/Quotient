@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# UI checks (QT-009 spike, QT-010 design, QT-011 shell), own CI step since the I016 split:
+# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-012 math input), own CI step since the I016 split:
 # pinned package fetch, type check, unit tests, ui.web bundle build with the
 # 4 MB gzipped budget, and a Linux desktop build that is run headless.
 # Desktop exit 2 (no window could open) is expected without wgpu-native
@@ -38,6 +38,10 @@ printf '%s\n' '+ python3 tests/test_design_golden.py'
 python3 tests/test_design_golden.py
 printf '%s\n' '+ python3 scripts/shell_golden.py --check'
 python3 scripts/shell_golden.py --check
+printf '%s\n' '+ python3 scripts/math_input_golden.py --check'
+python3 scripts/math_input_golden.py --check
+printf '%s\n' '+ python3 tests/test_math_input_golden.py'
+python3 tests/test_math_input_golden.py
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
 bash scripts/build-ui-web.sh "$out/web"

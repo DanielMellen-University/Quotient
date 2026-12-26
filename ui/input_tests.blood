@@ -1,15 +1,143 @@
 namespace quotient_ui.input_tests
 
-test "validate accepts balanced math and rejects problems" {
-    assert quotient_ui.input.validate("") is quotient_ui.input.Status.Empty
-    assert quotient_ui.input.validate("   ") is quotient_ui.input.Status.Empty
-    assert quotient_ui.input.validate("sin(x) + (x^2 + 1) / 2") is quotient_ui.input.Status.Ok
-    assert quotient_ui.input.validate("sin(x") is quotient_ui.input.Status.Unbalanced
-    assert quotient_ui.input.validate("x)") is quotient_ui.input.Status.Unbalanced
-    assert quotient_ui.input.validate("[x + {y}]") is quotient_ui.input.Status.Ok
+test "analyze parses natural math live through the engine" {
+    let a = quotient_ui.input.analyze("x^2 + 3x")
+    assert a.state is quotient_ui.input.MathState.Valid
+    assert a.preview == "x^2 + 3 * x"
+    let b = quotient_ui.input.analyze("sin(x)/x")
+    assert b.state is quotient_ui.input.MathState.Valid
+    assert b.preview == "sin(x) / x"
 }
 
-test "status text is plain english" {
-    assert quotient_ui.input.status_text(quotient_ui.input.Status.Ok) == "Ready"
-    assert quotient_ui.input.status_text(quotient_ui.input.Status.Unbalanced).len() > 0u64
+test "analyze treats blank input as empty, not an error" {
+    assert quotient_ui.input.analyze("").state is quotient_ui.input.MathState.Empty
+    assert quotient_ui.input.analyze("   ").state is quotient_ui.input.MathState.Empty
+    assert quotient_ui.input.analyze("").message.len() > 0u64
+}
+
+test "analyze keeps the exact parse error span and message" {
+    let a = quotient_ui.input.analyze("2 + * 3")
+    assert a.state is quotient_ui.input.MathState.Invalid
+    assert a.start == 4u64 && a.end == 5u64
+    assert a.message.len() > 0u64
+    assert quotient_ui.input.hint(a) == a.message
+    let b = quotient_ui.input.analyze("sin(x")
+    assert b.state is quotient_ui.input.MathState.Invalid
+    assert b.start == 3u64 && b.end == 4u64
+}
+
+test "preview uses math glyphs for pi sqrt and relations" {
+    assert quotient_ui.input.glyphify("pi * sqrt(x) <= 2 * pi") == "π * √(x) ≤ 2 * π"
+    assert quotient_ui.input.glyphify("x >= pine + sqrt2") == "x ≥ pine + sqrt2"
+    let a = quotient_ui.input.analyze("sqrt(x) + pi")
+    assert a.state is quotient_ui.input.MathState.Valid
+    assert a.preview == "√(x) + π"
+}
+
+test "preview keeps restrictions and multiple statements" {
+    let a = quotient_ui.input.analyze("1/x {x >= 0}")
+    assert a.state is quotient_ui.input.MathState.Valid
+    assert a.preview == "1 / x {x ≥ 0}"
+    let b = quotient_ui.input.analyze("x + 1, y = 2x")
+    assert b.state is quotient_ui.input.MathState.Valid
+    assert b.preview == "x + 1; y = 2 * x"
+}
+
+fn type_text(mut f: ui.TextField, text: str) {
+    let change = ui.FieldChange {
+        operation: ui.FieldOperation.Type
+        selection: f.selection
+        text: text.clone()
+        time_ns: 1000u64
+    }
+    quotient_ui.input.apply_edit(mut f, change)
+}
+
+test "typing an opener auto-closes and keeps the caret inside" {
+    let f = ui.TextField {}
+    f.set("sin")
+    type_text(mut f, "(")
+    assert f.value == "sin()"
+    assert f.selection.caret == 4u64
+    type_text(mut f, "x")
+    assert f.value == "sin(x)"
+    assert f.selection.caret == 5u64
+    type_text(mut f, ")")
+    assert f.value == "sin(x)"
+    assert f.selection.caret == 6u64
+}
+
+test "typing an opener wraps the selection" {
+    let f = ui.TextField {}
+    f.set("x + 1")
+    f.select(0u64, 5u64)
+    type_text(mut f, "[")
+    assert f.value == "[x + 1]"
+    assert f.selection.caret == 6u64
+}
+
+test "typing pi and sqrt replaces them with glyphs" {
+    let f = ui.TextField {}
+    f.set("")
+    for ch in ["p", "i"] { type_text(mut f, ch) }
+    assert f.value == "π"
+    type_text(mut f, " ")
+    for ch in ["s", "q", "r", "t", "("] { type_text(mut f, ch) }
+    assert f.value == "π √()"
+    type_text(mut f, "x")
+    assert f.value == "π √(x)"
+    assert quotient_ui.input.analyze(f.value).state is quotient_ui.input.MathState.Valid
+}
+
+test "symbol replacements respect word boundaries" {
+    let f = ui.TextField {}
+    f.set("pine")
+    f.select(4u64, 4u64)
+    type_text(mut f, "i")
+    assert f.value == "pinei"
+    let g = ui.TextField {}
+    g.set("x <")
+    type_text(mut g, "=")
+    assert g.value == "x ≤"
+    let h = ui.TextField {}
+    h.set("x >")
+    type_text(mut h, "=")
+    assert h.value == "x ≥"
+}
+
+test "backspace inside an empty pair deletes both brackets" {
+    let f = ui.TextField {}
+    f.set("sin()")
+    f.select(4u64, 4u64)
+    let change = ui.FieldChange {
+        operation: ui.FieldOperation.Backspace
+        selection: f.selection
+        time_ns: 1000u64
+    }
+    quotient_ui.input.apply_edit(mut f, change)
+    assert f.value == "sin"
+    assert f.selection.caret == 3u64
+}
+
+test "underline geometry follows the exact error span" {
+    let (x, w) = quotient_ui.input.underline_span("2 + * 3", 4u64, 5u64, 20.0)
+    assert x == 44.0 && w == 11.0
+    let (x2, w2) = quotient_ui.input.underline_span("π + *", 5u64, 6u64, 20.0)
+    assert x2 == 44.0 && w2 == 11.0
+    let (x3, w3) = quotient_ui.input.underline_span("sin(x", 5u64, 5u64, 20.0)
+    assert x3 == 55.0 && w3 == 11.0
+    assert quotient_ui.input.cell_width(20.0) == 11.0
+}
+
+test "live analysis stays inside the 25 ms input budget" {
+    let start = std.perf.now_ns()
+    let rounds: u64 = 200u64
+    for _ in 0u64..rounds {
+        let a = quotient_ui.input.analyze("sin(x^2 + 3x) / sqrt(x + pi) + (x - 1) * (x + 2)")
+        assert a.state is quotient_ui.input.MathState.Valid
+        let b = quotient_ui.input.analyze("sin(x^2 + * 3x)")
+        assert b.state is quotient_ui.input.MathState.Invalid
+    }
+    let per_keystroke_ns = (std.perf.now_ns() - start) / (rounds * 2u64)
+    assert per_keystroke_ns < 25_000_000u64
 }

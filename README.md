@@ -68,7 +68,10 @@ and test the prototype. The [design system](docs/DESIGN_SYSTEM.md) defines
 the light and dark tokens, curve palette, typography, motion, and reusable
 Q components the shell is built from, and the [app shell](docs/APP_SHELL.md)
 covers the Solve and Graph top bar, Alt+1 and Alt+2 shortcuts, and the
-responsive desktop and narrow layouts.
+responsive desktop and narrow layouts. The
+[math input bar](docs/MATH_INPUT.md) is shared by both tabs and parses
+live through the typed engine API with formatted preview and exact
+error underlines.
 
 To check the design docs without building the engine or requesting external
 links, run:

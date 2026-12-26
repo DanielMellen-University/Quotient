@@ -40,6 +40,10 @@ def main():
           "check-ui.sh must fetch its pinned UI packages itself")
     check("tests/test_design_golden.py" in ui,
           "check-ui.sh must run tests/test_design_golden.py (I015)")
+    check("tests/test_math_input_golden.py" in ui,
+          "check-ui.sh must run tests/test_math_input_golden.py (QT-012)")
+    check("scripts/math_input_golden.py --check" in ui,
+          "check-ui.sh must check the math input goldens (QT-012)")
     check("unset BLOOD_OFFLINE" in ui,
           "check-ui.sh must not inherit the engine offline flag")
     check(ui.index("blood pkg fetch") < ui.index("blood check ui/"),

@@ -11,6 +11,7 @@ pub enum Msg {
     ToggleDark
     ToggleSettings
     Input { text: str }
+    MathEdit { change: ui.FieldChange }
     DragStart { x: f32, y: f32 }
     DragMove { x: f32, y: f32 }
     DragEnd
@@ -23,11 +24,39 @@ pub struct Model {
     pub tab: Tab = Tab.Solve
     pub dark: bool = true
     pub settings_open: bool = false
-    pub input: str = "sin(x)"
+    pub math: ui.TextField = ui.TextField {
+        value: "sin(x)"
+        selection: ui.FieldSelection { anchor: 6u64, caret: 6u64 }
+    }
+    pub analysis: quotient_ui.input.Analysis = quotient_ui.input.Analysis {
+        state: quotient_ui.input.MathState.Valid
+        preview: "sin(x)"
+        message: "Ready"
+        start: 0u64
+        end: 0u64
+    }
     pub viewport: quotient_ui.viewport.Viewport = quotient_ui.viewport.Viewport {}
     pub dragging: bool = false
     pub drag_x: f32 = 0.0
     pub drag_y: f32 = 0.0
+}
+
+/// Current math input text, shared by Solve and Graph.
+pub fn input_text(s: Model) -> str { s.math.value.clone() }
+
+/// Re-run live engine analysis after an edit, so preview, error span,
+/// and hint always match the field on the same keystroke.
+pub fn refresh_analysis(mut s: Model) {
+    s.analysis = quotient_ui.input.analyze(s.math.value)
+}
+
+/// A model with the given expression already in the math bar and its
+/// live analysis computed, for tests and restored sessions.
+pub fn model_with_input(text: str) -> Model {
+    let s = Model {}
+    s.math.set(text)
+    refresh_analysis(mut s)
+    move s
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
@@ -44,7 +73,10 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
             settings_panel(s, mut v, t)
         }
         if s.tab is Tab.Graph {
-            graph_canvas(s, mut v, t, s.dark, layout)
+            v.col("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap }) { mut v =>
+                math_bar(s, mut v, t, s.dark)
+                graph_canvas(s, mut v, t, s.dark, layout)
+            }
         } else {
             solve_tab(s, mut v, t, s.dark, layout)
         }
@@ -112,7 +144,8 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         Msg.PickTab { index } => { s.tab = quotient_ui.shell.tab_for_index(index) }
         Msg.ToggleDark => { s.dark = !s.dark }
         Msg.ToggleSettings => { s.settings_open = !s.settings_open }
-        Msg.Input { text } => { s.input = move text }
+        Msg.Input { text } => { s.math.set(text); refresh_analysis(mut s) }
+        Msg.MathEdit { change } => { quotient_ui.input.apply_edit(mut s.math, change); refresh_analysis(mut s) }
         Msg.DragStart { x, y } => { s.dragging = true; s.drag_x = x; s.drag_y = y }
         Msg.DragMove { x, y } => {
             if s.dragging {
@@ -227,20 +260,62 @@ fn solve_tab(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: quo
 }
 
 fn solve_body(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
-    let tokens = quotient_ui.design.tokens(dark)
-    v.text("solve-label", "Expression", v.style(ui.Style { color: .Some(t.muted) }))
-    let field_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 8.0 })
-    v.field("math-input", "Math input", s.input, ui.FieldSpec { style: field_st }, |move text| Msg.Input { text })
-    let status = quotient_ui.input.validate(s.input)
-    let ink = if status is quotient_ui.input.Status.Ok { t.muted } else { t.accent }
-    v.row("status-row", ui.Box { gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
-        v.text("status", quotient_ui.input.status_text(status), v.style(ui.Style { color: .Some(ink) }))
-        if status is quotient_ui.input.Status.Ok {
-            quotient_ui.components.q_chip(mut v, "status-chip", "Valid", quotient_ui.components.QChipTone.Success, tokens)
-        }
-    }
+    math_bar(s, mut v, t, dark)
     quotient_ui.components.q_titled_card(mut v, "result-card", "Typeset preview", dark) { mut v =>
         fraction_view(mut v, t)
+    }
+}
+
+/// Shared keyboard-first math input bar (QT-012), used by Solve and
+/// Graph over the one model field. Every keystroke re-parses through
+/// engine::api: valid input shows a formatted preview, invalid input
+/// underlines the exact error span in danger red with the parser hint.
+fn math_bar(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
+    let tokens = quotient_ui.design.tokens(dark)
+    let analysis = s.analysis
+    let invalid = analysis.state is quotient_ui.input.MathState.Invalid
+    v.text("solve-label", "Expression", v.style(ui.Style { color: .Some(t.muted) }))
+    let field_st = v.style(ui.Style {
+        bg: .Some(t.surface)
+        color: .Some(t.text)
+        border: .Some(if invalid { tokens.danger } else { tokens.hairline })
+        border_w: if invalid { 2.0 } else { quotient_ui.design.HAIRLINE }
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_3, quotient_ui.design.SPACE_2)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY)
+    })
+    v.text_field(
+        "math-input", "Math input", s.math,
+        ui.FieldSpec {
+            h: .Fixed { pt: 40.0 }
+            font: .Some(quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY))
+            style: field_st
+        },
+        |move change| Msg.MathEdit { change },
+    )
+    if invalid {
+        let (ux, uw) = quotient_ui.input.underline_span(
+            s.math.value, analysis.start, analysis.end, quotient_ui.design.TEXT_BODY)
+        v.row("error-underline", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+            v.spacer("error-underline-offset", .Fixed { pt: quotient_ui.design.SPACE_3 + ux }, .Fixed { pt: 2.0 })
+            v.rect("error-underline-bar", ui.Box {
+                w: .Fixed { pt: uw }
+                h: .Fixed { pt: 2.0 }
+                style: v.style(ui.Style { bg: .Some(tokens.danger), radius: 1.0 })
+            })
+        }
+    }
+    let ink = if invalid { tokens.danger } else { t.muted }
+    v.row("status-row", ui.Box { gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        v.text("status", quotient_ui.input.hint(analysis), v.style(ui.Style {
+            color: .Some(ink)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY)
+        }))
+        if analysis.state is quotient_ui.input.MathState.Valid {
+            quotient_ui.components.q_chip(mut v, "status-chip", "Valid", quotient_ui.components.QChipTone.Success, tokens)
+        } else if invalid {
+            quotient_ui.components.q_chip(mut v, "status-chip", "Error", quotient_ui.components.QChipTone.Danger, tokens)
+        }
     }
 }
 

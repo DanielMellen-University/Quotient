@@ -1,35 +1,231 @@
-/// Lightweight math input validation for the spike. This is not the engine
-/// parser; it catches empty input, unbalanced brackets and stray control
-/// characters so the field can show a live status line.
+/// Keyboard-first math input core (QT-012): live engine analysis,
+/// bracket and symbol editing rules, and error underline geometry.
 namespace quotient_ui.input
 
+/// Live analysis state for the math input bar (QT-012).
 @derive(Copy, Eq)
-pub enum Status { Empty, Ok, Unbalanced, BadChar }
+pub enum MathState { Empty, Valid, Invalid }
 
-pub fn validate(text: str) -> Status {
-    if text.len() == 0u64 { return Status.Empty }
-    let depth: i64 = 0
-    let only_space = true
-    for i in 0u64..text.len() {
-        let b = text.byte(i)
-        if b < 32u8 || b == 127u8 { return Status.BadChar }
-        if b != 32u8 { only_space = false }
-        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1 }
-        if b == 41u8 || b == 93u8 || b == 125u8 {
-            depth -= 1
-            if depth < 0 { return Status.Unbalanced }
-        }
-    }
-    if only_space { return Status.Empty }
-    if depth != 0 { return Status.Unbalanced }
-    Status.Ok
+/// Result of parsing the current input through `engine::api` on every
+/// keystroke. `preview` is the formatted expression for valid input;
+/// `message`, `start`, and `end` carry the exact byte span and hint
+/// from `ParseError` for invalid input.
+pub struct Analysis {
+    pub state: MathState = MathState.Empty
+    pub preview: str = ""
+    pub message: str = "Type an expression, for example sin(x)"
+    pub start: u64 = 0u64
+    pub end: u64 = 0u64
 }
 
-pub fn status_text(status: Status) -> str {
-    match status {
-        Status.Empty => "Type an expression, for example sin(x)"
-        Status.Ok => "Ready"
-        Status.Unbalanced => "Unbalanced brackets"
-        Status.BadChar => "Unsupported character in input"
+fn is_blank(text: str) -> bool {
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b != 32u8 && b != 9u8 { return false }
     }
+    true
+}
+
+/// Parse `text` live through the typed engine API and format a preview.
+/// Empty input is its own state, never an error.
+pub fn analyze(text: str) -> Analysis {
+    if is_blank(text) { return Analysis {} }
+    match quotient_engine.api.parse(text) {
+        .Ok(doc) => {
+            let preview: str = ""
+            for i in 0u64..doc.statements.len() {
+                if i > 0u64 { preview.push("; ") }
+                match quotient_engine.api.format(doc.statements[i].expression, .Text) {
+                    .Ok(rendered) => preview.push(rendered)
+                    .Err(_) => preview.push(text)
+                }
+                for r in 0u64..doc.statements[i].restrictions.len() {
+                    preview.push(if r == 0u64 { " {" } else { ", " })
+                    match quotient_engine.api.format(doc.statements[i].restrictions[r], .Text) {
+                        .Ok(rendered) => preview.push(rendered)
+                        .Err(_) => preview.push("...")
+                    }
+                    if r + 1u64 == doc.statements[i].restrictions.len() { preview.push("}") }
+                }
+            }
+            Analysis { state: MathState.Valid, preview: glyphify(preview), message: "Ready", start: 0u64, end: 0u64 }
+        }
+        .Err(error) => Analysis {
+            state: MathState.Invalid
+            preview: ""
+            message: error.message
+            start: error.start
+            end: error.end
+        }
+    }
+}
+
+/// Inline hint for an analysis: the parser message for invalid input,
+/// with the exact span kept in `start`/`end` for the underline.
+pub fn hint(a: Analysis) -> str {
+    match a.state {
+        MathState.Empty => "Type an expression, for example sin(x)"
+        MathState.Valid => a.preview.clone()
+        MathState.Invalid => a.message.clone()
+    }
+}
+
+/// Formatted preview with math glyphs: whole-word `pi` and `sqrt`
+/// become π and √, and `<=` / `>=` become ≤ / ≥. Identifiers that
+/// merely contain those letters, like `pine`, are left alone.
+pub fn glyphify(text: str) -> str {
+    let out: str = ""
+    let at: u64 = 0u64
+    while at < text.len() {
+        if text[at..text.len()].starts_with("<=") { out.push("≤"); at += 2u64; continue }
+        if text[at..text.len()].starts_with(">=") { out.push("≥"); at += 2u64; continue }
+        let word = word_at(text, at)
+        if word == "pi" { out.push("π"); at += 2u64; continue }
+        if word == "sqrt" { out.push("√"); at += 4u64; continue }
+        let scalar = std.text.decode_char(text, at)
+        out.push(text[at..at + scalar.len])
+        at += scalar.len
+    }
+    move out
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || (b >= 48u8 && b <= 57u8)
+}
+
+/// The whole identifier starting at `at`, or "" when `at` is not at an
+/// identifier start or the identifier is part of a longer name.
+fn word_at(text: str, at: u64) -> str {
+    if at > 0u64 && is_ident_byte(text.byte(at - 1u64)) { return "" }
+    let end = at
+    while end < text.len() && is_ident_byte(text.byte(end)) { end += 1u64 }
+    if end == at { return "" }
+    text[at..end].clone()
+}
+
+/// Closing partner for an opening bracket, or "" for other text.
+pub fn closing_for(text: str) -> str {
+    match text {
+        "(" => ")"
+        "[" => "]"
+        "{" => "}"
+        _ => ""
+    }
+}
+
+fn is_closer(text: str) -> bool { text == ")" || text == "]" || text == "}" }
+
+/// Apply one field change to the math field. Typing an opener inserts
+/// its closing partner and leaves the caret between them (wrapping any
+/// selection); typing a closer that is already next steps over it
+/// instead of doubling it. Arrows, selection, clipboard, and undo go
+/// through the Blood TextField unchanged.
+pub fn apply_edit(mut f: ui.TextField, change: ui.FieldChange) {
+    if change.basis is .Some(rev) && rev != f.rev { return }
+    if change.selection.anchor != f.selection.anchor || change.selection.caret != f.selection.caret {
+        f.select(change.selection.anchor, change.selection.caret)
+    }
+    if change.operation is ui.FieldOperation.Type {
+        if typed(mut f, change.text, change.time_ns) { return }
+    }
+    if change.operation is ui.FieldOperation.Backspace && pair_delete(mut f) { return }
+    let _ = f.apply_change(change)
+}
+
+/// Handle typed text that needs math editing rules. Returns true when
+/// the edit was fully handled here.
+fn typed(mut f: ui.TextField, text: str, ns: u64) -> bool {
+    if symbol_replacement(mut f, text, ns) { return true }
+    let close = closing_for(text)
+    if close.len() > 0u64 {
+        let selected = f.selected()
+        let pair: str = ""
+        pair.push(text)
+        pair.push(selected)
+        pair.push(close)
+        let caret = f.selection.start() + text.len() + selected.len()
+        let _ = f.commit(pair, ns)
+        f.select(caret, caret)
+        return true
+    }
+    if is_closer(text) && f.selection.empty() {
+        let caret = f.selection.caret
+        if caret < f.value.len() && f.value[caret..caret + 1u64] == text {
+            f.select(caret + 1u64, caret + 1u64)
+            return true
+        }
+    }
+    false
+}
+
+/// Quick symbol replacements while typing: `pi` becomes π, `sqrt`
+/// becomes √, and `<=` / `>=` become ≤ / ≥. The word forms only fire
+/// at a word boundary, so names like `pine` or `asqrt` stay literal.
+/// The engine lexer reads every glyph back, so parsing is unchanged.
+fn symbol_replacement(mut f: ui.TextField, text: str, ns: u64) -> bool {
+    if !f.selection.empty() { return false }
+    let caret = f.selection.caret
+    if text == "i" && caret >= 1u64 && f.value[caret - 1u64..caret] == "p" {
+        if caret >= 2u64 && is_ident_byte(f.value.byte(caret - 2u64)) { return false }
+        return replace_before(mut f, 1u64, "π", ns)
+    }
+    if text == "t" && caret >= 3u64 && f.value[caret - 3u64..caret] == "sqr" {
+        if caret >= 4u64 && is_ident_byte(f.value.byte(caret - 4u64)) { return false }
+        return replace_before(mut f, 3u64, "√", ns)
+    }
+    if text == "=" && caret >= 1u64 {
+        let before = f.value[caret - 1u64..caret]
+        if before == "<" { return replace_before(mut f, 1u64, "≤", ns) }
+        if before == ">" { return replace_before(mut f, 1u64, "≥", ns) }
+    }
+    false
+}
+
+fn replace_before(mut f: ui.TextField, count: u64, glyph: str, ns: u64) -> bool {
+    let caret = f.selection.caret
+    f.select(caret - count, caret)
+    let _ = f.commit(glyph, ns)
+    true
+}
+
+/// Backspace between an empty bracket pair deletes both sides, so
+/// auto-closed brackets never leave a stray closer behind.
+fn pair_delete(mut f: ui.TextField) -> bool {
+    if !f.selection.empty() { return false }
+    let caret = f.selection.caret
+    if caret == 0u64 || caret >= f.value.len() { return false }
+    let open = f.value[caret - 1u64..caret]
+    let close = f.value[caret..caret + 1u64]
+    if closing_for(open) != close || close.len() == 0u64 { return false }
+    f.select(caret - 1u64, caret + 1u64)
+    let _ = f.cut()
+    true
+}
+
+/// Character cell width for the mono math field at `pt`, matching the
+/// Blood field hostless metric of 0.55 em per grapheme cell.
+pub fn cell_width(pt: f32) -> f32 { pt * 0.55 }
+
+/// Underline geometry for an error span: x offset and width in points
+/// from the field text start, counting grapheme cells before and
+/// inside the exact byte span. A zero-width span (error at end of
+/// input) still underlines one cell so it stays visible.
+pub fn underline_span(text: str, start: u64, end: u64, pt: f32) -> (f32, f32) {
+    let lo = if start > text.len() { text.len() } else { start }
+    let hi = if end > text.len() { text.len() } else if end < lo { lo } else { end }
+    let before = cell_count(text, 0u64, lo)
+    let inside = cell_count(text, lo, hi)
+    let cells = if inside == 0u64 { 1u64 } else { inside }
+    (before.to_f32() * cell_width(pt), cells.to_f32() * cell_width(pt))
+}
+
+fn cell_count(text: str, from: u64, to: u64) -> u64 {
+    let count: u64 = 0u64
+    let at = from
+    while at < to {
+        let scalar = std.text.decode_char(text, at)
+        count += 1u64
+        at += scalar.len
+    }
+    count
 }

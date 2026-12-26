@@ -1,0 +1,184 @@
+namespace quotient_ui.math_input_tests
+
+fn frame_names(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn control_center(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader, label: str) -> (f32, f32) {
+    let text = frame_names(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len {
+            if text[at..at + len] == label {
+                return (c.x + c.w * 0.5, c.y + c.h * 0.5)
+            }
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn focus_math_bar(mut surf: ui.web.Surface<quotient_ui.Msg>, mut model: quotient_ui.Model) {
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let (cx, cy) = control_center(mut surf, hdr, "Math input")
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, 1100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+    let _ = surf.step_with(mut model, 1200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+}
+
+fn type_on_surface(mut surf: ui.web.Surface<quotient_ui.Msg>, mut model: quotient_ui.Model, text: str, start_ns: u64) {
+    let at: u64 = 0u64
+    let step: u64 = 0u64
+    while at < text.len() {
+        let scalar = std.text.decode_char(text, at)
+        let _ = surf.step_with(
+            mut model, start_ns + step * 100u64, ui.engine.EV_TEXT, 0u32,
+            1, scalar.c.to_i32(), quotient_ui.draw, quotient_ui.on)
+        at += scalar.len
+        step += 1u64
+    }
+}
+
+test "typing a valid expression on the surface shows the live preview" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("")
+    focus_math_bar(mut surf, mut model)
+    type_on_surface(mut surf, mut model, "x^2 + 3x", 2000u64)
+    assert quotient_ui.input_text(model) == "x^2 + 3x"
+    assert model.analysis.state is quotient_ui.input.MathState.Valid
+    assert model.analysis.preview == "x^2 + 3 * x"
+    let hdr = surf.step_with(mut model, 4000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let names = frame_names(mut surf, hdr)
+    assert names.contains("Math input")
+    assert names.contains("x^2 + 3 * x")
+    assert names.contains("Valid")
+}
+
+test "typing an invalid expression underlines the exact error span" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("")
+    focus_math_bar(mut surf, mut model)
+    type_on_surface(mut surf, mut model, "2 + * 3", 2000u64)
+    assert quotient_ui.input_text(model) == "2 + * 3"
+    assert model.analysis.state is quotient_ui.input.MathState.Invalid
+    assert model.analysis.start == 4u64 && model.analysis.end == 5u64
+    let (ux, uw) = quotient_ui.input.underline_span(
+        quotient_ui.input_text(model), model.analysis.start, model.analysis.end,
+        quotient_ui.design.TEXT_BODY)
+    assert ux > 0.0 && uw > 0.0
+    let hdr = surf.step_with(mut model, 4000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let names = frame_names(mut surf, hdr)
+    assert names.contains("Error")
+    assert names.contains(model.analysis.message)
+    assert hdr.quads > 0u32
+}
+
+test "surface typing auto-closes brackets and replaces symbols" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("")
+    focus_math_bar(mut surf, mut model)
+    type_on_surface(mut surf, mut model, "sin(x)/x + pi", 2000u64)
+    assert quotient_ui.input_text(model) == "sin(x)/x + π"
+    assert model.analysis.state is quotient_ui.input.MathState.Valid
+    assert model.analysis.preview == "sin(x) / x + π"
+}
+
+fn edit_model(mut model: quotient_ui.Model, operation: ui.FieldOperation, text: str) {
+    let change = ui.FieldChange {
+        operation: operation
+        selection: model.math.selection
+        text: text.clone()
+        time_ns: 5000u64
+    }
+    let cmds = ui.Cmds<quotient_ui.Msg>.new()
+    let _ = quotient_ui.on(mut model, quotient_ui.Msg.MathEdit { change }, move cmds)
+}
+
+test "selection clipboard and undo edits keep analysis live" {
+    let model = quotient_ui.model_with_input("x + 1")
+    model.math.select(0u64, 5u64)
+    assert model.math.selected() == "x + 1"
+    edit_model(mut model, ui.FieldOperation.Cut, "")
+    assert quotient_ui.input_text(model) == ""
+    assert model.analysis.state is quotient_ui.input.MathState.Empty
+    edit_model(mut model, ui.FieldOperation.Paste, "sin(x)/x")
+    assert quotient_ui.input_text(model) == "sin(x)/x"
+    assert model.analysis.preview == "sin(x) / x"
+    model.math.select(0u64, 3u64)
+    edit_model(mut model, ui.FieldOperation.Type, "cos")
+    assert quotient_ui.input_text(model) == "cos(x)/x"
+    assert model.analysis.state is quotient_ui.input.MathState.Valid
+    edit_model(mut model, ui.FieldOperation.Undo, "")
+    assert quotient_ui.input_text(model) == "sin(x)/x"
+    assert model.analysis.preview == "sin(x) / x"
+}
+
+fn control_id(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader, label: str) -> u64 {
+    let text = frame_names(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            return c.id
+        }
+    }
+    0u64
+}
+
+test "browser arrow and selection edits move the caret on the surface" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("x + 1")
+    focus_math_bar(mut surf, mut model)
+    let hdr = surf.step_with(mut model, 1900u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let id = control_id(mut surf, hdr, "Math input")
+    assert id != 0u64
+    // Browser arrows and shift-selection arrive as EDIT_SELECT edits
+    // carrying the new anchor and caret in UTF-8 bytes.
+    let empty: [u8] = []
+    assert surf.edit_with(mut model, id, 2000u64, model.math.rev, ui.web.EDIT_SELECT, 3u32, 3u32, empty, quotient_ui.draw, quotient_ui.on)
+    assert model.math.selection.caret == 3u64
+    type_on_surface(mut surf, mut model, "2", 2200u64)
+    assert quotient_ui.input_text(model) == "x +2 1"
+    let hdr2 = surf.step_with(mut model, 3000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let id2 = control_id(mut surf, hdr2, "Math input")
+    assert surf.edit_with(mut model, id2, 3100u64, model.math.rev, ui.web.EDIT_SELECT, 4u32, 6u32, empty, quotient_ui.draw, quotient_ui.on)
+    assert model.math.selected() == " 1"
+}
+
+test "focused valid and error frames expose their math bar states" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("sin(x)/x")
+    focus_math_bar(mut surf, mut model)
+    let hdr = surf.step_with(mut model, 2000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let names = frame_names(mut surf, hdr)
+    assert names.contains("sin(x) / x") && names.contains("Valid")
+    assert hdr.quads > 0u32
+    let surf2 = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model2 = quotient_ui.model_with_input("2 + * 3")
+    focus_math_bar(mut surf2, mut model2)
+    let hdr2 = surf2.step_with(mut model2, 2000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let names2 = frame_names(mut surf2, hdr2)
+    assert names2.contains("Error") && names2.contains(model2.analysis.message)
+    assert hdr2.quads > 0u32
+    let surf3 = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model3 = quotient_ui.model_with_input("")
+    focus_math_bar(mut surf3, mut model3)
+    let hdr3 = surf3.step_with(mut model3, 2000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let names3 = frame_names(mut surf3, hdr3)
+    assert names3.contains("Math input")
+    assert names3.contains("Type an expression")
+    assert model3.analysis.state is quotient_ui.input.MathState.Empty
+}
