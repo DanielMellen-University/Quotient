@@ -16,7 +16,9 @@ def read(rel):
 
 
 def main():
-    engine = read("scripts/check-engine.sh")
+    engine = "\n".join(
+        line for line in read("scripts/check-engine.sh").splitlines()
+        if not line.lstrip().startswith("#"))
     ui = read("scripts/check-ui.sh")
     failures = []
 
@@ -40,6 +42,13 @@ def main():
           "check-ui.sh must run tests/test_design_golden.py (I015)")
     check("unset BLOOD_OFFLINE" in ui,
           "check-ui.sh must not inherit the engine offline flag")
+    readme = read("README.md")
+    check("bash scripts/check-engine.sh" in readme,
+          "README must document the engine check")
+    check("bash scripts/check-ui.sh" in readme,
+          "README must document the UI check")
+    check("offline and engine-only" in readme,
+          "README must state the engine check is offline")
 
     if failures:
         for failure in failures:
