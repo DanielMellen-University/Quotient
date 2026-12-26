@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Engine checks only, fully offline (I016). UI checks live in
+# scripts/check-ui.sh and run as their own CI step.
 set -euo pipefail
 
 if [[ $# -gt 1 ]]; then
