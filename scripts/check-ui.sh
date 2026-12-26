@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# UI checks (QT-009 spike, QT-010 design, QT-011 shell): type check, unit tests, ui.web bundle build with the
+# UI checks (QT-009 spike, QT-010 design, QT-011 shell), own CI step since the I016 split:
+# pinned package fetch, type check, unit tests, ui.web bundle build with the
 # 4 MB gzipped budget, and a Linux desktop build that is run headless.
 # Desktop exit 2 (no window could open) is expected without wgpu-native
 # and a display; exit 0 is a clean close. Anything else fails.
