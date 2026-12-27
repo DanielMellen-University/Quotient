@@ -731,3 +731,132 @@ pub fn scene_snapshot(
     push_slider(mut out, "a", p, p.center_y, center_ratio(s.center), "a", s.center_text, pal)
     move out
 }
+
+priv fn paint_typeset<Msg>(eq: EquationLayout, base_x: f32, base_y: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let face = quotient_ui.design.font_face(quotient_ui.design.FontRole.Math)
+    for c in eq.commands {
+        match c {
+            .Rule { x, y, w, h, .. } => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(base_x + x, base_y + y, w, h), fill: ink })
+            }
+            .Text { x, y, w, h, text, size_pt, .. } => {
+                let box_w = (w + size_pt * 0.35).max(size_pt * 0.5)
+                let box_h = h.max(size_pt * 1.1)
+                let _ = v.paint_text(text, ui.PaintText {
+                    at: ui.Rect.new(base_x + x, base_y + y, box_w, box_h)
+                    color: ink
+                    font: ui.Font.sized(size_pt, face)
+                })
+            }
+            .Stroke { .. } => {}
+        }
+    }
+}
+
+/// Paints the dashed Taylor overlay, the center marker, and the panel with
+/// the typeset equation and the linked n and a sliders.
+pub fn paint(
+    s: TaylorSliderState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    if !s.enabled { return }
+    let pal = palette(dark)
+    let polys = overlay_polylines(s, view, bindings, mode)
+    let cmds = quotient_ui.curve_renderer.stroke_commands_for_polylines(polys)
+    for c in mut cmds {
+        c.width = OVERLAY_W
+        c.color = pal.overlay
+    }
+    quotient_ui.curve_renderer.paint_commands(view.width.to_f32(), view.height.to_f32(), cmds, mut v)
+    if s.center.is_finite() && s.center >= view.x_min && s.center <= view.x_max {
+        let (cx, _) = quotient_ui.viewport_state.world_to_screen(view, s.center, 0.0)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(cx.to_f32(), 0.0, 1.0, view.height.to_f32())
+            fill: pal.center_mark
+        })
+    }
+    let p = layout_panel(s, view)
+    if !p.visible { return }
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(p.x - 1.0, p.y - 1.0, p.w + 2.0, p.h + 2.0)
+        fill: pal.panel_border
+        radius: PANEL_RADIUS + 1.0
+    })
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(p.x, p.y, p.w, p.h)
+        fill: pal.panel_bg
+        radius: PANEL_RADIUS
+    })
+    let mono = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    let title = "Taylor approximation of "
+    title.push(curve_body(s.source))
+    let _ = v.paint_text(title, ui.PaintText {
+        at: ui.Rect.new(p.x + PANEL_PAD, p.y + 8.0, p.w - PANEL_PAD * 2.0, 16.0)
+        color: pal.muted
+        font: mono
+    })
+    let eq = if dark { typeset_equation(s.readout, true) } else { s.equation_layout }
+    if eq.ok {
+        paint_typeset(eq, p.x + PANEL_PAD, p.y + 30.0 + eq.ascent, pal.ink, mut v)
+    }
+    let tw = track_width(p)
+    let n_text = ""
+    n_text.push_i64(s.order)
+    paint_slider(p, p.order_y, order_ratio(s.order), "n", n_text, tw, pal, mut v)
+    paint_slider(p, p.center_y, center_ratio(s.center), "a", s.center_text, tw, pal, mut v)
+}
+
+priv fn paint_slider<Msg>(p: PanelLayout, row_y: f32, ratio: f64, label: str, value: str, tw: f32, pal: TaylorPalette, mut v: ui.View<Msg>) {
+    let mono = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    let _ = v.paint_text(label, ui.PaintText {
+        at: ui.Rect.new(p.x + PANEL_PAD, row_y - 8.0, 40.0, 16.0)
+        color: pal.ink
+        font: mono
+    })
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(p.track_x, row_y - TRACK_H / 2.0, tw, TRACK_H)
+        fill: pal.track
+        radius: 2.0
+    })
+    let fill_w = tw * ratio.to_f32()
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(p.track_x, row_y - TRACK_H / 2.0, fill_w, TRACK_H)
+        fill: pal.fill
+        radius: 2.0
+    })
+    let tx = p.track_x + fill_w
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(tx - THUMB_R, row_y - THUMB_R, THUMB_R * 2.0, THUMB_R * 2.0)
+        fill: pal.fill
+        radius: THUMB_R
+    })
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(tx - THUMB_R + 2.0, row_y - THUMB_R + 2.0, (THUMB_R - 2.0) * 2.0, (THUMB_R - 2.0) * 2.0)
+        fill: pal.thumb
+        radius: THUMB_R - 2.0
+    })
+    let _ = v.paint_text(value, ui.PaintText {
+        at: ui.Rect.new(p.track_x + tw + 14.0, row_y - 7.0, 40.0, 16.0)
+        color: pal.ink
+        font: mono
+    })
+}
+
+/// Paints the full graph scene: Cartesian grid, the explicit curve, and the
+/// Taylor comparison overlay with its slider panel on top.
+pub fn paint_scene(
+    s: TaylorSliderState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    let spec = quotient_ui.curve_renderer.explicit_spec(s.curve_id, s.source, s.color_index)
+    quotient_ui.curve_renderer.paint_scene(view, [spec], bindings, mode, dark, mut v)
+    paint(s, view, bindings, mode, dark, mut v)
+}
