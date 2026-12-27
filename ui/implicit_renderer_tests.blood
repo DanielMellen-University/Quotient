@@ -1,0 +1,592 @@
+namespace quotient_ui.implicit_renderer_tests
+
+test "constants match QT-032 resolution, settle delay, and 18 percent fill opacity" {
+    assert quotient_ui.implicit_renderer.COARSE_RES == 64u64
+    assert quotient_ui.implicit_renderer.FINE_RES == 128u64
+    assert quotient_ui.implicit_renderer.SETTLE_DELAY_MS == 120.0
+    assert (quotient_ui.implicit_renderer.FILL_OPACITY - 0.18).abs() < 1.0e-6
+}
+
+test "fill_color preserves Okabe-Ito RGB channels with 18 percent alpha" {
+    let spec = quotient_ui.implicit_renderer.inequality_spec(1u64, "y < x^2 - 2", 1u64)
+    let base = quotient_ui.implicit_renderer.resolved_color(spec)
+    let fill = quotient_ui.implicit_renderer.fill_color(base)
+    assert quotient_ui.design.rgb_u32(base) == 0xe69f00u32
+    assert quotient_ui.design.rgb_u32(fill) == 0xe69f00u32
+    assert (fill.a - 0.18).abs() < 1.0e-6
+}
+
+test "boundary_style_for_strict maps strict to dashed and non-strict to solid" {
+    assert quotient_ui.implicit_renderer.boundary_style_for_strict(true) == quotient_ui.curve_renderer.StrokeKind.Dashed
+    assert quotient_ui.implicit_renderer.boundary_style_for_strict(false) == quotient_ui.curve_renderer.StrokeKind.Solid
+}
+
+test "stroke_width uses 2.2 px default and 3.0 px when hovered or selected" {
+    let base = quotient_ui.implicit_renderer.implicit_spec(1u64, "x^2 + y^2 = 16", 0u64)
+    assert quotient_ui.implicit_renderer.stroke_width(base) == 2.2
+    let hov = quotient_ui.implicit_renderer.implicit_spec(1u64, "x^2 + y^2 = 16", 0u64)
+    hov.hovered = true
+    assert quotient_ui.implicit_renderer.stroke_width(hov) == 3.0
+    let sel = quotient_ui.implicit_renderer.implicit_spec(1u64, "x^2 + y^2 = 16", 0u64)
+    sel.selected = true
+    assert quotient_ui.implicit_renderer.stroke_width(sel) == 3.0
+}
+
+test "motion state starts settled at 128x128 and drops to 64x64 on pan or zoom" {
+    let m0 = quotient_ui.implicit_renderer.new_motion_state()
+    assert m0.tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+    assert quotient_ui.implicit_renderer.resolution_for_tier(m0.tier) == 128u64
+    assert quotient_ui.implicit_renderer.settle_remaining_ms(m0) == 0.0
+
+    let m1 = quotient_ui.implicit_renderer.on_motion(m0)
+    assert m1.active_motion
+    assert m1.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert quotient_ui.implicit_renderer.resolution_for_tier(m1.tier) == 64u64
+    assert quotient_ui.implicit_renderer.settle_remaining_ms(m1) == 120.0
+}
+
+test "motion settle timer stays at 64x64 until 120 ms and upgrades to 128x128 at 120 ms" {
+    let m = quotient_ui.implicit_renderer.on_motion(quotient_ui.implicit_renderer.new_motion_state())
+    // Advancing while motion is still active does not start settling.
+    m = quotient_ui.implicit_renderer.advance_motion(m, 500.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+
+    m = quotient_ui.implicit_renderer.on_motion_stop(m)
+    assert quotient_ui.implicit_renderer.needs_settle_upgrade(m)
+
+    m = quotient_ui.implicit_renderer.advance_motion(m, 60.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert (quotient_ui.implicit_renderer.settle_remaining_ms(m) - 60.0).abs() < 1.0e-6
+
+    m = quotient_ui.implicit_renderer.advance_motion(m, 59.5)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert quotient_ui.implicit_renderer.needs_settle_upgrade(m)
+
+    m = quotient_ui.implicit_renderer.advance_motion(m, 0.5)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+    assert quotient_ui.implicit_renderer.resolution_for_tier(m.tier) == 128u64
+    assert !quotient_ui.implicit_renderer.needs_settle_upgrade(m)
+    assert quotient_ui.implicit_renderer.settle_remaining_ms(m) == 0.0
+}
+
+test "resuming motion before 120 ms resets the settle timer and stays coarse" {
+    let m = quotient_ui.implicit_renderer.on_motion(quotient_ui.implicit_renderer.new_motion_state())
+    m = quotient_ui.implicit_renderer.on_motion_stop(m)
+    m = quotient_ui.implicit_renderer.advance_motion(m, 100.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+
+    // Motion resumes before 120 ms.
+    m = quotient_ui.implicit_renderer.on_motion(m)
+    m = quotient_ui.implicit_renderer.on_motion_stop(m)
+    m = quotient_ui.implicit_renderer.advance_motion(m, 50.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert (quotient_ui.implicit_renderer.settle_remaining_ms(m) - 70.0).abs() < 1.0e-6
+
+    m = quotient_ui.implicit_renderer.advance_motion(m, 70.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+}
+
+test "sample_implicit evaluates x^2 + y^2 = 16 at 64x64 coarse and 128x128 fine" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let spec = quotient_ui.implicit_renderer.implicit_spec(1u64, "x^2 + y^2 = 16", 0u64)
+    let coarse = quotient_ui.implicit_renderer.sample_implicit(
+        spec, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    )
+    let fine = quotient_ui.implicit_renderer.sample_implicit(
+        spec, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    assert coarse.ok && fine.ok
+    assert coarse.columns == 64u64 && coarse.rows == 64u64
+    assert fine.columns == 128u64 && fine.rows == 128u64
+    assert coarse.point_count > 40u64
+    assert fine.point_count > coarse.point_count
+    for seg in fine.segments {
+        for p in seg {
+            let r = std.f64.sqrt(p.x * p.x + p.y * p.y)
+            assert (r - 4.0).abs() < 0.15
+        }
+    }
+}
+
+test "sample_implicit skips hidden specs and handles invalid expressions cleanly" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let hidden = quotient_ui.implicit_renderer.implicit_spec(1u64, "x^2 + y^2 = 16", 0u64)
+    hidden.visible = false
+    let sh = quotient_ui.implicit_renderer.sample_implicit(
+        hidden, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    assert sh.ok && !sh.visible && sh.segments.is_empty()
+
+    let bad = quotient_ui.implicit_renderer.implicit_spec(2u64, "x^2 + ((", 0u64)
+    let sb = quotient_ui.implicit_renderer.sample_implicit(
+        bad, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    assert !sb.ok && sb.segments.is_empty()
+}
+
+test "sample_inequality classifies y < x^2 - 2 as strict dashed below with 18 percent fill" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let spec = quotient_ui.implicit_renderer.inequality_spec(2u64, "y < x^2 - 2", 1u64)
+    let sampled = quotient_ui.implicit_renderer.sample_inequality(
+        spec, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    assert sampled.ok && sampled.visible
+    assert sampled.strict
+    assert sampled.relation == quotient_engine.inequality.Relation.Lt
+    assert sampled.form == quotient_engine.inequality.Form.ExplicitY
+    assert sampled.fill == quotient_engine.inequality.Fill.Below
+    assert sampled.style == quotient_ui.curve_renderer.StrokeKind.Dashed
+    assert (sampled.shade_color.a - 0.18).abs() < 1.0e-6
+    assert !sampled.segments.is_empty()
+}
+
+test "sample_inequality classifies y >= -x as non-strict solid above and handles implicit disk" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let line_spec = quotient_ui.implicit_renderer.inequality_spec(3u64, "y >= -x", 2u64)
+    let line_s = quotient_ui.implicit_renderer.sample_inequality(
+        line_spec, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    assert line_s.ok && !line_s.strict
+    assert line_s.relation == quotient_engine.inequality.Relation.Ge
+    assert line_s.fill == quotient_engine.inequality.Fill.Above
+    assert line_s.style == quotient_ui.curve_renderer.StrokeKind.Solid
+
+    let disk_spec = quotient_ui.implicit_renderer.inequality_spec(4u64, "x^2 + y^2 <= 16", 3u64)
+    let disk_s = quotient_ui.implicit_renderer.sample_inequality(
+        disk_spec, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    )
+    assert disk_s.ok && !disk_s.strict
+    assert disk_s.form == quotient_engine.inequality.Form.Implicit
+    assert disk_s.fill == quotient_engine.inequality.Fill.Mask
+    assert disk_s.columns == 64u64 && disk_s.rows == 64u64
+    assert disk_s.mask.len() == 64u64 * 64u64
+}
+
+test "explicit_fill_strips and fill_triangles_for_inequality triangulate y < x^2 - 2 with 18 percent alpha" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let spec = quotient_ui.implicit_renderer.inequality_spec(2u64, "y < x^2 - 2", 1u64)
+    let sampled = quotient_ui.implicit_renderer.sample_inequality(
+        spec, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    let tris: Vec<quotient_ui.implicit_renderer.TriCmd> = []
+    quotient_ui.implicit_renderer.fill_triangles_for_inequality(sampled, view, mut tris)
+    assert tris.len() >= 100u64
+    for t in tris {
+        assert t.region_id == 2u64
+        assert (t.color.a - 0.18).abs() < 1.0e-6
+        assert quotient_ui.design.rgb_u32(t.color) == 0xe69f00u32
+        assert t.x0 >= -0.01 && t.x0 <= 800.01
+        assert t.y0 >= -0.01 && t.y0 <= 600.01
+    }
+}
+
+test "mask_fill_rects merges contiguous rows of implicit disk into compact horizontal spans" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let spec = quotient_ui.implicit_renderer.inequality_spec(4u64, "x^2 + y^2 <= 16", 3u64)
+    let sampled = quotient_ui.implicit_renderer.sample_inequality(
+        spec, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    )
+    let rects = quotient_ui.implicit_renderer.mask_fill_rects(sampled, view)
+    // A convex disk has at most 1 horizontal span per row (<= 64 spans, far fewer than 4096 cells).
+    assert rects.len() >= 16u64 && rects.len() <= 64u64
+    for r in rects {
+        assert r.w > 0.0 && r.h > 0.0
+        assert (r.color.a - 0.18).abs() < 1.0e-6
+    }
+}
+
+test "overlapping 18 percent inequality fills blend cleanly into a distinct intersection hue" {
+    let c1 = quotient_ui.implicit_renderer.fill_color(quotient_ui.design.curve_color(1u64))
+    let c2 = quotient_ui.implicit_renderer.fill_color(quotient_ui.design.curve_color(2u64))
+    for dark in [false, true] {
+        let bg = quotient_ui.design.tokens(dark).surface
+        let only1 = quotient_ui.implicit_renderer.blend_over(bg, c1)
+        let only2 = quotient_ui.implicit_renderer.blend_over(bg, c2)
+        let overlap = quotient_ui.implicit_renderer.blend_over(only1, c2)
+        let rgb_bg = quotient_ui.design.rgb_u32(bg)
+        let rgb1 = quotient_ui.design.rgb_u32(only1)
+        let rgb2 = quotient_ui.design.rgb_u32(only2)
+        let rgb_ov = quotient_ui.design.rgb_u32(overlap)
+        assert rgb1 != rgb_bg
+        assert rgb2 != rgb_bg
+        assert rgb_ov != rgb_bg
+        assert rgb_ov != rgb1
+        assert rgb_ov != rgb2
+    }
+}
+
+test "ImplicitRenderer renders 64x64 during pan/zoom and upgrades to 128x128 after 120 ms settle" {
+    let r = quotient_ui.implicit_renderer.new_renderer()
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs: Vec<quotient_ui.implicit_renderer.RegionSpec> = [
+        quotient_ui.implicit_renderer.implicit_spec(1u64, "x^2 + y^2 = 16", 0u64),
+        quotient_ui.implicit_renderer.inequality_spec(2u64, "y < x^2 - 2", 1u64),
+        quotient_ui.implicit_renderer.inequality_spec(3u64, "y >= -x", 2u64),
+    ]
+    let bindings = Map.new<str, f64>()
+
+    // Initial settled sync runs at 128x128.
+    assert quotient_ui.implicit_renderer.sync(mut r, view, specs, bindings, .Rad)
+    assert r.last_tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+    assert r.implicits.len() == 1u64 && r.implicits[0u64].columns == 128u64
+    assert r.recompute_count == 1u64
+
+    // Repeat sync with identical inputs reuses cache.
+    assert !quotient_ui.implicit_renderer.sync(mut r, view, specs, bindings, .Rad)
+    assert r.recompute_count == 1u64
+
+    // Active pan drops immediately to 64x64.
+    let panned = quotient_ui.viewport_state.pan_pixels(view, 40.0, -20.0)
+    quotient_ui.implicit_renderer.begin_motion(mut r)
+    assert quotient_ui.implicit_renderer.sync(mut r, panned, specs, bindings, .Rad)
+    assert r.last_tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert r.implicits[0u64].columns == 64u64 && r.implicits[0u64].rows == 64u64
+    let coarse_pts = r.implicits[0u64].point_count
+
+    // Motion stops: 100 ms later still 64x64.
+    quotient_ui.implicit_renderer.end_motion(mut r)
+    assert !quotient_ui.implicit_renderer.tick(mut r, 100.0)
+    assert !quotient_ui.implicit_renderer.sync(mut r, panned, specs, bindings, .Rad)
+    assert r.last_tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+
+    // 20 ms more (120 ms total) upgrades to 128x128.
+    assert quotient_ui.implicit_renderer.tick(mut r, 20.0)
+    assert quotient_ui.implicit_renderer.sync(mut r, panned, specs, bindings, .Rad)
+    assert r.last_tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+    assert r.implicits[0u64].columns == 128u64 && r.implicits[0u64].rows == 128u64
+    assert r.implicits[0u64].point_count > coarse_pts
+    assert r.upgrade_count == 1u64
+}
+
+test "strict inequality emits dashed strokes and non-strict inequality emits solid strokes" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let strict_s = quotient_ui.implicit_renderer.sample_inequality(
+        quotient_ui.implicit_renderer.inequality_spec(2u64, "y < x^2 - 2", 1u64),
+        view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    let nonstrict_s = quotient_ui.implicit_renderer.sample_inequality(
+        quotient_ui.implicit_renderer.inequality_spec(3u64, "y >= -x", 2u64),
+        view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    let dashed_cmds = quotient_ui.implicit_renderer.strokes_for_inequality(strict_s, view)
+    let solid_cmds = quotient_ui.implicit_renderer.strokes_for_inequality(nonstrict_s, view)
+    assert !dashed_cmds.is_empty() && !solid_cmds.is_empty()
+    for c in dashed_cmds {
+        assert c.style == quotient_ui.curve_renderer.StrokeKind.Dashed
+    }
+    for c in solid_cmds {
+        assert c.style == quotient_ui.curve_renderer.StrokeKind.Solid
+    }
+}
+
+test "paint_tris_range_to_ctx emits up to 128 GPU triangles per batch with zero drops" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let spec = quotient_ui.implicit_renderer.inequality_spec(2u64, "y < x^2 - 2", 1u64)
+    let sampled = quotient_ui.implicit_renderer.sample_inequality(
+        spec, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    let tris: Vec<quotient_ui.implicit_renderer.TriCmd> = []
+    quotient_ui.implicit_renderer.fill_triangles_for_inequality(sampled, view, mut tris)
+    assert tris.len() > 128u64
+    let batches = quotient_ui.implicit_renderer.tri_batch_count(tris.len())
+    assert batches >= 2u64
+
+    let total_emitted = 0u64
+    let b = 0u64
+    while b < batches {
+        let start = b * quotient_ui.implicit_renderer.MAX_TRIS_PER_BATCH
+        let end = start + quotient_ui.implicit_renderer.MAX_TRIS_PER_BATCH
+        let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 800.0, 600.0), 0u64)
+        quotient_ui.implicit_renderer.paint_tris_range_to_ctx(tris, start, end, mut ctx)
+        let expected = if end < tris.len() { end - start } else { tris.len() - start }
+        assert ui.canvas.Ctx.tri_len(ctx) == expected
+        total_emitted += ui.canvas.Ctx.tri_len(ctx)
+        b += 1u64
+    }
+    assert total_emitted == tris.len()
+}
+
+test "explicit_fill_strips handles ExplicitX left and right inequality regions" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let left_s = quotient_ui.implicit_renderer.sample_inequality(
+        quotient_ui.implicit_renderer.inequality_spec(5u64, "x < y^2", 4u64),
+        view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    assert left_s.ok && left_s.strict && left_s.form == quotient_engine.inequality.Form.ExplicitX
+    assert left_s.fill == quotient_engine.inequality.Fill.Left
+    let left_strips = quotient_ui.implicit_renderer.explicit_fill_strips(left_s, view)
+    assert !left_strips.is_empty()
+    assert !left_strips[0u64].vertical && left_strips[0u64].edge_coord == 0.0
+
+    let right_s = quotient_ui.implicit_renderer.sample_inequality(
+        quotient_ui.implicit_renderer.inequality_spec(6u64, "x >= 1", 5u64),
+        view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    assert right_s.ok && !right_s.strict && right_s.form == quotient_engine.inequality.Form.ExplicitX
+    assert right_s.fill == quotient_engine.inequality.Fill.Right
+    let right_strips = quotient_ui.implicit_renderer.explicit_fill_strips(right_s, view)
+    assert !right_strips.is_empty()
+    assert !right_strips[0u64].vertical && right_strips[0u64].edge_coord == 800.0
+}
+
+test "golden implicit and inequality view in light mode matches draw-command snapshot" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = quotient_ui.implicit_renderer.golden_specs()
+    let golden = r##"light canvas=800.00x600.00
+minor 10.00 0.00 1.00 600.00 #e3e3e6
+minor 25.00 0.00 1.00 600.00 #e3e3e6
+minor 55.00 0.00 1.00 600.00 #e3e3e6
+minor 70.00 0.00 1.00 600.00 #e3e3e6
+minor 85.00 0.00 1.00 600.00 #e3e3e6
+minor 115.00 0.00 1.00 600.00 #e3e3e6
+minor 130.00 0.00 1.00 600.00 #e3e3e6
+minor 145.00 0.00 1.00 600.00 #e3e3e6
+minor 175.00 0.00 1.00 600.00 #e3e3e6
+minor 190.00 0.00 1.00 600.00 #e3e3e6
+minor 205.00 0.00 1.00 600.00 #e3e3e6
+minor 235.00 0.00 1.00 600.00 #e3e3e6
+minor 250.00 0.00 1.00 600.00 #e3e3e6
+minor 265.00 0.00 1.00 600.00 #e3e3e6
+minor 295.00 0.00 1.00 600.00 #e3e3e6
+minor 310.00 0.00 1.00 600.00 #e3e3e6
+minor 325.00 0.00 1.00 600.00 #e3e3e6
+minor 355.00 0.00 1.00 600.00 #e3e3e6
+minor 370.00 0.00 1.00 600.00 #e3e3e6
+minor 385.00 0.00 1.00 600.00 #e3e3e6
+minor 415.00 0.00 1.00 600.00 #e3e3e6
+minor 430.00 0.00 1.00 600.00 #e3e3e6
+minor 445.00 0.00 1.00 600.00 #e3e3e6
+minor 475.00 0.00 1.00 600.00 #e3e3e6
+minor 490.00 0.00 1.00 600.00 #e3e3e6
+minor 505.00 0.00 1.00 600.00 #e3e3e6
+minor 535.00 0.00 1.00 600.00 #e3e3e6
+minor 550.00 0.00 1.00 600.00 #e3e3e6
+minor 565.00 0.00 1.00 600.00 #e3e3e6
+minor 595.00 0.00 1.00 600.00 #e3e3e6
+minor 610.00 0.00 1.00 600.00 #e3e3e6
+minor 625.00 0.00 1.00 600.00 #e3e3e6
+minor 655.00 0.00 1.00 600.00 #e3e3e6
+minor 670.00 0.00 1.00 600.00 #e3e3e6
+minor 685.00 0.00 1.00 600.00 #e3e3e6
+minor 715.00 0.00 1.00 600.00 #e3e3e6
+minor 730.00 0.00 1.00 600.00 #e3e3e6
+minor 745.00 0.00 1.00 600.00 #e3e3e6
+minor 775.00 0.00 1.00 600.00 #e3e3e6
+minor 790.00 0.00 1.00 600.00 #e3e3e6
+minor 0.00 585.00 800.00 1.00 #e3e3e6
+minor 0.00 570.00 800.00 1.00 #e3e3e6
+minor 0.00 555.00 800.00 1.00 #e3e3e6
+minor 0.00 525.00 800.00 1.00 #e3e3e6
+minor 0.00 510.00 800.00 1.00 #e3e3e6
+minor 0.00 495.00 800.00 1.00 #e3e3e6
+minor 0.00 465.00 800.00 1.00 #e3e3e6
+minor 0.00 450.00 800.00 1.00 #e3e3e6
+minor 0.00 435.00 800.00 1.00 #e3e3e6
+minor 0.00 405.00 800.00 1.00 #e3e3e6
+minor 0.00 390.00 800.00 1.00 #e3e3e6
+minor 0.00 375.00 800.00 1.00 #e3e3e6
+minor 0.00 345.00 800.00 1.00 #e3e3e6
+minor 0.00 330.00 800.00 1.00 #e3e3e6
+minor 0.00 315.00 800.00 1.00 #e3e3e6
+minor 0.00 285.00 800.00 1.00 #e3e3e6
+minor 0.00 270.00 800.00 1.00 #e3e3e6
+minor 0.00 255.00 800.00 1.00 #e3e3e6
+minor 0.00 225.00 800.00 1.00 #e3e3e6
+minor 0.00 210.00 800.00 1.00 #e3e3e6
+minor 0.00 195.00 800.00 1.00 #e3e3e6
+minor 0.00 165.00 800.00 1.00 #e3e3e6
+minor 0.00 150.00 800.00 1.00 #e3e3e6
+minor 0.00 135.00 800.00 1.00 #e3e3e6
+minor 0.00 105.00 800.00 1.00 #e3e3e6
+minor 0.00 90.00 800.00 1.00 #e3e3e6
+minor 0.00 75.00 800.00 1.00 #e3e3e6
+minor 0.00 45.00 800.00 1.00 #e3e3e6
+minor 0.00 30.00 800.00 1.00 #e3e3e6
+minor 0.00 15.00 800.00 1.00 #e3e3e6
+major 40.00 0.00 1.00 600.00 #8a8a92
+major 100.00 0.00 1.00 600.00 #8a8a92
+major 160.00 0.00 1.00 600.00 #8a8a92
+major 220.00 0.00 1.00 600.00 #8a8a92
+major 280.00 0.00 1.00 600.00 #8a8a92
+major 340.00 0.00 1.00 600.00 #8a8a92
+major 460.00 0.00 1.00 600.00 #8a8a92
+major 520.00 0.00 1.00 600.00 #8a8a92
+major 580.00 0.00 1.00 600.00 #8a8a92
+major 640.00 0.00 1.00 600.00 #8a8a92
+major 700.00 0.00 1.00 600.00 #8a8a92
+major 760.00 0.00 1.00 600.00 #8a8a92
+major 0.00 540.00 800.00 1.00 #8a8a92
+major 0.00 480.00 800.00 1.00 #8a8a92
+major 0.00 420.00 800.00 1.00 #8a8a92
+major 0.00 360.00 800.00 1.00 #8a8a92
+major 0.00 240.00 800.00 1.00 #8a8a92
+major 0.00 180.00 800.00 1.00 #8a8a92
+major 0.00 120.00 800.00 1.00 #8a8a92
+major 0.00 60.00 800.00 1.00 #8a8a92
+major 0.00 0.00 800.00 1.00 #8a8a92
+axis 399.00 0.00 2.00 600.00 #5a5a60
+axis 0.00 299.00 800.00 2.00 #5a5a60
+label 29.20 305.00 21.60 16.00 #5a5a60 "-12" mono
+label 89.20 305.00 21.60 16.00 #5a5a60 "-10" mono
+label 152.80 305.00 14.40 16.00 #5a5a60 "-8" mono
+label 212.80 305.00 14.40 16.00 #5a5a60 "-6" mono
+label 272.80 305.00 14.40 16.00 #5a5a60 "-4" mono
+label 332.80 305.00 14.40 16.00 #5a5a60 "-2" mono
+label 396.40 305.00 7.20 16.00 #5a5a60 "0" mono
+label 456.40 305.00 7.20 16.00 #5a5a60 "2" mono
+label 516.40 305.00 7.20 16.00 #5a5a60 "4" mono
+label 576.40 305.00 7.20 16.00 #5a5a60 "6" mono
+label 636.40 305.00 7.20 16.00 #5a5a60 "8" mono
+label 692.80 305.00 14.40 16.00 #5a5a60 "10" mono
+label 752.80 305.00 14.40 16.00 #5a5a60 "12" mono
+label 380.60 0.00 14.40 16.00 #5a5a60 "10" mono
+label 387.80 52.00 7.20 16.00 #5a5a60 "8" mono
+label 387.80 112.00 7.20 16.00 #5a5a60 "6" mono
+label 387.80 172.00 7.20 16.00 #5a5a60 "4" mono
+label 387.80 232.00 7.20 16.00 #5a5a60 "2" mono
+label 380.60 352.00 14.40 16.00 #5a5a60 "-2" mono
+label 380.60 412.00 14.40 16.00 #5a5a60 "-4" mono
+label 380.60 472.00 14.40 16.00 #5a5a60 "-6" mono
+label 380.60 532.00 14.40 16.00 #5a5a60 "-8" mono
+label 373.40 584.00 21.60 16.00 #5a5a60 "-10" mono
+fill_poly 2 0.18 #e69f00 0.00,0.00 6.25,0.00 12.50,0.00 18.75,0.00 25.00,0.00 31.25,0.00 37.50,0.00 43.75,0.00 50.00,0.00 56.25,0.00 62.50,0.00 68.75,0.00 75.00,0.00 81.25,0.00 87.50,0.00 93.75,0.00 100.00,0.00 106.25,0.00 112.50,0.00 118.75,0.00 125.00,0.00 131.25,0.00 137.50,0.00 143.75,0.00 150.00,0.00 156.25,0.00 162.50,0.00 168.75,0.00 175.00,0.00 181.25,0.00 187.50,0.00 193.75,0.00 200.00,0.00 206.25,0.00 212.50,0.00 218.75,0.00 225.00,0.00 231.25,0.00 237.50,0.00 243.75,0.00 250.00,0.00 256.25,0.00 262.50,0.00 268.75,0.00 275.00,0.00 281.25,0.00 287.50,0.00 293.75,0.00 296.12,0.00 300.00,26.67 306.25,67.03 312.50,104.79 318.75,139.95 325.00,172.50 331.25,202.45 337.50,229.79 343.75,254.53 350.00,276.67 356.25,296.20 362.50,313.13 368.75,327.45 375.00,339.17 381.25,348.28 387.50,354.79 393.75,358.70 400.00,360.00 406.25,358.70 412.50,354.79 418.75,348.28 425.00,339.17 431.25,327.45 437.50,313.13 443.75,296.20 450.00,276.67 456.25,254.53 462.50,229.79 468.75,202.45 475.00,172.50 481.25,139.95 487.50,104.79 493.75,67.03 500.00,26.67 503.88,0.00 506.25,0.00 512.50,0.00 518.75,0.00 525.00,0.00 531.25,0.00 537.50,0.00 543.75,0.00 550.00,0.00 556.25,0.00 562.50,0.00 568.75,0.00 575.00,0.00 581.25,0.00 587.50,0.00 593.75,0.00 600.00,0.00 606.25,0.00 612.50,0.00 618.75,0.00 625.00,0.00 631.25,0.00 637.50,0.00 643.75,0.00 650.00,0.00 656.25,0.00 662.50,0.00 668.75,0.00 675.00,0.00 681.25,0.00 687.50,0.00 693.75,0.00 700.00,0.00 706.25,0.00 712.50,0.00 718.75,0.00 725.00,0.00 731.25,0.00 737.50,0.00 743.75,0.00 750.00,0.00 756.25,0.00 762.50,0.00 768.75,0.00 775.00,0.00 781.25,0.00 787.50,0.00 793.75,0.00 800.00,0.00 800.00,600.00 0.00,600.00
+fill_poly 3 0.18 #009e73 0.00,0.00 6.25,0.00 12.50,0.00 18.75,0.00 25.00,0.00 31.25,0.00 37.50,0.00 43.75,0.00 50.00,0.00 56.25,0.00 62.50,0.00 68.75,0.00 75.00,0.00 81.25,0.00 87.50,0.00 93.75,0.00 100.00,0.00 106.25,6.25 112.50,12.50 118.75,18.75 125.00,25.00 131.25,31.25 137.50,37.50 143.75,43.75 150.00,50.00 156.25,56.25 162.50,62.50 168.75,68.75 175.00,75.00 181.25,81.25 187.50,87.50 193.75,93.75 200.00,100.00 206.25,106.25 212.50,112.50 218.75,118.75 225.00,125.00 231.25,131.25 237.50,137.50 243.75,143.75 250.00,150.00 256.25,156.25 262.50,162.50 268.75,168.75 275.00,175.00 281.25,181.25 287.50,187.50 293.75,193.75 300.00,200.00 306.25,206.25 312.50,212.50 318.75,218.75 325.00,225.00 331.25,231.25 337.50,237.50 343.75,243.75 350.00,250.00 356.25,256.25 362.50,262.50 368.75,268.75 375.00,275.00 381.25,281.25 387.50,287.50 393.75,293.75 400.00,300.00 406.25,306.25 412.50,312.50 418.75,318.75 425.00,325.00 431.25,331.25 437.50,337.50 443.75,343.75 450.00,350.00 456.25,356.25 462.50,362.50 468.75,368.75 475.00,375.00 481.25,381.25 487.50,387.50 493.75,393.75 500.00,400.00 506.25,406.25 512.50,412.50 518.75,418.75 525.00,425.00 531.25,431.25 537.50,437.50 543.75,443.75 550.00,450.00 556.25,456.25 562.50,462.50 568.75,468.75 575.00,475.00 581.25,481.25 587.50,487.50 593.75,493.75 600.00,500.00 606.25,506.25 612.50,512.50 618.75,518.75 625.00,525.00 631.25,531.25 637.50,537.50 643.75,543.75 650.00,550.00 656.25,556.25 662.50,562.50 668.75,568.75 675.00,575.00 681.25,581.25 687.50,587.50 693.75,593.75 700.00,600.00 706.25,600.00 712.50,600.00 718.75,600.00 725.00,600.00 731.25,600.00 737.50,600.00 743.75,600.00 750.00,600.00 756.25,600.00 762.50,600.00 768.75,600.00 775.00,600.00 781.25,600.00 787.50,600.00 793.75,600.00 800.00,600.00 800.00,0.00 0.00,0.00
+implicit_path 1 128x128 solid 2.20 #0072b2 375.00,417.36 374.25,417.19 368.75,415.84 362.50,413.97 358.35,412.50 356.25,411.73 350.00,409.07 347.40,407.81 343.75,405.98 338.69,403.13 337.50,402.43 331.38,398.44 331.25,398.35 325.10,393.75 325.00,393.67 319.61,389.06 318.75,388.29 314.72,384.38 312.50,382.09 310.33,379.69 306.33,375.00 306.25,374.90 302.81,370.31 300.00,366.31 299.55,365.63 296.67,360.94 294.01,356.25 293.75,355.76 291.68,351.56 289.57,346.88 287.66,342.19 287.50,341.74 286.04,337.50 284.62,332.81 283.38,328.13 282.33,323.44 281.48,318.75 281.25,317.13 280.84,314.06 280.39,309.38 280.12,304.69 280.03,300.00 280.12,295.31 280.39,290.63 280.84,285.94 281.25,282.87 281.48,281.25 282.33,276.56 283.38,271.88 284.62,267.19 286.04,262.50 287.50,258.26 287.66,257.81 289.57,253.13 291.68,248.44 293.75,244.24 294.01,243.75 296.67,239.06 299.55,234.38 300.00,233.69 302.81,229.69 306.25,225.10 306.33,225.00 310.33,220.31 312.50,217.91 314.72,215.63 318.75,211.71 319.61,210.94 325.00,206.33 325.10,206.25 331.25,201.65 331.38,201.56 337.50,197.57 338.69,196.88 343.75,194.02 347.40,192.19 350.00,190.93 356.25,188.27 358.35,187.50 362.50,186.03 368.75,184.16 374.25,182.81 375.00,182.64 381.25,181.49 387.50,180.68 393.75,180.19 400.00,180.02 406.25,180.19 412.50,180.68 418.75,181.49 425.00,182.64 425.75,182.81 431.25,184.16 437.50,186.03 441.65,187.50 443.75,188.27 450.00,190.93 452.60,192.19 456.25,194.02 461.31,196.88 462.50,197.57 468.62,201.56 468.75,201.65 474.90,206.25 475.00,206.33 480.39,210.94 481.25,211.71 485.28,215.63 487.50,217.91 489.67,220.31 493.67,225.00 493.75,225.10 497.19,229.69 500.00,233.69 500.45,234.38 503.33,239.06 505.99,243.75 506.25,244.24 508.32,248.44 510.43,253.13 512.34,257.81 512.50,258.26 513.96,262.50 515.38,267.19 516.62,271.88 517.67,276.56 518.52,281.25 518.75,282.87 519.16,285.94 519.61,290.63 519.88,295.31 519.97,300.00 519.88,304.69 519.61,309.38 519.16,314.06 518.75,317.13 518.52,318.75 517.67,323.44 516.62,328.13 515.38,332.81 513.96,337.50 512.50,341.74 512.34,342.19 510.43,346.88 508.32,351.56 506.25,355.76 505.99,356.25 503.33,360.94 500.45,365.63 500.00,366.31 497.19,370.31 493.75,374.90 493.67,375.00 489.67,379.69 487.50,382.09 485.28,384.38 481.25,388.29 480.39,389.06 475.00,393.67 474.90,393.75 468.75,398.35 468.62,398.44 462.50,402.43 461.31,403.13 456.25,405.98 452.60,407.81 450.00,409.07 443.75,411.73 441.65,412.50 437.50,413.97 431.25,415.84 425.75,417.19 425.00,417.36 418.75,418.51 412.50,419.32 406.25,419.81 400.00,419.98 393.75,419.81 387.50,419.32 381.25,418.51 375.00,417.36
+ineq_boundary 2 < dashed 2.20 #e69f00 295.54,-4.00 300.00,26.67 306.25,67.03 312.50,104.79 318.75,139.95 325.00,172.50 331.25,202.45 337.50,229.79 343.75,254.53 350.00,276.67 356.25,296.20 362.50,313.13 368.75,327.45 375.00,339.17 381.25,348.28 387.50,354.79 393.75,358.70 400.00,360.00 406.25,358.70 412.50,354.79 418.75,348.28 425.00,339.17 431.25,327.45 437.50,313.13 443.75,296.20 450.00,276.67 456.25,254.53 462.50,229.79 468.75,202.45 475.00,172.50 481.25,139.95 487.50,104.79 493.75,67.03 500.00,26.67 504.46,-4.00
+ineq_boundary 3 >= solid 2.20 #009e73 96.00,-4.00 100.00,0.00 106.25,6.25 112.50,12.50 118.75,18.75 125.00,25.00 131.25,31.25 137.50,37.50 143.75,43.75 150.00,50.00 156.25,56.25 162.50,62.50 168.75,68.75 175.00,75.00 181.25,81.25 187.50,87.50 193.75,93.75 200.00,100.00 206.25,106.25 212.50,112.50 218.75,118.75 225.00,125.00 231.25,131.25 237.50,137.50 243.75,143.75 250.00,150.00 256.25,156.25 262.50,162.50 268.75,168.75 275.00,175.00 281.25,181.25 287.50,187.50 293.75,193.75 300.00,200.00 306.25,206.25 312.50,212.50 318.75,218.75 325.00,225.00 331.25,231.25 337.50,237.50 343.75,243.75 350.00,250.00 356.25,256.25 362.50,262.50 368.75,268.75 375.00,275.00 381.25,281.25 387.50,287.50 393.75,293.75 400.00,300.00 406.25,306.25 412.50,312.50 418.75,318.75 425.00,325.00 431.25,331.25 437.50,337.50 443.75,343.75 450.00,350.00 456.25,356.25 462.50,362.50 468.75,368.75 475.00,375.00 481.25,381.25 487.50,387.50 493.75,393.75 500.00,400.00 506.25,406.25 512.50,412.50 518.75,418.75 525.00,425.00 531.25,431.25 537.50,437.50 543.75,443.75 550.00,450.00 556.25,456.25 562.50,462.50 568.75,468.75 575.00,475.00 581.25,481.25 587.50,487.50 593.75,493.75 600.00,500.00 606.25,506.25 612.50,512.50 618.75,518.75 625.00,525.00 631.25,531.25 637.50,537.50 643.75,543.75 650.00,550.00 656.25,556.25 662.50,562.50 668.75,568.75 675.00,575.00 681.25,581.25 687.50,587.50 693.75,593.75 700.00,600.00 704.00,604.00
+"##
+    assert quotient_ui.implicit_renderer.scene_snapshot(
+        view, specs, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine, false
+    ) == golden
+}
+
+test "golden implicit and inequality view in dark mode matches draw-command snapshot" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = quotient_ui.implicit_renderer.golden_specs()
+    let golden = r##"dark canvas=800.00x600.00
+minor 10.00 0.00 1.00 600.00 #2a2c31
+minor 25.00 0.00 1.00 600.00 #2a2c31
+minor 55.00 0.00 1.00 600.00 #2a2c31
+minor 70.00 0.00 1.00 600.00 #2a2c31
+minor 85.00 0.00 1.00 600.00 #2a2c31
+minor 115.00 0.00 1.00 600.00 #2a2c31
+minor 130.00 0.00 1.00 600.00 #2a2c31
+minor 145.00 0.00 1.00 600.00 #2a2c31
+minor 175.00 0.00 1.00 600.00 #2a2c31
+minor 190.00 0.00 1.00 600.00 #2a2c31
+minor 205.00 0.00 1.00 600.00 #2a2c31
+minor 235.00 0.00 1.00 600.00 #2a2c31
+minor 250.00 0.00 1.00 600.00 #2a2c31
+minor 265.00 0.00 1.00 600.00 #2a2c31
+minor 295.00 0.00 1.00 600.00 #2a2c31
+minor 310.00 0.00 1.00 600.00 #2a2c31
+minor 325.00 0.00 1.00 600.00 #2a2c31
+minor 355.00 0.00 1.00 600.00 #2a2c31
+minor 370.00 0.00 1.00 600.00 #2a2c31
+minor 385.00 0.00 1.00 600.00 #2a2c31
+minor 415.00 0.00 1.00 600.00 #2a2c31
+minor 430.00 0.00 1.00 600.00 #2a2c31
+minor 445.00 0.00 1.00 600.00 #2a2c31
+minor 475.00 0.00 1.00 600.00 #2a2c31
+minor 490.00 0.00 1.00 600.00 #2a2c31
+minor 505.00 0.00 1.00 600.00 #2a2c31
+minor 535.00 0.00 1.00 600.00 #2a2c31
+minor 550.00 0.00 1.00 600.00 #2a2c31
+minor 565.00 0.00 1.00 600.00 #2a2c31
+minor 595.00 0.00 1.00 600.00 #2a2c31
+minor 610.00 0.00 1.00 600.00 #2a2c31
+minor 625.00 0.00 1.00 600.00 #2a2c31
+minor 655.00 0.00 1.00 600.00 #2a2c31
+minor 670.00 0.00 1.00 600.00 #2a2c31
+minor 685.00 0.00 1.00 600.00 #2a2c31
+minor 715.00 0.00 1.00 600.00 #2a2c31
+minor 730.00 0.00 1.00 600.00 #2a2c31
+minor 745.00 0.00 1.00 600.00 #2a2c31
+minor 775.00 0.00 1.00 600.00 #2a2c31
+minor 790.00 0.00 1.00 600.00 #2a2c31
+minor 0.00 585.00 800.00 1.00 #2a2c31
+minor 0.00 570.00 800.00 1.00 #2a2c31
+minor 0.00 555.00 800.00 1.00 #2a2c31
+minor 0.00 525.00 800.00 1.00 #2a2c31
+minor 0.00 510.00 800.00 1.00 #2a2c31
+minor 0.00 495.00 800.00 1.00 #2a2c31
+minor 0.00 465.00 800.00 1.00 #2a2c31
+minor 0.00 450.00 800.00 1.00 #2a2c31
+minor 0.00 435.00 800.00 1.00 #2a2c31
+minor 0.00 405.00 800.00 1.00 #2a2c31
+minor 0.00 390.00 800.00 1.00 #2a2c31
+minor 0.00 375.00 800.00 1.00 #2a2c31
+minor 0.00 345.00 800.00 1.00 #2a2c31
+minor 0.00 330.00 800.00 1.00 #2a2c31
+minor 0.00 315.00 800.00 1.00 #2a2c31
+minor 0.00 285.00 800.00 1.00 #2a2c31
+minor 0.00 270.00 800.00 1.00 #2a2c31
+minor 0.00 255.00 800.00 1.00 #2a2c31
+minor 0.00 225.00 800.00 1.00 #2a2c31
+minor 0.00 210.00 800.00 1.00 #2a2c31
+minor 0.00 195.00 800.00 1.00 #2a2c31
+minor 0.00 165.00 800.00 1.00 #2a2c31
+minor 0.00 150.00 800.00 1.00 #2a2c31
+minor 0.00 135.00 800.00 1.00 #2a2c31
+minor 0.00 105.00 800.00 1.00 #2a2c31
+minor 0.00 90.00 800.00 1.00 #2a2c31
+minor 0.00 75.00 800.00 1.00 #2a2c31
+minor 0.00 45.00 800.00 1.00 #2a2c31
+minor 0.00 30.00 800.00 1.00 #2a2c31
+minor 0.00 15.00 800.00 1.00 #2a2c31
+major 40.00 0.00 1.00 600.00 #7c818a
+major 100.00 0.00 1.00 600.00 #7c818a
+major 160.00 0.00 1.00 600.00 #7c818a
+major 220.00 0.00 1.00 600.00 #7c818a
+major 280.00 0.00 1.00 600.00 #7c818a
+major 340.00 0.00 1.00 600.00 #7c818a
+major 460.00 0.00 1.00 600.00 #7c818a
+major 520.00 0.00 1.00 600.00 #7c818a
+major 580.00 0.00 1.00 600.00 #7c818a
+major 640.00 0.00 1.00 600.00 #7c818a
+major 700.00 0.00 1.00 600.00 #7c818a
+major 760.00 0.00 1.00 600.00 #7c818a
+major 0.00 540.00 800.00 1.00 #7c818a
+major 0.00 480.00 800.00 1.00 #7c818a
+major 0.00 420.00 800.00 1.00 #7c818a
+major 0.00 360.00 800.00 1.00 #7c818a
+major 0.00 240.00 800.00 1.00 #7c818a
+major 0.00 180.00 800.00 1.00 #7c818a
+major 0.00 120.00 800.00 1.00 #7c818a
+major 0.00 60.00 800.00 1.00 #7c818a
+major 0.00 0.00 800.00 1.00 #7c818a
+axis 399.00 0.00 2.00 600.00 #a7abb3
+axis 0.00 299.00 800.00 2.00 #a7abb3
+label 29.20 305.00 21.60 16.00 #a7abb3 "-12" mono
+label 89.20 305.00 21.60 16.00 #a7abb3 "-10" mono
+label 152.80 305.00 14.40 16.00 #a7abb3 "-8" mono
+label 212.80 305.00 14.40 16.00 #a7abb3 "-6" mono
+label 272.80 305.00 14.40 16.00 #a7abb3 "-4" mono
+label 332.80 305.00 14.40 16.00 #a7abb3 "-2" mono
+label 396.40 305.00 7.20 16.00 #a7abb3 "0" mono
+label 456.40 305.00 7.20 16.00 #a7abb3 "2" mono
+label 516.40 305.00 7.20 16.00 #a7abb3 "4" mono
+label 576.40 305.00 7.20 16.00 #a7abb3 "6" mono
+label 636.40 305.00 7.20 16.00 #a7abb3 "8" mono
+label 692.80 305.00 14.40 16.00 #a7abb3 "10" mono
+label 752.80 305.00 14.40 16.00 #a7abb3 "12" mono
+label 380.60 0.00 14.40 16.00 #a7abb3 "10" mono
+label 387.80 52.00 7.20 16.00 #a7abb3 "8" mono
+label 387.80 112.00 7.20 16.00 #a7abb3 "6" mono
+label 387.80 172.00 7.20 16.00 #a7abb3 "4" mono
+label 387.80 232.00 7.20 16.00 #a7abb3 "2" mono
+label 380.60 352.00 14.40 16.00 #a7abb3 "-2" mono
+label 380.60 412.00 14.40 16.00 #a7abb3 "-4" mono
+label 380.60 472.00 14.40 16.00 #a7abb3 "-6" mono
+label 380.60 532.00 14.40 16.00 #a7abb3 "-8" mono
+label 373.40 584.00 21.60 16.00 #a7abb3 "-10" mono
+fill_poly 2 0.18 #e69f00 0.00,0.00 6.25,0.00 12.50,0.00 18.75,0.00 25.00,0.00 31.25,0.00 37.50,0.00 43.75,0.00 50.00,0.00 56.25,0.00 62.50,0.00 68.75,0.00 75.00,0.00 81.25,0.00 87.50,0.00 93.75,0.00 100.00,0.00 106.25,0.00 112.50,0.00 118.75,0.00 125.00,0.00 131.25,0.00 137.50,0.00 143.75,0.00 150.00,0.00 156.25,0.00 162.50,0.00 168.75,0.00 175.00,0.00 181.25,0.00 187.50,0.00 193.75,0.00 200.00,0.00 206.25,0.00 212.50,0.00 218.75,0.00 225.00,0.00 231.25,0.00 237.50,0.00 243.75,0.00 250.00,0.00 256.25,0.00 262.50,0.00 268.75,0.00 275.00,0.00 281.25,0.00 287.50,0.00 293.75,0.00 296.12,0.00 300.00,26.67 306.25,67.03 312.50,104.79 318.75,139.95 325.00,172.50 331.25,202.45 337.50,229.79 343.75,254.53 350.00,276.67 356.25,296.20 362.50,313.13 368.75,327.45 375.00,339.17 381.25,348.28 387.50,354.79 393.75,358.70 400.00,360.00 406.25,358.70 412.50,354.79 418.75,348.28 425.00,339.17 431.25,327.45 437.50,313.13 443.75,296.20 450.00,276.67 456.25,254.53 462.50,229.79 468.75,202.45 475.00,172.50 481.25,139.95 487.50,104.79 493.75,67.03 500.00,26.67 503.88,0.00 506.25,0.00 512.50,0.00 518.75,0.00 525.00,0.00 531.25,0.00 537.50,0.00 543.75,0.00 550.00,0.00 556.25,0.00 562.50,0.00 568.75,0.00 575.00,0.00 581.25,0.00 587.50,0.00 593.75,0.00 600.00,0.00 606.25,0.00 612.50,0.00 618.75,0.00 625.00,0.00 631.25,0.00 637.50,0.00 643.75,0.00 650.00,0.00 656.25,0.00 662.50,0.00 668.75,0.00 675.00,0.00 681.25,0.00 687.50,0.00 693.75,0.00 700.00,0.00 706.25,0.00 712.50,0.00 718.75,0.00 725.00,0.00 731.25,0.00 737.50,0.00 743.75,0.00 750.00,0.00 756.25,0.00 762.50,0.00 768.75,0.00 775.00,0.00 781.25,0.00 787.50,0.00 793.75,0.00 800.00,0.00 800.00,600.00 0.00,600.00
+fill_poly 3 0.18 #009e73 0.00,0.00 6.25,0.00 12.50,0.00 18.75,0.00 25.00,0.00 31.25,0.00 37.50,0.00 43.75,0.00 50.00,0.00 56.25,0.00 62.50,0.00 68.75,0.00 75.00,0.00 81.25,0.00 87.50,0.00 93.75,0.00 100.00,0.00 106.25,6.25 112.50,12.50 118.75,18.75 125.00,25.00 131.25,31.25 137.50,37.50 143.75,43.75 150.00,50.00 156.25,56.25 162.50,62.50 168.75,68.75 175.00,75.00 181.25,81.25 187.50,87.50 193.75,93.75 200.00,100.00 206.25,106.25 212.50,112.50 218.75,118.75 225.00,125.00 231.25,131.25 237.50,137.50 243.75,143.75 250.00,150.00 256.25,156.25 262.50,162.50 268.75,168.75 275.00,175.00 281.25,181.25 287.50,187.50 293.75,193.75 300.00,200.00 306.25,206.25 312.50,212.50 318.75,218.75 325.00,225.00 331.25,231.25 337.50,237.50 343.75,243.75 350.00,250.00 356.25,256.25 362.50,262.50 368.75,268.75 375.00,275.00 381.25,281.25 387.50,287.50 393.75,293.75 400.00,300.00 406.25,306.25 412.50,312.50 418.75,318.75 425.00,325.00 431.25,331.25 437.50,337.50 443.75,343.75 450.00,350.00 456.25,356.25 462.50,362.50 468.75,368.75 475.00,375.00 481.25,381.25 487.50,387.50 493.75,393.75 500.00,400.00 506.25,406.25 512.50,412.50 518.75,418.75 525.00,425.00 531.25,431.25 537.50,437.50 543.75,443.75 550.00,450.00 556.25,456.25 562.50,462.50 568.75,468.75 575.00,475.00 581.25,481.25 587.50,487.50 593.75,493.75 600.00,500.00 606.25,506.25 612.50,512.50 618.75,518.75 625.00,525.00 631.25,531.25 637.50,537.50 643.75,543.75 650.00,550.00 656.25,556.25 662.50,562.50 668.75,568.75 675.00,575.00 681.25,581.25 687.50,587.50 693.75,593.75 700.00,600.00 706.25,600.00 712.50,600.00 718.75,600.00 725.00,600.00 731.25,600.00 737.50,600.00 743.75,600.00 750.00,600.00 756.25,600.00 762.50,600.00 768.75,600.00 775.00,600.00 781.25,600.00 787.50,600.00 793.75,600.00 800.00,600.00 800.00,0.00 0.00,0.00
+implicit_path 1 128x128 solid 2.20 #0072b2 375.00,417.36 374.25,417.19 368.75,415.84 362.50,413.97 358.35,412.50 356.25,411.73 350.00,409.07 347.40,407.81 343.75,405.98 338.69,403.13 337.50,402.43 331.38,398.44 331.25,398.35 325.10,393.75 325.00,393.67 319.61,389.06 318.75,388.29 314.72,384.38 312.50,382.09 310.33,379.69 306.33,375.00 306.25,374.90 302.81,370.31 300.00,366.31 299.55,365.63 296.67,360.94 294.01,356.25 293.75,355.76 291.68,351.56 289.57,346.88 287.66,342.19 287.50,341.74 286.04,337.50 284.62,332.81 283.38,328.13 282.33,323.44 281.48,318.75 281.25,317.13 280.84,314.06 280.39,309.38 280.12,304.69 280.03,300.00 280.12,295.31 280.39,290.63 280.84,285.94 281.25,282.87 281.48,281.25 282.33,276.56 283.38,271.88 284.62,267.19 286.04,262.50 287.50,258.26 287.66,257.81 289.57,253.13 291.68,248.44 293.75,244.24 294.01,243.75 296.67,239.06 299.55,234.38 300.00,233.69 302.81,229.69 306.25,225.10 306.33,225.00 310.33,220.31 312.50,217.91 314.72,215.63 318.75,211.71 319.61,210.94 325.00,206.33 325.10,206.25 331.25,201.65 331.38,201.56 337.50,197.57 338.69,196.88 343.75,194.02 347.40,192.19 350.00,190.93 356.25,188.27 358.35,187.50 362.50,186.03 368.75,184.16 374.25,182.81 375.00,182.64 381.25,181.49 387.50,180.68 393.75,180.19 400.00,180.02 406.25,180.19 412.50,180.68 418.75,181.49 425.00,182.64 425.75,182.81 431.25,184.16 437.50,186.03 441.65,187.50 443.75,188.27 450.00,190.93 452.60,192.19 456.25,194.02 461.31,196.88 462.50,197.57 468.62,201.56 468.75,201.65 474.90,206.25 475.00,206.33 480.39,210.94 481.25,211.71 485.28,215.63 487.50,217.91 489.67,220.31 493.67,225.00 493.75,225.10 497.19,229.69 500.00,233.69 500.45,234.38 503.33,239.06 505.99,243.75 506.25,244.24 508.32,248.44 510.43,253.13 512.34,257.81 512.50,258.26 513.96,262.50 515.38,267.19 516.62,271.88 517.67,276.56 518.52,281.25 518.75,282.87 519.16,285.94 519.61,290.63 519.88,295.31 519.97,300.00 519.88,304.69 519.61,309.38 519.16,314.06 518.75,317.13 518.52,318.75 517.67,323.44 516.62,328.13 515.38,332.81 513.96,337.50 512.50,341.74 512.34,342.19 510.43,346.88 508.32,351.56 506.25,355.76 505.99,356.25 503.33,360.94 500.45,365.63 500.00,366.31 497.19,370.31 493.75,374.90 493.67,375.00 489.67,379.69 487.50,382.09 485.28,384.38 481.25,388.29 480.39,389.06 475.00,393.67 474.90,393.75 468.75,398.35 468.62,398.44 462.50,402.43 461.31,403.13 456.25,405.98 452.60,407.81 450.00,409.07 443.75,411.73 441.65,412.50 437.50,413.97 431.25,415.84 425.75,417.19 425.00,417.36 418.75,418.51 412.50,419.32 406.25,419.81 400.00,419.98 393.75,419.81 387.50,419.32 381.25,418.51 375.00,417.36
+ineq_boundary 2 < dashed 2.20 #e69f00 295.54,-4.00 300.00,26.67 306.25,67.03 312.50,104.79 318.75,139.95 325.00,172.50 331.25,202.45 337.50,229.79 343.75,254.53 350.00,276.67 356.25,296.20 362.50,313.13 368.75,327.45 375.00,339.17 381.25,348.28 387.50,354.79 393.75,358.70 400.00,360.00 406.25,358.70 412.50,354.79 418.75,348.28 425.00,339.17 431.25,327.45 437.50,313.13 443.75,296.20 450.00,276.67 456.25,254.53 462.50,229.79 468.75,202.45 475.00,172.50 481.25,139.95 487.50,104.79 493.75,67.03 500.00,26.67 504.46,-4.00
+ineq_boundary 3 >= solid 2.20 #009e73 96.00,-4.00 100.00,0.00 106.25,6.25 112.50,12.50 118.75,18.75 125.00,25.00 131.25,31.25 137.50,37.50 143.75,43.75 150.00,50.00 156.25,56.25 162.50,62.50 168.75,68.75 175.00,75.00 181.25,81.25 187.50,87.50 193.75,93.75 200.00,100.00 206.25,106.25 212.50,112.50 218.75,118.75 225.00,125.00 231.25,131.25 237.50,137.50 243.75,143.75 250.00,150.00 256.25,156.25 262.50,162.50 268.75,168.75 275.00,175.00 281.25,181.25 287.50,187.50 293.75,193.75 300.00,200.00 306.25,206.25 312.50,212.50 318.75,218.75 325.00,225.00 331.25,231.25 337.50,237.50 343.75,243.75 350.00,250.00 356.25,256.25 362.50,262.50 368.75,268.75 375.00,275.00 381.25,281.25 387.50,287.50 393.75,293.75 400.00,300.00 406.25,306.25 412.50,312.50 418.75,318.75 425.00,325.00 431.25,331.25 437.50,337.50 443.75,343.75 450.00,350.00 456.25,356.25 462.50,362.50 468.75,368.75 475.00,375.00 481.25,381.25 487.50,387.50 493.75,393.75 500.00,400.00 506.25,406.25 512.50,412.50 518.75,418.75 525.00,425.00 531.25,431.25 537.50,437.50 543.75,443.75 550.00,450.00 556.25,456.25 562.50,462.50 568.75,468.75 575.00,475.00 581.25,481.25 587.50,487.50 593.75,493.75 600.00,500.00 606.25,506.25 612.50,512.50 618.75,518.75 625.00,525.00 631.25,531.25 637.50,537.50 643.75,543.75 650.00,550.00 656.25,556.25 662.50,562.50 668.75,568.75 675.00,575.00 681.25,581.25 687.50,587.50 693.75,593.75 700.00,600.00 704.00,604.00
+"##
+    assert quotient_ui.implicit_renderer.scene_snapshot(
+        view, specs, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine, true
+    ) == golden
+}

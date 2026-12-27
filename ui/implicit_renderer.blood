@@ -1,0 +1,1106 @@
+/// Implicit curve and shaded inequality GPU renderer (QT-032):
+/// renders marching-squares implicit curves with progressive 64x64 to 128x128
+/// resolution after a 120 ms motion settle delay, and shaded inequality regions
+/// with 18% opacity fills and solid (<=, >=) or dashed (<, >) boundaries.
+namespace quotient_ui.implicit_renderer
+
+/// Coarse marching-squares grid resolution during active pan/zoom motion.
+pub const COARSE_RES: u64 = 64u64
+
+/// Crisp marching-squares grid resolution after motion settles.
+pub const FINE_RES: u64 = 128u64
+
+/// Settle delay in milliseconds after motion stops before upgrading to 128x128.
+pub const SETTLE_DELAY_MS: f64 = 120.0
+
+/// Opacity for translucent inequality fill regions (18%).
+pub const FILL_OPACITY: f32 = 0.18
+
+/// Maximum GPU triangles emitted per Blood ui.canvas.Ctx batch.
+pub const MAX_TRIS_PER_BATCH: u64 = 128u64
+
+/// Maximum GPU strokes emitted per Blood ui.canvas.Ctx batch.
+pub const MAX_STROKES_PER_BATCH: u64 = 256u64
+
+/// Whether a plotted entry is an implicit curve or a shaded inequality reg.
+@derive(Copy, Eq)
+pub enum RegionKind { Implicit, Inequality }
+
+/// Expression specification for one implicit curve or inequality reg.
+pub struct RegionSpec {
+    pub id: u64
+    pub source: str
+    pub kind: RegionKind
+    pub color_index: u64 = 0u64
+    pub visible: bool = true
+    pub hovered: bool = false
+    pub selected: bool = false
+}
+
+/// Constructs an implicit curve specification.
+pub fn implicit_spec(id: u64, source: str, color_index: u64) -> RegionSpec {
+    RegionSpec { id: id, source: source.clone(), kind: RegionKind.Implicit, color_index: color_index }
+}
+
+/// Constructs an inequality region specification.
+pub fn inequality_spec(id: u64, source: str, color_index: u64) -> RegionSpec {
+    RegionSpec { id: id, source: source.clone(), kind: RegionKind.Inequality, color_index: color_index }
+}
+
+/// Effective stroke width in points: 3.0 px when hovered or selected, 2.2 px otherwise.
+pub fn stroke_width(spec: RegionSpec) -> f32 {
+    if spec.hovered || spec.selected {
+        quotient_ui.curve_renderer.ACTIVE_STROKE_W
+    } else {
+        quotient_ui.curve_renderer.DEFAULT_STROKE_W
+    }
+}
+
+/// Resolves the curve's opaque color from Quotient's Okabe-Ito palette.
+pub fn resolved_color(spec: RegionSpec) -> ui.Color {
+    quotient_ui.design.curve_color(spec.color_index)
+}
+
+/// Returns the 18% opacity fill color matching a curve's RGB color.
+pub fn fill_color(base: ui.Color) -> ui.Color {
+    ui.Color.from_rgb(quotient_ui.design.rgb_u32(base), FILL_OPACITY)
+}
+
+/// Maps engine inequality strictness to solid (<=, >=) or dashed (<, >) strokes.
+pub fn boundary_style_for_strict(strict: bool) -> quotient_ui.curve_renderer.StrokeKind {
+    if strict {
+        quotient_ui.curve_renderer.StrokeKind.Dashed
+    } else {
+        quotient_ui.curve_renderer.StrokeKind.Solid
+    }
+}
+
+/// Active marching-squares resolution tier.
+@derive(Copy, Eq)
+pub enum ResolutionTier { Coarse, Fine }
+
+/// Grid resolution (cells per axis) for a resolution tier.
+pub fn resolution_for_tier(tier: ResolutionTier) -> u64 {
+    match tier {
+        ResolutionTier.Coarse => COARSE_RES
+        ResolutionTier.Fine => FINE_RES
+    }
+}
+
+/// Short label for a resolution tier used in deterministic snapshots.
+pub fn resolution_label(tier: ResolutionTier) -> str {
+    match tier {
+        ResolutionTier.Coarse => "64x64"
+        ResolutionTier.Fine => "128x128"
+    }
+}
+
+/// Tracks active pan/zoom motion and the 120 ms settle delay before
+/// upgrading implicit curves from 64x64 to 128x128 resolution.
+@derive(Copy, Eq)
+pub struct MotionState {
+    pub active_motion: bool = false
+    pub idle_elapsed_ms: f64 = 120.0
+    pub tier: ResolutionTier = ResolutionTier.Fine
+}
+
+/// Constructs a settled motion state at crisp 128x128 resolution.
+pub fn new_motion_state() -> MotionState {
+    MotionState {}
+}
+
+/// Records active pan/zoom motion, dropping immediately to 64x64 coarse resolution.
+pub fn on_motion(s: MotionState) -> MotionState {
+    MotionState {
+        active_motion: true
+        idle_elapsed_ms: 0.0
+        tier: ResolutionTier.Coarse
+    }
+}
+
+/// Records that pan/zoom motion has stopped, starting the 120 ms settle timer.
+pub fn on_motion_stop(s: MotionState) -> MotionState {
+    if !s.active_motion && s.tier == ResolutionTier.Fine {
+        return s
+    }
+    MotionState {
+        active_motion: false
+        idle_elapsed_ms: if s.active_motion { 0.0 } else { s.idle_elapsed_ms }
+        tier: ResolutionTier.Coarse
+    }
+}
+
+/// Advances the settle timer by dt_ms while idle. Upgrades to 128x128
+/// once idle_elapsed_ms reaches SETTLE_DELAY_MS (120 ms).
+pub fn advance_motion(s: MotionState, dt_ms: f64) -> MotionState {
+    if s.active_motion || s.tier == ResolutionTier.Fine {
+        return s
+    }
+    let dt = if dt_ms.is_finite() && dt_ms > 0.0 { dt_ms } else { 0.0 }
+    let next_elapsed = s.idle_elapsed_ms + dt
+    if next_elapsed >= SETTLE_DELAY_MS {
+        MotionState {
+            active_motion: false
+            idle_elapsed_ms: SETTLE_DELAY_MS
+            tier: ResolutionTier.Fine
+        }
+    } else {
+        MotionState {
+            active_motion: false
+            idle_elapsed_ms: next_elapsed
+            tier: ResolutionTier.Coarse
+        }
+    }
+}
+
+/// True when a coarse frame is waiting for the 120 ms settle upgrade.
+pub fn needs_settle_upgrade(s: MotionState) -> bool {
+    !s.active_motion && s.tier == ResolutionTier.Coarse
+}
+
+/// Milliseconds remaining until the 64x64 to 128x128 upgrade fires.
+pub fn settle_remaining_ms(s: MotionState) -> f64 {
+    if s.tier == ResolutionTier.Fine { return 0.0 }
+    if s.active_motion { return SETTLE_DELAY_MS }
+    let rem = SETTLE_DELAY_MS - s.idle_elapsed_ms
+    if rem > 0.0 { rem } else { 0.0 }
+}
+
+/// One world-space point from an implicit contour or inequality boundary.
+@derive(Copy)
+pub struct WorldPt {
+    pub x: f64
+    pub y: f64
+}
+
+/// Sampled marching-squares contour polylines for one implicit curve spec.
+pub struct SampledImplicit {
+    pub id: u64
+    pub color: ui.Color
+    pub width: f32
+    pub visible: bool
+    pub ok: bool
+    pub tier: ResolutionTier
+    pub columns: u64
+    pub rows: u64
+    pub point_count: u64
+    pub segments: Vec<Vec<WorldPt>>
+}
+
+/// Builds implicit marching-squares options for the active viewport and tier.
+pub fn implicit_options(
+    view: quotient_ui.viewport_state.ViewportState,
+    tier: ResolutionTier,
+    mode: quotient_engine.numeric.AngleMode,
+) -> quotient_engine.implicit.Options {
+    let res = resolution_for_tier(tier)
+    let opts = quotient_engine.implicit.Options.new(view.x_min, view.x_max, view.y_min, view.y_max)
+    opts.columns = res
+    opts.rows = res
+    opts.mode = mode
+    opts
+}
+
+/// Samples an implicit curve in-process via quotient_engine.api.plot_implicit.
+pub fn sample_implicit(
+    spec: RegionSpec,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+) -> SampledImplicit {
+    let color = resolved_color(spec)
+    let width = stroke_width(spec)
+    let res = resolution_for_tier(tier)
+    if !spec.visible {
+        return SampledImplicit {
+            id: spec.id, color: color, width: width, visible: false, ok: true,
+            tier: tier, columns: res, rows: res, point_count: 0u64, segments: []
+        }
+    }
+    let opts = implicit_options(view, tier, mode)
+    match try quotient_engine.api.plot_implicit(spec.source, bindings, opts) {
+        .Ok(plot) => {
+            let segs: Vec<Vec<WorldPt>> = []
+            for seg in plot.segments {
+                let pts: Vec<WorldPt> = []
+                for p in seg {
+                    pts.push(WorldPt { x: p.x, y: p.y })
+                }
+                segs.push(move pts)
+            }
+            SampledImplicit {
+                id: spec.id, color: color, width: width, visible: true, ok: true,
+                tier: tier, columns: plot.columns, rows: plot.rows,
+                point_count: plot.point_count, segments: move segs
+            }
+        }
+        .Err(_) => SampledImplicit {
+            id: spec.id, color: color, width: width, visible: true, ok: false,
+            tier: tier, columns: res, rows: res, point_count: 0u64, segments: []
+        }
+    }
+}
+
+/// Sampled boundary polylines and shading data for one inequality reg.
+pub struct SampledInequality {
+    pub id: u64
+    pub stroke_color: ui.Color
+    pub shade_color: ui.Color
+    pub width: f32
+    pub style: quotient_ui.curve_renderer.StrokeKind
+    pub visible: bool
+    pub ok: bool
+    pub form: quotient_engine.inequality.Form
+    pub relation: quotient_engine.inequality.Relation
+    pub strict: bool
+    pub fill: quotient_engine.inequality.Fill
+    pub segments: Vec<Vec<WorldPt>>
+    pub columns: u64
+    pub rows: u64
+    pub mask: Vec<u8>
+}
+
+/// Builds inequality sampler options sized to the active viewport and resolution tier.
+pub fn inequality_options(
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+) -> quotient_engine.inequality.Options {
+    let res = resolution_for_tier(tier)
+    let opts = quotient_engine.inequality.Options.new()
+    opts.x_min = view.x_min
+    opts.x_max = view.x_max
+    opts.y_min = view.y_min
+    opts.y_max = view.y_max
+    opts.columns = res
+    opts.rows = res
+    opts.base_intervals = if tier == ResolutionTier.Fine { 128u64 } else { 64u64 }
+    opts.mode = mode
+    opts.variables = bindings.clone()
+    opts
+}
+
+/// Samples an inequality region in-process via quotient_engine.api.plot_inequality.
+pub fn sample_inequality(
+    spec: RegionSpec,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+) -> SampledInequality {
+    let stroke_c = resolved_color(spec)
+    let shade_c = fill_color(stroke_c)
+    let width = stroke_width(spec)
+    if !spec.visible {
+        return SampledInequality {
+            id: spec.id, stroke_color: stroke_c, shade_color: shade_c, width: width,
+            style: quotient_ui.curve_renderer.StrokeKind.Solid, visible: false, ok: true,
+            form: .ExplicitY, relation: .Le, strict: false, fill: .Below,
+            segments: [], columns: 0u64, rows: 0u64, mask: []
+        }
+    }
+    let opts = inequality_options(view, bindings, mode, tier)
+    match try quotient_engine.api.plot_inequality(spec.source, opts) {
+        .Ok(reg) => {
+            let segs: Vec<Vec<WorldPt>> = []
+            for seg in reg.segments {
+                let pts: Vec<WorldPt> = []
+                for p in seg {
+                    pts.push(WorldPt { x: p.x, y: p.y })
+                }
+                segs.push(move pts)
+            }
+            SampledInequality {
+                id: spec.id,
+                stroke_color: stroke_c,
+                shade_color: shade_c,
+                width: width,
+                style: boundary_style_for_strict(reg.strict),
+                visible: true,
+                ok: true,
+                form: reg.form,
+                relation: reg.relation,
+                strict: reg.strict,
+                fill: reg.fill,
+                segments: move segs,
+                columns: reg.columns,
+                rows: reg.rows,
+                mask: reg.mask,
+            }
+        }
+        .Err(_) => SampledInequality {
+            id: spec.id, stroke_color: stroke_c, shade_color: shade_c, width: width,
+            style: quotient_ui.curve_renderer.StrokeKind.Solid, visible: true, ok: false,
+            form: .ExplicitY, relation: .Le, strict: false, fill: .Below,
+            segments: [], columns: 0u64, rows: 0u64, mask: []
+        }
+    }
+}
+
+/// Projects and clips world-space contour or boundary segments into
+/// screen-space polylines using curve_renderer.clip_segment.
+pub fn project_segments(
+    curve_id: u64,
+    color: ui.Color,
+    width: f32,
+    style: quotient_ui.curve_renderer.StrokeKind,
+    segments: Vec<Vec<WorldPt>>,
+    view: quotient_ui.viewport_state.ViewportState,
+) -> Vec<quotient_ui.curve_renderer.ScreenPolyline> {
+    let out: Vec<quotient_ui.curve_renderer.ScreenPolyline> = []
+    if !(view.width > 0.0) || !(view.height > 0.0) { return move out }
+    for seg in segments {
+        if seg.len() < 2u64 { continue }
+        let run: Vec<quotient_ui.curve_renderer.ScreenPt> = []
+        let i = 0u64
+        while i + 1u64 < seg.len() {
+            let p0 = seg[i]
+            let p1 = seg[i + 1u64]
+            let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(view, p0.x, p0.y)
+            let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(view, p1.x, p1.y)
+            let (ok, cx0, cy0, cx1, cy1) = quotient_ui.curve_renderer.clip_segment(sx0, sy0, sx1, sy1, view.width, view.height)
+            if ok {
+                let a = quotient_ui.curve_renderer.ScreenPt { x: cx0.to_f32(), y: cy0.to_f32() }
+                let b = quotient_ui.curve_renderer.ScreenPt { x: cx1.to_f32(), y: cy1.to_f32() }
+                if run.is_empty() {
+                    run.push(a)
+                    run.push(b)
+                } else {
+                    let prev = run[run.len() - 1u64]
+                    let dx = (prev.x - a.x).abs()
+                    let dy = (prev.y - a.y).abs()
+                    if dx <= 0.05 && dy <= 0.05 {
+                        run.push(b)
+                    } else {
+                        if run.len() >= 2u64 {
+                            out.push(quotient_ui.curve_renderer.ScreenPolyline {
+                                curve_id: curve_id, color: color, width: width, style: style, points: move run
+                            })
+                        }
+                        run = [a, b]
+                    }
+                }
+            } else if run.len() >= 2u64 {
+                out.push(quotient_ui.curve_renderer.ScreenPolyline {
+                    curve_id: curve_id, color: color, width: width, style: style, points: move run
+                })
+                run = []
+            } else {
+                run = []
+            }
+            i += 1u64
+        }
+        if run.len() >= 2u64 {
+            out.push(quotient_ui.curve_renderer.ScreenPolyline {
+                curve_id: curve_id, color: color, width: width, style: style, points: move run
+            })
+        }
+    }
+    move out
+}
+
+/// A closed screen-space fill strip for an explicit inequality region.
+/// boundary holds the clamped boundary polyline and edge_coord is the
+/// opposite viewport edge (height for Below, 0 for Above, 0 for Left, width for Right).
+pub struct FillStrip {
+    pub region_id: u64
+    pub color: ui.Color
+    pub vertical: bool
+    pub edge_coord: f32
+    pub boundary: Vec<quotient_ui.curve_renderer.ScreenPt>
+}
+
+priv fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn append_clamped_y_segment(
+    mut out: Vec<quotient_ui.curve_renderer.ScreenPt>,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    h: f64,
+) {
+    let cy0 = clamp_f64(y0, 0.0, h)
+    let cy1 = clamp_f64(y1, 0.0, h)
+    if out.is_empty() {
+        out.push(quotient_ui.curve_renderer.ScreenPt { x: x0.to_f32(), y: cy0.to_f32() })
+    }
+    // Insert exact top/bottom edge crossings so shaded polygons stay crisp at borders.
+    let dy = y1 - y0
+    if dy.abs() > 1.0e-9 {
+        let t_top = (0.0 - y0) / dy
+        let t_bot = (h - y0) / dy
+        let has_top = t_top > 1.0e-6 && t_top < 1.0 - 1.0e-6
+        let has_bot = t_bot > 1.0e-6 && t_bot < 1.0 - 1.0e-6
+        if has_top && has_bot {
+            if t_top < t_bot {
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_top).to_f32(), y: 0.0 })
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_bot).to_f32(), y: h.to_f32() })
+            } else {
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_bot).to_f32(), y: h.to_f32() })
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_top).to_f32(), y: 0.0 })
+            }
+        } else if has_top {
+            out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_top).to_f32(), y: 0.0 })
+        } else if has_bot {
+            out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_bot).to_f32(), y: h.to_f32() })
+        }
+    }
+    out.push(quotient_ui.curve_renderer.ScreenPt { x: x1.to_f32(), y: cy1.to_f32() })
+}
+
+priv fn append_clamped_x_segment(
+    mut out: Vec<quotient_ui.curve_renderer.ScreenPt>,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    w: f64,
+) {
+    let cx0 = clamp_f64(x0, 0.0, w)
+    let cx1 = clamp_f64(x1, 0.0, w)
+    if out.is_empty() {
+        out.push(quotient_ui.curve_renderer.ScreenPt { x: cx0.to_f32(), y: y0.to_f32() })
+    }
+    let dx = x1 - x0
+    if dx.abs() > 1.0e-9 {
+        let t_left = (0.0 - x0) / dx
+        let t_right = (w - x0) / dx
+        let has_left = t_left > 1.0e-6 && t_left < 1.0 - 1.0e-6
+        let has_right = t_right > 1.0e-6 && t_right < 1.0 - 1.0e-6
+        if has_left && has_right {
+            if t_left < t_right {
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: 0.0, y: (y0 + (y1 - y0) * t_left).to_f32() })
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: w.to_f32(), y: (y0 + (y1 - y0) * t_right).to_f32() })
+            } else {
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: w.to_f32(), y: (y0 + (y1 - y0) * t_right).to_f32() })
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: 0.0, y: (y0 + (y1 - y0) * t_left).to_f32() })
+            }
+        } else if has_left {
+            out.push(quotient_ui.curve_renderer.ScreenPt { x: 0.0, y: (y0 + (y1 - y0) * t_left).to_f32() })
+        } else if has_right {
+            out.push(quotient_ui.curve_renderer.ScreenPt { x: w.to_f32(), y: (y0 + (y1 - y0) * t_right).to_f32() })
+        }
+    }
+    out.push(quotient_ui.curve_renderer.ScreenPt { x: cx1.to_f32(), y: y1.to_f32() })
+}
+
+/// Builds clipped screen-space fill strips for an explicit inequality region.
+pub fn explicit_fill_strips(
+    sampled: SampledInequality,
+    view: quotient_ui.viewport_state.ViewportState,
+) -> Vec<FillStrip> {
+    let out: Vec<FillStrip> = []
+    if !sampled.visible || !sampled.ok || !(view.width > 0.0) || !(view.height > 0.0) {
+        return move out
+    }
+    let w = view.width
+    let h = view.height
+    match sampled.fill {
+        quotient_engine.inequality.Fill.Below | quotient_engine.inequality.Fill.Above => {
+            let edge = if sampled.fill == quotient_engine.inequality.Fill.Below { h.to_f32() } else { 0.0 }
+            for seg in sampled.segments {
+                if seg.len() < 2u64 { continue }
+                let boundary: Vec<quotient_ui.curve_renderer.ScreenPt> = []
+                let i = 0u64
+                while i + 1u64 < seg.len() {
+                    let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(view, seg[i].x, seg[i].y)
+                    let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(view, seg[i + 1u64].x, seg[i + 1u64].y)
+                    if sx0.is_finite() && sy0.is_finite() && sx1.is_finite() && sy1.is_finite() {
+                        append_clamped_y_segment(mut boundary, clamp_f64(sx0, 0.0, w), sy0, clamp_f64(sx1, 0.0, w), sy1, h)
+                    }
+                    i += 1u64
+                }
+                if boundary.len() >= 2u64 {
+                    out.push(FillStrip {
+                        region_id: sampled.id, color: sampled.shade_color,
+                        vertical: true, edge_coord: edge, boundary: move boundary
+                    })
+                }
+            }
+        }
+        quotient_engine.inequality.Fill.Left | quotient_engine.inequality.Fill.Right => {
+            let edge = if sampled.fill == quotient_engine.inequality.Fill.Left { 0.0 } else { w.to_f32() }
+            for seg in sampled.segments {
+                if seg.len() < 2u64 { continue }
+                let boundary: Vec<quotient_ui.curve_renderer.ScreenPt> = []
+                let i = 0u64
+                while i + 1u64 < seg.len() {
+                    let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(view, seg[i].x, seg[i].y)
+                    let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(view, seg[i + 1u64].x, seg[i + 1u64].y)
+                    if sx0.is_finite() && sy0.is_finite() && sx1.is_finite() && sy1.is_finite() {
+                        append_clamped_x_segment(mut boundary, sx0, clamp_f64(sy0, 0.0, h), sx1, clamp_f64(sy1, 0.0, h), w)
+                    }
+                    i += 1u64
+                }
+                if boundary.len() >= 2u64 {
+                    out.push(FillStrip {
+                        region_id: sampled.id, color: sampled.shade_color,
+                        vertical: false, edge_coord: edge, boundary: move boundary
+                    })
+                }
+            }
+        }
+        quotient_engine.inequality.Fill.Mask => {}
+    }
+    move out
+}
+
+/// One screen-space shaded rectangle merged from contiguous implicit mask cells.
+@derive(Copy)
+pub struct FillRect {
+    pub region_id: u64
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub color: ui.Color
+}
+
+/// Merges contiguous MASK_INSIDE cells along each row into horizontal FillRect spans.
+pub fn mask_fill_rects(
+    sampled: SampledInequality,
+    view: quotient_ui.viewport_state.ViewportState,
+) -> Vec<FillRect> {
+    let out: Vec<FillRect> = []
+    if !sampled.visible || !sampled.ok || sampled.fill != quotient_engine.inequality.Fill.Mask {
+        return move out
+    }
+    let cols = sampled.columns
+    let rows = sampled.rows
+    if cols == 0u64 || rows == 0u64 || sampled.mask.len() < cols * rows {
+        return move out
+    }
+    let cell_w = view.width / cols.to_f64()
+    let cell_h = view.height / rows.to_f64()
+    let r = 0u64
+    while r < rows {
+        // Row 0 sits at y_min (bottom of canvas), so flip y into screen coordinates.
+        let sy_top = view.height - (r + 1u64).to_f64() * cell_h
+        let c = 0u64
+        while c < cols {
+            let idx = r * cols + c
+            if sampled.mask[idx] == quotient_engine.inequality.MASK_INSIDE {
+                let start = c
+                while c < cols && sampled.mask[r * cols + c] == quotient_engine.inequality.MASK_INSIDE {
+                    c += 1u64
+                }
+                let sx = start.to_f64() * cell_w
+                let sw = (c - start).to_f64() * cell_w
+                out.push(FillRect {
+                    region_id: sampled.id,
+                    x: sx.to_f32(),
+                    y: sy_top.to_f32(),
+                    w: sw.to_f32(),
+                    h: cell_h.to_f32(),
+                    color: sampled.shade_color,
+                })
+            } else {
+                c += 1u64
+            }
+        }
+        r += 1u64
+    }
+    move out
+}
+
+/// One screen-space GPU triangle command for translucent inequality shading.
+@derive(Copy)
+pub struct TriCmd {
+    pub region_id: u64
+    pub x0: f32
+    pub y0: f32
+    pub x1: f32
+    pub y1: f32
+    pub x2: f32
+    pub y2: f32
+    pub color: ui.Color
+}
+
+priv fn push_quad_tris(
+    mut out: Vec<TriCmd>,
+    region_id: u64,
+    x0: f32, y0: f32,
+    x1: f32, y1: f32,
+    x2: f32, y2: f32,
+    x3: f32, y3: f32,
+    color: ui.Color,
+) {
+    // Skip degenerate zero-area quads.
+    let area1 = ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)).abs()
+    let area2 = ((x2 - x0) * (y3 - y0) - (y2 - y0) * (x3 - x0)).abs()
+    if area1 > 0.01 {
+        out.push(TriCmd { region_id: region_id, x0: x0, y0: y0, x1: x1, y1: y1, x2: x2, y2: y2, color: color })
+    }
+    if area2 > 0.01 {
+        out.push(TriCmd { region_id: region_id, x0: x0, y0: y0, x1: x2, y1: y2, x2: x3, y2: y3, color: color })
+    }
+}
+
+/// Triangulates an explicit inequality FillStrip into screen-space GPU triangles.
+pub fn triangles_for_strip(strip: FillStrip, mut out: Vec<TriCmd>) {
+    let n = strip.boundary.len()
+    if n < 2u64 { return }
+    let i = 0u64
+    while i + 1u64 < n {
+        let a = strip.boundary[i]
+        let b = strip.boundary[i + 1u64]
+        if strip.vertical {
+            push_quad_tris(
+                mut out, strip.region_id,
+                a.x, a.y,
+                b.x, b.y,
+                b.x, strip.edge_coord,
+                a.x, strip.edge_coord,
+                strip.color,
+            )
+        } else {
+            push_quad_tris(
+                mut out, strip.region_id,
+                a.x, a.y,
+                b.x, b.y,
+                strip.edge_coord, b.y,
+                strip.edge_coord, a.y,
+                strip.color,
+            )
+        }
+        i += 1u64
+    }
+}
+
+/// Triangulates merged implicit mask rectangles into screen-space GPU triangles.
+pub fn triangles_for_rects(rects: Vec<FillRect>, mut out: Vec<TriCmd>) {
+    for r in rects {
+        push_quad_tris(
+            mut out, r.region_id,
+            r.x, r.y,
+            r.x + r.w, r.y,
+            r.x + r.w, r.y + r.h,
+            r.x, r.y + r.h,
+            r.color,
+        )
+    }
+}
+
+/// Emits all 18% opacity GPU fill triangles for one sampled inequality.
+pub fn fill_triangles_for_inequality(
+    sampled: SampledInequality,
+    view: quotient_ui.viewport_state.ViewportState,
+    mut out: Vec<TriCmd>,
+) {
+    if !sampled.visible || !sampled.ok { return }
+    match sampled.fill {
+        quotient_engine.inequality.Fill.Mask => {
+            let rects = mask_fill_rects(sampled, view)
+            triangles_for_rects(rects, mut out)
+        }
+        _ => {
+            let strips = explicit_fill_strips(sampled, view)
+            for strip in strips {
+                triangles_for_strip(strip, mut out)
+            }
+        }
+    }
+}
+
+/// Standard Porter-Duff source-over alpha composite in linear color space,
+/// matching the GPU canvas pipeline used to blend overlapping 18% inequality fills.
+pub fn blend_over(dst: ui.Color, src: ui.Color) -> ui.Color {
+    let sa = src.a
+    let da = dst.a
+    let out_a = sa + da * (1.0 - sa)
+    if out_a <= 1.0e-6 {
+        return ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    }
+    let r = (src.r * sa + dst.r * da * (1.0 - sa)) / out_a
+    let g = (src.g * sa + dst.g * da * (1.0 - sa)) / out_a
+    let b = (src.b * sa + dst.b * da * (1.0 - sa)) / out_a
+    ui.Color { r: r, g: g, b: b, a: out_a }
+}
+
+/// Projects a sampled implicit curve into GPU stroke commands (always solid).
+pub fn strokes_for_implicit(
+    sampled: SampledImplicit,
+    view: quotient_ui.viewport_state.ViewportState,
+) -> Vec<quotient_ui.curve_renderer.StrokeCmd> {
+    if !sampled.visible || !sampled.ok { return [] }
+    let polys = project_segments(
+        sampled.id, sampled.color, sampled.width,
+        quotient_ui.curve_renderer.StrokeKind.Solid, sampled.segments, view
+    )
+    quotient_ui.curve_renderer.stroke_commands_for_polylines(polys)
+}
+
+/// Projects a sampled inequality boundary into GPU stroke commands
+/// (solid for <= and >=, dashed for < and >).
+pub fn strokes_for_inequality(
+    sampled: SampledInequality,
+    view: quotient_ui.viewport_state.ViewportState,
+) -> Vec<quotient_ui.curve_renderer.StrokeCmd> {
+    if !sampled.visible || !sampled.ok { return [] }
+    let polys = project_segments(
+        sampled.id, sampled.stroke_color, sampled.width,
+        sampled.style, sampled.segments, view
+    )
+    quotient_ui.curve_renderer.stroke_commands_for_polylines(polys)
+}
+
+/// Stateful GPU renderer for implicit curves and shaded inequality regions.
+/// Uses 64x64 marching squares during active pan/zoom motion and upgrades
+/// to 128x128 resolution 120 ms after motion stops.
+pub struct ImplicitRenderer {
+    pub initialized: bool = false
+    pub motion: MotionState = MotionState {}
+    pub last_tier: ResolutionTier = ResolutionTier.Fine
+    pub last_view: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    pub last_mode: quotient_engine.numeric.AngleMode = .Rad
+    pub last_bindings_key: str = ""
+    pub last_specs_key: str = ""
+    pub recompute_count: u64 = 0u64
+    pub upgrade_count: u64 = 0u64
+    pub implicits: Vec<SampledImplicit> = []
+    pub inequalities: Vec<SampledInequality> = []
+    pub fill_tris: Vec<TriCmd> = []
+    pub strokes: Vec<quotient_ui.curve_renderer.StrokeCmd> = []
+}
+
+pub fn new_renderer() -> ImplicitRenderer {
+    ImplicitRenderer {}
+}
+
+priv fn specs_fingerprint(specs: Vec<RegionSpec>) -> str {
+    let out = ""
+    for sp in specs {
+        out.push_u64(sp.id)
+        out.push("|")
+        out.push(sp.source)
+        out.push("|")
+        out.push(match sp.kind {
+            RegionKind.Implicit => "I"
+            RegionKind.Inequality => "Q"
+        })
+        out.push("|")
+        out.push_u64(sp.color_index)
+        out.push(if sp.visible { "|1|" } else { "|0|" })
+        out.push(if sp.hovered { "1|" } else { "0|" })
+        out.push(if sp.selected { "1;" } else { "0;" })
+    }
+    move out
+}
+
+priv fn bindings_fingerprint(bindings: Map<str, f64>) -> str {
+    let out = ""
+    for (k, v) in bindings.entries() {
+        out.push(k)
+        out.push("=")
+        out.push_f64(v, 9u8)
+        out.push(";")
+    }
+    move out
+}
+
+/// Marks active pan/zoom motion, switching target resolution to 64x64.
+pub fn begin_motion(mut r: ImplicitRenderer) {
+    r.motion = on_motion(r.motion)
+}
+
+/// Marks pan/zoom motion stopped, starting the 120 ms settle countdown.
+pub fn end_motion(mut r: ImplicitRenderer) {
+    r.motion = on_motion_stop(r.motion)
+}
+
+/// Advances the settle timer by dt_ms; returns true when tier upgrades from 64x64 to 128x128.
+pub fn tick(mut r: ImplicitRenderer, dt_ms: f64) -> bool {
+    let prev = r.motion.tier
+    r.motion = advance_motion(r.motion, dt_ms)
+    prev == ResolutionTier.Coarse && r.motion.tier == ResolutionTier.Fine
+}
+
+/// Synchronizes cached implicit curves, inequality fills, and boundary strokes
+/// with the viewport, expression specs, bindings, angle mode, and active resolution tier.
+/// Returns true when the scene was recomputed.
+pub fn sync(
+    mut r: ImplicitRenderer,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<RegionSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> bool {
+    let sk = specs_fingerprint(specs)
+    let bk = bindings_fingerprint(bindings)
+    let tier = r.motion.tier
+    if r.initialized && r.last_tier == tier && r.last_view == view && r.last_mode == mode && r.last_specs_key == sk && r.last_bindings_key == bk {
+        return false
+    }
+    let was_coarse = r.initialized && r.last_tier == ResolutionTier.Coarse && tier == ResolutionTier.Fine
+    let imps: Vec<SampledImplicit> = []
+    let ineqs: Vec<SampledInequality> = []
+    let tris: Vec<TriCmd> = []
+    let cmds: Vec<quotient_ui.curve_renderer.StrokeCmd> = []
+    for sp in specs {
+        match sp.kind {
+            RegionKind.Implicit => {
+                let s = sample_implicit(sp, view, bindings, mode, tier)
+                let st = strokes_for_implicit(s, view)
+                for c in st { cmds.push(c) }
+                imps.push(move s)
+            }
+            RegionKind.Inequality => {
+                let q = sample_inequality(sp, view, bindings, mode, tier)
+                fill_triangles_for_inequality(q, view, mut tris)
+                let st = strokes_for_inequality(q, view)
+                for c in st { cmds.push(c) }
+                ineqs.push(move q)
+            }
+        }
+    }
+    r.initialized = true
+    r.last_tier = tier
+    r.last_view = view
+    r.last_mode = mode
+    r.last_specs_key = sk
+    r.last_bindings_key = bk
+    r.recompute_count += 1u64
+    if was_coarse {
+        r.upgrade_count += 1u64
+    }
+    r.implicits = move imps
+    r.inequalities = move ineqs
+    r.fill_tris = move tris
+    r.strokes = move cmds
+    true
+}
+
+/// Number of 128-triangle GPU canvas batches required for a fill command list.
+pub fn tri_batch_count(tri_count: u64) -> u64 {
+    if tri_count == 0u64 { return 0u64 }
+    (tri_count + MAX_TRIS_PER_BATCH - 1u64) / MAX_TRIS_PER_BATCH
+}
+
+/// Paints fill triangles [start, end) into a Blood pkg/ui GPU canvas context
+/// using translucent 18% opacity solid triangles (Ctx.tri_solid).
+pub fn paint_tris_range_to_ctx(tris: Vec<TriCmd>, start: u64, end: u64, mut c: ui.canvas.Ctx) {
+    let limit = if end < tris.len() { end } else { tris.len() }
+    let i = start
+    while i < limit {
+        let t = tris[i]
+        ui.canvas.Ctx.tri_solid(
+            mut c,
+            ui.canvas.Pt.new(t.x0, t.y0),
+            ui.canvas.Pt.new(t.x1, t.y1),
+            ui.canvas.Pt.new(t.x2, t.y2),
+            t.color,
+            0u32,
+        )
+        i += 1u64
+    }
+}
+
+/// Paints all translucent inequality fill triangles onto the Blood pkg/ui GPU canvas,
+/// splitting across z-stacked canvas_static batches of 128 triangles so zero are dropped.
+pub fn paint_fill_triangles<Msg>(width: f32, height: f32, tris: Vec<TriCmd>, mut v: ui.View<Msg>) {
+    if !(width > 0.0) || !(height > 0.0) || tris.is_empty() { return }
+    let batches = tri_batch_count(tris.len())
+    let size = ui.Size { w: width, h: height }
+    v.zstack(|mut v| {
+        let b = 0u64
+        while b < batches {
+            let start = b * MAX_TRIS_PER_BATCH
+            let end = start + MAX_TRIS_PER_BATCH
+            let key = "quotient:ineq_fills:"
+            key.push_u64(b)
+            v.canvas_static(key, size, |mut c| {
+                c.set_clip(ui.Rect.new(0.0, 0.0, width, height))
+                paint_tris_range_to_ctx(tris, start, end, mut c)
+            })
+            b += 1u64
+        }
+    })
+}
+
+/// Paints cached inequality fills beneath implicit curves and inequality boundaries.
+pub fn paint<Msg>(r: ImplicitRenderer, mut v: ui.View<Msg>) {
+    let w = r.last_view.width.to_f32()
+    let h = r.last_view.height.to_f32()
+    paint_fill_triangles(w, h, r.fill_tris, mut v)
+    quotient_ui.curve_renderer.paint_commands(w, h, r.strokes, mut v)
+}
+
+/// Paints the Cartesian grid, translucent 18% inequality fills, and crisp
+/// implicit curves / inequality boundary strokes in one graph scene.
+pub fn paint_scene(
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<RegionSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    quotient_ui.graph_grid.paint(view, dark, mut v)
+    let r = new_renderer()
+    r.motion = MotionState {
+        active_motion: tier == ResolutionTier.Coarse
+        idle_elapsed_ms: if tier == ResolutionTier.Fine { SETTLE_DELAY_MS } else { 0.0 }
+        tier: tier
+    }
+    let _ = sync(mut r, view, specs, bindings, mode)
+    paint(r, mut v)
+}
+
+/// The three reference expressions for the QT-032 golden test:
+/// x^2 + y^2 = 16 (implicit circle), y < x^2 - 2 (strict dashed below),
+/// and y >= -x (non-strict solid above).
+pub fn golden_specs() -> Vec<RegionSpec> {
+    [
+        implicit_spec(1u64, "x^2 + y^2 = 16", 0u64),
+        inequality_spec(2u64, "y < x^2 - 2", 1u64),
+        inequality_spec(3u64, "y >= -x", 2u64),
+    ]
+}
+
+priv fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+/// Deterministic text snapshot combining the Cartesian grid, 18% opacity
+/// inequality fills (painted underneath), and crisp implicit/boundary strokes.
+pub fn scene_snapshot(
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<RegionSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+    dark: bool,
+) -> str {
+    let out = quotient_ui.graph_grid.snapshot(view, dark)
+    let imps: Vec<SampledImplicit> = []
+    let ineqs: Vec<SampledInequality> = []
+    for sp in specs {
+        match sp.kind {
+            RegionKind.Implicit => imps.push(sample_implicit(sp, view, bindings, mode, tier))
+            RegionKind.Inequality => ineqs.push(sample_inequality(sp, view, bindings, mode, tier))
+        }
+    }
+    // Emit all translucent inequality fills first so overlapping regions blend
+    // underneath crisp implicit curves and inequality boundary strokes.
+    for q in ineqs {
+        if !q.visible || !q.ok { continue }
+        match q.fill {
+            quotient_engine.inequality.Fill.Mask => {
+                for r in mask_fill_rects(q, view) {
+                    out.push("fill_rect ")
+                    out.push_u64(r.region_id)
+                    out.push(" ")
+                    push_px(mut out, r.color.a)
+                    out.push(" #")
+                    out.push_hex_u64(quotient_ui.design.rgb_u32(r.color).to_u64(), 6u64)
+                    out.push(" ")
+                    push_px(mut out, r.x)
+                    out.push(" ")
+                    push_px(mut out, r.y)
+                    out.push(" ")
+                    push_px(mut out, r.w)
+                    out.push(" ")
+                    push_px(mut out, r.h)
+                    out.push("\n")
+                }
+            }
+            _ => {
+                for strip in explicit_fill_strips(q, view) {
+                    if strip.boundary.len() < 2u64 { continue }
+                    out.push("fill_poly ")
+                    out.push_u64(strip.region_id)
+                    out.push(" ")
+                    push_px(mut out, strip.color.a)
+                    out.push(" #")
+                    out.push_hex_u64(quotient_ui.design.rgb_u32(strip.color).to_u64(), 6u64)
+                    for p in strip.boundary {
+                        out.push(" ")
+                        push_px(mut out, p.x)
+                        out.push(",")
+                        push_px(mut out, p.y)
+                    }
+                    let first = strip.boundary[0u64]
+                    let last = strip.boundary[strip.boundary.len() - 1u64]
+                    if strip.vertical {
+                        out.push(" ")
+                        push_px(mut out, last.x)
+                        out.push(",")
+                        push_px(mut out, strip.edge_coord)
+                        out.push(" ")
+                        push_px(mut out, first.x)
+                        out.push(",")
+                        push_px(mut out, strip.edge_coord)
+                    } else {
+                        out.push(" ")
+                        push_px(mut out, strip.edge_coord)
+                        out.push(",")
+                        push_px(mut out, last.y)
+                        out.push(" ")
+                        push_px(mut out, strip.edge_coord)
+                        out.push(",")
+                        push_px(mut out, first.y)
+                    }
+                    out.push("\n")
+                }
+            }
+        }
+    }
+    // Emit implicit curves.
+    let res_lbl = resolution_label(tier)
+    for imp in imps {
+        if !imp.visible || !imp.ok { continue }
+        let polys = project_segments(
+            imp.id, imp.color, imp.width,
+            quotient_ui.curve_renderer.StrokeKind.Solid, imp.segments, view
+        )
+        for poly in polys {
+            out.push("implicit_path ")
+            out.push_u64(poly.curve_id)
+            out.push(" ")
+            out.push(res_lbl)
+            out.push(" solid ")
+            push_px(mut out, poly.width)
+            out.push(" #")
+            out.push_hex_u64(quotient_ui.design.rgb_u32(poly.color).to_u64(), 6u64)
+            for p in poly.points {
+                out.push(" ")
+                push_px(mut out, p.x)
+                out.push(",")
+                push_px(mut out, p.y)
+            }
+            out.push("\n")
+        }
+    }
+    // Emit inequality boundary strokes (solid for <=/>=, dashed for </>)
+    for q in ineqs {
+        if !q.visible || !q.ok { continue }
+        let rel_name = quotient_engine.inequality.relation_name(q.relation)
+        let polys = project_segments(q.id, q.stroke_color, q.width, q.style, q.segments, view)
+        for poly in polys {
+            out.push("ineq_boundary ")
+            out.push_u64(poly.curve_id)
+            out.push(" ")
+            out.push(rel_name)
+            out.push(" ")
+            out.push(quotient_ui.curve_renderer.style_name(poly.style))
+            out.push(" ")
+            push_px(mut out, poly.width)
+            out.push(" #")
+            out.push_hex_u64(quotient_ui.design.rgb_u32(poly.color).to_u64(), 6u64)
+            for p in poly.points {
+                out.push(" ")
+                push_px(mut out, p.x)
+                out.push(",")
+                push_px(mut out, p.y)
+            }
+            out.push("\n")
+        }
+    }
+    move out
+}
