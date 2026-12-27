@@ -639,3 +639,72 @@ pub fn sync(
     r.strokes = move cmds
     true
 }
+
+/// Paints stroke commands [start, end) into a Blood pkg/ui GPU canvas context
+/// using anti-aliased distance-field StrokeInst lines with round caps.
+pub fn paint_range_to_ctx(cmds: Vec<StrokeCmd>, start: u64, end: u64, mut c: ui.canvas.Ctx) {
+    let limit = if end < cmds.len() { end } else { cmds.len() }
+    let i = start
+    while i < limit {
+        let cmd = cmds[i]
+        let style = ui.canvas.StrokeStyle {
+            width: cmd.width
+            ink: cmd.color
+            caps: ui.CAP_ROUND
+        }
+        ui.canvas.Ctx.line(
+            mut c,
+            ui.canvas.Pt.new(cmd.x0, cmd.y0),
+            ui.canvas.Pt.new(cmd.x1, cmd.y1),
+            style,
+        )
+        i += 1u64
+    }
+}
+
+/// Number of 256-stroke GPU canvas batches required for a command list.
+pub fn batch_count(stroke_count: u64) -> u64 {
+    if stroke_count == 0u64 { return 0u64 }
+    (stroke_count + MAX_STROKES_PER_BATCH - 1u64) / MAX_STROKES_PER_BATCH
+}
+
+/// Paints all stroke commands onto the Blood pkg/ui GPU canvas, splitting across
+/// z-stacked canvas_static batches of 256 strokes so zero strokes are dropped.
+pub fn paint_commands<Msg>(width: f32, height: f32, cmds: Vec<StrokeCmd>, mut v: ui.View<Msg>) {
+    if !(width > 0.0) || !(height > 0.0) || cmds.is_empty() { return }
+    let batches = batch_count(cmds.len())
+    let size = ui.Size { w: width, h: height }
+    v.zstack(|mut v| {
+        let b = 0u64
+        while b < batches {
+            let start = b * MAX_STROKES_PER_BATCH
+            let end = start + MAX_STROKES_PER_BATCH
+            let key = "quotient:curves:"
+            key.push_u64(b)
+            v.canvas_static(key, size, |mut c| {
+                c.set_clip(ui.Rect.new(0.0, 0.0, width, height))
+                paint_range_to_ctx(cmds, start, end, mut c)
+            })
+            b += 1u64
+        }
+    })
+}
+
+/// Paints cached curves from a CurveRenderer onto the Blood pkg/ui GPU canvas.
+pub fn paint<Msg>(r: CurveRenderer, mut v: ui.View<Msg>) {
+    paint_commands(r.last_view.width.to_f32(), r.last_view.height.to_f32(), r.strokes, mut v)
+}
+
+/// Paints the Cartesian grid followed by all visible curves in one graph scene.
+pub fn paint_scene(
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    quotient_ui.graph_grid.paint(view, dark, mut v)
+    let cmds = stroke_commands(specs, view, bindings, mode)
+    paint_commands(view.width.to_f32(), view.height.to_f32(), cmds, mut v)
+}
