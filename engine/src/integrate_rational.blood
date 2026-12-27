@@ -561,3 +561,48 @@ priv fn integrate_linear_piece(piece: Piece, variable: str) -> quotient_engine.a
     scaled(coeff, body)?
 }
 
+/// Antiderivative of 1 / q^m for the monic quadratic q = x^2 + b x + c, by the reduction formula.
+priv fn reciprocal_power_integral(b: quotient_engine.rational.Rational, c: quotient_engine.rational.Rational, m: u64, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    let q = quad_poly(b, c)?
+    let q_ast = to_ast(q, variable)?
+    let delta = sub(mul(n(4), c)?, mul(b, b)?)?
+    let derivative = to_ast(try { quotient_engine.polynomial.Poly.new([b.clone(), n(2)])? } catch { _ => fail .No }, variable)?
+    if m == 1u64 {
+        let argument: quotient_engine.ast.Expr = divide_by_sqrt(clone(derivative)?, delta)?
+        let atan: quotient_engine.ast.Expr = .Call("atan", [argument])
+        let doubled = scaled(n(2), atan)?
+        return divide_by_sqrt(doubled, delta)?
+    }
+    // integral 1/q^m = q' / ((m - 1) delta q^(m - 1)) + (2m - 3) * 2 / ((m - 1) delta) * integral 1/q^(m - 1)
+    let mm = m.to_i64()
+    let scale1 = div(n(1), mul(n(mm - 1i64), delta)?)?
+    let top: quotient_engine.ast.Expr = .Div(boxed(clone(derivative)?), boxed(power_ast(clone(q_ast)?, mm - 1i64)))
+    let first = scaled(scale1, top)?
+    let scale2 = div(n(2i64 * (2i64 * mm - 3i64)), mul(n(mm - 1i64), delta)?)?
+    let rest = reciprocal_power_integral(b, c, m - 1u64, variable)?
+    simplified(sum([first, scaled(scale2, rest)?]))?
+}
+
+/// Antiderivative of (A x + B) / (x^2 + b x + c)^power.
+priv fn integrate_quad_piece(piece: Piece, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    let q = quad_poly(piece.b, piece.c)?
+    let q_ast = to_ast(q, variable)?
+    let lambda = div(piece.first, n(2))?
+    let mu = sub(piece.second, mul(lambda, piece.b)?)?
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    if !lambda.is_zero() {
+        if piece.power == 1u64 {
+            parts.push(scaled(lambda, ln_abs(clone(q_ast)?))?)
+        } else {
+            let k = piece.power.to_i64()
+            let coeff = div(lambda, n(1i64 - k))?
+            let body: quotient_engine.ast.Expr = .Div(boxed(.Num(n(1))), boxed(power_ast(clone(q_ast)?, k - 1i64)))
+            parts.push(scaled(coeff, body)?)
+        }
+    }
+    if !mu.is_zero() {
+        let inner = reciprocal_power_integral(piece.b, piece.c, piece.power, variable)?
+        parts.push(scaled(mu, inner)?)
+    }
+    simplified(sum(move parts))?
+}
