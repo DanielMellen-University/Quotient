@@ -607,3 +607,102 @@ pub fn mask_fill_rects(
     }
     move out
 }
+
+/// One screen-space GPU triangle command for translucent inequality shading.
+@derive(Copy)
+pub struct TriCmd {
+    pub region_id: u64
+    pub x0: f32
+    pub y0: f32
+    pub x1: f32
+    pub y1: f32
+    pub x2: f32
+    pub y2: f32
+    pub color: ui.Color
+}
+
+priv fn push_quad_tris(
+    mut out: Vec<TriCmd>,
+    region_id: u64,
+    x0: f32, y0: f32,
+    x1: f32, y1: f32,
+    x2: f32, y2: f32,
+    x3: f32, y3: f32,
+    color: ui.Color,
+) {
+    // Skip degenerate zero-area quads.
+    let area1 = ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)).abs()
+    let area2 = ((x2 - x0) * (y3 - y0) - (y2 - y0) * (x3 - x0)).abs()
+    if area1 > 0.01 {
+        out.push(TriCmd { region_id: region_id, x0: x0, y0: y0, x1: x1, y1: y1, x2: x2, y2: y2, color: color })
+    }
+    if area2 > 0.01 {
+        out.push(TriCmd { region_id: region_id, x0: x0, y0: y0, x1: x2, y1: y2, x2: x3, y2: y3, color: color })
+    }
+}
+
+/// Triangulates an explicit inequality FillStrip into screen-space GPU triangles.
+pub fn triangles_for_strip(strip: FillStrip, mut out: Vec<TriCmd>) {
+    let n = strip.boundary.len()
+    if n < 2u64 { return }
+    let i = 0u64
+    while i + 1u64 < n {
+        let a = strip.boundary[i]
+        let b = strip.boundary[i + 1u64]
+        if strip.vertical {
+            push_quad_tris(
+                mut out, strip.region_id,
+                a.x, a.y,
+                b.x, b.y,
+                b.x, strip.edge_coord,
+                a.x, strip.edge_coord,
+                strip.color,
+            )
+        } else {
+            push_quad_tris(
+                mut out, strip.region_id,
+                a.x, a.y,
+                b.x, b.y,
+                strip.edge_coord, b.y,
+                strip.edge_coord, a.y,
+                strip.color,
+            )
+        }
+        i += 1u64
+    }
+}
+
+/// Triangulates merged implicit mask rectangles into screen-space GPU triangles.
+pub fn triangles_for_rects(rects: Vec<FillRect>, mut out: Vec<TriCmd>) {
+    for r in rects {
+        push_quad_tris(
+            mut out, r.region_id,
+            r.x, r.y,
+            r.x + r.w, r.y,
+            r.x + r.w, r.y + r.h,
+            r.x, r.y + r.h,
+            r.color,
+        )
+    }
+}
+
+/// Emits all 18% opacity GPU fill triangles for one sampled inequality.
+pub fn fill_triangles_for_inequality(
+    sampled: SampledInequality,
+    view: quotient_ui.viewport_state.ViewportState,
+    mut out: Vec<TriCmd>,
+) {
+    if !sampled.visible || !sampled.ok { return }
+    match sampled.fill {
+        quotient_engine.inequality.Fill.Mask => {
+            let rects = mask_fill_rects(sampled, view)
+            triangles_for_rects(rects, mut out)
+        }
+        _ => {
+            let strips = explicit_fill_strips(sampled, view)
+            for strip in strips {
+                triangles_for_strip(strip, mut out)
+            }
+        }
+    }
+}
