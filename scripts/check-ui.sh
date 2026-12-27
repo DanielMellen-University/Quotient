@@ -23,6 +23,8 @@ export BLOOD_CC="$root/scripts/clang-ui.py"
 
 cd -- "$root"
 python3 scripts/design_golden.py --check
+python3 tests/test_design_golden.py
+python3 tests/test_web_host_shortcuts.py
 python3 scripts/shell_golden.py --check
 python3 scripts/typeset_golden.py --check
 python3 scripts/graph_grid_golden.py --check
@@ -51,7 +53,7 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28; do
+for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28; do
   file="${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -67,6 +69,11 @@ for spec in viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:
     grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
   done
   label='Viewport state'
+  if [[ "$file" == design_tests.blood ]]; then label='Design'; fi
+  if [[ "$file" == shell_tests.blood ]]; then label='Shell'; fi
+  if [[ "$file" == components_tests.blood ]]; then label='Components'; fi
+  if [[ "$file" == showcase_tests.blood ]]; then label='Showcase'; fi
+  if [[ "$file" == model_tests.blood ]]; then label='Model'; fi
   if [[ "$file" == graph_grid_tests.blood ]]; then label='Graph grid'; fi
   if [[ "$file" == graph_interaction_tests.blood ]]; then label='Graph interaction'; fi
   if [[ "$file" == polar_controls_tests.blood ]]; then label='Polar controls'; fi

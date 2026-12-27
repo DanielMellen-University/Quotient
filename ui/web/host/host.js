@@ -517,7 +517,23 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     }
     if (emitClear) action(focus, 0n)
   }
+  // Quotient patch: Alt+1 and Alt+2 are the shell tab shortcuts (QT-011).
+  // Blood reads Alt from modifier bit 4. Only these two chords are
+  // forwarded; every other Alt, Ctrl, or Meta chord stays with the browser.
+  const altTabDigit = e => {
+    if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing) return 0
+    // Match the physical digit key: macOS Option turns e.key into a symbol.
+    if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') return 49
+    if (e.code === 'Digit2' || e.code === 'Numpad2' || e.key === '2') return 50
+    return 0
+  }
   const onKeyDown = e => {
+    const altDigit = e.defaultPrevented ? 0 : altTabDigit(e)
+    if (altDigit) {
+      e.preventDefault()
+      if (!e.repeat) send(ev.key, 4, altDigit)
+      return
+    }
     if (e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey || e.isComposing) return
     const wasPointer = !!(getPointerMode && getPointerMode())
     if (isTextTarget(e.target)) {
@@ -1184,6 +1200,14 @@ export async function start(opts = {}) {
           needKeyModeSync = false
           send(ev.key, 0, 0)
         }
+      }
+      if (!e.defaultPrevented && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.isComposing
+        && (e.code === 'Digit1' || e.code === 'Numpad1' || e.code === 'Digit2' || e.code === 'Numpad2' || e.key === '1' || e.key === '2')
+        && !(access.contains(e.target) || accessOverlay.contains(e.target))) {
+        // Quotient patch: Alt+1 / Alt+2 tab shortcuts while focus is on the page.
+        e.preventDefault()
+        if (!e.repeat) send(ev.key, 4, (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') ? 49 : 50)
+        return
       }
       if (e.defaultPrevented || !noMod || e.isComposing) return
       if (isTextTarget(e.target)) { syncKeyMode(); return }
