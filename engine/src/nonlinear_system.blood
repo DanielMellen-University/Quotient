@@ -213,6 +213,12 @@ priv fn read_system(source: str) -> (Vec<Equation>, Vec<str>) fails { NonlinearE
         equations.push(equation)
     }
     if names.len() != 2u64 { fail .NotTwoVariables }
+    // Report x before y when both appear, so points read (x, y).
+    if names[0u64] == "y" && names[1u64] == "x" {
+        let swap = names[0u64].clone()
+        names[0u64] = names[1u64].clone()
+        names[1u64] = swap
+    }
     (move equations, move names)
 }
 
@@ -249,9 +255,49 @@ priv fn substitute(value: quotient_engine.ast.Expr, name: str, replacement: quot
     }
 }
 
+priv fn tidy(e: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    match e {
+        .Div(a, b) => {
+            let top = tidy(child(a)?)?
+            let bottom = child(b)?
+            if bottom is .Num(d) && !d.is_zero() {
+                let inv = try { quotient_engine.rational.Rational.one().div(d)? } catch { _ => fail .Internal }
+                return .Mul([.Num(inv), top])
+            }
+            let b2 = boxed(tidy(bottom)?)
+            .Div(boxed(top), b2)
+        },
+        .Neg(a) => .Mul([constant_expr(-1), tidy(child(a)?)?]),
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for t in terms { out.push(tidy(t)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for t in factors { out.push(tidy(t)?) }
+            .Mul(move out)
+        },
+        .Pow(a, b) => {
+            let base = tidy(child(a)?)?
+            let exponent = child(b)?
+            if base is .Call(fname, args) && fname == "sqrt" && args.len() == 1u64 && exponent is .Num(k) && k == quotient_engine.rational.Rational.from_i64(2) {
+                return tidy(args[0u64].clone())?
+            }
+            .Pow(boxed(base), boxed(exponent))
+        },
+        other => clone_expr(other)?,
+    }
+}
+
 priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    let cleaned = tidy(value)?
+    let spread = match expanded(clone_expr(cleaned)?)? {
+        .Some(form) => tidy(form)?,
+        .None => cleaned,
+    }
     try {
-        let result = quotient_engine.simplifier.simplify(value)?
+        let result = quotient_engine.simplifier.simplify(spread)?
         move result.expression
     } catch {
         _ => fail .Internal,
@@ -818,4 +864,46 @@ priv fn newton_points(equations: Vec<Equation>, names: Vec<str>) -> Vec<Point> f
         found.push(Point { first: cx, second: cy, first_text: decimal(cx), second_text: decimal(cy), residual: check, approximate: true })
     }
     dedup_points(sort_points(found))
+}
+
+priv fn solve_by_newton(equations: Vec<Equation>, names: Vec<str>) -> NonlinearSolution fails { NonlinearError } {
+    let first_text = equations[0u64].text.clone()
+    let second_text = equations[1u64].text.clone()
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    note(mut rec, .Simplify, "Write the system as equation 1: ${first_text} and equation 2: ${second_text}.", "${first_text}; ${second_text}")?
+    note(mut rec, .Evaluate, "No equation gives one variable linearly or explicitly in a way that leaves a polynomial, so use the numeric 2D Newton fallback.", "numeric fallback")?
+    note(mut rec, .Evaluate, "Start damped Newton iteration from each point of a grid from -4 to 4 in steps of 1, using a finite-difference Jacobian and halving the step whenever the residual does not shrink.", "grid starts")?
+    let points = newton_points(copy_equations(equations)?, names)?
+    for p in points {
+        note(mut rec, .Evaluate, "Newton iteration converges to (${names[0u64]}, ${names[1u64]}) ≈ (${p.first_text}, ${p.second_text}) with largest residual below 1e-8. This is a numeric approximation.", "(${p.first_text}, ${p.second_text})")?
+    }
+    let outcome: Outcome = if points.is_empty() { .NoSolution } else { .Solutions }
+    if points.is_empty() {
+        note(mut rec, .Evaluate, "No start on the grid converged to a point where both residuals are below 1e-8, so no real solution was found numerically.", "no real solution")?
+    }
+    let solution_text = pair_text(names, points, true)
+    note(mut rec, .Evaluate, "The numeric solution is ${solution_text}.", solution_text.clone())?
+    NonlinearSolution {
+        variables: names.clone(),
+        equations: [first_text, second_text],
+        outcome: outcome,
+        method: .Newton,
+        approximate: true,
+        points: points,
+        solution_text: solution_text,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Solve a nonlinear system of two equations in two variables.
+pub fn solve(source: str) -> NonlinearSolution fails { NonlinearError } {
+    let (equations, names) = read_system(source)?
+    if solve_by_substitution(copy_equations(equations)?, names)? is .Some(result) { return result }
+    solve_by_newton(equations, names)?
+}
+
+/// Solve a nonlinear system given as source text. Same as solve.
+pub fn solve_source(source: str) -> NonlinearSolution fails { NonlinearError } {
+    solve(source)?
 }
