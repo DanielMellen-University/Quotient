@@ -177,3 +177,130 @@ pub fn differentiate_nth_source(source: str, variable: str, order: i64) -> Highe
     let input = read_source(source)?
     higher_with_restrictions(input.expression, variable, order, input.restrictions)?
 }
+
+
+@derive(Copy, Eq)
+pub enum CriticalKind { LocalMax, LocalMin, StationaryInflection, Neither }
+
+pub fn kind_key(kind: CriticalKind) -> str {
+    match kind {
+        .LocalMax => "local_max",
+        .LocalMin => "local_min",
+        .StationaryInflection => "stationary_inflection",
+        .Neither => "neither",
+    }
+}
+
+pub fn kind_words(kind: CriticalKind) -> str {
+    match kind {
+        .LocalMax => "a local maximum",
+        .LocalMin => "a local minimum",
+        .StationaryInflection => "a stationary inflection point",
+        .Neither => "neither a local maximum nor a local minimum",
+    }
+}
+
+/// One real critical point with its classification.
+pub struct CriticalPoint {
+    pub x: quotient_engine.ast.Expr,
+    pub x_text: str,
+    pub x_value: f64,
+    pub y_text: str,
+    pub y_value: f64,
+    pub kind: CriticalKind,
+    /// Value of the second derivative at the point.
+    pub second_value: f64,
+    /// Which test decided the kind: "second derivative" or "first derivative sign change".
+    pub test_name: str,
+}
+
+/// One real inflection point, where the concavity changes.
+pub struct InflectionPoint {
+    pub x: quotient_engine.ast.Expr,
+    pub x_text: str,
+    pub x_value: f64,
+    pub y_text: str,
+    pub y_value: f64,
+}
+
+pub struct CriticalAnalysis {
+    pub variable: str,
+    pub function_text: str,
+    pub first_derivative_text: str,
+    pub second_derivative_text: str,
+    /// Real critical points in increasing order.
+    pub critical_points: Vec<CriticalPoint>,
+    /// Real inflection points in increasing order.
+    pub inflection_points: Vec<InflectionPoint>,
+    /// True when the first derivative is zero everywhere.
+    pub every_point_critical: bool,
+    pub steps: Vec<str>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv struct FoundRoot {
+    exact: quotient_engine.ast.Expr,
+    text: str,
+    value: f64,
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn polynomial_of(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.polynomial.Poly> fails { HigherError } {
+    let spread = try {
+        let result = quotient_engine.expansion.expand(clone(expr)?)?
+        move result.expression
+    } catch { _ => clone(expr)? }
+    try {
+        .Some(quotient_engine.polynomial.poly_from_ast(spread, variable)?)
+    } catch { _ => .None }
+}
+
+priv fn degree_of(p: quotient_engine.polynomial.Poly) -> u64 { p.degree() ?? 0u64 }
+
+priv fn eval_at(expr: quotient_engine.ast.Expr, variable: str, x: f64) -> Option<f64> fails { HigherError } {
+    let vars = Map.new<str, f64>()
+    vars.insert(variable.clone(), x)
+    try {
+        let value = quotient_engine.numeric.evaluate(clone(expr)?, vars, .Rad)?
+        if value.is_finite() { .Some(value) } else { .None }
+    } catch { _ => .None }
+}
+
+priv fn child_of(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { HigherError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn substitute(move expr: quotient_engine.ast.Expr, variable: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { HigherError } {
+    match expr {
+        .Var(name) => if name == variable { clone(value)? } else { .Var(name.clone()) },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term.clone(), variable.clone(), clone(value)?)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor.clone(), variable.clone(), clone(value)?)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child_of(a)?, variable.clone(), clone(value)?)?), boxed(substitute(child_of(b)?, variable.clone(), clone(value)?)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child_of(a)?, variable.clone(), clone(value)?)?), boxed(substitute(child_of(b)?, variable.clone(), clone(value)?)?)),
+        .Neg(a) => .Neg(boxed(substitute(child_of(a)?, variable.clone(), clone(value)?)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg.clone(), variable.clone(), clone(value)?)?) }
+            .Call(name.clone(), move out)
+        },
+        leaf => leaf,
+    }
+}
+
+priv fn value_text_at(expr: quotient_engine.ast.Expr, variable: str, root: FoundRoot) -> str fails { HigherError } {
+    let placed = substitute(clone(expr)?, variable, clone(root.exact)?)?
+    try {
+        text(simplified(placed)?)?
+    } catch { _ => root.text.clone() }
+}
