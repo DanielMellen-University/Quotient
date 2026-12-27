@@ -82,3 +82,52 @@ pub fn check_bindings(bindings: Map<str, f64>) fails { ImplicitError } {
     }
 }
 
+/// The scalar field whose zero set is the curve.
+pub enum Field {
+    Difference(quotient_engine.ast.Expr, quotient_engine.ast.Expr),
+    Direct(quotient_engine.ast.Expr),
+}
+
+priv fn scalar_shape(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Num(_) | .Float(_) | .Var(_) | .Const(_) => true,
+        .Add(values) | .Mul(values) | .Call(_, values) => {
+            for value in values {
+                if !scalar_shape(value) { return false }
+            }
+            true
+        },
+        .Div(left, right) | .Pow(left, right) => scalar_shape(std.Box.view(left)) && scalar_shape(std.Box.view(right)),
+        .Neg(child) => scalar_shape(std.Box.view(child)),
+        _ => false,
+    }
+}
+
+/// Rewrite a graph row into H(x, y). An equation `LHS = RHS` becomes
+/// `LHS - RHS`; a bare expression is taken as H directly.
+pub fn field_of(move expr: quotient_engine.ast.Expr) -> Field fails { ImplicitError } {
+    if expr is .Rel(op, left, right) {
+        if op != .Eq { fail .Shape }
+        if !scalar_shape(std.Box.view(left)) || !scalar_shape(std.Box.view(right)) { fail .Shape }
+        let lhs = try { quotient_engine.ast.boxed_child(left)? } catch { error => fail .Expression(error) }
+        let rhs = try { quotient_engine.ast.boxed_child(right)? } catch { error => fail .Expression(error) }
+        return .Difference(move lhs, move rhs)
+    }
+    if !scalar_shape(expr) { fail .Shape }
+    .Direct(expr)
+}
+
+/// Parse one implicit row: `LHS = RHS`, or an expression read as `H = 0`.
+pub fn parse_field(source: str) -> Field fails { ImplicitError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    match graph {
+        .Pair(_) => fail .Shape,
+        .Single(row) => {
+            if !row.restrictions.is_empty() { fail .Shape }
+            field_of(row.expression)?
+        },
+    }
+}
