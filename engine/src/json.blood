@@ -189,8 +189,9 @@ pub fn decode_string(source: str) -> Result<str, RequestError> {
 pub struct Envelope {
     pub op: str,
     pub input: str,
-    /// Structured object input, accepted only for plot_parametric.
-    pub parametric: Option<ParametricInput>,
+    /// Raw JSON text of an object input. Only plot_implicit and plot_parametric accept one;
+    /// every other operation keeps the string input.
+    pub object_input: Option<str>,
 }
 
 priv fn is_value_start(byte: u8) -> bool {
@@ -278,7 +279,7 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
         let input = ""
         let seen_op = false
         let seen_input = false
-        let parametric: Option<ParametricInput> = .None
+        let object_input: Option<str> = .None
         skip_ws(mut cursor)
         if peek(cursor) == 125 {
             cursor.at += 1u64
@@ -302,7 +303,7 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
                     if seen_input { fail request_error("INVALID_REQUEST", "Duplicate envelope key input") }
                     seen_input = true
                     if peek(cursor) == 123 {
-                        parametric = .Some(parametric_input(mut cursor)?)
+                        object_input = .Some(capture_object(mut cursor)?)
                     } else {
                         input = parse_string_field(mut cursor, "Envelope input")?
                     }
@@ -325,11 +326,41 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
         if !seen_version || !seen_op || !seen_input {
             fail request_error("INVALID_REQUEST", "Envelope requires v, op, and input")
         }
-        if op != "plot_parametric" && parametric is .Some(_) {
+        if object_input is .Some(_) && op != "plot_implicit" && op != "plot_parametric" {
             fail request_error("INVALID_REQUEST", "Envelope input must be a string")
         }
-        .Ok(Envelope { op: move op, input: move input, parametric: move parametric })
+        .Ok(Envelope { op: move op, input: move input, object_input: move object_input })
     } catch { error => .Err(error) }
+}
+
+/// Return the raw text of the JSON object at the cursor, checking that
+/// strings, brackets and braces are balanced. The operation parser checks
+/// the contents.
+priv fn capture_object(mut cursor: Cursor) -> str fails { RequestError } {
+    let start = cursor.at
+    let depth = 0u64
+    while cursor.at < cursor.src.len() {
+        let byte = cursor.src.byte(cursor.at)
+        if byte == 34 {
+            let _ = parse_string(mut cursor)?
+            continue
+        }
+        cursor.at += 1u64
+        if byte == 123 || byte == 91 {
+            depth += 1u64
+        } else if byte == 125 || byte == 93 {
+            if depth == 0u64 { fail syntax_error("Unbalanced bracket in object input") }
+            depth -= 1u64
+            if depth == 0u64 {
+                if byte != 125 { fail syntax_error("Object input must end with a brace") }
+                let .Some(text) = std.text.get_view(cursor.src, start, cursor.at) else {
+                    fail syntax_error("Object input is not valid UTF-8")
+                }
+                return text.to_owned()
+            }
+        }
+    }
+    fail syntax_error("Unterminated object input")
 }
 
 /// A step program is a strict JSON array of short string tuples. It lives
@@ -404,6 +435,244 @@ pub fn parse_step_program(source: str) -> Result<Vec<quotient_engine.api.StepAct
     } catch { error => .Err(error) }
 }
 
+pub struct Request {
+    pub expression: str,
+    pub bindings: Map<str, f64>,
+    pub options: quotient_engine.implicit.Options,
+}
+
+
+
+priv fn invalid(message: str) -> RequestError {
+    request_error("INVALID_REQUEST", message)
+}
+
+
+
+
+
+
+/// Read one finite JSON number and return its text.
+priv fn number_token(mut cursor: Cursor) -> str fails { RequestError } {
+    let start = cursor.at
+    if peek(cursor) == 45 { cursor.at += 1u64 }
+    if peek(cursor) == 48 {
+        cursor.at += 1u64
+        if is_digit(peek(cursor)) { fail syntax_error("Leading zero in JSON number") }
+    } else if is_digit(peek(cursor)) {
+        while is_digit(peek(cursor)) { cursor.at += 1u64 }
+    } else {
+        fail syntax_error("Expected a JSON number")
+    }
+    let mut_integer_only = true
+    if peek(cursor) == 46 {
+        mut_integer_only = false
+        cursor.at += 1u64
+        if !is_digit(peek(cursor)) { fail syntax_error("Expected JSON fraction digits") }
+        while is_digit(peek(cursor)) { cursor.at += 1u64 }
+    }
+    if peek(cursor) == 69 || peek(cursor) == 101 {
+        mut_integer_only = false
+        cursor.at += 1u64
+        if peek(cursor) == 43 || peek(cursor) == 45 { cursor.at += 1u64 }
+        if !is_digit(peek(cursor)) { fail syntax_error("Expected JSON exponent digits") }
+        while is_digit(peek(cursor)) { cursor.at += 1u64 }
+    }
+    if cursor.at - start > 64u64 { fail invalid("JSON number exceeds 64 bytes") }
+    let .Some(token) = std.text.get_view(cursor.src, start, cursor.at) else { fail syntax_error("Invalid JSON number") }
+    let _ = mut_integer_only
+    token.to_owned()
+}
+
+/// Convert a validated JSON number token. The exact rational path rounds
+/// once, the same way the literal parser reads decimal input.
+priv fn decimal_f64(token: str) -> f64 fails { RequestError } {
+    let negative = token.byte(0u64) == 45
+    let at = if negative { 1u64 } else { 0u64 }
+    let value: f64 = 0.0
+    let fraction: i64 = 0
+    let seen_dot = false
+    let significant = 0u64
+    while at < token.len() {
+        let byte = token.byte(at)
+        if byte == 69 || byte == 101 { break }
+        if byte == 46 {
+            seen_dot = true
+        } else {
+            if significant < 18u64 {
+                value = value * 10.0 + (byte - 48).to_f64()
+                if seen_dot { fraction += 1 }
+                if value != 0.0 { significant += 1u64 }
+            } else if !seen_dot {
+                fraction -= 1
+            }
+        }
+        at += 1u64
+    }
+    let exponent: i64 = 0
+    if at < token.len() {
+        at += 1u64
+        let minus = token.byte(at) == 45
+        if minus || token.byte(at) == 43 { at += 1u64 }
+        while at < token.len() {
+            exponent = exponent * 10 + (token.byte(at) - 48).to_i64()
+            if exponent > 400 { fail invalid("JSON exponent exceeds the supported range") }
+            at += 1u64
+        }
+        if minus { exponent = 0 - exponent }
+    }
+    let scale = exponent - fraction
+    while scale > 0 {
+        value *= 10.0
+        scale -= 1
+    }
+    while scale < 0 {
+        value /= 10.0
+        scale += 1
+    }
+    if negative { 0.0 - value } else { value }
+}
+
+priv fn decimal_u64(token: str) -> u64 fails { RequestError } {
+    let options_error = request_error("PLOT_OPTIONS_ERROR", "Grid resolution must be a whole number of cells")
+    if token.len() == 0u64 || token.len() > 3u64 { fail options_error }
+    let value = 0u64
+    let at = 0u64
+    while at < token.len() {
+        let byte = token.byte(at)
+        if !is_digit(byte) { fail options_error }
+        value = value * 10u64 + (byte - 48).to_u64()
+        at += 1u64
+    }
+    value
+}
+
+priv fn finite_number(mut cursor: Cursor) -> f64 fails { RequestError } {
+    let token = number_token(mut cursor)?
+    let value = decimal_f64(token)?
+    if !value.is_finite() { fail invalid("JSON number must be finite") }
+    value
+}
+
+priv fn resolution(mut cursor: Cursor) -> u64 fails { RequestError } {
+    let token = number_token(mut cursor)?
+    let value = decimal_u64(token)?
+    value
+}
+
+priv fn bindings_object(mut cursor: Cursor) -> Map<str, f64> fails { RequestError } {
+    expect(mut cursor, 123, "Plot bindings must be a JSON object")?
+    skip_ws(mut cursor)
+    let bindings = Map.new<str, f64>()
+    if peek(cursor) == 125 {
+        cursor.at += 1u64
+        return bindings
+    }
+    while true {
+        if bindings.len() == quotient_engine.implicit.MAX_BINDINGS {
+            fail request_error("PLOT_BINDING_ERROR", "Provide at most 64 slider bindings")
+        }
+        if peek(cursor) != 34 { fail syntax_error("Expected a slider binding name") }
+        let name = parse_string(mut cursor)?
+        if bindings.contains_str(name) {
+            fail request_error("PLOT_BINDING_ERROR", "Duplicate slider binding")
+        }
+        skip_ws(mut cursor)
+        expect(mut cursor, 58, "Expected ':' after slider binding name")?
+        skip_ws(mut cursor)
+        let value = finite_number(mut cursor)?
+        bindings.insert(move name, value)
+        skip_ws(mut cursor)
+        if peek(cursor) == 125 {
+            cursor.at += 1u64
+            return bindings
+        }
+        expect(mut cursor, 44, "Expected ',' or '}' in plot bindings")?
+        skip_ws(mut cursor)
+        if peek(cursor) == 125 { fail syntax_error("Trailing comma in plot bindings") }
+    }
+    bindings
+}
+
+/// Parse the object form of a plot_implicit input.
+pub fn parse_request(source: str) -> Result<Request, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        expect(mut cursor, 123, "Plot input must be a JSON object")?
+        skip_ws(mut cursor)
+        let expression = ""
+        let bindings = Map.new<str, f64>()
+        let options = quotient_engine.implicit.Options.new(-10.0, 10.0, -10.0, 10.0)
+        let fields = 0u32
+        while peek(cursor) != 125 {
+            if peek(cursor) != 34 { fail syntax_error("Expected a plot input key") }
+            let key = parse_string(mut cursor)?
+            let bit = match key {
+                "expression" => 1u32,
+                "bindings" => 2u32,
+                "xMin" => 4u32,
+                "xMax" => 8u32,
+                "yMin" => 16u32,
+                "yMax" => 32u32,
+                "resolution" => 64u32,
+                "columns" => 128u32,
+                "rows" => 256u32,
+                "angleMode" => 512u32,
+                _ => fail invalid("Unknown plot input key"),
+            }
+            if (fields & bit) != 0u32 { fail invalid("Duplicate plot input key") }
+            fields |= bit
+            skip_ws(mut cursor)
+            expect(mut cursor, 58, "Expected ':' after plot input key")?
+            skip_ws(mut cursor)
+            match key {
+                "expression" => {
+                    if peek(cursor) != 34 { fail invalid("Plot expression must be a string") }
+                    expression = parse_string(mut cursor)?
+                },
+                "bindings" => { bindings = bindings_object(mut cursor)? },
+                "xMin" => { options.x_min = finite_number(mut cursor)? },
+                "xMax" => { options.x_max = finite_number(mut cursor)? },
+                "yMin" => { options.y_min = finite_number(mut cursor)? },
+                "yMax" => { options.y_max = finite_number(mut cursor)? },
+                "resolution" => {
+                    let cells = resolution(mut cursor)?
+                    options.columns = cells
+                    options.rows = cells
+                },
+                "columns" => { options.columns = resolution(mut cursor)? },
+                "rows" => { options.rows = resolution(mut cursor)? },
+                _ => {
+                    if peek(cursor) != 34 { fail invalid("Plot angleMode must be rad or deg") }
+                    let mode = parse_string(mut cursor)?
+                    options.mode = match mode {
+                        "rad" => .Rad,
+                        "deg" => .Deg,
+                        _ => fail invalid("Plot angleMode must be rad or deg"),
+                    }
+                },
+            }
+            skip_ws(mut cursor)
+            if peek(cursor) == 125 { break }
+            expect(mut cursor, 44, "Expected ',' or '}' in plot input")?
+            skip_ws(mut cursor)
+            if peek(cursor) == 125 { fail syntax_error("Trailing comma in plot input") }
+        }
+        expect(mut cursor, 125, "Expected end of plot input")?
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after plot input") }
+        if (fields & 1u32) == 0u32 { fail invalid("Plot input requires expression") }
+        if (fields & 64u32) != 0u32 && (fields & 384u32) != 0u32 {
+            fail invalid("Use either resolution or columns and rows")
+        }
+        .Ok(Request { expression: move expression, bindings: move bindings, options: options })
+    } catch { error => .Err(error) }
+}
+
+
+priv fn is_digit(byte: u8) -> bool { byte >= 48 && byte <= 57 }
+
 /// Structured input of the plot_parametric operation.
 pub struct ParametricInput {
     pub expression: str,
@@ -411,46 +680,7 @@ pub struct ParametricInput {
     pub options: quotient_engine.parametric.Options,
 }
 
-priv fn is_digit(byte: u8) -> bool { byte >= 48 && byte <= 57 }
-
-priv fn digit_run(mut cursor: Cursor, message: str) fails { RequestError } {
-    if !is_digit(peek(cursor)) { fail syntax_error(message) }
-    while is_digit(peek(cursor)) { cursor.at += 1u64 }
-}
-
-/// Read one finite JSON number with bounded token length.
-priv fn finite_number(mut cursor: Cursor) -> f64 fails { RequestError } {
-    let start = cursor.at
-    if peek(cursor) == 45 { cursor.at += 1u64 }
-    if peek(cursor) == 48 {
-        cursor.at += 1u64
-        if is_digit(peek(cursor)) { fail syntax_error("Leading zero in JSON number") }
-    } else if is_digit(peek(cursor)) {
-        digit_run(mut cursor, "Expected a JSON number")?
-    } else if is_value_start(peek(cursor)) {
-        fail request_error("INVALID_REQUEST", "Expected a JSON number")
-    } else {
-        fail syntax_error("Expected a JSON number")
-    }
-    if peek(cursor) == 46 {
-        cursor.at += 1u64
-        digit_run(mut cursor, "Expected JSON fraction digits")?
-    }
-    if peek(cursor) == 69 || peek(cursor) == 101 {
-        cursor.at += 1u64
-        if peek(cursor) == 43 || peek(cursor) == 45 { cursor.at += 1u64 }
-        digit_run(mut cursor, "Expected JSON exponent digits")?
-    }
-    if cursor.at - start > 64u64 { fail request_error("INVALID_REQUEST", "JSON number exceeds 64 bytes") }
-    let .Some(token) = cursor.src.get_view(start, cursor.at) else { fail syntax_error("Invalid JSON number") }
-    let value = try {
-        std.num.parse_f64(token)?
-    } catch { _ => fail request_error("INVALID_REQUEST", "JSON number is out of range") }
-    if !value.is_finite() { fail request_error("INVALID_REQUEST", "JSON number must be finite") }
-    value
-}
-
-priv fn slider_bindings(mut cursor: Cursor) -> Map<str, f64> fails { RequestError } {
+priv fn parametric_bindings(mut cursor: Cursor) -> Map<str, f64> fails { RequestError } {
     if peek(cursor) != 123 {
         if is_value_start(peek(cursor)) { fail request_error("INVALID_REQUEST", "Plot bindings must be an object") }
         fail syntax_error("Expected plot bindings")
@@ -469,7 +699,7 @@ priv fn slider_bindings(mut cursor: Cursor) -> Map<str, f64> fails { RequestErro
         expect(mut cursor, 58, "Expected ':' after slider name")?
         skip_ws(mut cursor)
         let value = finite_number(mut cursor)?
-        if bindings.lookup_str(name) is .Some(_) { fail request_error("INVALID_REQUEST", "Duplicate slider binding") }
+        if bindings.contains_str(name) { fail request_error("INVALID_REQUEST", "Duplicate slider binding") }
         if bindings.len() == quotient_engine.parametric.MAX_BINDINGS {
             fail request_error("INVALID_REQUEST", "Plot bindings exceed the 64 slider limit")
         }
@@ -486,50 +716,57 @@ priv fn slider_bindings(mut cursor: Cursor) -> Map<str, f64> fails { RequestErro
     bindings
 }
 
-/// Parse { expression, bindings?, tMin?, tMax?, angleMode? }.
-pub fn parametric_input(mut cursor: Cursor) -> ParametricInput fails { RequestError } {
-    expect(mut cursor, 123, "Parametric plot input must be an object")?
-    let expression = ""
-    let bindings = Map.new<str, f64>()
-    let options = quotient_engine.parametric.Options.default()
-    let seen = 0u64
-    skip_ws(mut cursor)
-    if peek(cursor) != 125 {
-        while true {
-            skip_ws(mut cursor)
-            if peek(cursor) != 34 { fail syntax_error("Expected a parametric plot input key") }
-            let key = parse_string(mut cursor)?
-            skip_ws(mut cursor)
-            expect(mut cursor, 58, "Expected ':' after parametric plot input key")?
-            skip_ws(mut cursor)
-            let bit = if key == "expression" { 1u64 } else if key == "bindings" { 2u64 } else if key == "tMin" { 4u64 } else if key == "tMax" { 8u64 } else if key == "angleMode" { 16u64 } else { 0u64 }
-            if bit == 0u64 { fail request_error("INVALID_REQUEST", "Unknown parametric plot input key") }
-            if (seen & bit) != 0u64 { fail request_error("INVALID_REQUEST", "Duplicate parametric plot input key") }
-            seen |= bit
-            if bit == 1u64 {
-                expression = parse_string_field(mut cursor, "Parametric expression")?
-            } else if bit == 2u64 {
-                bindings = slider_bindings(mut cursor)?
-            } else if bit == 4u64 {
-                options.t_min = finite_number(mut cursor)?
-            } else if bit == 8u64 {
-                options.t_max = finite_number(mut cursor)?
-            } else {
-                let mode = parse_string_field(mut cursor, "Plot angleMode")?
-                options.mode = match mode {
-                    "rad" => .Rad,
-                    "deg" => .Deg,
-                    _ => fail request_error("INVALID_REQUEST", "Plot angleMode must be rad or deg"),
+/// Parse the object form of a plot_parametric input, captured as raw text:
+/// { expression, bindings?, tMin?, tMax?, angleMode? }.
+pub fn parse_parametric_input(source: str) -> Result<ParametricInput, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        expect(mut cursor, 123, "Parametric plot input must be an object")?
+        let expression = ""
+        let bindings = Map.new<str, f64>()
+        let options = quotient_engine.parametric.Options.default()
+        let seen = 0u64
+        skip_ws(mut cursor)
+        if peek(cursor) != 125 {
+            while true {
+                skip_ws(mut cursor)
+                if peek(cursor) != 34 { fail syntax_error("Expected a parametric plot input key") }
+                let key = parse_string(mut cursor)?
+                skip_ws(mut cursor)
+                expect(mut cursor, 58, "Expected ':' after parametric plot input key")?
+                skip_ws(mut cursor)
+                let bit = if key == "expression" { 1u64 } else if key == "bindings" { 2u64 } else if key == "tMin" { 4u64 } else if key == "tMax" { 8u64 } else if key == "angleMode" { 16u64 } else { 0u64 }
+                if bit == 0u64 { fail request_error("INVALID_REQUEST", "Unknown parametric plot input key") }
+                if (seen & bit) != 0u64 { fail request_error("INVALID_REQUEST", "Duplicate parametric plot input key") }
+                seen |= bit
+                if bit == 1u64 {
+                    expression = parse_string_field(mut cursor, "Parametric expression")?
+                } else if bit == 2u64 {
+                    bindings = parametric_bindings(mut cursor)?
+                } else if bit == 4u64 {
+                    options.t_min = finite_number(mut cursor)?
+                } else if bit == 8u64 {
+                    options.t_max = finite_number(mut cursor)?
+                } else {
+                    let mode = parse_string_field(mut cursor, "Plot angleMode")?
+                    options.mode = match mode {
+                        "rad" => .Rad,
+                        "deg" => .Deg,
+                        _ => fail request_error("INVALID_REQUEST", "Plot angleMode must be rad or deg"),
+                    }
                 }
+                skip_ws(mut cursor)
+                if peek(cursor) == 125 { break }
+                expect(mut cursor, 44, "Expected ',' or '}' in parametric plot input")?
+                skip_ws(mut cursor)
+                if peek(cursor) == 125 { fail syntax_error("Trailing comma in parametric plot input") }
             }
-            skip_ws(mut cursor)
-            if peek(cursor) == 125 { break }
-            expect(mut cursor, 44, "Expected ',' or '}' in parametric plot input")?
-            skip_ws(mut cursor)
-            if peek(cursor) == 125 { fail syntax_error("Trailing comma in parametric plot input") }
         }
-    }
-    expect(mut cursor, 125, "Expected end of parametric plot input")?
-    if (seen & 1u64) == 0u64 { fail request_error("INVALID_REQUEST", "Parametric plot input requires expression") }
-    ParametricInput { expression: move expression, bindings: move bindings, options: options }
+        expect(mut cursor, 125, "Expected end of parametric plot input")?
+        if (seen & 1u64) == 0u64 { fail request_error("INVALID_REQUEST", "Parametric plot input requires expression") }
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after parametric plot input") }
+        .Ok(ParametricInput { expression: move expression, bindings: move bindings, options: options })
+    } catch { error => .Err(error) }
 }

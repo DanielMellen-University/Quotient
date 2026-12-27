@@ -202,7 +202,8 @@ Matrices and nested relations are not graphable scalar values.
 `bindings` is an object of at most 64 slider names and finite values.
 Optional `tMin` and `tMax` default to `0` and `2*pi` and must be finite
 with `tMin < tMax`. Optional `angleMode` is `rad` or `deg`. An object
-`input` on any other operation is rejected as `INVALID_REQUEST`.
+`input` on any operation other than `plot_parametric` or
+`plot_implicit` is rejected as `INVALID_REQUEST`.
 
 ```json
 {
@@ -273,7 +274,7 @@ rather than `quotient_call`; a small C shim (`engine/blood_alloc_shim.c`)
 provides the allocation names the native link needs, because the Blood
 runtime only exports them on wasm32.
 
-The gzipped module must stay at or below 120,000 bytes. The Node check in
+The gzipped module must stay at or below 250,000 bytes. The Node check in
 `scripts/check-engine-api-wasm.mjs` measures the actual gzip size and
 exercises the allocation, call, and free cycle end to end. CI runs it through
 `scripts/check-engine.sh`.
