@@ -216,3 +216,49 @@ test "invalid UTF-8 and oversized request buffers return clean error envelopes" 
         i += 1u64
     }
 }
+
+test "ast.clean_plus_minus rewrites plus-minus patterns without allocating extra state" {
+    assert quotient_engine.ast.clean_plus_minus("x + -3") == "x - 3"
+    assert quotient_engine.ast.clean_plus_minus("x + -(y + 1)") == "x - (y + 1)"
+    assert quotient_engine.ast.clean_plus_minus("a + -b + -(c) + 2") == "a - b - (c) + 2"
+    assert quotient_engine.ast.clean_plus_minus("x") == "x"
+    assert quotient_engine.ast.clean_plus_minus("") == ""
+}
+
+test "wire.success and wire.failure envelope builders stay invariant over 200 cycles" {
+    let ok_exp = quotient_engine.wire.success("{\"x\":1}")
+    let err = quotient_engine.json.request_error("LIMIT", "limit hit")
+    let err_exp = quotient_engine.wire.failure(err)
+    let i = 0u64
+    while i < 200u64 {
+        assert quotient_engine.wire.success("{\"x\":1}") == ok_exp
+        assert quotient_engine.wire.failure(quotient_engine.json.request_error("LIMIT", "limit hit")) == err_exp
+        i += 1u64
+    }
+}
+
+test "mixed multi-op wire sequence preserves stateless output invariance" {
+    let reqs: Vec<str> = [
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"x^3 - 2x + 1\"}",
+        "{\"v\":1,\"op\":\"solve\",\"input\":\"x^2 - 1 = 0\"}",
+        "{\"v\":1,\"op\":\"diff\",\"input\":\"d/dx(sin(x) * x^2)\"}",
+        "{\"v\":1,\"op\":\"integrate\",\"input\":\"int(3*x^2, x)\"}",
+        "{\"v\":1,\"op\":\"plot_polar\",\"input\":\"r = cos(theta)\"}",
+        "{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x^2 + y^2 = 4\",\"xMin\":-3,\"xMax\":3,\"yMin\":-3,\"yMax\":3,\"columns\":8,\"rows\":8}}",
+    ]
+    let baseline: Vec<str> = []
+    for r in reqs {
+        let out = call_wire(r)
+        assert out.contains("\"ok\":true")
+        baseline.push(out)
+    }
+    let round = 0u64
+    while round < 25u64 {
+        let idx = 0u64
+        while idx < reqs.len() {
+            assert call_wire(reqs[idx]) == baseline[idx]
+            idx += 1u64
+        }
+        round += 1u64
+    }
+}
