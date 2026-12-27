@@ -121,3 +121,83 @@ test "filesystem backend round trips workspace JSON in a temp directory" {
         assert !std.sys.Fs.exists(std.path.join(dir, "workspace.json"))?
     }
 }
+
+test "debounced autosave waits for the delay and restarts on newer changes" {
+    provide { std.sys.MemFs } {
+        let b = quotient_ui.workspace_persistence.memory_backend()
+        let a = quotient_ui.workspace_persistence.autosave_with_delay(5u64)
+        let s = sample()
+        assert !quotient_ui.workspace_persistence.autosave_tick(mut a, mut b, s, pins(), 0u64)
+        quotient_ui.workspace_persistence.mark_changed(mut a, 10u64)
+        assert !quotient_ui.workspace_persistence.autosave_tick(mut a, mut b, s, pins(), 14u64)
+        quotient_ui.workspace_persistence.mark_changed(mut a, 13u64)
+        assert !quotient_ui.workspace_persistence.autosave_tick(mut a, mut b, s, pins(), 17u64)
+        assert b.writes == 0u64
+        assert quotient_ui.workspace_persistence.autosave_tick(mut a, mut b, s, pins(), 18u64)
+        assert b.writes == 1u64
+        assert a.saves == 1u64 && !a.dirty
+        assert !quotient_ui.workspace_persistence.autosave_tick(mut a, mut b, s, pins(), 40u64)
+        assert b.writes == 1u64
+    }
+}
+
+test "autosave skips unchanged JSON and flush writes pending changes" {
+    provide { std.sys.MemFs } {
+        let b = quotient_ui.workspace_persistence.memory_backend()
+        let a = quotient_ui.workspace_persistence.autosave_with_delay(2u64)
+        let s = sample()
+        quotient_ui.workspace_persistence.mark_changed(mut a, 0u64)
+        assert quotient_ui.workspace_persistence.autosave_tick(mut a, mut b, s, pins(), 2u64)
+        quotient_ui.workspace_persistence.mark_changed(mut a, 3u64)
+        assert !quotient_ui.workspace_persistence.autosave_tick(mut a, mut b, s, pins(), 5u64)
+        assert b.writes == 1u64 && a.saves == 1u64
+        let _ = quotient_ui.workspace_state.add_expression(mut s, "y = cos(x)")
+        quotient_ui.workspace_persistence.mark_changed(mut a, 6u64)
+        assert quotient_ui.workspace_persistence.flush(mut a, mut b, s, pins())
+        assert b.writes == 2u64
+        assert !quotient_ui.workspace_persistence.flush(mut a, mut b, s, pins())
+        let loaded = quotient_ui.workspace_persistence.load_autosave(b)
+        assert loaded is .Some(_)
+        if loaded is .Some(doc) {
+            let restored = quotient_ui.workspace_persistence.restore(doc)
+            assert restored.expressions.len() == 3u64
+            assert same_workspace(s, restored)
+        }
+    }
+}
+
+test "failed autosave writes stay pending and are retried" {
+    provide { std.sys.MemFs } {
+        let b = quotient_ui.workspace_persistence.memory_backend()
+        b.fail_writes = true
+        let a = quotient_ui.workspace_persistence.autosave_with_delay(1u64)
+        let s = sample()
+        quotient_ui.workspace_persistence.mark_changed(mut a, 0u64)
+        assert !quotient_ui.workspace_persistence.autosave_tick(mut a, mut b, s, pins(), 1u64)
+        assert a.dirty && a.failures == 1u64
+        b.fail_writes = false
+        assert quotient_ui.workspace_persistence.autosave_tick(mut a, mut b, s, pins(), 2u64)
+        assert a.saves == 1u64 && !a.dirty
+    }
+}
+
+test "refresh restores the autosaved workspace from the filesystem" {
+    provide { std.sys.MemFs } {
+        let b = quotient_ui.workspace_persistence.file_backend("/tmp/qt094-refresh")
+        let a = quotient_ui.workspace_persistence.autosave_with_delay(3u64)
+        let s = sample()
+        quotient_ui.workspace_persistence.mark_changed(mut a, 0u64)
+        assert quotient_ui.workspace_persistence.flush(mut a, mut b, s, pins())
+        let fresh = quotient_ui.workspace_persistence.file_backend("/tmp/qt094-refresh")
+        let loaded = quotient_ui.workspace_persistence.load_autosave(fresh)
+        assert loaded is .Some(_)
+        if loaded is .Some(doc) {
+            let restored = quotient_ui.workspace_persistence.restore(doc)
+            assert same_workspace(s, restored)
+            assert restored.sliders.len() == 2u64
+            assert restored.solve_history.len() == 2u64
+            assert same_pins(doc.pinned, pins())
+        }
+        assert quotient_ui.workspace_persistence.load_autosave(quotient_ui.workspace_persistence.memory_backend()) is .None
+    }
+}

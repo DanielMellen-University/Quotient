@@ -322,3 +322,77 @@ pub fn storage_remove(mut b: StorageBackend, key: str) -> bool needs { std.sys.F
         }
     }
 }
+
+/// Default debounce delay in ticks between the last change and the
+/// auto-save write.
+pub const DEFAULT_DEBOUNCE_TICKS: u64 = 30u64
+
+/// Debounced auto-save state. Changes mark it dirty; the write happens
+/// once `delay` ticks pass with no newer change.
+pub struct Autosave {
+    pub delay: u64 = 30u64
+    pub dirty: bool = false
+    pub last_change: u64 = 0u64
+    pub saves: u64 = 0u64
+    pub failures: u64 = 0u64
+    pub last_saved: str = ""
+}
+
+/// A fresh auto-save timer with the given debounce delay in ticks.
+pub fn autosave_with_delay(delay: u64) -> Autosave {
+    Autosave { delay: delay }
+}
+
+/// Marks the workspace changed at tick `now`, restarting the debounce.
+pub fn mark_changed(mut a: Autosave, now: u64) {
+    a.dirty = true
+    a.last_change = now
+}
+
+/// True when a pending change has waited out the debounce delay.
+pub fn save_due(a: Autosave, now: u64) -> bool {
+    a.dirty && now >= a.last_change && now - a.last_change >= a.delay
+}
+
+/// Writes the active workspace when the debounce has elapsed. Skips
+/// the write when the JSON is unchanged since the last save. Returns
+/// true when a write happened.
+pub fn autosave_tick(mut a: Autosave, mut b: StorageBackend, s: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<PinnedSolution>, now: u64) -> bool needs { std.sys.Fs } {
+    if !save_due(a, now) { return false }
+    let text = encode(capture(s, pinned))
+    a.dirty = false
+    if text == a.last_saved && storage_get(b, AUTOSAVE_KEY) is .Some(_) {
+        return false
+    }
+    if storage_set(mut b, AUTOSAVE_KEY, text.clone()) {
+        a.saves = a.saves + 1u64
+        a.last_saved = move text
+        return true
+    }
+    a.failures = a.failures + 1u64
+    a.dirty = true
+    false
+}
+
+/// Writes any pending change right away, for example before the page
+/// unloads or the window closes.
+pub fn flush(mut a: Autosave, mut b: StorageBackend, s: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<PinnedSolution>) -> bool needs { std.sys.Fs } {
+    if !a.dirty { return false }
+    let text = encode(capture(s, pinned))
+    a.dirty = false
+    if storage_set(mut b, AUTOSAVE_KEY, text.clone()) {
+        a.saves = a.saves + 1u64
+        a.last_saved = move text
+        return true
+    }
+    a.failures = a.failures + 1u64
+    a.dirty = true
+    false
+}
+
+/// Loads the auto-saved workspace, or None when nothing is saved or
+/// the saved text is unreadable.
+pub fn load_autosave(b: StorageBackend) -> Option<SavedWorkspace> needs { std.sys.Fs } {
+    if storage_get(b, AUTOSAVE_KEY) is .Some(text) { return decode(text) }
+    .None
+}
