@@ -522,8 +522,9 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
   // forwarded; every other Alt, Ctrl, or Meta chord stays with the browser.
   const altTabDigit = e => {
     if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing) return 0
-    if (e.key === '1') return 49
-    if (e.key === '2') return 50
+    // Match the physical digit key: macOS Option turns e.key into a symbol.
+    if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') return 49
+    if (e.code === 'Digit2' || e.code === 'Numpad2' || e.key === '2') return 50
     return 0
   }
   const onKeyDown = e => {
