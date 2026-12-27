@@ -1,0 +1,324 @@
+/// Graph canvas interaction (QT-030): pointer drag pan with inertia,
+/// cursor-anchored wheel zoom, two-finger pinch zoom, double-click zoom
+/// and keyboard pan and zoom over QT-028 ViewportState. Pure value math
+/// driven by explicit events and tick times in milliseconds, so the same
+/// controller serves the ui.web surface and the desktop window and is
+/// unit tested without a window. Screen y grows downward.
+namespace quotient_ui.graph_interaction
+
+/// Drag pan release speed below this (px per ms) starts no glide.
+pub const MIN_FLING_SPEED: f64 = 0.05
+
+/// Glide speed below this (px per ms) ends the glide.
+pub const STOP_SPEED: f64 = 0.01
+
+/// Exponential inertia time constant in ms: speed halves about every 83 ms.
+pub const INERTIA_TAU_MS: f64 = 120.0
+
+/// A pause longer than this before release (ms) means the pointer stopped.
+pub const FLING_IDLE_MS: f64 = 80.0
+
+/// Wheel zoom: zoom factor is exp(-dy * WHEEL_RATE) for dy in pixels.
+pub const WHEEL_RATE: f64 = 0.002
+
+/// Largest wheel delta in pixels applied from one event.
+pub const MAX_WHEEL_PX: f64 = 500.0
+
+@derive(Copy, Eq)
+pub struct GraphInteraction {
+    pub view: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    /// When true, releases stop at once and animated zooms jump to the end.
+    pub reduced_motion: bool = false
+    pub dragging: bool = false
+    pub last_x: f64 = 0.0
+    pub last_y: f64 = 0.0
+    pub last_move_ms: f64 = 0.0
+    /// Pointer speed in px per ms, smoothed over recent drag moves.
+    pub vel_x: f64 = 0.0
+    pub vel_y: f64 = 0.0
+    pub gliding: bool = false
+    pub pinching: bool = false
+    /// Midpoint and finger distance of the last pinch sample.
+    pub pinch_x: f64 = 0.0
+    pub pinch_y: f64 = 0.0
+    pub pinch_dist: f64 = 0.0
+    /// Double-click zoom animation: progress in ms, anchor and start view.
+    pub zooming: bool = false
+    pub zoom_ms: f64 = 0.0
+    pub zoom_x: f64 = 0.0
+    pub zoom_y: f64 = 0.0
+    pub zoom_from: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+}
+
+/// Home view on a canvas of the given size.
+pub fn new(width: f64, height: f64, reduced_motion: bool) -> GraphInteraction {
+    GraphInteraction { view: quotient_ui.viewport_state.new(width, height), reduced_motion: reduced_motion }
+}
+
+/// True while inertia or an animation still needs ticks.
+pub fn animating(g: GraphInteraction) -> bool {
+    g.gliding || g.zooming
+}
+
+fn finite(v: f64) -> bool {
+    v.is_finite()
+}
+
+/// Stops a running zoom animation where it is, so a new gesture takes over.
+fn settle_zoom(g: GraphInteraction) -> GraphInteraction {
+    let out = g
+    out.zooming = false
+    out
+}
+
+/// Pointer pressed at (x, y). Stops any glide so the pointer grabs the canvas.
+pub fn pointer_down(g: GraphInteraction, x: f64, y: f64, time_ms: f64) -> GraphInteraction {
+    if !finite(x) || !finite(y) || !finite(time_ms) { return g }
+    let out = settle_zoom(g)
+    out.dragging = true
+    out.gliding = false
+    out.last_x = x
+    out.last_y = y
+    out.last_move_ms = time_ms
+    out.vel_x = 0.0
+    out.vel_y = 0.0
+    out
+}
+
+/// Pointer moved to (x, y) while pressed. Pans the view 1:1 with the
+/// pointer, so the world point grabbed at press stays under the pointer.
+/// Moves without a press are ignored.
+pub fn pointer_move(g: GraphInteraction, x: f64, y: f64, time_ms: f64) -> GraphInteraction {
+    if !g.dragging || !finite(x) || !finite(y) || !finite(time_ms) { return g }
+    let out = g
+    let dx = x - g.last_x
+    let dy = y - g.last_y
+    out.view = quotient_ui.viewport_state.pan_pixels(g.view, dx, dy)
+    let dt = time_ms - g.last_move_ms
+    if dt > 0.0 {
+        // Blend with the previous sample so one jittery event does not
+        // dominate the release speed.
+        let ix = dx / dt
+        let iy = dy / dt
+        out.vel_x = 0.4 * g.vel_x + 0.6 * ix
+        out.vel_y = 0.4 * g.vel_y + 0.6 * iy
+    }
+    out.last_x = x
+    out.last_y = y
+    out.last_move_ms = time_ms
+    out
+}
+
+/// Pointer released at time_ms. Ends the drag and, unless reduced motion
+/// is on, starts an inertia glide from the tracked drag speed. A pointer
+/// that paused before release, or moved slower than MIN_FLING_SPEED,
+/// starts no glide.
+pub fn pointer_up(g: GraphInteraction, time_ms: f64) -> GraphInteraction {
+    let out = g
+    if !g.dragging { return out }
+    out.dragging = false
+    out.gliding = false
+    if g.reduced_motion || !finite(time_ms) { return out }
+    if time_ms - g.last_move_ms > FLING_IDLE_MS { return out }
+    let speed = std.f64.sqrt(g.vel_x * g.vel_x + g.vel_y * g.vel_y)
+    if speed >= MIN_FLING_SPEED { out.gliding = true }
+    out
+}
+
+/// Pointer capture lost. Ends the drag without a glide.
+pub fn pointer_cancel(g: GraphInteraction) -> GraphInteraction {
+    let out = g
+    out.dragging = false
+    out.gliding = false
+    out.vel_x = 0.0
+    out.vel_y = 0.0
+    out
+}
+
+/// Advances animations by dt_ms. During a glide the view moves by the
+/// exact integral of an exponentially decaying speed, so the result does
+/// not depend on tick size, and the glide ends below STOP_SPEED.
+/// Zero, negative or non-finite steps are ignored.
+pub fn tick(g: GraphInteraction, dt_ms: f64) -> GraphInteraction {
+    if !finite(dt_ms) || dt_ms <= 0.0 { return g }
+    let out = g
+    if g.gliding {
+        let decay = std.f64.exp(-dt_ms / INERTIA_TAU_MS)
+        let travel = INERTIA_TAU_MS * (1.0 - decay)
+        out.view = quotient_ui.viewport_state.pan_pixels(g.view, g.vel_x * travel, g.vel_y * travel)
+        out.vel_x = g.vel_x * decay
+        out.vel_y = g.vel_y * decay
+        let speed = std.f64.sqrt(out.vel_x * out.vel_x + out.vel_y * out.vel_y)
+        if speed < STOP_SPEED {
+            out.gliding = false
+            out.vel_x = 0.0
+            out.vel_y = 0.0
+        }
+    }
+    if g.zooming {
+        out.zoom_ms = g.zoom_ms + dt_ms
+        let e = zoom_ease(out.zoom_ms)
+        let factor = std.f64.pow(DOUBLE_CLICK_ZOOM, e)
+        out.view = quotient_ui.viewport_state.zoom_at(g.zoom_from, g.zoom_x, g.zoom_y, factor)
+        if out.zoom_ms >= ZOOM_ANIM_MS {
+            out.zooming = false
+            out.zoom_ms = ZOOM_ANIM_MS
+        }
+    }
+    out
+}
+
+/// Ease-out cubic progress over the zoom animation, clamped to 0..1.
+fn zoom_ease(elapsed_ms: f64) -> f64 {
+    if !(elapsed_ms > 0.0) { return 0.0 }
+    if elapsed_ms >= ZOOM_ANIM_MS { return 1.0 }
+    let u = 1.0 - elapsed_ms / ZOOM_ANIM_MS
+    1.0 - u * u * u
+}
+
+/// Turns reduced motion on or off. Turning it on stops any glide where
+/// it is.
+pub fn set_reduced_motion(g: GraphInteraction, reduced: bool) -> GraphInteraction {
+    let out = g
+    out.reduced_motion = reduced
+    if reduced {
+        out.gliding = false
+        out.vel_x = 0.0
+        out.vel_y = 0.0
+    }
+    out
+}
+
+/// Mouse wheel or trackpad scroll at (x, y). dy is in pixels, positive
+/// scrolling down, which zooms out. The zoom is exponential in dy so
+/// equal scrolls give equal scale ratios, and the world point under the
+/// cursor stays under the cursor. A glide keeps going underneath.
+pub fn wheel(g: GraphInteraction, x: f64, y: f64, dy: f64) -> GraphInteraction {
+    if !finite(x) || !finite(y) || !finite(dy) || dy == 0.0 { return g }
+let g = settle_zoom(g)
+    let d = dy.max(-MAX_WHEEL_PX).min(MAX_WHEEL_PX)
+    let factor = std.f64.exp(-d * WHEEL_RATE)
+    let out = g
+    out.view = quotient_ui.viewport_state.zoom_at(g.view, x, y, factor)
+    out
+}
+
+fn distance(x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+/// Two fingers touched at (x0, y0) and (x1, y1). Starts a pinch, which
+/// cancels any drag or glide.
+pub fn pinch_start(g: GraphInteraction, x0: f64, y0: f64, x1: f64, y1: f64) -> GraphInteraction {
+    if !finite(x0) || !finite(y0) || !finite(x1) || !finite(y1) { return g }
+    let out = settle_zoom(g)
+    out.pinching = true
+    out.dragging = false
+    out.gliding = false
+    out.vel_x = 0.0
+    out.vel_y = 0.0
+    out.pinch_x = (x0 + x1) * 0.5
+    out.pinch_y = (y0 + y1) * 0.5
+    out.pinch_dist = distance(x0, y0, x1, y1)
+    out
+}
+
+/// Both fingers lifted or the gesture cancelled. Ends the pinch.
+pub fn pinch_end(g: GraphInteraction) -> GraphInteraction {
+    let out = g
+    out.pinching = false
+    out
+}
+
+/// Fingers moved to (x0, y0) and (x1, y1). Scales by the change in finger
+/// distance around the previous midpoint, then pans so the world point
+/// that was under the previous midpoint ends up under the new midpoint.
+/// Moves outside a pinch are ignored.
+pub fn pinch_move(g: GraphInteraction, x0: f64, y0: f64, x1: f64, y1: f64) -> GraphInteraction {
+    if !g.pinching || !finite(x0) || !finite(y0) || !finite(x1) || !finite(y1) { return g }
+    let mx = (x0 + x1) * 0.5
+    let my = (y0 + y1) * 0.5
+    let dist = distance(x0, y0, x1, y1)
+    let out = g
+    if g.pinch_dist > 0.0 && dist > 0.0 {
+        out.view = quotient_ui.viewport_state.zoom_at(g.view, g.pinch_x, g.pinch_y, dist / g.pinch_dist)
+    }
+    out.view = quotient_ui.viewport_state.pan_pixels(out.view, mx - g.pinch_x, my - g.pinch_y)
+    out.pinch_x = mx
+    out.pinch_y = my
+    out.pinch_dist = dist
+    out
+}
+
+/// Double-click zoom factor.
+pub const DOUBLE_CLICK_ZOOM: f64 = 2.0
+
+/// Double-click zoom animation length in ms, the QT-010 motion token.
+pub const ZOOM_ANIM_MS: f64 = 180.0
+
+/// Double click at (x, y). Zooms in 2x around the clicked point, at once
+/// under reduced motion and otherwise animated over ZOOM_ANIM_MS by ticks.
+pub fn double_click(g: GraphInteraction, x: f64, y: f64) -> GraphInteraction {
+    if !finite(x) || !finite(y) { return g }
+    let out = g
+    out.gliding = false
+    out.vel_x = 0.0
+    out.vel_y = 0.0
+    out.dragging = false
+    if g.reduced_motion {
+        out.zooming = false
+        out.view = quotient_ui.viewport_state.zoom_at(g.view, x, y, DOUBLE_CLICK_ZOOM)
+        return out
+    }
+    out.zooming = true
+    out.zoom_ms = 0.0
+    out.zoom_x = x
+    out.zoom_y = y
+    out.zoom_from = g.view
+    out
+}
+
+/// Keys the graph canvas handles.
+@derive(Copy, Eq)
+pub enum GraphKey { Left, Right, Up, Down, Plus, Minus, Zero, Home, Other }
+
+/// Keyboard pan step in pixels.
+pub const KEY_PAN_PX: f64 = 40.0
+
+/// Keyboard zoom factor for + and -.
+pub const KEY_ZOOM: f64 = 1.25
+
+/// Handles a key press. Arrows pan the content in the arrow direction,
+/// + and - zoom around the canvas center, and 0 or Home returns home.
+/// Other keys leave the state unchanged.
+pub fn key(g: GraphInteraction, k: GraphKey) -> GraphInteraction {
+    let out = g
+    let cx = g.view.width * 0.5
+    let cy = g.view.height * 0.5
+    match k {
+        GraphKey.Left => { out.view = quotient_ui.viewport_state.pan_pixels(g.view, KEY_PAN_PX, 0.0) }
+        GraphKey.Right => { out.view = quotient_ui.viewport_state.pan_pixels(g.view, -KEY_PAN_PX, 0.0) }
+        GraphKey.Up => { out.view = quotient_ui.viewport_state.pan_pixels(g.view, 0.0, KEY_PAN_PX) }
+        GraphKey.Down => { out.view = quotient_ui.viewport_state.pan_pixels(g.view, 0.0, -KEY_PAN_PX) }
+        GraphKey.Plus => { out = settle_zoom(g); out.view = quotient_ui.viewport_state.zoom_at(g.view, cx, cy, KEY_ZOOM) }
+        GraphKey.Minus => { out = settle_zoom(g); out.view = quotient_ui.viewport_state.zoom_at(g.view, cx, cy, 1.0 / KEY_ZOOM) }
+        GraphKey.Zero => { out = settle_zoom(g); out.view = quotient_ui.viewport_state.reset(g.view) }
+        GraphKey.Home => { out = settle_zoom(g); out.view = quotient_ui.viewport_state.reset(g.view) }
+        GraphKey.Other => {}
+    }
+    out
+}
+
+/// Changes the canvas size, keeping the world center and zoom level.
+pub fn resize(g: GraphInteraction, width: f64, height: f64) -> GraphInteraction {
+    let out = g
+    out.view = quotient_ui.viewport_state.resize(g.view, width, height)
+    out
+}
+
+/// Grid draw commands for the current view, from QT-029.
+pub fn grid_commands(g: GraphInteraction, dark: bool) -> Vec<quotient_ui.graph_grid.GridCmd> {
+    quotient_ui.graph_grid.commands(g.view, dark)
+}

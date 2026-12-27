@@ -37,6 +37,18 @@ all-Blood.
   clears WCAG AA. Draw-command goldens for the default, zoomed-in and
   off-origin views in both themes live in `goldens/graph-grid-*`, with
   SVG renderings checked by `scripts/graph_grid_golden.py`.
+- `graph_interaction.blood`, `graph_interaction_tests.blood`: QT-030
+  graph navigation over `ViewportState`. Pointer drag pans 1:1 and, on
+  a fast release, glides to a soft stop with exponential inertia
+  (frame-rate independent, off under `reduced_motion`). Wheel and
+  trackpad scroll zoom exponentially around the cursor. Two-finger
+  pinch scales by the finger distance around the previous midpoint and
+  pans with the midpoint. Double click zooms in 2x around the clicked
+  point, animated over the 180 ms ease-out motion token by ticks, or at
+  once under `reduced_motion`. Arrow keys pan, `+` and `-` zoom around
+  the center, and `0` or `Home` resets. The controller takes explicit
+  events and tick times, so ui.web and desktop hosts drive it the same
+  way, and `grid_commands` returns the QT-029 grid for the current view.
 - `design.blood`, `components.blood`, `showcase.blood`: the QT-010
   minimalist design system. Theme tokens for light and dark, spacing,
   typography and motion tokens, QButton, QChip, QSurfaceCard, QDivider
