@@ -1,0 +1,137 @@
+/// Solve-to-Graph one-click handoff (QT-086): a "Graph this" button on a
+/// Solve result card that jumps to the Graph tab with the relevant curves
+/// plotted, the viewport framed around the real solutions, and the exact
+/// solutions pinned. The module reads the shared workspace state and the
+/// engine API without changing either.
+namespace quotient_ui.solve_to_graph
+
+/// Label of the handoff button.
+pub const BUTTON_LABEL: str = "Graph this"
+
+/// What kind of solved input the handoff plots.
+@derive(Copy, Eq)
+pub enum PlotKind { None, Equation, Inequality, System, Expression, Derivative, Integral }
+
+/// Short lowercase name of a plot kind.
+pub fn kind_name(kind: PlotKind) -> str {
+    match kind {
+        PlotKind.None => "none"
+        PlotKind.Equation => "equation"
+        PlotKind.Inequality => "inequality"
+        PlotKind.System => "system"
+        PlotKind.Expression => "expression"
+        PlotKind.Derivative => "derivative"
+        PlotKind.Integral => "integral"
+    }
+}
+
+fn trim_space(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+/// Splits a system source on top-level semicolons, commas, and newlines.
+pub fn split_statements(source: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(source)
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let depth: i64 = 0
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1; cur.push_byte(b) }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0 { depth -= 1 }; cur.push_byte(b) }
+        else if (b == 59u8 || b == 44u8 || b == 10u8) && depth == 0 {
+            let piece = trim_space(std.bytes.Bytes.into_str(move cur) ?? "")
+            if !piece.is_empty() { parts.push(piece) }
+            cur = std.bytes.Bytes.new()
+        } else { cur.push_byte(b) }
+    }
+    let tail = trim_space(std.bytes.Bytes.into_str(move cur) ?? "")
+    if !tail.is_empty() { parts.push(tail) }
+    move parts
+}
+
+/// Parsed shape of one statement.
+@derive(Copy, Eq)
+pub enum Shape { Invalid, Matrix, Relation, Plain }
+
+pub struct StatementShape {
+    pub shape: Shape = Shape.Invalid
+    pub op: quotient_engine.ast.RelOp = quotient_engine.ast.RelOp.Eq
+    pub left: str = ""
+    pub right: str = ""
+    pub text: str = ""
+    pub vars: Vec<str> = []
+}
+
+fn text_of(expr: quotient_engine.ast.Expr) -> str {
+    try { quotient_engine.ast.to_text(expr)? } catch { _ => "" }
+}
+
+fn vars_of(expr: quotient_engine.ast.Expr) -> Vec<str> {
+    try { quotient_engine.ast.free_vars(expr)? } catch { _ => [] }
+}
+
+fn child_of(child: Box<quotient_engine.ast.Expr>) -> Option<quotient_engine.ast.Expr> {
+    try { .Some(quotient_engine.ast.boxed_child(child)?) } catch { _ => .None }
+}
+
+fn has_matrix(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Matrix(_) => true
+        .Add(terms) => { let hit = false; for t in terms { if has_matrix(t) { hit = true } }; hit }
+        .Mul(factors) => { let hit = false; for f in factors { if has_matrix(f) { hit = true } }; hit }
+        .Div(a, b) => child_has_matrix(a) || child_has_matrix(b)
+        .Pow(a, b) => child_has_matrix(a) || child_has_matrix(b)
+        .Neg(a) => child_has_matrix(a)
+        .Call(_, args) => { let hit = false; for a in args { if has_matrix(a) { hit = true } }; hit }
+        .Rel(_, a, b) => child_has_matrix(a) || child_has_matrix(b)
+        _ => false
+    }
+}
+
+fn child_has_matrix(child: Box<quotient_engine.ast.Expr>) -> bool {
+    match child_of(child) {
+        .Some(e) => has_matrix(e)
+        .None => false
+    }
+}
+
+/// Shape of one statement source.
+pub fn statement_shape(source: str) -> StatementShape {
+    let parsed = match quotient_engine.api.parse(source) {
+        .Ok(doc) => doc
+        .Err(_) => return StatementShape {}
+    }
+    if parsed.statements.len() != 1u64 { return StatementShape {} }
+    let expr = parsed.statements[0u64].expression
+    if has_matrix(expr) { return StatementShape { shape: Shape.Matrix } }
+    let vars = vars_of(expr)
+    let text = text_of(expr)
+    match expr {
+        .Rel(op, l, r) => {
+            let lt = match child_of(l) { .Some(e) => text_of(e), .None => "" }
+            let rt = match child_of(r) { .Some(e) => text_of(e), .None => "" }
+            StatementShape { shape: Shape.Relation, op: op, left: lt, right: rt, text: text, vars: vars }
+        }
+        _ => StatementShape { shape: Shape.Plain, text: text, vars: vars }
+    }
+}
+
+/// True when every free variable is x or y.
+pub fn only_xy(vars: Vec<str>) -> bool {
+    for v in vars {
+        if v != "x" && v != "y" { return false }
+    }
+    true
+}
+
+/// True when y is a free variable.
+pub fn has_y(vars: Vec<str>) -> bool {
+    for v in vars { if v == "y" { return true } }
+    false
+}
+
+/// Calculus intent of the input, or None for plain algebra.
+pub fn calculus_intent(source: str) -> Option<quotient_engine.calculus_router.CalculusOp> {
+    quotient_engine.api.detect_calculus_intent(trim_space(source))
+}
