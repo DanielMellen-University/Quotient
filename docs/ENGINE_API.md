@@ -7,8 +7,8 @@ Quotient exposes the math engine at two levels:
 2. A versioned JSON contract over a small WASM (and native cdylib) ABI for
    tests, a future CLI, and the Flutter fallback if the UI spike is a no-go.
 
-The wire operations here do not evaluate, solve, or sample expressions. Call names in parsed
-input are kept as data, never executed.
+The wire operations here parse, format, classify, and sample parametric curves.
+Call names in parsed input are kept as data, never executed.
 
 ## Typed Blood API
 
@@ -194,6 +194,39 @@ Names are unique and ordered by first appearance: the body first, then any
 trailing domain restrictions. Role-specific coordinates, built-in constants,
 and function names are excluded. Unknown call names are never evaluated.
 Matrices and nested relations are not graphable scalar values.
+
+### `plot_parametric`
+
+`input` is either the pair source as a string, sampled over the default
+`[0, 2*pi]`, or an object. The object requires `expression`. Optional
+`bindings` is an object of at most 64 slider names and finite values.
+Optional `tMin` and `tMax` default to `0` and `2*pi` and must be finite
+with `tMin < tMax`. Optional `angleMode` is `rad` or `deg`. An object
+`input` on any other operation is rejected as `INVALID_REQUEST`.
+
+```json
+{
+  "v": 1,
+  "op": "plot_parametric",
+  "input": {
+    "expression": "(a*cos(t), sin(t))",
+    "bindings": { "a": 2 },
+    "tMin": 0,
+    "tMax": 6.283185307179586
+  }
+}
+```
+
+The result is `{ "segments": [ [[x, y], ...], ... ], "pointCount": n,
+"tMin": lo, "tMax": hi }`. Segments stay separate at undefined gaps and
+asymptotes.
+
+| Code | Meaning |
+| --- | --- |
+| `PLOT_EXPRESSION_SHAPE` | The source is not one ordered pair, or it has domain clauses. |
+| `PLOT_BINDING_ERROR` | A slider name or value is invalid. |
+| `PLOT_RANGE_ERROR` | The parameter range is not finite and strictly increasing. |
+| `PLOT_EVALUATION_ERROR` | A coordinate cannot be evaluated, for example an unbound slider. |
 
 ## WASM ABI
 
