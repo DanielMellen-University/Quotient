@@ -1,0 +1,822 @@
+/// Polar grid and floating viewport controls tests (QT-037).
+namespace quotient_ui.polar_controls_tests
+
+fn near(a: f64, b: f64) -> bool {
+    let d = a - b
+    d < 1.0e-9 && d > -1.0e-9
+}
+
+fn rel_near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1.0e-9 * b.abs().max(1.0e-300)
+}
+
+test "polar radius step follows 1-2-5 adaptive spacing across zoom scales" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    assert rel_near(quotient_ui.polar_grid.radius_step(s), 2.0)
+    let zoomed = quotient_ui.viewport_state.fit_bounds(s, -5.0, 5.0, -5.0, 5.0)
+    assert rel_near(quotient_ui.polar_grid.radius_step(zoomed), 1.0)
+    let far = quotient_ui.viewport_state.fit_bounds(s, -100.0, 100.0, -100.0, 100.0)
+    let far_step = quotient_ui.polar_grid.radius_step(far)
+    let m = quotient_ui.graph_grid.mantissa(far_step)
+    assert m == 1.0 || m == 2.0 || m == 5.0
+}
+
+test "polar visible radius range handles origin inside and outside viewport" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let (rmin, rmax) = quotient_ui.polar_grid.visible_radius_range(s)
+    assert near(rmin, 0.0) && rmax > 16.0
+    let off = quotient_ui.viewport_state.fit_bounds(s, 6.0, 14.0, 8.0, 16.0)
+    let (omin, omax) = quotient_ui.polar_grid.visible_radius_range(off)
+    assert omin > 8.0 && omax > omin
+}
+
+test "polar major and minor radii are positive, ascending and disjoint" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let majors = quotient_ui.polar_grid.major_radii(s)
+    let minors = quotient_ui.polar_grid.minor_radii(s)
+    assert majors.len() >= 6u64 && majors[0] == 2.0 && majors[1] == 4.0
+    assert minors.len() >= 18u64 && minors[0] == 0.5
+    for i in 1u64..majors.len() {
+        assert majors[i] > majors[i - 1u64]
+    }
+    let step = quotient_ui.polar_grid.radius_step(s)
+    for r in minors {
+        assert !quotient_ui.graph_grid.on_step(r, step)
+    }
+}
+
+test "polar spokes cover 12 pi/6 increments with radian and degree labels" {
+    assert quotient_ui.polar_grid.SPOKE_COUNT == 12u64
+    assert near(quotient_ui.polar_grid.spoke_angle(0u64), 0.0)
+    assert near(quotient_ui.polar_grid.spoke_angle(1u64), std.f64.PI / 6.0)
+    assert near(quotient_ui.polar_grid.spoke_angle(3u64), std.f64.PI / 2.0)
+    assert quotient_ui.polar_grid.is_cardinal_spoke(0u64)
+    assert !quotient_ui.polar_grid.is_cardinal_spoke(1u64)
+    assert quotient_ui.polar_grid.is_cardinal_spoke(9u64)
+    assert quotient_ui.polar_grid.format_angle(1u64, quotient_ui.polar_grid.AngleUnit.Radians) == "pi/6"
+    assert quotient_ui.polar_grid.format_angle(6u64, quotient_ui.polar_grid.AngleUnit.Radians) == "pi"
+    assert quotient_ui.polar_grid.format_angle(11u64, quotient_ui.polar_grid.AngleUnit.Radians) == "11pi/6"
+    assert quotient_ui.polar_grid.format_angle(1u64, quotient_ui.polar_grid.AngleUnit.Degrees) == "30°"
+    assert quotient_ui.polar_grid.format_angle(9u64, quotient_ui.polar_grid.AngleUnit.Degrees) == "270°"
+}
+
+test "polar ray clipping stays inside canvas bounds" {
+    let (vis, x0, y0, x1, y1) = quotient_ui.polar_grid.clip_ray(400.0, 300.0, 1.0, 0.0, 800.0, 600.0)
+    assert vis && near(x0, 400.0) && near(y0, 300.0) && near(x1, 800.0) && near(y1, 300.0)
+    let (miss, _, _, _, _) = quotient_ui.polar_grid.clip_ray(-50.0, -50.0, -1.0, -1.0, 800.0, 600.0)
+    assert !miss
+}
+
+test "polar commands emit rings, 8 spokes, 4 cardinal axes and labels in paint order" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let cmds = quotient_ui.polar_grid.commands(s, quotient_ui.polar_grid.AngleUnit.Radians, false)
+    let ring_minor = 0u64
+    let ring_major = 0u64
+    let spokes = 0u64
+    let axes = 0u64
+    let labels = 0u64
+    let max_stage = 0u64
+    for c in cmds {
+        let stage = match c.kind {
+            quotient_ui.polar_grid.PolarCmdKind.RingMinor => { ring_minor += 1u64; 0u64 }
+            quotient_ui.polar_grid.PolarCmdKind.RingMajor => { ring_major += 1u64; 1u64 }
+            quotient_ui.polar_grid.PolarCmdKind.Spoke => { spokes += 1u64; 2u64 }
+            quotient_ui.polar_grid.PolarCmdKind.Axis => { axes += 1u64; 3u64 }
+            quotient_ui.polar_grid.PolarCmdKind.Label => { labels += 1u64; 4u64 }
+        }
+        assert stage >= max_stage
+        max_stage = stage
+    }
+    assert ring_minor >= 16u64 && ring_major >= 6u64
+    assert spokes == 8u64 && axes == 4u64 && labels >= 10u64
+}
+
+test "polar snapshot is deterministic in light and dark mode" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let a = quotient_ui.polar_grid.snapshot(s, quotient_ui.polar_grid.AngleUnit.Radians, false)
+    let b = quotient_ui.polar_grid.snapshot(s, quotient_ui.polar_grid.AngleUnit.Radians, false)
+    let d = quotient_ui.polar_grid.snapshot(s, quotient_ui.polar_grid.AngleUnit.Radians, true)
+    assert a == b && a != d
+    assert a.starts_with("light canvas=800.00x600.00 mode=polar\n")
+    assert d.starts_with("dark canvas=800.00x600.00 mode=polar\n")
+}
+
+fn fresh_controls() -> quotient_ui.viewport_controls.ViewportControls {
+    quotient_ui.viewport_controls.new(800.0, 600.0, false)
+}
+
+fn mid_x(b: quotient_ui.viewport_controls.RectBox) -> f64 {
+    (b.x + b.w * 0.5).to_f64()
+}
+
+fn mid_y(b: quotient_ui.viewport_controls.RectBox) -> f64 {
+    (b.y + b.h * 0.5).to_f64()
+}
+
+test "floating pill cluster anchors in the top-right corner inside the canvas" {
+    let c = fresh_controls()
+    let l = quotient_ui.viewport_controls.layout(c)
+    assert l.pill.x > 500.0 && l.pill.x + l.pill.w < 800.0
+    assert l.pill.y == quotient_ui.design.SPACE_3
+    assert l.btn_zoom_in.x < l.btn_zoom_out.x
+    assert l.btn_zoom_out.x < l.btn_home.x
+    assert l.btn_home.x < l.btn_viewport.x
+}
+
+test "clicking floating +, - and Home zooms around center and resets to [-10, 10]" {
+    let c = fresh_controls()
+    let l = quotient_ui.viewport_controls.layout(c)
+    let home = quotient_ui.viewport_controls.view(c)
+
+    let (c, hit1) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_zoom_in), mid_y(l.btn_zoom_in))
+    assert hit1
+    let zoomed_in = quotient_ui.viewport_controls.view(c)
+    assert quotient_ui.viewport_state.x_span(zoomed_in) < quotient_ui.viewport_state.x_span(home)
+    assert near(quotient_ui.viewport_state.center_x(zoomed_in), 0.0)
+    assert near(quotient_ui.viewport_state.center_y(zoomed_in), 0.0)
+
+    let (c, hit2) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_zoom_out), mid_y(l.btn_zoom_out))
+    assert hit2
+    let restored = quotient_ui.viewport_controls.view(c)
+    assert near(quotient_ui.viewport_state.x_span(restored), quotient_ui.viewport_state.x_span(home))
+
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_zoom_in), mid_y(l.btn_zoom_in))
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_zoom_in), mid_y(l.btn_zoom_in))
+    let (c, hit3) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_home), mid_y(l.btn_home))
+    assert hit3
+    let reset = quotient_ui.viewport_controls.view(c)
+    assert reset == home
+    assert near(reset.y_min, -10.0) && near(reset.y_max, 10.0)
+}
+
+test "clicking canvas outside floating controls is not consumed" {
+    let c = fresh_controls()
+    let (c, consumed) = quotient_ui.viewport_controls.click(move c, 120.0, 240.0)
+    assert !consumed && !c.popover_open
+    assert quotient_ui.viewport_controls.hit_test(c, std.f64.NAN, 10.0) is quotient_ui.viewport_controls.ControlTarget.None
+}
+
+test "clicking Viewport pill toggles the bounds popover open and closed" {
+    let c = fresh_controls()
+    let l = quotient_ui.viewport_controls.layout(c)
+    assert !c.popover_open
+    let (c, hit1) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_viewport), mid_y(l.btn_viewport))
+    assert hit1 && c.popover_open
+    let (c, hit2) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_viewport), mid_y(l.btn_viewport))
+    assert hit2 && !c.popover_open
+}
+
+test "popover applies exact custom bounds [-5, 5] with square aspect lock" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let l = quotient_ui.viewport_controls.layout(c)
+    let (c, hit) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_apply), mid_y(l.btn_apply))
+    assert hit && c.error.is_empty()
+    let v = quotient_ui.viewport_controls.view(c)
+    // With 800x600 square aspect lock, y stays [-5, 5] and x expands proportionally to keep [-5, 5] visible.
+    assert near(v.y_min, -5.0) && near(v.y_max, 5.0)
+    assert v.x_min <= -5.0 && v.x_max >= 5.0
+    assert near(quotient_ui.viewport_state.scale_x(v), quotient_ui.viewport_state.scale_y(v))
+}
+
+test "popover applies exact non-square bounds [-5, 5] when square lock is off" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let l = quotient_ui.viewport_controls.layout(c)
+    let (c, hit_sq) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_square), mid_y(l.btn_square))
+    assert hit_sq && !quotient_ui.viewport_controls.view(c).square
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert c.error.is_empty()
+    let v = quotient_ui.viewport_controls.view(c)
+    assert near(v.x_min, -5.0) && near(v.x_max, 5.0)
+    assert near(v.y_min, -5.0) && near(v.y_max, 5.0)
+    assert !near(quotient_ui.viewport_state.scale_x(v), quotient_ui.viewport_state.scale_y(v))
+    // Re-enabling square lock restores equal axis scales.
+    let c = quotient_ui.viewport_controls.toggle_square(move c)
+    let v2 = quotient_ui.viewport_controls.view(c)
+    assert v2.square && near(quotient_ui.viewport_state.scale_x(v2), quotient_ui.viewport_state.scale_y(v2))
+}
+
+test "popover clicks switch between Cartesian, Polar and Off grids and angle units" {
+    let c = fresh_controls()
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Cartesian
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let l = quotient_ui.viewport_controls.layout(c)
+
+    let (c, h1) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_grid_polar), mid_y(l.btn_grid_polar))
+    assert h1 && (c.grid_mode is quotient_ui.polar_grid.GridMode.Polar)
+    let (c, h2) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_angle_deg), mid_y(l.btn_angle_deg))
+    assert h2 && (c.angle_unit is quotient_ui.polar_grid.AngleUnit.Degrees)
+    let (c, h3) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_angle_rad), mid_y(l.btn_angle_rad))
+    assert h3 && (c.angle_unit is quotient_ui.polar_grid.AngleUnit.Radians)
+    let (c, h4) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_grid_off), mid_y(l.btn_grid_off))
+    assert h4 && (c.grid_mode is quotient_ui.polar_grid.GridMode.Off)
+    let (c, h5) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_grid_cartesian), mid_y(l.btn_grid_cartesian))
+    assert h5 && (c.grid_mode is quotient_ui.polar_grid.GridMode.Cartesian)
+}
+
+test "cycle_grid_mode rotates Cartesian, Polar and Off cleanly" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.cycle_grid_mode(move c)
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Polar
+    let c = quotient_ui.viewport_controls.cycle_grid_mode(move c)
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Off
+    let c = quotient_ui.viewport_controls.cycle_grid_mode(move c)
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Cartesian
+}
+
+test "scene snapshot reflects Cartesian, Polar and Off grid modes" {
+    let c = fresh_controls()
+    let snap_cart = quotient_ui.viewport_controls.scene_snapshot(c, false)
+    assert snap_cart.contains("mode=cartesian") && snap_cart.contains("major ") && snap_cart.contains("ui_rect ")
+
+    let c = quotient_ui.viewport_controls.set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Polar)
+    let snap_pol = quotient_ui.viewport_controls.scene_snapshot(c, false)
+    assert snap_pol.contains("mode=polar") && snap_pol.contains("ring_major ") && snap_pol.contains("spoke ")
+
+    let c = quotient_ui.viewport_controls.set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Off)
+    let snap_off = quotient_ui.viewport_controls.scene_snapshot(c, false)
+    assert snap_off.contains("mode=off") && !snap_off.contains("ring_major ") && !snap_off.contains("major ") && snap_off.contains("ui_rect ")
+}
+
+test "parse_bound accepts finite decimals, scientific notation and whitespace" {
+    let (ok1, v1) = quotient_ui.viewport_controls.parse_bound("  -5.25 ")
+    assert ok1 && near(v1, -5.25)
+    let (ok2, v2) = quotient_ui.viewport_controls.parse_bound("1.5e2")
+    assert ok2 && near(v2, 150.0)
+    let (ok3, v3) = quotient_ui.viewport_controls.parse_bound("-0")
+    assert ok3 && v3 == 0.0 && !(1.0 / v3 < 0.0)
+    let (bad1, _) = quotient_ui.viewport_controls.parse_bound("")
+    let (bad2, _) = quotient_ui.viewport_controls.parse_bound("   ")
+    let (bad3, _) = quotient_ui.viewport_controls.parse_bound("abc")
+    let (bad4, _) = quotient_ui.viewport_controls.parse_bound("NaN")
+    let (bad5, _) = quotient_ui.viewport_controls.parse_bound("inf")
+    assert !bad1 && !bad2 && !bad3 && !bad4 && !bad5
+}
+
+test "invalid bounds text leaves viewport unchanged and records error" {
+    let c = fresh_controls()
+    let before = quotient_ui.viewport_controls.view(c)
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "nope")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert quotient_ui.viewport_controls.view(c) == before
+    assert c.error == "Invalid xMin"
+
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert quotient_ui.viewport_controls.view(c) == before
+    assert c.error == "Invalid yMax"
+}
+
+test "reversed and degenerate bounds are rejected and recover cleanly on valid apply" {
+    let c = fresh_controls()
+    let before = quotient_ui.viewport_controls.view(c)
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "-5")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert quotient_ui.viewport_controls.view(c) == before
+    assert c.error == "xMin must be less than xMax"
+
+    // Error banner appears in overlay commands when error is set.
+    let overlay = quotient_ui.viewport_controls.overlay_commands(c, false)
+    let saw_err = false
+    for cmd in overlay {
+        if cmd.text == "xMin must be less than xMax" { saw_err = true }
+    }
+    assert saw_err
+
+    // Reversed y bounds
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "4")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "4")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert quotient_ui.viewport_controls.view(c) == before
+    assert c.error == "yMin must be less than yMax"
+
+    // Direct numeric setter rejects NaN and huge spans
+    let c = quotient_ui.viewport_controls.set_bounds_values(move c, std.f64.NAN, 5.0, -5.0, 5.0)
+    assert !c.error.is_empty() && quotient_ui.viewport_controls.view(c) == before
+    let c = quotient_ui.viewport_controls.set_bounds_values(move c, -1.0e12, 1.0e12, -5.0, 5.0)
+    assert !c.error.is_empty() && quotient_ui.viewport_controls.view(c) == before
+
+    // Valid bounds clear the error and update the view
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert c.error.is_empty()
+    assert near(quotient_ui.viewport_controls.view(c).y_min, -5.0)
+    assert near(quotient_ui.viewport_controls.view(c).y_max, 5.0)
+}
+
+test "non-square polar grid emits elliptical rings with distinct rx and ry" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let s = quotient_ui.viewport_state.set_square(s, false)
+    let s = quotient_ui.viewport_state.fit_bounds(s, -5.0, 5.0, -5.0, 5.0)
+    let cmds = quotient_ui.polar_grid.commands(s, quotient_ui.polar_grid.AngleUnit.Radians, false)
+    let checked = 0u64
+    for c in cmds {
+        if c.kind is quotient_ui.polar_grid.PolarCmdKind.RingMajor {
+            assert c.x1 > c.y1
+            checked += 1u64
+        }
+    }
+    assert checked >= 5u64
+}
+
+test "off-origin polar grid still renders visible arcs and spokes cleanly" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let s = quotient_ui.viewport_state.fit_bounds(s, 8.0, 18.0, 6.0, 14.0)
+    let cmds = quotient_ui.polar_grid.commands(s, quotient_ui.polar_grid.AngleUnit.Degrees, true)
+    let rings = 0u64
+    let spokes = 0u64
+    for c in cmds {
+        if c.kind is quotient_ui.polar_grid.PolarCmdKind.RingMajor { rings += 1u64 }
+        if c.kind is quotient_ui.polar_grid.PolarCmdKind.Spoke { spokes += 1u64 }
+    }
+    assert rings >= 3u64 && spokes >= 1u64
+}
+
+test "resize keeps floating pill anchored to the new top-right edge" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.resize(move c, 1280.0, 800.0)
+    let l = quotient_ui.viewport_controls.layout(c)
+    assert l.pill.x > 1000.0 && l.pill.x + l.pill.w < 1280.0
+    assert near(quotient_ui.viewport_controls.view(c).width, 1280.0)
+}
+
+test "end-to-end interaction: polar toggle, [-5, 5], +, -, Home, square lock and invalid bounds" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let l = quotient_ui.viewport_controls.layout(c)
+
+    // 1. Toggle Polar grid
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_grid_polar), mid_y(l.btn_grid_polar))
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Polar
+
+    // 2. Set custom bounds [-5, 5]
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_apply), mid_y(l.btn_apply))
+    assert c.error.is_empty() && near(quotient_ui.viewport_controls.view(c).y_max, 5.0)
+
+    // 3. Exercise + and -
+    let span5 = quotient_ui.viewport_state.y_span(quotient_ui.viewport_controls.view(c))
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_zoom_in), mid_y(l.btn_zoom_in))
+    assert quotient_ui.viewport_state.y_span(quotient_ui.viewport_controls.view(c)) < span5
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_zoom_out), mid_y(l.btn_zoom_out))
+    assert near(quotient_ui.viewport_state.y_span(quotient_ui.viewport_controls.view(c)), span5)
+
+    // 4. Exercise Home reset back to [-10, 10]
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_home), mid_y(l.btn_home))
+    assert near(quotient_ui.viewport_controls.view(c).y_min, -10.0)
+    assert near(quotient_ui.viewport_controls.view(c).y_max, 10.0)
+
+    // 5. Toggle square aspect lock off and back on
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_square), mid_y(l.btn_square))
+    assert !quotient_ui.viewport_controls.view(c).square
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_square), mid_y(l.btn_square))
+    assert quotient_ui.viewport_controls.view(c).square
+
+    // 6. Invalid bounds rejected without corrupting state
+    let snap_before = quotient_ui.viewport_controls.view(c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "100")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "-100")
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_apply), mid_y(l.btn_apply))
+    assert !c.error.is_empty() && quotient_ui.viewport_controls.view(c) == snap_before
+}
+
+test "polar grid labels and floating controls clear WCAG AA contrast in light and dark" {
+    for dark in [false, true] {
+        let p = quotient_ui.polar_grid.palette(dark)
+        assert quotient_ui.design.contrast_ratio(p.label, p.background) >= 4.5
+        let t = quotient_ui.design.tokens(dark)
+        assert quotient_ui.design.contrast_ratio(t.ink, t.raised) >= 7.0
+        assert quotient_ui.design.contrast_ratio(t.accent_ink, t.accent) >= 4.5
+    }
+}
+
+test "golden polar default view in light mode matches the draw-command snapshot" {
+    let c = quotient_ui.viewport_controls.new(800.0, 600.0, false)
+    let c = quotient_ui.viewport_controls.set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Polar)
+    let golden = r##"light canvas=800.00x600.00 mode=polar popover=closed
+ring_minor 400.00 300.00 15.00 15.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 30.00 30.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 45.00 45.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 75.00 75.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 90.00 90.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 105.00 105.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 135.00 135.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 150.00 150.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 165.00 165.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 195.00 195.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 210.00 210.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 225.00 225.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 255.00 255.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 270.00 270.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 285.00 285.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 315.00 315.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 330.00 330.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 345.00 345.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 375.00 375.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 390.00 390.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 405.00 405.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 435.00 435.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 450.00 450.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 465.00 465.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 495.00 495.00 1.00 #e3e3e6
+ring_major 400.00 300.00 60.00 60.00 1.00 #8a8a92
+ring_major 400.00 300.00 120.00 120.00 1.00 #8a8a92
+ring_major 400.00 300.00 180.00 180.00 1.00 #8a8a92
+ring_major 400.00 300.00 240.00 240.00 1.00 #8a8a92
+ring_major 400.00 300.00 300.00 300.00 1.00 #8a8a92
+ring_major 400.00 300.00 360.00 360.00 1.00 #8a8a92
+ring_major 400.00 300.00 420.00 420.00 1.00 #8a8a92
+ring_major 400.00 300.00 480.00 480.00 1.00 #8a8a92
+spoke 400.00 300.00 800.00 69.06 1.00 #8a8a92
+spoke 400.00 300.00 573.21 0.00 1.00 #8a8a92
+spoke 400.00 300.00 226.79 0.00 1.00 #8a8a92
+spoke 400.00 300.00 0.00 69.06 1.00 #8a8a92
+spoke 400.00 300.00 0.00 530.94 1.00 #8a8a92
+spoke 400.00 300.00 226.79 600.00 1.00 #8a8a92
+spoke 400.00 300.00 573.21 600.00 1.00 #8a8a92
+spoke 400.00 300.00 800.00 530.94 1.00 #8a8a92
+axis 400.00 300.00 800.00 300.00 2.00 #5a5a60
+axis 400.00 300.00 400.00 0.00 2.00 #5a5a60
+axis 400.00 300.00 0.00 300.00 2.00 #5a5a60
+axis 400.00 300.00 400.00 600.00 2.00 #5a5a60
+label 456.40 304.00 7.20 16.00 0.00 #5a5a60 "2" mono
+label 516.40 304.00 7.20 16.00 0.00 #5a5a60 "4" mono
+label 576.40 304.00 7.20 16.00 0.00 #5a5a60 "6" mono
+label 636.40 304.00 7.20 16.00 0.00 #5a5a60 "8" mono
+label 692.80 304.00 14.40 16.00 0.00 #5a5a60 "10" mono
+label 752.80 304.00 14.40 16.00 0.00 #5a5a60 "12" mono
+label 778.40 292.00 7.20 16.00 0.00 #5a5a60 "0" mono
+label 763.20 70.06 28.80 16.00 0.00 #5a5a60 "pi/6" mono
+label 549.81 8.00 28.80 16.00 0.00 #5a5a60 "pi/3" mono
+label 385.60 10.00 28.80 16.00 0.00 #5a5a60 "pi/2" mono
+label 217.79 8.00 36.00 16.00 0.00 #5a5a60 "2pi/3" mono
+label 8.00 70.06 36.00 16.00 0.00 #5a5a60 "5pi/6" mono
+label 10.80 292.00 14.40 16.00 0.00 #5a5a60 "pi" mono
+label 8.00 513.94 36.00 16.00 0.00 #5a5a60 "7pi/6" mono
+label 217.79 576.00 36.00 16.00 0.00 #5a5a60 "4pi/3" mono
+label 382.00 574.00 36.00 16.00 0.00 #5a5a60 "3pi/2" mono
+label 546.21 576.00 36.00 16.00 0.00 #5a5a60 "5pi/3" mono
+label 748.80 513.94 43.20 16.00 0.00 #5a5a60 "11pi/6" mono
+ui_rect 576.00 12.00 212.00 36.00 18.00 #ffffff #e3e3e6
+ui_rect 610.00 18.00 1.00 24.00 0.00 #e3e3e6 none
+ui_rect 645.00 18.00 1.00 24.00 0.00 #e3e3e6 none
+ui_rect 702.00 18.00 1.00 24.00 0.00 #e3e3e6 none
+ui_text 589.40 23.00 7.20 14.00 #141416 "+" mono
+ui_text 624.40 23.00 7.20 14.00 #141416 "-" mono
+ui_text 660.40 23.00 27.20 14.00 #141416 "Home" sans
+ui_text 718.30 23.00 54.40 14.00 #141416 "Viewport" sans
+"##
+    assert quotient_ui.viewport_controls.scene_snapshot(c, false) == golden
+}
+
+test "golden polar default view in dark mode matches the draw-command snapshot" {
+    let c = quotient_ui.viewport_controls.new(800.0, 600.0, false)
+    let c = quotient_ui.viewport_controls.set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Polar)
+    let golden = r##"dark canvas=800.00x600.00 mode=polar popover=closed
+ring_minor 400.00 300.00 15.00 15.00 1.00 #2a2c31
+ring_minor 400.00 300.00 30.00 30.00 1.00 #2a2c31
+ring_minor 400.00 300.00 45.00 45.00 1.00 #2a2c31
+ring_minor 400.00 300.00 75.00 75.00 1.00 #2a2c31
+ring_minor 400.00 300.00 90.00 90.00 1.00 #2a2c31
+ring_minor 400.00 300.00 105.00 105.00 1.00 #2a2c31
+ring_minor 400.00 300.00 135.00 135.00 1.00 #2a2c31
+ring_minor 400.00 300.00 150.00 150.00 1.00 #2a2c31
+ring_minor 400.00 300.00 165.00 165.00 1.00 #2a2c31
+ring_minor 400.00 300.00 195.00 195.00 1.00 #2a2c31
+ring_minor 400.00 300.00 210.00 210.00 1.00 #2a2c31
+ring_minor 400.00 300.00 225.00 225.00 1.00 #2a2c31
+ring_minor 400.00 300.00 255.00 255.00 1.00 #2a2c31
+ring_minor 400.00 300.00 270.00 270.00 1.00 #2a2c31
+ring_minor 400.00 300.00 285.00 285.00 1.00 #2a2c31
+ring_minor 400.00 300.00 315.00 315.00 1.00 #2a2c31
+ring_minor 400.00 300.00 330.00 330.00 1.00 #2a2c31
+ring_minor 400.00 300.00 345.00 345.00 1.00 #2a2c31
+ring_minor 400.00 300.00 375.00 375.00 1.00 #2a2c31
+ring_minor 400.00 300.00 390.00 390.00 1.00 #2a2c31
+ring_minor 400.00 300.00 405.00 405.00 1.00 #2a2c31
+ring_minor 400.00 300.00 435.00 435.00 1.00 #2a2c31
+ring_minor 400.00 300.00 450.00 450.00 1.00 #2a2c31
+ring_minor 400.00 300.00 465.00 465.00 1.00 #2a2c31
+ring_minor 400.00 300.00 495.00 495.00 1.00 #2a2c31
+ring_major 400.00 300.00 60.00 60.00 1.00 #7c818a
+ring_major 400.00 300.00 120.00 120.00 1.00 #7c818a
+ring_major 400.00 300.00 180.00 180.00 1.00 #7c818a
+ring_major 400.00 300.00 240.00 240.00 1.00 #7c818a
+ring_major 400.00 300.00 300.00 300.00 1.00 #7c818a
+ring_major 400.00 300.00 360.00 360.00 1.00 #7c818a
+ring_major 400.00 300.00 420.00 420.00 1.00 #7c818a
+ring_major 400.00 300.00 480.00 480.00 1.00 #7c818a
+spoke 400.00 300.00 800.00 69.06 1.00 #7c818a
+spoke 400.00 300.00 573.21 0.00 1.00 #7c818a
+spoke 400.00 300.00 226.79 0.00 1.00 #7c818a
+spoke 400.00 300.00 0.00 69.06 1.00 #7c818a
+spoke 400.00 300.00 0.00 530.94 1.00 #7c818a
+spoke 400.00 300.00 226.79 600.00 1.00 #7c818a
+spoke 400.00 300.00 573.21 600.00 1.00 #7c818a
+spoke 400.00 300.00 800.00 530.94 1.00 #7c818a
+axis 400.00 300.00 800.00 300.00 2.00 #a7abb3
+axis 400.00 300.00 400.00 0.00 2.00 #a7abb3
+axis 400.00 300.00 0.00 300.00 2.00 #a7abb3
+axis 400.00 300.00 400.00 600.00 2.00 #a7abb3
+label 456.40 304.00 7.20 16.00 0.00 #a7abb3 "2" mono
+label 516.40 304.00 7.20 16.00 0.00 #a7abb3 "4" mono
+label 576.40 304.00 7.20 16.00 0.00 #a7abb3 "6" mono
+label 636.40 304.00 7.20 16.00 0.00 #a7abb3 "8" mono
+label 692.80 304.00 14.40 16.00 0.00 #a7abb3 "10" mono
+label 752.80 304.00 14.40 16.00 0.00 #a7abb3 "12" mono
+label 778.40 292.00 7.20 16.00 0.00 #a7abb3 "0" mono
+label 763.20 70.06 28.80 16.00 0.00 #a7abb3 "pi/6" mono
+label 549.81 8.00 28.80 16.00 0.00 #a7abb3 "pi/3" mono
+label 385.60 10.00 28.80 16.00 0.00 #a7abb3 "pi/2" mono
+label 217.79 8.00 36.00 16.00 0.00 #a7abb3 "2pi/3" mono
+label 8.00 70.06 36.00 16.00 0.00 #a7abb3 "5pi/6" mono
+label 10.80 292.00 14.40 16.00 0.00 #a7abb3 "pi" mono
+label 8.00 513.94 36.00 16.00 0.00 #a7abb3 "7pi/6" mono
+label 217.79 576.00 36.00 16.00 0.00 #a7abb3 "4pi/3" mono
+label 382.00 574.00 36.00 16.00 0.00 #a7abb3 "3pi/2" mono
+label 546.21 576.00 36.00 16.00 0.00 #a7abb3 "5pi/3" mono
+label 748.80 513.94 43.20 16.00 0.00 #a7abb3 "11pi/6" mono
+ui_rect 576.00 12.00 212.00 36.00 18.00 #1d1f24 #2a2c31
+ui_rect 610.00 18.00 1.00 24.00 0.00 #2a2c31 none
+ui_rect 645.00 18.00 1.00 24.00 0.00 #2a2c31 none
+ui_rect 702.00 18.00 1.00 24.00 0.00 #2a2c31 none
+ui_text 589.40 23.00 7.20 14.00 #eaecef "+" mono
+ui_text 624.40 23.00 7.20 14.00 #eaecef "-" mono
+ui_text 660.40 23.00 27.20 14.00 #eaecef "Home" sans
+ui_text 718.30 23.00 54.40 14.00 #eaecef "Viewport" sans
+"##
+    assert quotient_ui.viewport_controls.scene_snapshot(c, true) == golden
+}
+
+test "golden polar popover view in light mode matches the draw-command snapshot" {
+    let c = quotient_ui.viewport_controls.new(800.0, 600.0, false)
+    let c = quotient_ui.viewport_controls.set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Polar)
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    let golden = r##"light canvas=800.00x600.00 mode=polar popover=open
+ring_minor 400.00 300.00 12.00 12.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 24.00 24.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 36.00 36.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 48.00 48.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 72.00 72.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 84.00 84.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 96.00 96.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 108.00 108.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 132.00 132.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 144.00 144.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 156.00 156.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 168.00 168.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 192.00 192.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 204.00 204.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 216.00 216.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 228.00 228.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 252.00 252.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 264.00 264.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 276.00 276.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 288.00 288.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 312.00 312.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 324.00 324.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 336.00 336.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 348.00 348.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 372.00 372.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 384.00 384.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 396.00 396.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 408.00 408.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 432.00 432.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 444.00 444.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 456.00 456.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 468.00 468.00 1.00 #e3e3e6
+ring_minor 400.00 300.00 492.00 492.00 1.00 #e3e3e6
+ring_major 400.00 300.00 60.00 60.00 1.00 #8a8a92
+ring_major 400.00 300.00 120.00 120.00 1.00 #8a8a92
+ring_major 400.00 300.00 180.00 180.00 1.00 #8a8a92
+ring_major 400.00 300.00 240.00 240.00 1.00 #8a8a92
+ring_major 400.00 300.00 300.00 300.00 1.00 #8a8a92
+ring_major 400.00 300.00 360.00 360.00 1.00 #8a8a92
+ring_major 400.00 300.00 420.00 420.00 1.00 #8a8a92
+ring_major 400.00 300.00 480.00 480.00 1.00 #8a8a92
+spoke 400.00 300.00 800.00 69.06 1.00 #8a8a92
+spoke 400.00 300.00 573.21 0.00 1.00 #8a8a92
+spoke 400.00 300.00 226.79 0.00 1.00 #8a8a92
+spoke 400.00 300.00 0.00 69.06 1.00 #8a8a92
+spoke 400.00 300.00 0.00 530.94 1.00 #8a8a92
+spoke 400.00 300.00 226.79 600.00 1.00 #8a8a92
+spoke 400.00 300.00 573.21 600.00 1.00 #8a8a92
+spoke 400.00 300.00 800.00 530.94 1.00 #8a8a92
+axis 400.00 300.00 800.00 300.00 2.00 #5a5a60
+axis 400.00 300.00 400.00 0.00 2.00 #5a5a60
+axis 400.00 300.00 0.00 300.00 2.00 #5a5a60
+axis 400.00 300.00 400.00 600.00 2.00 #5a5a60
+label 456.40 304.00 7.20 16.00 0.00 #5a5a60 "1" mono
+label 516.40 304.00 7.20 16.00 0.00 #5a5a60 "2" mono
+label 576.40 304.00 7.20 16.00 0.00 #5a5a60 "3" mono
+label 636.40 304.00 7.20 16.00 0.00 #5a5a60 "4" mono
+label 696.40 304.00 7.20 16.00 0.00 #5a5a60 "5" mono
+label 756.40 304.00 7.20 16.00 0.00 #5a5a60 "6" mono
+label 778.40 292.00 7.20 16.00 0.00 #5a5a60 "0" mono
+label 763.20 70.06 28.80 16.00 0.00 #5a5a60 "pi/6" mono
+label 549.81 8.00 28.80 16.00 0.00 #5a5a60 "pi/3" mono
+label 385.60 10.00 28.80 16.00 0.00 #5a5a60 "pi/2" mono
+label 217.79 8.00 36.00 16.00 0.00 #5a5a60 "2pi/3" mono
+label 8.00 70.06 36.00 16.00 0.00 #5a5a60 "5pi/6" mono
+label 10.80 292.00 14.40 16.00 0.00 #5a5a60 "pi" mono
+label 8.00 513.94 36.00 16.00 0.00 #5a5a60 "7pi/6" mono
+label 217.79 576.00 36.00 16.00 0.00 #5a5a60 "4pi/3" mono
+label 382.00 574.00 36.00 16.00 0.00 #5a5a60 "3pi/2" mono
+label 546.21 576.00 36.00 16.00 0.00 #5a5a60 "5pi/3" mono
+label 748.80 513.94 43.20 16.00 0.00 #5a5a60 "11pi/6" mono
+ui_rect 576.00 12.00 212.00 36.00 18.00 #ffffff #e3e3e6
+ui_rect 705.00 15.00 80.00 30.00 14.00 #0072b2 none
+ui_rect 610.00 18.00 1.00 24.00 0.00 #e3e3e6 none
+ui_rect 645.00 18.00 1.00 24.00 0.00 #e3e3e6 none
+ui_rect 702.00 18.00 1.00 24.00 0.00 #e3e3e6 none
+ui_text 589.40 23.00 7.20 14.00 #141416 "+" mono
+ui_text 624.40 23.00 7.20 14.00 #141416 "-" mono
+ui_text 660.40 23.00 27.20 14.00 #141416 "Home" sans
+ui_text 718.30 23.00 54.40 14.00 #ffffff "Viewport" sans
+ui_rect 524.00 56.00 264.00 316.00 12.00 #ffffff #e3e3e6
+ui_text 536.00 68.00 120.00 16.00 #141416 "Viewport" sans
+ui_text 536.00 92.00 40.00 14.00 #5a5a60 "xMin" sans
+ui_text 660.00 92.00 40.00 14.00 #5a5a60 "xMax" sans
+ui_rect 536.00 108.00 116.00 28.00 8.00 #ffffff #e3e3e6
+ui_rect 660.00 108.00 116.00 28.00 8.00 #ffffff #e3e3e6
+ui_text 544.00 115.00 100.00 14.00 #141416 "-6.6667" mono
+ui_text 668.00 115.00 100.00 14.00 #141416 "6.6667" mono
+ui_text 536.00 144.00 40.00 14.00 #5a5a60 "yMin" sans
+ui_text 660.00 144.00 40.00 14.00 #5a5a60 "yMax" sans
+ui_rect 536.00 160.00 116.00 28.00 8.00 #ffffff #e3e3e6
+ui_rect 660.00 160.00 116.00 28.00 8.00 #ffffff #e3e3e6
+ui_text 544.00 167.00 100.00 14.00 #141416 "-5" mono
+ui_text 668.00 167.00 100.00 14.00 #141416 "5" mono
+ui_text 536.00 202.00 140.00 14.00 #141416 "Square aspect" sans
+ui_rect 712.00 196.00 64.00 26.00 13.00 #0072b2 none
+ui_text 737.20 202.00 13.60 14.00 #ffffff "On" sans
+ui_text 536.00 230.00 80.00 14.00 #5a5a60 "Grid" sans
+ui_rect 536.00 246.00 76.00 26.00 8.00 #ffffff #e3e3e6
+ui_text 543.40 252.00 61.20 14.00 #141416 "Cartesian" sans
+ui_rect 618.00 246.00 76.00 26.00 8.00 #0072b2 none
+ui_text 639.00 252.00 34.00 14.00 #ffffff "Polar" sans
+ui_rect 700.00 246.00 76.00 26.00 8.00 #ffffff #e3e3e6
+ui_text 727.80 252.00 20.40 14.00 #141416 "Off" sans
+ui_text 536.00 280.00 80.00 14.00 #5a5a60 "Angles" sans
+ui_rect 536.00 296.00 116.00 26.00 8.00 #0072b2 none
+ui_text 570.20 302.00 47.60 14.00 #ffffff "Radians" sans
+ui_rect 660.00 296.00 116.00 26.00 8.00 #ffffff #e3e3e6
+ui_text 694.20 302.00 47.60 14.00 #141416 "Degrees" sans
+ui_rect 536.00 332.00 116.00 28.00 8.00 #ffffff #e3e3e6
+ui_text 577.00 339.00 34.00 14.00 #141416 "Reset" sans
+ui_rect 660.00 332.00 116.00 28.00 8.00 #0072b2 none
+ui_text 701.00 339.00 34.00 14.00 #ffffff "Apply" sans
+"##
+    assert quotient_ui.viewport_controls.scene_snapshot(c, false) == golden
+}
+
+test "golden polar popover view in dark mode matches the draw-command snapshot" {
+    let c = quotient_ui.viewport_controls.new(800.0, 600.0, false)
+    let c = quotient_ui.viewport_controls.set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Polar)
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    let golden = r##"dark canvas=800.00x600.00 mode=polar popover=open
+ring_minor 400.00 300.00 12.00 12.00 1.00 #2a2c31
+ring_minor 400.00 300.00 24.00 24.00 1.00 #2a2c31
+ring_minor 400.00 300.00 36.00 36.00 1.00 #2a2c31
+ring_minor 400.00 300.00 48.00 48.00 1.00 #2a2c31
+ring_minor 400.00 300.00 72.00 72.00 1.00 #2a2c31
+ring_minor 400.00 300.00 84.00 84.00 1.00 #2a2c31
+ring_minor 400.00 300.00 96.00 96.00 1.00 #2a2c31
+ring_minor 400.00 300.00 108.00 108.00 1.00 #2a2c31
+ring_minor 400.00 300.00 132.00 132.00 1.00 #2a2c31
+ring_minor 400.00 300.00 144.00 144.00 1.00 #2a2c31
+ring_minor 400.00 300.00 156.00 156.00 1.00 #2a2c31
+ring_minor 400.00 300.00 168.00 168.00 1.00 #2a2c31
+ring_minor 400.00 300.00 192.00 192.00 1.00 #2a2c31
+ring_minor 400.00 300.00 204.00 204.00 1.00 #2a2c31
+ring_minor 400.00 300.00 216.00 216.00 1.00 #2a2c31
+ring_minor 400.00 300.00 228.00 228.00 1.00 #2a2c31
+ring_minor 400.00 300.00 252.00 252.00 1.00 #2a2c31
+ring_minor 400.00 300.00 264.00 264.00 1.00 #2a2c31
+ring_minor 400.00 300.00 276.00 276.00 1.00 #2a2c31
+ring_minor 400.00 300.00 288.00 288.00 1.00 #2a2c31
+ring_minor 400.00 300.00 312.00 312.00 1.00 #2a2c31
+ring_minor 400.00 300.00 324.00 324.00 1.00 #2a2c31
+ring_minor 400.00 300.00 336.00 336.00 1.00 #2a2c31
+ring_minor 400.00 300.00 348.00 348.00 1.00 #2a2c31
+ring_minor 400.00 300.00 372.00 372.00 1.00 #2a2c31
+ring_minor 400.00 300.00 384.00 384.00 1.00 #2a2c31
+ring_minor 400.00 300.00 396.00 396.00 1.00 #2a2c31
+ring_minor 400.00 300.00 408.00 408.00 1.00 #2a2c31
+ring_minor 400.00 300.00 432.00 432.00 1.00 #2a2c31
+ring_minor 400.00 300.00 444.00 444.00 1.00 #2a2c31
+ring_minor 400.00 300.00 456.00 456.00 1.00 #2a2c31
+ring_minor 400.00 300.00 468.00 468.00 1.00 #2a2c31
+ring_minor 400.00 300.00 492.00 492.00 1.00 #2a2c31
+ring_major 400.00 300.00 60.00 60.00 1.00 #7c818a
+ring_major 400.00 300.00 120.00 120.00 1.00 #7c818a
+ring_major 400.00 300.00 180.00 180.00 1.00 #7c818a
+ring_major 400.00 300.00 240.00 240.00 1.00 #7c818a
+ring_major 400.00 300.00 300.00 300.00 1.00 #7c818a
+ring_major 400.00 300.00 360.00 360.00 1.00 #7c818a
+ring_major 400.00 300.00 420.00 420.00 1.00 #7c818a
+ring_major 400.00 300.00 480.00 480.00 1.00 #7c818a
+spoke 400.00 300.00 800.00 69.06 1.00 #7c818a
+spoke 400.00 300.00 573.21 0.00 1.00 #7c818a
+spoke 400.00 300.00 226.79 0.00 1.00 #7c818a
+spoke 400.00 300.00 0.00 69.06 1.00 #7c818a
+spoke 400.00 300.00 0.00 530.94 1.00 #7c818a
+spoke 400.00 300.00 226.79 600.00 1.00 #7c818a
+spoke 400.00 300.00 573.21 600.00 1.00 #7c818a
+spoke 400.00 300.00 800.00 530.94 1.00 #7c818a
+axis 400.00 300.00 800.00 300.00 2.00 #a7abb3
+axis 400.00 300.00 400.00 0.00 2.00 #a7abb3
+axis 400.00 300.00 0.00 300.00 2.00 #a7abb3
+axis 400.00 300.00 400.00 600.00 2.00 #a7abb3
+label 456.40 304.00 7.20 16.00 0.00 #a7abb3 "1" mono
+label 516.40 304.00 7.20 16.00 0.00 #a7abb3 "2" mono
+label 576.40 304.00 7.20 16.00 0.00 #a7abb3 "3" mono
+label 636.40 304.00 7.20 16.00 0.00 #a7abb3 "4" mono
+label 696.40 304.00 7.20 16.00 0.00 #a7abb3 "5" mono
+label 756.40 304.00 7.20 16.00 0.00 #a7abb3 "6" mono
+label 778.40 292.00 7.20 16.00 0.00 #a7abb3 "0" mono
+label 763.20 70.06 28.80 16.00 0.00 #a7abb3 "pi/6" mono
+label 549.81 8.00 28.80 16.00 0.00 #a7abb3 "pi/3" mono
+label 385.60 10.00 28.80 16.00 0.00 #a7abb3 "pi/2" mono
+label 217.79 8.00 36.00 16.00 0.00 #a7abb3 "2pi/3" mono
+label 8.00 70.06 36.00 16.00 0.00 #a7abb3 "5pi/6" mono
+label 10.80 292.00 14.40 16.00 0.00 #a7abb3 "pi" mono
+label 8.00 513.94 36.00 16.00 0.00 #a7abb3 "7pi/6" mono
+label 217.79 576.00 36.00 16.00 0.00 #a7abb3 "4pi/3" mono
+label 382.00 574.00 36.00 16.00 0.00 #a7abb3 "3pi/2" mono
+label 546.21 576.00 36.00 16.00 0.00 #a7abb3 "5pi/3" mono
+label 748.80 513.94 43.20 16.00 0.00 #a7abb3 "11pi/6" mono
+ui_rect 576.00 12.00 212.00 36.00 18.00 #1d1f24 #2a2c31
+ui_rect 705.00 15.00 80.00 30.00 14.00 #56b4e9 none
+ui_rect 610.00 18.00 1.00 24.00 0.00 #2a2c31 none
+ui_rect 645.00 18.00 1.00 24.00 0.00 #2a2c31 none
+ui_rect 702.00 18.00 1.00 24.00 0.00 #2a2c31 none
+ui_text 589.40 23.00 7.20 14.00 #eaecef "+" mono
+ui_text 624.40 23.00 7.20 14.00 #eaecef "-" mono
+ui_text 660.40 23.00 27.20 14.00 #eaecef "Home" sans
+ui_text 718.30 23.00 54.40 14.00 #0b141a "Viewport" sans
+ui_rect 524.00 56.00 264.00 316.00 12.00 #1d1f24 #2a2c31
+ui_text 536.00 68.00 120.00 16.00 #eaecef "Viewport" sans
+ui_text 536.00 92.00 40.00 14.00 #a7abb3 "xMin" sans
+ui_text 660.00 92.00 40.00 14.00 #a7abb3 "xMax" sans
+ui_rect 536.00 108.00 116.00 28.00 8.00 #17181c #2a2c31
+ui_rect 660.00 108.00 116.00 28.00 8.00 #17181c #2a2c31
+ui_text 544.00 115.00 100.00 14.00 #eaecef "-6.6667" mono
+ui_text 668.00 115.00 100.00 14.00 #eaecef "6.6667" mono
+ui_text 536.00 144.00 40.00 14.00 #a7abb3 "yMin" sans
+ui_text 660.00 144.00 40.00 14.00 #a7abb3 "yMax" sans
+ui_rect 536.00 160.00 116.00 28.00 8.00 #17181c #2a2c31
+ui_rect 660.00 160.00 116.00 28.00 8.00 #17181c #2a2c31
+ui_text 544.00 167.00 100.00 14.00 #eaecef "-5" mono
+ui_text 668.00 167.00 100.00 14.00 #eaecef "5" mono
+ui_text 536.00 202.00 140.00 14.00 #eaecef "Square aspect" sans
+ui_rect 712.00 196.00 64.00 26.00 13.00 #56b4e9 none
+ui_text 737.20 202.00 13.60 14.00 #0b141a "On" sans
+ui_text 536.00 230.00 80.00 14.00 #a7abb3 "Grid" sans
+ui_rect 536.00 246.00 76.00 26.00 8.00 #17181c #2a2c31
+ui_text 543.40 252.00 61.20 14.00 #eaecef "Cartesian" sans
+ui_rect 618.00 246.00 76.00 26.00 8.00 #56b4e9 none
+ui_text 639.00 252.00 34.00 14.00 #0b141a "Polar" sans
+ui_rect 700.00 246.00 76.00 26.00 8.00 #17181c #2a2c31
+ui_text 727.80 252.00 20.40 14.00 #eaecef "Off" sans
+ui_text 536.00 280.00 80.00 14.00 #a7abb3 "Angles" sans
+ui_rect 536.00 296.00 116.00 26.00 8.00 #56b4e9 none
+ui_text 570.20 302.00 47.60 14.00 #0b141a "Radians" sans
+ui_rect 660.00 296.00 116.00 26.00 8.00 #17181c #2a2c31
+ui_text 694.20 302.00 47.60 14.00 #eaecef "Degrees" sans
+ui_rect 536.00 332.00 116.00 28.00 8.00 #17181c #2a2c31
+ui_text 577.00 339.00 34.00 14.00 #eaecef "Reset" sans
+ui_rect 660.00 332.00 116.00 28.00 8.00 #56b4e9 none
+ui_text 701.00 339.00 34.00 14.00 #0b141a "Apply" sans
+"##
+    assert quotient_ui.viewport_controls.scene_snapshot(c, true) == golden
+}

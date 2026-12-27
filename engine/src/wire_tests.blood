@@ -24,7 +24,7 @@ test "wire dispatch answers the version operation" {
 }
 
 test "wire dispatch rejects unknown operations and nonempty version input" {
-    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"solve\",\"input\":\"x\"}")
+    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"unknown_op\",\"input\":\"x\"}")
         .contains("\"code\":\"UNKNOWN_OP\"")
     assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"version\",\"input\":\"x\"}")
         .contains("\"code\":\"INVALID_REQUEST\"")
@@ -153,4 +153,241 @@ test "wire classify maps parser spans and nonscalar shape errors" {
     assert bad.contains("\"code\":\"PARSE_ERROR\"") && bad.contains("\"start\":2,\"end\":3")
     let matrix = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"classify\",\"input\":\"[[x]]\"}")
     assert matrix.contains("\"code\":\"CLASSIFY_ERROR\"") && matrix.contains("\"kind\":\"\"")
+}
+
+priv fn polar_response(input: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"v\":1,\"op\":\"plot_polar\",\"input\":")
+    quotient_engine.json.write_string(mut bytes, input)
+    bytes.push_byte(125)
+    quotient_engine.wire.handle_request(std.bytes.Bytes.into_str(move bytes) ?? "")
+}
+
+priv fn parametric_points(response: str) -> Vec<Vec<f64>> {
+    let points: Vec<Vec<f64>> = []
+    let start = response.find("\"segments\":") ?? return points
+    let at = start + 11u64
+    let depth = 0u64
+    let current: Vec<f64> = []
+    let token = ""
+    while at < response.len() {
+        let b = response.byte(at)
+        if b == 91 {
+            depth += 1u64
+        } else if b == 93 {
+            if token.len() > 0u64 {
+                try { current.push(std.num.parse_f64(token)?) } catch { _ => return [] }
+                token = ""
+            }
+            if depth == 3u64 && current.len() == 2u64 { points.push(current.clone()) }
+            if depth == 3u64 { current = [] }
+            if depth <= 1u64 { return points }
+            depth -= 1u64
+        } else if b == 44 {
+            if token.len() > 0u64 {
+                try { current.push(std.num.parse_f64(token)?) } catch { _ => return [] }
+                token = ""
+            }
+        } else if depth == 3u64 {
+            std.text.push_byte(mut token, b)
+        }
+        at += 1u64
+    }
+    points
+}
+test "wire plot_parametric samples the unit circle with default bounds" {
+    let response = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"plot_parametric\",\"input\":\"(cos(t), sin(t))\"}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"tMin\":0")
+    assert response.contains("\"tMax\":6.283185307179586")
+    let points = parametric_points(response)
+    assert points.len() >= 65u64
+    for p in points { assert ((p[0u64] * p[0u64] + p[1u64] * p[1u64]).sqrt() - 1.0).abs() < 1e-6 }
+    let first = points[0u64]
+    let last = points[points.len() - 1u64]
+    assert ((first[0u64] - last[0u64]) * (first[0u64] - last[0u64]) + (first[1u64] - last[1u64]) * (first[1u64] - last[1u64])).sqrt() < 1e-6
+}
+
+test "wire plot_parametric accepts object input with bounds and sliders" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(a*cos(t), b*sin(t))\",\"bindings\":{\"a\":3,\"b\":2},\"tMin\":0,\"tMax\":6.283185307179586}}")
+    assert response.contains("\"ok\":true")
+    let points = parametric_points(response)
+    assert points.len() >= 65u64
+    for p in points {
+        let e = (p[0u64] / 3.0) * (p[0u64] / 3.0) + (p[1u64] / 2.0) * (p[1u64] / 2.0)
+        assert (e - 1.0).abs() < 1e-6
+    }
+}
+
+test "wire plot_parametric splits segments at asymptotes" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(tan(t), t)\",\"tMin\":0,\"tMax\":3.141592653589793}}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("]],[[")
+}
+
+test "wire plot_parametric reports malformed input with structured errors" {
+    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"plot_parametric\",\"input\":\"sin(t)\"}")
+        .contains("\"code\":\"PLOT_EXPRESSION_SHAPE\"")
+    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"plot_parametric\",\"input\":\"(cos(t),\"}")
+        .contains("\"code\":\"PARSE_ERROR\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(t, t)\",\"tMin\":2,\"tMax\":1}}")
+        .contains("\"code\":\"PLOT_RANGE_ERROR\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(a*t, t)\"}}")
+        .contains("\"code\":\"PLOT_EVALUATION_ERROR\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(t, t)\",\"bindings\":{\"t\":1}}}")
+        .contains("\"code\":\"PLOT_BINDING_ERROR\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"tMin\":0}}")
+        .contains("\"code\":\"INVALID_REQUEST\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(t, t)\",\"tMax\":\"x\"}}")
+        .contains("\"ok\":false")
+    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"parse\",\"input\":{\"expression\":\"x\"}}")
+        .contains("Envelope input must be a string")
+}
+
+test "wire plot_parametric keeps default bounds when the object omits them" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(cos(t), sin(t))\"}}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"tMin\":0") && response.contains("\"tMax\":6.283185307179586")
+    let points = parametric_points(response)
+    assert points.len() >= 65u64
+    let first = points[0u64]
+    let last = points[points.len() - 1u64]
+    assert ((first[0u64] - last[0u64]) * (first[0u64] - last[0u64]) + (first[1u64] - last[1u64]) * (first[1u64] - last[1u64])).sqrt() < 1e-6
+}
+
+test "wire plot_parametric supports degree angle mode" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(cos(t), sin(t))\",\"tMin\":0,\"tMax\":360,\"angleMode\":\"deg\"}}")
+    assert response.contains("\"ok\":true")
+    let points = parametric_points(response)
+    assert points.len() >= 65u64
+    for p in points { assert ((p[0u64] * p[0u64] + p[1u64] * p[1u64]).sqrt() - 1.0).abs() < 1e-6 }
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(t, t)\",\"angleMode\":\"grad\"}}")
+        .contains("\"code\":\"INVALID_REQUEST\"")
+}
+
+test "wire plot_parametric rejects duplicate sliders and unknown keys" {
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(a*t, t)\",\"bindings\":{\"a\":1,\"a\":2}}}")
+        .contains("Duplicate slider binding")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(t, t)\",\"theta\":1}}")
+        .contains("Unknown parametric plot input key")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(t, t)\",\"tMin\":0,\"tMin\":1}}")
+        .contains("Duplicate parametric plot input key")
+}
+
+test "wire plot_parametric traces a Lissajous figure" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":\"(sin(3t), sin(2t))\"}")
+    assert response.contains("\"ok\":true")
+    let points = parametric_points(response)
+    assert points.len() >= 65u64
+    let max_x = 0.0
+    let min_x = 0.0
+    for p in points {
+        assert p[0u64].abs() <= 1.0 + 1e-9 && p[1u64].abs() <= 1.0 + 1e-9
+        max_x = p[0u64].max(max_x)
+        min_x = p[0u64].min(min_x)
+    }
+    assert max_x > 0.999 && min_x < -0.999
+}
+
+test "wire plot_parametric splits a reciprocal curve at zero" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(1/t, t)\",\"tMin\":-1,\"tMax\":1}}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("]],[[")
+}
+
+priv fn inequality_response(input: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"v\":1,\"op\":\"plot_inequality\",\"input\":")
+    quotient_engine.json.write_string(mut bytes, input)
+    bytes.push_byte(125)
+    quotient_engine.wire.handle_request(std.bytes.Bytes.into_str(move bytes) ?? "")
+}
+
+test "wire plot_polar returns projected segments for a bare polar row" {
+    let response = polar_response("r = 2*cos(theta)")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"segments\":[[[2.0,")
+    assert response.contains("\"steps\":[]")
+}
+
+test "wire plot_polar splits r = tan(theta) into separate segments" {
+    let ranged = polar_response("r = tan(theta)")
+    let doc = std.json.Value.parse(ranged) ?? std.json.Value.Null
+    let .Some(result) = doc.get_view("result") else { assert false; return }
+    let .Some(segments) = result.get_view("segments") else { assert false; return }
+    assert segments.len() >= 3u64
+}
+
+test "wire plot_polar reports malformed inputs with stable error codes" {
+    assert polar_response("").contains("\"code\":\"INVALID_REQUEST\"")
+    assert polar_response("r < 2").contains("\"code\":\"POLAR_ERROR\"")
+    assert polar_response("2*cos(").contains("\"code\":\"PARSE_ERROR\"")
+    assert polar_response("r = a").contains("\"code\":\"EVALUATION_ERROR\"")
+}
+
+test "wire plot_inequality shades y < 2x + 1 with a strict dashed boundary" {
+    let response = inequality_response("{\"expr\":\"y < 2x + 1\",\"query\":[0, 0]}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"form\":\"explicitY\"")
+    assert response.contains("\"strict\":true")
+    assert response.contains("\"boundary\":\"dashed\"")
+    assert response.contains("\"fill\":\"below\"")
+    assert response.contains("\"query\":\"inside\"")
+    assert response.contains("\"segments\":[[{\"x\":-10.0")
+    assert inequality_response("{\"expr\":\"y < 2x + 1\",\"query\":[0, 5]}").contains("\"query\":\"outside\"")
+}
+
+test "wire plot_inequality returns the disk mask for x^2 + y^2 <= 4" {
+    let response = inequality_response("{\"expr\":\"x^2 + y^2 <= 4\",\"columns\":8,\"rows\":8,\"query\":[3, 0]}")
+    let doc = std.json.Value.parse(response) ?? std.json.Value.Null
+    let .Some(result) = doc.get_view("result") else { assert false; return }
+    let .Some(strict) = result.get_view("strict") else { assert false; return }
+    assert strict.as_bool() is .Some(false)
+    let .Some(mask) = result.get_view("mask") else { assert false; return }
+    assert mask.len() == 64u64
+    let .Some(center) = mask.at_view(27u64) else { assert false; return }
+    assert center.as_u64() is .Some(1u64)
+    let .Some(corner) = mask.at_view(0u64) else { assert false; return }
+    assert corner.as_u64() is .Some(0u64)
+    assert response.contains("\"fill\":\"mask\"")
+    assert response.contains("\"boundary\":\"solid\"")
+    assert response.contains("\"query\":\"outside\"")
+    assert inequality_response("{\"expr\":\"x^2 + y^2 <= 4\",\"query\":[0, 0]}").contains("\"query\":\"inside\"")
+}
+
+test "wire plot_inequality accepts slider values and bare rows" {
+    let response = inequality_response("{\"expr\":\"y < a*x\",\"vars\":{\"a\":2},\"query\":[1, 1]}")
+    assert response.contains("\"query\":\"inside\"")
+    let bare = inequality_response("x >= y^2")
+    assert bare.contains("\"form\":\"explicitX\"") && bare.contains("\"fill\":\"right\"")
+    let undefined = inequality_response("{\"expr\":\"y >= sqrt(x)\",\"query\":[-1, 0]}")
+    assert undefined.contains("\"query\":\"undefined\"")
+}
+
+test "wire plot_inequality reports malformed inputs with stable error codes" {
+    assert inequality_response("").contains("\"code\":\"INVALID_REQUEST\"")
+    assert inequality_response("{\"expr\": ").contains("\"code\":\"INVALID_JSON\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"mode\":\"grad\"}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"depth\":2}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"query\":[1]}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert inequality_response("y = x").contains("\"code\":\"INEQUALITY_ERROR\"")
+    assert inequality_response("y < 2x +").contains("\"code\":\"PARSE_ERROR\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"columns\":0}").contains("\"code\":\"INVALID_OPTIONS\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"xMin\":3,\"xMax\":3}").contains("\"code\":\"INVALID_OPTIONS\"")
+    assert inequality_response("y < a*x").contains("\"code\":\"EVALUATION_ERROR\"")
 }

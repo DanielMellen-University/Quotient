@@ -189,6 +189,9 @@ pub fn decode_string(source: str) -> Result<str, RequestError> {
 pub struct Envelope {
     pub op: str,
     pub input: str,
+    /// Raw JSON text of an object input. Only plot_implicit, plot_parametric, and poi accept one;
+    /// every other operation keeps the string input.
+    pub object_input: Option<str>,
 }
 
 priv fn is_value_start(byte: u8) -> bool {
@@ -276,17 +279,13 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
         let input = ""
         let seen_op = false
         let seen_input = false
+        let object_input: Option<str> = .None
         skip_ws(mut cursor)
         if peek(cursor) == 125 {
             cursor.at += 1u64
         } else {
             while true {
-                skip_ws(mut cursor)
-                if peek(cursor) != 34 { fail syntax_error("Expected an envelope key") }
-                let key = parse_string(mut cursor)?
-                skip_ws(mut cursor)
-                expect(mut cursor, 58, "Expected ':' after envelope key")?
-                skip_ws(mut cursor)
+                let key = read_key(mut cursor)?
                 if key == "v" {
                     if seen_version { fail request_error("INVALID_REQUEST", "Duplicate envelope key v") }
                     seen_version = true
@@ -298,19 +297,15 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
                 } else if key == "input" {
                     if seen_input { fail request_error("INVALID_REQUEST", "Duplicate envelope key input") }
                     seen_input = true
-                    input = parse_string_field(mut cursor, "Envelope input")?
+                    if peek(cursor) == 123 {
+                        object_input = .Some(capture_object(mut cursor)?)
+                    } else {
+                        input = parse_string_field(mut cursor, "Envelope input")?
+                    }
                 } else {
                     fail request_error("INVALID_REQUEST", "Unknown envelope key")
                 }
-                skip_ws(mut cursor)
-                if peek(cursor) == 44 {
-                    cursor.at += 1u64
-                } else if peek(cursor) == 125 {
-                    cursor.at += 1u64
-                    break
-                } else {
-                    fail syntax_error("Expected ',' or '}' in request envelope")
-                }
+                if !more_items(mut cursor, 125)? { cursor.at += 1u64; break }
             }
         }
         skip_ws(mut cursor)
@@ -318,8 +313,41 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
         if !seen_version || !seen_op || !seen_input {
             fail request_error("INVALID_REQUEST", "Envelope requires v, op, and input")
         }
-        .Ok(Envelope { op: move op, input: move input })
+        if object_input is .Some(_) && op != "plot_implicit" && op != "plot_parametric" && op != "plot_explicit" && op != "poi" && op != "find_roots" {
+            fail request_error("INVALID_REQUEST", "Envelope input must be a string")
+        }
+        .Ok(Envelope { op: move op, input: move input, object_input: move object_input })
     } catch { error => .Err(error) }
+}
+
+/// Return the raw text of the JSON object at the cursor, checking that
+/// strings, brackets and braces are balanced. The operation parser checks
+/// the contents.
+priv fn capture_object(mut cursor: Cursor) -> str fails { RequestError } {
+    let start = cursor.at
+    let depth = 0u64
+    while cursor.at < cursor.src.len() {
+        let byte = cursor.src.byte(cursor.at)
+        if byte == 34 {
+            let _ = parse_string(mut cursor)?
+            continue
+        }
+        cursor.at += 1u64
+        if byte == 123 || byte == 91 {
+            depth += 1u64
+        } else if byte == 125 || byte == 93 {
+            if depth == 0u64 { fail syntax_error("Unbalanced bracket in object input") }
+            depth -= 1u64
+            if depth == 0u64 {
+                if byte != 125 { fail syntax_error("Object input must end with a brace") }
+                let .Some(text) = std.text.get_view(cursor.src, start, cursor.at) else {
+                    fail syntax_error("Object input is not valid UTF-8")
+                }
+                return text.to_owned()
+            }
+        }
+    }
+    fail syntax_error("Unterminated object input")
 }
 
 /// A step program is a strict JSON array of short string tuples. It lives
@@ -337,13 +365,7 @@ priv fn step_tuple(mut cursor: Cursor) -> Vec<str> fails { RequestError } {
     while true {
         if fields.len() == 4u64 { fail request_error("INVALID_STEPS", "A step action has too many fields") }
         fields.push(parse_string_field(mut cursor, "Step action field")?)
-        skip_ws(mut cursor)
-        if peek(cursor) == 93 {
-            cursor.at += 1u64
-            break
-        }
-        expect(mut cursor, 44, "Expected ',' or ']' in a step action")?
-        skip_ws(mut cursor)
+        if !more_items(mut cursor, 93)? { cursor.at += 1u64; break }
     }
     fields
 }
@@ -379,17 +401,420 @@ pub fn parse_step_program(source: str) -> Result<Vec<quotient_engine.api.StepAct
                 }
                 let fields = step_tuple(mut cursor)?
                 actions.push(step_action(fields)?)
-                skip_ws(mut cursor)
-                if peek(cursor) == 93 {
-                    cursor.at += 1u64
-                    break
-                }
-                expect(mut cursor, 44, "Expected ',' or ']' in step input")?
-                skip_ws(mut cursor)
+                if !more_items(mut cursor, 93)? { cursor.at += 1u64; break }
             }
         }
         skip_ws(mut cursor)
         if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after step input") }
         .Ok(move actions)
     } catch { error => .Err(error) }
+}
+
+pub struct Request {
+    pub expression: str,
+    pub bindings: Map<str, f64>,
+    pub options: quotient_engine.implicit.Options,
+}
+
+
+
+priv fn invalid(message: str) -> RequestError {
+    request_error("INVALID_REQUEST", message)
+}
+
+
+
+
+
+
+/// Read one finite JSON number and return its text.
+priv fn number_token(mut cursor: Cursor) -> str fails { RequestError } {
+    let start = cursor.at
+    if peek(cursor) == 45 { cursor.at += 1u64 }
+    if peek(cursor) == 48 {
+        cursor.at += 1u64
+        if is_digit(peek(cursor)) { fail syntax_error("Leading zero in JSON number") }
+    } else if is_digit(peek(cursor)) {
+        while is_digit(peek(cursor)) { cursor.at += 1u64 }
+    } else {
+        fail syntax_error("Expected a JSON number")
+    }
+    let mut_integer_only = true
+    if peek(cursor) == 46 {
+        mut_integer_only = false
+        cursor.at += 1u64
+        if !is_digit(peek(cursor)) { fail syntax_error("Expected JSON fraction digits") }
+        while is_digit(peek(cursor)) { cursor.at += 1u64 }
+    }
+    if peek(cursor) == 69 || peek(cursor) == 101 {
+        mut_integer_only = false
+        cursor.at += 1u64
+        if peek(cursor) == 43 || peek(cursor) == 45 { cursor.at += 1u64 }
+        if !is_digit(peek(cursor)) { fail syntax_error("Expected JSON exponent digits") }
+        while is_digit(peek(cursor)) { cursor.at += 1u64 }
+    }
+    if cursor.at - start > 64u64 { fail invalid("JSON number exceeds 64 bytes") }
+    let .Some(token) = std.text.get_view(cursor.src, start, cursor.at) else { fail syntax_error("Invalid JSON number") }
+    let _ = mut_integer_only
+    token.to_owned()
+}
+
+/// Convert a validated JSON number token. The exact rational path rounds
+/// once, the same way the literal parser reads decimal input.
+priv fn decimal_f64(token: str) -> f64 fails { RequestError } {
+    let negative = token.byte(0u64) == 45
+    let at = if negative { 1u64 } else { 0u64 }
+    let value: f64 = 0.0
+    let fraction: i64 = 0
+    let seen_dot = false
+    let significant = 0u64
+    while at < token.len() {
+        let byte = token.byte(at)
+        if byte == 69 || byte == 101 { break }
+        if byte == 46 {
+            seen_dot = true
+        } else {
+            if significant < 18u64 {
+                value = value * 10.0 + (byte - 48).to_f64()
+                if seen_dot { fraction += 1 }
+                if value != 0.0 { significant += 1u64 }
+            } else if !seen_dot {
+                fraction -= 1
+            }
+        }
+        at += 1u64
+    }
+    let exponent: i64 = 0
+    if at < token.len() {
+        at += 1u64
+        let minus = token.byte(at) == 45
+        if minus || token.byte(at) == 43 { at += 1u64 }
+        while at < token.len() {
+            exponent = exponent * 10 + (token.byte(at) - 48).to_i64()
+            if exponent > 400 { fail invalid("JSON exponent exceeds the supported range") }
+            at += 1u64
+        }
+        if minus { exponent = 0 - exponent }
+    }
+    let scale = exponent - fraction
+    while scale > 0 {
+        value *= 10.0
+        scale -= 1
+    }
+    while scale < 0 {
+        value /= 10.0
+        scale += 1
+    }
+    if negative { 0.0 - value } else { value }
+}
+
+priv fn decimal_u64(token: str) -> u64 fails { RequestError } {
+    let options_error = request_error("PLOT_OPTIONS_ERROR", "Grid resolution must be a whole number of cells")
+    if token.len() == 0u64 || token.len() > 3u64 { fail options_error }
+    let value = 0u64
+    let at = 0u64
+    while at < token.len() {
+        let byte = token.byte(at)
+        if !is_digit(byte) { fail options_error }
+        value = value * 10u64 + (byte - 48).to_u64()
+        at += 1u64
+    }
+    value
+}
+
+priv fn finite_number(mut cursor: Cursor) -> f64 fails { RequestError } {
+    let token = number_token(mut cursor)?
+    let value = decimal_f64(token)?
+    if !value.is_finite() { fail invalid("JSON number must be finite") }
+    value
+}
+
+priv fn resolution(mut cursor: Cursor) -> u64 fails { RequestError } {
+    let token = number_token(mut cursor)?
+    let value = decimal_u64(token)?
+    value
+}
+
+priv fn read_key(mut cursor: Cursor) -> str fails { RequestError } {
+    skip_ws(mut cursor)
+    if peek(cursor) != 34 { fail syntax_error("Expected an object key") }
+    let key = parse_string(mut cursor)?
+    skip_ws(mut cursor)
+    expect(mut cursor, 58, "Expected ':' after key")?
+    skip_ws(mut cursor)
+    key
+}
+
+priv fn more_items(mut cursor: Cursor, close: u8) -> bool fails { RequestError } {
+    skip_ws(mut cursor)
+    if peek(cursor) == close { return false }
+    expect(mut cursor, 44, "Expected ',' or closing delimiter")?
+    skip_ws(mut cursor)
+    if peek(cursor) == close { fail syntax_error("Trailing comma") }
+    true
+}
+
+priv fn parse_angle_mode(mut cursor: Cursor) -> quotient_engine.numeric.AngleMode fails { RequestError } {
+    let mode = parse_string_field(mut cursor, "Plot angleMode")?
+    match mode {
+        "rad" => .Rad,
+        "deg" => .Deg,
+        _ => fail request_error("INVALID_REQUEST", "Plot angleMode must be rad or deg"),
+    }
+}
+
+priv fn parse_bindings(mut cursor: Cursor, err_code: str, max_bindings: u64) -> Map<str, f64> fails { RequestError } {
+    if peek(cursor) != 123 {
+        if is_value_start(peek(cursor)) { fail request_error(err_code, "Plot bindings must be a JSON object") }
+        fail syntax_error("Plot bindings must be a JSON object")
+    }
+    cursor.at += 1u64
+    skip_ws(mut cursor)
+    let bindings = Map.new<str, f64>()
+    if peek(cursor) == 125 {
+        cursor.at += 1u64
+        return bindings
+    }
+    while true {
+        let name = read_key(mut cursor)?
+        let value = finite_number(mut cursor)?
+        if bindings.contains_str(name) { fail request_error(err_code, "Duplicate slider binding") }
+        if bindings.len() == max_bindings { fail request_error(err_code, "Provide at most 64 slider bindings") }
+        bindings.insert(move name, value)
+        if !more_items(mut cursor, 125)? { cursor.at += 1u64; return bindings }
+    }
+    bindings
+}
+
+priv struct RawPlotInput {
+    expressions: Vec<str>,
+    bindings: Map<str, f64>,
+    options: quotient_engine.implicit.Options,
+}
+
+priv fn parse_expression_list(mut cursor: Cursor) -> Vec<str> fails { RequestError } {
+    expect(mut cursor, 91, "Explicit expressions must be an array")?
+    let items: Vec<str> = []
+    skip_ws(mut cursor)
+    if peek(cursor) == 93 { fail invalid("Explicit plot requires at least one expression") }
+    while true {
+        skip_ws(mut cursor)
+        if items.len() >= quotient_engine.api.MAX_EXPLICIT_CURVES { fail invalid("Too many explicit expressions") }
+        items.push(parse_string_field(mut cursor, "Explicit expression")?)
+        if !more_items(mut cursor, 93)? { break }
+    }
+    expect(mut cursor, 93, "Expected end of explicit expressions")?
+    items
+}
+
+priv fn parse_plot_raw(source: str, kind: u8) -> Result<RawPlotInput, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        expect(mut cursor, 123, "Plot input must be a JSON object")?
+        skip_ws(mut cursor)
+        let expressions: Vec<str> = []
+        let bindings = Map.new<str, f64>()
+        let options = if kind == 2u8 {
+            quotient_engine.implicit.Options.new(0.0, std.f64.TAU, -10.0, 10.0)
+        } else {
+            quotient_engine.implicit.Options.new(-10.0, 10.0, -10.0, 10.0)
+        }
+        let fields = 0u32
+        let allowed = if kind == 0u8 { 1023u32 } else if kind == 1u8 { 1599u32 } else { 527u32 }
+        while peek(cursor) != 125 {
+            let key = read_key(mut cursor)?
+            let bit = match key {
+                "expression" => 1u32, "bindings" => 2u32,
+                "xMin" => if kind == 2u8 { 0u32 } else { 4u32 },
+                "xMax" => if kind == 2u8 { 0u32 } else { 8u32 },
+                "tMin" => if kind == 2u8 { 4u32 } else { 0u32 },
+                "tMax" => if kind == 2u8 { 8u32 } else { 0u32 },
+                "yMin" => 16u32, "yMax" => 32u32, "resolution" => 64u32,
+                "columns" => 128u32, "rows" => 256u32, "angleMode" => 512u32,
+                "expressions" => 1024u32,
+                _ => 0u32,
+            }
+            if bit == 0u32 || (allowed & bit) == 0u32 {
+                fail invalid(if kind == 2u8 { "Unknown parametric plot input key" } else { "Unknown plot input key" })
+            }
+            if (fields & bit) != 0u32 {
+                fail invalid(if kind == 2u8 { "Duplicate parametric plot input key" } else { "Duplicate plot input key" })
+            }
+            fields |= bit
+            if bit == 1u32 { expressions.push(parse_string_field(mut cursor, "Plot expression")?) }
+            else if bit == 1024u32 { expressions = parse_expression_list(mut cursor)? }
+            else if bit == 2u32 {
+                let code = if kind == 2u8 { "INVALID_REQUEST" } else { "PLOT_BINDING_ERROR" }
+                bindings = parse_bindings(mut cursor, code, quotient_engine.implicit.MAX_BINDINGS)?
+            }
+            else if bit == 4u32 { options.x_min = finite_number(mut cursor)? }
+            else if bit == 8u32 { options.x_max = finite_number(mut cursor)? }
+            else if bit == 16u32 { options.y_min = finite_number(mut cursor)? }
+            else if bit == 32u32 { options.y_max = finite_number(mut cursor)? }
+            else if bit == 64u32 { let cells = resolution(mut cursor)?; options.columns = cells; options.rows = cells }
+            else if bit == 128u32 { options.columns = resolution(mut cursor)? }
+            else if bit == 256u32 { options.rows = resolution(mut cursor)? }
+            else { options.mode = parse_angle_mode(mut cursor)? }
+            if !more_items(mut cursor, 125)? { break }
+        }
+        expect(mut cursor, 125, "Expected end of plot input")?
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after plot input") }
+        if kind == 1u8 {
+            let expr_bits = fields & 1025u32
+            if expr_bits == 0u32 || expr_bits == 1025u32 { fail invalid("Explicit plot requires either expression or expressions") }
+        } else {
+            if (fields & 1u32) == 0u32 { fail invalid("Plot input requires expression") }
+            if kind == 0u8 && (fields & 64u32) != 0u32 && (fields & 384u32) != 0u32 { fail invalid("Use either resolution or columns and rows") }
+        }
+        .Ok(RawPlotInput { expressions: move expressions, bindings: move bindings, options: options })
+    } catch { error => .Err(error) }
+}
+
+/// Parse the object form of a plot_implicit input.
+pub fn parse_request(source: str) -> Result<Request, RequestError> {
+    let raw = match parse_plot_raw(source, 0u8) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    .Ok(Request { expression: raw.expressions[0u64].clone(), bindings: move raw.bindings, options: raw.options })
+}
+
+priv fn is_digit(byte: u8) -> bool { byte >= 48 && byte <= 57 }
+
+/// Structured input of the plot_parametric operation.
+pub struct ParametricInput {
+    pub expression: str,
+    pub bindings: Map<str, f64>,
+    pub options: quotient_engine.parametric.Options,
+}
+
+
+
+/// Parse the object form of a plot_parametric input:
+/// { expression, bindings?, tMin?, tMax?, angleMode? }.
+pub fn parse_parametric_input(source: str) -> Result<ParametricInput, RequestError> {
+    let raw = match parse_plot_raw(source, 2u8) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let opts = quotient_engine.parametric.Options.default()
+    opts.t_min = raw.options.x_min
+    opts.t_max = raw.options.x_max
+    opts.mode = raw.options.mode
+    .Ok(ParametricInput { expression: raw.expressions[0u64].clone(), bindings: move raw.bindings, options: opts })
+}
+
+/// Structured input of the poi operation.
+pub struct PoiInput {
+    pub curves: Vec<quotient_engine.poi.Curve>,
+    pub bindings: Map<str, f64>,
+    pub options: quotient_engine.poi.Options,
+}
+
+/// Read one curve entry: { "id": ..., "expression": ... }.
+priv fn poi_curve(mut cursor: Cursor) -> quotient_engine.poi.Curve fails { RequestError } {
+    expect(mut cursor, 123, "Each poi curve must be an object")?
+    let id = ""
+    let source = ""
+    let seen = 0u64
+    skip_ws(mut cursor)
+    if peek(cursor) != 125 {
+        while true {
+            let key = read_key(mut cursor)?
+            if key == "id" {
+                if (seen & 1u64) != 0u64 { fail invalid("Duplicate poi curve key") }
+                seen |= 1u64
+                id = parse_string_field(mut cursor, "Poi curve id")?
+            } else if key == "expression" {
+                if (seen & 2u64) != 0u64 { fail invalid("Duplicate poi curve key") }
+                seen |= 2u64
+                source = parse_string_field(mut cursor, "Poi curve expression")?
+            } else {
+                fail invalid("Unknown poi curve key")
+            }
+            if !more_items(mut cursor, 125)? { break }
+        }
+    }
+    expect(mut cursor, 125, "Expected end of poi curve")?
+    if seen != 3u64 { fail invalid("Each poi curve requires id and expression") }
+    quotient_engine.poi.Curve { id: move id, source: move source }
+}
+
+priv fn poi_curves(mut cursor: Cursor) -> Vec<quotient_engine.poi.Curve> fails { RequestError } {
+    expect(mut cursor, 91, "Poi expressions must be an array")?
+    let curves: Vec<quotient_engine.poi.Curve> = []
+    skip_ws(mut cursor)
+    if peek(cursor) == 93 {
+        cursor.at += 1u64
+        return curves
+    }
+    while true {
+        if curves.len() == quotient_engine.poi.MAX_CURVES {
+            fail invalid("Poi expressions exceed the 32 curve limit")
+        }
+        skip_ws(mut cursor)
+        let curve = poi_curve(mut cursor)?
+        curves.push(move curve)
+        if !more_items(mut cursor, 93)? { cursor.at += 1u64; break }
+    }
+    curves
+}
+
+/// Parse the object form of a poi input:
+/// { expressions: [{ id, expression }], bindings?, xMin?, xMax?, yMin?, yMax?, angleMode? }.
+pub fn parse_poi_input(source: str) -> Result<PoiInput, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        expect(mut cursor, 123, "Poi input must be an object")?
+        let curves: Vec<quotient_engine.poi.Curve> = []
+        let bindings = Map.new<str, f64>()
+        let options = quotient_engine.poi.Options.default()
+        let seen = 0u64
+        skip_ws(mut cursor)
+        if peek(cursor) != 125 {
+            while true {
+                let key = read_key(mut cursor)?
+                let bit = if key == "expressions" { 1u64 } else if key == "bindings" { 2u64 } else if key == "xMin" { 4u64 } else if key == "xMax" { 8u64 } else if key == "yMin" { 16u64 } else if key == "yMax" { 32u64 } else if key == "angleMode" { 64u64 } else { 0u64 }
+                if bit == 0u64 { fail invalid("Unknown poi input key") }
+                if (seen & bit) != 0u64 { fail invalid("Duplicate poi input key") }
+                seen |= bit
+                if bit == 1u64 {
+                    curves = poi_curves(mut cursor)?
+                } else if bit == 2u64 {
+                    bindings = parse_bindings(mut cursor, "INVALID_REQUEST", quotient_engine.parametric.MAX_BINDINGS)?
+                } else if bit == 4u64 {
+                    options.x_min = finite_number(mut cursor)?
+                } else if bit == 8u64 {
+                    options.x_max = finite_number(mut cursor)?
+                } else if bit == 16u64 {
+                    options.y_min = finite_number(mut cursor)?
+                } else if bit == 32u64 {
+                    options.y_max = finite_number(mut cursor)?
+                } else {
+                    options.mode = parse_angle_mode(mut cursor)?
+                }
+                if !more_items(mut cursor, 125)? { break }
+            }
+        }
+        expect(mut cursor, 125, "Expected end of poi input")?
+        if (seen & 1u64) == 0u64 { fail invalid("Poi input requires expressions") }
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after poi input") }
+        .Ok(PoiInput { curves: move curves, bindings: move bindings, options: options })
+    } catch { error => .Err(error) }
+}
+
+
+/// Structured input of the plot_explicit operation.
+pub struct ExplicitInput {
+    pub expressions: Vec<str>,
+    pub bindings: Map<str, f64>,
+    pub options: quotient_engine.sampler.Options,
+}
+
+/// Parse { expression? | expressions?, bindings?, xMin?, xMax?, yMin?, yMax?, angleMode? }.
+pub fn parse_explicit_input(source: str) -> Result<ExplicitInput, RequestError> {
+    let raw = match parse_plot_raw(source, 1u8) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let opts = quotient_engine.sampler.Options.new(raw.options.x_min, raw.options.x_max)
+    opts.y_min = raw.options.y_min
+    opts.y_max = raw.options.y_max
+    opts.mode = raw.options.mode
+    .Ok(ExplicitInput { expressions: move raw.expressions, bindings: move raw.bindings, options: opts })
 }

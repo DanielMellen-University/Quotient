@@ -1,0 +1,296 @@
+namespace quotient_engine.curve_batch_tests
+
+priv fn linspace(lo: f64, hi: f64, count: u64) -> Vec<f64> {
+    let xs: Vec<f64> = []
+    let i = 0u64
+    let denom = if count > 1u64 { (count - 1u64).to_f64() } else { 1.0 }
+    while i < count {
+        xs.push(lo + (hi - lo) * (i.to_f64() / denom))
+        i += 1u64
+    }
+    xs
+}
+
+priv fn zeros(count: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let i = 0u64
+    while i < count { out.push(0.0); i += 1u64 }
+    out
+}
+
+test "batch eval matches x^3 - 2x + 1 across 10000 points within 1e-12" {
+    let xs = linspace(-10.0, 10.0, 10000u64)
+    let out = zeros(10000u64)
+    let written = try {
+        quotient_engine.api.eval_explicit_batch_into(
+            "x^3 - 2x + 1",
+            std.Vec.view_of<f64>(xs),
+            mut std.Vec.view_of_mut<f64>(mut out),
+            Map.new<str, f64>(),
+            .Rad,
+        )?
+    } catch { _ => 0u64 }
+    assert written == 10000u64
+    let max_err = 0.0
+    let i = 0u64
+    while i < 10000u64 {
+        let x = xs[i]
+        let expected = x * x * x - 2.0 * x + 1.0
+        let err = (out[i] - expected).abs()
+        if err > max_err { max_err = err }
+        i += 1u64
+    }
+    assert max_err <= 1e-12
+}
+
+test "batch eval accepts y = f(x) and f(x) = y equation forms" {
+    let xs = linspace(-3.0, 3.0, 61u64)
+    let out1 = zeros(61u64)
+    let out2 = zeros(61u64)
+    let n1 = try {
+        quotient_engine.api.eval_explicit_batch_into(
+            "y = x^3 - 2x + 1",
+            std.Vec.view_of<f64>(xs),
+            mut std.Vec.view_of_mut<f64>(mut out1),
+            Map.new<str, f64>(),
+            .Rad,
+        )?
+    } catch { _ => 0u64 }
+    let n2 = try {
+        quotient_engine.api.eval_explicit_batch_into(
+            "x^3 - 2x + 1 = y",
+            std.Vec.view_of<f64>(xs),
+            mut std.Vec.view_of_mut<f64>(mut out2),
+            Map.new<str, f64>(),
+            .Rad,
+        )?
+    } catch { _ => 0u64 }
+    assert n1 == 61u64 && n2 == 61u64
+    let i = 0u64
+    while i < 61u64 {
+        let x = xs[i]
+        let expected = x * x * x - 2.0 * x + 1.0
+        assert (out1[i] - expected).abs() <= 1e-12
+        assert (out2[i] - expected).abs() <= 1e-12
+        i += 1u64
+    }
+}
+
+test "eval_batch_to_bytes encodes exact IEEE 754 little-endian f64 values" {
+    let xs: Vec<f64> = [-2.0, 0.0, 1.5, 3.0]
+    let expr = std.bytes.Bytes.new()
+    expr.push_str("x^3 - 2x + 1")
+    let raw = match quotient_engine.wire.eval_batch_to_bytes(expr.view_of(), std.Vec.view_of<f64>(xs)) {
+        .Ok(b) => b,
+        .Err(_) => std.bytes.Bytes.new(),
+    }
+    assert raw.len() == 32u64
+    let view = raw.view_of()
+    let i = 0u64
+    while i < 4u64 {
+        let x = xs[i]
+        let expected = x * x * x - 2.0 * x + 1.0
+        let decoded = std.f64.from_bits(std.bytes.load_u64_le(view, i * 8u64))
+        assert (decoded - expected).abs() <= 1e-12
+        i += 1u64
+    }
+}
+
+test "plot_explicit samples a single curve over default viewport" {
+    let exprs: Vec<str> = ["x^2 - 1"]
+    let opts = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    let ok = try {
+        let plot = quotient_engine.api.plot_explicit(std.Vec.view_of<str>(exprs), Map.new<str, f64>(), opts)?
+        plot.curve_count == 1u64 && plot.segments.len() >= 1u64 && plot.point_count >= 60u64
+    } catch { _ => false }
+    assert ok
+}
+
+test "plot_explicit samples 20 curves with shared slider bindings" {
+    let exprs: Vec<str> = [
+        "a*x + b", "a*x^2 + b", "a*x^3 - 2x + b", "sin(a*x) + b", "cos(a*x) - b",
+        "a*x - b", "a*x^2 - b", "0.5*a*x + b", "2*a*x + b", "a*(x - 1)^2 + b",
+        "a*(x + 1)^2 + b", "sin(x + a) + b", "cos(x - a) + b", "a*abs(x) + b", "exp(0.1*a*x) + b",
+        "a*x/(x^2 + 1) + b", "atan(a*x) + b", "tanh(a*x) + b", "a*sqrt(x^2 + 1) + b", "b - a*x^2"
+    ]
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 1.5)
+    bindings.insert("b", 0.25)
+    let opts = quotient_engine.sampler.Options.new(-4.0, 4.0)
+    let ok = try {
+        let plot = quotient_engine.api.plot_explicit(std.Vec.view_of<str>(exprs), bindings, opts)?
+        plot.curve_count == 20u64 && plot.segments.len() >= 20u64 && plot.point_count >= 1200u64
+    } catch { _ => false }
+    assert ok
+}
+
+test "plot_explicit accepts y = f(x) mixed with bare expressions" {
+    let exprs: Vec<str> = ["y = a*x + 1", "x^2 - a"]
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 2.0)
+    let opts = quotient_engine.sampler.Options.new(-2.0, 2.0)
+    let ok = try {
+        let plot = quotient_engine.api.plot_explicit(std.Vec.view_of<str>(exprs), bindings, opts)?
+        plot.curve_count == 2u64 && plot.segments.len() == 2u64 && plot.point_count >= 120u64
+    } catch { _ => false }
+    assert ok
+}
+
+test "batch eval produces NaN and Inf for domain gaps without trapping" {
+    let xs: Vec<f64> = [-4.0, -1.0, 0.0, 1.0, 4.0]
+    let out_sqrt = zeros(5u64)
+    let out_inv = zeros(5u64)
+    let n1 = try {
+        quotient_engine.api.eval_explicit_batch_into("sqrt(x)", std.Vec.view_of<f64>(xs), mut std.Vec.view_of_mut<f64>(mut out_sqrt), Map.new<str, f64>(), .Rad)?
+    } catch { _ => 0u64 }
+    let n2 = try {
+        quotient_engine.api.eval_explicit_batch_into("1/x", std.Vec.view_of<f64>(xs), mut std.Vec.view_of_mut<f64>(mut out_inv), Map.new<str, f64>(), .Rad)?
+    } catch { _ => 0u64 }
+    assert n1 == 5u64 && n2 == 5u64
+    assert out_sqrt[0u64].is_nan() && out_sqrt[1u64].is_nan()
+    assert (out_sqrt[2u64] - 0.0).abs() <= 1e-12 && (out_sqrt[4u64] - 2.0).abs() <= 1e-12
+    assert !out_inv[2u64].is_finite()
+    assert (out_inv[3u64] - 1.0).abs() <= 1e-12
+}
+
+test "plot_explicit splits segments at vertical asymptotes and domain gaps" {
+    let exprs: Vec<str> = ["1/x"]
+    let opts = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    let ok = try {
+        let plot = quotient_engine.api.plot_explicit(std.Vec.view_of<str>(exprs), Map.new<str, f64>(), opts)?
+        plot.segments.len() >= 2u64 && plot.point_count > 10u64
+    } catch { _ => false }
+    assert ok
+}
+
+test "plot_explicit respects degree angle mode and custom viewport" {
+    let xs: Vec<f64> = [0.0, 30.0, 90.0, 180.0]
+    let out = zeros(4u64)
+    let n = try {
+        quotient_engine.api.eval_explicit_batch_into("sin(x)", std.Vec.view_of<f64>(xs), mut std.Vec.view_of_mut<f64>(mut out), Map.new<str, f64>(), .Deg)?
+    } catch { _ => 0u64 }
+    assert n == 4u64
+    assert (out[0u64] - 0.0).abs() <= 1e-12
+    assert (out[1u64] - 0.5).abs() <= 1e-12
+    assert (out[2u64] - 1.0).abs() <= 1e-12
+    assert (out[3u64] - 0.0).abs() <= 1e-12
+}
+
+priv fn batch_err_code(source: str, xs: Vec<f64>) -> i32 {
+    let b = std.bytes.Bytes.new()
+    b.push_str(source)
+    match quotient_engine.wire.eval_batch_to_bytes(b.view_of(), std.Vec.view_of<f64>(xs)) {
+        .Ok(_) => quotient_engine.wire.BATCH_OK,
+        .Err(code) => code,
+    }
+}
+
+test "eval_batch_to_bytes returns structured non-zero error codes on malformed input" {
+    let xs: Vec<f64> = [0.0, 1.0]
+    assert batch_err_code("", xs) == quotient_engine.wire.BATCH_ERR_INVALID_ARGS
+    assert batch_err_code("x^3 + (", xs) == quotient_engine.wire.BATCH_ERR_PARSE
+    assert batch_err_code("x^2 + y^2 = 1", xs) == quotient_engine.wire.BATCH_ERR_SHAPE
+    assert batch_err_code("x < 5", xs) == quotient_engine.wire.BATCH_ERR_SHAPE
+    assert batch_err_code("a*x + 1", xs) == quotient_engine.wire.BATCH_ERR_EVAL
+    assert batch_err_code("unknownfn(x)", xs) == quotient_engine.wire.BATCH_ERR_EVAL
+    assert batch_err_code("sin(x, 1)", xs) == quotient_engine.wire.BATCH_ERR_EVAL
+    let empty_xs: Vec<f64> = []
+    assert batch_err_code("x^3 - 2x + 1", empty_xs) == quotient_engine.wire.BATCH_OK
+    assert batch_err_code("x^3 + (", empty_xs) == quotient_engine.wire.BATCH_ERR_PARSE
+}
+
+test "plot_explicit rejects empty curves, too many curves, and invalid bindings" {
+    let empty: Vec<str> = []
+    let opts = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    let got_empty = false
+    try { let _ = quotient_engine.api.plot_explicit(std.Vec.view_of<str>(empty), Map.new<str, f64>(), opts)? } catch { e => got_empty = e is .EmptyCurves }
+    assert got_empty
+
+    let many: Vec<str> = []
+    let i = 0u64
+    while i <= quotient_engine.api.MAX_EXPLICIT_CURVES { many.push("x"); i += 1u64 }
+    let got_many = false
+    try { let _ = quotient_engine.api.plot_explicit(std.Vec.view_of<str>(many), Map.new<str, f64>(), opts)? } catch { e => got_many = e is .TooManyCurves }
+    assert got_many
+
+    let bad_bind = Map.new<str, f64>()
+    bad_bind.insert("x", 1.0)
+    let one: Vec<str> = ["x^2"]
+    let got_bind = false
+    try { let _ = quotient_engine.api.plot_explicit(std.Vec.view_of<str>(one), bad_bind, opts)? } catch { e => got_bind = e is .InvalidBinding }
+    assert got_bind
+}
+
+test "plot_explicit rejects implicit equations and invalid viewports" {
+    let implicit: Vec<str> = ["x^2 + y^2 = 1"]
+    let opts = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    let got_shape = false
+    try { let _ = quotient_engine.api.plot_explicit(std.Vec.view_of<str>(implicit), Map.new<str, f64>(), opts)? } catch { e => got_shape = e is .Shape }
+    assert got_shape
+
+    let valid: Vec<str> = ["x^2"]
+    let bad_opts = quotient_engine.sampler.Options.new(5.0, -5.0)
+    let got_vp = false
+    try { let _ = quotient_engine.api.plot_explicit(std.Vec.view_of<str>(valid), Map.new<str, f64>(), bad_opts)? } catch { e => got_vp = e is .Sample(.InvalidViewport) }
+    assert got_vp
+}
+
+priv fn call_wire(req: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(req)
+    quotient_engine.wire.handle_request(b.view_of())
+}
+
+test "wire plot_explicit string form returns segments and pointCount" {
+    let res = call_wire("{\"v\":1,\"op\":\"plot_explicit\",\"input\":\"x^3 - 2x + 1\"}")
+    assert res.contains("\"ok\":true")
+    assert res.contains("\"segments\":[[")
+    assert res.contains("\"pointCount\":")
+}
+
+test "wire plot_explicit object form plots multiple expressions with shared bindings" {
+    let res = call_wire("{\"v\":1,\"op\":\"plot_explicit\",\"input\":{\"expressions\":[\"a*x + b\",\"y = a*x^2 - b\"],\"bindings\":{\"a\":2,\"b\":1},\"xMin\":-4,\"xMax\":4,\"yMin\":-20,\"yMax\":20,\"angleMode\":\"rad\"}}")
+    assert res.contains("\"ok\":true")
+    assert res.contains("\"segments\":[[")
+    assert res.contains("\"pointCount\":")
+}
+
+test "wire plot_explicit rejects malformed JSON, unknown keys, and unbound sliders" {
+    let bad_key = call_wire("{\"v\":1,\"op\":\"plot_explicit\",\"input\":{\"expression\":\"x\",\"bogus\":1}}")
+    assert bad_key.contains("\"ok\":false") && bad_key.contains("INVALID_REQUEST")
+
+    let unbound = call_wire("{\"v\":1,\"op\":\"plot_explicit\",\"input\":{\"expressions\":[\"a*x + 1\"]}}")
+    assert unbound.contains("\"ok\":false") && unbound.contains("PLOT_EVALUATION_ERROR")
+
+    let both = call_wire("{\"v\":1,\"op\":\"plot_explicit\",\"input\":{\"expression\":\"x\",\"expressions\":[\"x^2\"]}}")
+    assert both.contains("\"ok\":false") && both.contains("INVALID_REQUEST")
+}
+
+test "compiled evaluator matches scalar evaluate across trig, hyperbolic, log, and min/max" {
+    let exprs: Vec<str> = [
+        "sin(a*x) + cos(x/2) - tan(0.1*x)",
+        "sinh(0.2*x) + cosh(0.2*x) - tanh(x)",
+        "exp(0.1*x) + ln(abs(x) + 1) + log10(x^2 + 1)",
+        "min(x^2, a*x + 1, 5) + max(-x, 0)",
+        "floor(x) + ceil(0.5*x) + round(0.3*x) + atan(x)"
+    ]
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 1.75)
+    let xs = linspace(-3.0, 3.0, 25u64)
+    for src in exprs {
+        let out = zeros(25u64)
+        let n = try {
+            quotient_engine.api.eval_explicit_batch_into(src, std.Vec.view_of<f64>(xs), mut std.Vec.view_of_mut<f64>(mut out), bindings, .Rad)?
+        } catch { _ => 0u64 }
+        assert n == 25u64
+        let ast_expr = try { quotient_engine.api.parse_explicit_curve(src)? } catch { _ => continue }
+        let vars = bindings.clone()
+        let i = 0u64
+        while i < 25u64 {
+            vars.insert("x", xs[i])
+            let expected = try { quotient_engine.numeric.evaluate(ast_expr, vars, .Rad)? } catch { _ => std.f64.NAN }
+            assert (out[i] - expected).abs() <= 1e-12
+            i += 1u64
+        }
+    }
+}

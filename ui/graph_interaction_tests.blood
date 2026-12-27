@@ -1,0 +1,435 @@
+namespace quotient_ui.graph_interaction_tests
+
+fn near(a: f64, b: f64) -> bool {
+    let d = a - b
+    d < 1e-9 && d > -1e-9
+}
+
+fn rel_near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * b.abs().max(1e-300)
+}
+
+fn fresh() -> quotient_ui.graph_interaction.GraphInteraction {
+    quotient_ui.graph_interaction.new(800.0, 600.0, false)
+}
+
+test "new interaction starts at the home view and idle" {
+    let g = fresh()
+    let home = quotient_ui.viewport_state.new(800.0, 600.0)
+    assert g.view == home
+    assert !g.dragging && !g.gliding && !g.reduced_motion
+    assert !quotient_ui.graph_interaction.animating(g)
+    let r = quotient_ui.graph_interaction.new(800.0, 600.0, true)
+    assert r.reduced_motion
+}
+
+test "pointer down starts a drag and clears velocity" {
+    let g = fresh()
+    g.vel_x = 3.0
+    g.gliding = true
+    let d = quotient_ui.graph_interaction.pointer_down(g, 100.0, 50.0, 10.0)
+    assert d.dragging && !d.gliding
+    assert d.last_x == 100.0 && d.last_y == 50.0 && d.last_move_ms == 10.0
+    assert d.vel_x == 0.0 && d.view == g.view
+    let bad = quotient_ui.graph_interaction.pointer_down(g, std.f64.NAN, 50.0, 10.0)
+    assert !bad.dragging
+}
+
+test "drag pans the viewport 1:1 with the pointer" {
+    let g = quotient_ui.graph_interaction.pointer_down(fresh(), 400.0, 300.0, 0.0)
+    let (wx, wy) = quotient_ui.viewport_state.screen_to_world(g.view, 400.0, 300.0)
+    let m = quotient_ui.graph_interaction.pointer_move(g, 460.0, 270.0, 16.0)
+    m = quotient_ui.graph_interaction.pointer_move(m, 430.0, 290.0, 32.0)
+    // The grabbed world point follows the pointer to (430, 290).
+    let (px, py) = quotient_ui.viewport_state.world_to_screen(m.view, wx, wy)
+    assert near(px, 430.0) && near(py, 290.0)
+    let expect = quotient_ui.viewport_state.pan_pixels(g.view, 30.0, -10.0)
+    assert m.view == expect
+    assert m.last_x == 430.0 && m.last_y == 290.0
+}
+
+test "moves without a press leave the view alone" {
+    let g = fresh()
+    let m = quotient_ui.graph_interaction.pointer_move(g, 500.0, 100.0, 5.0)
+    assert m.view == g.view && !m.dragging
+}
+
+test "drag tracks pointer speed for the release fling" {
+    let g = quotient_ui.graph_interaction.pointer_down(fresh(), 100.0, 100.0, 0.0)
+    let m = quotient_ui.graph_interaction.pointer_move(g, 116.0, 92.0, 16.0)
+    assert near(m.vel_x, 0.6) && near(m.vel_y, -0.3)
+    let n = quotient_ui.graph_interaction.pointer_move(m, 132.0, 84.0, 32.0)
+    assert near(n.vel_x, 0.4 * 0.6 + 0.6) && near(n.vel_y, 0.4 * -0.3 - 0.3)
+    // Same timestamp keeps the previous speed.
+    let z = quotient_ui.graph_interaction.pointer_move(n, 140.0, 84.0, 32.0)
+    assert z.vel_x == n.vel_x && z.vel_y == n.vel_y
+}
+
+fn fling() -> quotient_ui.graph_interaction.GraphInteraction {
+    let g = quotient_ui.graph_interaction.pointer_down(fresh(), 100.0, 300.0, 0.0)
+    g = quotient_ui.graph_interaction.pointer_move(g, 132.0, 300.0, 16.0)
+    g = quotient_ui.graph_interaction.pointer_move(g, 164.0, 300.0, 32.0)
+    quotient_ui.graph_interaction.pointer_up(g, 36.0)
+}
+
+test "release after a fast drag starts a glide" {
+    let u = fling()
+    assert !u.dragging && u.gliding
+    assert quotient_ui.graph_interaction.animating(u)
+    assert u.vel_x > 1.0 && near(u.vel_y, 0.0)
+}
+
+test "release after a pause or a slow drag starts no glide" {
+    let g = quotient_ui.graph_interaction.pointer_down(fresh(), 100.0, 300.0, 0.0)
+    g = quotient_ui.graph_interaction.pointer_move(g, 164.0, 300.0, 16.0)
+    let paused = quotient_ui.graph_interaction.pointer_up(g, 16.0 + 200.0)
+    assert !paused.gliding && !paused.dragging
+    let s = quotient_ui.graph_interaction.pointer_down(fresh(), 100.0, 300.0, 0.0)
+    s = quotient_ui.graph_interaction.pointer_move(s, 100.2, 300.0, 16.0)
+    let slow = quotient_ui.graph_interaction.pointer_up(s, 16.0)
+    assert !slow.gliding
+}
+
+test "cancel ends the drag without a glide" {
+    let g = quotient_ui.graph_interaction.pointer_down(fresh(), 100.0, 300.0, 0.0)
+    g = quotient_ui.graph_interaction.pointer_move(g, 164.0, 300.0, 16.0)
+    let c = quotient_ui.graph_interaction.pointer_cancel(g)
+    assert !c.dragging && !c.gliding && c.vel_x == 0.0
+    assert c.view == g.view
+}
+
+test "inertia glides on and decays exponentially" {
+    let u = fling()
+    let v0 = u.vel_x
+    let a = quotient_ui.graph_interaction.tick(u, 16.0)
+    let decay = std.f64.exp(-16.0 / 120.0)
+    assert a.gliding
+    assert near(a.vel_x, v0 * decay)
+    let moved = (a.view.x_min - u.view.x_min) * quotient_ui.viewport_state.scale_x(u.view)
+    assert near(-moved, v0 * 120.0 * (1.0 - decay))
+    let b = quotient_ui.graph_interaction.tick(a, 16.0)
+    assert near(b.vel_x, v0 * decay * decay)
+    // Each step travels less than the one before.
+    let step_a = a.view.x_min - u.view.x_min
+    let step_b = b.view.x_min - a.view.x_min
+    assert step_b.abs() < step_a.abs() && step_a < 0.0
+}
+
+test "inertia travel is independent of tick size" {
+    let u = fling()
+    let one = quotient_ui.graph_interaction.tick(u, 64.0)
+    let many = u
+    for i in 0u64..4u64 {
+        many = quotient_ui.graph_interaction.tick(many, 16.0)
+    }
+    assert near(one.view.x_min, many.view.x_min) && near(one.vel_x, many.vel_x)
+}
+
+test "inertia settles to a soft stop" {
+    let g = fling()
+    let steps = 0u64
+    while quotient_ui.graph_interaction.animating(g) && steps < 1000u64 {
+        g = quotient_ui.graph_interaction.tick(g, 16.0)
+        steps += 1u64
+    }
+    assert !g.gliding && g.vel_x == 0.0 && steps < 1000u64
+    let still = quotient_ui.graph_interaction.tick(g, 16.0)
+    assert still.view == g.view
+}
+
+test "reduced motion stops the drag on release with no glide" {
+    let g = quotient_ui.graph_interaction.new(800.0, 600.0, true)
+    g = quotient_ui.graph_interaction.pointer_down(g, 100.0, 300.0, 0.0)
+    g = quotient_ui.graph_interaction.pointer_move(g, 132.0, 300.0, 16.0)
+    g = quotient_ui.graph_interaction.pointer_move(g, 164.0, 300.0, 32.0)
+    let u = quotient_ui.graph_interaction.pointer_up(g, 36.0)
+    assert !u.dragging && !u.gliding
+    assert u.view == g.view
+    let t = quotient_ui.graph_interaction.tick(u, 16.0)
+    assert t.view == g.view
+}
+
+test "turning reduced motion on stops a running glide" {
+    let u = fling()
+    let a = quotient_ui.graph_interaction.tick(u, 16.0)
+    assert a.gliding
+    let r = quotient_ui.graph_interaction.set_reduced_motion(a, true)
+    assert r.reduced_motion && !r.gliding && r.view == a.view
+    let t = quotient_ui.graph_interaction.tick(r, 16.0)
+    assert t.view == a.view
+    let back = quotient_ui.graph_interaction.set_reduced_motion(r, false)
+    assert !back.reduced_motion
+}
+
+test "wheel zoom keeps the world point under the cursor fixed" {
+    let g = fresh()
+    let anchors: [(f64, f64)] = [(120.0, 80.0), (700.0, 520.0), (400.0, 300.0)]
+    for a in anchors {
+        let (wx, wy) = quotient_ui.viewport_state.screen_to_world(g.view, a.0, a.1)
+        let z = quotient_ui.graph_interaction.wheel(g, a.0, a.1, -100.0)
+        let (ax, ay) = quotient_ui.viewport_state.screen_to_world(z.view, a.0, a.1)
+        assert near(ax, wx) && near(ay, wy)
+        assert rel_near(quotient_ui.viewport_state.x_span(z.view), quotient_ui.viewport_state.x_span(g.view) / std.f64.exp(0.2))
+        let o = quotient_ui.graph_interaction.wheel(g, a.0, a.1, 100.0)
+        let (bx, by) = quotient_ui.viewport_state.screen_to_world(o.view, a.0, a.1)
+        assert near(bx, wx) && near(by, wy)
+        assert quotient_ui.viewport_state.x_span(o.view) > quotient_ui.viewport_state.x_span(g.view)
+    }
+}
+
+test "small trackpad scrolls zoom smoothly and compose" {
+    let g = fresh()
+    let small = quotient_ui.graph_interaction.wheel(g, 300.0, 200.0, -2.0)
+    let ratio = quotient_ui.viewport_state.x_span(g.view) / quotient_ui.viewport_state.x_span(small.view)
+    assert ratio > 1.0 && ratio < 1.01
+    let twice = quotient_ui.graph_interaction.wheel(small, 300.0, 200.0, -2.0)
+    let once = quotient_ui.graph_interaction.wheel(g, 300.0, 200.0, -4.0)
+    assert rel_near(quotient_ui.viewport_state.x_span(twice.view), quotient_ui.viewport_state.x_span(once.view))
+    let same = quotient_ui.graph_interaction.wheel(g, 300.0, 200.0, 0.0)
+    assert same.view == g.view
+}
+
+test "pinch start records the midpoint and finger distance" {
+    let g = quotient_ui.graph_interaction.pointer_down(fresh(), 10.0, 10.0, 0.0)
+    let p = quotient_ui.graph_interaction.pinch_start(g, 200.0, 100.0, 300.0, 100.0)
+    assert p.pinching && !p.dragging && !p.gliding
+    assert p.pinch_x == 250.0 && p.pinch_y == 100.0 && p.pinch_dist == 100.0
+    assert p.view == g.view
+    let e = quotient_ui.graph_interaction.pinch_end(p)
+    assert !e.pinching
+}
+
+test "pinch zoom scales around the midpoint between fingers" {
+    let g = quotient_ui.graph_interaction.pinch_start(fresh(), 300.0, 250.0, 400.0, 250.0)
+    let (wx, wy) = quotient_ui.viewport_state.screen_to_world(g.view, 350.0, 250.0)
+    // Fingers spread from 100 to 200 px apart, midpoint unchanged: 2x in.
+    let p = quotient_ui.graph_interaction.pinch_move(g, 250.0, 250.0, 450.0, 250.0)
+    assert rel_near(quotient_ui.viewport_state.x_span(p.view), quotient_ui.viewport_state.x_span(g.view) / 2.0)
+    let (ax, ay) = quotient_ui.viewport_state.screen_to_world(p.view, 350.0, 250.0)
+    assert near(ax, wx) && near(ay, wy)
+    // Fingers close back to 100 px: back to the start.
+    let q = quotient_ui.graph_interaction.pinch_move(p, 300.0, 250.0, 400.0, 250.0)
+    assert rel_near(quotient_ui.viewport_state.x_span(q.view), quotient_ui.viewport_state.x_span(g.view))
+    assert near(q.view.x_min, g.view.x_min) && near(q.view.y_min, g.view.y_min)
+}
+
+test "pinch pans with the midpoint while scaling" {
+    let g = quotient_ui.graph_interaction.pinch_start(fresh(), 300.0, 250.0, 400.0, 250.0)
+    let (wx, wy) = quotient_ui.viewport_state.screen_to_world(g.view, 350.0, 250.0)
+    // Spread to 150 px and shift the midpoint by (40, -30).
+    let p = quotient_ui.graph_interaction.pinch_move(g, 315.0, 220.0, 465.0, 220.0)
+    assert rel_near(quotient_ui.viewport_state.x_span(p.view), quotient_ui.viewport_state.x_span(g.view) / 1.5)
+    let (ax, ay) = quotient_ui.viewport_state.world_to_screen(p.view, wx, wy)
+    assert near(ax, 390.0) && near(ay, 220.0)
+    assert p.pinch_x == 390.0 && p.pinch_y == 220.0 && near(p.pinch_dist, 150.0)
+    // Pure two-finger drag with no spread pans 1:1.
+    let d = quotient_ui.graph_interaction.pinch_move(p, 325.0, 230.0, 475.0, 230.0)
+    let (bx, by) = quotient_ui.viewport_state.world_to_screen(d.view, wx, wy)
+    assert near(bx, 400.0) && near(by, 230.0)
+    assert rel_near(quotient_ui.viewport_state.x_span(d.view), quotient_ui.viewport_state.x_span(p.view))
+}
+
+test "pinch moves outside a pinch are ignored" {
+    let g = fresh()
+    let p = quotient_ui.graph_interaction.pinch_move(g, 0.0, 0.0, 500.0, 500.0)
+    assert p.view == g.view && !p.pinching
+}
+
+test "double click under reduced motion zooms 2x at once" {
+    let g = quotient_ui.graph_interaction.new(800.0, 600.0, true)
+    let (wx, wy) = quotient_ui.viewport_state.screen_to_world(g.view, 200.0, 150.0)
+    let d = quotient_ui.graph_interaction.double_click(g, 200.0, 150.0)
+    assert !d.zooming && !quotient_ui.graph_interaction.animating(d)
+    assert rel_near(quotient_ui.viewport_state.x_span(d.view), quotient_ui.viewport_state.x_span(g.view) / 2.0)
+    let (ax, ay) = quotient_ui.viewport_state.screen_to_world(d.view, 200.0, 150.0)
+    assert near(ax, wx) && near(ay, wy)
+}
+
+test "double click starts a zoom animation from the current view" {
+    let g = fresh()
+    let d = quotient_ui.graph_interaction.double_click(g, 200.0, 150.0)
+    assert d.zooming && d.zoom_ms == 0.0
+    assert d.zoom_x == 200.0 && d.zoom_y == 150.0
+    assert d.zoom_from == g.view && d.view == g.view
+    assert quotient_ui.graph_interaction.animating(d)
+}
+
+test "double click zoom animates to 2x over 180 ms around the click" {
+    let g = fresh()
+    let (wx, wy) = quotient_ui.viewport_state.screen_to_world(g.view, 200.0, 150.0)
+    let d = quotient_ui.graph_interaction.double_click(g, 200.0, 150.0)
+    let span0 = quotient_ui.viewport_state.x_span(g.view)
+    let prev = span0
+    let t = d
+    for i in 0u64..6u64 {
+        t = quotient_ui.graph_interaction.tick(t, 15.0)
+        let span = quotient_ui.viewport_state.x_span(t.view)
+        assert span < prev && span > span0 / 2.0
+        prev = span
+        let (ax, ay) = quotient_ui.viewport_state.screen_to_world(t.view, 200.0, 150.0)
+        assert near(ax, wx) && near(ay, wy)
+        assert t.zooming
+    }
+    // Halfway in time, ease-out cubic gives progress 0.875.
+    let half = quotient_ui.graph_interaction.tick(d, 90.0)
+    assert rel_near(quotient_ui.viewport_state.x_span(half.view), span0 / std.f64.pow(2.0, 0.875))
+    let end = quotient_ui.graph_interaction.tick(t, 90.0)
+    assert !end.zooming && !quotient_ui.graph_interaction.animating(end)
+    assert rel_near(quotient_ui.viewport_state.x_span(end.view), span0 / 2.0)
+    let target = quotient_ui.viewport_state.zoom_at(g.view, 200.0, 150.0, 2.0)
+    assert near(end.view.x_min, target.x_min) && near(end.view.y_max, target.y_max)
+    let after = quotient_ui.graph_interaction.tick(end, 16.0)
+    assert after.view == end.view
+}
+
+test "a new gesture stops a running zoom animation where it is" {
+    let d = quotient_ui.graph_interaction.double_click(fresh(), 200.0, 150.0)
+    let mid = quotient_ui.graph_interaction.tick(d, 60.0)
+    assert mid.zooming
+    let down = quotient_ui.graph_interaction.pointer_down(mid, 10.0, 10.0, 100.0)
+    assert !down.zooming && down.view == mid.view
+    let w = quotient_ui.graph_interaction.wheel(mid, 400.0, 300.0, -10.0)
+    assert !w.zooming
+    let p = quotient_ui.graph_interaction.pinch_start(mid, 100.0, 100.0, 200.0, 100.0)
+    assert !p.zooming && p.view == mid.view
+    let later = quotient_ui.graph_interaction.tick(down, 200.0)
+    assert later.view == mid.view
+}
+
+test "arrow keys pan the viewport by the key step" {
+    let g = fresh()
+    let sx = quotient_ui.viewport_state.scale_x(g.view)
+    let sy = quotient_ui.viewport_state.scale_y(g.view)
+    let l = quotient_ui.graph_interaction.key(g, quotient_ui.graph_interaction.GraphKey.Left)
+    assert near(l.view.x_min, g.view.x_min - 40.0 / sx) && near(l.view.x_max, g.view.x_max - 40.0 / sx)
+    let r = quotient_ui.graph_interaction.key(g, quotient_ui.graph_interaction.GraphKey.Right)
+    assert near(r.view.x_min, g.view.x_min + 40.0 / sx)
+    let u = quotient_ui.graph_interaction.key(g, quotient_ui.graph_interaction.GraphKey.Up)
+    assert near(u.view.y_min, g.view.y_min + 40.0 / sy) && near(u.view.y_max, g.view.y_max + 40.0 / sy)
+    let d = quotient_ui.graph_interaction.key(g, quotient_ui.graph_interaction.GraphKey.Down)
+    assert near(d.view.y_min, g.view.y_min - 40.0 / sy)
+    assert near(l.view.y_min, g.view.y_min) && near(u.view.x_min, g.view.x_min)
+    let o = quotient_ui.graph_interaction.key(g, quotient_ui.graph_interaction.GraphKey.Other)
+    assert o.view == g.view
+}
+
+test "plus and minus zoom around the center and 0 or Home resets" {
+    let g = fresh()
+    let zin = quotient_ui.graph_interaction.key(g, quotient_ui.graph_interaction.GraphKey.Plus)
+    assert rel_near(quotient_ui.viewport_state.x_span(zin.view), quotient_ui.viewport_state.x_span(g.view) / 1.25)
+    assert near(quotient_ui.viewport_state.center_x(zin.view), 0.0) && near(quotient_ui.viewport_state.center_y(zin.view), 0.0)
+    let zout = quotient_ui.graph_interaction.key(zin, quotient_ui.graph_interaction.GraphKey.Minus)
+    assert near(zout.view.x_min, g.view.x_min) && near(zout.view.y_min, g.view.y_min)
+    let moved = quotient_ui.graph_interaction.key(zin, quotient_ui.graph_interaction.GraphKey.Right)
+    let z = quotient_ui.graph_interaction.key(moved, quotient_ui.graph_interaction.GraphKey.Zero)
+    assert near(z.view.x_min, g.view.x_min) && near(z.view.x_max, g.view.x_max)
+    let h = quotient_ui.graph_interaction.key(moved, quotient_ui.graph_interaction.GraphKey.Home)
+    assert near(h.view.y_min, g.view.y_min) && near(h.view.y_max, g.view.y_max)
+}
+
+test "resize keeps the center and the grid follows the view" {
+    let g = quotient_ui.graph_interaction.wheel(fresh(), 600.0, 100.0, -120.0)
+    let r = quotient_ui.graph_interaction.resize(g, 400.0, 400.0)
+    assert r.view.width == 400.0 && r.view.height == 400.0
+    assert near(quotient_ui.viewport_state.center_x(r.view), quotient_ui.viewport_state.center_x(g.view))
+    let cmds = quotient_ui.graph_interaction.grid_commands(r, true)
+    let want = quotient_ui.graph_grid.commands(r.view, true)
+    assert cmds.len() == want.len() && cmds.len() > 0u64
+    let bad = quotient_ui.graph_interaction.resize(g, 0.0, 400.0)
+    assert bad.view == g.view
+}
+
+test "grid commands change after an interaction moves the view" {
+    let g = fresh()
+    let before = quotient_ui.graph_grid.snapshot(g.view, false)
+    let d = quotient_ui.graph_interaction.pointer_down(g, 400.0, 300.0, 0.0)
+    let m = quotient_ui.graph_interaction.pointer_move(d, 450.0, 300.0, 16.0)
+    let after = quotient_ui.graph_grid.snapshot(m.view, false)
+    assert before != after
+    let direct = quotient_ui.graph_grid.snapshot(quotient_ui.viewport_state.pan_pixels(g.view, 50.0, 0.0), false)
+    assert after == direct
+}
+
+test "non-finite input leaves the interaction unchanged" {
+    let g = fresh()
+    let nan = std.f64.NAN
+    let inf = std.f64.INFINITY
+    let d = quotient_ui.graph_interaction.pointer_down(g, 100.0, 100.0, 0.0)
+    assert quotient_ui.graph_interaction.pointer_move(d, nan, 120.0, 16.0).view == d.view
+    assert quotient_ui.graph_interaction.pointer_move(d, 120.0, inf, 16.0).view == d.view
+    assert quotient_ui.graph_interaction.wheel(g, 10.0, 10.0, nan).view == g.view
+    assert quotient_ui.graph_interaction.wheel(g, nan, 10.0, -10.0).view == g.view
+    let p = quotient_ui.graph_interaction.pinch_start(g, 100.0, 100.0, 200.0, 100.0)
+    assert quotient_ui.graph_interaction.pinch_move(p, inf, 100.0, 200.0, 100.0).view == p.view
+    assert quotient_ui.graph_interaction.double_click(g, nan, 10.0).view == g.view
+    assert !quotient_ui.graph_interaction.double_click(g, nan, 10.0).zooming
+}
+
+test "zero or invalid tick steps do nothing" {
+    let u = fling()
+    assert quotient_ui.graph_interaction.tick(u, 0.0).view == u.view
+    assert quotient_ui.graph_interaction.tick(u, -5.0).view == u.view
+    assert quotient_ui.graph_interaction.tick(u, std.f64.NAN).view == u.view
+    let d = quotient_ui.graph_interaction.double_click(fresh(), 100.0, 100.0)
+    let t = quotient_ui.graph_interaction.tick(d, -1.0)
+    assert t.zooming && t.zoom_ms == 0.0
+}
+
+test "wheel zoom respects the viewport span clamps" {
+    let g = fresh()
+    for i in 0u64..400u64 {
+        g = quotient_ui.graph_interaction.wheel(g, 400.0, 300.0, -500.0)
+    }
+    let smallest = quotient_ui.viewport_state.x_span(g.view).min(quotient_ui.viewport_state.y_span(g.view))
+    assert smallest >= quotient_ui.viewport_state.MIN_SPAN * (1.0 - 1e-9)
+    for i in 0u64..800u64 {
+        g = quotient_ui.graph_interaction.wheel(g, 400.0, 300.0, 500.0)
+    }
+    let largest = quotient_ui.viewport_state.x_span(g.view).max(quotient_ui.viewport_state.y_span(g.view))
+    assert largest <= quotient_ui.viewport_state.MAX_SPAN * (1.0 + 1e-9)
+    assert g.view.x_min.is_finite() && g.view.y_max.is_finite()
+}
+
+test "a huge wheel delta is capped per event" {
+    let g = fresh()
+    let huge = quotient_ui.graph_interaction.wheel(g, 400.0, 300.0, -1.0e9)
+    let cap = quotient_ui.graph_interaction.wheel(g, 400.0, 300.0, -500.0)
+    assert huge.view == cap.view
+}
+
+test "pinch with coincident fingers only pans by the midpoint" {
+    let g = quotient_ui.graph_interaction.pinch_start(fresh(), 300.0, 300.0, 300.0, 300.0)
+    assert g.pinch_dist == 0.0
+    let p = quotient_ui.graph_interaction.pinch_move(g, 320.0, 310.0, 360.0, 310.0)
+    // No usable previous distance, so the span is unchanged and the view pans.
+    assert rel_near(quotient_ui.viewport_state.x_span(p.view), quotient_ui.viewport_state.x_span(g.view))
+    assert p.view == quotient_ui.viewport_state.pan_pixels(g.view, 40.0, 10.0)
+    let q = quotient_ui.graph_interaction.pinch_move(p, 300.0, 310.0, 380.0, 310.0)
+    assert rel_near(quotient_ui.viewport_state.x_span(q.view), quotient_ui.viewport_state.x_span(g.view) / 2.0)
+}
+
+test "pinch start stops a running glide" {
+    let u = fling()
+    assert u.gliding
+    let p = quotient_ui.graph_interaction.pinch_start(u, 100.0, 100.0, 200.0, 100.0)
+    assert !p.gliding && p.pinching && p.view == u.view
+}
+
+test "pressing during a glide grabs the canvas and stops it" {
+    let u = fling()
+    let a = quotient_ui.graph_interaction.tick(u, 16.0)
+    assert a.gliding
+    let d = quotient_ui.graph_interaction.pointer_down(a, 50.0, 50.0, 100.0)
+    assert d.dragging && !d.gliding && d.view == a.view
+    let t = quotient_ui.graph_interaction.tick(d, 16.0)
+    assert t.view == a.view
+    // A drag after the grab still pans 1:1.
+    let m = quotient_ui.graph_interaction.pointer_move(d, 70.0, 40.0, 116.0)
+    assert m.view == quotient_ui.viewport_state.pan_pixels(a.view, 20.0, -10.0)
+}
+
+test "release without a press changes nothing" {
+    let g = fresh()
+    let u = quotient_ui.graph_interaction.pointer_up(g, 10.0)
+    assert !u.dragging && !u.gliding && u.view == g.view
+}

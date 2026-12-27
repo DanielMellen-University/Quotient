@@ -1,0 +1,334 @@
+namespace quotient_engine.integrate_parts_tests
+
+priv fn run(source: str, variable: str) -> quotient_engine.integrate.Integral fails { quotient_engine.integrate.IntegrateError } {
+    quotient_engine.api.integrate_source(source, variable)?
+}
+
+priv fn result(source: str) -> str {
+    try {
+        let r = run(source, "x")?
+        r.result_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn result_in(source: str, variable: str) -> str {
+    try {
+        let r = run(source, variable)?
+        r.result_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = run(source, "x")?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .InvalidVariable => "invalid variable",
+            .Unsupported { integrand } => "unsupported ${integrand}",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn has_rule(r: quotient_engine.integrate.Integral, rule: str) -> bool {
+    for step in r.steps { if step.rule == rule { return true } }
+    false
+}
+
+priv fn count_rule(r: quotient_engine.integrate.Integral, rule: str) -> u64 {
+    let count = 0u64
+    for step in r.steps { if step.rule == rule { count += 1u64 } }
+    count
+}
+
+priv fn plain_steps(r: quotient_engine.integrate.Integral) -> bool {
+    if r.steps.is_empty() { return false }
+    for step in r.steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.explanation.byte(step.explanation.len() - 1u64) != 46u8 { return false }
+        if step.title.contains("\u{2014}") || step.explanation.contains("\u{2014}") { return false }
+        if step.before_text.len() == 0u64 || step.after_text.len() == 0u64 { return false }
+    }
+    true
+}
+
+/// The LIATE choice recorded on the first integration by parts step, as "u | du | dv | v".
+priv fn choice(source: str) -> str {
+    try {
+        let r = run(source, "x")?
+        for step in r.steps {
+            if step.rule == "integration_by_parts" {
+                return "${step.u_text} | ${step.du_text} | ${step.dv_text} | ${step.v_text}"
+            }
+        }
+        "no parts step"
+    } catch { _ => "error" }
+}
+
+priv fn value_at(expr: quotient_engine.ast.Expr, variable: str, x: f64) -> f64 {
+    let vars = Map.new<str, f64>()
+    vars.insert(variable.clone(), x)
+    try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => std.f64.NAN }
+}
+
+priv fn parse_one(source: str) -> Option<quotient_engine.ast.Expr> {
+    if quotient_engine.parser.parse(source) is .Ok(document) {
+        if document.statements.len() == 1u64 { return .Some(document.statements[0u64].expression.clone()) }
+    }
+    .None
+}
+
+priv fn close(a: f64, b: f64, tolerance: f64) -> bool {
+    if !(a == a) || !(b == b) { return false }
+    (a - b).abs() <= tolerance * (1.0 + b.abs())
+}
+
+/// The symbolic derivative of the antiderivative must match the integrand at each point.
+priv fn check_symbolic(source: str, variable: str, points: Vec<f64>) -> bool fails { quotient_engine.integrate.IntegrateError } {
+    let r = run(source, variable)?
+    let d = try { quotient_engine.diff.differentiate(r.antiderivative, variable)? } catch { _ => return false }
+    let .Some(integrand) = parse_one(source) else { return false }
+    for x in points {
+        if !close(value_at(d.expression, variable, x), value_at(integrand, variable, x), 0.000000001) { return false }
+    }
+    true
+}
+
+/// The central finite difference of the antiderivative must match the integrand at each point.
+priv fn check_numeric(source: str, variable: str, points: Vec<f64>) -> bool fails { quotient_engine.integrate.IntegrateError } {
+    let r = run(source, variable)?
+    let .Some(integrand) = parse_one(source) else { return false }
+    let h = 0.00001
+    for x in points {
+        let slope = (value_at(r.antiderivative, variable, x + h) - value_at(r.antiderivative, variable, x - h)) / (2.0 * h)
+        if !close(slope, value_at(integrand, variable, x), 0.00001) { return false }
+    }
+    true
+}
+
+priv fn verified(source: str, points: Vec<f64>) -> bool {
+    let symbolic = try { check_symbolic(source, "x", points)? } catch { _ => false }
+    let numeric = try { check_numeric(source, "x", points)? } catch { _ => false }
+    symbolic && numeric
+}
+
+priv fn verified_in(source: str, variable: str, points: Vec<f64>) -> bool {
+    let symbolic = try { check_symbolic(source, variable, points)? } catch { _ => false }
+    let numeric = try { check_numeric(source, variable, points)? } catch { _ => false }
+    symbolic && numeric
+}
+
+test "x times e to the x integrates to x minus one times e to the x" {
+    assert result("x * e^x") == "(-1 + x) * e^x + C"
+    let r = run("x * e^x", "x")?
+    assert has_rule(r, "integration_by_parts")
+    assert r.steps[r.steps.len() - 1u64].rule == "add_constant"
+}
+
+test "x times cosine integrates to x sine plus cosine" {
+    assert result("x * cos(x)") == "x * sin(x) + cos(x) + C"
+}
+
+test "x times sine integrates to negative x cosine plus sine" {
+    assert result("x * sin(x)") == "-(x * cos(x)) + sin(x) + C"
+}
+
+test "x times the logarithm integrates with the logarithm as u" {
+    assert result("x * ln(x)") == "(1/2) * x^2 * ln(x) + -((1/4) * x^2) + C"
+    assert choice("x * ln(x)") == "ln(x) | 1 / x dx | x dx | (1/2) * x^2"
+}
+
+test "the logarithm alone integrates by parts with dv equal to dx" {
+    assert result("ln(x)") == "x * ln(x) + -x + C"
+    assert choice("ln(x)") == "ln(x) | 1 / x dx | 1 dx | x"
+}
+
+test "arctangent alone integrates by parts to x arctangent minus half ln of one plus x squared" {
+    assert result("atan(x)") == "x * atan(x) + -((1/2) * ln(1 + x^2)) + C"
+    assert choice("atan(x)") == "atan(x) | 1 / (1 + x^2) dx | 1 dx | x"
+}
+
+test "arcsine alone integrates by parts to x arcsine plus the square root of one minus x squared" {
+    assert result("asin(x)") == "x * asin(x) + sqrt(1 + -x^2) + C"
+    assert choice("asin(x)") == "asin(x) | 1 / sqrt(1 + -x^2) dx | 1 dx | x"
+}
+
+test "x squared times e to the x uses the tabular method" {
+    assert result("x^2 * e^x") == "(2 + x^2 + -2 * x) * e^x + C"
+    let r = run("x^2 * e^x", "x")?
+    assert r.steps[0u64].title == "Choose u and dv by LIATE and tabulate"
+}
+
+test "x squared times sine uses the tabular method" {
+    assert result("x^2 * sin(x)") == "-(x^2 * cos(x)) + 2 * x * sin(x) + 2 * cos(x) + C"
+}
+
+test "x squared times cosine uses the tabular method" {
+    assert result("x^2 * cos(x)") == "x^2 * sin(x) + 2 * x * cos(x) + -(2 * sin(x)) + C"
+}
+
+test "x cubed times e to the x uses the tabular method" {
+    assert result("x^3 * e^x") == "(-6 + x^3 + -3 * x^2 + 6 * x) * e^x + C"
+}
+
+test "e to the x times cosine is cyclic and solves for the integral" {
+    assert result("e^x * cos(x)") == "e^x * (cos(x) + sin(x)) / 2 + C"
+    let r = run("e^x * cos(x)", "x")?
+    assert count_rule(r, "integration_by_parts") == 2u64
+    assert has_rule(r, "cyclic_solve")
+}
+
+test "e to the x times sine is cyclic and solves for the integral" {
+    assert result("e^x * sin(x)") == "e^x * (sin(x) + -cos(x)) / 2 + C"
+    let r = run("e^x * sin(x)", "x")?
+    assert count_rule(r, "integration_by_parts") == 2u64
+    assert has_rule(r, "cyclic_solve")
+}
+
+test "scaled cyclic pairs use the coefficients inside the exponential and the trigonometric factor" {
+    assert result("e^(2x) * cos(3x)") == "e^(2 * x) * (2 * cos(3 * x) + 3 * sin(3 * x)) / 13 + C"
+    assert result("e^(2x) * sin(3x)") == "e^(2 * x) * (2 * sin(3 * x) + -3 * cos(3 * x)) / 13 + C"
+    assert result("e^(-x) * cos(2x)") != "error"
+    assert verified("e^(-x) * cos(2x)", [-1.5, 0.4, 1.1])
+    assert verified("e^(3x) * sin(-2x)", [-1.2, 0.4, 1.1])
+}
+
+test "LIATE picks the polynomial as u for products with exponentials and trigonometric factors" {
+    assert choice("x * e^x") == "x | 1 dx | e^x dx | e^x"
+    assert choice("x * cos(x)") == "x | 1 dx | cos(x) dx | sin(x)"
+    assert choice("x * sin(x)") == "x | 1 dx | sin(x) dx | -cos(x)"
+    assert choice("x^2 * sin(x)") == "x^2 | 2 * x dx | sin(x) dx | -cos(x)"
+    assert choice("x^3 * e^x") == "x^3 | 3 * x^2 dx | e^x dx | e^x"
+}
+
+test "LIATE picks the trigonometric factor as u for cyclic pairs" {
+    assert choice("e^x * cos(x)") == "cos(x) | -sin(x) dx | e^x dx | e^x"
+    assert choice("e^x * sin(x)") == "sin(x) | cos(x) dx | e^x dx | e^x"
+    assert choice("e^(2x) * cos(3x)") == "cos(3 * x) | -sin(3 * x) * 3 dx | e^(2 * x) dx | (1/2) * e^(2 * x)"
+    let r = run("e^x * cos(x)", "x")?
+    let second = r.steps[1u64]
+    assert second.rule == "integration_by_parts"
+    assert second.u_text == "sin(x)"
+    assert second.v_text == "e^x"
+    assert second.dv_text == "e^x dx"
+}
+
+test "constant factors stay in front of the integration by parts result" {
+    assert result("3x * e^x") == "3 * (-1 + x) * e^x + C"
+    assert result("2 * ln(x)") == "2 * (x * ln(x) + -x) + C"
+    assert result("x * e^x / 2") == "(1/2) * (-1 + x) * e^x + C"
+    assert result("-x * sin(x)") == "-(-(x * cos(x)) + sin(x)) + C"
+    assert result("-2 * e^x * sin(x)") == "-2 * (e^x * (sin(x) + -cos(x)) / 2) + C"
+    for c in ["3x * e^x", "2 * ln(x)", "-2 * e^x * sin(x)"] {
+        let r = run(c, "x")?
+        assert has_rule(r, "constant_multiple")
+        assert has_rule(r, "integration_by_parts")
+        assert !has_rule(r, "expand_then_integrate")
+    }
+}
+
+test "polynomial factors that are sums are integrated by parts before expansion" {
+    assert result("(x + 1) * e^x") == "x * e^x + C"
+    assert result("(x^2 + 1) * e^x") == "(3 + x^2 + -2 * x) * e^x + C"
+    let r = run("(x + 1) * e^x", "x")?
+    assert has_rule(r, "integration_by_parts")
+}
+
+test "scaled linear arguments inside the exponential and trigonometric factors" {
+    assert result("x * e^(2x)") == "(-1/4 + (1/2) * x) * e^(2 * x) + C"
+    assert result("x * sin(2x)") == "(-1/2) * x * cos(2 * x) + (1/4) * sin(2 * x) + C"
+    assert result("x^2 * e^(2x)") != "error"
+    assert verified("x^2 * e^(2x)", [-1.0, 0.5, 1.5])
+    assert verified("x^2 * cos(3x)", [-1.0, 0.5, 1.5])
+}
+
+test "powers of the variable times the logarithm integrate by parts" {
+    assert result("x^2 * ln(x)") == "(1/3) * x^3 * ln(x) + -((1/9) * x^3) + C"
+    assert result("ln(2x)") == "x * ln(2 * x) + -x + C"
+    assert verified("x^2 * ln(x)", [0.3, 1.2, 3.0])
+}
+
+test "sums that contain an integration by parts term integrate term by term" {
+    assert result("ln(x) + x") == "x * ln(x) + -x + (1/2) * x^2 + C"
+    assert result("e^x * cos(x) + x") == "e^x * (cos(x) + sin(x)) / 2 + (1/2) * x^2 + C"
+    let r = run("ln(x) + x", "x")?
+    assert has_rule(r, "split_sum")
+    assert has_rule(r, "integration_by_parts")
+}
+
+test "integration by parts works with respect to another variable" {
+    assert result_in("t * e^t", "t") == "(-1 + t) * e^t + C"
+    assert result_in("ln(t)", "t") == "t * ln(t) + -t + C"
+    assert verified_in("t * e^t", "t", [0.3, 1.3])
+    assert verified_in("t^2 * sin(t)", "t", [-1.0, 0.6, 2.0])
+}
+
+test "single step products differentiate back to the integrand" {
+    assert verified("x * e^x", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("x * cos(x)", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("x * sin(x)", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("x * ln(x)", [0.2, 0.9, 1.7, 3.1])
+}
+
+test "standalone logarithms and inverse trigonometric functions differentiate back to the integrand" {
+    assert verified("ln(x)", [0.2, 0.9, 1.7, 3.1])
+    assert verified("atan(x)", [-2.0, -0.4, 0.8, 2.5])
+    assert verified("asin(x)", [-0.8, -0.3, 0.2, 0.6])
+}
+
+test "tabular cases differentiate back to the integrand" {
+    assert verified("x^2 * e^x", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("x^2 * sin(x)", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("x^2 * cos(x)", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("x^3 * e^x", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("x^4 * cos(x)", [-1.5, 0.2, 1.1, 2.3])
+}
+
+test "cyclic cases differentiate back to the integrand" {
+    assert verified("e^x * cos(x)", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("e^x * sin(x)", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("e^(2x) * cos(3x)", [-1.5, 0.2, 1.1, 2.3])
+    assert verified("e^(2x) * sin(3x)", [-1.5, 0.2, 1.1, 2.3])
+}
+
+test "scaled and summed cases differentiate back to the integrand" {
+    assert verified("3x * e^x", [-1.5, 0.2, 1.1])
+    assert verified("-2 * e^x * sin(x)", [-1.5, 0.2, 1.1])
+    assert verified("(x^2 + 1) * e^x", [-1.5, 0.2, 1.1])
+    assert verified("ln(x) + x", [0.2, 0.9, 3.1])
+    assert verified("e^x * cos(x) + x", [-1.5, 0.2, 1.1])
+}
+
+test "every integration by parts step is plain English and ends with the constant" {
+    let sources: Vec<str> = ["x * e^x", "ln(x)", "atan(x)", "asin(x)", "x^2 * sin(x)", "x^3 * e^x", "e^x * cos(x)", "e^(2x) * sin(3x)", "3x * e^x", "x * ln(x)"]
+    for s in sources {
+        let r = run(s, "x")?
+        assert plain_steps(r)
+        assert has_rule(r, "integration_by_parts")
+        assert r.steps[r.steps.len() - 1u64].rule == "add_constant"
+        assert r.steps[r.steps.len() - 1u64].after_text == r.result_text
+        assert r.result_text.ends_with(" + C")
+        for step in r.steps {
+            if step.rule == "integration_by_parts" {
+                assert step.u_text.len() > 0u64
+                assert step.du_text.ends_with(" dx")
+                assert step.dv_text.ends_with(" dx")
+                assert step.v_text.len() > 0u64
+            } else {
+                assert step.u_text.len() == 0u64
+            }
+        }
+    }
+}
+
+test "products outside the supported parts cases stay unsupported" {
+    assert error_kind("x * atan(x)") == "unsupported x * atan(x)"
+    assert error_kind("ln(x) * e^x") == "unsupported ln(x) * e^x"
+    assert error_kind("sin(x) * cos(x)") == "unsupported sin(x) * cos(x)"
+    assert error_kind("e^(x^2)") == "unsupported e^x^2"
+    assert error_kind("tan(x)") == "unsupported tan(x)"
+}

@@ -1,0 +1,614 @@
+namespace quotient_engine.quadratic_solver
+
+/// Structured failures from the quadratic equation solver.
+pub enum QuadraticError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    NotEquation,
+    AmbiguousVariable,
+    NotQuadratic,
+    Limit,
+    Internal,
+}
+
+/// How the solutions were found.
+@derive(Copy, Eq)
+pub enum Method { Factoring, QuadraticFormula, Linear, Identity, Contradiction }
+
+/// What kind of solution set the equation has.
+@derive(Copy, Eq)
+pub enum Outcome { TwoReal, Repeated, TwoComplex, Unique, AllValues, NoSolution }
+
+pub fn method_key(method: Method) -> str {
+    match method {
+        .Factoring => "factoring",
+        .QuadraticFormula => "quadratic_formula",
+        .Linear => "linear",
+        .Identity => "identity",
+        .Contradiction => "contradiction",
+    }
+}
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .TwoReal => "two_real",
+        .Repeated => "repeated",
+        .TwoComplex => "two_complex",
+        .Unique => "unique",
+        .AllValues => "all_values",
+        .NoSolution => "no_solution",
+    }
+}
+
+/// One exact solution with its decimal real and imaginary parts.
+pub struct Root {
+    pub exact: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    pub real: f64,
+    pub imag: f64,
+}
+
+pub struct QuadraticSolution {
+    pub variable: str,
+    pub outcome: Outcome,
+    pub method: Method,
+    /// Coefficients of the standard form a*v^2 + b*v + c = 0.
+    pub a: quotient_engine.rational.Rational,
+    pub b: quotient_engine.rational.Rational,
+    pub c: quotient_engine.rational.Rational,
+    pub discriminant: quotient_engine.rational.Rational,
+    /// The original equation as written.
+    pub original_text: str,
+    /// The standard form, for example "x^2 - 5 * x + 6 = 0".
+    pub standard_text: str,
+    /// The factored form when the roots are rational, otherwise empty.
+    pub factored_text: str,
+    pub roots: Vec<Root>,
+    /// "x = 2, x = 3", "Every value of x", or "No solution".
+    pub solution_text: str,
+    /// Plain-English steps in solving order.
+    pub steps: Vec<str>,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { QuadraticError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { QuadraticError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Internal }
+}
+
+/// The equation split into its two sides, plus the chosen unknown.
+priv struct Equation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    original: quotient_engine.ast.Expr,
+    variable: str,
+}
+
+priv fn names_of(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Vec<str> fails { QuadraticError } {
+    let names = try { quotient_engine.ast.free_vars(left)? } catch { _ => fail .Internal }
+    let more = try { quotient_engine.ast.free_vars(right)? } catch { _ => fail .Internal }
+    let out: Vec<str> = []
+    for name in names { if !out.contains(name) { out.push(name.clone()) } }
+    for name in more { if !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+
+/// Read one equation, or a bare expression taken as equal to zero.
+priv fn read_equation(source: str) -> Equation fails { QuadraticError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let expression = clone(entry.expression)?
+    let original = clone(expression)?
+    let sides: (quotient_engine.ast.Expr, quotient_engine.ast.Expr) = match expression {
+        .Rel(op, left_box, right_box) => {
+            if !(op is .Eq) { fail .NotEquation }
+            (child(left_box)?, child(right_box)?)
+        },
+        other => (other, integer(0)),
+    }
+    let (left, right) = sides
+    let names = names_of(clone(left)?, clone(right)?)?
+    if names.len() > 1u64 { fail .AmbiguousVariable }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    Equation { left: move left, right: move right, original: move original, variable: variable }
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .UnsupportedExpression => fail .NotQuadratic,
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn polynomial(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.polynomial.Poly fails { QuadraticError } {
+    try {
+        quotient_engine.polynomial.poly_from_ast(value, variable)?
+    } catch {
+        error => match error {
+            .NotPolynomial | .UndefinedPower | .DivisionByZero => fail .NotQuadratic,
+            .InvalidVariable => fail .AmbiguousVariable,
+            _ => fail .Limit,
+        },
+    }
+}
+
+/// Standard form coefficients of left - right.
+priv fn standard_form(equation: Equation) -> quotient_engine.polynomial.Poly fails { QuadraticError } {
+    let left = polynomial(expanded(equation.left)?, equation.variable)?
+    let right = polynomial(expanded(equation.right)?, equation.variable)?
+    let difference = try { quotient_engine.polynomial.poly_sub(left, right)? } catch { _ => fail .Limit }
+    if (difference.degree() ?? 0u64) > 2u64 { fail .NotQuadratic }
+    difference
+}
+
+
+priv fn rat(value: std.bigint.BigInt) -> quotient_engine.rational.Rational fails { QuadraticError } {
+    try { quotient_engine.rational.Rational.new(value, std.bigint.BigInt.one())? } catch { _ => fail .Limit }
+}
+
+priv fn divide(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    a.div(b) ?? std.bigint.BigInt.zero()
+}
+
+/// Integer coefficients a, b, c with the same roots as the rational ones.
+priv struct Integers {
+    a: std.bigint.BigInt,
+    b: std.bigint.BigInt,
+    c: std.bigint.BigInt,
+}
+
+priv fn clear_denominators(p: quotient_engine.polynomial.Poly) -> Integers {
+    let a = p.coefficient(2u64)
+    let b = p.coefficient(1u64)
+    let c = p.coefficient(0u64)
+    let common = quotient_engine.rational.bigint_lcm(
+        quotient_engine.rational.bigint_lcm(a.denominator(), b.denominator()), c.denominator())
+    let scale = if common.is_zero() { std.bigint.BigInt.one() } else { common }
+    Integers {
+        a: a.numerator().mul(divide(scale.clone(), a.denominator())),
+        b: b.numerator().mul(divide(scale.clone(), b.denominator())),
+        c: c.numerator().mul(divide(scale, c.denominator())),
+    }
+}
+
+/// Nonnegative square root when the value is a perfect square.
+priv fn integer_square_root(value: std.bigint.BigInt) -> Option<std.bigint.BigInt> fails { QuadraticError } {
+    if value.is_neg() { return .None }
+    let bits = value.bit_len()
+    if bits > 16384u64 { fail .Limit }
+    let one = std.bigint.BigInt.one()
+    let low = std.bigint.BigInt.zero()
+    let high = one.shl((bits + 1u64) / 2u64)
+    while low.add(one) != high {
+        let mid = low.add(high).shr(1u64)
+        match mid.mul(mid).cmp(value) {
+            .Equal => return .Some(move mid),
+            .Less => low = move mid,
+            .Greater => high = move mid,
+        }
+    }
+    if low.mul(low) == value { .Some(move low) } else { .None }
+}
+
+/// Split a positive integer into outside^2 * inside with inside square free.
+priv fn square_free(value: std.bigint.BigInt) -> (std.bigint.BigInt, std.bigint.BigInt) fails { QuadraticError } {
+    if value.bit_len() > 4096u64 { fail .Limit }
+    let outside = std.bigint.BigInt.one()
+    let inside = value.clone()
+    let d = std.bigint.BigInt.one().add(std.bigint.BigInt.one())
+    while d.mul(d).cmp(inside) is .Less || d.mul(d) == inside {
+        let square = d.mul(d)
+        while (inside.rem(square) ?? std.bigint.BigInt.one()).is_zero() {
+            inside = divide(inside, square.clone())
+            outside = outside.mul(d)
+        }
+        d = d.add(std.bigint.BigInt.one())
+    }
+    (outside.clone(), inside.clone())
+}
+
+
+priv fn sqrt_of(value: std.bigint.BigInt) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    .Call("sqrt", [.Num(rat(value)?)])
+}
+
+/// Build `coefficient * sqrt(radicand)`, dropping factors equal to one.
+priv fn radical_term(coefficient: std.bigint.BigInt, radicand: std.bigint.BigInt) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    if radicand == std.bigint.BigInt.one() { return .Num(rat(coefficient)?) }
+    let root = sqrt_of(radicand)?
+    if coefficient == std.bigint.BigInt.one() { return root }
+    .Mul([.Num(rat(coefficient)?), root])
+}
+
+/// One simplified root `(-b + sign * outside * sqrt(inside)) / denominator`.
+priv struct Parts {
+    real: std.bigint.BigInt,
+    factor: std.bigint.BigInt,
+    inside: std.bigint.BigInt,
+    denominator: std.bigint.BigInt,
+}
+
+priv fn reduce_parts(parts: Parts) -> Parts {
+    let common = quotient_engine.rational.bigint_gcd(
+        quotient_engine.rational.bigint_gcd(parts.real, parts.factor), parts.denominator)
+    if common.is_zero() || common == std.bigint.BigInt.one() {
+        return Parts {
+            real: parts.real.clone(), factor: parts.factor.clone(),
+            inside: parts.inside.clone(), denominator: parts.denominator.clone(),
+        }
+    }
+    Parts {
+        real: divide(parts.real, common.clone()),
+        factor: divide(parts.factor, common.clone()),
+        inside: parts.inside.clone(),
+        denominator: divide(parts.denominator, common),
+    }
+}
+
+/// Exact real root expression from reduced parts and a sign of +1 or -1.
+priv fn real_root_expr(parts: Parts, positive: bool) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    let radical = radical_term(parts.factor.clone(), parts.inside.clone())?
+    let signed: quotient_engine.ast.Expr = if positive { radical } else { .Neg(boxed(radical)) }
+    let numerator: quotient_engine.ast.Expr = if parts.real.is_zero() {
+        signed
+    } else {
+        .Add([.Num(rat(parts.real.clone())?), signed])
+    }
+    if parts.denominator == std.bigint.BigInt.one() { return numerator }
+    .Div(boxed(numerator), boxed(.Num(rat(parts.denominator.clone())?)))
+}
+
+/// Exact complex root expression `real + imag * i` from reduced parts.
+priv fn complex_root_expr(parts: Parts, positive: bool) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    let magnitude = radical_term(parts.factor.clone(), parts.inside.clone())?
+    let imag_unit: quotient_engine.ast.Expr = if parts.factor == std.bigint.BigInt.one() && parts.inside == std.bigint.BigInt.one() {
+        .Const(.I)
+    } else {
+        .Mul([magnitude, .Const(.I)])
+    }
+    let with_den: quotient_engine.ast.Expr = if parts.denominator == std.bigint.BigInt.one() {
+        imag_unit
+    } else {
+        .Div(boxed(imag_unit), boxed(.Num(rat(parts.denominator.clone())?)))
+    }
+    let signed: quotient_engine.ast.Expr = if positive { with_den } else { .Neg(boxed(with_den)) }
+    if parts.real.is_zero() { return signed }
+    let real: quotient_engine.ast.Expr = if parts.denominator == std.bigint.BigInt.one() {
+        .Num(rat(parts.real.clone())?)
+    } else {
+        .Div(boxed(.Num(rat(parts.real.clone())?)), boxed(.Num(rat(parts.denominator.clone())?)))
+    }
+    .Add([real, signed])
+}
+
+priv fn rational_of(num: std.bigint.BigInt, den: std.bigint.BigInt) -> quotient_engine.rational.Rational fails { QuadraticError } {
+    try { quotient_engine.rational.Rational.new(num, den)? } catch { _ => fail .Limit }
+}
+
+/// Primitive linear factor d*v - n for the rational root n/d.
+priv fn linear_factor(root: quotient_engine.rational.Rational, variable: str) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    let leading = rat(root.denominator())?
+    let constant = rat(root.numerator().neg())?
+    let term: quotient_engine.ast.Expr = if leading == quotient_engine.rational.Rational.one() {
+        .Var(variable.clone())
+    } else {
+        .Mul([.Num(leading), .Var(variable.clone())])
+    }
+    if constant.is_zero() { return term }
+    .Add([term, .Num(constant)])
+}
+
+/// Factored form of a*v^2 + b*v + c with rational roots, keeping the leading coefficient.
+priv fn factored_form(a: quotient_engine.rational.Rational, first: quotient_engine.rational.Rational, second: quotient_engine.rational.Rational, variable: str) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    let left = linear_factor(first.clone(), variable)?
+    let right = linear_factor(second.clone(), variable)?
+    let product: quotient_engine.ast.Expr = if first == second {
+        .Pow(boxed(left), boxed(integer(2)))
+    } else {
+        .Mul([left, right])
+    }
+    let scale = rational_of(first.denominator().mul(second.denominator()), std.bigint.BigInt.one())?
+    let leading = try { a.div(scale)? } catch { _ => fail .Limit }
+    if leading == quotient_engine.rational.Rational.one() { return product }
+    if leading == quotient_engine.rational.Rational.from_i64(-1) { return .Neg(boxed(product)) }
+    .Mul([.Num(leading), product])
+}
+
+/// Decimal value of an exact root expression.
+priv fn decimal(value: quotient_engine.ast.Expr) -> f64 fails { QuadraticError } {
+    try {
+        quotient_engine.numeric.evaluate(value, Map.new<str, f64>(), .Rad)?
+    } catch { _ => fail .Internal }
+}
+
+priv fn root_of(move exact: quotient_engine.ast.Expr, real: f64, imag: f64) -> Root fails { QuadraticError } {
+    Root { text: text(clone(exact)?)?, latex: latex(clone(exact)?)?, exact: move exact, real: real, imag: imag }
+}
+
+priv fn standard_equation_text(p: quotient_engine.polynomial.Poly, variable: str) -> str fails { QuadraticError } {
+    let body = try { quotient_engine.polynomial.poly_to_ast(p, variable)? } catch { _ => fail .Limit }
+    let shown = text(body)?
+    "${shown} = 0"
+}
+
+/// Show a subtracted term with a minus sign instead of a plus and a negative.
+priv fn pretty(value: str) -> str {
+    quotient_engine.ast.clean_plus_minus(value)
+}
+
+priv fn join_solutions(variable: str, roots: Vec<Root>) -> str {
+    let out = ""
+    let i = 0u64
+    while i < roots.len() {
+        if i > 0u64 { out = "${out}, " }
+        let value = pretty(roots[i].text.clone())
+        out = "${out}${variable} = ${value}"
+        i += 1u64
+    }
+    out
+}
+
+priv fn coefficient_sentence(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational, c: quotient_engine.rational.Rational) -> str {
+    "Read the coefficients: a = ${a.to_str()}, b = ${b.to_str()}, c = ${c.to_str()}."
+}
+
+priv struct SolveBody {
+    outcome: Outcome,
+    method: Method,
+    factored_text: str,
+    roots: Vec<Root>,
+}
+
+priv fn solve_degenerate(variable: str, b: quotient_engine.rational.Rational, c: quotient_engine.rational.Rational, mut steps: Vec<str>) -> SolveBody fails { QuadraticError } {
+    let roots: Vec<Root> = []
+    if b.is_zero() {
+        if c.is_zero() {
+            steps.push("Every coefficient is zero, so the equation 0 = 0 is true for every value of ${variable}.")
+            return SolveBody { outcome: .AllValues, method: .Identity, factored_text: "", roots: move roots }
+        }
+        steps.push("The variable terms cancel and leave ${c.to_str()} = 0, which is never true, so there is no solution.")
+        return SolveBody { outcome: .NoSolution, method: .Contradiction, factored_text: "", roots: move roots }
+    }
+    steps.push("The coefficient of ${variable}^2 is zero, so this is the linear equation ${b.to_str()} * ${variable} + ${c.to_str()} = 0.")
+    let value = try { c.neg().div(b)? } catch { _ => fail .Limit }
+    steps.push("Move the constant term to the right side and divide both sides by ${b.to_str()} to get ${variable} = ${value.to_str()}.")
+    roots.push(root_of(.Num(value.clone()), value.to_f64(), 0.0)?)
+    SolveBody { outcome: .Unique, method: .Linear, factored_text: "", roots: move roots }
+}
+
+priv fn solve_factored(
+    variable: str,
+    a: quotient_engine.rational.Rational,
+    ints: Integers,
+    square_root: std.bigint.BigInt,
+    mut steps: Vec<str>,
+) -> SolveBody fails { QuadraticError } {
+    let roots: Vec<Root> = []
+    let denominator = std.bigint.BigInt.from_i64(2).mul(ints.a)
+    let lower = rational_of(ints.b.neg().sub(square_root.clone()), denominator.clone())?
+    let upper = rational_of(ints.b.neg().add(square_root), denominator)?
+    let (first, second) = if lower.cmp(upper) is .Greater { (upper, lower) } else { (lower, upper) }
+    let factored = factored_form(a, first.clone(), second.clone(), variable)?
+    let shown = text(factored)?
+    let factored_text = "${pretty(shown)} = 0"
+    if first == second {
+        steps.push("The discriminant is zero, so the quadratic is a perfect square with one repeated root.")
+        steps.push("Write the equation in factored form: ${factored_text}.")
+        let factor = pretty(text(linear_factor(first.clone(), variable)?)?)
+        steps.push("A square is zero only when its base is zero, so ${factor} = 0.")
+        steps.push("Solving that equation gives ${variable} = ${first.to_str()}.")
+        roots.push(root_of(.Num(first.clone()), first.to_f64(), 0.0)?)
+        return SolveBody { outcome: .Repeated, method: .Factoring, factored_text: factored_text, roots: move roots }
+    }
+    steps.push("The discriminant is a positive perfect square, so both roots are rational and the quadratic factors over the rationals.")
+    steps.push("Write the equation in factored form: ${factored_text}.")
+    let f1 = pretty(text(linear_factor(first.clone(), variable)?)?)
+    let f2 = pretty(text(linear_factor(second.clone(), variable)?)?)
+    steps.push("A product is zero only when one of its factors is zero, so ${f1} = 0 or ${f2} = 0.")
+    steps.push("Solving each equation gives ${variable} = ${first.to_str()} and ${variable} = ${second.to_str()}.")
+    roots.push(root_of(.Num(first.clone()), first.to_f64(), 0.0)?)
+    roots.push(root_of(.Num(second.clone()), second.to_f64(), 0.0)?)
+    SolveBody { outcome: .TwoReal, method: .Factoring, factored_text: factored_text, roots: move roots }
+}
+
+priv fn solve_formula(
+    variable: str,
+    ints: Integers,
+    disc: std.bigint.BigInt,
+    discriminant: quotient_engine.rational.Rational,
+    disc_text: str,
+    whole_coefficients: bool,
+    mut steps: Vec<str>,
+) -> SolveBody fails { QuadraticError } {
+    let roots: Vec<Root> = []
+    let magnitude = if disc.is_neg() { disc.neg() } else { disc.clone() }
+    let (outside, inside) = square_free(magnitude)?
+    let denominator = std.bigint.BigInt.from_i64(2).mul(ints.a)
+    let flip = denominator.is_neg()
+    let positive_denominator = denominator.abs()
+    let parts = reduce_parts(Parts {
+        real: if flip { ints.b.clone() } else { ints.b.neg() },
+        factor: outside.clone(),
+        inside: inside.clone(),
+        denominator: positive_denominator,
+    })
+    let den_value = rational_of(parts.denominator.clone(), std.bigint.BigInt.one())?.to_f64()
+    let center = rational_of(parts.real.clone(), parts.denominator.clone())?.to_f64()
+    let spread = rat(parts.factor.clone())?.to_f64() * rat(parts.inside.clone())?.to_f64().sqrt() / den_value
+    let radical = text(radical_term(outside.clone(), inside)?)?
+    let shown_magnitude = if discriminant.is_negative() { discriminant.abs() } else { discriminant }
+    let shown_root = text(.Call("sqrt", [.Num(shown_magnitude)]))?
+    steps.push("Apply the quadratic formula: ${variable} = (-b +/- sqrt(b^2 - 4 * a * c)) / (2 * a).")
+    if !disc.is_neg() {
+        steps.push("The discriminant is positive but not a perfect square, so the two roots are irrational.")
+        if outside != std.bigint.BigInt.one() && whole_coefficients {
+            steps.push("Simplify the square root: ${shown_root} = ${radical}.")
+        }
+        let plus = real_root_expr(Parts { real: parts.real.clone(), factor: parts.factor.clone(), inside: parts.inside.clone(), denominator: parts.denominator.clone() }, true)?
+        let minus = real_root_expr(parts, false)?
+        let plus_text = text(clone(plus)?)?
+        let minus_text = text(clone(minus)?)?
+        steps.push("Write both roots and reduce any common factor: ${variable} = ${pretty(plus_text)} and ${variable} = ${pretty(minus_text)}.")
+        roots.push(root_of(plus, center + spread, 0.0)?)
+        roots.push(root_of(minus, center - spread, 0.0)?)
+        return SolveBody { outcome: .TwoReal, method: .QuadraticFormula, factored_text: "", roots: move roots }
+    }
+    steps.push("The discriminant is negative, so there are no real roots and the two roots are complex conjugates.")
+    steps.push("Write the square root of the negative discriminant using i: sqrt(${disc_text}) = ${shown_root} * i.")
+    if outside != std.bigint.BigInt.one() && whole_coefficients {
+        steps.push("Simplify the square root: ${shown_root} = ${radical}.")
+    }
+    let plus = complex_root_expr(Parts { real: parts.real.clone(), factor: parts.factor.clone(), inside: parts.inside.clone(), denominator: parts.denominator.clone() }, true)?
+    let minus = complex_root_expr(parts, false)?
+    let plus_text = text(clone(plus)?)?
+    let minus_text = text(clone(minus)?)?
+    steps.push("Write both roots and reduce any common factor: ${variable} = ${pretty(plus_text)} and ${variable} = ${pretty(minus_text)}.")
+    roots.push(root_of(plus, center, spread)?)
+    roots.push(root_of(minus, center, -spread)?)
+    SolveBody { outcome: .TwoComplex, method: .QuadraticFormula, factored_text: "", roots: move roots }
+}
+
+/// Solve one quadratic equation given as text.
+pub fn solve(source: str) -> QuadraticSolution fails { QuadraticError } {
+    let equation = read_equation(source)?
+    let variable = equation.variable.clone()
+    let original_text = pretty(text(clone(equation.original)?)?)
+    let form = standard_form(equation)?
+    let a = form.coefficient(2u64)
+    let b = form.coefficient(1u64)
+    let c = form.coefficient(0u64)
+    let discriminant = try { b.mul(b)?.sub(quotient_engine.rational.Rational.from_i64(4).mul(a)?.mul(c)?)? } catch { _ => fail .Limit }
+    let standard_text = pretty(standard_equation_text(form, variable)?)
+    let steps: Vec<str> = []
+
+    if original_text != standard_text {
+        steps.push("Rewrite the equation in standard form by expanding and moving every term to the left side: ${standard_text}.")
+    } else {
+        steps.push("The equation is already in standard form: ${standard_text}.")
+    }
+
+    let body = if a.is_zero() {
+        solve_degenerate(variable, b, c, mut steps)?
+    } else {
+        let ints = clear_denominators(form)
+        let disc = ints.b.mul(ints.b).sub(std.bigint.BigInt.from_i64(4).mul(ints.a).mul(ints.c))
+        steps.push(coefficient_sentence(a, b, c))
+        let disc_text = discriminant.to_str()
+        let one = std.bigint.BigInt.one()
+        let whole_coefficients = a.denominator() == one && b.denominator() == one && c.denominator() == one
+        steps.push("Compute the discriminant b^2 - 4 * a * c = ${disc_text}.")
+        if integer_square_root(disc.clone())? is .Some(square_root) {
+            solve_factored(variable, a, ints, square_root, mut steps)?
+        } else {
+            solve_formula(variable, ints, disc, discriminant.clone(), disc_text, whole_coefficients, mut steps)?
+        }
+    }
+
+    let solution_text = if body.outcome is .AllValues {
+        "Every value of ${variable}"
+    } else if body.outcome is .NoSolution {
+        "No solution"
+    } else {
+        join_solutions(variable, body.roots)
+    }
+    QuadraticSolution {
+        variable: variable,
+        outcome: body.outcome,
+        method: body.method,
+        a: a,
+        b: b,
+        c: c,
+        discriminant: discriminant,
+        original_text: original_text,
+        standard_text: standard_text,
+        factored_text: body.factored_text,
+        roots: move body.roots,
+        solution_text: solution_text,
+        steps: move steps,
+    }
+}
+
+priv fn write_number(mut out: std.bytes.Bytes, value: f64) {
+    if value.is_finite() { out.push_str("${value}") } else { out.push_str("null") }
+}
+
+/// Render a solved equation as the `solve_quadratic` result object.
+pub fn solution_json(result: QuadraticSolution) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"variable\":")
+    quotient_engine.json.write_string(mut out, result.variable)
+    out.push_str(",\"outcome\":")
+    quotient_engine.json.write_string(mut out, outcome_key(result.outcome))
+    out.push_str(",\"method\":")
+    quotient_engine.json.write_string(mut out, method_key(result.method))
+    out.push_str(",\"coefficients\":{\"a\":")
+    quotient_engine.json.write_string(mut out, result.a.to_str())
+    out.push_str(",\"b\":")
+    quotient_engine.json.write_string(mut out, result.b.to_str())
+    out.push_str(",\"c\":")
+    quotient_engine.json.write_string(mut out, result.c.to_str())
+    out.push_str("},\"discriminant\":")
+    quotient_engine.json.write_string(mut out, result.discriminant.to_str())
+    out.push_str(",\"original\":")
+    quotient_engine.json.write_string(mut out, result.original_text)
+    out.push_str(",\"standard\":")
+    quotient_engine.json.write_string(mut out, result.standard_text)
+    out.push_str(",\"factored\":")
+    quotient_engine.json.write_string(mut out, result.factored_text)
+    out.push_str(",\"solution\":")
+    quotient_engine.json.write_string(mut out, result.solution_text)
+    out.push_str(",\"roots\":[")
+    let i = 0u64
+    while i < result.roots.len() {
+        if i > 0u64 { out.push_byte(44) }
+        let root = result.roots[i]
+        out.push_str("{\"exact\":")
+        quotient_engine.json.write_string(mut out, pretty(root.text.clone()))
+        out.push_str(",\"latex\":")
+        quotient_engine.json.write_string(mut out, pretty(root.latex.clone()))
+        out.push_str(",\"real\":")
+        write_number(mut out, root.real)
+        out.push_str(",\"imag\":")
+        write_number(mut out, root.imag)
+        out.push_byte(125)
+        i += 1u64
+    }
+    out.push_str("],\"explanations\":[")
+    let j = 0u64
+    while j < result.steps.len() {
+        if j > 0u64 { out.push_byte(44) }
+        quotient_engine.json.write_string(mut out, result.steps[j])
+        j += 1u64
+    }
+    out.push_str("]}")
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}

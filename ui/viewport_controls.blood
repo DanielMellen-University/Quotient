@@ -1,0 +1,737 @@
+/// Floating graph viewport controls (QT-037): top-right pill cluster
+/// (+, -, Home, Viewport) and bounds/grid popover over QT-030
+/// GraphInteraction and QT-037 polar_grid.
+namespace quotient_ui.viewport_controls
+
+/// Editable axis bound field in the Viewport popover.
+@derive(Copy, Eq)
+pub enum BoundsField { XMin, XMax, YMin, YMax }
+
+/// Trims ASCII spaces and tabs from both ends of a string.
+fn trim_ws(s: str) -> str {
+    let out = s.clone()
+    while out.starts_with(" ") || out.starts_with("\t") {
+        if out.starts_with(" ") { out = out.strip_prefix(" ") ?? out }
+        else { out = out.strip_prefix("\t") ?? out }
+    }
+    while out.ends_with(" ") || out.ends_with("\t") {
+        if out.ends_with(" ") { out = out.strip_suffix(" ") ?? out }
+        else { out = out.strip_suffix("\t") ?? out }
+    }
+    move out
+}
+
+/// Parses a finite floating-point bound from user text.
+/// Rejects empty strings, non-numeric text, NaN and infinities.
+pub fn parse_bound(text: str) -> (bool, f64) {
+    let clean = trim_ws(text)
+    if clean.is_empty() { return (false, 0.0) }
+    try {
+        let v = std.num.parse_f64(clean)?
+        if !v.is_finite() { return (false, 0.0) }
+        (true, if v == 0.0 { 0.0 } else { v })
+    } catch {
+        _ => (false, 0.0)
+    }
+}
+
+/// Formats a numeric bound cleanly for popover text fields.
+pub fn format_bound(v: f64) -> str {
+    if !v.is_finite() { return "0" }
+    let clean = if v.abs() < 1.0e-12 { 0.0 } else { v }
+    let a = clean.abs()
+    if a == 0.0 { return "0" }
+    if a >= 1.0e6 || a < 1.0e-4 {
+        return quotient_ui.graph_grid.format_tick(clean, a * 1.0e-4)
+    }
+    let s = ""
+    s.push_f64(clean, 4u8)
+    while s.ends_with("0") { s = s.strip_suffix("0") ?? s }
+    if s.ends_with(".") { s = s.strip_suffix(".") ?? s }
+    if s == "-0" { return "0" }
+    move s
+}
+
+/// Validates axis bounds, returning "" when valid or a concise error message.
+pub fn validate_bounds(x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> str {
+    if !x_min.is_finite() || !x_max.is_finite() || !y_min.is_finite() || !y_max.is_finite() {
+        return "Bounds must be finite numbers"
+    }
+    let sx = x_max - x_min
+    let sy = y_max - y_min
+    if !(sx > 0.0) || !sx.is_finite() {
+        return "xMin must be less than xMax"
+    }
+    if !(sy > 0.0) || !sy.is_finite() {
+        return "yMin must be less than yMax"
+    }
+    if sx < quotient_ui.viewport_state.MIN_SPAN || sy < quotient_ui.viewport_state.MIN_SPAN {
+        return "Bounds span is too small"
+    }
+    if sx > quotient_ui.viewport_state.MAX_SPAN || sy > quotient_ui.viewport_state.MAX_SPAN {
+        return "Bounds span is too large"
+    }
+    ""
+}
+
+/// Zoom factor applied by the floating + and - pill buttons.
+pub const BUTTON_ZOOM: f64 = 1.25
+
+/// Complete state of the graph canvas viewport controls.
+pub struct ViewportControls {
+    pub interaction: quotient_ui.graph_interaction.GraphInteraction
+    pub grid_mode: quotient_ui.polar_grid.GridMode = quotient_ui.polar_grid.GridMode.Cartesian
+    pub angle_unit: quotient_ui.polar_grid.AngleUnit = quotient_ui.polar_grid.AngleUnit.Radians
+    pub popover_open: bool = false
+    pub x_min_text: str = "-10"
+    pub x_max_text: str = "10"
+    pub y_min_text: str = "-10"
+    pub y_max_text: str = "10"
+    pub error: str = ""
+}
+
+fn sync_from_view(move c: ViewportControls) -> ViewportControls {
+    let v = c.interaction.view
+    c.x_min_text = format_bound(v.x_min)
+    c.x_max_text = format_bound(v.x_max)
+    c.y_min_text = format_bound(v.y_min)
+    c.y_max_text = format_bound(v.y_max)
+    c
+}
+
+/// Creates floating controls starting at the home view [-10, 10] in Cartesian mode.
+pub fn new(width: f64, height: f64, reduced_motion: bool) -> ViewportControls {
+    let g = quotient_ui.graph_interaction.new(width, height, reduced_motion)
+    let c = ViewportControls { interaction: g }
+    sync_from_view(move c)
+}
+
+/// Current viewport state shortcut.
+pub fn view(c: ViewportControls) -> quotient_ui.viewport_state.ViewportState {
+    c.interaction.view
+}
+
+/// Zooms in around the canvas center (+ pill button).
+pub fn zoom_in(move c: ViewportControls) -> ViewportControls {
+    let cx = c.interaction.view.width * 0.5
+    let cy = c.interaction.view.height * 0.5
+    c.interaction.view = quotient_ui.viewport_state.zoom_at(c.interaction.view, cx, cy, BUTTON_ZOOM)
+    c.interaction.zooming = false
+    c.interaction.gliding = false
+    c.error = ""
+    sync_from_view(move c)
+}
+
+/// Zooms out around the canvas center (- pill button).
+pub fn zoom_out(move c: ViewportControls) -> ViewportControls {
+    let cx = c.interaction.view.width * 0.5
+    let cy = c.interaction.view.height * 0.5
+    c.interaction.view = quotient_ui.viewport_state.zoom_at(c.interaction.view, cx, cy, 1.0 / BUTTON_ZOOM)
+    c.interaction.zooming = false
+    c.interaction.gliding = false
+    c.error = ""
+    sync_from_view(move c)
+}
+
+/// Resets the viewport to the home window [-10, 10] (Home pill button).
+pub fn reset_home(move c: ViewportControls) -> ViewportControls {
+    c.interaction = quotient_ui.graph_interaction.key(c.interaction, quotient_ui.graph_interaction.GraphKey.Home)
+    c.error = ""
+    sync_from_view(move c)
+}
+
+/// Sets the coordinate grid mode (Cartesian, Polar, or Off).
+pub fn set_grid_mode(move c: ViewportControls, mode: quotient_ui.polar_grid.GridMode) -> ViewportControls {
+    c.grid_mode = mode
+    c
+}
+
+/// Cycles Cartesian -> Polar -> Off -> Cartesian.
+pub fn cycle_grid_mode(move c: ViewportControls) -> ViewportControls {
+    let next = match c.grid_mode {
+        quotient_ui.polar_grid.GridMode.Cartesian => quotient_ui.polar_grid.GridMode.Polar
+        quotient_ui.polar_grid.GridMode.Polar => quotient_ui.polar_grid.GridMode.Off
+        quotient_ui.polar_grid.GridMode.Off => quotient_ui.polar_grid.GridMode.Cartesian
+    }
+    c.grid_mode = next
+    c
+}
+
+/// Sets the polar spoke angle label unit (Radians or Degrees).
+pub fn set_angle_unit(move c: ViewportControls, unit: quotient_ui.polar_grid.AngleUnit) -> ViewportControls {
+    c.angle_unit = unit
+    c
+}
+
+/// Sets square aspect lock on or off and syncs the bounds fields.
+pub fn set_square(move c: ViewportControls, square: bool) -> ViewportControls {
+    c.interaction.view = quotient_ui.viewport_state.set_square(c.interaction.view, square)
+    c.error = ""
+    sync_from_view(move c)
+}
+
+/// Toggles square aspect lock.
+pub fn toggle_square(move c: ViewportControls) -> ViewportControls {
+    let next = !c.interaction.view.square
+    set_square(move c, next)
+}
+
+/// Resizes the graph canvas and updates the synced bounds fields.
+pub fn resize(move c: ViewportControls, width: f64, height: f64) -> ViewportControls {
+    c.interaction = quotient_ui.graph_interaction.resize(c.interaction, width, height)
+    sync_from_view(move c)
+}
+
+/// Opens the Viewport popover and refreshes draft fields from the active view.
+pub fn open_popover(move c: ViewportControls) -> ViewportControls {
+    c.popover_open = true
+    c.error = ""
+    sync_from_view(move c)
+}
+
+/// Closes the Viewport popover and clears any pending validation error.
+pub fn close_popover(move c: ViewportControls) -> ViewportControls {
+    c.popover_open = false
+    c.error = ""
+    c
+}
+
+/// Toggles the Viewport popover open or closed.
+pub fn toggle_popover(move c: ViewportControls) -> ViewportControls {
+    if c.popover_open { close_popover(move c) } else { open_popover(move c) }
+}
+
+/// Updates one editable draft bound field in the popover.
+pub fn set_field(move c: ViewportControls, field: BoundsField, text: str) -> ViewportControls {
+    match field {
+        BoundsField.XMin => { c.x_min_text = text.clone() }
+        BoundsField.XMax => { c.x_max_text = text.clone() }
+        BoundsField.YMin => { c.y_min_text = text.clone() }
+        BoundsField.YMax => { c.y_max_text = text.clone() }
+    }
+    c
+}
+
+/// Parses and applies all four draft bound fields to the viewport.
+/// On invalid input, leaves the viewport unchanged and records an error.
+pub fn apply_bounds(move c: ViewportControls) -> ViewportControls {
+    let (ok_x0, x_min) = parse_bound(c.x_min_text)
+    if !ok_x0 { c.error = "Invalid xMin"; return c }
+    let (ok_x1, x_max) = parse_bound(c.x_max_text)
+    if !ok_x1 { c.error = "Invalid xMax"; return c }
+    let (ok_y0, y_min) = parse_bound(c.y_min_text)
+    if !ok_y0 { c.error = "Invalid yMin"; return c }
+    let (ok_y1, y_max) = parse_bound(c.y_max_text)
+    if !ok_y1 { c.error = "Invalid yMax"; return c }
+
+    let msg = validate_bounds(x_min, x_max, y_min, y_max)
+    if !msg.is_empty() {
+        c.error = msg
+        return c
+    }
+
+    c.interaction.view = quotient_ui.viewport_state.fit_bounds(c.interaction.view, x_min, x_max, y_min, y_max)
+    c.interaction.zooming = false
+    c.interaction.gliding = false
+    c.error = ""
+    sync_from_view(move c)
+}
+
+/// Direct numeric bounds setter with the same validation rules as apply_bounds.
+pub fn set_bounds_values(move c: ViewportControls, x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> ViewportControls {
+    let msg = validate_bounds(x_min, x_max, y_min, y_max)
+    if !msg.is_empty() {
+        c.error = msg
+        return c
+    }
+    c.interaction.view = quotient_ui.viewport_state.fit_bounds(c.interaction.view, x_min, x_max, y_min, y_max)
+    c.interaction.zooming = false
+    c.interaction.gliding = false
+    c.error = ""
+    sync_from_view(move c)
+}
+
+/// Axis-aligned rectangle in canvas points.
+@derive(Copy, Eq)
+pub struct RectBox {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn box_contains(b: RectBox, px: f64, py: f64) -> bool {
+    let x = px.to_f32()
+    let y = py.to_f32()
+    x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
+}
+
+/// Exact geometry of the top-right floating pill cluster and Viewport popover.
+@derive(Copy, Eq)
+pub struct ControlLayout {
+    pub pill: RectBox
+    pub btn_zoom_in: RectBox
+    pub btn_zoom_out: RectBox
+    pub btn_home: RectBox
+    pub btn_viewport: RectBox
+    pub popover: RectBox
+    pub field_x_min: RectBox
+    pub field_x_max: RectBox
+    pub field_y_min: RectBox
+    pub field_y_max: RectBox
+    pub btn_square: RectBox
+    pub btn_grid_cartesian: RectBox
+    pub btn_grid_polar: RectBox
+    pub btn_grid_off: RectBox
+    pub btn_angle_rad: RectBox
+    pub btn_angle_deg: RectBox
+    pub btn_reset: RectBox
+    pub btn_apply: RectBox
+    pub error_box: RectBox
+}
+
+pub const PILL_W: f32 = 212.0
+pub const PILL_H: f32 = 36.0
+pub const POPOVER_W: f32 = 264.0
+
+/// Computes floating control rectangles anchored to the top-right of the canvas.
+pub fn layout(c: ViewportControls) -> ControlLayout {
+    let cw = c.interaction.view.width.to_f32()
+    let margin = quotient_ui.design.SPACE_3
+    let gap = quotient_ui.design.SPACE_2
+    let pill_x = if cw > PILL_W + margin { cw - margin - PILL_W } else { margin }
+    let pill_y = margin
+
+    let pill = RectBox { x: pill_x, y: pill_y, w: PILL_W, h: PILL_H }
+    let btn_zoom_in = RectBox { x: pill_x, y: pill_y, w: 34.0, h: PILL_H }
+    let btn_zoom_out = RectBox { x: pill_x + 35.0, y: pill_y, w: 34.0, h: PILL_H }
+    let btn_home = RectBox { x: pill_x + 70.0, y: pill_y, w: 56.0, h: PILL_H }
+    let btn_viewport = RectBox { x: pill_x + 127.0, y: pill_y, w: 85.0, h: PILL_H }
+
+    let pop_x = if cw > POPOVER_W + margin { cw - margin - POPOVER_W } else { margin }
+    let pop_y = pill_y + PILL_H + gap
+    let ix = pop_x + margin
+    let has_err = !c.error.is_empty()
+    let err_h = if has_err { 22.0f32 } else { 0.0f32 }
+    let pop_h = 316.0 + err_h
+
+    let popover = RectBox { x: pop_x, y: pop_y, w: POPOVER_W, h: pop_h }
+    let field_x_min = RectBox { x: ix, y: pop_y + 52.0, w: 116.0, h: 28.0 }
+    let field_x_max = RectBox { x: ix + 124.0, y: pop_y + 52.0, w: 116.0, h: 28.0 }
+    let field_y_min = RectBox { x: ix, y: pop_y + 104.0, w: 116.0, h: 28.0 }
+    let field_y_max = RectBox { x: ix + 124.0, y: pop_y + 104.0, w: 116.0, h: 28.0 }
+    let btn_square = RectBox { x: ix + 176.0, y: pop_y + 140.0, w: 64.0, h: 26.0 }
+    let btn_grid_cartesian = RectBox { x: ix, y: pop_y + 190.0, w: 76.0, h: 26.0 }
+    let btn_grid_polar = RectBox { x: ix + 82.0, y: pop_y + 190.0, w: 76.0, h: 26.0 }
+    let btn_grid_off = RectBox { x: ix + 164.0, y: pop_y + 190.0, w: 76.0, h: 26.0 }
+    let btn_angle_rad = RectBox { x: ix, y: pop_y + 240.0, w: 116.0, h: 26.0 }
+    let btn_angle_deg = RectBox { x: ix + 124.0, y: pop_y + 240.0, w: 116.0, h: 26.0 }
+    let error_box = RectBox { x: ix, y: pop_y + 272.0, w: 240.0, h: if has_err { 16.0 } else { 0.0 } }
+    let footer_y = pop_y + 276.0 + err_h
+    let btn_reset = RectBox { x: ix, y: footer_y, w: 116.0, h: 28.0 }
+    let btn_apply = RectBox { x: ix + 124.0, y: footer_y, w: 116.0, h: 28.0 }
+
+    ControlLayout {
+        pill: pill
+        btn_zoom_in: btn_zoom_in
+        btn_zoom_out: btn_zoom_out
+        btn_home: btn_home
+        btn_viewport: btn_viewport
+        popover: popover
+        field_x_min: field_x_min
+        field_x_max: field_x_max
+        field_y_min: field_y_min
+        field_y_max: field_y_max
+        btn_square: btn_square
+        btn_grid_cartesian: btn_grid_cartesian
+        btn_grid_polar: btn_grid_polar
+        btn_grid_off: btn_grid_off
+        btn_angle_rad: btn_angle_rad
+        btn_angle_deg: btn_angle_deg
+        btn_reset: btn_reset
+        btn_apply: btn_apply
+        error_box: error_box
+    }
+}
+
+/// Interactive target inside the floating controls.
+@derive(Copy, Eq)
+pub enum ControlTarget {
+    None,
+    ZoomIn,
+    ZoomOut,
+    Home,
+    TogglePopover,
+    FieldXMin,
+    FieldXMax,
+    FieldYMin,
+    FieldYMax,
+    ToggleSquare,
+    GridCartesian,
+    GridPolar,
+    GridOff,
+    AngleRadians,
+    AngleDegrees,
+    ResetBounds,
+    ApplyBounds,
+    PopoverSurface,
+}
+
+/// Returns which floating control sits at canvas point (px, py).
+pub fn hit_test(c: ViewportControls, px: f64, py: f64) -> ControlTarget {
+    if !px.is_finite() || !py.is_finite() { return ControlTarget.None }
+    let l = layout(c)
+    if box_contains(l.btn_zoom_in, px, py) { return ControlTarget.ZoomIn }
+    if box_contains(l.btn_zoom_out, px, py) { return ControlTarget.ZoomOut }
+    if box_contains(l.btn_home, px, py) { return ControlTarget.Home }
+    if box_contains(l.btn_viewport, px, py) { return ControlTarget.TogglePopover }
+    if c.popover_open {
+        if box_contains(l.field_x_min, px, py) { return ControlTarget.FieldXMin }
+        if box_contains(l.field_x_max, px, py) { return ControlTarget.FieldXMax }
+        if box_contains(l.field_y_min, px, py) { return ControlTarget.FieldYMin }
+        if box_contains(l.field_y_max, px, py) { return ControlTarget.FieldYMax }
+        if box_contains(l.btn_square, px, py) { return ControlTarget.ToggleSquare }
+        if box_contains(l.btn_grid_cartesian, px, py) { return ControlTarget.GridCartesian }
+        if box_contains(l.btn_grid_polar, px, py) { return ControlTarget.GridPolar }
+        if box_contains(l.btn_grid_off, px, py) { return ControlTarget.GridOff }
+        if box_contains(l.btn_angle_rad, px, py) { return ControlTarget.AngleRadians }
+        if box_contains(l.btn_angle_deg, px, py) { return ControlTarget.AngleDegrees }
+        if box_contains(l.btn_reset, px, py) { return ControlTarget.ResetBounds }
+        if box_contains(l.btn_apply, px, py) { return ControlTarget.ApplyBounds }
+        if box_contains(l.popover, px, py) { return ControlTarget.PopoverSurface }
+    }
+    ControlTarget.None
+}
+
+/// Handles a click at canvas point (px, py). Returns (next_state, consumed).
+/// When consumed is false, the click landed on the graph canvas and should
+/// be forwarded to QT-030 GraphInteraction.
+pub fn click(move c: ViewportControls, px: f64, py: f64) -> (ViewportControls, bool) {
+    let target = hit_test(c, px, py)
+    match target {
+        ControlTarget.None => (c, false)
+        ControlTarget.ZoomIn => (zoom_in(move c), true)
+        ControlTarget.ZoomOut => (zoom_out(move c), true)
+        ControlTarget.Home => (reset_home(move c), true)
+        ControlTarget.TogglePopover => (toggle_popover(move c), true)
+        ControlTarget.ToggleSquare => (toggle_square(move c), true)
+        ControlTarget.GridCartesian => (set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Cartesian), true)
+        ControlTarget.GridPolar => (set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Polar), true)
+        ControlTarget.GridOff => (set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Off), true)
+        ControlTarget.AngleRadians => (set_angle_unit(move c, quotient_ui.polar_grid.AngleUnit.Radians), true)
+        ControlTarget.AngleDegrees => (set_angle_unit(move c, quotient_ui.polar_grid.AngleUnit.Degrees), true)
+        ControlTarget.ResetBounds => (reset_home(move c), true)
+        ControlTarget.ApplyBounds => (apply_bounds(move c), true)
+        ControlTarget.FieldXMin | ControlTarget.FieldXMax | ControlTarget.FieldYMin | ControlTarget.FieldYMax | ControlTarget.PopoverSurface => (c, true)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum OverlayCmdKind { Rect, Text }
+
+/// One draw command for the floating pill cluster or Viewport popover.
+pub struct OverlayCmd {
+    pub kind: OverlayCmdKind
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub radius: f32
+    pub fill: ui.Color
+    pub stroke: ui.Color
+    pub has_stroke: bool = false
+    pub text: str = ""
+    pub mono: bool = false
+}
+
+fn push_box(mut out: Vec<OverlayCmd>, b: RectBox, radius: f32, fill: ui.Color, stroke: ui.Color, has_stroke: bool) {
+    out.push(OverlayCmd {
+        kind: OverlayCmdKind.Rect
+        x: b.x
+        y: b.y
+        w: b.w
+        h: b.h
+        radius: radius
+        fill: fill
+        stroke: stroke
+        has_stroke: has_stroke
+    })
+}
+
+fn push_text(mut out: Vec<OverlayCmd>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, text: str, mono: bool) {
+    out.push(OverlayCmd {
+        kind: OverlayCmdKind.Text
+        x: x
+        y: y
+        w: w
+        h: h
+        radius: 0.0
+        fill: color
+        stroke: color
+        has_stroke: false
+        text: text.clone()
+        mono: mono
+    })
+}
+
+fn push_centered_label(mut out: Vec<OverlayCmd>, b: RectBox, color: ui.Color, text: str, mono: bool) {
+    let adv = if mono { 7.2f32 } else { 6.8f32 }
+    let tw = text.len().to_f32() * adv
+    let lx = b.x + (b.w - tw) * 0.5
+    let ly = b.y + (b.h - 14.0) * 0.5
+    push_text(mut out, lx, ly, tw, 14.0, color, text, mono)
+}
+
+/// Deterministic draw commands for the top-right floating pill cluster and
+/// optional Viewport popover, styled with QT-010 design tokens.
+pub fn overlay_commands(c: ViewportControls, dark: bool) -> Vec<OverlayCmd> {
+    let out: Vec<OverlayCmd> = []
+    let t = quotient_ui.design.tokens(dark)
+    let l = layout(c)
+
+    // Floating pill container
+    push_box(mut out, l.pill, 18.0, t.raised, t.hairline, true)
+    // Active highlight on Viewport pill segment when popover is open
+    if c.popover_open {
+        let hi = RectBox { x: l.btn_viewport.x + 2.0, y: l.btn_viewport.y + 3.0, w: l.btn_viewport.w - 5.0, h: l.btn_viewport.h - 6.0 }
+        push_box(mut out, hi, 14.0, t.accent, t.accent, false)
+    }
+    // Hairline dividers between pill buttons
+    push_box(mut out, RectBox { x: l.btn_zoom_in.x + l.btn_zoom_in.w, y: l.pill.y + 6.0, w: 1.0, h: l.pill.h - 12.0 }, 0.0, t.hairline, t.hairline, false)
+    push_box(mut out, RectBox { x: l.btn_zoom_out.x + l.btn_zoom_out.w, y: l.pill.y + 6.0, w: 1.0, h: l.pill.h - 12.0 }, 0.0, t.hairline, t.hairline, false)
+    push_box(mut out, RectBox { x: l.btn_home.x + l.btn_home.w, y: l.pill.y + 6.0, w: 1.0, h: l.pill.h - 12.0 }, 0.0, t.hairline, t.hairline, false)
+
+    // Pill button labels
+    push_centered_label(mut out, l.btn_zoom_in, t.ink, "+", true)
+    push_centered_label(mut out, l.btn_zoom_out, t.ink, "-", true)
+    push_centered_label(mut out, l.btn_home, t.ink, "Home", false)
+    let vp_ink = if c.popover_open { t.accent_ink } else { t.ink }
+    push_centered_label(mut out, l.btn_viewport, vp_ink, "Viewport", false)
+
+    if !c.popover_open {
+        return move out
+    }
+
+    // Popover card
+    push_box(mut out, l.popover, quotient_ui.design.RADIUS_CARD, t.raised, t.hairline, true)
+    let ix = l.popover.x + quotient_ui.design.SPACE_3
+    let py = l.popover.y
+    push_text(mut out, ix, py + 12.0, 120.0, 16.0, t.ink, "Viewport", false)
+
+    // Bounds field labels and boxes
+    push_text(mut out, l.field_x_min.x, l.field_x_min.y - 16.0, 40.0, 14.0, t.muted, "xMin", false)
+    push_text(mut out, l.field_x_max.x, l.field_x_max.y - 16.0, 40.0, 14.0, t.muted, "xMax", false)
+    push_box(mut out, l.field_x_min, quotient_ui.design.RADIUS_CONTROL, t.surface, t.hairline, true)
+    push_box(mut out, l.field_x_max, quotient_ui.design.RADIUS_CONTROL, t.surface, t.hairline, true)
+    push_text(mut out, l.field_x_min.x + 8.0, l.field_x_min.y + 7.0, l.field_x_min.w - 16.0, 14.0, t.ink, c.x_min_text, true)
+    push_text(mut out, l.field_x_max.x + 8.0, l.field_x_max.y + 7.0, l.field_x_max.w - 16.0, 14.0, t.ink, c.x_max_text, true)
+
+    push_text(mut out, l.field_y_min.x, l.field_y_min.y - 16.0, 40.0, 14.0, t.muted, "yMin", false)
+    push_text(mut out, l.field_y_max.x, l.field_y_max.y - 16.0, 40.0, 14.0, t.muted, "yMax", false)
+    push_box(mut out, l.field_y_min, quotient_ui.design.RADIUS_CONTROL, t.surface, t.hairline, true)
+    push_box(mut out, l.field_y_max, quotient_ui.design.RADIUS_CONTROL, t.surface, t.hairline, true)
+    push_text(mut out, l.field_y_min.x + 8.0, l.field_y_min.y + 7.0, l.field_y_min.w - 16.0, 14.0, t.ink, c.y_min_text, true)
+    push_text(mut out, l.field_y_max.x + 8.0, l.field_y_max.y + 7.0, l.field_y_max.w - 16.0, 14.0, t.ink, c.y_max_text, true)
+
+    // Square aspect toggle
+    push_text(mut out, ix, l.btn_square.y + 6.0, 140.0, 14.0, t.ink, "Square aspect", false)
+    let sq_on = c.interaction.view.square
+    let sq_fill = if sq_on { t.accent } else { t.surface }
+    let sq_ink = if sq_on { t.accent_ink } else { t.muted }
+    push_box(mut out, l.btn_square, 13.0, sq_fill, t.hairline, !sq_on)
+    push_centered_label(mut out, l.btn_square, sq_ink, if sq_on { "On" } else { "Off" }, false)
+
+    // Grid mode selector
+    push_text(mut out, ix, l.btn_grid_cartesian.y - 16.0, 80.0, 14.0, t.muted, "Grid", false)
+    let is_cart = c.grid_mode is quotient_ui.polar_grid.GridMode.Cartesian
+    let is_pol = c.grid_mode is quotient_ui.polar_grid.GridMode.Polar
+    let is_off = c.grid_mode is quotient_ui.polar_grid.GridMode.Off
+    push_box(mut out, l.btn_grid_cartesian, quotient_ui.design.RADIUS_CONTROL, if is_cart { t.accent } else { t.surface }, t.hairline, !is_cart)
+    push_centered_label(mut out, l.btn_grid_cartesian, if is_cart { t.accent_ink } else { t.ink }, "Cartesian", false)
+    push_box(mut out, l.btn_grid_polar, quotient_ui.design.RADIUS_CONTROL, if is_pol { t.accent } else { t.surface }, t.hairline, !is_pol)
+    push_centered_label(mut out, l.btn_grid_polar, if is_pol { t.accent_ink } else { t.ink }, "Polar", false)
+    push_box(mut out, l.btn_grid_off, quotient_ui.design.RADIUS_CONTROL, if is_off { t.accent } else { t.surface }, t.hairline, !is_off)
+    push_centered_label(mut out, l.btn_grid_off, if is_off { t.accent_ink } else { t.ink }, "Off", false)
+
+    // Angle unit selector
+    push_text(mut out, ix, l.btn_angle_rad.y - 16.0, 80.0, 14.0, t.muted, "Angles", false)
+    let is_rad = c.angle_unit is quotient_ui.polar_grid.AngleUnit.Radians
+    let is_deg = !is_rad
+    push_box(mut out, l.btn_angle_rad, quotient_ui.design.RADIUS_CONTROL, if is_rad { t.accent } else { t.surface }, t.hairline, !is_rad)
+    push_centered_label(mut out, l.btn_angle_rad, if is_rad { t.accent_ink } else { t.ink }, "Radians", false)
+    push_box(mut out, l.btn_angle_deg, quotient_ui.design.RADIUS_CONTROL, if is_deg { t.accent } else { t.surface }, t.hairline, !is_deg)
+    push_centered_label(mut out, l.btn_angle_deg, if is_deg { t.accent_ink } else { t.ink }, "Degrees", false)
+
+    // Inline error banner when invalid bounds were submitted
+    if !c.error.is_empty() {
+        push_text(mut out, l.error_box.x, l.error_box.y, l.error_box.w, l.error_box.h, t.danger, c.error, false)
+    }
+
+    // Footer buttons: Reset and Apply
+    push_box(mut out, l.btn_reset, quotient_ui.design.RADIUS_CONTROL, t.surface, t.hairline, true)
+    push_centered_label(mut out, l.btn_reset, t.ink, "Reset", false)
+    push_box(mut out, l.btn_apply, quotient_ui.design.RADIUS_CONTROL, t.accent, t.accent, false)
+    push_centered_label(mut out, l.btn_apply, t.accent_ink, "Apply", false)
+
+    move out
+}
+
+fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+fn mode_name(m: quotient_ui.polar_grid.GridMode) -> str {
+    match m {
+        quotient_ui.polar_grid.GridMode.Cartesian => "cartesian"
+        quotient_ui.polar_grid.GridMode.Polar => "polar"
+        quotient_ui.polar_grid.GridMode.Off => "off"
+    }
+}
+
+/// Combined deterministic text snapshot of the active grid plus floating
+/// viewport controls overlay, used for golden SVG verification.
+pub fn scene_snapshot(c: ViewportControls, dark: bool) -> str {
+    let s = c.interaction.view
+    let out = if dark { "dark" } else { "light" }
+    out.push(" canvas=")
+    push_px(mut out, s.width.to_f32())
+    out.push("x")
+    push_px(mut out, s.height.to_f32())
+    out.push(" mode=")
+    out.push(mode_name(c.grid_mode))
+    out.push(" popover=")
+    out.push(if c.popover_open { "open" } else { "closed" })
+    out.push("\n")
+
+    match c.grid_mode {
+        quotient_ui.polar_grid.GridMode.Cartesian => {
+            for g in quotient_ui.graph_grid.commands(s, dark) {
+                let kind = match g.kind {
+                    quotient_ui.graph_grid.CmdKind.Minor => "minor"
+                    quotient_ui.graph_grid.CmdKind.Major => "major"
+                    quotient_ui.graph_grid.CmdKind.Axis => "axis"
+                    quotient_ui.graph_grid.CmdKind.Label => "label"
+                }
+                out.push(kind)
+                out.push(" ")
+                push_px(mut out, g.x)
+                out.push(" ")
+                push_px(mut out, g.y)
+                out.push(" ")
+                push_px(mut out, g.w)
+                out.push(" ")
+                push_px(mut out, g.h)
+                out.push(" #")
+                out.push_hex_u64(quotient_ui.design.rgb_u32(g.color).to_u64(), 6u64)
+                if g.kind is quotient_ui.graph_grid.CmdKind.Label {
+                    out.push(" \"")
+                    out.push(g.text)
+                    out.push("\" mono")
+                }
+                out.push("\n")
+            }
+        }
+        quotient_ui.polar_grid.GridMode.Polar => {
+            quotient_ui.polar_grid.append_snapshot_lines(mut out, s, c.angle_unit, dark)
+        }
+        quotient_ui.polar_grid.GridMode.Off => {}
+    }
+
+    for cmd in overlay_commands(c, dark) {
+        match cmd.kind {
+            OverlayCmdKind.Rect => {
+                out.push("ui_rect ")
+                push_px(mut out, cmd.x)
+                out.push(" ")
+                push_px(mut out, cmd.y)
+                out.push(" ")
+                push_px(mut out, cmd.w)
+                out.push(" ")
+                push_px(mut out, cmd.h)
+                out.push(" ")
+                push_px(mut out, cmd.radius)
+                out.push(" #")
+                out.push_hex_u64(quotient_ui.design.rgb_u32(cmd.fill).to_u64(), 6u64)
+                if cmd.has_stroke {
+                    out.push(" #")
+                    out.push_hex_u64(quotient_ui.design.rgb_u32(cmd.stroke).to_u64(), 6u64)
+                } else {
+                    out.push(" none")
+                }
+                out.push("\n")
+            }
+            OverlayCmdKind.Text => {
+                out.push("ui_text ")
+                push_px(mut out, cmd.x)
+                out.push(" ")
+                push_px(mut out, cmd.y)
+                out.push(" ")
+                push_px(mut out, cmd.w)
+                out.push(" ")
+                push_px(mut out, cmd.h)
+                out.push(" #")
+                out.push_hex_u64(quotient_ui.design.rgb_u32(cmd.fill).to_u64(), 6u64)
+                out.push(" \"")
+                out.push(cmd.text)
+                out.push("\" ")
+                out.push(if cmd.mono { "mono" } else { "sans" })
+                out.push("\n")
+            }
+        }
+    }
+    move out
+}
+
+/// Paints the floating pill cluster and popover overlay inside the open graph view.
+pub fn paint_overlay(c: ViewportControls, dark: bool, mut v: ui.View<quotient_ui.Msg>) {
+    let mono = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    let sans = quotient_ui.design.font(quotient_ui.design.FontRole.Ui, 12.0)
+    for cmd in overlay_commands(c, dark) {
+        match cmd.kind {
+            OverlayCmdKind.Rect => {
+                if cmd.has_stroke {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                        fill: cmd.stroke
+                        radius: cmd.radius
+                    })
+                    let inner_r = if cmd.radius > 1.0 { cmd.radius - 1.0 } else { 0.0 }
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(cmd.x + 1.0, cmd.y + 1.0, cmd.w - 2.0, cmd.h - 2.0)
+                        fill: cmd.fill
+                        radius: inner_r
+                    })
+                } else {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                        fill: cmd.fill
+                        radius: cmd.radius
+                    })
+                }
+            }
+            OverlayCmdKind.Text => {
+                let font = if cmd.mono { mono } else { sans }
+                let _ = v.paint_text(cmd.text, ui.PaintText {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    color: cmd.fill
+                    font: font
+                })
+            }
+        }
+    }
+}
+
+/// Paints the active coordinate grid followed by the floating viewport controls.
+pub fn paint_scene(c: ViewportControls, dark: bool, mut v: ui.View<quotient_ui.Msg>) {
+    let s = c.interaction.view
+    match c.grid_mode {
+        quotient_ui.polar_grid.GridMode.Cartesian => {
+            quotient_ui.graph_grid.paint(s, dark, mut v)
+        }
+        quotient_ui.polar_grid.GridMode.Polar => {
+            quotient_ui.polar_grid.paint(s, c.angle_unit, dark, mut v)
+        }
+        quotient_ui.polar_grid.GridMode.Off => {}
+    }
+    paint_overlay(c, dark, mut v)
+}

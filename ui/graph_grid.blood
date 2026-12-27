@@ -1,0 +1,378 @@
+/// Graph canvas grid (QT-029): adaptive 1-2-5 major tick spacing, minor
+/// subdivisions, axes and numeric labels over QT-028 ViewportState.
+namespace quotient_ui.graph_grid
+
+/// Target band in pixels between neighboring major gridlines.
+pub const MIN_MAJOR_PX: f64 = 60.0
+pub const MAX_MAJOR_PX: f64 = 120.0
+
+/// Major tick spacing in world units for a scale of `ppu` pixels per
+/// world unit. Picks the 1-2-5 x 10^k step inside the 60 to 120 px band
+/// nearest the band's geometric middle. Because 5/2 = 2.5 is wider than
+/// 120/60 = 2, a few scales have no 1-2-5 step inside the band; there the
+/// step closest to the band is used (about 51 to 129 px at worst).
+pub fn major_step(ppu: f64) -> f64 {
+    if !(ppu > 0.0) || !ppu.is_finite() { return 1.0 }
+    let target = std.f64.sqrt(MIN_MAJOR_PX * MAX_MAJOR_PX)
+    let raw = target / ppu
+    let e = std.f64.floor(std.f64.log10(raw))
+    let best = 0.0
+    let best_cost = std.f64.INFINITY
+    for i in 0u64..3u64 {
+        let decade = std.f64.pow(10.0, e + i.to_f64() - 1.0)
+        for m in [1.0f64, 2.0, 5.0] {
+            let s = m * decade
+            let px = s * ppu
+            let outside = if px < MIN_MAJOR_PX { MIN_MAJOR_PX - px } else if px > MAX_MAJOR_PX { px - MAX_MAJOR_PX } else { 0.0 }
+            let cost = outside * 1.0e6 + (std.f64.ln(px) - std.f64.ln(target)).abs()
+            if cost < best_cost {
+                best_cost = cost
+                best = s
+            }
+        }
+    }
+    best
+}
+
+/// Mantissa of a 1-2-5 step: 1, 2 or 5.
+pub fn mantissa(step: f64) -> f64 {
+    if !(step > 0.0) || !step.is_finite() { return 1.0 }
+    let e = std.f64.floor(std.f64.log10(step) + 1.0e-9)
+    let m = std.f64.round(step / std.f64.pow(10.0, e))
+    if m >= 10.0 { 1.0 } else { m }
+}
+
+/// Minor subdivisions per major interval: 5 for mantissas 1 and 5, 4 for 2.
+pub fn minor_divisions(step: f64) -> u64 {
+    if mantissa(step) == 2.0 { 4u64 } else { 5u64 }
+}
+
+pub fn minor_step(step: f64) -> f64 {
+    step / minor_divisions(step).to_f64()
+}
+
+/// Upper bound on lines per axis, so a degenerate scale cannot loop.
+pub const MAX_LINES: u64 = 4096u64
+
+/// World coordinates of the multiples of `step` inside [lo, hi], in
+/// ascending order. Values come from integer indices times the step, so
+/// ticks do not drift, and multiples of zero come out as exact +0.
+pub fn ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if !lo.is_finite() || !hi.is_finite() || !(step > 0.0) || !step.is_finite() || !(hi > lo) { return move out }
+    let first = std.f64.ceil(lo / step - 1.0e-9)
+    let last = std.f64.floor(hi / step + 1.0e-9)
+    if !first.is_finite() || !last.is_finite() || last < first { return move out }
+    if last - first > MAX_LINES.to_f64() { return move out }
+    let i = first
+    while i <= last {
+        let v = i * step
+        out.push(if v == 0.0 { 0.0 } else { v })
+        i += 1.0
+    }
+    move out
+}
+
+/// True when `v` lies on a multiple of `step`.
+pub fn on_step(v: f64, step: f64) -> bool {
+    let q = v / step
+    (q - std.f64.round(q)).abs() < 1.0e-6
+}
+
+/// Minor tick positions: multiples of the minor step that are not major.
+pub fn minor_ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for v in ticks(lo, hi, minor_step(step)) {
+        if !on_step(v, step) { out.push(v) }
+    }
+    move out
+}
+
+/// Removes trailing fraction zeros and a bare trailing point.
+fn trim_fraction(s: str) -> str {
+    if !s.contains(".") { return s.clone() }
+    let out = s.clone()
+    while out.ends_with("0") { out = out.strip_suffix("0") ?? out }
+    if out.ends_with(".") { out = out.strip_suffix(".") ?? out }
+    move out
+}
+
+/// Turns a negative zero result into plain "0".
+fn drop_negative_zero(move s: str) -> str {
+    if s == "-0" { return "0" }
+    if s.starts_with("-") {
+        let rest = s.strip_prefix("-") ?? s
+        let digits = rest.replace(".", "").replace("e", "").replace("-", "").replace("+", "")
+        let nonzero = digits.replace("0", "")
+        if nonzero.is_empty() { return "0" }
+    }
+    s
+}
+
+/// Decimal exponent of |v|, corrected for log10 rounding at powers of ten.
+fn exponent_of(v: f64) -> i64 {
+    let a = v.abs()
+    let e = std.f64.floor(std.f64.log10(a) + 1.0e-12)
+    let p = std.f64.pow(10.0, e)
+    let e2 = if a < p * (1.0 - 1.0e-12) { e - 1.0 } else if a >= p * 10.0 * (1.0 - 1.0e-12) { e + 1.0 } else { e }
+    e2.to_i64()
+}
+
+/// Scientific label such as "1.5e-7" or "2e9", without trailing zeros.
+fn scientific(v: f64, step: f64) -> str {
+    let e = exponent_of(v)
+    let m = v / std.f64.pow(10.0, e.to_f64())
+    // Mantissa digits follow the step relative to the value's decade.
+    let rel = std.f64.floor(std.f64.log10(step) + 1.0e-9).to_i64()
+    let decimals = e - rel
+    if decimals < 0 { decimals = 0 }
+    if decimals > 12 { decimals = 12 }
+    let s = ""
+    s.push_f64(m, decimals.to_u8())
+    s = trim_fraction(s)
+    // Rounding can carry the mantissa to 10.
+    if s == "10" || s == "-10" {
+        s = if s == "10" { "1" } else { "-1" }
+        e += 1
+    }
+    s.push("e")
+    s.push_i64(e)
+    drop_negative_zero(s)
+}
+
+/// Clean numeric label for a tick at `value` on a grid of major `step`.
+/// Plain decimals while the magnitude is between 1e-4 and 1e6, scientific
+/// notation outside that, never "-0" and never trailing fraction zeros.
+pub fn format_tick(value: f64, step: f64) -> str {
+    if !value.is_finite() { return "" }
+    let st = if step > 0.0 && step.is_finite() { step } else { 1.0 }
+    let k = std.f64.round(value / st)
+    let v = if k == 0.0 { 0.0 } else { value }
+    if v == 0.0 { return "0" }
+    let a = v.abs()
+    if a >= 1.0e6 || a < 1.0e-4 { return scientific(v, st) }
+    let step_exp = std.f64.floor(std.f64.log10(st) + 1.0e-9).to_i64()
+    let decimals = -step_exp
+    if decimals < 0 { decimals = 0 }
+    if decimals > 18 { decimals = 18 }
+    let s = ""
+    s.push_f64(v, decimals.to_u8())
+    drop_negative_zero(trim_fraction(s))
+}
+
+/// Grid colors for one appearance, all taken from the QT-010 tokens.
+pub struct GridPalette {
+    pub dark: bool
+    pub background: ui.Color
+    pub minor: ui.Color
+    pub major: ui.Color
+    pub axis: ui.Color
+    pub label: ui.Color
+}
+
+/// Minor lines use the hairline token, major lines the subtle token, and
+/// axes plus labels the muted token, which clears WCAG AA on the surface.
+pub fn palette(dark: bool) -> GridPalette {
+    let t = quotient_ui.design.tokens(dark)
+    GridPalette {
+        dark: dark
+        background: t.surface
+        minor: t.hairline
+        major: t.subtle
+        axis: t.muted
+        label: t.muted
+    }
+}
+
+/// Line weights in points.
+pub const MINOR_W: f32 = 1.0
+pub const MAJOR_W: f32 = 1.0
+pub const AXIS_W: f32 = 2.0
+
+/// Label type: caption size in the tabular monospace face.
+pub const LABEL_PT: f32 = 12.0
+/// Advance of one tabular monospace glyph at LABEL_PT, used to place labels.
+pub const LABEL_ADVANCE: f32 = 7.2
+pub const LABEL_H: f32 = 16.0
+/// Gap between an axis and its labels, and between a pinned label and the edge.
+pub const LABEL_GAP: f32 = 4.0
+
+@derive(Copy, Eq)
+pub enum CmdKind { Minor, Major, Axis, Label }
+
+/// One draw command. Lines are rectangles (quads paint on every ui.web
+/// renderer); labels carry their text and a box the text sits in.
+pub struct GridCmd {
+    pub kind: CmdKind
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub color: ui.Color
+    pub text: str = ""
+}
+
+/// Left or top edge of a stroke of width `w` centered on `p`, snapped so
+/// the stroke covers whole pixels and stays crisp.
+fn snap_line(p: f64, w: f32) -> f32 {
+    std.f64.floor(p - w.to_f64() * 0.5 + 0.5).to_f32()
+}
+
+/// True when a stroke from `start` with width `w` overlaps [0, extent].
+fn on_canvas(start: f32, w: f32, extent: f32) -> bool {
+    start + w > 0.0 && start < extent
+}
+
+fn line(kind: CmdKind, x: f32, y: f32, w: f32, h: f32, color: ui.Color) -> GridCmd {
+    GridCmd { kind: kind, x: x, y: y, w: w, h: h, color: color }
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if hi < lo { lo } else if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn label_width(text: str) -> f32 {
+    text.len().to_f32() * LABEL_ADVANCE
+}
+
+/// Draw commands for the grid, axes and labels of `s` in the given theme,
+/// in paint order: minor lines, major lines, axes, labels.
+pub fn commands(s: quotient_ui.viewport_state.ViewportState, dark: bool) -> Vec<GridCmd> {
+    let out: Vec<GridCmd> = []
+    let p = palette(dark)
+    let w = s.width.to_f32()
+    let h = s.height.to_f32()
+    if !(w > 0.0) || !(h > 0.0) { return move out }
+    let sx = quotient_ui.viewport_state.scale_x(s)
+    let sy = quotient_ui.viewport_state.scale_y(s)
+    let step_x = major_step(sx)
+    let step_y = major_step(sy)
+
+    for v in minor_ticks(s.x_min, s.x_max, step_x) {
+        let (px, _) = quotient_ui.viewport_state.world_to_screen(s, v, 0.0)
+        let x = snap_line(px, MINOR_W)
+        if on_canvas(x, MINOR_W, w) { out.push(line(CmdKind.Minor, x, 0.0, MINOR_W, h, p.minor)) }
+    }
+    for v in minor_ticks(s.y_min, s.y_max, step_y) {
+        let (_, py) = quotient_ui.viewport_state.world_to_screen(s, 0.0, v)
+        let y = snap_line(py, MINOR_W)
+        if on_canvas(y, MINOR_W, h) { out.push(line(CmdKind.Minor, 0.0, y, w, MINOR_W, p.minor)) }
+    }
+    let majors_x = ticks(s.x_min, s.x_max, step_x)
+    let majors_y = ticks(s.y_min, s.y_max, step_y)
+    for v in majors_x {
+        if v == 0.0 { continue }
+        let (px, _) = quotient_ui.viewport_state.world_to_screen(s, v, 0.0)
+        let x = snap_line(px, MAJOR_W)
+        if on_canvas(x, MAJOR_W, w) { out.push(line(CmdKind.Major, x, 0.0, MAJOR_W, h, p.major)) }
+    }
+    for v in majors_y {
+        if v == 0.0 { continue }
+        let (_, py) = quotient_ui.viewport_state.world_to_screen(s, 0.0, v)
+        let y = snap_line(py, MAJOR_W)
+        if on_canvas(y, MAJOR_W, h) { out.push(line(CmdKind.Major, 0.0, y, w, MAJOR_W, p.major)) }
+    }
+
+    let (ox, oy) = quotient_ui.viewport_state.world_to_screen(s, 0.0, 0.0)
+    let y_axis_visible = ox >= 0.0 && ox <= s.width
+    let x_axis_visible = oy >= 0.0 && oy <= s.height
+    if y_axis_visible {
+        out.push(line(CmdKind.Axis, snap_line(ox, AXIS_W), 0.0, AXIS_W, h, p.axis))
+    }
+    if x_axis_visible {
+        out.push(line(CmdKind.Axis, 0.0, snap_line(oy, AXIS_W), w, AXIS_W, p.axis))
+    }
+
+    // X labels: under the x axis, or pinned to the bottom or top edge.
+    let x_label_y = if x_axis_visible {
+        let below = oy.to_f32() + AXIS_W * 0.5 + LABEL_GAP
+        if below + LABEL_H <= h { below } else { oy.to_f32() - AXIS_W * 0.5 - LABEL_GAP - LABEL_H }
+    } else if oy > s.height { h - LABEL_GAP - LABEL_H } else { LABEL_GAP }
+    let x_label_y = clamp_f32(x_label_y, 0.0, h - LABEL_H)
+    let last_right = -1.0e9f32
+    for v in majors_x {
+        let text = format_tick(v, step_x)
+        let lw = label_width(text)
+        let (px, _) = quotient_ui.viewport_state.world_to_screen(s, v, 0.0)
+        let lx = clamp_f32(px.to_f32() - lw * 0.5, 0.0, w - lw)
+        if lx < last_right + LABEL_GAP { continue }
+        out.push(GridCmd { kind: CmdKind.Label, x: lx, y: x_label_y, w: lw, h: LABEL_H, color: p.label, text: text })
+        last_right = lx + lw
+    }
+
+    // Y labels: left of the y axis, or pinned to the left or right edge.
+    let last_bottom = -1.0e9f32
+    for i in 0u64..majors_y.len() {
+        let v = majors_y[majors_y.len() - 1u64 - i]
+        if v == 0.0 && x_axis_visible { continue }
+        let text = format_tick(v, step_y)
+        let lw = label_width(text)
+        let (_, py) = quotient_ui.viewport_state.world_to_screen(s, 0.0, v)
+        let ly = clamp_f32(py.to_f32() - LABEL_H * 0.5, 0.0, h - LABEL_H)
+        if ly < last_bottom + 2.0 { continue }
+        let lx = if y_axis_visible {
+            let left = ox.to_f32() - AXIS_W * 0.5 - LABEL_GAP - lw
+            if left >= 0.0 { left } else { ox.to_f32() + AXIS_W * 0.5 + LABEL_GAP }
+        } else if ox < 0.0 { LABEL_GAP } else { w - LABEL_GAP - lw }
+        let lx = clamp_f32(lx, 0.0, w - lw)
+        out.push(GridCmd { kind: CmdKind.Label, x: lx, y: ly, w: lw, h: LABEL_H, color: p.label, text: text })
+        last_bottom = ly + LABEL_H
+    }
+    move out
+}
+
+fn kind_name(k: CmdKind) -> str {
+    match k {
+        CmdKind.Minor => "minor"
+        CmdKind.Major => "major"
+        CmdKind.Axis => "axis"
+        CmdKind.Label => "label"
+    }
+}
+
+fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+/// Deterministic text snapshot of draw commands, one per line, with
+/// positions in hundredths of a point and colors as packed hex.
+pub fn snapshot(s: quotient_ui.viewport_state.ViewportState, dark: bool) -> str {
+    let out = if dark { "dark" } else { "light" }
+    out.push(" canvas=")
+    push_px(mut out, s.width.to_f32())
+    out.push("x")
+    push_px(mut out, s.height.to_f32())
+    out.push("\n")
+    for c in commands(s, dark) {
+        out.push(kind_name(c.kind))
+        out.push(" ")
+        push_px(mut out, c.x)
+        out.push(" ")
+        push_px(mut out, c.y)
+        out.push(" ")
+        push_px(mut out, c.w)
+        out.push(" ")
+        push_px(mut out, c.h)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(c.color).to_u64(), 6u64)
+        if c.kind is CmdKind.Label {
+            out.push(" \"")
+            out.push(c.text)
+            out.push("\" mono")
+        }
+        out.push("\n")
+    }
+    move out
+}
+
+/// Paints the grid commands inside the open graph container.
+pub fn paint(s: quotient_ui.viewport_state.ViewportState, dark: bool, mut v: ui.View<quotient_ui.Msg>) {
+    let font = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, LABEL_PT)
+    for c in commands(s, dark) {
+        if c.kind is CmdKind.Label {
+            let _ = v.paint_text(c.text, ui.PaintText { at: ui.Rect.new(c.x, c.y, c.w, c.h), color: c.color, font: font })
+        } else {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.x, c.y, c.w, c.h), fill: c.color })
+        }
+    }
+}

@@ -41,3 +41,787 @@ pub fn format(expr: quotient_engine.ast.Expr, style: FormatStyle) -> Result<str,
 pub fn classify(source: str) -> Result<quotient_engine.classifier.Classification, quotient_engine.classifier.ClassifyError> {
     quotient_engine.classifier.classify_source(source)
 }
+
+/// Plot one inequality row and return its boundary, strictness, fill
+/// direction or cell mask.
+pub fn plot_inequality(source: str, options: quotient_engine.inequality.Options) -> quotient_engine.inequality.Region fails { quotient_engine.inequality.InequalityError } {
+    quotient_engine.inequality.plot(source, options)?
+}
+
+/// Test whether a point satisfies an inequality row.
+pub fn inequality_contains(source: str, x: f64, y: f64, options: quotient_engine.inequality.Options) -> quotient_engine.inequality.Membership fails { quotient_engine.inequality.InequalityError } {
+    quotient_engine.inequality.contains_source(source, x, y, options)?
+}
+
+/// Plot an implicit row `LHS = RHS`, or a bare expression read as
+/// `H(x, y) = 0`, over a viewport grid with the active slider bindings.
+pub fn plot_implicit(source: str, bindings: Map<str, f64>, options: quotient_engine.implicit.Options) -> quotient_engine.implicit.Plot fails { quotient_engine.implicit.ImplicitError } {
+    quotient_engine.implicit.plot_source(source, bindings, options)?
+}
+
+/// Plot an already parsed implicit expression or equation.
+pub fn plot_implicit_expression(move expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: quotient_engine.implicit.Options) -> quotient_engine.implicit.Plot fails { quotient_engine.implicit.ImplicitError } {
+    quotient_engine.implicit.plot_expression(move expr, bindings, options)?
+}
+
+/// Locate local minima and maxima of one explicit graph row inside the
+/// viewport, using the active slider bindings and angle mode.
+pub fn find_extrema(source: str, options: quotient_engine.extrema.Options) -> Vec<quotient_engine.extrema.Extremum> fails { quotient_engine.extrema.ExtremaError } {
+    quotient_engine.extrema.find(source, options)?
+}
+
+pub const MAX_PLOT_BINDINGS: u64 = 64u64
+
+pub struct ParametricPlot {
+    pub segments: Vec<Vec<quotient_engine.sampler.Point>>,
+    pub point_count: u64,
+    pub t_min: f64,
+    pub t_max: f64,
+}
+
+pub enum ParametricError {
+    Parse(quotient_engine.parser.ParseError),
+    Shape,
+    InvalidBinding,
+    Sample(quotient_engine.parametric.SampleError),
+}
+
+pub struct ParametricSource {
+    pub x: quotient_engine.ast.Expr,
+    pub y: quotient_engine.ast.Expr,
+}
+
+/// Parse one ordered pair (x(t), y(t)). A single expression, a system, or
+/// a pair with domain clauses is a shape error.
+pub fn parse_parametric(source: str) -> ParametricSource fails { ParametricError } {
+    let input = match quotient_engine.parser.parse_graph(source) {
+        .Ok(value) => value,
+        .Err(error) => fail .Parse(error),
+    }
+    match input {
+        .Pair(coords) => {
+            if !coords.restrictions.is_empty() { fail .Shape }
+            ParametricSource { x: coords.first.clone(), y: coords.second.clone() }
+        },
+        .Single(_) => fail .Shape,
+    }
+}
+
+/// Sample one parametric curve with shared slider bindings. The default
+/// options cover [0, 2*pi]. Returned segments hold plain (x, y) points and
+/// stay separate at undefined gaps and asymptotes.
+pub fn plot_parametric(source: str, bindings: Map<str, f64>, options: quotient_engine.parametric.Options) -> ParametricPlot fails { ParametricError } {
+    let parsed = parse_parametric(source)?
+    if bindings.len() > MAX_PLOT_BINDINGS { fail .InvalidBinding }
+    let curve = try {
+        quotient_engine.parametric.sample(parsed.x, parsed.y, bindings, options)?
+    } catch {
+        error => match error {
+            .InvalidBinding => fail .InvalidBinding,
+            other => fail .Sample(other),
+        },
+    }
+    let segments: Vec<Vec<quotient_engine.sampler.Point>> = []
+    for line in curve.segments {
+        let points: Vec<quotient_engine.sampler.Point> = []
+        for p in line { points.push(quotient_engine.sampler.Point { x: p.x, y: p.y }) }
+        segments.push(move points)
+    }
+    ParametricPlot { segments: move segments, point_count: curve.point_count, t_min: options.t_min, t_max: options.t_max }
+}
+
+/// Sample a polar row `r = f(theta)` and project it to Cartesian polylines.
+pub fn plot_polar(source: str, options: quotient_engine.polar.Options) -> quotient_engine.polar.PolarCurve fails { quotient_engine.polar.PolarError } {
+    quotient_engine.polar.sample(source, options)?
+}
+
+pub const MAX_EXPLICIT_CURVES: u64 = 32u64
+
+pub struct ExplicitPlot {
+    pub segments: Vec<Vec<quotient_engine.sampler.Point>>,
+    pub point_count: u64,
+    pub curve_count: u64,
+}
+
+pub enum ExplicitError {
+    Parse(quotient_engine.parser.ParseError),
+    Shape,
+    EmptyCurves,
+    TooManyCurves,
+    InvalidBinding,
+    Sample(quotient_engine.sampler.SampleError),
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+priv fn validate_explicit_bindings(bindings: Map<str, f64>) fails { ExplicitError } {
+    if bindings.len() > MAX_PLOT_BINDINGS || bindings.capacity() > quotient_engine.numeric.MAX_BINDING_CAPACITY {
+        fail .InvalidBinding
+    }
+    for (name, value) in bindings.entries() {
+        if name.len() == 0u64 || name == "x" || name == "y" || !value.is_finite() {
+            fail .InvalidBinding
+        }
+    }
+}
+
+/// Parse one explicit curve `f(x)`, `y = f(x)`, or `f(x) = y`.
+pub fn parse_explicit_curve(source: str) -> quotient_engine.ast.Expr fails { ExplicitError } {
+    try {
+        quotient_engine.extrema.curve_of(source)?
+    } catch {
+        error => match error {
+            .Parse(parsed) => fail .Parse(parsed),
+            .Evaluation(eval_err) => fail .Evaluation(eval_err),
+            _ => fail .Shape,
+        },
+    }
+}
+
+priv fn sample_compiled_curve(program: quotient_engine.numeric.CompiledExpr, options: quotient_engine.sampler.Options, mut segments: Vec<Vec<quotient_engine.sampler.Point>>) -> u64 {
+    let y_span = options.y_max - options.y_min
+    let y_lo = options.y_min - y_span * 4.0
+    let y_hi = options.y_max + y_span * 4.0
+    let steps = if options.base_intervals < 64u64 { 64u64 } else { options.base_intervals }
+    let span = options.x_max - options.x_min
+    let stack: Vec<f64> = []
+    let active: Vec<quotient_engine.sampler.Point> = []
+    let count = 0u64
+    let prev_y = std.f64.NAN
+    let at = 0u64
+    while at <= steps && count < options.max_points {
+        let x = if at == steps { options.x_max } else { options.x_min + span * (at.to_f64() / steps.to_f64()) }
+        let y = quotient_engine.numeric.eval_compiled_one(program, x, mut stack)
+        let ok = y.is_finite() && y >= y_lo && y <= y_hi
+        if !ok || (prev_y.is_finite() && (y - prev_y).abs() > y_span * 2.0) {
+            if !active.is_empty() { segments.push(move active); active = [] }
+            prev_y = std.f64.NAN
+        }
+        if ok {
+            active.push(quotient_engine.sampler.Point { x: x, y: y })
+            count += 1u64
+            prev_y = y
+        }
+        at += 1u64
+    }
+    if !active.is_empty() { segments.push(move active) }
+    count
+}
+
+/// Sample one or more explicit curves `f(x)` or `y = f(x)` with shared slider bindings.
+/// Returns all polyline segments across the plotted curves and the total point count.
+pub fn plot_explicit(expressions: [str], bindings: Map<str, f64>, options: quotient_engine.sampler.Options) -> ExplicitPlot fails { ExplicitError } {
+    if expressions.len() == 0u64 { fail .EmptyCurves }
+    if expressions.len() > MAX_EXPLICIT_CURVES { fail .TooManyCurves }
+    let x_span = options.x_max - options.x_min
+    let y_span = options.y_max - options.y_min
+    if !options.x_min.is_finite() || !options.x_max.is_finite() || !x_span.is_finite() || x_span <= 0.0 ||
+        !options.y_min.is_finite() || !options.y_max.is_finite() || !y_span.is_finite() || y_span <= 0.0 {
+        fail .Sample(.InvalidViewport)
+    }
+    if options.base_intervals == 0u64 || options.base_intervals > quotient_engine.sampler.MAX_BASE_INTERVALS ||
+        options.max_points == 0u64 || options.max_points > quotient_engine.sampler.MAX_POINTS {
+        fail .Sample(.InvalidOptions)
+    }
+    validate_explicit_bindings(bindings)?
+    let segments: Vec<Vec<quotient_engine.sampler.Point>> = []
+    let point_count = 0u64
+    let i = 0u64
+    while i < expressions.len() {
+        let expr = parse_explicit_curve(expressions[i])?
+        let program = try {
+            quotient_engine.numeric.compile_x(expr, bindings, options.mode)?
+        } catch {
+            error => fail .Evaluation(error),
+        }
+        point_count += sample_compiled_curve(program, options, mut segments)
+        i += 1u64
+    }
+    ExplicitPlot { segments: move segments, point_count: point_count, curve_count: expressions.len() }
+}
+
+/// Evaluate one explicit curve across a slice of x values directly into a caller-supplied output slice.
+pub fn eval_explicit_batch_into(source: str, xs: [f64], mut out: [f64], bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> u64 fails { ExplicitError } {
+    validate_explicit_bindings(bindings)?
+    let expr = parse_explicit_curve(source)?
+    let program = try {
+        quotient_engine.numeric.compile_x(expr, bindings, mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+    quotient_engine.numeric.eval_compiled_into(program, xs, mut out)
+}
+
+
+
+pub enum RationalInputError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    Rational(quotient_engine.rational_expr.RationalExprError),
+}
+
+pub struct SimplifiedRationalInput {
+    pub result: quotient_engine.rational_expr.SimplifiedRational,
+    pub variable: str,
+    /// The caller still applies these original restrictions to the answer.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+pub struct PartialFractionsInput {
+    pub result: quotient_engine.rational_expr.PartialFractions,
+    pub variable: str,
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv struct RationalSource {
+    expression: quotient_engine.ast.Expr,
+    variable: str,
+    restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn rational_source(source: str) -> RationalSource fails { RationalInputError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => move document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let names = try { quotient_engine.ast.free_vars(entry.expression)? } catch { _ => fail .Rational(.Variable) }
+    if names.len() > 1u64 { fail .Rational(.Variable) }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    RationalSource { expression: entry.expression.clone(), variable: variable, restrictions: entry.restrictions.clone() }
+}
+
+/// Combine and reduce one rational expression in a single variable.
+pub fn simplify_rational_source(source: str) -> SimplifiedRationalInput fails { RationalInputError } {
+    let input = rational_source(source)?
+    let result = try { quotient_engine.rational_expr.simplify_rational(input.expression, input.variable)? } catch { e => fail .Rational(e) }
+    SimplifiedRationalInput { result: move result, variable: input.variable.clone(), original_restrictions: input.restrictions }
+}
+
+/// Decompose one rational function into partial fractions over linear factors.
+pub fn partial_fractions_source(source: str) -> PartialFractionsInput fails { RationalInputError } {
+    let input = rational_source(source)?
+    let result = try { quotient_engine.rational_expr.partial_fractions(input.expression, input.variable)? } catch { e => fail .Rational(e) }
+    PartialFractionsInput { result: move result, variable: input.variable.clone(), original_restrictions: input.restrictions }
+}
+
+/// Points of interest for active explicit curves: roots, y-intercepts,
+/// local minima and maxima, and pairwise intersections inside the viewport.
+pub fn poi(curves: Vec<quotient_engine.poi.Curve>, bindings: Map<str, f64>, options: quotient_engine.poi.Options) -> Vec<quotient_engine.poi.Point> fails { quotient_engine.poi.PoiError } {
+    quotient_engine.poi.find(curves, bindings, options)?
+}
+
+/// Pairwise intersections of active explicit curves inside the viewport.
+pub fn intersections(curves: Vec<quotient_engine.poi.Curve>, bindings: Map<str, f64>, options: quotient_engine.poi.Options) -> Vec<quotient_engine.poi.Point> fails { quotient_engine.poi.PoiError } {
+    quotient_engine.poi.intersections(curves, bindings, options)?
+}
+/// Find the x-intercepts and y-intercept of an explicit curve `f(x)`,
+/// `y = f(x)` or `LHS = RHS`, inside the viewport x range, with the
+/// active slider bindings.
+pub fn find_roots(source: str, bindings: Map<str, f64>, options: quotient_engine.roots.Options) -> quotient_engine.roots.Roots fails { quotient_engine.roots.RootError } {
+    quotient_engine.roots.find_source(source, bindings, options)?
+}
+
+/// Find roots of an already parsed explicit curve.
+pub fn find_roots_expression(move expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: quotient_engine.roots.Options) -> quotient_engine.roots.Roots fails { quotient_engine.roots.RootError } {
+    quotient_engine.roots.find_expression(move expr, bindings, options)?
+}
+
+/// Solve one single-variable linear equation exactly, with plain-English
+/// steps and a substitution check of the result.
+pub fn solve_linear(source: str) -> quotient_engine.linear_solver.LinearSolution fails { quotient_engine.linear_solver.LinearError } {
+    quotient_engine.linear_solver.solve(source)?
+}
+
+/// Solve one linear equation for the named unknown.
+pub fn solve_linear_for(source: str, variable: str) -> quotient_engine.linear_solver.LinearSolution fails { quotient_engine.linear_solver.LinearError } {
+    quotient_engine.linear_solver.solve_for(source, variable)?
+}
+
+/// Solve one quadratic equation by factoring when the roots are rational,
+/// otherwise with the quadratic formula, keeping exact radicals and complex roots.
+pub fn solve_quadratic(source: str) -> quotient_engine.quadratic_solver.QuadraticSolution fails { quotient_engine.quadratic_solver.QuadraticError } {
+    quotient_engine.quadratic_solver.solve(source)?
+}
+
+/// Simplify one trigonometric expression with exact special angles, parity,
+/// Pythagorean identities, and quotient identities, recording each rewrite.
+pub fn simplify_trig_source(source: str) -> quotient_engine.trig_simplify.TrigSourceResult fails { quotient_engine.trig_simplify.TrigError } {
+    quotient_engine.trig_simplify.simplify_trig_source(source)?
+}
+
+/// Expand double angles and sums or differences in one trigonometric
+/// expression, then simplify the result, recording each rewrite.
+pub fn expand_trig_source(source: str) -> quotient_engine.trig_simplify.TrigSourceResult fails { quotient_engine.trig_simplify.TrigError } {
+    quotient_engine.trig_simplify.expand_trig_source(source)?
+}
+
+/// Differentiate one typed expression with respect to the named variable,
+/// with plain-English rule steps.
+pub fn differentiate(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.diff.Derivative fails { quotient_engine.diff.DiffError } {
+    quotient_engine.diff.differentiate(expr, variable)?
+}
+
+/// Parse one expression and differentiate it with respect to the named variable.
+pub fn differentiate_source(source: str, variable: str) -> quotient_engine.diff.Derivative fails { quotient_engine.diff.DiffError } {
+    quotient_engine.diff.differentiate_source(source, variable)?
+}
+
+/// Solve one basic trigonometric equation sin(ax + b) = c, cos(ax + b) = c,
+/// or tan(ax + b) = c, including linear rearrangements, and return the
+/// principal solutions in [0, 2*pi) and the general periodic families.
+pub fn solve_trig(source: str) -> quotient_engine.trig_solver.TrigSolution fails { quotient_engine.trig_solver.TrigSolveError } {
+    quotient_engine.trig_solver.solve_trig(source)?
+}
+
+/// Solve one basic trigonometric equation given as source text.
+pub fn solve_trig_source(source: str) -> quotient_engine.trig_solver.TrigSolution fails { quotient_engine.trig_solver.TrigSolveError } {
+    quotient_engine.trig_solver.solve_trig_source(source)?
+}
+
+/// Solve one polynomial equation of any degree by biquadratic substitution,
+/// rational root deflation, or numeric real root bracketing, with plain-English steps.
+pub fn solve_polynomial(source: str) -> quotient_engine.poly_solver.PolySolution fails { quotient_engine.poly_solver.PolySolveError } {
+    quotient_engine.poly_solver.solve(source)?
+}
+
+/// Solve one polynomial equation given as source text.
+pub fn solve_polynomial_source(source: str) -> quotient_engine.poly_solver.PolySolution fails { quotient_engine.poly_solver.PolySolveError } {
+    quotient_engine.poly_solver.solve_source(source)?
+}
+
+/// Integrate one typed expression indefinitely with respect to the named
+/// variable, using linearity, the power rule, and the elementary table,
+/// recording plain-English steps and adding the constant of integration.
+pub fn integrate(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.integrate.Integral fails { quotient_engine.integrate.IntegrateError } {
+    quotient_engine.integrate.integrate(expr, variable)?
+}
+
+/// Parse and integrate one expression indefinitely with respect to the named
+/// variable. An empty variable name picks the only free variable.
+pub fn integrate_source(source: str, variable: str) -> quotient_engine.integrate.Integral fails { quotient_engine.integrate.IntegrateError } {
+    quotient_engine.integrate.integrate_source(source, variable)?
+}
+
+/// Evaluate the definite integral of a typed integrand between typed bounds.
+/// Uses the Fundamental Theorem of Calculus when an antiderivative is found,
+/// and numeric quadrature with tolerance 1e-9 otherwise. Non-integrable
+/// singularities in the interval are reported as a divergence error.
+pub fn definite_integral(integrand: quotient_engine.ast.Expr, variable: str, lower: quotient_engine.ast.Expr, upper: quotient_engine.ast.Expr) -> quotient_engine.definite_integral.DefiniteIntegral fails { quotient_engine.definite_integral.DefiniteError } {
+    quotient_engine.definite_integral.definite_integral(integrand, variable, lower, upper)?
+}
+
+/// Parse the integrand and both bounds, then evaluate the definite integral.
+pub fn definite_integral_source(integrand: str, variable: str, lower: str, upper: str) -> quotient_engine.definite_integral.DefiniteIntegral fails { quotient_engine.definite_integral.DefiniteError } {
+    quotient_engine.definite_integral.definite_integral_source(integrand, variable, lower, upper)?
+}
+
+/// Solve a comma- or semicolon-separated system of linear equations by exact
+/// rational row reduction, with plain-English row operations.
+pub fn solve_linear_system(source: str) -> quotient_engine.linear_system.SystemSolution fails { quotient_engine.linear_system.SystemError } {
+    quotient_engine.linear_system.solve(source)?
+}
+
+/// Solve a linear system given as source text. Same as solve_linear_system.
+pub fn solve_linear_system_source(source: str) -> quotient_engine.linear_system.SystemSolution fails { quotient_engine.linear_system.SystemError } {
+    quotient_engine.linear_system.solve(source)?
+}
+
+/// Solve one exponential or logarithmic equation, checking the domain of
+/// every logarithm in the original equation and recording each step.
+pub fn solve_explog(source: str) -> quotient_engine.explog_solver.ExpLogSolution fails { quotient_engine.explog_solver.ExpLogError } {
+    quotient_engine.explog_solver.solve_explog(source)?
+}
+
+/// Solve one exponential or logarithmic equation given as source text.
+pub fn solve_explog_source(source: str) -> quotient_engine.explog_solver.ExpLogSolution fails { quotient_engine.explog_solver.ExpLogError } {
+    quotient_engine.explog_solver.solve_explog_source(source)?
+}
+
+/// Differentiate a typed expression order times with respect to the named
+/// variable. Order 0 returns the simplified expression. Negative orders and
+/// orders above 20 are refused.
+pub fn differentiate_nth(expr: quotient_engine.ast.Expr, variable: str, order: i64) -> quotient_engine.diff_higher.HigherDerivative fails { quotient_engine.diff_higher.HigherError } {
+    quotient_engine.diff_higher.differentiate_nth(expr, variable, order)?
+}
+
+/// Parse one expression and differentiate it order times with respect to the
+/// named variable.
+pub fn differentiate_nth_source(source: str, variable: str, order: i64) -> quotient_engine.diff_higher.HigherDerivative fails { quotient_engine.diff_higher.HigherError } {
+    quotient_engine.diff_higher.differentiate_nth_source(source, variable, order)?
+}
+
+/// Find and classify the real critical points of a typed polynomial and find
+/// its inflection points, with plain-English steps.
+pub fn analyze_critical_points(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.diff_higher.CriticalAnalysis fails { quotient_engine.diff_higher.HigherError } {
+    quotient_engine.diff_higher.analyze_critical_points(expr, variable)?
+}
+
+/// Parse one polynomial expression, then find and classify its real critical
+/// points and inflection points.
+pub fn analyze_critical_points_source(source: str, variable: str) -> quotient_engine.diff_higher.CriticalAnalysis fails { quotient_engine.diff_higher.HigherError } {
+    quotient_engine.diff_higher.analyze_critical_points_source(source, variable)?
+}
+
+/// Solve one equation numerically with the default interval and tolerance.
+pub fn solve_numeric(source: str) -> quotient_engine.numeric_solver.NumericSolution fails { quotient_engine.numeric_solver.NumericSolveError } {
+    quotient_engine.numeric_solver.solve_numeric(source)?
+}
+
+/// Solve one equation given as source text numerically.
+pub fn solve_numeric_source(source: str) -> quotient_engine.numeric_solver.NumericSolution fails { quotient_engine.numeric_solver.NumericSolveError } {
+    quotient_engine.numeric_solver.solve_numeric_source(source)?
+}
+
+/// Solve one equation numerically with a chosen interval, unknown, and
+/// tolerance.
+pub fn solve_numeric_with(source: str, options: quotient_engine.numeric_solver.Options) -> quotient_engine.numeric_solver.NumericSolution fails { quotient_engine.numeric_solver.NumericSolveError } {
+    quotient_engine.numeric_solver.solve_numeric_with(source, options)?
+}
+
+/// Solve one equation given as source text numerically with chosen options.
+pub fn solve_numeric_source_with(source: str, options: quotient_engine.numeric_solver.Options) -> quotient_engine.numeric_solver.NumericSolution fails { quotient_engine.numeric_solver.NumericSolveError } {
+    quotient_engine.numeric_solver.solve_numeric_source_with(source, options)?
+}
+
+/// Find dy/dx for a curve given by an equation in x and y, or by a bare
+/// expression read as F(x, y) = 0, with plain-English steps.
+pub fn implicit_differentiate(expr: quotient_engine.ast.Expr) -> quotient_engine.implicit_diff.ImplicitDerivative fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    quotient_engine.implicit_diff.implicit_differentiate(expr)?
+}
+
+/// Parse one equation in x and y and find dy/dx.
+pub fn implicit_differentiate_source(source: str) -> quotient_engine.implicit_diff.ImplicitDerivative fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    quotient_engine.implicit_diff.implicit_differentiate_source(source)?
+}
+
+/// Tangent line to an explicit curve y = f(x), or a bare f(x), at x = x0.
+pub fn tangent_line_explicit(expr: quotient_engine.ast.Expr, x0: f64) -> quotient_engine.implicit_diff.TangentLine fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    quotient_engine.implicit_diff.tangent_line_explicit(expr, x0)?
+}
+
+/// Parse an explicit curve and find its tangent line at x = x0.
+pub fn tangent_line_explicit_source(source: str, x0: f64) -> quotient_engine.implicit_diff.TangentLine fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    quotient_engine.implicit_diff.tangent_line_explicit_source(source, x0)?
+}
+
+/// Tangent line to an implicit curve F(x, y) = 0 at the point (x0, y0).
+pub fn tangent_line_implicit(expr: quotient_engine.ast.Expr, x0: f64, y0: f64) -> quotient_engine.implicit_diff.TangentLine fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    quotient_engine.implicit_diff.tangent_line_implicit(expr, x0, y0)?
+}
+
+/// Parse an implicit curve and find its tangent line at (x0, y0).
+pub fn tangent_line_implicit_source(source: str, x0: f64, y0: f64) -> quotient_engine.implicit_diff.TangentLine fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    quotient_engine.implicit_diff.tangent_line_implicit_source(source, x0, y0)?
+}
+
+/// Solve a nonlinear system of two equations in two variables by substitution
+/// when one variable can be isolated, or by a damped 2D Newton fallback.
+pub fn solve_nonlinear_system(source: str) -> quotient_engine.nonlinear_system.NonlinearSolution fails { quotient_engine.nonlinear_system.NonlinearError } {
+    quotient_engine.nonlinear_system.solve(source)?
+}
+
+/// Solve a nonlinear 2x2 system given as source text. Same as solve_nonlinear_system.
+pub fn solve_nonlinear_system_source(source: str) -> quotient_engine.nonlinear_system.NonlinearSolution fails { quotient_engine.nonlinear_system.NonlinearError } {
+    quotient_engine.nonlinear_system.solve_source(source)?
+}
+
+/// Partial derivative of one typed expression with respect to one variable,
+/// treating every other variable as a constant, with plain-English notes.
+pub fn partial_differentiate(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.partial_diff.PartialDerivative fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.partial_diff.partial_differentiate(expr, variable)?
+}
+
+/// Parse one expression and take its partial derivative with respect to one variable.
+pub fn partial_differentiate_source(source: str, variable: str) -> quotient_engine.partial_diff.PartialDerivative fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.partial_diff.partial_differentiate_source(source, variable)?
+}
+
+/// Mixed or higher-order partial derivative, applying the variables left to
+/// right, so ["x", "y"] means d/dy(d/dx(f)).
+pub fn mixed_partial_differentiate(expr: quotient_engine.ast.Expr, variables: Vec<str>) -> quotient_engine.partial_diff.PartialDerivative fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.partial_diff.mixed_partial_differentiate(expr, variables)?
+}
+
+/// Parse one expression and take the partial derivatives in the given order.
+pub fn mixed_partial_differentiate_source(source: str, variables: Vec<str>) -> quotient_engine.partial_diff.PartialDerivative fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.partial_diff.mixed_partial_differentiate_source(source, variables)?
+}
+
+/// Gradient vector over all free variables, in sorted order.
+pub fn gradient(expr: quotient_engine.ast.Expr) -> quotient_engine.partial_diff.Gradient fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.partial_diff.gradient(expr)?
+}
+
+/// Parse one expression and compute its gradient over all free variables.
+pub fn gradient_source(source: str) -> quotient_engine.partial_diff.Gradient fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.partial_diff.gradient_source(source)?
+}
+
+/// Gradient of one typed expression with respect to an explicit variable list.
+pub fn gradient_in(expr: quotient_engine.ast.Expr, variables: Vec<str>) -> quotient_engine.partial_diff.Gradient fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.partial_diff.gradient_in(expr, variables)?
+}
+
+/// Parse one expression and compute its gradient with respect to an explicit variable list.
+pub fn gradient_source_in(source: str, variables: Vec<str>) -> quotient_engine.partial_diff.Gradient fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.partial_diff.gradient_source_in(source, variables)?
+}
+
+/// Solve one rational or square-root equation by clearing denominators or
+/// squaring both sides, then reject every extraneous candidate by substitution.
+pub fn solve_rational_or_radical(source: str) -> quotient_engine.ratrad_solver.RatRadSolution fails { quotient_engine.ratrad_solver.RatRadError } {
+    quotient_engine.ratrad_solver.solve_rational_or_radical(source)?
+}
+
+/// Solve one rational or square-root equation given as source text.
+pub fn solve_rational_or_radical_source(source: str) -> quotient_engine.ratrad_solver.RatRadSolution fails { quotient_engine.ratrad_solver.RatRadError } {
+    quotient_engine.ratrad_solver.solve_rational_or_radical_source(source)?
+}
+
+/// Evaluate the limit of one typed expression as the named variable
+/// approaches a finite rational point, from both sides or from one side,
+/// using direct substitution, cancellation, or conjugate rationalization,
+/// with plain-English steps.
+pub fn limit(expr: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr, side: quotient_engine.ast.LimitSide) -> quotient_engine.limits.LimitResult fails { quotient_engine.limits.LimitError } {
+    quotient_engine.limits.limit(expr, variable, point, side)?
+}
+
+/// Parse and evaluate `limit(expression, variable -> point)`, where the point
+/// may end with `+` or `-` for a right-hand or left-hand limit.
+pub fn limit_source(source: str) -> quotient_engine.limits.LimitResult fails { quotient_engine.limits.LimitError } {
+    quotient_engine.limits.limit_source(source)?
+}
+
+/// Compute the Taylor polynomial of a typed expression around a typed center
+/// up to the given order, with the derivation of every term. A center of
+/// zero gives the Maclaurin polynomial. Orders above 12 fail with OrderTooLarge.
+pub fn taylor(expr: quotient_engine.ast.Expr, variable: str, center: quotient_engine.ast.Expr, order: i64) -> quotient_engine.taylor.TaylorSeries fails { quotient_engine.taylor.TaylorError } {
+    quotient_engine.taylor.taylor(expr, variable, center, order)?
+}
+
+/// Parse the function and the center from source text, then compute the
+/// Taylor polynomial around that center up to the given order, with steps.
+pub fn taylor_source(source: str, variable: str, center: str, order: i64) -> quotient_engine.taylor.TaylorSeries fails { quotient_engine.taylor.TaylorError } {
+    quotient_engine.taylor.taylor_source(source, variable, center, order)?
+}
+
+/// Solve one single-variable linear, polynomial, or rational inequality by
+/// isolating the variable or by a sign chart, returning structured intervals,
+/// inequality text, interval notation, and plain-English steps.
+pub fn solve_inequality(source: str) -> quotient_engine.inequality_solver.InequalitySolution fails { quotient_engine.inequality_solver.InequalityError } {
+    quotient_engine.inequality_solver.solve(source)?
+}
+
+/// Solve one single-variable inequality given as source text.
+pub fn solve_inequality_source(source: str) -> quotient_engine.inequality_solver.InequalitySolution fails { quotient_engine.inequality_solver.InequalityError } {
+    quotient_engine.inequality_solver.solve_source(source)?
+}
+
+/// Parse a matrix literal such as "[[1, 2], [3/2, -4]]" into exact rational entries.
+pub fn parse_matrix(source: str) -> quotient_engine.matrix_algebra.Matrix fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.parse_matrix(source)?
+}
+
+/// Add two exact matrices of the same size.
+pub fn matrix_add(a: quotient_engine.matrix_algebra.Matrix, b: quotient_engine.matrix_algebra.Matrix) -> quotient_engine.matrix_algebra.Matrix fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.matrix_add(a, b)?
+}
+
+/// Subtract two exact matrices of the same size.
+pub fn matrix_sub(a: quotient_engine.matrix_algebra.Matrix, b: quotient_engine.matrix_algebra.Matrix) -> quotient_engine.matrix_algebra.Matrix fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.matrix_sub(a, b)?
+}
+
+/// Multiply every entry of an exact matrix by an exact scalar.
+pub fn matrix_scale(k: quotient_engine.rational.Rational, a: quotient_engine.matrix_algebra.Matrix) -> quotient_engine.matrix_algebra.Matrix fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.matrix_scale(k, a)?
+}
+
+/// Multiply an m by n exact matrix by an n by p exact matrix.
+pub fn matrix_mul(a: quotient_engine.matrix_algebra.Matrix, b: quotient_engine.matrix_algebra.Matrix) -> quotient_engine.matrix_algebra.Matrix fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.matrix_mul(a, b)?
+}
+
+/// Transpose an exact matrix.
+pub fn matrix_transpose(a: quotient_engine.matrix_algebra.Matrix) -> quotient_engine.matrix_algebra.Matrix fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.matrix_transpose(a)?
+}
+
+/// Exact determinant with cofactor expansion steps up to 3 by 3 and row-reduction steps for larger matrices.
+pub fn matrix_det(a: quotient_engine.matrix_algebra.Matrix) -> quotient_engine.matrix_algebra.DetResult fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.matrix_det(a)?
+}
+
+/// Reduced row echelon form with rank and plain-English row-operation steps.
+pub fn matrix_rref(a: quotient_engine.matrix_algebra.Matrix) -> quotient_engine.matrix_algebra.RrefResult fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.matrix_rref(a)?
+}
+
+/// Exact inverse by Gauss-Jordan elimination on [A | I], with plain-English steps.
+pub fn matrix_inv(a: quotient_engine.matrix_algebra.Matrix) -> quotient_engine.matrix_algebra.InvResult fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.matrix_inv(a)?
+}
+
+/// Summary statistics of one numeric column: count, mean, median, min, max,
+/// and population and sample variance and standard deviation.
+pub fn summary_stats(values: Vec<f64>) -> quotient_engine.stats_regression.SummaryStats fails { quotient_engine.stats_regression.StatsError } {
+    quotient_engine.stats_regression.summary_stats(values)?
+}
+
+/// Pearson correlation coefficient r of two paired numeric columns.
+pub fn correlation(xs: Vec<f64>, ys: Vec<f64>) -> f64 fails { quotient_engine.stats_regression.StatsError } {
+    quotient_engine.stats_regression.correlation(xs, ys)?
+}
+
+/// Least-squares line y = m*x + b, with coefficients [m, b], residuals,
+/// sse, sst, and R^2.
+pub fn fit_linear(xs: Vec<f64>, ys: Vec<f64>) -> quotient_engine.stats_regression.FitResult fails { quotient_engine.stats_regression.StatsError } {
+    quotient_engine.stats_regression.fit_linear(xs, ys)?
+}
+
+/// Least-squares polynomial of degree 2, 3, or 4, with coefficients in
+/// ascending powers, residuals, sse, sst, and R^2.
+pub fn fit_polynomial(xs: Vec<f64>, ys: Vec<f64>, degree: u64) -> quotient_engine.stats_regression.FitResult fails { quotient_engine.stats_regression.StatsError } {
+    quotient_engine.stats_regression.fit_polynomial(xs, ys, degree)?
+}
+
+/// Least-squares exponential y = a*e^(b*x) through the log-linear fit,
+/// with coefficients [a, b] and residuals, sse, sst, and R^2 on the
+/// original scale.
+pub fn fit_exponential(xs: Vec<f64>, ys: Vec<f64>) -> quotient_engine.stats_regression.FitResult fails { quotient_engine.stats_regression.StatsError } {
+    quotient_engine.stats_regression.fit_exponential(xs, ys)?
+}
+
+/// Solve one first-order separable or linear ODE, with an optional initial
+/// condition written as a second statement such as y(0) = 1, returning the
+/// solution and plain-English steps.
+pub fn solve_ode(source: str) -> quotient_engine.ode_solver.OdeSolution fails { quotient_engine.ode_solver.OdeError } {
+    quotient_engine.ode_solver.solve_ode(source)?
+}
+
+/// Solve one first-order ODE given as source text.
+pub fn solve_ode_source(source: str) -> quotient_engine.ode_solver.OdeSolution fails { quotient_engine.ode_solver.OdeError } {
+    quotient_engine.ode_solver.solve_ode_source(source)?
+}
+
+/// Solve one first-order ODE with the initial condition y(x0) = y0, where x0
+/// and y0 are expressions given as text.
+pub fn solve_ode_ivp(source: str, x0: str, y0: str) -> quotient_engine.ode_solver.OdeSolution fails { quotient_engine.ode_solver.OdeError } {
+    quotient_engine.ode_solver.solve_ode_ivp(source, x0, y0)?
+}
+
+/// Empty workspace scope for user-defined functions.
+pub fn user_function_scope() -> quotient_engine.user_fn.FunctionScope {
+    quotient_engine.user_fn.new_scope()
+}
+
+/// Register `name(arg1, ...) = body` in a user function scope.
+pub fn define_user_function(mut scope: quotient_engine.user_fn.FunctionScope, source: str) fails { quotient_engine.user_fn.UserFnError } {
+    quotient_engine.user_fn.define_source(mut scope, source)?
+}
+
+/// Solve path: expand user function calls in one source expression.
+pub fn expand_user_functions(scope: quotient_engine.user_fn.FunctionScope, source: str) -> quotient_engine.ast.Expr fails { quotient_engine.user_fn.UserFnError } {
+    quotient_engine.user_fn.expand_source(scope, source)?
+}
+
+/// Solve path: expand user function calls and simplify one source expression.
+pub fn simplify_user_functions(scope: quotient_engine.user_fn.FunctionScope, source: str) -> quotient_engine.ast.Expr fails { quotient_engine.user_fn.UserFnError } {
+    quotient_engine.user_fn.simplify_source(scope, source)?
+}
+
+/// Solve path: expand user function calls, then differentiate.
+pub fn differentiate_user_functions(scope: quotient_engine.user_fn.FunctionScope, source: str, variable: str) -> quotient_engine.ast.Expr fails { quotient_engine.user_fn.UserFnError } {
+    quotient_engine.user_fn.differentiate_source(scope, source, variable)?
+}
+
+/// Graph path: expand user function calls and evaluate numerically.
+pub fn evaluate_user_functions(scope: quotient_engine.user_fn.FunctionScope, source: str, bindings: Map<str, f64>, angle_mode: quotient_engine.numeric.AngleMode) -> f64 fails { quotient_engine.user_fn.UserFnError } {
+    quotient_engine.user_fn.eval_source(scope, source, bindings, angle_mode)?
+}
+
+/// Stable error code text, such as `RECURSIVE_DEFINITION`.
+pub fn user_function_error_code(error: quotient_engine.user_fn.UserFnError) -> str {
+    quotient_engine.user_fn.error_code(error)
+}
+
+/// Detect the intended solve operation for a math input string.
+pub fn detect_solve_intent(source: str) -> quotient_engine.solve_router.SolveOp fails { quotient_engine.solve_router.RouterError } {
+    quotient_engine.solve_router.detect_intent(source)?
+}
+
+/// Route an explicit or automatic solve operation through the unified Phase 3 solver router.
+pub fn route_solve_op(op: quotient_engine.solve_router.SolveOp, source: str) -> quotient_engine.solve_router.RouteResult fails { quotient_engine.solve_router.RouterError } {
+    quotient_engine.solve_router.route(op, source)?
+}
+
+/// Automatically detect intent (equation, system, inequality, or bare expression) and route.
+pub fn solve_auto(source: str) -> quotient_engine.solve_router.RouteResult fails { quotient_engine.solve_router.RouterError } {
+    quotient_engine.solve_router.route_auto(source)?
+}
+
+/// Route an equation across linear, quadratic, polynomial, rational/radical, exp/log, trig, and numeric solvers.
+pub fn solve(source: str) -> quotient_engine.solve_router.RouteResult fails { quotient_engine.solve_router.RouterError } {
+    quotient_engine.solve_router.route_solve(source)?
+}
+
+/// Route a system of equations across linear and nonlinear system solvers.
+pub fn solve_system(source: str) -> quotient_engine.solve_router.RouteResult fails { quotient_engine.solve_router.RouterError } {
+    quotient_engine.solve_router.route_system(source)?
+}
+
+/// Detect whether an input string represents a natural calculus operation.
+pub fn detect_calculus_intent(source: str) -> Option<quotient_engine.calculus_router.CalculusOp> {
+    quotient_engine.calculus_router.detect_calculus_intent(source)
+}
+
+/// Route an explicit calculus operation through the unified Phase 4 calculus router.
+pub fn route_calculus_op(op: quotient_engine.calculus_router.CalculusOp, source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route(op, source)?
+}
+
+/// Automatically detect a calculus operation (d/dx, int, lim, taylor, y' = ...) and route it.
+pub fn calculus_auto(source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route_auto(source)?
+}
+
+/// Route a differentiation request (first-order, higher-order, or implicit).
+pub fn route_diff(source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route_diff(source)?
+}
+
+/// Route an indefinite integral request.
+pub fn route_integrate(source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route_integrate(source)?
+}
+
+/// Route a definite integral request.
+pub fn route_definite_integral(source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route_definite_integral(source)?
+}
+
+/// Route a limit request.
+pub fn route_limit(source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route_limit(source)?
+}
+
+/// Route a Taylor or Maclaurin series request.
+pub fn route_series(source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route_series(source)?
+}
+
+/// Route a tangent line request (explicit or implicit).
+pub fn route_tangent(source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route_tangent(source)?
+}
+
+/// Route a critical points analysis request.
+pub fn route_critical_points(source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route_critical_points(source)?
+}
+
+/// Route a first-order ODE or IVP request.
+pub fn route_ode(source: str) -> quotient_engine.calculus_router.CalculusResult fails { quotient_engine.calculus_router.CalculusError } {
+    quotient_engine.calculus_router.route_ode(source)?
+}

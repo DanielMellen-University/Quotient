@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# UI checks (QT-009 spike, QT-010 design, QT-011 shell), own CI step since the I016 split:
+# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-013 typesetter, QT-028 viewport, QT-029 graph grid, QT-030 interaction, QT-031 curve renderer, QT-032 implicit renderer, QT-037 polar grid & viewport controls, QT-036 hover crosshair, QT-083 tangent and secant explorer), own CI step since the I016 split:
 # pinned package fetch, type check, unit tests, ui.web bundle build with the
 # 4 MB gzipped budget, and a Linux desktop build that is run headless.
 # Desktop exit 2 (no window could open) is expected without wgpu-native
@@ -36,11 +36,85 @@ printf '%s\n' '+ python3 scripts/design_golden.py --check'
 python3 scripts/design_golden.py --check
 printf '%s\n' '+ python3 tests/test_design_golden.py'
 python3 tests/test_design_golden.py
+python3 tests/test_web_host_shortcuts.py
 printf '%s\n' '+ python3 scripts/shell_golden.py --check'
 python3 scripts/shell_golden.py --check
+python3 scripts/typeset_golden.py --check
+python3 scripts/graph_grid_golden.py --check
+python3 scripts/polar_controls_golden.py --check
+python3 scripts/curve_renderer_golden.py --check
+python3 scripts/poi_overlay_golden.py --check
+python3 scripts/hover_crosshair_golden.py --check
+python3 scripts/implicit_renderer_golden.py --check
+python3 scripts/area_overlay_golden.py --check
+python3 scripts/perf_hud_golden.py --check
+python3 scripts/tangent_explorer_golden.py --check
+python3 scripts/graph_export_golden.py --check
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
+# QT-013 / QT-080: run the math typesetter v1 and v2 tests by path and require
+# every declared typesetter test to execute and pass (I015).
+for spec in typeset_tests:27 typeset_v2_tests:22; do
+  file="ui/${spec%%:*}.blood"
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Typeset native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
+# QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
+# declared test to execute and pass (I015).
+cd -- "$root/ui"
+for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29; do
+  file="${spec%%:*}.blood"
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  label='Viewport state'
+  if [[ "$file" == design_tests.blood ]]; then label='Design'; fi
+  if [[ "$file" == shell_tests.blood ]]; then label='Shell'; fi
+  if [[ "$file" == components_tests.blood ]]; then label='Components'; fi
+  if [[ "$file" == showcase_tests.blood ]]; then label='Showcase'; fi
+  if [[ "$file" == model_tests.blood ]]; then label='Model'; fi
+  if [[ "$file" == graph_grid_tests.blood ]]; then label='Graph grid'; fi
+  if [[ "$file" == graph_interaction_tests.blood ]]; then label='Graph interaction'; fi
+  if [[ "$file" == polar_controls_tests.blood ]]; then label='Polar controls'; fi
+  if [[ "$file" == curve_renderer_tests.blood ]]; then label='Curve renderer'; fi
+  if [[ "$file" == poi_overlay_tests.blood ]]; then label='POI overlay'; fi
+  if [[ "$file" == hover_crosshair_tests.blood ]]; then label='Hover crosshair'; fi
+  if [[ "$file" == implicit_renderer_tests.blood ]]; then label='Implicit renderer'; fi
+  if [[ "$file" == area_overlay_tests.blood ]]; then label='Area overlay'; fi
+  if [[ "$file" == geometry_cache_tests.blood ]]; then label='Geometry cache'; fi
+  if [[ "$file" == perf_hud_tests.blood ]]; then label='Perf HUD'; fi
+  if [[ "$file" == perf_bench_tests.blood ]]; then label='Graph perf'; fi
+  if [[ "$file" == tangent_explorer_tests.blood ]]; then label='Tangent explorer'; fi
+  if [[ "$file" == graph_export_tests.blood ]]; then label='Graph export'; fi
+  printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
+done
+cd -- "$root"
 bash scripts/build-ui-web.sh "$out/web"
+# QT-106: native 20-curve pan/zoom p95 budget, plus the headless browser HUD
+# and pan/zoom harness when Chrome or Chromium is installed.
+node scripts/check-graph-perf.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"
 set +e
 timeout 10 "$out/quotient-ui"

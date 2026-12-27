@@ -1,0 +1,194 @@
+namespace quotient_engine.roots_tests
+
+priv fn roots(source: str, lo: f64, hi: f64) -> quotient_engine.roots.Roots fails { quotient_engine.roots.RootError } {
+    quotient_engine.roots.find_source(source, Map.new<str, f64>(), quotient_engine.roots.Options.new(lo, hi))?
+}
+
+priv fn near(r: quotient_engine.roots.Roots, expected: Vec<f64>, tol: f64) -> bool {
+    if r.roots.len() != expected.len() { return false }
+    let i = 0u64
+    while i < expected.len() {
+        if (r.roots[i].x - expected[i]).abs() > tol { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn wire(request: str) -> str {
+    quotient_engine.wire.handle_request(request)
+}
+
+test "x^2 - 4 on [-5, 5] returns roots -2 and 2 plus y-intercept (0, -4)" {
+    let r = roots("x^2 - 4", -5.0, 5.0)?
+    assert near(r, [-2.0, 2.0], 1e-9)
+    assert r.y_intercept is .Some(p) && p.x == 0.0 && p.y == -4.0
+}
+
+test "(x - 1)^2 on [-2, 4] finds root 1.0 within 1e-6" {
+    let r = roots("(x - 1)^2", -2.0, 4.0)?
+    assert near(r, [1.0], 1e-6)
+}
+
+test "x^2 = 0 tangent root is found once" {
+    let r = roots("x^2 = 0", -5.0, 5.0)?
+    assert near(r, [0.0], 1e-6)
+}
+
+test "(x - 2)^2 = 0 tangent root is found once" {
+    let r = roots("(x - 2)^2 = 0", -5.0, 5.0)?
+    assert near(r, [2.0], 1e-6)
+}
+
+test "even multiplicity roots off the sample grid are refined" {
+    let r = roots("(x - 0.37)^4", -3.0, 3.0)?
+    assert near(r, [0.37], 1e-6)
+    let flat = roots("(x + 1.3)^2 * (x - 2.1)^2", -4.0, 4.0)?
+    assert near(flat, [-1.3, 2.1], 1e-6)
+}
+
+test "sin(x) reports every root in the viewport" {
+    let r = roots("sin(x)", -7.0, 7.0)?
+    assert near(r, [-6.283185307179586, -3.141592653589793, 0.0, 3.141592653589793, 6.283185307179586], 1e-8)
+    let narrow = roots("sin(x)", 0.5, 6.0)?
+    assert near(narrow, [3.141592653589793], 1e-8)
+}
+
+test "1/x does not report a false root at x = 0" {
+    let r = roots("1/x", -5.0, 5.0)?
+    assert near(r, [], 1e-9)
+    assert r.y_intercept is .None
+    let shifted = roots("1/(x - 0.3)", -5.0, 5.0)?
+    assert shifted.roots.is_empty()
+}
+
+test "tan(x) poles are not roots but its zeros are" {
+    let r = roots("tan(x)", -5.0, 5.0)?
+    assert near(r, [-3.141592653589793, 0.0, 3.141592653589793], 1e-8)
+}
+
+test "domain gaps and non-finite samples are handled safely" {
+    let r = roots("sqrt(x)", -5.0, 5.0)?
+    assert near(r, [0.0], 1e-6)
+    let logs = roots("ln(x)", -5.0, 5.0)?
+    assert near(logs, [1.0], 1e-8)
+    let holes = roots("ln(x - 2)", -5.0, 5.0)?
+    assert near(holes, [3.0], 1e-8)
+}
+
+test "y = f(x) and equations read as explicit curves" {
+    assert near(roots("y = x - 1", -5.0, 5.0)?, [1.0], 1e-9)
+    assert near(roots("x - 1 = y", -5.0, 5.0)?, [1.0], 1e-9)
+    assert near(roots("x^2 = 4", -5.0, 5.0)?, [-2.0, 2.0], 1e-9)
+    assert near(roots("x^3", -5.0, 5.0)?, [0.0], 1e-6)
+}
+
+test "y-intercept is omitted when 0 is outside [x_min, x_max]" {
+    let r = roots("x - 3", 1.0, 5.0)?
+    assert near(r, [3.0], 1e-9)
+    assert r.y_intercept is .None
+    let left = roots("x + 3", -5.0, -1.0)?
+    assert near(left, [-3.0], 1e-9)
+    assert left.y_intercept is .None
+    let edge = roots("x + 3", -5.0, 0.0)?
+    assert edge.y_intercept is .Some(p) && p.y == 3.0
+}
+
+test "roots at the viewport endpoints are kept" {
+    let r = roots("x - 5", -5.0, 5.0)?
+    assert near(r, [5.0], 1e-9)
+    let both = roots("x^2 - 25", -5.0, 5.0)?
+    assert near(both, [-5.0, 5.0], 1e-9)
+}
+
+test "nearby roots within viewport epsilon are deduplicated" {
+    let r = roots("x^2", -5.0, 5.0)?
+    assert r.roots.len() == 1u64
+    let options = quotient_engine.roots.Options.new(-5.0, 5.0)
+    assert quotient_engine.roots.viewport_epsilon(options) >= 1e-9
+    let close = roots("(x - 1) * (x - 1.0000001)", -5.0, 5.0)?
+    assert close.roots.len() <= 1u64
+    let apart = roots("(x - 1) * (x - 1.5)", -5.0, 5.0)?
+    assert near(apart, [1.0, 1.5], 1e-8)
+}
+
+test "active slider bindings shift the roots" {
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 4.0)
+    let r = quotient_engine.roots.find_source("x^2 - a", bindings, quotient_engine.roots.Options.new(-5.0, 5.0))?
+    assert near(r, [-2.0, 2.0], 1e-9)
+    bindings.insert("a", 9.0)
+    let nine = quotient_engine.roots.find_source("y = x^2 - a", bindings, quotient_engine.roots.Options.new(-5.0, 5.0))?
+    assert near(nine, [-3.0, 3.0], 1e-9)
+    assert nine.y_intercept is .Some(p) && p.y == -9.0
+}
+
+test "degree angle mode applies to trigonometric roots" {
+    let options = quotient_engine.roots.Options.new(-400.0, 400.0)
+    options.mode = .Deg
+    let r = quotient_engine.roots.find_source("sin(x)", Map.new<str, f64>(), options)?
+    assert near(r, [-360.0, -180.0, 0.0, 180.0, 360.0], 1e-6)
+}
+
+test "sample count option changes the grid" {
+    let options = quotient_engine.roots.Options.new(-5.0, 5.0)
+    options.samples = 32u64
+    let r = quotient_engine.roots.find_source("x^2 - 4", Map.new<str, f64>(), options)?
+    assert r.samples == 32u64
+    assert near(r, [-2.0, 2.0], 1e-9)
+}
+
+test "malformed inputs return errors" {
+    let options = quotient_engine.roots.Options.new(-5.0, 5.0)
+    let none = Map.new<str, f64>()
+    assert (try quotient_engine.roots.find_source("x^2 -", none, options)) is .Err(.Parse(_))
+    assert (try quotient_engine.roots.find_source("", none, options)) is .Err(.Parse(_))
+    assert (try quotient_engine.roots.find_source("x < 2", none, options)) is .Err(.Shape)
+    assert (try quotient_engine.roots.find_source("(x, y)", none, options)) is .Err(.Shape)
+    assert (try quotient_engine.roots.find_source("x - a", none, options)) is .Err(.Evaluation(_))
+    assert (try quotient_engine.roots.find_source("x", none, quotient_engine.roots.Options.new(5.0, -5.0))) is .Err(.InvalidViewport)
+    assert (try quotient_engine.roots.find_source("x", none, quotient_engine.roots.Options.new(1.0, 1.0))) is .Err(.InvalidViewport)
+    let few = quotient_engine.roots.Options.new(-5.0, 5.0)
+    few.samples = 2u64
+    assert (try quotient_engine.roots.find_source("x", none, few)) is .Err(.InvalidOptions)
+    let bad = Map.new<str, f64>()
+    bad.insert("x", 1.0)
+    assert (try quotient_engine.roots.find_source("x", bad, options)) is .Err(.InvalidBinding)
+}
+
+test "typed api find_roots matches the solver" {
+    let r = quotient_engine.api.find_roots("x^2 - 4", Map.new<str, f64>(), quotient_engine.roots.Options.new(-5.0, 5.0))?
+    assert near(r, [-2.0, 2.0], 1e-9)
+    let .Ok(parsed) = quotient_engine.api.parse("(x - 2)^2") else { assert false; return }
+    let expression = quotient_engine.ast.expr_clone(parsed.statements[0u64].expression)?
+    let tangent = quotient_engine.api.find_roots_expression(move expression, Map.new<str, f64>(), quotient_engine.roots.Options.new(-5.0, 5.0))?
+    assert near(tangent, [2.0], 1e-6)
+}
+
+test "quotient_call wire round trip returns roots and y-intercept" {
+    let response = wire("{\"v\":1,\"op\":\"find_roots\",\"input\":\"x^2-4\"}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"roots\":[[-2,0],[1.9999")
+    assert response.contains("\"yIntercept\":[0,-4]}")
+    let object = wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"(x-1)^2\",\"xMin\":-2,\"xMax\":4}}")
+    assert object.contains("\"ok\":true") && object.contains("\"roots\":[[0.9999")
+    let outside = wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"x-3\",\"xMin\":1,\"xMax\":5}}")
+    assert outside.contains("\"roots\":[[3,0]],\"yIntercept\":null")
+}
+
+test "quotient_call wire applies slider bindings" {
+    let response = wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"x^2-a\",\"bindings\":{\"a\":9},\"xMin\":-5,\"xMax\":5}}")
+    assert response.contains("\"roots\":[[-3,0],[2.9999")
+    let degrees = wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"cos(x)\",\"angleMode\":\"deg\",\"xMin\":0,\"xMax\":180}}")
+    assert degrees.contains("\"roots\":[[89.9999")
+}
+
+test "quotient_call wire reports malformed root requests" {
+    assert wire("{\"v\":1,\"op\":\"find_roots\",\"input\":\"x^2 -\"}").contains("\"code\":\"PARSE_ERROR\"")
+    assert wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"xMin\":-1}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"x\",\"xMin\":2,\"xMax\":1}}").contains("\"code\":\"ROOT_VIEWPORT_ERROR\"")
+    assert wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"x\",\"columns\":2}}").contains("\"code\":\"ROOT_OPTIONS_ERROR\"")
+    assert wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"x-a\"}}").contains("\"code\":\"ROOT_EVALUATION_ERROR\"")
+    assert wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"x<1\"}}").contains("\"code\":\"ROOT_EXPRESSION_SHAPE\"")
+    assert wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"x\",\"bogus\":1}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert wire("{\"v\":1,\"op\":\"find_roots\",\"input\":{\"expression\":\"x\"").contains("\"ok\":false")
+}

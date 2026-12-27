@@ -1,0 +1,622 @@
+namespace quotient_engine.tests.golden_algebra_tests
+
+priv fn rat(n: i64, d: i64) -> quotient_engine.rational.Rational fails { quotient_engine.rational.RationalError } {
+    quotient_engine.rational.Rational.new(std.bigint.BigInt.from_i64(n), std.bigint.BigInt.from_i64(d))?
+}
+
+test "golden cat01 exact rationals reduction and canonical sign (6 fixtures)" {
+    // 1. Reduce positive fraction
+    assert rat(12i64, 18i64)?.to_str() == "2/3"
+    // 2. Canonical negative sign in numerator
+    assert rat(6i64, -9i64)?.to_str() == "-2/3"
+    // 3. Double negative cancels
+    assert rat(-14i64, -21i64)?.to_str() == "2/3"
+    // 4. Zero numerator normalizes denominator to 1
+    assert rat(0i64, -7i64)?.to_str() == "0"
+    // 5. Integer fraction simplifies to integer text
+    assert rat(45i64, 9i64)?.to_str() == "5"
+    // 6. GCD and LCM of coprime and composite integers
+    assert quotient_engine.rational.bigint_gcd(std.bigint.BigInt.from_i64(84i64), std.bigint.BigInt.from_i64(126i64)) == std.bigint.BigInt.from_i64(42i64)
+    assert quotient_engine.rational.bigint_lcm(std.bigint.BigInt.from_i64(12i64), std.bigint.BigInt.from_i64(18i64)) == std.bigint.BigInt.from_i64(36i64)
+}
+
+test "golden cat01 exact rationals arithmetic and powers (10 fixtures)" {
+    // 7. Addition with common denominator reduction
+    assert rat(1i64, 6i64)?.add(rat(1i64, 3i64)?)?.to_str() == "1/2"
+    // 8. Subtraction producing negative fraction
+    assert rat(2i64, 5i64)?.sub(rat(7i64, 10i64)?)?.to_str() == "-3/10"
+    // 9. Multiplication with cross-cancellation
+    assert rat(15i64, 28i64)?.mul(rat(14i64, 25i64)?)?.to_str() == "3/10"
+    // 10. Division of negative fractions
+    assert rat(-9i64, 16i64)?.div(rat(3i64, -8i64)?)?.to_str() == "3/2"
+    // 11. Positive integer power
+    assert rat(-2i64, 3i64)?.pow_i64(3i64)?.to_str() == "-8/27"
+    // 12. Negative integer power inverts fraction
+    assert rat(3i64, 4i64)?.pow_i64(-2i64)?.to_str() == "16/9"
+    // 13. Zero exponent gives 1
+    assert rat(-7i64, 11i64)?.pow_i64(0i64)?.to_str() == "1"
+    // 14. Absolute value and negation
+    assert rat(-5i64, 12i64)?.abs().to_str() == "5/12"
+    assert rat(5i64, 12i64)?.neg().to_str() == "-5/12"
+    // 15. Division by zero raises RationalError.DivisionByZero
+    let div_zero = try { let _ = rat(1i64, 2i64)?.div(rat(0i64, 1i64)?)?; false }
+        catch { quotient_engine.rational.RationalError.DivisionByZero => true, _ => false }
+    assert div_zero
+    // 16. Exact harmonic sum H_6 = 1 + 1/2 + 1/3 + 1/4 + 1/5 + 1/6 = 49/20
+    let sum = quotient_engine.rational.Rational.zero()
+    for k in 1i64..7i64 {
+        sum = sum.add(rat(1i64, k)?)?
+    }
+    assert sum.to_str() == "49/20"
+}
+
+priv fn simp_text(source: str) -> str fails { quotient_engine.api.SimplifyInputError } {
+    let res = quotient_engine.api.simplify_source(source)?
+    try { quotient_engine.ast.to_text(res.result.expression)? } catch { _ => "" }
+}
+
+test "golden cat02 algebraic simplification identities (10 fixtures)" {
+    // 1. Combine like polynomial terms
+    assert simp_text("3x + 5x - 2x")? == "6 * x"
+    // 2. Zero cancellation
+    assert simp_text("4x^2 - 4x^2 + 7")? == "7"
+    // 3. Monomial multiplication and exponent addition
+    assert simp_text("(2x^3)*(3x^2)")? == "6 * x^5"
+    // 4. Rational monomial cancellation with domain restriction
+    let cancelled = quotient_engine.api.simplify_source("(6x^4)/(2x)")?
+    assert quotient_engine.ast.to_text(cancelled.result.expression)? == "3 * x^3"
+    assert cancelled.result.required_nonzero.len() == 1u64
+    // 5. Additive identity and multiplicative identity
+    assert simp_text("0 + 1 * y")? == "y"
+    // 6. Multiplication by zero collapses
+    assert simp_text("0 * (x^3 + 2x + 1)")? == "0"
+    // 7. Nested negation
+    assert simp_text("-(-(-x))")? == "-x"
+    // 8. Exact fraction addition inside expression
+    assert simp_text("1/3 + 1/6")? == "1/2"
+    // 9. Power of power
+    assert simp_text("(x^2)^3")? == "x^6"
+    // 10. Multivariate like terms
+    assert simp_text("2*x*y + 3*y*x - x*y")? == "4 * x * y"
+}
+
+test "golden cat02 trig and rational expression simplification (8 fixtures)" {
+    // 11. Pythagorean identity sin^2(x) + cos^2(x) = 1
+    let t1 = quotient_engine.trig_simplify.simplify_trig_source("sin(x)^2 + cos(x)^2")?
+    assert quotient_engine.ast.to_text(t1.result.expression)? == "1"
+    // 12. 1 - sin^2(x) = cos^2(x)
+    let t2 = quotient_engine.trig_simplify.simplify_trig_source("1 - sin(x)^2")?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        t2.result.expression,
+        quotient_engine.tests.golden_harness.parse_expr("cos(x)^2")?,
+        "x",
+        [0.2, 0.7, 1.3],
+        1e-9,
+    )?
+    // 13. sin(x)/cos(x) = tan(x)
+    let t3 = quotient_engine.trig_simplify.simplify_trig_source("sin(x)/cos(x)")?
+    assert quotient_engine.ast.to_text(t3.result.expression)? == "tan(x)"
+    // 14. Double-angle expansion sin(2x) = 2*sin(x)*cos(x)
+    let t4 = quotient_engine.trig_simplify.expand_trig_source("sin(2*x)")?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        t4.result.expression,
+        quotient_engine.tests.golden_harness.parse_expr("2*sin(x)*cos(x)")?,
+        "x",
+        [0.3, 1.1, 2.0],
+        1e-9,
+    )?
+    // 15. Rational expression reduction (x^2 - 1)/(x - 1) = x + 1
+    let r1 = quotient_engine.rational_expr.simplify_rational(
+        quotient_engine.tests.golden_harness.parse_expr("(x^2 - 1)/(x - 1)")?,
+        "x",
+    )?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        r1.expression,
+        quotient_engine.tests.golden_harness.parse_expr("x + 1")?,
+        "x",
+        [-2.0, 0.0, 3.0],
+        1e-9,
+    )?
+    // 16. Rational expression reduction (x^2 - 9)/(x^2 + 6x + 9) = (x - 3)/(x + 3)
+    let r2 = quotient_engine.rational_expr.simplify_rational(
+        quotient_engine.tests.golden_harness.parse_expr("(x^2 - 9)/(x^2 + 6*x + 9)")?,
+        "x",
+    )?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        r2.expression,
+        quotient_engine.tests.golden_harness.parse_expr("(x - 3)/(x + 3)")?,
+        "x",
+        [-1.0, 0.5, 4.0],
+        1e-9,
+    )?
+    // 17. Partial fractions 1/(x^2 - 1)
+    let pf1 = quotient_engine.rational_expr.partial_fractions(
+        quotient_engine.tests.golden_harness.parse_expr("1/(x^2 - 1)")?,
+        "x",
+    )?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        pf1.expression,
+        quotient_engine.tests.golden_harness.parse_expr("1/(x^2 - 1)")?,
+        "x",
+        [-3.0, 0.25, 2.5],
+        1e-9,
+    )?
+    // 18. Partial fractions (2*x + 3)/(x^2 + 3*x + 2)
+    let pf2 = quotient_engine.rational_expr.partial_fractions(
+        quotient_engine.tests.golden_harness.parse_expr("(2*x + 3)/(x^2 + 3*x + 2)")?,
+        "x",
+    )?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        pf2.expression,
+        quotient_engine.tests.golden_harness.parse_expr("(2*x + 3)/(x^2 + 3*x + 2)")?,
+        "x",
+        [-4.0, 0.5, 3.0],
+        1e-9,
+    )?
+}
+
+test "golden cat03 radicals extraction and reduction (8 fixtures)" {
+    // 1. sqrt(72) = 6 * sqrt(2)
+    let p1 = quotient_engine.radicals.extract(72i64, 2u64)?
+    assert p1.outside == 6i64 && p1.inside == 2u64
+    // 2. sqrt(50) = 5 * sqrt(2)
+    assert simp_text("sqrt(50)")? == "5 * sqrt(2)"
+    // 3. sqrt(144) = 12 (perfect square)
+    assert simp_text("sqrt(144)")? == "12"
+    // 4. sqrt(0) = 0
+    assert simp_text("sqrt(0)")? == "0"
+    // 5. sqrt(1) = 1
+    assert simp_text("sqrt(1)")? == "1"
+    // 6. cbrt(54) = 3 * cbrt(2)
+    let p6 = quotient_engine.radicals.extract(54i64, 3u64)?
+    assert p6.outside == 3i64 && p6.inside == 2u64
+    // 7. cbrt(-8) = -2
+    let p7 = quotient_engine.radicals.extract(-8i64, 3u64)?
+    assert p7.outside == -2i64 && p7.inside == 1u64
+    // 8. 4th root of 48 = 2 * root(3, 4)
+    let p8 = quotient_engine.radicals.extract(48i64, 4u64)?
+    assert p8.outside == 2i64 && p8.inside == 3u64
+}
+
+test "golden cat03 radicals combining, multiplying, and rationalization (6 fixtures)" {
+    // 9. Combine like radicals sqrt(8) + sqrt(18) = 5 * sqrt(2)
+    assert simp_text("sqrt(8) + sqrt(18)")? == "5 * sqrt(2)"
+    // 10. Cancel like radicals sqrt(12) - 2*sqrt(3) = 0
+    assert simp_text("sqrt(12) - 2*sqrt(3)")? == "0"
+    // 11. Multiply radicals sqrt(2) * sqrt(8) = 4
+    assert simp_text("sqrt(2) * sqrt(8)")? == "4"
+    // 12. Multiply radicals sqrt(6) * sqrt(15) = 3 * sqrt(10)
+    assert simp_text("sqrt(6) * sqrt(15)")? == "3 * sqrt(10)"
+    // 13. Rationalize monomial denominator 1 / sqrt(2)
+    let r13 = quotient_engine.api.simplify_source("1 / sqrt(2)")?
+    assert quotient_engine.tests.golden_harness.approx_eq(
+        quotient_engine.tests.golden_harness.eval_map(r13.result.expression, Map.new())?,
+        1.0 / 2.0f64.sqrt(),
+        1e-9,
+    )
+    // 14. Rationalize conjugate denominator 1 / (sqrt(5) - sqrt(3))
+    let r14 = quotient_engine.api.simplify_source("1 / (sqrt(5) - sqrt(3))")?
+    assert quotient_engine.tests.golden_harness.approx_eq(
+        quotient_engine.tests.golden_harness.eval_map(r14.result.expression, Map.new())?,
+        1.0 / (5.0f64.sqrt() - 3.0f64.sqrt()),
+        1e-9,
+    )
+}
+
+priv fn assert_factor_roundtrip(source: str, variable: str, points: Vec<f64>) fails { quotient_engine.tests.golden_harness.GoldenError } {
+    let factored = try { quotient_engine.api.factor_source(source)? } catch { _ => fail .Simplify }
+    let expanded = try { quotient_engine.expansion.expand(factored.result.expression)? } catch { _ => fail .Simplify }
+    let orig = quotient_engine.tests.golden_harness.parse_expr(source)?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(factored.result.expression, orig, variable, points, 1e-8)?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(expanded.expression, orig, variable, points, 1e-8)?
+}
+
+test "golden cat04 factoring polynomials with expand roundtrip (10 fixtures)" {
+    // 1. Difference of squares x^2 - 9
+    assert_factor_roundtrip("x^2 - 9", "x", [-4.0, 0.0, 3.5])?
+    // 2. Non-monic difference of squares 4*t^2 - 25
+    assert_factor_roundtrip("4*t^2 - 25", "t", [-3.0, 0.5, 4.0])?
+    // 3. Monic quadratic x^2 - 5x + 6
+    assert_factor_roundtrip("x^2 - 5*x + 6", "x", [-1.0, 2.0, 4.0])?
+    // 4. Non-monic quadratic 6x^2 + 11x - 10
+    assert_factor_roundtrip("6*x^2 + 11*x - 10", "x", [-3.0, 0.0, 2.5])?
+    // 5. Perfect square trinomial x^2 + 6x + 9
+    assert_factor_roundtrip("x^2 + 6*x + 9", "x", [-4.0, -3.0, 2.0])?
+    // 6. Common factor extraction 4x^3 - 16x
+    assert_factor_roundtrip("4*x^3 - 16*x", "x", [-2.5, 0.0, 3.0])?
+    // 7. Difference of cubes x^3 - 8
+    assert_factor_roundtrip("x^3 - 8", "x", [-2.0, 1.0, 3.0])?
+    // 8. Sum of cubes x^3 + 27
+    assert_factor_roundtrip("x^3 + 27", "x", [-3.5, 0.0, 2.0])?
+    // 9. Cubic with three integer roots x^3 - 6x^2 + 11x - 6
+    assert_factor_roundtrip("x^3 - 6*x^2 + 11*x - 6", "x", [-1.0, 1.5, 4.0])?
+    // 10. Quartic difference of squares x^4 - 16
+    assert_factor_roundtrip("x^4 - 16", "x", [-3.0, 0.5, 2.5])?
+}
+
+test "golden cat04 algebraic expansion identities (6 fixtures)" {
+    // 11. Binomial square (x + 3)^2 = x^2 + 6x + 9
+    let e11 = quotient_engine.expansion.expand(quotient_engine.tests.golden_harness.parse_expr("(x + 3)^2")?)?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(e11.expression, quotient_engine.tests.golden_harness.parse_expr("x^2 + 6*x + 9")?, "x", [-2.0, 0.5, 3.0], 1e-9)?
+    // 12. Binomial cube (2x - 1)^3 = 8x^3 - 12x^2 + 6x - 1
+    let e12 = quotient_engine.expansion.expand(quotient_engine.tests.golden_harness.parse_expr("(2*x - 1)^3")?)?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(e12.expression, quotient_engine.tests.golden_harness.parse_expr("8*x^3 - 12*x^2 + 6*x - 1")?, "x", [-1.5, 0.25, 2.0], 1e-9)?
+    // 13. Product of conjugates (3x - 4)*(3x + 4) = 9x^2 - 16
+    let e13 = quotient_engine.expansion.expand(quotient_engine.tests.golden_harness.parse_expr("(3*x - 4)*(3*x + 4)")?)?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(e13.expression, quotient_engine.tests.golden_harness.parse_expr("9*x^2 - 16")?, "x", [-2.0, 1.0, 3.0], 1e-9)?
+    // 14. Triple product (x - 1)*(x - 2)*(x - 3)
+    let e14 = quotient_engine.expansion.expand(quotient_engine.tests.golden_harness.parse_expr("(x - 1)*(x - 2)*(x - 3)")?)?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(e14.expression, quotient_engine.tests.golden_harness.parse_expr("x^3 - 6*x^2 + 11*x - 6")?, "x", [-1.0, 1.5, 4.0], 1e-9)?
+    // 15. Multivariate distribution (x + y)^2 - (x - y)^2 = 4*x*y
+    let e15 = quotient_engine.expansion.expand(quotient_engine.tests.golden_harness.parse_expr("(x + y)^2 - (x - y)^2")?)?
+    let m15: Map<str, f64> = Map.new()
+    m15.insert("x", 2.5)
+    m15.insert("y", -1.5)
+    assert quotient_engine.tests.golden_harness.approx_eq(quotient_engine.tests.golden_harness.eval_map(e15.expression, m15)?, 4.0 * 2.5 * (-1.5), 1e-9)
+    // 16. Binomial 4th power (x + 1)^4
+    let e16 = quotient_engine.expansion.expand(quotient_engine.tests.golden_harness.parse_expr("(x + 1)^4")?)?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(e16.expression, quotient_engine.tests.golden_harness.parse_expr("x^4 + 4*x^3 + 6*x^2 + 4*x + 1")?, "x", [-2.0, 0.5, 2.0], 1e-9)?
+}
+
+test "golden cat05 linear equations with substitution verification (6 fixtures)" {
+    let linear_cases = [
+        "2*x + 5 = 13",
+        "3*(x - 4) = 2*x + 7",
+        "(x + 1)/3 - (x - 2)/4 = 2",
+        "-5*x + 11 = 3*x - 5",
+    ]
+    let verified = 0u64
+    for eq in linear_cases {
+        let sol = quotient_engine.linear_solver.solve(eq)?
+        assert sol.outcome == .Unique
+        assert sol.verification.equal
+        match sol.solution {
+            .Some(root) => {
+                assert quotient_engine.tests.golden_harness.verify_equation_symbolic(eq, sol.variable, root)?
+                verified += 1u64
+            },
+            .None => assert false,
+        }
+    }
+    assert verified == 4u64
+    // 5. Identity linear equation
+    let id_sol = quotient_engine.linear_solver.solve("2*(x + 3) = 2*x + 6")?
+    assert id_sol.outcome == .AllReal
+    // 6. Contradiction linear equation
+    let no_sol = quotient_engine.linear_solver.solve("3*x + 1 = 3*x + 5")?
+    assert no_sol.outcome == .NoSolution
+}
+
+test "golden cat05 quadratic equations with substitution verification (6 fixtures)" {
+    // 7-10. Real-root quadratics (integer, fractional, irrational, repeated)
+    let quad_real = [
+        ("x^2 - 5*x + 6 = 0", 2u64),
+        ("2*x^2 - 3*x - 2 = 0", 2u64),
+        ("x^2 - 2*x - 1 = 0", 2u64),
+        ("x^2 - 6*x + 9 = 0", 1u64),
+    ]
+    let verified_roots = 0u64
+    for item in quad_real {
+        let (eq, expected_count) = item
+        let sol = quotient_engine.quadratic_solver.solve(eq)?
+        assert sol.roots.len() == expected_count
+        for root in sol.roots {
+            assert quotient_engine.tests.golden_harness.verify_equation_symbolic(eq, sol.variable, root.exact)?
+            assert quotient_engine.tests.golden_harness.verify_equation_numeric(eq, sol.variable, root.real, 1e-8)?
+            verified_roots += 1u64
+        }
+    }
+    assert verified_roots == 7u64
+    // 11. Complex conjugate roots x^2 + 2x + 5 = 0 -> -1 +/- 2i
+    let c1 = quotient_engine.quadratic_solver.solve("x^2 + 2*x + 5 = 0")?
+    assert c1.outcome == .TwoComplex && c1.roots.len() == 2u64
+    for root in c1.roots {
+        assert quotient_engine.tests.golden_harness.verify_quadratic_complex(1.0, 2.0, 5.0, root.real, root.imag, 1e-9)
+    }
+    // 12. Pure imaginary roots 4x^2 + 9 = 0 -> +/- (3/2)i
+    let c2 = quotient_engine.quadratic_solver.solve("4*x^2 + 9 = 0")?
+    assert c2.outcome == .TwoComplex && c2.roots.len() == 2u64
+    for root in c2.roots {
+        assert quotient_engine.tests.golden_harness.verify_quadratic_complex(4.0, 0.0, 9.0, root.real, root.imag, 1e-9)
+    }
+}
+
+test "golden cat05 polynomial equations with substitution verification (6 fixtures)" {
+    let poly_cases = [
+        ("x^3 - 6*x^2 + 11*x - 6 = 0", 3u64),
+        ("x^3 - 8 = 0", 3u64),
+        ("x^4 - 5*x^2 + 4 = 0", 4u64),
+        ("2*x^3 - 3*x^2 - 8*x + 12 = 0", 3u64),
+        ("x^4 - 16 = 0", 4u64),
+        ("x^3 - 3*x^2 + 3*x - 1 = 0", 1u64),
+    ]
+    let verified_real = 0u64
+    for item in poly_cases {
+        let (eq, expected_count) = item
+        let sol = quotient_engine.poly_solver.solve(eq)?
+        assert sol.outcome == .Roots
+        assert sol.roots.len() == expected_count
+        for root in sol.roots {
+            if quotient_engine.tests.golden_harness.abs_f64(root.imag) < 1e-9 {
+                assert quotient_engine.tests.golden_harness.verify_equation_numeric(eq, sol.variable, root.real, 1e-6)?
+                verified_real += 1u64
+            }
+        }
+    }
+    assert verified_real >= 12u64
+}
+
+test "golden cat05 rational and radical equations with substitution verification (8 fixtures)" {
+    // 19-22. Rational equations (including extraneous pole rejection)
+    let rat_cases = [
+        ("1/(x - 1) + 1/(x + 1) = 2/(x^2 - 1)", false),
+        ("2/(x - 3) = 4/(x + 1)", true),
+        ("(x + 2)/(x - 1) = 3", true),
+        ("1/x + 1/(x + 2) = 5/12", true),
+    ]
+    let rat_verified = 0u64
+    for item in rat_cases {
+        let (eq, has_sol) = item
+        let sol = quotient_engine.ratrad_solver.solve_rational_or_radical(eq)?
+        assert sol.kind == .Rational
+        if !has_sol {
+            assert sol.outcome == .NoSolution
+        } else {
+            assert sol.outcome == .Solutions
+            let accepted = 0u64
+            for cand in sol.candidates {
+                if cand.accepted {
+                    assert quotient_engine.tests.golden_harness.verify_equation_numeric(eq, sol.variable, cand.value, 1e-6)?
+                    accepted += 1u64
+                    rat_verified += 1u64
+                }
+            }
+            assert accepted >= 1u64
+        }
+    }
+    assert rat_verified >= 4u64
+
+    // 23-26. Radical equations (including extraneous root rejection)
+    let rad_cases = [
+        ("sqrt(x + 3) = 5", true),
+        ("sqrt(2*x + 1) = x - 1", true),
+        ("sqrt(x + 5) = -2", false),
+        ("sqrt(3*x - 2) = sqrt(x + 4)", true),
+    ]
+    let rad_verified = 0u64
+    for item in rad_cases {
+        let (eq, has_sol) = item
+        let sol = quotient_engine.ratrad_solver.solve_rational_or_radical(eq)?
+        assert sol.kind == .Radical
+        if !has_sol {
+            assert sol.outcome == .NoSolution
+        } else {
+            assert sol.outcome == .Solutions
+            let accepted = 0u64
+            for cand in sol.candidates {
+                if cand.accepted {
+                    assert quotient_engine.tests.golden_harness.verify_equation_numeric(eq, sol.variable, cand.value, 1e-6)?
+                    accepted += 1u64
+                    rad_verified += 1u64
+                }
+            }
+            assert accepted >= 1u64
+        }
+    }
+    assert rad_verified == 3u64
+}
+
+test "golden cat05 exponential and logarithmic equations with substitution verification (8 fixtures)" {
+    let explog_cases = [
+        ("2^x = 16", true),
+        ("3^(2*x - 1) = 27", true),
+        ("e^x = 5", true),
+        ("2^x = -4", false),
+        ("ln(x) = 3", true),
+        ("ln(2*x - 3) = 0", true),
+        ("log10(x) = 2", true),
+        ("ln(x) + ln(x - 3) = ln(4)", true),
+    ]
+    let verified = 0u64
+    for item in explog_cases {
+        let (eq, has_sol) = item
+        let sol = quotient_engine.explog_solver.solve_explog(eq)?
+        if !has_sol {
+            assert sol.outcome == .NoRealSolution
+        } else {
+            assert sol.outcome == .Solutions
+            assert sol.solutions.len() >= 1u64
+            for val in sol.solutions {
+                assert quotient_engine.tests.golden_harness.verify_equation_numeric(eq, sol.variable, val.numeric, 1e-6)?
+                verified += 1u64
+            }
+        }
+    }
+    assert verified >= 7u64
+}
+
+test "golden cat05 trigonometric equations with substitution verification (4 fixtures)" {
+    let trig_cases = [
+        ("sin(x) = 1/2", true),
+        ("cos(x) = -1/2", true),
+        ("tan(x) = 1", true),
+        ("sin(x) = 2", false),
+    ]
+    let verified = 0u64
+    for item in trig_cases {
+        let (eq, has_sol) = item
+        let sol = quotient_engine.trig_solver.solve_trig(eq)?
+        if !has_sol {
+            assert sol.outcome == .NoRealSolution
+        } else {
+            assert sol.outcome == .Solutions
+            assert sol.principal.len() >= 1u64
+            for angle in sol.principal {
+                assert quotient_engine.tests.golden_harness.verify_equation_numeric(eq, sol.variable, angle.numeric, 1e-6)?
+                verified += 1u64
+            }
+        }
+    }
+    assert verified >= 5u64
+}
+
+test "golden cat06 linear systems 2x2 and 3x3 with substitution verification (8 fixtures)" {
+    // 1. Classic 2x2 unique
+    let s1 = quotient_engine.linear_system.solve("2*x + y = 5, x - y = 1")?
+    assert s1.outcome == .Unique
+    let m1: Map<str, f64> = Map.new()
+    for v in s1.values {
+        match v.value { .Some(r) => { m1.insert(v.variable.clone(), r.to_f64()) }, .None => assert false }
+    }
+    assert quotient_engine.tests.golden_harness.verify_system_numeric(["2*x + y = 5", "x - y = 1"], m1, 1e-9)?
+
+    // 2. 2x2 fractional solution
+    let s2 = quotient_engine.linear_system.solve("3*x + 2*y = 7, 4*x - 3*y = 1")?
+    assert s2.outcome == .Unique
+    let m2: Map<str, f64> = Map.new()
+    for v in s2.values {
+        match v.value { .Some(r) => { m2.insert(v.variable.clone(), r.to_f64()) }, .None => assert false }
+    }
+    assert quotient_engine.tests.golden_harness.verify_system_numeric(["3*x + 2*y = 7", "4*x - 3*y = 1"], m2, 1e-9)?
+
+    // 3. 3x3 unique solution
+    let s3 = quotient_engine.linear_system.solve("x + y + z = 6, 2*x - y + z = 3, x + 2*y - z = 2")?
+    assert s3.outcome == .Unique
+    let m3: Map<str, f64> = Map.new()
+    for v in s3.values {
+        match v.value { .Some(r) => { m3.insert(v.variable.clone(), r.to_f64()) }, .None => assert false }
+    }
+    assert quotient_engine.tests.golden_harness.verify_system_numeric(["x + y + z = 6", "2*x - y + z = 3", "x + 2*y - z = 2"], m3, 1e-9)?
+
+    // 4. 3x3 diagonal / triangular with negative values
+    let s4 = quotient_engine.linear_system.solve("2*x + y - z = 8, -3*x - y + 2*z = -11, -2*x + y + 2*z = -3")?
+    assert s4.outcome == .Unique
+    let m4: Map<str, f64> = Map.new()
+    for v in s4.values {
+        match v.value { .Some(r) => { m4.insert(v.variable.clone(), r.to_f64()) }, .None => assert false }
+    }
+    assert quotient_engine.tests.golden_harness.verify_system_numeric(["2*x + y - z = 8", "-3*x - y + 2*z = -11", "-2*x + y + 2*z = -3"], m4, 1e-9)?
+
+    // 5. Parallel inconsistent 2x2 system (NoSolution)
+    let s5 = quotient_engine.linear_system.solve("x + 2*y = 4, 2*x + 4*y = 10")?
+    assert s5.outcome == .NoSolution
+
+    // 6. Dependent 2x2 system (Infinite)
+    let s6 = quotient_engine.linear_system.solve("x + y = 3, 2*x + 2*y = 6")?
+    assert s6.outcome == .Infinite && s6.free_variables.len() == 1u64
+
+    // 7. Underdetermined 2 equations in 3 variables (Infinite)
+    let s7 = quotient_engine.linear_system.solve("x + y + z = 5, x - y + 2*z = 1")?
+    assert s7.outcome == .Infinite && s7.free_variables.len() == 1u64
+
+    // 8. Overdetermined consistent 3 equations in 2 variables
+    let s8 = quotient_engine.linear_system.solve("x + y = 5, x - y = 1, 2*x + y = 8")?
+    assert s8.outcome == .Unique
+    let m8: Map<str, f64> = Map.new()
+    for v in s8.values {
+        match v.value { .Some(r) => { m8.insert(v.variable.clone(), r.to_f64()) }, .None => assert false }
+    }
+    assert quotient_engine.tests.golden_harness.verify_system_numeric(["x + y = 5", "x - y = 1", "2*x + y = 8"], m8, 1e-9)?
+}
+
+test "golden cat06 nonlinear 2x2 systems with substitution verification (6 fixtures)" {
+    // 9. Circle and line: x^2 + y^2 = 25, y = x + 1 -> (-4,-3) and (3,4)
+    let n1 = quotient_engine.nonlinear_system.solve("x^2 + y^2 = 25, y = x + 1")?
+    assert n1.outcome == .Solutions && n1.points.len() == 2u64
+    for pt in n1.points {
+        let m: Map<str, f64> = Map.new()
+        m.insert(n1.variables[0u64].clone(), pt.first)
+        m.insert(n1.variables[1u64].clone(), pt.second)
+        assert quotient_engine.tests.golden_harness.verify_system_numeric(["x^2 + y^2 = 25", "y = x + 1"], m, 1e-5)?
+    }
+
+    // 10. Parabola and line: y = x^2, y = 2*x + 3
+    let n2 = quotient_engine.nonlinear_system.solve("y = x^2, y = 2*x + 3")?
+    assert n2.outcome == .Solutions && n2.points.len() == 2u64
+    for pt in n2.points {
+        let m: Map<str, f64> = Map.new()
+        m.insert(n2.variables[0u64].clone(), pt.first)
+        m.insert(n2.variables[1u64].clone(), pt.second)
+        assert quotient_engine.tests.golden_harness.verify_system_numeric(["y = x^2", "y = 2*x + 3"], m, 1e-5)?
+    }
+
+    // 11. Two parabolas: y = x^2, y = 8 - x^2
+    let n3 = quotient_engine.nonlinear_system.solve("y = x^2, y = 8 - x^2")?
+    assert n3.outcome == .Solutions && n3.points.len() == 2u64
+    for pt in n3.points {
+        let m: Map<str, f64> = Map.new()
+        m.insert(n3.variables[0u64].clone(), pt.first)
+        m.insert(n3.variables[1u64].clone(), pt.second)
+        assert quotient_engine.tests.golden_harness.verify_system_numeric(["y = x^2", "y = 8 - x^2"], m, 1e-5)?
+    }
+
+    // 12. Hyperbola and line: x*y = 6, x + y = 5
+    let n4 = quotient_engine.nonlinear_system.solve("x*y = 6, x + y = 5")?
+    assert n4.outcome == .Solutions && n4.points.len() == 2u64
+    for pt in n4.points {
+        let m: Map<str, f64> = Map.new()
+        m.insert(n4.variables[0u64].clone(), pt.first)
+        m.insert(n4.variables[1u64].clone(), pt.second)
+        assert quotient_engine.tests.golden_harness.verify_system_numeric(["x*y = 6", "x + y = 5"], m, 1e-5)?
+    }
+
+    // 13. Non-intersecting circle and line: x^2 + y^2 = 1, y = x + 5
+    let n5 = quotient_engine.nonlinear_system.solve("x^2 + y^2 = 1, y = x + 5")?
+    assert n5.outcome == .NoSolution
+
+    // 14. Tangent circle and line: x^2 + y^2 = 4, y = 2
+    let n6 = quotient_engine.nonlinear_system.solve("x^2 + y^2 = 4, y = 2")?
+    assert n6.outcome == .Solutions && n6.points.len() == 1u64
+    let m6: Map<str, f64> = Map.new()
+    m6.insert(n6.variables[0u64].clone(), n6.points[0u64].first)
+    m6.insert(n6.variables[1u64].clone(), n6.points[0u64].second)
+    assert quotient_engine.tests.golden_harness.verify_system_numeric(["x^2 + y^2 = 4", "y = 2"], m6, 1e-5)?
+}
+
+test "golden cat07 linear and quadratic inequalities (8 fixtures)" {
+    // 1. Simple linear inequality 2*x - 3 > 5 -> (4, inf)
+    let i1 = quotient_engine.inequality_solver.solve("2*x - 3 > 5")?
+    assert i1.interval_notation == "(4, inf)"
+    // 2. Negative coefficient flips sign -3*x + 6 <= 12 -> [-2, inf)
+    let i2 = quotient_engine.inequality_solver.solve("-3*x + 6 <= 12")?
+    assert i2.interval_notation == "[-2, inf)"
+    // 3. Linear with both sides 4*x + 1 < 2*x + 9 -> (-inf, 4)
+    let i3 = quotient_engine.inequality_solver.solve("4*x + 1 < 2*x + 9")?
+    assert i3.interval_notation == "(-inf, 4)"
+    // 4. Quadratic strict negative x^2 - 4 < 0 -> (-2, 2)
+    let i4 = quotient_engine.inequality_solver.solve("x^2 - 4 < 0")?
+    assert i4.interval_notation == "(-2, 2)"
+    // 5. Quadratic non-strict exterior x^2 - 5*x + 6 >= 0 -> (-inf, 2] U [3, inf)
+    let i5 = quotient_engine.inequality_solver.solve("x^2 - 5*x + 6 >= 0")?
+    assert i5.interval_notation == "(-inf, 2] U [3, inf)"
+    // 6. Always positive quadratic x^2 + 1 > 0 -> (-inf, inf)
+    let i6 = quotient_engine.inequality_solver.solve("x^2 + 1 > 0")?
+    assert i6.interval_notation == "(-inf, inf)"
+    // 7. Never negative quadratic x^2 + 4 < 0 -> empty
+    let i7 = quotient_engine.inequality_solver.solve("x^2 + 4 < 0")?
+    assert i7.intervals.is_empty()
+    // 8. Touching zero quadratic (x - 3)^2 <= 0 -> [3, 3]
+    let i8 = quotient_engine.inequality_solver.solve("(x - 3)^2 <= 0")?
+    assert i8.intervals.len() == 1u64
+}
+
+test "golden cat07 rational and higher-degree inequalities (6 fixtures)" {
+    // 9. Rational inequality (x - 1)/(x + 2) > 0 -> (-inf, -2) U (1, inf)
+    let i9 = quotient_engine.inequality_solver.solve("(x - 1)/(x + 2) > 0")?
+    assert i9.interval_notation == "(-inf, -2) U (1, inf)"
+    // 10. Rational non-strict keeps zero, excludes pole: (x - 1)/(x + 2) >= 0 -> (-inf, -2) U [1, inf)
+    let i10 = quotient_engine.inequality_solver.solve("(x - 1)/(x + 2) >= 0")?
+    assert i10.interval_notation == "(-inf, -2) U [1, inf)"
+    // 11. Reciprocal inequality 1/x < 1 -> (-inf, 0) U (1, inf)
+    let i11 = quotient_engine.inequality_solver.solve("1/x < 1")?
+    assert i11.interval_notation == "(-inf, 0) U (1, inf)"
+    // 12. Cubic inequality x^3 - x > 0 -> (-1, 0) U (1, inf)
+    let i12 = quotient_engine.inequality_solver.solve("x^3 - x > 0")?
+    assert i12.interval_notation == "(-1, 0) U (1, inf)"
+    // 13. Even-multiplicity factor (x - 1)^2 * (x + 2) > 0 -> (-2, 1) U (1, inf)
+    let i13 = quotient_engine.inequality_solver.solve("(x - 1)^2 * (x + 2) > 0")?
+    assert i13.interval_notation == "(-2, 1) U (1, inf)"
+    // 14. Constant contradiction 2*x + 1 > 2*x + 5 -> empty
+    let i14 = quotient_engine.inequality_solver.solve("2*x + 1 > 2*x + 5")?
+    assert i14.intervals.is_empty()
+}

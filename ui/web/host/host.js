@@ -517,7 +517,23 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     }
     if (emitClear) action(focus, 0n)
   }
+  // Quotient patch: Alt+1 and Alt+2 are the shell tab shortcuts (QT-011).
+  // Blood reads Alt from modifier bit 4. Only these two chords are
+  // forwarded; every other Alt, Ctrl, or Meta chord stays with the browser.
+  const altTabDigit = e => {
+    if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing) return 0
+    // Match the physical digit key: macOS Option turns e.key into a symbol.
+    if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') return 49
+    if (e.code === 'Digit2' || e.code === 'Numpad2' || e.key === '2') return 50
+    return 0
+  }
   const onKeyDown = e => {
+    const altDigit = e.defaultPrevented ? 0 : altTabDigit(e)
+    if (altDigit) {
+      e.preventDefault()
+      if (!e.repeat) send(ev.key, 4, altDigit)
+      return
+    }
     if (e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey || e.isComposing) return
     const wasPointer = !!(getPointerMode && getPointerMode())
     if (isTextTarget(e.target)) {
@@ -1185,6 +1201,14 @@ export async function start(opts = {}) {
           send(ev.key, 0, 0)
         }
       }
+      if (!e.defaultPrevented && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.isComposing
+        && (e.code === 'Digit1' || e.code === 'Numpad1' || e.code === 'Digit2' || e.code === 'Numpad2' || e.key === '1' || e.key === '2')
+        && !(access.contains(e.target) || accessOverlay.contains(e.target))) {
+        // Quotient patch: Alt+1 / Alt+2 tab shortcuts while focus is on the page.
+        e.preventDefault()
+        if (!e.repeat) send(ev.key, 4, (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') ? 49 : 50)
+        return
+      }
       if (e.defaultPrevented || !noMod || e.isComposing) return
       if (isTextTarget(e.target)) { syncKeyMode(); return }
       if (e.key === 'PageDown' || e.key === 'PageUp') {
@@ -1269,4 +1293,77 @@ function fail(err) {
 
 if (typeof document !== 'undefined' && document.getElementById('surface')) {
   start().catch(fail)
+}
+
+// QT-106 developer frame-time HUD. Hidden unless the URL sets ?perf=1;
+// Ctrl+Shift+P toggles it. Reports p50 and p95 of recent animation frame
+// intervals in ms, plus geometry cache hit ratio and active curve count
+// published by the graph through window.quotientPerf.
+export function perfFlagFromSearch(search) {
+  const q = String(search || '').replace(/^\?/, '')
+  return q.split('&').some(part => part === 'perf=1' || part === 'perf' || part === 'perf=true')
+}
+
+export function percentileMs(samples, p) {
+  if (!samples.length) return 0
+  const sorted = samples.slice().sort((a, b) => a - b)
+  const rank = Math.ceil(Math.min(100, Math.max(0, p)) / 100 * sorted.length)
+  return sorted[Math.max(0, rank - 1)]
+}
+
+export function installPerfHud(win = window, doc = document) {
+  if (!doc || !doc.body || doc.getElementById('perf-hud')) return null
+  const hud = doc.createElement('div')
+  hud.id = 'perf-hud'
+  hud.setAttribute('aria-hidden', 'true')
+  hud.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483647;min-width:196px;padding:8px 10px;border-radius:8px;font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;pointer-events:none;background:#1d1f24;color:#eaecef;border:1px solid #2a2c31'
+  const samples = []
+  let visible = perfFlagFromSearch(win.location ? win.location.search : '')
+  let last = 0
+  const stats = () => {
+    const pub = win.quotientPerf || {}
+    const p50 = percentileMs(samples, 50)
+    const p95 = percentileMs(samples, 95)
+    const ratio = typeof pub.cacheHitRatio === 'number' ? pub.cacheHitRatio : 1
+    const curves = typeof pub.activeCurves === 'number' ? pub.activeCurves : 0
+    return { p50, p95, cacheHitRatio: ratio, activeCurves: curves, frames: samples.length }
+  }
+  const render = () => {
+    hud.hidden = !visible
+    if (!visible) return
+    const s = stats()
+    // Display refresh intervals sit at 16.67 ms when locked to 60 Hz, so allow 0.5 ms of vsync jitter.
+    const verdict = s.p95 <= 17.1 ? '60 fps budget ok' : 'over 16.6 ms budget'
+    hud.textContent = 'frame p50 ' + s.p50.toFixed(2) + ' ms  p95 ' + s.p95.toFixed(2) + ' ms\n'
+      + 'cache hit ' + Math.round(s.cacheHitRatio * 100) + '%  curves ' + s.activeCurves + '\n'
+      + verdict
+    hud.dataset.p50 = s.p50.toFixed(3)
+    hud.dataset.p95 = s.p95.toFixed(3)
+  }
+  const tick = now => {
+    if (last > 0) {
+      samples.push(now - last)
+      if (samples.length > 120) samples.shift()
+    }
+    last = now
+    render()
+    win.requestAnimationFrame(tick)
+  }
+  win.addEventListener('keydown', e => {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (e.key === 'p' || e.key === 'P')) {
+      e.preventDefault()
+      visible = !visible
+      render()
+    }
+  }, true)
+  doc.body.appendChild(hud)
+  hud.hidden = !visible
+  win.__quotientPerfHud = { stats, isVisible: () => visible }
+  win.requestAnimationFrame(tick)
+  return hud
+}
+
+if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+  if (document.body) installPerfHud()
+  else document.addEventListener('DOMContentLoaded', () => installPerfHud())
 }

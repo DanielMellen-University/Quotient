@@ -1,0 +1,633 @@
+/// Direct native tests for QT-036 curve hover crosshair and snap-to-POI.
+namespace quotient_ui.hover_crosshair_tests
+
+fn default_view() -> quotient_ui.viewport_state.ViewportState {
+    quotient_ui.viewport_state.new(800.0, 600.0)
+}
+
+fn parabola() -> Vec<quotient_ui.curve_renderer.CurveSpec> {
+    [quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2", 0u64)]
+}
+
+test "hover radii are 14 px for curves and 10 px for POI snapping" {
+    assert quotient_ui.hover_crosshair.HOVER_RADIUS_PX == 14.0
+    assert quotient_ui.hover_crosshair.SNAP_RADIUS_PX == 10.0
+}
+
+test "closest_on_segment projects onto the interior and clamps to endpoints" {
+    let mid = quotient_ui.hover_crosshair.closest_on_segment(5.0, 3.0, 0.0, 0.0, 10.0, 0.0)
+    assert mid.found
+    assert (mid.screen_x - 5.0).abs() < 1.0e-4 && mid.screen_y.abs() < 1.0e-4
+    assert (mid.dist - 3.0).abs() < 1.0e-4
+    assert (mid.t - 0.5).abs() < 1.0e-4
+    let before = quotient_ui.hover_crosshair.closest_on_segment(-3.0, 4.0, 0.0, 0.0, 10.0, 0.0)
+    assert before.screen_x.abs() < 1.0e-4 && (before.dist - 5.0).abs() < 1.0e-4
+    let after = quotient_ui.hover_crosshair.closest_on_segment(13.0, 4.0, 0.0, 0.0, 10.0, 0.0)
+    assert (after.screen_x - 10.0).abs() < 1.0e-4 && (after.dist - 5.0).abs() < 1.0e-4
+    let degen = quotient_ui.hover_crosshair.closest_on_segment(3.0, 4.0, 0.0, 0.0, 0.0, 0.0)
+    assert (degen.dist - 5.0).abs() < 1.0e-4
+}
+
+test "nearest_curve_point lands on y = x^2 with world coordinates matching the curve" {
+    let s = default_view()
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(s, 2.0, 4.0)
+    let hit = quotient_ui.hover_crosshair.nearest_curve_point(parabola(), s, Map.new<str, f64>(), .Rad, sx.to_f32() + 3.0, sy.to_f32())
+    assert hit.found
+    assert hit.curve_id == 1u64
+    assert hit.dist <= 3.5
+    assert (hit.y - hit.x * hit.x).abs() < 0.02
+    assert (hit.x - 2.0).abs() < 0.2
+}
+
+test "nearest_curve_point reports distance beyond 14 px when the pointer is far from every curve" {
+    let s = default_view()
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(s, -8.0, -8.0)
+    let hit = quotient_ui.hover_crosshair.nearest_curve_point(parabola(), s, Map.new<str, f64>(), .Rad, sx.to_f32(), sy.to_f32())
+    assert hit.found
+    assert !quotient_ui.hover_crosshair.within_hover_radius(hit)
+}
+
+test "nearest_curve_point ignores hidden curves" {
+    let s = default_view()
+    let c = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2", 0u64)
+    c.visible = false
+    let hit = quotient_ui.hover_crosshair.nearest_curve_point([c], s, Map.new<str, f64>(), .Rad, 400.0, 300.0)
+    assert !hit.found
+}
+
+test "snap_pois_for_curve finds the root and minimum of y = x^2 at (0, 0)" {
+    let s = default_view()
+    let pois = quotient_ui.hover_crosshair.snap_pois_for_curve(parabola(), 1u64, s, Map.new<str, f64>(), .Rad)
+    assert pois.len() >= 1u64
+    let found = false
+    for p in pois {
+        if p.x.abs() < 1.0e-6 && p.y.abs() < 1.0e-6 {
+            found = true
+            assert (p.screen_x - 400.0).abs() < 0.01 && (p.screen_y - 300.0).abs() < 0.01
+        }
+    }
+    assert found
+}
+
+test "nearest_snap_poi selects a POI within 10 px and rejects one farther away" {
+    let s = default_view()
+    let pois = quotient_ui.hover_crosshair.snap_pois_for_curve(parabola(), 1u64, s, Map.new<str, f64>(), .Rad)
+    let idx = quotient_ui.hover_crosshair.nearest_snap_poi(pois, 406.0, 305.0)
+    assert idx >= 0i64
+    assert pois[idx.to_u64()].x.abs() < 1.0e-6
+    assert quotient_ui.hover_crosshair.nearest_snap_poi(pois, 412.0, 300.0) < 0i64
+    assert quotient_ui.hover_crosshair.nearest_snap_poi(pois, 410.0, 300.0) >= 0i64
+}
+
+fn screen_of(s: quotient_ui.viewport_state.ViewportState, x: f64, y: f64) -> (f32, f32) {
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(s, x, y)
+    (sx.to_f32(), sy.to_f32())
+}
+
+fn hover_at(
+    mut t: quotient_ui.hover_crosshair.HoverTrace,
+    s: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    x: f64,
+    y: f64,
+    dx: f32,
+    dy: f32,
+) -> bool {
+    let (px, py) = screen_of(s, x, y)
+    quotient_ui.hover_crosshair.pointer_move(mut t, s, specs, Map.new<str, f64>(), .Rad, px + dx, py + dy)
+}
+
+test "QT-036 interaction: hover along y = x^2 updates the readout continuously and snaps at (0, 0)" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    let prev_x = -10.0
+    let updates = 0u64
+    let wx = -3.0f64
+    while wx <= 3.0 {
+        let active = hover_at(mut t, s, specs, wx, wx * wx, 2.0, 1.0)
+        assert active && t.active
+        assert t.curve_id == 1u64
+        if wx.abs() > 0.6 {
+            assert !t.snapped
+            assert (t.x - wx).abs() < 0.08
+            assert (t.y - t.x * t.x).abs() < 0.03
+            assert t.x > prev_x
+            assert t.coord_text.starts_with("(") && t.coord_text.ends_with(")")
+            assert t.kind_text == ""
+            updates += 1u64
+        }
+        prev_x = t.x
+        wx += 0.1
+    }
+    assert updates >= 40u64
+
+    // Approaching the origin from the right within 10 px snaps onto (0, 0).
+    assert hover_at(mut t, s, specs, 0.0, 0.0, 6.0, -4.0)
+    assert t.snapped
+    assert t.x == 0.0 && t.y == 0.0
+    assert t.screen_x == 400.0 && t.screen_y == 300.0
+    assert t.coord_text == "(0, 0)"
+    assert t.kind_text == "Root" || t.kind_text == "Minimum"
+
+    // Moving along the curve past the snap radius releases the snap.
+    assert hover_at(mut t, s, specs, 0.0, 0.0, 13.0, 0.0)
+    assert !t.snapped
+    assert t.x > 0.0
+}
+
+test "moving away from all curves hides the trace cleanly" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert t.active && t.coord_text != ""
+    assert !hover_at(mut t, s, specs, -8.0, -8.0, 0.0, 0.0)
+    assert !t.active && !t.snapped
+    assert t.coord_text == "" && t.kind_text == "" && t.curve_id == 0u64
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert quotient_ui.hover_crosshair.pointer_leave(mut t)
+    assert !t.active && t.coord_text == ""
+    assert !quotient_ui.hover_crosshair.pointer_leave(mut t)
+}
+
+test "pointer outside the canvas hides the trace" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert !quotient_ui.hover_crosshair.pointer_move(mut t, s, specs, Map.new<str, f64>(), .Rad, -5.0, 300.0)
+    assert !t.active
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert !quotient_ui.hover_crosshair.pointer_move(mut t, s, specs, Map.new<str, f64>(), .Rad, 400.0, 640.0)
+    assert !t.active
+}
+
+test "dragging along a curve traces it and release keeps the hover trace" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    let (px, py) = screen_of(s, -2.0, 4.0)
+    assert quotient_ui.hover_crosshair.pointer_down(mut t, s, specs, Map.new<str, f64>(), .Rad, px, py)
+    assert t.dragging && t.active
+    assert hover_at(mut t, s, specs, -1.0, 1.0, 0.0, 0.0)
+    assert t.dragging
+    assert (t.x + 1.0).abs() < 0.08
+    quotient_ui.hover_crosshair.pointer_up(mut t)
+    assert !t.dragging && t.active
+}
+
+test "highlighted_specs marks only the traced visible curve as hovered" {
+    let s = default_view()
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2", 0u64)
+    let c2 = quotient_ui.curve_renderer.explicit_spec(2u64, "y = 2*x - 1", 1u64)
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [c1, c2]
+    let t = quotient_ui.hover_crosshair.new_trace()
+    let idle = quotient_ui.hover_crosshair.highlighted_specs(t, specs)
+    assert !idle[0u64].hovered && !idle[1u64].hovered
+    assert hover_at(mut t, s, specs, -2.0, 4.0, 0.0, -3.0)
+    assert t.curve_id == 1u64
+    let lit = quotient_ui.hover_crosshair.highlighted_specs(t, specs)
+    assert lit[0u64].hovered && !lit[1u64].hovered
+    assert quotient_ui.curve_renderer.stroke_width(lit[0u64]) == quotient_ui.curve_renderer.ACTIVE_STROKE_W
+    assert !specs[0u64].hovered
+}
+
+test "POI cache recomputes only when the traced curve, view, or inputs change" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert hover_at(mut t, s, specs, 1.6, 2.56, 0.0, 0.0)
+    assert t.poi_compute_count == 1u64
+    let zoomed = quotient_ui.viewport_state.new(640.0, 480.0)
+    assert hover_at(mut t, zoomed, specs, 1.6, 2.56, 0.0, 0.0)
+    assert t.poi_compute_count == 2u64
+}
+
+test "hidden trace emits no crosshair, dot, or readout commands" {
+    let s = default_view()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert quotient_ui.hover_crosshair.trace_commands(t, s, parabola(), false).is_empty()
+    assert !quotient_ui.hover_crosshair.layout_readout(t, s).visible
+}
+
+test "active trace emits crosshair guides, trace dot, and coordinate readout" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 2.0, 4.0, 0.0, 0.0)
+    assert !t.snapped
+    let cmds = quotient_ui.hover_crosshair.trace_commands(t, s, specs, false)
+    let v = 0u64
+    let h = 0u64
+    let dot = 0u64
+    let ring = 0u64
+    let coord = ""
+    for c in cmds {
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.CrosshairV { v += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.CrosshairH { h += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.TraceDot { dot += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.SnapRing { ring += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.CoordText { coord = c.text.clone() }
+    }
+    assert v == 1u64 && h == 1u64 && dot == 1u64 && ring == 0u64
+    assert coord == quotient_ui.poi_overlay.format_coord(t.x, t.y, 4u8)
+    assert (t.x - 2.0).abs() < 0.02 && (t.y - 4.0).abs() < 0.05
+}
+
+test "snapped trace adds a snap ring and the POI kind label" {
+    let s = default_view()
+    let specs = quotient_ui.hover_crosshair.golden_specs()
+    let t = quotient_ui.hover_crosshair.golden_trace(s)
+    assert t.active && t.snapped
+    assert t.coord_text == "(0, 0)"
+    let cmds = quotient_ui.hover_crosshair.trace_commands(t, s, specs, true)
+    let ring = 0u64
+    let kind = ""
+    for c in cmds {
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.SnapRing { ring += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.KindText { kind = c.text.clone() }
+    }
+    assert ring == 1u64
+    assert kind == "Root" || kind == "Minimum"
+}
+
+test "readout pill flips left near the right edge and below near the top edge" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 2.0, 4.0, 0.0, 0.0)
+    let normal = quotient_ui.hover_crosshair.layout_readout(t, s)
+    assert normal.x > t.screen_x && normal.y + normal.h < t.screen_y
+    t.screen_x = 790.0
+    let flipped = quotient_ui.hover_crosshair.layout_readout(t, s)
+    assert flipped.x + flipped.w < 790.0
+    assert flipped.x >= quotient_ui.hover_crosshair.READOUT_MARGIN
+    t.screen_x = 460.0
+    t.screen_y = 4.0
+    let below = quotient_ui.hover_crosshair.layout_readout(t, s)
+    assert below.y > 4.0
+}
+
+test "light and dark trace palettes use distinct readout ink and surface colors" {
+    let light = quotient_ui.hover_crosshair.palette(false)
+    let dark = quotient_ui.hover_crosshair.palette(true)
+    assert quotient_ui.design.rgb_u32(light.coord_ink) != quotient_ui.design.rgb_u32(dark.coord_ink)
+    assert quotient_ui.design.rgb_u32(light.pill_bg) != quotient_ui.design.rgb_u32(dark.pill_bg)
+}
+
+fn draw_hover_scene(m: quotient_ui.Model, mut v: ui.View<quotient_ui.Msg>) {
+    let s = default_view()
+    let specs = quotient_ui.hover_crosshair.golden_specs()
+    let t = quotient_ui.hover_crosshair.golden_trace(s)
+    v.stack("root", ui.Box {}, |mut v| {
+        quotient_ui.hover_crosshair.paint_scene(t, s, specs, Map.new<str, f64>(), .Rad, m.dark, mut v)
+    })
+}
+
+test "paint_scene renders grid, highlighted curve, and snapped crosshair onto ui.web.Surface" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(800.0, 600.0, true)
+    let model = quotient_ui.Model { dark: false }
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, draw_hover_scene, quotient_ui.on)
+    assert hdr.quads > 0u32 && hdr.strokes > 0u32
+}
+
+test "golden hover crosshair view in light mode matches the draw-command snapshot" {
+    let s = default_view()
+    let specs = quotient_ui.hover_crosshair.golden_specs()
+    let t = quotient_ui.hover_crosshair.golden_trace(s)
+    let golden = r##"light canvas=800.00x600.00
+minor 10.00 0.00 1.00 600.00 #e3e3e6
+minor 25.00 0.00 1.00 600.00 #e3e3e6
+minor 55.00 0.00 1.00 600.00 #e3e3e6
+minor 70.00 0.00 1.00 600.00 #e3e3e6
+minor 85.00 0.00 1.00 600.00 #e3e3e6
+minor 115.00 0.00 1.00 600.00 #e3e3e6
+minor 130.00 0.00 1.00 600.00 #e3e3e6
+minor 145.00 0.00 1.00 600.00 #e3e3e6
+minor 175.00 0.00 1.00 600.00 #e3e3e6
+minor 190.00 0.00 1.00 600.00 #e3e3e6
+minor 205.00 0.00 1.00 600.00 #e3e3e6
+minor 235.00 0.00 1.00 600.00 #e3e3e6
+minor 250.00 0.00 1.00 600.00 #e3e3e6
+minor 265.00 0.00 1.00 600.00 #e3e3e6
+minor 295.00 0.00 1.00 600.00 #e3e3e6
+minor 310.00 0.00 1.00 600.00 #e3e3e6
+minor 325.00 0.00 1.00 600.00 #e3e3e6
+minor 355.00 0.00 1.00 600.00 #e3e3e6
+minor 370.00 0.00 1.00 600.00 #e3e3e6
+minor 385.00 0.00 1.00 600.00 #e3e3e6
+minor 415.00 0.00 1.00 600.00 #e3e3e6
+minor 430.00 0.00 1.00 600.00 #e3e3e6
+minor 445.00 0.00 1.00 600.00 #e3e3e6
+minor 475.00 0.00 1.00 600.00 #e3e3e6
+minor 490.00 0.00 1.00 600.00 #e3e3e6
+minor 505.00 0.00 1.00 600.00 #e3e3e6
+minor 535.00 0.00 1.00 600.00 #e3e3e6
+minor 550.00 0.00 1.00 600.00 #e3e3e6
+minor 565.00 0.00 1.00 600.00 #e3e3e6
+minor 595.00 0.00 1.00 600.00 #e3e3e6
+minor 610.00 0.00 1.00 600.00 #e3e3e6
+minor 625.00 0.00 1.00 600.00 #e3e3e6
+minor 655.00 0.00 1.00 600.00 #e3e3e6
+minor 670.00 0.00 1.00 600.00 #e3e3e6
+minor 685.00 0.00 1.00 600.00 #e3e3e6
+minor 715.00 0.00 1.00 600.00 #e3e3e6
+minor 730.00 0.00 1.00 600.00 #e3e3e6
+minor 745.00 0.00 1.00 600.00 #e3e3e6
+minor 775.00 0.00 1.00 600.00 #e3e3e6
+minor 790.00 0.00 1.00 600.00 #e3e3e6
+minor 0.00 585.00 800.00 1.00 #e3e3e6
+minor 0.00 570.00 800.00 1.00 #e3e3e6
+minor 0.00 555.00 800.00 1.00 #e3e3e6
+minor 0.00 525.00 800.00 1.00 #e3e3e6
+minor 0.00 510.00 800.00 1.00 #e3e3e6
+minor 0.00 495.00 800.00 1.00 #e3e3e6
+minor 0.00 465.00 800.00 1.00 #e3e3e6
+minor 0.00 450.00 800.00 1.00 #e3e3e6
+minor 0.00 435.00 800.00 1.00 #e3e3e6
+minor 0.00 405.00 800.00 1.00 #e3e3e6
+minor 0.00 390.00 800.00 1.00 #e3e3e6
+minor 0.00 375.00 800.00 1.00 #e3e3e6
+minor 0.00 345.00 800.00 1.00 #e3e3e6
+minor 0.00 330.00 800.00 1.00 #e3e3e6
+minor 0.00 315.00 800.00 1.00 #e3e3e6
+minor 0.00 285.00 800.00 1.00 #e3e3e6
+minor 0.00 270.00 800.00 1.00 #e3e3e6
+minor 0.00 255.00 800.00 1.00 #e3e3e6
+minor 0.00 225.00 800.00 1.00 #e3e3e6
+minor 0.00 210.00 800.00 1.00 #e3e3e6
+minor 0.00 195.00 800.00 1.00 #e3e3e6
+minor 0.00 165.00 800.00 1.00 #e3e3e6
+minor 0.00 150.00 800.00 1.00 #e3e3e6
+minor 0.00 135.00 800.00 1.00 #e3e3e6
+minor 0.00 105.00 800.00 1.00 #e3e3e6
+minor 0.00 90.00 800.00 1.00 #e3e3e6
+minor 0.00 75.00 800.00 1.00 #e3e3e6
+minor 0.00 45.00 800.00 1.00 #e3e3e6
+minor 0.00 30.00 800.00 1.00 #e3e3e6
+minor 0.00 15.00 800.00 1.00 #e3e3e6
+major 40.00 0.00 1.00 600.00 #8a8a92
+major 100.00 0.00 1.00 600.00 #8a8a92
+major 160.00 0.00 1.00 600.00 #8a8a92
+major 220.00 0.00 1.00 600.00 #8a8a92
+major 280.00 0.00 1.00 600.00 #8a8a92
+major 340.00 0.00 1.00 600.00 #8a8a92
+major 460.00 0.00 1.00 600.00 #8a8a92
+major 520.00 0.00 1.00 600.00 #8a8a92
+major 580.00 0.00 1.00 600.00 #8a8a92
+major 640.00 0.00 1.00 600.00 #8a8a92
+major 700.00 0.00 1.00 600.00 #8a8a92
+major 760.00 0.00 1.00 600.00 #8a8a92
+major 0.00 540.00 800.00 1.00 #8a8a92
+major 0.00 480.00 800.00 1.00 #8a8a92
+major 0.00 420.00 800.00 1.00 #8a8a92
+major 0.00 360.00 800.00 1.00 #8a8a92
+major 0.00 240.00 800.00 1.00 #8a8a92
+major 0.00 180.00 800.00 1.00 #8a8a92
+major 0.00 120.00 800.00 1.00 #8a8a92
+major 0.00 60.00 800.00 1.00 #8a8a92
+major 0.00 0.00 800.00 1.00 #8a8a92
+axis 399.00 0.00 2.00 600.00 #5a5a60
+axis 0.00 299.00 800.00 2.00 #5a5a60
+label 29.20 305.00 21.60 16.00 #5a5a60 "-12" mono
+label 89.20 305.00 21.60 16.00 #5a5a60 "-10" mono
+label 152.80 305.00 14.40 16.00 #5a5a60 "-8" mono
+label 212.80 305.00 14.40 16.00 #5a5a60 "-6" mono
+label 272.80 305.00 14.40 16.00 #5a5a60 "-4" mono
+label 332.80 305.00 14.40 16.00 #5a5a60 "-2" mono
+label 396.40 305.00 7.20 16.00 #5a5a60 "0" mono
+label 456.40 305.00 7.20 16.00 #5a5a60 "2" mono
+label 516.40 305.00 7.20 16.00 #5a5a60 "4" mono
+label 576.40 305.00 7.20 16.00 #5a5a60 "6" mono
+label 636.40 305.00 7.20 16.00 #5a5a60 "8" mono
+label 692.80 305.00 14.40 16.00 #5a5a60 "10" mono
+label 752.80 305.00 14.40 16.00 #5a5a60 "12" mono
+label 380.60 0.00 14.40 16.00 #5a5a60 "10" mono
+label 387.80 52.00 7.20 16.00 #5a5a60 "8" mono
+label 387.80 112.00 7.20 16.00 #5a5a60 "6" mono
+label 387.80 172.00 7.20 16.00 #5a5a60 "4" mono
+label 387.80 232.00 7.20 16.00 #5a5a60 "2" mono
+label 380.60 352.00 14.40 16.00 #5a5a60 "-2" mono
+label 380.60 412.00 14.40 16.00 #5a5a60 "-4" mono
+label 380.60 472.00 14.40 16.00 #5a5a60 "-6" mono
+label 380.60 532.00 14.40 16.00 #5a5a60 "-8" mono
+label 373.40 584.00 21.60 16.00 #5a5a60 "-10" mono
+curve_path 1 solid 3.00 #0072b2 304.51,-4.00 308.33,19.91 312.50,44.79 316.67,68.52 320.83,91.09 325.00,112.50 329.17,132.75 333.33,151.85 337.50,169.79 341.67,186.57 345.83,202.20 350.00,216.67 354.17,229.98 358.33,242.13 362.50,253.13 366.67,262.96 370.83,271.64 375.00,279.17 379.17,285.53 383.33,290.74 387.50,294.79 391.67,297.69 395.83,299.42 400.00,300.00 404.17,299.42 408.33,297.69 412.50,294.79 416.67,290.74 420.83,285.53 425.00,279.17 429.17,271.64 433.33,262.96 437.50,253.13 441.67,242.13 445.83,229.98 450.00,216.67 454.17,202.20 458.33,186.57 462.50,169.79 466.67,151.85 470.83,132.75 475.00,112.50 479.17,91.09 483.33,68.52 487.50,44.79 491.67,19.91 495.49,-4.00
+crosshair_v 399.50 0.00 1.00 600.00 #5a5a60
+crosshair_h 0.00 299.50 800.00 1.00 #5a5a60
+snap_ring 392.00 292.00 8.00 #0072b2 #ffffff
+trace_dot 395.50 295.50 4.50 #0072b2 #ffffff
+trace_pill 412.00 266.00 92.80 22.00 6.00 #ffffff #e3e3e6
+trace_coord 420.00 270.00 #141416 "(0, 0)"
+trace_kind 471.20 270.50 #5a5a60 "Root"
+"##
+    assert quotient_ui.hover_crosshair.scene_snapshot(t, s, specs, Map.new<str, f64>(), .Rad, false) == golden
+}
+
+test "golden hover crosshair view in dark mode matches the draw-command snapshot" {
+    let s = default_view()
+    let specs = quotient_ui.hover_crosshair.golden_specs()
+    let t = quotient_ui.hover_crosshair.golden_trace(s)
+    let golden = r##"dark canvas=800.00x600.00
+minor 10.00 0.00 1.00 600.00 #2a2c31
+minor 25.00 0.00 1.00 600.00 #2a2c31
+minor 55.00 0.00 1.00 600.00 #2a2c31
+minor 70.00 0.00 1.00 600.00 #2a2c31
+minor 85.00 0.00 1.00 600.00 #2a2c31
+minor 115.00 0.00 1.00 600.00 #2a2c31
+minor 130.00 0.00 1.00 600.00 #2a2c31
+minor 145.00 0.00 1.00 600.00 #2a2c31
+minor 175.00 0.00 1.00 600.00 #2a2c31
+minor 190.00 0.00 1.00 600.00 #2a2c31
+minor 205.00 0.00 1.00 600.00 #2a2c31
+minor 235.00 0.00 1.00 600.00 #2a2c31
+minor 250.00 0.00 1.00 600.00 #2a2c31
+minor 265.00 0.00 1.00 600.00 #2a2c31
+minor 295.00 0.00 1.00 600.00 #2a2c31
+minor 310.00 0.00 1.00 600.00 #2a2c31
+minor 325.00 0.00 1.00 600.00 #2a2c31
+minor 355.00 0.00 1.00 600.00 #2a2c31
+minor 370.00 0.00 1.00 600.00 #2a2c31
+minor 385.00 0.00 1.00 600.00 #2a2c31
+minor 415.00 0.00 1.00 600.00 #2a2c31
+minor 430.00 0.00 1.00 600.00 #2a2c31
+minor 445.00 0.00 1.00 600.00 #2a2c31
+minor 475.00 0.00 1.00 600.00 #2a2c31
+minor 490.00 0.00 1.00 600.00 #2a2c31
+minor 505.00 0.00 1.00 600.00 #2a2c31
+minor 535.00 0.00 1.00 600.00 #2a2c31
+minor 550.00 0.00 1.00 600.00 #2a2c31
+minor 565.00 0.00 1.00 600.00 #2a2c31
+minor 595.00 0.00 1.00 600.00 #2a2c31
+minor 610.00 0.00 1.00 600.00 #2a2c31
+minor 625.00 0.00 1.00 600.00 #2a2c31
+minor 655.00 0.00 1.00 600.00 #2a2c31
+minor 670.00 0.00 1.00 600.00 #2a2c31
+minor 685.00 0.00 1.00 600.00 #2a2c31
+minor 715.00 0.00 1.00 600.00 #2a2c31
+minor 730.00 0.00 1.00 600.00 #2a2c31
+minor 745.00 0.00 1.00 600.00 #2a2c31
+minor 775.00 0.00 1.00 600.00 #2a2c31
+minor 790.00 0.00 1.00 600.00 #2a2c31
+minor 0.00 585.00 800.00 1.00 #2a2c31
+minor 0.00 570.00 800.00 1.00 #2a2c31
+minor 0.00 555.00 800.00 1.00 #2a2c31
+minor 0.00 525.00 800.00 1.00 #2a2c31
+minor 0.00 510.00 800.00 1.00 #2a2c31
+minor 0.00 495.00 800.00 1.00 #2a2c31
+minor 0.00 465.00 800.00 1.00 #2a2c31
+minor 0.00 450.00 800.00 1.00 #2a2c31
+minor 0.00 435.00 800.00 1.00 #2a2c31
+minor 0.00 405.00 800.00 1.00 #2a2c31
+minor 0.00 390.00 800.00 1.00 #2a2c31
+minor 0.00 375.00 800.00 1.00 #2a2c31
+minor 0.00 345.00 800.00 1.00 #2a2c31
+minor 0.00 330.00 800.00 1.00 #2a2c31
+minor 0.00 315.00 800.00 1.00 #2a2c31
+minor 0.00 285.00 800.00 1.00 #2a2c31
+minor 0.00 270.00 800.00 1.00 #2a2c31
+minor 0.00 255.00 800.00 1.00 #2a2c31
+minor 0.00 225.00 800.00 1.00 #2a2c31
+minor 0.00 210.00 800.00 1.00 #2a2c31
+minor 0.00 195.00 800.00 1.00 #2a2c31
+minor 0.00 165.00 800.00 1.00 #2a2c31
+minor 0.00 150.00 800.00 1.00 #2a2c31
+minor 0.00 135.00 800.00 1.00 #2a2c31
+minor 0.00 105.00 800.00 1.00 #2a2c31
+minor 0.00 90.00 800.00 1.00 #2a2c31
+minor 0.00 75.00 800.00 1.00 #2a2c31
+minor 0.00 45.00 800.00 1.00 #2a2c31
+minor 0.00 30.00 800.00 1.00 #2a2c31
+minor 0.00 15.00 800.00 1.00 #2a2c31
+major 40.00 0.00 1.00 600.00 #7c818a
+major 100.00 0.00 1.00 600.00 #7c818a
+major 160.00 0.00 1.00 600.00 #7c818a
+major 220.00 0.00 1.00 600.00 #7c818a
+major 280.00 0.00 1.00 600.00 #7c818a
+major 340.00 0.00 1.00 600.00 #7c818a
+major 460.00 0.00 1.00 600.00 #7c818a
+major 520.00 0.00 1.00 600.00 #7c818a
+major 580.00 0.00 1.00 600.00 #7c818a
+major 640.00 0.00 1.00 600.00 #7c818a
+major 700.00 0.00 1.00 600.00 #7c818a
+major 760.00 0.00 1.00 600.00 #7c818a
+major 0.00 540.00 800.00 1.00 #7c818a
+major 0.00 480.00 800.00 1.00 #7c818a
+major 0.00 420.00 800.00 1.00 #7c818a
+major 0.00 360.00 800.00 1.00 #7c818a
+major 0.00 240.00 800.00 1.00 #7c818a
+major 0.00 180.00 800.00 1.00 #7c818a
+major 0.00 120.00 800.00 1.00 #7c818a
+major 0.00 60.00 800.00 1.00 #7c818a
+major 0.00 0.00 800.00 1.00 #7c818a
+axis 399.00 0.00 2.00 600.00 #a7abb3
+axis 0.00 299.00 800.00 2.00 #a7abb3
+label 29.20 305.00 21.60 16.00 #a7abb3 "-12" mono
+label 89.20 305.00 21.60 16.00 #a7abb3 "-10" mono
+label 152.80 305.00 14.40 16.00 #a7abb3 "-8" mono
+label 212.80 305.00 14.40 16.00 #a7abb3 "-6" mono
+label 272.80 305.00 14.40 16.00 #a7abb3 "-4" mono
+label 332.80 305.00 14.40 16.00 #a7abb3 "-2" mono
+label 396.40 305.00 7.20 16.00 #a7abb3 "0" mono
+label 456.40 305.00 7.20 16.00 #a7abb3 "2" mono
+label 516.40 305.00 7.20 16.00 #a7abb3 "4" mono
+label 576.40 305.00 7.20 16.00 #a7abb3 "6" mono
+label 636.40 305.00 7.20 16.00 #a7abb3 "8" mono
+label 692.80 305.00 14.40 16.00 #a7abb3 "10" mono
+label 752.80 305.00 14.40 16.00 #a7abb3 "12" mono
+label 380.60 0.00 14.40 16.00 #a7abb3 "10" mono
+label 387.80 52.00 7.20 16.00 #a7abb3 "8" mono
+label 387.80 112.00 7.20 16.00 #a7abb3 "6" mono
+label 387.80 172.00 7.20 16.00 #a7abb3 "4" mono
+label 387.80 232.00 7.20 16.00 #a7abb3 "2" mono
+label 380.60 352.00 14.40 16.00 #a7abb3 "-2" mono
+label 380.60 412.00 14.40 16.00 #a7abb3 "-4" mono
+label 380.60 472.00 14.40 16.00 #a7abb3 "-6" mono
+label 380.60 532.00 14.40 16.00 #a7abb3 "-8" mono
+label 373.40 584.00 21.60 16.00 #a7abb3 "-10" mono
+curve_path 1 solid 3.00 #0072b2 304.51,-4.00 308.33,19.91 312.50,44.79 316.67,68.52 320.83,91.09 325.00,112.50 329.17,132.75 333.33,151.85 337.50,169.79 341.67,186.57 345.83,202.20 350.00,216.67 354.17,229.98 358.33,242.13 362.50,253.13 366.67,262.96 370.83,271.64 375.00,279.17 379.17,285.53 383.33,290.74 387.50,294.79 391.67,297.69 395.83,299.42 400.00,300.00 404.17,299.42 408.33,297.69 412.50,294.79 416.67,290.74 420.83,285.53 425.00,279.17 429.17,271.64 433.33,262.96 437.50,253.13 441.67,242.13 445.83,229.98 450.00,216.67 454.17,202.20 458.33,186.57 462.50,169.79 466.67,151.85 470.83,132.75 475.00,112.50 479.17,91.09 483.33,68.52 487.50,44.79 491.67,19.91 495.49,-4.00
+crosshair_v 399.50 0.00 1.00 600.00 #a7abb3
+crosshair_h 0.00 299.50 800.00 1.00 #a7abb3
+snap_ring 392.00 292.00 8.00 #56b4e9 #17181c
+trace_dot 395.50 295.50 4.50 #0072b2 #17181c
+trace_pill 412.00 266.00 92.80 22.00 6.00 #1d1f24 #2a2c31
+trace_coord 420.00 270.00 #eaecef "(0, 0)"
+trace_kind 471.20 270.50 #a7abb3 "Root"
+"##
+    assert quotient_ui.hover_crosshair.scene_snapshot(t, s, specs, Map.new<str, f64>(), .Rad, true) == golden
+}
+
+test "hidden trace snapshot contains no crosshair commands after leaving the curve" {
+    let s = default_view()
+    let specs = quotient_ui.hover_crosshair.golden_specs()
+    let t = quotient_ui.hover_crosshair.golden_trace(s)
+    assert t.active
+    let _ = quotient_ui.hover_crosshair.pointer_leave(mut t)
+    let snap = quotient_ui.hover_crosshair.scene_snapshot(t, s, specs, Map.new<str, f64>(), .Rad, false)
+    assert !snap.contains("crosshair_") && !snap.contains("trace_") && !snap.contains("snap_ring")
+    assert snap.contains("curve_path 1 solid 2.20")
+}
+
+test "hover picks the closest of two visible curves" {
+    let s = default_view()
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2", 0u64)
+    let c2 = quotient_ui.curve_renderer.explicit_spec(2u64, "y = 2*x - 1", 1u64)
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [c1, c2]
+    let t = quotient_ui.hover_crosshair.new_trace()
+    // (-1, -3) is the intersection; step onto the line away from the parabola.
+    assert hover_at(mut t, s, specs, 2.0, 3.0, 0.0, 2.0)
+    assert t.curve_id == 2u64
+    assert (t.y - (2.0 * t.x - 1.0)).abs() < 0.05
+    assert hover_at(mut t, s, specs, 2.0, 4.0, 2.0, 0.0)
+    assert t.curve_id == 1u64
+}
+
+test "trace snaps onto an intersection POI with the Intersection label" {
+    let s = default_view()
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2 - 4", 0u64)
+    let c2 = quotient_ui.curve_renderer.explicit_spec(2u64, "y = 2*x - 1", 1u64)
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [c1, c2]
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 3.0, 5.0, 3.0, 3.0)
+    assert t.snapped
+    assert (t.x - 3.0).abs() < 1.0e-6 && (t.y - 5.0).abs() < 1.0e-6
+    assert t.coord_text == "(3, 5)"
+    assert t.kind_text == "Intersection"
+}
+
+test "hidden curves are never traced even when the pointer is on them" {
+    let s = default_view()
+    let c = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2", 0u64)
+    c.visible = false
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [c]
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert !hover_at(mut t, s, specs, 2.0, 4.0, 0.0, 0.0)
+    assert !t.active
+}
+
+test "set_precision changes the live readout precision and clamps to 8" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    quotient_ui.hover_crosshair.set_precision(mut t, 1u8)
+    assert t.precision == 1u8
+    assert t.coord_text == quotient_ui.poi_overlay.format_coord(t.x, t.y, 1u8)
+    quotient_ui.hover_crosshair.set_precision(mut t, 20u8)
+    assert t.precision == 8u8
+}
+
+test "trace stays on the drawn curve across a vertical asymptote of y = 1/x" {
+    let s = default_view()
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [quotient_ui.curve_renderer.explicit_spec(1u64, "y = 1/x", 0u64)]
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 0.5, 2.0, 2.0, 0.0)
+    assert t.x > 0.0 && (t.y - 1.0 / t.x).abs() < 0.05
+    assert hover_at(mut t, s, specs, -0.5, -2.0, -2.0, 0.0)
+    assert t.x < 0.0 && (t.y - 1.0 / t.x).abs() < 0.05
+    // Pointer well away from both branches hides the trace.
+    assert !hover_at(mut t, s, specs, 6.0, 6.0, 0.0, 0.0)
+    assert !t.active
+}

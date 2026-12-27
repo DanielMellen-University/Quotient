@@ -26,6 +26,13 @@ the expression nor the graph pan and zoom position. Interaction
 tests in `ui/shell_tests.blood` click the real controls on the
 `ui.web` surface and send Alt digit key events through it.
 
+The browser host delivers those chords too: `ui/web/host/host.js`
+forwards Alt+1 and Alt+2, including from the focused math input and
+from page focus, as key events with Alt modifier bit 4. Held-key
+repeats, and Alt combined with Ctrl, Meta, or Shift, are not
+forwarded. The digit is read from the physical key code, so macOS
+Option+1 still maps to Solve.
+
 ## Responsive layout
 
 `ui/shell.blood` is the pure layout module. Below the 720 point

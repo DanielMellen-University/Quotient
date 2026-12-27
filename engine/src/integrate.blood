@@ -1,0 +1,928 @@
+namespace quotient_engine.integrate
+
+/// Structured failures from indefinite integration.
+pub enum IntegrateError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    InvalidVariable,
+    /// The integrand is outside the supported elementary table.
+    Unsupported { integrand: str },
+    Limit,
+    Internal,
+}
+
+/// One recorded integration step with a plain-English title and explanation.
+pub struct IntegrateStep {
+    pub rule: str,
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub before_latex: str,
+    pub after_text: str,
+    pub after_latex: str,
+    /// The LIATE choice for an integration by parts step: u, du, dv, and v. Empty for other steps.
+    pub u_text: str,
+    pub du_text: str,
+    pub dv_text: str,
+    pub v_text: str,
+    /// Substitution u = g(x) for a u-substitution step, otherwise empty.
+    pub substitution_u: str,
+    /// Differential du = g'(x) dx for a u-substitution step, otherwise empty.
+    pub substitution_du: str,
+}
+
+pub struct Integral {
+    pub variable: str,
+    /// The antiderivative without the constant of integration.
+    pub antiderivative: quotient_engine.ast.Expr,
+    pub antiderivative_text: str,
+    pub antiderivative_latex: str,
+    /// The antiderivative followed by " + C".
+    pub result_text: str,
+    pub result_latex: str,
+    pub steps: Vec<IntegrateStep>,
+    pub log: quotient_engine.steps.StepLog,
+    /// Domain restrictions written on the input statement, kept for the caller.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+
+pub const MAX_TERMS: u64 = 64u64
+pub const MAX_DEPTH: u64 = 16u64
+
+priv struct Trace {
+    steps: Vec<IntegrateStep>,
+    log: quotient_engine.steps.StepLog,
+}
+
+/// A term split into its numeric coefficient, constant symbolic factors, and the part that depends on the variable.
+priv struct Parts {
+    coeff: quotient_engine.rational.Rational,
+    consts: Vec<quotient_engine.ast.Expr>,
+    cores: Vec<quotient_engine.ast.Expr>,
+}
+
+priv struct Done {
+    value: quotient_engine.ast.Expr,
+    rule: str,
+    title: str,
+    explanation: str,
+    /// Extra stages recorded before the main step, used by rational integration.
+    notes: Vec<quotient_engine.integrate_rational.Note>,
+    /// Stages of integration by parts, which also carry the LIATE choice.
+    parts: Vec<quotient_engine.integrate_parts.Note>,
+    /// Substitution stages recorded before the main step, used by u-substitution.
+    subst: Vec<SubstNote>,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr { .Num(quotient_engine.rational.Rational.from_i64(value)) }
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move child) }
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { IntegrateError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { IntegrateError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { IntegrateError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { IntegrateError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn rat_add(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { IntegrateError } {
+    try { a.add(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rat_mul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { IntegrateError } {
+    try { a.mul(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rat_div(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { IntegrateError } {
+    try { a.div(b)? } catch { _ => fail .Limit }
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { IntegrateError } {
+    let names = try { quotient_engine.ast.free_vars(clone(value)?)? } catch { _ => fail .Internal }
+    for name in names {
+        if name == variable { return true }
+    }
+    false
+}
+
+/// Read an exact rational from a numeric literal, a negated literal, or a ratio of those.
+priv fn rational_of(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { IntegrateError } {
+    match value {
+        .Num(n) => .Some(n.clone()),
+        .Neg(inner) => {
+            match rational_of(child(inner)?)? {
+                .Some(n) => .Some(n.neg()),
+                .None => .None,
+            }
+        },
+        .Div(top, bottom) => {
+            let .Some(a) = rational_of(child(top)?)? else { return .None }
+            let .Some(b) = rational_of(child(bottom)?)? else { return .None }
+            if b.is_zero() { return .None }
+            .Some(rat_div(a, b)?)
+        },
+        _ => .None,
+    }
+}
+
+priv fn rat_expr(value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if value.denominator() == std.bigint.BigInt.one() { return .Num(value.clone()) }
+    let top = quotient_engine.rational.Rational.new(value.numerator(), std.bigint.BigInt.one()) ?? value.clone()
+    let bottom = quotient_engine.rational.Rational.new(value.denominator(), std.bigint.BigInt.one()) ?? quotient_engine.rational.Rational.one()
+    .Div(boxed(.Num(top)), boxed(.Num(bottom)))
+}
+
+priv fn is_one(value: quotient_engine.rational.Rational) -> bool { value == quotient_engine.rational.Rational.one() }
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.len() == 0u64 { return integer(1) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(factors)
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.len() == 0u64 { return integer(0) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(terms)
+}
+
+/// Multiply an expression by a rational coefficient, folding the sign and dropping a factor of one.
+priv fn scaled(coeff: quotient_engine.rational.Rational, body: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { IntegrateError } {
+    if is_one(coeff) { return clone(body)? }
+    if body is .Neg(inner) { return scaled(coeff.neg(), child(inner)?)? }
+    if coeff == quotient_engine.rational.Rational.from_i64(-1) {
+        if body is .Neg(inner) { return child(inner)? }
+        return .Neg(boxed(clone(body)?))
+    }
+    if body is .Num(n) { return .Num(rat_mul(coeff, n)?) }
+    if body is .Mul(factors) {
+        if factors.len() > 0u64 {
+            if factors[0u64] is .Num(first) {
+                let out: Vec<quotient_engine.ast.Expr> = [.Num(rat_mul(coeff, first)?)]
+                for i in 1u64..factors.len() { out.push(clone(factors[i])?) }
+                return product(move out)
+            }
+        }
+        let out: Vec<quotient_engine.ast.Expr> = [rat_expr(coeff)]
+        for f in factors { out.push(clone(f)?) }
+        return product(move out)
+    }
+    if body is .Div(top, bottom) {
+        let numerator = child(top)?
+        return .Div(boxed(scaled(coeff, numerator)?), boxed(child(bottom)?))
+    }
+    product([rat_expr(coeff), clone(body)?])
+}
+
+priv fn power(move base: quotient_engine.ast.Expr, exponent: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if is_one(exponent) { return base }
+    .Pow(boxed(base), boxed(rat_expr(exponent)))
+}
+
+priv fn call(name: str, move arg: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr { .Call(name.clone(), [arg]) }
+
+priv fn abs_of(move arg: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr { call("abs", move arg) }
+
+priv fn integral_node(move body: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr {
+    .Integral(boxed(move body), variable.clone(), .None)
+}
+
+priv fn unsupported(value: quotient_engine.ast.Expr) -> IntegrateError {
+    .Unsupported { integrand: text(value) ?? "" }
+}
+
+/// Split a term into a rational coefficient, constant symbolic factors, and factors that depend on the variable.
+priv fn split(value: quotient_engine.ast.Expr, variable: str, mut parts: Parts) fails { IntegrateError } {
+    if value is .Num(n) {
+        parts.coeff = rat_mul(parts.coeff, n)?
+        return
+    }
+    if value is .Neg(inner) {
+        parts.coeff = parts.coeff.neg()
+        split(child(inner)?, variable, mut parts)?
+        return
+    }
+    if value is .Mul(factors) {
+        for f in factors { split(clone(f)?, variable, mut parts)? }
+        return
+    }
+    if value is .Div(top, bottom) {
+        let numerator = child(top)?
+        let denominator = child(bottom)?
+        if !depends(denominator, variable)? {
+            if let_rational(denominator)? {
+                let .Some(d) = rational_of(clone(denominator)?)? else { fail .Internal }
+                if d.is_zero() { fail unsupported(clone(value)?) }
+                parts.coeff = rat_div(parts.coeff, d)?
+            } else {
+                parts.consts.push(.Div(boxed(integer(1)), boxed(clone(denominator)?)))
+            }
+            split(numerator, variable, mut parts)?
+            return
+        }
+        if !depends(numerator, variable)? {
+            split(numerator, variable, mut parts)?
+            parts.cores.push(.Div(boxed(integer(1)), boxed(denominator)))
+            return
+        }
+        parts.cores.push(clone(value)?)
+        return
+    }
+    if !depends(value, variable)? {
+        if value is .Const(c) {
+            if c == .Inf || c == .I { fail unsupported(clone(value)?) }
+        }
+        if value is .Float(_) { fail unsupported(clone(value)?) }
+        parts.consts.push(clone(value)?)
+        return
+    }
+    parts.cores.push(clone(value)?)
+}
+
+priv fn let_rational(value: quotient_engine.ast.Expr) -> bool fails { IntegrateError } {
+    rational_of(value)?.is_some()
+}
+
+priv fn is_var(value: quotient_engine.ast.Expr, variable: str) -> bool {
+    if value is .Var(name) { return name == variable }
+    false
+}
+
+priv fn is_integer(value: quotient_engine.rational.Rational) -> bool {
+    value.denominator() == std.bigint.BigInt.one()
+}
+
+priv fn small_int(value: quotient_engine.rational.Rational) -> Option<i64> {
+    if !is_integer(value) { return .None }
+    try { .Some(value.numerator().to_i64_checked()?) } catch { _ => .None }
+}
+
+/// Exponent of the variable in one dependent factor, or none when the factor is not a power of the variable.
+priv fn var_power(core: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.rational.Rational> fails { IntegrateError } {
+    if is_var(core, variable) { return .Some(quotient_engine.rational.Rational.one()) }
+    if core is .Pow(base_box, exp_box) {
+        let base = child(base_box)?
+        let exponent = child(exp_box)?
+        let .Some(n) = rational_of(exponent)? else { return .None }
+        if is_var(base, variable) { return .Some(n) }
+        // sqrt(x)^k is x^(k/2).
+        if base is .Call(name, args) {
+            if name == "sqrt" && args.len() == 1u64 && is_var(args[0u64], variable) {
+                return .Some(rat_div(n, quotient_engine.rational.Rational.from_i64(2))?)
+            }
+        }
+        return .None
+    }
+    if core is .Call(name, args) {
+        if name == "sqrt" && args.len() == 1u64 && is_var(args[0u64], variable) {
+            return .Some(rat_div(quotient_engine.rational.Rational.one(), quotient_engine.rational.Rational.from_i64(2))?)
+        }
+        return .None
+    }
+    if core is .Div(top, bottom) {
+        let numerator = child(top)?
+        if numerator is .Num(n) {
+            if !is_one(n) { return .None }
+        } else { return .None }
+        let denominator = child(bottom)?
+        match var_power(denominator, variable)? {
+            .Some(k) => return .Some(k.neg()),
+            .None => return .None,
+        }
+    }
+    .None
+}
+
+/// Build coefficient times variable^exponent, writing negative powers as fractions.
+priv fn power_term(coeff: quotient_engine.rational.Rational, variable: str, exponent: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr fails { IntegrateError } {
+    let v: quotient_engine.ast.Expr = .Var(variable.clone())
+    if exponent.is_zero() { return rat_expr(coeff) }
+    if exponent.is_negative() {
+        let positive = exponent.neg()
+        let denominator = power(v, positive)
+        if is_one(coeff) { return .Div(boxed(integer(1)), boxed(denominator)) }
+        return .Div(boxed(rat_expr(coeff)), boxed(denominator))
+    }
+    scaled(coeff, power(v, exponent))?
+}
+
+priv fn constant_product(coeff: quotient_engine.rational.Rational, consts: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { IntegrateError } {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    if !is_one(coeff) || consts.is_empty() { factors.push(rat_expr(coeff)) }
+    for c in consts { factors.push(clone(c)?) }
+    product(move factors)
+}
+
+priv fn attach(coeff: quotient_engine.rational.Rational, consts: Vec<quotient_engine.ast.Expr>, body: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { IntegrateError } {
+    if consts.is_empty() { return scaled(coeff, body)? }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    if !is_one(coeff) { factors.push(rat_expr(coeff)) }
+    if coeff == quotient_engine.rational.Rational.from_i64(-1) {
+        let inner = product_with(consts, body)
+        return .Neg(boxed(inner))
+    }
+    for c in consts { factors.push(clone(c)?) }
+    factors.push(clone(body)?)
+    product(move factors)
+}
+
+priv fn product_with(consts: Vec<quotient_engine.ast.Expr>, body: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    for c in consts { factors.push(c.clone()) }
+    factors.push(body.clone())
+    product(move factors)
+}
+
+priv fn done(move value: quotient_engine.ast.Expr, rule: str, title: str, explanation: str) -> Done {
+    Done { value: move value, rule: rule.clone(), title: title.clone(), explanation: explanation.clone(), notes: [], parts: [], subst: [] }
+}
+
+priv fn call_arg(core: quotient_engine.ast.Expr, name: str) -> Option<quotient_engine.ast.Expr> fails { IntegrateError } {
+    if core is .Call(called, args) {
+        if called == name && args.len() == 1u64 { return .Some(clone(args[0u64])?) }
+    }
+    .None
+}
+
+priv fn is_call_of_var(core: quotient_engine.ast.Expr, name: str, variable: str) -> bool fails { IntegrateError } {
+    match call_arg(core, name)? {
+        .Some(arg) => is_var(arg, variable),
+        .None => false,
+    }
+}
+
+/// A squared trig function such as sec(x)^2, returning the function name.
+priv fn squared_call(core: quotient_engine.ast.Expr, variable: str) -> Option<str> fails { IntegrateError } {
+    if core is .Pow(base_box, exp_box) {
+        let .Some(n) = rational_of(child(exp_box)?)? else { return .None }
+        if n != quotient_engine.rational.Rational.from_i64(2) { return .None }
+        let base = child(base_box)?
+        if base is .Call(name, args) {
+            if args.len() == 1u64 && is_var(args[0u64], variable) { return .Some(name.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn is_negative_one(value: quotient_engine.rational.Rational) -> bool {
+    value == quotient_engine.rational.Rational.from_i64(-1)
+}
+
+/// Integrate coefficient times one power of the variable.
+priv fn power_rule(coeff: quotient_engine.rational.Rational, consts: Vec<quotient_engine.ast.Expr>, exponent: quotient_engine.rational.Rational, variable: str) -> Done fails { IntegrateError } {
+    if is_negative_one(exponent) {
+        let body = call("ln", abs_of(.Var(variable.clone())))
+        let value = attach(coeff, consts, body)?
+        return done(value, "log_rule", "Use the logarithm rule", "The integral of 1 over the variable is the natural logarithm of its absolute value.")
+    }
+    let next = rat_add(exponent, quotient_engine.rational.Rational.one())?
+    let scaled_coeff = rat_div(coeff, next)?
+    let body = power_term(quotient_engine.rational.Rational.one(), variable, next)?
+    let value = attach(scaled_coeff, consts, body)?
+    if exponent.is_zero() {
+        return done(value, "constant_rule", "Integrate the constant", "The integral of a constant is the constant times the variable.")
+    }
+    done(value, "power_rule", "Apply the power rule", "Add one to the exponent, then divide by the new exponent.")
+}
+
+/// Match a product of two trig factors such as sec(x) * tan(x).
+priv fn trig_product(cores: Vec<quotient_engine.ast.Expr>, variable: str) -> Option<str> fails { IntegrateError } {
+    if cores.len() != 2u64 { return .None }
+    let a = clone(cores[0u64])?
+    let b = clone(cores[1u64])?
+    if is_call_of_var(a, "sec", variable)? && is_call_of_var(b, "tan", variable)? { return .Some("sec_tan") }
+    if is_call_of_var(b, "sec", variable)? && is_call_of_var(a, "tan", variable)? { return .Some("sec_tan") }
+    if is_call_of_var(a, "csc", variable)? && is_call_of_var(b, "cot", variable)? { return .Some("csc_cot") }
+    if is_call_of_var(b, "csc", variable)? && is_call_of_var(a, "cot", variable)? { return .Some("csc_cot") }
+    .None
+}
+
+/// Recognize 1 + v^2 ("one_plus") and 1 - v^2 ("one_minus").
+priv fn quadratic_form(value: quotient_engine.ast.Expr, variable: str) -> Option<str> fails { IntegrateError } {
+    if value is .Add(terms) {
+        if terms.len() != 2u64 { return .None }
+        if !has_one(terms) { return .None }
+        for t in terms {
+            if t is .Num(n) {
+                if is_one(n) { continue }
+                return .None
+            }
+            let negative = t is .Neg(_)
+            let candidate = if t is .Neg(inner) { child(inner)? } else { clone(t)? }
+            match var_power(candidate, variable)? {
+                .Some(k) => {
+                    if k != quotient_engine.rational.Rational.from_i64(2) { return .None }
+                },
+                .None => return .None,
+            }
+            if negative { return .Some("one_minus") }
+            return .Some("one_plus")
+        }
+    }
+    .None
+}
+
+priv fn has_one(terms: Vec<quotient_engine.ast.Expr>) -> bool {
+    for t in terms {
+        if t is .Num(n) { if is_one(n) { return true } }
+    }
+    false
+}
+
+/// Use long division and partial fractions for a rational term before trying expansion.
+priv fn rational_first(term: quotient_engine.ast.Expr, variable: str) -> Option<Done> fails { IntegrateError } {
+    if quotient_engine.integrate_rational.try_integrate(clone(term)?, variable) is .None { return .None }
+    .Some(rational_or_unsupported(term, variable)?)
+}
+
+/// Keep the stages of a successful integration by parts, including the LIATE choice of each stage.
+priv fn parts_done(move result: quotient_engine.integrate_parts.PartsResult) -> Done {
+    Done { value: result.value, rule: "integration_by_parts", title: "", explanation: "", notes: [], parts: result.notes, subst: [] }
+}
+
+/// Try rational integration by long division and partial fractions, then integration by parts, before giving up.
+priv fn rational_or_unsupported(term: quotient_engine.ast.Expr, variable: str) -> Done fails { IntegrateError } {
+    match quotient_engine.integrate_rational.try_integrate(clone(term)?, variable) {
+        .Some(result) => {
+            let notes = result.notes
+            if notes.is_empty() { return done(result.value, "rational_terms", "Integrate the rational function", "Integrate the rational function by partial fractions.") }
+            let last = notes.len() - 1u64
+            let mut_done = Done {
+                value: result.value,
+                rule: notes[last].rule.clone(),
+                title: notes[last].title.clone(),
+                explanation: notes[last].explanation.clone(),
+                notes: [],
+                parts: [],
+                subst: [],
+            }
+            for i in 0u64..last { mut_done.notes.push(notes[i].clone()) }
+            mut_done
+        },
+        .None => parts_or_unsupported(clone(term)?, variable)?,
+    }
+}
+
+priv fn parts_or_unsupported(term: quotient_engine.ast.Expr, variable: str) -> Done fails { IntegrateError } {
+    match quotient_engine.integrate_parts.try_integrate(clone(term)?, variable) {
+        .Some(result) => parts_done(move result),
+        .None => fail unsupported(clone(term)?),
+    }
+}
+
+
+/// Integrate one term with the table rules, then try a substitution when those rules do not apply.
+priv fn integrate_term(term: quotient_engine.ast.Expr, variable: str, depth: u64) -> Done fails { IntegrateError } {
+    if depth > MAX_DEPTH { fail .Limit }
+    let known: Option<Done> = try { Option.Some(integrate_known(clone(term)?, variable, depth)?) } catch {
+        e => match e {
+            .Unsupported { integrand: _ } => .None,
+            _ => fail e,
+        },
+    }
+    if known is .Some(found) { return found }
+    match substitution(clone(term)?, variable, depth)? {
+        .Some(found) => found,
+        .None => fail unsupported(clone(term)?),
+    }
+}
+
+priv struct SubstNote {
+    rule: str,
+    title: str,
+    explanation: str,
+    before: quotient_engine.ast.Expr,
+    after: quotient_engine.ast.Expr,
+    u_text: str,
+    du_text: str,
+}
+
+/// Try u-substitution on a term the table rules could not integrate.
+priv fn substitution(term: quotient_engine.ast.Expr, variable: str, depth: u64) -> Option<Done> fails { IntegrateError } {
+    let .Some(plan) = quotient_engine.integrate_usub.detect(clone(term)?, variable) else { return .None }
+    let reduced_integral: Option<quotient_engine.ast.Expr> = try { Option.Some(integrate_sum(clone(plan.reduced)?, plan.u_name, depth + 1u64)?) } catch {
+        e => match e {
+            .Unsupported { integrand: _ } => .None,
+            _ => fail e,
+        },
+    }
+    let .Some(in_u) = reduced_integral else { return .None }
+    let back = quotient_engine.integrate_usub.substitute_back(clone(in_u)?, plan.u_name, clone(plan.u)?)?
+    let value = simplified(back)?
+    let u_text = text(plan.u)?
+    let du_text = "${text(plan.du)?} d${variable}"
+    let name = plan.u_name.clone()
+    let original = integral_node(clone(term)?, variable)
+    let in_terms_of_u = integral_node(clone(plan.reduced)?, name)
+    let subst: Vec<SubstNote> = []
+    subst.push(SubstNote {
+        rule: "u_substitution",
+        title: "Substitute ${name} = ${u_text}",
+        explanation: "Let ${name} = ${u_text}. Then d${name} = ${du_text}, so the integral can be rewritten in terms of ${name} alone.",
+        before: original,
+        after: clone(in_terms_of_u)?,
+        u_text: "${name} = ${u_text}",
+        du_text: "d${name} = ${du_text}",
+    })
+    subst.push(SubstNote {
+        rule: "integrate_substituted",
+        title: "Integrate with respect to ${name}",
+        explanation: "Integrate the rewritten expression with respect to ${name} using the usual integration rules.",
+        before: in_terms_of_u,
+        after: clone(in_u)?,
+        u_text: "",
+        du_text: "",
+    })
+    let done_value = done(clone(value)?, "back_substitute", "Substitute back", "Replace ${name} with ${u_text} to write the antiderivative in terms of ${variable}.")
+    done_value.subst = move subst
+    Option.Some(done_value)
+}
+
+/// Integrate one term that is not a sum.
+priv fn integrate_known(term: quotient_engine.ast.Expr, variable: str, depth: u64) -> Done fails { IntegrateError } {
+    if depth > MAX_DEPTH { fail .Limit }
+    let parts = Parts { coeff: quotient_engine.rational.Rational.one(), consts: [], cores: [] }
+    split(clone(term)?, variable, mut parts)?
+    if parts.coeff.is_zero() {
+        return done(integer(0), "constant_rule", "Integrate zero", "The integral of zero is a constant.")
+    }
+    if parts.cores.is_empty() {
+        let body: quotient_engine.ast.Expr = .Var(variable.clone())
+        let value = attach(parts.coeff, parts.consts, body)?
+        return done(value, "constant_rule", "Integrate the constant", "The integral of a constant is the constant times the variable.")
+    }
+    if parts.cores.len() == 1u64 {
+        let core = clone(parts.cores[0u64])?
+        match var_power(clone(core)?, variable)? {
+            .Some(exponent) => return power_rule(parts.coeff, parts.consts, exponent, variable)?,
+            .None => (),
+        }
+        if is_call_of_var(core, "sin", variable)? {
+            let value = attach(parts.coeff, parts.consts, .Neg(boxed(call("cos", .Var(variable.clone())))))?
+            return done(value, "trig_table", "Use the sine rule", "The integral of sine is negative cosine.")
+        }
+        if is_call_of_var(core, "cos", variable)? {
+            let value = attach(parts.coeff, parts.consts, call("sin", .Var(variable.clone())))?
+            return done(value, "trig_table", "Use the cosine rule", "The integral of cosine is sine.")
+        }
+        match squared_call(core, variable)? {
+            .Some(name) => {
+                if name == "sec" {
+                    let value = attach(parts.coeff, parts.consts, call("tan", .Var(variable.clone())))?
+                    return done(value, "trig_table", "Use the secant squared rule", "The integral of secant squared is tangent.")
+                }
+                if name == "csc" {
+                    let value = attach(parts.coeff, parts.consts, .Neg(boxed(call("cot", .Var(variable.clone())))))?
+                    return done(value, "trig_table", "Use the cosecant squared rule", "The integral of cosecant squared is negative cotangent.")
+                }
+            },
+            .None => (),
+        }
+        if is_call_of_var(core, "exp", variable)? || is_e_power(core, variable)? {
+            let value = attach(parts.coeff, parts.consts, .Pow(boxed(.Const(.E)), boxed(.Var(variable.clone()))))?
+            return done(value, "exponential_rule", "Use the exponential rule", "The exponential function with base e is its own integral.")
+        }
+        if core is .Pow(base_box, exp_box) {
+            let base = child(base_box)?
+            let exponent = child(exp_box)?
+            if is_var(exponent, variable) && !depends(base, variable)? {
+                return exponential_base(parts.coeff, parts.consts, base, variable)?
+            }
+        }
+        if core is .Div(top, bottom) {
+            let numerator = child(top)?
+            let denominator = child(bottom)?
+            let unit = numerator is .Num(n) && is_one(n)
+            if unit {
+                match quadratic_form(clone(denominator)?, variable)? {
+                    .Some(form) => {
+                        if form == "one_plus" {
+                            let value = attach(parts.coeff, parts.consts, call("atan", .Var(variable.clone())))?
+                            return done(value, "inverse_trig_table", "Use the arctangent rule", "The integral of 1 over 1 plus the variable squared is arctangent.")
+                        }
+                    },
+                    .None => (),
+                }
+                if denominator is .Call(name, args) {
+                    if name == "sqrt" && args.len() == 1u64 {
+                        match quadratic_form(clone(args[0u64])?, variable)? {
+                            .Some(form) => {
+                                if form == "one_minus" {
+                                    let value = attach(parts.coeff, parts.consts, call("asin", .Var(variable.clone())))?
+                                    return done(value, "inverse_trig_table", "Use the arcsine rule", "The integral of 1 over the square root of 1 minus the variable squared is arcsine.")
+                                }
+                            },
+                            .None => (),
+                        }
+                    }
+                }
+            }
+        }
+        // A rational function with a denominator that depends on the variable goes through long division and partial fractions.
+        match rational_first(clone(term)?, variable)? {
+            .Some(found) => return found,
+            .None => (),
+        }
+        // A polynomial term such as (x + 1)^2 or x * (x + 1): expand it and integrate the sum.
+        // Integration by parts comes before expansion so the parts steps are kept.
+        if quotient_engine.integrate_parts.try_integrate(clone(term)?, variable) is .Some(result) { return parts_done(move result) }
+        let expanded = try { quotient_engine.expansion.expand(clone(term)?)? } catch { _ => return rational_or_unsupported(clone(term)?, variable)? }
+        if !same(expanded.expression, term)? {
+            if expanded.expression is .Add(_) {
+                let inner = integrate_sum(expanded.expression, variable, depth + 1u64)?
+                return done(inner, "expand_then_integrate", "Expand the term first", "Expand the product or power into a sum, then integrate each term.")
+            }
+            // Expansion only regrouped a product, so keep looking for a substitution.
+            return integrate_term(expanded.expression, variable, depth + 1u64)?
+        }
+        return rational_or_unsupported(clone(term)?, variable)?
+    }
+    match trig_product(parts.cores, variable)? {
+        .Some(kind) => {
+            if kind == "sec_tan" {
+                let value = attach(parts.coeff, parts.consts, call("sec", .Var(variable.clone())))?
+                return done(value, "trig_table", "Use the secant tangent rule", "The integral of secant times tangent is secant.")
+            }
+            let value = attach(parts.coeff, parts.consts, .Neg(boxed(call("csc", .Var(variable.clone())))))?
+            return done(value, "trig_table", "Use the cosecant cotangent rule", "The integral of cosecant times cotangent is negative cosecant.")
+        },
+        .None => (),
+    }
+    // Integration by parts comes before expansion so the parts steps are kept.
+    if quotient_engine.integrate_parts.try_integrate(clone(term)?, variable) is .Some(result) { return parts_done(move result) }
+    let expanded = try { quotient_engine.expansion.expand(clone(term)?)? } catch { _ => return rational_or_unsupported(clone(term)?, variable)? }
+    if !same(expanded.expression, term)? {
+        if expanded.expression is .Add(_) {
+            let inner = integrate_sum(expanded.expression, variable, depth + 1u64)?
+            return done(inner, "expand_then_integrate", "Expand the term first", "Expand the product or power into a sum, then integrate each term.")
+        }
+        // Expansion only regrouped a product, so keep looking for a substitution.
+        return integrate_term(expanded.expression, variable, depth + 1u64)?
+    }
+    return rational_or_unsupported(clone(term)?, variable)?
+}
+
+priv fn is_e_power(core: quotient_engine.ast.Expr, variable: str) -> bool fails { IntegrateError } {
+    if core is .Pow(base_box, exp_box) {
+        let base = child(base_box)?
+        let exponent = child(exp_box)?
+        if base is .Const(c) { return c == .E && is_var(exponent, variable) }
+    }
+    false
+}
+
+priv fn exponential_base(coeff: quotient_engine.rational.Rational, consts: Vec<quotient_engine.ast.Expr>, base: quotient_engine.ast.Expr, variable: str) -> Done fails { IntegrateError } {
+    if base is .Const(c) {
+        if c == .E {
+            let value = attach(coeff, consts, .Pow(boxed(.Const(.E)), boxed(.Var(variable.clone()))))?
+            return done(value, "exponential_rule", "Use the exponential rule", "The exponential function with base e is its own integral.")
+        }
+    }
+    if base is .Num(n) {
+        if n.is_negative() || n.is_zero() { fail .Unsupported { integrand: text(base)? } }
+        if is_one(n) {
+            let value = attach(coeff, consts, .Var(variable.clone()))?
+            return done(value, "constant_rule", "Integrate the constant", "The integral of a constant is the constant times the variable.")
+        }
+    }
+    let power_expr: quotient_engine.ast.Expr = .Pow(boxed(clone(base)?), boxed(.Var(variable.clone())))
+    let body: quotient_engine.ast.Expr = .Div(boxed(power_expr), boxed(call("ln", clone(base)?)))
+    let value = attach(coeff, consts, body)?
+    done(value, "exponential_rule", "Use the exponential rule", "The integral of a constant base raised to the variable is that power divided by the natural logarithm of the base.")
+}
+
+priv fn flatten_sum(value: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { IntegrateError } {
+    if value is .Add(terms) {
+        for t in terms { flatten_sum(clone(t)?, mut out)? }
+        return
+    }
+    out.push(clone(value)?)
+}
+
+/// Integrate an expression, returning the antiderivative without the constant.
+priv fn integrate_sum(expr: quotient_engine.ast.Expr, variable: str, depth: u64) -> quotient_engine.ast.Expr fails { IntegrateError } {
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    flatten_sum(clone(expr)?, mut terms)?
+    if terms.len() > MAX_TERMS { fail .Limit }
+    if terms.len() == 1u64 {
+        let result = integrate_term(clone(terms[0u64])?, variable, depth)?
+        return result.value
+    }
+    let pieces: Vec<quotient_engine.ast.Expr> = []
+    for t in terms {
+        let result = integrate_term(clone(t)?, variable, depth)?
+        pieces.push(result.value)
+    }
+    simplified(sum(move pieces))?
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { IntegrateError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch { _ => fail .Internal }
+}
+
+priv fn snapshot(value: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { IntegrateError } {
+    try { quotient_engine.steps.snapshot_expr(value)? } catch { _ => fail .Limit }
+}
+
+priv fn log_rule(rule: str) -> quotient_engine.steps.Rule {
+    if rule == "split_sum" || rule == "constant_multiple" || rule == "expand_then_integrate" { return .Distribute }
+    if rule == "combine" || rule == "add_constant" { return .Simplify }
+    .Evaluate
+}
+
+priv fn record(mut trace: Trace, rule: str, title: str, explanation: str, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { IntegrateError } {
+    let b = snapshot(before)?
+    let a = snapshot(after)?
+    let _ = try { trace.log.push(log_rule(rule), b.clone(), a.clone())? } catch { _ => fail .Limit }
+    trace.steps.push(IntegrateStep {
+        rule: rule.clone(),
+        title: title.clone(),
+        explanation: explanation.clone(),
+        before_text: b.text.clone(),
+        before_latex: b.latex.clone(),
+        after_text: a.text.clone(),
+        after_latex: a.latex.clone(),
+        u_text: "",
+        du_text: "",
+        dv_text: "",
+        v_text: "",
+        substitution_u: "",
+        substitution_du: "",
+    })
+}
+
+/// Record one integration by parts stage together with its LIATE choice.
+priv fn record_parts(mut trace: Trace, note: quotient_engine.integrate_parts.Note) fails { IntegrateError } {
+    let b = snapshot(note.before)?
+    let a = snapshot(note.after)?
+    let _ = try { trace.log.push(log_rule(note.rule), b.clone(), a.clone())? } catch { _ => fail .Limit }
+    trace.steps.push(IntegrateStep {
+        rule: note.rule.clone(),
+        title: note.title.clone(),
+        explanation: note.explanation.clone(),
+        before_text: b.text.clone(),
+        before_latex: b.latex.clone(),
+        after_text: a.text.clone(),
+        after_latex: a.latex.clone(),
+        u_text: note.u_text.clone(),
+        du_text: note.du_text.clone(),
+        dv_text: note.dv_text.clone(),
+        v_text: note.v_text.clone(),
+        substitution_u: "",
+        substitution_du: "",
+    })
+}
+
+priv fn record_substitution(mut trace: Trace, note: SubstNote) fails { IntegrateError } {
+    let b = snapshot(note.before)?
+    let a = snapshot(note.after)?
+    let _ = try { trace.log.push(.Substitute, b.clone(), a.clone())? } catch { _ => fail .Limit }
+    trace.steps.push(IntegrateStep {
+        rule: note.rule.clone(),
+        title: note.title.clone(),
+        explanation: note.explanation.clone(),
+        before_text: b.text.clone(),
+        before_latex: b.latex.clone(),
+        after_text: a.text.clone(),
+        after_latex: a.latex.clone(),
+        u_text: "",
+        du_text: "",
+        dv_text: "",
+        v_text: "",
+        substitution_u: note.u_text.clone(),
+        substitution_du: note.du_text.clone(),
+    })
+}
+
+priv fn valid_variable(name: str) -> bool {
+    if name.is_empty() || name.len() > 32u64 { return false }
+    for i in 0u64..name.len() {
+        let c = name.byte(i)
+        let letter = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8
+        let digit = c >= 48u8 && c <= 57u8
+        if i == 0u64 && !letter { return false }
+        if !letter && !digit { return false }
+    }
+    true
+}
+
+/// Choose the variable when the caller leaves it empty: the only free variable, or x for a constant.
+priv fn infer_variable(expr: quotient_engine.ast.Expr) -> str fails { IntegrateError } {
+    let names = try { quotient_engine.ast.free_vars(clone(expr)?)? } catch { _ => fail .Internal }
+    if names.len() == 0u64 { return "x" }
+    if names.len() == 1u64 { return names[0u64].clone() }
+    fail .InvalidVariable
+}
+
+priv fn run(expr: quotient_engine.ast.Expr, requested: str, move restrictions: Vec<quotient_engine.ast.Expr>) -> Integral fails { IntegrateError } {
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let variable = if requested.is_empty() { infer_variable(clone(expr)?)? } else { requested.clone() }
+    if !valid_variable(variable) { fail .InvalidVariable }
+    let trace = Trace { steps: [], log: quotient_engine.steps.StepLog.new() }
+    let start = integral_node(clone(expr)?, variable)
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    flatten_sum(clone(expr)?, mut terms)?
+    if terms.len() > MAX_TERMS { fail .Limit }
+
+    if terms.len() > 1u64 {
+        let split_terms: Vec<quotient_engine.ast.Expr> = []
+        for t in terms { split_terms.push(integral_node(clone(t)?, variable)) }
+        let split_expr = sum(move split_terms)
+        record(mut trace, "split_sum", "Split the sum into separate integrals", "The integral of a sum or difference is the sum or difference of the separate integrals.", clone(start)?, clone(split_expr)?)?
+    }
+
+    let pieces: Vec<quotient_engine.ast.Expr> = []
+    let previous = start
+    for t in terms {
+        let parts = Parts { coeff: quotient_engine.rational.Rational.one(), consts: [], cores: [] }
+        split(clone(t)?, variable, mut parts)?
+        let has_factor = !is_one(parts.coeff) || !parts.consts.is_empty()
+        if has_factor && !parts.cores.is_empty() {
+            let factor = constant_product(parts.coeff, parts.consts)?
+            let core = product(parts.cores)
+            let pulled: quotient_engine.ast.Expr = .Mul([factor, integral_node(core, variable)])
+            record(mut trace, "constant_multiple", "Pull out the constant factor", "A constant factor can move in front of the integral.", integral_node(clone(t)?, variable), pulled)?
+        }
+        let result = integrate_term(clone(t)?, variable, 0u64)?
+        for extra in result.notes {
+            record(mut trace, extra.rule, extra.title, extra.explanation, extra.before, extra.after)?
+        }
+        for extra in result.subst {
+            record_substitution(mut trace, extra)?
+        }
+        if result.parts.is_empty() {
+            record(mut trace, result.rule, result.title, result.explanation, integral_node(clone(t)?, variable), clone(result.value)?)?
+        }
+        for note in result.parts {
+            record_parts(mut trace, note.clone())?
+        }
+        pieces.push(result.value)
+    }
+    let combined = if pieces.len() == 1u64 { clone(pieces[0u64])? } else { simplified(sum(pieces))? }
+    if terms.len() > 1u64 {
+        record(mut trace, "combine", "Combine the integrated terms", "Write the integrated terms together as one antiderivative.", clone(previous)?, clone(combined)?)?
+    }
+    let anti_text = text(combined)?
+    let anti_latex = try { quotient_engine.ast.to_latex(combined)? } catch { _ => fail .Internal }
+    let result_text = "${anti_text} + C"
+    let result_latex = "${anti_latex} + C"
+    // Show the constant of integration as a final step using the text forms.
+    let b = snapshot(clone(combined)?)?
+    let _ = try { trace.log.push(.Simplify, b.clone(), quotient_engine.steps.snapshot(result_text, result_latex))? } catch { _ => fail .Limit }
+    trace.steps.push(IntegrateStep {
+        rule: "add_constant",
+        title: "Add the constant of integration",
+        explanation: "An indefinite integral includes an arbitrary constant, written as C.",
+        before_text: b.text.clone(),
+        before_latex: b.latex.clone(),
+        after_text: result_text.clone(),
+        after_latex: result_latex.clone(),
+        u_text: "",
+        du_text: "",
+        dv_text: "",
+        v_text: "",
+        substitution_u: "",
+        substitution_du: "",
+    })
+    Integral {
+        variable: variable.clone(),
+        antiderivative: combined,
+        antiderivative_text: anti_text,
+        antiderivative_latex: anti_latex,
+        result_text: result_text,
+        result_latex: result_latex,
+        steps: trace.steps,
+        log: trace.log,
+        original_restrictions: restrictions,
+    }
+}
+
+/// Integrate one typed expression with respect to the named variable, with steps.
+/// An empty variable name picks the only free variable, or x when there is none.
+pub fn integrate(expr: quotient_engine.ast.Expr, variable: str) -> Integral fails { IntegrateError } {
+    run(expr, variable, [])?
+}
+
+/// Parse and integrate one expression with respect to the named variable, with steps.
+pub fn integrate_source(source: str, variable: str) -> Integral fails { IntegrateError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    run(entry.expression.clone(), variable, move entry.restrictions)?
+}

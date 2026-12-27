@@ -1,0 +1,225 @@
+namespace quotient_engine.user_fn_tests
+
+priv fn scope_of(definitions: Vec<str>) -> quotient_engine.user_fn.FunctionScope fails { quotient_engine.user_fn.UserFnError } {
+    let scope = quotient_engine.api.user_function_scope()
+    for source in definitions { quotient_engine.api.define_user_function(mut scope, source.clone())? }
+    scope
+}
+
+priv fn code_of_define(definitions: Vec<str>) -> str {
+    let scope = quotient_engine.api.user_function_scope()
+    for source in definitions {
+        try {
+            quotient_engine.api.define_user_function(mut scope, source.clone())?
+        } catch { error => return quotient_engine.api.user_function_error_code(error) }
+    }
+    "OK"
+}
+
+priv fn bindings(names: Vec<str>, values: Vec<f64>) -> Map<str, f64> {
+    let out = Map.new<str, f64>()
+    for i in 0u64..names.len() { out.insert(names[i].clone(), values[i]) }
+    out
+}
+
+priv fn shown(expr: quotient_engine.ast.Expr) -> str fails { quotient_engine.user_fn.UserFnError } {
+    quotient_engine.user_fn.text(expr)?
+}
+
+test "ticket composition evaluates g(2) to 10" {
+    let scope = scope_of(["f(x) = x^2 + 1", "g(x) = f(x + 1)"])?
+    let value = quotient_engine.user_fn.eval_call(scope, "g", [2.0], .Rad)?
+    assert value == 10.0
+}
+
+test "ticket simplify of g(x) expands to x^2 + 2*x + 2" {
+    let scope = scope_of(["f(x) = x^2 + 1", "g(x) = f(x + 1)"])?
+    let result = quotient_engine.api.simplify_user_functions(scope, "g(x)")?
+    assert shown(result)? == "x^2 + 2 * x + 2"
+}
+
+test "ticket direct recursion is rejected" {
+    assert code_of_define(["f(x) = f(x) + 1"]) == "RECURSIVE_DEFINITION"
+}
+
+test "ticket mutual recursion is rejected" {
+    assert code_of_define(["f(x) = g(x)", "g(x) = f(x)"]) == "RECURSIVE_DEFINITION"
+    let scope = scope_of(["f(x) = g(x)"])?
+    assert quotient_engine.user_fn.names(scope).len() == 1u64
+}
+
+test "deeper cycle f to g to h to f is rejected" {
+    assert code_of_define(["f(x) = g(x) + 1", "g(x) = h(x)", "h(x) = f(x) * 2"]) == "RECURSIVE_DEFINITION"
+    assert code_of_define(["h(x) = x", "g(x) = h(x)", "f(x) = g(x)", "h(x) = f(x)"]) == "RECURSIVE_DEFINITION"
+}
+
+test "multi-argument definitions expand and evaluate" {
+    let scope = scope_of(["h(x, y) = x^2 + y^2", "k(a, b) = h(a + b, a - b)"])?
+    assert quotient_engine.user_fn.eval_call(scope, "h", [3.0, 4.0], .Rad)? == 25.0
+    assert shown(quotient_engine.api.expand_user_functions(scope, "h(x, y)")?)? == "x^2 + y^2"
+    assert shown(quotient_engine.api.simplify_user_functions(scope, "k(a, b)")?)? == "2 * a^2 + 2 * b^2"
+    let vars = bindings(["x", "y"], [1.0, 2.0])
+    assert quotient_engine.api.evaluate_user_functions(scope, "h(x, y) + h(y, x)", vars, .Rad)? == 10.0
+}
+
+test "redefinition replaces the body and keeps other functions working" {
+    let scope = scope_of(["f(x) = x + 1", "g(x) = f(x) * 2"])?
+    quotient_engine.api.define_user_function(mut scope, "f(x) = x^2")?
+    assert quotient_engine.user_fn.names(scope).len() == 2u64
+    assert quotient_engine.user_fn.eval_call(scope, "g", [3.0], .Rad)? == 18.0
+    quotient_engine.api.define_user_function(mut scope, "f(t) = t - 1")?
+    let .Some(f) = quotient_engine.user_fn.lookup(scope, "f") else { assert false; return }
+    assert f.params.len() == 1u64 && f.params[0u64] == "t"
+    assert quotient_engine.user_fn.eval_call(scope, "g", [3.0], .Rad)? == 4.0
+}
+
+test "redefinition that would create a cycle is rejected and keeps the old body" {
+    let scope = scope_of(["f(x) = x + 1", "g(x) = f(x)"])?
+    let code = try {
+        quotient_engine.api.define_user_function(mut scope, "f(x) = g(x)")?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert code == "RECURSIVE_DEFINITION"
+    assert quotient_engine.user_fn.eval_call(scope, "f", [3.0], .Rad)? == 4.0
+}
+
+test "shadowing a parameter name inside a nested call substitutes correctly" {
+    let scope = scope_of(["f(x) = x^2", "p(x) = f(x + 1) + x"])?
+    assert shown(quotient_engine.api.simplify_user_functions(scope, "p(x)")?)? == "x^2 + 3 * x + 1"
+    assert quotient_engine.user_fn.eval_call(scope, "p", [2.0], .Rad)? == 11.0
+}
+
+test "remove drops a definition and reports missing names" {
+    let scope = scope_of(["f(x) = x + 1", "g(x) = 2 * x"])?
+    assert quotient_engine.user_fn.remove(mut scope, "f")
+    assert !quotient_engine.user_fn.remove(mut scope, "f")
+    assert !quotient_engine.user_fn.contains(scope, "f")
+    assert quotient_engine.user_fn.lookup(scope, "f") is .None
+    assert quotient_engine.user_fn.names(scope) == ["g"]
+    assert shown(quotient_engine.api.expand_user_functions(scope, "f(3) + g(3)")?)? == "f(3) + 2 * 3"
+}
+
+test "built-in and constant names cannot be redefined" {
+    assert code_of_define(["sin(x) = x"]) == "BUILTIN_COLLISION"
+    assert code_of_define(["cos(x) = x"]) == "BUILTIN_COLLISION"
+    assert code_of_define(["ln(x) = x"]) == "BUILTIN_COLLISION"
+    assert code_of_define(["max(x, y) = x"]) == "BUILTIN_COLLISION"
+    assert code_of_define(["pi(x) = x"]) == "INVALID_DEFINITION"
+    let scope = scope_of(["f(x) = sin(x) + cos(x)"])?
+    assert shown(quotient_engine.api.expand_user_functions(scope, "f(x)")?)? == "sin(x) + cos(x)"
+}
+
+test "arity mismatch and malformed definitions report their codes" {
+    let scope = scope_of(["h(x, y) = x + y"])?
+    let code = try {
+        let _ = quotient_engine.api.expand_user_functions(scope, "h(1)")?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert code == "ARITY_MISMATCH"
+    let call_code = try {
+        let _ = quotient_engine.user_fn.eval_call(scope, "h", [1.0], .Rad)?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert call_code == "ARITY_MISMATCH"
+    let missing = try {
+        let _ = quotient_engine.user_fn.eval_call(scope, "q", [1.0], .Rad)?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert missing == "UNKNOWN_FUNCTION"
+    assert code_of_define(["f(x, x) = x"]) == "DUPLICATE_PARAMETER"
+    assert code_of_define(["f(2) = x"]) == "INVALID_DEFINITION"
+    assert code_of_define(["y = x"]) == "INVALID_DEFINITION"
+    assert code_of_define(["f(x) < x"]) == "INVALID_DEFINITION"
+    assert code_of_define(["f(x) ="]) == "PARSE_ERROR"
+}
+
+test "graph style numeric evaluation uses the scope and bindings" {
+    let scope = scope_of(["f(x) = x^2 + 1", "g(x) = f(x - 2)", "s(x) = a * x"])?
+    let vars = bindings(["x", "a"], [3.0, 5.0])
+    assert quotient_engine.api.evaluate_user_functions(scope, "g(x)", vars, .Rad)? == 2.0
+    assert quotient_engine.api.evaluate_user_functions(scope, "s(x) + g(x + 2)", vars, .Rad)? == 25.0
+    assert quotient_engine.user_fn.eval_source(scope, "sin(f(0))", vars, .Deg)? == 0.01745240643728351
+    let samples: Vec<f64> = [0.0, 1.0, 2.0]
+    for x in samples {
+        let point = bindings(["x"], [x])
+        let y = quotient_engine.api.evaluate_user_functions(scope, "g(x)", point, .Rad)?
+        assert y == (x - 2.0) * (x - 2.0) + 1.0
+    }
+}
+
+test "solve style expansion keeps structure and simplification normalizes" {
+    let scope = scope_of(["f(x) = x^2 + 1", "g(x) = f(x - 2)"])?
+    assert shown(quotient_engine.api.expand_user_functions(scope, "g(x)")?)? == "(x + -2)^2 + 1"
+    assert shown(quotient_engine.api.simplify_user_functions(scope, "g(x)")?)? == "x^2 + -(4 * x) + 5"
+    assert shown(quotient_engine.api.expand_user_functions(scope, "g(x) = 5")?)? == "(x + -2)^2 + 1 = 5"
+    assert shown(quotient_engine.api.simplify_user_functions(scope, "2*g(x) - 2*f(x)")?)? == "-(8 * x) + 8"
+}
+
+test "differentiation expands user functions before differentiating" {
+    let scope = scope_of(["f(x) = x^2 + 1", "g(x) = f(x + 1)", "h(x, y) = x^2 * y"])?
+    assert shown(quotient_engine.api.differentiate_user_functions(scope, "g(x)", "x")?)? == "2 * x + 2"
+    assert shown(quotient_engine.user_fn.derivative_of(scope, "f", "x")?)? == "2 * x"
+    assert shown(quotient_engine.user_fn.differentiate(scope, quotient_engine.user_fn.expand_source(scope, "h(x, y)")?, "y")?)? == "x^2"
+    let missing = try {
+        let _ = quotient_engine.user_fn.derivative_of(scope, "q", "x")?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert missing == "UNKNOWN_FUNCTION"
+}
+
+test "nested composition through three functions expands fully" {
+    let scope = scope_of(["a1(x) = x + 1", "b1(x) = a1(x) * 2", "c1(x) = b1(a1(x))"])?
+    assert shown(quotient_engine.api.simplify_user_functions(scope, "c1(x)")?)? == "2 * x + 4"
+    assert quotient_engine.user_fn.dependencies(scope, quotient_engine.user_fn.parse_definition("c1(x) = b1(a1(x))")?.body) == ["b1", "a1"]
+}
+
+test "excessive expansion depth stops with a depth error" {
+    let scope = quotient_engine.api.user_function_scope()
+    quotient_engine.api.define_user_function(mut scope, "u0(x) = x + 1")?
+    for i in 1u64..40u64 {
+        let previous = i - 1u64
+        let source = "u$i(x) = u$previous(x)"
+        quotient_engine.api.define_user_function(mut scope, source)?
+    }
+    assert quotient_engine.user_fn.eval_call(scope, "u30", [0.0], .Rad)? == 1.0
+    let code = try {
+        let _ = quotient_engine.user_fn.eval_call(scope, "u39", [0.0], .Rad)?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert code == "EXPANSION_DEPTH"
+}
+
+test "substitution renames a limit binder that an argument would capture" {
+    let scope = quotient_engine.api.user_function_scope()
+    let zero: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.from_i64(0))
+    let body: quotient_engine.ast.Expr = .Limit(
+        quotient_engine.ast.boxed(.Var("a")), "t", quotient_engine.ast.boxed(zero), .Both,
+    )
+    quotient_engine.user_fn.define(mut scope, "f", ["a"], body)?
+    let call: quotient_engine.ast.Expr = .Call("f", [.Var("t")])
+    assert shown(quotient_engine.user_fn.expand(scope, call)?)? == "limit(t, _b0 -> 0)"
+    let plain: quotient_engine.ast.Expr = .Call("f", [.Var("x")])
+    assert shown(quotient_engine.user_fn.expand(scope, plain)?)? == "limit(x, t -> 0)"
+}
+
+test "calling a function by value keeps slider bindings from outside" {
+    let scope = scope_of(["s(x) = a * x + b", "t(x) = s(x) + s(x + 1)"])?
+    let sliders = bindings(["a", "b"], [3.0, 1.0])
+    assert quotient_engine.user_fn.eval_call_with(scope, "s", [2.0], sliders, .Rad)? == 7.0
+    assert quotient_engine.user_fn.eval_call_with(scope, "t", [2.0], sliders, .Rad)? == 17.0
+    let shadow = bindings(["a", "b", "x"], [3.0, 1.0, 100.0])
+    assert quotient_engine.user_fn.eval_call_with(scope, "s", [2.0], shadow, .Rad)? == 7.0
+}
+
+test "replaying workspace rows registers definitions in order" {
+    let scope = quotient_engine.api.user_function_scope()
+    quotient_engine.user_fn.define_all(mut scope, ["f(x) = x^2 + 1", "g(x) = f(x + 1)"])?
+    assert quotient_engine.user_fn.names(scope) == ["f", "g"]
+    assert quotient_engine.user_fn.eval_call(scope, "g", [2.0], .Rad)? == 10.0
+    let code = try {
+        quotient_engine.user_fn.define_all(mut scope, ["k(x) = g(x)", "f(x) = k(x)"])?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert code == "RECURSIVE_DEFINITION"
+    assert quotient_engine.user_fn.names(scope) == ["f", "g", "k"]
+}

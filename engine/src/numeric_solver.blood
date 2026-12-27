@@ -1,0 +1,575 @@
+namespace quotient_engine.numeric_solver
+
+/// Structured failures from the numeric equation solver.
+pub enum NumericSolveError {
+    Parse(quotient_engine.parser.ParseError),
+    /// More than one statement, or a statement with restrictions.
+    Statement,
+    /// A relation other than equality.
+    NotEquation,
+    /// Several free names and none of them is x.
+    AmbiguousVariable,
+    /// The interval, tolerance, or variable option is not usable.
+    InvalidOptions,
+    /// The expression could not be evaluated as a real number, for example
+    /// because another free name has no value.
+    Undefined,
+    Internal,
+}
+
+@derive(Copy, Eq)
+pub enum Outcome { Roots, NoRootInInterval, AllReal }
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Roots => "roots",
+        .NoRootInInterval => "no_root_in_interval",
+        .AllReal => "all_real",
+    }
+}
+
+/// Search interval, unknown, and stopping tolerance for the numeric solver.
+pub struct Options {
+    pub min: f64,
+    pub max: f64,
+    /// Empty means x when it appears, otherwise the single free name.
+    pub variable: str,
+    pub tolerance: f64,
+}
+
+pub const DEFAULT_MIN: f64 = -100.0
+pub const DEFAULT_MAX: f64 = 100.0
+pub const DEFAULT_TOLERANCE: f64 = 1e-10
+
+pub fn Options.defaults() -> Options {
+    Options { min: DEFAULT_MIN, max: DEFAULT_MAX, variable: "", tolerance: DEFAULT_TOLERANCE }
+}
+
+pub fn Options.interval(min: f64, max: f64) -> Options {
+    Options { min: min, max: max, variable: "", tolerance: DEFAULT_TOLERANCE }
+}
+
+/// One approximate root with the value of LHS - RHS there.
+pub struct NumericRoot {
+    pub value: f64,
+    pub residual: f64,
+    pub text: str,
+    /// True when the curve touches zero without changing sign.
+    pub tangent: bool,
+}
+
+/// One recorded step with a plain-English title and explanation.
+pub struct SolveStep {
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub after_text: str,
+}
+
+pub struct NumericSolution {
+    pub variable: str,
+    pub outcome: Outcome,
+    /// Roots in increasing order.
+    pub roots: Vec<NumericRoot>,
+    /// Roots joined for display, or "No real root found in the interval".
+    pub roots_text: str,
+    pub interval_min: f64,
+    pub interval_max: f64,
+    /// Sign-change brackets and tangent touches found by the scan.
+    pub brackets: u64,
+    /// Sign changes rejected because the curve jumps or blows up there.
+    pub rejected_poles: u64,
+    pub samples: u64,
+    pub steps: Vec<SolveStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+// ---------- input ----------
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { NumericSolveError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NumericSolveError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { NumericSolveError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+/// The two sides of the equation. A bare expression is read as f = 0.
+priv struct Sides {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    equation: bool,
+    source_text: str,
+}
+
+priv fn read_sides(source: str) -> Sides fails { NumericSolveError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .Statement }
+    if entry.expression is .Rel(op, left_box, right_box) {
+        if op != .Eq { fail .NotEquation }
+        let left = child(left_box)?
+        let right = child(right_box)?
+        let shown = "${text(clone(left)?)?} = ${text(clone(right)?)?}"
+        return Sides { left: move left, right: move right, equation: true, source_text: shown }
+    }
+    let shown = text(clone(entry.expression)?)?
+    Sides { left: entry.expression, right: .Num(quotient_engine.rational.Rational.from_i64(0)), equation: false, source_text: shown }
+}
+
+priv fn collect_names(expr: quotient_engine.ast.Expr, mut out: Vec<str>) fails { NumericSolveError } {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Internal }
+    for name in names {
+        if name == "pi" || name == "e" || name == "tau" { continue }
+        if !out.contains(name) { out.push(name.clone()) }
+    }
+}
+
+priv fn choose_variable(sides: Sides, requested: str) -> str fails { NumericSolveError } {
+    if requested.len() > 0u64 { return requested.clone() }
+    let found: Vec<str> = []
+    collect_names(clone(sides.left)?, mut found)?
+    collect_names(clone(sides.right)?, mut found)?
+    if found.contains("x") { return "x" }
+    if found.is_empty() { return "x" }
+    if found.len() == 1u64 { return found[0u64].clone() }
+    fail .AmbiguousVariable
+}
+
+// ---------- evaluation ----------
+
+priv struct Problem {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    variable: str,
+    count: u64,
+}
+
+/// Value of LHS - RHS at the given point. Domain gaps and poles come back
+/// non-finite, and an unknown name fails.
+priv fn at(mut problem: Problem, x: f64) -> f64 fails { NumericSolveError } {
+    let variables = Map.new<str, f64>()
+    variables.insert(problem.variable.clone(), x)
+    problem.count += 1u64
+    let left = clone(problem.left)?
+    let right = clone(problem.right)?
+    let a = try { quotient_engine.numeric.evaluate(left, variables.clone(), .Rad)? } catch { _ => fail .Undefined }
+    let b = try { quotient_engine.numeric.evaluate(right, variables, .Rad)? } catch { _ => fail .Undefined }
+    a - b
+}
+
+
+// ---------- scan grid ----------
+
+priv const COARSE_STEP: f64 = 0.25
+priv const FINE_STEP: f64 = 0.025
+priv const DENSE_MIN: f64 = -10.0
+priv const DENSE_MAX: f64 = 10.0
+priv const MAX_SAMPLES: u64 = 20000u64
+
+priv fn push_unique(mut xs: Vec<f64>, x: f64) {
+    if xs.is_empty() || x > xs[xs.len() - 1u64] { xs.push(x) }
+}
+
+/// Sample points from min to max, with a smaller step inside [-10, 10].
+priv fn scan_grid(min: f64, max: f64) -> Vec<f64> {
+    let span = max - min
+    let dense = (max.min(DENSE_MAX) - min.max(DENSE_MIN)).max(0.0)
+    let estimate = (span - dense) / COARSE_STEP + dense / FINE_STEP
+    let scale = if estimate > MAX_SAMPLES.to_f64() { estimate / MAX_SAMPLES.to_f64() } else { 1.0 }
+    let coarse = COARSE_STEP * scale
+    let fine = FINE_STEP * scale
+    let xs: Vec<f64> = []
+    push_unique(mut xs, min)
+    let x = min
+    while x < max {
+        let step = if x >= DENSE_MIN && x < DENSE_MAX { fine } else { coarse }
+        let next = x + step
+        // Land exactly on the edges of the dense region and on the end.
+        if x < DENSE_MIN && next > DENSE_MIN && DENSE_MIN < max { push_unique(mut xs, DENSE_MIN) }
+        if x < DENSE_MAX && next > DENSE_MAX && DENSE_MAX < max && DENSE_MAX > min { push_unique(mut xs, DENSE_MAX) }
+        x = next.min(max)
+        push_unique(mut xs, x)
+    }
+    push_unique(mut xs, max)
+    xs
+}
+
+// ---------- brackets ----------
+
+priv fn opposite(a: f64, b: f64) -> bool {
+    (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
+}
+
+priv fn usable(y: f64) -> bool { y.is_finite() }
+
+/// One candidate interval from the scan.
+priv struct Candidate {
+    lo: f64,
+    hi: f64,
+    flo: f64,
+    fhi: f64,
+    /// 0 exact sample, 1 sign change, 2 tangent touch.
+    kind: i64,
+}
+
+priv fn scan(mut problem: Problem, xs: Vec<f64>) -> Vec<Candidate> fails { NumericSolveError } {
+    let ys: Vec<f64> = []
+    for x in xs { ys.push(at(mut problem, x)?) }
+    let found: Vec<Candidate> = []
+    let n = xs.len()
+    let i = 0u64
+    while i < n {
+        if ys[i] == 0.0 {
+            found.push(Candidate { lo: xs[i], hi: xs[i], flo: 0.0, fhi: 0.0, kind: 0i64 })
+        }
+        if i + 1u64 < n && usable(ys[i]) && usable(ys[i + 1u64]) && opposite(ys[i], ys[i + 1u64]) {
+            found.push(Candidate { lo: xs[i], hi: xs[i + 1u64], flo: ys[i], fhi: ys[i + 1u64], kind: 1i64 })
+        }
+        i += 1u64
+    }
+    found
+}
+
+// ---------- refinement ----------
+
+priv const MAX_ITERATIONS: u64 = 200u64
+
+priv fn derivative(mut problem: Problem, x: f64) -> f64 fails { NumericSolveError } {
+    let h = 1e-6 * x.abs().max(1.0)
+    let right = at(mut problem, x + h)?
+    let left = at(mut problem, x - h)?
+    if usable(right) && usable(left) { return (right - left) / (2.0 * h) }
+    let mid = at(mut problem, x)?
+    if usable(right) && usable(mid) { return (right - mid) / h }
+    if usable(left) && usable(mid) { return (mid - left) / h }
+    std.f64.NAN
+}
+
+priv struct Refined {
+    x: f64,
+    fx: f64,
+    converged: bool,
+}
+
+/// Safeguarded Newton-Raphson on a sign-change bracket. A Newton step is
+/// kept only when it lands strictly inside the current bracket and shrinks
+/// it enough; otherwise the step is a bisection.
+priv fn refine_bracket(mut problem: Problem, c: Candidate, tolerance: f64) -> Refined fails { NumericSolveError } {
+    let lo = c.lo
+    let hi = c.hi
+    let flo = c.flo
+    let x = (lo + hi) / 2.0
+    let fx = at(mut problem, x)?
+    let iteration = 0u64
+    while iteration < MAX_ITERATIONS {
+        iteration += 1u64
+        if usable(fx) && fx == 0.0 { return Refined { x: x, fx: 0.0, converged: true } }
+        if hi - lo <= tolerance { break }
+        if usable(fx) && opposite(flo, fx) {
+            hi = x
+        } else {
+            lo = x
+            flo = fx
+        }
+        let middle = (lo + hi) / 2.0
+        let next = middle
+        let df = derivative(mut problem, x)?
+        if usable(fx) && usable(df) && df != 0.0 {
+            let newton = x - fx / df
+            if newton.is_finite() && newton > lo && newton < hi && (newton - x).abs() <= 0.5 * (hi - lo) {
+                next = newton
+            }
+        }
+        x = next
+        fx = at(mut problem, x)?
+    }
+    Refined { x: x, fx: fx, converged: hi - lo <= tolerance || (usable(fx) && fx == 0.0) }
+}
+
+/// Keep a refined sign change only when the curve is continuous there and
+/// the residual is small. A jump or a pole leaves a large residual or a
+/// large value on one side.
+priv fn accepts_root(mut problem: Problem, r: Refined, width: f64, tolerance: f64) -> bool fails { NumericSolveError } {
+    if !r.converged || !usable(r.fx) { return false }
+    let h = (width * 1e-3).max(tolerance * 10.0).max(1e-9)
+    let left = at(mut problem, r.x - h)?
+    let right = at(mut problem, r.x + h)?
+    if !usable(left) || !usable(right) { return false }
+    let nearby = left.abs().max(right.abs())
+    if r.fx.abs() > 1e-6 * nearby.max(1.0) && r.fx.abs() > 1e-8 { return false }
+    // Across a pole the two sides are large and the middle does not settle.
+    if nearby > 1e3 * r.fx.abs().max(1e-12) && nearby > 1.0 && r.fx.abs() > tolerance { return false }
+    true
+}
+
+/// Local minima of |f| catch roots of even multiplicity, where the curve
+/// touches zero without changing sign.
+priv fn tangent_candidates(mut problem: Problem, xs: Vec<f64>) -> Vec<Candidate> fails { NumericSolveError } {
+    let ys: Vec<f64> = []
+    for x in xs { ys.push(at(mut problem, x)?) }
+    let found: Vec<Candidate> = []
+    let i = 1u64
+    while i + 1u64 < xs.len() {
+        let left = ys[i - 1u64].abs()
+        let mid = ys[i].abs()
+        let right = ys[i + 1u64].abs()
+        if usable(mid) && usable(left) && usable(right) && mid <= left && mid <= right && mid < left.max(right) {
+            if !opposite(ys[i - 1u64], ys[i]) && !opposite(ys[i], ys[i + 1u64]) {
+                found.push(Candidate { lo: xs[i - 1u64], hi: xs[i + 1u64], flo: ys[i - 1u64], fhi: ys[i + 1u64], kind: 2i64 })
+            }
+        }
+        i += 1u64
+    }
+    found
+}
+
+/// Golden-section search for the minimum of |f| on [a, b].
+priv fn minimize_abs(mut problem: Problem, a0: f64, b0: f64, tolerance: f64) -> Refined fails { NumericSolveError } {
+    let ratio = 0.6180339887498949
+    let a = a0
+    let b = b0
+    let c = b - ratio * (b - a)
+    let d = a + ratio * (b - a)
+    let fc = (at(mut problem, c)?).abs()
+    let fd = (at(mut problem, d)?).abs()
+    let iteration = 0u64
+    while iteration < MAX_ITERATIONS && b - a > tolerance {
+        iteration += 1u64
+        if fc.is_nan() || fd < fc {
+            a = c
+            c = d
+            fc = fd
+            d = a + ratio * (b - a)
+            fd = (at(mut problem, d)?).abs()
+        } else {
+            b = d
+            d = c
+            fd = fc
+            c = b - ratio * (b - a)
+            fc = (at(mut problem, c)?).abs()
+        }
+    }
+    let x = (a + b) / 2.0
+    Refined { x: x, fx: at(mut problem, x)?, converged: true }
+}
+
+priv fn accepts_tangent(mut problem: Problem, r: Refined, scale: f64, tolerance: f64) -> bool fails { NumericSolveError } {
+    if !usable(r.fx) { return false }
+    if r.fx.abs() > 1e-9 * scale.max(1.0) { return false }
+    let h = (tolerance * 100.0).max(1e-7)
+    let left = at(mut problem, r.x - h)?
+    let right = at(mut problem, r.x + h)?
+    if !usable(left) || !usable(right) { return false }
+    r.fx == 0.0 || (left.abs() > r.fx.abs() && right.abs() > r.fx.abs())
+}
+
+/// True when every finite sample on the interval is zero, so the equation
+/// holds for every value in the interval.
+priv fn identically_zero(mut problem: Problem, options: Options) -> bool fails { NumericSolveError } {
+    let finite = 0u64
+    for x in scan_grid(options.min, options.max) {
+        let y = at(mut problem, x)?
+        if !usable(y) { continue }
+        if y.abs() > 1e-12 { return false }
+        finite += 1u64
+    }
+    finite > 0u64
+}
+
+// ---------- assembly ----------
+
+priv fn check_options(options: Options) fails { NumericSolveError } {
+    let span = options.max - options.min
+    if !options.min.is_finite() || !options.max.is_finite() || !span.is_finite() || span <= 0.0 { fail .InvalidOptions }
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 || options.tolerance > 1e-3 { fail .InvalidOptions }
+    if options.variable.len() > 128u64 { fail .InvalidOptions }
+}
+
+priv fn sorted_order(roots: Vec<NumericRoot>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    let i = 0u64
+    while i < roots.len() {
+        let j = order.len()
+        order.push(i)
+        while j > 0u64 && roots[i].value < roots[order[j - 1u64]].value {
+            order.set(j, order[j - 1u64]) ?? ()
+            order.set(j - 1u64, i) ?? ()
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    order
+}
+
+priv fn decimal(value: f64) -> str {
+    let rounded = (value * 10000000000.0).round() / 10000000000.0
+    let shown = if rounded == 0.0 { 0.0 } else { rounded }
+    std.text.show(shown)
+}
+
+priv struct Found {
+    roots: Vec<NumericRoot>,
+    brackets: u64,
+    rejected: u64,
+    samples: u64,
+}
+
+priv fn search(mut problem: Problem, options: Options) -> Found fails { NumericSolveError } {
+    let xs = scan_grid(options.min, options.max)
+    let tolerance = options.tolerance
+    let roots: Vec<NumericRoot> = []
+    let brackets = 0u64
+    let rejected = 0u64
+    let scale: f64 = 0.0
+    for x in xs {
+        let y = at(mut problem, x)?
+        if usable(y) { scale = scale.max(y.abs()) }
+    }
+    for c in scan(mut problem, xs)? {
+        brackets += 1u64
+        if c.kind == 0i64 {
+            roots.push(NumericRoot { value: c.lo, residual: 0.0, text: decimal(c.lo), tangent: false })
+            continue
+        }
+        let r = refine_bracket(mut problem, c, tolerance)?
+        if accepts_root(mut problem, r, c.hi - c.lo, tolerance)? {
+            roots.push(NumericRoot { value: r.x, residual: r.fx, text: decimal(r.x), tangent: false })
+        } else {
+            rejected += 1u64
+        }
+    }
+    for c in tangent_candidates(mut problem, xs)? {
+        let r = minimize_abs(mut problem, c.lo, c.hi, tolerance)?
+        if accepts_tangent(mut problem, r, scale, tolerance)? {
+            brackets += 1u64
+            roots.push(NumericRoot { value: r.x, residual: r.fx, text: decimal(r.x), tangent: true })
+        }
+    }
+    let order = sorted_order(roots)
+    let unique: Vec<NumericRoot> = []
+    let gap = (tolerance * 100.0).max((options.max - options.min) * 1e-9)
+    for index in order {
+        let root = roots[index]
+        if !unique.is_empty() && (root.value - unique[unique.len() - 1u64].value).abs() <= gap { continue }
+        unique.push(NumericRoot { value: root.value, residual: root.residual, text: root.text.clone(), tangent: root.tangent })
+    }
+    Found { roots: move unique, brackets: brackets, rejected: rejected, samples: xs.len() }
+}
+
+// ---------- steps ----------
+
+/// Keep a snapshot under the StepLog byte limit.
+priv fn clip(value: str) -> str {
+    if value.len() <= 2000u64 { return value.clone() }
+    "The step text is too long to show here. See the roots list."
+}
+
+priv struct Recorder {
+    steps: Vec<SolveStep>,
+    log: quotient_engine.steps.StepLog,
+}
+
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, title: str, explanation: str, before: str, after: str) fails { NumericSolveError } {
+    let shown_before = clip("${title}: ${before}")
+    let shown_after = clip("${explanation} Result: ${after}")
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(shown_before.clone(), shown_before.clone()), quotient_engine.steps.snapshot(shown_after.clone(), shown_after.clone()))?
+    } catch { _ => fail .Internal }
+    rec.steps.push(SolveStep { title: title.clone(), explanation: explanation.clone(), before_text: before.clone(), after_text: after.clone() })
+}
+
+priv fn join_roots(roots: Vec<NumericRoot>, variable: str) -> str {
+    let out = ""
+    for root in roots {
+        let piece = "${variable} = ${root.text}"
+        out = if out.len() == 0u64 { piece } else { "${out}, ${piece}" }
+    }
+    out
+}
+
+priv fn residual_text(roots: Vec<NumericRoot>, variable: str) -> str {
+    let out = ""
+    for root in roots {
+        let piece = "${variable} = ${root.text} has residual ${std.text.show(root.residual)}"
+        out = if out.len() == 0u64 { piece } else { "${out}; ${piece}" }
+    }
+    if out.len() == 0u64 { return "no roots" }
+    out
+}
+
+/// Solve one equation numerically with the default interval and tolerance.
+pub fn solve_numeric(source: str) -> NumericSolution fails { NumericSolveError } {
+    solve_with(source, Options.defaults())?
+}
+
+/// Solve one equation given as source text, numerically.
+pub fn solve_numeric_source(source: str) -> NumericSolution fails { NumericSolveError } {
+    solve_with(source, Options.defaults())?
+}
+
+/// Solve one equation numerically on a chosen interval, for a chosen
+/// unknown, to a chosen tolerance.
+pub fn solve_numeric_with(source: str, options: Options) -> NumericSolution fails { NumericSolveError } {
+    solve_with(source, options)?
+}
+
+pub fn solve_numeric_source_with(source: str, options: Options) -> NumericSolution fails { NumericSolveError } {
+    solve_with(source, options)?
+}
+
+priv fn solve_with(source: str, options: Options) -> NumericSolution fails { NumericSolveError } {
+    check_options(options)?
+    let sides = read_sides(source)?
+    let variable = choose_variable(sides, options.variable)?
+    let original = sides.source_text.clone()
+    let f_text = if sides.equation { "${text(clone(sides.left)?)?} - (${text(clone(sides.right)?)?})" } else { text(clone(sides.left)?)? }
+    let problem = Problem { left: sides.left, right: sides.right, variable: variable.clone(), count: 0u64 }
+    let identity = identically_zero(mut problem, options)?
+    let found = if identity { Found { roots: [], brackets: 0u64, rejected: 0u64, samples: scan_grid(options.min, options.max).len() } } else { search(mut problem, options)? }
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new() }
+    let zero_form = "f(${variable}) = ${f_text} = 0"
+    if sides.equation {
+        note(mut rec, .Balance, "Move every term to one side", "Subtract the right-hand side from both sides so the equation reads as a function equal to zero.", original.clone(), zero_form.clone())?
+    } else {
+        note(mut rec, .Balance, "Read the expression as an equation", "A bare expression is treated as that expression equal to zero.", original.clone(), zero_form.clone())?
+    }
+    let lo = decimal(options.min)
+    let hi = decimal(options.max)
+    note(mut rec, .Evaluate, "Use a numeric approximation", "No closed-form algebraic solution was found, so a numeric approximation was used. The function is scanned on the interval [${lo}, ${hi}], with smaller steps between -10 and 10.", zero_form.clone(), "scan [${lo}, ${hi}]")?
+    let brackets = found.brackets
+    let rejected = found.rejected
+    let bracket_note = if rejected == 0u64 {
+        "The scan found this many candidate brackets: ${brackets}. They are places where the function changes sign or touches zero."
+    } else {
+        "The scan found this many candidate brackets: ${brackets}. They are places where the function changes sign or touches zero. Sign changes rejected as a pole or a jump: ${rejected}."
+    }
+    note(mut rec, .Evaluate, "Find the brackets", bracket_note, "scan [${lo}, ${hi}]", "${brackets} brackets")?
+    let roots_text = if found.roots.is_empty() { "No real root found in the interval" } else { join_roots(found.roots, variable) }
+    let tol = std.text.show(options.tolerance)
+    let refine_note = "Each bracket is refined with safeguarded Newton-Raphson, falling back to bisection, until the bracket is smaller than ${tol}. Refined residuals: ${residual_text(found.roots, variable)}."
+    note(mut rec, .Evaluate, "Refine each bracket", refine_note, "${brackets} brackets", roots_text.clone())?
+    let outcome = if identity { Outcome.AllReal } else if found.roots.is_empty() { Outcome.NoRootInInterval } else { Outcome.Roots }
+    let roots_text = if identity { "All real numbers" } else { roots_text.clone() }
+    NumericSolution {
+        variable: variable.clone(),
+        outcome: outcome,
+        roots: found.roots,
+        roots_text: roots_text.clone(),
+        interval_min: options.min,
+        interval_max: options.max,
+        brackets: brackets,
+        rejected_poles: rejected,
+        samples: found.samples,
+        steps: rec.steps,
+        log: rec.log,
+    }
+}

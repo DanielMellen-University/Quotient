@@ -1,0 +1,974 @@
+/// Clickable points-of-interest overlay (QT-035): subtle gray POI dots on the
+/// focused curve (roots, y-intercepts, local extrema, and intersections with
+/// other visible curves) and click-to-pin coordinate pill callouts.
+namespace quotient_ui.poi_overlay
+
+/// Visual and semantic kind of a point of interest on the graph canvas.
+@derive(Copy, Eq)
+pub enum PoiKind {
+    Root
+    YIntercept
+    Minimum
+    Maximum
+    Intersection
+}
+
+/// Converts an engine POI kind into the UI overlay POI kind.
+pub fn from_engine_kind(kind: quotient_engine.poi.Kind) -> PoiKind {
+    match kind {
+        quotient_engine.poi.Kind.Root => PoiKind.Root
+        quotient_engine.poi.Kind.YIntercept => PoiKind.YIntercept
+        quotient_engine.poi.Kind.Minimum => PoiKind.Minimum
+        quotient_engine.poi.Kind.Maximum => PoiKind.Maximum
+        quotient_engine.poi.Kind.Intersection => PoiKind.Intersection
+    }
+}
+
+/// Human-readable kind label shown inside a pinned coordinate pill callout.
+pub fn kind_label(kind: PoiKind) -> str {
+    match kind {
+        PoiKind.Root => "Root"
+        PoiKind.YIntercept => "Y-Intercept"
+        PoiKind.Minimum => "Minimum"
+        PoiKind.Maximum => "Maximum"
+        PoiKind.Intersection => "Intersection"
+    }
+}
+
+/// Priority used when two POI kinds coincide at the same screen location.
+pub fn kind_priority(kind: PoiKind) -> u64 {
+    match kind {
+        PoiKind.Intersection => 5u64
+        PoiKind.Root => 4u64
+        PoiKind.Minimum => 3u64
+        PoiKind.Maximum => 2u64
+        PoiKind.YIntercept => 1u64
+    }
+}
+
+/// Default and allowed decimal precision range for formatted POI coordinates.
+pub const DEFAULT_PRECISION: u8 = 4u8
+pub const MIN_PRECISION: u8 = 0u8
+pub const MAX_PRECISION: u8 = 8u8
+
+/// Geometry constants for POI dots, pointer hit-testing, and pinned pills.
+pub const DOT_RADIUS: f32 = 4.5
+pub const DOT_HOVER_RADIUS: f32 = 5.5
+pub const DOT_PINNED_RADIUS: f32 = 5.5
+pub const HIT_RADIUS: f32 = 12.0
+pub const COINCIDENT_PX: f32 = 2.0
+pub const PILL_HEIGHT: f32 = 24.0
+pub const PILL_RADIUS: f32 = 12.0
+pub const PILL_GAP: f32 = 8.0
+pub const PILL_PAD_X: f32 = 10.0
+pub const PILL_INNER_GAP: f32 = 8.0
+pub const PILL_MARGIN: f32 = 6.0
+
+/// One projected point-of-interest dot on the focused curve.
+pub struct PoiDot {
+    pub key: str
+    pub curve_id: u64
+    pub kind: PoiKind
+    pub x: f64
+    pub y: f64
+    pub screen_x: f32
+    pub screen_y: f32
+}
+
+/// One user-pinned point of interest kept visible as a coordinate pill callout.
+pub struct PinnedPoi {
+    pub key: str
+    pub curve_id: u64
+    pub kind: PoiKind
+    pub x: f64
+    pub y: f64
+}
+
+/// Positioned minimalist coordinate pill callout for a pinned POI.
+pub struct CalloutPill {
+    pub key: str
+    pub kind: PoiKind
+    pub coord_text: str
+    pub kind_text: str
+    pub anchor_x: f32
+    pub anchor_y: f32
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub coord_x: f32
+    pub coord_y: f32
+    pub coord_w: f32
+    pub kind_x: f32
+    pub kind_y: f32
+    pub kind_w: f32
+    pub placed_below: bool
+}
+
+/// Outcome of a primary pointer click on the POI overlay.
+@derive(Copy, Eq)
+pub enum ClickOutcome {
+    Pinned
+    Unpinned
+    DismissedAll
+    Noop
+}
+
+/// Interactive POI overlay state: focused curve, precision setting, cached
+/// engine-computed dots, hover key, and pinned coordinate callouts.
+pub struct PoiOverlay {
+    pub focused_curve_id: u64 = 0u64
+    pub precision: u8 = DEFAULT_PRECISION
+    pub hovered_key: str = ""
+    pub initialized: bool = false
+    pub last_view: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    pub last_mode: quotient_engine.numeric.AngleMode = .Rad
+    pub last_specs_key: str = ""
+    pub last_bindings_key: str = ""
+    pub last_focused_id: u64 = 0u64
+    pub recompute_count: u64 = 0u64
+    pub dots: Vec<PoiDot> = []
+    pub pinned: Vec<PinnedPoi> = []
+}
+
+/// Creates an empty POI overlay with default 4-decimal precision.
+pub fn new_overlay() -> PoiOverlay {
+    PoiOverlay {}
+}
+
+/// Clamps a user decimal precision setting to [MIN_PRECISION, MAX_PRECISION].
+pub fn clamp_precision(precision: u8) -> u8 {
+    if precision > MAX_PRECISION { MAX_PRECISION } else { precision }
+}
+
+/// Strips trailing fractional zeros and any bare trailing decimal point.
+priv fn trim_trailing_zeros(s: str) -> str {
+    if !s.contains(".") { return s.clone() }
+    let out = s.clone()
+    while out.ends_with("0") {
+        out = out.strip_suffix("0") ?? out
+    }
+    if out.ends_with(".") {
+        out = out.strip_suffix(".") ?? out
+    }
+    move out
+}
+
+/// Normalizes any negative zero string ("-0", "-0.00") into plain "0".
+priv fn normalize_zero_text(move s: str) -> str {
+    if s == "-0" { return "0" }
+    if s.starts_with("-") {
+        let rest = s.strip_prefix("-") ?? s
+        let digits = rest.replace(".", "")
+        let nonzero = digits.replace("0", "")
+        if nonzero.is_empty() { return "0" }
+    }
+    s
+}
+
+/// Formats a single coordinate value cleanly: respects decimal precision,
+/// strips trailing zeros, and turns -0 (or tiny negative rounding dust) into 0.
+pub fn format_number(value: f64, precision: u8) -> str {
+    if !value.is_finite() {
+        return if value.is_nan() { "NaN" } else if value > 0.0 { "inf" } else { "-inf" }
+    }
+    let p = clamp_precision(precision)
+    let scale = std.f64.pow(10.0, p.to_f64())
+    let rounded = std.f64.round(value * scale) / scale
+    let clean = if rounded == 0.0 || rounded.abs() < 0.5 / scale { 0.0 } else { rounded }
+    let out = ""
+    out.push_f64(clean, p)
+    normalize_zero_text(trim_trailing_zeros(out))
+}
+
+/// Updates the overlay decimal precision setting (clamped to 0..=8).
+pub fn set_precision(mut o: PoiOverlay, precision: u8) {
+    o.precision = clamp_precision(precision)
+}
+
+/// Formats a coordinate pair as "(x, y)" using clean number formatting.
+pub fn format_coord(x: f64, y: f64, precision: u8) -> str {
+    let out = "("
+    out.push(format_number(x, precision))
+    out.push(", ")
+    out.push(format_number(y, precision))
+    out.push(")")
+    move out
+}
+
+/// Stable engine curve identifier string derived from a UI curve id.
+pub fn curve_id_str(id: u64) -> str {
+    let out = "c"
+    out.push_u64(id)
+    move out
+}
+
+/// Builds engine POI viewport options directly from the UI ViewportState.
+pub fn poi_options(
+    s: quotient_ui.viewport_state.ViewportState,
+    mode: quotient_engine.numeric.AngleMode,
+) -> quotient_engine.poi.Options {
+    quotient_engine.poi.Options {
+        x_min: s.x_min
+        x_max: s.x_max
+        y_min: s.y_min
+        y_max: s.y_max
+        mode: mode
+    }
+}
+
+/// Collects visible explicit curves into engine POI curve inputs.
+pub fn engine_curves_from_specs(
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+) -> Vec<quotient_engine.poi.Curve> {
+    let out: Vec<quotient_engine.poi.Curve> = []
+    for sp in specs {
+        if !sp.visible { continue }
+        if !(sp.kind is quotient_ui.curve_renderer.CurveKind.Explicit) { continue }
+        if out.len() >= quotient_engine.poi.MAX_CURVES { break }
+        out.push(quotient_engine.poi.Curve {
+            id: curve_id_str(sp.id)
+            source: sp.source.clone()
+        })
+    }
+    move out
+}
+
+/// True when a POI's expression id list includes the given engine curve id.
+priv fn point_belongs_to(p: quotient_engine.poi.Point, target_id: str) -> bool {
+    for eid in p.expr_ids {
+        if eid == target_id { return true }
+    }
+    false
+}
+
+/// True when the engine curve list contains a curve with the given id.
+priv fn has_curve_id(curves: Vec<quotient_engine.poi.Curve>, target_id: str) -> bool {
+    for c in curves {
+        if c.id == target_id { return true }
+    }
+    false
+}
+
+/// Calls quotient_engine.api.poi directly in-process for all visible explicit
+/// curves. If a non-focused sibling curve fails to parse, falls back to keeping
+/// only curves that succeed individually so the focused curve still gets POIs.
+pub fn compute_raw_pois(
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    focused_curve_id: u64,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<quotient_engine.poi.Point> {
+    if focused_curve_id == 0u64 { return [] }
+    let curves = engine_curves_from_specs(specs)
+    let target_id = curve_id_str(focused_curve_id)
+    if !has_curve_id(curves, target_id) { return [] }
+    let opts = poi_options(view, mode)
+    let raw: Vec<quotient_engine.poi.Point> = []
+    let batch_ok = false
+    try {
+        raw = quotient_engine.api.poi(curves, bindings.clone(), opts)?
+        batch_ok = true
+    } catch {
+        _ => { batch_ok = false }
+    }
+    if !batch_ok {
+        // Filter out any invalid sibling curve and retry in-process.
+        let valid: Vec<quotient_engine.poi.Curve> = []
+        for c in curves {
+            try {
+                let _ = quotient_engine.api.poi([quotient_engine.poi.Curve { id: c.id.clone(), source: c.source.clone() }], bindings.clone(), opts)?
+                valid.push(quotient_engine.poi.Curve { id: c.id.clone(), source: c.source.clone() })
+            } catch {
+                _ => {}
+            }
+        }
+        if !has_curve_id(valid, target_id) { return [] }
+        try {
+            raw = quotient_engine.api.poi(valid, bindings.clone(), opts)?
+        } catch {
+            _ => { return [] }
+        }
+    }
+    let out: Vec<quotient_engine.poi.Point> = []
+    for p in raw {
+        if point_belongs_to(p, target_id) {
+            out.push(p.clone())
+        }
+    }
+    move out
+}
+
+/// Builds a deterministic identity key for a POI dot so pins survive syncs.
+pub fn poi_key(curve_id: u64, kind: PoiKind, x: f64, y: f64) -> str {
+    let out = ""
+    out.push_u64(curve_id)
+    out.push(":")
+    out.push(kind_label(kind))
+    out.push(":")
+    out.push(format_number(x, 4u8))
+    out.push(",")
+    out.push(format_number(y, 4u8))
+    move out
+}
+
+priv fn dot_before(a: PoiDot, b: PoiDot) -> bool {
+    if (a.screen_x - b.screen_x).abs() > 0.25 { return a.screen_x < b.screen_x }
+    if (a.screen_y - b.screen_y).abs() > 0.25 { return a.screen_y < b.screen_y }
+    kind_priority(a.kind) > kind_priority(b.kind)
+}
+
+/// Projects raw engine POIs into visible screen-space dots, deduplicating
+/// screen-coincident dots by kind priority and sorting left-to-right.
+pub fn extract_focused_pois(
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    focused_curve_id: u64,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<PoiDot> {
+    let raw = compute_raw_pois(specs, focused_curve_id, view, bindings, mode)
+    let w = view.width.to_f32()
+    let h = view.height.to_f32()
+    let deduped: Vec<PoiDot> = []
+    for p in raw {
+        if !p.x.is_finite() || !p.y.is_finite() { continue }
+        let (sx64, sy64) = quotient_ui.viewport_state.world_to_screen(view, p.x, p.y)
+        let sx = sx64.to_f32()
+        let sy = sy64.to_f32()
+        if sx < 0.0 || sx > w || sy < 0.0 || sy > h { continue }
+        let kind = from_engine_kind(p.kind)
+        let cand = PoiDot {
+            key: poi_key(focused_curve_id, kind, p.x, p.y)
+            curve_id: focused_curve_id
+            kind: kind
+            x: p.x
+            y: p.y
+            screen_x: sx
+            screen_y: sy
+        }
+        let merged = false
+        let i = 0u64
+        while i < deduped.len() {
+            let dx = deduped[i].screen_x - sx
+            let dy = deduped[i].screen_y - sy
+            if dx * dx + dy * dy <= COINCIDENT_PX * COINCIDENT_PX {
+                if kind_priority(kind) > kind_priority(deduped[i].kind) {
+                    deduped[i] = cand.clone()
+                }
+                merged = true
+                break
+            }
+            i += 1u64
+        }
+        if !merged {
+            deduped.push(move cand)
+        }
+    }
+    // Insertion sort for deterministic left-to-right ordering.
+    let n = deduped.len()
+    let i = 1u64
+    while i < n {
+        let j = i
+        while j > 0u64 && dot_before(deduped[j], deduped[j - 1u64]) {
+            let tmp = deduped[j - 1u64].clone()
+            deduped[j - 1u64] = deduped[j].clone()
+            deduped[j] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    move deduped
+}
+
+priv fn specs_key(specs: Vec<quotient_ui.curve_renderer.CurveSpec>) -> str {
+    let out = ""
+    for sp in specs {
+        out.push_u64(sp.id)
+        out.push("|")
+        out.push(sp.source)
+        out.push(if sp.visible { "|1|" } else { "|0|" })
+        out.push(match sp.kind {
+            quotient_ui.curve_renderer.CurveKind.Explicit => "E;"
+            quotient_ui.curve_renderer.CurveKind.Parametric => "P;"
+            quotient_ui.curve_renderer.CurveKind.Polar => "R;"
+        })
+    }
+    move out
+}
+
+priv fn bindings_key(bindings: Map<str, f64>) -> str {
+    let keys = bindings.keys()
+    let out = ""
+    for k in keys {
+        out.push(k)
+        out.push("=")
+        match bindings.lookup_str(k) {
+            .Some(v) => out.push_f64(v, 6u8)
+            .None => out.push("N")
+        }
+        out.push(";")
+    }
+    move out
+}
+
+/// Focuses a curve by id so its subtle gray POI dots appear on sync.
+pub fn focus_curve(mut o: PoiOverlay, curve_id: u64) {
+    if o.focused_curve_id != curve_id {
+        o.focused_curve_id = curve_id
+        o.hovered_key = ""
+    }
+}
+
+/// Clears curve focus so unpinned POI dots hide on the next sync.
+pub fn clear_focus(mut o: PoiOverlay) {
+    o.focused_curve_id = 0u64
+    o.hovered_key = ""
+    o.dots = []
+}
+
+/// Recomputes focused-curve POIs in-process only when viewport, specs,
+/// slider bindings, angle mode, or focused curve id changed.
+pub fn sync(
+    mut o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> bool {
+    let sk = specs_key(specs)
+    let bk = bindings_key(bindings)
+    if o.initialized && o.last_view == view && o.last_mode == mode &&
+        o.last_specs_key == sk && o.last_bindings_key == bk &&
+        o.last_focused_id == o.focused_curve_id {
+        return false
+    }
+    let dots = extract_focused_pois(specs, o.focused_curve_id, view, bindings, mode)
+    o.initialized = true
+    o.last_view = view
+    o.last_mode = mode
+    o.last_specs_key = sk
+    o.last_bindings_key = bk
+    o.last_focused_id = o.focused_curve_id
+    o.recompute_count += 1u64
+    o.dots = move dots
+    true
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if hi < lo { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn mono_text_width(text: str) -> f32 {
+    text.len().to_f32() * 7.2
+}
+
+priv fn sans_text_width(text: str) -> f32 {
+    text.len().to_f32() * 6.4
+}
+
+priv fn pills_overlap(a: CalloutPill, b: CalloutPill) -> bool {
+    let pad = 4.0f32
+    !(a.x + a.w + pad <= b.x || b.x + b.w + pad <= a.x || a.y + a.h + pad <= b.y || b.y + b.h + pad <= a.y)
+}
+
+/// Computes minimalist coordinate pill callouts for all pinned POIs currently
+/// inside the viewport, clamping inside canvas edges and nudging overlaps.
+pub fn layout_pills(
+    o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+) -> Vec<CalloutPill> {
+    let out: Vec<CalloutPill> = []
+    let cw = view.width.to_f32()
+    let ch = view.height.to_f32()
+    if !(cw > 0.0) || !(ch > 0.0) { return move out }
+
+    for p in o.pinned {
+        let (ax64, ay64) = quotient_ui.viewport_state.world_to_screen(view, p.x, p.y)
+        let ax = ax64.to_f32()
+        let ay = ay64.to_f32()
+        if ax < 0.0 || ax > cw || ay < 0.0 || ay > ch { continue }
+
+        let coord_text = format_coord(p.x, p.y, o.precision)
+        let kind_text = kind_label(p.kind)
+        let coord_w = mono_text_width(coord_text)
+        let kind_w = sans_text_width(kind_text)
+        let w = PILL_PAD_X + coord_w + PILL_INNER_GAP + kind_w + PILL_PAD_X
+        let h = PILL_HEIGHT
+
+        let x = clamp_f32(ax - w * 0.5, PILL_MARGIN, cw - w - PILL_MARGIN)
+        let above_y = ay - DOT_PINNED_RADIUS - PILL_GAP - h
+        let below_y = ay + DOT_PINNED_RADIUS + PILL_GAP
+        let placed_below = above_y < PILL_MARGIN && below_y + h <= ch - PILL_MARGIN
+        let y = if placed_below { below_y } else { clamp_f32(above_y, PILL_MARGIN, ch - h - PILL_MARGIN) }
+
+        let pill = CalloutPill {
+            key: p.key.clone()
+            kind: p.kind
+            coord_text: coord_text
+            kind_text: kind_text
+            anchor_x: ax
+            anchor_y: ay
+            x: x
+            y: y
+            w: w
+            h: h
+            coord_x: x + PILL_PAD_X
+            coord_y: y + 5.0
+            coord_w: coord_w
+            kind_x: x + PILL_PAD_X + coord_w + PILL_INNER_GAP
+            kind_y: y + 5.5
+            kind_w: kind_w
+            placed_below: placed_below
+        }
+
+        // Nudge vertically if overlapping an already-placed pinned pill.
+        let tries = 0u64
+        while tries < 6u64 {
+            let hit = false
+            for prev in out {
+                if pills_overlap(pill, prev) {
+                    hit = true
+                    break
+                }
+            }
+            if !hit { break }
+            let next_y = if pill.placed_below {
+                pill.y + h + 4.0
+            } else {
+                pill.y - h - 4.0
+            }
+            if next_y < PILL_MARGIN || next_y + h > ch - PILL_MARGIN {
+                pill.placed_below = !pill.placed_below
+                pill.y = clamp_f32(
+                    if pill.placed_below { below_y } else { above_y },
+                    PILL_MARGIN,
+                    ch - h - PILL_MARGIN,
+                )
+            } else {
+                pill.y = next_y
+            }
+            pill.coord_y = pill.y + 5.0
+            pill.kind_y = pill.y + 5.5
+            tries += 1u64
+        }
+        out.push(move pill)
+    }
+    move out
+}
+
+/// Returns the index of the closest POI dot within HIT_RADIUS of (x, y),
+/// or -1 when no dot is hit.
+pub fn hit_test_dot(dots: Vec<PoiDot>, x: f32, y: f32) -> i64 {
+    let best = -1i64
+    let best_d2 = HIT_RADIUS * HIT_RADIUS
+    let i = 0u64
+    while i < dots.len() {
+        let dx = dots[i].screen_x - x
+        let dy = dots[i].screen_y - y
+        let d2 = dx * dx + dy * dy
+        if d2 <= best_d2 {
+            best_d2 = d2
+            best = i.to_i64()
+        }
+        i += 1u64
+    }
+    best
+}
+
+/// Returns true if a POI with the given key is currently pinned.
+pub fn is_pinned(o: PoiOverlay, key: str) -> bool {
+    for p in o.pinned {
+        if p.key == key { return true }
+    }
+    false
+}
+
+/// Updates the hovered POI dot on pointer move; returns true when hover changed.
+pub fn pointer_move(mut o: PoiOverlay, x: f32, y: f32) -> bool {
+    let idx = hit_test_dot(o.dots, x, y)
+    let next = if idx >= 0i64 { o.dots[idx.to_u64()].key.clone() } else { "" }
+    if o.hovered_key == next { return false }
+    o.hovered_key = next
+    true
+}
+
+/// Removes a single pinned POI by key; returns true if it was pinned.
+pub fn dismiss_key(mut o: PoiOverlay, key: str) -> bool {
+    let next: Vec<PinnedPoi> = []
+    let removed = false
+    for p in o.pinned {
+        if p.key == key {
+            removed = true
+        } else {
+            next.push(p.clone())
+        }
+    }
+    if removed {
+        o.pinned = move next
+    }
+    removed
+}
+
+/// Dismisses all pinned coordinate pills (e.g. Escape key or canvas click).
+pub fn dismiss_all(mut o: PoiOverlay) -> bool {
+    if o.pinned.is_empty() { return false }
+    o.pinned = []
+    true
+}
+
+/// Toggles pinning for a POI dot; returns true if now pinned, false if unpinned.
+pub fn toggle_pin(mut o: PoiOverlay, dot: PoiDot) -> bool {
+    if dismiss_key(mut o, dot.key) {
+        return false
+    }
+    o.pinned.push(PinnedPoi {
+        key: dot.key.clone()
+        curve_id: dot.curve_id
+        kind: dot.kind
+        x: dot.x
+        y: dot.y
+    })
+    true
+}
+
+/// Handles a primary pointer click on the graph canvas:
+/// - clicking a POI dot pins it, or unpins it if already pinned;
+/// - clicking a pinned callout pill dismisses that pill;
+/// - clicking empty canvas dismisses all pinned pills.
+pub fn pointer_click(
+    mut o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+    x: f32,
+    y: f32,
+) -> ClickOutcome {
+    let dot_idx = hit_test_dot(o.dots, x, y)
+    if dot_idx >= 0i64 {
+        let dot = o.dots[dot_idx.to_u64()].clone()
+        return if toggle_pin(mut o, dot) { ClickOutcome.Pinned } else { ClickOutcome.Unpinned }
+    }
+    let pills = layout_pills(o, view)
+    for pill in pills {
+        if x >= pill.x && x <= pill.x + pill.w && y >= pill.y && y <= pill.y + pill.h {
+            let _ = dismiss_key(mut o, pill.key)
+            return ClickOutcome.Unpinned
+        }
+    }
+    if dismiss_all(mut o) {
+        return ClickOutcome.DismissedAll
+    }
+    ClickOutcome.Noop
+}
+
+/// Theme-aware colors for subtle gray POI dots and minimalist coordinate pills.
+pub struct PoiPalette {
+    pub dot_fill: ui.Color
+    pub dot_hover: ui.Color
+    pub dot_pinned: ui.Color
+    pub dot_ring: ui.Color
+    pub pill_bg: ui.Color
+    pub pill_border: ui.Color
+    pub coord_ink: ui.Color
+    pub kind_ink: ui.Color
+}
+
+/// Returns the light or dark POI overlay palette derived from Quotient design tokens.
+pub fn palette(dark: bool) -> PoiPalette {
+    let t = quotient_ui.design.tokens(dark)
+    PoiPalette {
+        dot_fill: t.subtle
+        dot_hover: t.muted
+        dot_pinned: t.ink
+        dot_ring: t.surface
+        pill_bg: t.raised
+        pill_border: t.hairline
+        coord_ink: t.ink
+        kind_ink: t.muted
+    }
+}
+
+/// Draw command category emitted by overlay_commands.
+@derive(Copy, Eq)
+pub enum OverlayCmdKind {
+    Dot
+    PillRect
+    CoordText
+    KindText
+}
+
+/// One deterministic draw command for POI dots and pinned coordinate pills.
+pub struct OverlayCmd {
+    pub kind: OverlayCmdKind
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub radius: f32
+    pub fill: ui.Color
+    pub stroke: ui.Color
+    pub has_stroke: bool
+    pub text: str
+    pub poi_kind: PoiKind
+    pub pinned: bool
+    pub hovered: bool
+}
+
+/// Builds deterministic draw commands for all subtle gray POI dots on the
+/// focused curve plus all pinned minimalist coordinate pill callouts.
+pub fn overlay_commands(
+    o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+) -> Vec<OverlayCmd> {
+    let p = palette(dark)
+    let out: Vec<OverlayCmd> = []
+
+    // Emit focused curve POI dots (subtle gray by default, elevated on hover/pin).
+    for d in o.dots {
+        let pinned = is_pinned(o, d.key)
+        let hovered = o.hovered_key == d.key
+        let r = if pinned { DOT_PINNED_RADIUS } else if hovered { DOT_HOVER_RADIUS } else { DOT_RADIUS }
+        let fill = if pinned { p.dot_pinned } else if hovered { p.dot_hover } else { p.dot_fill }
+        out.push(OverlayCmd {
+            kind: OverlayCmdKind.Dot
+            x: d.screen_x - r
+            y: d.screen_y - r
+            w: r * 2.0
+            h: r * 2.0
+            radius: r
+            fill: fill
+            stroke: p.dot_ring
+            has_stroke: true
+            text: ""
+            poi_kind: d.kind
+            pinned: pinned
+            hovered: hovered
+        })
+    }
+
+    // Emit pinned coordinate pill callouts on top of the dots.
+    for pill in layout_pills(o, view) {
+        out.push(OverlayCmd {
+            kind: OverlayCmdKind.PillRect
+            x: pill.x
+            y: pill.y
+            w: pill.w
+            h: pill.h
+            radius: PILL_RADIUS
+            fill: p.pill_bg
+            stroke: p.pill_border
+            has_stroke: true
+            text: ""
+            poi_kind: pill.kind
+            pinned: true
+            hovered: false
+        })
+        out.push(OverlayCmd {
+            kind: OverlayCmdKind.CoordText
+            x: pill.coord_x
+            y: pill.coord_y
+            w: pill.coord_w
+            h: 14.0
+            radius: 0.0
+            fill: p.coord_ink
+            stroke: p.coord_ink
+            has_stroke: false
+            text: pill.coord_text.clone()
+            poi_kind: pill.kind
+            pinned: true
+            hovered: false
+        })
+        out.push(OverlayCmd {
+            kind: OverlayCmdKind.KindText
+            x: pill.kind_x
+            y: pill.kind_y
+            w: pill.kind_w
+            h: 13.0
+            radius: 0.0
+            fill: p.kind_ink
+            stroke: p.kind_ink
+            has_stroke: false
+            text: pill.kind_text.clone()
+            poi_kind: pill.kind
+            pinned: true
+            hovered: false
+        })
+    }
+    move out
+}
+
+/// Paints POI dots and pinned coordinate callout pills into an open Blood ui.View.
+pub fn paint_overlay(
+    o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    let mono = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    let sans = quotient_ui.design.font(quotient_ui.design.FontRole.Ui, 11.0)
+    for cmd in overlay_commands(o, view, dark) {
+        match cmd.kind {
+            OverlayCmdKind.Dot => {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x - 1.5, cmd.y - 1.5, cmd.w + 3.0, cmd.h + 3.0)
+                    fill: cmd.stroke
+                    radius: cmd.radius + 1.5
+                })
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    fill: cmd.fill
+                    radius: cmd.radius
+                })
+            }
+            OverlayCmdKind.PillRect => {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    fill: cmd.stroke
+                    radius: cmd.radius
+                })
+                let inner_r = if cmd.radius > 1.0 { cmd.radius - 1.0 } else { 0.0 }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x + 1.0, cmd.y + 1.0, cmd.w - 2.0, cmd.h - 2.0)
+                    fill: cmd.fill
+                    radius: inner_r
+                })
+            }
+            OverlayCmdKind.CoordText => {
+                let _ = v.paint_text(cmd.text, ui.PaintText {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    color: cmd.fill
+                    font: mono
+                })
+            }
+            OverlayCmdKind.KindText => {
+                let _ = v.paint_text(cmd.text, ui.PaintText {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    color: cmd.fill
+                    font: sans
+                })
+            }
+        }
+    }
+}
+
+/// Paints the full graph scene: Cartesian grid, visible curves, and POI overlay.
+pub fn paint_scene(
+    o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    quotient_ui.curve_renderer.paint_scene(view, specs, bindings, mode, dark, mut v)
+    paint_overlay(o, view, dark, mut v)
+}
+
+/// Reference curve pair for QT-035 golden snapshots:
+/// focused parabola y = x^2 - 4 with visible line y = 2*x - 1.
+pub fn golden_specs() -> Vec<quotient_ui.curve_renderer.CurveSpec> {
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2 - 4", 0u64)
+    c1.selected = true
+    let c2 = quotient_ui.curve_renderer.explicit_spec(2u64, "y = 2*x - 1", 1u64)
+    [c1, c2]
+}
+
+/// Reference interactive overlay for QT-035 golden snapshots:
+/// focuses y = x^2 - 4 and pins the root at (2, 0), minimum at (0, -4), and
+/// intersection at (3, 5) while leaving (-2, 0) and (-1, -3) as subtle gray dots.
+pub fn golden_overlay(view: quotient_ui.viewport_state.ViewportState) -> PoiOverlay {
+    let specs = golden_specs()
+    let o = new_overlay()
+    focus_curve(mut o, 1u64)
+    let _ = sync(mut o, view, specs, Map.new<str, f64>(), .Rad)
+    for d in o.dots {
+        let is_pos_root = d.kind == PoiKind.Root && (d.x - 2.0).abs() < 1.0e-3
+        let is_min = d.kind == PoiKind.Minimum && d.x.abs() < 1.0e-3
+        let is_upper_ix = d.kind == PoiKind.Intersection && (d.x - 3.0).abs() < 1.0e-3
+        if is_pos_root || is_min || is_upper_ix {
+            let _ = toggle_pin(mut o, d.clone())
+        }
+    }
+    move o
+}
+
+priv fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+/// Deterministic text snapshot combining grid, curves, POI dots, and pinned
+/// coordinate callout pills for SVG golden rendering and drift checks.
+pub fn scene_snapshot(
+    o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+) -> str {
+    let out = quotient_ui.curve_renderer.scene_snapshot(view, specs, bindings, mode, dark)
+    for cmd in overlay_commands(o, view, dark) {
+        match cmd.kind {
+            OverlayCmdKind.Dot => {
+                out.push("poi_dot ")
+                push_px(mut out, cmd.x + cmd.radius)
+                out.push(" ")
+                push_px(mut out, cmd.y + cmd.radius)
+                out.push(" ")
+                push_px(mut out, cmd.radius)
+                out.push(" #")
+                out.push_hex_u64(quotient_ui.design.rgb_u32(cmd.fill).to_u64(), 6u64)
+                out.push(" #")
+                out.push_hex_u64(quotient_ui.design.rgb_u32(cmd.stroke).to_u64(), 6u64)
+                out.push(" ")
+                out.push(if cmd.pinned { "pinned" } else if cmd.hovered { "hovered" } else { "idle" })
+                out.push(" \"")
+                out.push(kind_label(cmd.poi_kind))
+                out.push("\"\n")
+            }
+            OverlayCmdKind.PillRect => {
+                out.push("poi_pill ")
+                push_px(mut out, cmd.x)
+                out.push(" ")
+                push_px(mut out, cmd.y)
+                out.push(" ")
+                push_px(mut out, cmd.w)
+                out.push(" ")
+                push_px(mut out, cmd.h)
+                out.push(" ")
+                push_px(mut out, cmd.radius)
+                out.push(" #")
+                out.push_hex_u64(quotient_ui.design.rgb_u32(cmd.fill).to_u64(), 6u64)
+                out.push(" #")
+                out.push_hex_u64(quotient_ui.design.rgb_u32(cmd.stroke).to_u64(), 6u64)
+                out.push("\n")
+            }
+            OverlayCmdKind.CoordText => {
+                out.push("poi_coord ")
+                push_px(mut out, cmd.x)
+                out.push(" ")
+                push_px(mut out, cmd.y)
+                out.push(" #")
+                out.push_hex_u64(quotient_ui.design.rgb_u32(cmd.fill).to_u64(), 6u64)
+                out.push(" \"")
+                out.push(cmd.text)
+                out.push("\"\n")
+            }
+            OverlayCmdKind.KindText => {
+                out.push("poi_kind ")
+                push_px(mut out, cmd.x)
+                out.push(" ")
+                push_px(mut out, cmd.y)
+                out.push(" #")
+                out.push_hex_u64(quotient_ui.design.rgb_u32(cmd.fill).to_u64(), 6u64)
+                out.push(" \"")
+                out.push(cmd.text)
+                out.push("\"\n")
+            }
+        }
+    }
+    move out
+}

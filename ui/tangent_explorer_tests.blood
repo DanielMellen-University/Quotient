@@ -1,0 +1,605 @@
+/// Direct native unit and interaction tests for the tangent-line and
+/// secant-line explorer on the Graph canvas (QT-083).
+namespace quotient_ui.tangent_explorer_tests
+
+priv fn near(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+priv fn parabola() -> quotient_ui.tangent_explorer.TangentExplorerState {
+    quotient_ui.tangent_explorer.new_state(1u64, "y = x^2", 0u64)
+}
+
+priv fn golden_snapshot(dark: bool) -> str {
+    let view = quotient_ui.tangent_explorer.golden_view()
+    let s = quotient_ui.tangent_explorer.golden_state()
+    quotient_ui.tangent_explorer.scene_snapshot(s, view, Map.new<str, f64>(), .Rad, dark)
+}
+
+test "format_number trims trailing zeros and normalizes negative zero" {
+    assert quotient_ui.tangent_explorer.format_number(2.0) == "2"
+    assert quotient_ui.tangent_explorer.format_number(-0.25) == "-0.25"
+    assert quotient_ui.tangent_explorer.format_number(0.5403023058681398) == "0.5403"
+    assert quotient_ui.tangent_explorer.format_number(-0.0) == "0"
+    assert quotient_ui.tangent_explorer.format_number(1.5) == "1.5"
+    assert quotient_ui.tangent_explorer.format_number(std.f64.NAN) == "undefined"
+}
+
+test "clean_equation rewrites engine line text into readable form" {
+    assert quotient_ui.tangent_explorer.clean_equation("y = 6 * x + -9") == "y = 6x - 9"
+    assert quotient_ui.tangent_explorer.clean_equation("y = -4 * x + -4") == "y = -4x - 4"
+    assert quotient_ui.tangent_explorer.clean_equation("y = (-1/4) * x + 1") == "y = (-1/4)x + 1"
+    assert quotient_ui.tangent_explorer.clean_equation("y = 1 * x + 2") == "y = x + 2"
+    assert quotient_ui.tangent_explorer.clean_equation("y = 0") == "y = 0"
+}
+
+test "point_slope_equation formats signs of the point and slope cleanly" {
+    assert quotient_ui.tangent_explorer.point_slope_equation(1.0, 1.0, 2.0) == "y - 1 = 2(x - 1)"
+    assert quotient_ui.tangent_explorer.point_slope_equation(-1.0, -2.0, -3.0) == "y + 2 = -3(x + 1)"
+    assert quotient_ui.tangent_explorer.point_slope_equation(0.0, 0.0, 1.0) == "y = x"
+    assert quotient_ui.tangent_explorer.point_slope_equation(0.0, 2.0, -1.0) == "y - 2 = -x"
+    assert quotient_ui.tangent_explorer.point_slope_equation(2.0, 3.0, 0.0) == "y = 3"
+}
+
+test "symbolic tangent on y = x^2 at x0 = 1 has slope 2 and equation y = 2x - 1" {
+    let r = quotient_ui.tangent_explorer.evaluate_tangent("y = x^2", 1.0, .Rad)
+    assert r.kind is quotient_ui.tangent_explorer.EvalKind.Ok
+    assert near(r.slope, 2.0, 1e-12)
+    assert near(r.y0, 1.0, 1e-12)
+    assert r.slope_text == "2"
+    assert r.equation == "y = 2x - 1"
+    assert r.engine_text == "y = 2 * x + -1"
+}
+
+test "symbolic tangent on y = x^2 at x0 = 2 has slope 4 and equation y = 4x - 4" {
+    let r = quotient_ui.tangent_explorer.evaluate_tangent("y = x^2", 2.0, .Rad)
+    assert near(r.slope, 4.0, 1e-12)
+    assert r.equation == "y = 4x - 4"
+}
+
+test "horizontal tangent at the vertex of y = x^2 reads y = 0" {
+    let r = quotient_ui.tangent_explorer.evaluate_tangent("y = x^2", 0.0, .Rad)
+    assert r.kind is quotient_ui.tangent_explorer.EvalKind.Ok
+    assert near(r.slope, 0.0, 1e-12)
+    assert r.equation == "y = 0"
+}
+
+test "negative point of tangency on y = x^2 gives a negative slope" {
+    let r = quotient_ui.tangent_explorer.evaluate_tangent("x^2", -2.0, .Rad)
+    assert near(r.slope, -4.0, 1e-12)
+    assert r.equation == "y = -4x - 4"
+}
+
+test "tangent with an unwieldy numeric intercept falls back to point-slope form" {
+    let r = quotient_ui.tangent_explorer.evaluate_tangent("sin(x)", 1.0, .Rad)
+    assert r.kind is quotient_ui.tangent_explorer.EvalKind.Ok
+    assert near(r.slope, 0.5403023058681398, 1e-9)
+    assert r.equation == "y - 0.8415 = 0.5403(x - 1)"
+}
+
+test "undefined derivative and non-explicit curves report undefined without NaN text" {
+    let a = quotient_ui.tangent_explorer.evaluate_tangent("sqrt(x)", 0.0, .Rad)
+    assert !(a.kind is quotient_ui.tangent_explorer.EvalKind.Ok)
+    assert a.equation == ""
+    let b = quotient_ui.tangent_explorer.evaluate_tangent("1/x", 0.0, .Rad)
+    assert !(b.kind is quotient_ui.tangent_explorer.EvalKind.Ok)
+    let c = quotient_ui.tangent_explorer.evaluate_tangent("x^2 + y^2 = 25", 1.0, .Rad)
+    assert c.kind is quotient_ui.tangent_explorer.EvalKind.Error
+    let d = quotient_ui.tangent_explorer.evaluate_tangent("", 1.0, .Rad)
+    assert d.kind is quotient_ui.tangent_explorer.EvalKind.Error
+    let e = quotient_ui.tangent_explorer.evaluate_tangent("y = x^2", std.f64.NAN, .Rad)
+    assert e.kind is quotient_ui.tangent_explorer.EvalKind.Error
+}
+
+test "curve_value evaluates explicit curves in-process and returns NaN off domain" {
+    let b: Map<str, f64> = Map.new()
+    assert near(quotient_ui.tangent_explorer.curve_value("y = x^2", 3.0, b, .Rad), 9.0, 1e-12)
+    assert near(quotient_ui.tangent_explorer.curve_value("sin(x)", 0.0, b, .Rad), 0.0, 1e-12)
+    assert !quotient_ui.tangent_explorer.curve_value("sqrt(x)", -1.0, b, .Rad).is_finite()
+}
+
+test "secant slope on y = x^2 from x0 = 1 to x1 = 3 is 4" {
+    assert near(quotient_ui.tangent_explorer.secant_slope(1.0, 9.0, 1.0, 3.0, 2.0), 4.0, 1e-12)
+    assert near(quotient_ui.tangent_explorer.secant_slope(1.0, 4.0, 1.0, 2.0, 2.0), 3.0, 1e-12)
+}
+
+test "secant slope with x1 == x0 returns the derivative without dividing by zero" {
+    let m = quotient_ui.tangent_explorer.secant_slope(1.0, 1.0, 1.0, 1.0, 2.0)
+    assert m.is_finite()
+    assert near(m, 2.0, 1e-12)
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_x1(mut s, 1.0)
+    quotient_ui.tangent_explorer.set_secant_enabled(mut s, true)
+    assert s.secant.kind is quotient_ui.tangent_explorer.EvalKind.Ok
+    assert s.secant.coincident
+    assert near(s.secant.slope, 2.0, 1e-12)
+    assert s.secant.slope_text == "2"
+    assert s.secant.equation == "y = 2x - 1"
+    let lines = quotient_ui.tangent_explorer.badge_lines(s)
+    assert lines.len() == 2u64
+    assert lines[1u64] == "secant [1, 1] = 2 (x1 = x0)"
+}
+
+test "new explorer starts disabled with x0 = 1 and x1 = 3" {
+    let s = parabola()
+    assert !s.enabled && !s.secant_enabled
+    assert s.x0 == 1.0 && s.x1 == 3.0
+    assert s.tangent.kind is quotient_ui.tangent_explorer.EvalKind.Idle
+    assert quotient_ui.tangent_explorer.badge_lines(s).is_empty()
+}
+
+test "clicking Tangent line in the curve action menu draws the tangent and badge" {
+    let s = parabola()
+    let menu = quotient_ui.tangent_explorer.curve_action_menu(s)
+    assert menu.len() == 2u64
+    assert menu[0u64].label == "Tangent line" && !menu[0u64].checked
+    assert menu[1u64].label == "Secant line" && !menu[1u64].checked
+    assert quotient_ui.tangent_explorer.click_menu_item(mut s, "Tangent line")
+    assert s.enabled && !s.secant_enabled
+    assert s.tangent.slope_text == "2"
+    assert s.tangent.equation == "y = 2x - 1"
+    let lines = quotient_ui.tangent_explorer.badge_lines(s)
+    assert lines.len() == 1u64
+    assert lines[0u64] == "f'(1) = 2    y = 2x - 1"
+    let after = quotient_ui.tangent_explorer.curve_action_menu(s)
+    assert after[0u64].checked && !after[1u64].checked
+    assert !quotient_ui.tangent_explorer.click_menu_item(mut s, "Hide curve")
+    assert quotient_ui.tangent_explorer.click_menu_item(mut s, "Tangent line")
+    assert !s.enabled
+    assert quotient_ui.tangent_explorer.badge_lines(s).is_empty()
+}
+
+test "clicking Secant line adds the second handle and the average rate of change" {
+    let s = parabola()
+    let _ = quotient_ui.tangent_explorer.click_menu_item(mut s, "Tangent line")
+    assert quotient_ui.tangent_explorer.click_menu_item(mut s, "Secant line")
+    assert s.enabled && s.secant_enabled
+    assert near(s.secant.slope, 4.0, 1e-12)
+    let lines = quotient_ui.tangent_explorer.badge_lines(s)
+    assert lines.len() == 2u64
+    assert lines[1u64] == "secant [1, 3] = 4"
+    let view = quotient_ui.tangent_explorer.golden_view()
+    let handles = quotient_ui.tangent_explorer.build_handles(s, view, false)
+    assert handles.len() == 2u64
+    assert handles[0u64].name == "x0" && handles[1u64].name == "x1"
+    let _ = quotient_ui.tangent_explorer.click_menu_item(mut s, "Secant line")
+    assert !s.secant_enabled
+    assert quotient_ui.tangent_explorer.build_handles(s, view, false).len() == 1u64
+}
+
+test "turning the tangent off hides the secant line and clears drags" {
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_secant_enabled(mut s, true)
+    assert s.enabled
+    s.dragging = quotient_ui.tangent_explorer.DragHandle.Secant
+    quotient_ui.tangent_explorer.set_enabled(mut s, false)
+    assert !s.enabled
+    assert s.dragging is quotient_ui.tangent_explorer.DragHandle.None
+    let view = quotient_ui.tangent_explorer.golden_view()
+    assert !quotient_ui.tangent_explorer.tangent_line(s, view).visible
+    assert !quotient_ui.tangent_explorer.secant_line(s, view).visible
+}
+
+test "dragging x0 along y = x^2 from 1 to 2 updates slope from 2 to 4 and the equation" {
+    let view = quotient_ui.viewport_state.fit_bounds(
+        quotient_ui.viewport_state.new(800.0, 600.0), -4.0, 4.0, -2.0, 6.0,
+    )
+    let s = parabola()
+    let _ = quotient_ui.tangent_explorer.click_menu_item(mut s, "Tangent line")
+    assert s.tangent.slope_text == "2"
+    assert s.tangent.equation == "y = 2x - 1"
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, 1.0, 1.0)
+    assert quotient_ui.tangent_explorer.pointer_down(mut s, view, sx, sy)
+    assert s.dragging is quotient_ui.tangent_explorer.DragHandle.Point
+    let (mx, my) = quotient_ui.viewport_state.world_to_screen(view, 1.5, 2.25)
+    assert quotient_ui.tangent_explorer.pointer_move(mut s, view, mx, my)
+    assert near(s.x0, 1.5, 1e-9)
+    assert s.tangent.slope_text == "3"
+    assert s.tangent.equation == "y = 3x - 9/4"
+    let (ex, ey) = quotient_ui.viewport_state.world_to_screen(view, 2.0, 4.0)
+    assert quotient_ui.tangent_explorer.pointer_move(mut s, view, ex, ey)
+    assert quotient_ui.tangent_explorer.pointer_up(mut s)
+    assert s.dragging is quotient_ui.tangent_explorer.DragHandle.None
+    assert near(s.x0, 2.0, 1e-9)
+    assert near(s.tangent.slope, 4.0, 1e-12)
+    assert s.tangent.slope_text == "4"
+    assert s.tangent.equation == "y = 4x - 4"
+    assert quotient_ui.tangent_explorer.badge_lines(s)[0u64] == "f'(2) = 4    y = 4x - 4"
+}
+
+test "dragging the secant handle toward x0 converges to the derivative" {
+    let view = quotient_ui.viewport_state.fit_bounds(
+        quotient_ui.viewport_state.new(800.0, 600.0), -4.0, 4.0, -2.0, 6.0,
+    )
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_secant_enabled(mut s, true)
+    assert near(s.secant.slope, 4.0, 1e-12)
+    let (hx, hy) = quotient_ui.viewport_state.world_to_screen(view, 3.0, 9.0)
+    assert quotient_ui.tangent_explorer.pointer_down(mut s, view, hx, hy)
+    assert s.dragging is quotient_ui.tangent_explorer.DragHandle.Secant
+    let prev_gap = (s.secant.slope - s.tangent.slope).abs()
+    let targets = [2.0f64, 1.5, 1.1, 1.01, 1.0]
+    for t in targets {
+        let (px, py) = quotient_ui.viewport_state.world_to_screen(view, t, t * t)
+        assert quotient_ui.tangent_explorer.pointer_move(mut s, view, px, py)
+        assert near(s.x1, t, 1e-9)
+        assert near(s.x0, 1.0, 1e-12)
+        let gap = (s.secant.slope - 2.0).abs()
+        assert gap <= prev_gap + 1e-12
+        prev_gap = gap
+        assert s.secant.slope.is_finite()
+    }
+    assert quotient_ui.tangent_explorer.pointer_up(mut s)
+    assert near(s.secant.slope, 2.0, 1e-12)
+    assert s.secant.coincident
+}
+
+test "pointer down away from handles is not consumed and hover tracks handles" {
+    let view = quotient_ui.tangent_explorer.golden_view()
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_enabled(mut s, true)
+    assert !quotient_ui.tangent_explorer.pointer_down(mut s, view, 10.0, 10.0)
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, 1.0, 1.0)
+    let _ = quotient_ui.tangent_explorer.pointer_move(mut s, view, sx + 3.0, sy - 2.0)
+    assert s.hovered is quotient_ui.tangent_explorer.DragHandle.Point
+    let _ = quotient_ui.tangent_explorer.pointer_move(mut s, view, 10.0, 10.0)
+    assert s.hovered is quotient_ui.tangent_explorer.DragHandle.None
+    let off = parabola()
+    assert !quotient_ui.tangent_explorer.pointer_down(mut off, view, sx, sy)
+}
+
+test "overlapping handles prefer the secant handle so it can be pulled away" {
+    let view = quotient_ui.tangent_explorer.golden_view()
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_x1(mut s, 1.0)
+    quotient_ui.tangent_explorer.set_secant_enabled(mut s, true)
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, 1.0, 1.0)
+    assert quotient_ui.tangent_explorer.hit_test_handle(s, view, sx, sy) is quotient_ui.tangent_explorer.DragHandle.Secant
+    assert quotient_ui.tangent_explorer.pointer_down(mut s, view, sx, sy)
+    let (px, py) = quotient_ui.viewport_state.world_to_screen(view, 2.0, 4.0)
+    let _ = quotient_ui.tangent_explorer.pointer_move(mut s, view, px, py)
+    assert near(s.x1, 2.0, 1e-9)
+    assert near(s.x0, 1.0, 1e-12)
+    quotient_ui.tangent_explorer.cancel_drag(mut s)
+    assert s.dragging is quotient_ui.tangent_explorer.DragHandle.None
+}
+
+test "switching the curve recomputes the tangent for the new expression" {
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_enabled(mut s, true)
+    quotient_ui.tangent_explorer.set_curve(mut s, 2u64, "x^3 - x", 1u64)
+    assert s.curve_id == 2u64
+    assert near(s.tangent.slope, 2.0, 1e-12)
+    assert s.tangent.equation == "y = 2x - 2"
+}
+
+test "clip_segment trims lines to the canvas and rejects fully outside segments" {
+    let a = quotient_ui.tangent_explorer.clip_segment(-10.0, 50.0, 810.0, 50.0, 800.0, 600.0)
+    assert a.visible
+    assert near(a.x0.to_f64(), 0.0, 1e-3) && near(a.x1.to_f64(), 800.0, 1e-3)
+    let b = quotient_ui.tangent_explorer.clip_segment(-10.0, -10.0, -5.0, 700.0, 800.0, 600.0)
+    assert !b.visible
+    let c = quotient_ui.tangent_explorer.clip_segment(100.0, 100.0, 200.0, 300.0, 800.0, 600.0)
+    assert c.visible && near(c.x0.to_f64(), 100.0, 1e-3) && near(c.y1.to_f64(), 300.0, 1e-3)
+}
+
+test "tangent line passes through the point of tangency on screen" {
+    let view = quotient_ui.tangent_explorer.golden_view()
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_enabled(mut s, true)
+    let line = quotient_ui.tangent_explorer.tangent_line(s, view)
+    assert line.visible
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, 1.0, 1.0)
+    let dx = (line.x1 - line.x0).to_f64()
+    let dy = (line.y1 - line.y0).to_f64()
+    let cross = (sx - line.x0.to_f64()) * dy - (sy - line.y0.to_f64()) * dx
+    assert cross.abs() / std.f64.sqrt(dx * dx + dy * dy) < 0.05
+}
+
+test "badge stays inside the canvas and grows for the secant line" {
+    let view = quotient_ui.tangent_explorer.golden_view()
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_enabled(mut s, true)
+    let one = quotient_ui.tangent_explorer.layout_badge(s, view, false)
+    assert one.visible && one.x >= 0.0 && one.x + one.w <= 800.0
+    assert one.h == quotient_ui.tangent_explorer.BADGE_H_1
+    quotient_ui.tangent_explorer.set_secant_enabled(mut s, true)
+    let two = quotient_ui.tangent_explorer.layout_badge(s, view, true)
+    assert two.h == quotient_ui.tangent_explorer.BADGE_H_2
+    let narrow = quotient_ui.viewport_state.new(240.0, 200.0)
+    let small = quotient_ui.tangent_explorer.layout_badge(s, narrow, false)
+    assert small.x + small.w <= 240.0
+}
+
+test "light and dark palettes use distinct tangent and secant colors" {
+    let l = quotient_ui.tangent_explorer.palette(false)
+    let d = quotient_ui.tangent_explorer.palette(true)
+    assert quotient_ui.design.rgb_u32(l.tangent) != quotient_ui.design.rgb_u32(d.tangent)
+    assert quotient_ui.design.rgb_u32(l.secant) != quotient_ui.design.rgb_u32(l.tangent)
+    assert quotient_ui.design.rgb_u32(d.secant) != quotient_ui.design.rgb_u32(d.tangent)
+}
+
+test "disabled explorer snapshot contains only the grid and curve" {
+    let view = quotient_ui.tangent_explorer.golden_view()
+    let s = parabola()
+    let snap = quotient_ui.tangent_explorer.scene_snapshot(s, view, Map.new<str, f64>(), .Rad, false)
+    assert !snap.contains("tangent_line") && !snap.contains("badge") && !snap.contains("handle ")
+}
+
+test "golden scene snapshot includes curve, tangent, secant, handles, and badge" {
+    let snap = golden_snapshot(false)
+    assert snap.contains("curve_path 1 ")
+    assert snap.contains("tangent_line ")
+    assert snap.contains("secant_line ")
+    assert snap.contains("handle x0 ")
+    assert snap.contains("handle x1 ")
+    assert snap.contains("\"f'(1) = 2    y = 2x - 1\"")
+    assert snap.contains("\"secant [1, 2] = 3\"")
+}
+
+fn draw_tangent_scene(m: quotient_ui.Model, mut v: ui.View<quotient_ui.Msg>) {
+    let view = quotient_ui.tangent_explorer.golden_view()
+    let s = quotient_ui.tangent_explorer.golden_state()
+    v.stack("root", ui.Box {}, |mut v| {
+        quotient_ui.tangent_explorer.paint_scene(s, view, Map.new<str, f64>(), .Rad, m.dark, mut v)
+    })
+}
+
+test "paint_scene renders grid, curve, tangent, secant, handles, and badge onto ui.web.Surface" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(800.0, 600.0, true)
+    let model = quotient_ui.Model { dark: false }
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, draw_tangent_scene, quotient_ui.on)
+    assert hdr.quads > 0u32 && hdr.strokes > 0u32
+}
+
+test "golden tangent explorer in light mode matches the draw-command snapshot" {
+    let golden = r##"light canvas=800.00x600.00
+minor 9.00 0.00 1.00 600.00 #e3e3e6
+minor 39.00 0.00 1.00 600.00 #e3e3e6
+minor 54.00 0.00 1.00 600.00 #e3e3e6
+minor 69.00 0.00 1.00 600.00 #e3e3e6
+minor 84.00 0.00 1.00 600.00 #e3e3e6
+minor 114.00 0.00 1.00 600.00 #e3e3e6
+minor 129.00 0.00 1.00 600.00 #e3e3e6
+minor 144.00 0.00 1.00 600.00 #e3e3e6
+minor 159.00 0.00 1.00 600.00 #e3e3e6
+minor 189.00 0.00 1.00 600.00 #e3e3e6
+minor 204.00 0.00 1.00 600.00 #e3e3e6
+minor 219.00 0.00 1.00 600.00 #e3e3e6
+minor 234.00 0.00 1.00 600.00 #e3e3e6
+minor 265.00 0.00 1.00 600.00 #e3e3e6
+minor 279.00 0.00 1.00 600.00 #e3e3e6
+minor 294.00 0.00 1.00 600.00 #e3e3e6
+minor 309.00 0.00 1.00 600.00 #e3e3e6
+minor 340.00 0.00 1.00 600.00 #e3e3e6
+minor 354.00 0.00 1.00 600.00 #e3e3e6
+minor 369.00 0.00 1.00 600.00 #e3e3e6
+minor 384.00 0.00 1.00 600.00 #e3e3e6
+minor 415.00 0.00 1.00 600.00 #e3e3e6
+minor 430.00 0.00 1.00 600.00 #e3e3e6
+minor 445.00 0.00 1.00 600.00 #e3e3e6
+minor 459.00 0.00 1.00 600.00 #e3e3e6
+minor 490.00 0.00 1.00 600.00 #e3e3e6
+minor 505.00 0.00 1.00 600.00 #e3e3e6
+minor 520.00 0.00 1.00 600.00 #e3e3e6
+minor 535.00 0.00 1.00 600.00 #e3e3e6
+minor 565.00 0.00 1.00 600.00 #e3e3e6
+minor 580.00 0.00 1.00 600.00 #e3e3e6
+minor 595.00 0.00 1.00 600.00 #e3e3e6
+minor 610.00 0.00 1.00 600.00 #e3e3e6
+minor 640.00 0.00 1.00 600.00 #e3e3e6
+minor 655.00 0.00 1.00 600.00 #e3e3e6
+minor 670.00 0.00 1.00 600.00 #e3e3e6
+minor 685.00 0.00 1.00 600.00 #e3e3e6
+minor 715.00 0.00 1.00 600.00 #e3e3e6
+minor 730.00 0.00 1.00 600.00 #e3e3e6
+minor 745.00 0.00 1.00 600.00 #e3e3e6
+minor 760.00 0.00 1.00 600.00 #e3e3e6
+minor 790.00 0.00 1.00 600.00 #e3e3e6
+minor 0.00 585.00 800.00 1.00 #e3e3e6
+minor 0.00 570.00 800.00 1.00 #e3e3e6
+minor 0.00 555.00 800.00 1.00 #e3e3e6
+minor 0.00 540.00 800.00 1.00 #e3e3e6
+minor 0.00 510.00 800.00 1.00 #e3e3e6
+minor 0.00 495.00 800.00 1.00 #e3e3e6
+minor 0.00 480.00 800.00 1.00 #e3e3e6
+minor 0.00 465.00 800.00 1.00 #e3e3e6
+minor 0.00 435.00 800.00 1.00 #e3e3e6
+minor 0.00 420.00 800.00 1.00 #e3e3e6
+minor 0.00 405.00 800.00 1.00 #e3e3e6
+minor 0.00 390.00 800.00 1.00 #e3e3e6
+minor 0.00 360.00 800.00 1.00 #e3e3e6
+minor 0.00 345.00 800.00 1.00 #e3e3e6
+minor 0.00 330.00 800.00 1.00 #e3e3e6
+minor 0.00 315.00 800.00 1.00 #e3e3e6
+minor 0.00 285.00 800.00 1.00 #e3e3e6
+minor 0.00 270.00 800.00 1.00 #e3e3e6
+minor 0.00 255.00 800.00 1.00 #e3e3e6
+minor 0.00 240.00 800.00 1.00 #e3e3e6
+minor 0.00 210.00 800.00 1.00 #e3e3e6
+minor 0.00 194.00 800.00 1.00 #e3e3e6
+minor 0.00 180.00 800.00 1.00 #e3e3e6
+minor 0.00 164.00 800.00 1.00 #e3e3e6
+minor 0.00 135.00 800.00 1.00 #e3e3e6
+minor 0.00 119.00 800.00 1.00 #e3e3e6
+minor 0.00 105.00 800.00 1.00 #e3e3e6
+minor 0.00 89.00 800.00 1.00 #e3e3e6
+minor 0.00 59.00 800.00 1.00 #e3e3e6
+minor 0.00 44.00 800.00 1.00 #e3e3e6
+minor 0.00 29.00 800.00 1.00 #e3e3e6
+minor 0.00 14.00 800.00 1.00 #e3e3e6
+major 24.00 0.00 1.00 600.00 #8a8a92
+major 99.00 0.00 1.00 600.00 #8a8a92
+major 174.00 0.00 1.00 600.00 #8a8a92
+major 249.00 0.00 1.00 600.00 #8a8a92
+major 325.00 0.00 1.00 600.00 #8a8a92
+major 475.00 0.00 1.00 600.00 #8a8a92
+major 550.00 0.00 1.00 600.00 #8a8a92
+major 624.00 0.00 1.00 600.00 #8a8a92
+major 699.00 0.00 1.00 600.00 #8a8a92
+major 774.00 0.00 1.00 600.00 #8a8a92
+major 0.00 525.00 800.00 1.00 #8a8a92
+major 0.00 450.00 800.00 1.00 #8a8a92
+major 0.00 300.00 800.00 1.00 #8a8a92
+major 0.00 225.00 800.00 1.00 #8a8a92
+major 0.00 150.00 800.00 1.00 #8a8a92
+major 0.00 75.00 800.00 1.00 #8a8a92
+major 0.00 0.00 800.00 1.00 #8a8a92
+axis 399.00 0.00 2.00 600.00 #5a5a60
+axis 0.00 374.00 800.00 2.00 #5a5a60
+label 17.80 380.00 14.40 16.00 #5a5a60 "-5" mono
+label 92.80 380.00 14.40 16.00 #5a5a60 "-4" mono
+label 167.80 380.00 14.40 16.00 #5a5a60 "-3" mono
+label 242.80 380.00 14.40 16.00 #5a5a60 "-2" mono
+label 317.80 380.00 14.40 16.00 #5a5a60 "-1" mono
+label 396.40 380.00 7.20 16.00 #5a5a60 "0" mono
+label 471.40 380.00 7.20 16.00 #5a5a60 "1" mono
+label 546.40 380.00 7.20 16.00 #5a5a60 "2" mono
+label 621.40 380.00 7.20 16.00 #5a5a60 "3" mono
+label 696.40 380.00 7.20 16.00 #5a5a60 "4" mono
+label 771.40 380.00 7.20 16.00 #5a5a60 "5" mono
+label 387.80 0.00 7.20 16.00 #5a5a60 "5" mono
+label 387.80 67.00 7.20 16.00 #5a5a60 "4" mono
+label 387.80 142.00 7.20 16.00 #5a5a60 "3" mono
+label 387.80 217.00 7.20 16.00 #5a5a60 "2" mono
+label 387.80 292.00 7.20 16.00 #5a5a60 "1" mono
+label 380.60 442.00 14.40 16.00 #5a5a60 "-1" mono
+label 380.60 517.00 14.40 16.00 #5a5a60 "-2" mono
+label 380.60 584.00 14.40 16.00 #5a5a60 "-3" mono
+curve_path 1 solid 2.20 #0072b2 231.42,-4.00 233.33,4.63 237.50,22.92 241.67,40.74 245.83,58.10 250.00,75.00 254.17,91.44 258.33,107.41 262.50,122.92 266.67,137.96 270.83,152.55 275.00,166.67 279.17,180.32 283.33,193.52 287.50,206.25 291.67,218.52 295.83,230.32 300.00,241.67 304.17,252.55 308.33,262.96 312.50,272.92 316.67,282.41 320.83,291.44 325.00,300.00 329.17,308.10 333.33,315.74 337.50,322.92 341.67,329.63 345.83,335.88 350.00,341.67 354.17,346.99 358.33,351.85 362.50,356.25 366.67,360.19 370.83,363.66 375.00,366.67 379.17,369.21 383.33,371.30 387.50,372.92 391.67,374.07 395.83,374.77 400.00,375.00 404.17,374.77 408.33,374.07 412.50,372.92 416.67,371.30 420.83,369.21 425.00,366.67 429.17,363.66 433.33,360.19 437.50,356.25 441.67,351.85 445.83,346.99 450.00,341.67 454.17,335.88 458.33,329.63 462.50,322.92 466.67,315.74 470.83,308.10 475.00,300.00 479.17,291.44 483.33,282.41 487.50,272.92 491.67,262.96 495.83,252.55 500.00,241.67 504.17,230.32 508.33,218.52 512.50,206.25 516.67,193.52 520.83,180.32 525.00,166.67 529.17,152.55 533.33,137.96 537.50,122.92 541.67,107.41 545.83,91.44 550.00,75.00 554.17,58.10 558.33,40.74 562.50,22.92 566.67,4.63 568.58,-4.00
+secant_line 375.00 600.00 575.00 0.00 1.75 #d55e00
+tangent_line 325.00 600.00 625.00 0.00 2.00 #0072b2
+handle x0 475.00 300.00 5.50 #0072b2 #ffffff "x0"
+handle x1 550.00 75.00 5.50 #d55e00 #ffffff "x1"
+badge 12.00 12.00 185.60 44.00 7.00 #ffffff #e3e3e6
+badge_text 22.00 18.00 #141416 "f'(1) = 2    y = 2x - 1"
+badge_text 22.00 36.00 #141416 "secant [1, 2] = 3"
+"##
+    assert golden_snapshot(false) == golden
+}
+
+test "golden tangent explorer in dark mode matches the draw-command snapshot" {
+    let golden = r##"dark canvas=800.00x600.00
+minor 9.00 0.00 1.00 600.00 #2a2c31
+minor 39.00 0.00 1.00 600.00 #2a2c31
+minor 54.00 0.00 1.00 600.00 #2a2c31
+minor 69.00 0.00 1.00 600.00 #2a2c31
+minor 84.00 0.00 1.00 600.00 #2a2c31
+minor 114.00 0.00 1.00 600.00 #2a2c31
+minor 129.00 0.00 1.00 600.00 #2a2c31
+minor 144.00 0.00 1.00 600.00 #2a2c31
+minor 159.00 0.00 1.00 600.00 #2a2c31
+minor 189.00 0.00 1.00 600.00 #2a2c31
+minor 204.00 0.00 1.00 600.00 #2a2c31
+minor 219.00 0.00 1.00 600.00 #2a2c31
+minor 234.00 0.00 1.00 600.00 #2a2c31
+minor 265.00 0.00 1.00 600.00 #2a2c31
+minor 279.00 0.00 1.00 600.00 #2a2c31
+minor 294.00 0.00 1.00 600.00 #2a2c31
+minor 309.00 0.00 1.00 600.00 #2a2c31
+minor 340.00 0.00 1.00 600.00 #2a2c31
+minor 354.00 0.00 1.00 600.00 #2a2c31
+minor 369.00 0.00 1.00 600.00 #2a2c31
+minor 384.00 0.00 1.00 600.00 #2a2c31
+minor 415.00 0.00 1.00 600.00 #2a2c31
+minor 430.00 0.00 1.00 600.00 #2a2c31
+minor 445.00 0.00 1.00 600.00 #2a2c31
+minor 459.00 0.00 1.00 600.00 #2a2c31
+minor 490.00 0.00 1.00 600.00 #2a2c31
+minor 505.00 0.00 1.00 600.00 #2a2c31
+minor 520.00 0.00 1.00 600.00 #2a2c31
+minor 535.00 0.00 1.00 600.00 #2a2c31
+minor 565.00 0.00 1.00 600.00 #2a2c31
+minor 580.00 0.00 1.00 600.00 #2a2c31
+minor 595.00 0.00 1.00 600.00 #2a2c31
+minor 610.00 0.00 1.00 600.00 #2a2c31
+minor 640.00 0.00 1.00 600.00 #2a2c31
+minor 655.00 0.00 1.00 600.00 #2a2c31
+minor 670.00 0.00 1.00 600.00 #2a2c31
+minor 685.00 0.00 1.00 600.00 #2a2c31
+minor 715.00 0.00 1.00 600.00 #2a2c31
+minor 730.00 0.00 1.00 600.00 #2a2c31
+minor 745.00 0.00 1.00 600.00 #2a2c31
+minor 760.00 0.00 1.00 600.00 #2a2c31
+minor 790.00 0.00 1.00 600.00 #2a2c31
+minor 0.00 585.00 800.00 1.00 #2a2c31
+minor 0.00 570.00 800.00 1.00 #2a2c31
+minor 0.00 555.00 800.00 1.00 #2a2c31
+minor 0.00 540.00 800.00 1.00 #2a2c31
+minor 0.00 510.00 800.00 1.00 #2a2c31
+minor 0.00 495.00 800.00 1.00 #2a2c31
+minor 0.00 480.00 800.00 1.00 #2a2c31
+minor 0.00 465.00 800.00 1.00 #2a2c31
+minor 0.00 435.00 800.00 1.00 #2a2c31
+minor 0.00 420.00 800.00 1.00 #2a2c31
+minor 0.00 405.00 800.00 1.00 #2a2c31
+minor 0.00 390.00 800.00 1.00 #2a2c31
+minor 0.00 360.00 800.00 1.00 #2a2c31
+minor 0.00 345.00 800.00 1.00 #2a2c31
+minor 0.00 330.00 800.00 1.00 #2a2c31
+minor 0.00 315.00 800.00 1.00 #2a2c31
+minor 0.00 285.00 800.00 1.00 #2a2c31
+minor 0.00 270.00 800.00 1.00 #2a2c31
+minor 0.00 255.00 800.00 1.00 #2a2c31
+minor 0.00 240.00 800.00 1.00 #2a2c31
+minor 0.00 210.00 800.00 1.00 #2a2c31
+minor 0.00 194.00 800.00 1.00 #2a2c31
+minor 0.00 180.00 800.00 1.00 #2a2c31
+minor 0.00 164.00 800.00 1.00 #2a2c31
+minor 0.00 135.00 800.00 1.00 #2a2c31
+minor 0.00 119.00 800.00 1.00 #2a2c31
+minor 0.00 105.00 800.00 1.00 #2a2c31
+minor 0.00 89.00 800.00 1.00 #2a2c31
+minor 0.00 59.00 800.00 1.00 #2a2c31
+minor 0.00 44.00 800.00 1.00 #2a2c31
+minor 0.00 29.00 800.00 1.00 #2a2c31
+minor 0.00 14.00 800.00 1.00 #2a2c31
+major 24.00 0.00 1.00 600.00 #7c818a
+major 99.00 0.00 1.00 600.00 #7c818a
+major 174.00 0.00 1.00 600.00 #7c818a
+major 249.00 0.00 1.00 600.00 #7c818a
+major 325.00 0.00 1.00 600.00 #7c818a
+major 475.00 0.00 1.00 600.00 #7c818a
+major 550.00 0.00 1.00 600.00 #7c818a
+major 624.00 0.00 1.00 600.00 #7c818a
+major 699.00 0.00 1.00 600.00 #7c818a
+major 774.00 0.00 1.00 600.00 #7c818a
+major 0.00 525.00 800.00 1.00 #7c818a
+major 0.00 450.00 800.00 1.00 #7c818a
+major 0.00 300.00 800.00 1.00 #7c818a
+major 0.00 225.00 800.00 1.00 #7c818a
+major 0.00 150.00 800.00 1.00 #7c818a
+major 0.00 75.00 800.00 1.00 #7c818a
+major 0.00 0.00 800.00 1.00 #7c818a
+axis 399.00 0.00 2.00 600.00 #a7abb3
+axis 0.00 374.00 800.00 2.00 #a7abb3
+label 17.80 380.00 14.40 16.00 #a7abb3 "-5" mono
+label 92.80 380.00 14.40 16.00 #a7abb3 "-4" mono
+label 167.80 380.00 14.40 16.00 #a7abb3 "-3" mono
+label 242.80 380.00 14.40 16.00 #a7abb3 "-2" mono
+label 317.80 380.00 14.40 16.00 #a7abb3 "-1" mono
+label 396.40 380.00 7.20 16.00 #a7abb3 "0" mono
+label 471.40 380.00 7.20 16.00 #a7abb3 "1" mono
+label 546.40 380.00 7.20 16.00 #a7abb3 "2" mono
+label 621.40 380.00 7.20 16.00 #a7abb3 "3" mono
+label 696.40 380.00 7.20 16.00 #a7abb3 "4" mono
+label 771.40 380.00 7.20 16.00 #a7abb3 "5" mono
+label 387.80 0.00 7.20 16.00 #a7abb3 "5" mono
+label 387.80 67.00 7.20 16.00 #a7abb3 "4" mono
+label 387.80 142.00 7.20 16.00 #a7abb3 "3" mono
+label 387.80 217.00 7.20 16.00 #a7abb3 "2" mono
+label 387.80 292.00 7.20 16.00 #a7abb3 "1" mono
+label 380.60 442.00 14.40 16.00 #a7abb3 "-1" mono
+label 380.60 517.00 14.40 16.00 #a7abb3 "-2" mono
+label 380.60 584.00 14.40 16.00 #a7abb3 "-3" mono
+curve_path 1 solid 2.20 #0072b2 231.42,-4.00 233.33,4.63 237.50,22.92 241.67,40.74 245.83,58.10 250.00,75.00 254.17,91.44 258.33,107.41 262.50,122.92 266.67,137.96 270.83,152.55 275.00,166.67 279.17,180.32 283.33,193.52 287.50,206.25 291.67,218.52 295.83,230.32 300.00,241.67 304.17,252.55 308.33,262.96 312.50,272.92 316.67,282.41 320.83,291.44 325.00,300.00 329.17,308.10 333.33,315.74 337.50,322.92 341.67,329.63 345.83,335.88 350.00,341.67 354.17,346.99 358.33,351.85 362.50,356.25 366.67,360.19 370.83,363.66 375.00,366.67 379.17,369.21 383.33,371.30 387.50,372.92 391.67,374.07 395.83,374.77 400.00,375.00 404.17,374.77 408.33,374.07 412.50,372.92 416.67,371.30 420.83,369.21 425.00,366.67 429.17,363.66 433.33,360.19 437.50,356.25 441.67,351.85 445.83,346.99 450.00,341.67 454.17,335.88 458.33,329.63 462.50,322.92 466.67,315.74 470.83,308.10 475.00,300.00 479.17,291.44 483.33,282.41 487.50,272.92 491.67,262.96 495.83,252.55 500.00,241.67 504.17,230.32 508.33,218.52 512.50,206.25 516.67,193.52 520.83,180.32 525.00,166.67 529.17,152.55 533.33,137.96 537.50,122.92 541.67,107.41 545.83,91.44 550.00,75.00 554.17,58.10 558.33,40.74 562.50,22.92 566.67,4.63 568.58,-4.00
+secant_line 375.00 600.00 575.00 0.00 1.75 #f0c36d
+tangent_line 325.00 600.00 625.00 0.00 2.00 #56b4e9
+handle x0 475.00 300.00 5.50 #56b4e9 #17181c "x0"
+handle x1 550.00 75.00 5.50 #f0c36d #17181c "x1"
+badge 12.00 12.00 185.60 44.00 7.00 #1d1f24 #2a2c31
+badge_text 22.00 18.00 #eaecef "f'(1) = 2    y = 2x - 1"
+badge_text 22.00 36.00 #eaecef "secant [1, 2] = 3"
+"##
+    assert golden_snapshot(true) == golden
+}

@@ -24,24 +24,29 @@ pub fn evaluate(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angle_
     eval_node(expr, variables, angle_mode)?
 }
 
+priv fn const_value(c: quotient_engine.ast.MathConst) -> f64 {
+    match c {
+        .Pi => std.f64.PI,
+        .E => std.f64.E,
+        .Inf => std.f64.INFINITY,
+        .I => std.f64.NAN,
+    }
+}
+
+priv fn var_value(name: str, variables: Map<str, f64>) -> f64 fails { EvalError } {
+    if name == "pi" { return std.f64.PI }
+    if name == "e" { return std.f64.E }
+    if name == "tau" { return std.f64.TAU }
+    let .Some(value) = variables.lookup_str(name) else { fail .UnknownVariable }
+    value
+}
+
 priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angle_mode: AngleMode) -> f64 fails { EvalError } {
     match expr {
         .Num(number) => number.to_f64(),
         .Float(value) => value,
-        .Const(constant) => match constant {
-            .Pi => std.f64.PI,
-            .E => std.f64.E,
-            .Inf => std.f64.INFINITY,
-            .I => std.f64.NAN,
-        },
-        .Var(name) => {
-            // The parser already tags pi and e. It still represents tau as a name.
-            if name == "pi" { return std.f64.PI }
-            if name == "e" { return std.f64.E }
-            if name == "tau" { return std.f64.TAU }
-            let .Some(value) = variables.lookup_str(name) else { fail .UnknownVariable }
-            value
-        },
+        .Const(constant) => const_value(constant),
+        .Var(name) => var_value(name, variables)?,
         .Add(parts) => {
             let .Some(first) = parts.get_view(0u64) else { return 0.0 }
             let total = eval_node(first, variables, angle_mode)?
@@ -59,44 +64,25 @@ priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angl
         },
         .Neg(child) => -eval_node(std.Box.view(child), variables, angle_mode)?,
         .Div(left, right) => {
-            let numerator = eval_node(std.Box.view(left), variables, angle_mode)?
-            let denominator = eval_node(std.Box.view(right), variables, angle_mode)?
-            numerator / denominator
+            eval_node(std.Box.view(left), variables, angle_mode)? / eval_node(std.Box.view(right), variables, angle_mode)?
         },
         .Pow(left, right) => {
-            let base = eval_node(std.Box.view(left), variables, angle_mode)?
-            let exponent = eval_node(std.Box.view(right), variables, angle_mode)?
-            base.pow(exponent)
+            eval_node(std.Box.view(left), variables, angle_mode)?.pow(eval_node(std.Box.view(right), variables, angle_mode)?)
         },
         .Call(name, args) => eval_call(name, args, variables, angle_mode)?,
         _ => fail .UnsupportedExpression,
     }
 }
 
-priv enum Unary { Round, Ceil, Floor, Abs, Sqrt, Exp, Log10, Ln, Tanh, Cosh, Sinh, Atan, Acos, Asin, Cot, Sec, Csc, Sin, Cos, Tan }
-
-priv fn unary(name: str) -> Unary fails { EvalError } {
+priv fn unary_op(name: str) -> u8 fails { EvalError } {
     match name {
-        "sin" => .Sin,
-        "cos" => .Cos,
-        "tan" => .Tan,
-        "csc" => .Csc,
-        "sec" => .Sec,
-        "cot" => .Cot,
-        "asin" => .Asin,
-        "acos" => .Acos,
-        "atan" => .Atan,
-        "sinh" => .Sinh,
-        "cosh" => .Cosh,
-        "tanh" => .Tanh,
-        "ln" => .Ln,
-        "log10" => .Log10,
-        "exp" => .Exp,
-        "sqrt" => .Sqrt,
-        "abs" => .Abs,
-        "floor" => .Floor,
-        "ceil" => .Ceil,
-        "round" => .Round,
+        "sin" => 11u8, "cos" => 12u8, "tan" => 13u8,
+        "csc" => 14u8, "sec" => 15u8, "cot" => 16u8,
+        "asin" => 17u8, "acos" => 18u8, "atan" => 19u8,
+        "sinh" => 20u8, "cosh" => 21u8, "tanh" => 22u8,
+        "ln" => 23u8, "log10" => 24u8, "exp" => 25u8,
+        "sqrt" => 26u8, "abs" => 27u8,
+        "floor" => 28u8, "ceil" => 29u8, "round" => 30u8,
         _ => fail .UnknownFunction,
     }
 }
@@ -105,7 +91,6 @@ priv fn rad_input(value: f64, mode: AngleMode) -> f64 {
     match mode {
         .Rad => value,
         .Deg => {
-            // Reduce whole turns before the inexact degree-to-radian scale.
             let magnitude = value.abs()
             let degrees = if magnitude >= 360.0 && magnitude.is_finite() {
                 std.f64.copysign(magnitude.rem_euclid(360.0), value)
@@ -122,56 +107,169 @@ priv fn angle_output(radians: f64, mode: AngleMode) -> f64 {
     }
 }
 
-priv fn apply(operation: Unary, x: f64, mode: AngleMode) -> f64 {
-    match operation {
-        .Csc => 1.0 / rad_input(x, mode).sin(),
-        .Sec => 1.0 / rad_input(x, mode).cos(),
-        .Cot => 1.0 / rad_input(x, mode).tan(),
-        .Asin => if x.abs() > 1.0 { std.f64.NAN } else { angle_output(x.asin(), mode) },
-        .Acos => if x.abs() > 1.0 { std.f64.NAN } else { angle_output(x.acos(), mode) },
-        .Atan => angle_output(x.atan(), mode),
-        .Sinh => x.sinh(),
-        .Cosh => x.cosh(),
-        .Tanh => x.tanh(),
-        .Ln => if x < 0.0 { std.f64.NAN } else { x.ln() },
-        .Log10 => if x < 0.0 { std.f64.NAN } else { x.log10() },
-        .Exp => x.exp(),
-        .Sqrt => x.sqrt(),
-        .Abs => x.abs(),
-        .Floor => x.floor(),
-        .Ceil => x.ceil(),
-        .Round => x.round(),
-        .Sin => rad_input(x, mode).sin(),
-        .Cos => rad_input(x, mode).cos(),
-        .Tan => rad_input(x, mode).tan(),
+priv fn apply(op: u8, x: f64, mode: AngleMode) -> f64 {
+    if op <= 16u8 {
+        let r = rad_input(x, mode)
+        if op == 11u8 { return r.sin() }
+        if op == 12u8 { return r.cos() }
+        if op == 13u8 { return r.tan() }
+        if op == 14u8 { return 1.0 / r.sin() }
+        if op == 15u8 { return 1.0 / r.cos() }
+        return 1.0 / r.tan()
     }
+    if op <= 19u8 {
+        if op != 19u8 && x.abs() > 1.0 { return std.f64.NAN }
+        let out = if op == 17u8 { x.asin() } else if op == 18u8 { x.acos() } else { x.atan() }
+        return angle_output(out, mode)
+    }
+    if op == 20u8 { x.sinh() } else if op == 21u8 { x.cosh() } else if op == 22u8 { x.tanh() }
+    else if op == 23u8 { if x < 0.0 { std.f64.NAN } else { x.ln() } }
+    else if op == 24u8 { if x < 0.0 { std.f64.NAN } else { x.log10() } }
+    else if op == 25u8 { x.exp() } else if op == 26u8 { x.sqrt() } else if op == 27u8 { x.abs() }
+    else if op == 28u8 { x.floor() } else if op == 29u8 { x.ceil() } else { x.round() }
 }
 
 priv fn eval_call(name: str, args: Vec<quotient_engine.ast.Expr>, variables: Map<str, f64>, mode: AngleMode) -> f64 fails { EvalError } {
-    if name == "min" || name == "max" { return extremum(args, variables, mode, name == "min")? }
-    // Resolve only built-ins and check arity before evaluating arguments.
-    let operation = unary(name)?
-    if args.len() != 1u64 { fail .WrongArity }
-    apply(operation, eval_node(args[0u64], variables, mode)?, mode)
-}
-
-priv fn extremum(args: Vec<quotient_engine.ast.Expr>, variables: Map<str, f64>, mode: AngleMode, minimum: bool) -> f64 fails { EvalError } {
-    let .Some(first) = args.get_view(0u64) else { fail .WrongArity }
-    let best = eval_node(first, variables, mode)?
-    let at = 1u64
-    while at < args.len() {
-        let value = eval_node(args[at], variables, mode)?
-        best = if minimum { best.minimum(value) } else { best.maximum(value) }
-        at += 1u64
+    if name == "min" || name == "max" {
+        let .Some(first) = args.get_view(0u64) else { fail .WrongArity }
+        let best = eval_node(first, variables, mode)?
+        let at = 1u64
+        while at < args.len() {
+            let value = eval_node(args[at], variables, mode)?
+            best = if name == "min" { best.minimum(value) } else { best.maximum(value) }
+            at += 1u64
+        }
+        return best
     }
-    best
+    let op = unary_op(name)?
+    if args.len() != 1u64 { fail .WrongArity }
+    apply(op, eval_node(args[0u64], variables, mode)?, mode)
 }
 
 /// Names reserved by the scalar evaluator, without invoking any operation.
 pub fn is_function_name(name: str) -> bool {
     if name == "min" || name == "max" { return true }
-    try {
-        let _ = unary(name)?
-        true
-    } catch { _ => false }
+    try { let _ = unary_op(name)?; true } catch { _ => false }
+}
+
+/// Pre-validated, binding-resolved flat program for fast batch evaluation in x.
+/// Opcodes: 0=Const, 1=X, 2=Add, 3=Mul, 4=Neg, 5=Div, 6=Pow, 7=Sq, 8=Cube, 9=Min, 10=Max, 11..30=Unary.
+pub struct CompiledExpr {
+    priv ops: Vec<u8>,
+    priv consts: Vec<f64>,
+    priv mode: AngleMode,
+}
+
+priv fn compile_nary(parts: Vec<quotient_engine.ast.Expr>, op: u8, empty: f64, variables: Map<str, f64>, mut ops: Vec<u8>, mut consts: Vec<f64>) fails { EvalError } {
+    if parts.len() == 0u64 { ops.push(0u8); consts.push(empty); return }
+    compile_node(parts[0u64], variables, mut ops, mut consts)?
+    let at = 1u64
+    while at < parts.len() {
+        compile_node(parts[at], variables, mut ops, mut consts)?
+        ops.push(op)
+        at += 1u64
+    }
+}
+
+priv fn compile_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mut ops: Vec<u8>, mut consts: Vec<f64>) fails { EvalError } {
+    match expr {
+        .Num(n) => { ops.push(0u8); consts.push(n.to_f64()) },
+        .Float(v) => { ops.push(0u8); consts.push(v) },
+        .Const(c) => { ops.push(0u8); consts.push(const_value(c)) },
+        .Var(name) => {
+            if name == "x" { ops.push(1u8) }
+            else { ops.push(0u8); consts.push(var_value(name, variables)?) }
+        },
+        .Add(parts) => compile_nary(parts, 2u8, 0.0, variables, mut ops, mut consts)?,
+        .Mul(parts) => compile_nary(parts, 3u8, 1.0, variables, mut ops, mut consts)?,
+        .Neg(child) => { compile_node(std.Box.view(child), variables, mut ops, mut consts)?; ops.push(4u8) },
+        .Div(l, r) => {
+            compile_node(std.Box.view(l), variables, mut ops, mut consts)?
+            compile_node(std.Box.view(r), variables, mut ops, mut consts)?
+            ops.push(5u8)
+        },
+        .Pow(l, r) => {
+            compile_node(std.Box.view(l), variables, mut ops, mut consts)?
+            let rv = match std.Box.view(r) { .Num(n) => n.to_f64(), .Float(f) => f, _ => 0.0 }
+            if rv == 2.0 { ops.push(7u8) }
+            else if rv == 3.0 { ops.push(8u8) }
+            else { compile_node(std.Box.view(r), variables, mut ops, mut consts)?; ops.push(6u8) }
+        },
+        .Call(name, args) => {
+            if name == "min" || name == "max" {
+                if args.len() == 0u64 { fail .WrongArity }
+                compile_nary(args, if name == "min" { 9u8 } else { 10u8 }, 0.0, variables, mut ops, mut consts)?
+            } else {
+                let op = unary_op(name)?
+                if args.len() != 1u64 { fail .WrongArity }
+                compile_node(args[0u64], variables, mut ops, mut consts)?
+                ops.push(op)
+            }
+        },
+        _ => fail .UnsupportedExpression,
+    }
+}
+
+/// Validate and compile a single-variable expression in x with fixed slider bindings.
+pub fn compile_x(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode: AngleMode) -> CompiledExpr fails { EvalError } {
+    if variables.len() > MAX_BINDINGS || variables.capacity() > MAX_BINDING_CAPACITY { fail .BindingLimit }
+    try { quotient_engine.ast.validate(expr)? } catch { error => fail .InvalidExpression(error) }
+    let ops: Vec<u8> = []
+    let consts: Vec<f64> = []
+    compile_node(expr, variables, mut ops, mut consts)?
+    CompiledExpr { ops: move ops, consts: move consts, mode: mode }
+}
+
+priv fn pop_f64(mut s: Vec<f64>) -> f64 { s.pop() ?? 0.0 }
+
+/// Evaluate a compiled expression at a single x using a reusable f64 stack.
+pub fn eval_compiled_one(program: CompiledExpr, x: f64, mut stack: Vec<f64>) -> f64 {
+    stack.clear()
+    let pc = 0u64
+    let ci = 0u64
+    let n = program.ops.len()
+    while pc < n {
+        let op = program.ops[pc]
+        if op == 0u8 { stack.push(program.consts[ci]); ci += 1u64 }
+        else if op == 1u8 { stack.push(x) }
+        else if op == 4u8 || op == 7u8 || op == 8u8 || op >= 11u8 {
+            let v = pop_f64(mut stack)
+            let out = if op == 4u8 { -v }
+                else if op == 7u8 { v * v }
+                else if op == 8u8 { v * v * v }
+                else { apply(op, v, program.mode) }
+            stack.push(out)
+        } else {
+            let r = pop_f64(mut stack)
+            let l = pop_f64(mut stack)
+            let out = if op == 2u8 { l + r }
+                else if op == 3u8 { l * r }
+                else if op == 5u8 { l / r }
+                else if op == 6u8 { l.pow(r) }
+                else if op == 9u8 { l.minimum(r) }
+                else { l.maximum(r) }
+            stack.push(out)
+        }
+        pc += 1u64
+    }
+    stack.pop() ?? std.f64.NAN
+}
+
+/// Evaluate a compiled expression across xs into a caller-supplied output slice.
+pub fn eval_compiled_into(program: CompiledExpr, xs: [f64], mut out: [f64]) -> u64 {
+    let n = if xs.len() < out.len() { xs.len() } else { out.len() }
+    let stack: Vec<f64> = []
+    let i = 0u64
+    while i < n { out[i] = eval_compiled_one(program, xs[i], mut stack); i += 1u64 }
+    n
+}
+
+/// Evaluate a compiled expression across xs into little-endian f64 bytes.
+pub fn eval_compiled_le_bytes(program: CompiledExpr, xs: [f64]) -> std.bytes.Bytes {
+    let n = xs.len()
+    let out = std.bytes.Bytes.with_capacity(n * 8u64)
+    let stack: Vec<f64> = []
+    let i = 0u64
+    while i < n { out.push_u64_le(std.f64.to_bits(eval_compiled_one(program, xs[i], mut stack))); i += 1u64 }
+    out
 }

@@ -1,0 +1,305 @@
+namespace quotient_engine.polar_tests
+
+priv fn radius_text(source: str) -> str {
+    try {
+        let expr = quotient_engine.polar.radius_expression(source)?
+        quotient_engine.ast.to_text(expr) ?? "format error"
+    } catch { _ => "error" }
+}
+
+test "polar source accepts a bare radius, r on the left, and r on the right" {
+    assert radius_text("2*cos(3*theta)") == "2 * cos(3 * theta)"
+    assert radius_text("r = 1 + sin(theta)") == "1 + sin(theta)"
+    assert radius_text("a*cos(theta) = r") == "a * cos(theta)"
+}
+
+test "polar source rejects pairs, inequalities, restrictions, and a lone r" {
+    assert radius_text("(cos(t), sin(t))") == "error"
+    assert radius_text("r < 2") == "error"
+    assert radius_text("r = 2 {theta < 1}") == "error"
+    assert radius_text("r = r") == "error"
+    assert radius_text("r") == "error"
+}
+
+test "polar source reports a parse error for malformed math" {
+    let bad = try { let _ = quotient_engine.polar.radius_expression("2*cos(")?; false } catch { error => error is .Parse(_) }
+    assert bad
+    let shape = try { let _ = quotient_engine.polar.radius_expression("r < 2")?; false } catch { error => error is .NotPolar }
+    assert shape
+}
+
+test "polar projection maps angles and reflects negative radii through the origin" {
+    let east = quotient_engine.polar.project(0.0, 3.0, .Rad)
+    assert (east.x - 3.0).abs() < 1e-12 && east.y.abs() < 1e-12
+    let north = quotient_engine.polar.project(std.f64.HALF_PI, 2.0, .Rad)
+    assert north.x.abs() < 1e-12 && (north.y - 2.0).abs() < 1e-12
+    let flipped = quotient_engine.polar.project(0.0, -2.0, .Rad)
+    assert (flipped.x + 2.0).abs() < 1e-12 && flipped.y.abs() < 1e-12 && flipped.r == -2.0
+    let degrees = quotient_engine.polar.project(90.0, 2.0, .Deg)
+    assert degrees.x.abs() < 1e-12 && (degrees.y - 2.0).abs() < 1e-12
+    assert quotient_engine.polar.full_turn(.Rad) == std.f64.TAU
+    assert quotient_engine.polar.full_turn(.Deg) == 360.0
+}
+
+priv fn sampled(source: str, options: quotient_engine.polar.Options) -> quotient_engine.polar.PolarCurve fails { quotient_engine.polar.PolarError } {
+    quotient_engine.polar.sample(source, options)?
+}
+
+test "r = 3 samples a circle of radius 3 over the default full turn" {
+    let curve = sampled("r = 3", quotient_engine.polar.Options.new())?
+    assert curve.theta_min == 0.0 && curve.theta_max == std.f64.TAU
+    assert curve.segments.len() == 1u64
+    let ring = curve.segments[0u64]
+    assert ring.len() >= 73u64
+    for p in ring {
+        assert ((p.x * p.x + p.y * p.y).sqrt() - 3.0).abs() < 1e-6
+    }
+    let first = ring[0u64]
+    let last = ring[ring.len() - 1u64]
+    assert (first.x - last.x).abs() < 1e-6 && (first.y - last.y).abs() < 1e-6
+}
+
+test "r = 2*cos(theta) samples a circle centered at (1, 0) with radius 1" {
+    let curve = sampled("r = 2*cos(theta)", quotient_engine.polar.Options.new())?
+    assert curve.segments.len() == 1u64
+    for p in curve.segments[0u64] {
+        let dx = p.x - 1.0
+        assert ((dx * dx + p.y * p.y).sqrt() - 1.0).abs() < 1e-6
+    }
+}
+
+test "degree mode defaults to the range [0, 360]" {
+    let options = quotient_engine.polar.Options.new()
+    options.mode = .Deg
+    let curve = sampled("r = 2*cos(theta)", options)?
+    assert curve.theta_min == 0.0 && curve.theta_max == 360.0
+    assert curve.segments.len() == 1u64
+    let ring = curve.segments[0u64]
+    assert ring.len() >= 73u64
+    for p in ring {
+        let dx = p.x - 1.0
+        assert ((dx * dx + p.y * p.y).sqrt() - 1.0).abs() < 1e-6
+    }
+    let quarter_seen = false
+    for p in ring {
+        if p.theta == 90.0 { quarter_seen = p.x.abs() < 1e-12 && p.y.abs() < 1e-12 }
+    }
+    assert quarter_seen
+}
+
+test "rose curve keeps negative radii and reflects them through the origin" {
+    let curve = sampled("r = 2*cos(3*theta)", quotient_engine.polar.Options.new())?
+    assert curve.segments.len() == 1u64
+    let negatives = 0u64
+    for p in curve.segments[0u64] {
+        let expected_r = 2.0 * (3.0 * p.theta).cos()
+        assert (p.r - expected_r).abs() < 1e-9
+        assert (p.x - p.r * p.theta.cos()).abs() < 1e-9
+        assert (p.y - p.r * p.theta.sin()).abs() < 1e-9
+        if p.r < -0.5 {
+            negatives += 1u64
+            // Reflected: the point lies opposite the ray at theta.
+            assert p.x * p.theta.cos() + p.y * p.theta.sin() < 0.0
+        }
+    }
+    assert negatives > 0u64
+}
+
+test "cardioid r = 1 + sin(theta) stays one closed segment through the origin" {
+    let curve = sampled("r = 1 + sin(theta)", quotient_engine.polar.Options.new())?
+    assert curve.segments.len() == 1u64
+    let cardioid = curve.segments[0u64]
+    for p in cardioid {
+        assert (p.r - (1.0 + p.theta.sin())).abs() < 1e-9
+        assert p.r >= -1e-12
+    }
+    let cusp_seen = false
+    for p in cardioid {
+        if p.theta == 1.5 * std.f64.PI {
+            cusp_seen = p.x.abs() < 1e-12 && p.y.abs() < 1e-12
+        }
+    }
+    assert cusp_seen
+}
+
+test "slider bindings scale the polar radius" {
+    let options = quotient_engine.polar.Options.new()
+    options.variables.insert("a", 4.0)
+    let curve = sampled("r = a*cos(theta)", options)?
+    assert curve.segments.len() == 1u64
+    for p in curve.segments[0u64] {
+        let dx = p.x - 2.0
+        assert ((dx * dx + p.y * p.y).sqrt() - 2.0).abs() < 1e-6
+    }
+    let unbound = try { let _ = sampled("r = a*cos(theta)", quotient_engine.polar.Options.new())?; false } catch {
+        error => error is .Evaluation(.UnknownVariable)
+    }
+    assert unbound
+}
+
+priv fn fails_with(source: str, options: quotient_engine.polar.Options, kind: str) -> bool {
+    try {
+        let _ = sampled(source, options)?
+        false
+    } catch {
+        error => match error {
+            .InvalidRange => kind == "range",
+            .InvalidOptions => kind == "options",
+            .NotPolar => kind == "polar",
+            .Parse(_) => kind == "parse",
+            .Evaluation(_) => kind == "evaluation",
+        }
+    }
+}
+
+test "polar sampling rejects reversed, empty, and non-finite theta ranges" {
+    let reversed = quotient_engine.polar.Options.new()
+    reversed.theta_min = .Some(3.0)
+    reversed.theta_max = .Some(1.0)
+    assert fails_with("r = 3", reversed, "range")
+    let empty = quotient_engine.polar.Options.new()
+    empty.theta_min = .Some(1.0)
+    empty.theta_max = .Some(1.0)
+    assert fails_with("r = 3", empty, "range")
+    let infinite = quotient_engine.polar.Options.new()
+    infinite.theta_max = .Some(std.f64.INFINITY)
+    assert fails_with("r = 3", infinite, "range")
+    let partial = quotient_engine.polar.Options.new()
+    partial.theta_min = .Some(1.0)
+    let curve = sampled("r = 3", partial)?
+    assert curve.theta_min == 1.0 && curve.theta_max == std.f64.TAU
+}
+
+test "polar sampling rejects invalid viewports and budgets" {
+    let flat = quotient_engine.polar.Options.new()
+    flat.y_min = 5.0
+    flat.y_max = 5.0
+    assert fails_with("r = 3", flat, "options")
+    let grid = quotient_engine.polar.Options.new()
+    grid.base_intervals = 0u64
+    assert fails_with("r = 3", grid, "options")
+    let depth = quotient_engine.polar.Options.new()
+    depth.max_depth = 17u64
+    assert fails_with("r = 3", depth, "options")
+    let tolerance = quotient_engine.polar.Options.new()
+    tolerance.chord_tolerance = -1.0
+    assert fails_with("r = 3", tolerance, "options")
+}
+
+test "non-finite radii break the polar curve into separate segments" {
+    let curve = sampled("sqrt(cos(theta))", quotient_engine.polar.Options.new())?
+    assert curve.segments.len() == 2u64
+    for segment in curve.segments {
+        for p in segment {
+            assert p.r.is_finite() && p.x.is_finite() && p.y.is_finite()
+            assert p.theta <= std.f64.HALF_PI + 1e-12 || p.theta >= 1.5 * std.f64.PI - 1e-12
+        }
+    }
+    let nowhere = sampled("sqrt(-1)", quotient_engine.polar.Options.new())?
+    assert nowhere.segments.is_empty() && nowhere.point_count == 0u64
+}
+
+test "r = tan(theta) splits at its asymptotes" {
+    let curve = sampled("r = tan(theta)", quotient_engine.polar.Options.new())?
+    assert curve.segments.len() >= 3u64
+    for segment in curve.segments {
+        for p in segment {
+            assert p.x.is_finite() && p.y.is_finite()
+            assert (p.x - p.r * p.theta.cos()).abs() < 1e-9
+        }
+        // No segment may straddle an odd multiple of pi/2.
+        let lo = segment[0u64].theta
+        let hi = segment[segment.len() - 1u64].theta
+        for k in 0u64..3u64 {
+            let pole = std.f64.HALF_PI + k.to_f64() * std.f64.PI
+            assert !(lo < pole && hi > pole)
+        }
+    }
+}
+
+test "adaptive refinement adds points where polar curvature is sharp" {
+    let coarse = quotient_engine.polar.Options.new()
+    coarse.max_depth = 0u64
+    let flat = sampled("r = 1 + 0.9*cos(8*theta)", coarse)?
+    let fine = sampled("r = 1 + 0.9*cos(8*theta)", quotient_engine.polar.Options.new())?
+    assert flat.segments.len() == 1u64 && fine.segments.len() == 1u64
+    assert fine.point_count > flat.point_count
+    assert flat.point_count == 145u64
+    // Refined chords stay close to the true curve: consecutive samples are short.
+    let segment = fine.segments[0u64]
+    let i = 1u64
+    while i < segment.len() {
+        let a = segment[i - 1u64]
+        let b = segment[i]
+        assert ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt() < 0.5
+        i += 1u64
+    }
+}
+
+test "polar sampling reports exhausted point and evaluation budgets" {
+    let points = quotient_engine.polar.Options.new()
+    points.max_points = 20u64
+    let capped = sampled("r = 3", points)?
+    assert capped.point_count == 20u64 && capped.point_limit_reached
+    let evaluations = quotient_engine.polar.Options.new()
+    evaluations.max_evaluations = 30u64
+    let stopped = sampled("r = 3", evaluations)?
+    assert stopped.evaluation_count == 30u64 && stopped.evaluation_limit_reached
+}
+
+test "r = 1/theta^2 splits where the radius runs to infinity on both sides" {
+    let options = quotient_engine.polar.Options.new()
+    options.theta_min = .Some(-1.0)
+    options.theta_max = .Some(1.0)
+    options.max_points = 8192u64
+    options.max_evaluations = 16384u64
+    let curve = sampled("1/theta^2", options)?
+    assert curve.segments.len() == 2u64
+    for p in curve.segments[0u64] { assert p.theta < 0.0 }
+    for p in curve.segments[1u64] { assert p.theta > 0.0 }
+}
+
+priv fn request_rejected(input: str) -> bool {
+    try {
+        let _ = quotient_engine.polar.parse_request(input)?
+        false
+    } catch { _ => true }
+}
+
+test "plot_polar requests accept a polar row and reject blank input" {
+    let bare = quotient_engine.polar.parse_request("r = 3")?
+    assert bare.source == "r = 3" && bare.options.theta_min is .None && bare.options.mode == .Rad
+    assert request_rejected("")
+    assert request_rejected("   ")
+}
+
+test "polar curve JSON carries projected segments" {
+    let curve = sampled("r = 3", quotient_engine.polar.Options.new())?
+    let text = quotient_engine.polar.curve_json(curve)
+    let doc = std.json.Value.parse(text) ?? std.json.Value.Null
+    assert doc.is_object()
+    let .Some(segments) = doc.get_view("segments") else { assert false; return }
+    assert segments.len() == 1u64
+    let .Some(first) = segments.at_view(0u64) else { assert false; return }
+    let .Some(point) = first.at_view(0u64) else { assert false; return }
+    assert point.len() == 2u64
+    let .Some(x) = point.at_view(0u64) else { assert false; return }
+    assert x.as_f64() is .Some(xv) && (xv - 3.0).abs() < 1e-12
+}
+
+test "a custom theta range samples only between its endpoints" {
+    let options = quotient_engine.polar.Options.new()
+    options.theta_min = .Some(0.0)
+    options.theta_max = .Some(std.f64.PI)
+    let curve = sampled("r = 3", options)?
+    assert curve.theta_min == 0.0 && curve.theta_max == std.f64.PI
+    assert curve.segments.len() == 1u64
+    let half = curve.segments[0u64]
+    for p in half {
+        assert p.theta >= 0.0 && p.theta <= std.f64.PI
+        assert p.y >= -1e-12
+        assert ((p.x * p.x + p.y * p.y).sqrt() - 3.0).abs() < 1e-6
+    }
+    assert (half[0u64].x - 3.0).abs() < 1e-12
+    assert (half[half.len() - 1u64].x + 3.0).abs() < 1e-6
+}

@@ -1,0 +1,1014 @@
+namespace quotient_engine.ode_solver
+
+/// Structured failures from the first-order ODE solver.
+pub enum OdeError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    NotEquation,
+    /// A derivative of order two or higher appears.
+    NotFirstOrder,
+    /// The equation is not a supported separable or first-order linear equation.
+    Unsupported,
+    /// The initial condition is malformed or cannot be satisfied.
+    InvalidInitial,
+    Limit,
+    Internal,
+}
+
+@derive(Copy, Eq)
+pub enum Method { Separable, Linear }
+
+pub fn method_key(method: Method) -> str {
+    match method {
+        .Separable => "separable",
+        .Linear => "linear",
+    }
+}
+
+/// One recorded step with a plain-English title and explanation.
+pub struct OdeStep {
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub after_text: str,
+}
+
+pub struct OdeSolution {
+    /// Independent variable, usually x.
+    pub independent: str,
+    /// Dependent variable, usually y.
+    pub dependent: str,
+    pub method: Method,
+    /// The equation written as dependent' = f(independent, dependent).
+    pub normalized_text: str,
+    /// True when the solution is written as dependent = expression.
+    pub explicit: bool,
+    /// The general or particular solution as an equation.
+    pub solution_text: str,
+    pub solution_latex: str,
+    /// Right-hand side of an explicit solution, or the left side of an implicit one.
+    pub solution_expr: quotient_engine.ast.Expr,
+    /// True when an initial condition fixed the constant.
+    pub particular: bool,
+    /// Value of the constant when an initial condition was applied, otherwise empty.
+    pub constant_text: str,
+    pub steps: Vec<OdeStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv struct Recorder {
+    steps: Vec<OdeStep>,
+    log: quotient_engine.steps.StepLog,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { OdeError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { OdeError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Limit }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { OdeError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { OdeError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Internal }
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { OdeError } {
+    let s = try { quotient_engine.simplifier.simplify(value)? } catch { _ => fail .Limit }
+    clone(s.expression)?
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { OdeError } {
+    let e = try { quotient_engine.expansion.expand(value)? } catch { _ => fail .Limit }
+    simplified(clone(e.expression)?)?
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { OdeError } {
+    let names = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Limit }
+    names.contains(variable)
+}
+
+priv fn add(move a: quotient_engine.ast.Expr, move b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Add([move a, move b])
+}
+
+priv fn sub(move a: quotient_engine.ast.Expr, move b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Add([move a, .Neg(boxed(move b))])
+}
+
+priv fn mul(move a: quotient_engine.ast.Expr, move b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Mul([move a, move b])
+}
+
+priv fn div(move a: quotient_engine.ast.Expr, move b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Div(boxed(move a), boxed(move b))
+}
+
+priv fn is_zero(value: quotient_engine.ast.Expr) -> bool fails { OdeError } {
+    let s = simplified(clone(value)?)?
+    if s is .Num(n) { return n.is_zero() }
+    if s is .Neg(inner) {
+        let c = child(inner)?
+        if c is .Num(n) { return n.is_zero() }
+    }
+    false
+}
+
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, title: str, explanation: str, before: str, after: str) fails { OdeError } {
+    if before == after { return }
+    let _ = try { rec.log.push(rule, quotient_engine.steps.snapshot(before.clone(), before.clone()), quotient_engine.steps.snapshot(after.clone(), after.clone()))? } catch { _ => fail .Limit }
+    rec.steps.push(OdeStep { title: title.clone(), explanation: explanation.clone(), before_text: before.clone(), after_text: after.clone() })
+}
+
+priv fn is_letter(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+priv struct Rewritten {
+    source: str,
+    dependent: str,
+    primes: bool,
+}
+
+/// Rewrite prime notation such as y' and y'' into diff(y, x, order).
+priv fn rewrite_primes(source: str) -> Rewritten fails { OdeError } {
+    let out = ""
+    let dependent = ""
+    let primes_seen = false
+    let i = 0u64
+    let n = source.len()
+    while i < n {
+        let b = source.byte(i)
+        if is_letter(b) {
+            let start = i
+            i += 1u64
+            while i < n && (is_letter(source.byte(i)) || is_digit(source.byte(i))) { i += 1u64 }
+            let name = source[start..i].clone()
+            let order = 0u64
+            while i < n && source.byte(i) == 39u8 {
+                order += 1u64
+                i += 1u64
+            }
+            if order > 0u64 {
+                if dependent.len() > 0u64 && dependent != name { fail .Unsupported }
+                dependent = name.clone()
+                primes_seen = true
+                out = "${out}diff(${name}, x, ${std.text.show(order)})"
+            } else {
+                out = "${out}${name}"
+            }
+        } else {
+            out = "${out}${source[i..i + 1u64]}"
+            i += 1u64
+        }
+    }
+    Rewritten { source: out, dependent: dependent, primes: primes_seen }
+}
+
+priv struct Problem {
+    independent: str,
+    dependent: str,
+    /// left - right, with every first derivative replaced by the marker.
+    residual: quotient_engine.ast.Expr,
+    equation_text: str,
+    ivp: Option<(quotient_engine.ast.Expr, quotient_engine.ast.Expr)>,
+}
+
+priv const MARKER: str = "ode_derivative_marker"
+
+priv fn marker() -> quotient_engine.ast.Expr { .Var(MARKER) }
+
+priv fn strip_d(name: str) -> Option<str> {
+    if name.len() < 2u64 { return .None }
+    if name.byte(0u64) != 100u8 { return .None }
+    let rest = name[1u64..name.len()].clone()
+    if !is_letter(rest.byte(0u64)) { return .None }
+    .Some(rest)
+}
+
+priv struct Found {
+    dependent: str,
+    independent: str,
+    order: u64,
+    count: u64,
+}
+
+priv fn see(mut found: Found, dependent: str, independent: str, order: u64) fails { OdeError } {
+    if order != 1u64 { fail .NotFirstOrder }
+    if found.count > 0u64 && (found.dependent != dependent || found.independent != independent) { fail .Unsupported }
+    found.dependent = dependent.clone()
+    found.independent = independent.clone()
+    found.order = order
+    found.count += 1u64
+}
+
+priv fn order_of(value: quotient_engine.ast.Expr) -> u64 fails { OdeError } {
+    match value {
+        .Num(n) => {
+            let v = n.to_f64()
+            if v == 1.0 { return 1u64 }
+            if v == 2.0 || v > 2.0 { fail .NotFirstOrder }
+            fail .Unsupported
+        },
+        _ => fail .Unsupported,
+    }
+}
+
+/// Replace derivative forms by the marker and record the variables and order.
+priv fn mark(move expr: quotient_engine.ast.Expr, mut found: Found) -> quotient_engine.ast.Expr fails { OdeError } {
+    match expr {
+        .Deriv(body, variable, order) => {
+            let inner = child(body)?
+            let .Var(name) = inner else { fail OdeError.Unsupported }
+            see(mut found, name.clone(), variable.clone(), order.to_u64())?
+            marker()
+        },
+        .Call(name, args) => {
+            if name == "diff" && (args.len() == 2u64 || args.len() == 3u64) {
+                let .Var(dep) = args[0u64] else { fail OdeError.Unsupported }
+                let .Var(indep) = args[1u64] else { fail OdeError.Unsupported }
+                let order = if args.len() == 3u64 { order_of(clone(args[2u64])?)? } else { 1u64 }
+                see(mut found, dep.clone(), indep.clone(), order)?
+                return marker()
+            }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(mark(clone(arg)?, mut found)?) }
+            .Call(name.clone(), move out)
+        },
+        .Div(a, b) => {
+            let num = child(a)?
+            let den = child(b)?
+            if num is .Var(top) && den is .Var(bottom) {
+                if strip_d(top.clone()) is .Some(dep) && strip_d(bottom.clone()) is .Some(indep) {
+                    see(mut found, dep.clone(), indep.clone(), 1u64)?
+                    return marker()
+                }
+            }
+            .Div(boxed(mark(num, mut found)?), boxed(mark(den, mut found)?))
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(mark(clone(term)?, mut found)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(mark(clone(factor)?, mut found)?) }
+            .Mul(move out)
+        },
+        .Pow(a, b) => {
+            let base = mark(child(a)?, mut found)?
+            let exponent = child(b)?
+            if depends(clone(exponent)?, MARKER)? { fail .Unsupported }
+            let marked_exponent = mark(exponent, mut found)?
+            if depends(clone(base)?, MARKER)? {
+                // (y')^n is not linear in the derivative unless n is one.
+                fail .Unsupported
+            }
+            .Pow(boxed(base), boxed(marked_exponent))
+        },
+        .Neg(inner) => .Neg(boxed(mark(child(inner)?, mut found)?)),
+        .Rel(op, a, b) => .Rel(op, boxed(mark(child(a)?, mut found)?), boxed(mark(child(b)?, mut found)?)),
+        other => other,
+    }
+}
+
+
+/// Substitute every occurrence of a variable by an expression.
+priv fn subst(move expr: quotient_engine.ast.Expr, name: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { OdeError } {
+    match expr {
+        .Var(v) => if v == name { clone(value)? } else { .Var(v.clone()) },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(subst(clone(term)?, name, clone(value)?)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(subst(clone(factor)?, name, clone(value)?)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(subst(child(a)?, name, clone(value)?)?), boxed(subst(child(b)?, name, clone(value)?)?)),
+        .Pow(a, b) => .Pow(boxed(subst(child(a)?, name, clone(value)?)?), boxed(subst(child(b)?, name, clone(value)?)?)),
+        .Neg(inner) => .Neg(boxed(subst(child(inner)?, name, clone(value)?)?)),
+        .Call(fname, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(subst(clone(arg)?, name, clone(value)?)?) }
+            .Call(fname.clone(), move out)
+        },
+        .Rel(op, a, b) => .Rel(op, boxed(subst(child(a)?, name, clone(value)?)?), boxed(subst(child(b)?, name, clone(value)?)?)),
+        other => other,
+    }
+}
+
+priv fn parse_all(source: str) -> quotient_engine.parser.Parsed fails { OdeError } {
+    match quotient_engine.parser.parse(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+}
+
+/// Read an initial condition written as dependent(x0) = y0.
+priv fn read_initial(expr: quotient_engine.ast.Expr, dependent: str) -> (quotient_engine.ast.Expr, quotient_engine.ast.Expr) fails { OdeError } {
+    let .Rel(op, left_box, right_box) = expr else { fail .InvalidInitial }
+    if op != .Eq { fail .InvalidInitial }
+    let left = child(left_box)?
+    let right = child(right_box)?
+    if left is .Call(name, args) {
+        if name == dependent && args.len() == 1u64 { return (clone(args[0u64])?, right) }
+    }
+    if right is .Call(rname, rargs) {
+        if rname == dependent && rargs.len() == 1u64 { return (clone(rargs[0u64])?, left) }
+    }
+    fail .InvalidInitial
+}
+
+priv fn read_problem(source: str, ivp_x0: str, ivp_y0: str) -> Problem fails { OdeError } {
+    let rewritten = rewrite_primes(source)?
+    let parsed = parse_all(rewritten.source.clone())?
+    if parsed.statements.len() == 0u64 || parsed.statements.len() > 2u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let .Rel(op, left_box, right_box) = entry.expression else { fail .NotEquation }
+    if op != .Eq { fail .NotEquation }
+    let left = child(left_box)?
+    let right = child(right_box)?
+    let found = Found { dependent: "", independent: "", order: 0u64, count: 0u64 }
+    let mleft = mark(clone(left)?, mut found)?
+    let mright = mark(clone(right)?, mut found)?
+    if found.count == 0u64 { fail .Unsupported }
+    let residual = sub(mleft, mright)
+    let pieces = source.split(",")
+    let equation_text = if pieces.len() > 0u64 { pieces[0u64].trim() } else { "${text(left)?} = ${text(right)?}" }
+    let dependent = found.dependent.clone()
+    let independent = found.independent.clone()
+    let ivp: Option<(quotient_engine.ast.Expr, quotient_engine.ast.Expr)> = .None
+    if parsed.statements.len() == 2u64 {
+        ivp = .Some(read_initial(clone(parsed.statements[1u64].expression)?, dependent.clone())?)
+    }
+    if ivp_x0.len() > 0u64 || ivp_y0.len() > 0u64 {
+        if ivp is .Some(_) { fail .InvalidInitial }
+        let a = parse_all(ivp_x0.clone())?
+        let b = parse_all(ivp_y0.clone())?
+        if a.statements.len() != 1u64 || b.statements.len() != 1u64 { fail .InvalidInitial }
+        ivp = .Some((clone(a.statements[0u64].expression)?, clone(b.statements[0u64].expression)?))
+    }
+    Problem { independent: independent, dependent: dependent, residual: residual, equation_text: equation_text, ivp: ivp }
+}
+
+priv fn derivative(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { OdeError } {
+    let d = try { quotient_engine.diff.differentiate(value, variable)? } catch { _ => fail .Unsupported }
+    clone(d.expression)?
+}
+
+/// Solve the residual for the derivative marker, giving f in dependent' = f.
+priv fn isolate(residual: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { OdeError } {
+    let slope = simplified(derivative(clone(residual)?, MARKER)?)?
+    let second = expanded(derivative(clone(slope)?, MARKER)?)?
+    if !is_zero(second)? { fail .Unsupported }
+    if is_zero(clone(slope)?)? { fail .Unsupported }
+    if depends(clone(slope)?, MARKER)? { fail .Unsupported }
+    let at0 = subst(clone(residual)?, MARKER, integer(0))?
+    let rhs = simplified(div(.Neg(boxed(at0)), slope))?
+    if depends(clone(rhs)?, MARKER)? { fail .Unsupported }
+    rhs
+}
+
+
+
+priv struct Split {
+    g: Vec<quotient_engine.ast.Expr>,
+    h: Vec<quotient_engine.ast.Expr>,
+    ok: bool,
+}
+
+priv fn place(mut split: Split, move factor: quotient_engine.ast.Expr, independent: str, dependent: str) fails { OdeError } {
+    let dx = depends(clone(factor)?, independent)?
+    let dy = depends(clone(factor)?, dependent)?
+    if dx && dy { split.ok = false } else if dy { split.h.push(factor) } else { split.g.push(factor) }
+}
+
+priv fn power(move base: quotient_engine.ast.Expr, move exponent: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Pow(boxed(base), boxed(exponent))
+}
+
+/// Collect multiplicative factors of value^exponent, distributing over products and quotients.
+priv fn collect_pow(move value: quotient_engine.ast.Expr, exponent: quotient_engine.ast.Expr, mut split: Split, independent: str, dependent: str) fails { OdeError } {
+    if !split.ok { return }
+    let constant_exponent = !depends(clone(exponent)?, independent)? && !depends(clone(exponent)?, dependent)?
+    if constant_exponent {
+        match value {
+            .Mul(factors) => {
+                for factor in factors { collect_pow(clone(factor)?, clone(exponent)?, mut split, independent, dependent)? }
+                return
+            },
+            .Div(a, b) => {
+                collect_pow(child(a)?, clone(exponent)?, mut split, independent, dependent)?
+                collect_pow(child(b)?, simplified(.Neg(boxed(clone(exponent)?)))?, mut split, independent, dependent)?
+                return
+            },
+            .Neg(inner) => {
+                place(mut split, power(integer(-1), clone(exponent)?), independent, dependent)?
+                collect_pow(child(inner)?, exponent, mut split, independent, dependent)?
+                return
+            },
+            .Pow(a, b) => {
+                let inner_exponent = child(b)?
+                if !depends(clone(inner_exponent)?, independent)? && !depends(clone(inner_exponent)?, dependent)? {
+                    collect_pow(child(a)?, simplified(mul(inner_exponent, clone(exponent)?))?, mut split, independent, dependent)?
+                    return
+                }
+            },
+            _ => (),
+        }
+    }
+    if is_zero(clone(exponent)?)? { return }
+    let one = exponent is .Num(n) && n == quotient_engine.rational.Rational.one()
+    let whole = if one { value } else { power(clone(value)?, clone(exponent)?) }
+    place(mut split, whole, independent, dependent)?
+}
+
+priv fn collect(move value: quotient_engine.ast.Expr, mut split: Split, independent: str, dependent: str) fails { OdeError } {
+    collect_pow(value, integer(1), mut split, independent, dependent)?
+}
+
+priv fn product_of(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { OdeError } {
+    if factors.len() == 0u64 { return integer(1) }
+    if factors.len() == 1u64 { return clone(factors[0u64])? }
+    .Mul(factors)
+}
+
+priv struct Separated {
+    g: quotient_engine.ast.Expr,
+    h: quotient_engine.ast.Expr,
+}
+
+/// Split f(x, y) into g(x) h(y) when the product structure allows it.
+priv fn separate(rhs: quotient_engine.ast.Expr, independent: str, dependent: str) -> Option<Separated> fails { OdeError } {
+    let split = Split { g: [], h: [], ok: true }
+    collect(clone(rhs)?, mut split, independent, dependent)?
+    if !split.ok { return .None }
+    let g = simplified(product_of(split.g)?)?
+    let h = simplified(product_of(split.h)?)?
+    .Some(Separated { g: g, h: h })
+}
+
+
+priv fn try_integrate(value: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.ast.Expr> fails { OdeError } {
+    let attempt = try quotient_engine.integrate.integrate(clone(value)?, variable)
+    if attempt is .Ok(done) { return .Some(simplified(clone(done.antiderivative)?)?) }
+    // Pull out factors that do not depend on the variable and try again.
+    let split = Split { g: [], h: [], ok: true }
+    collect(clone(value)?, mut split, "ode_no_such_variable", variable)?
+    if split.h.len() > 0u64 {
+        let rest = product_of(split.h)?
+        let constant = product_of(split.g)?
+        if text(clone(rest)?)? != text(simplified(clone(value)?)?)? {
+            let again = try quotient_engine.integrate.integrate(rest, variable)
+            if again is .Ok(done) { return .Some(simplified(mul(constant, clone(done.antiderivative)?))?) }
+        }
+    }
+    .None
+}
+
+priv fn integrate_or_fail(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { OdeError } {
+    if try_integrate(value, variable)? is .Some(found) { return found }
+    fail .Unsupported
+}
+
+
+
+priv fn is_abs_of(value: quotient_engine.ast.Expr, dependent: str) -> bool fails { OdeError } {
+    if value is .Var(name) { return name == dependent }
+    if value is .Call(fname, args) {
+        if fname == "abs" && args.len() == 1u64 {
+            let inner = clone(args[0u64])?
+            if inner is .Var(name) { return name == dependent }
+        }
+    }
+    false
+}
+
+/// If value is coefficient * ln(abs(dependent)), return the coefficient.
+priv fn log_coefficient(value: quotient_engine.ast.Expr, dependent: str) -> Option<quotient_engine.ast.Expr> fails { OdeError } {
+    let s = simplified(clone(value)?)?
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    match s {
+        .Mul(items) => { for item in items { factors.push(clone(item)?) } },
+        other => factors.push(other),
+    }
+    let found = false
+    let rest: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        let f = clone(factor)?
+        let is_log = false
+        if f is .Call(fname, args) {
+            if fname == "ln" && args.len() == 1u64 && !found {
+                if is_abs_of(clone(args[0u64])?, dependent)? { is_log = true }
+            }
+        }
+        if is_log { found = true } else {
+            if depends(clone(f)?, dependent)? { return .None }
+            rest.push(f)
+        }
+    }
+    if !found { return .None }
+    .Some(simplified(product_of(rest)?)?)
+}
+
+
+priv const CNAME: str = "C"
+
+
+priv fn equation_of(dependent: str, rhs: quotient_engine.ast.Expr) -> str fails { OdeError } {
+    "${dependent} = ${text(rhs)?}"
+}
+
+priv fn e_power(move exponent: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    power(.Const(.E), exponent)
+}
+
+priv fn constant_symbol() -> quotient_engine.ast.Expr { .Var(CNAME) }
+
+priv struct Outcome {
+    explicit: bool,
+    expr: quotient_engine.ast.Expr,
+    method: Method,
+    /// Integrating factor text for linear equations, otherwise empty.
+    mu_text: str,
+    p_text: str,
+    q_text: str,
+    g_text: str,
+    h_text: str,
+    left_text: str,
+    right_text: str,
+    separated_text: str,
+}
+
+priv fn blank_outcome(method: Method) -> Outcome {
+    Outcome { explicit: true, expr: integer(0), method: method, mu_text: "", p_text: "", q_text: "", g_text: "", h_text: "", left_text: "", right_text: "", separated_text: "" }
+}
+
+/// Solve a separable equation dependent' = g(independent) h(dependent).
+priv fn solve_separable(sep: Separated, independent: str, dependent: str, mut rec: Recorder, equation: str) -> Outcome fails { OdeError } {
+    let g = sep.g
+    let h = sep.h
+    let dep_prime = "${dependent}'"
+    let mut_out = blank_outcome(.Separable)
+    mut_out.g_text = text(clone(g)?)?
+    mut_out.h_text = text(clone(h)?)?
+    if !depends(clone(h)?, dependent)? {
+        let integrand = simplified(mul(clone(g)?, clone(h)?))?
+        let anti = integrate_or_fail(clone(integrand)?, independent)?
+        let rhs = simplified(add(anti, constant_symbol()))?
+        note(mut rec, .Substitute, "Identify a separable equation", "The right-hand side depends only on ${independent}, so it is separable with h(${dependent}) = 1.", equation, "${dep_prime} = ${text(integrand)?}")?
+        note(mut rec, .Evaluate, "Integrate both sides", "Integrate with respect to ${independent} and add the constant of integration.", "${dep_prime} = ${text(integrand)?}", "${dependent} = ${text(rhs)?}")?
+        mut_out.explicit = true
+        mut_out.expr = rhs
+        return mut_out
+    }
+    let reciprocal = simplified(div(integer(1), clone(h)?))?
+    let left = integrate_or_fail(clone(reciprocal)?, dependent)?
+    let right = integrate_or_fail(clone(g)?, independent)?
+    let sep_text = "${text(reciprocal)?} d${dependent} = ${text(g)?} d${independent}"
+    let integrated = "${text(left)?} = ${text(right)?} + C"
+    note(mut rec, .Substitute, "Identify a separable equation", "The right-hand side factors as g(${independent}) h(${dependent}), with g = ${text(g)?} and h = ${text(h)?}.", equation, "${dep_prime} = (${text(g)?}) * (${text(h)?})")?
+    note(mut rec, .Balance, "Separate the variables", "Divide by h(${dependent}) and multiply by d${independent} so each side has one variable.", "${dep_prime} = (${text(g)?}) * (${text(h)?})", sep_text.clone())?
+    note(mut rec, .Evaluate, "Integrate both sides", "Integrate the left side with respect to ${dependent} and the right side with respect to ${independent}.", sep_text, integrated.clone())?
+    mut_out.left_text = text(clone(left)?)?
+    mut_out.right_text = text(clone(right)?)?
+    if log_coefficient(clone(left)?, dependent)? is .Some(coeff) {
+        let scaled = if is_one(clone(coeff)?)? { clone(right)? } else { simplified(div(clone(right)?, clone(coeff)?))? }
+        let rhs = simplified(mul(constant_symbol(), e_power(scaled)))?
+        note(mut rec, .Simplify, "Solve for ${dependent}", "Exponentiate both sides and absorb the constant factors into C.", integrated, equation_of(dependent, clone(rhs)?)?)?
+        mut_out.explicit = true
+        mut_out.expr = rhs
+        return mut_out
+    }
+    let implicit = rewrite_exp(simplified(sub(clone(left)?, clone(right)?))?)?
+    note(mut rec, .Simplify, "Write the implicit solution", "Move the terms to one side; the difference equals the constant C.", integrated, "${text(implicit)?} = C")?
+    mut_out.explicit = false
+    mut_out.expr = implicit
+    mut_out
+}
+
+priv fn is_one(value: quotient_engine.ast.Expr) -> bool fails { OdeError } {
+    let s = simplified(value)?
+    if s is .Num(n) { return n == quotient_engine.rational.Rational.one() }
+    false
+}
+
+priv struct LinearForm {
+    p: quotient_engine.ast.Expr,
+    q: quotient_engine.ast.Expr,
+}
+
+priv fn linear_form(rhs: quotient_engine.ast.Expr, dependent: str) -> Option<LinearForm> fails { OdeError } {
+    let slope = simplified(derivative(clone(rhs)?, dependent)?)?
+    if depends_numerically(clone(slope)?, dependent)? { return .None }
+    let p = simplified(.Neg(boxed(clone(slope)?)))?
+    let q = simplified(add(clone(rhs)?, mul(clone(p)?, .Var(dependent.clone()))))?
+    let q2 = expanded(clone(q)?)?
+    if depends_numerically(clone(p)?, dependent)? || depends_numerically(clone(q2)?, dependent)? { return .None }
+    let q_clean = simplified(subst(clone(q2)?, dependent, integer(0))?)?
+    let p_clean = simplified(subst(clone(p)?, dependent, integer(0))?)?
+    .Some(LinearForm { p: p_clean, q: q_clean })
+}
+
+/// Rewrite exp(ln(u)), exp(k ln(u)), and products of exponentials.
+priv fn rewrite_exp(move value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { OdeError } {
+    match value {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(rewrite_exp(clone(term)?)?) }
+            simplified(.Add(move out))?
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            let exponent_sum: Option<quotient_engine.ast.Expr> = .None
+            let flat: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors {
+                let fc = clone(factor)?
+                if fc is .Mul(inner) {
+                    for item in inner { flat.push(clone(item)?) }
+                } else {
+                    flat.push(fc)
+                }
+            }
+            let pieces: Vec<quotient_engine.ast.Expr> = []
+            for factor in flat {
+                let f = rewrite_exp(clone(factor)?)?
+                if f is .Mul(inner) {
+                    for item in inner { pieces.push(clone(item)?) }
+                } else {
+                    pieces.push(f)
+                }
+            }
+            for f in pieces {
+                if exp_exponent(clone(f)?)? is .Some(e) {
+                    exponent_sum = .Some(if exponent_sum is .Some(prev) { add(prev, e) } else { e })
+                } else if f is .Neg(inner) && exp_exponent(child(inner)?)? is .Some(e) {
+                    exponent_sum = .Some(if exponent_sum is .Some(prev) { add(prev, e) } else { e })
+                    out.push(integer(-1))
+                } else {
+                    out.push(clone(f)?)
+                }
+            }
+            if exponent_sum is .Some(total) { out.push(e_power(simplified(total)?)) }
+            simplified(product_of(out)?)?
+        },
+        .Div(a, b) => simplified(.Div(boxed(rewrite_exp(child(a)?)?), boxed(rewrite_exp(child(b)?)?)))?,
+        .Neg(inner) => rewrite_exp(mul(integer(-1), child(inner)?))?,
+        .Pow(a, b) => {
+            let base = child(a)?
+            let exponent = rewrite_exp(child(b)?)?
+            if base is .Const(.E) {
+                if log_argument(clone(exponent)?)? is .Some(arg) { return arg }
+                if exponent is .Mul(items) {
+                    // k * ln(u) -> u^k
+                    let logs: Vec<quotient_engine.ast.Expr> = []
+                    let others: Vec<quotient_engine.ast.Expr> = []
+                    for item in items {
+                        if log_argument(clone(item)?)? is .Some(arg) { logs.push(arg) } else { others.push(clone(item)?) }
+                    }
+                    if logs.len() == 1u64 {
+                        return simplified(power(clone(logs[0u64])?, product_of(others)?))?
+                    }
+                }
+                return e_power(exponent)
+            }
+            .Pow(boxed(rewrite_exp(base)?), boxed(exponent))
+        },
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(rewrite_exp(clone(arg)?)?) }
+            if name == "exp" && out.len() == 1u64 {
+                let exponent = clone(out[0u64])?
+                if log_argument(clone(exponent)?)? is .Some(arg) { return arg }
+                return rewrite_exp(e_power(exponent))?
+            }
+            .Call(name.clone(), move out)
+        },
+        other => other,
+    }
+}
+
+/// If value is ln(u) or ln(abs(u)), return u.
+priv fn log_argument(value: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { OdeError } {
+    if value is .Call(name, args) {
+        if name == "ln" && args.len() == 1u64 {
+            let inner = clone(args[0u64])?
+            if inner is .Call(fname, fargs) {
+                if fname == "abs" && fargs.len() == 1u64 { return .Some(clone(fargs[0u64])?) }
+            }
+            return .Some(inner)
+        }
+    }
+    .None
+}
+
+/// If value is e^(u) or exp(u), return u.
+priv fn exp_exponent(value: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { OdeError } {
+    if value is .Pow(a, b) {
+        let base = child(a)?
+        if base is .Const(.E) { return .Some(child(b)?) }
+    }
+    if value is .Call(name, args) {
+        if name == "exp" && args.len() == 1u64 { return .Some(clone(args[0u64])?) }
+    }
+    .None
+}
+
+/// Solve dependent' + P(independent) dependent = Q(independent) by an integrating factor.
+priv fn solve_linear(form: LinearForm, rhs: quotient_engine.ast.Expr, independent: str, dependent: str, mut rec: Recorder, equation: str) -> Outcome fails { OdeError } {
+    let p = form.p
+    let q = form.q
+    let dep_prime = "${dependent}'"
+    let p_show = rewrite_exp(clone(p)?)?
+    let q_show = rewrite_exp(clone(q)?)?
+    let standard = if is_one(clone(p_show)?)? { "${dep_prime} + ${dependent} = ${text(q_show)?}" } else { "${dep_prime} + (${text(p_show)?}) * ${dependent} = ${text(q_show)?}" }
+    note(mut rec, .Balance, "Identify a first-order linear equation", "The equation has the form ${dep_prime} + P(${independent}) ${dependent} = Q(${independent}), with P = ${text(p_show)?} and Q = ${text(q_show)?}.", equation, standard.clone())?
+    let int_p = integrate_or_fail(clone(p)?, independent)?
+    let mu = rewrite_exp(e_power(clone(int_p)?))?
+    note(mut rec, .Evaluate, "Compute the integrating factor", "The integrating factor is mu(${independent}) = exp(integral of P d${independent}) = exp(${text(int_p)?}).", standard, "mu(${independent}) = ${text(mu)?}")?
+    let product = rewrite_exp(simplified(mul(clone(mu)?, clone(q)?))?)?
+    let int_product = integrate_or_fail(clone(product)?, independent)?
+    let multiplied = "d/d${independent}[(${text(mu)?}) * ${dependent}] = ${text(product)?}"
+    note(mut rec, .MultiplyPowers, "Multiply by the integrating factor", "Multiplying through by mu makes the left side the derivative of mu times ${dependent}.", "mu(${independent}) = ${text(mu)?}", multiplied.clone())?
+    let numerator = add(clone(int_product)?, constant_symbol())
+    note(mut rec, .Evaluate, "Integrate both sides", "Integrate ${text(product)?} with respect to ${independent} and add C.", multiplied, "(${text(mu)?}) * ${dependent} = ${text(numerator)?}")?
+    let solution = simplified(div(numerator, clone(mu)?))?
+    let solution = tidy(solution)?
+    note(mut rec, .Simplify, "Solve for ${dependent}", "Divide by the integrating factor.", "(${text(mu)?}) * ${dependent} = ${text(int_product)?} + C", equation_of(dependent, clone(solution)?)?)?
+    let out = blank_outcome(.Linear)
+    out.explicit = true
+    out.expr = solution
+    out.mu_text = text(mu)?
+    out.p_text = text(p)?
+    out.q_text = text(q)?
+    out
+}
+
+priv fn eval_with(value: quotient_engine.ast.Expr, names: Vec<str>, values: Vec<f64>) -> Option<f64> fails { OdeError } {
+    let vars = Map.new<str, f64>()
+    for i in 0u64..names.len() { vars.insert(names[i].clone(), values[i]) }
+    let attempt = try quotient_engine.numeric.evaluate(value, vars, .Rad)
+    if attempt is .Ok(v) {
+        if v.is_nan() || v.is_infinite() { return .None }
+        return .Some(v)
+    }
+    .None
+}
+
+
+priv struct Applied {
+    expr: quotient_engine.ast.Expr,
+    constant_text: str,
+    before: str,
+    after: str,
+}
+
+/// Substitute the initial condition and solve for C.
+/// Numeric fallback for the constant: evaluate (y0 - u(x0)) / v(x0) and
+/// return the value as a float leaf.
+priv fn numeric_constant(y0: quotient_engine.ast.Expr, u0: quotient_engine.ast.Expr, v0: quotient_engine.ast.Expr, independent: str, dependent: str) -> quotient_engine.ast.Expr fails { OdeError } {
+    let names: Vec<str> = [independent.clone(), dependent.clone()]
+    let values: Vec<f64> = []
+    let .Some(yv) = eval_with(clone(y0)?, [], [])? else { fail .InvalidInitial }
+    values.push(0.0)
+    values.push(yv)
+    let .Some(uv) = eval_with(u0, names.clone(), values.clone())? else { fail .InvalidInitial }
+    let .Some(vv) = eval_with(v0, names, values)? else { fail .InvalidInitial }
+    if vv == 0.0 { fail .InvalidInitial }
+    .Float((yv - uv) / vv)
+}
+
+priv fn apply_ivp(outcome: Outcome, x0: quotient_engine.ast.Expr, y0: quotient_engine.ast.Expr, independent: str, dependent: str) -> Applied fails { OdeError } {
+    if outcome.explicit {
+        let general = clone(outcome.expr)?
+        let u = simplified(subst(clone(general)?, CNAME, integer(0))?)?
+        let u = if vanishes(clone(u)?)? { integer(0) } else { u }
+        let one = simplified(subst(clone(general)?, CNAME, integer(1))?)?
+        let v = simplified(sub(one, clone(u)?))?
+        // Confirm the solution is linear in C.
+        let two = simplified(subst(clone(general)?, CNAME, integer(2))?)?
+        let check = sub(two, add(clone(u)?, mul(integer(2), clone(v)?)))
+        if !vanishes(check)? { fail .InvalidInitial }
+        if vanishes(clone(v)?)? { fail .InvalidInitial }
+        let u0 = simplified(subst(clone(u)?, independent, clone(x0)?)?)?
+        let v0 = simplified(subst(clone(v)?, independent, clone(x0)?)?)?
+        let c_try = try simplified(div(sub(clone(y0)?, clone(u0)?), clone(v0)?))
+        let c_exact = if c_try is .Ok(c) { c } else { numeric_constant(clone(y0)?, clone(u0)?, clone(v0)?, independent.clone(), dependent.clone())? }
+        let c_sub = subst(clone(c_exact)?, dependent, clone(y0)?)?
+        let expanded_c = try expanded(clone(c_sub)?)
+        let c_value = if expanded_c is .Ok(e) { e } else { simplified(c_sub)? }
+        let c_expr = if depends(clone(c_value)?, CNAME)? { fail .InvalidInitial } else { c_value }
+        let before = equation_of(dependent, general)?
+        let particular = simplified(subst(general, CNAME, clone(c_expr)?)?)?
+        Applied { expr: particular, constant_text: text(c_expr)?, before: before, after: "" }
+    } else {
+        let f0 = subst(subst(clone(outcome.expr)?, independent, clone(x0)?)?, dependent, clone(y0)?)?
+        let c_expr = simplified(f0)?
+        Applied { expr: clone(outcome.expr)?, constant_text: text(clone(c_expr)?)?, before: "${text(outcome.expr)?} = C", after: "${text(outcome.expr)?} = ${text(c_expr)?}" }
+    }
+}
+
+priv fn solution_strings(outcome_explicit: bool, expr: quotient_engine.ast.Expr, dependent: str, constant: str) -> (str, str) fails { OdeError } {
+    if outcome_explicit { return ("${dependent} = ${text(expr)?}", "${dependent} = ${latex(expr)?}") }
+    ("${text(expr)?} = ${constant}", "${latex(expr)?} = ${constant}")
+}
+
+priv fn run(source: str, ivp_x0: str, ivp_y0: str) -> OdeSolution fails { OdeError } {
+    let problem = read_problem(source, ivp_x0, ivp_y0)?
+    let independent = problem.independent.clone()
+    let dependent = problem.dependent.clone()
+    let rhs = isolate(clone(problem.residual)?)?
+    let normalized = "${dependent}' = ${text(rhs)?}"
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new() }
+    if problem.equation_text != normalized {
+        note(mut rec, .Simplify, "Write the equation in normal form", "Solve the equation for ${dependent}' to get ${dependent}' = f(${independent}, ${dependent}).", problem.equation_text.clone(), normalized.clone())?
+    }
+    let outcome = if separate(clone(rhs)?, independent.clone(), dependent.clone())? is .Some(sep) {
+        solve_separable(sep, independent.clone(), dependent.clone(), mut rec, normalized.clone())?
+    } else if linear_form(clone(rhs)?, dependent.clone())? is .Some(form) {
+        solve_linear(form, clone(rhs)?, independent.clone(), dependent.clone(), mut rec, normalized.clone())?
+    } else {
+        fail .Unsupported
+    }
+    let general_constant = "C"
+    let general_strings = solution_strings(outcome.explicit, clone(outcome.expr)?, dependent.clone(), general_constant)?
+    let particular = problem.ivp is .Some(_)
+    let constant_text = ""
+    let final_expr = clone(outcome.expr)?
+    let final_strings = general_strings.clone()
+    if problem.ivp is .Some(condition) {
+        let applied = apply_ivp(outcome, clone(condition.0)?, clone(condition.1)?, independent.clone(), dependent.clone())?
+        let condition_text = "${dependent}(${text(condition.0)?}) = ${text(condition.1)?}"
+        constant_text = applied.constant_text.clone()
+        final_expr = clone(applied.expr)?
+        if outcome.explicit {
+            final_strings = solution_strings(true, clone(applied.expr)?, dependent.clone(), "")?
+            note(mut rec, .Substitute, "Apply the initial condition", "Substitute ${condition_text} into the general solution and solve for C, giving C = ${constant_text}.", general_strings.0.clone(), final_strings.0.clone())?
+        } else {
+            final_strings = solution_strings(false, clone(applied.expr)?, dependent.clone(), constant_text.clone())?
+            note(mut rec, .Substitute, "Apply the initial condition", "Substitute ${condition_text} into the implicit solution to find C = ${constant_text}.", general_strings.0.clone(), final_strings.0.clone())?
+        }
+    }
+    OdeSolution {
+        independent: independent,
+        dependent: dependent,
+        method: outcome.method,
+        normalized_text: normalized,
+        explicit: outcome.explicit,
+        solution_text: final_strings.0.clone(),
+        solution_latex: final_strings.1.clone(),
+        solution_expr: final_expr,
+        particular: particular,
+        constant_text: constant_text,
+        steps: rec.steps,
+        log: rec.log,
+    }
+}
+
+/// Solve a first-order separable or linear ODE, with an optional initial
+/// condition written as a second statement such as y(0) = 1.
+pub fn solve_ode(source: str) -> OdeSolution fails { OdeError } {
+    run(source, "", "")?
+}
+
+/// Solve a first-order ODE given as source text.
+pub fn solve_ode_source(source: str) -> OdeSolution fails { OdeError } {
+    run(source, "", "")?
+}
+
+/// Solve a first-order ODE with the initial condition dependent(x0) = y0,
+/// where x0 and y0 are expressions given as text.
+pub fn solve_ode_ivp(source: str, x0: str, y0: str) -> OdeSolution fails { OdeError } {
+    if x0.trim().len() == 0u64 || y0.trim().len() == 0u64 { fail .InvalidInitial }
+    run(source, x0.trim(), y0.trim())?
+}
+
+
+
+
+priv fn sample_names(value: quotient_engine.ast.Expr) -> Vec<str> fails { OdeError } {
+    try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Limit }
+}
+
+/// Numeric zero test at several sample points. Returns none when nothing could be evaluated.
+priv fn numeric_zero(value: quotient_engine.ast.Expr) -> Option<bool> fails { OdeError } {
+    let names = sample_names(clone(value)?)?
+    let points: Vec<f64> = [0.7, 1.3, -0.6, 2.1, 0.35]
+    let evaluated = 0u64
+    for p in points {
+        let values: Vec<f64> = []
+        for i in 0u64..names.len() { values.push(p + 0.37 * i.to_f64()) }
+        if eval_with(clone(value)?, names.clone(), values)? is .Some(v) {
+            evaluated += 1u64
+            if v.abs() > 1e-7 { return .Some(false) }
+        }
+    }
+    if evaluated == 0u64 { return .None }
+    .Some(true)
+}
+
+/// True when the expression is zero, symbolically or at sample points.
+priv fn vanishes(value: quotient_engine.ast.Expr) -> bool fails { OdeError } {
+    let ex = try expanded(clone(value)?)
+    if ex is .Ok(e) {
+        if is_zero(e)? { return true }
+    }
+    if numeric_zero(value)? is .Some(z) { return z }
+    false
+}
+
+/// Numeric test whether value depends on the variable.
+priv fn depends_numerically(value: quotient_engine.ast.Expr, variable: str) -> bool fails { OdeError } {
+    if !depends(clone(value)?, variable)? { return false }
+    let names = sample_names(clone(value)?)?
+    let points: Vec<f64> = [0.7, 1.3, 2.1]
+    let compared = 0u64
+    for p in points {
+        let base: Vec<f64> = []
+        let shifted: Vec<f64> = []
+        for i in 0u64..names.len() {
+            let v = p + 0.37 * i.to_f64()
+            base.push(v)
+            shifted.push(if names[i] == variable { v + 0.9 } else { v })
+        }
+        let a = eval_with(clone(value)?, names.clone(), base)?
+        let b = eval_with(clone(value)?, names.clone(), shifted)?
+        if a is .Some(va) && b is .Some(vb) {
+            compared += 1u64
+            if (va - vb).abs() > 1e-7 * (1.0 + va.abs()) { return true }
+        }
+    }
+    if compared == 0u64 { return true }
+    false
+}
+
+
+
+
+
+/// Rewrite a quotient by a product as a product with negative powers.
+priv fn quotient_to_product(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { OdeError } {
+    if value is .Div(a, b) {
+        let num = quotient_to_product(child(a)?)?
+        let den = child(b)?
+        let factors: Vec<quotient_engine.ast.Expr> = [num]
+        let den_factors: Vec<quotient_engine.ast.Expr> = []
+        if den is .Mul(items) { for item in items { den_factors.push(clone(item)?) } } else { den_factors.push(den) }
+        for d in den_factors {
+            if d is .Pow(base, exponent) {
+                factors.push(power(child(base)?, simplified(.Neg(boxed(child(exponent)?)))?))
+            } else {
+                factors.push(power(clone(d)?, integer(-1)))
+            }
+        }
+        return .Mul(move factors)
+    }
+    clone(value)?
+}
+
+/// Distribute division over a sum in the numerator, then combine exponentials.
+priv fn tidy(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { OdeError } {
+    let v = rewrite_exp(clone(value)?)?
+    if v is .Div(a, b) {
+        let num = child(a)?
+        if num is .Add(terms) {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms {
+                let piece = rewrite_exp(quotient_to_product(div(clone(term)?, child(b)?))?)?
+                out.push(piece)
+            }
+            return rewrite_exp(simplified(.Add(move out))?)?
+        }
+        return rewrite_exp(quotient_to_product(clone(v)?)?)?
+    }
+    if v is .Add(terms) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for term in terms {
+            let t = clone(term)?
+            if t is .Div(_, _) { out.push(tidy(t)?) } else { out.push(t) }
+        }
+        return rewrite_exp(simplified(.Add(move out))?)?
+    }
+    v
+}
+
+
+

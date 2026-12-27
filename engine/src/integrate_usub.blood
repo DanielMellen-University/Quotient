@@ -1,0 +1,433 @@
+namespace quotient_engine.integrate_usub
+
+/// A substitution u = g(x) that turns the integrand into a function of u alone.
+pub struct Plan {
+    /// Name of the new variable, usually u.
+    pub u_name: str,
+    /// The inner expression g(x).
+    pub u: quotient_engine.ast.Expr,
+    /// The derivative g'(x), so du = g'(x) dx.
+    pub du: quotient_engine.ast.Expr,
+    /// The integrand rewritten in terms of the new variable.
+    pub reduced: quotient_engine.ast.Expr,
+}
+
+priv enum Fail { No }
+
+pub const MAX_CANDIDATES: u64 = 48u64
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move child) }
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { Fail } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .No }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .No }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { Fail } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .No }
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { Fail } {
+    let names = try { quotient_engine.ast.free_vars(clone(value)?)? } catch { _ => fail .No }
+    names.contains(variable)
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch { _ => clone(value)? }
+}
+
+priv fn normal(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    let simple = simplified(value)?
+    try { quotient_engine.ast.canonicalize(simple.clone())? } catch { _ => simple }
+}
+
+/// Compare two expressions after simplification and canonical ordering.
+priv fn alike(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { Fail } {
+    if same(a, b)? { return true }
+    same(normal(a)?, normal(b)?)?
+}
+
+priv fn derivative(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    try {
+        let result = quotient_engine.diff.differentiate(clone(value)?, variable)?
+        move result.expression
+    } catch { _ => fail .No }
+}
+
+priv fn is_zero(value: quotient_engine.ast.Expr) -> bool fails { Fail } {
+    if value is .Num(n) { return n.is_zero() }
+    let s = simplified(value)?
+    if s is .Num(n) { return n.is_zero() }
+    false
+}
+
+priv fn is_var(value: quotient_engine.ast.Expr, variable: str) -> bool {
+    if value is .Var(name) { return name == variable }
+    false
+}
+
+/// A numeric exponent, including a negated numeric literal.
+priv fn numeric(value: quotient_engine.ast.Expr) -> bool fails { Fail } {
+    if value is .Num(_) { return true }
+    if value is .Neg(inner) { return child(inner)? is .Num(_) }
+    if value is .Div(top, bottom) { return child(top)? is .Num(_) && child(bottom)? is .Num(_) }
+    false
+}
+
+priv fn usable(candidate: quotient_engine.ast.Expr, variable: str) -> bool fails { Fail } {
+    if is_var(candidate, variable) { return false }
+    if !depends(candidate, variable)? { return false }
+    if candidate is .Num(_) { return false }
+    true
+}
+
+priv fn offer(mut found: Vec<quotient_engine.ast.Expr>, candidate: quotient_engine.ast.Expr, variable: str) fails { Fail } {
+    if found.len() >= MAX_CANDIDATES { return }
+    if !usable(candidate, variable)? { return }
+    for existing in found {
+        if same(existing, candidate)? { return }
+    }
+    found.push(clone(candidate)?)
+}
+
+/// Collect inner expressions that could serve as u = g(x).
+priv fn collect(value: quotient_engine.ast.Expr, variable: str, mut found: Vec<quotient_engine.ast.Expr>) fails { Fail } {
+    match value {
+        .Add(terms) => {
+            for t in terms { collect(clone(t)?, variable, mut found)? }
+        },
+        .Mul(factors) => {
+            for f in factors { collect(clone(f)?, variable, mut found)? }
+        },
+        .Neg(inner) => collect(child(inner)?, variable, mut found)?,
+        .Div(top, bottom) => {
+            let numerator = child(top)?
+            let denominator = child(bottom)?
+            offer(mut found, clone(denominator)?, variable)?
+            collect(numerator, variable, mut found)?
+            collect(denominator, variable, mut found)?
+        },
+        .Pow(base_box, exp_box) => {
+            let base = child(base_box)?
+            let exponent = child(exp_box)?
+            if numeric(clone(exponent)?)? {
+                offer(mut found, clone(base)?, variable)?
+            } else if !depends(base, variable)? {
+                offer(mut found, clone(exponent)?, variable)?
+            }
+            collect(base, variable, mut found)?
+            collect(exponent, variable, mut found)?
+        },
+        .Call(name, args) => {
+            if args.len() == 1u64 {
+                let arg = clone(args[0u64])?
+                if name == "ln" || name == "log" {
+                    offer(mut found, clone(value)?, variable)?
+                }
+                if name == "sqrt" {
+                    offer(mut found, clone(value)?, variable)?
+                }
+                offer(mut found, clone(arg)?, variable)?
+                // A trig function of the variable is only a candidate when it is raised to a power,
+                // which the power case above records through its base.
+                collect(arg, variable, mut found)?
+            } else {
+                for a in args { collect(clone(a)?, variable, mut found)? }
+            }
+        },
+        _ => (),
+    }
+}
+
+
+priv struct Factor {
+    base: quotient_engine.ast.Expr,
+    exp: quotient_engine.rational.Rational,
+}
+
+priv fn rat_of(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { Fail } {
+    match value {
+        .Num(n) => .Some(n.clone()),
+        .Neg(inner) => {
+            match rat_of(child(inner)?)? {
+                .Some(n) => .Some(n.neg()),
+                .None => .None,
+            }
+        },
+        .Div(top, bottom) => {
+            let .Some(a) = rat_of(child(top)?)? else { return .None }
+            let .Some(b) = rat_of(child(bottom)?)? else { return .None }
+            if b.is_zero() { return .None }
+            .Some(try { a.div(b)? } catch { _ => fail .No })
+        },
+        _ => .None,
+    }
+}
+
+priv fn rat_ast(value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if value.denominator() == std.bigint.BigInt.one() { return .Num(value.clone()) }
+    let top = quotient_engine.rational.Rational.new(value.numerator(), std.bigint.BigInt.one()) ?? value.clone()
+    let bottom = quotient_engine.rational.Rational.new(value.denominator(), std.bigint.BigInt.one()) ?? quotient_engine.rational.Rational.one()
+    .Div(boxed(.Num(top)), boxed(.Num(bottom)))
+}
+
+priv fn rmul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } {
+    try { a.mul(b)? } catch { _ => fail .No }
+}
+
+priv fn rdiv(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } {
+    try { a.div(b)? } catch { _ => fail .No }
+}
+
+priv fn radd(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } {
+    try { a.add(b)? } catch { _ => fail .No }
+}
+
+priv fn small_int(value: quotient_engine.rational.Rational) -> Option<i64> {
+    if value.denominator() != std.bigint.BigInt.one() { return .None }
+    try { .Some(value.numerator().to_i64_checked()?) } catch { _ => .None }
+}
+
+/// Split a product or quotient into a numeric coefficient and base^exponent factors.
+/// `scale` is the exponent applied to this subtree: 1 in a numerator, -1 in a denominator.
+priv fn flatten(value: quotient_engine.ast.Expr, scale: quotient_engine.rational.Rational, mut coeff: Vec<quotient_engine.rational.Rational>, mut factors: Vec<Factor>) fails { Fail } {
+    if value is .Neg(inner) {
+        coeff[0u64] = coeff[0u64].neg()
+        flatten(child(inner)?, scale, mut coeff, mut factors)?
+        return
+    }
+    match rat_of(clone(value)?)? {
+        .Some(n) => {
+            if n.is_zero() { fail .No }
+            let .Some(k) = small_int(scale) else { fail .No }
+            let powered = try { n.pow_i64(k)? } catch { _ => fail .No }
+            coeff[0u64] = rmul(coeff[0u64], powered)?
+            return
+        },
+        .None => (),
+    }
+    if value is .Mul(items) {
+        for item in items { flatten(clone(item)?, scale, mut coeff, mut factors)? }
+        return
+    }
+    if value is .Div(top, bottom) {
+        flatten(child(top)?, scale, mut coeff, mut factors)?
+        flatten(child(bottom)?, scale.neg(), mut coeff, mut factors)?
+        return
+    }
+    let mut_base = clone(value)?
+    let mut_exp = scale.clone()
+    if value is .Pow(base_box, exp_box) {
+        let exponent = child(exp_box)?
+        match rat_of(exponent)? {
+            .Some(e) => {
+                mut_base = child(base_box)?
+                mut_exp = rmul(e, scale)?
+                match rat_of(clone(mut_base)?)? {
+                    .Some(n) => {
+                        match small_int(mut_exp) {
+                            .Some(k) => {
+                                if !n.is_zero() {
+                                    let powered = try { n.pow_i64(k)? } catch { _ => fail .No }
+                                    coeff[0u64] = rmul(coeff[0u64], powered)?
+                                    return
+                                }
+                            },
+                            .None => (),
+                        }
+                    },
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+    }
+    for i in 0u64..factors.len() {
+        if alike(clone(factors[i].base)?, clone(mut_base)?)? {
+            let sum = radd(factors[i].exp, mut_exp)?
+            factors[i] = Factor { base: clone(factors[i].base)?, exp: sum }
+            return
+        }
+    }
+    factors.push(Factor { base: clone(mut_base)?, exp: mut_exp.clone() })
+}
+
+priv fn power_ast(move base: quotient_engine.ast.Expr, exp: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if exp == quotient_engine.rational.Rational.one() { return base }
+    .Pow(boxed(move base), boxed(rat_ast(exp)))
+}
+
+/// Cancel common factors in a product or quotient.
+priv fn cancel(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    let coeff: Vec<quotient_engine.rational.Rational> = [quotient_engine.rational.Rational.one()]
+    let factors: Vec<Factor> = []
+    flatten(clone(value)?, quotient_engine.rational.Rational.one(), mut coeff, mut factors)?
+    let top: Vec<quotient_engine.ast.Expr> = []
+    let bottom: Vec<quotient_engine.ast.Expr> = []
+    let c = coeff[0u64]
+    if c.is_negative() {
+        if c.neg() != quotient_engine.rational.Rational.one() { top.push(rat_ast(c.neg())) }
+    } else if c != quotient_engine.rational.Rational.one() {
+        top.push(rat_ast(c))
+    }
+    for f in factors {
+        if f.exp.is_zero() { continue }
+        if f.exp.is_negative() {
+            bottom.push(power_ast(clone(f.base)?, f.exp.neg()))
+        } else {
+            top.push(power_ast(clone(f.base)?, f.exp))
+        }
+    }
+    let numerator = if top.len() == 0u64 { quotient_engine.ast.Expr.Num(quotient_engine.rational.Rational.one()) } else if top.len() == 1u64 { clone(top[0u64])? } else { quotient_engine.ast.Expr.Mul(move top) }
+    let built = if bottom.len() == 0u64 { numerator } else {
+        let denominator = if bottom.len() == 1u64 { clone(bottom[0u64])? } else { quotient_engine.ast.Expr.Mul(move bottom) }
+        quotient_engine.ast.Expr.Div(boxed(numerator), boxed(denominator))
+    }
+    if c.is_negative() { return simplified(.Neg(boxed(built)))? }
+    simplified(built)?
+}
+
+/// Replace every subexpression equal to g(x) with the new variable.
+priv fn rewrite(value: quotient_engine.ast.Expr, g: quotient_engine.ast.Expr, u_name: str) -> quotient_engine.ast.Expr fails { Fail } {
+    if alike(clone(value)?, clone(g)?)? { return .Var(u_name.clone()) }
+    match value {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for t in terms { out.push(rewrite(clone(t)?, clone(g)?, u_name)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for f in factors { out.push(rewrite(clone(f)?, clone(g)?, u_name)?) }
+            .Mul(move out)
+        },
+        .Neg(inner) => .Neg(boxed(rewrite(child(inner)?, g, u_name)?)),
+        .Div(top, bottom) => .Div(boxed(rewrite(child(top)?, clone(g)?, u_name)?), boxed(rewrite(child(bottom)?, g, u_name)?)),
+        .Pow(base, exponent) => .Pow(boxed(rewrite(child(base)?, clone(g)?, u_name)?), boxed(rewrite(child(exponent)?, g, u_name)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for a in args { out.push(rewrite(clone(a)?, clone(g)?, u_name)?) }
+            .Call(name.clone(), move out)
+        },
+        _ => clone(value)?,
+    }
+}
+
+/// Replace the new variable with g(x) after integrating in u.
+pub fn substitute_back(value: quotient_engine.ast.Expr, u_name: str, g: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { quotient_engine.integrate.IntegrateError } {
+    try { back(value, u_name, g)? } catch { _ => fail .Internal }
+}
+
+priv fn back(value: quotient_engine.ast.Expr, u_name: str, g: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    if is_var(value, u_name) { return clone(g)? }
+    match value {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for t in terms { out.push(back(clone(t)?, u_name, clone(g)?)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for f in factors { out.push(back(clone(f)?, u_name, clone(g)?)?) }
+            .Mul(move out)
+        },
+        .Neg(inner) => .Neg(boxed(back(child(inner)?, u_name, g)?)),
+        .Div(top, bottom) => .Div(boxed(back(child(top)?, u_name, clone(g)?)?), boxed(back(child(bottom)?, u_name, g)?)),
+        .Pow(base, exponent) => .Pow(boxed(back(child(base)?, u_name, clone(g)?)?), boxed(back(child(exponent)?, u_name, g)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for a in args { out.push(back(clone(a)?, u_name, clone(g)?)?) }
+            .Call(name.clone(), move out)
+        },
+        _ => clone(value)?,
+    }
+}
+
+priv fn pick_name(expr: quotient_engine.ast.Expr, variable: str) -> str fails { Fail } {
+    let names = try { quotient_engine.ast.free_vars(clone(expr)?)? } catch { _ => fail .No }
+    if variable != "u" && !names.contains("u") { return "u" }
+    if variable != "w" && !names.contains("w") { return "w" }
+    "v"
+}
+
+priv fn attempt(term: quotient_engine.ast.Expr, variable: str, g: quotient_engine.ast.Expr, u_name: str) -> Option<Plan> fails { Fail } {
+    let du = derivative(clone(g)?, variable)?
+    if is_zero(clone(du)?)? { return .None }
+    let ratio: quotient_engine.ast.Expr = .Div(boxed(clone(term)?), boxed(clone(du)?))
+    let reduced_x = cancel(simplified(ratio)?)?
+    let rewritten = rewrite(clone(reduced_x)?, clone(g)?, u_name)?
+    let rewritten = simplified(rewritten)?
+    if depends(rewritten, variable)? { return .None }
+    .Some(Plan {
+        u_name: u_name.clone(),
+        u: simplified(g)?,
+        du: du,
+        reduced: rewritten,
+    })
+}
+
+
+priv fn linear_in(value: quotient_engine.ast.Expr, variable: str) -> bool fails { Fail } {
+    let d = derivative(clone(value)?, variable)?
+    if !depends(d, variable)? { return depends(value, variable)? }
+    false
+}
+
+/// A reciprocal square root of a linear expression stays unsupported, matching the rational integration tests.
+priv fn reciprocal_linear_root(term: quotient_engine.ast.Expr, variable: str) -> bool fails { Fail } {
+    let mut_body = clone(term)?
+    if term is .Neg(inner) { mut_body = child(inner)? }
+    // Drop constant factors.
+    if mut_body is .Mul(items) {
+        let rest: Vec<quotient_engine.ast.Expr> = []
+        for item in items {
+            if depends(item, variable)? { rest.push(clone(item)?) }
+        }
+        if rest.len() != 1u64 { return false }
+        mut_body = clone(rest[0u64])?
+    }
+    if mut_body is .Div(top, bottom) {
+        if depends(child(top)?, variable)? { return false }
+        let denominator = child(bottom)?
+        if denominator is .Call(name, args) {
+            if name == "sqrt" && args.len() == 1u64 { return linear_in(clone(args[0u64])?, variable)? }
+        }
+        if denominator is .Pow(base_box, exp_box) {
+            match rat_of(child(exp_box)?)? {
+                .Some(e) => {
+                    let half = rdiv(quotient_engine.rational.Rational.one(), quotient_engine.rational.Rational.from_i64(2))?
+                    if e == half { return linear_in(child(base_box)?, variable)? }
+                },
+                .None => (),
+            }
+        }
+    }
+    false
+}
+
+/// Find a substitution u = g(x) such that integrand / g'(x) is a function of u alone.
+pub fn detect(term: quotient_engine.ast.Expr, variable: str) -> Option<Plan> {
+    try { detect_inner(term, variable)? } catch { _ => .None }
+}
+
+
+priv fn detect_inner(term: quotient_engine.ast.Expr, variable: str) -> Option<Plan> fails { Fail } {
+    if !depends(term, variable)? { return .None }
+    if reciprocal_linear_root(clone(term)?, variable)? { return .None }
+    let found: Vec<quotient_engine.ast.Expr> = []
+    collect(clone(term)?, variable, mut found)?
+    let u_name = pick_name(clone(term)?, variable)?
+    for g in found {
+        match attempt(clone(term)?, variable, clone(g)?, u_name)? {
+            .Some(plan) => return .Some(plan),
+            .None => (),
+        }
+    }
+    .None
+}

@@ -16,6 +16,9 @@ priv fn success_with_steps(result: str, steps: str) -> str {
 
 /// Render a failure envelope. The code and message are escaped like any
 /// other string, so parser messages containing quotes stay valid JSON.
+priv fn req_err(code: str, msg: str) -> quotient_engine.json.RequestError { quotient_engine.json.request_error(code, msg) }
+priv fn fail_req(code: str, msg: str) -> str { failure(req_err(code, msg)) }
+
 pub fn failure(error: quotient_engine.json.RequestError) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":")
@@ -47,8 +50,8 @@ priv fn version_result() -> str {
 /// malformed input becomes an error envelope instead of a trap.
 pub fn handle_request(request: [u8]) -> str {
     if request.len() > quotient_engine.api.MAX_REQUEST_BYTES {
-        return failure(quotient_engine.json.request_error(
-            "REQUEST_TOO_LARGE", "Request exceeds the 32768 byte limit"))
+        return fail_req(
+            "REQUEST_TOO_LARGE", "Request exceeds the 32768 byte limit")
     }
     if !std.bytes.is_valid_utf8(request) {
         return failure(quotient_engine.json.syntax_error("Request is not valid UTF-8"))
@@ -59,26 +62,56 @@ pub fn handle_request(request: [u8]) -> str {
         .Err(error) => return failure(error),
     }
     let response = if envelope.op == "parse" {
-        parse_operation(envelope.input)
+        parse_or_format(envelope.input, false)
     } else if envelope.op == "format" {
-        format_operation(envelope.input)
+        parse_or_format(envelope.input, true)
     } else if envelope.op == "classify" {
         classify_operation(envelope.input)
+    } else if envelope.op == "plot_explicit" {
+        explicit_operation(envelope.input, envelope.object_input)
+    } else if envelope.op == "plot_parametric" {
+        parametric_operation(envelope.input, envelope.object_input)
+    } else if envelope.op == "plot_inequality" {
+        plot_inequality_operation(envelope.input)
+    } else if envelope.op == "plot_implicit" {
+        implicit_operation(envelope.input, envelope.object_input)
+    } else if envelope.op == "find_roots" {
+        roots_operation(envelope.input, envelope.object_input)
+    } else if envelope.op == "plot_polar" {
+        plot_polar_operation(envelope.input)
+    } else if envelope.op == "solve_linear" {
+        linear_operation(envelope.input)
+    } else if envelope.op == "poi" {
+        poi_operation(envelope.object_input)
+    } else if envelope.op == "find_extrema" {
+        find_extrema_operation(envelope.input)
     } else if envelope.op == "record_steps" {
         record_steps_operation(envelope.input)
+    } else if envelope.op == "solve_quadratic" {
+        solve_quadratic_operation(envelope.input)
+    } else if envelope.op == "auto" {
+        if quotient_engine.calculus_router.detect_calculus_intent(envelope.input) is .Some(calc_op) {
+            calculus_router_operation(calc_op, envelope.input)
+        } else {
+            solve_router_operation(.Auto, envelope.input)
+        }
+    } else if quotient_engine.calculus_router.parse_op(envelope.op) is .Some(calc_op) {
+        calculus_router_operation(calc_op, envelope.input)
+    } else if quotient_engine.solve_router.parse_op(envelope.op) is .Some(solve_op) {
+        solve_router_operation(solve_op, envelope.input)
     } else if envelope.op == "version" {
         if envelope.input.len() != 0u64 {
-            failure(quotient_engine.json.request_error(
-                "INVALID_REQUEST", "The version operation takes an empty input"))
+            fail_req(
+                "INVALID_REQUEST", "The version operation takes an empty input")
         } else {
             success(version_result())
         }
     } else {
-        failure(quotient_engine.json.request_error("UNKNOWN_OP", "Unknown operation"))
+        fail_req("UNKNOWN_OP", "Unknown operation")
     }
     if response.len() > quotient_engine.api.MAX_RESPONSE_BYTES {
-        return failure(quotient_engine.json.request_error(
-            "OUTPUT_LIMIT", "Response exceeds the 262144 byte limit"))
+        return fail_req(
+            "OUTPUT_LIMIT", "Response exceeds the 262144 byte limit")
     }
     response
 }
@@ -90,7 +123,7 @@ priv fn render_statements(parsed: quotient_engine.parser.Parsed, style: quotient
         if at > 0u64 { out.push_str("; ") }
         match quotient_engine.api.format(parsed.statements[at].expression, style) {
             .Ok(rendered) => out.push_str(rendered),
-            .Err(_) => return .Err(quotient_engine.json.request_error(
+            .Err(_) => return .Err(req_err(
                 "FORMAT_ERROR", "Expression could not be rendered within limits")),
         }
         at += 1u64
@@ -98,49 +131,24 @@ priv fn render_statements(parsed: quotient_engine.parser.Parsed, style: quotient
     .Ok(std.bytes.Bytes.into_str(move out) ?? "")
 }
 
-priv fn parse_operation(input: str) -> str {
+priv fn parse_or_format(input: str, single: bool) -> str {
     let parsed = match quotient_engine.api.parse(input) {
         .Ok(doc) => doc,
         .Err(error) => return failure(parse_failure(error)),
     }
-    let text = match render_statements(parsed, .Text) {
-        .Ok(rendered) => rendered,
-        .Err(error) => return failure(error),
+    if single && parsed.statements.len() != 1u64 {
+        return fail_req("MULTIPLE_STATEMENTS", "The format operation takes exactly one statement")
     }
-    let latex = match render_statements(parsed, .Latex) {
-        .Ok(rendered) => rendered,
-        .Err(error) => return failure(error),
-    }
+    let text = match render_statements(parsed, .Text) { .Ok(r) => r, .Err(e) => return failure(e) }
+    let latex = match render_statements(parsed, .Latex) { .Ok(r) => r, .Err(e) => return failure(e) }
     let out = std.bytes.Bytes.new()
-    out.push_str("{\"statements\":")
-    out.push_u64(parsed.statements.len())
-    out.push_str(",\"text\":")
-    quotient_engine.json.write_string(mut out, text)
-    out.push_str(",\"latex\":")
-    quotient_engine.json.write_string(mut out, latex)
-    out.push_byte(125)
-    success(std.bytes.Bytes.into_str(move out) ?? "{}")
-}
-
-priv fn format_operation(input: str) -> str {
-    let parsed = match quotient_engine.api.parse(input) {
-        .Ok(doc) => doc,
-        .Err(error) => return failure(parse_failure(error)),
+    out.push_byte(123)
+    if !single {
+        out.push_str("\"statements\":")
+        out.push_u64(parsed.statements.len())
+        out.push_byte(44)
     }
-    if parsed.statements.len() != 1u64 {
-        return failure(quotient_engine.json.request_error(
-            "MULTIPLE_STATEMENTS", "The format operation takes exactly one statement"))
-    }
-    let text = match render_statements(parsed, .Text) {
-        .Ok(rendered) => rendered,
-        .Err(error) => return failure(error),
-    }
-    let latex = match render_statements(parsed, .Latex) {
-        .Ok(rendered) => rendered,
-        .Err(error) => return failure(error),
-    }
-    let out = std.bytes.Bytes.new()
-    out.push_str("{\"text\":")
+    out.push_str("\"text\":")
     quotient_engine.json.write_string(mut out, text)
     out.push_str(",\"latex\":")
     quotient_engine.json.write_string(mut out, latex)
@@ -164,10 +172,11 @@ priv fn classify_operation(input: str) -> str {
     let shape = match quotient_engine.api.classify(input) {
         .Ok(value) => move value,
         .Err(.Parse(error)) => return failure(parse_failure(error)),
-        .Err(.Unsupported) => return failure(quotient_engine.json.request_error(
-            "CLASSIFY_ERROR", "Graph rows require scalar coordinates and relations")),
-        .Err(.Expression(_)) => return failure(quotient_engine.json.request_error(
-            "CLASSIFY_ERROR", "Expression could not be classified within limits")),
+        .Err(err) => return fail_req("CLASSIFY_ERROR", if err is .Unsupported {
+            "Graph rows require scalar coordinates and relations"
+        } else {
+            "Expression could not be classified within limits"
+        }),
     }
     let out = std.bytes.Bytes.new()
     out.push_str("{\"kind\":")
@@ -209,20 +218,21 @@ priv fn parse_error_kind_name(kind: quotient_engine.parser.ParseErrorKind) -> st
 }
 
 priv fn step_input_failure(error: quotient_engine.api.StepInputError) -> quotient_engine.json.RequestError {
-    match error {
-        .Parse(parsed) => parse_failure(parsed),
-        .Statement => quotient_engine.json.request_error("INVALID_STEPS", "Use one unrestricted expression per step endpoint"),
-        .ActionLimit => quotient_engine.json.request_error("STEP_LIMIT", "Step input exceeds the 256 action limit"),
+    let (code, msg) = match error {
+        .Parse(parsed) => return parse_failure(parsed),
+        .Statement => ("INVALID_STEPS", "Use one unrestricted expression per step endpoint"),
+        .ActionLimit => ("STEP_LIMIT", "Step input exceeds the 256 action limit"),
         .Log(reason) => match reason {
-            .SnapshotLimit => quotient_engine.json.request_error("STEP_LIMIT", "A display form exceeds the 2048 byte limit"),
-            .GroupDepth => quotient_engine.json.request_error("STEP_LIMIT", "Step groups are nested too deeply"),
-            .StepLimit => quotient_engine.json.request_error("STEP_LIMIT", "The explanation has too many steps"),
-            .DisplayLimit => quotient_engine.json.request_error("STEP_LIMIT", "The explanation has too much display text"),
-            .Format => quotient_engine.json.request_error("FORMAT_ERROR", "A step endpoint could not be rendered"),
-            .NoOpenGroup => quotient_engine.json.request_error("INVALID_STEPS", "No step group is open"),
-            .UnclosedGroup => quotient_engine.json.request_error("INVALID_STEPS", "A step group was left open"),
+            .SnapshotLimit => ("STEP_LIMIT", "A display form exceeds the 2048 byte limit"),
+            .GroupDepth => ("STEP_LIMIT", "Step groups are nested too deeply"),
+            .StepLimit => ("STEP_LIMIT", "The explanation has too many steps"),
+            .DisplayLimit => ("STEP_LIMIT", "The explanation has too much display text"),
+            .Format => ("FORMAT_ERROR", "A step endpoint could not be rendered"),
+            .NoOpenGroup => ("INVALID_STEPS", "No step group is open"),
+            .UnclosedGroup => ("INVALID_STEPS", "A step group was left open"),
         },
     }
+    req_err(code, msg)
 }
 
 priv fn record_steps_operation(input: str) -> str {
@@ -238,4 +248,492 @@ priv fn record_steps_operation(input: str) -> str {
         result.push_byte(125)
         success_with_steps(std.bytes.Bytes.into_str(move result) ?? "{}", recorded.json)
     } catch { error => failure(step_input_failure(error)) }
+}
+
+priv fn inequality_failure(error: quotient_engine.inequality.InequalityError) -> str {
+    let (code, msg) = match error {
+        .Parse(parsed) => return failure(parse_failure(parsed)),
+        .NotInequality => ("INEQUALITY_ERROR", "plot_inequality takes one inequality row such as y < f(x) or F(x, y) <= G(x, y)"),
+        .InvalidOptions => ("INVALID_OPTIONS", "Viewport, grid size, or sampling intervals are out of range"),
+        .Evaluation(reason) => ("EVALUATION_ERROR", eval_error_message("inequality", reason)),
+    }
+    fail_req(code, msg)
+}
+
+priv fn eval_error_message(subject: str, reason: quotient_engine.numeric.EvalError) -> str {
+    match reason {
+        .UnknownVariable => "The ${subject} uses a variable with no slider value",
+        .UnknownFunction => "The ${subject} calls an unknown function",
+        .WrongArity => "A function call has the wrong number of arguments",
+        .UnsupportedExpression => "The ${subject} uses an expression that cannot be evaluated",
+        .InvalidExpression(_) => "The ${subject} expression is not valid",
+        .BindingLimit => "Too many slider bindings",
+    }
+}
+
+priv fn plot_inequality_operation(input: str) -> str {
+    try {
+        let request = quotient_engine.inequality.parse_request(input)?
+        let plotted = quotient_engine.api.plot_inequality(request.source, request.options)?
+        let query: Option<quotient_engine.inequality.Membership> = if request.query is .Some(point) {
+            .Some(quotient_engine.inequality.contains(plotted, point.x, point.y)?)
+        } else { .None }
+        success(quotient_engine.inequality.region_json(plotted, query))
+    } catch {
+        quotient_engine.inequality.RequestError.InvalidJson => failure(quotient_engine.json.syntax_error("plot_inequality input is not valid JSON")),
+        quotient_engine.inequality.RequestError.InvalidRequest(message) => fail_req("INVALID_REQUEST", message),
+        error => inequality_failure(error),
+    }
+}
+
+priv fn implicit_failure(error: quotient_engine.implicit.ImplicitError) -> quotient_engine.json.RequestError {
+    let (code, msg) = match error {
+        .Parse(parsed) => return parse_failure(parsed),
+        .Shape => ("PLOT_EXPRESSION_SHAPE", "Plot one equation or one scalar expression without restrictions"),
+        .InvalidBinding => ("PLOT_BINDING_ERROR", "Plot slider name or value is invalid"),
+        .InvalidViewport => ("PLOT_VIEWPORT_ERROR", "Plot viewport must have two increasing finite axes"),
+        .InvalidOptions => ("PLOT_OPTIONS_ERROR", "Grid resolution must be between 2 and 256 cells per axis"),
+        .Expression(_) => ("PLOT_EXPRESSION_SHAPE", "Plot expression could not be read within limits"),
+        .Evaluation(_) => ("PLOT_EVALUATION_ERROR", "Plot expression cannot be evaluated; bind every slider it uses"),
+    }
+    req_err(code, msg)
+}
+
+/// plot_implicit takes either the equation text as a string input, plotted
+/// over the default viewport, or an object with the expression, viewport,
+/// grid resolution, angle mode and slider bindings.
+priv fn implicit_operation(input: str, object_input: Option<str>) -> str {
+    let expression = input.clone()
+    let bindings = Map.new<str, f64>()
+    let options = quotient_engine.implicit.Options.new(-10.0, 10.0, -10.0, 10.0)
+    if object_input is .Some(text) {
+        let request = match quotient_engine.json.parse_request(text) {
+            .Ok(value) => value,
+            .Err(error) => return failure(error),
+        }
+        expression = request.expression.clone()
+        bindings = request.bindings.clone()
+        options = request.options
+    }
+    let plot = match (try quotient_engine.api.plot_implicit(expression, bindings, options)) {
+        .Ok(plot) => plot.clone(),
+        .Err(error) => return failure(implicit_failure(error)),
+    }
+    let rendered = quotient_engine.implicit_wire.render(plot)
+    if rendered.len() > quotient_engine.api.MAX_RESPONSE_BYTES - 128u64 {
+        return fail_req("OUTPUT_LIMIT", "Plot exceeds the response byte limit")
+    }
+    success(rendered)
+}
+
+priv fn extrema_failure(error: quotient_engine.extrema.ExtremaError) -> str {
+    let (code, msg) = match error {
+        .Parse(parsed) => return failure(parse_failure(parsed)),
+        .Shape => ("EXTREMA_SHAPE", "find_extrema takes one explicit curve such as x^2 or y = f(x)"),
+        .InvalidOptions => ("INVALID_OPTIONS", "Viewport must have increasing finite axes and 16 to 4096 samples"),
+        .Evaluation(reason) => ("EVALUATION_ERROR", eval_error_message("curve", reason)),
+    }
+    fail_req(code, msg)
+}
+
+
+
+priv fn find_extrema_operation(input: str) -> str {
+    try {
+        let request = quotient_engine.extrema.parse_request(input)?
+        let points = quotient_engine.api.find_extrema(request.source, request.options)?
+        success(quotient_engine.extrema.extrema_json(points))
+    } catch {
+        quotient_engine.extrema.RequestError.InvalidJson => failure(quotient_engine.json.syntax_error("find_extrema input is not valid JSON")),
+        quotient_engine.extrema.RequestError.InvalidRequest(message) => fail_req("INVALID_REQUEST", message),
+        error => extrema_failure(error),
+    }
+}
+
+priv fn write_plot_number(mut out: str, value: f64) {
+    std.text.push_f64_shortest_compact(mut out, value)
+}
+
+priv fn parametric_operation(input: str, object_input: Option<str>) -> str {
+    let expression = input.clone()
+    let bindings = Map.new<str, f64>()
+    let options = quotient_engine.parametric.Options.default()
+    if object_input is .Some(text) {
+        let input = match quotient_engine.json.parse_parametric_input(text) {
+            .Ok(value) => value,
+            .Err(error) => return failure(error),
+        }
+        expression = input.expression.clone()
+        bindings = input.bindings.clone()
+        options = input.options
+    }
+    let plot = match (try quotient_engine.api.plot_parametric(expression, bindings, options)) {
+        .Ok(plot) => plot,
+        .Err(err) => {
+            let (code, msg) = match err {
+                .Parse(error) => return failure(parse_failure(error)),
+                .Shape => ("PLOT_EXPRESSION_SHAPE", "Plot one parametric curve as an ordered pair (x(t), y(t))"),
+                .InvalidBinding | .Sample(.InvalidBinding) => ("PLOT_BINDING_ERROR", "Plot slider name or value is invalid"),
+                .Sample(.InvalidRange) => ("PLOT_RANGE_ERROR", "Parameter range must have finite, strictly increasing bounds"),
+                .Sample(.InvalidOptions) => ("PLOT_RANGE_ERROR", "Parametric sampling options are invalid"),
+                .Sample(.Evaluation(_)) => ("PLOT_EVALUATION_ERROR", "Parametric curve cannot be evaluated"),
+            }
+            return fail_req(code, msg)
+        },
+    }
+    let out = ""
+    if !write_segments_prefix(plot.segments, plot.point_count, mut out) {
+        return fail_req("OUTPUT_LIMIT", "Plot exceeds the response byte limit")
+    }
+    std.text.push(mut out, ",\"tMin\":")
+    write_plot_number(mut out, plot.t_min)
+    std.text.push(mut out, ",\"tMax\":")
+    write_plot_number(mut out, plot.t_max)
+    std.text.push_byte(mut out, 125)
+    success(out)
+}
+
+priv fn write_segments_prefix(segments: Vec<Vec<quotient_engine.sampler.Point>>, point_count: u64, mut out: str) -> bool {
+    std.text.push(mut out, "{\"segments\":[")
+    let segment_index = 0u64
+    for line in segments {
+        if segment_index > 0u64 { std.text.push_byte(mut out, 44) }
+        segment_index += 1u64
+        std.text.push_byte(mut out, 91)
+        let point_index = 0u64
+        for p in line {
+            if point_index > 0u64 { std.text.push_byte(mut out, 44) }
+            point_index += 1u64
+            std.text.push_byte(mut out, 91)
+            write_plot_number(mut out, p.x)
+            std.text.push_byte(mut out, 44)
+            write_plot_number(mut out, p.y)
+            std.text.push_byte(mut out, 93)
+            if out.len() > quotient_engine.api.MAX_RESPONSE_BYTES - 128u64 {
+                return false
+            }
+        }
+        std.text.push_byte(mut out, 93)
+    }
+    std.text.push(mut out, "],\"pointCount\":")
+    std.text.push_u64(mut out, point_count)
+    true
+}
+
+priv fn explicit_operation(input: str, object_input: Option<str>) -> str {
+    let expressions: Vec<str> = []
+    let bindings = Map.new<str, f64>()
+    let options = quotient_engine.sampler.Options.new(-10.0, 10.0)
+    if object_input is .Some(text) {
+        let parsed = match quotient_engine.json.parse_explicit_input(text) {
+            .Ok(value) => value,
+            .Err(error) => return failure(error),
+        }
+        expressions = parsed.expressions.clone()
+        bindings = parsed.bindings.clone()
+        options = parsed.options
+    } else {
+        expressions.push(input.clone())
+    }
+    let plot = match (try quotient_engine.api.plot_explicit(std.Vec.view_of<str>(expressions), bindings, options)) {
+        .Ok(plot) => plot,
+        .Err(err) => {
+            let (code, msg) = match err {
+                .Parse(error) => return failure(parse_failure(error)),
+                .Shape => ("PLOT_EXPRESSION_SHAPE", "Plot explicit curves as f(x) or y = f(x)"),
+                .EmptyCurves => ("INVALID_REQUEST", "Explicit plot requires at least one expression"),
+                .TooManyCurves => ("INVALID_REQUEST", "Too many explicit expressions"),
+                .InvalidBinding => ("PLOT_BINDING_ERROR", "Plot slider name or value is invalid"),
+                .Sample(.InvalidViewport) => ("PLOT_VIEWPORT_ERROR", "Plot viewport must have two increasing finite axes"),
+                _ => ("PLOT_EVALUATION_ERROR", "Explicit curve cannot be evaluated"),
+            }
+            return fail_req(code, msg)
+        },
+    }
+    let out = ""
+    if !write_segments_prefix(plot.segments, plot.point_count, mut out) {
+        return fail_req("OUTPUT_LIMIT", "Plot exceeds the response byte limit")
+    }
+    std.text.push_byte(mut out, 125)
+    success(out)
+}
+
+priv fn polar_failure(error: quotient_engine.polar.PolarError) -> str {
+    let (code, msg) = match error {
+        .Parse(parsed) => return failure(parse_failure(parsed)),
+        .NotPolar => ("POLAR_ERROR", "plot_polar takes a radius expression or r = f(theta)"),
+        .InvalidRange => ("INVALID_RANGE", "theta range must be finite with thetaMin below thetaMax"),
+        .InvalidOptions => ("INVALID_OPTIONS", "Viewport, budgets, or tolerances are out of range"),
+        .Evaluation(_) => ("EVALUATION_ERROR", "The radius could not be evaluated"),
+    }
+    fail_req(code, msg)
+}
+
+priv fn plot_polar_operation(input: str) -> str {
+    try {
+        let request = quotient_engine.polar.parse_request(input)?
+        let curve = quotient_engine.api.plot_polar(request.source, request.options)?
+        success(quotient_engine.polar.curve_json(curve))
+    } catch {
+        quotient_engine.polar.RequestError.InvalidJson => failure(quotient_engine.json.syntax_error("plot_polar input is not valid JSON")),
+        quotient_engine.polar.RequestError.InvalidRequest(message) => fail_req("INVALID_REQUEST", message),
+        error => polar_failure(error),
+    }
+}
+
+priv fn poi_failure(error: quotient_engine.poi.PoiError) -> quotient_engine.json.RequestError {
+    let (code, msg) = match error {
+        .Parse(parse_error) => return parse_failure(parse_error),
+        .Shape => ("POI_EXPRESSION_SHAPE", "Poi curves must be explicit, as f(x), y = f(x), or x = c"),
+        .InvalidViewport => ("POI_RANGE_ERROR", "Viewport bounds must be finite and strictly increasing"),
+        .InvalidBinding => ("POI_BINDING_ERROR", "Poi slider name or value is invalid"),
+        .DuplicateId => ("INVALID_REQUEST", "Poi curve ids must be nonempty and unique"),
+        .TooManyCurves => ("INVALID_REQUEST", "Poi expressions exceed the 32 curve limit"),
+        .Evaluation(_) => ("POI_EVALUATION_ERROR", "Poi curve cannot be evaluated; bind every slider it uses"),
+    }
+    req_err(code, msg)
+}
+
+/// poi takes an object input listing the active explicit curves, the
+/// viewport, the angle mode, and slider bindings, and returns roots,
+/// y-intercepts, local extrema, and pairwise intersections.
+priv fn poi_operation(object_input: Option<str>) -> str {
+    let .Some(text) = object_input else {
+        return fail_req("INVALID_REQUEST", "Poi input must be an object")
+    }
+    let request = match quotient_engine.json.parse_poi_input(text) {
+        .Ok(value) => value,
+        .Err(error) => return failure(error),
+    }
+    let points = match (try quotient_engine.api.poi(request.curves, request.bindings, request.options)) {
+        .Ok(found) => found,
+        .Err(error) => return failure(poi_failure(error)),
+    }
+    let out = ""
+    std.text.push(mut out, "{\"points\":[")
+    let index = 0u64
+    for p in points {
+        if index > 0u64 { std.text.push_byte(mut out, 44) }
+        index += 1u64
+        std.text.push(mut out, "{\"kind\":")
+        std.text.push(mut out, quotient_engine.json.quoted(quotient_engine.poi.kind_name(p.kind)))
+        std.text.push(mut out, ",\"x\":")
+        write_plot_number(mut out, p.x)
+        std.text.push(mut out, ",\"y\":")
+        write_plot_number(mut out, p.y)
+        std.text.push(mut out, ",\"exprIds\":[")
+        let id_index = 0u64
+        for id in p.expr_ids {
+            if id_index > 0u64 { std.text.push_byte(mut out, 44) }
+            id_index += 1u64
+            std.text.push(mut out, quotient_engine.json.quoted(id))
+        }
+        std.text.push(mut out, "]}")
+        if out.len() > quotient_engine.api.MAX_RESPONSE_BYTES - 128u64 {
+            return fail_req("OUTPUT_LIMIT", "Points of interest exceed the response byte limit")
+        }
+    }
+    std.text.push(mut out, "]}")
+    success(out)
+}
+
+priv fn roots_failure(error: quotient_engine.roots.RootError) -> quotient_engine.json.RequestError {
+    let (code, msg) = match error {
+        .Parse(parsed) => return parse_failure(parsed),
+        .Shape => ("ROOT_EXPRESSION_SHAPE", "Find roots of one explicit expression or equation without restrictions"),
+        .InvalidBinding => ("ROOT_BINDING_ERROR", "Root slider name or value is invalid"),
+        .InvalidViewport => ("ROOT_VIEWPORT_ERROR", "Root viewport must have an increasing finite x range"),
+        .InvalidOptions => ("ROOT_OPTIONS_ERROR", "Root samples must be between 8 and 4096"),
+        .Expression(_) => ("ROOT_EXPRESSION_SHAPE", "Root expression could not be read within limits"),
+        .Evaluation(_) => ("ROOT_EVALUATION_ERROR", "Root expression cannot be evaluated; bind every slider it uses"),
+    }
+    req_err(code, msg)
+}
+
+/// find_roots takes the curve text as a string input over [-10, 10], or an
+/// object with the expression, x range, sample count, angle mode and
+/// slider bindings, using the plot_implicit object keys.
+priv fn roots_operation(input: str, object_input: Option<str>) -> str {
+    let expression = input.clone()
+    let bindings = Map.new<str, f64>()
+    let options = quotient_engine.roots.Options.new(-10.0, 10.0)
+    if object_input is .Some(text) {
+        let request = match quotient_engine.json.parse_request(text) {
+            .Ok(value) => value,
+            .Err(error) => return failure(error),
+        }
+        expression = request.expression.clone()
+        bindings = request.bindings.clone()
+        options.x_min = request.options.x_min
+        options.x_max = request.options.x_max
+        options.mode = request.options.mode
+        if request.options.columns != 128u64 { options.samples = request.options.columns }
+    }
+    let found = match (try quotient_engine.api.find_roots(expression, bindings, options)) {
+        .Ok(found) => found.clone(),
+        .Err(error) => return failure(roots_failure(error)),
+    }
+    success(quotient_engine.roots_wire.render(found))
+}
+
+priv fn linear_failure(error: quotient_engine.linear_solver.LinearError) -> quotient_engine.json.RequestError {
+    let (code, msg) = match error {
+        .Parse(parse_error) => return parse_failure(parse_error),
+        .Statement => ("INVALID_EQUATION", "Use one equation per request"),
+        .NotEquation => ("INVALID_EQUATION", "Use one equation with a single equals sign"),
+        .AmbiguousVariable => ("AMBIGUOUS_VARIABLE", "Name the unknown, because the equation has more than one symbol and none is x"),
+        .InvalidVariable => ("INVALID_REQUEST", "The unknown must be a letter name"),
+        .NotLinear => ("NOT_LINEAR", "The equation is not linear in the unknown"),
+        .Undefined => ("UNDEFINED", "The equation divides by zero"),
+        .Limit => ("LIMIT", "The equation exceeds the solver limits"),
+        .Internal => ("LIMIT", "The equation could not be solved within limits"),
+    }
+    req_err(code, msg)
+}
+
+/// solve_linear takes one equation as text and returns the outcome, the
+/// solution, any conditions, and a substitution check, with the steps.
+priv fn linear_operation(input: str) -> str {
+    let solved = match (try quotient_engine.api.solve_linear(input)) {
+        .Ok(value) => value,
+        .Err(error) => return failure(linear_failure(error)),
+    }
+    let steps = try { solved.steps.to_json()? } catch { _ => return fail_req("LIMIT", "The steps exceed the display limits") }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"variable\":")
+    quotient_engine.json.write_string(mut out, solved.variable)
+    out.push_str(",\"outcome\":")
+    quotient_engine.json.write_string(mut out, quotient_engine.linear_solver.outcome_key(solved.outcome))
+    out.push_str(",\"solution\":")
+    quotient_engine.json.write_string(mut out, solved.solution_text)
+    out.push_str(",\"conditions\":[")
+    let index = 0u64
+    for condition in solved.conditions {
+        if index > 0u64 { out.push_byte(44) }
+        index += 1u64
+        quotient_engine.json.write_string(mut out, condition)
+    }
+    out.push_str("],\"verification\":{\"left\":")
+    quotient_engine.json.write_string(mut out, solved.verification.left_text)
+    out.push_str(",\"right\":")
+    quotient_engine.json.write_string(mut out, solved.verification.right_text)
+    out.push_str(",\"equal\":")
+    out.push_str(if solved.verification.equal { "true" } else { "false" })
+    out.push_str("}}")
+    success_with_steps(std.bytes.Bytes.into_str(move out) ?? "{}", steps)
+}
+
+priv fn quadratic_failure(error: quotient_engine.quadratic_solver.QuadraticError) -> str {
+    let (code, msg) = match error {
+        .Parse(parsed) => return failure(parse_failure(parsed)),
+        .Statement => ("INVALID_REQUEST", "solve_quadratic takes exactly one equation"),
+        .NotEquation => ("NOT_EQUATION", "solve_quadratic takes an equation with = or a bare polynomial read as equal to zero"),
+        .AmbiguousVariable => ("AMBIGUOUS_VARIABLE", "solve_quadratic takes an equation in exactly one variable"),
+        .NotQuadratic => ("NOT_QUADRATIC", "The equation is not a polynomial equation of degree two or less"),
+        .Limit => ("LIMIT", "The equation exceeds the solver size limits"),
+        .Internal => ("INTERNAL", "The equation could not be solved"),
+    }
+    fail_req(code, msg)
+}
+
+priv fn solve_quadratic_operation(input: str) -> str {
+    if std.text.trim_bytes(input, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8).is_empty() {
+        return fail_req("INVALID_REQUEST", "solve_quadratic needs an equation")
+    }
+    match (try quotient_engine.api.solve_quadratic(input)) {
+        .Ok(result) => success(quotient_engine.quadratic_solver.solution_json(result)),
+        .Err(error) => quadratic_failure(error),
+    }
+}
+
+priv fn router_failure(error: quotient_engine.solve_router.RouterError) -> str {
+    let (code, msg) = match error {
+        .Parse(parsed) => return failure(parse_failure(parsed)),
+        .EmptyInput => ("INVALID_REQUEST", "Input must not be empty"),
+        .InvalidRequest(m) => ("INVALID_REQUEST", m.clone()),
+        .Unsupported(m) => ("UNSUPPORTED", m.clone()),
+        .Limit(m) => ("LIMIT", m.clone()),
+        .Internal(m) => ("INTERNAL", m.clone()),
+    }
+    fail_req(code, msg)
+}
+
+priv fn solve_router_operation(op: quotient_engine.solve_router.SolveOp, input: str) -> str {
+    let routed = match (try quotient_engine.solve_router.route_wasm(op, input)) {
+        .Ok(val) => val,
+        .Err(err) => return router_failure(err),
+    }
+    success_with_steps(quotient_engine.solve_router.result_json(routed), try { routed.steps.to_json()? } catch { _ => "[]" })
+}
+
+priv fn calculus_failure(error: quotient_engine.calculus_router.CalculusError) -> str {
+    let (code, msg) = match error {
+        .Parse(parsed) => return failure(parse_failure(parsed)),
+        .EmptyInput => ("INVALID_REQUEST", "Input must not be empty"),
+        .InvalidRequest(m) => ("INVALID_REQUEST", m.clone()),
+        .Unsupported(m) => ("UNSUPPORTED", m.clone()),
+        .Limit(m) => ("LIMIT", m.clone()),
+        .Internal(m) => ("INTERNAL", m.clone()),
+    }
+    fail_req(code, msg)
+}
+
+priv fn calculus_router_operation(op: quotient_engine.calculus_router.CalculusOp, input: str) -> str {
+    let routed = match (try quotient_engine.calculus_router.route_wasm(op, input)) {
+        .Ok(val) => val,
+        .Err(err) => return calculus_failure(err),
+    }
+    success_with_steps(quotient_engine.calculus_router.result_json(routed), try { routed.steps.to_json()? } catch { _ => "[]" })
+}
+
+
+pub const MAX_BATCH_EXPR_BYTES: u64 = 4096u64
+pub const MAX_BATCH_POINTS: u64 = 1_000_000u64
+
+pub const BATCH_OK: i32 = 0
+pub const BATCH_ERR_INVALID_ARGS: i32 = -1
+pub const BATCH_ERR_PARSE: i32 = -2
+pub const BATCH_ERR_SHAPE: i32 = -3
+pub const BATCH_ERR_EVAL: i32 = -4
+
+/// Evaluate an explicit UTF-8 expression across xs into little-endian f64 bytes.
+/// Returns a structured negative error code on invalid input instead of trapping.
+pub fn eval_batch_to_bytes(expr: [u8], xs: [f64]) -> Result<std.bytes.Bytes, i32> {
+    if expr.len() == 0u64 || expr.len() > MAX_BATCH_EXPR_BYTES || xs.len() > MAX_BATCH_POINTS {
+        return .Err(BATCH_ERR_INVALID_ARGS)
+    }
+    if !std.bytes.is_valid_utf8(expr) {
+        return .Err(BATCH_ERR_INVALID_ARGS)
+    }
+    let source = std.text.from_utf8_slice(expr) ?? ""
+    let parsed = match (try quotient_engine.api.parse_explicit_curve(source)) {
+        .Ok(ast_expr) => ast_expr,
+        .Err(.Parse(_)) => return .Err(BATCH_ERR_PARSE),
+        .Err(.Shape) => return .Err(BATCH_ERR_SHAPE),
+        .Err(_) => return .Err(BATCH_ERR_EVAL),
+    }
+    let program = match (try quotient_engine.numeric.compile_x(parsed, Map.new<str, f64>(), .Rad)) {
+        .Ok(prog) => prog,
+        .Err(_) => return .Err(BATCH_ERR_EVAL),
+    }
+    .Ok(quotient_engine.numeric.eval_compiled_le_bytes(program, xs))
+}
+
+extern service BatchMem {
+    fn copy(dst: u32, src: [u8]) -> u32 = "memcpy";
+}
+
+/// Evaluate one explicit expression across `xs` and write `count` f64 y-values
+/// directly into WASM linear memory at `out_ptr`.
+/// WASM ABI: quotient_eval_batch(expr_ptr, expr_len, xs_ptr, count, out_ptr) -> i32.
+/// Returns 0 on success or a negative error code (-1 invalid args, -2 parse, -3 shape, -4 eval).
+@export("quotient_eval_batch")
+pub fn quotient_eval_batch(expr: [u8], xs: [f64], out_ptr: u32) -> i32 needs { BatchMem } {
+    let count = xs.len()
+    if count > MAX_BATCH_POINTS || (count > 0u64 && (out_ptr == 0u32 || out_ptr.to_u64() + count * 8u64 > 0xFFFF_FFFFu64)) {
+        return BATCH_ERR_INVALID_ARGS
+    }
+    let bytes = match eval_batch_to_bytes(expr, xs) { .Ok(b) => b, .Err(code) => return code }
+    if count > 0u64 { let _ = BatchMem.copy(out_ptr, bytes.view_of()) }
+    BATCH_OK
 }

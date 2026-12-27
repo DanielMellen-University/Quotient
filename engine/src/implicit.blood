@@ -1,0 +1,829 @@
+namespace quotient_engine.implicit
+
+@derive(Copy)
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub struct Plot {
+    pub segments: Vec<Vec<Point>>,
+    pub point_count: u64,
+    pub columns: u64,
+    pub rows: u64,
+    pub evaluation_count: u64,
+    pub skipped_cells: u64,
+}
+
+pub enum ImplicitError {
+    InvalidViewport,
+    InvalidOptions,
+    InvalidBinding,
+    Shape,
+    Parse(quotient_engine.parser.ParseError),
+    Expression(quotient_engine.ast.ExprError),
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+/// Grid cells per axis. 64 suits interactive panning, 128 a settled view.
+pub const MIN_RESOLUTION: u64 = 2u64
+pub const MAX_RESOLUTION: u64 = 256u64
+pub const PAN_RESOLUTION: u64 = 64u64
+pub const REST_RESOLUTION: u64 = 128u64
+pub const MAX_BINDINGS: u64 = 64u64
+
+@derive(Copy)
+pub struct Options {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    pub columns: u64,
+    pub rows: u64,
+    pub mode: quotient_engine.numeric.AngleMode,
+}
+
+pub fn Options.new(x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> Options {
+    Options {
+        x_min: x_min, x_max: x_max, y_min: y_min, y_max: y_max,
+        columns: REST_RESOLUTION, rows: REST_RESOLUTION, mode: .Rad,
+    }
+}
+
+priv fn valid_axis(lo: f64, hi: f64) -> bool {
+    let span = hi - lo
+    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
+}
+
+priv fn valid_resolution(cells: u64) -> bool {
+    cells >= MIN_RESOLUTION && cells <= MAX_RESOLUTION
+}
+
+pub fn check_options(options: Options) fails { ImplicitError } {
+    if !valid_axis(options.x_min, options.x_max) || !valid_axis(options.y_min, options.y_max) {
+        fail .InvalidViewport
+    }
+    if !valid_resolution(options.columns) || !valid_resolution(options.rows) {
+        fail .InvalidOptions
+    }
+}
+
+/// Slider names may not shadow the coordinates or the built-in constants,
+/// and every slider value must be finite.
+pub fn check_bindings(bindings: Map<str, f64>) fails { ImplicitError } {
+    if bindings.len() > MAX_BINDINGS || bindings.capacity() > quotient_engine.numeric.MAX_BINDING_CAPACITY {
+        fail .InvalidBinding
+    }
+    for (name, value) in bindings.entries() {
+        if name.len() == 0u64 || name.len() > 128u64 || name == "x" || name == "y" ||
+            name == "pi" || name == "e" || name == "tau" || !value.is_finite() {
+            fail .InvalidBinding
+        }
+    }
+}
+
+/// The scalar field whose zero set is the curve.
+pub enum Field {
+    Difference(quotient_engine.ast.Expr, quotient_engine.ast.Expr),
+    Direct(quotient_engine.ast.Expr),
+}
+
+priv fn scalar_shape(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Num(_) | .Float(_) | .Var(_) | .Const(_) => true,
+        .Add(values) | .Mul(values) | .Call(_, values) => {
+            for value in values {
+                if !scalar_shape(value) { return false }
+            }
+            true
+        },
+        .Div(left, right) | .Pow(left, right) => scalar_shape(std.Box.view(left)) && scalar_shape(std.Box.view(right)),
+        .Neg(child) => scalar_shape(std.Box.view(child)),
+        _ => false,
+    }
+}
+
+/// Rewrite a graph row into H(x, y). An equation `LHS = RHS` becomes
+/// `LHS - RHS`; a bare expression is taken as H directly.
+pub fn field_of(move expr: quotient_engine.ast.Expr) -> Field fails { ImplicitError } {
+    if expr is .Rel(op, left, right) {
+        if op != .Eq { fail .Shape }
+        if !scalar_shape(std.Box.view(left)) || !scalar_shape(std.Box.view(right)) { fail .Shape }
+        let lhs = try { quotient_engine.ast.boxed_child(left)? } catch { error => fail .Expression(error) }
+        let rhs = try { quotient_engine.ast.boxed_child(right)? } catch { error => fail .Expression(error) }
+        return .Difference(move lhs, move rhs)
+    }
+    if !scalar_shape(expr) { fail .Shape }
+    .Direct(expr)
+}
+
+/// Parse one implicit row: `LHS = RHS`, or an expression read as `H = 0`.
+pub fn parse_field(source: str) -> Field fails { ImplicitError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    match graph {
+        .Pair(_) => fail .Shape,
+        .Single(row) => {
+            if !row.restrictions.is_empty() { fail .Shape }
+            field_of(row.expression)?
+        },
+    }
+}
+
+priv fn m_abs(x: f64) -> f64 { if x < 0.0 { 0.0 - x } else { x } }
+
+priv fn m_floor(x: f64) -> f64 {
+    if !x.is_finite() { return x }
+    let t = x.to_i64().to_f64()
+    if t > x { t - 1.0 } else { t }
+}
+
+priv fn m_exp(x: f64) -> f64 {
+    if x.is_nan() { return x }
+    if x > 709.0 { return std.f64.INFINITY }
+    if x < -745.0 { return 0.0 }
+    let n = m_floor(x * 1.4426950408889634 + 0.5)
+    let r = x - n * 0.6931471805599453
+    let p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r * (0.041666666666666664 + r * (0.008333333333333333 + r * (0.001388888888888889 + r * (0.0001984126984126984 + r * 0.0000248015873015873)))))))
+    let k = n.to_i64() + 1023
+    let scale = std.f64.from_bits(k.to_u64() << 52u64)
+    p * scale
+}
+
+priv fn m_ln(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 { return std.f64.NAN }
+    if x == 0.0 { return std.f64.NEG_INFINITY }
+    if !x.is_finite() { return x }
+    let bits = x.to_bits()
+    let exp = ((bits >> 52u64) & 2047u64).to_i64() - 1023
+    let mant = std.f64.from_bits((bits & 0x000fffffffffffff) | 0x3ff0000000000000)
+    let mut_f = mant
+    if mant > 1.4142135623730951 {
+        exp += 1
+        mut_f = mant * 0.5
+    }
+    let z = (mut_f - 1.0) / (mut_f + 1.0)
+    let z2 = z * z
+    let series = z * (2.0 + z2 * (0.6666666666666666 + z2 * (0.4 + z2 * (0.2857142857142857 + z2 * (0.2222222222222222 + z2 * 0.18181818181818182)))))
+    series + exp.to_f64() * 0.6931471805599453
+}
+
+priv fn m_pow(base: f64, exponent: f64) -> f64 {
+    if exponent == 0.0 { return 1.0 }
+    if base == 0.0 { return if exponent > 0.0 { 0.0 } else { std.f64.INFINITY } }
+    if base > 0.0 { return m_exp(exponent * m_ln(base)) }
+    let n = exponent.to_i64().to_f64()
+    if n != exponent { return std.f64.NAN }
+    let value = m_exp(exponent * m_ln(0.0 - base))
+    if (n.to_i64() % 2) != 0 { 0.0 - value } else { value }
+}
+
+priv fn m_sin(x: f64) -> f64 {
+    if !x.is_finite() { return std.f64.NAN }
+    let n = m_floor(x / 6.283185307179586 + 0.5)
+    let r = x - n * 6.283185307179586
+    let r2 = r * r
+    r * (1.0 + r2 * (-0.16666666666666666 + r2 * (0.008333333333333333 + r2 * (-0.0001984126984126984 + r2 * (0.0000027557319223985893 + r2 * (0.0 - 0.000000025052108385441718))))))
+}
+
+priv fn m_cos(x: f64) -> f64 { m_sin(x + 1.5707963267948966) }
+
+priv fn m_tan(x: f64) -> f64 { m_sin(x) / m_cos(x) }
+
+priv fn m_atan(x: f64) -> f64 {
+    if x.is_nan() { return x }
+    let sign = if x < 0.0 { 0.0 - 1.0 } else { 1.0 }
+    let a = m_abs(x)
+    if !a.is_finite() { return sign * 1.5707963267948966 }
+    let invert = a > 1.0
+    let t = if invert { 1.0 / a } else { a }
+    let t2 = t * t
+    let p = t * (1.0 + t2 * ((0.0 - 0.3333333333333333) + t2 * (0.2 + t2 * ((0.0 - 0.14285714285714285) + t2 * (0.1111111111111111 + t2 * ((0.0 - 0.09090909090909091) + t2 * 0.07692307692307693))))))
+    let r = if invert { 1.5707963267948966 - p } else { p }
+    sign * r
+}
+
+priv fn m_asin(x: f64) -> f64 {
+    if m_abs(x) > 1.0 { return std.f64.NAN }
+    if m_abs(x) == 1.0 { return x * 1.5707963267948966 }
+    m_atan(x / (1.0 - x * x).sqrt())
+}
+
+priv fn m_acos(x: f64) -> f64 {
+    if m_abs(x) > 1.0 { return std.f64.NAN }
+    1.5707963267948966 - m_asin(x)
+}
+
+priv fn m_tanh(x: f64) -> f64 {
+    let e = m_exp(2.0 * x)
+    (e - 1.0) / (e + 1.0)
+}
+
+
+priv fn rad_input(value: f64, mode: quotient_engine.numeric.AngleMode) -> f64 {
+    match mode {
+        .Rad => value,
+        .Deg => value * (std.f64.PI / 180.0),
+    }
+}
+
+priv fn angle_output(radians: f64, mode: quotient_engine.numeric.AngleMode) -> f64 {
+    match mode {
+        .Rad => radians,
+        .Deg => radians * (180.0 / std.f64.PI),
+    }
+}
+
+priv fn apply_call(name: str, x: f64, mode: quotient_engine.numeric.AngleMode) -> f64 fails { ImplicitError } {
+    match name {
+        "sin" => m_sin(rad_input(x, mode)),
+        "cos" => m_cos(rad_input(x, mode)),
+        "tan" => m_tan(rad_input(x, mode)),
+        "csc" => 1.0 / m_sin(rad_input(x, mode)),
+        "sec" => 1.0 / m_cos(rad_input(x, mode)),
+        "cot" => 1.0 / m_tan(rad_input(x, mode)),
+        "asin" => if m_abs(x) > 1.0 { std.f64.NAN } else { angle_output(m_asin(x), mode) },
+        "acos" => if m_abs(x) > 1.0 { std.f64.NAN } else { angle_output(m_acos(x), mode) },
+        "atan" => angle_output(m_atan(x), mode),
+        "sinh" => (m_exp(x) - m_exp(0.0 - x)) * 0.5,
+        "cosh" => (m_exp(x) + m_exp(0.0 - x)) * 0.5,
+        "tanh" => m_tanh(x),
+        "ln" => if x < 0.0 { std.f64.NAN } else { m_ln(x) },
+        "log10" => if x < 0.0 { std.f64.NAN } else { m_ln(x) * 0.4342944819032518 },
+        "exp" => m_exp(x),
+        "sqrt" => x.sqrt(),
+        "abs" => x.abs(),
+        "floor" => x.floor(),
+        "ceil" => x.ceil(),
+        "round" => x.round(),
+        _ => fail .Evaluation(.UnknownFunction),
+    }
+}
+
+priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { ImplicitError } {
+    match expr {
+        .Num(number) => number.to_f64(),
+        .Float(value) => value,
+        .Const(constant) => match constant {
+            .Pi => std.f64.PI,
+            .E => std.f64.E,
+            .Inf => std.f64.INFINITY,
+            .I => std.f64.NAN,
+        },
+        .Var(name) => {
+            if name == "pi" { return std.f64.PI }
+            if name == "e" { return std.f64.E }
+            if name == "tau" { return std.f64.TAU }
+            let .Some(value) = variables.lookup_str(name) else { fail .Evaluation(.UnknownVariable) }
+            value
+        },
+        .Add(parts) => {
+            let .Some(first) = parts.get_view(0u64) else { return 0.0 }
+            let total = eval_node(first, variables, mode)?
+            let at = 1u64
+            while at < parts.len() {
+                total += eval_node(parts[at], variables, mode)?
+                at += 1u64
+            }
+            total
+        },
+        .Mul(parts) => {
+            let total: f64 = 1.0
+            for part in parts { total *= eval_node(part, variables, mode)? }
+            total
+        },
+        .Neg(child) => 0.0 - eval_node(std.Box.view(child), variables, mode)?,
+        .Div(left, right) => {
+            let numerator = eval_node(std.Box.view(left), variables, mode)?
+            let denominator = eval_node(std.Box.view(right), variables, mode)?
+            numerator / denominator
+        },
+        .Pow(left, right) => {
+            let base = eval_node(std.Box.view(left), variables, mode)?
+            let exponent = eval_node(std.Box.view(right), variables, mode)?
+            m_pow(base, exponent)
+        },
+        .Call(name, args) => {
+            if name == "min" || name == "max" {
+                let .Some(first) = args.get_view(0u64) else { fail .Evaluation(.WrongArity) }
+                let best = eval_node(first, variables, mode)?
+                let at = 1u64
+                while at < args.len() {
+                    let value = eval_node(args[at], variables, mode)?
+                    best = if name == "min" { best.minimum(value) } else { best.maximum(value) }
+                    at += 1u64
+                }
+                return best
+            }
+            if args.len() != 1u64 { fail .Evaluation(.WrongArity) }
+            apply_call(name, eval_node(args[0u64], variables, mode)?, mode)?
+        },
+        _ => fail .Evaluation(.UnsupportedExpression),
+    }
+}
+
+priv fn eval(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { ImplicitError } {
+    eval_node(expr, variables, mode)?
+}
+
+priv fn field_value(field: Field, variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { ImplicitError } {
+    match field {
+        .Direct(expr) => eval(expr, variables, mode)?,
+        .Difference(lhs, rhs) => {
+            let a = eval(lhs, variables, mode)?
+            let b = eval(rhs, variables, mode)?
+            a - b
+        },
+    }
+}
+
+priv fn coordinate(lo: f64, hi: f64, index: u64, cells: u64) -> f64 {
+    if index == 0u64 { return lo }
+    if index == cells { return hi }
+    (lo + (hi - lo) * (index.to_f64() / cells.to_f64())).min(hi)
+}
+
+priv fn grid_x(options: Options, i: u64) -> f64 { coordinate(options.x_min, options.x_max, i, options.columns) }
+priv fn grid_y(options: Options, j: u64) -> f64 { coordinate(options.y_min, options.y_max, j, options.rows) }
+
+priv struct Grid {
+    values: Vec<f64>,
+    stride: u64,
+    evaluations: u64,
+    scale: f64,
+}
+
+priv fn Grid.at(grid: Grid, i: u64, j: u64) -> f64 { grid.values[j * grid.stride + i] }
+
+priv fn sample_grid(field: Field, bindings: Map<str, f64>, options: Options) -> Grid fails { ImplicitError } {
+    let stride = options.columns + 1u64
+    let values: Vec<f64> = []
+    let variables = Map.new<str, f64>()
+    for (name, value) in bindings.entries() { variables.insert(name.clone(), value) }
+    let evaluations = 0u64
+    let j = 0u64
+    while j <= options.rows {
+        let y = grid_y(options, j)
+        let i = 0u64
+        while i <= options.columns {
+            variables.insert("x", grid_x(options, i))
+            variables.insert("y", y)
+            values.push(field_value(field, variables, options.mode)?)
+            evaluations += 1u64
+            i += 1u64
+        }
+        j += 1u64
+    }
+    let scale = snap_noise(mut values)
+    Grid { values: move values, stride: stride, evaluations: evaluations, scale: scale }
+}
+
+/// A sample such as (-0.857)^2 - (0.857)^2 can land a few ulps off zero when
+/// the true value is zero. Snap samples that are negligible compared with
+/// the field's scale on this grid, so a grid point on the curve reads as
+/// exactly zero and the contour passes through it.
+priv fn snap_noise(mut values: Vec<f64>) -> f64 {
+    let scale: f64 = 0.0
+    for v in values {
+        if v.is_finite() { scale = scale.max(v.abs()) }
+    }
+    if scale == 0.0 || !scale.is_finite() { return scale }
+    let threshold = scale * 1e-12
+    let at = 0u64
+    while at < values.len() {
+        let v = values[at]
+        if v != 0.0 && v.abs() <= threshold { values.set(at, 0.0) ?? () }
+        at += 1u64
+    }
+    scale
+}
+
+priv fn snap_one(value: f64, scale: f64) -> f64 {
+    if value != 0.0 && scale > 0.0 && scale.is_finite() && value.abs() <= scale * 1e-12 { 0.0 } else { value }
+}
+
+/// One crossing of the zero level on a grid edge.
+@derive(Copy)
+priv struct Crossing {
+    point: Point,
+    node: u64,
+}
+
+@derive(Copy)
+priv struct Segment {
+    a: Crossing,
+    b: Crossing,
+}
+
+// Corner bits: 1 bottom left, 2 bottom right, 4 top right, 8 top left.
+// A corner is inside the level when H >= 0.
+priv fn case_index(bl: f64, br: f64, tr: f64, tl: f64) -> u32 {
+    let index = 0u32
+    if bl >= 0.0 { index |= 1u32 }
+    if br >= 0.0 { index |= 2u32 }
+    if tr >= 0.0 { index |= 4u32 }
+    if tl >= 0.0 { index |= 8u32 }
+    index
+}
+
+/// Linear interpolation of the zero between two finite samples of opposite
+/// sign. A sample of exactly zero puts the crossing on that sample.
+priv fn fraction(a: f64, b: f64) -> f64 {
+    if a == 0.0 { return 0.0 }
+    if b == 0.0 { return 1.0 }
+    let denominator = a - b
+    if !denominator.is_finite() || denominator == 0.0 { return 0.5 }
+    let t = a / denominator
+    if !t.is_finite() { return 0.5 }
+    t.max(0.0).min(1.0)
+}
+
+priv fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    if t <= 0.0 { return a }
+    if t >= 1.0 { return b }
+    a + (b - a) * t
+}
+
+// Node ids name the grid feature that owns a crossing, so segments from
+// neighbouring cells join exactly. Corners come first, then horizontal
+// edges, then vertical edges.
+priv fn corner_node(i: u64, j: u64, options: Options) -> u64 {
+    j * (options.columns + 1u64) + i
+}
+
+priv fn corner_count(options: Options) -> u64 {
+    (options.columns + 1u64) * (options.rows + 1u64)
+}
+
+priv fn horizontal_node(i: u64, j: u64, options: Options) -> u64 {
+    corner_count(options) + j * options.columns + i
+}
+
+priv fn vertical_node(i: u64, j: u64, options: Options) -> u64 {
+    corner_count(options) + options.columns * (options.rows + 1u64) + j * (options.columns + 1u64) + i
+}
+
+/// Crossing on the horizontal edge from corner (i, j) to (i + 1, j).
+priv fn horizontal_crossing(i: u64, j: u64, left: f64, right: f64, options: Options) -> Crossing {
+    let t = fraction(left, right)
+    let y = grid_y(options, j)
+    if t <= 0.0 { return Crossing { point: Point { x: grid_x(options, i), y: y }, node: corner_node(i, j, options) } }
+    if t >= 1.0 { return Crossing { point: Point { x: grid_x(options, i + 1u64), y: y }, node: corner_node(i + 1u64, j, options) } }
+    Crossing {
+        point: Point { x: lerp(grid_x(options, i), grid_x(options, i + 1u64), t), y: y },
+        node: horizontal_node(i, j, options),
+    }
+}
+
+/// Crossing on the vertical edge from corner (i, j) to (i, j + 1).
+priv fn vertical_crossing(i: u64, j: u64, bottom: f64, top: f64, options: Options) -> Crossing {
+    let t = fraction(bottom, top)
+    let x = grid_x(options, i)
+    if t <= 0.0 { return Crossing { point: Point { x: x, y: grid_y(options, j) }, node: corner_node(i, j, options) } }
+    if t >= 1.0 { return Crossing { point: Point { x: x, y: grid_y(options, j + 1u64) }, node: corner_node(i, j + 1u64, options) } }
+    Crossing {
+        point: Point { x: x, y: lerp(grid_y(options, j), grid_y(options, j + 1u64), t) },
+        node: vertical_node(i, j, options),
+    }
+}
+
+priv fn center_node(i: u64, j: u64, options: Options) -> u64 {
+    corner_count(options) + options.columns * (options.rows + 1u64) +
+        options.rows * (options.columns + 1u64) + j * options.columns + i
+}
+
+priv fn crosses(a: f64, b: f64) -> bool { (a >= 0.0) != (b >= 0.0) }
+
+@derive(Copy)
+priv struct Cell {
+    i: u64,
+    j: u64,
+    bl: f64,
+    br: f64,
+    tr: f64,
+    tl: f64,
+}
+
+// Edge slots inside one cell: 0 bottom, 1 right, 2 top, 3 left.
+priv fn cell_crossing(cell: Cell, edge: u32, options: Options) -> Crossing {
+    match edge {
+        0u32 => horizontal_crossing(cell.i, cell.j, cell.bl, cell.br, options),
+        1u32 => vertical_crossing(cell.i + 1u64, cell.j, cell.br, cell.tr, options),
+        2u32 => horizontal_crossing(cell.i, cell.j + 1u64, cell.tl, cell.tr, options),
+        _ => vertical_crossing(cell.i, cell.j, cell.bl, cell.tl, options),
+    }
+}
+
+priv fn push_segment(mut out: Vec<Segment>, cell: Cell, first: u32, second: u32, options: Options) {
+    let a = cell_crossing(cell, first, options)
+    let b = cell_crossing(cell, second, options)
+    if a.node == b.node { return }
+    out.push(Segment { a: a, b: b })
+}
+
+/// Emit the segments of one cell. Saddle cases 5 and 10 use the sign of the
+/// center sample to decide whether the positive corners join through the
+/// middle (asymptotic decider).
+priv fn cell_segments(cell: Cell, index: u32, center: f64, mut out: Vec<Segment>, options: Options) {
+    match index {
+        1u32 | 14u32 => push_segment(mut out, cell, 3u32, 0u32, options),
+        2u32 | 13u32 => push_segment(mut out, cell, 0u32, 1u32, options),
+        3u32 | 12u32 => push_segment(mut out, cell, 3u32, 1u32, options),
+        4u32 | 11u32 => push_segment(mut out, cell, 1u32, 2u32, options),
+        6u32 | 9u32 => push_segment(mut out, cell, 0u32, 2u32, options),
+        7u32 | 8u32 => push_segment(mut out, cell, 2u32, 3u32, options),
+        5u32 => {
+            if center >= 0.0 {
+                // Positive corners join: cut off the negative top left and bottom right.
+                push_segment(mut out, cell, 2u32, 3u32, options)
+                push_segment(mut out, cell, 0u32, 1u32, options)
+            } else {
+                push_segment(mut out, cell, 3u32, 0u32, options)
+                push_segment(mut out, cell, 1u32, 2u32, options)
+            }
+        },
+        10u32 => {
+            if center >= 0.0 {
+                // Positive corners join: cut off the negative bottom left and top right.
+                push_segment(mut out, cell, 3u32, 0u32, options)
+                push_segment(mut out, cell, 1u32, 2u32, options)
+            } else {
+                push_segment(mut out, cell, 2u32, 3u32, options)
+                push_segment(mut out, cell, 0u32, 1u32, options)
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn saddle_center(field: Field, bindings: Map<str, f64>, cell: Cell, options: Options) -> f64 fails { ImplicitError } {
+    let variables = Map.new<str, f64>()
+    for (name, value) in bindings.entries() { variables.insert(name.clone(), value) }
+    variables.insert("x", (grid_x(options, cell.i) + grid_x(options, cell.i + 1u64)) * 0.5)
+    variables.insert("y", (grid_y(options, cell.j) + grid_y(options, cell.j + 1u64)) * 0.5)
+    field_value(field, variables, options.mode)?
+}
+
+priv fn center_crossing(cell: Cell, options: Options) -> Crossing {
+    Crossing {
+        point: Point {
+            x: (grid_x(options, cell.i) + grid_x(options, cell.i + 1u64)) * 0.5,
+            y: (grid_y(options, cell.j) + grid_y(options, cell.j + 1u64)) * 0.5,
+        },
+        node: center_node(cell.i, cell.j, options),
+    }
+}
+
+priv fn push_to_center(mut out: Vec<Segment>, from: Crossing, cell: Cell, options: Options) {
+    let center = center_crossing(cell, options)
+    if from.node == center.node { return }
+    out.push(Segment { a: from, b: center })
+}
+
+/// All four corners are on the curve and so is the center: four spokes.
+priv fn corner_fan(cell: Cell, mut out: Vec<Segment>, options: Options) {
+    let i = cell.i
+    let j = cell.j
+    push_to_center(mut out, Crossing { point: Point { x: grid_x(options, i), y: grid_y(options, j) }, node: corner_node(i, j, options) }, cell, options)
+    push_to_center(mut out, Crossing { point: Point { x: grid_x(options, i + 1u64), y: grid_y(options, j) }, node: corner_node(i + 1u64, j, options) }, cell, options)
+    push_to_center(mut out, Crossing { point: Point { x: grid_x(options, i + 1u64), y: grid_y(options, j + 1u64) }, node: corner_node(i + 1u64, j + 1u64, options) }, cell, options)
+    push_to_center(mut out, Crossing { point: Point { x: grid_x(options, i), y: grid_y(options, j + 1u64) }, node: corner_node(i, j + 1u64, options) }, cell, options)
+}
+
+/// A saddle whose center is exactly zero is a crossing of two branches.
+/// Join every edge crossing to the center instead of pairing them.
+priv fn crossing_fan(cell: Cell, mut out: Vec<Segment>, options: Options) {
+    let edge = 0u32
+    while edge < 4u32 {
+        push_to_center(mut out, cell_crossing(cell, edge, options), cell, options)
+        edge += 1u32
+    }
+}
+
+priv struct Filtered {
+    segments: Vec<Segment>,
+    evaluations: u64,
+}
+
+priv fn corner_index(node: u64, options: Options) -> Option<(u64, u64)> {
+    if node >= corner_count(options) { return .None }
+    let stride = options.columns + 1u64
+    .Some((node % stride, node / stride))
+}
+
+/// Two neighbouring grid corners that both lie on the curve get joined along
+/// their edge by the cells beside it. That edge is only part of the curve
+/// when its midpoint is also zero; otherwise the join is dropped so the
+/// corners connect through the crossing instead.
+priv fn drop_flat_edges(field: Field, bindings: Map<str, f64>, segments: Vec<Segment>, grid: Grid, options: Options) -> Filtered fails { ImplicitError } {
+    let kept: Vec<Segment> = []
+    let evaluations = 0u64
+    for segment in segments {
+        let .Some(a) = corner_index(segment.a.node, options) else { kept.push(segment); continue }
+        let .Some(b) = corner_index(segment.b.node, options) else { kept.push(segment); continue }
+        let (ai, aj) = a
+        let (bi, bj) = b
+        let horizontal = aj == bj && (ai + 1u64 == bi || bi + 1u64 == ai)
+        let vertical = ai == bi && (aj + 1u64 == bj || bj + 1u64 == aj)
+        if !horizontal && !vertical { kept.push(segment); continue }
+        let variables = Map.new<str, f64>()
+        for (name, value) in bindings.entries() { variables.insert(name.clone(), value) }
+        variables.insert("x", (segment.a.point.x + segment.b.point.x) * 0.5)
+        variables.insert("y", (segment.a.point.y + segment.b.point.y) * 0.5)
+        let mid = snap_one(field_value(field, variables, options.mode)?, grid.scale)
+        evaluations += 1u64
+        if mid == 0.0 { kept.push(segment) }
+    }
+    Filtered { segments: move kept, evaluations: evaluations }
+}
+
+priv struct Traced {
+    segments: Vec<Segment>,
+    skipped: u64,
+    evaluations: u64,
+}
+
+priv fn trace_cells(field: Field, bindings: Map<str, f64>, grid: Grid, options: Options) -> Traced fails { ImplicitError } {
+    let segments: Vec<Segment> = []
+    let skipped = 0u64
+    let evaluations = grid.evaluations
+    let j = 0u64
+    while j < options.rows {
+        let i = 0u64
+        while i < options.columns {
+            let cell = Cell {
+                i: i, j: j,
+                bl: grid.at(i, j), br: grid.at(i + 1u64, j),
+                tr: grid.at(i + 1u64, j + 1u64), tl: grid.at(i, j + 1u64),
+            }
+            if !cell.bl.is_finite() || !cell.br.is_finite() || !cell.tr.is_finite() || !cell.tl.is_finite() {
+                skipped += 1u64
+            } else {
+                let index = case_index(cell.bl, cell.br, cell.tr, cell.tl)
+                let on_curve = (if cell.bl == 0.0 { 1u32 } else { 0u32 }) + (if cell.br == 0.0 { 1u32 } else { 0u32 }) +
+                    (if cell.tr == 0.0 { 1u32 } else { 0u32 }) + (if cell.tl == 0.0 { 1u32 } else { 0u32 })
+                if on_curve == 4u32 {
+                    // Every corner lies on the curve. If the center does too,
+                    // as where two branches cross, join each corner to it.
+                    let center = snap_one(saddle_center(field, bindings, cell, options)?, grid.scale)
+                    evaluations += 1u64
+                    if !center.is_finite() {
+                        skipped += 1u64
+                    } else if center == 0.0 {
+                        corner_fan(cell, mut segments, options)
+                    }
+                } else if index == 5u32 || index == 10u32 {
+                    let center = snap_one(saddle_center(field, bindings, cell, options)?, grid.scale)
+                    evaluations += 1u64
+                    if !center.is_finite() {
+                        skipped += 1u64
+                    } else if center == 0.0 {
+                        crossing_fan(cell, mut segments, options)
+                    } else {
+                        cell_segments(cell, index, center, mut segments, options)
+                    }
+                } else {
+                    cell_segments(cell, index, 0.0, mut segments, options)
+                }
+            }
+            i += 1u64
+        }
+        j += 1u64
+    }
+    let kept = drop_flat_edges(field, bindings, segments, grid, options)?
+    evaluations += kept.evaluations
+    Traced { segments: move kept.segments, skipped: skipped, evaluations: evaluations }
+}
+
+priv fn other_end(segment: Segment, node: u64) -> Crossing {
+    if segment.a.node == node { segment.b } else { segment.a }
+}
+
+priv fn end_at(segment: Segment, node: u64) -> Crossing {
+    if segment.a.node == node { segment.a } else { segment.b }
+}
+
+priv fn unused_at(links: Vec<Vec<u64>>, used: Vec<bool>, node: u64, avoid: Option<u64>) -> Option<u64> {
+    if node >= links.len() { return .None }
+    let list = links[node]
+    let at = 0u64
+    while at < list.len() {
+        let index = list[at]
+        at += 1u64
+        if used[index] { continue }
+        if avoid is .Some(skip) && skip == index { continue }
+        return .Some(index)
+    }
+    .None
+}
+
+priv fn degree(links: Vec<Vec<u64>>, node: u64) -> u64 {
+    if node >= links.len() { return 0u64 }
+    links[node].len()
+}
+
+/// Walk forward from `node` while exactly one unused segment continues the
+/// line. A node where three or more segments meet is a junction: the walk
+/// stops there instead of guessing which branch continues.
+priv fn extend(segments: Vec<Segment>, links: Vec<Vec<u64>>, mut used: Vec<bool>, mut line: Vec<Point>, start_node: u64) {
+    let node = start_node
+    while degree(links, node) == 2u64 {
+        let .Some(index) = unused_at(links, used, node, .None) else { return }
+        used.set(index, true) ?? ()
+        let next = other_end(segments[index], node)
+        line.push(next.point)
+        if next.node == start_node { return }
+        node = next.node
+    }
+}
+
+/// Join cell segments into polylines through shared edge crossings.
+priv fn chain(segments: Vec<Segment>, options: Options) -> Vec<Vec<Point>> {
+    let links: Vec<Vec<u64>> = []
+    let nodes = center_node(options.columns, options.rows, options) + 1u64
+    let fill = 0u64
+    while fill < nodes {
+        links.push([])
+        fill += 1u64
+    }
+    let used: Vec<bool> = []
+    let index = 0u64
+    while index < segments.len() {
+        used.push(false)
+        for node in [segments[index].a.node, segments[index].b.node] {
+            let list = links[node].clone()
+            list.push(index)
+            links[node] = move list
+        }
+        index += 1u64
+    }
+    let lines: Vec<Vec<Point>> = []
+    // Open lines first, starting at endpoints and junctions.
+    index = 0u64
+    while index < segments.len() {
+        if !used[index] {
+            let segment = segments[index]
+            let start: Option<u64> = if degree(links, segment.a.node) != 2u64 { .Some(segment.a.node) }
+                else if degree(links, segment.b.node) != 2u64 { .Some(segment.b.node) }
+                else { .None }
+            if start is .Some(node) {
+                used.set(index, true) ?? ()
+                let far = other_end(segment, node)
+                let line: Vec<Point> = [end_at(segment, node).point, far.point]
+                extend(segments, links, mut used, mut line, far.node)
+                lines.push(move line)
+                continue
+            }
+        }
+        index += 1u64
+    }
+    // Whatever remains is a closed loop.
+    index = 0u64
+    while index < segments.len() {
+        if !used[index] {
+            used.set(index, true) ?? ()
+            let segment = segments[index]
+            let line: Vec<Point> = [segment.a.point, segment.b.point]
+            extend(segments, links, mut used, mut line, segment.b.node)
+            lines.push(move line)
+        }
+        index += 1u64
+    }
+    lines
+}
+
+/// Trace the zero level of `field` over the viewport grid.
+pub fn plot_field(field: Field, bindings: Map<str, f64>, options: Options) -> Plot fails { ImplicitError } {
+    check_options(options)?
+    check_bindings(bindings)?
+    let grid = sample_grid(field, bindings, options)?
+    let traced = trace_cells(field, bindings, grid, options)?
+    let segments = chain(traced.segments, options)
+    let point_count = 0u64
+    for line in segments { point_count += line.len() }
+    Plot {
+        segments: move segments, point_count: point_count,
+        columns: options.columns, rows: options.rows,
+        evaluation_count: traced.evaluations, skipped_cells: traced.skipped,
+    }
+}
+
+/// Plot `LHS = RHS` or a bare `H(x, y) = 0` given as source text.
+pub fn plot_source(source: str, bindings: Map<str, f64>, options: Options) -> Plot fails { ImplicitError } {
+    let field = parse_field(source)?
+    plot_field(field, bindings, options)?
+}
+
+/// Plot a parsed expression: an equation, or a bare expression read as zero.
+pub fn plot_expression(move expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: Options) -> Plot fails { ImplicitError } {
+    let field = field_of(expr)?
+    plot_field(field, bindings, options)?
+}
+
+/// Which pairing a saddle cell uses: true when the positive corners join
+/// through the center, false when the negative corners join.
+pub fn saddle_joins_positive(index: u32, center: f64) -> bool {
+    (index == 5u32 || index == 10u32) && center >= 0.0
+}

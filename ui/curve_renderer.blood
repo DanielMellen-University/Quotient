@@ -1,0 +1,759 @@
+/// Multi-curve GPU renderer (QT-031): samples explicit, parametric, and polar
+/// curves directly in-process via quotient_engine.api and draws anti-aliased
+/// GPU strokes onto the Blood pkg/ui canvas using Quotient's color palette.
+namespace quotient_ui.curve_renderer
+
+/// Default curve stroke width in points.
+pub const DEFAULT_STROKE_W: f32 = 2.2
+
+/// Highlighted stroke width when a curve is hovered or selected.
+pub const ACTIVE_STROKE_W: f32 = 3.0
+
+/// Dash pattern lengths in points for dashed strokes.
+pub const DASH_ON_PX: f32 = 10.0
+pub const DASH_OFF_PX: f32 = 6.0
+
+/// Center-to-center spacing and stamp length in points for dotted strokes.
+pub const DOT_STEP_PX: f32 = 6.0
+pub const DOT_LEN_PX: f32 = 0.25
+
+/// Maximum strokes emitted per Blood ui.canvas.Ctx batch.
+pub const MAX_STROKES_PER_BATCH: u64 = 256u64
+
+/// Kind of mathematical curve sampled from quotient_engine.api.
+@derive(Copy, Eq)
+pub enum CurveKind { Explicit, Parametric, Polar }
+
+/// Visual stroke pattern applied when painting a curve.
+@derive(Copy, Eq)
+pub enum StrokeKind { Solid, Dashed, Dotted }
+
+/// Expression specification for one plotted curve on the graph canvas.
+pub struct CurveSpec {
+    pub id: u64
+    pub source: str
+    pub kind: CurveKind
+    pub color_index: u64 = 0u64
+    pub style: StrokeKind = StrokeKind.Solid
+    pub visible: bool = true
+    pub hovered: bool = false
+    pub selected: bool = false
+    pub t_min: f64 = 0.0
+    pub t_max: f64 = 6.283185307179586
+    pub theta_min: Option<f64> = .None
+    pub theta_max: Option<f64> = .None
+}
+
+/// Constructs an explicit curve specification with default solid styling.
+pub fn explicit_spec(id: u64, source: str, color_index: u64) -> CurveSpec {
+    CurveSpec { id: id, source: source.clone(), kind: CurveKind.Explicit, color_index: color_index }
+}
+
+/// Constructs a parametric curve specification over [0, 2*pi].
+pub fn parametric_spec(id: u64, source: str, color_index: u64) -> CurveSpec {
+    CurveSpec { id: id, source: source.clone(), kind: CurveKind.Parametric, color_index: color_index }
+}
+
+/// Constructs a polar curve specification with engine default theta range.
+pub fn polar_spec(id: u64, source: str, color_index: u64) -> CurveSpec {
+    CurveSpec { id: id, source: source.clone(), kind: CurveKind.Polar, color_index: color_index }
+}
+
+/// Effective stroke width in points: 3.0 px when hovered or selected, 2.2 px otherwise.
+pub fn stroke_width(spec: CurveSpec) -> f32 {
+    if spec.hovered || spec.selected { ACTIVE_STROKE_W } else { DEFAULT_STROKE_W }
+}
+
+/// Resolves a curve's stroke color from Quotient's colorblind-safe Okabe-Ito palette.
+pub fn resolved_color(spec: CurveSpec) -> ui.Color {
+    quotient_ui.design.curve_color(spec.color_index)
+}
+
+/// Short name of a stroke style for deterministic snapshots.
+pub fn style_name(style: StrokeKind) -> str {
+    match style {
+        StrokeKind.Solid => "solid"
+        StrokeKind.Dashed => "dashed"
+        StrokeKind.Dotted => "dotted"
+    }
+}
+
+/// Sampled world-space polylines for one curve specification.
+pub struct SampledCurve {
+    pub id: u64
+    pub kind: CurveKind
+    pub color: ui.Color
+    pub width: f32
+    pub style: StrokeKind
+    pub visible: bool
+    pub ok: bool
+    pub point_count: u64
+    pub segments: Vec<Vec<quotient_engine.sampler.Point>>
+}
+
+/// Builds explicit sampler options sized to the active viewport.
+pub fn explicit_options(s: quotient_ui.viewport_state.ViewportState, mode: quotient_engine.numeric.AngleMode) -> quotient_engine.sampler.Options {
+    let opts = quotient_engine.sampler.Options.new(s.x_min, s.x_max)
+    opts.y_min = s.y_min
+    opts.y_max = s.y_max
+    opts.base_intervals = 192u64
+    opts.max_points = 4096u64
+    opts.mode = mode
+    opts
+}
+
+/// Samples one explicit curve directly in-process via quotient_engine.api.plot_explicit.
+pub fn sample_explicit(
+    spec: CurveSpec,
+    s: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> SampledCurve {
+    let color = resolved_color(spec)
+    let width = stroke_width(spec)
+    if !spec.visible {
+        return SampledCurve {
+            id: spec.id, kind: spec.kind, color: color, width: width, style: spec.style,
+            visible: false, ok: true, point_count: 0u64, segments: []
+        }
+    }
+    let opts = explicit_options(s, mode)
+    let exprs = [spec.source.clone()]
+    try {
+        let plot = quotient_engine.api.plot_explicit(exprs, bindings, opts)?
+        SampledCurve {
+            id: spec.id, kind: spec.kind, color: color, width: width, style: spec.style,
+            visible: true, ok: true, point_count: plot.point_count, segments: move plot.segments
+        }
+    } catch {
+        _ => SampledCurve {
+            id: spec.id, kind: spec.kind, color: color, width: width, style: spec.style,
+            visible: true, ok: false, point_count: 0u64, segments: []
+        }
+    }
+}
+
+/// Builds parametric sampler options from a curve spec and angle mode.
+pub fn parametric_options(spec: CurveSpec, mode: quotient_engine.numeric.AngleMode) -> quotient_engine.parametric.Options {
+    let opts = quotient_engine.parametric.Options.new(spec.t_min, spec.t_max)
+    opts.base_intervals = 96u64
+    opts.max_points = 4096u64
+    opts.mode = mode
+    opts
+}
+
+/// Samples one parametric curve directly in-process via quotient_engine.api.plot_parametric.
+pub fn sample_parametric(
+    spec: CurveSpec,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> SampledCurve {
+    let color = resolved_color(spec)
+    let width = stroke_width(spec)
+    if !spec.visible {
+        return SampledCurve {
+            id: spec.id, kind: spec.kind, color: color, width: width, style: spec.style,
+            visible: false, ok: true, point_count: 0u64, segments: []
+        }
+    }
+    let opts = parametric_options(spec, mode)
+    try {
+        let plot = quotient_engine.api.plot_parametric(spec.source, bindings, opts)?
+        SampledCurve {
+            id: spec.id, kind: spec.kind, color: color, width: width, style: spec.style,
+            visible: true, ok: true, point_count: plot.point_count, segments: move plot.segments
+        }
+    } catch {
+        _ => SampledCurve {
+            id: spec.id, kind: spec.kind, color: color, width: width, style: spec.style,
+            visible: true, ok: false, point_count: 0u64, segments: []
+        }
+    }
+}
+
+/// Builds polar sampler options sized to the active viewport and angle mode.
+pub fn polar_options(
+    spec: CurveSpec,
+    s: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> quotient_engine.polar.Options {
+    let opts = quotient_engine.polar.Options.new()
+    opts.theta_min = spec.theta_min
+    opts.theta_max = spec.theta_max
+    opts.mode = mode
+    opts.variables = bindings.clone()
+    opts.x_min = s.x_min
+    opts.x_max = s.x_max
+    opts.y_min = s.y_min
+    opts.y_max = s.y_max
+    opts.base_intervals = 120u64
+    opts.max_points = 4096u64
+    opts
+}
+
+/// Samples one polar curve directly in-process via quotient_engine.api.plot_polar.
+pub fn sample_polar(
+    spec: CurveSpec,
+    s: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> SampledCurve {
+    let color = resolved_color(spec)
+    let width = stroke_width(spec)
+    if !spec.visible {
+        return SampledCurve {
+            id: spec.id, kind: spec.kind, color: color, width: width, style: spec.style,
+            visible: false, ok: true, point_count: 0u64, segments: []
+        }
+    }
+    let opts = polar_options(spec, s, bindings, mode)
+    try {
+        let curve = quotient_engine.api.plot_polar(spec.source, opts)?
+        let segments: Vec<Vec<quotient_engine.sampler.Point>> = []
+        for seg in curve.segments {
+            let pts: Vec<quotient_engine.sampler.Point> = []
+            for p in seg {
+                pts.push(quotient_engine.sampler.Point { x: p.x, y: p.y })
+            }
+            if !pts.is_empty() { segments.push(move pts) }
+        }
+        SampledCurve {
+            id: spec.id, kind: spec.kind, color: color, width: width, style: spec.style,
+            visible: true, ok: true, point_count: curve.point_count, segments: move segments
+        }
+    } catch {
+        _ => SampledCurve {
+            id: spec.id, kind: spec.kind, color: color, width: width, style: spec.style,
+            visible: true, ok: false, point_count: 0u64, segments: []
+        }
+    }
+}
+
+/// Samples any explicit, parametric, or polar curve specification in-process.
+pub fn sample_curve(
+    spec: CurveSpec,
+    s: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> SampledCurve {
+    match spec.kind {
+        CurveKind.Explicit => sample_explicit(spec, s, bindings, mode)
+        CurveKind.Parametric => sample_parametric(spec, bindings, mode)
+        CurveKind.Polar => sample_polar(spec, s, bindings, mode)
+    }
+}
+
+/// Samples every specification in the scene, skipping engine calls for hidden curves.
+pub fn sample_scene(
+    specs: Vec<CurveSpec>,
+    s: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<SampledCurve> {
+    let out: Vec<SampledCurve> = []
+    for spec in specs {
+        out.push(sample_curve(spec, s, bindings, mode))
+    }
+    move out
+}
+
+/// One point in canvas screen coordinates, in points.
+@derive(Copy, Eq)
+pub struct ScreenPt {
+    pub x: f32
+    pub y: f32
+}
+
+/// A clipped, contiguous screen-space polyline belonging to one curve.
+pub struct ScreenPolyline {
+    pub curve_id: u64
+    pub color: ui.Color
+    pub width: f32
+    pub style: StrokeKind
+    pub points: Vec<ScreenPt>
+}
+
+/// Padding outside the canvas edge so thick round caps clip cleanly at borders.
+priv const CLIP_PAD: f64 = 4.0
+
+/// Liang-Barsky segment clipping against [-pad, w + pad] x [-pad, h + pad].
+pub fn clip_segment(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    w: f64,
+    h: f64,
+) -> (bool, f64, f64, f64, f64) {
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return (false, 0.0, 0.0, 0.0, 0.0)
+    }
+    let xmin = -CLIP_PAD
+    let ymin = -CLIP_PAD
+    let xmax = w + CLIP_PAD
+    let ymax = h + CLIP_PAD
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let t0 = 0.0
+    let t1 = 1.0
+    let ps = [-dx, dx, -dy, dy]
+    let qs = [x0 - xmin, xmax - x0, y0 - ymin, ymax - y0]
+    for i in 0u64..4u64 {
+        let p = ps[i]
+        let q = qs[i]
+        if p == 0.0 {
+            if q < 0.0 { return (false, 0.0, 0.0, 0.0, 0.0) }
+        } else {
+            let r = q / p
+            if p < 0.0 {
+                if r > t1 { return (false, 0.0, 0.0, 0.0, 0.0) }
+                if r > t0 { t0 = r }
+            } else {
+                if r < t0 { return (false, 0.0, 0.0, 0.0, 0.0) }
+                if r < t1 { t1 = r }
+            }
+        }
+    }
+    if t1 < t0 { return (false, 0.0, 0.0, 0.0, 0.0) }
+    (true, x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy)
+}
+
+/// Guards against false vertical asymptote chords when an explicit sample pair
+/// jumps across the viewport vertically over a narrow horizontal step.
+pub fn is_asymptote_jump(
+    kind: CurveKind,
+    p0: quotient_engine.sampler.Point,
+    p1: quotient_engine.sampler.Point,
+    s: quotient_ui.viewport_state.ViewportState,
+) -> bool {
+    if !(kind is CurveKind.Explicit) { return false }
+    let y_span = s.y_max - s.y_min
+    let x_span = s.x_max - s.x_min
+    if !(y_span > 0.0) || !(x_span > 0.0) { return false }
+    let dy = (p1.y - p0.y).abs()
+    if dy > y_span * 1.5 { return true }
+    let dx = (p1.x - p0.x).abs()
+    let opposite_offscreen = (p0.y < s.y_min && p1.y > s.y_max) || (p0.y > s.y_max && p1.y < s.y_min)
+    if opposite_offscreen && dx < x_span * 0.05 { return true }
+    false
+}
+
+priv fn near_pt(a: ScreenPt, b: ScreenPt) -> bool {
+    (a.x - b.x).abs() <= 0.01 && (a.y - b.y).abs() <= 0.01
+}
+
+/// Projects and clips one sampled curve, appending screen-space polylines into out.
+pub fn project_curve_into(curve: SampledCurve, s: quotient_ui.viewport_state.ViewportState, mut out: Vec<ScreenPolyline>) {
+    if !curve.visible || !curve.ok || !(s.width > 0.0) || !(s.height > 0.0) { return }
+    for seg in curve.segments {
+        if seg.len() < 2u64 { continue }
+        let current: Vec<ScreenPt> = []
+        let i = 0u64
+        while i + 1u64 < seg.len() {
+            let w0 = seg[i]
+            let w1 = seg[i + 1u64]
+            if is_asymptote_jump(curve.kind, w0, w1, s) {
+                if current.len() >= 2u64 {
+                    out.push(ScreenPolyline {
+                        curve_id: curve.id, color: curve.color, width: curve.width,
+                        style: curve.style, points: move current
+                    })
+                    current = []
+                } else {
+                    current = []
+                }
+                i += 1u64
+                continue
+            }
+            let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(s, w0.x, w0.y)
+            let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(s, w1.x, w1.y)
+            let (vis, cx0, cy0, cx1, cy1) = clip_segment(sx0, sy0, sx1, sy1, s.width, s.height)
+            if vis {
+                let a = ScreenPt { x: cx0.to_f32(), y: cy0.to_f32() }
+                let b = ScreenPt { x: cx1.to_f32(), y: cy1.to_f32() }
+                if current.is_empty() {
+                    current.push(a)
+                    current.push(b)
+                } else if near_pt(current[current.len() - 1u64], a) {
+                    if !near_pt(a, b) { current.push(b) }
+                } else {
+                    if current.len() >= 2u64 {
+                        out.push(ScreenPolyline {
+                            curve_id: curve.id, color: curve.color, width: curve.width,
+                            style: curve.style, points: move current
+                        })
+                    }
+                    current = [a, b]
+                }
+            } else if current.len() >= 2u64 {
+                out.push(ScreenPolyline {
+                    curve_id: curve.id, color: curve.color, width: curve.width,
+                    style: curve.style, points: move current
+                })
+                current = []
+            } else {
+                current = []
+            }
+            i += 1u64
+        }
+        if current.len() >= 2u64 {
+            out.push(ScreenPolyline {
+                curve_id: curve.id, color: curve.color, width: curve.width,
+                style: curve.style, points: move current
+            })
+        }
+    }
+}
+
+/// Projects and clips one sampled curve into contiguous screen-space polylines.
+pub fn project_curve(curve: SampledCurve, s: quotient_ui.viewport_state.ViewportState) -> Vec<ScreenPolyline> {
+    let out: Vec<ScreenPolyline> = []
+    project_curve_into(curve, s, mut out)
+    move out
+}
+
+/// Projects and clips every curve in a sampled scene into screen-space polylines.
+pub fn project_scene(curves: Vec<SampledCurve>, s: quotient_ui.viewport_state.ViewportState) -> Vec<ScreenPolyline> {
+    let out: Vec<ScreenPolyline> = []
+    for c in curves {
+        project_curve_into(c, s, mut out)
+    }
+    move out
+}
+
+/// One GPU line stroke command in canvas coordinates.
+@derive(Copy)
+pub struct StrokeCmd {
+    pub curve_id: u64
+    pub x0: f32
+    pub y0: f32
+    pub x1: f32
+    pub y1: f32
+    pub width: f32
+    pub color: ui.Color
+    pub style: StrokeKind
+}
+
+priv fn emit_solid(poly: ScreenPolyline, mut out: Vec<StrokeCmd>) {
+    let i = 0u64
+    while i + 1u64 < poly.points.len() {
+        let a = poly.points[i]
+        let b = poly.points[i + 1u64]
+        out.push(StrokeCmd {
+            curve_id: poly.curve_id, x0: a.x, y0: a.y, x1: b.x, y1: b.y,
+            width: poly.width, color: poly.color, style: poly.style
+        })
+        i += 1u64
+    }
+}
+
+/// Emits dashed sub-segments with continuous arc-length phase across vertices.
+priv fn emit_dashed(poly: ScreenPolyline, mut out: Vec<StrokeCmd>) {
+    let period = DASH_ON_PX + DASH_OFF_PX
+    let phase = 0.0f32
+    let i = 0u64
+    while i + 1u64 < poly.points.len() {
+        let a = poly.points[i]
+        let b = poly.points[i + 1u64]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let seg_len = std.f32.sqrt(dx * dx + dy * dy)
+        if seg_len <= 1.0e-4 {
+            i += 1u64
+            continue
+        }
+        let pos = 0.0f32
+        while pos < seg_len {
+            let in_dash = phase < DASH_ON_PX
+            let remain_state = if in_dash { DASH_ON_PX - phase } else { period - phase }
+            let step = if remain_state < seg_len - pos { remain_state } else { seg_len - pos }
+            if in_dash && step > 0.05 {
+                let t0 = pos / seg_len
+                let t1 = (pos + step) / seg_len
+                out.push(StrokeCmd {
+                    curve_id: poly.curve_id,
+                    x0: a.x + dx * t0, y0: a.y + dy * t0,
+                    x1: a.x + dx * t1, y1: a.y + dy * t1,
+                    width: poly.width, color: poly.color, style: poly.style
+                })
+            }
+            pos += step
+            phase += step
+            if phase >= period - 1.0e-4 { phase = 0.0 }
+        }
+        i += 1u64
+    }
+}
+
+/// Emits evenly spaced round-capped dot stamps along polyline arc length.
+priv fn emit_dotted(poly: ScreenPolyline, mut out: Vec<StrokeCmd>) {
+    let dist_to_next = 0.0f32
+    let i = 0u64
+    while i + 1u64 < poly.points.len() {
+        let a = poly.points[i]
+        let b = poly.points[i + 1u64]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let seg_len = std.f32.sqrt(dx * dx + dy * dy)
+        if seg_len <= 1.0e-4 {
+            i += 1u64
+            continue
+        }
+        let ux = dx / seg_len
+        let uy = dy / seg_len
+        let pos = dist_to_next
+        while pos <= seg_len {
+            let px = a.x + ux * pos
+            let py = a.y + uy * pos
+            out.push(StrokeCmd {
+                curve_id: poly.curve_id,
+                x0: px, y0: py,
+                x1: px + ux * DOT_LEN_PX, y1: py + uy * DOT_LEN_PX,
+                width: poly.width, color: poly.color, style: poly.style
+            })
+            pos += DOT_STEP_PX
+        }
+        dist_to_next = pos - seg_len
+        i += 1u64
+    }
+}
+
+/// Converts projected screen-space polylines into styled GPU stroke commands.
+pub fn stroke_commands_for_polylines(polys: Vec<ScreenPolyline>) -> Vec<StrokeCmd> {
+    let out: Vec<StrokeCmd> = []
+    for poly in polys {
+        match poly.style {
+            StrokeKind.Solid => emit_solid(poly, mut out)
+            StrokeKind.Dashed => emit_dashed(poly, mut out)
+            StrokeKind.Dotted => emit_dotted(poly, mut out)
+        }
+    }
+    move out
+}
+
+/// Samples, projects, and builds GPU stroke commands for a list of curves.
+pub fn stroke_commands(
+    specs: Vec<CurveSpec>,
+    s: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<StrokeCmd> {
+    let sampled = sample_scene(specs, s, bindings, mode)
+    let polys = project_scene(sampled, s)
+    stroke_commands_for_polylines(polys)
+}
+
+/// Stateful multi-curve renderer caching sampled engine polylines and
+/// recomputing directly via quotient_engine.api whenever the viewport,
+/// angle mode, slider bindings, or expression specs change.
+pub struct CurveRenderer {
+    pub initialized: bool = false
+    pub last_view: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    pub last_mode: quotient_engine.numeric.AngleMode = .Rad
+    pub last_bindings_key: str = ""
+    pub last_specs_key: str = ""
+    pub recompute_count: u64 = 0u64
+    pub curves: Vec<SampledCurve> = []
+    pub polylines: Vec<ScreenPolyline> = []
+    pub strokes: Vec<StrokeCmd> = []
+}
+
+pub fn new_renderer() -> CurveRenderer {
+    CurveRenderer {}
+}
+
+priv fn specs_fingerprint(specs: Vec<CurveSpec>) -> str {
+    let out = ""
+    for sp in specs {
+        out.push_u64(sp.id)
+        out.push("|")
+        out.push(sp.source)
+        out.push("|")
+        out.push(match sp.kind {
+            CurveKind.Explicit => "E"
+            CurveKind.Parametric => "P"
+            CurveKind.Polar => "R"
+        })
+        out.push("|")
+        out.push_u64(sp.color_index)
+        out.push("|")
+        out.push(style_name(sp.style))
+        out.push(if sp.visible { "|1|" } else { "|0|" })
+        out.push(if sp.hovered { "1|" } else { "0|" })
+        out.push(if sp.selected { "1|" } else { "0|" })
+        out.push_f64(sp.t_min, 6u8)
+        out.push(",")
+        out.push_f64(sp.t_max, 6u8)
+        out.push(",")
+        match sp.theta_min {
+            .Some(v) => out.push_f64(v, 6u8)
+            .None => out.push("N")
+        }
+        out.push(",")
+        match sp.theta_max {
+            .Some(v) => out.push_f64(v, 6u8)
+            .None => out.push("N")
+        }
+        out.push(";")
+    }
+    move out
+}
+
+priv fn bindings_fingerprint(bindings: Map<str, f64>) -> str {
+    let out = ""
+    for (k, v) in bindings.entries() {
+        out.push(k)
+        out.push("=")
+        out.push_f64(v, 9u8)
+        out.push(";")
+    }
+    move out
+}
+
+/// Synchronizes cached curves with the active viewport and expression list.
+/// Returns true when curves were recomputed via quotient_engine.api.
+pub fn sync(
+    mut r: CurveRenderer,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> bool {
+    let sk = specs_fingerprint(specs)
+    let bk = bindings_fingerprint(bindings)
+    if r.initialized && r.last_view == view && r.last_mode == mode && r.last_specs_key == sk && r.last_bindings_key == bk {
+        return false
+    }
+    let sampled = sample_scene(specs, view, bindings, mode)
+    let polys = project_scene(sampled, view)
+    let cmds = stroke_commands_for_polylines(polys)
+    r.initialized = true
+    r.last_view = view
+    r.last_mode = mode
+    r.last_specs_key = sk
+    r.last_bindings_key = bk
+    r.recompute_count += 1u64
+    r.curves = move sampled
+    r.polylines = move polys
+    r.strokes = move cmds
+    true
+}
+
+/// Paints stroke commands [start, end) into a Blood pkg/ui GPU canvas context
+/// using anti-aliased distance-field StrokeInst lines with round caps.
+pub fn paint_range_to_ctx(cmds: Vec<StrokeCmd>, start: u64, end: u64, mut c: ui.canvas.Ctx) {
+    let limit = if end < cmds.len() { end } else { cmds.len() }
+    let i = start
+    while i < limit {
+        let cmd = cmds[i]
+        let style = ui.canvas.StrokeStyle {
+            width: cmd.width
+            ink: cmd.color
+            caps: ui.CAP_ROUND
+        }
+        ui.canvas.Ctx.line(
+            mut c,
+            ui.canvas.Pt.new(cmd.x0, cmd.y0),
+            ui.canvas.Pt.new(cmd.x1, cmd.y1),
+            style,
+        )
+        i += 1u64
+    }
+}
+
+/// Number of 256-stroke GPU canvas batches required for a command list.
+pub fn batch_count(stroke_count: u64) -> u64 {
+    if stroke_count == 0u64 { return 0u64 }
+    (stroke_count + MAX_STROKES_PER_BATCH - 1u64) / MAX_STROKES_PER_BATCH
+}
+
+/// Paints all stroke commands onto the Blood pkg/ui GPU canvas, splitting across
+/// z-stacked canvas_static batches of 256 strokes so zero strokes are dropped.
+pub fn paint_commands<Msg>(width: f32, height: f32, cmds: Vec<StrokeCmd>, mut v: ui.View<Msg>) {
+    if !(width > 0.0) || !(height > 0.0) || cmds.is_empty() { return }
+    let batches = batch_count(cmds.len())
+    let size = ui.Size { w: width, h: height }
+    v.zstack(|mut v| {
+        let b = 0u64
+        while b < batches {
+            let start = b * MAX_STROKES_PER_BATCH
+            let end = start + MAX_STROKES_PER_BATCH
+            let key = "quotient:curves:"
+            key.push_u64(b)
+            v.canvas_static(key, size, |mut c| {
+                c.set_clip(ui.Rect.new(0.0, 0.0, width, height))
+                paint_range_to_ctx(cmds, start, end, mut c)
+            })
+            b += 1u64
+        }
+    })
+}
+
+/// Paints cached curves from a CurveRenderer onto the Blood pkg/ui GPU canvas.
+pub fn paint<Msg>(r: CurveRenderer, mut v: ui.View<Msg>) {
+    paint_commands(r.last_view.width.to_f32(), r.last_view.height.to_f32(), r.strokes, mut v)
+}
+
+/// Paints the Cartesian grid followed by all visible curves in one graph scene.
+pub fn paint_scene(
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    quotient_ui.graph_grid.paint(view, dark, mut v)
+    let cmds = stroke_commands(specs, view, bindings, mode)
+    paint_commands(view.width.to_f32(), view.height.to_f32(), cmds, mut v)
+}
+
+/// The four reference curves for the QT-031 golden test:
+/// sin(x), 1/x, (2*cos(t), 2*sin(t)), and r = 3*cos(3*theta).
+pub fn golden_specs() -> Vec<CurveSpec> {
+    let c0 = explicit_spec(1u64, "sin(x)", 0u64)
+    let c1 = explicit_spec(2u64, "1/x", 1u64)
+    let c2 = parametric_spec(3u64, "(2*cos(t), 2*sin(t))", 2u64)
+    c2.style = StrokeKind.Dashed
+    let c3 = polar_spec(4u64, "r = 3*cos(3*theta)", 3u64)
+    c3.selected = true
+    [c0, c1, c2, c3]
+}
+
+priv fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+/// Deterministic text snapshot combining the Cartesian grid and projected
+/// curve polylines, one draw command per line, used for SVG golden checks.
+pub fn scene_snapshot(
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+) -> str {
+    let out = quotient_ui.graph_grid.snapshot(view, dark)
+    let sampled = sample_scene(specs, view, bindings, mode)
+    let polys = project_scene(sampled, view)
+    for poly in polys {
+        out.push("curve_path ")
+        out.push_u64(poly.curve_id)
+        out.push(" ")
+        out.push(style_name(poly.style))
+        out.push(" ")
+        push_px(mut out, poly.width)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(poly.color).to_u64(), 6u64)
+        for p in poly.points {
+            out.push(" ")
+            push_px(mut out, p.x)
+            out.push(",")
+            push_px(mut out, p.y)
+        }
+        out.push("
+")
+    }
+    move out
+}
