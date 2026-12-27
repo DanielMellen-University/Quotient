@@ -60,3 +60,62 @@ test "another variable is solved and reported" {
     assert near(r.roots[0u64].value, 0.7390851332)
     assert r.roots_text == "t = 0.7390851332"
 }
+
+priv fn with(source: str, min: f64, max: f64, variable: str) -> quotient_engine.numeric_solver.NumericSolution fails { quotient_engine.numeric_solver.NumericSolveError } {
+    let options = quotient_engine.numeric_solver.Options { min: min, max: max, variable: variable.clone(), tolerance: 1e-10 }
+    quotient_engine.api.solve_numeric_with(source, options)?
+}
+
+test "a custom interval limits which roots are returned" {
+    let r = with("sin(x) = 0", 1.0, 10.0, "")?
+    assert r.roots.len() == 3u64
+    assert near(r.roots[0u64].value, std.f64.PI)
+    assert near(r.roots[2u64].value, 3.0 * std.f64.PI)
+    assert r.interval_min == 1.0 && r.interval_max == 10.0
+    let d = quotient_engine.api.solve_numeric("sin(x) = 0")?
+    assert d.roots.len() == 63u64
+}
+
+test "a chosen unknown is used when several names appear" {
+    let r = with("cos(t) = t", -5.0, 5.0, "t")?
+    assert r.variable == "t" && r.roots.len() == 1u64
+    let d = quotient_engine.numeric_solver.Options.interval(0.0, 2.0)
+    assert d.min == 0.0 && d.tolerance == 1e-10
+    let e = quotient_engine.numeric_solver.Options.defaults()
+    assert e.min == -100.0 && e.max == 100.0
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = quotient_engine.api.solve_numeric(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .NotEquation => "not equation",
+            .AmbiguousVariable => "ambiguous",
+            .InvalidOptions => "options",
+            .Undefined => "undefined",
+            .Internal => "internal",
+        },
+    }
+}
+
+test "malformed and unsupported inputs fail with a clear error" {
+    assert error_kind("x +") == "parse"
+    assert error_kind("x < 1") == "not equation"
+    assert error_kind("x = 1, x = 2") == "statement"
+    assert error_kind("") == "parse"
+    assert error_kind("a = b") == "ambiguous"
+    assert error_kind("x + y = 1") == "undefined"
+}
+
+test "invalid options are rejected" {
+    let bad = try { with("cos(x) = x", 5.0, -5.0, "")? }
+    assert bad is .Err(.InvalidOptions)
+    let nan = try { with("cos(x) = x", 0.0 / 0.0, 1.0, "")? }
+    assert nan is .Err(.InvalidOptions)
+    let tol = try { quotient_engine.api.solve_numeric_source_with("cos(x) = x", quotient_engine.numeric_solver.Options { min: -1.0, max: 1.0, variable: "", tolerance: 0.0 })? }
+    assert tol is .Err(.InvalidOptions)
+}
