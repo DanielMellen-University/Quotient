@@ -301,3 +301,63 @@ test "wire plot_parametric splits a reciprocal curve at zero" {
     assert response.contains("\"ok\":true")
     assert response.contains("]],[[")
 }
+
+priv fn inequality_response(input: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"v\":1,\"op\":\"plot_inequality\",\"input\":")
+    quotient_engine.json.write_string(mut bytes, input)
+    bytes.push_byte(125)
+    quotient_engine.wire.handle_request(std.bytes.Bytes.into_str(move bytes) ?? "")
+}
+
+test "wire plot_inequality shades y < 2x + 1 with a strict dashed boundary" {
+    let response = inequality_response("{\"expr\":\"y < 2x + 1\",\"query\":[0, 0]}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"form\":\"explicitY\"")
+    assert response.contains("\"strict\":true")
+    assert response.contains("\"boundary\":\"dashed\"")
+    assert response.contains("\"fill\":\"below\"")
+    assert response.contains("\"query\":\"inside\"")
+    assert response.contains("\"segments\":[[{\"x\":-10.0")
+    assert inequality_response("{\"expr\":\"y < 2x + 1\",\"query\":[0, 5]}").contains("\"query\":\"outside\"")
+}
+
+test "wire plot_inequality returns the disk mask for x^2 + y^2 <= 4" {
+    let response = inequality_response("{\"expr\":\"x^2 + y^2 <= 4\",\"columns\":8,\"rows\":8,\"query\":[3, 0]}")
+    let doc = std.json.Value.parse(response) ?? std.json.Value.Null
+    let .Some(result) = doc.get_view("result") else { assert false; return }
+    let .Some(strict) = result.get_view("strict") else { assert false; return }
+    assert strict.as_bool() is .Some(false)
+    let .Some(mask) = result.get_view("mask") else { assert false; return }
+    assert mask.len() == 64u64
+    let .Some(center) = mask.at_view(27u64) else { assert false; return }
+    assert center.as_u64() is .Some(1u64)
+    let .Some(corner) = mask.at_view(0u64) else { assert false; return }
+    assert corner.as_u64() is .Some(0u64)
+    assert response.contains("\"fill\":\"mask\"")
+    assert response.contains("\"boundary\":\"solid\"")
+    assert response.contains("\"query\":\"outside\"")
+    assert inequality_response("{\"expr\":\"x^2 + y^2 <= 4\",\"query\":[0, 0]}").contains("\"query\":\"inside\"")
+}
+
+test "wire plot_inequality accepts slider values and bare rows" {
+    let response = inequality_response("{\"expr\":\"y < a*x\",\"vars\":{\"a\":2},\"query\":[1, 1]}")
+    assert response.contains("\"query\":\"inside\"")
+    let bare = inequality_response("x >= y^2")
+    assert bare.contains("\"form\":\"explicitX\"") && bare.contains("\"fill\":\"right\"")
+    let undefined = inequality_response("{\"expr\":\"y >= sqrt(x)\",\"query\":[-1, 0]}")
+    assert undefined.contains("\"query\":\"undefined\"")
+}
+
+test "wire plot_inequality reports malformed inputs with stable error codes" {
+    assert inequality_response("").contains("\"code\":\"INVALID_REQUEST\"")
+    assert inequality_response("{\"expr\": ").contains("\"code\":\"INVALID_JSON\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"mode\":\"grad\"}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"depth\":2}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"query\":[1]}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert inequality_response("y = x").contains("\"code\":\"INEQUALITY_ERROR\"")
+    assert inequality_response("y < 2x +").contains("\"code\":\"PARSE_ERROR\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"columns\":0}").contains("\"code\":\"INVALID_OPTIONS\"")
+    assert inequality_response("{\"expr\":\"y < x\",\"xMin\":3,\"xMax\":3}").contains("\"code\":\"INVALID_OPTIONS\"")
+    assert inequality_response("y < a*x").contains("\"code\":\"EVALUATION_ERROR\"")
+}
