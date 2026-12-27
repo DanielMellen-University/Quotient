@@ -147,3 +147,71 @@ pub fn detect_intent(source: str) -> SolveOp fails { RouterError } {
     if is_inequality_expr(expr) { return .Inequality }
     .Simplify
 }
+
+priv fn abs_f64(value: f64) -> f64 {
+    if value < 0.0 { -value } else { value }
+}
+
+priv fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+priv fn close_enough(a: f64, b: f64, tol: f64) -> bool {
+    if !a.is_finite() || !b.is_finite() { return false }
+    let scale = max_f64(1.0, max_f64(abs_f64(a), abs_f64(b)))
+    abs_f64(a - b) <= tol * scale
+}
+
+priv fn eval_expr(expr: quotient_engine.ast.Expr, vars: Map<str, f64>) -> Option<f64> {
+    let val = try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => return .None }
+    if val.is_finite() { .Some(val) } else { .None }
+}
+
+/// Evaluate an expression to a single finite numeric value when it has no free variables.
+priv fn constant_numeric(expr: quotient_engine.ast.Expr) -> Vec<f64> {
+    let vars = try { quotient_engine.ast.free_vars(expr)? } catch { _ => return [] }
+    if !vars.is_empty() { return [] }
+    let empty = Map.new<str, f64>()
+    match eval_expr(expr, empty) {
+        .Some(v) => [v],
+        .None => [],
+    }
+}
+
+/// Verify that two expressions agree numerically at deterministic sample points.
+priv fn verify_expr_equivalence(original: quotient_engine.ast.Expr, transformed: quotient_engine.ast.Expr) -> bool {
+    let names_a = try { quotient_engine.ast.free_vars(original)? } catch { _ => return false }
+    let names_b = try { quotient_engine.ast.free_vars(transformed)? } catch { _ => return false }
+    let all_names: Vec<str> = []
+    for name in names_a { if !all_names.contains(name) { all_names.push(name.clone()) } }
+    for name in names_b { if !all_names.contains(name) { all_names.push(name.clone()) } }
+    if all_names.is_empty() {
+        let empty = Map.new<str, f64>()
+        let a = eval_expr(original, empty.clone())
+        let b = eval_expr(transformed, empty)
+        return match (a, b) {
+            (.Some(va), .Some(vb)) => close_enough(va, vb, 1.0e-7),
+            _ => false,
+        }
+    }
+    let samples: Vec<f64> = [1.37, 2.71, -0.83, 0.43, 3.19]
+    let checked: u64 = 0
+    for s_idx in 0u64..samples.len() {
+        let vars = Map.new<str, f64>()
+        for v_idx in 0u64..all_names.len() {
+            let offset = (v_idx.to_f64()) * 0.61
+            vars.insert(all_names[v_idx].clone(), samples[s_idx] + offset)
+        }
+        let a = eval_expr(original, vars.clone())
+        let b = eval_expr(transformed, vars)
+        match (a, b) {
+            (.Some(va), .Some(vb)) => {
+                if !close_enough(va, vb, 1.0e-6) { return false }
+                checked += 1u64
+            },
+            (.None, .None) => {},
+            _ => return false,
+        }
+    }
+    checked > 0u64
+}
