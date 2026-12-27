@@ -975,3 +975,66 @@ pub fn route_inequality(source: str) -> RouteResult fails { RouterError } {
         steps: solved.log,
     }
 }
+
+/// Route any supported solve operation, resolving Auto via AST intent detection.
+pub fn route(op: SolveOp, source: str) -> RouteResult fails { RouterError } {
+    let resolved = match op {
+        .Auto => detect_intent(source)?,
+        explicit => explicit,
+    }
+    match resolved {
+        .Simplify => route_simplify(source)?,
+        .Expand => route_expand(source)?,
+        .Factor => route_factor(source)?,
+        .Solve => route_solve(source)?,
+        .System => route_system(source)?,
+        .Inequality => route_inequality(source)?,
+        .Auto => fail .Internal("Auto op was not resolved"),
+    }
+}
+
+/// Convenience entry point for automatic intent detection and routing.
+pub fn route_auto(source: str) -> RouteResult fails { RouterError } {
+    route(.Auto, source)?
+}
+
+priv fn write_f64(mut out: std.bytes.Bytes, value: f64) {
+    if value.is_finite() { out.push_str("${value}") } else { out.push_str("null") }
+}
+
+/// Serialize a RouteResult into the wire result JSON object:
+/// { "op": ..., "text": ..., "latex": ..., "numeric": [...], "intervals": [...], "verified": ... }
+pub fn result_json(res: RouteResult) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"op\":")
+    quotient_engine.json.write_string(mut out, op_key(res.op))
+    out.push_str(",\"text\":")
+    quotient_engine.json.write_string(mut out, res.text)
+    out.push_str(",\"latex\":")
+    quotient_engine.json.write_string(mut out, res.latex)
+    out.push_str(",\"numeric\":[")
+    for i in 0u64..res.numeric.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        write_f64(mut out, res.numeric[i])
+    }
+    out.push_str("],\"intervals\":[")
+    for i in 0u64..res.intervals.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let iv = res.intervals[i]
+        out.push_str("{\"lower\":")
+        quotient_engine.json.write_string(mut out, iv.lower)
+        out.push_str(",\"lower_closed\":")
+        out.push_str(if iv.lower_closed { "true" } else { "false" })
+        out.push_str(",\"upper\":")
+        quotient_engine.json.write_string(mut out, iv.upper)
+        out.push_str(",\"upper_closed\":")
+        out.push_str(if iv.upper_closed { "true" } else { "false" })
+        out.push_str(",\"text\":")
+        quotient_engine.json.write_string(mut out, iv.text)
+        out.push_byte(125u8)
+    }
+    out.push_str("],\"verified\":")
+    out.push_str(if res.verified { "true" } else { "false" })
+    out.push_byte(125u8)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
