@@ -1955,18 +1955,119 @@ priv fn try_layout_sum_source(source: str, font_pt: f32, depth: u32, scale: f32,
     .Some(layout_hbox(items))
 }
 
-/// Parses a Quotient math expression string and typesets its first statement.
-pub fn typeset_source(source: str, cfg: TypesetConfig) -> Option<TypesetResult> {
-    let normalized = preprocess_plus_minus(source)
-    match quotient_engine.parser.parse(normalized) {
-        .Ok(parsed) => {
-            if parsed.statements.len() == 0u64 {
-                .None
+priv fn layout_single_source_term(source: str, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> Option<LayoutBox> {
+    if try_layout_integral_source(source, font_pt, depth, scale, color) is .Some(b) { return .Some(move b) }
+    if try_layout_limit_source(source, font_pt, depth, scale, color) is .Some(b) { return .Some(move b) }
+    if try_layout_deriv_source(source, font_pt, depth, scale, color) is .Some(b) { return .Some(move b) }
+    if try_layout_sum_source(source, font_pt, depth, scale, color) is .Some(b) { return .Some(move b) }
+    layout_engine_source(source, font_pt, depth, scale, color)
+}
+
+priv fn find_top_additive(s: str, from: u64) -> Option<(u64, u8)> {
+    let p = 0u32
+    let b = 0u32
+    let c = 0u32
+    let i = from
+    while i < s.len() {
+        let ch = s.byte(i)
+        if ch == 40u8 { p += 1u32 }
+        else if ch == 41u8 && p > 0u32 { p -= 1u32 }
+        else if ch == 91u8 { b += 1u32 }
+        else if ch == 93u8 && b > 0u32 { b -= 1u32 }
+        else if ch == 123u8 { c += 1u32 }
+        else if ch == 125u8 && c > 0u32 { c -= 1u32 }
+        else if p == 0u32 && b == 0u32 && c == 0u32 && i > from && (ch == 43u8 || ch == 45u8) {
+            // Skip "->" arrows and unary signs right after another operator.
+            if ch == 45u8 && i + 1u64 < s.len() && s.byte(i + 1u64) == 62u8 {
+                i += 1u64
             } else {
-                .Some(typeset_expr(parsed.statements[0u64].expression, cfg))
+                let prev = i - 1u64
+                while prev > from && is_ascii_space(s.byte(prev)) { prev -= 1u64 }
+                let pb = s.byte(prev)
+                if pb != 43u8 && pb != 45u8 && pb != 42u8 && pb != 47u8 && pb != 94u8 && pb != 95u8 && pb != 61u8 {
+                    return .Some((i, ch))
+                }
             }
         }
-        .Err(_) => .None
+        i += 1u64
+    }
+    .None
+}
+
+priv fn layout_additive_source(source: str, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> Option<LayoutBox> {
+    let t = trim_ascii(source)
+    if t.len() == 0u64 { return .None }
+    if try_layout_integral_source(t, font_pt, depth, scale, color) is .Some(b) { return .Some(move b) }
+    if try_layout_limit_source(t, font_pt, depth, scale, color) is .Some(b) { return .Some(move b) }
+    if try_layout_deriv_source(t, font_pt, depth, scale, color) is .Some(b) { return .Some(move b) }
+    if try_layout_sum_source(t, font_pt, depth, scale, color) is .Some(b) { return .Some(move b) }
+
+    if find_top_additive(t, 0u64) is .Some((op_at, op_ch)) {
+        let items = Vec<LayoutBox>.new()
+        let seg_start = 0u64
+        let cur_op_at = op_at
+        let cur_op_ch = op_ch
+        let done = false
+        while !done {
+            let seg = trim_ascii(slice_owned(t, seg_start, cur_op_at))
+            let .Some(seg_box) = layout_single_source_term(seg, font_pt, depth, scale, color) else { return .None }
+            items.push(move seg_box)
+            let sym = if cur_op_ch == 43u8 { "+" } else { "\u{2212}" }
+            items.push(layout_binary_op(sym, font_pt, color))
+            seg_start = cur_op_at + 1u64
+            if find_top_additive(t, seg_start) is .Some((next_at, next_ch)) {
+                cur_op_at = next_at
+                cur_op_ch = next_ch
+            } else {
+                let tail = trim_ascii(slice_owned(t, seg_start, t.len()))
+                let .Some(tail_box) = layout_single_source_term(tail, font_pt, depth, scale, color) else { return .None }
+                items.push(move tail_box)
+                done = true
+            }
+        }
+        return .Some(layout_hbox(items))
+    }
+    layout_single_source_term(t, font_pt, depth, scale, color)
+}
+
+priv fn layout_source_box(source: str, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> Option<LayoutBox> {
+    let t = trim_ascii(source)
+    if t.len() == 0u64 { return .None }
+    // Fast path: standard engine expressions that do not use v2 calculus notation
+    if !starts_with_at(t, 0u64, "int")
+        && !starts_with_at(t, 0u64, "lim")
+        && !starts_with_at(t, 0u64, "sum")
+        && !starts_with_at(t, 0u64, "d/")
+        && !starts_with_at(t, 0u64, "d^")
+        && !starts_with_at(t, 0u64, "\u{2202}")
+    {
+        if layout_engine_source(t, font_pt, depth, scale, color) is .Some(b) {
+            return .Some(move b)
+        }
+    }
+    if find_top_byte(t, 61u8) is .Some(eq_at) {
+        let lhs_s = trim_ascii(slice_owned(t, 0u64, eq_at))
+        let rhs_s = trim_ascii(slice_owned(t, eq_at + 1u64, t.len()))
+        let .Some(lhs_b) = layout_additive_source(lhs_s, font_pt, depth, scale, color) else { return .None }
+        let .Some(rhs_b) = layout_additive_source(rhs_s, font_pt, depth, scale, color) else { return .None }
+        let items = Vec<LayoutBox>.new()
+        items.push(move lhs_b)
+        items.push(layout_rel_op(quotient_engine.ast.RelOp.Eq, font_pt, color))
+        items.push(move rhs_b)
+        return .Some(layout_hbox(items))
+    }
+    layout_additive_source(t, font_pt, depth, scale, color)
+}
+
+/// Parses a Quotient math expression string (including v2 calculus notation)
+/// and typesets its first statement.
+pub fn typeset_source(source: str, cfg: TypesetConfig) -> Option<TypesetResult> {
+    let pt = if cfg.font_pt > 0.0 { cfg.font_pt } else { 24.0 }
+    let sc = if cfg.scale > 0.0 { cfg.scale } else { 1.0 }
+    let ink = math_ink(cfg.dark)
+    match layout_source_box(source, pt, 0u32, sc, ink) {
+        .Some(boxed) => .Some(finalize_box(boxed, TypesetConfig { font_pt: pt, scale: sc, dark: cfg.dark }))
+        .None => .None
     }
 }
 
