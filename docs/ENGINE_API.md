@@ -335,13 +335,54 @@ rather than `quotient_call`; a small C shim (`engine/blood_alloc_shim.c`)
 provides the allocation names the native link needs, because the Blood
 runtime only exports them on wasm32.
 
-The gzipped module must stay at or below 250,000 bytes. The Node check in
+The gzipped module must stay at or below 350,000 bytes. The Node check in
 `scripts/check-engine-api-wasm.mjs` measures the actual gzip size and
 exercises the allocation, call, and free cycle end to end. CI runs it through
 `scripts/check-engine.sh`.
 
 The [engine test harness](../engine/tests/README.md) describes how to add
 versioned goldens and run the shared native and WASM parser corpus locally.
+
+### Viewport roots
+
+`find_roots` locates the x-intercepts of an explicit curve and its
+y-intercept inside the viewport x range. The input is the curve text, read
+over `[-10, 10]`, or an object with the same keys as `plot_implicit`:
+`expression`, `xMin`, `xMax`, `bindings`, `angleMode`, and `columns` or
+`resolution` for the sample count (default 256, between 8 and 4096).
+
+A bare expression is read as `f(x)`. `y = f(x)` and `f(x) = y` use the
+other side, and any other equation `LHS = RHS` uses `LHS - RHS`.
+
+The curve is sampled on an even grid. Each sign change is refined with
+Brent's method, falling back to bisection, until the bracket is at most
+`1e-9` wide. A bracket whose refined value is not close to zero, such as a
+sign change across a pole of `1/x` or `tan(x)`, is dropped. Local minima of
+`|f(x)|` are refined with a golden-section search to catch tangent roots of
+even multiplicity such as `x^2 = 0`. Roots closer than the viewport epsilon,
+`(xMax - xMin) * 1e-7` but at least `1e-9`, are merged.
+
+```json
+{ "v": 1, "op": "find_roots", "input": "x^2 - 4" }
+```
+
+```json
+{ "roots": [[-2, 0], [2, 0]], "yIntercept": [0, -4] }
+```
+
+`yIntercept` is `null` when `0` lies outside `[xMin, xMax]` or `f(0)` is not
+finite. Roots are sorted left to right. Errors use `PARSE_ERROR`,
+`ROOT_EXPRESSION_SHAPE`, `ROOT_BINDING_ERROR`, `ROOT_VIEWPORT_ERROR`,
+`ROOT_OPTIONS_ERROR`, and `ROOT_EVALUATION_ERROR`.
+
+The typed API exposes the same search without JSON:
+
+```blood
+quotient_engine.api.find_roots(source: str, bindings: Map<str, f64>, options: quotient_engine.roots.Options)
+    -> quotient_engine.roots.Roots fails { quotient_engine.roots.RootError }
+quotient_engine.api.find_roots_expression(move expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: quotient_engine.roots.Options)
+    -> quotient_engine.roots.Roots fails { quotient_engine.roots.RootError }
+```
 
 ## Recorded solver explanations
 
@@ -539,3 +580,126 @@ has no rational root are refused with `UnsupportedFactor`.
 Both results carry a `StepLog` and plain notes. A zero denominator anywhere
 in the input is a `ZeroDenominator` error, and inputs that are not rational
 functions of one variable are refused.
+
+## Quadratic equations
+
+`quotient_engine.api.solve_quadratic(source)` solves one equation of degree
+two or less. The `solve_quadratic` operation takes the equation text in
+`input`, for example `x^2 - 5x + 6 = 0`. A bare polynomial is read as equal
+to zero. Both sides are expanded and moved to the left, so rearranged forms
+such as `x^2 = 5x - 6` and products such as `(x - 1)(x + 3) = 5` work, and
+fractional coefficients are kept exact.
+
+When the discriminant is a perfect square the solver factors the quadratic
+and uses the zero-product rule. Otherwise it applies the quadratic formula,
+simplifies the square root, and reduces the fraction. A negative
+discriminant gives two complex conjugate roots written with `i`. When the
+leading coefficient is zero the equation is solved as linear, or reported as
+true for every value or as having no solution.
+
+The result object holds `variable`, `outcome` (`two_real`, `repeated`,
+`two_complex`, `unique`, `all_values`, `no_solution`), `method`
+(`factoring`, `quadratic_formula`, `linear`, `identity`, `contradiction`),
+`coefficients` (`a`, `b`, `c`), `discriminant`, `original`, `standard`,
+`factored` (empty unless the roots are rational), `solution`, `roots`
+(each with `exact`, `latex`, `real`, `imag`), and `explanations`, the
+plain-English steps.
+
+Errors: `PARSE_ERROR` for malformed input, `INVALID_REQUEST` for an empty
+input or more than one statement, `NOT_EQUATION` for a relation other than
+`=` or a restriction, `AMBIGUOUS_VARIABLE` for more than one variable, and
+`NOT_QUADRATIC` for degree above two or a non-polynomial equation.
+
+### Trigonometric simplification and expansion (typed engine)
+
+`quotient_engine.api.simplify_trig_source(source)` simplifies one
+trigonometric expression. A call of `sin`, `cos`, `tan`, `csc`, `sec`, or
+`cot` whose angle is a rational multiple of `pi` by sixths or quarters is
+replaced by its exact value, including negative angles and angles outside
+`[0, 2*pi)` through periodicity. For example, `sin(pi/6)` becomes `1/2`,
+`cos(pi/4)` becomes `sqrt(2)/2`, and `tan(pi/3)` becomes `sqrt(3)`. At a pole
+such as `tan(pi/2)` the call fails with `Undefined { function, angle }`.
+Angles that are not special stay as written.
+
+The simplifier also applies parity (`sin(-x)` becomes `-sin(x)`, `cos(-x)`
+becomes `cos(x)`, `tan(-x)` becomes `-tan(x)`), the Pythagorean identities
+(`sin(x)^2 + cos(x)^2` becomes `1`, `1 - cos(x)^2` becomes `sin(x)^2`,
+`1 - sin(x)^2` becomes `cos(x)^2`, `1 + tan(x)^2` becomes `sec(x)^2`), and
+the quotient identities (`sin(x)/cos(x)` becomes `tan(x)`, `cos(x)/sin(x)`
+becomes `cot(x)`). Double angles and sums are left as written.
+
+`quotient_engine.api.expand_trig_source(source)` first expands double angles
+(`sin(2*x)` becomes `2*sin(x)*cos(x)`, `cos(2*x)` becomes
+`cos(x)^2 - sin(x)^2`, `tan(2*x)` becomes `2*tan(x)/(1 - tan(x)^2)`) and sums
+or differences (`sin(a + b)`, `sin(a - b)`, `cos(a + b)`, `cos(a - b)`,
+`tan(a + b)`, `tan(a - b)`), then applies the same simplification rules.
+
+Both return a `TrigSourceResult`. Its `result.expression` is the rewritten
+tree, `result.steps` lists one entry per rewrite with a rule name, a title, a
+plain-English explanation, and the text and LaTeX before and after, and
+`result.log` is the same sequence as a `StepLog`. `original_restrictions`
+holds the domain restrictions written on the input statement.
+
+### Symbolic differentiation (typed engine)
+
+`quotient_engine.api.differentiate_source(source, variable)` parses one
+expression and returns its first derivative with respect to `variable`.
+`quotient_engine.api.differentiate(expr, variable)` does the same for an
+expression that is already parsed. Any symbol other than `variable` is
+treated as a constant, so `a*x^3 + b` differentiated with respect to `x`
+gives `3 * a * x^2`, and `x^2 + t^2` differentiated with respect to `t`
+gives `2 * t`.
+
+The engine applies the constant, variable, constant multiple, power, sum,
+product, and quotient rules. The power rule accepts integer, negative, and
+rational exponents, and a symbolic exponent that does not depend on the
+variable. A power whose base is not the variable itself, such as
+`(x + 1)^3`, multiplies by the derivative of the base. Functions such as
+`sin(x)` and powers whose exponent depends on the variable, such as `2^x`,
+are refused with `Unsupported`.
+
+The result holds the simplified derivative as `expression`, `text`, and
+`latex`, the derivative before simplification as `raw`, the conditions
+attached to the input as `original_restrictions`, and a `StepLog`. Each
+rule application is one step. Sum, product, and quotient steps are groups
+whose sub-steps differentiate the terms, factors, top, and bottom. A final
+`simplify` step leads to the simplified derivative. For example,
+`d/dx(3x^4 - 2x + 7)` is `12 * x^3 + -2`, `d/dx(x^2 * (x + 1))` is
+`3 * x^2 + 2 * x`, and `d/dx((x + 1)/(x - 1))` is `-2 / (x + -1)^2`.
+
+The step rules are `diff_constant`, `diff_variable`,
+`diff_constant_multiple`, `diff_power`, `diff_sum`, `diff_product`, and
+`diff_quotient`. Differentiation is available through the typed API only.
+
+### Trigonometric equations (typed engine)
+
+`quotient_engine.api.solve_trig(source)` and
+`quotient_engine.api.solve_trig_source(source)` solve one equation that is a
+linear rearrangement of `sin(ax + b) = c`, `cos(ax + b) = c`, or
+`tan(ax + b) = c`. Examples include `2*sin(x) - 1 = 0` and
+`sqrt(2)*cos(x) = 1`. The unknown is `x` when it appears, otherwise the one
+free name in the equation.
+
+The result is a `TrigSolution`:
+
+- `outcome` is `Solutions`, `NoRealSolution`, or `AllReal`.
+- `principal` lists the solutions in `[0, 2*pi)` in increasing order, and
+  `families` lists the general periodic solutions. Each angle has `text`,
+  `latex`, and a `numeric` value.
+- `principal_text` and `general_text` join those lists for display. Both read
+  `No real solution` when sine or cosine would need a value outside
+  `[-1, 1]`, as in `sin(x) = 2`.
+- When `c` is a special value (`0`, `+-1/2`, `+-sqrt(2)/2`, `+-sqrt(3)/2`,
+  `+-1` for sine and cosine, and `0`, `+-sqrt(3)/3`, `+-1`, `+-sqrt(3)` for
+  tangent), angles are exact fractions of `pi`. For example, `sin(x) = 1/2`
+  gives principal solutions `x = pi/6, x = 5*pi/6` and general families
+  `x = pi/6 + 2*pi*k, k in Z; x = 5*pi/6 + 2*pi*k, k in Z`.
+- For other values of `c`, angles use `asin`, `acos`, or `atan`, and the
+  numeric value is still filled in. For example, `sin(x) = 1/3` gives
+  `x = asin(1/3), x = pi - asin(1/3)`.
+- `steps` records each stage with a title, a plain-English explanation, and
+  the text before and after, and `log` holds the same stages as a `StepLog`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, and equations outside this form, such as
+`sin(x)^2 = 1` or `sin(x) + cos(x) = 1`, fail with `Unsupported`.

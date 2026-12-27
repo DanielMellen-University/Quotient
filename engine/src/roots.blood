@@ -1,0 +1,338 @@
+namespace quotient_engine.roots
+
+@derive(Copy)
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub struct Roots {
+    pub roots: Vec<Point>,
+    pub y_intercept: Option<Point>,
+    pub samples: u64,
+    pub evaluation_count: u64,
+}
+
+pub enum RootError {
+    InvalidViewport,
+    InvalidOptions,
+    InvalidBinding,
+    Shape,
+    Parse(quotient_engine.parser.ParseError),
+    Expression(quotient_engine.ast.ExprError),
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+pub const MIN_SAMPLES: u64 = 8u64
+pub const MAX_SAMPLES: u64 = 4096u64
+pub const DEFAULT_SAMPLES: u64 = 256u64
+pub const TOLERANCE: f64 = 1e-9
+priv const MAX_ITERATIONS: u64 = 100u64
+
+@derive(Copy)
+pub struct Options {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub samples: u64,
+    pub mode: quotient_engine.numeric.AngleMode,
+}
+
+pub fn Options.new(x_min: f64, x_max: f64) -> Options {
+    Options { x_min: x_min, x_max: x_max, samples: DEFAULT_SAMPLES, mode: .Rad }
+}
+
+/// Distance below which two roots count as the same point.
+pub fn viewport_epsilon(options: Options) -> f64 {
+    ((options.x_max - options.x_min) * 1e-7).max(TOLERANCE)
+}
+
+priv fn check(bindings: Map<str, f64>, options: Options) fails { RootError } {
+    let span = options.x_max - options.x_min
+    if !options.x_min.is_finite() || !options.x_max.is_finite() || !span.is_finite() || span <= 0.0 {
+        fail .InvalidViewport
+    }
+    if options.samples < MIN_SAMPLES || options.samples > MAX_SAMPLES { fail .InvalidOptions }
+    if bindings.len() > 64u64 || bindings.capacity() > quotient_engine.numeric.MAX_BINDING_CAPACITY {
+        fail .InvalidBinding
+    }
+    for (name, value) in bindings.entries() {
+        if name.len() == 0u64 || name.len() > 128u64 || name == "x" || name == "y" ||
+            name == "pi" || name == "e" || name == "tau" || !value.is_finite() {
+            fail .InvalidBinding
+        }
+    }
+}
+
+/// The curve y = f(x) whose roots are sought.
+pub enum Curve {
+    Direct(quotient_engine.ast.Expr),
+    Difference(quotient_engine.ast.Expr, quotient_engine.ast.Expr),
+}
+
+priv fn is_y(expr: quotient_engine.ast.Expr) -> bool {
+    expr is .Var(name) && name == "y"
+}
+
+priv fn child(node: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { RootError } {
+    try { quotient_engine.ast.boxed_child(node)? } catch { error => fail .Expression(error) }
+}
+
+/// y = f(x) and f(x) = y read as f; LHS = RHS reads as LHS - RHS; a bare
+/// expression reads as f directly.
+pub fn curve_of(move expr: quotient_engine.ast.Expr) -> Curve fails { RootError } {
+    if expr is .Rel(op, left, right) {
+        if op != .Eq { fail .Shape }
+        if is_y(std.Box.view(left)) { return .Direct(child(right)?) }
+        if is_y(std.Box.view(right)) { return .Direct(child(left)?) }
+        return .Difference(child(left)?, child(right)?)
+    }
+    .Direct(expr)
+}
+
+pub fn parse_curve(source: str) -> Curve fails { RootError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    match graph {
+        .Pair(_) => fail .Shape,
+        .Single(row) => {
+            if !row.restrictions.is_empty() { fail .Shape }
+            curve_of(row.expression)?
+        },
+    }
+}
+
+priv struct Eval {
+    curve: Curve,
+    variables: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    count: u64,
+}
+
+priv fn eval_expr(expr: quotient_engine.ast.Expr, state: Eval) -> f64 fails { RootError } {
+    try {
+        quotient_engine.numeric.evaluate(expr, state.variables, state.mode)?
+    } catch { error => fail .Evaluation(error) }
+}
+
+/// Value of the curve at x. Domain gaps and poles come back non-finite.
+priv fn at(mut state: Eval, x: f64) -> f64 fails { RootError } {
+    state.variables.insert("x", x)
+    state.count += 1u64
+    match state.curve {
+        .Direct(expr) => eval_expr(expr, state)?,
+        .Difference(lhs, rhs) => {
+            let a = eval_expr(lhs, state)?
+            let b = eval_expr(rhs, state)?
+            a - b
+        },
+    }
+}
+
+priv fn opposite(a: f64, b: f64) -> bool {
+    (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
+}
+
+priv struct Bracket {
+    x: f64,
+    converged: bool,
+}
+
+/// Brent's method on [a, b] with f(a) and f(b) of opposite sign. Falls back
+/// to bisection whenever interpolation does not shrink the bracket fast
+/// enough or leaves the interval.
+priv fn brent(mut state: Eval, a0: f64, b0: f64, fa0: f64, fb0: f64) -> Bracket fails { RootError } {
+    let a = a0
+    let b = b0
+    let fa = fa0
+    let fb = fb0
+    if fa.abs() < fb.abs() {
+        a = b0
+        b = a0
+        fa = fb0
+        fb = fa0
+    }
+    let c = a
+    let fc = fa
+    let d = b - a
+    let mflag = true
+    let iteration = 0u64
+    while iteration < MAX_ITERATIONS && fb != 0.0 && (b - a).abs() > TOLERANCE {
+        iteration += 1u64
+        let s = b
+        if fa != fc && fb != fc {
+            s = a * fb * fc / ((fa - fb) * (fa - fc)) + b * fa * fc / ((fb - fa) * (fb - fc)) + c * fa * fb / ((fc - fa) * (fc - fb))
+        } else if fa != fb {
+            s = b - fb * (b - a) / (fb - fa)
+        }
+        let lo = (3.0 * a + b) / 4.0
+        let inside = (s > lo && s < b) || (s < lo && s > b)
+        let reference = if mflag { (b - c).abs() } else { (c - d).abs() }
+        let slow = (s - b).abs() >= reference / 2.0 || reference < TOLERANCE
+        if !inside || slow || !s.is_finite() {
+            s = (a + b) / 2.0
+            mflag = true
+        } else {
+            mflag = false
+        }
+        let fs = at(mut state, s)?
+        if !fs.is_finite() {
+            // Step off a domain gap with a bisection toward the side that stays finite.
+            s = (s + b) / 2.0
+            fs = at(mut state, s)?
+            mflag = true
+            if !fs.is_finite() { return Bracket { x: b, converged: false } }
+        }
+        d = c
+        c = b
+        fc = fb
+        if opposite(fa, fs) {
+            b = s
+            fb = fs
+        } else {
+            a = s
+            fa = fs
+        }
+        if fa.abs() < fb.abs() {
+            let t = a
+            a = b
+            b = t
+            let tf = fa
+            fa = fb
+            fb = tf
+        }
+    }
+    Bracket { x: b, converged: fb == 0.0 || (b - a).abs() <= TOLERANCE }
+}
+
+/// Golden-section search for a minimum of |f| on [a, b].
+priv fn golden_min(mut state: Eval, a0: f64, b0: f64) -> Point fails { RootError } {
+    let ratio = 0.6180339887498949
+    let a = a0
+    let b = b0
+    let c = b - ratio * (b - a)
+    let d = a + ratio * (b - a)
+    let fc = (at(mut state, c)?).abs()
+    let fd = (at(mut state, d)?).abs()
+    let iteration = 0u64
+    while iteration < MAX_ITERATIONS && (b - a).abs() > TOLERANCE {
+        iteration += 1u64
+        if fc.is_nan() || fd < fc {
+            a = c
+            c = d
+            fc = fd
+            d = a + ratio * (b - a)
+            fd = (at(mut state, d)?).abs()
+        } else {
+            b = d
+            d = c
+            fd = fc
+            c = b - ratio * (b - a)
+            fc = (at(mut state, c)?).abs()
+        }
+    }
+    let x = (a + b) / 2.0
+    Point { x: x, y: at(mut state, x)? }
+}
+
+priv fn grid_x(options: Options, i: u64) -> f64 {
+    if i == 0u64 { return options.x_min }
+    if i == options.samples { return options.x_max }
+    (options.x_min + (options.x_max - options.x_min) * (i.to_f64() / options.samples.to_f64())).min(options.x_max)
+}
+
+priv fn sort(mut xs: Vec<f64>) {
+    let i = 1u64
+    while i < xs.len() {
+        let j = i
+        while j > 0u64 && xs[j] < xs[j - 1u64] {
+            let t = xs[j]
+            xs.set(j, xs[j - 1u64]) ?? ()
+            xs.set(j - 1u64, t) ?? ()
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Find the roots and y-intercept of an explicit curve on [x_min, x_max].
+pub fn find_curve(move curve: Curve, bindings: Map<str, f64>, options: Options) -> Roots fails { RootError } {
+    check(bindings, options)?
+    let variables = Map.new<str, f64>()
+    for (name, value) in bindings.entries() { variables.insert(name.clone(), value) }
+    let state = Eval { curve: curve, variables: move variables, mode: options.mode, count: 0u64 }
+    let n = options.samples
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let scale: f64 = 0.0
+    let i = 0u64
+    while i <= n {
+        let x = grid_x(options, i)
+        let y = at(mut state, x)?
+        xs.push(x)
+        ys.push(y)
+        if y.is_finite() { scale = scale.max(y.abs()) }
+        i += 1u64
+    }
+    let found: Vec<f64> = []
+    i = 0u64
+    while i <= n {
+        if ys[i] == 0.0 { found.push(xs[i]) }
+        if i < n {
+            let ya = ys[i]
+            let yb = ys[i + 1u64]
+            if ya.is_finite() && yb.is_finite() && opposite(ya, yb) {
+                let refined = brent(mut state, xs[i], xs[i + 1u64], ya, yb)?
+                let residual = at(mut state, refined.x)?
+                let limit = 1e-6 * ya.abs().max(yb.abs())
+                if refined.converged && residual.is_finite() && residual.abs() <= limit {
+                    found.push(refined.x)
+                }
+            }
+        }
+        i += 1u64
+    }
+    // Local minima of |f| catch roots of even multiplicity, which never change sign.
+    let eps = viewport_epsilon(options)
+    i = 1u64
+    while i < n {
+        let left = ys[i - 1u64].abs()
+        let mid = ys[i].abs()
+        let right = ys[i + 1u64].abs()
+        if mid.is_finite() && left.is_finite() && right.is_finite() && mid <= left && mid <= right && mid < left.max(right) {
+            let low = golden_min(mut state, xs[i - 1u64], xs[i + 1u64])?
+            if low.y.is_finite() && low.y.abs() <= 1e-7 * scale.max(1e-300) {
+                let h = eps
+                let before = at(mut state, low.x - h)?
+                let after = at(mut state, low.x + h)?
+                let touches = low.y == 0.0 || (before.is_finite() && after.is_finite() && before.abs() > low.y.abs() && after.abs() > low.y.abs())
+                if touches { found.push(low.x) }
+            }
+        }
+        i += 1u64
+    }
+    sort(mut found)
+    let ordered = found
+    let roots: Vec<Point> = []
+    for x in ordered {
+        if !roots.is_empty() && (x - roots[roots.len() - 1u64].x).abs() <= eps { continue }
+        roots.push(Point { x: x, y: 0.0 })
+    }
+    let y_intercept: Option<Point> = .None
+    if options.x_min <= 0.0 && 0.0 <= options.x_max {
+        let y0 = at(mut state, 0.0)?
+        if y0.is_finite() { y_intercept = .Some(Point { x: 0.0, y: y0 }) }
+    }
+    Roots { roots: move roots, y_intercept: y_intercept, samples: n, evaluation_count: state.count }
+}
+
+pub fn find_source(source: str, bindings: Map<str, f64>, options: Options) -> Roots fails { RootError } {
+    let curve = parse_curve(source)?
+    find_curve(curve, bindings, options)?
+}
+
+pub fn find_expression(move expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: Options) -> Roots fails { RootError } {
+    let curve = curve_of(expr)?
+    find_curve(curve, bindings, options)?
+}
