@@ -1200,6 +1200,14 @@ export async function start(opts = {}) {
           send(ev.key, 0, 0)
         }
       }
+      if (!e.defaultPrevented && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.isComposing
+        && (e.key === '1' || e.key === '2')
+        && !(access.contains(e.target) || accessOverlay.contains(e.target))) {
+        // Quotient patch: Alt+1 / Alt+2 tab shortcuts while focus is on the page.
+        e.preventDefault()
+        send(ev.key, 4, e.key === '1' ? 49 : 50)
+        return
+      }
       if (e.defaultPrevented || !noMod || e.isComposing) return
       if (isTextTarget(e.target)) { syncKeyMode(); return }
       if (e.key === 'PageDown' || e.key === 'PageUp') {
