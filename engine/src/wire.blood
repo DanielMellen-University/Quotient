@@ -72,6 +72,10 @@ pub fn handle_request(request: [u8]) -> str {
         implicit_operation(envelope.input, envelope.object_input)
     } else if envelope.op == "find_roots" {
         roots_operation(envelope.input, envelope.object_input)
+    } else if envelope.op == "plot_polar" {
+        plot_polar_operation(envelope.input)
+    } else if envelope.op == "poi" {
+        poi_operation(envelope.object_input)
     } else if envelope.op == "record_steps" {
         record_steps_operation(envelope.input)
     } else if envelope.op == "version" {
@@ -393,6 +397,97 @@ priv fn parametric_operation(input: str, object_input: Option<str>) -> str {
     std.text.push(mut out, ",\"tMax\":")
     write_plot_number(mut out, plot.t_max)
     std.text.push_byte(mut out, 125)
+    success(out)
+}
+
+priv fn polar_failure(error: quotient_engine.polar.PolarError) -> str {
+    match error {
+        .Parse(parsed) => failure(parse_failure(parsed)),
+        .NotPolar => failure(quotient_engine.json.request_error(
+            "POLAR_ERROR", "plot_polar takes a radius expression or r = f(theta)")),
+        .InvalidRange => failure(quotient_engine.json.request_error(
+            "INVALID_RANGE", "theta range must be finite with thetaMin below thetaMax")),
+        .InvalidOptions => failure(quotient_engine.json.request_error(
+            "INVALID_OPTIONS", "Viewport, budgets, or tolerances are out of range")),
+        .Evaluation(_) => failure(quotient_engine.json.request_error(
+            "EVALUATION_ERROR", "The radius could not be evaluated")),
+    }
+}
+
+priv fn plot_polar_operation(input: str) -> str {
+    try {
+        let request = quotient_engine.polar.parse_request(input)?
+        let curve = quotient_engine.api.plot_polar(request.source, request.options)?
+        success(quotient_engine.polar.curve_json(curve))
+    } catch {
+        quotient_engine.polar.RequestError.InvalidJson => failure(quotient_engine.json.syntax_error("plot_polar input is not valid JSON")),
+        quotient_engine.polar.RequestError.InvalidRequest(message) => failure(quotient_engine.json.request_error("INVALID_REQUEST", message)),
+        error => polar_failure(error),
+    }
+}
+
+priv fn poi_failure(error: quotient_engine.poi.PoiError) -> quotient_engine.json.RequestError {
+    match error {
+        .Parse(parse_error) => parse_failure(parse_error),
+        .Shape => quotient_engine.json.request_error(
+            "POI_EXPRESSION_SHAPE", "Poi curves must be explicit, as f(x), y = f(x), or x = c"),
+        .InvalidViewport => quotient_engine.json.request_error(
+            "POI_RANGE_ERROR", "Viewport bounds must be finite and strictly increasing"),
+        .InvalidBinding => quotient_engine.json.request_error(
+            "POI_BINDING_ERROR", "Poi slider name or value is invalid"),
+        .DuplicateId => quotient_engine.json.request_error(
+            "INVALID_REQUEST", "Poi curve ids must be nonempty and unique"),
+        .TooManyCurves => quotient_engine.json.request_error(
+            "INVALID_REQUEST", "Poi expressions exceed the 32 curve limit"),
+        .Evaluation(_) => quotient_engine.json.request_error(
+            "POI_EVALUATION_ERROR", "Poi curve cannot be evaluated; bind every slider it uses"),
+    }
+}
+
+/// poi takes an object input listing the active explicit curves, the
+/// viewport, the angle mode, and slider bindings, and returns roots,
+/// y-intercepts, local extrema, and pairwise intersections.
+priv fn poi_operation(object_input: Option<str>) -> str {
+    let .Some(text) = object_input else {
+        return failure(quotient_engine.json.request_error("INVALID_REQUEST", "Poi input must be an object"))
+    }
+    let request = match quotient_engine.json.parse_poi_input(text) {
+        .Ok(value) => value,
+        .Err(error) => return failure(error),
+    }
+    let points = match (try quotient_engine.api.poi(request.curves, request.bindings, request.options)) {
+        .Ok(found) => found,
+        .Err(error) => return failure(poi_failure(error)),
+    }
+    let out = ""
+    std.text.push(mut out, "{\"points\":[")
+    let index = 0u64
+    for p in points {
+        if index > 0u64 { std.text.push_byte(mut out, 44) }
+        index += 1u64
+        std.text.push(mut out, "{\"kind\":")
+        let bytes = std.bytes.Bytes.new()
+        quotient_engine.json.write_string(mut bytes, quotient_engine.poi.kind_name(p.kind))
+        std.text.push(mut out, std.bytes.Bytes.into_str(move bytes) ?? "\"\"")
+        std.text.push(mut out, ",\"x\":")
+        write_plot_number(mut out, p.x)
+        std.text.push(mut out, ",\"y\":")
+        write_plot_number(mut out, p.y)
+        std.text.push(mut out, ",\"exprIds\":[")
+        let id_index = 0u64
+        for id in p.expr_ids {
+            if id_index > 0u64 { std.text.push_byte(mut out, 44) }
+            id_index += 1u64
+            let id_bytes = std.bytes.Bytes.new()
+            quotient_engine.json.write_string(mut id_bytes, id)
+            std.text.push(mut out, std.bytes.Bytes.into_str(move id_bytes) ?? "\"\"")
+        }
+        std.text.push(mut out, "]}")
+        if out.len() > quotient_engine.api.MAX_RESPONSE_BYTES - 128u64 {
+            return failure(quotient_engine.json.request_error("OUTPUT_LIMIT", "Points of interest exceed the response byte limit"))
+        }
+    }
+    std.text.push(mut out, "]}")
     success(out)
 }
 
