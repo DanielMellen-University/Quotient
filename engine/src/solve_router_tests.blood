@@ -1,0 +1,282 @@
+namespace quotient_engine.solve_router_tests
+
+priv fn near(a: f64, b: f64, tol: f64) -> bool {
+    let diff = a - b
+    let mag = if diff < 0.0 { -diff } else { diff }
+    mag <= tol
+}
+
+priv fn has_root(values: Vec<f64>, target: f64, tol: f64) -> bool {
+    for v in values {
+        if near(v, target, tol) { return true }
+    }
+    false
+}
+
+test "op_key and parse_op round-trip all seven operations" {
+    for name in ["auto", "simplify", "expand", "factor", "solve", "system", "inequality"] {
+        let .Some(op) = quotient_engine.solve_router.parse_op(name) else { assert false; return }
+        assert quotient_engine.solve_router.op_key(op) == name
+    }
+    assert quotient_engine.solve_router.parse_op("unknown_op") is .None
+}
+
+test "auto intent detects bare expressions as simplify" {
+    let op = try { quotient_engine.api.detect_solve_intent("2x + 3x + 1")? } catch { _ => { assert false; return } }
+    assert op == .Simplify
+}
+
+test "auto intent detects single equations as solve" {
+    let op = try { quotient_engine.api.detect_solve_intent("2x + 3 = 7")? } catch { _ => { assert false; return } }
+    assert op == .Solve
+}
+
+test "auto intent detects comma-separated equations as system" {
+    let op = try { quotient_engine.api.detect_solve_intent("x + y = 3, x - y = 1")? } catch { _ => { assert false; return } }
+    assert op == .System
+}
+
+test "auto intent detects semicolon-separated equations as system" {
+    let op = try { quotient_engine.api.detect_solve_intent("x + y = 3; x - y = 1")? } catch { _ => { assert false; return } }
+    assert op == .System
+}
+
+test "auto intent detects all inequality relations as inequality" {
+    for src in ["2x + 3 < 7", "2x + 3 <= 7", "x^2 - 4 > 0", "x^2 - 4 >= 0"] {
+        let op = try { quotient_engine.api.detect_solve_intent(src)? } catch { _ => { assert false; return } }
+        assert op == .Inequality
+    }
+}
+
+test "auto intent rejects blank and syntactically invalid input" {
+    let blank_err = match (try quotient_engine.api.detect_solve_intent("   ")) {
+        .Ok(_) => false,
+        .Err(err) => err is .EmptyInput,
+    }
+    assert blank_err
+    let parse_err = match (try quotient_engine.api.detect_solve_intent("2 + * 3")) {
+        .Ok(_) => false,
+        .Err(err) => err is .Parse(_),
+    }
+    assert parse_err
+}
+
+test "simplify route evaluates constant arithmetic with numeric output and verification" {
+    let res = try { quotient_engine.api.route_solve_op(.Simplify, "2 + 3 * 4")? } catch { _ => { assert false; return } }
+    assert res.op == .Simplify
+    assert res.text == "14"
+    assert res.numeric.len() == 1u64
+    assert near(res.numeric[0u64], 14.0, 1.0e-9)
+    assert res.verified
+}
+
+test "simplify route combines symbolic like terms and verifies equivalence" {
+    let res = try { quotient_engine.api.route_solve_op(.Simplify, "2x + 3x - x")? } catch { _ => { assert false; return } }
+    assert res.op == .Simplify
+    assert res.text == "4 * x"
+    assert res.numeric.is_empty()
+    assert res.verified
+}
+
+test "expand route expands binomial squares and verifies equivalence" {
+    let res = try { quotient_engine.api.route_solve_op(.Expand, "(x + 1)^2")? } catch { _ => { assert false; return } }
+    assert res.op == .Expand
+    assert res.text.contains("x^2")
+    assert res.verified
+}
+
+test "expand route distributes products and verifies equivalence" {
+    let res = try { quotient_engine.api.route_solve_op(.Expand, "(x + 2) * (x - 3)")? } catch { _ => { assert false; return } }
+    assert res.op == .Expand
+    assert res.text.contains("x^2")
+    assert res.verified
+}
+
+test "factor route factors difference of squares and verifies equivalence" {
+    let res = try { quotient_engine.api.route_solve_op(.Factor, "x^2 - 9")? } catch { _ => { assert false; return } }
+    assert res.op == .Factor
+    assert res.text.contains("x - 3") || res.text.contains("x + -3")
+    assert res.text.contains("x + 3")
+    assert res.verified
+}
+
+test "factor route factors quadratic trinomial and verifies equivalence" {
+    let res = try { quotient_engine.api.route_solve_op(.Factor, "x^2 - 5x + 6")? } catch { _ => { assert false; return } }
+    assert res.op == .Factor
+    assert res.verified
+}
+
+test "solve route solves linear equations and verifies root" {
+    let res = try { quotient_engine.api.solve("2x + 3 = 7")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert res.text == "x = 2"
+    assert has_root(res.numeric, 2.0, 1.0e-7)
+    assert res.verified
+}
+
+test "solve route solves quadratic equations with two real roots" {
+    let res = try { quotient_engine.api.solve("x^2 - 5x + 6 = 0")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert has_root(res.numeric, 2.0, 1.0e-7)
+    assert has_root(res.numeric, 3.0, 1.0e-7)
+    assert res.verified
+}
+
+test "solve route solves quadratic equations with complex roots" {
+    let res = try { quotient_engine.api.solve("x^2 + 1 = 0")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert res.text.contains("i")
+    assert res.verified
+}
+
+test "solve route solves higher-degree polynomial equations" {
+    let res = try { quotient_engine.api.solve("x^3 - 6x^2 + 11x - 6 = 0")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert has_root(res.numeric, 1.0, 1.0e-4)
+    assert has_root(res.numeric, 2.0, 1.0e-4)
+    assert has_root(res.numeric, 3.0, 1.0e-4)
+    assert res.verified
+}
+
+test "solve route solves rational equations and verifies accepted roots" {
+    let res = try { quotient_engine.api.solve("1/x = 2")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert has_root(res.numeric, 0.5, 1.0e-5)
+    assert res.verified
+}
+
+test "solve route solves radical equations and verifies accepted roots" {
+    let res = try { quotient_engine.api.solve("sqrt(x + 3) = 4")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert has_root(res.numeric, 13.0, 1.0e-5)
+    assert res.verified
+}
+
+test "solve route solves exponential equations and verifies roots" {
+    let res = try { quotient_engine.api.solve("2^x = 8")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert has_root(res.numeric, 3.0, 1.0e-5)
+    assert res.verified
+}
+
+test "solve route solves logarithmic equations and verifies roots" {
+    let res = try { quotient_engine.api.solve("ln(x) = 2")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert has_root(res.numeric, 7.3890560989, 1.0e-4)
+    assert res.verified
+}
+
+test "solve route solves trigonometric equations and verifies principal angles" {
+    let res = try { quotient_engine.api.solve("sin(x) = 1/2")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert !res.numeric.is_empty()
+    assert res.verified
+}
+
+test "solve route falls back to numeric solver for transcendental equations" {
+    let res = try { quotient_engine.api.solve("cos(x) = x")? } catch { _ => { assert false; return } }
+    assert res.op == .Solve
+    assert has_root(res.numeric, 0.7390851332, 1.0e-3)
+    assert res.verified
+}
+
+test "system route solves comma-separated linear systems and verifies solution" {
+    let res = try { quotient_engine.api.solve_system("x + y = 3, x - y = 1")? } catch { _ => { assert false; return } }
+    assert res.op == .System
+    assert res.numeric.len() == 2u64
+    assert near(res.numeric[0u64], 2.0, 1.0e-6)
+    assert near(res.numeric[1u64], 1.0, 1.0e-6)
+    assert res.verified
+}
+
+test "system route solves semicolon-separated linear systems and verifies solution" {
+    let res = try { quotient_engine.api.solve_system("2x + y = 5; x - y = 1")? } catch { _ => { assert false; return } }
+    assert res.op == .System
+    assert res.numeric.len() == 2u64
+    assert near(res.numeric[0u64], 2.0, 1.0e-6)
+    assert near(res.numeric[1u64], 1.0, 1.0e-6)
+    assert res.verified
+}
+
+test "system route solves nonlinear systems and verifies intersection points" {
+    let res = try { quotient_engine.api.solve_system("y = x^2, y = x + 2")? } catch { _ => { assert false; return } }
+    assert res.op == .System
+    assert res.numeric.len() >= 4u64
+    assert res.verified
+}
+
+test "inequality route solves linear inequalities with structured intervals" {
+    let res = try { quotient_engine.api.route_solve_op(.Inequality, "2x + 3 < 7")? } catch { _ => { assert false; return } }
+    assert res.op == .Inequality
+    assert res.intervals.len() == 1u64
+    assert res.intervals[0u64].lower == "-inf"
+    assert res.intervals[0u64].upper == "2"
+    assert !res.intervals[0u64].upper_closed
+    assert res.verified
+}
+
+test "inequality route solves strict quadratic inequalities with two intervals" {
+    let res = try { quotient_engine.api.route_solve_op(.Inequality, "x^2 - 4 > 0")? } catch { _ => { assert false; return } }
+    assert res.op == .Inequality
+    assert res.intervals.len() == 2u64
+    assert res.verified
+}
+
+test "inequality route solves closed quadratic inequalities" {
+    let res = try { quotient_engine.api.route_solve_op(.Inequality, "x^2 - 4 <= 0")? } catch { _ => { assert false; return } }
+    assert res.op == .Inequality
+    assert res.intervals.len() == 1u64
+    assert res.intervals[0u64].lower == "-2"
+    assert res.intervals[0u64].upper == "2"
+    assert res.intervals[0u64].lower_closed
+    assert res.intervals[0u64].upper_closed
+    assert res.verified
+}
+
+test "auto route dispatches equations, systems, inequalities, and expressions end-to-end" {
+    let eq = try { quotient_engine.api.solve_auto("3x - 9 = 0")? } catch { _ => { assert false; return } }
+    assert eq.op == .Solve && has_root(eq.numeric, 3.0, 1.0e-7) && eq.verified
+
+    let sys_comma = try { quotient_engine.api.solve_auto("x + y = 5, x - y = 1")? } catch { _ => { assert false; return } }
+    assert sys_comma.op == .System && sys_comma.verified
+
+    let sys_semi = try { quotient_engine.api.solve_auto("x + y = 5; x - y = 1")? } catch { _ => { assert false; return } }
+    assert sys_semi.op == .System && sys_semi.verified
+
+    let ineq = try { quotient_engine.api.solve_auto("x - 4 >= 0")? } catch { _ => { assert false; return } }
+    assert ineq.op == .Inequality && ineq.intervals.len() == 1u64 && ineq.verified
+
+    let expr = try { quotient_engine.api.solve_auto("4 + 5 * 2")? } catch { _ => { assert false; return } }
+    assert expr.op == .Simplify && expr.text == "14" && expr.verified
+}
+
+test "wire handle_request routes all seven ops with standard result shape" {
+    let r_simp = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"simplify\",\"input\":\"2 + 3 * 4\"}")
+    assert r_simp.contains("\"ok\":true") && r_simp.contains("\"op\":\"simplify\"") && r_simp.contains("\"text\":\"14\"") && r_simp.contains("\"verified\":true")
+
+    let r_exp = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"expand\",\"input\":\"(x + 1)^2\"}")
+    assert r_exp.contains("\"ok\":true") && r_exp.contains("\"op\":\"expand\"") && r_exp.contains("\"verified\":true")
+
+    let r_fac = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"factor\",\"input\":\"x^2 - 9\"}")
+    assert r_fac.contains("\"ok\":true") && r_fac.contains("\"op\":\"factor\"") && r_fac.contains("\"verified\":true")
+
+    let r_sol = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"solve\",\"input\":\"x^2 - 5x + 6 = 0\"}")
+    assert r_sol.contains("\"ok\":true") && r_sol.contains("\"op\":\"solve\"") && r_sol.contains("\"verified\":true")
+
+    let r_sys = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"system\",\"input\":\"x + y = 3, x - y = 1\"}")
+    assert r_sys.contains("\"ok\":true") && r_sys.contains("\"op\":\"system\"") && r_sys.contains("\"verified\":true")
+
+    let r_ineq = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"inequality\",\"input\":\"x^2 - 4 > 0\"}")
+    assert r_ineq.contains("\"ok\":true") && r_ineq.contains("\"op\":\"inequality\"") && r_ineq.contains("\"intervals\":[{") && r_ineq.contains("\"verified\":true")
+
+    let r_auto = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"auto\",\"input\":\"2x + 3 = 7\"}")
+    assert r_auto.contains("\"ok\":true") && r_auto.contains("\"op\":\"solve\"") && r_auto.contains("\"verified\":true")
+}
+
+test "wire handle_request returns structured errors for empty and malformed solve inputs" {
+    let empty_resp = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"auto\",\"input\":\"\"}")
+    assert empty_resp.contains("\"ok\":false") && empty_resp.contains("\"code\":\"INVALID_REQUEST\"")
+
+    let bad_resp = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"solve\",\"input\":\"2 + * 3\"}")
+    assert bad_resp.contains("\"ok\":false") && bad_resp.contains("\"code\":\"PARSE_ERROR\"")
+}
