@@ -505,3 +505,206 @@ pub fn bar_width(source: str) -> f32 {
     }
     w + 13.0 + chip_width(OVERLAY_LABEL) + 10.0
 }
+
+/// Viewport that fits the canvas at 36 px per unit, centered on the origin.
+pub fn scene_view() -> quotient_ui.viewport_state.ViewportState {
+    let v = quotient_ui.viewport_state.new(CANVAS_W.to_f64(), CANVAS_H.to_f64())
+    let half_w = CANVAS_W.to_f64() / 72.0
+    let half_h = CANVAS_H.to_f64() / 72.0
+    quotient_ui.viewport_state.fit_bounds(v, 0.0 - half_w, half_w, 0.0 - half_h, half_h)
+}
+
+priv fn push_grid(mut out: str, view: quotient_ui.viewport_state.ViewportState, hairline: str, muted: str) {
+    let step = 72.0
+    let (ox, oy) = quotient_ui.viewport_state.world_to_screen(view, 0.0, 0.0)
+    let gx = ox.to_f32()
+    while gx >= 0.0 {
+        push_rect(mut out, CANVAS_X + gx, CANVAS_Y, 1.0, CANVAS_H, 0.0, hairline, "none")
+        gx = gx - step
+    }
+    gx = ox.to_f32() + step
+    while gx <= CANVAS_W {
+        push_rect(mut out, CANVAS_X + gx, CANVAS_Y, 1.0, CANVAS_H, 0.0, hairline, "none")
+        gx = gx + step
+    }
+    let gy = oy.to_f32()
+    while gy >= 0.0 {
+        push_rect(mut out, CANVAS_X, CANVAS_Y + gy, CANVAS_W, 1.0, 0.0, hairline, "none")
+        gy = gy - step
+    }
+    gy = oy.to_f32() + step
+    while gy <= CANVAS_H {
+        push_rect(mut out, CANVAS_X, CANVAS_Y + gy, CANVAS_W, 1.0, 0.0, hairline, "none")
+        gy = gy + step
+    }
+    push_rect(mut out, CANVAS_X + ox.to_f32(), CANVAS_Y, 1.5, CANVAS_H, 0.0, muted, "none")
+    push_rect(mut out, CANVAS_X, CANVAS_Y + oy.to_f32(), CANVAS_W, 1.5, 0.0, muted, "none")
+}
+
+/// Samples one explicit curve through engine::api and appends its
+/// polyline segments in canvas-local coordinates.
+priv fn join_points(points: Vec<str>) -> str {
+    let out = ""
+    for i in 0u64..points.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push(points[i])
+    }
+    move out
+}
+
+priv fn push_curve(mut out: str, source: str, view: quotient_ui.viewport_state.ViewportState, index: u64, width: str) {
+    let color = hex_color(quotient_ui.design.curve_color(index))
+    try {
+        let opts = quotient_engine.sampler.Options.new(view.x_min, view.x_max)
+        opts.y_min = view.y_min
+        opts.y_max = view.y_max
+        opts.base_intervals = 192u64
+        let plot = quotient_engine.api.plot_explicit([source.clone()], Map.new<str, f64>(), opts)?
+        for seg in plot.segments {
+            if seg.len() < 2u64 { continue }
+            let runs: Vec<str> = []
+            // Split the segment wherever it leaves the canvas vertically.
+            let run: Vec<str> = []
+            for p in seg {
+                let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, p.x, p.y)
+                if sy < 0.0 || sy > CANVAS_H.to_f64() {
+                    if run.len() >= 2u64 { runs.push(join_points(run)) }
+                    run = []
+                    continue
+                }
+                let pt = ""
+                push_px(mut pt, sx.to_f32())
+                pt.push(",")
+                push_px(mut pt, sy.to_f32())
+                run.push(move pt)
+            }
+            if run.len() >= 2u64 { runs.push(join_points(run)) }
+            for r in runs {
+                out.push("curve_path ${index} solid ")
+                out.push(width)
+                out.push(" ")
+                out.push(color)
+                out.push(" ")
+                out.push(r)
+                out.push("\n")
+            }
+        }
+    } catch {
+        _ => ()
+    }
+}
+
+/// Appends the contextual action bar for the selected curve, centered
+/// near the bottom of the canvas.
+priv fn push_bar(mut out: str, source: str, dark: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let surface = hex_color(t.surface)
+    let raised = hex_color(t.raised)
+    let ink = hex_color(t.ink)
+    let hairline = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let w = bar_width(source)
+    let x = CANVAS_X + (CANVAS_W - w) * 0.5
+    let y = CANVAS_Y + CANVAS_H - BAR_BOTTOM_GAP - BAR_H
+    push_rect(mut out, x, y, w, BAR_H, 22.0, surface, hairline)
+    let label_w = source.len().to_f32() * 7.6
+    push_rect(mut out, x + 14.0, y + 18.0, 8.0, 8.0, 4.0, hex_color(quotient_ui.design.curve_color(0u64)), "none")
+    push_text(mut out, x + 28.0, y + 27.0, 13.0, ink, "mono", source)
+    let cx = x + 16.0 + label_w + 16.0
+    for i in 0u64..ACTION_COUNT {
+        let label = action_label(action_for_index(i))
+        let cw = chip_width(label)
+        push_rect(mut out, cx, y + 8.0, cw, 28.0, 14.0, raised, hairline)
+        push_text(mut out, cx + 14.0, y + 27.0, 13.0, ink, "ui", label)
+        cx = cx + cw + 6.0
+    }
+    push_rect(mut out, cx + 3.0, y + 12.0, 1.0, 20.0, 0.0, hairline, "none")
+    cx = cx + 13.0
+    let ow = chip_width(OVERLAY_LABEL)
+    push_rect(mut out, cx, y + 8.0, ow, 28.0, 14.0, surface, accent)
+    push_text(mut out, cx + 14.0, y + 27.0, 13.0, accent, "ui", OVERLAY_LABEL)
+}
+
+/// Deterministic draw-command snapshot of the Graph tab: shell top bar,
+/// expression rail with the workspace curves, the canvas with grid and
+/// curves, and the contextual action bar when a curve is selected.
+/// Canvas commands use canvas-local coordinates.
+pub fn scene_snapshot(s: HandoffState, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let canvas = hex_color(t.canvas)
+    let surface = hex_color(t.surface)
+    let raised = hex_color(t.raised)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let hairline = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let accent_ink = hex_color(t.accent_ink)
+    let view = scene_view()
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push(" canvas=")
+    push_px(mut out, CANVAS_X)
+    out.push(",")
+    push_px(mut out, CANVAS_Y)
+    out.push(" selected=")
+    match selected_source(s) {
+        .Some(src) => out.push("\"${src}\"")
+        .None => out.push("none")
+    }
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    // Top bar.
+    push_text(mut out, 24.0, 48.0, 20.0, ink, "ui", "Quotient")
+    push_rect(mut out, 552.0, 24.0, 176.0, 36.0, 18.0, surface, hairline)
+    push_text(mut out, 578.0, 47.0, 14.0, muted, "ui", "Solve")
+    push_rect(mut out, 640.0, 28.0, 84.0, 28.0, 14.0, accent, "none")
+    push_text(mut out, 658.0, 47.0, 14.0, accent_ink, "ui", "Graph")
+    push_rect(mut out, 1020.0, 26.0, 132.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1032.0, 47.0, 13.0, ink, "ui", if dark { "Dark mode: on" } else { "Dark mode: off" })
+    push_rect(mut out, 1164.0, 26.0, 92.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1180.0, 47.0, 13.0, ink, "ui", "Settings")
+    push_rect(mut out, 0.0, 76.0, SCENE_W, 1.0, 0.0, hairline, "none")
+    // Expression rail.
+    push_rect(mut out, 0.0, 77.0, 319.0, CANVAS_H, 0.0, surface, "none")
+    push_rect(mut out, 319.0, 77.0, 1.0, CANVAS_H, 0.0, hairline, "none")
+    push_text(mut out, 20.0, 108.0, 12.0, muted, "ui", "Expressions")
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i]
+        let ry = 124.0 + i.to_f32() * 48.0
+        let selected = if s.selected is .Some(id) { id == e.id } else { false }
+        push_rect(mut out, 12.0, ry, 296.0, 40.0, 8.0, if selected { raised } else { canvas }, if selected { accent } else { hairline })
+        push_rect(mut out, 26.0, ry + 16.0, 8.0, 8.0, 4.0, hex_color(quotient_ui.design.curve_color(i)), "none")
+        push_text(mut out, 44.0, ry + 25.0, 13.0, ink, "mono", e.source)
+        push_text(mut out, 284.0, ry + 25.0, 14.0, muted, "ui", "...")
+    }
+    // Canvas.
+    push_grid(mut out, view, hairline, muted)
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i]
+        if !e.visible { continue }
+        let selected = if s.selected is .Some(id) { id == e.id } else { false }
+        push_curve(mut out, e.source, view, i, if selected { "3.00" } else { "2.20" })
+    }
+    if bar_visible(s) {
+        if selected_source(s) is .Some(src) {
+            push_bar(mut out, src, dark)
+        }
+    }
+    move out
+}
+
+/// Golden state: y = x^3 - 3x plotted and selected on the canvas.
+pub fn golden_state() -> HandoffState {
+    let s = new_handoff()
+    let id = quotient_ui.workspace_state.add_expression(mut s.workspace, "y = x^3 - 3x")
+    let _ = select_curve(mut s, id, SelectSource.Canvas)
+    move s
+}
+
+/// Golden snapshot of the contextual curve action bar.
+pub fn golden_snapshot(dark: bool) -> str {
+    scene_snapshot(golden_state(), dark)
+}
