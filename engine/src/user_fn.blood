@@ -292,6 +292,87 @@ pub fn define_source(mut scope: FunctionScope, source: str) fails { UserFnError 
     define(mut scope, definition.name, definition.params, definition.body)?
 }
 
+priv fn occurs_free(expr: quotient_engine.ast.Expr, name: str) -> bool {
+    let free = try { quotient_engine.ast.free_vars(expr)? } catch { _ => return true }
+    free.contains(name)
+}
+
+priv fn collect_names(expr: quotient_engine.ast.Expr, mut names: Vec<str>) {
+    match expr {
+        .Var(n) => { if !names.contains(n) { names.push(n.clone()) } },
+        .Call(n, args) => {
+            if !names.contains(n) { names.push(n.clone()) }
+            for arg in args { collect_names(arg, mut names) }
+        },
+        .Add(parts) | .Mul(parts) => {
+            for part in parts { collect_names(part, mut names) }
+        },
+        .Div(a, b) | .Pow(a, b) | .Rel(_, a, b) => {
+            collect_names(std.Box.view(a), mut names)
+            collect_names(std.Box.view(b), mut names)
+        },
+        .Neg(a) => collect_names(std.Box.view(a), mut names),
+        .Deriv(a, v, _) => {
+            if !names.contains(v) { names.push(v.clone()) }
+            collect_names(std.Box.view(a), mut names)
+        },
+        .Integral(body, v, bounds) => {
+            if !names.contains(v) { names.push(v.clone()) }
+            collect_names(std.Box.view(body), mut names)
+            if bounds is .Some(interval) {
+                collect_names(std.Box.view(interval.lower), mut names)
+                collect_names(std.Box.view(interval.upper), mut names)
+            }
+        },
+        .Limit(body, v, target, _) => {
+            if !names.contains(v) { names.push(v.clone()) }
+            collect_names(std.Box.view(body), mut names)
+            collect_names(std.Box.view(target), mut names)
+        },
+        .Matrix(rows) => {
+            for row in rows {
+                for entry in row { collect_names(entry, mut names) }
+            }
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                collect_names(std.Box.view(piece.value), mut names)
+                collect_names(std.Box.view(piece.condition), mut names)
+            }
+            if otherwise is .Some(default_value) { collect_names(std.Box.view(default_value), mut names) }
+        },
+        _ => (),
+    }
+}
+
+/// Choose the binder name to use under an integral or limit. The original
+/// name stays unless it is not a parameter and some substituted argument
+/// contains it free, which would capture it. A binder that is a parameter
+/// shadows that parameter, so nothing is substituted under it.
+priv fn safe_binder(variable: str, body: quotient_engine.ast.Expr, params: Vec<str>, args: Vec<quotient_engine.ast.Expr>) -> str {
+    if params.contains(variable) { return variable.clone() }
+    let captured = false
+    for arg in args {
+        if occurs_free(arg, variable.clone()) { captured = true }
+    }
+    if !captured { return variable.clone() }
+    let used: Vec<str> = []
+    collect_names(body, mut used)
+    for arg in args { collect_names(arg, mut used) }
+    for p in params { used.push(p.clone()) }
+    for n in 0u64..1000u64 {
+        let candidate = "_b$n"
+        if !used.contains(candidate) { return candidate }
+    }
+    variable.clone()
+}
+
+/// Rename free occurrences of `from` to `to` inside a bound body.
+priv fn rename_bound(expr: quotient_engine.ast.Expr, from: str, to: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    if from == to { return clone(expr)? }
+    substitute(expr, [from.clone()], [.Var(to.clone())], [])?
+}
+
 priv fn replacement(name: str, params: Vec<str>, args: Vec<quotient_engine.ast.Expr>) -> Option<u64> {
     for i in 0u64..params.len() {
         if params[i] == name { return .Some(i) }
@@ -334,8 +415,10 @@ priv fn substitute(expr: quotient_engine.ast.Expr, params: Vec<str>, args: Vec<q
         .Deriv(a, variable, order) => .Deriv(boxed(substitute(child(a)?, params, args, bound)?), variable.clone(), order),
         .Integral(body, variable, bounds) => {
             let inner = bound.clone()
-            if bounds is .Some(_) { inner.push(variable.clone()) }
-            let new_body = substitute(child(body)?, params.clone(), args.clone(), inner)?
+            let binder = if bounds is .Some(_) { safe_binder(variable.clone(), child(body)?, params.clone(), args.clone()) } else { variable.clone() }
+            let body_expr = rename_bound(child(body)?, variable.clone(), binder.clone())?
+            if bounds is .Some(_) { inner.push(binder.clone()) }
+            let new_body = substitute(body_expr, params.clone(), args.clone(), inner)?
             let new_bounds: Option<quotient_engine.ast.IntegralBounds> = match bounds {
                 .Some(interval) => .Some(quotient_engine.ast.IntegralBounds {
                     lower: boxed(substitute(child(interval.lower)?, params.clone(), args.clone(), bound.clone())?),
@@ -343,14 +426,16 @@ priv fn substitute(expr: quotient_engine.ast.Expr, params: Vec<str>, args: Vec<q
                 }),
                 .None => .None,
             }
-            .Integral(boxed(new_body), variable.clone(), move new_bounds)
+            .Integral(boxed(new_body), binder.clone(), move new_bounds)
         },
         .Limit(body, variable, target, side) => {
             let inner = bound.clone()
-            inner.push(variable.clone())
+            let binder = safe_binder(variable.clone(), child(body)?, params.clone(), args.clone())
+            let body_expr = rename_bound(child(body)?, variable.clone(), binder.clone())?
+            inner.push(binder.clone())
             .Limit(
-                boxed(substitute(child(body)?, params.clone(), args.clone(), inner)?),
-                variable.clone(),
+                boxed(substitute(body_expr, params.clone(), args.clone(), inner)?),
+                binder.clone(),
                 boxed(substitute(child(target)?, params, args, bound)?),
                 side,
             )
