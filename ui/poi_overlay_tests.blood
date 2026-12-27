@@ -143,3 +143,83 @@ test "unfocused overlay emits zero POI dots" {
     assert quotient_ui.poi_overlay.sync(mut o, s, [c1], Map.new<str, f64>(), .Rad)
     assert o.dots.is_empty()
 }
+
+test "QT-035 interaction: focus y = x^2 - 4, click root (2, 0), assert pill (2, 0) + Root, toggle and dismiss" {
+    let s = default_view()
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2 - 4", 0u64)
+    let o = quotient_ui.poi_overlay.new_overlay()
+    quotient_ui.poi_overlay.focus_curve(mut o, 1u64)
+    assert quotient_ui.poi_overlay.sync(mut o, s, [c1], Map.new<str, f64>(), .Rad)
+
+    let idx = find_dot(o.dots, quotient_ui.poi_overlay.PoiKind.Root, 2.0, 0.0)
+    assert idx >= 0i64
+    let root_dot = o.dots[idx.to_u64()].clone()
+
+    // Click the root dot at (2, 0) to pin it.
+    let out1 = quotient_ui.poi_overlay.pointer_click(mut o, s, root_dot.screen_x, root_dot.screen_y)
+    assert out1 == quotient_ui.poi_overlay.ClickOutcome.Pinned
+    assert o.pinned.len() == 1u64
+    let pills = quotient_ui.poi_overlay.layout_pills(o, s)
+    assert pills.len() == 1u64
+    assert pills[0u64].coord_text == "(2, 0)"
+    assert pills[0u64].kind_text == "Root"
+
+    // Clicking the same dot again toggles the pin off.
+    let out2 = quotient_ui.poi_overlay.pointer_click(mut o, s, root_dot.screen_x, root_dot.screen_y)
+    assert out2 == quotient_ui.poi_overlay.ClickOutcome.Unpinned
+    assert o.pinned.is_empty()
+
+    // Re-pin, then dismiss by clicking empty canvas.
+    assert quotient_ui.poi_overlay.pointer_click(mut o, s, root_dot.screen_x, root_dot.screen_y) == quotient_ui.poi_overlay.ClickOutcome.Pinned
+    assert o.pinned.len() == 1u64
+    assert quotient_ui.poi_overlay.pointer_click(mut o, s, 20.0, 20.0) == quotient_ui.poi_overlay.ClickOutcome.DismissedAll
+    assert o.pinned.is_empty()
+
+    // Clicking empty canvas with nothing pinned is a no-op.
+    assert quotient_ui.poi_overlay.pointer_click(mut o, s, 20.0, 20.0) == quotient_ui.poi_overlay.ClickOutcome.Noop
+}
+
+test "clicking a pinned callout pill dismisses only that pill, and dismiss_all clears multiple pins" {
+    let s = default_view()
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2 - 4", 0u64)
+    let o = quotient_ui.poi_overlay.new_overlay()
+    quotient_ui.poi_overlay.focus_curve(mut o, 1u64)
+    let _ = quotient_ui.poi_overlay.sync(mut o, s, [c1], Map.new<str, f64>(), .Rad)
+
+    let i_pos = find_dot(o.dots, quotient_ui.poi_overlay.PoiKind.Root, 2.0, 0.0)
+    let i_neg = find_dot(o.dots, quotient_ui.poi_overlay.PoiKind.Root, -2.0, 0.0)
+    let d_pos = o.dots[i_pos.to_u64()].clone()
+    let d_neg = o.dots[i_neg.to_u64()].clone()
+
+    assert quotient_ui.poi_overlay.pointer_click(mut o, s, d_pos.screen_x, d_pos.screen_y) == quotient_ui.poi_overlay.ClickOutcome.Pinned
+    assert quotient_ui.poi_overlay.pointer_click(mut o, s, d_neg.screen_x, d_neg.screen_y) == quotient_ui.poi_overlay.ClickOutcome.Pinned
+    assert o.pinned.len() == 2u64
+
+    // Click inside the first pill to dismiss just that one.
+    let pills = quotient_ui.poi_overlay.layout_pills(o, s)
+    let px = pills[0u64].x + 10.0
+    let py = pills[0u64].y + 10.0
+    assert quotient_ui.poi_overlay.pointer_click(mut o, s, px, py) == quotient_ui.poi_overlay.ClickOutcome.Unpinned
+    assert o.pinned.len() == 1u64
+
+    // Explicit dismiss_all clears the remaining pin.
+    assert quotient_ui.poi_overlay.dismiss_all(mut o)
+    assert o.pinned.is_empty()
+    assert !quotient_ui.poi_overlay.dismiss_all(mut o)
+}
+
+test "pointer_move updates hovered_key within HIT_RADIUS and clears outside" {
+    let s = default_view()
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2 - 4", 0u64)
+    let o = quotient_ui.poi_overlay.new_overlay()
+    quotient_ui.poi_overlay.focus_curve(mut o, 1u64)
+    let _ = quotient_ui.poi_overlay.sync(mut o, s, [c1], Map.new<str, f64>(), .Rad)
+
+    let idx = find_dot(o.dots, quotient_ui.poi_overlay.PoiKind.Root, 2.0, 0.0)
+    let d = o.dots[idx.to_u64()].clone()
+    assert quotient_ui.poi_overlay.pointer_move(mut o, d.screen_x + 4.0, d.screen_y - 3.0)
+    assert o.hovered_key == d.key
+    assert !quotient_ui.poi_overlay.pointer_move(mut o, d.screen_x + 2.0, d.screen_y)
+    assert quotient_ui.poi_overlay.pointer_move(mut o, 10.0, 10.0)
+    assert o.hovered_key == ""
+}
