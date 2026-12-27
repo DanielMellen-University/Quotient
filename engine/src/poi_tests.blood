@@ -186,3 +186,54 @@ test "malformed inputs fail without trapping" {
     assert unbound is .Err(.Evaluation(_)) || unbound is .Ok(_)
 }
 
+priv fn call(request: str) -> str {
+    quotient_engine.wire.handle_request(request)
+}
+
+test "poi wire returns intersections with ids" {
+    let response = call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"p\",\"expression\":\"x^2\"},{\"id\":\"l\",\"expression\":\"x + 2\"}],\"xMin\":-5,\"xMax\":5,\"yMin\":-5,\"yMax\":5}}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("{\"kind\":\"intersection\",\"x\":-1,\"y\":1,\"exprIds\":[\"p\",\"l\"]}")
+    assert response.contains("{\"kind\":\"intersection\",\"x\":2,\"y\":4,\"exprIds\":[\"p\",\"l\"]}")
+}
+
+test "poi wire reports roots, intercepts, and extrema kinds" {
+    let response = call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"c\",\"expression\":\"x^3 - 3x\"}],\"xMin\":-3,\"xMax\":3}}")
+    assert response.contains("\"kind\":\"root\"")
+    assert response.contains("\"kind\":\"y-intercept\"")
+    assert response.contains("\"kind\":\"minimum\"")
+    assert response.contains("\"kind\":\"maximum\"")
+}
+
+test "poi wire applies slider bindings and degree mode" {
+    let response = call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"s\",\"expression\":\"sin(x)\"}],\"xMin\":-360,\"xMax\":360,\"angleMode\":\"deg\"}}")
+    assert response.contains("\"kind\":\"maximum\"")
+    let shifted = call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x^2\"},{\"id\":\"b\",\"expression\":\"k\"}],\"bindings\":{\"k\":4},\"xMin\":-5,\"xMax\":5}}")
+    assert shifted.contains("\"x\":2,\"y\":4,\"exprIds\":[\"a\",\"b\"]")
+    assert shifted.contains("\"x\":-2,\"y\":4,\"exprIds\":[\"a\",\"b\"]")
+}
+
+test "poi wire rejects malformed inputs" {
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":\"x\"}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\"}]}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[],\"wat\":1}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x^\"}]}}").contains("\"ok\":false")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x^2 + y^2 = 1\"}]}}").contains("\"code\":\"POI_EXPRESSION_SHAPE\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x\"}],\"xMin\":5,\"xMax\":-5}}").contains("\"code\":\"POI_RANGE_ERROR\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"a*x\"}]}}").contains("\"code\":\"POI_EVALUATION_ERROR\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x\"},{\"id\":\"a\",\"expression\":\"1\"}]}}").contains("duplicate") ||
+        call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x\"},{\"id\":\"a\",\"expression\":\"1\"}]}}").contains("unique")
+}
+
+test "typed api poi matches the engine finder" {
+    let input: Vec<quotient_engine.poi.Curve> = [
+        quotient_engine.poi.Curve { id: "p", source: "x^2" },
+        quotient_engine.poi.Curve { id: "l", source: "x + 2" },
+    ]
+    let hits = quotient_engine.api.intersections(input, none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert hits.len() == 2u64
+    let all = quotient_engine.api.poi(input, none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert of_kind(all, .Intersection).len() == 2u64
+    assert of_kind(all, .Root).len() == 2u64
+}
