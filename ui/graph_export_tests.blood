@@ -1,0 +1,245 @@
+/// Direct native unit and interaction tests for graph PNG/SVG export (QT-096).
+namespace quotient_ui.graph_export_tests
+
+priv fn contains_substr(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    if needle.len() > hay.len() { return false }
+    let limit = hay.len() - needle.len() + 1u64
+    let i = 0u64
+    while i < limit {
+        let ok = true
+        let j = 0u64
+        while j < needle.len() {
+            if hay.byte(i + j) != needle.byte(j) {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn count_substr(hay: str, needle: str) -> u64 {
+    if needle.is_empty() || needle.len() > hay.len() { return 0u64 }
+    let n = 0u64
+    let i = 0u64
+    while i + needle.len() <= hay.len() {
+        let ok = true
+        let j = 0u64
+        while j < needle.len() {
+            if hay.byte(i + j) != needle.byte(j) {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok {
+            n += 1u64
+            i += needle.len()
+        } else {
+            i += 1u64
+        }
+    }
+    n
+}
+
+priv fn opts(format: quotient_ui.graph_export.ExportFormat, dark: bool, transparent: bool, legend: bool) -> quotient_ui.graph_export.ExportOptions {
+    let o = quotient_ui.graph_export.default_options()
+    o.format = format
+    o.dark = dark
+    o.background = if transparent { quotient_ui.graph_export.Background.Transparent } else { quotient_ui.graph_export.Background.Solid }
+    o.legend = legend
+    o
+}
+
+priv fn center(b: quotient_ui.graph_export.RectBox) -> (f64, f64) {
+    ((b.x + b.w * 0.5).to_f64(), (b.y + b.h * 0.5).to_f64())
+}
+
+test "default export options are PNG 2x, light, solid, without legend" {
+    let o = quotient_ui.graph_export.default_options()
+    assert o.format is quotient_ui.graph_export.ExportFormat.Png2x
+    assert !o.dark
+    assert o.background is quotient_ui.graph_export.Background.Solid
+    assert !o.legend
+    assert quotient_ui.graph_export.format_label(o.format) == "PNG (2x)"
+    assert quotient_ui.graph_export.format_label(quotient_ui.graph_export.ExportFormat.Svg) == "SVG"
+    assert quotient_ui.graph_export.format_mime(quotient_ui.graph_export.ExportFormat.Svg) == "image/svg+xml"
+    assert quotient_ui.graph_export.format_mime(quotient_ui.graph_export.ExportFormat.Png2x) == "image/png"
+}
+
+test "file names describe theme, transparency, and extension" {
+    assert quotient_ui.graph_export.file_name(opts(.Png2x, false, false, false)) == "quotient-graph-light.png"
+    assert quotient_ui.graph_export.file_name(opts(.Svg, true, false, true)) == "quotient-graph-dark.svg"
+    assert quotient_ui.graph_export.file_name(opts(.Svg, false, true, false)) == "quotient-graph-light-transparent.svg"
+    assert quotient_ui.graph_export.file_name(opts(.Png2x, true, true, false)) == "quotient-graph-dark-transparent.png"
+    assert quotient_ui.graph_export.background_label(quotient_ui.graph_export.Background.Transparent) == "Transparent"
+    assert quotient_ui.graph_export.theme_label(true) == "Dark"
+}
+
+test "XML escaping covers ampersand, angle brackets, and quotes" {
+    assert quotient_ui.graph_export.escape_xml("a<b & c>\"d\" 'e'") == "a&lt;b &amp; c&gt;&quot;d&quot; &apos;e&apos;"
+    assert quotient_ui.graph_export.escape_xml("sin(x)") == "sin(x)"
+    assert quotient_ui.graph_export.color_hex(quotient_ui.design.curve_color(0u64)) == "#0072B2"
+}
+
+test "exported SVG is standalone XML with viewBox matching the canvas" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let svg = quotient_ui.graph_export.export_svg(scene, opts(.Svg, false, false, false))
+    assert svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"")
+    assert contains_substr(svg, "width=\"800.00\" height=\"600.00\" viewBox=\"0 0 800.00 600.00\"")
+    assert svg.ends_with("</svg>\n")
+    assert count_substr(svg, "<svg ") == 1u64
+    assert count_substr(svg, "</svg>") == 1u64
+    assert count_substr(svg, "<g ") == count_substr(svg, "</g>")
+    assert contains_substr(svg, "<clipPath id=\"canvas\">")
+}
+
+test "exported SVG has crisp gridlines, axes, and labeled ticks" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let svg = quotient_ui.graph_export.export_svg(scene, opts(.Svg, false, false, false))
+    assert contains_substr(svg, "<g id=\"grid\">")
+    assert count_substr(svg, "class=\"grid minor\"") > 10u64
+    assert count_substr(svg, "class=\"grid major\"") > 4u64
+    assert count_substr(svg, "class=\"axis\"") == 2u64
+    assert contains_substr(svg, "shape-rendering=\"crispEdges\"")
+    assert count_substr(svg, "class=\"tick\"") > 8u64
+    assert contains_substr(svg, ">4</text>")
+    assert contains_substr(svg, ">-4</text>")
+}
+
+test "exported SVG draws explicit, parametric, and polar curves as smooth paths" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let svg = quotient_ui.graph_export.export_svg(scene, opts(.Svg, false, false, false))
+    assert contains_substr(svg, "<path class=\"curve\" data-id=\"1\" data-kind=\"explicit\" data-style=\"solid\" d=\"M")
+    assert contains_substr(svg, "<path class=\"curve\" data-id=\"2\" data-kind=\"explicit\"")
+    assert contains_substr(svg, "data-id=\"3\" data-kind=\"parametric\" data-style=\"dashed\"")
+    assert contains_substr(svg, "data-id=\"4\" data-kind=\"polar\"")
+    assert contains_substr(svg, "stroke-dasharray=\"10 6\"")
+    assert contains_substr(svg, "stroke-linecap=\"round\" stroke-linejoin=\"round\"")
+    // Solid curves use cubic segments; 1/x is split at the asymptote.
+    assert count_substr(svg, "data-id=\"2\" data-kind=\"explicit\"") >= 2u64
+    assert count_substr(svg, "C") > 100u64
+}
+
+test "smooth path data uses lines for two points and cubics for longer runs" {
+    let a = quotient_ui.curve_renderer.ScreenPt { x: 0.0, y: 0.0 }
+    let b = quotient_ui.curve_renderer.ScreenPt { x: 10.0, y: 5.5 }
+    let c = quotient_ui.curve_renderer.ScreenPt { x: 20.0, y: 0.0 }
+    assert quotient_ui.graph_export.smooth_path_data([a, b]) == "M0 0L10 5.5"
+    let d = quotient_ui.graph_export.smooth_path_data([a, b, c])
+    assert d.starts_with("M0 0C")
+    assert count_substr(d, "C") == 2u64
+    assert d.ends_with("20 0")
+    assert quotient_ui.graph_export.smooth_path_data([]) == ""
+    assert quotient_ui.graph_export.line_path_data([a, b, c]) == "M0 0L10 5.5L20 0"
+    assert quotient_ui.graph_export.dash_array(quotient_ui.curve_renderer.StrokeKind.Dotted) == "0.25 5.75"
+    assert quotient_ui.graph_export.dash_array(quotient_ui.curve_renderer.StrokeKind.Solid) == ""
+}
+
+test "exported SVG includes implicit curves and inequality fills and boundaries" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let svg = quotient_ui.graph_export.export_svg(scene, opts(.Svg, false, false, false))
+    assert contains_substr(svg, "<path class=\"implicit\" data-id=\"10\" data-kind=\"implicit\"")
+    assert count_substr(svg, "class=\"ineq-fill\"") >= 2u64
+    assert contains_substr(svg, "fill-opacity=\"0.18\"")
+    assert contains_substr(svg, "<path class=\"inequality\" data-id=\"11\" data-kind=\"inequality\" data-style=\"dashed\"")
+    assert contains_substr(svg, "<path class=\"inequality\" data-id=\"12\" data-kind=\"inequality\" data-style=\"solid\"")
+    // Fills paint before boundaries and curves.
+    assert (svg.find("<g id=\"inequality-fills\">") ?? 0u64) < (svg.find("<g id=\"regions\">") ?? 0u64)
+    assert (svg.find("<g id=\"regions\">") ?? 0u64) < (svg.find("<g id=\"curves\">") ?? 0u64)
+}
+
+test "light and dark themes change background, grid, and tick colors" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let light = quotient_ui.graph_export.export_svg(scene, opts(.Svg, false, false, false))
+    let dark = quotient_ui.graph_export.export_svg(scene, opts(.Svg, true, false, false))
+    assert light != dark
+    assert contains_substr(light, "data-theme=\"light\"")
+    assert contains_substr(light, "<rect id=\"background\" width=\"800.00\" height=\"600.00\" fill=\"#FFFFFF\"/>")
+    assert contains_substr(dark, "data-theme=\"dark\"")
+    assert !contains_substr(dark, "fill=\"#FFFFFF\"/>")
+    assert contains_substr(dark, "<rect id=\"background\"")
+    let grid_light = quotient_ui.graph_grid.snapshot(scene.view, false)
+    let grid_dark = quotient_ui.graph_grid.snapshot(scene.view, true)
+    assert grid_light != grid_dark
+}
+
+test "transparent background omits the background rect in both themes" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    for dark in [false, true] {
+        let svg = quotient_ui.graph_export.export_svg(scene, opts(.Svg, dark, true, false))
+        assert !contains_substr(svg, "id=\"background\"")
+        assert contains_substr(svg, "data-background=\"transparent\"")
+        assert contains_substr(svg, "class=\"axis\"")
+    }
+    let solid = quotient_ui.graph_export.export_svg(scene, opts(.Svg, false, false, false))
+    assert contains_substr(solid, "data-background=\"solid\"")
+}
+
+test "legend option adds one labeled entry per visible expression" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let off = quotient_ui.graph_export.export_svg(scene, opts(.Svg, false, false, false))
+    let on = quotient_ui.graph_export.export_svg(scene, opts(.Svg, false, false, true))
+    assert !contains_substr(off, "id=\"legend\"")
+    assert contains_substr(on, "<g id=\"legend\">")
+    assert count_substr(on, "class=\"legend-swatch\"") == 7u64
+    assert count_substr(on, "class=\"legend-label\"") == 7u64
+    assert contains_substr(on, ">y = sin(x)</text>")
+    assert contains_substr(on, ">y = 1/x</text>")
+    assert contains_substr(on, ">(2*cos(t), 2*sin(t))</text>")
+    assert contains_substr(on, ">r = 3*cos(3*theta)</text>")
+    assert contains_substr(on, ">x^2 + y^2 = 16</text>")
+    assert contains_substr(on, ">y &lt; x^2 - 2</text>")
+    assert contains_substr(on, ">y &gt;= -x</text>")
+}
+
+test "hidden curves are left out of the SVG and the legend" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let curves: Vec<quotient_ui.curve_renderer.CurveSpec> = []
+    for c in scene.curves {
+        let cc = c.clone()
+        if cc.id == 1u64 { cc.visible = false }
+        curves.push(cc)
+    }
+    let s2 = scene
+    s2.curves = curves
+    let svg = quotient_ui.graph_export.export_svg(s2, opts(.Svg, false, false, true))
+    assert !contains_substr(svg, "data-id=\"1\" data-kind=\"explicit\"")
+    assert !contains_substr(svg, ">y = sin(x)</text>")
+    assert count_substr(svg, "class=\"legend-label\"") == 6u64
+}
+
+test "2x PNG plan doubles the pixel size and carries the SVG raster source" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let p = quotient_ui.graph_export.png_plan(scene, opts(.Png2x, true, true, false))
+    assert p.scale == 2.0
+    assert p.css_width == 800.0 && p.css_height == 600.0
+    assert p.pixel_width == 1600u64 && p.pixel_height == 1200u64
+    assert p.mime == "image/png"
+    assert p.file_name == "quotient-graph-dark-transparent.png"
+    assert p.transparent
+    assert p.svg == quotient_ui.graph_export.export_svg(scene, opts(.Png2x, true, true, false))
+    assert contains_substr(p.svg, "viewBox=\"0 0 800.00 600.00\"")
+    assert quotient_ui.graph_export.pixel_size(430.5, 2.0) == 861u64
+    assert quotient_ui.graph_export.pixel_size(0.0, 2.0) == 1u64
+}
+
+test "run_export reports SVG at 1x and PNG at 2x with matching payloads" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let s = quotient_ui.graph_export.run_export(scene, opts(.Svg, false, false, true))
+    assert s.format is quotient_ui.graph_export.ExportFormat.Svg
+    assert s.scale == 1.0
+    assert s.pixel_width == 800u64 && s.pixel_height == 600u64
+    assert s.mime == "image/svg+xml"
+    assert s.legend
+    assert s.payload.starts_with("<?xml ")
+    let p = quotient_ui.graph_export.run_export(scene, opts(.Png2x, false, false, false))
+    assert p.scale == 2.0
+    assert p.pixel_width == 1600u64
+    assert p.file_name == "quotient-graph-light.png"
+    assert p.payload == s.payload || contains_substr(p.payload, "<g id=\"curves\">")
+}
