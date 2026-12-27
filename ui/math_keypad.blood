@@ -1,0 +1,394 @@
+/// Collapsible math keypad drawer (QT-063): an optional symbol keypad
+/// under the math input bar, toggled by a small keyboard button inside
+/// the bar. Four tabs (Basic, Trig, Calculus, Greek) insert structured
+/// snippets into the math field and leave the caret in the first
+/// argument slot, for example sqrt(|), (|)^2, sin(|), int(|, x).
+namespace quotient_ui.math_keypad
+
+/// Keypad tabs in display order.
+@derive(Copy, Eq)
+pub enum KeypadTab { Basic, Trig, Calculus, Greek }
+
+pub const TAB_COUNT: u64 = 4u64
+
+/// Keys per row in the drawer grid.
+pub const KEYS_PER_ROW: u64 = 6u64
+
+/// Messages for the keypad math bar.
+pub enum KeypadMsg {
+    Toggle
+    PickTab { index: u64 }
+    Press { tab: u64, index: u64 }
+    Edit { change: ui.FieldChange }
+}
+
+/// Keypad state: the math field it edits, whether the drawer is open
+/// (closed by default on desktop), the active tab, and the appearance.
+pub struct KeypadState {
+    pub field: ui.TextField = ui.TextField {}
+    pub open: bool = false
+    pub tab: KeypadTab = KeypadTab.Basic
+    pub dark: bool = false
+}
+
+/// A fresh keypad with the given text in the math field, caret at the end.
+pub fn state_with(text: str, dark: bool) -> KeypadState {
+    let s = KeypadState { dark }
+    s.field.set(text)
+    move s
+}
+
+pub fn tab_index(tab: KeypadTab) -> u64 {
+    match tab {
+        KeypadTab.Basic => 0u64
+        KeypadTab.Trig => 1u64
+        KeypadTab.Calculus => 2u64
+        KeypadTab.Greek => 3u64
+    }
+}
+
+pub fn tab_for_index(index: u64) -> KeypadTab {
+    match index {
+        1u64 => KeypadTab.Trig
+        2u64 => KeypadTab.Calculus
+        3u64 => KeypadTab.Greek
+        _ => KeypadTab.Basic
+    }
+}
+
+pub fn tab_label(tab: KeypadTab) -> str {
+    match tab {
+        KeypadTab.Basic => "Basic"
+        KeypadTab.Trig => "Trig"
+        KeypadTab.Calculus => "Calculus"
+        KeypadTab.Greek => "Greek"
+    }
+}
+
+/// Number of keys on a tab.
+pub fn key_count(tab: KeypadTab) -> u64 {
+    match tab {
+        KeypadTab.Basic => 12u64
+        KeypadTab.Trig => 12u64
+        KeypadTab.Calculus => 6u64
+        KeypadTab.Greek => 12u64
+    }
+}
+
+/// Label drawn on a key.
+pub fn key_label(tab: KeypadTab, index: u64) -> str {
+    match tab {
+        KeypadTab.Basic => match index {
+            0u64 => "sqrt"
+            1u64 => "x^2"
+            2u64 => "x^n"
+            3u64 => "a/b"
+            4u64 => "( )"
+            5u64 => "|x|"
+            6u64 => "+"
+            7u64 => "-"
+            8u64 => "*"
+            9u64 => "/"
+            10u64 => "="
+            _ => ","
+        }
+        KeypadTab.Trig => match index {
+            0u64 => "sin"
+            1u64 => "cos"
+            2u64 => "tan"
+            3u64 => "asin"
+            4u64 => "acos"
+            5u64 => "atan"
+            6u64 => "sinh"
+            7u64 => "cosh"
+            8u64 => "tanh"
+            9u64 => "sec"
+            10u64 => "csc"
+            _ => "cot"
+        }
+        KeypadTab.Calculus => match index {
+            0u64 => "int"
+            1u64 => "int a..b"
+            2u64 => "d/dx"
+            3u64 => "lim"
+            4u64 => "sum"
+            _ => "inf"
+        }
+        KeypadTab.Greek => match index {
+            0u64 => "pi"
+            1u64 => "theta"
+            2u64 => "alpha"
+            3u64 => "beta"
+            4u64 => "gamma"
+            5u64 => "delta"
+            6u64 => "lambda"
+            7u64 => "mu"
+            8u64 => "sigma"
+            9u64 => "phi"
+            10u64 => "omega"
+            _ => "epsilon"
+        }
+    }
+}
+
+/// Text a key inserts. Structured keys carry their brackets and fixed
+/// arguments, so the caret can land inside the first argument slot.
+pub fn key_snippet(tab: KeypadTab, index: u64) -> str {
+    match tab {
+        KeypadTab.Basic => match index {
+            0u64 => "sqrt()"
+            1u64 => "()^2"
+            2u64 => "()^()"
+            3u64 => "()/()"
+            4u64 => "()"
+            5u64 => "abs()"
+            6u64 => " + "
+            7u64 => " - "
+            8u64 => "*"
+            9u64 => "/"
+            10u64 => " = "
+            _ => ", "
+        }
+        KeypadTab.Trig => {
+            let out: str = key_label(tab, index)
+            out.push("()")
+            move out
+        }
+        KeypadTab.Calculus => match index {
+            0u64 => "int(, x)"
+            1u64 => "int(, x, , )"
+            2u64 => "diff(, x)"
+            3u64 => "lim(, x, 0)"
+            4u64 => "sum(, x, 1, )"
+            _ => "inf"
+        }
+        KeypadTab.Greek => key_label(tab, index)
+    }
+}
+
+/// Byte offset inside the snippet where the caret lands after insert.
+/// For keys with an argument slot this is just after the opening
+/// bracket; plain symbols leave the caret after the inserted text.
+pub fn key_caret(tab: KeypadTab, index: u64) -> u64 {
+    let snippet = key_snippet(tab, index)
+    match tab {
+        KeypadTab.Basic => match index {
+            0u64 => 5u64
+            1u64 => 1u64
+            2u64 => 1u64
+            3u64 => 1u64
+            4u64 => 1u64
+            5u64 => 4u64
+            _ => snippet.len()
+        }
+        KeypadTab.Trig => snippet.len() - 1u64
+        KeypadTab.Calculus => if index == 5u64 { snippet.len() } else { snippet_slot(snippet) }
+        KeypadTab.Greek => snippet.len()
+    }
+}
+
+/// Offset just after the first "(" in a snippet.
+fn snippet_slot(snippet: str) -> u64 {
+    for i in 0u64..snippet.len() {
+        if snippet.byte(i) == 40u8 { return i + 1u64 }
+    }
+    snippet.len()
+}
+
+/// Insert a key's snippet at the caret, replacing any selection. When
+/// text is selected and the key has an argument slot, the selection is
+/// wrapped into that slot, so selecting x and pressing sqrt gives
+/// sqrt(x) with the caret after x.
+pub fn insert_key(mut field: ui.TextField, tab: KeypadTab, index: u64, ns: u64) {
+    if index >= key_count(tab) { return }
+    let snippet = key_snippet(tab, index)
+    let slot = key_caret(tab, index)
+    let selected = field.selected()
+    let start = field.selection.start()
+    let wraps = selected.len() > 0u64 && slot > 0u64 && slot < snippet.len() && snippet.byte(slot - 1u64) == 40u8
+    if wraps {
+        let text: str = snippet[0u64..slot].clone()
+        text.push(selected)
+        text.push(snippet[slot..snippet.len()])
+        let _ = field.commit(text, ns)
+        let caret = start + slot + selected.len()
+        field.select(caret, caret)
+        return
+    }
+    let _ = field.commit(snippet, ns)
+    let caret = start + slot
+    field.select(caret, caret)
+}
+
+/// Apply one keypad message.
+pub fn update(mut s: KeypadState, move msg: KeypadMsg) {
+    match move msg {
+        KeypadMsg.Toggle => { s.open = !s.open }
+        KeypadMsg.PickTab { index } => { s.tab = tab_for_index(index) }
+        KeypadMsg.Press { tab, index } => { insert_key(mut s.field, tab_for_index(tab), index, 0u64) }
+        KeypadMsg.Edit { change } => { quotient_ui.math_input.apply_edit(mut s.field, change) }
+    }
+}
+
+/// Current math field text.
+pub fn text(s: KeypadState) -> str { s.field.value.clone() }
+
+/// Current caret byte offset.
+pub fn caret(s: KeypadState) -> u64 { s.field.selection.caret }
+
+/// Label of the keyboard toggle inside the math input bar.
+pub const TOGGLE_LABEL: str = "⌨"
+
+/// Math input bar with the keyboard toggle inside its right edge, the
+/// live status line, and the keypad drawer below when it is open.
+pub fn draw(s: KeypadState, mut v: ui.View<KeypadMsg>) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let t = quotient_ui.design.to_ui_theme(tokens)
+    let analysis = quotient_ui.math_input.analyze(s.field.value)
+    let invalid = analysis.state is quotient_ui.math_input.MathState.Invalid
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_5) })
+    v.col("keypad-root", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_2, style: root }) { mut v =>
+        v.text("keypad-label", "Expression", v.style(ui.Style { color: .Some(t.muted) }))
+        let bar_st = v.style(ui.Style {
+            bg: .Some(t.surface)
+            border: .Some(if invalid { tokens.danger } else { tokens.hairline })
+            border_w: if invalid { 2.0 } else { quotient_ui.design.HAIRLINE }
+            radius: quotient_ui.design.RADIUS_CONTROL
+            pad: ui.Insets.xy(quotient_ui.design.SPACE_1, quotient_ui.design.SPACE_1)
+        })
+        v.row("keypad-bar", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: quotient_ui.design.SPACE_1, align: .Center, style: bar_st }) { mut v =>
+            let field_st = v.style(ui.Style {
+                bg: .Some(t.surface)
+                color: .Some(t.text)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY)
+                pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+            })
+            v.text_field(
+                "keypad-math-input", "Math input", s.field.clone(),
+                ui.FieldSpec {
+                    w: .Fill
+                    h: .Fixed { pt: 32.0 }
+                    font: .Some(quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY))
+                    style: field_st
+                },
+                |move change| KeypadMsg.Edit { change },
+            )
+            let toggle_st = v.style(ui.Style {
+                bg: .Some(if s.open { tokens.accent } else { t.surface })
+                color: .Some(if s.open { tokens.accent_ink } else { t.muted })
+                radius: 6.0
+                pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_BODY)
+            })
+            v.button_styled("keypad-toggle", TOGGLE_LABEL, toggle_st, KeypadMsg.Toggle)
+            v.describe_switch(s.open)
+        }
+        let ink = if invalid { tokens.danger } else { t.muted }
+        v.text("keypad-status", quotient_ui.math_input.hint(analysis), v.style(ui.Style {
+            color: .Some(ink)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY)
+        }))
+        if s.open { draw_drawer(s, mut v, tokens) }
+    }
+}
+
+/// The open drawer: tab strip, then the active tab's key grid.
+fn draw_drawer(s: KeypadState, mut v: ui.View<KeypadMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let drawer_st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_3)
+    })
+    v.col("keypad-drawer", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_3, style: drawer_st }) { mut v =>
+        v.row("keypad-tabs", ui.Box { gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+            for i in 0u64..TAB_COUNT {
+                let tab = tab_for_index(i)
+                let active = tab == s.tab
+                let tab_st = v.style(ui.Style {
+                    bg: .Some(if active { tokens.accent } else { tokens.canvas })
+                    color: .Some(if active { tokens.accent_ink } else { tokens.muted })
+                    radius: quotient_ui.design.RADIUS_PILL
+                    pad: ui.Insets.xy(quotient_ui.design.SPACE_3, 6.0)
+                    font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, 13.0)
+                })
+                v.button_styled(tab_key(i), tab_label(tab), tab_st, KeypadMsg.PickTab { index: i })
+            }
+        }
+        let count = key_count(s.tab)
+        let rows = (count + KEYS_PER_ROW - 1u64) / KEYS_PER_ROW
+        let tab_at = tab_index(s.tab)
+        for r in 0u64..rows {
+            v.row(row_key(r), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2 }) { mut v =>
+                for c in 0u64..KEYS_PER_ROW {
+                    let index = r * KEYS_PER_ROW + c
+                    if index < count {
+                        let key_st = v.style(ui.Style {
+                            bg: .Some(tokens.canvas)
+                            color: .Some(tokens.ink)
+                            border: .Some(tokens.hairline)
+                            border_w: quotient_ui.design.HAIRLINE
+                            radius: quotient_ui.design.RADIUS_CONTROL
+                            pad: ui.Insets.xy(quotient_ui.design.SPACE_3, quotient_ui.design.SPACE_2)
+                            font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY)
+                        })
+                        v.button_styled(cell_key(index), key_label(s.tab, index), key_st, KeypadMsg.Press { tab: tab_at, index })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn tab_key(i: u64) -> str {
+    let out: str = "keypad-tab-"
+    out.push(decimal(i))
+    move out
+}
+
+fn row_key(r: u64) -> str {
+    let out: str = "keypad-row-"
+    out.push(decimal(r))
+    move out
+}
+
+fn cell_key(i: u64) -> str {
+    let out: str = "keypad-key-"
+    out.push(decimal(i))
+    move out
+}
+
+fn decimal(n: u64) -> str {
+    if n == 0u64 { return "0" }
+    let digits: str = ""
+    let value = n
+    while value > 0u64 {
+        let d = value % 10u64
+        let ch: str = match d {
+            0u64 => "0"
+            1u64 => "1"
+            2u64 => "2"
+            3u64 => "3"
+            4u64 => "4"
+            5u64 => "5"
+            6u64 => "6"
+            7u64 => "7"
+            8u64 => "8"
+            _ => "9"
+        }
+        let next: str = ""
+        next.push(ch)
+        next.push(digits)
+        digits = move next
+        value = value / 10u64
+    }
+    move digits
+}
+
+
+/// Surface update handler: applies the message and returns the commands.
+pub fn update_cmds(mut s: KeypadState, move msg: KeypadMsg, move cmds: ui.Cmds<KeypadMsg>) -> ui.Cmds<KeypadMsg> {
+    update(mut s, move msg)
+    move cmds
+}
