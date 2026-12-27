@@ -120,3 +120,50 @@ test "empty workspace round trips through a share link" {
     assert outcome.ok
     assert quotient_ui.workspace_persistence.encode(outcome.doc) == quotient_ui.workspace_persistence.encode(doc)
 }
+
+fn flip_payload_byte(payload: str, index: u64) -> str {
+    let bytes = quotient_ui.url_json_share.base64url_decode(payload) ?? []
+    if index < bytes.len() { bytes[index] = bytes[index] ^ 255u8 }
+    quotient_ui.url_json_share.base64url_encode(bytes)
+}
+
+test "malformed share hashes are rejected" {
+    let bad = quotient_ui.url_json_share.decode_payload("not*base64")
+    assert !bad.ok && bad.error == quotient_ui.url_json_share.ShareError.Malformed
+    let empty = quotient_ui.url_json_share.decode_payload("")
+    assert !empty.ok && empty.error == quotient_ui.url_json_share.ShareError.Malformed
+    let missing = quotient_ui.url_json_share.open_share_url("https://quotient.example/app")
+    assert !missing.ok && missing.error == quotient_ui.url_json_share.ShareError.Malformed
+    let padded = quotient_ui.url_json_share.open_share_url("https://quotient.example/app#q=abc=")
+    assert !padded.ok && padded.error == quotient_ui.url_json_share.ShareError.Malformed
+}
+
+test "corrupt share hashes are rejected" {
+    let payload = quotient_ui.url_json_share.encode_payload(sample_doc())
+    let flipped = quotient_ui.url_json_share.decode_payload(flip_payload_byte(payload.clone(), 5u64))
+    assert !flipped.ok && flipped.error == quotient_ui.url_json_share.ShareError.Corrupt
+    let cut = quotient_ui.url_json_share.decode_payload(payload[0u64..payload.len() - 6u64].clone())
+    assert !cut.ok
+    assert cut.error == quotient_ui.url_json_share.ShareError.Corrupt || cut.error == quotient_ui.url_json_share.ShareError.Malformed
+    let plain = quotient_ui.url_json_share.decode_payload(quotient_ui.url_json_share.base64url_encode(std.bytes.of_str("hello world")))
+    assert !plain.ok && plain.error == quotient_ui.url_json_share.ShareError.Corrupt
+}
+
+test "oversized share hashes are rejected before decoding" {
+    let big: str = "A".repeat(quotient_ui.url_json_share.MAX_HASH_CHARS + 1u64)
+    let outcome = quotient_ui.url_json_share.decode_payload(big)
+    assert !outcome.ok && outcome.error == quotient_ui.url_json_share.ShareError.Oversized
+    let url: str = "https://quotient.example/#q="
+    url.push("A".repeat(quotient_ui.url_json_share.MAX_HASH_CHARS + 1u64))
+    let from_url = quotient_ui.url_json_share.open_share_url(url)
+    assert !from_url.ok && from_url.error == quotient_ui.url_json_share.ShareError.Oversized
+}
+
+test "share links with a newer schema version are rejected" {
+    let json = quotient_ui.workspace_persistence.encode(sample_doc())
+    let newer = json.replace("\"version\":1", "\"version\":99")
+    assert newer != json
+    let payload = quotient_ui.url_json_share.base64url_encode(quotient_ui.url_json_share.compress_json(newer))
+    let outcome = quotient_ui.url_json_share.decode_payload(payload)
+    assert !outcome.ok && outcome.error == quotient_ui.url_json_share.ShareError.UnsupportedVersion
+}
