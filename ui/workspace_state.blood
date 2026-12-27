@@ -1,0 +1,617 @@
+/// Shared workspace state (QT-085): one WorkspaceState links the Solve
+/// and Graph tabs. It owns the active expressions, parameter slider
+/// values, angle mode, decimal precision, solve history, active tab,
+/// and linked highlights, plus the view context that must survive tab
+/// switches: cursor focus, scroll positions, and the graph viewport.
+/// Document edits (expression edits, slider changes, solve
+/// submissions, settings and mode changes) go through an undo/redo
+/// history driven by Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z.
+namespace quotient_ui.workspace_state
+
+/// Tabs that share the workspace.
+@derive(Copy, Eq)
+pub enum WorkspaceTab { Solve, Graph }
+
+/// Angle mode used by trig evaluation in both tabs.
+@derive(Copy, Eq)
+pub enum AngleMode { Radians, Degrees }
+
+/// Short lowercase name of a tab.
+pub fn tab_name(tab: WorkspaceTab) -> str {
+    match tab {
+        WorkspaceTab.Solve => "solve"
+        WorkspaceTab.Graph => "graph"
+    }
+}
+
+/// Short lowercase name of an angle mode.
+pub fn angle_mode_name(mode: AngleMode) -> str {
+    match mode {
+        AngleMode.Radians => "rad"
+        AngleMode.Degrees => "deg"
+    }
+}
+
+/// The other tab, used by the tab toggle shortcut.
+pub fn other_tab(tab: WorkspaceTab) -> WorkspaceTab {
+    match tab {
+        WorkspaceTab.Solve => WorkspaceTab.Graph
+        WorkspaceTab.Graph => WorkspaceTab.Solve
+    }
+}
+
+/// One active expression shared by both tabs. cursor is the caret
+/// offset in source, in bytes, clamped to the source length.
+pub struct WorkspaceExpression {
+    pub id: u64
+    pub source: str = ""
+    pub cursor: u64 = 0u64
+    pub visible: bool = true
+}
+
+/// One parameter slider value shared by both tabs.
+pub struct SliderValue {
+    pub name: str
+    pub value: f64 = 1.0
+}
+
+/// One submitted Solve run kept in the shared solve history.
+pub struct SolveEntry {
+    pub input: str = ""
+    pub action: str = "auto"
+    pub result: str = ""
+    pub ok: bool = true
+}
+
+/// A highlight linked between the tabs, for example a root found in
+/// Solve that is marked on the Graph canvas. anchor is the x position.
+pub struct LinkedHighlight {
+    pub expression_id: u64
+    pub label: str = ""
+    pub anchor: f64 = 0.0
+}
+
+/// Which field holds keyboard focus, and where its caret sits.
+@derive(Copy, Eq)
+pub enum FocusTarget { None, Expression, SolveInput, Slider }
+
+@derive(Copy)
+pub struct CursorFocus {
+    pub target: FocusTarget = FocusTarget.None
+    pub id: u64 = 0u64
+    pub caret: u64 = 0u64
+}
+
+/// Scroll offsets in pixels, kept per scrollable area.
+pub struct ScrollPosition {
+    pub solve: f64 = 0.0
+    pub graph_rail: f64 = 0.0
+    pub history: f64 = 0.0
+}
+
+/// Decimal places shown for numeric results.
+pub const DEFAULT_PRECISION: u64 = 6u64
+pub const MIN_PRECISION: u64 = 0u64
+pub const MAX_PRECISION: u64 = 15u64
+
+/// Most entries kept in the undo history.
+pub const MAX_UNDO: u64 = 200u64
+
+/// The single shared workspace. Document fields are undoable; tab,
+/// focus, scroll, and viewport are view context and are not undone.
+pub struct WorkspaceState {
+    pub expressions: Vec<WorkspaceExpression> = []
+    pub next_expression_id: u64 = 1u64
+    pub sliders: Vec<SliderValue> = []
+    pub angle_mode: AngleMode = AngleMode.Radians
+    pub precision: u64 = 6u64
+    pub solve_history: Vec<SolveEntry> = []
+    pub active_tab: WorkspaceTab = WorkspaceTab.Graph
+    pub highlights: Vec<LinkedHighlight> = []
+    pub focus: CursorFocus = CursorFocus {}
+    pub scroll: ScrollPosition = ScrollPosition {}
+    pub viewport: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    pub undo_stack: Vec<Snapshot> = []
+    pub redo_stack: Vec<Snapshot> = []
+    pub tab_switches: u64 = 0u64
+}
+
+/// Undoable document content at one point in the edit history.
+pub struct Snapshot {
+    pub expressions: Vec<WorkspaceExpression> = []
+    pub next_expression_id: u64 = 1u64
+    pub sliders: Vec<SliderValue> = []
+    pub angle_mode: AngleMode = AngleMode.Radians
+    pub precision: u64 = 6u64
+    pub solve_history: Vec<SolveEntry> = []
+    pub highlights: Vec<LinkedHighlight> = []
+    pub focus: CursorFocus = CursorFocus {}
+}
+
+/// A fresh workspace on the Graph tab with default settings.
+pub fn new_workspace() -> WorkspaceState {
+    WorkspaceState {}
+}
+
+fn clamp_caret(caret: u64, len: u64) -> u64 {
+    if caret > len { len } else { caret }
+}
+
+/// Index of the expression with `id`, or None.
+pub fn find_expression(s: WorkspaceState, id: u64) -> Option<u64> {
+    for i in 0u64..s.expressions.len() {
+        if s.expressions[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds an expression at the end and returns its new id.
+pub fn add_expression(mut s: WorkspaceState, source: str) -> u64 {
+    let id = s.next_expression_id
+    s.next_expression_id = id + 1u64
+    s.expressions.push(WorkspaceExpression { id: id, source: source.clone(), cursor: source.len() })
+    id
+}
+
+/// Replaces the source of expression `id` and moves its caret to the end.
+pub fn set_expression(mut s: WorkspaceState, id: u64, source: str) -> bool {
+    if find_expression(s, id) is .Some(i) {
+        s.expressions[i].source = source.clone()
+        s.expressions[i].cursor = source.len()
+        return true
+    }
+    false
+}
+
+/// Moves the caret of expression `id`, clamped to its source length.
+pub fn set_expression_cursor(mut s: WorkspaceState, id: u64, caret: u64) -> bool {
+    if find_expression(s, id) is .Some(i) {
+        s.expressions[i].cursor = clamp_caret(caret, s.expressions[i].source.len())
+        return true
+    }
+    false
+}
+
+/// Removes expression `id` and any highlights linked to it.
+pub fn remove_expression(mut s: WorkspaceState, id: u64) -> bool {
+    if find_expression(s, id) is .Some(idx) {
+        let kept: Vec<WorkspaceExpression> = []
+        for i in 0u64..s.expressions.len() {
+            if i != idx { kept.push(s.expressions[i].clone()) }
+        }
+        s.expressions = move kept
+        let kept_hl: Vec<LinkedHighlight> = []
+        for h in s.highlights {
+            if h.expression_id != id { kept_hl.push(h.clone()) }
+        }
+        s.highlights = move kept_hl
+        return true
+    }
+    false
+}
+
+/// Shows or hides expression `id` on the graph.
+pub fn set_expression_visible(mut s: WorkspaceState, id: u64, visible: bool) -> bool {
+    if find_expression(s, id) is .Some(i) {
+        s.expressions[i].visible = visible
+        return true
+    }
+    false
+}
+
+/// Index of the slider named `name`, or None.
+pub fn find_slider(s: WorkspaceState, name: str) -> Option<u64> {
+    for i in 0u64..s.sliders.len() {
+        if s.sliders[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Current value of slider `name`, or None when it does not exist.
+pub fn slider_value(s: WorkspaceState, name: str) -> Option<f64> {
+    if find_slider(s, name) is .Some(i) { return .Some(s.sliders[i].value) }
+    .None
+}
+
+/// Adds a slider, or changes its value when it already exists. Non-finite
+/// values are rejected.
+pub fn set_slider(mut s: WorkspaceState, name: str, value: f64) -> bool {
+    if name.is_empty() || !value.is_finite() { return false }
+    if find_slider(s, name) is .Some(i) {
+        s.sliders[i].value = value
+    } else {
+        s.sliders.push(SliderValue { name: name.clone(), value: value })
+    }
+    true
+}
+
+/// Removes slider `name`.
+pub fn remove_slider(mut s: WorkspaceState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        let kept: Vec<SliderValue> = []
+        for i in 0u64..s.sliders.len() {
+            if i != idx { kept.push(s.sliders[i].clone()) }
+        }
+        s.sliders = move kept
+        return true
+    }
+    false
+}
+
+/// Appends one submitted Solve run to the shared history.
+pub fn record_solve(mut s: WorkspaceState, input: str, action: str, result: str, ok: bool) {
+    s.solve_history.push(SolveEntry { input: input.clone(), action: action.clone(), result: result.clone(), ok: ok })
+}
+
+/// Clears the shared solve history.
+pub fn clear_solve_history(mut s: WorkspaceState) {
+    s.solve_history = []
+}
+
+/// Latest solve history entry, or None when the history is empty.
+pub fn last_solve(s: WorkspaceState) -> Option<SolveEntry> {
+    let n = s.solve_history.len()
+    if n == 0u64 { return .None }
+    .Some(s.solve_history[n - 1u64].clone())
+}
+
+/// Sets the shared angle mode.
+pub fn set_angle_mode(mut s: WorkspaceState, mode: AngleMode) {
+    s.angle_mode = mode
+}
+
+/// Switches between radians and degrees, returning the new mode.
+pub fn toggle_angle_mode(mut s: WorkspaceState) -> AngleMode {
+    match s.angle_mode {
+        AngleMode.Radians => { s.angle_mode = AngleMode.Degrees }
+        AngleMode.Degrees => { s.angle_mode = AngleMode.Radians }
+    }
+    s.angle_mode
+}
+
+/// Sets decimal precision, clamped to 0..15 places.
+pub fn set_precision(mut s: WorkspaceState, places: u64) {
+    if places > MAX_PRECISION { s.precision = MAX_PRECISION }
+    else { s.precision = places }
+}
+
+/// Adds a linked highlight on an existing expression.
+pub fn add_highlight(mut s: WorkspaceState, expression_id: u64, label: str, anchor: f64) -> bool {
+    if find_expression(s, expression_id) is .None { return false }
+    if !anchor.is_finite() { return false }
+    s.highlights.push(LinkedHighlight { expression_id: expression_id, label: label.clone(), anchor: anchor })
+    true
+}
+
+/// Removes every linked highlight.
+pub fn clear_highlights(mut s: WorkspaceState) {
+    s.highlights = []
+}
+
+/// Number of linked highlights attached to expression `id`.
+pub fn highlights_for(s: WorkspaceState, id: u64) -> u64 {
+    let n = 0u64
+    for h in s.highlights {
+        if h.expression_id == id { n = n + 1u64 }
+    }
+    n
+}
+
+/// Moves keyboard focus to expression `id` and records its caret.
+pub fn focus_expression(mut s: WorkspaceState, id: u64) -> bool {
+    if find_expression(s, id) is .Some(i) {
+        s.focus = CursorFocus { target: FocusTarget.Expression, id: id, caret: s.expressions[i].cursor }
+        return true
+    }
+    false
+}
+
+/// Moves keyboard focus to the Solve input bar at `caret`.
+pub fn focus_solve_input(mut s: WorkspaceState, caret: u64) {
+    s.focus = CursorFocus { target: FocusTarget.SolveInput, id: 0u64, caret: caret }
+}
+
+/// Moves keyboard focus to slider `name`, stored by slider index.
+pub fn focus_slider(mut s: WorkspaceState, name: str) -> bool {
+    if find_slider(s, name) is .Some(i) {
+        s.focus = CursorFocus { target: FocusTarget.Slider, id: i, caret: 0u64 }
+        return true
+    }
+    false
+}
+
+/// Drops keyboard focus.
+pub fn clear_focus(mut s: WorkspaceState) {
+    s.focus = CursorFocus {}
+}
+
+fn clean_scroll(v: f64) -> f64 {
+    if !v.is_finite() || v < 0.0 { 0.0 } else { v }
+}
+
+/// Sets the Solve tab scroll offset in pixels.
+pub fn set_solve_scroll(mut s: WorkspaceState, y: f64) {
+    s.scroll.solve = clean_scroll(y)
+}
+
+/// Sets the Graph expression rail scroll offset in pixels.
+pub fn set_rail_scroll(mut s: WorkspaceState, y: f64) {
+    s.scroll.graph_rail = clean_scroll(y)
+}
+
+/// Sets the solve history scroll offset in pixels.
+pub fn set_history_scroll(mut s: WorkspaceState, y: f64) {
+    s.scroll.history = clean_scroll(y)
+}
+
+/// Replaces the shared graph viewport.
+pub fn set_viewport(mut s: WorkspaceState, view: quotient_ui.viewport_state.ViewportState) {
+    s.viewport = view
+}
+
+/// Switches to `tab`. View context (focus, scroll, viewport) and all
+/// document content stay as they are. Returns true when the tab changed.
+pub fn switch_tab(mut s: WorkspaceState, tab: WorkspaceTab) -> bool {
+    if s.active_tab == tab { return false }
+    s.active_tab = tab
+    s.tab_switches = s.tab_switches + 1u64
+    true
+}
+
+/// Switches to the other tab.
+pub fn toggle_tab(mut s: WorkspaceState) -> WorkspaceTab {
+    switch_tab(mut s, other_tab(s.active_tab))
+    s.active_tab
+}
+
+/// Copies the undoable document content of the workspace.
+pub fn snapshot(s: WorkspaceState) -> Snapshot {
+    let exprs: Vec<WorkspaceExpression> = []
+    for e in s.expressions { exprs.push(e.clone()) }
+    let sliders: Vec<SliderValue> = []
+    for sl in s.sliders { sliders.push(sl.clone()) }
+    let hist: Vec<SolveEntry> = []
+    for h in s.solve_history { hist.push(h.clone()) }
+    let hl: Vec<LinkedHighlight> = []
+    for h in s.highlights { hl.push(h.clone()) }
+    Snapshot {
+        expressions: move exprs
+        next_expression_id: s.next_expression_id
+        sliders: move sliders
+        angle_mode: s.angle_mode
+        precision: s.precision
+        solve_history: move hist
+        highlights: move hl
+        focus: s.focus
+    }
+}
+
+/// Puts snapshot content back. Tab, scroll, and viewport are untouched.
+fn restore(mut s: WorkspaceState, snap: Snapshot) {
+    s.expressions = snap.expressions.clone()
+    s.next_expression_id = snap.next_expression_id
+    s.sliders = snap.sliders.clone()
+    s.angle_mode = snap.angle_mode
+    s.precision = snap.precision
+    s.solve_history = snap.solve_history.clone()
+    s.highlights = snap.highlights.clone()
+    s.focus = snap.focus
+}
+
+fn same_expressions(a: Vec<WorkspaceExpression>, b: Vec<WorkspaceExpression>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].id != b[i].id || a[i].source != b[i].source || a[i].cursor != b[i].cursor || a[i].visible != b[i].visible { return false }
+    }
+    true
+}
+
+fn same_sliders(a: Vec<SliderValue>, b: Vec<SliderValue>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].name != b[i].name || a[i].value != b[i].value { return false }
+    }
+    true
+}
+
+fn same_history(a: Vec<SolveEntry>, b: Vec<SolveEntry>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].input != b[i].input || a[i].action != b[i].action || a[i].result != b[i].result || a[i].ok != b[i].ok { return false }
+    }
+    true
+}
+
+fn same_highlights(a: Vec<LinkedHighlight>, b: Vec<LinkedHighlight>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].expression_id != b[i].expression_id || a[i].label != b[i].label || a[i].anchor != b[i].anchor { return false }
+    }
+    true
+}
+
+/// True when two snapshots hold the same document content.
+pub fn same_snapshot(a: Snapshot, b: Snapshot) -> bool {
+    same_expressions(a.expressions, b.expressions) && a.next_expression_id == b.next_expression_id && same_sliders(a.sliders, b.sliders) && a.angle_mode == b.angle_mode && a.precision == b.precision && same_history(a.solve_history, b.solve_history) && same_highlights(a.highlights, b.highlights) && a.focus.target == b.focus.target && a.focus.id == b.focus.id && a.focus.caret == b.focus.caret
+}
+
+/// Records `before` as an undo point and drops the redo branch. Call
+/// before a document edit. Oldest entries fall off past MAX_UNDO.
+pub fn record_edit(mut s: WorkspaceState, before: Snapshot) {
+    s.undo_stack.push(before.clone())
+    if s.undo_stack.len() > MAX_UNDO {
+        let kept: Vec<Snapshot> = []
+        for i in 1u64..s.undo_stack.len() { kept.push(s.undo_stack[i].clone()) }
+        s.undo_stack = move kept
+    }
+    s.redo_stack = []
+}
+
+pub fn can_undo(s: WorkspaceState) -> bool { s.undo_stack.len() > 0u64 }
+pub fn can_redo(s: WorkspaceState) -> bool { s.redo_stack.len() > 0u64 }
+pub fn undo_depth(s: WorkspaceState) -> u64 { s.undo_stack.len() }
+pub fn redo_depth(s: WorkspaceState) -> u64 { s.redo_stack.len() }
+
+/// Undoes the latest document edit. Returns false when nothing is left.
+pub fn undo(mut s: WorkspaceState) -> bool {
+    let n = s.undo_stack.len()
+    if n == 0u64 { return false }
+    let prev = s.undo_stack[n - 1u64].clone()
+    let kept: Vec<Snapshot> = []
+    for i in 0u64..(n - 1u64) { kept.push(s.undo_stack[i].clone()) }
+    s.undo_stack = move kept
+    s.redo_stack.push(snapshot(s))
+    restore(mut s, prev)
+    true
+}
+
+/// Redoes the latest undone edit. Returns false when nothing is left.
+pub fn redo(mut s: WorkspaceState) -> bool {
+    let n = s.redo_stack.len()
+    if n == 0u64 { return false }
+    let next = s.redo_stack[n - 1u64].clone()
+    let kept: Vec<Snapshot> = []
+    for i in 0u64..(n - 1u64) { kept.push(s.redo_stack[i].clone()) }
+    s.redo_stack = move kept
+    s.undo_stack.push(snapshot(s))
+    restore(mut s, next)
+    true
+}
+
+/// Runs a document edit and records undo only when content changed.
+fn commit_if_changed(mut s: WorkspaceState, before: Snapshot) -> bool {
+    if same_snapshot(before, snapshot(s)) { return false }
+    record_edit(mut s, before)
+    true
+}
+
+/// Undoable: add an expression. Returns its id.
+pub fn edit_add_expression(mut s: WorkspaceState, source: str) -> u64 {
+    let before = snapshot(s)
+    let id = add_expression(mut s, source)
+    commit_if_changed(mut s, before)
+    id
+}
+
+/// Undoable: replace an expression source.
+pub fn edit_expression(mut s: WorkspaceState, id: u64, source: str) -> bool {
+    let before = snapshot(s)
+    if !set_expression(mut s, id, source) { return false }
+    commit_if_changed(mut s, before)
+}
+
+/// Undoable: remove an expression.
+pub fn edit_remove_expression(mut s: WorkspaceState, id: u64) -> bool {
+    let before = snapshot(s)
+    if !remove_expression(mut s, id) { return false }
+    commit_if_changed(mut s, before)
+}
+
+/// Undoable: show or hide an expression.
+pub fn edit_expression_visible(mut s: WorkspaceState, id: u64, visible: bool) -> bool {
+    let before = snapshot(s)
+    if !set_expression_visible(mut s, id, visible) { return false }
+    commit_if_changed(mut s, before)
+}
+
+/// Undoable: add or change a slider value.
+pub fn edit_slider(mut s: WorkspaceState, name: str, value: f64) -> bool {
+    let before = snapshot(s)
+    if !set_slider(mut s, name, value) { return false }
+    commit_if_changed(mut s, before)
+}
+
+/// Undoable: remove a slider.
+pub fn edit_remove_slider(mut s: WorkspaceState, name: str) -> bool {
+    let before = snapshot(s)
+    if !remove_slider(mut s, name) { return false }
+    commit_if_changed(mut s, before)
+}
+
+/// Undoable: record a Solve submission in the shared history.
+pub fn edit_submit_solve(mut s: WorkspaceState, input: str, action: str, result: str, ok: bool) {
+    let before = snapshot(s)
+    record_solve(mut s, input, action, result, ok)
+    let _ = commit_if_changed(mut s, before)
+}
+
+/// Undoable: clear the solve history.
+pub fn edit_clear_solve_history(mut s: WorkspaceState) -> bool {
+    let before = snapshot(s)
+    clear_solve_history(mut s)
+    commit_if_changed(mut s, before)
+}
+
+/// Undoable: change the angle mode.
+pub fn edit_angle_mode(mut s: WorkspaceState, mode: AngleMode) -> bool {
+    let before = snapshot(s)
+    set_angle_mode(mut s, mode)
+    commit_if_changed(mut s, before)
+}
+
+/// Undoable: toggle radians and degrees.
+pub fn edit_toggle_angle_mode(mut s: WorkspaceState) -> AngleMode {
+    let before = snapshot(s)
+    let mode = toggle_angle_mode(mut s)
+    commit_if_changed(mut s, before)
+    mode
+}
+
+/// Undoable: change decimal precision.
+pub fn edit_precision(mut s: WorkspaceState, places: u64) -> bool {
+    let before = snapshot(s)
+    set_precision(mut s, places)
+    commit_if_changed(mut s, before)
+}
+
+/// Undoable: add a linked highlight.
+pub fn edit_add_highlight(mut s: WorkspaceState, expression_id: u64, label: str, anchor: f64) -> bool {
+    let before = snapshot(s)
+    if !add_highlight(mut s, expression_id, label, anchor) { return false }
+    commit_if_changed(mut s, before)
+}
+
+/// Undoable: clear linked highlights.
+pub fn edit_clear_highlights(mut s: WorkspaceState) -> bool {
+    let before = snapshot(s)
+    clear_highlights(mut s)
+    commit_if_changed(mut s, before)
+}
+
+/// Workspace keyboard commands.
+@derive(Copy, Eq)
+pub enum WorkspaceCommand { None, Undo, Redo, ToggleTab }
+
+/// Maps a key press to a workspace command. Undo is Ctrl/Cmd+Z, redo is
+/// Ctrl/Cmd+Shift+Z (or Ctrl/Cmd+Y), and Ctrl/Cmd+Shift+G toggles tabs.
+/// `key` is the pressed key name, matched without case.
+pub fn command_for_key(key: str, ctrl: bool, meta: bool, shift: bool) -> WorkspaceCommand {
+    if !ctrl && !meta { return WorkspaceCommand.None }
+    let k = key.lower()
+    if k == "z" {
+        if shift { return WorkspaceCommand.Redo }
+        return WorkspaceCommand.Undo
+    }
+    if k == "y" && !shift { return WorkspaceCommand.Redo }
+    if k == "g" && shift { return WorkspaceCommand.ToggleTab }
+    WorkspaceCommand.None
+}
+
+/// Runs a workspace command. Returns true when it changed something.
+pub fn run_command(mut s: WorkspaceState, cmd: WorkspaceCommand) -> bool {
+    match cmd {
+        WorkspaceCommand.None => false
+        WorkspaceCommand.Undo => undo(mut s)
+        WorkspaceCommand.Redo => redo(mut s)
+        WorkspaceCommand.ToggleTab => {
+            toggle_tab(mut s)
+            true
+        }
+    }
+}
+
+/// Handles a key press for the workspace. Returns true when the key was
+/// a workspace shortcut that changed state.
+pub fn handle_key(mut s: WorkspaceState, key: str, ctrl: bool, meta: bool, shift: bool) -> bool {
+    run_command(mut s, command_for_key(key, ctrl, meta, shift))
+}
