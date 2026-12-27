@@ -94,3 +94,79 @@ priv fn text(value: quotient_engine.ast.Expr) -> str fails { QuadraticError } {
 priv fn latex(value: quotient_engine.ast.Expr) -> str fails { QuadraticError } {
     try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Internal }
 }
+
+/// The equation split into its two sides, plus the chosen unknown.
+priv struct Equation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    original: quotient_engine.ast.Expr,
+    variable: str,
+}
+
+priv fn names_of(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Vec<str> fails { QuadraticError } {
+    let names = try { quotient_engine.ast.free_vars(left)? } catch { _ => fail .Internal }
+    let more = try { quotient_engine.ast.free_vars(right)? } catch { _ => fail .Internal }
+    let out: Vec<str> = []
+    for name in names { if !out.contains(name) { out.push(name.clone()) } }
+    for name in more { if !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+
+/// Read one equation, or a bare expression taken as equal to zero.
+priv fn read_equation(source: str) -> Equation fails { QuadraticError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let expression = clone(entry.expression)?
+    let original = clone(expression)?
+    let sides: (quotient_engine.ast.Expr, quotient_engine.ast.Expr) = match expression {
+        .Rel(op, left_box, right_box) => {
+            if !(op is .Eq) { fail .NotEquation }
+            (child(left_box)?, child(right_box)?)
+        },
+        other => (other, integer(0)),
+    }
+    let (left, right) = sides
+    let names = names_of(clone(left)?, clone(right)?)?
+    if names.len() > 1u64 { fail .AmbiguousVariable }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    Equation { left: move left, right: move right, original: move original, variable: variable }
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .UnsupportedExpression => fail .NotQuadratic,
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn polynomial(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.polynomial.Poly fails { QuadraticError } {
+    try {
+        quotient_engine.polynomial.poly_from_ast(value, variable)?
+    } catch {
+        error => match error {
+            .NotPolynomial | .UndefinedPower | .DivisionByZero => fail .NotQuadratic,
+            .InvalidVariable => fail .AmbiguousVariable,
+            _ => fail .Limit,
+        },
+    }
+}
+
+/// Standard form coefficients of left - right.
+priv fn standard_form(equation: Equation) -> quotient_engine.polynomial.Poly fails { QuadraticError } {
+    let left = polynomial(expanded(equation.left)?, equation.variable)?
+    let right = polynomial(expanded(equation.right)?, equation.variable)?
+    let difference = try { quotient_engine.polynomial.poly_sub(left, right)? } catch { _ => fail .Limit }
+    if (difference.degree() ?? 0u64) > 2u64 { fail .NotQuadratic }
+    difference
+}
+
