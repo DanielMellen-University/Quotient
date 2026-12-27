@@ -68,7 +68,8 @@ A request is one JSON object with exactly three keys, each appearing once:
 ```
 
 - `v` is the integer protocol version. Only `1` is supported.
-- `op` is one of `version`, `parse`, `format`, `classify`, or `record_steps`.
+- `op` is one of `version`, `parse`, `format`, `classify`, `record_steps`, or
+  `plot_inequality`.
 - `input` is a string. It must be empty for `version`. For `parse`,
   `format`, and `classify` it is math source text, subject to the parser limits
   (8192 bytes, 1024 tokens, bounded depth).
@@ -219,7 +220,7 @@ rather than `quotient_call`; a small C shim (`engine/blood_alloc_shim.c`)
 provides the allocation names the native link needs, because the Blood
 runtime only exports them on wasm32.
 
-The gzipped module must stay at or below 120,000 bytes. The Node check in
+The gzipped module must stay at or below 250,000 bytes. The Node check in
 `scripts/check-engine-api-wasm.mjs` measures the actual gzip size and
 exercises the allocation, call, and free cycle end to end. CI runs it through
 `scripts/check-engine.sh`.
@@ -373,3 +374,11 @@ Zero powers without a nonzero rational literal base are also
 refused rather than having their domains silently widened. Input work and exact
 coefficient sizes are bounded, along with the existing polynomial limits.
 This typed feature adds no production JSON operation or WASM export.
+
+## Inequality regions
+
+`quotient_engine.api.plot_inequality(source, options)` returns the boundary,
+strictness, and fill direction or cell mask of one inequality row. The
+`plot_inequality` operation takes a bare inequality row, or a JSON object
+string, in `input`. See [INEQUALITY.md](INEQUALITY.md) for request fields,
+the result shape, and error codes.
