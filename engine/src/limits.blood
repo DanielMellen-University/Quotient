@@ -562,3 +562,45 @@ priv fn rationalize(expr: quotient_engine.ast.Expr, variable: str) -> Option<Rat
     }
     .Some(Rationalized { expression: result, conjugate: c.conjugate, multiplied: multiplied })
 }
+
+priv fn depends_on(expr: quotient_engine.ast.Expr, variable: str) -> bool fails { LimitError } {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { e => fail .Shape(e) }
+    for name in names { if name == variable { return true } }
+    false
+}
+
+priv enum Subst {
+    Defined(quotient_engine.ast.Expr),
+    Undefined,
+}
+
+/// Substitute the approach point and simplify. Undefined means a division by
+/// zero or another undefined operation appears.
+priv fn substituted_value(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational) -> Subst fails { LimitError } {
+    let placed = substitute(expr, variable, .Num(at.clone()))?
+    let checked = exact(placed)?
+    if checked is .Undefined { return .Undefined }
+    if checked is .Value(v) { return .Defined(.Num(v)) }
+    let result: Option<quotient_engine.ast.Expr> = try {
+        let s = quotient_engine.simplifier.simplify(placed)?
+        .Some(move s.expression)
+    } catch { _ => .None }
+    let .Some(value) = result else { return .Undefined }
+    let again = exact(value)?
+    if again is .Undefined { return .Undefined }
+    if again is .Value(v) { return .Defined(.Num(v)) }
+    if depends_on(value, variable)? { return .Undefined }
+    .Defined(value)
+}
+
+priv fn is_zero_value(value: quotient_engine.ast.Expr) -> bool fails { LimitError } {
+    let e = exact(value)?
+    if e is .Value(v) { return v.is_zero() }
+    false
+}
+
+/// Direct substitution result of a quotient's top and bottom, used to spot 0/0.
+priv fn quotient_form(expr: quotient_engine.ast.Expr) -> Option<(quotient_engine.ast.Expr, quotient_engine.ast.Expr)> fails { LimitError } {
+    if expr is .Div(a, b) { return .Some((child(a)?, child(b)?)) }
+    .None
+}
