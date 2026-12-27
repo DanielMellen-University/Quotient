@@ -437,3 +437,75 @@ priv fn excluded_texts(roots: Vec<Root>) -> Vec<str> {
     for root in roots { out.push(root.text.clone()) }
     out
 }
+
+priv fn candidate_list(variable: str, roots: Vec<Root>) -> str {
+    let out = ""
+    for root in roots {
+        if !root.real { continue }
+        let piece = "${variable} = ${root.text}"
+        out = if out.len() == 0u64 { piece } else { "${out}, ${piece}" }
+    }
+    if out.len() == 0u64 { "no real candidates" } else { out }
+}
+
+/// Check every candidate against the original equation and record the result.
+priv fn verify_candidates(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, variable: str, roots: Vec<Root>, denominators: Vec<quotient_engine.ast.Expr>, mut rec: Recorder) -> Vec<Candidate> fails { RatRadError } {
+    let out: Vec<Candidate> = []
+    for root in roots {
+        if !root.real { continue }
+        let checked = check_candidate(clone(left)?, clone(right)?, variable, Root { exact: clone(root.exact)?, text: root.text.clone(), value: root.value, real: root.real }, denominators)?
+        let placed = "${variable} = ${root.text}"
+        if checked.accepted {
+            let explanation = "Substitute ${placed} into the original equation: the left side is ${checked.left_text} and the right side is ${checked.right_text}. Both sides agree and every square root and denominator is defined, so ${placed} is a solution."
+            note(mut rec, .Substitute, "Check a candidate", explanation, placed, "${checked.left_text} = ${checked.right_text}")?
+        } else {
+            let detail = if checked.left_text.len() == 0u64 {
+                ""
+            } else {
+                " The left side is ${checked.left_text} and the right side is ${checked.right_text}."
+            }
+            let explanation = "Substitute ${placed} into the original equation.${detail} This candidate is rejected as extraneous because ${checked.reason}."
+            note(mut rec, .Substitute, "Reject an extraneous root", explanation, placed, "rejected")?
+        }
+        out.push(Candidate { exact: clone(root.exact)?, text: root.text.clone(), value: root.value, accepted: checked.accepted, reason: checked.reason.clone() })
+    }
+    out
+}
+
+priv fn accepted_text(variable: str, candidates: Vec<Candidate>) -> str {
+    let out = ""
+    for c in candidates {
+        if !c.accepted { continue }
+        let piece = "${variable} = ${c.text}"
+        out = if out.len() == 0u64 { piece } else { "${out}, ${piece}" }
+    }
+    out
+}
+
+priv fn finish(variable: str, kind: Kind, original: str, excluded: Vec<Root>, move candidates: Vec<Candidate>, mut rec: Recorder, identity_text: str) -> RatRadSolution fails { RatRadError } {
+    let accepted = accepted_text(variable, candidates)
+    let outcome: Outcome = .Solutions
+    let solution_text = ""
+    if identity_text.len() > 0u64 {
+        outcome = .AllExceptExcluded
+        solution_text = identity_text.clone()
+    } else if accepted.len() == 0u64 {
+        outcome = .NoSolution
+        solution_text = "No solution"
+        note(mut rec, .Evaluate, "State the solution", "No candidate satisfies the original equation, so the solution is: No solution.", original, "No solution")?
+    } else {
+        solution_text = accepted.clone()
+        note(mut rec, .Evaluate, "State the solution", "The solutions that satisfy the original equation are ${accepted}.", original, accepted)?
+    }
+    RatRadSolution {
+        variable: variable.clone(),
+        kind: kind,
+        outcome: outcome,
+        original_text: original.clone(),
+        excluded: excluded_texts(excluded),
+        candidates: move candidates,
+        solution_text: solution_text.clone(),
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
