@@ -1526,6 +1526,43 @@ less, `InvalidDegree` when the polynomial degree is outside 2 to 4, and
 
 This is a typed engine API and does not add a `quotient_call` operation.
 
+## First-order ODE solver
+
+`quotient_engine.api.solve_ode(source)` and
+`quotient_engine.api.solve_ode_source(source)` solve one first-order
+equation for `y` as a function of `x`. The derivative can be written
+`y'`, `dy/dx`, or `diff(y, x, 1)`. An initial condition can follow as a
+second statement, as in `y' = x*y, y(0) = 1`, or be passed separately to
+`quotient_engine.api.solve_ode_ivp(source, x0, y0)`.
+
+- A separable equation `y' = g(x) h(y)` is solved by separating variables
+  and integrating both sides. When the left side integrates to a multiple
+  of `ln(abs(y))`, the result is explicit. For example, `y' = x*y` gives
+  `y = C * e^((1/2) * x^2)`, and `y' = k*y` gives `y = C * e^(k * x)`.
+  Otherwise the result is implicit. For example, `y' = -x/y` gives
+  `(1/2) * y^2 + (1/2) * x^2 = C`. When the right side depends only on
+  `x`, the solution is the antiderivative plus `C`.
+- A first-order linear equation `y' + P(x) y = Q(x)` is solved with the
+  integrating factor `mu(x) = exp(integral of P dx)`. For example,
+  `y' + y = e^x` gives `y = (1/2) * e^x + C * e^(-1 * x)`, and
+  `y' + (1/x)*y = x` gives `y = (1/3) * x^3 * x^(-1) + C * x^(-1)`.
+- With an initial condition, the constant is found by substitution. For
+  example, `y' + y = e^x, y(0) = 2` gives
+  `y = (1/2) * e^x + (3/2) * e^(-1 * x)`.
+
+The result is an `OdeSolution`. `method` is `Separable` or `Linear`.
+`solution_text` and `solution_latex` hold the solution equation, and
+`explicit` says whether it is written as `y = ...`. `particular` is true
+when an initial condition was applied, and `constant_text` then holds the
+value of `C`. `steps` holds the plain-English derivation, and `log` holds
+the same steps as a `StepLog`.
+
+A derivative of order two or higher fails with `NotFirstOrder`. An equation
+that is neither separable nor first-order linear, or that is not linear in
+`y'`, fails with `Unsupported`. An input without `=` fails with
+`NotEquation`. This is a typed engine API and does not add a
+`quotient_call` operation.
+
 ### User-defined functions (typed engine)
 
 A workspace can define named functions such as `f(x) = x^2 + 1` and use them
