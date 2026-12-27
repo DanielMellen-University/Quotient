@@ -57,6 +57,8 @@ python3 tests/test_math_keypad_golden.py
 python3 tests/test_solve_calculus_golden.py
 # QT-061: step viewer quadratic solution goldens in light and dark modes.
 python3 tests/test_step_viewer_golden.py
+# QT-093: matrix editor grid and inverse step goldens in light and dark modes.
+python3 tests/test_matrix_editor_golden.py
 # QT-064: number-line interval visualizer goldens for bounded and union intervals in light and dark modes.
 python3 tests/test_interval_visualizer_golden.py
 blood check ui/
@@ -83,7 +85,7 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 interval_visualizer_tests:31; do
+for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 matrix_editor_tests:14 interval_visualizer_tests:31; do
   file="${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -128,6 +130,7 @@ for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 compon
   if [[ "$file" == solve_calculus_tests.blood ]]; then label='Solve calculus'; fi
   if [[ "$file" == step_viewer_tests.blood ]]; then label='Step viewer'; fi
   if [[ "$file" == workspace_state_tests.blood ]]; then label='Workspace state'; fi
+  if [[ "$file" == matrix_editor_tests.blood ]]; then label='Matrix editor'; fi
   if [[ "$file" == interval_visualizer_tests.blood ]]; then label='Interval visualizer'; fi
   printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
 done
