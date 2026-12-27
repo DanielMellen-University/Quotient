@@ -1862,6 +1862,99 @@ priv fn try_layout_deriv_source(source: str, font_pt: f32, depth: u32, scale: f3
     .Some(layout_leibniz_deriv_ready(move body_box, var_name, order, is_partial, font_pt, depth, scale, color))
 }
 
+priv fn find_top_byte(s: str, target: u8) -> Option<u64> {
+    let p = 0u32
+    let b = 0u32
+    let c = 0u32
+    let i = 0u64
+    while i < s.len() {
+        let ch = s.byte(i)
+        if ch == 40u8 { p += 1u32 }
+        else if ch == 41u8 && p > 0u32 { p -= 1u32 }
+        else if ch == 91u8 { b += 1u32 }
+        else if ch == 93u8 && b > 0u32 { b -= 1u32 }
+        else if ch == 123u8 { c += 1u32 }
+        else if ch == 125u8 && c > 0u32 { c -= 1u32 }
+        else if p == 0u32 && b == 0u32 && c == 0u32 && ch == target {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Parses and lays out sigma sum notation like "sum_{i=1}^n i^2" or "sum_{k=0}^{inf} x^k".
+priv fn try_layout_sum_source(source: str, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> Option<LayoutBox> {
+    let t = trim_ascii(source)
+    if !starts_with_at(t, 0u64, "sum") || t.len() <= 3u64 { return .None }
+    let next_b = t.byte(3u64)
+    if next_b != 95u8 && next_b != 94u8 && !is_ascii_space(next_b) {
+        return .None
+    }
+    let pos = skip_spaces(t, 3u64)
+    let lo_str = ""
+    let hi_str = ""
+    let has_lo = false
+    let has_hi = false
+    let pass = 0u32
+    while pass < 2u32 && pos < t.len() {
+        let ch = t.byte(pos)
+        if ch == 95u8 && !has_lo {
+            let (arg, next_pos) = scan_script_arg(t, pos + 1u64)
+            if arg.len() == 0u64 { return .None }
+            lo_str = arg
+            has_lo = true
+            pos = skip_spaces(t, next_pos)
+        } else if ch == 94u8 && !has_hi {
+            let (arg, next_pos) = scan_script_arg(t, pos + 1u64)
+            if arg.len() == 0u64 { return .None }
+            hi_str = arg
+            has_hi = true
+            pos = skip_spaces(t, next_pos)
+        } else {
+            break
+        }
+        pass += 1u32
+    }
+    let body_str = trim_ascii(slice_owned(t, pos, t.len()))
+    if body_str.len() == 0u64 { return .None }
+    let .Some(body_box) = layout_engine_source(body_str, font_pt, depth, scale, color) else { return .None }
+    let b_pt = script_font_pt(font_pt, depth + 1u32)
+    let lo_opt: Option<LayoutBox> = if has_lo {
+        if find_top_byte(lo_str, 61u8) is .Some(eq_at) {
+            let lhs_s = trim_ascii(slice_owned(lo_str, 0u64, eq_at))
+            let rhs_s = trim_ascii(slice_owned(lo_str, eq_at + 1u64, lo_str.len()))
+            let .Some(lhs_b) = layout_engine_source(lhs_s, b_pt, depth + 1u32, scale, color) else { return .None }
+            let .Some(rhs_b) = layout_engine_source(rhs_s, b_pt, depth + 1u32, scale, color) else { return .None }
+            let eq_items = Vec<LayoutBox>.new()
+            eq_items.push(move lhs_b)
+            eq_items.push(layout_kern(b_pt * 0.12))
+            eq_items.push(layout_text_atom("=", b_pt, GlyphStyle.Operator, color))
+            eq_items.push(layout_kern(b_pt * 0.12))
+            eq_items.push(move rhs_b)
+            .Some(layout_hbox(eq_items))
+        } else {
+            let .Some(lb) = layout_engine_source(lo_str, b_pt, depth + 1u32, scale, color) else { return .None }
+            .Some(move lb)
+        }
+    } else {
+        .None
+    }
+    let hi_opt: Option<LayoutBox> = if has_hi {
+        let .Some(hb) = layout_engine_source(hi_str, b_pt, depth + 1u32, scale, color) else { return .None }
+        .Some(move hb)
+    } else {
+        .None
+    }
+    let sigma = layout_sigma_sign(font_pt, scale, color)
+    let op_box = layout_under_over_box(sigma, lo_opt, hi_opt, font_pt)
+    let items = Vec<LayoutBox>.new()
+    items.push(move op_box)
+    items.push(layout_kern(thin_space(font_pt)))
+    items.push(move body_box)
+    .Some(layout_hbox(items))
+}
+
 /// Parses a Quotient math expression string and typesets its first statement.
 pub fn typeset_source(source: str, cfg: TypesetConfig) -> Option<TypesetResult> {
     let normalized = preprocess_plus_minus(source)
