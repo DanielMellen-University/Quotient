@@ -161,3 +161,79 @@ pub fn badge_spec(kind: ExpressionKind) -> BadgeSpec {
         ExpressionKind.Error => BadgeSpec { label: "error", tone: quotient_ui.components.QChipTone.Danger, show: true }
     }
 }
+
+/// Combined live math input analysis and structural kind badge for a row.
+pub struct RowAnalysis {
+    pub math: quotient_ui.math_input.Analysis
+    pub kind: ExpressionKind
+    pub badge: BadgeSpec
+}
+
+fn format_pair_preview(pair: quotient_engine.parser.CoordinatePair, source: str) -> str {
+    let out: str = "("
+    match quotient_engine.api.format(pair.first, .Text) {
+        .Ok(rendered) => out.push(rendered)
+        .Err(_) => return source.clone()
+    }
+    out.push(", ")
+    match quotient_engine.api.format(pair.second, .Text) {
+        .Ok(rendered) => out.push(rendered)
+        .Err(_) => return source.clone()
+    }
+    out.push(")")
+    for r in 0u64..pair.restrictions.len() {
+        out.push(if r == 0u64 { " {" } else { ", " })
+        match quotient_engine.api.format(pair.restrictions[r], .Text) {
+            .Ok(rendered) => out.push(rendered)
+            .Err(_) => out.push("...")
+        }
+        if r + 1u64 == pair.restrictions.len() { out.push("}") }
+    }
+    quotient_ui.math_input.glyphify(out)
+}
+
+/// Analyzes one row's text for live preview, syntax error span, and kind badge.
+/// Reuses ui/math_input.blood for single statements and extends pair syntax
+/// for parametric curves and points.
+pub fn analyze_row(source: str) -> RowAnalysis {
+    if is_blank(source) {
+        return RowAnalysis {
+            math: quotient_ui.math_input.analyze(source)
+            kind: ExpressionKind.Empty
+            badge: badge_spec(ExpressionKind.Empty)
+        }
+    }
+    let kind = classify_row(source)
+    let math = match quotient_engine.parser.parse_graph(source) {
+        .Ok(graph) => match graph {
+            .Pair(pair) => quotient_ui.math_input.Analysis {
+                state: quotient_ui.math_input.MathState.Valid
+                preview: format_pair_preview(pair, source)
+                message: "Ready"
+                start: 0u64
+                end: 0u64
+            }
+            .Single(_) => quotient_ui.math_input.analyze(source)
+        }
+        .Err(err) => {
+            let base = quotient_ui.math_input.analyze(source)
+            if base.state is quotient_ui.math_input.MathState.Invalid {
+                move base
+            } else {
+                quotient_ui.math_input.Analysis {
+                    state: quotient_ui.math_input.MathState.Invalid
+                    preview: ""
+                    message: err.message
+                    start: err.start
+                    end: err.end
+                }
+            }
+        }
+    }
+    let final_kind = if math.state is quotient_ui.math_input.MathState.Invalid {
+        ExpressionKind.Error
+    } else {
+        kind
+    }
+    RowAnalysis { math: move math, kind: final_kind, badge: badge_spec(final_kind) }
+}
