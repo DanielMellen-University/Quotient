@@ -301,3 +301,147 @@ pub fn pill_active(s: CalcState, pill: Pill) -> bool {
         _ => false
     }
 }
+
+/// True when the integral runs with both bounds filled in.
+pub fn is_definite(s: CalcState) -> bool {
+    s.bounds_on && !trim_space(s.lower).is_empty() && !trim_space(s.upper).is_empty()
+}
+
+/// Router operation for the picked action and its parameters.
+pub fn router_op(s: CalcState, action: CalcAction) -> quotient_engine.calculus_router.CalculusOp {
+    match action {
+        CalcAction.Derivative => quotient_engine.calculus_router.CalculusOp.Diff
+        CalcAction.Integral => {
+            if is_definite(s) {
+                quotient_engine.calculus_router.CalculusOp.DefiniteIntegral
+            } else {
+                quotient_engine.calculus_router.CalculusOp.Integrate
+            }
+        }
+        CalcAction.Limit => quotient_engine.calculus_router.CalculusOp.Limit
+        CalcAction.Series => quotient_engine.calculus_router.CalculusOp.Series
+    }
+}
+
+/// Router request text built from the expression and the parameter
+/// pills, in the call syntax the QT-079 calculus router parses.
+pub fn router_request(s: CalcState, action: CalcAction, input: str) -> str {
+    let expr = trim_space(input)
+    let out = ""
+    match action {
+        CalcAction.Derivative => {
+            out.push("diff(")
+            out.push(expr)
+            out.push(", ")
+            out.push(s.variable)
+            out.push(", ")
+            out.push_i64(s.order)
+            out.push(")")
+        }
+        CalcAction.Integral => {
+            if is_definite(s) {
+                out.push("definite_integral(")
+                out.push(expr)
+                out.push(", ")
+                out.push(s.variable)
+                out.push(", ")
+                out.push(trim_space(s.lower))
+                out.push(", ")
+                out.push(trim_space(s.upper))
+                out.push(")")
+            } else {
+                out.push("integrate(")
+                out.push(expr)
+                out.push(", ")
+                out.push(s.variable)
+                out.push(")")
+            }
+        }
+        CalcAction.Limit => {
+            out.push("limit(")
+            out.push(expr)
+            out.push(", ")
+            out.push(s.variable)
+            out.push(" -> ")
+            out.push(trim_space(s.point))
+            out.push(direction_suffix(s.direction))
+            out.push(")")
+        }
+        CalcAction.Series => {
+            out.push("series(")
+            out.push(expr)
+            out.push(", ")
+            out.push(s.variable)
+            out.push(", ")
+            out.push(trim_space(s.center))
+            out.push(", ")
+            out.push_i64(s.series_order)
+            out.push(")")
+        }
+    }
+    move out
+}
+
+/// Wrap a bound in parentheses when it is a sum or difference, so the
+/// typesetter reads int_{a+1} as one bound.
+fn script_arg(text: str) -> str {
+    let t = trim_space(text)
+    if t.len() > 1u64 && (t.contains("+") || t.contains("-") || t.contains(" ")) {
+        let out = "{"
+        out.push(t)
+        out.push("}")
+        return move out
+    }
+    t.clone()
+}
+
+/// Typeset source of the request in v2 calculus notation: d/dx(...),
+/// int_a^b ... dx, lim_{x->a}, or the Taylor polynomial about a.
+pub fn problem_source(s: CalcState, action: CalcAction, input: str) -> str {
+    let expr = trim_space(input)
+    let out = ""
+    match action {
+        CalcAction.Derivative => {
+            if s.order > 1 {
+                out.push("d^")
+                out.push_i64(s.order)
+                out.push("/d")
+                out.push(s.variable)
+                out.push("^")
+                out.push_i64(s.order)
+            } else {
+                out.push("d/d")
+                out.push(s.variable)
+            }
+            out.push("(")
+            out.push(expr)
+            out.push(")")
+        }
+        CalcAction.Integral => {
+            out.push("int")
+            if is_definite(s) {
+                out.push("_")
+                out.push(script_arg(s.lower))
+                out.push("^")
+                out.push(script_arg(s.upper))
+            }
+            out.push(" ")
+            out.push(expr)
+            out.push(" d")
+            out.push(s.variable)
+        }
+        CalcAction.Limit => {
+            out.push("lim_{")
+            out.push(s.variable)
+            out.push("->")
+            out.push(trim_space(s.point))
+            out.push(direction_suffix(s.direction))
+            out.push("} ")
+            out.push(expr)
+        }
+        CalcAction.Series => {
+            out.push(expr)
+        }
+    }
+    move out
+}
