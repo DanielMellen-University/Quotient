@@ -89,8 +89,8 @@ A request is one JSON object with exactly three keys, each appearing once:
 ```
 
 - `v` is the integer protocol version. Only `1` is supported.
-- `op` is one of `version`, `parse`, `format`, `classify`, `record_steps`, or
-  `plot_inequality`.
+- `op` is one of `version`, `parse`, `format`, `classify`, `record_steps`,
+  `plot_implicit`, `plot_inequality`, or `plot_polar`.
 - `input` is a string. It must be empty for `version`. For `parse`,
   `format`, and `classify` it is math source text, subject to the parser limits
   (8192 bytes, 1024 tokens, bounded depth).
@@ -139,6 +139,8 @@ kind for `PARSE_ERROR` (for example `UnexpectedToken` or
 | `INVALID_STEPS` | An unsupported rule or action, invalid group order, or non-single-statement step endpoint. |
 | `STEP_LIMIT` | Step input or recorded display data exceeds its bounds. |
 | `OUTPUT_LIMIT` | The response would exceed 262,144 bytes. |
+| `POLAR_ERROR` | `plot_polar` received a row that is not a polar radius. |
+| `EVALUATION_ERROR` | `plot_polar` could not evaluate the radius, for example an unbound slider. |
 
 Malformed JSON and math syntax errors return an error envelope. They never
 trap the WASM module.
@@ -430,6 +432,12 @@ refused rather than having their domains silently widened. Input work and exact
 coefficient sizes are bounded, along with the existing polynomial limits.
 This typed feature adds no production JSON operation or WASM export.
 
+## Polar sampling
+
+`quotient_engine.api.plot_polar(source, options)` samples `r = f(theta)`
+and returns Cartesian segments. The `plot_polar` operation takes a polar
+row in `input` and uses the default options. See [POLAR_SAMPLER.md](POLAR_SAMPLER.md) for the request fields,
+the result shape, and how segments break at asymptotes.
 ## Inequality regions
 
 `quotient_engine.api.plot_inequality(source, options)` returns the boundary,

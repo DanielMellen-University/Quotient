@@ -155,6 +155,14 @@ test "wire classify maps parser spans and nonscalar shape errors" {
     assert matrix.contains("\"code\":\"CLASSIFY_ERROR\"") && matrix.contains("\"kind\":\"\"")
 }
 
+priv fn polar_response(input: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"v\":1,\"op\":\"plot_polar\",\"input\":")
+    quotient_engine.json.write_string(mut bytes, input)
+    bytes.push_byte(125)
+    quotient_engine.wire.handle_request(std.bytes.Bytes.into_str(move bytes) ?? "")
+}
+
 priv fn parametric_points(response: str) -> Vec<Vec<f64>> {
     let points: Vec<Vec<f64>> = []
     let start = response.find("\"segments\":") ?? return points
@@ -308,6 +316,28 @@ priv fn inequality_response(input: str) -> str {
     quotient_engine.json.write_string(mut bytes, input)
     bytes.push_byte(125)
     quotient_engine.wire.handle_request(std.bytes.Bytes.into_str(move bytes) ?? "")
+}
+
+test "wire plot_polar returns projected segments for a bare polar row" {
+    let response = polar_response("r = 2*cos(theta)")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"segments\":[[[2.0,")
+    assert response.contains("\"steps\":[]")
+}
+
+test "wire plot_polar splits r = tan(theta) into separate segments" {
+    let ranged = polar_response("r = tan(theta)")
+    let doc = std.json.Value.parse(ranged) ?? std.json.Value.Null
+    let .Some(result) = doc.get_view("result") else { assert false; return }
+    let .Some(segments) = result.get_view("segments") else { assert false; return }
+    assert segments.len() >= 3u64
+}
+
+test "wire plot_polar reports malformed inputs with stable error codes" {
+    assert polar_response("").contains("\"code\":\"INVALID_REQUEST\"")
+    assert polar_response("r < 2").contains("\"code\":\"POLAR_ERROR\"")
+    assert polar_response("2*cos(").contains("\"code\":\"PARSE_ERROR\"")
+    assert polar_response("r = a").contains("\"code\":\"EVALUATION_ERROR\"")
 }
 
 test "wire plot_inequality shades y < 2x + 1 with a strict dashed boundary" {
