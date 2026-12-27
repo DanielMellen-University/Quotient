@@ -26,7 +26,16 @@ def test_goldens_pin_ticket_palettes():
         assert label in light and label in dark
 
 
+def test_light_and_dark_goldens_differ():
+    light = (ROOT / "ui/goldens/showcase-light.svg").read_text()
+    dark = (ROOT / "ui/goldens/showcase-dark.svg").read_text()
+    assert light != dark
+    assert 'fill="#FAFAFA"' in light and 'fill="#111214"' in dark
+    assert 'fill="#111214"' not in light and 'fill="#FAFAFA"' not in dark
+
+
 if __name__ == "__main__":
     test_goldens_match_tokens()
     test_goldens_pin_ticket_palettes()
+    test_light_and_dark_goldens_differ()
     print("design golden tests passed")
