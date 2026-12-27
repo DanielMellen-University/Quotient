@@ -246,3 +246,122 @@ test "all ten examples evaluate and solve through engine api with zero errors" {
     }
     assert errors == 0u64
 }
+
+test "gallery messages open, close, and filter the modal" {
+    let g = quotient_ui.example_gallery.new_gallery(false)
+    assert !g.open
+    quotient_ui.example_gallery.update(mut g, quotient_ui.example_gallery.GalleryMsg.Toggle)
+    assert g.open
+    assert quotient_ui.example_gallery.visible_indexes(g).len() == 10u64
+    quotient_ui.example_gallery.update(mut g, quotient_ui.example_gallery.GalleryMsg.ShowCategory { category: quotient_ui.example_gallery.Category.Polar })
+    let polar = quotient_ui.example_gallery.visible_indexes(g)
+    assert polar.len() == 2u64
+    for i in polar {
+        assert quotient_ui.example_gallery.examples()[i].category == quotient_ui.example_gallery.Category.Polar
+    }
+    quotient_ui.example_gallery.update(mut g, quotient_ui.example_gallery.GalleryMsg.ShowCategory { category: quotient_ui.example_gallery.Category.Taylor })
+    assert quotient_ui.example_gallery.visible_indexes(g).len() == 1u64
+    quotient_ui.example_gallery.update(mut g, quotient_ui.example_gallery.GalleryMsg.ShowAll)
+    assert quotient_ui.example_gallery.visible_indexes(g).len() == 10u64
+    quotient_ui.example_gallery.update(mut g, quotient_ui.example_gallery.GalleryMsg.Close)
+    assert !g.open
+    quotient_ui.example_gallery.update(mut g, quotient_ui.example_gallery.GalleryMsg.Open)
+    assert g.open
+}
+
+fn names_of(mut surf: ui.web.Surface<quotient_ui.example_gallery.GalleryMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn frame_names(mut surf: ui.web.Surface<quotient_ui.example_gallery.GalleryMsg>, mut g: quotient_ui.example_gallery.Gallery) -> str {
+    let hdr = surf.step_with(mut g, 1000u64, 0u32, 0u32, 0, 0, quotient_ui.example_gallery.draw, quotient_ui.example_gallery.update_cmds)
+    names_of(mut surf, hdr)
+}
+
+fn center_of(mut surf: ui.web.Surface<quotient_ui.example_gallery.GalleryMsg>, hdr: ui.web.FrameHeader, label: str) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            return (c.x + c.w * 0.5, c.y + c.h * 0.5)
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn click_label(mut surf: ui.web.Surface<quotient_ui.example_gallery.GalleryMsg>, mut g: quotient_ui.example_gallery.Gallery, label: str, now: u64) {
+    let hdr = surf.step_with(mut g, now, 0u32, 0u32, 0, 0, quotient_ui.example_gallery.draw, quotient_ui.example_gallery.update_cmds)
+    let (cx, cy) = center_of(mut surf, hdr, label)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut g, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.example_gallery.draw, quotient_ui.example_gallery.update_cmds)
+    let _ = surf.step_with(mut g, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.example_gallery.draw, quotient_ui.example_gallery.update_cmds)
+}
+
+test "the gallery modal is closed until the Examples button is clicked" {
+    let g = quotient_ui.example_gallery.new_gallery(false)
+    let surf = ui.web.Surface.open<quotient_ui.example_gallery.GalleryMsg>(1100.0, 760.0, true)
+    let names = frame_names(mut surf, mut g)
+    assert names.contains("Examples")
+    assert !names.contains("Example gallery")
+    click_label(mut surf, mut g, "Examples", 2000u64)
+    assert g.open
+    let open = frame_names(mut surf, mut g)
+    assert open.contains("Example gallery")
+    assert open.contains("Folium of Descartes")
+    assert open.contains("Polar rose")
+    assert open.contains("Taylor series of sin(x)")
+    click_label(mut surf, mut g, "Close", 3000u64)
+    assert !g.open
+}
+
+test "clicking Load on gallery cards loads three examples across categories" {
+    let g = quotient_ui.example_gallery.new_gallery(true)
+    let surf = ui.web.Surface.open<quotient_ui.example_gallery.GalleryMsg>(1100.0, 1400.0, true)
+    click_label(mut surf, mut g, "Examples", 2000u64)
+    click_label(mut surf, mut g, "Load Quadratic roots", 3000u64)
+    assert g.loaded_id == "quadratic-roots"
+    assert !g.open
+    assert g.workspace.expressions[0].source == "y = x^2 - 5*x + 6"
+    assert engine_report(g.loaded_id).ok
+
+    click_label(mut surf, mut g, "Examples", 4000u64)
+    click_label(mut surf, mut g, "Load Polar rose", 5000u64)
+    assert g.loaded_id == "polar-rose"
+    assert g.workspace.expressions.len() == 1u64
+    assert g.workspace.expressions[0].source == "r = 3*cos(5*theta)"
+    assert g.points.len() == 2u64
+    assert engine_report(g.loaded_id).ok
+
+    click_label(mut surf, mut g, "Examples", 6000u64)
+    click_label(mut surf, mut g, "Load Folium of Descartes", 7000u64)
+    assert g.loaded_id == "folium-of-descartes"
+    assert g.workspace.expressions[0].source == "x^3 + y^3 = 6*x*y"
+    assert g.loads == 3u64
+    assert engine_report(g.loaded_id).ok
+    let shown = frame_names(mut surf, mut g)
+    assert shown.contains("Loaded Folium of Descartes")
+}
+
+test "clicking a category chip filters the cards on the surface" {
+    let g = quotient_ui.example_gallery.new_gallery(false)
+    let surf = ui.web.Surface.open<quotient_ui.example_gallery.GalleryMsg>(1100.0, 1400.0, true)
+    click_label(mut surf, mut g, "Examples", 2000u64)
+    click_label(mut surf, mut g, "Taylor Series", 3000u64)
+    assert g.open
+    let names = frame_names(mut surf, mut g)
+    assert names.contains("Taylor series of sin(x)")
+    assert !names.contains("Polar rose")
+    click_label(mut surf, mut g, "Load Taylor series of sin(x)", 4000u64)
+    assert g.loaded_id == "taylor-sine"
+    assert quotient_ui.workspace_state.slider_value(g.workspace, "n") == .Some(5.0)
+}
