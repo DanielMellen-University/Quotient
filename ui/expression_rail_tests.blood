@@ -190,3 +190,87 @@ test "curve specs export plottable rows with color style visibility and active s
     assert specs[0u64].id == 1u64 && specs[0u64].visible && specs[0u64].selected
     assert specs[1u64].id == 3u64 && !specs[1u64].visible && !specs[1u64].selected
 }
+
+test "move row reorders rows upward downward and clamps out of bounds" {
+    let s = quotient_ui.expression_rail.sample_four_state()
+    assert quotient_ui.expression_rail.move_row(mut s, 0u64, 2u64)
+    assert s.rows[0u64].id == 2u64
+    assert s.rows[1u64].id == 3u64
+    assert s.rows[2u64].id == 1u64
+    assert s.rows[3u64].id == 4u64
+    assert quotient_ui.expression_rail.move_row(mut s, 3u64, 0u64)
+    assert s.rows[0u64].id == 4u64
+    assert quotient_ui.expression_rail.move_row(mut s, 0u64, 99u64)
+    assert s.rows[3u64].id == 4u64
+}
+
+test "drag to reorder computes target index from pointer y and commits on release" {
+    let s = quotient_ui.expression_rail.sample_four_state()
+    assert quotient_ui.expression_rail.drag_start(mut s, 1u64, 10.0)
+    assert s.drag.active && s.drag.from_index == 0u64
+    let stride = quotient_ui.expression_rail.ROW_HEIGHT + quotient_ui.expression_rail.ROW_GAP
+    quotient_ui.expression_rail.drag_move(mut s, 10.0 + stride * 2.0)
+    assert s.drag.target_index == 2u64
+    assert quotient_ui.expression_rail.drag_end(mut s)
+    assert !s.drag.active
+    assert s.rows[0u64].id == 2u64
+    assert s.rows[1u64].id == 3u64
+    assert s.rows[2u64].id == 1u64
+}
+
+test "toggle collapse shrinks rail width and expands graph canvas width" {
+    let s = quotient_ui.expression_rail.default_state()
+    let expanded_w = quotient_ui.expression_rail.canvas_width_for(s, 1120.0, 16.0)
+    assert quotient_ui.expression_rail.rail_width(s) == quotient_ui.expression_rail.RAIL_WIDTH
+    quotient_ui.expression_rail.toggle_style_menu(mut s, 1u64)
+    quotient_ui.expression_rail.toggle_collapse(mut s)
+    assert s.collapsed
+    assert s.style_menu_row is .None
+    assert quotient_ui.expression_rail.rail_width(s) == quotient_ui.expression_rail.RAIL_COLLAPSED_WIDTH
+    let collapsed_w = quotient_ui.expression_rail.canvas_width_for(s, 1120.0, 16.0)
+    assert collapsed_w > expanded_w
+}
+
+test "interaction workflow adds edits hides reorders duplicates and deletes rows" {
+    let s = quotient_ui.expression_rail.default_state()
+    // Add two more rows.
+    let id2 = quotient_ui.expression_rail.add_row(mut s, "x^2")
+    let id3 = quotient_ui.expression_rail.add_row(mut s, "(1, 2)")
+    assert s.rows.len() == 3u64
+    // Edit row 2.
+    assert quotient_ui.expression_rail.set_row_text(mut s, id2, "x^2 + y^2 = 9")
+    assert quotient_ui.expression_rail.classify_row(s.rows[1u64].source) is quotient_ui.expression_rail.ExpressionKind.Implicit
+    // Hide row 1.
+    assert quotient_ui.expression_rail.toggle_visibility(mut s, 1u64)
+    assert quotient_ui.expression_rail.visible_count(s) == 2u64
+    // Reorder row 3 to top via drag.
+    assert quotient_ui.expression_rail.drag_start(mut s, id3, 250.0)
+    let stride = quotient_ui.expression_rail.ROW_HEIGHT + quotient_ui.expression_rail.ROW_GAP
+    quotient_ui.expression_rail.drag_move(mut s, 250.0 - stride * 2.0)
+    assert quotient_ui.expression_rail.drag_end(mut s)
+    assert s.rows[0u64].id == id3
+    // Duplicate top row then delete the original.
+    let id4 = quotient_ui.expression_rail.duplicate_row(mut s, id3)
+    assert s.rows.len() == 4u64
+    assert quotient_ui.expression_rail.delete_row(mut s, id3)
+    assert s.rows.len() == 3u64
+    assert s.rows[0u64].id == id4
+}
+
+test "reducer update dispatches every rail message variant" {
+    let s = quotient_ui.expression_rail.default_state()
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.AddRow)
+    assert s.rows.len() == 2u64
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.SetRowText { id: 2u64, text: "a = 3" })
+    assert quotient_ui.expression_rail.classify_row(s.rows[1u64].source) is quotient_ui.expression_rail.ExpressionKind.Slider
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.ToggleStyleMenu { id: 2u64 })
+    assert s.style_menu_row is .Some(2u64)
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.SetColor { id: 2u64, color_index: 4u64 })
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.SetStroke { id: 2u64, stroke: quotient_ui.curve_renderer.StrokeKind.Dashed })
+    assert s.rows[1u64].color_index == 4u64
+    assert s.rows[1u64].stroke is quotient_ui.curve_renderer.StrokeKind.Dashed
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.ToggleCollapse)
+    assert s.collapsed
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.ToggleCollapse)
+    assert !s.collapsed
+}
