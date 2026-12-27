@@ -536,3 +536,119 @@ pub fn route_factor(source: str) -> RouteResult fails { RouterError } {
         steps: factored.result.steps,
     }
 }
+
+priv fn strings_to_steplog(initial: str, lines: Vec<str>, final_text: str) -> quotient_engine.steps.StepLog {
+    let log = quotient_engine.steps.StepLog.new()
+    let prev = initial.clone()
+    for line in lines {
+        if !line.is_empty() && line != prev {
+            let _ = try {
+                log.push(.Evaluate, quotient_engine.steps.snapshot(prev.clone(), prev.clone()), quotient_engine.steps.snapshot(line.clone(), line.clone()))?
+            } catch { _ => false }
+            prev = line.clone()
+        }
+    }
+    if log.step_count() == 0u64 && !final_text.is_empty() && final_text != initial {
+        let _ = try {
+            log.push(.Evaluate, quotient_engine.steps.snapshot(initial.clone(), initial.clone()), quotient_engine.steps.snapshot(final_text.clone(), final_text.clone()))?
+        } catch { _ => false }
+    }
+    log
+}
+
+priv fn join_str(items: Vec<str>, sep: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..items.len() {
+        if i > 0u64 { out.push_str(sep) }
+        out.push_str(items[i])
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn try_solve_linear(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_linear(source)) {
+        .Ok(val) => val,
+        .Err(_) => return .None,
+    }
+    let numeric: Vec<f64> = []
+    let latex = solved.solution_text.clone()
+    let verified = match solved.outcome {
+        .Unique => {
+            let root_ok = match solved.solution {
+                .Some(expr) => {
+                    let rendered = try { quotient_engine.ast.to_latex(expr)? } catch { _ => solved.solution_text.clone() }
+                    latex = "${solved.variable} = ${rendered}"
+                    let vals = constant_numeric(expr)
+                    for v in vals { numeric.push(v) }
+                    if !numeric.is_empty() {
+                        solved.verification.equal && verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-6)
+                    } else {
+                        solved.verification.equal
+                    }
+                },
+                .None => solved.verification.equal,
+            }
+            root_ok
+        },
+        .AllReal => verify_equation_identity(source, solved.variable.clone()),
+        .NoSolution => true,
+        .Conditional => solved.verification.equal,
+    }
+    .Some(RouteResult {
+        op: .Solve,
+        text: solved.solution_text,
+        latex: latex,
+        numeric: numeric,
+        intervals: [],
+        verified: verified,
+        steps: solved.steps,
+    })
+}
+
+priv fn try_solve_quadratic(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_quadratic(source)) {
+        .Ok(val) => val,
+        .Err(_) => return .None,
+    }
+    let numeric: Vec<f64> = []
+    let latex_parts: Vec<str> = []
+    for root in solved.roots {
+        latex_parts.push("${solved.variable} = ${root.latex}")
+        if abs_f64(root.imag) <= 1.0e-9 && root.real.is_finite() {
+            numeric.push(root.real)
+        }
+    }
+    let latex = if latex_parts.is_empty() { solved.solution_text.clone() } else { join_str(latex_parts, ", ") }
+    let verified = match solved.outcome {
+        .TwoReal | .Repeated | .Unique => verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-6),
+        .TwoComplex => true,
+        .AllValues => verify_equation_identity(source, solved.variable.clone()),
+        .NoSolution => true,
+    }
+    let steps = strings_to_steplog(solved.original_text, solved.steps, solved.solution_text.clone())
+    .Some(RouteResult {
+        op: .Solve,
+        text: solved.solution_text,
+        latex: latex,
+        numeric: numeric,
+        intervals: [],
+        verified: verified,
+        steps: steps,
+    })
+}
+
+/// Route a single equation across Phase 3 solvers with automatic answer verification.
+pub fn route_solve(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    match quotient_engine.parser.parse(source) {
+        .Ok(doc) => {
+            if doc.statements.len() != 1u64 {
+                fail .InvalidRequest("solve takes exactly one equation")
+            }
+        },
+        .Err(err) => fail .Parse(err),
+    }
+    if try_solve_linear(source) is .Some(res) { return res }
+    if try_solve_quadratic(source) is .Some(res) { return res }
+    fail .Unsupported("Equation could not be solved by the available solvers")
+}
