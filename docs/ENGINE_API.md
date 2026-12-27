@@ -1462,6 +1462,70 @@ Failures are returned as `MatrixError` values instead of panics.
 means the source is not one matrix literal, `Parse` carries a parser error,
 and `Limit` means an exact value grew past the rational size limit.
 
+## Statistics and regression (typed engine)
+
+```blood
+quotient_engine.api.summary_stats(values: Vec<f64>)
+    -> stats_regression.SummaryStats fails { stats_regression.StatsError }
+quotient_engine.api.correlation(xs: Vec<f64>, ys: Vec<f64>)
+    -> f64 fails { stats_regression.StatsError }
+quotient_engine.api.fit_linear(xs: Vec<f64>, ys: Vec<f64>)
+    -> stats_regression.FitResult fails { stats_regression.StatsError }
+quotient_engine.api.fit_polynomial(xs: Vec<f64>, ys: Vec<f64>, degree: u64)
+    -> stats_regression.FitResult fails { stats_regression.StatsError }
+quotient_engine.api.fit_exponential(xs: Vec<f64>, ys: Vec<f64>)
+    -> stats_regression.FitResult fails { stats_regression.StatsError }
+```
+
+`summary_stats(values)` describes one numeric column. The result holds
+`count`, `mean`, `median`, `min`, `max`, `variance_population`,
+`variance_sample`, `std_dev_population`, and `std_dev_sample`. The median
+sorts a copy of the column, so the caller's order is kept; an odd length
+returns the middle value and an even length returns the average of the two
+middle values. Population variance divides the sum of squared deviations by
+`n`, and sample variance divides by `n - 1`. Each standard deviation is the
+square root of the matching variance. For a single value the sample variance
+and sample standard deviation are `.None`. The same numbers are available one
+at a time from `stats_regression.mean`, `median`, `min`, `max`, `count`,
+`variance_population`, `variance_sample`, `std_dev_population`, and
+`std_dev_sample`.
+
+`correlation(xs, ys)` returns the Pearson correlation coefficient `r` of two
+paired columns, between `-1` and `1`.
+
+Each fit returns a `FitResult` with `kind` (`Linear`, `Polynomial`, or
+`Exponential`), `degree`, `coefficients`, an `equation` string,
+`residuals`, `sse`, `sst`, and `r_squared`. Residuals are
+`y_i - y_hat_i` in input order. `sse` is the sum of squared residuals,
+`sst` is the sum of squared deviations of `y` from its mean, and
+`r_squared` is `1 - sse/sst`. When `y` is constant, `r_squared` is `1`
+if the fit is exact and `0` otherwise.
+
+Coefficient order depends on the kind:
+
+- Linear `y = m*x + b`: `[m, b]`.
+- Polynomial: ascending powers `[c0, c1, ..., cd]`, so `x^2 + 1` is
+  `[1, 0, 1]`. The degree must be 2, 3, or 4.
+- Exponential `y = a*e^(b*x)`: `[a, b]`. The fit is the least-squares line
+  through `(x, ln(y))`, and every `y` must be positive. Residuals, `sse`,
+  `sst`, and `r_squared` are measured on the original `y` scale, not on
+  the log scale.
+
+Polynomial fits solve the normal equations with Gaussian elimination and
+partial pivoting. A fit needs at least `degree + 1` points and at least
+`degree + 1` distinct `x` values; a line and an exponential need at least
+two of each.
+
+Failures are `StatsError` values: `Empty` for an empty column,
+`LengthMismatch` when paired columns differ in length, `NotFinite` for a
+NaN or infinite value or result, `TooFewPoints` when there are too few
+points or distinct `x` values, `ZeroVariance` when a correlation column is
+constant, `NonPositiveY` when an exponential fit sees a `y` of zero or
+less, `InvalidDegree` when the polynomial degree is outside 2 to 4, and
+`Singular` when elimination finds a zero pivot.
+
+This is a typed engine API and does not add a `quotient_call` operation.
+
 ## Taylor and Maclaurin series
 
 `quotient_engine.api.taylor(expr, variable, center, order)` computes the
