@@ -511,3 +511,32 @@ and maxima of one explicit curve inside the viewport. The `find_extrema`
 operation takes a bare curve, or a JSON object string, in `input`. See
 [EXTREMA.md](EXTREMA.md) for the method, request fields, the result shape,
 and error codes.
+
+## Quadratic equations
+
+`quotient_engine.api.solve_quadratic(source)` solves one equation of degree
+two or less. The `solve_quadratic` operation takes the equation text in
+`input`, for example `x^2 - 5x + 6 = 0`. A bare polynomial is read as equal
+to zero. Both sides are expanded and moved to the left, so rearranged forms
+such as `x^2 = 5x - 6` and products such as `(x - 1)(x + 3) = 5` work, and
+fractional coefficients are kept exact.
+
+When the discriminant is a perfect square the solver factors the quadratic
+and uses the zero-product rule. Otherwise it applies the quadratic formula,
+simplifies the square root, and reduces the fraction. A negative
+discriminant gives two complex conjugate roots written with `i`. When the
+leading coefficient is zero the equation is solved as linear, or reported as
+true for every value or as having no solution.
+
+The result object holds `variable`, `outcome` (`two_real`, `repeated`,
+`two_complex`, `unique`, `all_values`, `no_solution`), `method`
+(`factoring`, `quadratic_formula`, `linear`, `identity`, `contradiction`),
+`coefficients` (`a`, `b`, `c`), `discriminant`, `original`, `standard`,
+`factored` (empty unless the roots are rational), `solution`, `roots`
+(each with `exact`, `latex`, `real`, `imag`), and `explanations`, the
+plain-English steps.
+
+Errors: `PARSE_ERROR` for malformed input, `INVALID_REQUEST` for an empty
+input or more than one statement, `NOT_EQUATION` for a relation other than
+`=` or a restriction, `AMBIGUOUS_VARIABLE` for more than one variable, and
+`NOT_QUADRATIC` for degree above two or a non-polynomial equation.
