@@ -265,3 +265,32 @@ test "wire plot_explicit rejects malformed JSON, unknown keys, and unbound slide
     let both = call_wire("{\"v\":1,\"op\":\"plot_explicit\",\"input\":{\"expression\":\"x\",\"expressions\":[\"x^2\"]}}")
     assert both.contains("\"ok\":false") && both.contains("INVALID_REQUEST")
 }
+
+test "compiled evaluator matches scalar evaluate across trig, hyperbolic, log, and min/max" {
+    let exprs: Vec<str> = [
+        "sin(a*x) + cos(x/2) - tan(0.1*x)",
+        "sinh(0.2*x) + cosh(0.2*x) - tanh(x)",
+        "exp(0.1*x) + ln(abs(x) + 1) + log10(x^2 + 1)",
+        "min(x^2, a*x + 1, 5) + max(-x, 0)",
+        "floor(x) + ceil(0.5*x) + round(0.3*x) + atan(x)"
+    ]
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 1.75)
+    let xs = linspace(-3.0, 3.0, 25u64)
+    for src in exprs {
+        let out = zeros(25u64)
+        let n = try {
+            quotient_engine.api.eval_explicit_batch_into(src, std.Vec.view_of<f64>(xs), mut std.Vec.view_of_mut<f64>(mut out), bindings, .Rad)?
+        } catch { _ => 0u64 }
+        assert n == 25u64
+        let ast_expr = try { quotient_engine.api.parse_explicit_curve(src)? } catch { _ => continue }
+        let vars = bindings.clone()
+        let i = 0u64
+        while i < 25u64 {
+            vars.insert("x", xs[i])
+            let expected = try { quotient_engine.numeric.evaluate(ast_expr, vars, .Rad)? } catch { _ => std.f64.NAN }
+            assert (out[i] - expected).abs() <= 1e-12
+            i += 1u64
+        }
+    }
+}
