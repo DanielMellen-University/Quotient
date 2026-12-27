@@ -1,0 +1,714 @@
+/// Step-by-step solution viewer (QT-061): collapsible step cards with
+/// expandable sub-steps, fed by the engine step recorder through
+/// engine::api. The viewer owns its own state and messages so the Solve
+/// tab can mount it later without changing this module.
+namespace quotient_ui.step_viewer
+
+/// One recorded step, copied out of the engine StepLog so the viewer
+/// can hold it after the solve result is gone.
+pub struct ViewerStep {
+    pub rule: str
+    pub title: str
+    pub explanation: str
+    pub before_text: str
+    pub before_latex: str
+    pub after_text: str
+    pub after_latex: str
+    pub substeps: Vec<ViewerStep>
+}
+
+/// Copy one engine step and its sub-steps.
+pub fn from_engine(step: quotient_engine.steps.Step) -> ViewerStep {
+    let subs: Vec<ViewerStep> = []
+    for child in step.substeps {
+        subs.push(from_engine(child.clone()))
+    }
+    ViewerStep {
+        rule: quotient_engine.steps.rule_key(step.rule)
+        title: step.title.clone()
+        explanation: step.explanation.clone()
+        before_text: step.before_text.clone()
+        before_latex: step.before_latex.clone()
+        after_text: step.after_text.clone()
+        after_latex: step.after_latex.clone()
+        substeps: move subs
+    }
+}
+
+/// Copy a finished list of engine steps.
+pub fn from_engine_list(steps: Vec<quotient_engine.steps.Step>) -> Vec<ViewerStep> {
+    let out: Vec<ViewerStep> = []
+    for s in steps {
+        out.push(from_engine(s.clone()))
+    }
+    move out
+}
+
+/// Steps recorded by the QT-059 router for one Solve submission.
+/// Returns an empty list when the input does not solve.
+pub fn solve_steps(source: str) -> Vec<ViewerStep> {
+    try {
+        let res = quotient_engine.api.solve_auto(source)?
+        let steps = res.steps.finish()?
+        from_engine_list(steps)
+    } catch {
+        _ => []
+    }
+}
+
+/// Answer text recorded by the router, or empty on failure.
+pub fn solve_answer(source: str) -> str {
+    try {
+        let res = quotient_engine.api.solve_auto(source)?
+        res.text.clone()
+    } catch {
+        _ => ""
+    }
+}
+
+/// Steps recorded by the differentiation engine, which nests rule
+/// applications as sub-steps (product, quotient, chain, and sum rules).
+pub fn derivative_steps(source: str, variable: str) -> Vec<ViewerStep> {
+    try {
+        let res = quotient_engine.api.differentiate_source(source, variable)?
+        let steps = res.steps.finish()?
+        from_engine_list(steps)
+    } catch {
+        _ => []
+    }
+}
+
+/// Number of sub-steps directly under a step.
+pub fn substep_count(step: ViewerStep) -> u64 { step.substeps.len() }
+
+/// True when any step, at any depth, carries sub-steps.
+pub fn has_substeps(steps: Vec<ViewerStep>) -> bool {
+    for s in steps {
+        if !s.substeps.is_empty() { return true }
+        if has_substeps(s.substeps.clone()) { return true }
+    }
+    false
+}
+
+/// Stable path of a step in the tree: "2" is the third top-level step,
+/// "2.0" its first sub-step, "2.0.1" that sub-step's second child.
+pub fn child_path(parent: str, index: u64) -> str {
+    let out = parent.clone()
+    if !out.is_empty() { out.push(".") }
+    out.push_u64(index)
+    move out
+}
+
+/// One expandable step: whether its details are open, and the 180 ms
+/// ease-out transition in flight. `from` is the progress when the
+/// transition started, `elapsed_ms` how long it has been running.
+pub struct Fold {
+    pub path: str
+    pub open: bool
+    pub from: f32
+    pub elapsed_ms: f32
+}
+
+/// Viewer state: the steps, the problem and answer they explain, the
+/// appearance, and one fold per step that has sub-steps.
+pub struct ViewerState {
+    pub steps: Vec<ViewerStep>
+    pub folds: Vec<Fold>
+    pub problem: str
+    pub answer: str
+    pub dark: bool
+    pub reduced_motion: bool
+}
+
+fn collect_folds(steps: Vec<ViewerStep>, prefix: str, mut out: Vec<Fold>) {
+    for i in 0u64..steps.len() {
+        let path = child_path(prefix, i)
+        if !steps[i].substeps.is_empty() {
+            out.push(Fold { path: path.clone(), open: false, from: 0.0, elapsed_ms: quotient_ui.design.MOTION_MS })
+        }
+        collect_folds(steps[i].substeps.clone(), path, mut out)
+    }
+}
+
+/// Build a viewer for a list of steps. Every detail starts collapsed.
+pub fn state_for(steps: Vec<ViewerStep>, problem: str, answer: str, dark: bool) -> ViewerState {
+    let folds: Vec<Fold> = []
+    collect_folds(steps.clone(), "", mut folds)
+    ViewerState {
+        steps: steps.clone()
+        folds: move folds
+        problem: problem.clone()
+        answer: answer.clone()
+        dark
+        reduced_motion: false
+    }
+}
+
+/// Viewer for the quadratic starter x^2 - 5x + 6 = 0 solved by the engine.
+pub fn quadratic_state(dark: bool) -> ViewerState {
+    let problem = "x^2 - 5x + 6 = 0"
+    state_for(solve_steps(problem), problem, solve_answer(problem), dark)
+}
+
+/// Viewer for d/dx(x^2 * (x + 1)), whose product rule step has nested sub-steps.
+pub fn nested_state(dark: bool) -> ViewerState {
+    let problem = "x^2 * (x + 1)"
+    let steps = derivative_steps(problem, "x")
+    let answer = if steps.is_empty() { "" } else { steps[steps.len() - 1u64].after_text.clone() }
+    state_for(steps, problem, answer, dark)
+}
+
+/// Messages the viewer raises.
+pub enum ViewerMsg {
+    Toggle { path: str }
+    ExpandAll
+    CollapseAll
+    Tick { dt_ms: f32 }
+}
+
+/// Eased progress of one fold, 0 collapsed to 1 expanded, along the
+/// 180 ms ease-out motion token.
+pub fn fold_progress(f: Fold, reduced_motion: bool) -> f32 {
+    let target = if f.open { 1.0 } else { 0.0 }
+    quotient_ui.design.animate(f.from, target, f.elapsed_ms, reduced_motion)
+}
+
+/// Index of the fold for a path, or folds.len() when the path has none.
+pub fn fold_index(s: ViewerState, path: str) -> u64 {
+    for i in 0u64..s.folds.len() {
+        if s.folds[i].path == path { return i }
+    }
+    s.folds.len()
+}
+
+/// True when the step at path is expanded (its target is open).
+pub fn is_open(s: ViewerState, path: str) -> bool {
+    let i = fold_index(s, path)
+    if i < s.folds.len() { s.folds[i].open } else { false }
+}
+
+/// Current eased progress for the step at path.
+pub fn progress_at(s: ViewerState, path: str) -> f32 {
+    let i = fold_index(s, path)
+    if i < s.folds.len() { fold_progress(s.folds[i], s.reduced_motion) } else { 0.0 }
+}
+
+/// True when any detail is open, so the header offers Collapse all.
+pub fn any_open(s: ViewerState) -> bool {
+    for f in s.folds {
+        if f.open { return true }
+    }
+    false
+}
+
+/// True when every detail is open.
+pub fn all_open(s: ViewerState) -> bool {
+    if s.folds.is_empty() { return false }
+    for f in s.folds {
+        if !f.open { return false }
+    }
+    true
+}
+
+/// Start a transition of fold i toward open or closed from where it is now.
+fn retarget(mut s: ViewerState, i: u64, open: bool) {
+    if i >= s.folds.len() || s.folds[i].open == open { return }
+    let now = fold_progress(s.folds[i], s.reduced_motion)
+    s.folds[i].from = now
+    s.folds[i].open = open
+    s.folds[i].elapsed_ms = if s.reduced_motion { quotient_ui.design.MOTION_MS } else { 0.0 }
+}
+
+/// Apply one viewer message.
+pub fn update(mut s: ViewerState, move msg: ViewerMsg) {
+    match move msg {
+        ViewerMsg.Toggle { path } => {
+            let i = fold_index(s, path)
+            if i < s.folds.len() {
+                let open = !s.folds[i].open
+                retarget(mut s, i, open)
+            }
+        }
+        ViewerMsg.ExpandAll => {
+            for i in 0u64..s.folds.len() { retarget(mut s, i, true) }
+        }
+        ViewerMsg.CollapseAll => {
+            for i in 0u64..s.folds.len() { retarget(mut s, i, false) }
+        }
+        ViewerMsg.Tick { dt_ms } => {
+            if dt_ms > 0.0 {
+                for i in 0u64..s.folds.len() {
+                    let e = s.folds[i].elapsed_ms + dt_ms
+                    s.folds[i].elapsed_ms = if e > quotient_ui.design.MOTION_MS { quotient_ui.design.MOTION_MS } else { e }
+                }
+            }
+        }
+    }
+}
+
+/// True while the fold at path is still moving.
+pub fn animating_fold(s: ViewerState, path: str) -> bool {
+    let i = fold_index(s, path)
+    if i < s.folds.len() { s.folds[i].elapsed_ms < quotient_ui.design.MOTION_MS } else { false }
+}
+
+/// True while any fold is still moving.
+pub fn animating(s: ViewerState) -> bool {
+    for f in s.folds {
+        if f.elapsed_ms < quotient_ui.design.MOTION_MS { return true }
+    }
+    false
+}
+
+/// Toggle labels.
+pub const SHOW_DETAILS: str = "Show details"
+pub const HIDE_DETAILS: str = "Hide details"
+pub const EXPAND_ALL: str = "Expand all"
+pub const COLLAPSE_ALL: str = "Collapse all"
+
+/// Label of a step's details toggle.
+pub fn details_label(open: bool) -> str {
+    if open { HIDE_DETAILS } else { SHOW_DETAILS }
+}
+
+/// Step number shown on a card: top-level steps count from 1, sub-steps
+/// use dotted numbers such as 1.2.
+pub fn step_number(path: str) -> str {
+    let parts = path.split(".")
+    let out: str = ""
+    for i in 0u64..parts.len() {
+        if i > 0u64 { out.push(".") }
+        let n = std.text.parse_u64(parts[i]) ?? 0u64
+        out.push_u64(n + 1u64)
+    }
+    move out
+}
+
+/// Math size for a step transition, smaller for nested sub-steps.
+pub fn math_pt(depth: u64) -> f32 {
+    if depth == 0u64 { 18.0 } else { 15.0 }
+}
+
+/// Typeset one side of a transition through the QT-013 typesetter.
+/// Prose explanations the parser cannot read come back as .None and
+/// are drawn as plain text instead.
+/// True for plain-English sentences, which the typesetter may accept
+/// as a run of identifiers but which read better as wrapped text.
+pub fn is_prose(text: str) -> bool {
+    if text.len() < 2u64 || text.byte(text.len() - 1u64) != 46u8 { return false }
+    let spaces = 0u64
+    for i in 0u64..text.len() {
+        if text.byte(i) == 32u8 { spaces += 1u64 }
+    }
+    spaces >= 3u64
+}
+
+pub fn typeset_side(text: str, dark: bool, depth: u64) -> Option<quotient_ui.typeset.TypesetResult> {
+    if is_prose(text) { return .None }
+    let pt = math_pt(depth)
+    let cfg = if dark { quotient_ui.typeset.config_dark(pt) } else { quotient_ui.typeset.config_light(pt) }
+    quotient_ui.typeset.typeset_source(text, cfg)
+}
+
+/// True when a side renders through the typesetter.
+pub fn side_typesets(text: str, dark: bool) -> bool {
+    typeset_side(text, dark, 0u64) is .Some(_)
+}
+
+/// Widest the viewer column gets, matching the Solve column.
+pub const MAX_COLUMN_W: f32 = 760.0
+
+/// Characters per line for prose at body size inside a card.
+pub const WRAP_CHARS: u64 = 88u64
+
+/// Greedy word wrap for prose that the typesetter cannot lay out.
+pub fn wrap_text(text: str, width: u64) -> Vec<str> {
+    let words = text.split(" ")
+    let lines: Vec<str> = []
+    let cur: str = ""
+    for w in words {
+        if cur.is_empty() {
+            cur.push(w)
+        } else if cur.len() + 1u64 + w.len() <= width {
+            cur.push(" ")
+            cur.push(w)
+        } else {
+            lines.push(cur.clone())
+            cur = w.clone()
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() { lines.push(move cur) }
+    move lines
+}
+
+fn ui_font(pt: f32) -> ui.Font {
+    quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt)
+}
+
+/// Draw one side of a transition: typeset when the source is math,
+/// otherwise wrapped plain text.
+fn draw_side<Msg>(text: str, mut v: ui.View<Msg>, id: str, tokens: quotient_ui.design.ThemeTokens, depth: u64) {
+    match typeset_side(text, tokens.dark, depth) {
+        .Some(res) => quotient_ui.typeset.render_view(res, mut v, id, 1.0)
+        .None => {
+            let lines = wrap_text(text, WRAP_CHARS)
+            v.col(id, ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                for i in 0u64..lines.len() {
+                    v.text("${id}-${i}", lines[i].clone(), v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+                }
+            }
+        }
+    }
+}
+
+/// Draw the before -> after transition of one step.
+pub fn draw_transition<Msg>(step: ViewerStep, mut v: ui.View<Msg>, id: str, tokens: quotient_ui.design.ThemeTokens, depth: u64) {
+    v.row(id, ui.Box { h: .Hug, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        draw_side(step.before_text.clone(), mut v, "${id}-before", tokens, depth)
+        v.text("${id}-arrow", "->", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+        draw_side(step.after_text.clone(), mut v, "${id}-after", tokens, depth)
+    }
+}
+
+fn ghost_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, move msg: Msg) {
+    quotient_ui.components.q_button(mut v, key, label, quotient_ui.components.QButtonKind.Ghost, tokens, move msg)
+}
+
+/// Header row: "Steps" with the count, plus Expand all / Collapse all
+/// when any step has details to show.
+pub fn draw_header<Msg>(s: ViewerState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(ViewerMsg) -> Msg) {
+    v.row("step-viewer-header", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        let count = s.steps.len()
+        let title = if count == 1u64 { "Steps, 1 step" } else { "Steps, ${count} steps" }
+        v.text("step-viewer-title", title, v.style(ui.Style {
+            color: .Some(tokens.muted)
+            font: ui_font(quotient_ui.design.TEXT_CAPTION)
+        }))
+        v.spacer("step-viewer-header-spacer", .Fill, .Fixed { pt: 1.0 })
+        if !s.steps.is_empty() {
+            ghost_button(mut v, "step-viewer-expand-all", EXPAND_ALL, tokens, map(ViewerMsg.ExpandAll {}))
+            ghost_button(mut v, "step-viewer-collapse-all", COLLAPSE_ALL, tokens, map(ViewerMsg.CollapseAll {}))
+        }
+    }
+}
+
+/// Estimated height of one detail block, used to size the reveal
+/// animation. Each sub-step card is about 96 px plus its own details.
+fn detail_height(step: ViewerStep, s: ViewerState, path: str) -> f32 {
+    let h: f32 = 0.0
+    for i in 0u64..step.substeps.len() {
+        let child = step.substeps[i]
+        h += 96.0
+        let cp = child_path(path, i)
+        if !child.substeps.is_empty() {
+            h += detail_height(child, s, cp) * progress_at(s, cp)
+        }
+    }
+    h + 8.0
+}
+
+/// Draw one step card: subtle number, plain-English title, one-sentence
+/// explanation, the transition, and a Show details toggle when the step
+/// has sub-steps. Details reveal with the fold progress.
+fn draw_step<Msg>(s: ViewerState, step: ViewerStep, path: str, depth: u64, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(ViewerMsg) -> Msg) {
+    let nested = depth > 0u64
+    let st = v.style(ui.Style {
+        bg: .Some(if nested { tokens.canvas } else { tokens.surface })
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: if nested { quotient_ui.design.RADIUS_CONTROL } else { quotient_ui.design.RADIUS_CARD }
+        pad: ui.Insets.all(if nested { quotient_ui.design.SPACE_3 } else { quotient_ui.design.SPACE_4 })
+    })
+    let id = "step-${path}"
+    v.col(id, ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, style: st }) { mut v =>
+        v.row("${id}-head", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("${id}-number", step_number(path), v.style(ui.Style {
+                color: .Some(tokens.subtle)
+                font: ui_font(quotient_ui.design.TEXT_CAPTION)
+            }))
+            v.text("${id}-title", step.title.clone(), v.style(ui.Style {
+                color: .Some(tokens.ink)
+                font: ui_font(if nested { quotient_ui.design.TEXT_BODY } else { 16.0 })
+            }))
+        }
+        let expl = wrap_text(step.explanation, WRAP_CHARS)
+        for i in 0u64..expl.len() {
+            v.text("${id}-expl-${i}", expl[i].clone(), v.style(ui.Style {
+                color: .Some(tokens.muted)
+                font: ui_font(quotient_ui.design.TEXT_BODY)
+            }))
+        }
+        draw_transition(step.clone(), mut v, "${id}-transition", tokens, depth)
+        if !step.substeps.is_empty() {
+            let open = is_open(s, path)
+            ghost_button(mut v, "${id}-details", details_label(open), tokens, map(ViewerMsg.Toggle { path: path.clone() }))
+            let p = progress_at(s, path)
+            if open || p > 0.0 {
+                let full = detail_height(step.clone(), s, path)
+                // While opening, the block grows from 0 to its full height.
+                // While closing it shrinks back, and stays mounted until
+                // the 180 ms ease-out finishes.
+                let h = ui.Sizing.Hug
+                let clip = v.style(ui.Style { clip_children: true, opacity: 0.02 + 0.98 * p })
+                v.col("${id}-detail", ui.Box { w: .Fill, h, gap: quotient_ui.design.SPACE_2, style: clip }) { mut v =>
+                    for i in 0u64..step.substeps.len() {
+                        draw_step(s, step.substeps[i].clone(), child_path(path, i), depth + 1u64, mut v, tokens, map)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draw the whole viewer: header with the all-details controls, then
+/// one card per top-level step.
+pub fn draw<Msg>(s: ViewerState, mut v: ui.View<Msg>, dark: bool, map: fn(ViewerMsg) -> Msg) {
+    let tokens = quotient_ui.design.tokens(dark)
+    v.col("step-viewer", ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_3, max_w: MAX_COLUMN_W }) { mut v =>
+        draw_header(s, mut v, tokens, map)
+        if s.steps.is_empty() {
+            v.text("step-viewer-empty", "No steps were recorded for this problem.", v.style(ui.Style {
+                color: .Some(tokens.muted)
+                font: ui_font(quotient_ui.design.TEXT_BODY)
+            }))
+        }
+        for i in 0u64..s.steps.len() {
+            draw_step(s, s.steps[i].clone(), child_path("", i), 0u64, mut v, tokens, map)
+        }
+    }
+}
+
+/// Golden scene width. Height grows with the content.
+pub const SCENE_W: f32 = 1280.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+/// Rough advance of one character at a size, for snapshot placement.
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+/// Snapshot one side of a transition at (x, baseline). Returns the
+/// width used and the height used.
+fn snap_side(mut out: str, text: str, x: f32, y: f32, dark: bool, depth: u64, ink: str) -> (f32, f32) {
+    let pt = math_pt(depth)
+    if side_typesets(text, dark) {
+        push_text(mut out, x, y, pt, ink, "math", text)
+        (advance(text, pt), pt + 8.0)
+    } else {
+        let lines = wrap_text(text, WRAP_CHARS)
+        for i in 0u64..lines.len() {
+            push_text(mut out, x, y + i.to_f32() * 20.0, 14.0, ink, "ui", lines[i].clone())
+        }
+        (0.0, lines.len().to_f32() * 20.0)
+    }
+}
+
+priv struct Palette {
+    canvas: str
+    surface: str
+    ink: str
+    muted: str
+    subtle: str
+    hairline: str
+    accent: str
+}
+
+priv fn palette(dark: bool) -> Palette {
+    let t = quotient_ui.design.tokens(dark)
+    Palette {
+        canvas: hex_color(t.canvas)
+        surface: hex_color(t.surface)
+        ink: hex_color(t.ink)
+        muted: hex_color(t.muted)
+        subtle: hex_color(t.subtle)
+        hairline: hex_color(t.hairline)
+        accent: hex_color(t.accent)
+    }
+}
+
+/// Height of one side of a transition.
+fn side_height(text: str, dark: bool, depth: u64) -> f32 {
+    if side_typesets(text, dark) { math_pt(depth) + 8.0 }
+    else { wrap_text(text, WRAP_CHARS).len().to_f32() * 20.0 }
+}
+
+/// True when both sides typeset and fit on one line with the arrow.
+fn transition_inline(step: ViewerStep, dark: bool, depth: u64, avail: f32) -> bool {
+    if !side_typesets(step.before_text, dark) || !side_typesets(step.after_text, dark) { return false }
+    let pt = math_pt(depth)
+    advance(step.before_text, pt) + advance(step.after_text, pt) + 40.0 <= avail
+}
+
+fn transition_height(step: ViewerStep, dark: bool, depth: u64, avail: f32) -> f32 {
+    if transition_inline(step, dark, depth, avail) { math_pt(depth) + 8.0 }
+    else { side_height(step.before_text, dark, depth) + side_height(step.after_text, dark, depth) + 4.0 }
+}
+
+/// Snapshot the transition. Returns the height used.
+fn snap_transition(mut out: str, step: ViewerStep, x: f32, y: f32, dark: bool, depth: u64, avail: f32, p: Palette) -> f32 {
+    if transition_inline(step, dark, depth, avail) {
+        let pt = math_pt(depth)
+        let (bw, _) = snap_side(mut out, step.before_text.clone(), x, y + pt, dark, depth, p.ink)
+        push_text(mut out, x + bw + 12.0, y + pt - 2.0, 14.0, p.muted, "ui", "->")
+        let _ = snap_side(mut out, step.after_text.clone(), x + bw + 40.0, y + pt, dark, depth, p.ink)
+        pt + 8.0
+    } else {
+        let h1 = side_height(step.before_text, dark, depth)
+        let base1 = if side_typesets(step.before_text, dark) { y + math_pt(depth) } else { y + 14.0 }
+        let _ = snap_side(mut out, step.before_text.clone(), x, base1, dark, depth, p.ink)
+        let y2 = y + h1 + 4.0
+        push_text(mut out, x, y2 + 14.0, 14.0, p.muted, "ui", "->")
+        let base2 = if side_typesets(step.after_text, dark) { y2 + math_pt(depth) } else { y2 + 14.0 }
+        let _ = snap_side(mut out, step.after_text.clone(), x + 26.0, base2, dark, depth, p.ink)
+        h1 + side_height(step.after_text, dark, depth) + 4.0
+    }
+}
+
+/// Height of one card including visible details.
+fn card_height(s: ViewerState, step: ViewerStep, path: str, depth: u64, w: f32) -> f32 {
+    let pad = if depth > 0u64 { 12.0 } else { 16.0 }
+    let avail = w - pad * 2.0
+    let expl = wrap_text(step.explanation, WRAP_CHARS).len().to_f32() * 20.0
+    let h = pad + 22.0 + 6.0 + expl + 8.0 + transition_height(step.clone(), s.dark, depth, avail)
+    if !step.substeps.is_empty() {
+        h += 8.0 + 30.0
+        let p = progress_at(s, path)
+        if p > 0.0 {
+            let inner = w - pad * 2.0
+            let dh = 8.0
+            for i in 0u64..step.substeps.len() {
+                dh += card_height(s, step.substeps[i].clone(), child_path(path, i), depth + 1u64, inner) + 8.0
+            }
+            h += dh * p
+        }
+    }
+    h + pad
+}
+
+/// Snapshot one card at (x, y) with width w. Returns the height used.
+fn snap_card(mut out: str, s: ViewerState, step: ViewerStep, path: str, depth: u64, x: f32, y: f32, w: f32, p: Palette) -> f32 {
+    let nested = depth > 0u64
+    let pad = if nested { 12.0 } else { 16.0 }
+    let h = card_height(s, step.clone(), path, depth, w)
+    push_rect(mut out, x, y, w, h, if nested { 8.0 } else { 12.0 }, if nested { p.canvas } else { p.surface }, p.hairline)
+    let ix = x + pad
+    let avail = w - pad * 2.0
+    let num = step_number(path)
+    push_text(mut out, ix, y + pad + 14.0, 12.0, p.subtle, "ui", num.clone())
+    push_text(mut out, ix + advance(num, 12.0) + 10.0, y + pad + 15.0, if nested { 14.0 } else { 16.0 }, p.ink, "ui", step.title.clone())
+    let expl = wrap_text(step.explanation, WRAP_CHARS)
+    let ey = y + pad + 22.0 + 6.0
+    for i in 0u64..expl.len() {
+        push_text(mut out, ix, ey + i.to_f32() * 20.0 + 14.0, 14.0, p.muted, "ui", expl[i].clone())
+    }
+    let ty = ey + expl.len().to_f32() * 20.0 + 8.0
+    let th = snap_transition(mut out, step.clone(), ix, ty, s.dark, depth, avail, p)
+    if !step.substeps.is_empty() {
+        let by = ty + th + 8.0
+        let open = is_open(s, path)
+        let label = details_label(open)
+        let bw = 24.0 + advance(label, 13.0)
+        push_rect(mut out, ix, by, bw, 30.0, 8.0, if nested { p.canvas } else { p.surface }, p.hairline)
+        push_text(mut out, ix + 12.0, by + 20.0, 13.0, p.accent, "ui", label)
+        let prog = progress_at(s, path)
+        if prog > 0.0 {
+            let dy = by + 30.0 + 8.0
+            for i in 0u64..step.substeps.len() {
+                let ch = snap_card(mut out, s, step.substeps[i].clone(), child_path(path, i), depth + 1u64, ix, dy, avail, p)
+                dy += ch + 8.0
+            }
+        }
+    }
+    h
+}
+
+/// Deterministic draw-command snapshot of the viewer on the canvas,
+/// centered in a 760 px column. The first line carries the theme and
+/// scene size; the Python verifier renders it to SVG.
+pub fn scene_snapshot(s: ViewerState, dark: bool) -> str {
+    let p = palette(dark)
+    let column = MAX_COLUMN_W
+    let x = (SCENE_W - column) * 0.5
+    let body: str = ""
+    // Problem and answer line above the steps.
+    push_text(mut body, x, 48.0, 12.0, p.muted, "ui", "Solution steps")
+    push_text(mut body, x, 76.0, 18.0, p.ink, "math", s.problem.clone())
+    if !s.answer.is_empty() {
+        push_text(mut body, x + advance(s.problem, 18.0) + 24.0, 76.0, 18.0, p.muted, "ui", "->")
+        push_text(mut body, x + advance(s.problem, 18.0) + 52.0, 76.0, 18.0, p.ink, "math", s.answer.clone())
+    }
+    let count = s.steps.len()
+    let title = if count == 1u64 { "Steps, 1 step" } else { "Steps, ${count} steps" }
+    push_text(mut body, x, 116.0, 12.0, p.muted, "ui", title)
+    if !s.steps.is_empty() {
+        let cw = 24.0 + advance(COLLAPSE_ALL, 13.0)
+        let ew = 24.0 + advance(EXPAND_ALL, 13.0)
+        let cx = x + column - cw
+        push_rect(mut body, cx, 98.0, cw, 30.0, 8.0, p.canvas, p.hairline)
+        push_text(mut body, cx + 12.0, 118.0, 13.0, p.ink, "ui", COLLAPSE_ALL)
+        let ex = cx - ew - 8.0
+        push_rect(mut body, ex, 98.0, ew, 30.0, 8.0, p.canvas, p.hairline)
+        push_text(mut body, ex + 12.0, 118.0, 13.0, p.ink, "ui", EXPAND_ALL)
+    }
+    let y = 140.0
+    for i in 0u64..s.steps.len() {
+        let h = snap_card(mut body, s, s.steps[i].clone(), child_path("", i), 0u64, x, y, column, p)
+        y += h + 12.0
+    }
+    let scene_h = y + 20.0
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" steps=${count} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, scene_h)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, scene_h, 0.0, p.canvas, "none")
+    out.push(body)
+    move out
+}
+
+/// Golden: the quadratic x^2 - 5x + 6 = 0 as solved by the engine.
+pub fn golden_quadratic(dark: bool) -> str {
+    scene_snapshot(quadratic_state(dark), dark)
+}
