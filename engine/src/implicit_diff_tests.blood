@@ -1,0 +1,265 @@
+namespace quotient_engine.implicit_diff_tests
+
+priv fn implicit(source: str) -> quotient_engine.implicit_diff.ImplicitDerivative fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    quotient_engine.api.implicit_differentiate_source(source)?
+}
+
+priv fn implicit_text(source: str) -> str fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    implicit(source)?.text.clone()
+}
+
+priv fn explicit_text(source: str, x0: f64) -> str fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    quotient_engine.api.tangent_line_explicit_source(source, x0)?.text.clone()
+}
+
+priv fn implicit_tangent(source: str, x0: f64, y0: f64) -> quotient_engine.implicit_diff.TangentLine fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    quotient_engine.api.tangent_line_implicit_source(source, x0, y0)?
+}
+
+priv fn implicit_tangent_text(source: str, x0: f64, y0: f64) -> str fails { quotient_engine.implicit_diff.ImplicitDiffError } {
+    implicit_tangent(source, x0, y0)?.text.clone()
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = implicit(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .NotEquation => "not equation",
+            .IndependentOfY => "independent of y",
+            .NotExplicit => "not explicit",
+            .OffCurve => "off curve",
+            .Singular => "singular",
+            .InvalidPoint => "invalid point",
+            .Unsupported => "unsupported",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn tangent_error(source: str, x0: f64, y0: f64) -> str {
+    try {
+        let _ = implicit_tangent(source, x0, y0)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .NotEquation => "not equation",
+            .IndependentOfY => "independent of y",
+            .NotExplicit => "not explicit",
+            .OffCurve => "off curve",
+            .Singular => "singular",
+            .InvalidPoint => "invalid point",
+            .Unsupported => "unsupported",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn explicit_error(source: str, x0: f64) -> str {
+    try {
+        let _ = quotient_engine.api.tangent_line_explicit_source(source, x0)?
+        "none"
+    } catch {
+        e => match e {
+            .NotExplicit => "not explicit",
+            .InvalidPoint => "invalid point",
+            .NotEquation => "not equation",
+            _ => "other",
+        },
+    }
+}
+
+priv fn step_text(steps: Vec<quotient_engine.implicit_diff.WorkStep>) -> str {
+    let out = ""
+    for step in steps {
+        out = "${out} ${step.title} ${step.explanation} ${step.before_text} ${step.after_text}"
+    }
+    out
+}
+
+priv fn plain(steps: Vec<quotient_engine.implicit_diff.WorkStep>) -> bool {
+    if steps.is_empty() { return false }
+    for step in steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        let joined = "${step.title} ${step.explanation}"
+        if joined.contains("\u{2014}") { return false }
+        for word in ["delve", "robust", "leverage", "seamless"] {
+            if joined.contains(word) { return false }
+        }
+    }
+    true
+}
+
+test "the circle x^2 + y^2 = 25 has dy/dx = -x/y" {
+    assert implicit_text("x^2 + y^2 = 25")? == "-x / y"
+}
+
+test "the curve x*y + y^2 = 1 has dy/dx = -y/(x + 2y)" {
+    assert implicit_text("x*y + y^2 = 1")? == "-y / (x + 2 * y)"
+}
+
+test "a bare expression in x and y is read as F(x, y) = 0" {
+    assert implicit_text("x^2 + y^2 - 25")? == "-x / y"
+}
+
+test "an equation with the terms on the right is moved to one side" {
+    assert implicit_text("x^2 = 25 - y^2")? == "-x / y"
+    let r = implicit("x^2 = 25 - y^2")?
+    assert r.equation_text == "x^2 = 25 + -y^2"
+}
+
+test "sin(y) + x = 0 differentiates to -1/cos(y)" {
+    assert implicit_text("sin(y) + x = 0")? == "-1 / cos(y)"
+}
+
+test "e^y + x*y = 1 differentiates to -y/(e^y + x)" {
+    assert implicit_text("e^y + x*y = 1")? == "-y / (e^y + x)"
+}
+
+test "a logarithm of y uses the chain rule" {
+    assert implicit_text("ln(y) + x = 0")? == "-y"
+}
+
+test "a cubic implicit curve cancels the common factor 2" {
+    assert implicit_text("y^3 + x^2*y = 3")? == "-2 * x * y / (x^2 + 3 * y^2)"
+}
+
+test "common powers of x and y cancel" {
+    assert implicit_text("x^2*y^2 + x*y = 1")? == "-y / x"
+}
+
+test "an equation that does not involve y is rejected" {
+    assert error_kind("x^2 = 4") == "independent of y"
+    assert error_kind("x^2 + 1") == "independent of y"
+}
+
+test "an inequality is rejected as a non-equation" {
+    assert error_kind("x^2 + y^2 < 25") == "not equation"
+    assert error_kind("x^2 + y^2 >= 25") == "not equation"
+}
+
+test "malformed input and several statements are rejected" {
+    assert error_kind("x^2 + = y") == "parse"
+    assert error_kind("x^2 + y^2 = 25, x = 1") == "statement"
+}
+
+test "implicit differentiation records plain-English chain rule steps" {
+    let r = implicit("x^2 + y^2 = 25")?
+    assert r.steps.len() == 5u64
+    assert plain(r.steps.clone())
+    let all = step_text(r.steps.clone())
+    assert all.contains("Differentiate both sides with respect to x")
+    assert all.contains("chain rule")
+    assert all.contains("Group the dy/dx terms")
+    assert all.contains("Solve for dy/dx")
+    assert r.fx_text == "2 * x"
+    assert r.fy_text == "2 * y"
+    assert r.steps[4u64].after_text == "dy/dx = -x / y"
+    let logged = r.log.finish() ?? []
+    assert logged.len() == 5u64
+}
+
+test "the tangent to y = x^2 at x = 3 is y = 6x - 9" {
+    assert explicit_text("y = x^2", 3.0)? == "y = 6 * x + -9"
+    assert explicit_text("x^2", 3.0)? == "y = 6 * x + -9"
+}
+
+test "the tangent to y = x^2 at x = 0 is the horizontal line y = 0" {
+    let r = quotient_engine.api.tangent_line_explicit_source("y = x^2", 0.0)?
+    assert r.text == "y = 0"
+    assert r.kind == .Horizontal
+    assert r.slope_text == "0"
+    assert r.y0 == 0.0
+}
+
+test "explicit tangents handle negative slopes and the form x^2 = y" {
+    assert explicit_text("x^2", -2.0)? == "y = -4 * x + -4"
+    assert explicit_text("x^2 = y", 3.0)? == "y = 6 * x + -9"
+    assert explicit_text("y = x^3 - x", 1.0)? == "y = 2 * x + -2"
+}
+
+test "an explicit tangent evaluates trigonometric values at the point" {
+    assert explicit_text("sin(x)", 0.0)? == "y = x"
+}
+
+test "an explicit tangent rejects a curve that is not y = f(x)" {
+    assert explicit_error("x^2 + y^2 = 25", 3.0) == "not explicit"
+    assert explicit_error("y = x^2", std.f64.NAN) == "invalid point"
+}
+
+test "the tangent to the circle at (3, 4) is y = -3/4 x + 25/4" {
+    let r = implicit_tangent("x^2 + y^2 = 25", 3.0, 4.0)?
+    assert r.text == "y = (-3/4) * x + 25/4"
+    assert r.slope_text == "-3/4"
+    assert r.intercept_text == "25/4"
+    assert r.kind == .Sloped
+    assert implicit_tangent_text("x^2 + y^2 = 25", 3.0, -4.0)? == "y = (3/4) * x + -25/4"
+}
+
+test "the tangent to the circle at (5, 0) is the vertical line x = 5" {
+    let r = implicit_tangent("x^2 + y^2 = 25", 5.0, 0.0)?
+    assert r.text == "x = 5"
+    assert r.kind == .Vertical
+    assert r.slope is .None
+    assert implicit_tangent_text("x^2 + y^2 = 25", -5.0, 0.0)? == "x = -5"
+}
+
+test "the tangent to the circle at (0, 5) is the horizontal line y = 5" {
+    let r = implicit_tangent("x^2 + y^2 = 25", 0.0, 5.0)?
+    assert r.text == "y = 5"
+    assert r.kind == .Horizontal
+}
+
+test "a point that is not on the curve is rejected" {
+    assert tangent_error("x^2 + y^2 = 25", 0.0, 0.0) == "off curve"
+    assert tangent_error("x^2 + y^2 = 25", 3.0, 5.0) == "off curve"
+}
+
+test "a singular point with both partial derivatives zero is rejected" {
+    assert tangent_error("x^2 + y^2 = 0", 0.0, 0.0) == "singular"
+    assert tangent_error("x^2 + y^2 = 25", std.f64.INFINITY, 0.0) == "invalid point"
+}
+
+test "implicit tangents work for product, trig, and exponential curves" {
+    assert implicit_tangent_text("x*y + y^2 = 1", 0.0, 1.0)? == "y = (-1/2) * x + 1"
+    assert implicit_tangent_text("sin(y) + x = 0", 0.0, 0.0)? == "y = -x"
+    assert implicit_tangent_text("e^y + x*y = 1", 0.0, 0.0)? == "y = 0"
+    assert implicit_tangent_text("y = x^2", 3.0, 9.0)? == "y = 6 * x + -9"
+}
+
+test "tangent steps explain the slope and the intercept in plain English" {
+    let r = implicit_tangent("x^2 + y^2 = 25", 3.0, 4.0)?
+    assert plain(r.steps.clone())
+    let all = step_text(r.steps.clone())
+    assert all.contains("lies on the curve")
+    assert all.contains("Evaluate the slope at the point")
+    assert all.contains("Find the intercept")
+    assert r.steps[r.steps.len() - 1u64].after_text == "y = (-3/4) * x + 25/4"
+    let e = quotient_engine.api.tangent_line_explicit_source("y = x^2", 3.0)?
+    assert plain(e.steps.clone())
+    assert step_text(e.steps.clone()).contains("Find the intercept")
+    let v = implicit_tangent("x^2 + y^2 = 25", 5.0, 0.0)?
+    assert plain(v.steps.clone())
+    assert step_text(v.steps.clone()).contains("vertical")
+}
+
+test "typed API entry points agree with the source entry points" {
+    let parsed = quotient_engine.api.parse("x^2 + y^2 = 25")?
+    let expr = parsed.statements[0u64].expression.clone()
+    let typed = quotient_engine.api.implicit_differentiate(expr.clone())?
+    assert typed.text == implicit_text("x^2 + y^2 = 25")?
+    let line = quotient_engine.api.tangent_line_implicit(expr.clone(), 3.0, 4.0)?
+    assert line.text == "y = (-3/4) * x + 25/4"
+    let curve = quotient_engine.api.parse("y = x^2")?
+    let explicit = quotient_engine.api.tangent_line_explicit(curve.statements[0u64].expression.clone(), 3.0)?
+    assert explicit.text == "y = 6 * x + -9"
+    assert explicit.y0 == 9.0
+    assert explicit.latex.contains("6")
+}
