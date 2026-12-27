@@ -1,0 +1,287 @@
+namespace quotient_engine.diff
+
+/// Structured failures from symbolic differentiation.
+pub enum DiffError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    InvalidVariable,
+    Unsupported,
+    Undefined,
+    Limit,
+    Internal,
+}
+
+pub struct Derivative {
+    pub variable: str,
+    /// The simplified derivative.
+    pub expression: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    /// The derivative before the final simplification.
+    pub raw: quotient_engine.ast.Expr,
+    pub steps: quotient_engine.steps.StepLog,
+    /// Conditions attached to the input statement, kept for the caller.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { DiffError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DiffError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Limit }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { DiffError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { DiffError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Limit }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { DiffError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Limit }
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { DiffError } {
+    let names = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Limit }
+    for name in names {
+        if name == variable { return true }
+    }
+    false
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DiffError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .DivisionByZero | .UndefinedPower => fail .Undefined,
+            .UnsupportedExpression => fail .Unsupported,
+            _ => fail .Limit,
+        },
+    }
+}
+
+/// Simplify, expand products and powers of sums, then simplify again.
+priv fn clean(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DiffError } {
+    let first = simplified(value)?
+    let spread = try {
+        let result = quotient_engine.expansion.expand(first.clone())?
+        move result.expression
+    } catch {
+        error => match error {
+            .UnsupportedExpression => first.clone(),
+            .Simplification(reason) => match reason {
+                .DivisionByZero | .UndefinedPower => fail .Undefined,
+                _ => first.clone(),
+            },
+            _ => first.clone(),
+        },
+    }
+    simplified(spread)?
+}
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.is_empty() { return integer(1) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(0) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+/// Exact rational value of a constant built from numbers, or none.
+priv fn rational_value(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { DiffError } {
+    match value {
+        .Num(n) => .Some(n.clone()),
+        .Neg(inner) => {
+            if rational_value(child(inner)?)? is .Some(v) { .Some(quotient_engine.rational.Rational.neg(v)) } else { .None }
+        },
+        .Div(a, b) => {
+            let top = rational_value(child(a)?)?
+            let bottom = rational_value(child(b)?)?
+            if top is .Some(p) {
+                if bottom is .Some(q) {
+                    if quotient_engine.rational.Rational.is_zero(q) { fail .Undefined }
+                    let divided = try { quotient_engine.rational.Rational.div(p, q)? } catch { _ => fail .Limit }
+                    return .Some(divided)
+                }
+            }
+            .None
+        },
+        .Mul(factors) => {
+            let acc = quotient_engine.rational.Rational.one()
+            for factor in factors {
+                if rational_value(factor)? is .Some(v) {
+                    acc = try { quotient_engine.rational.Rational.mul(acc, v)? } catch { _ => fail .Limit }
+                } else { return .None }
+            }
+            .Some(acc)
+        },
+        .Add(terms) => {
+            let acc = quotient_engine.rational.Rational.zero()
+            for term in terms {
+                if rational_value(term)? is .Some(v) {
+                    acc = try { quotient_engine.rational.Rational.add(acc, v)? } catch { _ => fail .Limit }
+                } else { return .None }
+            }
+            .Some(acc)
+        },
+        _ => .None,
+    }
+}
+
+priv fn exponent_minus_one(exponent: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DiffError } {
+    if rational_value(exponent.clone())? is .Some(v) {
+        let lowered = try { quotient_engine.rational.Rational.sub(v, quotient_engine.rational.Rational.one())? } catch { _ => fail .Limit }
+        return .Num(lowered)
+    }
+    .Add([clone(exponent)?, integer(-1)])
+}
+
+priv fn is_rational(value: quotient_engine.ast.Expr, expected: i64) -> bool fails { DiffError } {
+    if rational_value(value)? is .Some(v) {
+        return try { quotient_engine.ast.expr_eq(.Num(v), integer(expected))? } catch { _ => fail .Internal }
+    }
+    false
+}
+
+priv fn snapshot(value: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { DiffError } {
+    try { quotient_engine.steps.snapshot_expr(value)? } catch { _ => fail .Limit }
+}
+
+priv fn record(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { DiffError } {
+    try { let _ = log.push(rule, snapshot(before)?, snapshot(after)?)?; } catch { _ => fail .Limit }
+}
+
+priv fn open(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr) fails { DiffError } {
+    try { log.begin_group(rule, snapshot(before)?)? } catch { _ => fail .Limit }
+}
+
+priv fn close(mut log: quotient_engine.steps.StepLog, after: quotient_engine.ast.Expr) fails { DiffError } {
+    try { let _ = log.end_group(snapshot(after)?)?; } catch { _ => fail .Limit }
+}
+
+/// Flatten nested products into one factor list.
+priv fn flatten_mul(value: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { DiffError } {
+    if value is .Mul(factors) {
+        for factor in factors { flatten_mul(factor, mut out)? }
+    } else {
+        out.push(clone(value)?)
+    }
+}
+
+priv fn flatten_add(value: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { DiffError } {
+    if value is .Add(terms) {
+        for term in terms { flatten_add(term, mut out)? }
+    } else {
+        out.push(clone(value)?)
+    }
+}
+
+/// Differentiate one expression, recording each rule application.
+priv fn derive(expr: quotient_engine.ast.Expr, variable: str, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { DiffError } {
+    if !depends(expr.clone(), variable)? {
+        let zero = integer(0)
+        record(mut log, .DiffConstant, clone(expr)?, zero.clone())?
+        return zero
+    }
+    match expr {
+        .Var(_) => fail .Unsupported,
+        _ => fail .Unsupported,
+    }
+}
+
+priv fn derive_product(expr: quotient_engine.ast.Expr, variable: str, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { DiffError } {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(expr.clone(), mut factors)?
+    let constants: Vec<quotient_engine.ast.Expr> = []
+    let varying: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        if depends(factor.clone(), variable)? { varying.push(factor.clone()) } else { constants.push(factor.clone()) }
+    }
+    if varying.is_empty() {
+        let zero = integer(0)
+        record(mut log, .DiffConstant, clone(expr)?, zero.clone())?
+        return zero
+    }
+    let grouped = !constants.is_empty()
+    if grouped { open(mut log, .DiffConstantMultiple, clone(expr)?)? }
+    let core = product(move varying)
+    let dcore = if core is .Mul(_) {
+        derive_plain_product(core, variable, mut log)?
+    } else {
+        derive(core, variable, mut log)?
+    }
+    if !grouped { return dcore }
+    let mut_constants = constants
+    mut_constants.push(dcore)
+    let raw = product(move mut_constants)
+    close(mut log, clone(raw)?)?
+    raw
+}
+
+/// Product rule over two or more factors that all depend on the variable.
+priv fn derive_plain_product(expr: quotient_engine.ast.Expr, variable: str, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { DiffError } {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(expr.clone(), mut factors)?
+    open(mut log, .DiffProduct, clone(expr)?)?
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..factors.len() {
+        let di = derive(clone(factors[i])?, variable, mut log)?
+        let pieces: Vec<quotient_engine.ast.Expr> = []
+        for j in 0u64..factors.len() {
+            if i == j { pieces.push(clone(di)?) } else { pieces.push(clone(factors[j])?) }
+        }
+        terms.push(product(move pieces))
+    }
+    let raw = sum(move terms)
+    close(mut log, clone(raw)?)?
+    raw
+}
+
+priv fn valid_variable(variable: str) -> bool {
+    if variable.len() == 0u64 || variable.len() > 64u64 { return false }
+    for i in 0u64..variable.len() {
+        let b = variable.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        let digit = b >= 48 && b <= 57
+        if !letter && !(digit && i > 0u64) { return false }
+    }
+    true
+}
+
+/// Differentiate a typed expression with respect to the named variable.
+pub fn differentiate(expr: quotient_engine.ast.Expr, variable: str) -> Derivative fails { DiffError } {
+    differentiate_with_restrictions(expr, variable, [])?
+}
+
+priv fn differentiate_with_restrictions(expr: quotient_engine.ast.Expr, variable: str, restrictions: Vec<quotient_engine.ast.Expr>) -> Derivative fails { DiffError } {
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let log = quotient_engine.steps.StepLog.new()
+    let raw = derive(clone(expr)?, variable, mut log)?
+    let result = clean(clone(raw)?)?
+    Derivative {
+        variable: variable.clone(),
+        text: text(result.clone())?,
+        latex: latex(result.clone())?,
+        expression: result,
+        raw: raw,
+        steps: log,
+        original_restrictions: restrictions.clone(),
+    }
+}
