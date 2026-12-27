@@ -842,6 +842,54 @@ priv fn finish_line(kind: TangentKind, x0: f64, y0: f64, move slope: Option<quot
     }
 }
 
+/// The function f in an explicit curve y = f(x), or none when the input is not explicit.
+priv fn explicit_function(sides: Sides) -> Option<quotient_engine.ast.Expr> fails { ImplicitDiffError } {
+    if !sides.equation {
+        if depends(sides.left.clone(), "y")? { return .None }
+        return .Some(clone(sides.left)?)
+    }
+    if sides.left is .Var(name) {
+        if name == "y" && !depends(sides.right.clone(), "y")? { return .Some(clone(sides.right)?) }
+    }
+    if sides.right is .Var(name) {
+        if name == "y" && !depends(sides.left.clone(), "y")? { return .Some(clone(sides.left)?) }
+    }
+    .None
+}
+
+priv fn tangent_explicit_from_sides(sides: Sides, x0: f64) -> TangentLine fails { ImplicitDiffError } {
+    if !finite(x0) { fail .InvalidPoint }
+    let f = explicit_function(sides.clone())? ?? fail .NotExplicit
+    let y0_value = value_at(f.clone(), x0, 0.0)?
+    let y0 = y0_value.numeric
+    let y0_expr = value_expr(y0_value)?
+    let derivative = partial(f.clone(), "x")?
+    let slope_value = value_at(derivative.clone(), x0, 0.0)?
+    let slope = value_expr(slope_value)?
+    let intercept = intercept_of(slope.clone(), x0, y0)?
+    let body = line_body(slope.clone(), intercept.clone())?
+    let equation = relation(.Var("y"), body)
+    let x0_text = number_text(x0)?
+    let rec = Recorder.new()
+    note(mut rec, .Substitute, "Evaluate the curve at the point", "Put x = ${x0_text} into the function to find the y-coordinate of the point.", "y = ${text(f.clone())?}", "y0 = ${text(y0_expr.clone())?}")?
+    note(mut rec, .DiffChain, "Differentiate the function", "Find dy/dx so the slope of the tangent can be evaluated.", "y = ${text(f.clone())?}", "dy/dx = ${text(derivative.clone())?}")?
+    note(mut rec, .Evaluate, "Evaluate the slope at the point", "Put x = ${x0_text} into the derivative.", "dy/dx = ${text(derivative.clone())?}", "m = ${text(slope.clone())?}")?
+    note(mut rec, .Evaluate, "Find the intercept", "Use b = y0 - m * x0.", "b = ${text(y0_expr.clone())?} - (${text(slope.clone())?}) * ${x0_text}", "b = ${text(intercept.clone())?}")?
+    note(mut rec, .Simplify, "Write the tangent line", "Write the line as y = m * x + b.", "y - ${text(y0_expr.clone())?} = (${text(slope.clone())?}) * (x - ${x0_text})", text(equation.clone())?)?
+    let kind: TangentKind = if is_zero(slope.clone())? { .Horizontal } else { .Sloped }
+    finish_line(kind, x0, y0, .Some(slope), .Some(intercept), equation, rec)?
+}
+
+/// Tangent line to an explicit curve y = f(x), or a bare f(x), at x = x0.
+pub fn tangent_line_explicit(expr: quotient_engine.ast.Expr, x0: f64) -> TangentLine fails { ImplicitDiffError } {
+    tangent_explicit_from_sides(sides_of_expression(expr.clone())?, x0)?
+}
+
+/// Parse an explicit curve and find its tangent line at x = x0.
+pub fn tangent_line_explicit_source(source: str, x0: f64) -> TangentLine fails { ImplicitDiffError } {
+    tangent_explicit_from_sides(sides_of_source(source)?, x0)?
+}
+
 // ---------- bivariate gcd, as polynomials in x with coefficients in y ----------
 
 /// Coefficients of powers of x, each a polynomial in y only.
