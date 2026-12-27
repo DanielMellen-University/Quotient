@@ -303,6 +303,79 @@ priv fn exp_quotient(p: quotient_engine.polynomial.Poly, a: quotient_engine.rati
     total
 }
 
+priv fn e_power(slope: quotient_engine.rational.Rational, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    let exponent = scaled(slope, .Var(variable.clone()))?
+    .Pow(boxed(.Const(.E)), boxed(exponent))
+}
+
+priv fn trig_of(name: str, slope: quotient_engine.rational.Rational, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    .Call(name.clone(), [scaled(slope, .Var(variable.clone()))?])
+}
+
+/// Build coefficient times a product of factors, simplified.
+priv fn term_of(coeff: quotient_engine.rational.Rational, move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { Fail } {
+    let all: Vec<quotient_engine.ast.Expr> = []
+    if coeff != n(1) || factors.is_empty() { all.push(rat_expr(coeff)) }
+    for f in factors { all.push(clone(f)?) }
+    simplified(product(move all))?
+}
+
+/// Antiderivative of p(x) e^(a x): q(x) e^(a x).
+priv fn poly_exp(p: quotient_engine.polynomial.Poly, a: quotient_engine.rational.Rational, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    let q = exp_quotient(p, a)?
+    simplified(product([poly_ast(q, variable)?, e_power(a, variable)?]))?
+}
+
+priv struct Repeated {
+    coeff: quotient_engine.rational.Rational,
+    name: str,
+}
+
+/// One more antiderivative of coeff * sin(b x) or coeff * cos(b x).
+priv fn integrate_trig(state: Repeated, b: quotient_engine.rational.Rational) -> Repeated fails { Fail } {
+    if state.name == "sin" {
+        return Repeated { coeff: div(state.coeff.neg(), b)?, name: "cos" }
+    }
+    Repeated { coeff: div(state.coeff, b)?, name: "sin" }
+}
+
+/// Antiderivative of p(x) sin(b x) or p(x) cos(b x) by the tabular method.
+priv fn poly_trig(p: quotient_engine.polynomial.Poly, name: str, b: quotient_engine.rational.Rational, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    let current = p.clone()
+    let state = Repeated { coeff: n(1), name: name.clone() }
+    let sign = n(1)
+    for _ in 0u64..(poly_degree(p) + 1u64) {
+        if current.is_zero() { break }
+        state = integrate_trig(state, b)?
+        let weight = mul(sign, state.coeff)?
+        let piece = product([poly_ast(current, variable)?, trig_of(state.name, b, variable)?])
+        terms.push(scaled(weight, piece)?)
+        current = poly_deriv(current)?
+        sign = sign.neg()
+    }
+    simplified(sum(move terms))?
+}
+
+/// Antiderivative of a polynomial, with zero constant term.
+priv fn poly_integral(p: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { Fail } {
+    let values: Vec<quotient_engine.rational.Rational> = [n(0)]
+    for power in 0u64..p.coefficients.len() {
+        let divisor = n((power + 1u64).to_i64())
+        values.push(div(p.coefficients[power], divisor)?)
+    }
+    try { quotient_engine.polynomial.Poly.new(move values)? } catch { _ => fail .No }
+}
+
+/// Divide a polynomial with zero constant term by the variable.
+priv fn poly_divide_var(p: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { Fail } {
+    if p.coefficients.len() == 0u64 { return quotient_engine.polynomial.Poly.zero() }
+    if !p.coefficients[0u64].is_zero() { fail .No }
+    let values: Vec<quotient_engine.rational.Rational> = []
+    for i in 1u64..p.coefficients.len() { values.push(p.coefficients[i].clone()) }
+    try { quotient_engine.polynomial.Poly.new(move values)? } catch { _ => fail .No }
+}
+
 /// Try integration by parts on one term. Returns none when the term is not a supported parts case.
 pub fn try_integrate(term: quotient_engine.ast.Expr, variable: str) -> Option<PartsResult> {
     let _ = term
