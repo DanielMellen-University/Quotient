@@ -377,3 +377,108 @@ priv fn substitute(expr: quotient_engine.ast.Expr, params: Vec<str>, args: Vec<q
         leaf => clone(leaf)?,
     }
 }
+
+priv fn expand_list(items: Vec<quotient_engine.ast.Expr>, scope: FunctionScope, depth: u64, mut active: Vec<str>) -> Vec<quotient_engine.ast.Expr> fails { UserFnError } {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for item in items { out.push(expand_node(item, scope, depth, mut active)?) }
+    out
+}
+
+priv fn expand_call(name: str, args: Vec<quotient_engine.ast.Expr>, scope: FunctionScope, depth: u64, mut active: Vec<str>) -> quotient_engine.ast.Expr fails { UserFnError } {
+    let expanded_args = expand_list(args, scope, depth, mut active)?
+    let .Some(i) = find(scope, name) else { return .Call(name.clone(), move expanded_args) }
+    if expanded_args.len() != scope.functions[i].params.len() { fail .ArityMismatch }
+    if active.contains(name) { fail .RecursiveDefinition }
+    if depth >= MAX_EXPANSION_DEPTH { fail .ExpansionDepth }
+    let f = scope.functions[i]
+    let placed = substitute(f.body.clone(), f.params.clone(), expanded_args, [])?
+    active.push(name.clone())
+    let result = expand_node(placed, scope, depth + 1u64, mut active)?
+    let _ = active.pop() ?? ""
+    result
+}
+
+priv fn expand_node(expr: quotient_engine.ast.Expr, scope: FunctionScope, depth: u64, mut active: Vec<str>) -> quotient_engine.ast.Expr fails { UserFnError } {
+    match expr {
+        .Call(name, args) => expand_call(name, args, scope, depth, mut active)?,
+        .Add(parts) => .Add(expand_list(parts, scope, depth, mut active)?),
+        .Mul(parts) => .Mul(expand_list(parts, scope, depth, mut active)?),
+        .Div(a, b) => .Div(
+            boxed(expand_node(child(a)?, scope, depth, mut active)?),
+            boxed(expand_node(child(b)?, scope, depth, mut active)?),
+        ),
+        .Pow(a, b) => .Pow(
+            boxed(expand_node(child(a)?, scope, depth, mut active)?),
+            boxed(expand_node(child(b)?, scope, depth, mut active)?),
+        ),
+        .Rel(op, a, b) => .Rel(op,
+            boxed(expand_node(child(a)?, scope, depth, mut active)?),
+            boxed(expand_node(child(b)?, scope, depth, mut active)?),
+        ),
+        .Neg(a) => .Neg(boxed(expand_node(child(a)?, scope, depth, mut active)?)),
+        .Deriv(a, variable, order) => .Deriv(boxed(expand_node(child(a)?, scope, depth, mut active)?), variable.clone(), order),
+        .Integral(body, variable, bounds) => {
+            let new_body = expand_node(child(body)?, scope, depth, mut active)?
+            let new_bounds: Option<quotient_engine.ast.IntegralBounds> = match bounds {
+                .Some(interval) => .Some(quotient_engine.ast.IntegralBounds {
+                    lower: boxed(expand_node(child(interval.lower)?, scope, depth, mut active)?),
+                    upper: boxed(expand_node(child(interval.upper)?, scope, depth, mut active)?),
+                }),
+                .None => .None,
+            }
+            .Integral(boxed(new_body), variable.clone(), move new_bounds)
+        },
+        .Limit(body, variable, target, side) => .Limit(
+            boxed(expand_node(child(body)?, scope, depth, mut active)?),
+            variable.clone(),
+            boxed(expand_node(child(target)?, scope, depth, mut active)?),
+            side,
+        ),
+        .Matrix(rows) => {
+            let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+            for row in rows { out.push(expand_list(row, scope, depth, mut active)?) }
+            .Matrix(move out)
+        },
+        .Piecewise(cases, otherwise) => {
+            let out: Vec<quotient_engine.ast.Piece> = []
+            for piece in cases {
+                out.push(quotient_engine.ast.Piece {
+                    value: boxed(expand_node(child(piece.value)?, scope, depth, mut active)?),
+                    condition: boxed(expand_node(child(piece.condition)?, scope, depth, mut active)?),
+                })
+            }
+            let fallback: Option<Box<quotient_engine.ast.Expr>> = match otherwise {
+                .Some(default_value) => .Some(boxed(expand_node(child(default_value)?, scope, depth, mut active)?)),
+                .None => .None,
+            }
+            .Piecewise(move out, move fallback)
+        },
+        leaf => clone(leaf)?,
+    }
+}
+
+/// Replace every user function call in `expr` by its body with the
+/// arguments substituted, recursively. Built-in calls are kept.
+pub fn expand(scope: FunctionScope, expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { UserFnError } {
+    try { quotient_engine.ast.validate(expr)? } catch { error => fail .InvalidExpression(error) }
+    let active: Vec<str> = []
+    let result = expand_node(expr, scope, 0u64, mut active)?
+    try { quotient_engine.ast.validate(result)? } catch { error => fail .InvalidExpression(error) }
+    result
+}
+
+priv fn parse_one(source: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .Statement }
+    clone(entry.expression)?
+}
+
+/// Parse one expression and expand its user function calls.
+pub fn expand_source(scope: FunctionScope, source: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    expand(scope, parse_one(source)?)?
+}
