@@ -157,3 +157,99 @@ pub fn nested_state(dark: bool) -> ViewerState {
     let answer = if steps.is_empty() { "" } else { steps[steps.len() - 1u64].after_text.clone() }
     state_for(steps, problem, answer, dark)
 }
+
+/// Messages the viewer raises.
+pub enum ViewerMsg {
+    Toggle { path: str }
+    ExpandAll
+    CollapseAll
+    Tick { dt_ms: f32 }
+}
+
+/// Eased progress of one fold, 0 collapsed to 1 expanded, along the
+/// 180 ms ease-out motion token.
+pub fn fold_progress(f: Fold, reduced_motion: bool) -> f32 {
+    let target = if f.open { 1.0 } else { 0.0 }
+    quotient_ui.design.animate(f.from, target, f.elapsed_ms, reduced_motion)
+}
+
+/// Index of the fold for a path, or folds.len() when the path has none.
+pub fn fold_index(s: ViewerState, path: str) -> u64 {
+    for i in 0u64..s.folds.len() {
+        if s.folds[i].path == path { return i }
+    }
+    s.folds.len()
+}
+
+/// True when the step at path is expanded (its target is open).
+pub fn is_open(s: ViewerState, path: str) -> bool {
+    let i = fold_index(s, path)
+    if i < s.folds.len() { s.folds[i].open } else { false }
+}
+
+/// Current eased progress for the step at path.
+pub fn progress_at(s: ViewerState, path: str) -> f32 {
+    let i = fold_index(s, path)
+    if i < s.folds.len() { fold_progress(s.folds[i], s.reduced_motion) } else { 0.0 }
+}
+
+/// True when any detail is open, so the header offers Collapse all.
+pub fn any_open(s: ViewerState) -> bool {
+    for f in s.folds {
+        if f.open { return true }
+    }
+    false
+}
+
+/// True when every detail is open.
+pub fn all_open(s: ViewerState) -> bool {
+    if s.folds.is_empty() { return false }
+    for f in s.folds {
+        if !f.open { return false }
+    }
+    true
+}
+
+/// Start a transition of fold i toward open or closed from where it is now.
+fn retarget(mut s: ViewerState, i: u64, open: bool) {
+    if i >= s.folds.len() || s.folds[i].open == open { return }
+    let now = fold_progress(s.folds[i], s.reduced_motion)
+    s.folds[i].from = now
+    s.folds[i].open = open
+    s.folds[i].elapsed_ms = if s.reduced_motion { quotient_ui.design.MOTION_MS } else { 0.0 }
+}
+
+/// Apply one viewer message.
+pub fn update(mut s: ViewerState, move msg: ViewerMsg) {
+    match move msg {
+        ViewerMsg.Toggle { path } => {
+            let i = fold_index(s, path)
+            if i < s.folds.len() {
+                let open = !s.folds[i].open
+                retarget(mut s, i, open)
+            }
+        }
+        ViewerMsg.ExpandAll => {
+            for i in 0u64..s.folds.len() { retarget(mut s, i, true) }
+        }
+        ViewerMsg.CollapseAll => {
+            for i in 0u64..s.folds.len() { retarget(mut s, i, false) }
+        }
+        ViewerMsg.Tick { dt_ms } => {
+            if dt_ms > 0.0 {
+                for i in 0u64..s.folds.len() {
+                    let e = s.folds[i].elapsed_ms + dt_ms
+                    s.folds[i].elapsed_ms = if e > quotient_ui.design.MOTION_MS { quotient_ui.design.MOTION_MS } else { e }
+                }
+            }
+        }
+    }
+}
+
+/// True while any fold is still moving.
+pub fn animating(s: ViewerState) -> bool {
+    for f in s.folds {
+        if f.elapsed_ms < quotient_ui.design.MOTION_MS { return true }
+    }
+    false
+}
