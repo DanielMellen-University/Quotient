@@ -42,7 +42,7 @@ pub struct ShareOutcome {
     pub doc: quotient_ui.workspace_persistence.SavedWorkspace = quotient_ui.workspace_persistence.SavedWorkspace {}
 }
 
-fn fail(error: ShareError) -> ShareOutcome {
+fn reject(error: ShareError) -> ShareOutcome {
     ShareOutcome { ok: false, error: error }
 }
 
@@ -96,4 +96,36 @@ pub fn decompress_json(bytes: Vec<u8>, max_out: u64) -> Option<str> {
     let out = try { std.compress.deflate.inflate_zlib(bytes, std.compress.deflate.Options { max_out: max_out })? } catch { _ => return .None }
     let text = try { std.bytes.to_str(out)? } catch { std.Malformed { .. } => return .None }
     .Some(text)
+}
+
+/// Reads the schema version from workspace JSON text. Returns None
+/// when the text is not a JSON object. A missing version counts as
+/// version 1, matching workspace persistence.
+fn schema_version(text: str) -> Option<u64> {
+    let value = try { std.json.decode_value_bytes(std.bytes.of_str(text), 64u64)? } catch { std.json.Bad { .. } => return .None }
+    if value is std.json.Value.Object { .. } {
+        let version = try { value.get("version")? } catch { NotFound => return .Some(1u64) }
+        if version is std.json.Value.Number { value: n } {
+            let parsed = try { n.text.parse_u64()? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            return .Some(parsed)
+        }
+        return .None
+    }
+    .None
+}
+
+/// Parses workspace JSON and checks its schema version.
+pub fn parse_workspace_json(text: str) -> ShareOutcome {
+    if text.len() > MAX_JSON_BYTES { return reject(ShareError.Oversized) }
+    if schema_version(text) is .Some(version) {
+        if version == 0u64 || version > quotient_ui.workspace_persistence.FORMAT_VERSION {
+            return reject(ShareError.UnsupportedVersion)
+        }
+    } else {
+        return reject(ShareError.Malformed)
+    }
+    if quotient_ui.workspace_persistence.decode(text) is .Some(doc) {
+        return succeed(move doc)
+    }
+    reject(ShareError.Malformed)
 }
