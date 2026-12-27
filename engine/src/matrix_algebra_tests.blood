@@ -1,0 +1,371 @@
+namespace quotient_engine.matrix_algebra_tests
+
+priv fn parse(source: str) -> quotient_engine.matrix_algebra.Matrix fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.api.parse_matrix(source)?
+}
+
+priv fn text(m: quotient_engine.matrix_algebra.Matrix) -> str fails { quotient_engine.matrix_algebra.MatrixError } {
+    quotient_engine.matrix_algebra.matrix_to_inline(m)?
+}
+
+priv fn error_name(error: quotient_engine.matrix_algebra.MatrixError) -> str {
+    match error {
+        .DimensionMismatch => "dimension",
+        .NotSquare => "not square",
+        .SingularMatrix => "singular",
+        .EmptyMatrix => "empty",
+        .RaggedRows => "ragged",
+        .InvalidEntry => "invalid entry",
+        .Parse(_) => "parse",
+        .NotMatrix => "not matrix",
+        .Limit => "limit",
+    }
+}
+
+priv fn parse_error(source: str) -> str {
+    try {
+        let _ = parse(source)?
+        "none"
+    } catch { e => error_name(e) }
+}
+
+priv fn plain(steps: Vec<quotient_engine.matrix_algebra.MatrixStep>) -> bool {
+    if steps.is_empty() { return false }
+    for step in steps {
+        if step.description.is_empty() { return false }
+        if step.description.contains("\u{2014}") || step.before.contains("\u{2014}") || step.after.contains("\u{2014}") { return false }
+        if step.description.byte(step.description.len() - 1u64) != 46u8 { return false }
+    }
+    true
+}
+
+priv fn has_kind(steps: Vec<quotient_engine.matrix_algebra.MatrixStep>, kind: str) -> bool {
+    for step in steps {
+        if step.kind == kind { return true }
+    }
+    false
+}
+
+priv fn descriptions(steps: Vec<quotient_engine.matrix_algebra.MatrixStep>) -> str {
+    let out = ""
+    for step in steps {
+        out.push(step.description)
+        out.push("\n")
+    }
+    out
+}
+
+test "the determinant of [[1,2],[3,4]] is -2" {
+    let a = parse("[[1,2],[3,4]]")?
+    let d = quotient_engine.api.matrix_det(a)?
+    assert d.value.to_str() == "-2"
+    assert d.method == "cofactor"
+}
+
+test "the inverse of [[1,2],[3,4]] is [[-2,1],[3/2,-1/2]]" {
+    let a = parse("[[1,2],[3,4]]")?
+    let inv = quotient_engine.api.matrix_inv(a)?
+    assert text(inv.matrix)? == "[[-2, 1], [3/2, -1/2]]"
+}
+
+test "A times its inverse and its inverse times A are the identity for ten exact matrices" {
+    let sources = [
+        "[[1,2],[3,4]]",
+        "[[2,0],[0,5]]",
+        "[[0,1],[1,0]]",
+        "[[1,2,3],[0,1,4],[5,6,0]]",
+        "[[1/2,-3,2],[0,4,1/3],[-1,5,2]]",
+        "[[2,1,0],[1,2,1],[0,1,2]]",
+        "[[1,0,0,0],[0,0,1,0],[0,1,0,0],[0,0,0,1]]",
+        "[[1,2,3,4],[0,1,5,6],[0,0,1,7],[0,0,0,1]]",
+        "[[4,-1,0,2],[1,3,-2,0],[0,1,1,-1],[2,0,1,3]]",
+        "[[-1,1/2,0,3],[2,-3,1,0],[1/3,0,2,-2],[0,4,-1,1]]",
+    ]
+    let sizes = [2u64, 2u64, 2u64, 3u64, 3u64, 3u64, 4u64, 4u64, 4u64, 4u64]
+    assert sources.len() == 10u64
+    for index in 0u64..sources.len() {
+        let a = parse(sources[index])?
+        let inv = quotient_engine.api.matrix_inv(quotient_engine.matrix_algebra.matrix_clone(a))?
+        let identity = quotient_engine.matrix_algebra.matrix_identity(sizes[index])?
+        let right = quotient_engine.api.matrix_mul(quotient_engine.matrix_algebra.matrix_clone(a), quotient_engine.matrix_algebra.matrix_clone(inv.matrix))?
+        let left = quotient_engine.api.matrix_mul(inv.matrix, a)?
+        assert quotient_engine.matrix_algebra.matrix_eq(right, quotient_engine.matrix_algebra.matrix_clone(identity))
+        assert quotient_engine.matrix_algebra.matrix_eq(left, identity)
+    }
+}
+
+test "addition and subtraction work entry by entry with fractions" {
+    let a = parse("[[1,2],[3,4]]")?
+    let b = parse("[[1/2,-1],[0,5/2]]")?
+    let sum = quotient_engine.api.matrix_add(quotient_engine.matrix_algebra.matrix_clone(a), quotient_engine.matrix_algebra.matrix_clone(b))?
+    assert text(sum)? == "[[3/2, 1], [3, 13/2]]"
+    let diff = quotient_engine.api.matrix_sub(a, b)?
+    assert text(diff)? == "[[1/2, 3], [3, 3/2]]"
+}
+
+test "scalar multiplication scales every entry exactly" {
+    let a = parse("[[1,2,3],[-4,1/2,0]]")?
+    let k = quotient_engine.rational.Rational.new(std.bigint.BigInt.from_i64(-3), std.bigint.BigInt.from_i64(2)) ?? quotient_engine.rational.Rational.zero()
+    let scaled = quotient_engine.api.matrix_scale(k, a)?
+    assert text(scaled)? == "[[-3/2, -3, -9/2], [6, -3/4, 0]]"
+}
+
+test "a rectangular 2 by 3 matrix times a 3 by 2 matrix is 2 by 2" {
+    let a = parse("[[1,2,3],[4,5,6]]")?
+    let b = parse("[[7,8],[9,10],[11,12]]")?
+    let p = quotient_engine.api.matrix_mul(a, b)?
+    assert p.rows == 2u64 && p.cols == 2u64
+    assert text(p)? == "[[58, 64], [139, 154]]"
+}
+
+test "matrix multiplication is not commutative and keeps rational products exact" {
+    let a = parse("[[1,2],[3,4]]")?
+    let b = parse("[[0,1],[1,0]]")?
+    assert text(quotient_engine.api.matrix_mul(quotient_engine.matrix_algebra.matrix_clone(a), quotient_engine.matrix_algebra.matrix_clone(b))?)? == "[[2, 1], [4, 3]]"
+    assert text(quotient_engine.api.matrix_mul(b, a)?)? == "[[3, 4], [1, 2]]"
+    let c = parse("[[1/2,1/3],[1/4,1/5]]")?
+    let d = parse("[[2,3],[4,5]]")?
+    assert text(quotient_engine.api.matrix_mul(c, d)?)? == "[[7/3, 19/6], [13/10, 7/4]]"
+}
+
+test "transpose swaps rows and columns of a rectangular matrix" {
+    let a = parse("[[1,2,3],[4,5,6]]")?
+    let t = quotient_engine.api.matrix_transpose(a)?
+    assert t.rows == 3u64 && t.cols == 2u64
+    assert text(t)? == "[[1, 4], [2, 5], [3, 6]]"
+    let back = quotient_engine.api.matrix_transpose(t)?
+    assert text(back)? == "[[1, 2, 3], [4, 5, 6]]"
+}
+
+test "RREF of a full rank square matrix is the identity" {
+    let a = parse("[[1,2],[3,4]]")?
+    let r = quotient_engine.api.matrix_rref(a)?
+    assert r.rank == 2u64
+    assert text(r.matrix)? == "[[1, 0], [0, 1]]"
+    assert has_kind(r.steps, "scale")
+    assert has_kind(r.steps, "eliminate")
+}
+
+test "RREF of a rank deficient matrix leaves a free column" {
+    let a = parse("[[1,2,3],[2,4,6],[1,1,1]]")?
+    let r = quotient_engine.api.matrix_rref(a)?
+    assert r.rank == 2u64
+    assert text(r.matrix)? == "[[1, 0, -1], [0, 1, 2], [0, 0, 0]]"
+    let b = parse("[[0,0,1],[0,0,2]]")?
+    let s = quotient_engine.api.matrix_rref(b)?
+    assert s.rank == 1u64
+    assert text(s.matrix)? == "[[0, 0, 1], [0, 0, 0]]"
+}
+
+test "RREF records swaps when the first pivot is zero" {
+    let a = parse("[[0,1],[1,0]]")?
+    let r = quotient_engine.api.matrix_rref(a)?
+    assert text(r.matrix)? == "[[1, 0], [0, 1]]"
+    assert has_kind(r.steps, "swap")
+}
+
+test "a singular matrix has determinant zero and no inverse" {
+    let a = parse("[[1,2],[2,4]]")?
+    let d = quotient_engine.api.matrix_det(quotient_engine.matrix_algebra.matrix_clone(a))?
+    assert d.value.is_zero()
+    let kind = try {
+        let _ = quotient_engine.api.matrix_inv(a)?
+        "none"
+    } catch { e => error_name(e) }
+    assert kind == "singular"
+    let b = parse("[[1,2,3],[4,5,6],[7,8,9]]")?
+    let big = quotient_engine.api.matrix_det(quotient_engine.matrix_algebra.matrix_clone(b))?
+    assert big.value.is_zero()
+    let kind2 = try {
+        let _ = quotient_engine.api.matrix_inv(b)?
+        "none"
+    } catch { e => error_name(e) }
+    assert kind2 == "singular"
+}
+
+test "adding or multiplying matrices of incompatible sizes is a dimension mismatch" {
+    let a = parse("[[1,2],[3,4]]")?
+    let b = parse("[[1,2,3],[4,5,6]]")?
+    let add_kind = try {
+        let _ = quotient_engine.api.matrix_add(quotient_engine.matrix_algebra.matrix_clone(a), quotient_engine.matrix_algebra.matrix_clone(b))?
+        "none"
+    } catch { e => error_name(e) }
+    assert add_kind == "dimension"
+    let sub_kind = try {
+        let _ = quotient_engine.api.matrix_sub(quotient_engine.matrix_algebra.matrix_clone(a), quotient_engine.matrix_algebra.matrix_clone(b))?
+        "none"
+    } catch { e => error_name(e) }
+    assert sub_kind == "dimension"
+    let mul_kind = try {
+        let _ = quotient_engine.api.matrix_mul(a, parse("[[1,2],[3,4],[5,6]]")?)?
+        "none"
+    } catch { e => error_name(e) }
+    assert mul_kind == "dimension"
+    let ok = quotient_engine.api.matrix_mul(parse("[[1,2,3],[4,5,6]]")?, parse("[[1],[2],[3]]")?)?
+    assert text(ok)? == "[[14], [32]]"
+}
+
+test "the determinant and inverse of a non-square matrix fail with NotSquare" {
+    let a = parse("[[1,2,3],[4,5,6]]")?
+    let det_kind = try {
+        let _ = quotient_engine.api.matrix_det(quotient_engine.matrix_algebra.matrix_clone(a))?
+        "none"
+    } catch { e => error_name(e) }
+    assert det_kind == "not square"
+    let inv_kind = try {
+        let _ = quotient_engine.api.matrix_inv(a)?
+        "none"
+    } catch { e => error_name(e) }
+    assert inv_kind == "not square"
+}
+
+test "empty, ragged, and non-numeric matrix sources return structured errors" {
+    assert parse_error("[]") == "empty"
+    assert parse_error("[[]]") == "empty"
+    assert parse_error("[[1,2],[3]]") == "ragged"
+    assert parse_error("[[x,1],[2,3]]") == "invalid entry"
+    assert parse_error("[[1,1/0],[2,3]]") == "invalid entry"
+    assert parse_error("x + 1") == "not matrix"
+    assert parse_error("[[1,2]") == "parse"
+    let ragged: Vec<Vec<i64>> = [[1, 2], [3]]
+    let kind = try {
+        let _ = quotient_engine.matrix_algebra.matrix_from_ints(ragged)?
+        "none"
+    } catch { e => error_name(e) }
+    assert kind == "ragged"
+    let empty: Vec<Vec<i64>> = []
+    let kind2 = try {
+        let _ = quotient_engine.matrix_algebra.matrix_from_ints(empty)?
+        "none"
+    } catch { e => error_name(e) }
+    assert kind2 == "empty"
+}
+
+test "the parser reads fractions, negatives, decimals, and constant arithmetic" {
+    let a = parse("[[1/2, -3], [0.25, 2/4]]")?
+    assert text(a)? == "[[1/2, -3], [1/4, 1/2]]"
+    let b = parse("[[1+2, 2*3], [-(1/3), 2^3]]")?
+    assert text(b)? == "[[3, 6], [-1/3, 8]]"
+}
+
+test "plain text and LaTeX bmatrix formatting show exact entries" {
+    let a = parse("[[1,2],[3,4]]")?
+    assert quotient_engine.matrix_algebra.matrix_to_text(quotient_engine.matrix_algebra.matrix_clone(a))? == "[1 2]\n[3 4]"
+    assert quotient_engine.matrix_algebra.matrix_to_latex(a)? == "\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}"
+    let b = parse("[[-1/2,3/4]]")?
+    assert quotient_engine.matrix_algebra.matrix_to_latex(b)? == "\\begin{bmatrix} -\\frac{1}{2} & \\frac{3}{4} \\end{bmatrix}"
+}
+
+test "a 3 by 3 determinant uses cofactor expansion along row 1" {
+    let a = parse("[[1,2,3],[0,1,4],[5,6,0]]")?
+    let d = quotient_engine.api.matrix_det(a)?
+    assert d.value.to_str() == "1"
+    assert d.method == "cofactor"
+    assert has_kind(d.steps, "expand")
+    let b = parse("[[6,1,1],[4,-2,5],[2,8,7]]")?
+    assert quotient_engine.api.matrix_det(b)?.value.to_str() == "-306"
+    let c = parse("[[1/2,1],[1,1/3]]")?
+    assert quotient_engine.api.matrix_det(c)?.value.to_str() == "-5/6"
+    let one = parse("[[-7]]")?
+    assert quotient_engine.api.matrix_det(one)?.value.to_str() == "-7"
+}
+
+test "a 4 by 4 determinant uses row reduction and tracks swaps" {
+    let a = parse("[[0,1,0,0],[1,0,0,0],[0,0,2,0],[0,0,0,3]]")?
+    let d = quotient_engine.api.matrix_det(a)?
+    assert d.method == "row reduction"
+    assert has_kind(d.steps, "swap")
+    assert d.value.to_str() == "-6"
+    let b = parse("[[1,2,3,4],[0,1,5,6],[0,0,1,7],[0,0,0,1]]")?
+    let t = quotient_engine.api.matrix_det(b)?
+    assert t.value.to_str() == "1"
+    assert !has_kind(t.steps, "swap")
+    let c = parse("[[4,-1,0,2],[1,3,-2,0],[0,1,1,-1],[2,0,1,3]]")?
+    assert quotient_engine.api.matrix_det(c)?.value.to_str() == "58"
+    let e = parse("[[-1,1/2,0,3],[2,-3,1,0],[1/3,0,2,-2],[0,4,-1,1]]")?
+    assert quotient_engine.api.matrix_det(e)?.value.to_str() == "331/6"
+    let z = parse("[[0,1,2,3],[1,0,1,0],[2,1,0,1],[1,1,1,2]]")?
+    let singular = quotient_engine.api.matrix_det(z)?
+    assert singular.value.is_zero()
+    assert descriptions(singular.steps).contains("the matrix is singular and the determinant is 0")
+}
+
+test "row-operation steps are plain-English sentences without em dashes" {
+    let a = parse("[[0,2,1],[1,1,1],[2,0,3]]")?
+    let r = quotient_engine.api.matrix_rref(quotient_engine.matrix_algebra.matrix_clone(a))?
+    assert plain(r.steps)
+    let words = descriptions(r.steps)
+    assert words.contains("Swap row")
+    assert words.contains("Divide row") || words.contains("Multiply row")
+    assert words.contains("row 1 to row") || words.contains("row 1 from row") || words.contains("times row")
+    let inv = quotient_engine.api.matrix_inv(quotient_engine.matrix_algebra.matrix_clone(a))?
+    assert plain(inv.steps)
+    assert descriptions(inv.steps).contains("Augment the matrix with the identity matrix")
+    assert inv.steps[1u64].before.contains(" | ")
+    let d = quotient_engine.api.matrix_det(a)?
+    assert plain(d.steps)
+    let big = parse("[[0,1,2,3],[1,0,1,0],[2,1,0,1],[1,1,1,2]]")?
+    let bd = quotient_engine.api.matrix_det(big)?
+    assert plain(bd.steps)
+    assert descriptions(bd.steps).contains("row swap")
+}
+
+test "the inverse steps show the augmented matrix and end with the inverse" {
+    let a = parse("[[2,1],[1,1]]")?
+    let inv = quotient_engine.api.matrix_inv(a)?
+    assert text(inv.matrix)? == "[[1, -1], [-1, 2]]"
+    let last = inv.steps[inv.steps.len() - 1u64].description.clone()
+    assert last.contains("the right block is the inverse [[1, -1]; [-1, 2]]")
+    assert inv.steps[0u64].after == "[[2, 1 | 1, 0]; [1, 1 | 0, 1]]"
+}
+
+test "typed API round-trips parse, operate, and format a matrix" {
+    let a = quotient_engine.api.parse_matrix("[[1, 2], [3, 4]]")?
+    let t = quotient_engine.api.matrix_transpose(quotient_engine.matrix_algebra.matrix_clone(a))?
+    let again = parse(text(t)?)?
+    assert quotient_engine.matrix_algebra.matrix_eq(again, t)
+    let sum = quotient_engine.api.matrix_add(quotient_engine.matrix_algebra.matrix_clone(a), quotient_engine.matrix_algebra.matrix_clone(t))?
+    let reparsed = parse(text(sum)?)?
+    assert text(reparsed)? == "[[2, 5], [5, 8]]"
+    let scaled = quotient_engine.api.matrix_scale(quotient_engine.rational.Rational.from_i64(2), quotient_engine.matrix_algebra.matrix_clone(a))?
+    assert text(scaled)? == "[[2, 4], [6, 8]]"
+    let det = quotient_engine.api.matrix_det(quotient_engine.matrix_algebra.matrix_clone(a))?
+    let inv = quotient_engine.api.matrix_inv(a)?
+    let product = try { det.value.mul(quotient_engine.api.matrix_det(inv.matrix)?.value)? } catch { _ => quotient_engine.rational.Rational.zero() }
+    assert product == quotient_engine.rational.Rational.one()
+}
+
+test "the identity matrix multiplies without changing a matrix" {
+    let a = parse("[[1,2,3],[4,5,6]]")?
+    let i2 = quotient_engine.matrix_algebra.matrix_identity(2u64)?
+    let i3 = quotient_engine.matrix_algebra.matrix_identity(3u64)?
+    assert text(quotient_engine.matrix_algebra.matrix_clone(i3))? == "[[1, 0, 0], [0, 1, 0], [0, 0, 1]]"
+    let left = quotient_engine.api.matrix_mul(i2, quotient_engine.matrix_algebra.matrix_clone(a))?
+    let right = quotient_engine.api.matrix_mul(quotient_engine.matrix_algebra.matrix_clone(a), i3)?
+    assert quotient_engine.matrix_algebra.matrix_eq(left, quotient_engine.matrix_algebra.matrix_clone(a))
+    assert quotient_engine.matrix_algebra.matrix_eq(right, a)
+    assert quotient_engine.matrix_algebra.matrix_get(i3, 1u64, 1u64)?.to_str() == "1"
+}
+
+test "integer constructors build the same matrix as the parser" {
+    let rows: Vec<Vec<i64>> = [[1, 2], [3, 4]]
+    let a = quotient_engine.matrix_algebra.matrix_from_ints(rows)?
+    let b = parse("[[1,2],[3,4]]")?
+    assert quotient_engine.matrix_algebra.matrix_eq(a, b)
+    assert a.rows == 2u64 && a.cols == 2u64
+}
+
+test "RREF of a wide matrix and a tall matrix keeps exact fractions" {
+    let a = parse("[[1,2,3,4],[2,4,6,9]]")?
+    let r = quotient_engine.api.matrix_rref(a)?
+    assert r.rank == 2u64
+    assert text(r.matrix)? == "[[1, 2, 3, 0], [0, 0, 0, 1]]"
+    let b = parse("[[1,2],[3,4],[5,6]]")?
+    let s = quotient_engine.api.matrix_rref(b)?
+    assert s.rank == 2u64
+    assert text(s.matrix)? == "[[1, 0], [0, 1], [0, 0]]"
+    let c = parse("[[1/2,1/3],[1/4,1/6]]")?
+    let q = quotient_engine.api.matrix_rref(c)?
+    assert q.rank == 1u64
+    assert text(q.matrix)? == "[[1, 2/3], [0, 0]]"
+}

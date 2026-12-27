@@ -1423,6 +1423,45 @@ unknowns fail with `AmbiguousVariable`. Sides that are not rational, such as
 `sin(x) < 1`, fail with `NotRational`. This is a typed engine API and does
 not add a `quotient_call` operation.
 
+### Matrix algebra (typed engine)
+
+The matrix algebra engine works with exact rational matrices. A
+`quotient_engine.matrix_algebra.Matrix` has `rows`, `cols`, and `entries`,
+a list of rows of `Rational` values.
+`quotient_engine.api.parse_matrix(source)` reads a matrix literal such as
+`[[1, 2], [3/2, -4]]`. Entries may be integers, fractions, decimals, or
+constant arithmetic such as `1+2` or `2^3`.
+
+These entry points are typed and do not add a `quotient_call` operation:
+
+- `quotient_engine.api.matrix_add(a, b)` and `quotient_engine.api.matrix_sub(a, b)` add or subtract two matrices of the same size.
+- `quotient_engine.api.matrix_scale(k, a)` multiplies every entry by the exact scalar `k`.
+- `quotient_engine.api.matrix_mul(a, b)` multiplies an m by n matrix by an n by p matrix.
+- `quotient_engine.api.matrix_transpose(a)` swaps rows and columns.
+- `quotient_engine.api.matrix_det(a)` returns a `DetResult` with the exact `value`, the `method` (`cofactor` or `row reduction`), and `steps`. Matrices up to 3 by 3 use cofactor expansion along row 1. Larger matrices are reduced to upper triangular form, and the steps track row swaps.
+- `quotient_engine.api.matrix_rref(a)` returns an `RrefResult` with the reduced row echelon form in `matrix`, the `rank`, and `steps`.
+- `quotient_engine.api.matrix_inv(a)` returns an `InvResult` with the inverse in `matrix` and the Gauss-Jordan steps on the augmented matrix `[A | I]`.
+
+Each step in `steps` has a `kind` (`start`, `swap`, `scale`, `eliminate`,
+`expand`, `cofactor`, or `result`), a plain-English `description`, and the
+matrix `before` and `after` the step. For example, the determinant of
+`[[1, 2], [3, 4]]` is `-2`, and its inverse is `[[-2, 1], [3/2, -1/2]]`.
+
+`quotient_engine.matrix_algebra.matrix_to_text(m)` formats a matrix with one
+bracketed row per line, `matrix_to_inline(m)` puts it on one line in literal
+form, and `matrix_to_latex(m)` writes a LaTeX `bmatrix` with fractions as
+`\frac`. `matrix_from_rows`, `matrix_from_ints`, `matrix_identity`,
+`matrix_eq`, `matrix_get`, and `matrix_clone` build and compare matrices.
+
+Failures are returned as `MatrixError` values instead of panics.
+`DimensionMismatch` means the sizes do not fit the operation.
+`NotSquare` means a determinant or inverse was asked for a non-square matrix.
+`SingularMatrix` means the matrix has no inverse. `EmptyMatrix` and
+`RaggedRows` mean the input has no entries or rows of different lengths.
+`InvalidEntry` means an entry is not a constant rational value, `NotMatrix`
+means the source is not one matrix literal, `Parse` carries a parser error,
+and `Limit` means an exact value grew past the rational size limit.
+
 ## Statistics and regression (typed engine)
 
 ```blood
