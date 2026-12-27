@@ -257,3 +257,167 @@ pub fn sample_scene(
     }
     move out
 }
+
+/// One point in canvas screen coordinates, in points.
+@derive(Copy, Eq)
+pub struct ScreenPt {
+    pub x: f32
+    pub y: f32
+}
+
+/// A clipped, contiguous screen-space polyline belonging to one curve.
+pub struct ScreenPolyline {
+    pub curve_id: u64
+    pub color: ui.Color
+    pub width: f32
+    pub style: StrokeKind
+    pub points: Vec<ScreenPt>
+}
+
+/// Padding outside the canvas edge so thick round caps clip cleanly at borders.
+priv const CLIP_PAD: f64 = 4.0
+
+/// Liang-Barsky segment clipping against [-pad, w + pad] x [-pad, h + pad].
+pub fn clip_segment(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    w: f64,
+    h: f64,
+) -> (bool, f64, f64, f64, f64) {
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return (false, 0.0, 0.0, 0.0, 0.0)
+    }
+    let xmin = -CLIP_PAD
+    let ymin = -CLIP_PAD
+    let xmax = w + CLIP_PAD
+    let ymax = h + CLIP_PAD
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let t0 = 0.0
+    let t1 = 1.0
+    let ps = [-dx, dx, -dy, dy]
+    let qs = [x0 - xmin, xmax - x0, y0 - ymin, ymax - y0]
+    for i in 0u64..4u64 {
+        let p = ps[i]
+        let q = qs[i]
+        if p == 0.0 {
+            if q < 0.0 { return (false, 0.0, 0.0, 0.0, 0.0) }
+        } else {
+            let r = q / p
+            if p < 0.0 {
+                if r > t1 { return (false, 0.0, 0.0, 0.0, 0.0) }
+                if r > t0 { t0 = r }
+            } else {
+                if r < t0 { return (false, 0.0, 0.0, 0.0, 0.0) }
+                if r < t1 { t1 = r }
+            }
+        }
+    }
+    if t1 < t0 { return (false, 0.0, 0.0, 0.0, 0.0) }
+    (true, x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy)
+}
+
+/// Guards against false vertical asymptote chords when an explicit sample pair
+/// jumps across the viewport vertically over a narrow horizontal step.
+pub fn is_asymptote_jump(
+    kind: CurveKind,
+    p0: quotient_engine.sampler.Point,
+    p1: quotient_engine.sampler.Point,
+    s: quotient_ui.viewport_state.ViewportState,
+) -> bool {
+    if !(kind is CurveKind.Explicit) { return false }
+    let y_span = s.y_max - s.y_min
+    let x_span = s.x_max - s.x_min
+    if !(y_span > 0.0) || !(x_span > 0.0) { return false }
+    let dy = (p1.y - p0.y).abs()
+    if dy > y_span * 1.5 { return true }
+    let dx = (p1.x - p0.x).abs()
+    let opposite_offscreen = (p0.y < s.y_min && p1.y > s.y_max) || (p0.y > s.y_max && p1.y < s.y_min)
+    if opposite_offscreen && dx < x_span * 0.05 { return true }
+    false
+}
+
+priv fn near_pt(a: ScreenPt, b: ScreenPt) -> bool {
+    (a.x - b.x).abs() <= 0.01 && (a.y - b.y).abs() <= 0.01
+}
+
+/// Projects and clips one sampled curve, appending screen-space polylines into out.
+pub fn project_curve_into(curve: SampledCurve, s: quotient_ui.viewport_state.ViewportState, mut out: Vec<ScreenPolyline>) {
+    if !curve.visible || !curve.ok || !(s.width > 0.0) || !(s.height > 0.0) { return }
+    for seg in curve.segments {
+        if seg.len() < 2u64 { continue }
+        let current: Vec<ScreenPt> = []
+        let i = 0u64
+        while i + 1u64 < seg.len() {
+            let w0 = seg[i]
+            let w1 = seg[i + 1u64]
+            if is_asymptote_jump(curve.kind, w0, w1, s) {
+                if current.len() >= 2u64 {
+                    out.push(ScreenPolyline {
+                        curve_id: curve.id, color: curve.color, width: curve.width,
+                        style: curve.style, points: move current
+                    })
+                    current = []
+                } else {
+                    current = []
+                }
+                i += 1u64
+                continue
+            }
+            let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(s, w0.x, w0.y)
+            let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(s, w1.x, w1.y)
+            let (vis, cx0, cy0, cx1, cy1) = clip_segment(sx0, sy0, sx1, sy1, s.width, s.height)
+            if vis {
+                let a = ScreenPt { x: cx0.to_f32(), y: cy0.to_f32() }
+                let b = ScreenPt { x: cx1.to_f32(), y: cy1.to_f32() }
+                if current.is_empty() {
+                    current.push(a)
+                    current.push(b)
+                } else if near_pt(current[current.len() - 1u64], a) {
+                    if !near_pt(a, b) { current.push(b) }
+                } else {
+                    if current.len() >= 2u64 {
+                        out.push(ScreenPolyline {
+                            curve_id: curve.id, color: curve.color, width: curve.width,
+                            style: curve.style, points: move current
+                        })
+                    }
+                    current = [a, b]
+                }
+            } else if current.len() >= 2u64 {
+                out.push(ScreenPolyline {
+                    curve_id: curve.id, color: curve.color, width: curve.width,
+                    style: curve.style, points: move current
+                })
+                current = []
+            } else {
+                current = []
+            }
+            i += 1u64
+        }
+        if current.len() >= 2u64 {
+            out.push(ScreenPolyline {
+                curve_id: curve.id, color: curve.color, width: curve.width,
+                style: curve.style, points: move current
+            })
+        }
+    }
+}
+
+/// Projects and clips one sampled curve into contiguous screen-space polylines.
+pub fn project_curve(curve: SampledCurve, s: quotient_ui.viewport_state.ViewportState) -> Vec<ScreenPolyline> {
+    let out: Vec<ScreenPolyline> = []
+    project_curve_into(curve, s, mut out)
+    move out
+}
+
+/// Projects and clips every curve in a sampled scene into screen-space polylines.
+pub fn project_scene(curves: Vec<SampledCurve>, s: quotient_ui.viewport_state.ViewportState) -> Vec<ScreenPolyline> {
+    let out: Vec<ScreenPolyline> = []
+    for c in curves {
+        project_curve_into(c, s, mut out)
+    }
+    move out
+}
