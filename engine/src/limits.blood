@@ -204,3 +204,80 @@ priv fn exact(expr: quotient_engine.ast.Expr) -> Exact fails { LimitError } {
         _ => .NonRational,
     }
 }
+
+priv fn poly_of(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.polynomial.Poly> {
+    try { .Some(quotient_engine.polynomial.poly_from_ast(expr, variable)?) } catch { _ => .None }
+}
+
+priv fn poly_eval(p: quotient_engine.polynomial.Poly, at: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { LimitError } {
+    let total = quotient_engine.rational.Rational.zero()
+    let degree = p.degree() ?? return total
+    let power = quotient_engine.rational.Rational.one()
+    for i in 0u64..(degree + 1u64) {
+        let term = try { p.coefficient(i).mul(power)? } catch { e => fail .Arithmetic(e) }
+        total = try { total.add(term)? } catch { e => fail .Arithmetic(e) }
+        power = try { power.mul(at)? } catch { e => fail .Arithmetic(e) }
+    }
+    total
+}
+
+priv fn sign_of(v: quotient_engine.rational.Rational) -> i64 {
+    if v.is_zero() { 0 } else if v.is_negative() { -1 } else { 1 }
+}
+
+/// Sign of a polynomial just to the left (side -1) or right (side +1) of `at`.
+/// Returns 0 only when the polynomial is identically zero.
+priv fn side_sign(p: quotient_engine.polynomial.Poly, at: quotient_engine.rational.Rational, side: i64) -> i64 fails { LimitError } {
+    if p.is_zero() { return 0 }
+    let here = sign_of(poly_eval(p, at)?)
+    if here != 0 { return here }
+    let root = try { quotient_engine.polynomial.Poly.new([at.neg(), quotient_engine.rational.Rational.one()])? } catch { e => fail .Unsupported }
+    let rest = p.clone()
+    let multiplicity = 0u64
+    while true {
+        let (q, r) = try { quotient_engine.polynomial.poly_div_rem(rest, root)? } catch { e => fail .Unsupported }
+        if !r.is_zero() { break }
+        rest = move q
+        multiplicity += 1u64
+        if rest.is_zero() { return 0 }
+    }
+    let base = sign_of(poly_eval(rest, at)?)
+    if side < 0 && multiplicity % 2u64 == 1u64 { -base } else { base }
+}
+
+/// Sign of an expression just to one side of the approach point, when known.
+priv fn expr_side_sign(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: i64) -> i64 fails { LimitError } {
+    if expr is .Neg(a) { return -expr_side_sign(child(a)?, variable, at, side)? }
+    if expr is .Mul(factors) {
+        let total = 1
+        for factor in factors {
+            let s = expr_side_sign(factor, variable, at, side)?
+            if s == 0 { return 0 }
+            total = total * s
+        }
+        return total
+    }
+    if expr is .Div(a, b) {
+        let top = expr_side_sign(child(a)?, variable, at, side)?
+        let bottom = expr_side_sign(child(b)?, variable, at, side)?
+        if top == 0 || bottom == 0 { return 0 }
+        return top * bottom
+    }
+    if expr is .Call(name, args) {
+        if name == "abs" { return 1 }
+        if name == "sqrt" { return 1 }
+    }
+    if expr is .Pow(a, b) {
+        let exponent = child(b)?
+        let .Some(k) = as_integer(exponent) else { return 0 }
+        let base = expr_side_sign(child(a)?, variable, at, side)?
+        if base == 0 { return 0 }
+        if base > 0 || k % 2 == 0 { return 1 }
+        return -1
+    }
+    if poly_of(expr, variable) is .Some(p) { return side_sign(p, at, side)? }
+    let placed = substitute(expr, variable, .Num(at.clone()))?
+    let value = exact(placed)?
+    if value is .Value(v) { return sign_of(v) }
+    0
+}
