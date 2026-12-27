@@ -456,3 +456,119 @@ pub fn map_x(range: AxisRange, value: f64) -> f32 {
     let tc = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
     range.map_left + tc.to_f32() * (range.map_right - range.map_left)
 }
+
+/// Marker radius in points.
+pub const MARK_R: f32 = 6.0
+/// Ring thickness of hollow open-bound markers.
+pub const MARK_RING_W: f32 = 2.0
+
+/// A labeled position on the axis.
+pub struct Tick {
+    pub x: f32
+    pub value: f64
+    pub label: str
+    /// True when the position is an interval bound.
+    pub bound: bool
+    /// True for closed bounds, drawn as a filled circle.
+    pub closed: bool
+    /// True when the position is a critical point of the inequality.
+    pub critical: bool
+    pub pole: bool
+}
+
+/// A highlighted solution piece on the axis.
+pub struct Segment {
+    pub x0: f32
+    pub x1: f32
+    pub to_neg_inf: bool
+    pub to_pos_inf: bool
+    /// True for a single-point interval, drawn as one filled circle.
+    pub point: bool
+}
+
+/// Everything needed to draw one number line.
+pub struct LineLayout {
+    pub width: f32
+    pub height: f32
+    pub range: AxisRange
+    pub ticks: Vec<Tick>
+    pub segments: Vec<Segment>
+    pub kind: SetKind
+    pub notation: str
+}
+
+fn same_value(a: f64, b: f64) -> bool {
+    let d = a - b
+    (if d < 0.0 { -d } else { d }) < 1.0e-9
+}
+
+fn add_tick(mut ticks: Vec<Tick>, range: AxisRange, value: f64, label: str, bound: bool, closed: bool, critical: bool, pole: bool) {
+    for i in 0u64..ticks.len() {
+        if same_value(ticks[i].value, value) {
+            if bound {
+                ticks[i].bound = true
+                ticks[i].closed = closed
+                ticks[i].label = label.clone()
+            }
+            if critical { ticks[i].critical = true }
+            if pole { ticks[i].pole = true }
+            return
+        }
+    }
+    ticks.push(Tick { x: map_x(range, value), value: value, label: label.clone(), bound: bound, closed: closed, critical: critical, pole: pole })
+}
+
+fn sort_ticks(mut ticks: Vec<Tick>) {
+    let i = 1u64
+    while i < ticks.len() {
+        let j = i
+        while j > 0u64 && ticks[j].value < ticks[j - 1u64].value {
+            let tmp = ticks[j].clone()
+            ticks[j] = ticks[j - 1u64].clone()
+            ticks[j - 1u64] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Plain labels for sets with no finite bound or critical point.
+fn fallback_ticks(mut ticks: Vec<Tick>, range: AxisRange) {
+    if !ticks.is_empty() { return }
+    for v in [-2.0f64, 0.0, 2.0] {
+        let label = if v < 0.0 { "-2" } else if v == 0.0 { "0" } else { "2" }
+        ticks.push(Tick { x: map_x(range, v), value: v, label: label, bound: false, closed: false, critical: false, pole: false })
+    }
+}
+
+/// Lays out the axis ticks, bound markers, and solution segments for a
+/// set at the given size.
+pub fn layout(set: IntervalSet, width: f32, height: f32) -> LineLayout {
+    let range = axis_range(set, width, height)
+    let ticks: Vec<Tick> = []
+    for c in set.criticals {
+        add_tick(mut ticks, range, c.value, c.label, false, false, true, c.pole)
+    }
+    let segments: Vec<Segment> = []
+    for s in set.spans {
+        let point = s.lower.kind is .Finite && s.upper.kind is .Finite && same_value(s.lower.value, s.upper.value)
+        if s.lower.kind is .Finite {
+            add_tick(mut ticks, range, s.lower.value, s.lower.label, true, s.lower.closed || point, false, false)
+        }
+        if s.upper.kind is .Finite && !point {
+            add_tick(mut ticks, range, s.upper.value, s.upper.label, true, s.upper.closed, false, false)
+        }
+        let x0 = if s.lower.kind is .NegativeInfinity { range.left } else { map_x(range, s.lower.value) }
+        let x1 = if s.upper.kind is .PositiveInfinity { range.right } else { map_x(range, s.upper.value) }
+        segments.push(Segment {
+            x0: x0
+            x1: x1
+            to_neg_inf: s.lower.kind is .NegativeInfinity
+            to_pos_inf: s.upper.kind is .PositiveInfinity
+            point: point
+        })
+    }
+    fallback_ticks(mut ticks, range)
+    sort_ticks(mut ticks)
+    LineLayout { width: width, height: height, range: range, ticks: ticks, segments: segments, kind: set.kind, notation: set.notation.clone() }
+}
