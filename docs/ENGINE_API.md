@@ -7,8 +7,8 @@ Quotient exposes the math engine at two levels:
 2. A versioned JSON contract over a small WASM (and native cdylib) ABI for
    tests, a future CLI, and the Flutter fallback if the UI spike is a no-go.
 
-The wire operations here do not evaluate, solve, or sample expressions. Call names in parsed
-input are kept as data, never executed.
+The wire operations here parse, format, classify, and sample parametric curves.
+Call names in parsed input are kept as data, never executed.
 
 ## Typed Blood API
 
@@ -21,6 +21,8 @@ quotient_engine.api.format(expr: quotient_engine.ast.Expr, style: FormatStyle)
     -> Result<str, quotient_engine.ast.ExprError>
 quotient_engine.api.classify(source: str)
     -> Result<quotient_engine.classifier.Classification, quotient_engine.classifier.ClassifyError>
+quotient_engine.api.plot_parametric(source: str, bindings: Map<str, f64>, options: parametric.Options)
+    -> ParametricPlot fails { ParametricError }
 quotient_engine.api.simplify_source(source: str)
     -> SimplifiedInput fails { SimplifyInputError }
 quotient_engine.simplifier.simplify(tree: quotient_engine.ast.Expr)
@@ -59,6 +61,25 @@ This is a typed engine API, not a new `quotient_call` operation. The temporary
 compiled WASM fixture exercises the same implementation on that target without
 changing the production export or request envelope.
 
+### Parametric curves
+
+`plot_parametric(source, bindings, options)` parses one ordered pair
+`(x(t), y(t))` and samples it over the parameter range in `options`.
+`parametric.Options.default()` covers `[0, 2*pi]`. Slider bindings supply
+values for names other than the parameter `t`; `t`, `pi`, `e` and `tau`
+cannot be slider names. The result holds `segments` of `(x, y)` points,
+`point_count`, and the range that was sampled. A pair with domain clauses,
+a single expression, or a system is a shape error.
+
+The sampler starts from an even parameter grid and splits an interval when
+the chords on either side of its midpoint turn by more than
+`angle_tolerance` radians or the midpoint strays from its chord by more
+than `deviation_tolerance` of the chord length. Samples with a NaN or
+infinite coordinate end the current segment. A finite sample that stands
+in for infinity, such as `tan(pi/2)`, is dropped and splits the segment
+when it lies more than 1e9 typical radii from the curve's median center.
+Point, evaluation and depth limits bound the work.
+
 ## JSON contract, version 1
 
 A request is one JSON object with exactly three keys, each appearing once:
@@ -69,7 +90,7 @@ A request is one JSON object with exactly three keys, each appearing once:
 
 - `v` is the integer protocol version. Only `1` is supported.
 - `op` is one of `version`, `parse`, `format`, `classify`, `record_steps`, or
-  `plot_inequality`, or
+  `plot_inequality`, `plot_parametric`, or
   `find_extrema`.
 - `input` is a string. It must be empty for `version`. For `parse`,
   `format`, and `classify` it is math source text, subject to the parser limits
@@ -175,6 +196,40 @@ Names are unique and ordered by first appearance: the body first, then any
 trailing domain restrictions. Role-specific coordinates, built-in constants,
 and function names are excluded. Unknown call names are never evaluated.
 Matrices and nested relations are not graphable scalar values.
+
+### `plot_parametric`
+
+`input` is either the pair source as a string, sampled over the default
+`[0, 2*pi]`, or an object. The object requires `expression`. Optional
+`bindings` is an object of at most 64 slider names and finite values.
+Optional `tMin` and `tMax` default to `0` and `2*pi` and must be finite
+with `tMin < tMax`. Optional `angleMode` is `rad` or `deg`. An object
+`input` on any operation other than `plot_parametric` or
+`plot_implicit` is rejected as `INVALID_REQUEST`.
+
+```json
+{
+  "v": 1,
+  "op": "plot_parametric",
+  "input": {
+    "expression": "(a*cos(t), sin(t))",
+    "bindings": { "a": 2 },
+    "tMin": 0,
+    "tMax": 6.283185307179586
+  }
+}
+```
+
+The result is `{ "segments": [ [[x, y], ...], ... ], "pointCount": n,
+"tMin": lo, "tMax": hi }`. Segments stay separate at undefined gaps and
+asymptotes.
+
+| Code | Meaning |
+| --- | --- |
+| `PLOT_EXPRESSION_SHAPE` | The source is not one ordered pair, or it has domain clauses. |
+| `PLOT_BINDING_ERROR` | A slider name or value is invalid. |
+| `PLOT_RANGE_ERROR` | The parameter range is not finite and strictly increasing. |
+| `PLOT_EVALUATION_ERROR` | A coordinate cannot be evaluated, for example an unbound slider. |
 
 ## WASM ABI
 

@@ -64,6 +64,8 @@ pub fn handle_request(request: [u8]) -> str {
         format_operation(envelope.input)
     } else if envelope.op == "classify" {
         classify_operation(envelope.input)
+    } else if envelope.op == "plot_parametric" {
+        parametric_operation(envelope.input, envelope.object_input)
     } else if envelope.op == "plot_inequality" {
         plot_inequality_operation(envelope.input)
     } else if envelope.op == "plot_implicit" {
@@ -362,4 +364,69 @@ priv fn find_extrema_operation(input: str) -> str {
         quotient_engine.extrema.RequestError.InvalidRequest(message) => failure(quotient_engine.json.request_error("INVALID_REQUEST", message)),
         error => extrema_failure(error),
     }
+}
+
+priv fn write_plot_number(mut out: str, value: f64) {
+    std.text.push_f64_shortest_compact(mut out, value)
+}
+
+priv fn parametric_operation(input: str, object_input: Option<str>) -> str {
+    let expression = input.clone()
+    let bindings = Map.new<str, f64>()
+    let options = quotient_engine.parametric.Options.default()
+    if object_input is .Some(text) {
+        let input = match quotient_engine.json.parse_parametric_input(text) {
+            .Ok(value) => value,
+            .Err(error) => return failure(error),
+        }
+        expression = input.expression.clone()
+        bindings = input.bindings.clone()
+        options = input.options
+    }
+    let plot = match (try quotient_engine.api.plot_parametric(expression, bindings, options)) {
+        .Ok(plot) => plot,
+        .Err(.Parse(error)) => return failure(parse_failure(error)),
+        .Err(.Shape) => return failure(quotient_engine.json.request_error(
+            "PLOT_EXPRESSION_SHAPE", "Plot one parametric curve as an ordered pair (x(t), y(t))")),
+        .Err(.InvalidBinding) => return failure(quotient_engine.json.request_error(
+            "PLOT_BINDING_ERROR", "Plot slider name or value is invalid")),
+        .Err(.Sample(.InvalidRange)) => return failure(quotient_engine.json.request_error(
+            "PLOT_RANGE_ERROR", "Parameter range must have finite, strictly increasing bounds")),
+        .Err(.Sample(.InvalidOptions)) => return failure(quotient_engine.json.request_error(
+            "PLOT_RANGE_ERROR", "Parametric sampling options are invalid")),
+        .Err(.Sample(.InvalidBinding)) => return failure(quotient_engine.json.request_error(
+            "PLOT_BINDING_ERROR", "Plot slider name or value is invalid")),
+        .Err(.Sample(.Evaluation(_))) => return failure(quotient_engine.json.request_error(
+            "PLOT_EVALUATION_ERROR", "Parametric curve cannot be evaluated")),
+    }
+    let out = ""
+    std.text.push(mut out, "{\"segments\":[")
+    let segment_index = 0u64
+    for line in plot.segments {
+        if segment_index > 0u64 { std.text.push_byte(mut out, 44) }
+        segment_index += 1u64
+        std.text.push_byte(mut out, 91)
+        let point_index = 0u64
+        for p in line {
+            if point_index > 0u64 { std.text.push_byte(mut out, 44) }
+            point_index += 1u64
+            std.text.push_byte(mut out, 91)
+            write_plot_number(mut out, p.x)
+            std.text.push_byte(mut out, 44)
+            write_plot_number(mut out, p.y)
+            std.text.push_byte(mut out, 93)
+            if out.len() > quotient_engine.api.MAX_RESPONSE_BYTES - 128u64 {
+                return failure(quotient_engine.json.request_error("OUTPUT_LIMIT", "Plot exceeds the response byte limit"))
+            }
+        }
+        std.text.push_byte(mut out, 93)
+    }
+    std.text.push(mut out, "],\"pointCount\":")
+    std.text.push_u64(mut out, plot.point_count)
+    std.text.push(mut out, ",\"tMin\":")
+    write_plot_number(mut out, plot.t_min)
+    std.text.push(mut out, ",\"tMax\":")
+    write_plot_number(mut out, plot.t_max)
+    std.text.push_byte(mut out, 125)
+    success(out)
 }
