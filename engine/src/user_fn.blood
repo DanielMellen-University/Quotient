@@ -1,0 +1,129 @@
+namespace quotient_engine.user_fn
+
+/// Structured failures from user-defined functions.
+pub enum UserFnError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    InvalidDefinition,
+    InvalidName,
+    BuiltinCollision,
+    DuplicateParameter,
+    ArityMismatch,
+    UnknownFunction,
+    RecursiveDefinition,
+    ExpansionDepth,
+    InvalidExpression(quotient_engine.ast.ExprError),
+    Eval(quotient_engine.numeric.EvalError),
+    Simplify(quotient_engine.simplifier.SimplifyError),
+    Expand(quotient_engine.expansion.ExpandError),
+    Diff(quotient_engine.diff.DiffError),
+}
+
+/// Stable public spellings for callers and error envelopes.
+pub fn error_code(error: UserFnError) -> str {
+    match error {
+        .Parse(_) => "PARSE_ERROR",
+        .Statement => "STATEMENT",
+        .InvalidDefinition => "INVALID_DEFINITION",
+        .InvalidName => "INVALID_NAME",
+        .BuiltinCollision => "BUILTIN_COLLISION",
+        .DuplicateParameter => "DUPLICATE_PARAMETER",
+        .ArityMismatch => "ARITY_MISMATCH",
+        .UnknownFunction => "UNKNOWN_FUNCTION",
+        .RecursiveDefinition => "RECURSIVE_DEFINITION",
+        .ExpansionDepth => "EXPANSION_DEPTH",
+        .InvalidExpression(_) => "INVALID_EXPRESSION",
+        .Eval(_) => "EVAL_ERROR",
+        .Simplify(_) => "SIMPLIFY_ERROR",
+        .Expand(_) => "EXPAND_ERROR",
+        .Diff(_) => "DIFF_ERROR",
+    }
+}
+
+/// One named function: its parameter names and its unevaluated body.
+pub struct UserFunction {
+    pub name: str,
+    pub params: Vec<str>,
+    pub body: quotient_engine.ast.Expr,
+}
+
+/// Workspace scope holding user-defined functions in definition order.
+pub struct FunctionScope {
+    pub functions: Vec<UserFunction>,
+}
+
+/// Deepest chain of user function expansions allowed before giving up.
+pub const MAX_EXPANSION_DEPTH: u64 = 32u64
+/// Most user functions one scope may hold.
+pub const MAX_FUNCTIONS: u64 = 256u64
+/// Most parameters one user function may declare.
+pub const MAX_PARAMETERS: u64 = 16u64
+
+pub fn new_scope() -> FunctionScope {
+    FunctionScope { functions: [] }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { UserFnError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { error => fail .InvalidExpression(error) }
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { UserFnError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { error => fail .InvalidExpression(error) }
+}
+
+priv fn boxed(move value: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move value)
+}
+
+priv fn letter(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn identifier(name: str) -> bool {
+    if name.is_empty() || name.len() > 64u64 { return false }
+    if !letter(name.byte(0u64)) { return false }
+    for i in 1u64..name.len() {
+        let b = name.byte(i)
+        if !letter(b) && !(b >= 48 && b <= 57) { return false }
+    }
+    true
+}
+
+/// Names the engine already gives a meaning, which a user function may not take.
+pub fn reserved_name(name: str) -> bool {
+    if quotient_engine.numeric.is_function_name(name) { return true }
+    name == "pi" || name == "e" || name == "i" || name == "inf" || name == "tau" ||
+        name == "factorial" || name == "log" || name == "log2" || name == "nthroot" ||
+        name == "diff" || name == "integral"
+}
+
+priv fn check_name(name: str) fails { UserFnError } {
+    if !identifier(name) { fail .InvalidName }
+    if reserved_name(name) { fail .BuiltinCollision }
+}
+
+priv fn find(scope: FunctionScope, name: str) -> Option<u64> {
+    for i in 0u64..scope.functions.len() {
+        if scope.functions[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// True when the scope defines a function with this name.
+pub fn contains(scope: FunctionScope, name: str) -> bool {
+    find(scope, name) is .Some(_)
+}
+
+/// Names of all defined functions, in definition order.
+pub fn names(scope: FunctionScope) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in scope.functions { out.push(f.name.clone()) }
+    out
+}
+
+/// Look up one definition by name.
+pub fn lookup(scope: FunctionScope, name: str) -> Option<UserFunction> {
+    let .Some(i) = find(scope, name) else { return .None }
+    let f = scope.functions[i]
+    .Some(UserFunction { name: f.name.clone(), params: f.params.clone(), body: f.body.clone() })
+}
