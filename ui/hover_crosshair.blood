@@ -71,3 +71,66 @@ pub fn closest_on_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) 
         screen_y: qy
     }
 }
+
+/// Finds the closest point on any visible curve to the pointer (px, py).
+/// Uses the same in-process engine sampling, projection, canvas clipping,
+/// and asymptote-jump rejection as the curve renderer, so the hit lies on
+/// the drawn stroke. World coordinates are interpolated along the segment.
+/// Ties prefer the earlier curve in spec order.
+pub fn nearest_curve_point(
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    px: f32,
+    py: f32,
+) -> CurveHit {
+    let best = CurveHit {}
+    if !px.is_finite() || !py.is_finite() { return best }
+    if !(view.width > 0.0) || !(view.height > 0.0) { return best }
+    let sampled = quotient_ui.curve_renderer.sample_scene(specs, view, bindings, mode)
+    for curve in sampled {
+        if !curve.visible || !curve.ok { continue }
+        for seg in curve.segments {
+            if seg.len() < 2u64 { continue }
+            let i = 0u64
+            while i + 1u64 < seg.len() {
+                let w0 = seg[i]
+                let w1 = seg[i + 1u64]
+                i += 1u64
+                if !w0.x.is_finite() || !w0.y.is_finite() || !w1.x.is_finite() || !w1.y.is_finite() { continue }
+                if quotient_ui.curve_renderer.is_asymptote_jump(curve.kind, w0, w1, view) { continue }
+                let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(view, w0.x, w0.y)
+                let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(view, w1.x, w1.y)
+                let (vis, cx0, cy0, cx1, cy1) = quotient_ui.curve_renderer.clip_segment(sx0, sy0, sx1, sy1, view.width, view.height)
+                if !vis { continue }
+                let hit = closest_on_segment(px, py, cx0.to_f32(), cy0.to_f32(), cx1.to_f32(), cy1.to_f32())
+                if best.found && hit.dist >= best.dist { continue }
+                // Recover the parameter along the unclipped segment so the
+                // world point interpolates between the original samples.
+                let ddx = sx1 - sx0
+                let ddy = sy1 - sy0
+                let len2 = ddx * ddx + ddy * ddy
+                let u = 0.0
+                if len2 > 1.0e-18 {
+                    u = ((hit.screen_x.to_f64() - sx0) * ddx + (hit.screen_y.to_f64() - sy0) * ddy) / len2
+                    if u < 0.0 { u = 0.0 }
+                    if u > 1.0 { u = 1.0 }
+                }
+                best.found = true
+                best.curve_id = curve.id
+                best.dist = hit.dist
+                best.screen_x = hit.screen_x
+                best.screen_y = hit.screen_y
+                best.x = w0.x + (w1.x - w0.x) * u
+                best.y = w0.y + (w1.y - w0.y) * u
+            }
+        }
+    }
+    move best
+}
+
+/// True when the pointer is within HOVER_RADIUS_PX of a visible curve.
+pub fn within_hover_radius(hit: CurveHit) -> bool {
+    hit.found && hit.dist <= HOVER_RADIUS_PX
+}
