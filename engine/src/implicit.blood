@@ -566,3 +566,134 @@ priv fn saddle_center(field: Field, bindings: Map<str, f64>, cell: Cell, options
     field_value(field, variables, options.mode)?
 }
 
+priv fn center_crossing(cell: Cell, options: Options) -> Crossing {
+    Crossing {
+        point: Point {
+            x: (grid_x(options, cell.i) + grid_x(options, cell.i + 1u64)) * 0.5,
+            y: (grid_y(options, cell.j) + grid_y(options, cell.j + 1u64)) * 0.5,
+        },
+        node: center_node(cell.i, cell.j, options),
+    }
+}
+
+priv fn push_to_center(mut out: Vec<Segment>, from: Crossing, cell: Cell, options: Options) {
+    let center = center_crossing(cell, options)
+    if from.node == center.node { return }
+    out.push(Segment { a: from, b: center })
+}
+
+/// All four corners are on the curve and so is the center: four spokes.
+priv fn corner_fan(cell: Cell, mut out: Vec<Segment>, options: Options) {
+    let i = cell.i
+    let j = cell.j
+    push_to_center(mut out, Crossing { point: Point { x: grid_x(options, i), y: grid_y(options, j) }, node: corner_node(i, j, options) }, cell, options)
+    push_to_center(mut out, Crossing { point: Point { x: grid_x(options, i + 1u64), y: grid_y(options, j) }, node: corner_node(i + 1u64, j, options) }, cell, options)
+    push_to_center(mut out, Crossing { point: Point { x: grid_x(options, i + 1u64), y: grid_y(options, j + 1u64) }, node: corner_node(i + 1u64, j + 1u64, options) }, cell, options)
+    push_to_center(mut out, Crossing { point: Point { x: grid_x(options, i), y: grid_y(options, j + 1u64) }, node: corner_node(i, j + 1u64, options) }, cell, options)
+}
+
+/// A saddle whose center is exactly zero is a crossing of two branches.
+/// Join every edge crossing to the center instead of pairing them.
+priv fn crossing_fan(cell: Cell, mut out: Vec<Segment>, options: Options) {
+    let edge = 0u32
+    while edge < 4u32 {
+        push_to_center(mut out, cell_crossing(cell, edge, options), cell, options)
+        edge += 1u32
+    }
+}
+
+priv struct Filtered {
+    segments: Vec<Segment>,
+    evaluations: u64,
+}
+
+priv fn corner_index(node: u64, options: Options) -> Option<(u64, u64)> {
+    if node >= corner_count(options) { return .None }
+    let stride = options.columns + 1u64
+    .Some((node % stride, node / stride))
+}
+
+/// Two neighbouring grid corners that both lie on the curve get joined along
+/// their edge by the cells beside it. That edge is only part of the curve
+/// when its midpoint is also zero; otherwise the join is dropped so the
+/// corners connect through the crossing instead.
+priv fn drop_flat_edges(field: Field, bindings: Map<str, f64>, segments: Vec<Segment>, grid: Grid, options: Options) -> Filtered fails { ImplicitError } {
+    let kept: Vec<Segment> = []
+    let evaluations = 0u64
+    for segment in segments {
+        let .Some(a) = corner_index(segment.a.node, options) else { kept.push(segment); continue }
+        let .Some(b) = corner_index(segment.b.node, options) else { kept.push(segment); continue }
+        let (ai, aj) = a
+        let (bi, bj) = b
+        let horizontal = aj == bj && (ai + 1u64 == bi || bi + 1u64 == ai)
+        let vertical = ai == bi && (aj + 1u64 == bj || bj + 1u64 == aj)
+        if !horizontal && !vertical { kept.push(segment); continue }
+        let variables = Map.new<str, f64>()
+        for (name, value) in bindings.entries() { variables.insert(name.clone(), value) }
+        variables.insert("x", (segment.a.point.x + segment.b.point.x) * 0.5)
+        variables.insert("y", (segment.a.point.y + segment.b.point.y) * 0.5)
+        let mid = snap_one(field_value(field, variables, options.mode)?, grid.scale)
+        evaluations += 1u64
+        if mid == 0.0 { kept.push(segment) }
+    }
+    Filtered { segments: move kept, evaluations: evaluations }
+}
+
+priv struct Traced {
+    segments: Vec<Segment>,
+    skipped: u64,
+    evaluations: u64,
+}
+
+priv fn trace_cells(field: Field, bindings: Map<str, f64>, grid: Grid, options: Options) -> Traced fails { ImplicitError } {
+    let segments: Vec<Segment> = []
+    let skipped = 0u64
+    let evaluations = grid.evaluations
+    let j = 0u64
+    while j < options.rows {
+        let i = 0u64
+        while i < options.columns {
+            let cell = Cell {
+                i: i, j: j,
+                bl: grid.at(i, j), br: grid.at(i + 1u64, j),
+                tr: grid.at(i + 1u64, j + 1u64), tl: grid.at(i, j + 1u64),
+            }
+            if !cell.bl.is_finite() || !cell.br.is_finite() || !cell.tr.is_finite() || !cell.tl.is_finite() {
+                skipped += 1u64
+            } else {
+                let index = case_index(cell.bl, cell.br, cell.tr, cell.tl)
+                let on_curve = (if cell.bl == 0.0 { 1u32 } else { 0u32 }) + (if cell.br == 0.0 { 1u32 } else { 0u32 }) +
+                    (if cell.tr == 0.0 { 1u32 } else { 0u32 }) + (if cell.tl == 0.0 { 1u32 } else { 0u32 })
+                if on_curve == 4u32 {
+                    // Every corner lies on the curve. If the center does too,
+                    // as where two branches cross, join each corner to it.
+                    let center = snap_one(saddle_center(field, bindings, cell, options)?, grid.scale)
+                    evaluations += 1u64
+                    if !center.is_finite() {
+                        skipped += 1u64
+                    } else if center == 0.0 {
+                        corner_fan(cell, mut segments, options)
+                    }
+                } else if index == 5u32 || index == 10u32 {
+                    let center = snap_one(saddle_center(field, bindings, cell, options)?, grid.scale)
+                    evaluations += 1u64
+                    if !center.is_finite() {
+                        skipped += 1u64
+                    } else if center == 0.0 {
+                        crossing_fan(cell, mut segments, options)
+                    } else {
+                        cell_segments(cell, index, center, mut segments, options)
+                    }
+                } else {
+                    cell_segments(cell, index, 0.0, mut segments, options)
+                }
+            }
+            i += 1u64
+        }
+        j += 1u64
+    }
+    let kept = drop_flat_edges(field, bindings, segments, grid, options)?
+    evaluations += kept.evaluations
+    Traced { segments: move kept.segments, skipped: skipped, evaluations: evaluations }
+}
+
