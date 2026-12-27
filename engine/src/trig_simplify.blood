@@ -649,3 +649,57 @@ priv fn double_angle(name: str, arg: quotient_engine.ast.Expr) -> Option<Change>
     let explanation = "The double-angle formula says tan(2 * ${shown}) = 2 * tan(${shown}) / (1 - tan(${shown})^2)."
     .Some(change(move next, "double_angle", "Expand the tangent of a double angle", explanation))
 }
+
+/// Split a sum argument into a left part, a right part, and whether the right part is subtracted.
+priv fn split_sum(arg: quotient_engine.ast.Expr) -> Option<(quotient_engine.ast.Expr, quotient_engine.ast.Expr, bool)> fails { TrigError } {
+    if !(arg is .Add(_)) { return .None }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    flatten_add(arg, mut terms)?
+    if terms.len() < 2u64 { return .None }
+    let left_terms: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..terms.len() - 1u64 { left_terms.push(terms[i].clone()) }
+    let left = sum(move left_terms)
+    let last = terms[terms.len() - 1u64].clone()
+    if last is .Neg(inner) { return .Some((left, child(inner)?, true)) }
+    if as_rational(last.clone())? is .Some(value) {
+        if value.is_negative() { return .Some((left, .Num(value.abs()), true)) }
+    }
+    .Some((left, last, false))
+}
+
+priv fn sum_difference(name: str, arg: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    if name != "sin" && name != "cos" && name != "tan" { return .None }
+    let .Some(parts) = split_sum(arg)? else { return .None }
+    let a = parts.0.clone()
+    let b = parts.1.clone()
+    let minus = parts.2
+    let sa = text(a)?
+    let sb = text(b)?
+    let op = if minus { "-" } else { "+" }
+    if name == "sin" {
+        let first = product([call("sin", a.clone()), call("cos", b.clone())])
+        let second = product([call("cos", a), call("sin", b)])
+        let next: quotient_engine.ast.Expr = if minus { .Add([first, .Neg(boxed(second))]) } else { .Add([first, second]) }
+        let sign = if minus { "-" } else { "+" }
+        let explanation = "The sum and difference formula says sin(${sa} ${op} ${sb}) = sin(${sa}) * cos(${sb}) ${sign} cos(${sa}) * sin(${sb})."
+        return .Some(change(move next, "sum_difference", "Expand the sine of a sum or difference", explanation))
+    }
+    if name == "cos" {
+        let first = product([call("cos", a.clone()), call("cos", b.clone())])
+        let second = product([call("sin", a), call("sin", b)])
+        let next: quotient_engine.ast.Expr = if minus { .Add([first, second]) } else { .Add([first, .Neg(boxed(second))]) }
+        let sign = if minus { "+" } else { "-" }
+        let explanation = "The sum and difference formula says cos(${sa} ${op} ${sb}) = cos(${sa}) * cos(${sb}) ${sign} sin(${sa}) * sin(${sb})."
+        return .Some(change(move next, "sum_difference", "Expand the cosine of a sum or difference", explanation))
+    }
+    let ta = call("tan", a.clone())
+    let tb = call("tan", b.clone())
+    let top: quotient_engine.ast.Expr = if minus { .Add([ta.clone(), .Neg(boxed(tb.clone()))]) } else { .Add([ta.clone(), tb.clone()]) }
+    let prod = product([ta, tb])
+    let bottom: quotient_engine.ast.Expr = if minus { .Add([integer(1), prod]) } else { .Add([integer(1), .Neg(boxed(prod))]) }
+    let next: quotient_engine.ast.Expr = .Div(boxed(top), boxed(bottom))
+    let top_sign = if minus { "-" } else { "+" }
+    let bottom_sign = if minus { "+" } else { "-" }
+    let explanation = "The sum and difference formula says tan(${sa} ${op} ${sb}) = (tan(${sa}) ${top_sign} tan(${sb})) / (1 ${bottom_sign} tan(${sa}) * tan(${sb}))."
+    .Some(change(move next, "sum_difference", "Expand the tangent of a sum or difference", explanation))
+}
