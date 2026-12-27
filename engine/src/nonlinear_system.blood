@@ -1,0 +1,949 @@
+namespace quotient_engine.nonlinear_system
+
+/// Structured failures from the nonlinear 2x2 system solver.
+pub enum NonlinearError {
+    Parse(quotient_engine.parser.ParseError),
+    Empty,
+    Malformed,
+    NotEquation,
+    /// The input does not contain exactly two equations.
+    EquationCount,
+    /// The two equations together do not use exactly two variables.
+    NotTwoVariables,
+    Undefined,
+    Limit,
+    Internal,
+}
+
+/// How the solutions were found.
+@derive(Copy, Eq)
+pub enum Method { Substitution, ExplicitPair, Newton }
+
+/// What kind of solution set the system has.
+@derive(Copy, Eq)
+pub enum Outcome { Solutions, NoSolution, Infinite }
+
+pub fn method_key(method: Method) -> str {
+    match method {
+        .Substitution => "substitution",
+        .ExplicitPair => "explicit_pair",
+        .Newton => "newton_2d",
+    }
+}
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Solutions => "solutions",
+        .NoSolution => "no_solution",
+        .Infinite => "infinite",
+    }
+}
+
+/// One solution pair. Numeric approximations are marked with `approximate`.
+pub struct Point {
+    pub first: f64,
+    pub second: f64,
+    pub first_text: str,
+    pub second_text: str,
+    /// Largest absolute residual of the two original equations at this point.
+    pub residual: f64,
+    pub approximate: bool,
+}
+
+pub struct NonlinearSolution {
+    /// Variable names in order of first appearance.
+    pub variables: Vec<str>,
+    pub equations: Vec<str>,
+    pub outcome: Outcome,
+    pub method: Method,
+    /// True when the solutions came from the numeric 2D Newton fallback.
+    pub approximate: bool,
+    pub points: Vec<Point>,
+    /// "(x, y) = (-4, -3), (3, 4)", "No real solution", or a numeric list.
+    pub solution_text: str,
+    /// Plain-English steps in solving order.
+    pub steps: Vec<str>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv fn clone_expr(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn boxed(move child_value: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child_value)
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { NonlinearError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+/// Show a subtracted term with a minus sign instead of a plus and a negative.
+priv fn pretty(value: str) -> str {
+    value.replace(" + -(", " - (").replace(" + -", " - ")
+}
+
+priv fn is_space(byte: u8) -> bool {
+    byte == 32u8 || byte == 9u8 || byte == 10u8 || byte == 13u8
+}
+
+priv fn trim(piece: str) -> str {
+    let start = 0u64
+    while start < piece.len() && is_space(piece.byte(start)) { start += 1u64 }
+    let end = piece.len()
+    while end > start && is_space(piece.byte(end - 1u64)) { end -= 1u64 }
+    piece[start..end].clone()
+}
+
+/// Split on commas and semicolons that no bracket pair encloses.
+priv fn split_equations(source: str) -> Vec<str> fails { NonlinearError } {
+    let pieces: Vec<str> = []
+    let depth = 0u64
+    let start = 0u64
+    for i in 0u64..source.len() {
+        let byte = source.byte(i)
+        if byte == 40u8 || byte == 91u8 || byte == 123u8 { depth += 1u64 }
+        if byte == 41u8 || byte == 93u8 || byte == 125u8 {
+            if depth == 0u64 { fail .Malformed }
+            depth -= 1u64
+        }
+        if (byte == 44u8 || byte == 59u8) && depth == 0u64 {
+            let piece = trim(source[start..i])
+            if piece.is_empty() { fail .Malformed }
+            pieces.push(piece)
+            start = i + 1u64
+        }
+    }
+    if depth != 0u64 { fail .Malformed }
+    let last = trim(source[start..source.len()])
+    if last.is_empty() {
+        if pieces.is_empty() { fail .Empty }
+        fail .Malformed
+    }
+    pieces.push(last)
+    pieces
+}
+
+priv struct Equation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    text: str,
+}
+
+priv fn is_known_function(name: str) -> bool {
+    for known in ["sin", "cos", "tan", "csc", "sec", "cot", "asin", "acos", "atan", "sinh", "cosh", "tanh", "log", "ln", "exp", "sqrt", "abs", "floor", "ceil", "round", "min", "max", "sign"] {
+        if name == known { return true }
+    }
+    false
+}
+
+/// Rewrite implicit products such as x(y + 1) as multiplications.
+priv fn rewrite_calls(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    match value {
+        .Call(name, args) => {
+            if !is_known_function(name) && args.len() == 1u64 {
+                let factors: Vec<quotient_engine.ast.Expr> = [.Var(name.clone()), rewrite_calls(args[0u64].clone())?]
+                return .Mul(move factors)
+            }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(rewrite_calls(arg)?) }
+            .Call(name.clone(), move out)
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(rewrite_calls(term)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(rewrite_calls(factor)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(rewrite_calls(child(a)?)?), boxed(rewrite_calls(child(b)?)?)),
+        .Pow(a, b) => .Pow(boxed(rewrite_calls(child(a)?)?), boxed(rewrite_calls(child(b)?)?)),
+        .Neg(a) => .Neg(boxed(rewrite_calls(child(a)?)?)),
+        other => clone_expr(other)?,
+    }
+}
+
+priv fn parse_equation(piece: str) -> Equation fails { NonlinearError } {
+    let parsed = match quotient_engine.parser.parse_expansion(piece) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Malformed }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let .Rel(op, left_box, right_box) = entry.expression else { fail .NotEquation }
+    if op != .Eq { fail .NotEquation }
+    let left = rewrite_calls(child(left_box)?)?
+    let right = rewrite_calls(child(right_box)?)?
+    let shown = pretty(text(clone_expr(entry.expression)?)?)
+    Equation { left: left, right: right, text: shown }
+}
+
+/// left - right, the expression that is zero on the curve.
+priv fn residual(equation: Equation) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    .Add([clone_expr(equation.left)?, .Neg(boxed(clone_expr(equation.right)?))])
+}
+
+priv fn collect_names(value: quotient_engine.ast.Expr, mut names: Vec<str>) fails { NonlinearError } {
+    let found = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Internal }
+    for name in found {
+        if name == "pi" || name == "e" || name == "tau" { continue }
+        if !names.contains(name) { names.push(name.clone()) }
+    }
+}
+
+/// Read exactly two equations in exactly two variables.
+priv fn read_system(source: str) -> (Vec<Equation>, Vec<str>) fails { NonlinearError } {
+    if trim(source).is_empty() { fail .Empty }
+    let pieces = split_equations(source)?
+    if pieces.len() != 2u64 { fail .EquationCount }
+    let equations: Vec<Equation> = []
+    let names: Vec<str> = []
+    for piece in pieces {
+        let equation = parse_equation(piece)?
+        collect_names(clone_expr(equation.left)?, mut names)?
+        collect_names(clone_expr(equation.right)?, mut names)?
+        equations.push(equation)
+    }
+    if names.len() != 2u64 { fail .NotTwoVariables }
+    // Report x before y when both appear, so points read (x, y).
+    if names[0u64] == "y" && names[1u64] == "x" {
+        let swap = names[0u64].clone()
+        names[0u64] = names[1u64].clone()
+        names[1u64] = swap
+    }
+    (move equations, move names)
+}
+
+priv fn contains_var(value: quotient_engine.ast.Expr, name: str) -> bool fails { NonlinearError } {
+    let found = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Internal }
+    found.contains(name)
+}
+
+/// Replace every occurrence of the named variable by the replacement.
+priv fn substitute(value: quotient_engine.ast.Expr, name: str, replacement: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    match value {
+        .Var(v) => {
+            if v == name { clone_expr(replacement)? } else { .Var(v.clone()) }
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term, name, clone_expr(replacement)?)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor, name, clone_expr(replacement)?)?) }
+            .Mul(move out)
+        },
+        .Call(fname, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg, name, clone_expr(replacement)?)?) }
+            .Call(fname.clone(), move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child(a)?, name, clone_expr(replacement)?)?), boxed(substitute(child(b)?, name, clone_expr(replacement)?)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child(a)?, name, clone_expr(replacement)?)?), boxed(substitute(child(b)?, name, clone_expr(replacement)?)?)),
+        .Neg(a) => .Neg(boxed(substitute(child(a)?, name, clone_expr(replacement)?)?)),
+        other => clone_expr(other)?,
+    }
+}
+
+priv fn tidy(e: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    match e {
+        .Div(a, b) => {
+            let top = tidy(child(a)?)?
+            let bottom = child(b)?
+            if bottom is .Num(d) && !d.is_zero() {
+                let inv = try { quotient_engine.rational.Rational.one().div(d)? } catch { _ => fail .Internal }
+                return .Mul([.Num(inv), top])
+            }
+            let b2 = boxed(tidy(bottom)?)
+            .Div(boxed(top), b2)
+        },
+        .Neg(a) => .Mul([constant_expr(-1), tidy(child(a)?)?]),
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for t in terms { out.push(tidy(t)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for t in factors { out.push(tidy(t)?) }
+            .Mul(move out)
+        },
+        .Pow(a, b) => {
+            let base = tidy(child(a)?)?
+            let exponent = child(b)?
+            if base is .Call(fname, args) && fname == "sqrt" && args.len() == 1u64 && exponent is .Num(k) && k == quotient_engine.rational.Rational.from_i64(2) {
+                return tidy(args[0u64].clone())?
+            }
+            .Pow(boxed(base), boxed(exponent))
+        },
+        other => clone_expr(other)?,
+    }
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    let cleaned = tidy(value)?
+    let spread = match expanded(clone_expr(cleaned)?)? {
+        .Some(form) => tidy(form)?,
+        .None => cleaned,
+    }
+    try {
+        let result = quotient_engine.simplifier.simplify(spread)?
+        move result.expression
+    } catch {
+        _ => fail .Internal,
+    }
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { NonlinearError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        .Some(move result.expression)
+    } catch {
+        _ => .None,
+    }
+}
+
+/// Coefficients in the other variable, indexed by power of the chosen variable.
+priv struct BiPoly {
+    coeffs: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn constant_expr(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn bi_zero() -> BiPoly { BiPoly { coeffs: [] } }
+
+priv fn bi_const(move value: quotient_engine.ast.Expr) -> BiPoly { BiPoly { coeffs: [value] } }
+
+priv fn bi_copy(p: BiPoly) -> BiPoly {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for c in p.coeffs { out.push(c.clone()) }
+    BiPoly { coeffs: move out }
+}
+
+priv fn bi_degree(p: BiPoly) -> i64 {
+    if p.coeffs.is_empty() { -1 } else { (p.coeffs.len() - 1u64).to_i64() }
+}
+
+priv fn bi_add(a: BiPoly, b: BiPoly) -> BiPoly {
+    let count = if a.coeffs.len() > b.coeffs.len() { a.coeffs.len() } else { b.coeffs.len() }
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..count {
+        let left = if i < a.coeffs.len() { a.coeffs[i].clone() } else { constant_expr(0) }
+        let right = if i < b.coeffs.len() { b.coeffs[i].clone() } else { constant_expr(0) }
+        out.push(.Add([left, right]))
+    }
+    BiPoly { coeffs: move out }
+}
+
+priv fn bi_neg(a: BiPoly) -> BiPoly {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for c in a.coeffs { out.push(.Neg(boxed(c.clone()))) }
+    BiPoly { coeffs: move out }
+}
+
+priv fn bi_mul(a: BiPoly, b: BiPoly) -> BiPoly {
+    if a.coeffs.is_empty() || b.coeffs.is_empty() { return bi_zero() }
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for _ in 0u64..(a.coeffs.len() + b.coeffs.len() - 1u64) { out.push(constant_expr(0)) }
+    for i in 0u64..a.coeffs.len() {
+        for j in 0u64..b.coeffs.len() {
+            let term: quotient_engine.ast.Expr = .Mul([a.coeffs[i].clone(), b.coeffs[j].clone()])
+            let previous = out[i + j].clone()
+            out[i + j] = .Add([previous, term])
+        }
+    }
+    BiPoly { coeffs: move out }
+}
+
+/// View an expression as a polynomial in the chosen variable, or None when it is not.
+priv fn to_bi(value: quotient_engine.ast.Expr, name: str) -> Option<BiPoly> fails { NonlinearError } {
+    match value {
+        .Var(v) => {
+            if v == name { .Some(BiPoly { coeffs: [constant_expr(0), constant_expr(1)] }) } else { .Some(bi_const(.Var(v.clone()))) }
+        },
+        .Num(n) => .Some(bi_const(.Num(n.clone()))),
+        .Float(f) => .Some(bi_const(.Float(f))),
+        .Const(c) => .Some(bi_const(.Const(c))),
+        .Add(terms) => {
+            let total = bi_zero()
+            for term in terms {
+                let .Some(part) = to_bi(term, name)? else { return .None }
+                total = bi_add(total, part)
+            }
+            .Some(total)
+        },
+        .Mul(factors) => {
+            let total = bi_const(constant_expr(1))
+            for factor in factors {
+                let .Some(part) = to_bi(factor, name)? else { return .None }
+                total = bi_mul(total, part)
+            }
+            .Some(total)
+        },
+        .Neg(a) => {
+            let .Some(part) = to_bi(child(a)?, name)? else { return .None }
+            .Some(bi_neg(part))
+        },
+        .Div(a, b) => {
+            let bottom = child(b)?
+            if contains_var(clone_expr(bottom)?, name)? { return .None }
+            let .Some(part) = to_bi(child(a)?, name)? else { return .None }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for c in part.coeffs { let bottom_copy = boxed(clone_expr(bottom)?)
+            out.push(.Div(boxed(c.clone()), bottom_copy)) }
+            .Some(BiPoly { coeffs: move out })
+        },
+        .Pow(a, b) => {
+            let exponent = child(b)?
+            let .Num(power) = exponent else { return .None }
+            if power.denominator() != std.bigint.BigInt.one() || power.is_negative() { return .None }
+            let k = try { power.numerator().to_i64_checked()? } catch { _ => return .None }
+            if k > 64 { return .None }
+            let .Some(base) = to_bi(child(a)?, name)? else { return .None }
+            let total = bi_const(constant_expr(1))
+            for _ in 0..k { total = bi_mul(total, bi_copy(base)) }
+            .Some(total)
+        },
+        .Call(_, args) => {
+            for arg in args { if contains_var(arg, name)? { return .None } }
+            .Some(bi_const(clone_expr(value)?))
+        },
+        _ => .None,
+    }
+}
+
+priv fn is_zero_expr(value: quotient_engine.ast.Expr) -> bool fails { NonlinearError } {
+    let simple = simplified(clone_expr(value)?)?
+    match simple {
+        .Num(n) => n.is_zero(),
+        .Float(f) => f == 0.0,
+        _ => false,
+    }
+}
+
+/// Drop leading coefficients that simplify to zero.
+priv fn bi_trim(p: BiPoly) -> BiPoly fails { NonlinearError } {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for c in p.coeffs { out.push(simplified(c)?) }
+    while !out.is_empty() && is_zero_expr(out[out.len() - 1u64].clone())? { let _ = out.pop() ?? constant_expr(0) }
+    BiPoly { coeffs: move out }
+}
+
+priv fn constant_rational(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { NonlinearError } {
+    let simple = simplified(value)?
+    match simple {
+        .Num(n) => .Some(n.clone()),
+        _ => .None,
+    }
+}
+
+/// An isolation of one variable: the variable equals the expression.
+priv struct Isolation {
+    equation: u64,
+    variable: str,
+    other: str,
+    value: quotient_engine.ast.Expr,
+    explicit: bool,
+}
+
+/// If the equation is v = f(...) with f free of v, isolate v directly.
+priv fn explicit_isolation(equation: Equation, index: u64, names: Vec<str>) -> Option<Isolation> fails { NonlinearError } {
+    for side in 0u64..2u64 {
+        let candidate = if side == 0u64 { clone_expr(equation.left)? } else { clone_expr(equation.right)? }
+        let rest = if side == 0u64 { clone_expr(equation.right)? } else { clone_expr(equation.left)? }
+        let .Var(v) = candidate else { continue }
+        if !names.contains(v) { continue }
+        if contains_var(clone_expr(rest)?, v)? { continue }
+        let other = if names[0u64] == v { names[1u64].clone() } else { names[0u64].clone() }
+        return .Some(Isolation { equation: index, variable: v.clone(), other: other, value: rest, explicit: true })
+    }
+    .None
+}
+
+/// If the equation is a * v + b = 0 with a nonzero and free of v, isolate v = -b / a.
+priv fn linear_isolation(equation: Equation, index: u64, names: Vec<str>, variable: str) -> Option<Isolation> fails { NonlinearError } {
+    let r = residual(equation)?
+    let .Some(form) = expanded(r)? else { return .None }
+    let .Some(view) = to_bi(form, variable)? else { return .None }
+    let view = bi_trim(view)?
+    if bi_degree(view) != 1 { return .None }
+    let a_expr = view.coeffs[1u64].clone()
+    let b = view.coeffs[0u64].clone()
+    let negative_b: quotient_engine.ast.Expr = .Neg(boxed(b))
+    let value: quotient_engine.ast.Expr = if constant_rational(a_expr.clone())? is .Some(a) {
+        if a.is_zero() { return .None }
+        if a == quotient_engine.rational.Rational.one() { negative_b } else { .Div(boxed(negative_b), boxed(.Num(a.clone()))) }
+    } else {
+        .Div(boxed(negative_b), boxed(a_expr))
+    }
+    let value = simplified(value)?
+    let other = if names[0u64] == variable { names[1u64].clone() } else { names[0u64].clone() }
+    .Some(Isolation { equation: index, variable: variable.clone(), other: other, value: value, explicit: false })
+}
+
+priv struct OneD {
+    ok: bool,
+    all_values: bool,
+    roots: Vec<quotient_engine.poly_solver.Root>,
+    solution_text: str,
+    steps: Vec<str>,
+}
+
+/// Solve a one-variable equation with the polynomial solver when it is a polynomial.
+/// When the expression is a rational function, keep only its numerator.
+priv fn numerator_of(equation: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    try {
+        let fraction = quotient_engine.rational_expr.fraction_from_ast(clone_expr(equation)?, variable)?
+        let top = quotient_engine.polynomial.poly_to_ast(fraction.numerator, variable)?
+        top
+    } catch {
+        _ => clone_expr(equation)?,
+    }
+}
+
+priv fn solve_one_d(original: quotient_engine.ast.Expr, variable: str) -> OneD fails { NonlinearError } {
+    let equation = numerator_of(original, variable)?
+    let shown = pretty(text(equation)?)
+    let source = "${shown} = 0"
+    let solved = try {
+        quotient_engine.poly_solver.solve(source)?
+    } catch {
+        _ => return OneD { ok: false, all_values: false, roots: [], solution_text: "", steps: [] },
+    }
+    let _ = variable
+    let roots: Vec<quotient_engine.poly_solver.Root> = []
+    for root in solved.roots {
+        if root.imag.abs() > 1e-9 { continue }
+        roots.push(quotient_engine.poly_solver.Root { exact: clone_expr(root.exact)?, text: root.text.clone(), latex: root.latex.clone(), real: root.real, imag: root.imag, multiplicity: root.multiplicity, approximate: root.approximate })
+    }
+    OneD { ok: true, all_values: solved.outcome is .AllValues, roots: move roots, solution_text: solved.solution_text.clone(), steps: solved.steps.clone() }
+}
+
+priv fn eval_at(value: quotient_engine.ast.Expr, names: Vec<str>, first: f64, second: f64) -> Option<f64> {
+    let bindings: Map<str, f64> = Map.new<str, f64>()
+    bindings.insert(names[0u64].clone(), first)
+    bindings.insert(names[1u64].clone(), second)
+    try {
+        let result = quotient_engine.numeric.evaluate(value, bindings, .Rad)?
+        if result.is_finite() { .Some(result) } else { .None }
+    } catch {
+        _ => .None,
+    }
+}
+
+priv fn eval_one(value: quotient_engine.ast.Expr, variable: str, at: f64) -> Option<f64> {
+    let bindings: Map<str, f64> = Map.new<str, f64>()
+    bindings.insert(variable.clone(), at)
+    try {
+        let result = quotient_engine.numeric.evaluate(value, bindings, .Rad)?
+        if result.is_finite() { .Some(result) } else { .None }
+    } catch {
+        _ => .None,
+    }
+}
+
+/// Format a number with up to eight decimals, dropping trailing zeros.
+priv fn decimal(value: f64) -> str {
+    let rounded = (value * 100000000.0).round() / 100000000.0
+    let cleaned = if rounded == 0.0 { 0.0 } else { rounded }
+    let whole = cleaned.trunc()
+    if cleaned == whole && cleaned.abs() < 1e15 {
+        let n = whole.to_i64()
+        return "${n}"
+    }
+    let shown = "${cleaned}"
+    shown
+}
+
+priv struct Recorder {
+    steps: Vec<str>,
+    log: quotient_engine.steps.StepLog,
+    previous: str,
+}
+
+/// Record one plain-English step and the equation state it leads to.
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, sentence: str, after: str) fails { NonlinearError } {
+    let before = if rec.previous.is_empty() { "start" } else { rec.previous.clone() }
+    let shown = if after == before { "${after} " } else { after.clone() }
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(before, before.clone()), quotient_engine.steps.snapshot(shown, after.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(sentence.clone())
+    rec.previous = after.clone()
+}
+
+/// Substitute the isolated expression into the other equation.
+priv fn substituted_equation(equations: Vec<Equation>, isolation: Isolation) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    let other_index = if isolation.equation == 0u64 { 1u64 } else { 0u64 }
+    let other = Equation { left: clone_expr(equations[other_index].left)?, right: clone_expr(equations[other_index].right)?, text: equations[other_index].text.clone() }
+    let r = residual(other)?
+    let replaced = substitute(r, isolation.variable, clone_expr(isolation.value)?)?
+    let .Some(form) = expanded(clone_expr(replaced)?)? else { return simplified(replaced)? }
+    simplified(form)?
+}
+
+priv fn residual_at(equations: Vec<Equation>, names: Vec<str>, first: f64, second: f64) -> f64 fails { NonlinearError } {
+    let worst = 0.0
+    for i in 0u64..equations.len() {
+        let r = residual(Equation { left: clone_expr(equations[i].left)?, right: clone_expr(equations[i].right)?, text: "" })?
+        let .Some(value) = eval_at(r, names, first, second) else { return std.f64.INFINITY }
+        if value.abs() > worst { worst = value.abs() }
+    }
+    worst
+}
+
+priv fn copy_equation(equation: Equation) -> Equation fails { NonlinearError } {
+    Equation { left: clone_expr(equation.left)?, right: clone_expr(equation.right)?, text: equation.text.clone() }
+}
+
+priv fn copy_equations(equations: Vec<Equation>) -> Vec<Equation> fails { NonlinearError } {
+    let out: Vec<Equation> = []
+    for e in equations { out.push(copy_equation(e)?) }
+    out
+}
+
+/// Build a point ordered by the variable names, from the isolated variable value and the other value.
+priv fn make_point(names: Vec<str>, isolation: Isolation, isolated_value: f64, isolated_text: str, other_value: f64, other_text: str, approximate: bool, residual: f64) -> Point {
+    if names[0u64] == isolation.variable {
+        Point { first: isolated_value, second: other_value, first_text: isolated_text.clone(), second_text: other_text.clone(), residual: residual, approximate: approximate }
+    } else {
+        Point { first: other_value, second: isolated_value, first_text: other_text.clone(), second_text: isolated_text.clone(), residual: residual, approximate: approximate }
+    }
+}
+
+/// Exact text of the isolated variable after substituting the other variable's root.
+priv fn back_text(isolation: Isolation, root: quotient_engine.poly_solver.Root) -> (Option<f64>, str, bool) fails { NonlinearError } {
+    let replaced = substitute(clone_expr(isolation.value)?, isolation.other, clone_expr(root.exact)?)?
+    let simple = try { simplified(replaced)? } catch { _ => clone_expr(isolation.value)? }
+    let shown = pretty(text(clone_expr(simple)?)?)
+    let numeric = eval_one(clone_expr(simple)?, isolation.other, root.real)
+    if root.approximate {
+        let .Some(v) = numeric else { return (.None, shown, true) }
+        return (.Some(v), decimal(v), true)
+    }
+    (.Some(numeric ?? root.real), shown, false)
+}
+
+priv fn copy_isolation(isolation: Isolation) -> Isolation fails { NonlinearError } {
+    Isolation { equation: isolation.equation, variable: isolation.variable.clone(), other: isolation.other.clone(), value: clone_expr(isolation.value)?, explicit: isolation.explicit }
+}
+
+/// Pick an isolation: an explicit variable first, then a linear variable with a constant coefficient.
+priv fn choose_isolation(equations: Vec<Equation>, names: Vec<str>) -> Option<Isolation> fails { NonlinearError } {
+    for i in 0u64..2u64 {
+        let .Some(found) = explicit_isolation(copy_equation(equations[i])?, i, names)? else { continue }
+        return .Some(found)
+    }
+    for i in 0u64..2u64 {
+        for k in 0u64..2u64 {
+            let .Some(found) = linear_isolation(copy_equation(equations[i])?, i, names, names[k].clone())? else { continue }
+            return .Some(found)
+        }
+    }
+    .None
+}
+
+/// Both equations give the same variable explicitly.
+priv fn explicit_pair(equations: Vec<Equation>, names: Vec<str>) -> Option<(Isolation, Isolation)> fails { NonlinearError } {
+    let .Some(a) = explicit_isolation(copy_equation(equations[0u64])?, 0u64, names)? else { return .None }
+    let .Some(b) = explicit_isolation(copy_equation(equations[1u64])?, 1u64, names)? else { return .None }
+    if a.variable != b.variable { return .None }
+    .Some((a, b))
+}
+
+priv fn pair_text(names: Vec<str>, points: Vec<Point>, approximate: bool) -> str {
+    if points.is_empty() { return "No real solution" }
+    let out = "(${names[0u64]}, ${names[1u64]}) = "
+    if approximate { out = "(${names[0u64]}, ${names[1u64]}) ≈ " }
+    for i in 0u64..points.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push("(${points[i].first_text}, ${points[i].second_text})")
+    }
+    out
+}
+
+priv fn before(a: Point, b: Point) -> bool {
+    a.first < b.first - 1e-9 || ((a.first - b.first).abs() <= 1e-9 && a.second < b.second - 1e-9)
+}
+
+priv fn copy_point(p: Point) -> Point {
+    Point { first: p.first, second: p.second, first_text: p.first_text.clone(), second_text: p.second_text.clone(), residual: p.residual, approximate: p.approximate }
+}
+
+priv fn sort_points(points: Vec<Point>) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let used: Vec<bool> = []
+    for _ in 0u64..points.len() { used.push(false) }
+    for _ in 0u64..points.len() {
+        let best = points.len()
+        for i in 0u64..points.len() {
+            if used[i] { continue }
+            if best == points.len() || before(copy_point(points[i]), copy_point(points[best])) { best = i }
+        }
+        if best < points.len() {
+            used[best] = true
+            out.push(copy_point(points[best]))
+        }
+    }
+    out
+}
+
+/// True when both equations describe the same curve, up to a constant factor.
+priv fn same_curve(equations: Vec<Equation>) -> bool fails { NonlinearError } {
+    let a = simplified(residual(copy_equation(equations[0u64])?)?)?
+    let b = simplified(residual(copy_equation(equations[1u64])?)?)?
+    let same = try { quotient_engine.ast.expr_eq(clone_expr(a)?, clone_expr(b)?)? } catch { _ => false }
+    if same { return true }
+    let neg_b = simplified(.Neg(boxed(b)))?
+    try { quotient_engine.ast.expr_eq(a, neg_b)? } catch { _ => false }
+}
+
+/// Solve by substitution. Returns None when the substituted equation is not polynomial.
+priv fn solve_by_substitution(equations: Vec<Equation>, names: Vec<str>) -> Option<NonlinearSolution> fails { NonlinearError } {
+    let method: Method = .Substitution
+    let one_d_expr: quotient_engine.ast.Expr = constant_expr(0)
+    let isolation: Isolation = Isolation { equation: 0u64, variable: names[1u64].clone(), other: names[0u64].clone(), value: constant_expr(0), explicit: false }
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    let first_text = equations[0u64].text.clone()
+    let second_text = equations[1u64].text.clone()
+    note(mut rec, .Simplify, "Write the system as equation 1: ${first_text} and equation 2: ${second_text}.", "${first_text}; ${second_text}")?
+
+    if explicit_pair(copy_equations(equations)?, names)? is .Some((a, b)) {
+        method = .ExplicitPair
+        isolation = copy_isolation(a)?
+        let fa = pretty(text(clone_expr(a.value)?)?)
+        let fb = pretty(text(clone_expr(b.value)?)?)
+        note(mut rec, .Evaluate, "Both equations give ${a.variable} explicitly: ${a.variable} = ${fa} and ${a.variable} = ${fb}.", "${a.variable} = ${fa}; ${a.variable} = ${fb}")?
+        one_d_expr = simplified(.Add([clone_expr(a.value)?, .Neg(boxed(clone_expr(b.value)?))]))?
+        let shown = pretty(text(clone_expr(one_d_expr)?)?)
+        note(mut rec, .Substitute, "Set the two expressions for ${a.variable} equal, which gives ${shown} = 0 in ${a.other} only.", "${shown} = 0")?
+    } else {
+        let .Some(found) = choose_isolation(copy_equations(equations)?, names)? else { return .None }
+        isolation = found
+        let value_text = pretty(text(clone_expr(isolation.value)?)?)
+        let number = isolation.equation + 1u64
+        if isolation.explicit {
+            note(mut rec, .Evaluate, "Equation ${number} gives ${isolation.variable} explicitly: ${isolation.variable} = ${value_text}.", "${isolation.variable} = ${value_text}")?
+        } else {
+            note(mut rec, .Balance, "Equation ${number} is linear in ${isolation.variable}, so isolate it: ${isolation.variable} = ${value_text}.", "${isolation.variable} = ${value_text}")?
+        }
+        one_d_expr = substituted_equation(copy_equations(equations)?, copy_isolation(isolation)?)?
+        let other_number = if isolation.equation == 0u64 { 2u64 } else { 1u64 }
+        let shown = pretty(text(clone_expr(one_d_expr)?)?)
+        note(mut rec, .Substitute, "Substitute ${isolation.variable} = ${value_text} into equation ${other_number} to get ${shown} = 0, which has only ${isolation.other}.", "${shown} = 0")?
+    }
+
+    let solved = solve_one_d(clone_expr(one_d_expr)?, isolation.other)?
+    if !solved.ok { return .None }
+    for step in solved.steps {
+        note(mut rec, .Evaluate, step.clone(), "${pretty(text(clone_expr(one_d_expr)?)?)} = 0 [${rec.steps.len()}]")?
+    }
+
+    let outcome: Outcome = .Solutions
+    let points: Vec<Point> = []
+    if solved.all_values {
+        outcome = .Infinite
+        note(mut rec, .Evaluate, "The substituted equation is true for every ${isolation.other}, so the two equations describe the same curve.", "every ${isolation.other}")?
+    } else {
+        for root in solved.roots {
+            let (maybe_value, isolated_text, approx) = back_text(copy_isolation(isolation)?, root)?
+            let .Some(isolated_value) = maybe_value else { continue }
+            let other_text = if root.approximate { decimal(root.real) } else { pretty(root.text.clone()) }
+            let point = make_point(names, copy_isolation(isolation)?, isolated_value, isolated_text.clone(), root.real, other_text.clone(), approx || root.approximate, 0.0)
+            let check = residual_at(copy_equations(equations)?, names, point.first, point.second)?
+            if check > 1e-6 { continue }
+            let mut_point = Point { first: point.first, second: point.second, first_text: point.first_text.clone(), second_text: point.second_text.clone(), residual: check, approximate: point.approximate }
+            note(mut rec, .Substitute, "Substitute ${isolation.other} = ${other_text} into ${isolation.variable} = ${pretty(text(clone_expr(isolation.value)?)?)} to get ${isolation.variable} = ${isolated_text}.", "${isolation.variable} = ${isolated_text}")?
+            points.push(mut_point)
+        }
+    }
+    let points = dedup_points(sort_points(points))
+    if outcome is .Solutions && points.is_empty() {
+        outcome = .NoSolution
+        note(mut rec, .Evaluate, "The substituted equation has no real solution, so the curves do not meet at a real point.", "no real solution")?
+    }
+    let approximate = any_approximate(points)
+    let solution_text = if outcome is .Infinite { "Infinitely many solutions" } else { pair_text(names, points, approximate) }
+    note(mut rec, .Evaluate, "The solution is ${solution_text}.", solution_text.clone())?
+    .Some(NonlinearSolution {
+        variables: names.clone(),
+        equations: [first_text, second_text],
+        outcome: outcome,
+        method: method,
+        approximate: approximate,
+        points: points,
+        solution_text: solution_text,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    })
+}
+
+priv fn any_approximate(points: Vec<Point>) -> bool {
+    for p in points { if p.approximate { return true } }
+    false
+}
+
+priv fn dedup_points(points: Vec<Point>) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for p in points {
+        let seen = false
+        for q in out {
+            if (p.first - q.first).abs() < 1e-7 && (p.second - q.second).abs() < 1e-7 { seen = true }
+        }
+        if !seen { out.push(copy_point(p)) }
+    }
+    out
+}
+
+priv fn f_at(expr: quotient_engine.ast.Expr, names: Vec<str>, x: f64, y: f64) -> f64 {
+    eval_at(expr, names, x, y) ?? std.f64.NAN
+}
+
+/// Safeguarded Newton iteration from one start. Returns the converged point or None.
+priv fn newton_from(f: quotient_engine.ast.Expr, g: quotient_engine.ast.Expr, names: Vec<str>, start_x: f64, start_y: f64) -> Option<(f64, f64)> fails { NonlinearError } {
+    let x = start_x
+    let y = start_y
+    let h = 1e-6
+    for _ in 0u64..60u64 {
+        let f0 = f_at(clone_expr(f)?, names, x, y)
+        let g0 = f_at(clone_expr(g)?, names, x, y)
+        if !f0.is_finite() || !g0.is_finite() { return .None }
+        if f0.abs() < 1e-12 && g0.abs() < 1e-12 { return .Some((x, y)) }
+        let fx = (f_at(clone_expr(f)?, names, x + h, y) - f_at(clone_expr(f)?, names, x - h, y)) / (2.0 * h)
+        let fy = (f_at(clone_expr(f)?, names, x, y + h) - f_at(clone_expr(f)?, names, x, y - h)) / (2.0 * h)
+        let gx = (f_at(clone_expr(g)?, names, x + h, y) - f_at(clone_expr(g)?, names, x - h, y)) / (2.0 * h)
+        let gy = (f_at(clone_expr(g)?, names, x, y + h) - f_at(clone_expr(g)?, names, x, y - h)) / (2.0 * h)
+        let det = fx * gy - fy * gx
+        if !det.is_finite() || det.abs() < 1e-14 { return .None }
+        let dx = (-f0 * gy + fy * g0) / det
+        let dy = (-fx * g0 + f0 * gx) / det
+        if !dx.is_finite() || !dy.is_finite() { return .None }
+        let current = if f0.abs() > g0.abs() { f0.abs() } else { g0.abs() }
+        let scale = 1.0
+        let accepted = false
+        for _ in 0u64..30u64 {
+            if accepted { break }
+            let nx = x + scale * dx
+            let ny = y + scale * dy
+            let f1 = f_at(clone_expr(f)?, names, nx, ny)
+            let g1 = f_at(clone_expr(g)?, names, nx, ny)
+            let next = if f1.abs() > g1.abs() { f1.abs() } else { g1.abs() }
+            if f1.is_finite() && g1.is_finite() && next < current {
+                x = nx
+                y = ny
+                accepted = true
+            } else {
+                scale = scale / 2.0
+            }
+        }
+        if !accepted { return .None }
+        if dx.abs() * scale * 2.0 < 1e-14 && dy.abs() * scale * 2.0 < 1e-14 { break }
+    }
+    let f0 = f_at(clone_expr(f)?, names, x, y)
+    let g0 = f_at(clone_expr(g)?, names, x, y)
+    if f0.is_finite() && g0.is_finite() && f0.abs() < 1e-8 && g0.abs() < 1e-8 { .Some((x, y)) } else { .None }
+}
+
+/// Deterministic multi-start grid: every pair from -4 to 4 in steps of 1, ordered by distance from the origin.
+pub const GRID_RADIUS: i64 = 4
+
+priv fn grid_starts() -> Vec<(f64, f64)> {
+    let starts: Vec<(f64, f64)> = []
+    let r = GRID_RADIUS
+    for ring in 0..=(2 * r) {
+        for i in -r..=r {
+            for j in -r..=r {
+                let d = if i.abs() > j.abs() { i.abs() } else { j.abs() }
+                if d == ring { starts.push((i.to_f64(), j.to_f64())) }
+            }
+        }
+    }
+    starts
+}
+
+priv fn newton_points(equations: Vec<Equation>, names: Vec<str>) -> Vec<Point> fails { NonlinearError } {
+    let f = residual(copy_equation(equations[0u64])?)?
+    let g = residual(copy_equation(equations[1u64])?)?
+    let found: Vec<Point> = []
+    for (sx, sy) in grid_starts() {
+        let .Some((x, y)) = newton_from(clone_expr(f)?, clone_expr(g)?, names, sx, sy)? else { continue }
+        let check = residual_at(copy_equations(equations)?, names, x, y)?
+        if check >= 1e-8 { continue }
+        let cx = if x.abs() < 5e-9 { 0.0 } else { x }
+        let cy = if y.abs() < 5e-9 { 0.0 } else { y }
+        found.push(Point { first: cx, second: cy, first_text: decimal(cx), second_text: decimal(cy), residual: check, approximate: true })
+    }
+    dedup_points(sort_points(found))
+}
+
+priv fn solve_by_newton(equations: Vec<Equation>, names: Vec<str>) -> NonlinearSolution fails { NonlinearError } {
+    let first_text = equations[0u64].text.clone()
+    let second_text = equations[1u64].text.clone()
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    note(mut rec, .Simplify, "Write the system as equation 1: ${first_text} and equation 2: ${second_text}.", "${first_text}; ${second_text}")?
+    note(mut rec, .Evaluate, "No equation gives one variable linearly or explicitly in a way that leaves a polynomial, so use the numeric 2D Newton fallback.", "numeric fallback")?
+    note(mut rec, .Evaluate, "Start damped Newton iteration from each point of a grid from -4 to 4 in steps of 1, using a finite-difference Jacobian and halving the step whenever the residual does not shrink.", "grid starts")?
+    let points = newton_points(copy_equations(equations)?, names)?
+    for p in points {
+        note(mut rec, .Evaluate, "Newton iteration converges to (${names[0u64]}, ${names[1u64]}) ≈ (${p.first_text}, ${p.second_text}) with largest residual below 1e-8. This is a numeric approximation.", "(${p.first_text}, ${p.second_text})")?
+    }
+    let outcome: Outcome = if points.is_empty() { .NoSolution } else { .Solutions }
+    if points.is_empty() {
+        note(mut rec, .Evaluate, "No start on the grid converged to a point where both residuals are below 1e-8, so no real solution was found numerically.", "no real solution")?
+    }
+    let solution_text = pair_text(names, points, true)
+    note(mut rec, .Evaluate, "The numeric solution is ${solution_text}.", solution_text.clone())?
+    NonlinearSolution {
+        variables: names.clone(),
+        equations: [first_text, second_text],
+        outcome: outcome,
+        method: .Newton,
+        approximate: true,
+        points: points,
+        solution_text: solution_text,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Solve a nonlinear system of two equations in two variables.
+pub fn solve(source: str) -> NonlinearSolution fails { NonlinearError } {
+    let (equations, names) = read_system(source)?
+    if same_curve(copy_equations(equations)?)? {
+        let first_text = equations[0u64].text.clone()
+        let second_text = equations[1u64].text.clone()
+        let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+        note(mut rec, .Simplify, "Write the system as equation 1: ${first_text} and equation 2: ${second_text}.", "${first_text}; ${second_text}")?
+        note(mut rec, .Evaluate, "Both equations describe the same curve, so every point on that curve is a solution.", "same curve")?
+        return NonlinearSolution {
+            variables: names,
+            equations: [first_text, second_text],
+            outcome: .Infinite,
+            method: .Substitution,
+            approximate: false,
+            points: [],
+            solution_text: "Infinitely many solutions",
+            steps: rec.steps.clone(),
+            log: rec.log.clone(),
+        }
+    }
+    if solve_by_substitution(copy_equations(equations)?, names)? is .Some(result) { return result }
+    solve_by_newton(equations, names)?
+}
+
+/// Solve a nonlinear system given as source text. Same as solve.
+pub fn solve_source(source: str) -> NonlinearSolution fails { NonlinearError } {
+    solve(source)?
+}

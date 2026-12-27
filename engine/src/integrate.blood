@@ -58,6 +58,8 @@ priv struct Done {
     rule: str,
     title: str,
     explanation: str,
+    /// Extra stages recorded before the main step, used by rational integration.
+    notes: Vec<quotient_engine.integrate_rational.Note>,
 }
 
 priv fn integer(value: i64) -> quotient_engine.ast.Expr { .Num(quotient_engine.rational.Rational.from_i64(value)) }
@@ -329,7 +331,7 @@ priv fn product_with(consts: Vec<quotient_engine.ast.Expr>, body: quotient_engin
 }
 
 priv fn done(move value: quotient_engine.ast.Expr, rule: str, title: str, explanation: str) -> Done {
-    Done { value: move value, rule: rule.clone(), title: title.clone(), explanation: explanation.clone() }
+    Done { value: move value, rule: rule.clone(), title: title.clone(), explanation: explanation.clone(), notes: [] }
 }
 
 priv fn call_arg(core: quotient_engine.ast.Expr, name: str) -> Option<quotient_engine.ast.Expr> fails { IntegrateError } {
@@ -424,6 +426,33 @@ priv fn has_one(terms: Vec<quotient_engine.ast.Expr>) -> bool {
     false
 }
 
+/// Use long division and partial fractions for a rational term before trying expansion.
+priv fn rational_first(term: quotient_engine.ast.Expr, variable: str) -> Option<Done> fails { IntegrateError } {
+    if quotient_engine.integrate_rational.try_integrate(clone(term)?, variable) is .None { return .None }
+    .Some(rational_or_unsupported(term, variable)?)
+}
+
+/// Try rational integration by long division and partial fractions before giving up.
+priv fn rational_or_unsupported(term: quotient_engine.ast.Expr, variable: str) -> Done fails { IntegrateError } {
+    match quotient_engine.integrate_rational.try_integrate(clone(term)?, variable) {
+        .Some(result) => {
+            let notes = result.notes
+            if notes.is_empty() { return done(result.value, "rational_terms", "Integrate the rational function", "Integrate the rational function by partial fractions.") }
+            let last = notes.len() - 1u64
+            let mut_done = Done {
+                value: result.value,
+                rule: notes[last].rule.clone(),
+                title: notes[last].title.clone(),
+                explanation: notes[last].explanation.clone(),
+                notes: [],
+            }
+            for i in 0u64..last { mut_done.notes.push(notes[i].clone()) }
+            mut_done
+        },
+        .None => fail unsupported(clone(term)?),
+    }
+}
+
 /// Integrate one term that is not a sum.
 priv fn integrate_term(term: quotient_engine.ast.Expr, variable: str, depth: u64) -> Done fails { IntegrateError } {
     if depth > MAX_DEPTH { fail .Limit }
@@ -504,13 +533,18 @@ priv fn integrate_term(term: quotient_engine.ast.Expr, variable: str, depth: u64
                 }
             }
         }
+        // A rational function with a denominator that depends on the variable goes through long division and partial fractions.
+        match rational_first(clone(term)?, variable)? {
+            .Some(found) => return found,
+            .None => (),
+        }
         // A polynomial term such as (x + 1)^2 or x * (x + 1): expand it and integrate the sum.
-        let expanded = try { quotient_engine.expansion.expand(clone(term)?)? } catch { _ => fail unsupported(clone(term)?) }
+        let expanded = try { quotient_engine.expansion.expand(clone(term)?)? } catch { _ => return rational_or_unsupported(clone(term)?, variable)? }
         if !same(expanded.expression, term)? {
             let inner = integrate_sum(expanded.expression, variable, depth + 1u64)?
             return done(inner, "expand_then_integrate", "Expand the term first", "Expand the product or power into a sum, then integrate each term.")
         }
-        fail unsupported(clone(term)?)
+        return rational_or_unsupported(clone(term)?, variable)?
     }
     match trig_product(parts.cores, variable)? {
         .Some(kind) => {
@@ -523,12 +557,12 @@ priv fn integrate_term(term: quotient_engine.ast.Expr, variable: str, depth: u64
         },
         .None => (),
     }
-    let expanded = try { quotient_engine.expansion.expand(clone(term)?)? } catch { _ => fail unsupported(clone(term)?) }
+    let expanded = try { quotient_engine.expansion.expand(clone(term)?)? } catch { _ => return rational_or_unsupported(clone(term)?, variable)? }
     if !same(expanded.expression, term)? {
         let inner = integrate_sum(expanded.expression, variable, depth + 1u64)?
         return done(inner, "expand_then_integrate", "Expand the term first", "Expand the product or power into a sum, then integrate each term.")
     }
-    fail unsupported(clone(term)?)
+    return rational_or_unsupported(clone(term)?, variable)?
 }
 
 priv fn is_e_power(core: quotient_engine.ast.Expr, variable: str) -> bool fails { IntegrateError } {
@@ -667,6 +701,9 @@ priv fn run(expr: quotient_engine.ast.Expr, requested: str, move restrictions: V
             record(mut trace, "constant_multiple", "Pull out the constant factor", "A constant factor can move in front of the integral.", integral_node(clone(t)?, variable), pulled)?
         }
         let result = integrate_term(clone(t)?, variable, 0u64)?
+        for extra in result.notes {
+            record(mut trace, extra.rule, extra.title, extra.explanation, extra.before, extra.after)?
+        }
         record(mut trace, result.rule, result.title, result.explanation, integral_node(clone(t)?, variable), clone(result.value)?)?
         pieces.push(result.value)
     }
