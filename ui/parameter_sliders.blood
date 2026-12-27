@@ -425,3 +425,110 @@ pub fn edit_bound(mut s: SliderState, name: str, which: BoundField, change: ui.F
     }
     false
 }
+
+/// Starts or pauses a slider's animation. Returns the new playing state.
+pub fn toggle_play(mut s: SliderState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        s.sliders[idx].playing = !s.sliders[idx].playing
+        return s.sliders[idx].playing
+    }
+    false
+}
+
+pub fn set_mode(mut s: SliderState, name: str, mode: AnimMode) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        s.sliders[idx].mode = mode
+        return true
+    }
+    false
+}
+
+pub fn toggle_mode(mut s: SliderState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        s.sliders[idx].mode = if s.sliders[idx].mode is AnimMode.Loop { AnimMode.Bounce } else { AnimMode.Loop }
+        return true
+    }
+    false
+}
+
+/// Sets animation speed in ranges per second, clamped to the speed limits.
+pub fn set_speed(mut s: SliderState, name: str, speed: f64) -> bool {
+    if !speed.is_finite() || speed <= 0.0 { return false }
+    if find_slider(s, name) is .Some(idx) {
+        let v = if speed < MIN_SPEED { MIN_SPEED } else if speed > MAX_SPEED { MAX_SPEED } else { speed }
+        s.sliders[idx].speed = v
+        return true
+    }
+    false
+}
+
+/// Doubles or halves the animation speed.
+pub fn scale_speed(mut s: SliderState, name: str, factor: f64) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        return set_speed(mut s, name, s.sliders[idx].speed * factor)
+    }
+    false
+}
+
+/// True while any slider is playing, so the host keeps sending frame ticks.
+pub fn any_playing(s: SliderState) -> bool {
+    for sl in s.sliders {
+        if sl.playing { return true }
+    }
+    false
+}
+
+/// Advances one playing slider by dt_ms. Loop wraps from max back to min
+/// (or min to max when moving backward); bounce reflects at each bound.
+fn advance(mut sl: Slider, dt_ms: f64) {
+    let span = sl.max - sl.min
+    if !(span > 0.0) || !(dt_ms > 0.0) { return }
+    let dist = sl.speed * span * dt_ms / 1000.0
+    let dir = if sl.direction < 0.0 { -1.0 } else { 1.0 }
+    if sl.mode is AnimMode.Loop {
+        let pos = (sl.value - sl.min) + dir * dist
+        pos = pos % span
+        if pos < 0.0 { pos = pos + span }
+        if pos >= span { pos = 0.0 }
+        sl.value = sl.min + pos
+        sl.direction = dir
+    } else {
+        let pos = sl.value + dir * dist
+        let d = dir
+        let guard = 0u64
+        while (pos > sl.max || pos < sl.min) && guard < 64u64 {
+            if pos > sl.max { pos = sl.max - (pos - sl.max) }
+            if pos < sl.min { pos = sl.min + (sl.min - pos) }
+            d = 0.0 - d
+            guard = guard + 1u64
+        }
+        if pos > sl.max { pos = sl.max }
+        if pos < sl.min { pos = sl.min }
+        sl.value = pos
+        sl.direction = d
+    }
+    if sl.value.abs() < 1.0e-12 { sl.value = 0.0 }
+}
+
+/// Advances every playing slider by one frame interval and updates the
+/// bound parameter map. Returns true when any bound value changed.
+pub fn tick(mut s: SliderState, dt_ms: f64) -> bool {
+    if !dt_ms.is_finite() || dt_ms <= 0.0 { return false }
+    let dt = if dt_ms > 250.0 { 250.0 } else { dt_ms }
+    let changed = false
+    for i in 0u64..s.sliders.len() {
+        if s.sliders[i].playing && !s.sliders[i].dragging {
+            let before = s.sliders[i].value
+            advance(mut s.sliders[i], dt)
+            if s.sliders[i].value != before {
+                let name = s.sliders[i].name.clone()
+                let v = s.sliders[i].value
+                sync_value_field(mut s.sliders[i])
+                write_binding(mut s, name, v)
+                changed = true
+            }
+        }
+    }
+    s.frames = s.frames + 1u64
+    changed
+}
