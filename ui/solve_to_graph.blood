@@ -478,3 +478,81 @@ pub fn join_statements(parts: Vec<str>) -> str {
     }
     move out
 }
+
+/// Curves and pins for a derivative: f and f', with the critical
+/// points of f pinned on f.
+pub struct CalculusPlot {
+    pub curves: Vec<PlotCurve> = []
+    pub pins: Vec<Pin> = []
+    pub bands: Vec<ShadeRect> = []
+    pub answer: str = ""
+    pub ok: bool = false
+}
+
+fn critical_pins(f: str) -> Vec<Pin> {
+    let out: Vec<Pin> = []
+    try {
+        let d = quotient_engine.api.differentiate_source(f, "x")?
+        let dt = text_of(d.expression)
+        if dt.is_empty() { return move out }
+        let res = quotient_engine.api.solve_auto("(${dt}) = 0")?
+        let exact = exact_roots(res.text)
+        let use_exact = exact.len() == res.numeric.len()
+        for i in 0u64..res.numeric.len() {
+            let x = res.numeric[i]
+            if !x.is_finite() { continue }
+            let y = eval_at(f, x) ?? 0.0
+            let ex = if use_exact { exact[i].clone() } else { "" }
+            out.push(make_pin(x, y, ex, format_coord(y), true))
+        }
+    } catch { _ => {} }
+    move out
+}
+
+/// Derivative handoff: plots f(x) and f'(x).
+pub fn derivative_plot(source: str) -> CalculusPlot {
+    let out = CalculusPlot {}
+    let input = try { quotient_engine.calculus_router.parse_diff_input(source)? } catch { _ => return out }
+    let f = trim_space(input.expression)
+    let res = try { quotient_engine.api.route_diff(source)? } catch { _ => return out }
+    out.answer = res.text.clone()
+    out.ok = true
+    out.curves.push(curve(f, "y = ${f}", 0u64, false))
+    out.curves.push(curve(res.text, "y' = ${res.text}", 1u64, false))
+    out.pins = critical_pins(f)
+    move out
+}
+
+/// Integral handoff: plots the integrand and, for an indefinite
+/// integral, its antiderivative. A definite integral shades the area
+/// between its bounds and pins the endpoints on the integrand.
+pub fn integral_plot(source: str, definite: bool) -> CalculusPlot {
+    let out = CalculusPlot {}
+    if definite {
+        let input = try { quotient_engine.calculus_router.parse_definite_input(source)? } catch { _ => return out }
+        let f = trim_space(input.expression)
+        let res = try { quotient_engine.api.route_definite_integral(source)? } catch { _ => return out }
+        out.answer = res.text.clone()
+        out.ok = true
+        out.curves.push(curve(f, "y = ${f}", 0u64, false))
+        let a = eval_constant(input.lower)
+        let b = eval_constant(input.upper)
+        if a is .Some(lo) && b is .Some(hi) {
+            let x0 = lo.min(hi)
+            let x1 = lo.max(hi)
+            out.bands.push(ShadeRect { x_min: x0, x_max: x1, y_min: 0.0, y_max: 0.0 })
+            out.pins.push(make_pin(lo, eval_at(f, lo) ?? 0.0, trim_space(input.lower), "", true))
+            if hi != lo { out.pins.push(make_pin(hi, eval_at(f, hi) ?? 0.0, trim_space(input.upper), "", true)) }
+        }
+        return move out
+    }
+    let input = try { quotient_engine.calculus_router.parse_integrate_input(source)? } catch { _ => return out }
+    let f = trim_space(input.expression)
+    let res = try { quotient_engine.api.integrate_source(f, input.variable)? } catch { _ => return out }
+    out.answer = res.result_text.clone()
+    out.ok = true
+    out.curves.push(curve(f, "y = ${f}", 0u64, false))
+    let anti = res.antiderivative_text.clone()
+    out.curves.push(curve(anti, "F(x) = ${anti}", 1u64, false))
+    move out
+}
