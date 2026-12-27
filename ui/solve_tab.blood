@@ -238,3 +238,87 @@ pub fn meta_text(outcome: SolveOutcome) -> str {
 /// True while the calm empty state shows: nothing submitted yet.
 pub fn shows_empty(s: SolveState) -> bool { !s.has_result }
 
+/// One drawable piece of an answer: a typeset math source, or a literal
+/// bracket, comma, or union sign drawn between pieces.
+pub struct AnswerPiece {
+    pub text: str
+    pub literal: bool
+}
+
+fn piece(move text: str, literal: bool) -> AnswerPiece { AnswerPiece { text, literal } }
+
+/// Split on a separator that sits outside brackets and parentheses.
+fn split_top(text: str, sep: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let depth: i64 = 0
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 40u8 || b == 91u8 { depth += 1 }
+        else if b == 41u8 || b == 93u8 { if depth > 0 { depth -= 1 } }
+        if depth == 0 && i + sep.len() <= text.len() && text[i..i + sep.len()] == sep {
+            parts.push(trim_space(text[start..i]))
+            i += sep.len()
+            start = i
+            continue
+        }
+        i += 1u64
+    }
+    parts.push(trim_space(text[start..text.len()]))
+    move parts
+}
+
+fn is_interval(part: str) -> bool {
+    if part.len() < 3u64 { return false }
+    let open = part.byte(0u64)
+    let close = part.byte(part.len() - 1u64)
+    (open == 40u8 || open == 91u8) && (close == 41u8 || close == 93u8) && part.contains(",")
+}
+
+fn push_interval(mut out: Vec<AnswerPiece>, part: str) {
+    out.push(piece(part[0u64..1u64].clone(), true))
+    let inner = part[1u64..part.len() - 1u64].clone()
+    let bounds = inner.split(",")
+    for i in 0u64..bounds.len() {
+        if i > 0u64 { out.push(piece(",", true)) }
+        out.push(piece(trim_space(bounds[i]), false))
+    }
+    out.push(piece(part[part.len() - 1u64..part.len()].clone(), true))
+}
+
+/// Break a router answer into pieces the typesetter can render. Comma
+/// separated solutions such as "x = 2, x = 3" become one piece per
+/// solution, and interval notation such as "(-inf, -1) U (1, inf)"
+/// keeps its brackets as literals around typeset bounds, because the
+/// engine parser reads neither solution lists nor intervals.
+pub fn answer_pieces(text: str) -> Vec<AnswerPiece> {
+    let out: Vec<AnswerPiece> = []
+    let unions = split_top(text, " U ")
+    for u in 0u64..unions.len() {
+        if u > 0u64 { out.push(piece("U", true)) }
+        let part = unions[u]
+        if is_interval(part) {
+            push_interval(mut out, part)
+        } else {
+            let sols = split_top(part, ",")
+            for i in 0u64..sols.len() {
+                if i > 0u64 { out.push(piece(",", true)) }
+                out.push(piece(sols[i].clone(), false))
+            }
+        }
+    }
+    move out
+}
+
+/// True when every math piece of the answer typesets, so the hero card
+/// renders fully through the typesetter.
+pub fn answer_typesets(text: str) -> bool {
+    let cfg = quotient_ui.typeset.config_light(28.0)
+    for p in answer_pieces(text) {
+        if p.literal || p.text.is_empty() { continue }
+        if quotient_ui.typeset.typeset_source(p.text, cfg) is .None { return false }
+    }
+    true
+}
+
