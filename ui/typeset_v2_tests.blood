@@ -1,0 +1,170 @@
+namespace quotient_ui.typeset_v2_tests
+
+priv fn near(a: f32, b: f32) -> bool {
+    let d = a - b
+    d > -0.25 && d < 0.25
+}
+
+priv fn find_text_y(res: quotient_ui.typeset.TypesetResult, needle: str) -> Option<f32> {
+    for cmd in res.commands {
+        match cmd {
+            quotient_ui.typeset.DrawCmd.Text { y, text, size_pt, .. } => {
+                if text == needle {
+                    return .Some(y + size_pt * 0.78)
+                }
+            }
+            _ => ()
+        }
+    }
+    .None
+}
+
+priv fn find_text_center_x(res: quotient_ui.typeset.TypesetResult, needle: str) -> Option<f32> {
+    for cmd in res.commands {
+        match cmd {
+            quotient_ui.typeset.DrawCmd.Text { x, w, text, .. } => {
+                if text == needle {
+                    return .Some(x + w * 0.5)
+                }
+            }
+            _ => ()
+        }
+    }
+    .None
+}
+
+priv fn find_first_rule_y(res: quotient_ui.typeset.TypesetResult) -> Option<f32> {
+    for cmd in res.commands {
+        match cmd {
+            quotient_ui.typeset.DrawCmd.Rule { y, h, .. } => {
+                return .Some(y + h * 0.5)
+            }
+            _ => ()
+        }
+    }
+    .None
+}
+
+test "definite integral int_0^pi sin(x) dx draws tall sign, slanted bounds, and upright dx" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("int_0^pi sin(x) dx", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.count_stroke_cmds(res) >= 5u64
+    assert quotient_ui.typeset.has_styled_run(res, "sin", quotient_ui.typeset.GlyphStyle.Function, false)
+    assert quotient_ui.typeset.has_styled_run(res, "d", quotient_ui.typeset.GlyphStyle.Function, false)
+    assert quotient_ui.typeset.has_styled_run(res, "x", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.contains_text_run(res, "0")
+    assert quotient_ui.typeset.contains_text_run(res, "\u{03c0}")
+    let .Some(y_pi) = find_text_y(res, "\u{03c0}") else { assert false; return }
+    let .Some(y_sin) = find_text_y(res, "sin") else { assert false; return }
+    let .Some(y_zero) = find_text_y(res, "0") else { assert false; return }
+    assert y_pi < y_sin
+    assert y_zero > y_sin
+    assert quotient_ui.typeset.metrics_height(res.metrics) > 40.0
+}
+
+test "indefinite integral int sin(x) dx omits bounds and keeps tall sign centered on math axis" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("int sin(x) dx", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.count_stroke_cmds(res) >= 5u64
+    assert quotient_ui.typeset.has_styled_run(res, "sin", quotient_ui.typeset.GlyphStyle.Function, false)
+    assert quotient_ui.typeset.has_styled_run(res, "d", quotient_ui.typeset.GlyphStyle.Function, false)
+    assert !quotient_ui.typeset.contains_text_run(res, "0")
+    let .Some(y_sin) = find_text_y(res, "sin") else { assert false; return }
+    let .Some(y_d) = find_text_y(res, "d") else { assert false; return }
+    assert near(y_sin, y_d)
+}
+
+test "integral sign scales taller for tall fraction integrands" {
+    let .Some(short_res) = quotient_ui.typeset.typeset_source("int_0^1 x dx", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    let .Some(tall_res) = quotient_ui.typeset.typeset_source("int_0^1 (1 + 1/x) / (1 - 1/(x + 1)) dx", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.metrics_height(tall_res.metrics) > quotient_ui.typeset.metrics_height(short_res.metrics)
+}
+
+test "AST Integral node matches source layout metrics and strokes" {
+    let sin_x = quotient_engine.ast.Expr.Call("sin", [quotient_engine.ast.Expr.Var("x")])
+    let bounds = quotient_engine.ast.IntegralBounds {
+        lower: quotient_engine.ast.boxed(quotient_engine.ast.Expr.Num(quotient_engine.rational.Rational.from_i64(0)))
+        upper: quotient_engine.ast.boxed(quotient_engine.ast.Expr.Const(quotient_engine.ast.MathConst.Pi))
+    }
+    let ast_expr = quotient_engine.ast.Expr.Integral(quotient_engine.ast.boxed(move sin_x), "x", .Some(move bounds))
+    let ast_res = quotient_ui.typeset.typeset_expr(ast_expr, quotient_ui.typeset.config_light(24.0))
+    let .Some(src_res) = quotient_ui.typeset.typeset_source("int_0^pi sin(x) dx", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert near(ast_res.metrics.width, src_res.metrics.width)
+    assert near(ast_res.metrics.ascent, src_res.metrics.ascent)
+    assert near(ast_res.metrics.descent, src_res.metrics.descent)
+    assert quotient_ui.typeset.count_stroke_cmds(ast_res) == quotient_ui.typeset.count_stroke_cmds(src_res)
+}
+
+test "Leibniz derivative d/dx(e^(x^2)) draws fraction bar, nested exponent, and tall parens" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("d/dx(e^(x^2))", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.count_rule_cmds(res) == 1u64
+    assert quotient_ui.typeset.has_styled_run(res, "d", quotient_ui.typeset.GlyphStyle.Function, false)
+    assert quotient_ui.typeset.has_styled_run(res, "e", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.contains_text_run(res, "2")
+    let .Some(y_e) = find_text_y(res, "e") else { assert false; return }
+    let .Some(y_two) = find_text_y(res, "2") else { assert false; return }
+    assert y_two < y_e - 8.0
+}
+
+test "higher-order d^2/dx^2 and partial derivative d/dx render superscripts and partial glyph" {
+    let .Some(ord2) = quotient_ui.typeset.typeset_source("d^2/dx^2(sin(x))", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.count_rule_cmds(ord2) == 1u64
+    assert quotient_ui.typeset.contains_text_run(ord2, "2")
+    assert quotient_ui.typeset.has_styled_run(ord2, "sin", quotient_ui.typeset.GlyphStyle.Function, false)
+
+    let .Some(part) = quotient_ui.typeset.typeset_source("\u{2202}/\u{2202}x(x^2 + y)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.count_rule_cmds(part) == 1u64
+    assert quotient_ui.typeset.has_styled_run(part, "\u{2202}", quotient_ui.typeset.GlyphStyle.Operator, false)
+}
+
+test "limit lim_{x->0} sin(x)/x centers underscript beneath baseline lim" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("lim_{x->0} sin(x)/x", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.count_rule_cmds(res) == 1u64
+    assert quotient_ui.typeset.has_styled_run(res, "lim", quotient_ui.typeset.GlyphStyle.Function, false)
+    assert quotient_ui.typeset.has_styled_run(res, "\u{2192}", quotient_ui.typeset.GlyphStyle.Operator, false)
+    assert quotient_ui.typeset.contains_text_run(res, "0")
+    let .Some(y_lim) = find_text_y(res, "lim") else { assert false; return }
+    let .Some(y_arrow) = find_text_y(res, "\u{2192}") else { assert false; return }
+    let .Some(cx_lim) = find_text_center_x(res, "lim") else { assert false; return }
+    let .Some(cx_arrow) = find_text_center_x(res, "\u{2192}") else { assert false; return }
+    assert y_arrow > y_lim + 8.0
+    assert (cx_lim - cx_arrow) > -6.0 && (cx_lim - cx_arrow) < 6.0
+}
+
+test "directional limits lim_{x->0+} and lim_{x->0-} add side superscripts" {
+    let .Some(right_lim) = quotient_ui.typeset.typeset_source("lim_{x->0+} 1/x", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.contains_text_run(right_lim, "+")
+    let .Some(left_lim) = quotient_ui.typeset.typeset_source("lim_{x->0-} 1/x", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.contains_text_run(left_lim, "\u{2212}")
+}
