@@ -1205,6 +1205,22 @@ priv fn solve_exp_symbolic_constant(side: ExpSide, k: quotient_engine.rational.R
     Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], rejected: [] }
 }
 
+priv fn negative_expr(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Neg(_) => true,
+        .Num(value) => value.is_negative(),
+        _ => false,
+    }
+}
+
+priv fn negate_expr(move expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExpLogError } {
+    match expr {
+        .Neg(inner) => child(inner)?,
+        .Num(value) => if value.is_negative() { .Num(value.abs()) } else { .Neg(boxed(.Num(value))) },
+        other => .Neg(boxed(clone(other)?)),
+    }
+}
+
 priv fn flatten_terms(expr: quotient_engine.ast.Expr, sign: quotient_engine.rational.Rational, mut out: Vec<quotient_engine.ast.Expr>, mut signs: Vec<quotient_engine.rational.Rational>) fails { ExpLogError } {
     match expr {
         .Add(terms) => {
@@ -1556,17 +1572,54 @@ priv fn solve_logarithmic(left: quotient_engine.ast.Expr, right: quotient_engine
     // numerator = target * denominator
     let .Some(target_rat) = rational_value(clone(target)?)? else {
         // e^k or similar: compare numerically only for linear arguments.
-        if poly_degree(denominator) != 0i64 || poly_degree(numerator) != 1i64 { fail .Unsupported }
         let tv = numeric_value(clone(target)?)?
-        let a = poly_coeff(numerator, 1u64).to_f64()
-        let c = poly_coeff(numerator, 0u64).to_f64()
-        let d = poly_coeff(denominator, 0u64).to_f64()
-        let root = (tv * d - c) / a
-        let solution: quotient_engine.ast.Expr = .Div(boxed(.Add([clone(target)?, .Neg(boxed(rnum(poly_coeff(numerator, 0u64))))])), boxed(rnum(poly_coeff(numerator, 1u64))))
+        let candidates: Vec<Candidate> = []
+        if poly_degree(denominator) == 0i64 && poly_degree(numerator) == 2i64 && poly_coeff(numerator, 1u64).is_zero() {
+            // arg^2 = target, from a coefficient on a logarithm.
+            let lead = poly_coeff(numerator, 2u64)
+            let d0 = poly_coeff(denominator, 0u64)
+            let value = tv * d0.to_f64() / lead.to_f64()
+            if value <= 0.0 {
+                return check_domain(candidates, move domain_args, domain, variable, mut rec, cleared)?
+            }
+            let root = value.sqrt()
+            let scaled_target: quotient_engine.ast.Expr = if d0 == rone() { clone(target)? } else { .Mul([rnum(d0.clone()), clone(target)?]) }
+            let inside: quotient_engine.ast.Expr = if lead == rone() { scaled_target } else { .Div(boxed(scaled_target), boxed(rnum(lead.clone()))) }
+            let positive = simplified_or(.Call("sqrt", [clone(inside)?]))?
+            let negative = simplified_or(.Neg(boxed(.Call("sqrt", [inside]))))?
+            candidates.push(Candidate { expr: positive, numeric: root, rational: .None })
+            candidates.push(Candidate { expr: negative, numeric: -root, rational: .None })
+            let listed = "${variable} = ${text(clone(candidates[1u64].expr)?)?}, ${variable} = ${text(clone(candidates[0u64].expr)?)?}"
+            note(mut rec, .Balance, "Solve for ${variable}", "Take square roots of both sides, keeping both the positive and the negative root.", cleared, listed)?
+            return check_domain(candidates, move domain_args, domain, variable, mut rec, listed)?
+        }
+        if poly_degree(numerator) > 1i64 || poly_degree(denominator) > 1i64 { fail .Unsupported }
+        // numerator / denominator = target, with both parts linear.
+        let na = poly_coeff(numerator, 1u64)
+        let nb = poly_coeff(numerator, 0u64)
+        let da = poly_coeff(denominator, 1u64)
+        let db = poly_coeff(denominator, 0u64)
+        let slope = na.to_f64() - tv * da.to_f64()
+        if slope.abs() < 1e-12 { fail .Unsupported }
+        let root = (tv * db.to_f64() - nb.to_f64()) / slope
+        let top: quotient_engine.ast.Expr = if db.is_zero() { integer(0) } else if db == rone() { clone(target)? } else { .Mul([rnum(db.clone()), clone(target)?]) }
+        let top_shift: quotient_engine.ast.Expr = if nb.is_zero() { top } else { .Add([top, rnum(rneg(nb))]) }
+        let bottom: quotient_engine.ast.Expr = if da.is_zero() {
+            rnum(na.clone())
+        } else {
+            let scaled: quotient_engine.ast.Expr = if da == rone() { clone(target)? } else { .Mul([rnum(da.clone()), clone(target)?]) }
+            if na.is_zero() { .Neg(boxed(scaled)) } else { .Add([rnum(na.clone()), .Neg(boxed(scaled))]) }
+        }
+        let mut_top = simplified_or(top_shift)?
+        let mut_bottom = simplified_or(bottom)?
+        if negative_expr(clone(mut_top)?) && negative_expr(clone(mut_bottom)?) {
+            mut_top = negate_expr(mut_top)?
+            mut_bottom = negate_expr(mut_bottom)?
+        }
+        let solution: quotient_engine.ast.Expr = if mut_bottom is .Num(one) && one == rone() { clone(mut_top)? } else { .Div(boxed(clone(mut_top)?), boxed(clone(mut_bottom)?)) }
         let cleaned = simplified_or(solution)?
         let solved = text(equation(.Var(variable.clone()), clone(cleaned)?))?
         note(mut rec, .Balance, "Solve for ${variable}", "Isolate ${variable} in the resulting equation.", cleared, solved)?
-        let candidates: Vec<Candidate> = []
         candidates.push(Candidate { expr: cleaned, numeric: root, rational: .None })
         return check_domain(candidates, move domain_args, domain, variable, mut rec, solved)?
     }
