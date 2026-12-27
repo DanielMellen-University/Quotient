@@ -319,3 +319,92 @@ test "reversed and degenerate bounds are rejected and recover cleanly on valid a
     assert near(quotient_ui.viewport_controls.view(c).y_min, -5.0)
     assert near(quotient_ui.viewport_controls.view(c).y_max, 5.0)
 }
+
+test "non-square polar grid emits elliptical rings with distinct rx and ry" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let s = quotient_ui.viewport_state.set_square(s, false)
+    let s = quotient_ui.viewport_state.fit_bounds(s, -5.0, 5.0, -5.0, 5.0)
+    let cmds = quotient_ui.polar_grid.commands(s, quotient_ui.polar_grid.AngleUnit.Radians, false)
+    let checked = 0u64
+    for c in cmds {
+        if c.kind is quotient_ui.polar_grid.PolarCmdKind.RingMajor {
+            assert c.x1 > c.y1
+            checked += 1u64
+        }
+    }
+    assert checked >= 5u64
+}
+
+test "off-origin polar grid still renders visible arcs and spokes cleanly" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let s = quotient_ui.viewport_state.fit_bounds(s, 8.0, 18.0, 6.0, 14.0)
+    let cmds = quotient_ui.polar_grid.commands(s, quotient_ui.polar_grid.AngleUnit.Degrees, true)
+    let rings = 0u64
+    let spokes = 0u64
+    for c in cmds {
+        if c.kind is quotient_ui.polar_grid.PolarCmdKind.RingMajor { rings += 1u64 }
+        if c.kind is quotient_ui.polar_grid.PolarCmdKind.Spoke { spokes += 1u64 }
+    }
+    assert rings >= 3u64 && spokes >= 1u64
+}
+
+test "resize keeps floating pill anchored to the new top-right edge" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.resize(move c, 1280.0, 800.0)
+    let l = quotient_ui.viewport_controls.layout(c)
+    assert l.pill.x > 1000.0 && l.pill.x + l.pill.w < 1280.0
+    assert near(quotient_ui.viewport_controls.view(c).width, 1280.0)
+}
+
+test "end-to-end interaction: polar toggle, [-5, 5], +, -, Home, square lock and invalid bounds" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let l = quotient_ui.viewport_controls.layout(c)
+
+    // 1. Toggle Polar grid
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_grid_polar), mid_y(l.btn_grid_polar))
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Polar
+
+    // 2. Set custom bounds [-5, 5]
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_apply), mid_y(l.btn_apply))
+    assert c.error.is_empty() && near(quotient_ui.viewport_controls.view(c).y_max, 5.0)
+
+    // 3. Exercise + and -
+    let span5 = quotient_ui.viewport_state.y_span(quotient_ui.viewport_controls.view(c))
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_zoom_in), mid_y(l.btn_zoom_in))
+    assert quotient_ui.viewport_state.y_span(quotient_ui.viewport_controls.view(c)) < span5
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_zoom_out), mid_y(l.btn_zoom_out))
+    assert near(quotient_ui.viewport_state.y_span(quotient_ui.viewport_controls.view(c)), span5)
+
+    // 4. Exercise Home reset back to [-10, 10]
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_home), mid_y(l.btn_home))
+    assert near(quotient_ui.viewport_controls.view(c).y_min, -10.0)
+    assert near(quotient_ui.viewport_controls.view(c).y_max, 10.0)
+
+    // 5. Toggle square aspect lock off and back on
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_square), mid_y(l.btn_square))
+    assert !quotient_ui.viewport_controls.view(c).square
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_square), mid_y(l.btn_square))
+    assert quotient_ui.viewport_controls.view(c).square
+
+    // 6. Invalid bounds rejected without corrupting state
+    let snap_before = quotient_ui.viewport_controls.view(c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "100")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "-100")
+    let (c, _) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_apply), mid_y(l.btn_apply))
+    assert !c.error.is_empty() && quotient_ui.viewport_controls.view(c) == snap_before
+}
+
+test "polar grid labels and floating controls clear WCAG AA contrast in light and dark" {
+    for dark in [false, true] {
+        let p = quotient_ui.polar_grid.palette(dark)
+        assert quotient_ui.design.contrast_ratio(p.label, p.background) >= 4.5
+        let t = quotient_ui.design.tokens(dark)
+        assert quotient_ui.design.contrast_ratio(t.ink, t.raised) >= 7.0
+        assert quotient_ui.design.contrast_ratio(t.accent_ink, t.accent) >= 4.5
+    }
+}
