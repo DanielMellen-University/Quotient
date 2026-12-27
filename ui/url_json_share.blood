@@ -233,3 +233,64 @@ pub fn import_file(path: str) -> ShareOutcome needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return reject(ShareError.Malformed), std.Malformed { .. } => return reject(ShareError.Corrupt) }
     import_json(text)
 }
+
+/// Banner tone shown under the share controls.
+@derive(Copy, Eq)
+pub enum BannerKind { None, Info, Error }
+
+/// Messages the share panel handles.
+pub enum ShareMsg {
+    Toggle
+    Close
+    Share
+    CopyLink
+    Download
+    ImportText { text: str }
+    OpenUrl { url: str }
+    DismissBanner
+}
+
+/// Share panel state: the active workspace, the prepared link, the
+/// prepared download, and the current banner.
+pub struct ShareState {
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.WorkspaceState {}
+    pub pinned: Vec<quotient_ui.workspace_persistence.PinnedSolution> = []
+    pub base_url: str = ""
+    pub open: bool = false
+    pub link: str = ""
+    pub copied: str = ""
+    pub download_name: str = ""
+    pub download_text: str = ""
+    pub banner: str = ""
+    pub banner_kind: BannerKind = BannerKind.None
+    pub dark: bool = false
+}
+
+/// A closed share panel over `workspace`.
+pub fn new_share_state(move workspace: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<quotient_ui.workspace_persistence.PinnedSolution>, base_url: str, dark: bool) -> ShareState {
+    let pins: Vec<quotient_ui.workspace_persistence.PinnedSolution> = []
+    for p in pinned { pins.push(p.clone()) }
+    ShareState { workspace: move workspace, pinned: move pins, base_url: base_url.clone(), dark: dark }
+}
+
+fn current_doc(s: ShareState) -> quotient_ui.workspace_persistence.SavedWorkspace {
+    quotient_ui.workspace_persistence.capture(s.workspace, s.pinned.clone())
+}
+
+fn set_banner(mut s: ShareState, kind: BannerKind, text: str) {
+    s.banner_kind = kind
+    s.banner = text.clone()
+}
+
+/// Restores a decoded workspace into the panel. On failure the
+/// current workspace stays as it was and an error banner is shown.
+fn apply_outcome(mut s: ShareState, move outcome: ShareOutcome, success: str) {
+    if outcome.ok {
+        s.workspace = quotient_ui.workspace_persistence.restore(outcome.doc)
+        s.pinned = []
+        for p in outcome.doc.pinned { s.pinned.push(p.clone()) }
+        set_banner(mut s, BannerKind.Info, success)
+    } else {
+        set_banner(mut s, BannerKind.Error, error_banner(outcome.error))
+    }
+}
