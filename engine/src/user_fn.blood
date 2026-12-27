@@ -127,3 +127,129 @@ pub fn lookup(scope: FunctionScope, name: str) -> Option<UserFunction> {
     let f = scope.functions[i]
     .Some(UserFunction { name: f.name.clone(), params: f.params.clone(), body: f.body.clone() })
 }
+
+priv fn checked_params(params: Vec<str>) fails { UserFnError } {
+    if params.is_empty() || params.len() > MAX_PARAMETERS { fail .InvalidDefinition }
+    for i in 0u64..params.len() {
+        if !identifier(params[i]) { fail .InvalidName }
+        for j in 0u64..i {
+            if params[j] == params[i] { fail .DuplicateParameter }
+        }
+    }
+}
+
+/// Define or redefine a function from its parts, without the cycle check.
+priv fn store(mut scope: FunctionScope, name: str, params: Vec<str>, body: quotient_engine.ast.Expr) fails { UserFnError } {
+    check_name(name)?
+    checked_params(params.clone())?
+    try { quotient_engine.ast.validate(body)? } catch { error => fail .InvalidExpression(error) }
+    let entry = UserFunction { name: name.clone(), params: params.clone(), body: clone(body)? }
+    if find(scope, name) is .Some(i) {
+        scope.functions[i] = move entry
+        return
+    }
+    if scope.functions.len() >= MAX_FUNCTIONS { fail .InvalidDefinition }
+    scope.functions.push(move entry)
+}
+
+priv fn collect_calls(expr: quotient_engine.ast.Expr, mut names: Vec<str>) {
+    match expr {
+        .Call(name, args) => {
+            if !names.contains(name) { names.push(name.clone()) }
+            for arg in args { collect_calls(arg, mut names) }
+        },
+        .Add(parts) | .Mul(parts) => {
+            for part in parts { collect_calls(part, mut names) }
+        },
+        .Div(a, b) | .Pow(a, b) | .Rel(_, a, b) => {
+            collect_calls(std.Box.view(a), mut names)
+            collect_calls(std.Box.view(b), mut names)
+        },
+        .Neg(a) | .Deriv(a, _, _) => collect_calls(std.Box.view(a), mut names),
+        .Integral(body, _, bounds) => {
+            collect_calls(std.Box.view(body), mut names)
+            if bounds is .Some(interval) {
+                collect_calls(std.Box.view(interval.lower), mut names)
+                collect_calls(std.Box.view(interval.upper), mut names)
+            }
+        },
+        .Limit(body, _, target, _) => {
+            collect_calls(std.Box.view(body), mut names)
+            collect_calls(std.Box.view(target), mut names)
+        },
+        .Matrix(rows) => {
+            for row in rows {
+                for entry in row { collect_calls(entry, mut names) }
+            }
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                collect_calls(std.Box.view(piece.value), mut names)
+                collect_calls(std.Box.view(piece.condition), mut names)
+            }
+            if otherwise is .Some(default_value) { collect_calls(std.Box.view(default_value), mut names) }
+        },
+        _ => (),
+    }
+}
+
+/// User functions called by a body, ignoring built-ins and unknown names.
+pub fn dependencies(scope: FunctionScope, body: quotient_engine.ast.Expr) -> Vec<str> {
+    let calls: Vec<str> = []
+    collect_calls(body, mut calls)
+    let out: Vec<str> = []
+    for name in calls {
+        if contains(scope, name) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// Walk the call graph from `name` and report whether `target` is reachable.
+priv fn reaches(scope: FunctionScope, name: str, target: str, mut seen: Vec<str>) -> bool {
+    if name == target { return true }
+    if seen.contains(name) { return false }
+    seen.push(name.clone())
+    let .Some(i) = find(scope, name) else { return false }
+    let calls: Vec<str> = []
+    collect_calls(scope.functions[i].body.clone(), mut calls)
+    for callee in calls {
+        if reaches(scope, callee, target, mut seen) { return true }
+    }
+    false
+}
+
+/// Reject a body that reaches `name` through the definitions in the scope.
+priv fn check_cycles(scope: FunctionScope, name: str, body: quotient_engine.ast.Expr) fails { UserFnError } {
+    let calls: Vec<str> = []
+    collect_calls(body, mut calls)
+    let seen: Vec<str> = []
+    for callee in calls {
+        if callee == name { fail .RecursiveDefinition }
+        if reaches(scope, callee, name, mut seen) { fail .RecursiveDefinition }
+    }
+}
+
+/// Define or redefine `name(params) = body`. A definition that would make
+/// `name` depend on itself, directly or through other functions, is rejected
+/// and leaves the scope unchanged. Redefinition replaces the old body in place.
+pub fn define(mut scope: FunctionScope, name: str, params: Vec<str>, body: quotient_engine.ast.Expr) fails { UserFnError } {
+    check_name(name)?
+    checked_params(params.clone())?
+    try { quotient_engine.ast.validate(body)? } catch { error => fail .InvalidExpression(error) }
+    check_cycles(scope, name, body.clone())?
+    store(mut scope, name, params, body)?
+}
+
+/// Remove a definition. Returns false when the name was not defined.
+pub fn remove(mut scope: FunctionScope, name: str) -> bool {
+    let .Some(index) = find(scope, name) else { return false }
+    let kept: Vec<UserFunction> = []
+    for i in 0u64..scope.functions.len() {
+        if i != index {
+            let f = scope.functions[i]
+            kept.push(UserFunction { name: f.name.clone(), params: f.params.clone(), body: f.body.clone() })
+        }
+    }
+    scope.functions = move kept
+    true
+}
