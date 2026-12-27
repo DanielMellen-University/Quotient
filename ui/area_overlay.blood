@@ -503,3 +503,58 @@ pub fn cancel_drag(mut s: AreaOverlayState) {
     s.dragging = DragHandle.None
     s.hovered = DragHandle.None
 }
+
+/// A contiguous world-space sampled curve run clipped to [lo, hi].
+pub struct ClippedRun {
+    pub xs: Vec<f64>
+    pub ys: Vec<f64>
+}
+
+/// Samples the explicit curve directly on the visible portion of [min(a, b), max(a, b)].
+pub fn sample_interval(
+    s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<ClippedRun> {
+    let out: Vec<ClippedRun> = []
+    if !s.enabled || s.source.is_empty() {
+        return move out
+    }
+    let (lo, hi) = ordered_interval(s)
+    if !lo.is_finite() || !hi.is_finite() || hi - lo <= 1e-12 {
+        return move out
+    }
+    let vis_lo = lo.max(view.x_min)
+    let vis_hi = hi.min(view.x_max)
+    if vis_hi - vis_lo <= 1e-12 {
+        return move out
+    }
+    let opts = quotient_engine.sampler.Options.new(vis_lo, vis_hi)
+    opts.y_min = view.y_min
+    opts.y_max = view.y_max
+    opts.base_intervals = 160u64
+    opts.max_points = 1024u64
+    opts.mode = mode
+    let exprs = [s.source.clone()]
+    try {
+        let plot = quotient_engine.api.plot_explicit(exprs, bindings, opts)?
+        for seg in plot.segments {
+            if seg.len() < 2u64 { continue }
+            let xs: Vec<f64> = []
+            let ys: Vec<f64> = []
+            for pt in seg {
+                if pt.x.is_finite() && pt.y.is_finite() && pt.x >= vis_lo - 1e-9 && pt.x <= vis_hi + 1e-9 {
+                    xs.push(pt.x.max(vis_lo).min(vis_hi))
+                    ys.push(pt.y)
+                }
+            }
+            if xs.len() >= 2u64 {
+                out.push(ClippedRun { xs: move xs, ys: move ys })
+            }
+        }
+        move out
+    } catch {
+        _ => move out
+    }
+}
