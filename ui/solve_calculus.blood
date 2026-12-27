@@ -1,0 +1,869 @@
+/// Solve tab calculus actions (QT-081): minimalist Derivative, Integral,
+/// Limit, and Series chips with inline compact parameter pills. Requests
+/// run through the QT-079 calculus router in engine::api, and the
+/// typeset problem and result render through ui/typeset.blood.
+/// Everything lives in this module so the shell can mount it later
+/// without changing the existing Solve tab.
+namespace quotient_ui.solve_calculus
+
+/// Calculus actions offered as chips beside the Solve actions.
+@derive(Copy, Eq)
+pub enum CalcAction { Derivative, Integral, Limit, Series }
+
+pub const ACTION_COUNT: u64 = 4u64
+
+pub fn action_label(action: CalcAction) -> str {
+    match action {
+        CalcAction.Derivative => "Derivative"
+        CalcAction.Integral => "Integral"
+        CalcAction.Limit => "Limit"
+        CalcAction.Series => "Series"
+    }
+}
+
+pub fn action_index(action: CalcAction) -> u64 {
+    match action {
+        CalcAction.Derivative => 0u64
+        CalcAction.Integral => 1u64
+        CalcAction.Limit => 2u64
+        CalcAction.Series => 3u64
+    }
+}
+
+/// Chip index to action. Out-of-range picks land on Derivative.
+pub fn action_for_index(index: u64) -> CalcAction {
+    if index == 1u64 { CalcAction.Integral }
+    else if index == 2u64 { CalcAction.Limit }
+    else if index == 3u64 { CalcAction.Series }
+    else { CalcAction.Derivative }
+}
+
+/// Direction of a limit: both sides, from the right (+), or from the
+/// left (-).
+@derive(Copy, Eq)
+pub enum Direction { Both, Right, Left }
+
+pub fn direction_label(d: Direction) -> str {
+    match d {
+        Direction.Both => "both"
+        Direction.Right => "+"
+        Direction.Left => "-"
+    }
+}
+
+/// Suffix the limit router reads after the point.
+pub fn direction_suffix(d: Direction) -> str {
+    match d {
+        Direction.Both => ""
+        Direction.Right => "+"
+        Direction.Left => "-"
+    }
+}
+
+pub fn next_direction(d: Direction) -> Direction {
+    match d {
+        Direction.Both => Direction.Right
+        Direction.Right => Direction.Left
+        Direction.Left => Direction.Both
+    }
+}
+
+/// Parameter pills shown inline for the picked action.
+@derive(Copy, Eq)
+pub enum Pill { Variable, Order, Bounds, From, To, Point, Direction, Center, SeriesOrder }
+
+/// Messages the calculus helpers raise.
+pub enum CalcMsg {
+    PickAction { index: u64 }
+    TogglePill { pill: Pill }
+    SetParam { pill: Pill, value: str }
+    Submit { input: str }
+    Clear
+}
+
+/// One calculus run. problem is the typeset source of the request,
+/// such as "int_0^1 x^2 dx", and text is the router answer.
+pub struct CalcOutcome {
+    pub ok: bool = false
+    pub problem: str = ""
+    pub request: str = ""
+    pub text: str = ""
+    pub latex: str = ""
+    pub op_label: str = ""
+    pub step_count: u64 = 0u64
+    pub error: str = ""
+}
+
+/// Calculus helper state. Parameters keep their defaults until a pill
+/// changes them, so switching chips never loses a typed bound.
+pub struct CalcState {
+    pub action: Option<CalcAction> = .None
+    pub variable: str = "x"
+    pub order: i64 = 1
+    pub bounds_on: bool = false
+    pub lower: str = "0"
+    pub upper: str = "1"
+    pub point: str = "0"
+    pub direction: Direction = Direction.Both
+    pub center: str = "0"
+    pub series_order: i64 = 4
+    pub outcome: CalcOutcome = CalcOutcome {}
+    pub submitted: str = ""
+    pub has_result: bool = false
+}
+
+pub fn default_state() -> CalcState { CalcState {} }
+
+/// Pick a calculus chip. Picking the selected chip again clears it.
+pub fn pick_action(mut s: CalcState, index: u64) {
+    let picked = action_for_index(index)
+    match s.action {
+        .Some(current) => {
+            if current == picked { s.action = .None } else { s.action = .Some(picked) }
+        }
+        .None => s.action = .Some(picked)
+    }
+}
+
+pub fn is_selected(s: CalcState, action: CalcAction) -> bool {
+    match s.action {
+        .Some(current) => current == action
+        .None => false
+    }
+}
+
+fn trim_space(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+fn is_letter(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) }
+
+/// True for a plain variable name such as x, y, or theta_1.
+pub fn valid_variable(name: str) -> bool {
+    let v = trim_space(name)
+    if v.is_empty() || !is_letter(v.byte(0u64)) { return false }
+    for i in 1u64..v.len() {
+        let b = v.byte(i)
+        let digit = b >= 48u8 && b <= 57u8
+        if !is_letter(b) && !digit && b != 95u8 { return false }
+    }
+    true
+}
+
+/// Parse a non-negative whole number, or none when the text is not one.
+pub fn parse_order(text: str) -> Option<i64> {
+    let t = trim_space(text)
+    if t.is_empty() || t.len() > 3u64 { return .None }
+    let n: i64 = 0
+    for i in 0u64..t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        n = n * 10 + (b - 48u8).to_i64()
+    }
+    .Some(n)
+}
+
+/// Highest derivative order and series order the pills cycle through.
+pub const MAX_DIFF_ORDER: i64 = 4
+pub const MAX_SERIES_ORDER: i64 = 8
+
+fn next_variable(v: str) -> str {
+    if v == "x" { "y" } else if v == "y" { "t" } else { "x" }
+}
+
+/// Toggle a parameter pill. Order pills step up and wrap, the variable
+/// pill cycles x, y, t, the bounds pill shows or hides the integral
+/// bounds, and the direction pill cycles both, +, -. Value pills such
+/// as from, to, point, and center are edited with SetParam instead.
+pub fn toggle_pill(mut s: CalcState, pill: Pill) {
+    match pill {
+        Pill.Variable => s.variable = next_variable(s.variable)
+        Pill.Order => s.order = if s.order >= MAX_DIFF_ORDER { 1 } else { s.order + 1 }
+        Pill.Bounds => s.bounds_on = !s.bounds_on
+        Pill.Direction => s.direction = next_direction(s.direction)
+        Pill.SeriesOrder => s.series_order = if s.series_order >= MAX_SERIES_ORDER { 1 } else { s.series_order + 1 }
+        _ => ()
+    }
+}
+
+/// Set a parameter from typed text. Returns false and keeps the old
+/// value when the text is not valid for that pill.
+pub fn set_param(mut s: CalcState, pill: Pill, value: str) -> bool {
+    let v = trim_space(value)
+    match pill {
+        Pill.Variable => {
+            if !valid_variable(v) { return false }
+            s.variable = v.clone()
+            true
+        }
+        Pill.Order => {
+            match parse_order(v) {
+                .Some(n) => { if n < 1 { return false }; s.order = n; true }
+                .None => false
+            }
+        }
+        Pill.SeriesOrder => {
+            match parse_order(v) {
+                .Some(n) => { s.series_order = n; true }
+                .None => false
+            }
+        }
+        Pill.From => { if v.is_empty() { return false }; s.lower = v.clone(); true }
+        Pill.To => { if v.is_empty() { return false }; s.upper = v.clone(); true }
+        Pill.Point => { if v.is_empty() { return false }; s.point = v.clone(); true }
+        Pill.Center => { if v.is_empty() { return false }; s.center = v.clone(); true }
+        Pill.Bounds => {
+            if v == "on" { s.bounds_on = true; true }
+            else if v == "off" { s.bounds_on = false; true }
+            else { false }
+        }
+        Pill.Direction => {
+            if v == "both" { s.direction = Direction.Both; true }
+            else if v == "+" { s.direction = Direction.Right; true }
+            else if v == "-" { s.direction = Direction.Left; true }
+            else { false }
+        }
+    }
+}
+
+/// Pills shown for an action, in display order. Integral bounds pills
+/// only appear while the [a, b] pill is on.
+pub fn pills_for(s: CalcState, action: CalcAction) -> Vec<Pill> {
+    let out: Vec<Pill> = []
+    match action {
+        CalcAction.Derivative => {
+            out.push(Pill.Variable)
+            out.push(Pill.Order)
+        }
+        CalcAction.Integral => {
+            out.push(Pill.Bounds)
+            if s.bounds_on {
+                out.push(Pill.From)
+                out.push(Pill.To)
+            }
+        }
+        CalcAction.Limit => {
+            out.push(Pill.Point)
+            out.push(Pill.Direction)
+        }
+        CalcAction.Series => {
+            out.push(Pill.Center)
+            out.push(Pill.SeriesOrder)
+        }
+    }
+    move out
+}
+
+/// Compact pill text, for example "order 2", "from 0", or "x -> 0".
+pub fn pill_label(s: CalcState, pill: Pill) -> str {
+    match pill {
+        Pill.Variable => s.variable.clone()
+        Pill.Order => {
+            let out = "order "
+            out.push_i64(s.order)
+            move out
+        }
+        Pill.Bounds => "[a, b]"
+        Pill.From => {
+            let out = "from "
+            out.push(s.lower)
+            move out
+        }
+        Pill.To => {
+            let out = "to "
+            out.push(s.upper)
+            move out
+        }
+        Pill.Point => {
+            let out = s.variable.clone()
+            out.push(" -> ")
+            out.push(s.point)
+            move out
+        }
+        Pill.Direction => direction_label(s.direction)
+        Pill.Center => {
+            let out = "center "
+            out.push(s.center)
+            move out
+        }
+        Pill.SeriesOrder => {
+            let out = "order "
+            out.push_i64(s.series_order)
+            move out
+        }
+    }
+}
+
+/// True for pills that are on: the selected bounds pill.
+pub fn pill_active(s: CalcState, pill: Pill) -> bool {
+    match pill {
+        Pill.Bounds => s.bounds_on
+        _ => false
+    }
+}
+
+/// True when the integral runs with both bounds filled in.
+pub fn is_definite(s: CalcState) -> bool {
+    s.bounds_on && !trim_space(s.lower).is_empty() && !trim_space(s.upper).is_empty()
+}
+
+/// Router operation for the picked action and its parameters.
+pub fn router_op(s: CalcState, action: CalcAction) -> quotient_engine.calculus_router.CalculusOp {
+    match action {
+        CalcAction.Derivative => quotient_engine.calculus_router.CalculusOp.Diff
+        CalcAction.Integral => {
+            if is_definite(s) {
+                quotient_engine.calculus_router.CalculusOp.DefiniteIntegral
+            } else {
+                quotient_engine.calculus_router.CalculusOp.Integrate
+            }
+        }
+        CalcAction.Limit => quotient_engine.calculus_router.CalculusOp.Limit
+        CalcAction.Series => quotient_engine.calculus_router.CalculusOp.Series
+    }
+}
+
+/// Router request text built from the expression and the parameter
+/// pills, in the call syntax the QT-079 calculus router parses.
+pub fn router_request(s: CalcState, action: CalcAction, input: str) -> str {
+    let expr = trim_space(input)
+    let out = ""
+    match action {
+        CalcAction.Derivative => {
+            out.push("diff(")
+            out.push(expr)
+            out.push(", ")
+            out.push(s.variable)
+            out.push(", ")
+            out.push_i64(s.order)
+            out.push(")")
+        }
+        CalcAction.Integral => {
+            if is_definite(s) {
+                out.push("definite_integral(")
+                out.push(expr)
+                out.push(", ")
+                out.push(s.variable)
+                out.push(", ")
+                out.push(trim_space(s.lower))
+                out.push(", ")
+                out.push(trim_space(s.upper))
+                out.push(")")
+            } else {
+                out.push("integrate(")
+                out.push(expr)
+                out.push(", ")
+                out.push(s.variable)
+                out.push(")")
+            }
+        }
+        CalcAction.Limit => {
+            out.push("limit(")
+            out.push(expr)
+            out.push(", ")
+            out.push(s.variable)
+            out.push(" -> ")
+            out.push(trim_space(s.point))
+            out.push(direction_suffix(s.direction))
+            out.push(")")
+        }
+        CalcAction.Series => {
+            out.push("series(")
+            out.push(expr)
+            out.push(", ")
+            out.push(s.variable)
+            out.push(", ")
+            out.push(trim_space(s.center))
+            out.push(", ")
+            out.push_i64(s.series_order)
+            out.push(")")
+        }
+    }
+    move out
+}
+
+/// Wrap a bound in parentheses when it is a sum or difference, so the
+/// typesetter reads int_{a+1} as one bound.
+fn script_arg(text: str) -> str {
+    let t = trim_space(text)
+    if t.len() > 1u64 && (t.contains("+") || t.contains("-") || t.contains(" ")) {
+        let out = "{"
+        out.push(t)
+        out.push("}")
+        return move out
+    }
+    t.clone()
+}
+
+/// Typeset source of the request in v2 calculus notation: d/dx(...),
+/// int_a^b ... dx, lim_{x->a}, or the Taylor polynomial about a.
+pub fn problem_source(s: CalcState, action: CalcAction, input: str) -> str {
+    let expr = trim_space(input)
+    let out = ""
+    match action {
+        CalcAction.Derivative => {
+            if s.order > 1 {
+                out.push("d^")
+                out.push_i64(s.order)
+                out.push("/d")
+                out.push(s.variable)
+                out.push("^")
+                out.push_i64(s.order)
+            } else {
+                out.push("d/d")
+                out.push(s.variable)
+            }
+            out.push("(")
+            out.push(expr)
+            out.push(")")
+        }
+        CalcAction.Integral => {
+            out.push("int")
+            if is_definite(s) {
+                out.push("_")
+                out.push(script_arg(s.lower))
+                out.push("^")
+                out.push(script_arg(s.upper))
+            }
+            out.push(" ")
+            out.push(expr)
+            out.push(" d")
+            out.push(s.variable)
+        }
+        CalcAction.Limit => {
+            out.push("lim_{")
+            out.push(s.variable)
+            out.push("->")
+            out.push(trim_space(s.point))
+            out.push(direction_suffix(s.direction))
+            out.push("} ")
+            out.push(expr)
+        }
+        CalcAction.Series => {
+            out.push(expr)
+        }
+    }
+    move out
+}
+
+/// Plain guidance for a calculus router failure.
+pub fn error_text(err: quotient_engine.calculus_router.CalculusError) -> str {
+    match err {
+        quotient_engine.calculus_router.CalculusError.EmptyInput => "Type an expression first."
+        quotient_engine.calculus_router.CalculusError.Parse(e) => e.message.clone()
+        quotient_engine.calculus_router.CalculusError.InvalidRequest(msg) => msg.clone()
+        quotient_engine.calculus_router.CalculusError.Unsupported(msg) => msg.clone()
+        quotient_engine.calculus_router.CalculusError.Limit(msg) => msg.clone()
+        quotient_engine.calculus_router.CalculusError.Internal(_) => "Something went wrong with that. Try a simpler expression."
+    }
+}
+
+fn failure(move problem: str, move request: str, move error: str) -> CalcOutcome {
+    CalcOutcome { ok: false, problem, request, error }
+}
+
+/// Run one calculus submission through the QT-079 router.
+pub fn run_calculus(s: CalcState, input: str) -> CalcOutcome {
+    let .Some(action) = s.action else {
+        return failure("", "", "Pick Derivative, Integral, Limit, or Series first.")
+    }
+    let expr = trim_space(input)
+    if expr.is_empty() {
+        return failure("", "", "Type an expression first.")
+    }
+    if !valid_variable(s.variable) {
+        return failure("", "", "The variable must be a name such as x.")
+    }
+    if action is CalcAction.Integral && s.bounds_on && (trim_space(s.lower).is_empty() || trim_space(s.upper).is_empty()) {
+        return failure("", "", "Fill in both bounds, or turn [a, b] off.")
+    }
+    if action is CalcAction.Limit && trim_space(s.point).is_empty() {
+        return failure("", "", "Set where the limit goes, such as 0.")
+    }
+    if action is CalcAction.Series && trim_space(s.center).is_empty() {
+        return failure("", "", "Set the series center, such as 0.")
+    }
+    let request = router_request(s, action, expr)
+    let problem = problem_source(s, action, expr)
+    try {
+        let res = quotient_engine.api.route_calculus_op(router_op(s, action), request)?
+        let steps = try { res.steps.finish()?.len() } catch { _ => 0u64 }
+        CalcOutcome {
+            ok: true
+            problem
+            request: request.clone()
+            text: res.text.clone()
+            latex: res.latex.clone()
+            op_label: quotient_engine.calculus_router.op_key(res.op)
+            step_count: steps
+            error: ""
+        }
+    } catch {
+        err => failure(problem, request.clone(), error_text(err))
+    }
+}
+
+/// Apply one calculus message. input is the math bar text used by
+/// Submit.
+pub fn update(mut s: CalcState, move msg: CalcMsg, input: str) {
+    match move msg {
+        CalcMsg.PickAction { index } => pick_action(mut s, index)
+        CalcMsg.TogglePill { pill } => toggle_pill(mut s, pill)
+        CalcMsg.SetParam { pill, value } => {
+            let _ = set_param(mut s, pill, value)
+        }
+        CalcMsg.Submit { input: submitted } => {
+            let text = if submitted.is_empty() { input.clone() } else { submitted.clone() }
+            s.outcome = run_calculus(s, text)
+            s.submitted = text.clone()
+            s.has_result = true
+        }
+        CalcMsg.Clear => {
+            s.outcome = CalcOutcome {}
+            s.submitted = ""
+            s.has_result = false
+        }
+    }
+}
+
+/// Submit the math bar text with the current action and pills.
+pub fn submit(mut s: CalcState, input: str) {
+    s.outcome = run_calculus(s, input)
+    s.submitted = input.clone()
+    s.has_result = true
+}
+
+/// Meta line under the result: the operation that ran and the number
+/// of explanation steps recorded.
+pub fn meta_text(outcome: CalcOutcome) -> str {
+    if !outcome.ok { return "" }
+    let out = "Computed with "
+    out.push(outcome.op_label)
+    if outcome.step_count == 1u64 {
+        out.push(", 1 step recorded")
+    } else if outcome.step_count > 1u64 {
+        out.push(", ")
+        out.push_u64(outcome.step_count)
+        out.push(" steps recorded")
+    }
+    move out
+}
+
+/// Short caption above the typeset problem.
+pub fn problem_caption(s: CalcState) -> str {
+    match s.action {
+        .Some(CalcAction.Derivative) => "Derivative"
+        .Some(CalcAction.Integral) => if is_definite(s) { "Definite integral" } else { "Integral" }
+        .Some(CalcAction.Limit) => "Limit"
+        .Some(CalcAction.Series) => {
+            let out = "Taylor series about "
+            out.push(trim_space(s.center))
+            out.push(", order ")
+            out.push_i64(s.series_order)
+            move out
+        }
+        .None => "Calculus"
+    }
+}
+
+/// Typeset one math source into the view, falling back to plain math
+/// text when the typesetter cannot lay it out.
+pub fn draw_math<Msg>(move source: str, mut v: ui.View<Msg>, id: str, pt: f32, t: ui.Theme, dark: bool) {
+    let cfg = if dark { quotient_ui.typeset.config_dark(pt) } else { quotient_ui.typeset.config_light(pt) }
+    match quotient_ui.typeset.typeset_source(source, cfg) {
+        .Some(res) => quotient_ui.typeset.render_view(res, mut v, id, 2.0)
+        .None => v.text(id, source, v.style(ui.Style {
+            color: .Some(t.text)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, pt)
+        }))
+    }
+}
+
+/// True when a math source lays out through the typesetter.
+pub fn typesets(source: str) -> bool {
+    if source.is_empty() { return false }
+    quotient_ui.typeset.typeset_source(source, quotient_ui.typeset.config_light(24.0)) is .Some(_)
+}
+
+/// Calculus chips Derivative, Integral, Limit, Series, followed by the
+/// inline parameter pills of the selected chip.
+pub fn draw_actions<Msg>(s: CalcState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(CalcMsg) -> Msg) {
+    v.row("solve-calculus-actions", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        for i in 0u64..ACTION_COUNT {
+            let action = action_for_index(i)
+            quotient_ui.components.q_action_chip(mut v, "solve-calculus-action-${i}", action_label(action), is_selected(s, action), tokens, map(CalcMsg.PickAction { index: i }))
+        }
+        match s.action {
+            .Some(action) => {
+                v.spacer("solve-calculus-pill-gap", .Fixed { pt: quotient_ui.design.SPACE_2 }, .Fixed { pt: 1.0 })
+                let pills = pills_for(s, action)
+                for j in 0u64..pills.len() {
+                    let pill = pills[j]
+                    quotient_ui.components.q_action_chip(mut v, "solve-calculus-pill-${j}", pill_label(s, pill), pill_active(s, pill), tokens, map(CalcMsg.TogglePill { pill }))
+                }
+            }
+            .None => ()
+        }
+    }
+}
+
+/// Result size for the typeset answer.
+pub const ANSWER_PT: f32 = 30.0
+/// Size for the typeset problem above the answer.
+pub const PROBLEM_PT: f32 = 20.0
+
+/// Result card: the typeset calculus problem, the typeset answer, and
+/// the operation that ran. Failures show a calm error card instead.
+pub fn draw_result<Msg>(s: CalcState, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
+    if !s.has_result { return }
+    let tokens = quotient_ui.design.tokens(dark)
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    if s.outcome.ok {
+        v.col("solve-calculus-result", ui.Box { h: .Hug, gap: quotient_ui.design.SPACE_2, style: st }) { mut v =>
+            v.text("solve-calculus-problem-caption", problem_caption(s), title_st)
+            draw_math(s.outcome.problem.clone(), mut v, "solve-calculus-problem", PROBLEM_PT, t, dark)
+            v.text("solve-calculus-answer-caption", "Answer", title_st)
+            draw_math(s.outcome.text.clone(), mut v, "solve-calculus-answer", ANSWER_PT, t, dark)
+            v.text("solve-calculus-meta", meta_text(s.outcome.clone()), v.style(ui.Style { color: .Some(t.muted) }))
+        }
+    } else {
+        v.col("solve-calculus-result", ui.Box { h: .Hug, gap: quotient_ui.design.SPACE_2, style: st }) { mut v =>
+            v.text("solve-calculus-error-caption", "Could not compute that", title_st)
+            v.text("solve-calculus-error", s.outcome.error.clone(), v.style(ui.Style { color: .Some(tokens.accent) }))
+            v.text("solve-calculus-input", s.submitted.clone(), v.style(ui.Style { color: .Some(t.muted) }))
+        }
+    }
+}
+
+/// Golden scene size: the desktop shell frame.
+pub const SCENE_W: f32 = 1280.0
+pub const SCENE_H: f32 = 800.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+fn chip_width(label: str) -> f32 { 28.0 + label.len().to_f32() * 8.0 }
+fn pill_width(label: str) -> f32 { 20.0 + label.len().to_f32() * 7.0 }
+
+/// Lay out a math source through the typesetter and append its draw
+/// commands at (x, top). Returns the laid out width, or falls back to
+/// one plain math text run when the source does not typeset.
+priv fn push_math(mut out: str, source: str, x: f32, top: f32, pt: f32, dark: bool, ink: str) -> f32 {
+    let cfg = if dark { quotient_ui.typeset.config_dark(pt) } else { quotient_ui.typeset.config_light(pt) }
+    match quotient_ui.typeset.typeset_source(source, cfg) {
+        .Some(res) => {
+            for cmd in res.commands {
+                match cmd {
+                    quotient_ui.typeset.DrawCmd.Text { x: tx, y: ty, text, size_pt, italic, color, .. } => {
+                        out.push("math_text ")
+                        push_px(mut out, x + tx); out.push(" ")
+                        push_px(mut out, top + ty); out.push(" ")
+                        push_px(mut out, size_pt); out.push(" ")
+                        out.push(if italic { "italic" } else { "normal" })
+                        out.push(" "); out.push(hex_color(color))
+                        out.push(" \""); out.push(text); out.push("\"\n")
+                    }
+                    quotient_ui.typeset.DrawCmd.Rule { x: rx, y: ry, w: rw, h: rh, color } => {
+                        out.push("math_rule ")
+                        push_px(mut out, x + rx); out.push(" ")
+                        push_px(mut out, top + ry); out.push(" ")
+                        push_px(mut out, rw); out.push(" ")
+                        push_px(mut out, rh); out.push(" ")
+                        out.push(hex_color(color)); out.push("\n")
+                    }
+                    quotient_ui.typeset.DrawCmd.Stroke { x0, y0, x1, y1, thickness, color } => {
+                        out.push("math_stroke ")
+                        push_px(mut out, x + x0); out.push(" ")
+                        push_px(mut out, top + y0); out.push(" ")
+                        push_px(mut out, x + x1); out.push(" ")
+                        push_px(mut out, top + y1); out.push(" ")
+                        push_px(mut out, thickness); out.push(" ")
+                        out.push(hex_color(color)); out.push("\n")
+                    }
+                }
+            }
+            res.metrics.width
+        }
+        .None => {
+            push_text(mut out, x, top + pt * 0.78, pt, ink, "math", source)
+            source.len().to_f32() * pt * 0.55
+        }
+    }
+}
+
+/// Deterministic draw-command snapshot of the Solve tab with the
+/// calculus helpers: shell top bar, centered 760 px column, math input
+/// bar, the Solve chips followed by the calculus chips and their
+/// parameter pills, and the typeset calculus result card.
+pub fn scene_snapshot(state: CalcState, input: str, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let canvas = hex_color(t.canvas)
+    let surface = hex_color(t.surface)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let hairline = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let accent_ink = hex_color(t.accent_ink)
+    let success = hex_color(t.success)
+    let column = quotient_ui.solve_tab.column_width(1120.0)
+    let x = (SCENE_W - column) * 0.5
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(if state.has_result { " result" } else { " idle" })
+    out.push(" scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push(" column=")
+    push_px(mut out, x)
+    out.push(",")
+    push_px(mut out, column)
+    out.push(" action=")
+    match state.action {
+        .Some(a) => out.push(action_label(a))
+        .None => out.push("none")
+    }
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    // Top bar.
+    push_text(mut out, 24.0, 48.0, 20.0, ink, "ui", "Quotient")
+    push_rect(mut out, 552.0, 24.0, 176.0, 36.0, 18.0, surface, hairline)
+    push_rect(mut out, 556.0, 28.0, 84.0, 28.0, 14.0, accent, "none")
+    push_text(mut out, 578.0, 47.0, 14.0, accent_ink, "ui", "Solve")
+    push_text(mut out, 658.0, 47.0, 14.0, muted, "ui", "Graph")
+    push_rect(mut out, 1020.0, 26.0, 132.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1032.0, 47.0, 13.0, ink, "ui", if dark { "Dark mode: on" } else { "Dark mode: off" })
+    push_rect(mut out, 1164.0, 26.0, 92.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1180.0, 47.0, 13.0, ink, "ui", "Settings")
+    push_rect(mut out, 80.0, 76.0, 1120.0, 1.0, 0.0, hairline, "none")
+    // Math input bar.
+    push_text(mut out, x, 116.0, 14.0, muted, "ui", "Expression")
+    push_rect(mut out, x, 128.0, column, 40.0, 8.0, surface, hairline)
+    push_text(mut out, x + 12.0, 153.0, 14.0, ink, "mono", input)
+    let analysis = quotient_ui.math_input.analyze(input)
+    push_text(mut out, x, 188.0, 14.0, muted, "math", quotient_ui.math_input.hint(analysis))
+    if analysis.state is quotient_ui.math_input.MathState.Valid {
+        push_rect(mut out, x + 150.0, 174.0, 48.0, 20.0, 10.0, surface, hairline)
+        push_text(mut out, x + 158.0, 188.0, 12.0, success, "ui", "Valid")
+    }
+    // Solve chips.
+    let cx = x
+    for i in 0u64..quotient_ui.solve_tab.ACTION_COUNT {
+        let label = quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.action_for_index(i))
+        let w = chip_width(label)
+        push_rect(mut out, cx, 204.0, w, 30.0, 15.0, surface, hairline)
+        push_text(mut out, cx + 14.0, 224.0, 13.0, ink, "ui", label)
+        cx += w + 8.0
+    }
+    // Calculus chips, then their parameter pills on the same row.
+    let kx = x
+    for i in 0u64..ACTION_COUNT {
+        let action = action_for_index(i)
+        let label = action_label(action)
+        let w = chip_width(label)
+        let selected = is_selected(state, action)
+        push_rect(mut out, kx, 242.0, w, 30.0, 15.0, if selected { accent } else { surface }, hairline)
+        push_text(mut out, kx + 14.0, 262.0, 13.0, if selected { accent_ink } else { ink }, "ui", label)
+        kx += w + 8.0
+    }
+    push_rect(mut out, x + column - 104.0, 202.0, 104.0, 34.0, 8.0, accent, "none")
+    push_text(mut out, x + column - 84.0, 224.0, 14.0, accent_ink, "ui", "Solve now")
+    // Parameter pills for the selected calculus chip.
+    match state.action {
+        .Some(action) => {
+            let px = kx + 8.0
+            push_rect(mut out, kx, 244.0, 1.0, 26.0, 0.0, hairline, "none")
+            let pills = pills_for(state, action)
+            for j in 0u64..pills.len() {
+                let pill = pills[j]
+                let label = pill_label(state, pill)
+                let w = pill_width(label)
+                let on = pill_active(state, pill)
+                push_rect(mut out, px, 245.0, w, 24.0, 12.0, if on { accent } else { canvas }, hairline)
+                push_text(mut out, px + 10.0, 261.0, 12.0, if on { accent_ink } else { ink }, "mono", label)
+                px += w + 6.0
+            }
+        }
+        .None => ()
+    }
+    // Result card.
+    if state.has_result && state.outcome.ok {
+        push_rect(mut out, x, 284.0, column, 190.0, 12.0, surface, hairline)
+        push_text(mut out, x + 16.0, 308.0, 12.0, muted, "ui", problem_caption(state))
+        let _ = push_math(mut out, state.outcome.problem, x + 16.0, 318.0, PROBLEM_PT, dark, ink)
+        push_text(mut out, x + 16.0, 372.0, 12.0, muted, "ui", "Answer")
+        let _ = push_math(mut out, state.outcome.text, x + 16.0, 382.0, ANSWER_PT, dark, ink)
+        push_text(mut out, x + 16.0, 456.0, 14.0, muted, "ui", meta_text(state.outcome))
+    } else if state.has_result {
+        push_rect(mut out, x, 284.0, column, 110.0, 12.0, surface, hairline)
+        push_text(mut out, x + 16.0, 308.0, 12.0, muted, "ui", "Could not compute that")
+        push_text(mut out, x + 16.0, 338.0, 14.0, accent, "ui", state.outcome.error)
+        push_text(mut out, x + 16.0, 366.0, 14.0, muted, "mono", state.submitted)
+    }
+    move out
+}
+
+/// Golden state: the definite integral of x^2 from 0 to 1, with the
+/// Integral chip selected and the [a, b] bounds pills shown.
+pub fn golden_state() -> CalcState {
+    let s = default_state()
+    pick_action(mut s, 1u64)
+    toggle_pill(mut s, Pill.Bounds)
+    submit(mut s, "x^2")
+    move s
+}
+
+/// Golden snapshot of the structured calculus input bar and result.
+pub fn golden_snapshot(dark: bool) -> str {
+    scene_snapshot(golden_state(), "x^2", dark)
+}
