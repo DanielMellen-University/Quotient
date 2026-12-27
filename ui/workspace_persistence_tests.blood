@@ -234,3 +234,41 @@ test "saving named notebooks lists them and opening restores the workspace" {
         assert quotient_ui.workspace_persistence.clean_name(" x ") == "x"
     }
 }
+
+test "renaming a notebook keeps its contents and rejects duplicate names" {
+    provide { std.sys.MemFs } {
+        let b = quotient_ui.workspace_persistence.file_backend("/tmp/qt094-rename")
+        let s = sample()
+        let _ = quotient_ui.workspace_persistence.save_notebook(mut b, "Draft", s, pins(), 1u64)
+        let _ = quotient_ui.workspace_persistence.save_notebook(mut b, "Polar", s, [], 2u64)
+        assert quotient_ui.workspace_persistence.rename_notebook(mut b, "nb-1", "Homework 3")
+        assert !quotient_ui.workspace_persistence.rename_notebook(mut b, "nb-1", "Polar")
+        assert !quotient_ui.workspace_persistence.rename_notebook(mut b, "nb-1", "  ")
+        assert !quotient_ui.workspace_persistence.rename_notebook(mut b, "nb-7", "Other")
+        let list = quotient_ui.workspace_persistence.list_notebooks(b)
+        assert list.len() == 2u64
+        assert list[0].name == "Homework 3" && list[0].id == "nb-1"
+        assert list[1].name == "Polar"
+        let opened = quotient_ui.workspace_persistence.open_notebook(b, "nb-1")
+        assert opened is .Some(_)
+        if opened is .Some(doc) { assert same_workspace(s, quotient_ui.workspace_persistence.restore(doc)) }
+    }
+}
+
+test "deleting a notebook removes it from the list and from storage" {
+    provide { std.sys.MemFs } {
+        let b = quotient_ui.workspace_persistence.file_backend("/tmp/qt094-delete")
+        let s = sample()
+        let _ = quotient_ui.workspace_persistence.save_notebook(mut b, "Draft", s, pins(), 1u64)
+        let _ = quotient_ui.workspace_persistence.save_notebook(mut b, "Polar", s, [], 2u64)
+        assert quotient_ui.workspace_persistence.delete_notebook(mut b, "nb-1")
+        assert !quotient_ui.workspace_persistence.delete_notebook(mut b, "nb-1")
+        let list = quotient_ui.workspace_persistence.list_notebooks(b)
+        assert list.len() == 1u64 && list[0].id == "nb-2"
+        assert quotient_ui.workspace_persistence.open_notebook(b, "nb-1") is .None
+        assert !std.sys.Fs.exists("/tmp/qt094-delete/notebook.nb-1.json")?
+        assert quotient_ui.workspace_persistence.open_notebook(b, "nb-2") is .Some(_)
+        let third = quotient_ui.workspace_persistence.save_notebook(mut b, "Later", s, [], 3u64)
+        assert (third ?? "") == "nb-3"
+    }
+}
