@@ -509,3 +509,49 @@ priv fn finish(variable: str, kind: Kind, original: str, excluded: Vec<Root>, mo
         log: rec.log.clone(),
     }
 }
+
+priv fn denominator_list(denominators: Vec<quotient_engine.ast.Expr>) -> str fails { RatRadError } {
+    let out = ""
+    for d in denominators {
+        let shown = text(d)?
+        if out.len() == 0u64 { out = shown } else if !out.contains(shown) { out = "${out}, ${shown}" }
+    }
+    out
+}
+
+/// Solve a rational equation by clearing denominators.
+priv fn solve_rational(equation: Equation, original: str, denominators: Vec<quotient_engine.ast.Expr>, mut rec: Recorder) -> RatRadSolution fails { RatRadError } {
+    let variable = equation.variable.clone()
+    let excluded = excluded_values(denominators, variable)?
+    if denominators.is_empty() {
+        note(mut rec, .Simplify, "Check the domain", "The equation has no denominator that contains ${variable}, so no value is excluded.", original, original)?
+    } else if excluded.is_empty() {
+        note(mut rec, .Simplify, "Check the domain", "The denominators ${denominator_list(denominators)?} have no real zeros, so no real value is excluded.", original, original)?
+    } else {
+        let listed = join_values(variable, excluded)
+        note(mut rec, .Simplify, "Find excluded values", "Set each denominator to zero. The denominators ${denominator_list(denominators)?} are zero when ${listed}, so these values are excluded from the domain.", original, listed)?
+    }
+    let difference = cleared_difference(clone(equation.left)?, clone(equation.right)?, variable)?
+    let cleared = "${poly_text(difference, variable)?} = 0"
+    let multiplier = if denominators.is_empty() { "" } else { " after multiplying both sides by the common denominator" }
+    note(mut rec, .Balance, "Clear the denominators", "Clear the denominators${multiplier} and move every term to the left side: ${cleared}.", original, cleared)?
+
+    if difference.is_zero() {
+        let identity = if excluded.is_empty() {
+            "Every real number"
+        } else {
+            "Every real number except ${join_values(variable, excluded)}"
+        }
+        note(mut rec, .Evaluate, "State the solution", "Clearing the denominators leaves 0 = 0, which is true for every value in the domain, so the solution is: ${identity}.", cleared, identity)?
+        return finish(variable, .Rational, original, excluded, [], mut rec, identity)?
+    }
+    if degree(difference) < 1i64 {
+        note(mut rec, .Evaluate, "Solve the cleared equation", "Clearing the denominators leaves ${cleared}, which is never true.", original, cleared)?
+        return finish(variable, .Rational, original, excluded, [], mut rec, "")?
+    }
+    let roots = polynomial_roots(difference, variable)?
+    let listed = candidate_list(variable, roots)
+    note(mut rec, .Evaluate, "Solve the cleared equation", "Solve the cleared equation ${cleared} to get the candidates ${listed}.", original, listed)?
+    let candidates = verify_candidates(clone(equation.left)?, clone(equation.right)?, variable, roots, denominators, mut rec)?
+    finish(variable, .Rational, original, excluded, move candidates, mut rec, "")?
+}
