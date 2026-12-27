@@ -535,3 +535,45 @@ priv fn substituted_equation(equations: Vec<Equation>, isolation: Isolation) -> 
     let .Some(form) = expanded(clone_expr(replaced)?)? else { return simplified(replaced)? }
     simplified(form)?
 }
+
+priv fn residual_at(equations: Vec<Equation>, names: Vec<str>, first: f64, second: f64) -> f64 fails { NonlinearError } {
+    let worst = 0.0
+    for i in 0u64..equations.len() {
+        let r = residual(Equation { left: clone_expr(equations[i].left)?, right: clone_expr(equations[i].right)?, text: "" })?
+        let .Some(value) = eval_at(r, names, first, second) else { return std.f64.INFINITY }
+        if value.abs() > worst { worst = value.abs() }
+    }
+    worst
+}
+
+priv fn copy_equation(equation: Equation) -> Equation fails { NonlinearError } {
+    Equation { left: clone_expr(equation.left)?, right: clone_expr(equation.right)?, text: equation.text.clone() }
+}
+
+priv fn copy_equations(equations: Vec<Equation>) -> Vec<Equation> fails { NonlinearError } {
+    let out: Vec<Equation> = []
+    for e in equations { out.push(copy_equation(e)?) }
+    out
+}
+
+/// Build a point ordered by the variable names, from the isolated variable value and the other value.
+priv fn make_point(names: Vec<str>, isolation: Isolation, isolated_value: f64, isolated_text: str, other_value: f64, other_text: str, approximate: bool, residual: f64) -> Point {
+    if names[0u64] == isolation.variable {
+        Point { first: isolated_value, second: other_value, first_text: isolated_text.clone(), second_text: other_text.clone(), residual: residual, approximate: approximate }
+    } else {
+        Point { first: other_value, second: isolated_value, first_text: other_text.clone(), second_text: isolated_text.clone(), residual: residual, approximate: approximate }
+    }
+}
+
+/// Exact text of the isolated variable after substituting the other variable's root.
+priv fn back_text(isolation: Isolation, root: quotient_engine.poly_solver.Root) -> (Option<f64>, str, bool) fails { NonlinearError } {
+    let replaced = substitute(clone_expr(isolation.value)?, isolation.other, clone_expr(root.exact)?)?
+    let simple = try { simplified(replaced)? } catch { _ => clone_expr(isolation.value)? }
+    let shown = pretty(text(clone_expr(simple)?)?)
+    let numeric = eval_one(clone_expr(simple)?, isolation.other, root.real)
+    if root.approximate {
+        let .Some(v) = numeric else { return (.None, shown, true) }
+        return (.Some(v), decimal(v), true)
+    }
+    (.Some(numeric ?? root.real), shown, false)
+}
