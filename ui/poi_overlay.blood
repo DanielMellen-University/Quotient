@@ -233,3 +233,69 @@ pub fn engine_curves_from_specs(
     }
     move out
 }
+
+/// True when a POI's expression id list includes the given engine curve id.
+priv fn point_belongs_to(p: quotient_engine.poi.Point, target_id: str) -> bool {
+    for eid in p.expr_ids {
+        if eid == target_id { return true }
+    }
+    false
+}
+
+/// True when the engine curve list contains a curve with the given id.
+priv fn has_curve_id(curves: Vec<quotient_engine.poi.Curve>, target_id: str) -> bool {
+    for c in curves {
+        if c.id == target_id { return true }
+    }
+    false
+}
+
+/// Calls quotient_engine.api.poi directly in-process for all visible explicit
+/// curves. If a non-focused sibling curve fails to parse, falls back to keeping
+/// only curves that succeed individually so the focused curve still gets POIs.
+pub fn compute_raw_pois(
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    focused_curve_id: u64,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<quotient_engine.poi.Point> {
+    if focused_curve_id == 0u64 { return [] }
+    let curves = engine_curves_from_specs(specs)
+    let target_id = curve_id_str(focused_curve_id)
+    if !has_curve_id(curves, target_id) { return [] }
+    let opts = poi_options(view, mode)
+    let raw: Vec<quotient_engine.poi.Point> = []
+    let batch_ok = false
+    try {
+        raw = quotient_engine.api.poi(curves, bindings.clone(), opts)?
+        batch_ok = true
+    } catch {
+        _ => { batch_ok = false }
+    }
+    if !batch_ok {
+        // Filter out any invalid sibling curve and retry in-process.
+        let valid: Vec<quotient_engine.poi.Curve> = []
+        for c in curves {
+            try {
+                let _ = quotient_engine.api.poi([quotient_engine.poi.Curve { id: c.id.clone(), source: c.source.clone() }], bindings.clone(), opts)?
+                valid.push(quotient_engine.poi.Curve { id: c.id.clone(), source: c.source.clone() })
+            } catch {
+                _ => {}
+            }
+        }
+        if !has_curve_id(valid, target_id) { return [] }
+        try {
+            raw = quotient_engine.api.poi(valid, bindings.clone(), opts)?
+        } catch {
+            _ => { return [] }
+        }
+    }
+    let out: Vec<quotient_engine.poi.Point> = []
+    for p in raw {
+        if point_belongs_to(p, target_id) {
+            out.push(p.clone())
+        }
+    }
+    move out
+}
