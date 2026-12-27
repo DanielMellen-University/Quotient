@@ -316,3 +316,92 @@ test "pinned solutions can be pinned once and unpinned" {
     assert quotient_ui.workspace_persistence.unpin_solution(mut p, 0u64)
     assert p.len() == 1u64 && p[0].input == "x + 1 = 0"
 }
+
+fn typed(text: str) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: ui.FieldOperation.Type
+        selection: ui.TextField {}.selection
+        text: text.clone()
+        time_ns: 1000u64
+    }
+}
+
+fn send(mut s: quotient_ui.workspace_persistence.Session, move msg: quotient_ui.workspace_persistence.DrawerMsg) needs { std.sys.Fs } {
+    quotient_ui.workspace_persistence.update(mut s, move msg)
+}
+
+test "drawer messages save, rename, open, and delete notebooks" {
+    provide { std.sys.MemFs } {
+        let s = quotient_ui.workspace_persistence.start_session(move quotient_ui.workspace_persistence.memory_backend(), false)
+        s.workspace = sample()
+        s.pinned = pins()
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.Toggle)
+        assert s.drawer_open
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.EditName { change: typed("Quadratics") })
+        assert s.name_field.value == "Quadratics"
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.SaveNotebook)
+        assert s.notebooks.len() == 1u64 && s.notebooks[0].name == "Quadratics"
+        assert s.name_field.value.is_empty()
+        assert s.status == "Saved notebook Quadratics"
+
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.StartRename { index: 0u64 })
+        assert s.name_field.value == "Quadratics"
+        s.name_field.set("")
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.EditName { change: typed("Algebra") })
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.ConfirmRename)
+        assert s.notebooks[0].name == "Algebra" && s.renaming is .None
+
+        let _ = quotient_ui.workspace_state.add_expression(mut s.workspace, "y = tan(x)")
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.OpenNotebook { index: 0u64 })
+        assert s.workspace.expressions.len() == 2u64
+        assert same_workspace(s.workspace, sample())
+        assert same_pins(s.pinned, pins())
+        assert s.status == "Opened Algebra"
+
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.DeleteNotebook { index: 0u64 })
+        assert s.notebooks.is_empty()
+        assert s.status == "Deleted notebook Algebra"
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.Close)
+        assert !s.drawer_open
+    }
+}
+
+test "drawer re-run and pin messages update history and pins" {
+    provide { std.sys.MemFs } {
+        let s = quotient_ui.workspace_persistence.start_session(move quotient_ui.workspace_persistence.memory_backend(), true)
+        s.workspace = sample()
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.ShowSection { section: quotient_ui.workspace_persistence.DrawerSection.History })
+        assert s.section == quotient_ui.workspace_persistence.DrawerSection.History
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.RerunSolve { row: 1u64 })
+        assert s.reruns == 1u64
+        assert s.workspace.solve_history.len() == 3u64
+        assert s.autosave.dirty
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.PinSolution { row: 0u64 })
+        assert s.pinned.len() == 1u64
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.PinSolution { row: 0u64 })
+        assert s.pinned.len() == 1u64
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.UnpinSolution { index: 0u64 })
+        assert s.pinned.is_empty()
+    }
+}
+
+test "a new session restores the autosaved workspace after a refresh" {
+    provide { std.sys.MemFs } {
+        let first = quotient_ui.workspace_persistence.start_session(move quotient_ui.workspace_persistence.file_backend("/tmp/qt094-session"), false)
+        first.workspace = sample()
+        first.pinned = pins()
+        quotient_ui.workspace_persistence.note_change(mut first, 0u64)
+        send(mut first, quotient_ui.workspace_persistence.DrawerMsg.Tick { now: 10u64 })
+        assert first.autosave.dirty
+        send(mut first, quotient_ui.workspace_persistence.DrawerMsg.Tick { now: 30u64 })
+        assert !first.autosave.dirty && first.autosave.saves == 1u64
+
+        let refreshed = quotient_ui.workspace_persistence.start_session(move quotient_ui.workspace_persistence.file_backend("/tmp/qt094-session"), false)
+        assert same_workspace(refreshed.workspace, sample())
+        assert same_pins(refreshed.pinned, pins())
+        assert refreshed.status == "Restored your last workspace"
+
+        let web = quotient_ui.workspace_persistence.start_session(move quotient_ui.workspace_persistence.web_backend(), false)
+        assert web.workspace.expressions.is_empty() && web.status.is_empty()
+    }
+}
