@@ -1271,3 +1271,138 @@ pub fn render_view<Msg>(res: TypesetResult, mut v: ui.View<Msg>, id: str, pad: f
         paint_result(res, mut v, pad, pad)
     }
 }
+
+priv fn hex_digit(n: u8) -> str {
+    match n {
+        0u8 => "0", 1u8 => "1", 2u8 => "2", 3u8 => "3"
+        4u8 => "4", 5u8 => "5", 6u8 => "6", 7u8 => "7"
+        8u8 => "8", 9u8 => "9", 10u8 => "A", 11u8 => "B"
+        12u8 => "C", 13u8 => "D", 14u8 => "E", _ => "F"
+    }
+}
+
+priv fn u8_hex(b: u32) -> str {
+    let hi = ((b >> 4u32) & 15u32).to_u8()
+    let lo = (b & 15u32).to_u8()
+    let out = ""
+    out.push(hex_digit(hi))
+    out.push(hex_digit(lo))
+    out
+}
+
+pub fn color_hex(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out = "#"
+    out.push(u8_hex((rgb >> 16u32) & 255u32))
+    out.push(u8_hex((rgb >> 8u32) & 255u32))
+    out.push(u8_hex(rgb & 255u32))
+    out
+}
+
+priv fn fmt_tenth(v: f32) -> str {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let scaled = std.f32.round(av * 10.0).to_i64()
+    let whole = scaled / 10
+    let frac = scaled - whole * 10
+    let out = if neg && scaled != 0 { "-" } else { "" }
+    out.push(std.text.show(whole))
+    out.push(".")
+    out.push(std.text.show(frac))
+    out
+}
+
+priv fn escape_xml(s: str) -> str {
+    let out = ""
+    let at = 0u64
+    while at < s.len() {
+        let sc = std.text.decode_char(s, at)
+        if sc.c == 38 { out.push("&amp;") }
+        else if sc.c == 60 { out.push("&lt;") }
+        else if sc.c == 62 { out.push("&gt;") }
+        else if sc.c == 34 { out.push("&quot;") }
+        else { out.push(s[at..at + sc.len]) }
+        at = at + sc.len
+    }
+    out
+}
+
+/// Serializes a TypesetResult into a deterministic standalone SVG snapshot
+/// using the active QT-010 theme palette, STIX Two Math font stack, and 1x/2x scale.
+pub fn to_svg(res: TypesetResult, pad: f32) -> str {
+    let w = res.metrics.width + pad * 2.0
+    let h = metrics_height(res.metrics) + pad * 2.0
+    let px_w = w * res.scale
+    let px_h = h * res.scale
+    let bg = color_hex(quotient_ui.design.tokens(res.dark).surface)
+
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""
+    out.push(fmt_tenth(px_w))
+    out.push("\" height=\"")
+    out.push(fmt_tenth(px_h))
+    out.push("\" viewBox=\"0 0 ")
+    out.push(fmt_tenth(w))
+    out.push(" ")
+    out.push(fmt_tenth(h))
+    out.push("\">\n")
+    out.push("<rect width=\"")
+    out.push(fmt_tenth(w))
+    out.push("\" height=\"")
+    out.push(fmt_tenth(h))
+    out.push("\" fill=\"")
+    out.push(bg)
+    out.push("\"/>\n")
+
+    for cmd in res.commands {
+        match cmd {
+            DrawCmd.Rule { x, y, w: rw, h: rh, color } => {
+                out.push("<rect x=\"")
+                out.push(fmt_tenth(x + pad))
+                out.push("\" y=\"")
+                out.push(fmt_tenth(y + pad))
+                out.push("\" width=\"")
+                out.push(fmt_tenth(rw))
+                out.push("\" height=\"")
+                out.push(fmt_tenth(rh))
+                out.push("\" fill=\"")
+                out.push(color_hex(color))
+                out.push("\"/>\n")
+            }
+            DrawCmd.Stroke { x0, y0, x1, y1, thickness, color } => {
+                out.push("<line x1=\"")
+                out.push(fmt_tenth(x0 + pad))
+                out.push("\" y1=\"")
+                out.push(fmt_tenth(y0 + pad))
+                out.push("\" x2=\"")
+                out.push(fmt_tenth(x1 + pad))
+                out.push("\" y2=\"")
+                out.push(fmt_tenth(y1 + pad))
+                out.push("\" stroke=\"")
+                out.push(color_hex(color))
+                out.push("\" stroke-width=\"")
+                out.push(fmt_tenth(thickness))
+                out.push("\" stroke-linecap=\"round\"/>\n")
+            }
+            DrawCmd.Text { x, y, text, size_pt, italic, color, .. } => {
+                let baseline_y = y + size_pt * 0.78 + pad
+                out.push("<text x=\"")
+                out.push(fmt_tenth(x + pad))
+                out.push("\" y=\"")
+                out.push(fmt_tenth(baseline_y))
+                out.push("\" font-family=\"")
+                out.push(res.font_stack)
+                out.push("\" font-size=\"")
+                out.push(fmt_tenth(size_pt))
+                out.push("\" font-style=\"")
+                out.push(if italic { "italic" } else { "normal" })
+                out.push("\" fill=\"")
+                out.push(color_hex(color))
+                out.push("\">")
+                out.push(escape_xml(text))
+                out.push("</text>\n")
+            }
+        }
+    }
+    out.push("</svg>\n")
+    out
+}
