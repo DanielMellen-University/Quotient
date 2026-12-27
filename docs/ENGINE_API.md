@@ -940,3 +940,57 @@ Malformed input fails with `Parse`, several statements fail with
 several free names without `x` fail with `AmbiguousVariable`, a bad
 interval, tolerance, or variable fails with `InvalidOptions`, and an
 expression with another free name that has no value fails with `Undefined`.
+
+### Nonlinear 2x2 systems (typed engine)
+
+`quotient_engine.api.solve_nonlinear_system(source)` and
+`quotient_engine.api.solve_nonlinear_system_source(source)` solve two
+equations in two variables, separated by a comma or semicolon, for example
+`y = x + 1, x^2 + y^2 = 25`. The equations must together use exactly two
+variables. When both `x` and `y` appear, points are reported as `(x, y)`.
+
+The solver first tries symbolic substitution:
+
+- When both equations give the same variable explicitly, as in
+  `y = x^2, y = 2x + 3`, it sets the two expressions equal.
+- Otherwise it isolates a variable that one equation gives explicitly, or a
+  variable that appears linearly, and substitutes it into the other equation.
+
+The resulting one-variable equation is solved with the polynomial solver,
+clearing denominators first when it is a rational equation. Each root is
+substituted back to find the other variable. The result is
+`(x, y) = (-4, -3), (3, 4)` for the example above, `(x, y) = (-1, 1), (3, 9)`
+for `y = x^2, y = 2x + 3`, one point for a tangent line, and
+`No real solution` when the curves do not meet.
+
+When substitution does not lead to a polynomial equation, for example
+`y = exp(x) - 1, x^2 + y^2 = 4` or `sin(x) - y = 0, x^2 + y^2 = 1`, the
+solver falls back to damped 2D Newton-Raphson. The Jacobian is estimated by
+central finite differences, the step is halved while the largest residual
+does not shrink, and the iteration starts from every point of a grid from -4
+to 4 in steps of 1. Roots are deduplicated and kept only when the largest
+residual of the two equations is below 1e-8. These results are numeric:
+`approximate` is true on the solution and on every point, and the steps say
+that the values are numeric approximations.
+
+The result is a `NonlinearSolution`:
+
+- `outcome` is `Solutions`, `NoSolution`, or `Infinite` (both equations
+  describe the same curve). `method` is `Substitution`, `ExplicitPair`, or
+  `Newton`.
+- `points` lists each solution with numeric `first` and `second` values,
+  exact or decimal text in `first_text` and `second_text`, the largest
+  residual, and `approximate`.
+- `solution_text` is a readable list such as `(x, y) = (-4, -3), (3, 4)`,
+  using `≈` for numeric results.
+- `steps` lists plain-English steps, and `log` holds the same steps as a
+  `StepLog`.
+
+Errors: `Empty` for blank input, `Malformed` for an empty equation between
+separators, a trailing separator, or unbalanced brackets, `Parse` for
+expressions the parser rejects, `NotEquation` for a piece that is not an
+equation, `EquationCount` when the input does not have exactly two equations,
+and `NotTwoVariables` when the equations do not use exactly two variables.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
