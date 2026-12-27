@@ -106,3 +106,83 @@ test "resizing the viewport keeps the detent" {
     assert near(s.height, 580.0)
 }
 
+test "touch sides grow to the 44 px minimum" {
+    assert quotient_ui.mobile_responsive.touch_side(20.0) == 44.0
+    assert quotient_ui.mobile_responsive.touch_side(44.0) == 44.0
+    assert quotient_ui.mobile_responsive.touch_side(96.0) == 96.0
+    assert quotient_ui.mobile_responsive.meets_touch_target(44.0, 44.0)
+    assert !quotient_ui.mobile_responsive.meets_touch_target(44.0, 43.0)
+    assert !quotient_ui.mobile_responsive.meets_touch_target(32.0, 44.0)
+}
+
+test "every phone graph control meets the 44x44 touch target" {
+    let targets = quotient_ui.mobile_responsive.graph_touch_targets()
+    assert targets.len() >= 8u64
+    assert quotient_ui.mobile_responsive.all_touch_targets_ok(targets)
+}
+
+test "pinch spread zooms in around the centroid" {
+    let p = quotient_ui.mobile_responsive.pinch_new(390.0, 732.0)
+    let before = p.view
+    let (wx, wy) = quotient_ui.viewport_state.screen_to_world(before, 150.0, 300.0)
+    let p1 = quotient_ui.mobile_responsive.pinch_start(p, 100.0, 300.0, 200.0, 300.0)
+    assert p1.active
+    let p2 = quotient_ui.mobile_responsive.pinch_move(p1, 50.0, 300.0, 250.0, 300.0)
+    assert quotient_ui.viewport_state.x_span(p2.view) < quotient_ui.viewport_state.x_span(before)
+    let ratio = quotient_ui.viewport_state.x_span(before) / quotient_ui.viewport_state.x_span(p2.view)
+    assert std.f64.abs(ratio - 2.0) < 0.001
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(p2.view, wx, wy)
+    assert std.f64.abs(sx - 150.0) < 0.001
+    assert std.f64.abs(sy - 300.0) < 0.001
+    assert p2.samples == 1u64
+}
+
+test "pinch close zooms out and keeps the centroid fixed" {
+    let p = quotient_ui.mobile_responsive.pinch_new(390.0, 732.0)
+    let (wx, wy) = quotient_ui.viewport_state.screen_to_world(p.view, 195.0, 366.0)
+    let p1 = quotient_ui.mobile_responsive.pinch_start(p, 95.0, 366.0, 295.0, 366.0)
+    let p2 = quotient_ui.mobile_responsive.pinch_move(p1, 145.0, 366.0, 245.0, 366.0)
+    let ratio = quotient_ui.viewport_state.x_span(p2.view) / quotient_ui.viewport_state.x_span(p.view)
+    assert std.f64.abs(ratio - 2.0) < 0.001
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(p2.view, wx, wy)
+    assert std.f64.abs(sx - 195.0) < 0.001
+    assert std.f64.abs(sy - 366.0) < 0.001
+}
+
+test "two-finger drag pans the graph with the centroid" {
+    let p = quotient_ui.mobile_responsive.pinch_new(390.0, 732.0)
+    let p1 = quotient_ui.mobile_responsive.pinch_start(p, 100.0, 300.0, 200.0, 300.0)
+    let p2 = quotient_ui.mobile_responsive.pinch_move(p1, 140.0, 320.0, 240.0, 320.0)
+    assert std.f64.abs(quotient_ui.viewport_state.x_span(p2.view) - quotient_ui.viewport_state.x_span(p.view)) < 0.000001
+    let (sx, _) = quotient_ui.viewport_state.world_to_screen(p2.view, 0.0, 0.0)
+    let (ox, _) = quotient_ui.viewport_state.world_to_screen(p.view, 0.0, 0.0)
+    assert std.f64.abs(sx - ox - 40.0) < 0.001
+}
+
+test "pinch ignores moves outside a pinch and ends cleanly" {
+    let p = quotient_ui.mobile_responsive.pinch_new(390.0, 732.0)
+    let p1 = quotient_ui.mobile_responsive.pinch_move(p, 0.0, 0.0, 300.0, 300.0)
+    assert p1.view == p.view
+    let p2 = quotient_ui.mobile_responsive.pinch_end(quotient_ui.mobile_responsive.pinch_start(p, 10.0, 10.0, 50.0, 50.0))
+    assert !p2.active
+    let bad = quotient_ui.mobile_responsive.pinch_start(p, 0.0 / 0.0, 0.0, 1.0, 1.0)
+    assert !bad.active
+}
+
+test "pinch scale per sample is capped for smooth zoom" {
+    let p = quotient_ui.mobile_responsive.pinch_new(390.0, 732.0)
+    let p1 = quotient_ui.mobile_responsive.pinch_start(p, 190.0, 300.0, 200.0, 300.0)
+    let p2 = quotient_ui.mobile_responsive.pinch_move(p1, 0.0, 300.0, 390.0, 300.0)
+    let ratio = quotient_ui.viewport_state.x_span(p.view) / quotient_ui.viewport_state.x_span(p2.view)
+    assert std.f64.abs(ratio - quotient_ui.mobile_responsive.MAX_PINCH_STEP) < 0.001
+}
+
+test "touch policy blocks browser page zoom" {
+    let one = quotient_ui.mobile_responsive.touch_policy(1u64)
+    let two = quotient_ui.mobile_responsive.touch_policy(2u64)
+    assert one.touch_action == "none" && two.touch_action == "none"
+    assert one.prevent_default && two.prevent_default
+    assert !one.allow_page_zoom && !two.allow_page_zoom
+    assert quotient_ui.mobile_responsive.VIEWPORT_META == "width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"
+}
+
