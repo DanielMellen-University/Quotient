@@ -285,12 +285,7 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
             cursor.at += 1u64
         } else {
             while true {
-                skip_ws(mut cursor)
-                if peek(cursor) != 34 { fail syntax_error("Expected an envelope key") }
-                let key = parse_string(mut cursor)?
-                skip_ws(mut cursor)
-                expect(mut cursor, 58, "Expected ':' after envelope key")?
-                skip_ws(mut cursor)
+                let key = read_key(mut cursor)?
                 if key == "v" {
                     if seen_version { fail request_error("INVALID_REQUEST", "Duplicate envelope key v") }
                     seen_version = true
@@ -310,15 +305,7 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
                 } else {
                     fail request_error("INVALID_REQUEST", "Unknown envelope key")
                 }
-                skip_ws(mut cursor)
-                if peek(cursor) == 44 {
-                    cursor.at += 1u64
-                } else if peek(cursor) == 125 {
-                    cursor.at += 1u64
-                    break
-                } else {
-                    fail syntax_error("Expected ',' or '}' in request envelope")
-                }
+                if !more_items(mut cursor, 125)? { cursor.at += 1u64; break }
             }
         }
         skip_ws(mut cursor)
@@ -378,13 +365,7 @@ priv fn step_tuple(mut cursor: Cursor) -> Vec<str> fails { RequestError } {
     while true {
         if fields.len() == 4u64 { fail request_error("INVALID_STEPS", "A step action has too many fields") }
         fields.push(parse_string_field(mut cursor, "Step action field")?)
-        skip_ws(mut cursor)
-        if peek(cursor) == 93 {
-            cursor.at += 1u64
-            break
-        }
-        expect(mut cursor, 44, "Expected ',' or ']' in a step action")?
-        skip_ws(mut cursor)
+        if !more_items(mut cursor, 93)? { cursor.at += 1u64; break }
     }
     fields
 }
@@ -420,13 +401,7 @@ pub fn parse_step_program(source: str) -> Result<Vec<quotient_engine.api.StepAct
                 }
                 let fields = step_tuple(mut cursor)?
                 actions.push(step_action(fields)?)
-                skip_ws(mut cursor)
-                if peek(cursor) == 93 {
-                    cursor.at += 1u64
-                    break
-                }
-                expect(mut cursor, 44, "Expected ',' or ']' in step input")?
-                skip_ws(mut cursor)
+                if !more_items(mut cursor, 93)? { cursor.at += 1u64; break }
             }
         }
         skip_ws(mut cursor)
@@ -560,6 +535,34 @@ priv fn resolution(mut cursor: Cursor) -> u64 fails { RequestError } {
     value
 }
 
+priv fn read_key(mut cursor: Cursor) -> str fails { RequestError } {
+    skip_ws(mut cursor)
+    if peek(cursor) != 34 { fail syntax_error("Expected an object key") }
+    let key = parse_string(mut cursor)?
+    skip_ws(mut cursor)
+    expect(mut cursor, 58, "Expected ':' after key")?
+    skip_ws(mut cursor)
+    key
+}
+
+priv fn more_items(mut cursor: Cursor, close: u8) -> bool fails { RequestError } {
+    skip_ws(mut cursor)
+    if peek(cursor) == close { return false }
+    expect(mut cursor, 44, "Expected ',' or closing delimiter")?
+    skip_ws(mut cursor)
+    if peek(cursor) == close { fail syntax_error("Trailing comma") }
+    true
+}
+
+priv fn parse_angle_mode(mut cursor: Cursor) -> quotient_engine.numeric.AngleMode fails { RequestError } {
+    let mode = parse_string_field(mut cursor, "Plot angleMode")?
+    match mode {
+        "rad" => .Rad,
+        "deg" => .Deg,
+        _ => fail request_error("INVALID_REQUEST", "Plot angleMode must be rad or deg"),
+    }
+}
+
 priv fn parse_bindings(mut cursor: Cursor, err_code: str, max_bindings: u64) -> Map<str, f64> fails { RequestError } {
     if peek(cursor) != 123 {
         if is_value_start(peek(cursor)) { fail request_error(err_code, "Plot bindings must be a JSON object") }
@@ -573,108 +576,103 @@ priv fn parse_bindings(mut cursor: Cursor, err_code: str, max_bindings: u64) -> 
         return bindings
     }
     while true {
-        skip_ws(mut cursor)
-        if peek(cursor) != 34 { fail syntax_error("Expected a slider binding name") }
-        let name = parse_string(mut cursor)?
-        skip_ws(mut cursor)
-        expect(mut cursor, 58, "Expected ':' after slider binding name")?
-        skip_ws(mut cursor)
+        let name = read_key(mut cursor)?
         let value = finite_number(mut cursor)?
-        if bindings.contains_str(name) {
-            fail request_error(err_code, "Duplicate slider binding")
-        }
-        if bindings.len() == max_bindings {
-            fail request_error(err_code, "Provide at most 64 slider bindings")
-        }
+        if bindings.contains_str(name) { fail request_error(err_code, "Duplicate slider binding") }
+        if bindings.len() == max_bindings { fail request_error(err_code, "Provide at most 64 slider bindings") }
         bindings.insert(move name, value)
-        skip_ws(mut cursor)
-        if peek(cursor) == 125 {
-            cursor.at += 1u64
-            return bindings
-        }
-        expect(mut cursor, 44, "Expected ',' or '}' in plot bindings")?
-        skip_ws(mut cursor)
-        if peek(cursor) == 125 { fail syntax_error("Trailing comma in plot bindings") }
+        if !more_items(mut cursor, 125)? { cursor.at += 1u64; return bindings }
     }
     bindings
 }
 
-/// Parse the object form of a plot_implicit input.
-pub fn parse_request(source: str) -> Result<Request, RequestError> {
+priv struct RawPlotInput {
+    expressions: Vec<str>,
+    bindings: Map<str, f64>,
+    options: quotient_engine.implicit.Options,
+}
+
+priv fn parse_expression_list(mut cursor: Cursor) -> Vec<str> fails { RequestError } {
+    expect(mut cursor, 91, "Explicit expressions must be an array")?
+    let items: Vec<str> = []
+    skip_ws(mut cursor)
+    if peek(cursor) == 93 { fail invalid("Explicit plot requires at least one expression") }
+    while true {
+        skip_ws(mut cursor)
+        if items.len() >= quotient_engine.api.MAX_EXPLICIT_CURVES { fail invalid("Too many explicit expressions") }
+        items.push(parse_string_field(mut cursor, "Explicit expression")?)
+        if !more_items(mut cursor, 93)? { break }
+    }
+    expect(mut cursor, 93, "Expected end of explicit expressions")?
+    items
+}
+
+priv fn parse_plot_raw(source: str, kind: u8) -> Result<RawPlotInput, RequestError> {
     try {
         let cursor = Cursor { src: source.clone(), at: 0u64 }
         skip_ws(mut cursor)
         expect(mut cursor, 123, "Plot input must be a JSON object")?
         skip_ws(mut cursor)
-        let expression = ""
+        let expressions: Vec<str> = []
         let bindings = Map.new<str, f64>()
-        let options = quotient_engine.implicit.Options.new(-10.0, 10.0, -10.0, 10.0)
+        let options = if kind == 2u8 {
+            quotient_engine.implicit.Options.new(0.0, std.f64.TAU, -10.0, 10.0)
+        } else {
+            quotient_engine.implicit.Options.new(-10.0, 10.0, -10.0, 10.0)
+        }
         let fields = 0u32
+        let allowed = if kind == 0u8 { 1023u32 } else if kind == 1u8 { 1603u32 } else { 527u32 }
         while peek(cursor) != 125 {
-            if peek(cursor) != 34 { fail syntax_error("Expected a plot input key") }
-            let key = parse_string(mut cursor)?
+            let key = read_key(mut cursor)?
             let bit = match key {
-                "expression" => 1u32,
-                "bindings" => 2u32,
-                "xMin" => 4u32,
-                "xMax" => 8u32,
-                "yMin" => 16u32,
-                "yMax" => 32u32,
-                "resolution" => 64u32,
-                "columns" => 128u32,
-                "rows" => 256u32,
-                "angleMode" => 512u32,
-                _ => fail invalid("Unknown plot input key"),
+                "expression" => 1u32, "bindings" => 2u32,
+                "xMin" => if kind == 2u8 { 0u32 } else { 4u32 },
+                "xMax" => if kind == 2u8 { 0u32 } else { 8u32 },
+                "tMin" => if kind == 2u8 { 4u32 } else { 0u32 },
+                "tMax" => if kind == 2u8 { 8u32 } else { 0u32 },
+                "yMin" => 16u32, "yMax" => 32u32, "resolution" => 64u32,
+                "columns" => 128u32, "rows" => 256u32, "angleMode" => 512u32,
+                "expressions" => 1024u32,
+                _ => 0u32,
             }
+            if bit == 0u32 || (allowed & bit) == 0u32 { fail invalid("Unknown plot input key") }
             if (fields & bit) != 0u32 { fail invalid("Duplicate plot input key") }
             fields |= bit
-            skip_ws(mut cursor)
-            expect(mut cursor, 58, "Expected ':' after plot input key")?
-            skip_ws(mut cursor)
-            match key {
-                "expression" => {
-                    if peek(cursor) != 34 { fail invalid("Plot expression must be a string") }
-                    expression = parse_string(mut cursor)?
-                },
-                "bindings" => { bindings = parse_bindings(mut cursor, "PLOT_BINDING_ERROR", quotient_engine.implicit.MAX_BINDINGS)? },
-                "xMin" => { options.x_min = finite_number(mut cursor)? },
-                "xMax" => { options.x_max = finite_number(mut cursor)? },
-                "yMin" => { options.y_min = finite_number(mut cursor)? },
-                "yMax" => { options.y_max = finite_number(mut cursor)? },
-                "resolution" => {
-                    let cells = resolution(mut cursor)?
-                    options.columns = cells
-                    options.rows = cells
-                },
-                "columns" => { options.columns = resolution(mut cursor)? },
-                "rows" => { options.rows = resolution(mut cursor)? },
-                _ => {
-                    if peek(cursor) != 34 { fail invalid("Plot angleMode must be rad or deg") }
-                    let mode = parse_string(mut cursor)?
-                    options.mode = match mode {
-                        "rad" => .Rad,
-                        "deg" => .Deg,
-                        _ => fail invalid("Plot angleMode must be rad or deg"),
-                    }
-                },
+            if bit == 1u32 { expressions.push(parse_string_field(mut cursor, "Plot expression")?) }
+            else if bit == 1024u32 { expressions = parse_expression_list(mut cursor)? }
+            else if bit == 2u32 {
+                let code = if kind == 2u8 { "INVALID_REQUEST" } else { "PLOT_BINDING_ERROR" }
+                bindings = parse_bindings(mut cursor, code, quotient_engine.implicit.MAX_BINDINGS)?
             }
-            skip_ws(mut cursor)
-            if peek(cursor) == 125 { break }
-            expect(mut cursor, 44, "Expected ',' or '}' in plot input")?
-            skip_ws(mut cursor)
-            if peek(cursor) == 125 { fail syntax_error("Trailing comma in plot input") }
+            else if bit == 4u32 { options.x_min = finite_number(mut cursor)? }
+            else if bit == 8u32 { options.x_max = finite_number(mut cursor)? }
+            else if bit == 16u32 { options.y_min = finite_number(mut cursor)? }
+            else if bit == 32u32 { options.y_max = finite_number(mut cursor)? }
+            else if bit == 64u32 { let cells = resolution(mut cursor)?; options.columns = cells; options.rows = cells }
+            else if bit == 128u32 { options.columns = resolution(mut cursor)? }
+            else if bit == 256u32 { options.rows = resolution(mut cursor)? }
+            else { options.mode = parse_angle_mode(mut cursor)? }
+            if !more_items(mut cursor, 125)? { break }
         }
         expect(mut cursor, 125, "Expected end of plot input")?
         skip_ws(mut cursor)
         if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after plot input") }
-        if (fields & 1u32) == 0u32 { fail invalid("Plot input requires expression") }
-        if (fields & 64u32) != 0u32 && (fields & 384u32) != 0u32 {
-            fail invalid("Use either resolution or columns and rows")
+        if kind == 1u8 {
+            let expr_bits = fields & 1025u32
+            if expr_bits == 0u32 || expr_bits == 1025u32 { fail invalid("Explicit plot requires either expression or expressions") }
+        } else {
+            if (fields & 1u32) == 0u32 { fail invalid("Plot input requires expression") }
+            if kind == 0u8 && (fields & 64u32) != 0u32 && (fields & 384u32) != 0u32 { fail invalid("Use either resolution or columns and rows") }
         }
-        .Ok(Request { expression: move expression, bindings: move bindings, options: options })
+        .Ok(RawPlotInput { expressions: move expressions, bindings: move bindings, options: options })
     } catch { error => .Err(error) }
 }
 
+/// Parse the object form of a plot_implicit input.
+pub fn parse_request(source: str) -> Result<Request, RequestError> {
+    let raw = match parse_plot_raw(source, 0u8) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    .Ok(Request { expression: raw.expressions[0u64].clone(), bindings: move raw.bindings, options: raw.options })
+}
 
 priv fn is_digit(byte: u8) -> bool { byte >= 48 && byte <= 57 }
 
@@ -687,59 +685,15 @@ pub struct ParametricInput {
 
 
 
-/// Parse the object form of a plot_parametric input, captured as raw text:
+/// Parse the object form of a plot_parametric input:
 /// { expression, bindings?, tMin?, tMax?, angleMode? }.
 pub fn parse_parametric_input(source: str) -> Result<ParametricInput, RequestError> {
-    try {
-        let cursor = Cursor { src: source.clone(), at: 0u64 }
-        skip_ws(mut cursor)
-        expect(mut cursor, 123, "Parametric plot input must be an object")?
-        let expression = ""
-        let bindings = Map.new<str, f64>()
-        let options = quotient_engine.parametric.Options.default()
-        let seen = 0u64
-        skip_ws(mut cursor)
-        if peek(cursor) != 125 {
-            while true {
-                skip_ws(mut cursor)
-                if peek(cursor) != 34 { fail syntax_error("Expected a parametric plot input key") }
-                let key = parse_string(mut cursor)?
-                skip_ws(mut cursor)
-                expect(mut cursor, 58, "Expected ':' after parametric plot input key")?
-                skip_ws(mut cursor)
-                let bit = if key == "expression" { 1u64 } else if key == "bindings" { 2u64 } else if key == "tMin" { 4u64 } else if key == "tMax" { 8u64 } else if key == "angleMode" { 16u64 } else { 0u64 }
-                if bit == 0u64 { fail request_error("INVALID_REQUEST", "Unknown parametric plot input key") }
-                if (seen & bit) != 0u64 { fail request_error("INVALID_REQUEST", "Duplicate parametric plot input key") }
-                seen |= bit
-                if bit == 1u64 {
-                    expression = parse_string_field(mut cursor, "Parametric expression")?
-                } else if bit == 2u64 {
-                    bindings = parse_bindings(mut cursor, "INVALID_REQUEST", quotient_engine.parametric.MAX_BINDINGS)?
-                } else if bit == 4u64 {
-                    options.t_min = finite_number(mut cursor)?
-                } else if bit == 8u64 {
-                    options.t_max = finite_number(mut cursor)?
-                } else {
-                    let mode = parse_string_field(mut cursor, "Plot angleMode")?
-                    options.mode = match mode {
-                        "rad" => .Rad,
-                        "deg" => .Deg,
-                        _ => fail request_error("INVALID_REQUEST", "Plot angleMode must be rad or deg"),
-                    }
-                }
-                skip_ws(mut cursor)
-                if peek(cursor) == 125 { break }
-                expect(mut cursor, 44, "Expected ',' or '}' in parametric plot input")?
-                skip_ws(mut cursor)
-                if peek(cursor) == 125 { fail syntax_error("Trailing comma in parametric plot input") }
-            }
-        }
-        expect(mut cursor, 125, "Expected end of parametric plot input")?
-        if (seen & 1u64) == 0u64 { fail request_error("INVALID_REQUEST", "Parametric plot input requires expression") }
-        skip_ws(mut cursor)
-        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after parametric plot input") }
-        .Ok(ParametricInput { expression: move expression, bindings: move bindings, options: options })
-    } catch { error => .Err(error) }
+    let raw = match parse_plot_raw(source, 2u8) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let opts = quotient_engine.parametric.Options.default()
+    opts.t_min = raw.options.x_min
+    opts.t_max = raw.options.x_max
+    opts.mode = raw.options.mode
+    .Ok(ParametricInput { expression: raw.expressions[0u64].clone(), bindings: move raw.bindings, options: opts })
 }
 
 /// Structured input of the poi operation.
@@ -758,12 +712,7 @@ priv fn poi_curve(mut cursor: Cursor) -> quotient_engine.poi.Curve fails { Reque
     skip_ws(mut cursor)
     if peek(cursor) != 125 {
         while true {
-            skip_ws(mut cursor)
-            if peek(cursor) != 34 { fail syntax_error("Expected a poi curve key") }
-            let key = parse_string(mut cursor)?
-            skip_ws(mut cursor)
-            expect(mut cursor, 58, "Expected ':' after poi curve key")?
-            skip_ws(mut cursor)
+            let key = read_key(mut cursor)?
             if key == "id" {
                 if (seen & 1u64) != 0u64 { fail invalid("Duplicate poi curve key") }
                 seen |= 1u64
@@ -775,11 +724,7 @@ priv fn poi_curve(mut cursor: Cursor) -> quotient_engine.poi.Curve fails { Reque
             } else {
                 fail invalid("Unknown poi curve key")
             }
-            skip_ws(mut cursor)
-            if peek(cursor) == 125 { break }
-            expect(mut cursor, 44, "Expected ',' or '}' in poi curve")?
-            skip_ws(mut cursor)
-            if peek(cursor) == 125 { fail syntax_error("Trailing comma in poi curve") }
+            if !more_items(mut cursor, 125)? { break }
         }
     }
     expect(mut cursor, 125, "Expected end of poi curve")?
@@ -802,14 +747,7 @@ priv fn poi_curves(mut cursor: Cursor) -> Vec<quotient_engine.poi.Curve> fails {
         skip_ws(mut cursor)
         let curve = poi_curve(mut cursor)?
         curves.push(move curve)
-        skip_ws(mut cursor)
-        if peek(cursor) == 93 {
-            cursor.at += 1u64
-            break
-        }
-        expect(mut cursor, 44, "Expected ',' or ']' in poi expressions")?
-        skip_ws(mut cursor)
-        if peek(cursor) == 93 { fail syntax_error("Trailing comma in poi expressions") }
+        if !more_items(mut cursor, 93)? { cursor.at += 1u64; break }
     }
     curves
 }
@@ -828,12 +766,7 @@ pub fn parse_poi_input(source: str) -> Result<PoiInput, RequestError> {
         skip_ws(mut cursor)
         if peek(cursor) != 125 {
             while true {
-                skip_ws(mut cursor)
-                if peek(cursor) != 34 { fail syntax_error("Expected a poi input key") }
-                let key = parse_string(mut cursor)?
-                skip_ws(mut cursor)
-                expect(mut cursor, 58, "Expected ':' after poi input key")?
-                skip_ws(mut cursor)
+                let key = read_key(mut cursor)?
                 let bit = if key == "expressions" { 1u64 } else if key == "bindings" { 2u64 } else if key == "xMin" { 4u64 } else if key == "xMax" { 8u64 } else if key == "yMin" { 16u64 } else if key == "yMax" { 32u64 } else if key == "angleMode" { 64u64 } else { 0u64 }
                 if bit == 0u64 { fail invalid("Unknown poi input key") }
                 if (seen & bit) != 0u64 { fail invalid("Duplicate poi input key") }
@@ -851,18 +784,9 @@ pub fn parse_poi_input(source: str) -> Result<PoiInput, RequestError> {
                 } else if bit == 32u64 {
                     options.y_max = finite_number(mut cursor)?
                 } else {
-                    let mode = parse_string_field(mut cursor, "Poi angleMode")?
-                    options.mode = match mode {
-                        "rad" => .Rad,
-                        "deg" => .Deg,
-                        _ => fail invalid("Poi angleMode must be rad or deg"),
-                    }
+                    options.mode = parse_angle_mode(mut cursor)?
                 }
-                skip_ws(mut cursor)
-                if peek(cursor) == 125 { break }
-                expect(mut cursor, 44, "Expected ',' or '}' in poi input")?
-                skip_ws(mut cursor)
-                if peek(cursor) == 125 { fail syntax_error("Trailing comma in poi input") }
+                if !more_items(mut cursor, 125)? { break }
             }
         }
         expect(mut cursor, 125, "Expected end of poi input")?
@@ -881,96 +805,12 @@ pub struct ExplicitInput {
     pub options: quotient_engine.sampler.Options,
 }
 
-priv fn parse_expression_list(mut cursor: Cursor) -> Vec<str> fails { RequestError } {
-    expect(mut cursor, 91, "Explicit expressions must be an array")?
-    let items: Vec<str> = []
-    skip_ws(mut cursor)
-    if peek(cursor) == 93 {
-        cursor.at += 1u64
-        fail request_error("INVALID_REQUEST", "Explicit plot requires at least one expression")
-    }
-    while true {
-        skip_ws(mut cursor)
-        if items.len() >= quotient_engine.api.MAX_EXPLICIT_CURVES {
-            fail request_error("INVALID_REQUEST", "Too many explicit expressions")
-        }
-        items.push(parse_string_field(mut cursor, "Explicit expression")?)
-        skip_ws(mut cursor)
-        if peek(cursor) == 93 { break }
-        expect(mut cursor, 44, "Expected ',' or ']' in explicit expressions")?
-        skip_ws(mut cursor)
-        if peek(cursor) == 93 { fail syntax_error("Trailing comma in explicit expressions") }
-    }
-    expect(mut cursor, 93, "Expected end of explicit expressions")?
-    items
-}
-
-/// Parse the object form of a plot_explicit input:
-/// { expression? | expressions?, bindings?, xMin?, xMax?, yMin?, yMax?, angleMode? }.
+/// Parse { expression? | expressions?, bindings?, xMin?, xMax?, yMin?, yMax?, angleMode? }.
 pub fn parse_explicit_input(source: str) -> Result<ExplicitInput, RequestError> {
-    try {
-        let cursor = Cursor { src: source.clone(), at: 0u64 }
-        skip_ws(mut cursor)
-        expect(mut cursor, 123, "Explicit plot input must be an object")?
-        let expressions: Vec<str> = []
-        let bindings = Map.new<str, f64>()
-        let options = quotient_engine.sampler.Options.new(-10.0, 10.0)
-        let seen = 0u64
-        skip_ws(mut cursor)
-        if peek(cursor) != 125 {
-            while true {
-                skip_ws(mut cursor)
-                if peek(cursor) != 34 { fail syntax_error("Expected an explicit plot input key") }
-                let key = parse_string(mut cursor)?
-                skip_ws(mut cursor)
-                expect(mut cursor, 58, "Expected ':' after explicit plot input key")?
-                skip_ws(mut cursor)
-                let bit = if key == "expression" { 1u64 }
-                    else if key == "expressions" { 2u64 }
-                    else if key == "bindings" { 4u64 }
-                    else if key == "xMin" { 8u64 }
-                    else if key == "xMax" { 16u64 }
-                    else if key == "yMin" { 32u64 }
-                    else if key == "yMax" { 64u64 }
-                    else if key == "angleMode" { 128u64 }
-                    else { 0u64 }
-                if bit == 0u64 { fail request_error("INVALID_REQUEST", "Unknown explicit plot input key") }
-                if (seen & bit) != 0u64 { fail request_error("INVALID_REQUEST", "Duplicate explicit plot input key") }
-                seen |= bit
-                if bit == 1u64 {
-                    expressions.push(parse_string_field(mut cursor, "Explicit expression")?)
-                } else if bit == 2u64 {
-                    expressions = parse_expression_list(mut cursor)?
-                } else if bit == 4u64 {
-                    bindings = parse_bindings(mut cursor, "PLOT_BINDING_ERROR", quotient_engine.api.MAX_PLOT_BINDINGS)?
-                } else if bit == 8u64 {
-                    options.x_min = finite_number(mut cursor)?
-                } else if bit == 16u64 {
-                    options.x_max = finite_number(mut cursor)?
-                } else if bit == 32u64 {
-                    options.y_min = finite_number(mut cursor)?
-                } else if bit == 64u64 {
-                    options.y_max = finite_number(mut cursor)?
-                } else {
-                    let mode = parse_string_field(mut cursor, "Plot angleMode")?
-                    options.mode = match mode {
-                        "rad" => .Rad,
-                        "deg" => .Deg,
-                        _ => fail request_error("INVALID_REQUEST", "Plot angleMode must be rad or deg"),
-                    }
-                }
-                skip_ws(mut cursor)
-                if peek(cursor) == 125 { break }
-                expect(mut cursor, 44, "Expected ',' or '}' in explicit plot input")?
-                skip_ws(mut cursor)
-                if peek(cursor) == 125 { fail syntax_error("Trailing comma in explicit plot input") }
-            }
-        }
-        expect(mut cursor, 125, "Expected end of explicit plot input")?
-        if (seen & 3u64) == 0u64 { fail request_error("INVALID_REQUEST", "Explicit plot input requires expression or expressions") }
-        if (seen & 3u64) == 3u64 { fail request_error("INVALID_REQUEST", "Use either expression or expressions") }
-        skip_ws(mut cursor)
-        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after explicit plot input") }
-        .Ok(ExplicitInput { expressions: move expressions, bindings: move bindings, options: options })
-    } catch { error => .Err(error) }
+    let raw = match parse_plot_raw(source, 1u8) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let opts = quotient_engine.sampler.Options.new(raw.options.x_min, raw.options.x_max)
+    opts.y_min = raw.options.y_min
+    opts.y_max = raw.options.y_max
+    opts.mode = raw.options.mode
+    .Ok(ExplicitInput { expressions: move raw.expressions, bindings: move raw.bindings, options: opts })
 }
