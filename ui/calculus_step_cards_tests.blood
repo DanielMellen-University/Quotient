@@ -110,3 +110,62 @@ test "metadata on a non-matching rule is ignored" {
     assert quotient_ui.calculus_step_cards.ibp_table(t) is .None
 }
 
+test "int(...) sources split into integrand and variable" {
+    let (e1, v1) = quotient_ui.calculus_step_cards.split_integral("int(2*x*cos(x^2), x)", "")
+    assert e1 == "2*x*cos(x^2)" && v1 == "x"
+    let (e2, v2) = quotient_ui.calculus_step_cards.split_integral("int(2x*cos(x^2))", "x")
+    assert e2 == "2x*cos(x^2)" && v2 == "x"
+    let (e3, v3) = quotient_ui.calculus_step_cards.split_integral("integrate(t*e^t, t)", "x")
+    assert e3 == "t*e^t" && v3 == "t"
+    let (e4, v4) = quotient_ui.calculus_step_cards.split_integral("x*e^x", "")
+    assert e4 == "x*e^x" && v4 == "x"
+}
+
+test "engine steps for int(2*x*cos(x^2), x) carry one u-substitution callout" {
+    let steps = quotient_ui.calculus_step_cards.integral_steps("int(2*x*cos(x^2), x)", "x")
+    assert rules_of(steps.clone()) == "constant_multiple,u_substitution,integrate_substituted,back_substitute,add_constant"
+    assert quotient_ui.calculus_step_cards.usub_count(steps.clone()) == 1u64
+    assert quotient_ui.calculus_step_cards.ibp_count(steps.clone()) == 0u64
+    let .Some(c) = quotient_ui.calculus_step_cards.usub_callout(steps[1u64].clone()) else { assert false }
+    assert c.u_line == "u = x^2"
+    assert c.du_line == "du = 2 * x dx"
+    assert quotient_ui.calculus_step_cards.integral_answer("int(2*x*cos(x^2), x)", "x") == "sin(x^2) + C"
+}
+
+test "engine steps for int(2x*cos(x^2)) match the explicit variable form" {
+    let a = quotient_ui.calculus_step_cards.integral_steps("int(2x*cos(x^2))", "x")
+    let b = quotient_ui.calculus_step_cards.integral_steps("int(2*x*cos(x^2), x)", "")
+    assert rules_of(a.clone()) == rules_of(b)
+    assert quotient_ui.calculus_step_cards.usub_count(a) == 1u64
+}
+
+test "engine steps for int(x*e^x, x) carry one integration-by-parts grid" {
+    let steps = quotient_ui.calculus_step_cards.integral_steps("int(x*e^x, x)", "x")
+    assert rules_of(steps.clone()) == "integration_by_parts,integration_by_parts_result,add_constant"
+    assert quotient_ui.calculus_step_cards.ibp_count(steps.clone()) == 1u64
+    assert quotient_ui.calculus_step_cards.usub_count(steps.clone()) == 0u64
+    let .Some(t) = quotient_ui.calculus_step_cards.ibp_table(steps[0u64].clone()) else { assert false }
+    assert t.u == "x"
+    assert t.du == "1 dx"
+    assert t.dv == "e^x dx"
+    assert t.v == "e^x"
+    assert quotient_ui.calculus_step_cards.card_kind(steps[1u64].clone()) is .Plain
+}
+
+test "engine steps for other parts integrals fill the grid" {
+    let steps = quotient_ui.calculus_step_cards.integral_steps("ln(x)", "x")
+    let .Some(t) = quotient_ui.calculus_step_cards.ibp_table(steps[0u64].clone()) else { assert false }
+    assert t.u == "ln(x)"
+    assert t.du == "1 / x dx"
+    assert t.dv == "1 dx"
+    assert t.v == "x"
+}
+
+test "plain integrals and failed integrals give no callouts or grids" {
+    let steps = quotient_ui.calculus_step_cards.integral_steps("x^2", "x")
+    assert !steps.is_empty()
+    assert quotient_ui.calculus_step_cards.usub_count(steps.clone()) == 0u64
+    assert quotient_ui.calculus_step_cards.ibp_count(steps) == 0u64
+    assert quotient_ui.calculus_step_cards.integral_steps("int(", "x").is_empty()
+    assert quotient_ui.calculus_step_cards.integral_answer("int(", "x") == ""
+}
