@@ -622,6 +622,171 @@ pub fn implicit_differentiate_source(source: str) -> ImplicitDerivative fails { 
     implicit_from_sides(sides_of_source(source)?)?
 }
 
+// ---------- points and substitution ----------
+
+priv fn finite(value: f64) -> bool {
+    value == value && value != std.f64.INFINITY && value != -std.f64.INFINITY
+}
+
+priv fn digit_value(b: u8) -> Option<i64> {
+    if b >= 48 && b <= 57 { .Some((b - 48).to_i64()) } else { .None }
+}
+
+/// Exact rational for a finite binary64 value, read from its shortest decimal text.
+priv fn rational_of_float(value: f64) -> quotient_engine.rational.Rational fails { ImplicitDiffError } {
+    if !finite(value) { fail .InvalidPoint }
+    let shown = "${value}"
+    let negative = false
+    let digits = std.bigint.BigInt.zero()
+    let fraction = 0i64
+    let exponent = 0i64
+    let seen_dot = false
+    let seen_exp = false
+    let exp_negative = false
+    let exp_value = 0i64
+    let any_digit = false
+    for i in 0u64..shown.len() {
+        let b = shown.byte(i)
+        if b == 45 && !seen_exp && i == 0u64 { negative = true }
+        else if b == 45 && seen_exp { exp_negative = true }
+        else if b == 43 && seen_exp { }
+        else if b == 46 && !seen_dot && !seen_exp { seen_dot = true }
+        else if (b == 101 || b == 69) && !seen_exp { seen_exp = true }
+        else if digit_value(b) is .Some(d) {
+            if seen_exp {
+                exp_value = exp_value * 10i64 + d
+                if exp_value > 400i64 { fail .InvalidPoint }
+            } else {
+                digits = digits.mul(std.bigint.BigInt.from_i64(10)).add(std.bigint.BigInt.from_i64(d))
+                if seen_dot { fraction += 1i64 }
+                any_digit = true
+                if digits.bit_len() > 4096u64 { fail .Limit }
+            }
+        } else { fail .InvalidPoint }
+    }
+    if !any_digit { fail .InvalidPoint }
+    if exp_negative { exponent = fraction + exp_value } else { exponent = fraction - exp_value }
+    if negative { digits = digits.neg() }
+    if exponent <= 0i64 {
+        let scale = try { rat(10).pow_i64(-exponent)? } catch { _ => fail .Limit }
+        let whole = try { quotient_engine.rational.Rational.new(digits, std.bigint.BigInt.one())? } catch { _ => fail .Limit }
+        return rmul(whole, scale)?
+    }
+    let scale = try { rat(10).pow_i64(exponent)? } catch { _ => fail .Limit }
+    try { quotient_engine.rational.Rational.new(digits, scale.numerator())? } catch { _ => fail .Limit }
+}
+
+priv fn point_expr(value: f64) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    rational_expr(rational_of_float(value)?)
+}
+
+/// Replace x with x0 and y with y0.
+priv fn substitute(value: quotient_engine.ast.Expr, x0: quotient_engine.ast.Expr, y0: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    match value {
+        .Var(name) => {
+            if name == "x" { return clone(x0)? }
+            if name == "y" { return clone(y0)? }
+            .Var(name.clone())
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term, x0.clone(), y0.clone())?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor, x0.clone(), y0.clone())?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child(a)?, x0.clone(), y0.clone())?), boxed(substitute(child(b)?, x0, y0)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child(a)?, x0.clone(), y0.clone())?), boxed(substitute(child(b)?, x0, y0)?)),
+        .Neg(a) => .Neg(boxed(substitute(child(a)?, x0, y0)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg, x0.clone(), y0.clone())?) }
+            .Call(name.clone(), move out)
+        },
+        .Num(n) => .Num(n.clone()),
+        .Float(v) => .Float(v),
+        .Const(c) => .Const(c),
+        _ => fail .Unsupported,
+    }
+}
+
+priv fn evaluate_at(value: quotient_engine.ast.Expr, x0: f64, y0: f64) -> f64 fails { ImplicitDiffError } {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", x0)
+    vars.insert("y", y0)
+    let result = try { quotient_engine.numeric.evaluate(value, vars, .Rad)? } catch { _ => fail .InvalidPoint }
+    if !finite(result) { fail .InvalidPoint }
+    result
+}
+
+/// Closest rational with a denominator up to 1000, when it matches the value.
+priv fn nearest_rational(value: f64) -> Option<quotient_engine.rational.Rational> fails { ImplicitDiffError } {
+    if !finite(value) || value.abs() > 1.0e12 { return .None }
+    for denominator in 1u64..1001u64 {
+        let scaled = value * denominator.to_f64()
+        let rounded = scaled.round()
+        if (scaled - rounded).abs() <= 1.0e-9 * (1.0 + scaled.abs()) {
+            if rounded.abs() > 9.0e15 { return .None }
+            let numerator = rational_of_float(rounded)?
+            let result = rdiv(numerator, rat(denominator.to_i64()))?
+            return .Some(result)
+        }
+    }
+    .None
+}
+
+/// Value of an expression at a point, exact when it simplifies to a rational.
+priv struct Value {
+    exact: Option<quotient_engine.rational.Rational>,
+    numeric: f64,
+    expression: quotient_engine.ast.Expr,
+}
+
+priv fn rational_constant(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { ImplicitDiffError } {
+    match value {
+        .Num(n) => .Some(n.clone()),
+        .Neg(inner) => {
+            if rational_constant(child(inner)?)? is .Some(v) { .Some(quotient_engine.rational.Rational.neg(v)) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+priv fn value_at(value: quotient_engine.ast.Expr, x0: f64, y0: f64) -> Value fails { ImplicitDiffError } {
+    let placed = substitute(clone(value)?, point_expr(x0)?, point_expr(y0)?)?
+    let reduced = try { simplified(placed.clone())? } catch { _ => clone(placed)? }
+    let numeric = evaluate_at(clone(placed)?, x0, y0)?
+    let exact = rational_constant(reduced.clone())?
+    let names = try { quotient_engine.ast.free_vars(reduced.clone())? } catch { _ => fail .Limit }
+    if exact is .None {
+        if names.is_empty() {
+            if nearest_rational(numeric)? is .Some(r) {
+                return Value { exact: .Some(r.clone()), numeric: numeric, expression: rational_expr(r) }
+            }
+        }
+    }
+    Value { exact: exact, numeric: numeric, expression: reduced }
+}
+
+priv fn value_is_zero(v: Value) -> bool {
+    if v.exact is .Some(r) {
+        if quotient_engine.rational.Rational.is_zero(r) { return true }
+    }
+    v.numeric.abs() <= 1.0e-9
+}
+
+priv fn value_expr(v: Value) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    if v.exact is .Some(r) { return rational_expr(r.clone()) }
+    clone(v.expression)?
+}
+
+priv fn number_text(value: f64) -> str fails { ImplicitDiffError } {
+    text(point_expr(value)?)?
+}
+
 
 // ---------- bivariate gcd, as polynomials in x with coefficients in y ----------
 
@@ -777,14 +942,4 @@ priv fn is_negative_one(value: quotient_engine.ast.Expr) -> bool fails { Implici
         return r.numerator() == std.bigint.BigInt.one().neg() && r.denominator() == std.bigint.BigInt.one()
     }
     false
-}
-
-priv fn rational_constant(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { ImplicitDiffError } {
-    match value {
-        .Num(n) => .Some(n.clone()),
-        .Neg(inner) => {
-            if rational_constant(child(inner)?)? is .Some(v) { .Some(quotient_engine.rational.Rational.neg(v)) } else { .None }
-        },
-        _ => .None,
-    }
 }
