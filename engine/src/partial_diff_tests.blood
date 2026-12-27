@@ -1,0 +1,151 @@
+namespace quotient_engine.partial_diff_tests
+
+priv fn joined(items: Vec<str>, sep: str) -> str {
+    let out = ""
+    for i in 0u64..items.len() {
+        if i > 0u64 { out.push(sep) }
+        out.push(items[i])
+    }
+    out
+}
+
+priv fn partial(source: str, variable: str) -> str fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.api.partial_differentiate_source(source, variable)?.text.clone()
+}
+
+priv fn mixed(source: str, order: Vec<str>) -> str fails { quotient_engine.partial_diff.PartialError } {
+    quotient_engine.api.mixed_partial_differentiate_source(source, order)?.text.clone()
+}
+
+priv fn grad(source: str) -> str fails { quotient_engine.partial_diff.PartialError } {
+    let g = quotient_engine.api.gradient_source(source)?
+    let out = joined(g.variables.clone(), "|")
+    out.push(" => ")
+    out.push(joined(g.texts.clone(), ", "))
+    out
+}
+
+priv fn grad_in(source: str, vars: Vec<str>) -> str fails { quotient_engine.partial_diff.PartialError } {
+    let g = quotient_engine.api.gradient_source_in(source, vars)?
+    let out = joined(g.variables.clone(), "|")
+    out.push(" => ")
+    out.push(joined(g.texts.clone(), ", "))
+    out
+}
+
+priv fn parsed(source: str) -> quotient_engine.ast.Expr fails { quotient_engine.partial_diff.PartialError } {
+    match quotient_engine.parser.parse_expansion(source) {
+        .Ok(doc) => doc.statements[0u64].expression.clone(),
+        .Err(_) => fail .Internal,
+    }
+}
+
+priv fn expanded(e: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    try {
+        let spread = quotient_engine.expansion.expand(e.clone())?
+        let simple = quotient_engine.simplifier.simplify(spread.expression.clone())?
+        simple.expression.clone()
+    } catch { _ => e.clone() }
+}
+
+priv fn normal_text(e: quotient_engine.ast.Expr) -> str fails { quotient_engine.partial_diff.PartialError } {
+    let shaped = match e.clone() {
+        .Div(top, bottom) => {
+            let t = expanded(quotient_engine.ast.boxed_child(top) ?? e.clone())
+            let b = expanded(quotient_engine.ast.boxed_child(bottom) ?? e.clone())
+            let q: quotient_engine.ast.Expr = .Div(quotient_engine.ast.boxed(t), quotient_engine.ast.boxed(b))
+            q
+        },
+        _ => expanded(e.clone()),
+    }
+    canon(expanded(shaped))?
+}
+
+priv fn canon(expr: quotient_engine.ast.Expr) -> str fails { quotient_engine.partial_diff.PartialError } {
+    try { quotient_engine.ast.canonical_text(expr)? } catch { _ => fail .Internal }
+}
+
+priv fn value(expr: quotient_engine.ast.Expr, x: f64, y: f64, z: f64) -> f64 fails { quotient_engine.partial_diff.PartialError } {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", x)
+    vars.insert("y", y)
+    vars.insert("z", z)
+    try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => fail .Internal }
+}
+
+/// Mixed partials d/dy(d/dx(f)) and d/dx(d/dy(f)) agree symbolically and at sample points.
+priv fn symmetric(source: str) -> bool fails { quotient_engine.partial_diff.PartialError } {
+    let xy = quotient_engine.api.mixed_partial_differentiate_source(source, ["x", "y"])?.expression
+    let yx = quotient_engine.api.mixed_partial_differentiate_source(source, ["y", "x"])?.expression
+    if canon(xy.clone())? != canon(yx.clone())? && normal_text(xy.clone())? != normal_text(yx.clone())? { return false }
+    let points: Vec<Vec<f64>> = [[0.7, 1.3, 0.9], [1.9, 0.4, 1.6], [0.3, 2.1, 0.5], [2.4, 1.1, 1.2]]
+    for p in points {
+        let a = value(xy.clone(), p[0u64], p[1u64], p[2u64])?
+        let b = value(yx.clone(), p[0u64], p[1u64], p[2u64])?
+        if !a.is_finite() || !b.is_finite() { return false }
+        if (a - b).abs() > 0.000000001 * (1.0 + a.abs()) { return false }
+    }
+    true
+}
+
+priv fn matrix(m: quotient_engine.partial_diff.PartialMatrix) -> str {
+    let rows: Vec<str> = []
+    for row in m.texts { rows.push(joined(row.clone(), ", ")) }
+    let out = joined(m.variables.clone(), "|")
+    out.push(" => ")
+    out.push(joined(rows, "; "))
+    out
+}
+
+priv fn plain(notes: Vec<str>) -> bool {
+    if notes.is_empty() { return false }
+    for note in notes {
+        if note.len() == 0u64 { return false }
+        if note.contains("\u{2014}") || note.contains("\u{2013}") { return false }
+    }
+    true
+}
+
+priv fn error_kind(source: str, order: Vec<str>) -> str {
+    try {
+        let _ = mixed(source, order)?
+        "none"
+    } catch {
+        e => match e {
+            .Diff(.Parse(_)) => "parse",
+            .Diff(.Statement) => "statement",
+            .Diff(_) => "diff",
+            .InvalidVariable => "variable",
+            .EmptyOrder => "empty",
+            .Shape => "shape",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+test "ticket partial of x squared y plus sin of x y" {
+    assert partial("x^2*y + sin(x*y)", "x")? == "2 * x * y + cos(x * y) * y"
+}
+
+test "partial with respect to y treats x as a constant" {
+    assert partial("x^2*y + sin(x*y)", "y")? == "x^2 + cos(x * y) * x"
+    assert partial("x^2*y", "y")? == "x^2"
+}
+
+test "mixed partial d by dy of d by dx" {
+    assert mixed("x^3*y^2", ["x", "y"])? == "6 * x^2 * y"
+    assert mixed("x^2*y + sin(x*y)", ["x", "y"])? == mixed("x^2*y + sin(x*y)", ["y", "x"])? || symmetric("x^2*y + sin(x*y)")?
+}
+
+test "higher order sequence x y x" {
+    assert mixed("x^3*y^2", ["x", "y", "x"])? == "12 * x * y"
+    assert mixed("x^4", ["x", "x", "x"])? == "24 * x"
+}
+
+test "partial with respect to an absent variable is zero" {
+    assert partial("x^2 + 1", "z")? == "0"
+    assert partial("sin(y)", "x")? == "0"
+    assert mixed("x*y", ["x", "z"])? == "0"
+}
+
