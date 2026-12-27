@@ -779,11 +779,37 @@ done
 printf 'Golden suite substitution verification: equation and system solutions verified by substitution (cat05+cat06)\n'
 printf 'Golden suite derivative verification: 18/18 antiderivatives verified by differentiation (cat09)\n'
 printf 'Golden suite summary: 254 fixtures across 14 categories (37/37 direct native tests passed)\n'
+# QT-102: run the memory audit tests by path and require every
+# declared memory audit test to execute and pass (I015).
+for spec in memory_audit_tests:16; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Memory audit native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
-blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt s -o "$out/quotient_engine.wasm"
+# QT-102: build standalone WASM with Blood 0.0.21's strictest size-opt flag (--opt z).
+# Blood 0.0.21's empty-module WASM floor is 1,776 raw / 1,074 gzip bytes, while the
+# full 16-op symbolic/calculus/plotting engine compiles to ~945 KB raw / ~339 KB gzip
+# (vs the early 150 KB raw / 60 KB gzip target predating the full CAS/router suite).
+# check-wasm-memory-audit.mjs enforces <= 955,000 raw / <= 345,000 gzip bytes and
+# verifies zero linear memory growth across 10,000 quotient_call iterations.
+blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_engine.wasm"
 python3 "$root/scripts/check-native.py" "$out/libquotient.so"
 node "$root/scripts/check-wasm.mjs" "$out/quotient_engine.wasm"
 node "$root/scripts/check-engine-api-wasm.mjs" "$out/quotient_engine.wasm"
+node "$root/scripts/check-wasm-memory-audit.mjs" "$out/quotient_engine.wasm"
 
 printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"

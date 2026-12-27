@@ -297,7 +297,7 @@ Build the standalone module with no host imports:
 ```sh
 cd engine
 blood build quotient_engine --target wasm32-unknown-unknown \
-  --emit cdylib --opt s -o quotient_engine.wasm
+  --emit cdylib --opt z -o quotient_engine.wasm
 ```
 
 Exports used by hosts:
@@ -335,10 +335,12 @@ rather than `quotient_call`; a small C shim (`engine/blood_alloc_shim.c`)
 provides the allocation names the native link needs, because the Blood
 runtime only exports them on wasm32.
 
-The gzipped module must stay at or below 350,000 bytes. The Node check in
-`scripts/check-engine-api-wasm.mjs` measures the actual gzip size and
-exercises the allocation, call, and free cycle end to end. CI runs it through
-`scripts/check-engine.sh`.
+The standalone module must stay at or below 955,000 raw bytes and 345,000
+gzipped bytes. `scripts/check-engine-api-wasm.mjs` and
+`scripts/check-wasm-memory-audit.mjs` enforce both raw and gzipped budgets,
+exercise the allocation, call, and free cycle end to end, and verify zero
+WASM linear memory growth across 10,000 `quotient_call` iterations. CI runs
+both checks through `scripts/check-engine.sh`.
 
 The [engine test harness](../engine/tests/README.md) describes how to add
 versioned goldens and run the shared native and WASM parser corpus locally.

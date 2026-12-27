@@ -276,17 +276,17 @@ priv fn inequality_failure(error: quotient_engine.inequality.InequalityError) ->
         .InvalidOptions => failure(quotient_engine.json.request_error(
             "INVALID_OPTIONS", "Viewport, grid size, or sampling intervals are out of range")),
         .Evaluation(reason) => failure(quotient_engine.json.request_error(
-            "EVALUATION_ERROR", inequality_eval_message(reason))),
+            "EVALUATION_ERROR", eval_error_message("inequality", reason))),
     }
 }
 
-priv fn inequality_eval_message(reason: quotient_engine.numeric.EvalError) -> str {
+priv fn eval_error_message(subject: str, reason: quotient_engine.numeric.EvalError) -> str {
     match reason {
-        .UnknownVariable => "The inequality uses a variable with no slider value",
-        .UnknownFunction => "The inequality calls an unknown function",
+        .UnknownVariable => "The ${subject} uses a variable with no slider value",
+        .UnknownFunction => "The ${subject} calls an unknown function",
         .WrongArity => "A function call has the wrong number of arguments",
-        .UnsupportedExpression => "The inequality uses an expression that cannot be evaluated",
-        .InvalidExpression(_) => "The inequality expression is not valid",
+        .UnsupportedExpression => "The ${subject} uses an expression that cannot be evaluated",
+        .InvalidExpression(_) => "The ${subject} expression is not valid",
         .BindingLimit => "Too many slider bindings",
     }
 }
@@ -359,20 +359,11 @@ priv fn extrema_failure(error: quotient_engine.extrema.ExtremaError) -> str {
         .InvalidOptions => failure(quotient_engine.json.request_error(
             "INVALID_OPTIONS", "Viewport must have increasing finite axes and 16 to 4096 samples")),
         .Evaluation(reason) => failure(quotient_engine.json.request_error(
-            "EVALUATION_ERROR", extrema_eval_message(reason))),
+            "EVALUATION_ERROR", eval_error_message("curve", reason))),
     }
 }
 
-priv fn extrema_eval_message(reason: quotient_engine.numeric.EvalError) -> str {
-    match reason {
-        .UnknownVariable => "The curve uses a variable with no slider value",
-        .UnknownFunction => "The curve calls an unknown function",
-        .WrongArity => "A function call has the wrong number of arguments",
-        .UnsupportedExpression => "The curve uses an expression that cannot be evaluated",
-        .InvalidExpression(_) => "The curve expression is not valid",
-        .BindingLimit => "Too many slider bindings",
-    }
-}
+
 
 priv fn find_extrema_operation(input: str) -> str {
     try {
@@ -517,9 +508,7 @@ priv fn poi_operation(object_input: Option<str>) -> str {
         if index > 0u64 { std.text.push_byte(mut out, 44) }
         index += 1u64
         std.text.push(mut out, "{\"kind\":")
-        let bytes = std.bytes.Bytes.new()
-        quotient_engine.json.write_string(mut bytes, quotient_engine.poi.kind_name(p.kind))
-        std.text.push(mut out, std.bytes.Bytes.into_str(move bytes) ?? "\"\"")
+        std.text.push(mut out, quotient_engine.json.quoted(quotient_engine.poi.kind_name(p.kind)))
         std.text.push(mut out, ",\"x\":")
         write_plot_number(mut out, p.x)
         std.text.push(mut out, ",\"y\":")
@@ -529,9 +518,7 @@ priv fn poi_operation(object_input: Option<str>) -> str {
         for id in p.expr_ids {
             if id_index > 0u64 { std.text.push_byte(mut out, 44) }
             id_index += 1u64
-            let id_bytes = std.bytes.Bytes.new()
-            quotient_engine.json.write_string(mut id_bytes, id)
-            std.text.push(mut out, std.bytes.Bytes.into_str(move id_bytes) ?? "\"\"")
+            std.text.push(mut out, quotient_engine.json.quoted(id))
         }
         std.text.push(mut out, "]}")
         if out.len() > quotient_engine.api.MAX_RESPONSE_BYTES - 128u64 {
@@ -600,12 +587,6 @@ priv fn linear_failure(error: quotient_engine.linear_solver.LinearError) -> quot
     }
 }
 
-priv fn quoted_text(value: str) -> str {
-    let bytes = std.bytes.Bytes.new()
-    quotient_engine.json.write_string(mut bytes, value)
-    std.bytes.Bytes.into_str(move bytes) ?? "\"\""
-}
-
 /// solve_linear takes one equation as text and returns the outcome, the
 /// solution, any conditions, and a substitution check, with the steps.
 priv fn linear_operation(input: str) -> str {
@@ -614,28 +595,28 @@ priv fn linear_operation(input: str) -> str {
         .Err(error) => return failure(linear_failure(error)),
     }
     let steps = try { solved.steps.to_json()? } catch { _ => return failure(quotient_engine.json.request_error("LIMIT", "The steps exceed the display limits")) }
-    let out = ""
-    std.text.push(mut out, "{\"variable\":")
-    std.text.push(mut out, quoted_text(solved.variable))
-    std.text.push(mut out, ",\"outcome\":")
-    std.text.push(mut out, quoted_text(quotient_engine.linear_solver.outcome_key(solved.outcome)))
-    std.text.push(mut out, ",\"solution\":")
-    std.text.push(mut out, quoted_text(solved.solution_text))
-    std.text.push(mut out, ",\"conditions\":[")
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"variable\":")
+    quotient_engine.json.write_string(mut out, solved.variable)
+    out.push_str(",\"outcome\":")
+    quotient_engine.json.write_string(mut out, quotient_engine.linear_solver.outcome_key(solved.outcome))
+    out.push_str(",\"solution\":")
+    quotient_engine.json.write_string(mut out, solved.solution_text)
+    out.push_str(",\"conditions\":[")
     let index = 0u64
     for condition in solved.conditions {
-        if index > 0u64 { std.text.push_byte(mut out, 44) }
+        if index > 0u64 { out.push_byte(44) }
         index += 1u64
-        std.text.push(mut out, quoted_text(condition))
+        quotient_engine.json.write_string(mut out, condition)
     }
-    std.text.push(mut out, "],\"verification\":{\"left\":")
-    std.text.push(mut out, quoted_text(solved.verification.left_text))
-    std.text.push(mut out, ",\"right\":")
-    std.text.push(mut out, quoted_text(solved.verification.right_text))
-    std.text.push(mut out, ",\"equal\":")
-    std.text.push(mut out, if solved.verification.equal { "true" } else { "false" })
-    std.text.push(mut out, "}}")
-    success_with_steps(out, steps)
+    out.push_str("],\"verification\":{\"left\":")
+    quotient_engine.json.write_string(mut out, solved.verification.left_text)
+    out.push_str(",\"right\":")
+    quotient_engine.json.write_string(mut out, solved.verification.right_text)
+    out.push_str(",\"equal\":")
+    out.push_str(if solved.verification.equal { "true" } else { "false" })
+    out.push_str("}}")
+    success_with_steps(std.bytes.Bytes.into_str(move out) ?? "{}", steps)
 }
 
 priv fn quadratic_failure(error: quotient_engine.quadratic_solver.QuadraticError) -> str {
