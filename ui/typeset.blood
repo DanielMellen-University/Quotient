@@ -1018,6 +1018,48 @@ priv fn layout_integral_sign(target_h: f32, font_pt: f32, scale: f32, color: ui.
     }
 }
 
+/// Lays out an integral with a tall scaling sign, optional slanted lower/upper
+/// bounds, integrand on the main baseline, and upright differential d<var>.
+priv fn layout_integral(
+    body: quotient_engine.ast.Expr,
+    var_name: str,
+    bounds: Option<quotient_engine.ast.IntegralBounds>,
+    font_pt: f32,
+    depth: u32,
+    scale: f32,
+    color: ui.Color
+) -> LayoutBox {
+    let body_box = layout_expr(body, font_pt, depth, scale, color)
+    let sign = layout_integral_sign(metrics_height(body_box.metrics), font_pt, scale, color)
+    let op_box = if bounds is .Some(b) {
+        let b_pt = script_font_pt(font_pt, depth + 1u32)
+        let lo = layout_expr(std.Box.view(b.lower), b_pt, depth + 1u32, scale, color)
+        let hi = layout_expr(std.Box.view(b.upper), b_pt, depth + 1u32, scale, color)
+        let hi_x = sign.metrics.width + font_pt * 0.04
+        let hi_y = -sign.metrics.ascent + hi.metrics.ascent * 0.85
+        let lo_x = max_f32(sign.metrics.width * 0.72, sign.metrics.width - font_pt * 0.12)
+        let lo_y = sign.metrics.descent - lo.metrics.descent * 0.65 + font_pt * 0.06
+        let cmds = Vec<DrawCmd>.new()
+        append_shifted(mut cmds, sign.cmds, 0.0, 0.0)
+        append_shifted(mut cmds, hi.cmds, hi_x, hi_y)
+        append_shifted(mut cmds, lo.cmds, lo_x, lo_y)
+        let total_w = max_f32(sign.metrics.width, max_f32(hi_x + hi.metrics.width, lo_x + lo.metrics.width))
+        let asc = max_f32(sign.metrics.ascent, -hi_y + hi.metrics.ascent)
+        let desc = max_f32(sign.metrics.descent, lo_y + lo.metrics.descent)
+        LayoutBox { metrics: MathMetrics { width: total_w, ascent: asc, descent: desc }, cmds }
+    } else {
+        move sign
+    }
+    let items = Vec<LayoutBox>.new()
+    items.push(move op_box)
+    items.push(layout_kern(thin_space(font_pt)))
+    items.push(move body_box)
+    items.push(layout_kern(thin_space(font_pt)))
+    items.push(layout_text_atom("d", font_pt, GlyphStyle.Function, color))
+    items.push(layout_var_atom(var_name, font_pt, depth, color))
+    layout_hbox(items)
+}
+
 priv fn layout_matrix(rows: Vec<Vec<quotient_engine.ast.Expr>>, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
     if rows.len() == 0u64 {
         return layout_brackets(box_empty(), font_pt, scale, color)
@@ -1136,24 +1178,7 @@ priv fn layout_expr(expr: quotient_engine.ast.Expr, font_pt: f32, depth: u32, sc
             items.push(layout_parens(move body_box, font_pt, scale, color))
             layout_hbox(items)
         }
-        .Integral(body, var_name, bounds) => {
-            let items = Vec<LayoutBox>.new()
-            let sym = layout_text_atom("\u{222b}", font_pt * 1.25, GlyphStyle.Operator, color)
-            if bounds is .Some(b) {
-                let b_pt = script_font_pt(font_pt, depth + 1u32)
-                let lo = layout_expr(std.Box.view(b.lower), b_pt, depth + 1u32, scale, color)
-                let hi = layout_expr(std.Box.view(b.upper), b_pt, depth + 1u32, scale, color)
-                items.push(layout_sub_sup_box(sym, lo, hi, font_pt))
-            } else {
-                items.push(move sym)
-            }
-            items.push(layout_kern(thin_space(font_pt)))
-            items.push(layout_expr(std.Box.view(body), font_pt, depth, scale, color))
-            items.push(layout_kern(thin_space(font_pt)))
-            items.push(layout_text_atom("d", font_pt, GlyphStyle.Function, color))
-            items.push(layout_var_atom(var_name, font_pt, depth, color))
-            layout_hbox(items)
-        }
+        .Integral(body, var_name, bounds) => layout_integral(std.Box.view(body), var_name, bounds, font_pt, depth, scale, color)
         .Limit(body, var_name, target, _) => {
             let lim_box = layout_text_atom("lim", font_pt, GlyphStyle.Function, color)
             let sub_pt = script_font_pt(font_pt, depth + 1u32)
