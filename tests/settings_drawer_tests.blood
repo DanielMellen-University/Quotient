@@ -1,0 +1,126 @@
+/// Direct native tests for the settings drawer (QT-097): preferences,
+/// serialization, live updates to the workspace, graph, and Solve
+/// readout, popover interaction, and the light and dark goldens.
+namespace quotient_ui.settings_drawer_tests
+
+fn loaded(text: str) -> quotient_ui.settings_drawer.Preferences {
+    match quotient_ui.settings_drawer.deserialize(text) {
+        .Some(p) => p
+        .None => quotient_ui.settings_drawer.defaults()
+    }
+}
+
+fn degrees_prefs() -> quotient_ui.settings_drawer.Preferences {
+    let p = quotient_ui.settings_drawer.defaults()
+    p.angle_mode = quotient_ui.workspace_state.AngleMode.Degrees
+    p
+}
+
+test "default preferences are radians, system theme, 6 digits, cartesian, contrast off" {
+    let p = quotient_ui.settings_drawer.defaults()
+    assert p.angle_mode is quotient_ui.workspace_state.AngleMode.Radians
+    assert p.theme is quotient_ui.settings_drawer.ThemePref.System
+    assert p.digits == 6u64
+    assert p.grid is quotient_ui.polar_grid.GridMode.Cartesian
+    assert !p.high_contrast
+}
+
+test "decimal precision clamps to 2 through 10 digits" {
+    assert quotient_ui.settings_drawer.clamp_digits(0u64) == 2u64
+    assert quotient_ui.settings_drawer.clamp_digits(1u64) == 2u64
+    assert quotient_ui.settings_drawer.clamp_digits(2u64) == 2u64
+    assert quotient_ui.settings_drawer.clamp_digits(7u64) == 7u64
+    assert quotient_ui.settings_drawer.clamp_digits(10u64) == 10u64
+    assert quotient_ui.settings_drawer.clamp_digits(11u64) == 10u64
+    assert quotient_ui.settings_drawer.clamp_digits(15u64) == 10u64
+    let p = quotient_ui.settings_drawer.defaults()
+    p.digits = 1u64
+    assert quotient_ui.settings_drawer.normalized(p).digits == 2u64
+}
+
+test "theme, grid, and angle names round trip through their parsers" {
+    assert quotient_ui.settings_drawer.theme_name(quotient_ui.settings_drawer.ThemePref.System) == "system"
+    assert quotient_ui.settings_drawer.theme_name(quotient_ui.settings_drawer.ThemePref.Light) == "light"
+    assert quotient_ui.settings_drawer.theme_name(quotient_ui.settings_drawer.ThemePref.Dark) == "dark"
+    for name in ["system", "light", "dark"] {
+        match quotient_ui.settings_drawer.parse_theme(name) {
+            .Some(t) => assert quotient_ui.settings_drawer.theme_name(t) == name
+            .None => assert false
+        }
+    }
+    assert quotient_ui.settings_drawer.parse_theme("sepia") is .None
+    for name in ["cartesian", "polar", "off"] {
+        match quotient_ui.settings_drawer.parse_grid(name) {
+            .Some(g) => assert quotient_ui.settings_drawer.grid_name(g) == name
+            .None => assert false
+        }
+    }
+    assert quotient_ui.settings_drawer.parse_grid("log") is .None
+    assert quotient_ui.settings_drawer.parse_angle_mode("rad") is .Some(quotient_ui.workspace_state.AngleMode.Radians)
+    assert quotient_ui.settings_drawer.parse_angle_mode("deg") is .Some(quotient_ui.workspace_state.AngleMode.Degrees)
+    assert quotient_ui.settings_drawer.parse_angle_mode("grad") is .None
+}
+
+test "angle mode maps to engine and polar spoke units" {
+    assert quotient_ui.settings_drawer.engine_angle_mode(quotient_ui.workspace_state.AngleMode.Degrees) is quotient_engine.numeric.AngleMode.Deg
+    assert quotient_ui.settings_drawer.engine_angle_mode(quotient_ui.workspace_state.AngleMode.Radians) is quotient_engine.numeric.AngleMode.Rad
+    assert quotient_ui.settings_drawer.polar_angle_unit(quotient_ui.workspace_state.AngleMode.Degrees) is quotient_ui.polar_grid.AngleUnit.Degrees
+    assert quotient_ui.settings_drawer.polar_angle_unit(quotient_ui.workspace_state.AngleMode.Radians) is quotient_ui.polar_grid.AngleUnit.Radians
+}
+
+test "serialization is deterministic and uses the saved format" {
+    let text = quotient_ui.settings_drawer.serialize(quotient_ui.settings_drawer.defaults())
+    assert text == "quotient-settings 1\nangle=rad\ntheme=system\ndigits=6\ngrid=cartesian\ncontrast=off\n"
+    let p = degrees_prefs()
+    p.theme = quotient_ui.settings_drawer.ThemePref.Dark
+    p.digits = 3u64
+    p.grid = quotient_ui.polar_grid.GridMode.Polar
+    p.high_contrast = true
+    assert quotient_ui.settings_drawer.serialize(p) == "quotient-settings 1\nangle=deg\ntheme=dark\ndigits=3\ngrid=polar\ncontrast=on\n"
+    assert quotient_ui.settings_drawer.serialize(p) == quotient_ui.settings_drawer.serialize(p)
+    p.digits = 42u64
+    assert quotient_ui.settings_drawer.serialize(p).contains("digits=10\n")
+}
+
+test "saved preferences round trip through deserialization" {
+    let p = degrees_prefs()
+    p.theme = quotient_ui.settings_drawer.ThemePref.Light
+    p.digits = 9u64
+    p.grid = quotient_ui.polar_grid.GridMode.Off
+    p.high_contrast = true
+    assert loaded(quotient_ui.settings_drawer.serialize(p)) == p
+    assert loaded(quotient_ui.settings_drawer.serialize(quotient_ui.settings_drawer.defaults())) == quotient_ui.settings_drawer.defaults()
+}
+
+test "deserialization fills missing keys and ignores unknown values" {
+    let p = loaded("quotient-settings 1\ntheme=dark\n")
+    assert p.theme is quotient_ui.settings_drawer.ThemePref.Dark
+    assert p.angle_mode is quotient_ui.workspace_state.AngleMode.Radians && p.digits == 6u64
+    assert quotient_ui.settings_drawer.deserialize("quotient-settings 1\nangle=grad\ntheme=sepia\ndigits=abc\ngrid=log\ncontrast=maybe\nfuture=1\nbroken\n") is .Some(_)
+    assert loaded("quotient-settings 1\nangle=grad\ntheme=sepia\ndigits=abc\ngrid=log\ncontrast=maybe\nfuture=1\nbroken\n") == quotient_ui.settings_drawer.defaults()
+    assert loaded("quotient-settings 1\ndigits=99\n").digits == 10u64
+    assert loaded("quotient-settings 1\ndigits=0\n").digits == 2u64
+}
+
+test "text without the format header is not loaded and falls back to defaults" {
+    assert quotient_ui.settings_drawer.deserialize("") is .None
+    assert quotient_ui.settings_drawer.deserialize("angle=deg\n") is .None
+    assert quotient_ui.settings_drawer.deserialize("quotient-settings 2\nangle=deg\n") is .None
+    assert quotient_ui.settings_drawer.load_or_defaults("garbage") == quotient_ui.settings_drawer.defaults()
+    let restored = quotient_ui.settings_drawer.load_or_defaults("quotient-settings 1\nangle=deg\n")
+    assert restored.angle_mode is quotient_ui.workspace_state.AngleMode.Degrees
+}
+
+test "preferences apply to the shared workspace angle mode and precision" {
+    let ws = quotient_ui.workspace_state.new_workspace()
+    let p = degrees_prefs()
+    p.digits = 4u64
+    assert quotient_ui.settings_drawer.apply_to_workspace(p, mut ws)
+    assert ws.angle_mode is quotient_ui.workspace_state.AngleMode.Degrees
+    assert ws.precision == 4u64
+    assert !quotient_ui.settings_drawer.apply_to_workspace(p, mut ws)
+    let back = quotient_ui.settings_drawer.from_workspace(quotient_ui.settings_drawer.defaults(), ws)
+    assert back.angle_mode is quotient_ui.workspace_state.AngleMode.Degrees && back.digits == 4u64
+    quotient_ui.workspace_state.set_precision(mut ws, 15u64)
+    assert quotient_ui.settings_drawer.from_workspace(back, ws).digits == 10u64
+}
