@@ -111,7 +111,8 @@ A request is one JSON object with exactly three keys, each appearing once:
 
 - `v` is the integer protocol version. Only `1` is supported.
 - `op` is one of `version`, `parse`, `format`, `classify`, `record_steps`,
-  `plot_implicit`, `plot_inequality`, or `plot_polar`.
+  `plot_implicit`, `plot_inequality`, `plot_parametric`, `plot_polar`, or
+  `find_extrema`.
 - `input` is a string. It must be empty for `version`. For `parse`,
   `format`, and `classify` it is math source text, subject to the parser limits
   (8192 bytes, 1024 tokens, bounded depth).
@@ -502,3 +503,11 @@ strictness, and fill direction or cell mask of one inequality row. The
 `plot_inequality` operation takes a bare inequality row, or a JSON object
 string, in `input`. See [INEQUALITY.md](INEQUALITY.md) for request fields,
 the result shape, and error codes.
+
+## Viewport extrema
+
+`quotient_engine.api.find_extrema(source, options)` returns the local minima
+and maxima of one explicit curve inside the viewport. The `find_extrema`
+operation takes a bare curve, or a JSON object string, in `input`. See
+[EXTREMA.md](EXTREMA.md) for the method, request fields, the result shape,
+and error codes.
