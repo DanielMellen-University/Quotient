@@ -558,3 +558,148 @@ pub fn sample_interval(
         _ => move out
     }
 }
+
+/// A closed screen-space polygon shading one contiguous positive or negative
+/// region between the explicit curve and the x-axis (y = 0).
+pub struct ShadedPolygon {
+    pub sign: RegionSign
+    pub color: ui.Color
+    pub points: Vec<quotient_ui.curve_renderer.ScreenPt>
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn world_pt_to_screen(
+    view: quotient_ui.viewport_state.ViewportState,
+    wx: f64,
+    wy: f64,
+) -> quotient_ui.curve_renderer.ScreenPt {
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, wx, wy)
+    let w = view.width.to_f32()
+    let h = view.height.to_f32()
+    quotient_ui.curve_renderer.ScreenPt {
+        x: clamp_f32(sx.to_f32(), 0.0, w)
+        y: clamp_f32(sy.to_f32(), 0.0, h)
+    }
+}
+
+priv fn push_closed_polygon(
+    mut out: Vec<ShadedPolygon>,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+    sign: RegionSign,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+) {
+    if xs.len() < 2u64 { return }
+    let has_area = false
+    for y in ys {
+        if y.abs() > 1e-9 { has_area = true }
+    }
+    if !has_area { return }
+    let pts: Vec<quotient_ui.curve_renderer.ScreenPt> = []
+    pts.push(world_pt_to_screen(view, xs[0u64], 0.0))
+    let i = 0u64
+    while i < xs.len() {
+        pts.push(world_pt_to_screen(view, xs[i], ys[i]))
+        i += 1u64
+    }
+    pts.push(world_pt_to_screen(view, xs[xs.len() - 1u64], 0.0))
+    let color = match sign {
+        RegionSign.Positive => positive_fill(dark)
+        RegionSign.Negative => negative_fill(dark)
+    }
+    out.push(ShadedPolygon { sign: sign, color: color, points: move pts })
+}
+
+/// Splits clipped curve runs at x-axis zero crossings (y = 0) and builds closed
+/// positive (y > 0) and negative (y < 0) shaded screen-space polygons.
+pub fn build_polygons(
+    runs: Vec<ClippedRun>,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+) -> Vec<ShadedPolygon> {
+    let out: Vec<ShadedPolygon> = []
+    let eps = 1e-12
+    for run in runs {
+        if run.xs.len() < 2u64 { continue }
+        let cur_xs: Vec<f64> = []
+        let cur_ys: Vec<f64> = []
+        let cur_sign: Option<RegionSign> = .None
+        let i = 0u64
+        while i + 1u64 < run.xs.len() {
+            let x0 = run.xs[i]
+            let y0 = run.ys[i]
+            let x1 = run.xs[i + 1u64]
+            let y1 = run.ys[i + 1u64]
+            let s0 = if y0 > eps { 1i64 } else if y0 < -eps { -1i64 } else { 0i64 }
+            let s1 = if y1 > eps { 1i64 } else if y1 < -eps { -1i64 } else { 0i64 }
+
+            if s0 == 0i64 && s1 == 0i64 {
+                match cur_sign {
+                    .Some(sg) => {
+                        push_closed_polygon(mut out, view, dark, sg, cur_xs, cur_ys)
+                        cur_xs = []
+                        cur_ys = []
+                        cur_sign = .None
+                    }
+                    .None => {}
+                }
+            } else if (s0 > 0i64 && s1 < 0i64) || (s0 < 0i64 && s1 > 0i64) {
+                let t = y0 / (y0 - y1)
+                let xz = x0 + t * (x1 - x0)
+                let sg0 = if s0 > 0i64 { RegionSign.Positive } else { RegionSign.Negative }
+                let sg1 = if s1 > 0i64 { RegionSign.Positive } else { RegionSign.Negative }
+                match cur_sign {
+                    .Some(sg) => {
+                        if sg != sg0 {
+                            push_closed_polygon(mut out, view, dark, sg, cur_xs, cur_ys)
+                            cur_xs = []
+                            cur_ys = []
+                        }
+                    }
+                    .None => {}
+                }
+                if cur_xs.is_empty() {
+                    cur_xs.push(x0)
+                    cur_ys.push(y0)
+                }
+                cur_xs.push(xz)
+                cur_ys.push(0.0)
+                push_closed_polygon(mut out, view, dark, sg0, cur_xs, cur_ys)
+                cur_xs = [xz, x1]
+                cur_ys = [0.0, y1]
+                cur_sign = .Some(sg1)
+            } else {
+                let sg = if s0 > 0i64 || s1 > 0i64 { RegionSign.Positive } else { RegionSign.Negative }
+                match cur_sign {
+                    .Some(prev) => {
+                        if prev != sg {
+                            push_closed_polygon(mut out, view, dark, prev, cur_xs, cur_ys)
+                            cur_xs = []
+                            cur_ys = []
+                        }
+                    }
+                    .None => {}
+                }
+                if cur_xs.is_empty() {
+                    cur_xs.push(x0)
+                    cur_ys.push(y0)
+                }
+                cur_xs.push(x1)
+                cur_ys.push(y1)
+                cur_sign = .Some(sg)
+            }
+            i += 1u64
+        }
+        match cur_sign {
+            .Some(sg) => {
+                push_closed_polygon(mut out, view, dark, sg, cur_xs, cur_ys)
+            }
+            .None => {}
+        }
+    }
+    move out
+}
