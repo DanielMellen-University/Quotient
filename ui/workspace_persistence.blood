@@ -519,3 +519,64 @@ pub fn delete_notebook(mut b: StorageBackend, id: str) -> bool needs { std.sys.F
     let _ = storage_remove(mut b, notebook_key(id))
     true
 }
+
+/// Most Solve queries kept in the session history list.
+pub const MAX_SESSION_HISTORY: u64 = 50u64
+
+/// Solve history for the drawer, newest first.
+pub fn recent_solves(s: quotient_ui.workspace_state.WorkspaceState) -> Vec<quotient_ui.workspace_state.SolveEntry> {
+    let out: Vec<quotient_ui.workspace_state.SolveEntry> = []
+    let n = s.solve_history.len()
+    let start = if n > MAX_SESSION_HISTORY { n - MAX_SESSION_HISTORY } else { 0u64 }
+    let i = n
+    while i > start {
+        i = i - 1u64
+        out.push(s.solve_history[i].clone())
+    }
+    move out
+}
+
+/// Re-runs the Solve query shown at `row` in the newest-first history
+/// list. The query is submitted again through the Solve tab router
+/// and recorded in the shared history, and the Solve tab becomes
+/// active. Returns the new entry, or None when the row is out of range.
+pub fn rerun_solve(mut s: quotient_ui.workspace_state.WorkspaceState, row: u64) -> Option<quotient_ui.workspace_state.SolveEntry> {
+    let recent = recent_solves(s)
+    if row >= recent.len() { return .None }
+    let past = recent[row].clone()
+    let action = match past.action {
+        "simplify" => quotient_ui.solve_tab.SolveAction.Simplify
+        "factor" => quotient_ui.solve_tab.SolveAction.Factor
+        "expand" => quotient_ui.solve_tab.SolveAction.Expand
+        "solve" => quotient_ui.solve_tab.SolveAction.Solve
+        _ => quotient_ui.solve_tab.SolveAction.Auto
+    }
+    let outcome = quotient_ui.solve_tab.run_solve(action, past.input.clone())
+    let result = if outcome.ok { outcome.text.clone() } else { outcome.error.clone() }
+    quotient_ui.workspace_state.edit_submit_solve(mut s, past.input.clone(), past.action.clone(), result, outcome.ok)
+    let _ = quotient_ui.workspace_state.switch_tab(mut s, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    quotient_ui.workspace_state.focus_solve_input(mut s, past.input.len())
+    quotient_ui.workspace_state.last_solve(s)
+}
+
+/// Pins a Solve answer. Pinning the same input and result twice does
+/// nothing. Returns true when a pin was added.
+pub fn pin_solution(mut pinned: Vec<PinnedSolution>, input: str, result: str) -> bool {
+    if input.trim().is_empty() { return false }
+    for p in pinned {
+        if p.input == input && p.result == result { return false }
+    }
+    pinned.push(PinnedSolution { input: input.clone(), result: result.clone() })
+    true
+}
+
+/// Removes the pinned solution at `index`.
+pub fn unpin_solution(mut pinned: Vec<PinnedSolution>, index: u64) -> bool {
+    if index >= pinned.len() { return false }
+    let kept: Vec<PinnedSolution> = []
+    for i in 0u64..pinned.len() {
+        if i != index { kept.push(pinned[i].clone()) }
+    }
+    pinned = move kept
+    true
+}
