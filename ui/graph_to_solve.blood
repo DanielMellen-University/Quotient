@@ -1,0 +1,786 @@
+/// Graph-to-Solve one-click handoff (QT-087): selecting a curve on the
+/// Graph canvas, or its row in the expression rail, shows a compact
+/// contextual action bar with Derivative, Integral, Roots, Extrema,
+/// Taylor, and Overlay derivative. Each action runs the matching
+/// engine operation, records the run in the shared workspace, and
+/// switches to Solve with the answer and its step-by-step working.
+/// Overlay derivative adds the symbolic derivative as a new curve in
+/// the shared Graph expressions instead. The shared workspace state
+/// and engine::api are used as they are, without changes.
+namespace quotient_ui.graph_to_solve
+
+/// Actions offered by the contextual curve action bar.
+@derive(Copy, Eq)
+pub enum CurveAction { Derivative, Integral, Roots, Extrema, Taylor }
+
+pub const ACTION_COUNT: u64 = 5u64
+
+/// Label shown on the action bar for one action.
+pub fn action_label(action: CurveAction) -> str {
+    match action {
+        CurveAction.Derivative => "Derivative"
+        CurveAction.Integral => "Integral"
+        CurveAction.Roots => "Roots"
+        CurveAction.Extrema => "Extrema"
+        CurveAction.Taylor => "Taylor"
+    }
+}
+
+/// Short lowercase key recorded in the shared solve history.
+pub fn action_key(action: CurveAction) -> str {
+    match action {
+        CurveAction.Derivative => "derivative"
+        CurveAction.Integral => "integral"
+        CurveAction.Roots => "roots"
+        CurveAction.Extrema => "extrema"
+        CurveAction.Taylor => "taylor"
+    }
+}
+
+pub fn action_index(action: CurveAction) -> u64 {
+    match action {
+        CurveAction.Derivative => 0u64
+        CurveAction.Integral => 1u64
+        CurveAction.Roots => 2u64
+        CurveAction.Extrema => 3u64
+        CurveAction.Taylor => 4u64
+    }
+}
+
+/// Bar index to action. Out-of-range picks land on Derivative.
+pub fn action_for_index(index: u64) -> CurveAction {
+    if index == 1u64 { CurveAction.Integral }
+    else if index == 2u64 { CurveAction.Roots }
+    else if index == 3u64 { CurveAction.Extrema }
+    else if index == 4u64 { CurveAction.Taylor }
+    else { CurveAction.Derivative }
+}
+
+/// Label of the overlay control on the action bar.
+pub const OVERLAY_LABEL: str = "Overlay derivative"
+
+/// Default Taylor order and center used by the Taylor action.
+pub const TAYLOR_ORDER: i64 = 4
+pub const TAYLOR_CENTER: str = "0"
+
+/// Where a curve selection came from.
+@derive(Copy, Eq)
+pub enum SelectSource { Canvas, RailMenu }
+
+/// Messages the handoff handles.
+pub enum HandoffMsg {
+    SelectCurve { id: u64 }
+    RailMenu { id: u64 }
+    ClearSelection
+    Run { action: CurveAction }
+    OverlayDerivative
+    SetSplit { on: bool }
+}
+
+fn trim_space(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+/// Right hand side of a plotted curve such as "y = x^3 - 3x", as the
+/// engine reads it. Bare expressions pass through unchanged. Returns
+/// None when the source is not an explicit curve in x.
+pub fn curve_body(source: str) -> Option<str> {
+    let t = trim_space(source)
+    if t.is_empty() { return .None }
+    try {
+        let e = quotient_engine.api.parse_explicit_curve(t)?
+        .Some(quotient_engine.ast.to_text(e)?)
+    } catch {
+        _ => .None
+    }
+}
+
+/// One step of the working shown in Solve, copied from the engine
+/// step log. Sub-steps keep the nesting of rule applications.
+pub struct WorkStep {
+    pub rule: str = ""
+    pub title: str = ""
+    pub explanation: str = ""
+    pub before_text: str = ""
+    pub after_text: str = ""
+    pub substeps: Vec<WorkStep> = []
+}
+
+/// The Solve result produced by one handoff action.
+pub struct SolveResult {
+    pub ok: bool = false
+    pub action: str = ""
+    pub curve_id: u64 = 0u64
+    pub source: str = ""
+    pub problem: str = ""
+    pub answer: str = ""
+    pub steps: Vec<WorkStep> = []
+    pub error: str = ""
+}
+
+/// Handoff state around the shared workspace. selected is the curve
+/// whose action bar is showing. split_view keeps Graph visible beside
+/// Solve, so an action updates the Solve pane instead of switching tabs.
+pub struct HandoffState {
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.WorkspaceState {}
+    pub selected: Option<u64> = .None
+    pub selected_from: SelectSource = SelectSource.Canvas
+    pub split_view: bool = false
+    pub result: SolveResult = SolveResult {}
+    pub has_result: bool = false
+    pub solve_pane_updated: bool = false
+    pub overlay_ids: Vec<u64> = []
+    pub last_overlay: str = ""
+}
+
+/// A handoff around a fresh workspace on the Graph tab.
+pub fn new_handoff() -> HandoffState { HandoffState {} }
+
+/// True when the contextual action bar is showing for a curve that
+/// still exists in the workspace.
+pub fn bar_visible(s: HandoffState) -> bool {
+    match s.selected {
+        .Some(id) => quotient_ui.workspace_state.find_expression(s.workspace, id) is .Some(_)
+        .None => false
+    }
+}
+
+/// Source text of the selected curve, or None.
+pub fn selected_source(s: HandoffState) -> Option<str> {
+    let .Some(id) = s.selected else { return .None }
+    if quotient_ui.workspace_state.find_expression(s.workspace, id) is .Some(i) {
+        return .Some(s.workspace.expressions[i].source.clone())
+    }
+    .None
+}
+
+/// Selects curve `id` from the canvas or the rail menu and shows its
+/// action bar. Unknown ids clear the selection. Returns true when a
+/// curve is selected afterwards.
+pub fn select_curve(mut s: HandoffState, id: u64, from: SelectSource) -> bool {
+    if quotient_ui.workspace_state.find_expression(s.workspace, id) is .None {
+        s.selected = .None
+        return false
+    }
+    s.selected = .Some(id)
+    s.selected_from = from
+    true
+}
+
+/// Hides the action bar.
+pub fn clear_selection(mut s: HandoffState) {
+    s.selected = .None
+}
+
+/// Turns split view on or off.
+pub fn set_split(mut s: HandoffState, on: bool) {
+    s.split_view = on
+}
+
+/// Copy one engine step and its sub-steps.
+fn copy_step(step: quotient_engine.steps.Step) -> WorkStep {
+    let subs: Vec<WorkStep> = []
+    for child in step.substeps {
+        subs.push(copy_step(child.clone()))
+    }
+    WorkStep {
+        rule: quotient_engine.steps.rule_key(step.rule)
+        title: step.title.clone()
+        explanation: step.explanation.clone()
+        before_text: step.before_text.clone()
+        after_text: step.after_text.clone()
+        substeps: move subs
+    }
+}
+
+/// Copy a finished list of engine steps.
+pub fn copy_steps(steps: Vec<quotient_engine.steps.Step>) -> Vec<WorkStep> {
+    let out: Vec<WorkStep> = []
+    for s in steps {
+        out.push(copy_step(s.clone()))
+    }
+    move out
+}
+
+/// Number of steps including nested sub-steps.
+pub fn step_total(steps: Vec<WorkStep>) -> u64 {
+    let n = 0u64
+    for s in steps {
+        n = n + 1u64 + step_total(s.substeps.clone())
+    }
+    n
+}
+
+/// One pass over the text applying the sign rewrites.
+fn sign_pass(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out = ""
+    let i = 0u64
+    while i < bytes.len() {
+        let rest = bytes.len() - i
+        if rest >= 4u64 && bytes[i] == 32u8 && bytes[i + 1u64] == 43u8 && bytes[i + 2u64] == 32u8 && bytes[i + 3u64] == 45u8 {
+            out.push(" - ")
+            i = i + 4u64
+        } else if rest >= 2u64 && bytes[i] == 40u8 && bytes[i + 1u64] == 45u8 {
+            out.push("-(")
+            i = i + 2u64
+        } else {
+            out.push_byte(bytes[i])
+            i = i + 1u64
+        }
+    }
+    move out
+}
+
+/// Rewrites engine sign spellings for display: "(-3/2)" becomes
+/// "-(3/2)" and " + -3" becomes " - 3", so answers read the usual way.
+pub fn display_math(text: str) -> str {
+    sign_pass(sign_pass(text))
+}
+
+fn failed(action: CurveAction, curve_id: u64, source: str, error: str) -> SolveResult {
+    SolveResult { ok: false, action: action_key(action), curve_id, source: source.clone(), error: error.clone() }
+}
+
+/// Symbolic derivative of a curve body through the calculus router,
+/// with the recorded differentiation steps.
+pub fn derivative_of(body: str) -> SolveResult {
+    let request = "diff(${body}, x, 1)"
+    try {
+        let res = quotient_engine.api.route_diff(request)?
+        let steps = try { res.steps.finish()? } catch { _ => [] }
+        SolveResult {
+            ok: true
+            action: "derivative"
+            source: body.clone()
+            problem: "d/dx(${body})"
+            answer: display_math(res.text)
+            steps: copy_steps(steps)
+        }
+    } catch {
+        _ => SolveResult { ok: false, action: "derivative", source: body.clone(), error: "Could not differentiate that curve." }
+    }
+}
+
+/// Indefinite integral of a curve body through the calculus router,
+/// with the recorded integration steps.
+pub fn integral_of(body: str) -> SolveResult {
+    let request = "integrate(${body}, x)"
+    try {
+        let res = quotient_engine.api.route_integrate(request)?
+        let steps = try { res.steps.finish()? } catch { _ => [] }
+        SolveResult {
+            ok: true
+            action: "integral"
+            source: body.clone()
+            problem: "int ${body} dx"
+            answer: display_math(res.text)
+            steps: copy_steps(steps)
+        }
+    } catch {
+        _ => SolveResult { ok: false, action: "integral", source: body.clone(), error: "Could not integrate that curve." }
+    }
+}
+
+/// Real roots of a curve: solves body = 0 through the solve router,
+/// which records the solving steps.
+pub fn roots_of(body: str) -> SolveResult {
+    let equation = "${body} = 0"
+    try {
+        let res = quotient_engine.api.solve(equation)?
+        let steps = try { res.steps.finish()? } catch { _ => [] }
+        SolveResult {
+            ok: true
+            action: "roots"
+            source: body.clone()
+            problem: equation.clone()
+            answer: display_math(res.text)
+            steps: copy_steps(steps)
+        }
+    } catch {
+        _ => SolveResult { ok: false, action: "roots", source: body.clone(), problem: equation.clone(), error: "Could not find the roots of that curve." }
+    }
+}
+
+/// Local extrema of a curve through the critical points analysis,
+/// with the recorded steps.
+pub fn extrema_of(body: str) -> SolveResult {
+    let request = "critical_points(${body}, x)"
+    try {
+        let res = quotient_engine.api.route_critical_points(request)?
+        let steps = try { res.steps.finish()? } catch { _ => [] }
+        SolveResult {
+            ok: true
+            action: "extrema"
+            source: body.clone()
+            problem: "d/dx(${body}) = 0"
+            answer: display_math(res.text)
+            steps: copy_steps(steps)
+        }
+    } catch {
+        _ => SolveResult { ok: false, action: "extrema", source: body.clone(), error: "Could not find the extrema of that curve." }
+    }
+}
+
+/// Taylor polynomial of a curve about TAYLOR_CENTER up to
+/// TAYLOR_ORDER, with the derivation of every term.
+pub fn taylor_of(body: str) -> SolveResult {
+    let request = "series(${body}, x, ${TAYLOR_CENTER}, ${TAYLOR_ORDER})"
+    try {
+        let res = quotient_engine.api.route_series(request)?
+        let steps = try { res.steps.finish()? } catch { _ => [] }
+        SolveResult {
+            ok: true
+            action: "taylor"
+            source: body.clone()
+            problem: "Taylor of ${body} about ${TAYLOR_CENTER}, order ${TAYLOR_ORDER}"
+            answer: display_math(res.text)
+            steps: copy_steps(steps)
+        }
+    } catch {
+        _ => SolveResult { ok: false, action: "taylor", source: body.clone(), error: "Could not expand that curve as a Taylor polynomial." }
+    }
+}
+
+/// Runs one action on a curve body.
+pub fn compute(action: CurveAction, body: str) -> SolveResult {
+    match action {
+        CurveAction.Derivative => derivative_of(body)
+        CurveAction.Integral => integral_of(body)
+        CurveAction.Roots => roots_of(body)
+        CurveAction.Extrema => extrema_of(body)
+        CurveAction.Taylor => taylor_of(body)
+    }
+}
+
+/// Runs `action` on the selected curve. On success or failure the run
+/// is recorded in the shared solve history. A successful run switches
+/// the workspace to Solve, or marks the Solve pane updated when split
+/// view keeps Graph beside it. Returns true when the engine answered.
+pub fn run_action(mut s: HandoffState, action: CurveAction) -> bool {
+    let .Some(id) = s.selected else {
+        s.result = failed(action, 0u64, "", "Select a curve first.")
+        s.has_result = true
+        return false
+    }
+    let source = selected_source(s) ?? ""
+    let .Some(body) = curve_body(source) else {
+        s.result = failed(action, id, source, "That curve is not a function of x.")
+        s.has_result = true
+        quotient_ui.workspace_state.edit_submit_solve(mut s.workspace, source, action_key(action), s.result.error.clone(), false)
+        return false
+    }
+    let result = compute(action, body)
+    result.curve_id = id
+    result.source = source.clone()
+    let recorded = if result.ok { result.answer.clone() } else { result.error.clone() }
+    quotient_ui.workspace_state.edit_submit_solve(mut s.workspace, source, action_key(action), recorded, result.ok)
+    let ok = result.ok
+    s.result = move result
+    s.has_result = true
+    if ok {
+        if s.split_view {
+            s.solve_pane_updated = true
+        } else {
+            let _ = quotient_ui.workspace_state.switch_tab(mut s.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+            s.solve_pane_updated = true
+        }
+        quotient_ui.workspace_state.set_solve_scroll(mut s.workspace, 0.0)
+    }
+    ok
+}
+
+/// Applies one handoff message.
+pub fn update(mut s: HandoffState, move msg: HandoffMsg) {
+    match move msg {
+        HandoffMsg.SelectCurve { id } => {
+            let _ = select_curve(mut s, id, SelectSource.Canvas)
+        }
+        HandoffMsg.RailMenu { id } => {
+            let _ = select_curve(mut s, id, SelectSource.RailMenu)
+        }
+        HandoffMsg.ClearSelection => clear_selection(mut s)
+        HandoffMsg.Run { action } => {
+            let _ = run_action(mut s, action)
+        }
+        HandoffMsg.OverlayDerivative => {
+            let _ = overlay_derivative(mut s)
+        }
+        HandoffMsg.SetSplit { on } => set_split(mut s, on)
+    }
+}
+
+/// Adds the symbolic derivative of the selected curve to the shared
+/// Graph expressions as "y = <derivative>", as an undoable edit. The
+/// workspace stays on Graph. Returns the new expression id, or None
+/// when nothing is selected or the derivative fails.
+pub fn overlay_derivative(mut s: HandoffState) -> Option<u64> {
+    let .Some(id) = s.selected else { return .None }
+    let source = selected_source(s) ?? ""
+    let .Some(body) = curve_body(source) else { return .None }
+    let d = derivative_of(body)
+    if !d.ok { return .None }
+    let overlay = "y = ${d.answer}"
+    let new_id = quotient_ui.workspace_state.edit_add_expression(mut s.workspace, overlay)
+    s.overlay_ids.push(new_id)
+    s.last_overlay = overlay.clone()
+    .Some(new_id)
+}
+
+/// True when expression `id` is a derivative overlay added by this handoff.
+pub fn is_overlay(s: HandoffState, id: u64) -> bool {
+    for o in s.overlay_ids {
+        if o == id { return true }
+    }
+    false
+}
+
+/// Golden scene size: the desktop shell frame.
+pub const SCENE_W: f32 = 1280.0
+pub const SCENE_H: f32 = 800.0
+
+/// Graph canvas inside the scene, right of the expression rail.
+pub const CANVAS_X: f32 = 320.0
+pub const CANVAS_Y: f32 = 76.0
+pub const CANVAS_W: f32 = 960.0
+pub const CANVAS_H: f32 = 724.0
+
+/// Contextual action bar geometry.
+pub const BAR_H: f32 = 44.0
+pub const BAR_BOTTOM_GAP: f32 = 24.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+/// Width of one action chip or the overlay control.
+pub fn chip_width(label: str) -> f32 { 28.0 + label.len().to_f32() * 7.2 }
+
+/// Width of the whole action bar: curve label, five actions, a divider,
+/// and the overlay control.
+pub fn bar_width(source: str) -> f32 {
+    let w = 16.0 + source.len().to_f32() * 7.6 + 16.0
+    for i in 0u64..ACTION_COUNT {
+        w = w + chip_width(action_label(action_for_index(i))) + 6.0
+    }
+    w + 13.0 + chip_width(OVERLAY_LABEL) + 10.0
+}
+
+/// Viewport that fits the canvas at 36 px per unit, centered on the origin.
+pub fn scene_view() -> quotient_ui.viewport_state.ViewportState {
+    let v = quotient_ui.viewport_state.new(CANVAS_W.to_f64(), CANVAS_H.to_f64())
+    let half_w = CANVAS_W.to_f64() / 72.0
+    let half_h = CANVAS_H.to_f64() / 72.0
+    quotient_ui.viewport_state.fit_bounds(v, 0.0 - half_w, half_w, 0.0 - half_h, half_h)
+}
+
+priv fn push_grid(mut out: str, view: quotient_ui.viewport_state.ViewportState, hairline: str, muted: str) {
+    let step = 72.0
+    let (ox, oy) = quotient_ui.viewport_state.world_to_screen(view, 0.0, 0.0)
+    let gx = ox.to_f32()
+    while gx >= 0.0 {
+        push_rect(mut out, CANVAS_X + gx, CANVAS_Y, 1.0, CANVAS_H, 0.0, hairline, "none")
+        gx = gx - step
+    }
+    gx = ox.to_f32() + step
+    while gx <= CANVAS_W {
+        push_rect(mut out, CANVAS_X + gx, CANVAS_Y, 1.0, CANVAS_H, 0.0, hairline, "none")
+        gx = gx + step
+    }
+    let gy = oy.to_f32()
+    while gy >= 0.0 {
+        push_rect(mut out, CANVAS_X, CANVAS_Y + gy, CANVAS_W, 1.0, 0.0, hairline, "none")
+        gy = gy - step
+    }
+    gy = oy.to_f32() + step
+    while gy <= CANVAS_H {
+        push_rect(mut out, CANVAS_X, CANVAS_Y + gy, CANVAS_W, 1.0, 0.0, hairline, "none")
+        gy = gy + step
+    }
+    push_rect(mut out, CANVAS_X + ox.to_f32(), CANVAS_Y, 1.5, CANVAS_H, 0.0, muted, "none")
+    push_rect(mut out, CANVAS_X, CANVAS_Y + oy.to_f32(), CANVAS_W, 1.5, 0.0, muted, "none")
+}
+
+/// Samples one explicit curve through engine::api and appends its
+/// polyline segments in canvas-local coordinates.
+priv fn join_points(points: Vec<str>) -> str {
+    let out = ""
+    for i in 0u64..points.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push(points[i])
+    }
+    move out
+}
+
+priv fn push_curve(mut out: str, source: str, view: quotient_ui.viewport_state.ViewportState, index: u64, width: str) {
+    let color = hex_color(quotient_ui.design.curve_color(index))
+    try {
+        let opts = quotient_engine.sampler.Options.new(view.x_min, view.x_max)
+        opts.y_min = view.y_min
+        opts.y_max = view.y_max
+        opts.base_intervals = 192u64
+        let plot = quotient_engine.api.plot_explicit([source.clone()], Map.new<str, f64>(), opts)?
+        for seg in plot.segments {
+            if seg.len() < 2u64 { continue }
+            let runs: Vec<str> = []
+            // Split the segment wherever it leaves the canvas vertically.
+            let run: Vec<str> = []
+            for p in seg {
+                let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, p.x, p.y)
+                if sy < 0.0 || sy > CANVAS_H.to_f64() {
+                    if run.len() >= 2u64 { runs.push(join_points(run)) }
+                    run = []
+                    continue
+                }
+                let pt = ""
+                push_px(mut pt, sx.to_f32())
+                pt.push(",")
+                push_px(mut pt, sy.to_f32())
+                run.push(move pt)
+            }
+            if run.len() >= 2u64 { runs.push(join_points(run)) }
+            for r in runs {
+                out.push("curve_path ${index} solid ")
+                out.push(width)
+                out.push(" ")
+                out.push(color)
+                out.push(" ")
+                out.push(r)
+                out.push("\n")
+            }
+        }
+    } catch {
+        _ => ()
+    }
+}
+
+/// Appends the contextual action bar for the selected curve, centered
+/// near the bottom of the canvas.
+priv fn push_bar(mut out: str, source: str, dark: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let surface = hex_color(t.surface)
+    let raised = hex_color(t.raised)
+    let ink = hex_color(t.ink)
+    let hairline = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let w = bar_width(source)
+    let x = CANVAS_X + (CANVAS_W - w) * 0.5
+    let y = CANVAS_Y + CANVAS_H - BAR_BOTTOM_GAP - BAR_H
+    push_rect(mut out, x, y, w, BAR_H, 22.0, surface, hairline)
+    let label_w = source.len().to_f32() * 7.6
+    push_rect(mut out, x + 14.0, y + 18.0, 8.0, 8.0, 4.0, hex_color(quotient_ui.design.curve_color(0u64)), "none")
+    push_text(mut out, x + 28.0, y + 27.0, 13.0, ink, "mono", source)
+    let cx = x + 16.0 + label_w + 16.0
+    for i in 0u64..ACTION_COUNT {
+        let label = action_label(action_for_index(i))
+        let cw = chip_width(label)
+        push_rect(mut out, cx, y + 8.0, cw, 28.0, 14.0, raised, hairline)
+        push_text(mut out, cx + 14.0, y + 27.0, 13.0, ink, "ui", label)
+        cx = cx + cw + 6.0
+    }
+    push_rect(mut out, cx + 3.0, y + 12.0, 1.0, 20.0, 0.0, hairline, "none")
+    cx = cx + 13.0
+    let ow = chip_width(OVERLAY_LABEL)
+    push_rect(mut out, cx, y + 8.0, ow, 28.0, 14.0, surface, accent)
+    push_text(mut out, cx + 14.0, y + 27.0, 13.0, accent, "ui", OVERLAY_LABEL)
+}
+
+/// Deterministic draw-command snapshot of the Graph tab: shell top bar,
+/// expression rail with the workspace curves, the canvas with grid and
+/// curves, and the contextual action bar when a curve is selected.
+/// Canvas commands use canvas-local coordinates.
+pub fn scene_snapshot(s: HandoffState, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let canvas = hex_color(t.canvas)
+    let surface = hex_color(t.surface)
+    let raised = hex_color(t.raised)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let hairline = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let accent_ink = hex_color(t.accent_ink)
+    let view = scene_view()
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push(" canvas=")
+    push_px(mut out, CANVAS_X)
+    out.push(",")
+    push_px(mut out, CANVAS_Y)
+    out.push(" selected=")
+    match selected_source(s) {
+        .Some(src) => out.push("\"${src}\"")
+        .None => out.push("none")
+    }
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    // Top bar.
+    push_text(mut out, 24.0, 48.0, 20.0, ink, "ui", "Quotient")
+    push_rect(mut out, 552.0, 24.0, 176.0, 36.0, 18.0, surface, hairline)
+    push_text(mut out, 578.0, 47.0, 14.0, muted, "ui", "Solve")
+    push_rect(mut out, 640.0, 28.0, 84.0, 28.0, 14.0, accent, "none")
+    push_text(mut out, 658.0, 47.0, 14.0, accent_ink, "ui", "Graph")
+    push_rect(mut out, 1020.0, 26.0, 132.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1032.0, 47.0, 13.0, ink, "ui", if dark { "Dark mode: on" } else { "Dark mode: off" })
+    push_rect(mut out, 1164.0, 26.0, 92.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1180.0, 47.0, 13.0, ink, "ui", "Settings")
+    push_rect(mut out, 0.0, 76.0, SCENE_W, 1.0, 0.0, hairline, "none")
+    // Expression rail.
+    push_rect(mut out, 0.0, 77.0, 319.0, CANVAS_H, 0.0, surface, "none")
+    push_rect(mut out, 319.0, 77.0, 1.0, CANVAS_H, 0.0, hairline, "none")
+    push_text(mut out, 20.0, 108.0, 12.0, muted, "ui", "Expressions")
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i]
+        let ry = 124.0 + i.to_f32() * 48.0
+        let selected = if s.selected is .Some(id) { id == e.id } else { false }
+        push_rect(mut out, 12.0, ry, 296.0, 40.0, 8.0, if selected { raised } else { canvas }, if selected { accent } else { hairline })
+        push_rect(mut out, 26.0, ry + 16.0, 8.0, 8.0, 4.0, hex_color(quotient_ui.design.curve_color(i)), "none")
+        push_text(mut out, 44.0, ry + 25.0, 13.0, ink, "mono", e.source)
+        push_text(mut out, 284.0, ry + 25.0, 14.0, muted, "ui", "...")
+    }
+    // Canvas.
+    push_grid(mut out, view, hairline, muted)
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i]
+        if !e.visible { continue }
+        let selected = if s.selected is .Some(id) { id == e.id } else { false }
+        push_curve(mut out, e.source, view, i, if selected { "3.00" } else { "2.20" })
+    }
+    if bar_visible(s) {
+        if selected_source(s) is .Some(src) {
+            push_bar(mut out, src, dark)
+        }
+    }
+    move out
+}
+
+/// Golden state: y = x^3 - 3x plotted and selected on the canvas.
+pub fn golden_state() -> HandoffState {
+    let s = new_handoff()
+    let id = quotient_ui.workspace_state.add_expression(mut s.workspace, "y = x^3 - 3x")
+    let _ = select_curve(mut s, id, SelectSource.Canvas)
+    move s
+}
+
+/// Golden snapshot of the contextual curve action bar.
+pub fn golden_snapshot(dark: bool) -> str {
+    scene_snapshot(golden_state(), dark)
+}
+
+/// Live view of the handoff: the expression rail with one selectable
+/// row and one menu button per curve, the contextual action bar when a
+/// curve is selected, and the Solve result with its step count once an
+/// action has run.
+pub fn draw<Msg>(s: HandoffState, dark: bool, mut v: ui.View<Msg>, map: fn(HandoffMsg) -> Msg) {
+    let tokens = quotient_ui.design.tokens(dark)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(24.0) })
+    v.row("graph-to-solve", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_5, style: root }) { mut v =>
+        v.col("graph-to-solve-rail", ui.Box { w: .Fixed { pt: 300.0 }, gap: quotient_ui.design.SPACE_2 }) { mut v =>
+            v.text("graph-to-solve-rail-title", "Expressions", v.style(ui.Style { color: .Some(tokens.muted) }))
+            for i in 0u64..s.workspace.expressions.len() {
+                let e = s.workspace.expressions[i]
+                let selected = if s.selected is .Some(id) { id == e.id } else { false }
+                v.row("graph-to-solve-rail-row-${i}", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+                    quotient_ui.components.q_action_chip(mut v, "graph-to-solve-curve-${i}", e.source.clone(), selected, tokens, map(HandoffMsg.SelectCurve { id: e.id }))
+                    quotient_ui.components.q_action_chip(mut v, "graph-to-solve-menu-${i}", "...", false, tokens, map(HandoffMsg.RailMenu { id: e.id }))
+                }
+            }
+        }
+        v.col("graph-to-solve-main", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_4 }) { mut v =>
+            let tab = quotient_ui.workspace_state.tab_name(s.workspace.active_tab)
+            v.text("graph-to-solve-tab", "Tab: ${tab}", v.style(ui.Style { color: .Some(tokens.muted) }))
+            if bar_visible(s) {
+                draw_bar(s, mut v, tokens, map)
+            }
+            if s.has_result {
+                draw_result(s, mut v, tokens)
+            }
+        }
+    }
+}
+
+/// The compact contextual action bar.
+pub fn draw_bar<Msg>(s: HandoffState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(HandoffMsg) -> Msg) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        radius: quotient_ui.design.RADIUS_PILL
+        pad: ui.Insets.all(6.0)
+    })
+    v.row("graph-to-solve-bar", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: bar_st }) { mut v =>
+        if selected_source(s) is .Some(src) {
+            v.text("graph-to-solve-bar-curve", src, v.style(ui.Style { color: .Some(tokens.ink) }))
+        }
+        for i in 0u64..ACTION_COUNT {
+            let action = action_for_index(i)
+            quotient_ui.components.q_action_chip(mut v, "graph-to-solve-action-${i}", action_label(action), false, tokens, map(HandoffMsg.Run { action }))
+        }
+        quotient_ui.components.q_action_chip(mut v, "graph-to-solve-overlay", OVERLAY_LABEL, false, tokens, map(HandoffMsg.OverlayDerivative))
+    }
+}
+
+/// Step count line under the Solve answer.
+pub fn steps_line(result: SolveResult) -> str {
+    let n = step_total(result.steps.clone())
+    if n == 1u64 { "1 step" } else { "${n} steps" }
+}
+
+/// The Solve result card: problem, answer, and the step-by-step working.
+pub fn draw_result<Msg>(s: HandoffState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens) {
+    v.col("graph-to-solve-result", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2 }) { mut v =>
+        if !s.result.ok {
+            v.text("graph-to-solve-error", s.result.error.clone(), v.style(ui.Style { color: .Some(tokens.accent) }))
+        }
+        if s.result.ok {
+        v.text("graph-to-solve-problem", s.result.problem.clone(), v.style(ui.Style { color: .Some(tokens.muted) }))
+        v.text("graph-to-solve-answer", s.result.answer.clone(), v.style(ui.Style { color: .Some(tokens.ink) }))
+        v.text("graph-to-solve-steps", steps_line(s.result), v.style(ui.Style { color: .Some(tokens.muted) }))
+        for i in 0u64..s.result.steps.len() {
+            let st = s.result.steps[i]
+            v.text("graph-to-solve-step-${i}", "${i + 1u64}. ${st.title}: ${st.after_text}", v.style(ui.Style { color: .Some(tokens.ink) }))
+        }
+    }
+    }
+}
