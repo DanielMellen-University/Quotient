@@ -268,3 +268,50 @@ test "CurveRenderer sync recomputes on viewport pan/zoom, expression edit, and h
     assert r.recompute_count == 4u64
     assert !r.strokes.is_empty() && r.strokes[0u64].width == 3.0
 }
+
+@derive(Copy, Eq)
+priv enum CurveSurfaceMsg { Noop }
+
+priv struct CurveSurfaceModel {
+    view: quotient_ui.viewport_state.ViewportState
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>
+}
+
+priv fn draw_curve_surface(m: CurveSurfaceModel, mut v: ui.View<CurveSurfaceMsg>) {
+    let cmds = quotient_ui.curve_renderer.stroke_commands(m.specs, m.view, Map.new<str, f64>(), .Rad)
+    v.stack("root", ui.Box {}, |mut v| {
+        quotient_ui.curve_renderer.paint_commands(m.view.width.to_f32(), m.view.height.to_f32(), cmds, mut v)
+    })
+}
+
+priv fn on_curve_surface(mut _m: CurveSurfaceModel, move _msg: CurveSurfaceMsg, move cmds: ui.Cmds<CurveSurfaceMsg>) -> ui.Cmds<CurveSurfaceMsg> {
+    move cmds
+}
+
+test "paint_range_to_ctx emits exact GPU strokes with zero drops" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let spec = quotient_ui.curve_renderer.explicit_spec(1u64, "sin(x)", 0u64)
+    let cmds = quotient_ui.curve_renderer.stroke_commands([spec], s, Map.new<str, f64>(), .Rad)
+    let take = if cmds.len() < 120u64 { cmds.len() } else { 120u64 }
+    let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 800.0, 600.0), 0u64)
+    quotient_ui.curve_renderer.paint_range_to_ctx(cmds, 0u64, take, mut ctx)
+    assert ui.canvas.Ctx.len(ctx) == take
+}
+
+test "paint_commands emits multi-batch GPU strokes onto ui.web.Surface without dropping past 256" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [
+        quotient_ui.curve_renderer.explicit_spec(1u64, "sin(x)", 0u64),
+        quotient_ui.curve_renderer.explicit_spec(2u64, "1/x", 1u64),
+        quotient_ui.curve_renderer.parametric_spec(3u64, "(2*cos(t), 2*sin(t))", 2u64),
+        quotient_ui.curve_renderer.polar_spec(4u64, "r = 3*cos(3*theta)", 3u64),
+    ]
+    let cmds = quotient_ui.curve_renderer.stroke_commands(specs, s, Map.new<str, f64>(), .Rad)
+    assert cmds.len() > 256u64
+    assert quotient_ui.curve_renderer.batch_count(cmds.len()) >= 2u64
+
+    let surf = ui.web.Surface.open<CurveSurfaceMsg>(800.0, 600.0, true)
+    let model = CurveSurfaceModel { view: s, specs: specs }
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, draw_curve_surface, on_curve_surface)
+    assert hdr.strokes.to_u64() == cmds.len()
+}
