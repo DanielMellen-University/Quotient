@@ -52,7 +52,7 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in design_tests:13 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28; do
+for spec in design_tests:13 shell_tests:11 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28; do
   file="${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -69,6 +69,7 @@ for spec in design_tests:13 viewport_state_tests:20 graph_grid_tests:25 graph_in
   done
   label='Viewport state'
   if [[ "$file" == design_tests.blood ]]; then label='Design'; fi
+  if [[ "$file" == shell_tests.blood ]]; then label='Shell'; fi
   if [[ "$file" == graph_grid_tests.blood ]]; then label='Graph grid'; fi
   if [[ "$file" == graph_interaction_tests.blood ]]; then label='Graph interaction'; fi
   if [[ "$file" == polar_controls_tests.blood ]]; then label='Polar controls'; fi
