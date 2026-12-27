@@ -84,6 +84,14 @@ pub fn handle_request(request: [u8]) -> str {
         record_steps_operation(envelope.input)
     } else if envelope.op == "solve_quadratic" {
         solve_quadratic_operation(envelope.input)
+    } else if envelope.op == "auto" {
+        if quotient_engine.calculus_router.detect_calculus_intent(envelope.input) is .Some(calc_op) {
+            calculus_router_operation(calc_op, envelope.input)
+        } else {
+            solve_router_operation(.Auto, envelope.input)
+        }
+    } else if quotient_engine.calculus_router.parse_op(envelope.op) is .Some(calc_op) {
+        calculus_router_operation(calc_op, envelope.input)
     } else if quotient_engine.solve_router.parse_op(envelope.op) is .Some(solve_op) {
         solve_router_operation(solve_op, envelope.input)
     } else if envelope.op == "version" {
@@ -676,4 +684,25 @@ priv fn solve_router_operation(op: quotient_engine.solve_router.SolveOp, input: 
     }
     let steps = try { routed.steps.to_json()? } catch { _ => "[]" }
     success_with_steps(quotient_engine.solve_router.result_json(routed), steps)
+}
+
+priv fn calculus_failure(error: quotient_engine.calculus_router.CalculusError) -> str {
+    let (code, msg) = match error {
+        .Parse(parsed) => return failure(parse_failure(parsed)),
+        .EmptyInput => ("INVALID_REQUEST", "Input must not be empty"),
+        .InvalidRequest(m) => ("INVALID_REQUEST", m.clone()),
+        .Unsupported(m) => ("UNSUPPORTED", m.clone()),
+        .Limit(m) => ("LIMIT", m.clone()),
+        .Internal(m) => ("INTERNAL", m.clone()),
+    }
+    failure(quotient_engine.json.request_error(code, msg))
+}
+
+priv fn calculus_router_operation(op: quotient_engine.calculus_router.CalculusOp, input: str) -> str {
+    let routed = match (try quotient_engine.calculus_router.route_wasm(op, input)) {
+        .Ok(val) => val,
+        .Err(err) => return calculus_failure(err),
+    }
+    let steps = try { routed.steps.to_json()? } catch { _ => "[]" }
+    success_with_steps(quotient_engine.calculus_router.result_json(routed), steps)
 }
