@@ -1,0 +1,102 @@
+namespace quotient_engine.limits_tests
+
+priv fn run(source: str) -> quotient_engine.limits.LimitResult fails { quotient_engine.limits.LimitError } {
+    quotient_engine.limits.limit_source(source)?
+}
+
+priv fn value(source: str) -> str {
+    try {
+        let r = run(source)?
+        r.value_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn sides(source: str) -> str {
+    try {
+        let r = run(source)?
+        "${r.value_text} | ${r.left_text} | ${r.right_text}"
+    } catch { _ => "error" }
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = run(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Malformed => "malformed",
+            .InvalidVariable => "invalid variable",
+            .InvalidPoint => "invalid point",
+            .Unsupported => "unsupported",
+            .Undefined => "undefined",
+            .Shape(_) => "shape",
+            .Arithmetic(_) => "arithmetic",
+            .Steps(_) => "steps",
+        },
+    }
+}
+
+priv fn has_note(r: quotient_engine.limits.LimitResult, needle: str) -> bool {
+    for n in r.notes { if n.contains(needle) { return true } }
+    false
+}
+
+priv fn has_rule(r: quotient_engine.limits.LimitResult, rule: str) -> bool {
+    let steps = try { r.steps.finish()? } catch { _ => return false }
+    for step in steps { if quotient_engine.steps.rule_key(step.rule) == rule { return true } }
+    false
+}
+
+priv fn step_count(r: quotient_engine.limits.LimitResult) -> u64 {
+    let steps = try { r.steps.finish()? } catch { _ => return 0u64 }
+    steps.len()
+}
+
+/// Notes and steps are non-empty plain English: no em dashes and no filler.
+priv fn plain_english(r: quotient_engine.limits.LimitResult) -> bool {
+    if r.notes.is_empty() { return false }
+    for n in r.notes {
+        if n.len() == 0u64 { return false }
+        if n.byte(n.len() - 1u64) != 46u8 { return false }
+        if n.contains("\u{2014}") || n.contains("\u{2013}") { return false }
+        if n.contains("robust") || n.contains("seamless") || n.contains("leverage") { return false }
+    }
+    let steps = try { r.steps.finish()? } catch { _ => return false }
+    if steps.is_empty() { return false }
+    for step in steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.before_text.len() == 0u64 || step.after_text.len() == 0u64 { return false }
+        if step.explanation.contains("\u{2014}") || step.title.contains("\u{2014}") { return false }
+    }
+    true
+}
+
+test "polynomials and rationals defined at the point use direct substitution" {
+    assert value("limit(x^2 + 1, x -> 3)") == "10"
+    assert value("limit(2x - 5, x -> 4)") == "3"
+    assert value("limit((x + 1)/(x - 3), x -> 1)") == "-1"
+    assert value("limit(7, x -> 2)") == "7"
+    let r = run("limit(x^2 + 1, x -> 3)")?
+    assert r.kind == .Finite
+    assert has_note(r, "direct substitution")
+    assert has_rule(r, "substitute")
+    assert plain_english(r)
+}
+
+test "direct substitution works at negative and fractional points" {
+    assert value("limit(x^2, x -> -2)") == "4"
+    assert value("limit(x + 1, x -> 1/2)") == "3/2"
+    assert value("limit((2x + 1)/3, x -> -1)") == "-1/3"
+}
+
+test "one-sided direct substitution agrees with the two-sided value" {
+    assert value("limit(x^2 + 1, x -> 3-)") == "10"
+    assert value("limit(x^2 + 1, x -> 3+)") == "10"
+    assert value("limit(sqrt(x), x -> 0+)") == "0"
+}
+
+test "square roots defined at the point use direct substitution" {
+    assert value("limit(sqrt(x + 4), x -> 5)") == "3"
+    assert value("limit(sqrt(x^2 + 9) + x, x -> 4)") == "9"
+}
