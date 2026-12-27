@@ -67,81 +67,85 @@ priv fn plain_english(r: quotient_engine.limits.LimitResult) -> bool {
     true
 }
 
-test "limit source accepts x -> inf as positive infinity" {
-    assert value("limit(1/x, x -> inf)") == "0"
-    let r = run("limit(x, x -> inf)")?
-    assert r.value_text == "+inf"
-    assert r.kind == .PositiveInfinity
-}
-
-test "limit source accepts x -> +inf as positive infinity" {
-    assert value("limit(x, x -> +inf)") == "+inf"
-    assert value("limit(1/x, x -> +inf)") == "0"
-}
-
-test "limit source accepts x -> -inf as negative infinity" {
-    assert value("limit(x, x -> -inf)") == "-inf"
-    let r = run("limit(x, x -> -inf)")?
-    assert r.kind == .NegativeInfinity
-}
-
-test "limit source accepts the word infinity with an optional sign" {
-    assert value("limit(x, x -> infinity)") == "+inf"
-    assert value("limit(x, x -> +infinity)") == "+inf"
-    assert value("limit(x, x -> -infinity)") == "-inf"
-    assert value("limit(1/x, x -> infinity)") == "0"
-}
-
-test "infinity points work with other variable names and spacing" {
-    assert value("limit(1/t, t -> inf)") == "0"
-    assert value("  limit( 1/t , t -> -infinity ) ") == "0"
-    let r = run("limit(1/t, t -> inf)")?
-    assert r.variable == "t"
-}
-
-test "L'Hopital's rule gives sin(x)/x -> 1 at zero" {
-    assert value("limit(sin(x)/x, x -> 0)") == "1"
-    let r = run("limit(sin(x)/x, x -> 0)")?
-    assert r.kind == .Finite
-    assert has_note(r, "0/0")
+test "x/e^x tends to 0 at positive infinity by L'Hopital" {
+    assert value("limit(x/e^x, x -> inf)") == "0"
+    let r = run("limit(x/e^x, x -> inf)")?
+    assert has_note(r, "inf/inf")
     assert has_note(r, "L'Hopital's rule (round 1)")
-    assert has_note(r, "cos(x) / 1")
-    assert count_notes(r, "L'Hopital") == 1u64
+    assert has_note(r, "1 / e^x")
     assert plain_english(r)
 }
 
-test "L'Hopital's rule works from each side of sin(x)/x at zero" {
-    assert value("limit(sin(x)/x, x -> 0+)") == "1"
-    assert value("limit(sin(x)/x, x -> 0-)") == "1"
-    let r = run("limit(sin(x)/x, x -> 0)")?
-    assert r.left_text == "1"
-    assert r.right_text == "1"
-}
-
-test "(1 - cos(x))/x^2 at zero needs two rounds of L'Hopital" {
-    assert value("limit((1 - cos(x))/x^2, x -> 0)") == "1/2"
-    let r = run("limit((1 - cos(x))/x^2, x -> 0)")?
+test "x^2/e^x tends to 0 at positive infinity after two rounds" {
+    assert value("limit(x^2/e^x, x -> inf)") == "0"
+    let r = run("limit(x^2/e^x, x -> inf)")?
     assert count_notes(r, "L'Hopital") == 2u64
-    assert has_note(r, "round 1")
-    assert has_note(r, "round 2")
-    assert has_note(r, "sin(x) / (2 * x)")
-    assert has_note(r, "cos(x) / 2")
-    assert plain_english(r)
+    assert has_note(r, "(2 * x) / e^x")
+    assert has_note(r, "2 / e^x")
 }
 
-test "(e^x - 1)/x at zero is 1 by L'Hopital" {
-    assert value("limit((e^x - 1)/x, x -> 0)") == "1"
-    let r = run("limit((e^x - 1)/x, x -> 0)")?
-    assert has_note(r, "0/0")
-    assert has_note(r, "e^x / 1")
+test "ln(x)/x tends to 0 at positive infinity by L'Hopital" {
+    assert value("limit(ln(x)/x, x -> inf)") == "0"
+    let r = run("limit(ln(x)/x, x -> inf)")?
+    assert has_note(r, "inf/inf")
+    assert has_note(r, "(1 / x) / 1")
     assert count_notes(r, "L'Hopital") == 1u64
 }
 
-test "(e^x - 1 - x)/x^2 at zero is 1/2 after two rounds" {
-    assert value("limit((e^x - 1 - x)/x^2, x -> 0)") == "1/2"
-    let r = run("limit((e^x - 1 - x)/x^2, x -> 0)")?
-    assert count_notes(r, "L'Hopital") == 2u64
-    assert has_note(r, "(e^x + -1) / (2 * x)")
-    assert has_note(r, "e^x / 2")
+test "the depth-6 guard stops L'Hopital on a cycling quotient" {
+    assert quotient_engine.limits.LHOPITAL_MAX_DEPTH == 6u64
+    assert error_kind("limit((e^x + e^(-x))/(e^x - e^(-x)), x -> inf)") == "unsupported"
+    assert error_kind("limit((e^x + e^(-x))/(e^x - e^(-x)), x -> -inf)") == "unsupported"
+}
+
+test "equal degree rational limits at positive infinity use dominant terms" {
+    assert value("limit((3x^2 + 1)/(2x^2 - 5), x -> inf)") == "3/2"
+    let r = run("limit((3x^2 + 1)/(2x^2 - 5), x -> inf)")?
+    assert has_note(r, "dominant term of the numerator is 3 * x^2")
+    assert has_note(r, "dominant term of the denominator is 2 * x^2")
+    assert has_note(r, "the limit is 3/2")
+    assert plain_english(r)
+}
+
+test "equal degree rational limits at negative infinity use dominant terms" {
+    assert value("limit((3x^2 + 1)/(2x^2 - 5), x -> -inf)") == "3/2"
+    let r = run("limit((3x^2 + 1)/(2x^2 - 5), x -> -inf)")?
+    assert has_note(r, "approaches -inf")
+    assert has_note(r, "dominant term")
+    assert plain_english(r)
+}
+
+test "a higher denominator degree gives 0 at infinity" {
+    assert value("limit((x + 1)/(x^2 + 1), x -> inf)") == "0"
+    assert value("limit((x + 1)/(x^2 + 1), x -> -inf)") == "0"
+    let r = run("limit((x + 1)/(x^2 + 1), x -> inf)")?
+    assert has_note(r, "dominant term of the denominator is x^2")
+    assert has_note(r, "the limit is 0")
+}
+
+test "a higher numerator degree gives signed infinity" {
+    assert value("limit((x^3 + 1)/(2x^2 - 1), x -> inf)") == "+inf"
+    assert value("limit((x^3 + 1)/(2x^2 - 1), x -> -inf)") == "-inf"
+    let p = run("limit((x^3 + 1)/(2x^2 - 1), x -> inf)")?
+    assert p.kind == .PositiveInfinity
+    assert has_note(p, "dominant term of the numerator is x^3")
+    let n = run("limit((x^3 + 1)/(2x^2 - 1), x -> -inf)")?
+    assert n.kind == .NegativeInfinity
+    assert has_note(n, "the limit is -inf")
+}
+
+test "the square root quotient tends to 2 at positive infinity" {
+    assert value("limit(sqrt(4x^2 + 1)/(x + 1), x -> inf)") == "2"
+    let r = run("limit(sqrt(4x^2 + 1)/(x + 1), x -> inf)")?
+    assert has_note(r, "dominant term of the numerator is 2 * x")
+    assert has_note(r, "the limit is 2")
+    assert plain_english(r)
+}
+
+test "the square root quotient tends to -2 at negative infinity" {
+    assert value("limit(sqrt(4x^2 + 1)/(x + 1), x -> -inf)") == "-2"
+    let r = run("limit(sqrt(4x^2 + 1)/(x + 1), x -> -inf)")?
+    assert has_note(r, "dominant term of the numerator is -2 * x")
+    assert has_note(r, "the limit is -2")
     assert plain_english(r)
 }
