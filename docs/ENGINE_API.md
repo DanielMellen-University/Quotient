@@ -914,3 +914,42 @@ Malformed input fails with `Parse`, several statements fail with
 several free names without `x` fail with `AmbiguousVariable`, a bad
 interval, tolerance, or variable fails with `InvalidOptions`, and an
 expression with another free name that has no value fails with `Undefined`.
+
+### Limits at a finite point (typed engine)
+
+`quotient_engine.api.limit_source(source)` parses one statement of the form
+`limit(expression, variable -> point)` and evaluates the limit as the variable
+approaches the finite rational point. A `+` or `-` written right after the
+point asks for the right-hand or left-hand limit, as in `limit(1/x, x -> 0+)`.
+`quotient_engine.api.limit(expr, variable, point, side)` does the same for an
+already parsed expression, a point expression, and a side of `.Both`, `.Left`,
+or `.Right`.
+
+The engine first substitutes the point. When the result is defined, that value
+is the limit. When substitution gives `0/0`, a rational quotient is reduced by
+cancelling the common polynomial factor, and a quotient with a square-root
+difference on the top or bottom is multiplied by the conjugate before
+cancelling. When the bottom tends to zero and the top does not, the sign of
+each side decides whether the limit is `+inf` or `-inf`. Absolute values are
+rewritten as the expression or its negative on each side, so jump limits such
+as `abs(x)/x` at `0` are handled.
+
+For example, `limit((x^2 - 4)/(x - 2), x -> 2)` is `4`,
+`limit((sqrt(x + 1) - 1)/x, x -> 0)` is `1/2`, `limit(1/x, x -> 0+)` is
+`+inf`, `limit(1/x, x -> 0-)` is `-inf`, and `limit(1/x, x -> 0)` does not
+exist because the two sides disagree.
+
+The result is a `LimitResult`. `kind` is `Finite`, `PositiveInfinity`,
+`NegativeInfinity`, or `DoesNotExist`, and `value_text` is the matching text,
+such as `4`, `1/2`, `+inf`, `-inf`, or `Does not exist`. `value` holds the
+finite value expression when there is one. For a two-sided limit, `left`,
+`left_text`, `right`, and `right_text` record each one-sided result. `steps`
+is a `StepLog` of the recorded rewrites, and `notes` lists one plain-English
+sentence or two for each step.
+
+A statement that is not in the `limit(...)` form fails with `Malformed`, a bad
+variable name fails with `InvalidVariable`, a point that is not a finite
+rational fails with `InvalidPoint`, and a form this engine does not handle,
+such as `sin(x)/x` at `0`, fails with `Unsupported`. Limits at infinity and
+L'Hopital's rule are not part of this API. This is a typed engine API and does
+not add a `quotient_call` operation.
