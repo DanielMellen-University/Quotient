@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 0 ]]; then
+  echo 'usage: bash engine/fuzz/check-native-fuzz.sh' >&2
+  exit 2
+fi
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/quotient-native-fuzz.XXXXXX")
+trap 'rm -rf -- "$fixture"' EXIT
+
+# Compile a standalone fixture from the checked-out engine so fuzz code
+# never enters engine/src/ or the shipped WASM binary.
+mkdir -p -- "$fixture/engine/tests" "$fixture/ui"
+cp -- "$root/workspace.blood" "$fixture/"
+cp -- "$root/engine/"*.blood "$root/engine/blood_alloc_shim.c" "$fixture/engine/"
+cp -R -- "$root/engine/src" "$fixture/engine/src"
+cp -- "$root/engine/fuzz/native_fuzz_generators.blood" "$fixture/engine/tests/"
+cp -- "$root/engine/fuzz/native_fuzz_tests.blood" "$fixture/engine/tests/"
+printf 'Package {\n    name: "quotient_ui"\n    caps: []\n}\n' > "$fixture/ui/package.blood"
+printf 'namespace quotient_ui\n' > "$fixture/ui/lib.blood"
+
+cd -- "$fixture/engine"
+export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off BLOOD_NO_VERDICT_CACHE=1
+printf '%s\n' '+ blood test --engine native --show-output tests/native_fuzz_tests.blood'
+blood test --engine native --show-output tests/native_fuzz_tests.blood | tee "$fixture/result.log"
+grep -Eq '^ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0[[:space:]]*$' "$fixture/result.log"
+printf '%s\n' 'Quotient native fuzz suite: 25000 engine::api inputs + 5000 wire.handle_request frames + 13 reproducers passed (7/7 direct native tests)'
