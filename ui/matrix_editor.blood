@@ -1,0 +1,149 @@
+/// Matrix editor and matrix operations for the Solve tab (QT-093):
+/// type a matrix literal such as [[1, 2], [3, 4]] or fill the inline
+/// grid builder (1 by 1 up to 5 by 5, Tab and arrow navigation), then
+/// run RREF, Determinant, Inverse, or Transpose through the matrix
+/// algebra engine. Results and row-operation steps are typeset with
+/// the custom typesetter.
+namespace quotient_ui.matrix_editor
+
+/// Smallest and largest grid side.
+pub const MIN_SIDE: u64 = 1u64
+pub const MAX_SIDE: u64 = 5u64
+
+/// The four one-click matrix operations.
+@derive(Copy, Eq)
+pub enum MatrixOp { Rref, Determinant, Inverse, Transpose }
+
+pub const OP_COUNT: u64 = 4u64
+
+pub fn op_for_index(index: u64) -> MatrixOp {
+    match index {
+        1u64 => MatrixOp.Determinant
+        2u64 => MatrixOp.Inverse
+        3u64 => MatrixOp.Transpose
+        _ => MatrixOp.Rref
+    }
+}
+
+pub fn op_index(op: MatrixOp) -> u64 {
+    match op {
+        MatrixOp.Rref => 0u64
+        MatrixOp.Determinant => 1u64
+        MatrixOp.Inverse => 2u64
+        MatrixOp.Transpose => 3u64
+    }
+}
+
+/// Button label for an operation.
+pub fn op_label(op: MatrixOp) -> str {
+    match op {
+        MatrixOp.Rref => "RREF"
+        MatrixOp.Determinant => "Determinant"
+        MatrixOp.Inverse => "Inverse"
+        MatrixOp.Transpose => "Transpose"
+    }
+}
+
+/// Keys that move focus between grid cells.
+@derive(Copy, Eq)
+pub enum NavKey { Tab, ShiftTab, Left, Right, Up, Down }
+
+/// One displayed step: the engine description plus the matrix before
+/// and after the row operation, in the engine's inline form.
+pub struct EditorStep {
+    pub kind: str
+    pub description: str
+    pub before: str
+    pub after: str
+}
+
+/// Editor state. `cells` holds rows * cols entries in row-major order.
+/// `use_grid` picks the grid builder as the source for operations;
+/// otherwise the literal text is parsed.
+pub struct EditorState {
+    pub literal: ui.TextField = ui.TextField {}
+    pub rows: u64 = 2u64
+    pub cols: u64 = 2u64
+    pub cells: Vec<str> = ["", "", "", ""]
+    pub grid_open: bool = false
+    pub use_grid: bool = false
+    pub focus_row: u64 = 0u64
+    pub focus_col: u64 = 0u64
+    pub dark: bool = false
+    pub has_result: bool = false
+    pub op: MatrixOp = MatrixOp.Rref
+    pub result_label: str = ""
+    pub result_source: str = ""
+    pub result_text: str = ""
+    pub steps: Vec<EditorStep> = []
+    pub error: str = ""
+}
+
+/// Messages the editor handles.
+pub enum EditorMsg {
+    EditLiteral { change: ui.FieldChange }
+    SetLiteral { text: str }
+    ToggleGrid
+    EditCell { row: u64, col: u64, change: ui.FieldChange }
+    SetCell { row: u64, col: u64, text: str }
+    FocusCell { row: u64, col: u64 }
+    Navigate { key: NavKey }
+    AddRow
+    RemoveRow
+    AddCol
+    RemoveCol
+    Run { op: MatrixOp }
+    Clear
+}
+
+/// A fresh editor with the given literal, grid closed.
+pub fn state_with(text: str, dark: bool) -> EditorState {
+    let s = EditorState { dark }
+    s.literal.set(text)
+    move s
+}
+
+/// Text of the literal input.
+pub fn literal_text(s: EditorState) -> str { s.literal.value.clone() }
+
+fn blank_cells(rows: u64, cols: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0u64..(rows * cols) { out.push("") }
+    move out
+}
+
+/// Text of the grid cell at (row, col), or empty when out of range.
+pub fn cell_text(s: EditorState, row: u64, col: u64) -> str {
+    if row >= s.rows || col >= s.cols { return "" }
+    let i = row * s.cols + col
+    if i >= s.cells.len() { return "" }
+    s.cells[i].clone()
+}
+
+fn clamp_side(n: u64) -> u64 {
+    if n < MIN_SIDE { return MIN_SIDE }
+    if n > MAX_SIDE { return MAX_SIDE }
+    n
+}
+
+/// Resize the grid between 1 by 1 and 5 by 5, keeping entries that
+/// stay inside the new shape. Returns false when nothing changed.
+pub fn resize(mut s: EditorState, rows: u64, cols: u64) -> bool {
+    let r = clamp_side(rows)
+    let c = clamp_side(cols)
+    if r == s.rows && c == s.cols { return false }
+    let next = blank_cells(r, c)
+    for i in 0u64..r {
+        for j in 0u64..c {
+            if i < s.rows && j < s.cols {
+                next[i * c + j] = cell_text(s, i, j)
+            }
+        }
+    }
+    s.rows = r
+    s.cols = c
+    s.cells = move next
+    if s.focus_row >= r { s.focus_row = r - 1u64 }
+    if s.focus_col >= c { s.focus_col = c - 1u64 }
+    true
+}
