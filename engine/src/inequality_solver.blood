@@ -592,3 +592,64 @@ priv fn list_points(points: Vec<Crit>, poles: bool) -> str {
     if count == 0u64 { "none" } else { out }
 }
 
+priv fn is_linear(form: Form) -> bool {
+    degree(form.denominator) == 0i64 && degree(form.numerator) <= 1i64
+}
+
+/// Solve a linear inequality by isolating the variable, reversing the sign
+/// when dividing by a negative coefficient.
+priv fn solve_linear_case(statement: Statement, form: Form, mut rec: Recorder) -> (Vec<Interval>, Outcome) fails { InequalityError } {
+    let variable = statement.variable.clone()
+    let relation = statement.relation
+    let lead = if degree(form.numerator) == 1i64 { form.numerator.coefficient(1u64) } else { n(0) }
+    let constant = form.numerator.coefficient(0u64)
+    let den = form.denominator.coefficient(0u64)
+    // Sign of the denominator moves into the numerator coefficients.
+    let scale = if den.is_negative() { n(-1) } else { n(1) }
+    let a = try { lead.mul(scale)?.div(den.abs())? } catch { _ => fail .Limit }
+    let b = try { constant.mul(scale)?.div(den.abs())? } catch { _ => fail .Limit }
+    let standard = if degree(form.numerator) < 1i64 {
+        "${b.to_str()} ${relation_key(relation)} 0"
+    } else {
+        let body = poly_text(try { quotient_engine.polynomial.Poly.new([b.clone(), a.clone()])? } catch { _ => fail .Limit }, variable.clone())?
+        "${body} ${relation_key(relation)} 0"
+    }
+    note(mut rec, .Balance, "Move every term to the left side and compare with zero: ${standard}.", standard.clone())?
+    if a.is_zero() {
+        let holds = satisfies(sign_of(b), relation)
+        if holds {
+            note(mut rec, .Evaluate, "The variable drops out and ${b.to_str()} ${relation_key(relation)} 0 is true, so every real ${variable} is a solution.", "all real ${variable}")?
+            let all: Vec<Interval> = []
+            all.push(make_interval(neg_inf(), false, pos_inf(), false))
+            return (all, .AllReals)
+        }
+        note(mut rec, .Evaluate, "The variable drops out and ${b.to_str()} ${relation_key(relation)} 0 is false, so there is no solution.", "empty")?
+        return ([], .Empty)
+    }
+    if !b.is_zero() {
+        let moved = b.neg()
+        let rhs = moved.to_str()
+        let lhs = if a.to_str() == "1" { variable.clone() } else if a.to_str() == "-1" { "-${variable}" } else { "${a.to_str()}${variable}" }
+        let action = if b.is_negative() { "Add ${b.neg().to_str()}" } else { "Subtract ${b.to_str()}" }
+        note(mut rec, .Balance, "${action} on both sides: ${lhs} ${relation_key(relation)} ${rhs}.", "${lhs} ${relation_key(relation)} ${rhs}")?
+    }
+    let root = try { b.neg().div(a)? } catch { _ => fail .Limit }
+    let final_relation: Relation = if a.is_negative() { flipped(relation) } else { relation }
+    if a.is_negative() {
+        note(mut rec, .Balance, "Divide both sides by ${a.to_str()}. Dividing by a negative number reverses the inequality sign: ${variable} ${relation_key(final_relation)} ${root.to_str()}.", "${variable} ${relation_key(final_relation)} ${root.to_str()}")?
+    } else if a.to_str() != "1" {
+        note(mut rec, .Balance, "Divide both sides by ${a.to_str()}. The coefficient is positive, so the inequality sign stays the same: ${variable} ${relation_key(final_relation)} ${root.to_str()}.", "${variable} ${relation_key(final_relation)} ${root.to_str()}")?
+    }
+    let root_expr: quotient_engine.ast.Expr = .Num(root.clone())
+    let point = Crit { exact: root_expr, text: root.to_str(), latex: root.to_str(), value: root.to_f64(), approximate: false, zero_multiplicity: 1u64, pole_multiplicity: 0u64 }
+    let closed = !strict(final_relation)
+    let interval = if wants_positive(final_relation) {
+        make_interval(finite(point), closed, pos_inf(), false)
+    } else {
+        make_interval(neg_inf(), false, finite(point), closed)
+    }
+    let single: Vec<Interval> = []
+    single.push(interval)
+    (single, .Intervals)
+}
+
