@@ -68,3 +68,45 @@ priv fn numeric_sign(e: quotient_engine.ast.Expr) -> i64 {
     if v < 0.0 { return -1 }
     0
 }
+
+/// Fold constant powers such as e^0 and products with a zero factor.
+priv fn fold_constant(e: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LimitError } {
+    match e {
+        .Neg(a) => simplified(.Neg(boxed(fold_constant(child(a)?)?)))?,
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for t in terms { out.push(fold_constant(t)?) }
+            simplified(.Add(move out))?
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for f in factors { out.push(fold_constant(f)?) }
+            simplified(.Mul(move out))?
+        },
+        .Div(a, b) => simplified(.Div(boxed(fold_constant(child(a)?)?), boxed(fold_constant(child(b)?)?)))?,
+        .Pow(a, b) => {
+            let base = fold_constant(child(a)?)?
+            let exponent = fold_constant(child(b)?)?
+            if is_zero_value(exponent)? { return integer(1) }
+            if is_zero_value(base)? { return integer(0) }
+            simplified(.Pow(boxed(base), boxed(exponent)))?
+        },
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for a in args { out.push(fold_constant(a)?) }
+            if (name == "ln" || name == "log") && out.len() == 1u64 {
+                if same(out[0u64], .Const(.E))? { return integer(1) }
+            }
+            simplified(.Call(name.clone(), move out))?
+        },
+        _ => simplified(clone(e)?)?,
+    }
+}
+
+priv fn beh_of_constant(e: quotient_engine.ast.Expr) -> Beh fails { LimitError } {
+    let s = fold_constant(e)?
+    let x = exact(clone(s)?)?
+    if x is .Value(v) { return .Fin(.Num(v.clone())) }
+    if x is .Undefined { return .Unknown }
+    .Fin(s)
+}
