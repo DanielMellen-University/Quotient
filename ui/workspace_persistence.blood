@@ -396,3 +396,92 @@ pub fn load_autosave(b: StorageBackend) -> Option<SavedWorkspace> needs { std.sy
     if storage_get(b, AUTOSAVE_KEY) is .Some(text) { return decode(text) }
     .None
 }
+
+/// One named notebook in the saved list.
+@derive(std.Json)
+pub struct NotebookMeta {
+    pub id: str = ""
+    pub name: str = ""
+    pub saved_at: u64 = 0u64
+}
+
+/// The saved notebook list.
+@derive(std.Json)
+pub struct NotebookIndex {
+    pub version: u64 = 1u64
+    pub next_id: u64 = 1u64
+    pub notebooks: Vec<NotebookMeta> = []
+}
+
+/// Longest notebook name kept, in bytes.
+pub const MAX_NAME: u64 = 60u64
+
+/// Trims a notebook name and caps its length.
+pub fn clean_name(name: str) -> str {
+    let t = name.trim()
+    if t.len() <= MAX_NAME { return t }
+    t[0u64..t.floor_char_boundary(MAX_NAME)].clone()
+}
+
+fn notebook_key(id: str) -> str {
+    let key: str = "notebook."
+    key.push(id)
+    move key
+}
+
+/// Reads the notebook list. A missing or unreadable list is empty.
+pub fn list_notebooks(b: StorageBackend) -> Vec<NotebookMeta> needs { std.sys.Fs } {
+    if storage_get(b, NOTEBOOKS_KEY) is .Some(text) {
+        let parsed = try { std.json.decode<NotebookIndex>(text)? } catch { std.json.Bad { .. } => return [] }
+        return parsed.notebooks
+    }
+    []
+}
+
+fn read_index(b: StorageBackend) -> NotebookIndex needs { std.sys.Fs } {
+    if storage_get(b, NOTEBOOKS_KEY) is .Some(text) {
+        let parsed = try { std.json.decode<NotebookIndex>(text)? } catch { std.json.Bad { .. } => return NotebookIndex {} }
+        return parsed
+    }
+    NotebookIndex {}
+}
+
+fn write_index(mut b: StorageBackend, index: NotebookIndex) -> bool needs { std.sys.Fs } {
+    storage_set(mut b, NOTEBOOKS_KEY, std.json.encode(index))
+}
+
+/// Index of the notebook named `name`, or None.
+pub fn find_notebook(list: Vec<NotebookMeta>, name: str) -> Option<u64> {
+    for i in 0u64..list.len() {
+        if list[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Saves the workspace and pins as a named notebook. Saving under an
+/// existing name overwrites that notebook. Returns the notebook id,
+/// or None when the name is blank or the write fails.
+pub fn save_notebook(mut b: StorageBackend, name: str, s: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<PinnedSolution>, now: u64) -> Option<str> needs { std.sys.Fs } {
+    let clean = clean_name(name)
+    if clean.is_empty() { return .None }
+    let index = read_index(b)
+    let id: str = ""
+    if find_notebook(index.notebooks, clean.clone()) is .Some(i) {
+        id = index.notebooks[i].id.clone()
+        index.notebooks[i].saved_at = now
+    } else {
+        id = "nb-"
+        id.push_u64(index.next_id)
+        index.next_id = index.next_id + 1u64
+        index.notebooks.push(NotebookMeta { id: id.clone(), name: clean.clone(), saved_at: now })
+    }
+    if !storage_set(mut b, notebook_key(id.clone()), encode(capture(s, pinned))) { return .None }
+    if !write_index(mut b, index) { return .None }
+    .Some(id)
+}
+
+/// Opens notebook `id`, or None when it is missing or unreadable.
+pub fn open_notebook(b: StorageBackend, id: str) -> Option<SavedWorkspace> needs { std.sys.Fs } {
+    if storage_get(b, notebook_key(id)) is .Some(text) { return decode(text) }
+    .None
+}
