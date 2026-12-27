@@ -1,0 +1,119 @@
+/// Graph viewport state (QT-028): world bounds, canvas size, square
+/// aspect lock and zoom clamping for the graph canvas, with world and
+/// screen coordinate transforms. Pure value math in f64, so round trips
+/// hold to 1e-9 and the behavior is unit tested without a window.
+/// Screen y grows downward, world y grows upward.
+namespace quotient_ui.viewport_state
+
+/// Smallest and largest allowed visible world span on either axis.
+pub const MIN_SPAN: f64 = 1e-9
+pub const MAX_SPAN: f64 = 1e9
+
+/// Default home window: x and y both run from -10 to 10.
+pub const HOME_MIN: f64 = -10.0
+pub const HOME_MAX: f64 = 10.0
+
+@derive(Copy, Eq)
+pub struct ViewportState {
+    pub x_min: f64 = -10.0
+    pub x_max: f64 = 10.0
+    pub y_min: f64 = -10.0
+    pub y_max: f64 = 10.0
+    pub width: f64 = 800.0
+    pub height: f64 = 600.0
+    /// When true, one world unit is the same number of pixels on both axes.
+    pub square: bool = true
+    pub home_x_min: f64 = -10.0
+    pub home_x_max: f64 = 10.0
+    pub home_y_min: f64 = -10.0
+    pub home_y_max: f64 = 10.0
+}
+
+fn finite(v: f64) -> bool {
+    v.is_finite()
+}
+
+fn valid_size(v: f64) -> bool {
+    v.is_finite() && v > 0.0
+}
+
+fn valid_bounds(x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> bool {
+    if !finite(x_min) || !finite(x_max) || !finite(y_min) || !finite(y_max) { return false }
+    let sx = x_max - x_min
+    let sy = y_max - y_min
+    sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0
+}
+
+pub fn x_span(s: ViewportState) -> f64 {
+    s.x_max - s.x_min
+}
+
+pub fn y_span(s: ViewportState) -> f64 {
+    s.y_max - s.y_min
+}
+
+pub fn center_x(s: ViewportState) -> f64 {
+    (s.x_min + s.x_max) * 0.5
+}
+
+pub fn center_y(s: ViewportState) -> f64 {
+    (s.y_min + s.y_max) * 0.5
+}
+
+/// Pixels per world unit along x, and along y.
+pub fn scale_x(s: ViewportState) -> f64 {
+    s.width / x_span(s)
+}
+
+pub fn scale_y(s: ViewportState) -> f64 {
+    s.height / y_span(s)
+}
+
+/// Rebuilds the bounds around (cx, cy) from an x span, applying the
+/// square aspect lock and the span clamps.
+fn place(s: ViewportState, cx: f64, cy: f64, span_x: f64, span_y: f64) -> ViewportState {
+    let out = s
+    let sx = span_x
+    let sy = span_y
+    if s.square {
+        // Pick the scale that keeps both requested ranges visible.
+        let ppu = (s.width / sx).min(s.height / sy)
+        sx = s.width / ppu
+        sy = s.height / ppu
+        // Both spans must stay inside [MIN_SPAN, MAX_SPAN].
+        let ppu_hi = s.width.min(s.height) / MIN_SPAN
+        let ppu_lo = s.width.max(s.height) / MAX_SPAN
+        let p = s.width / sx
+        if ppu_lo <= ppu_hi {
+            p = p.max(ppu_lo).min(ppu_hi)
+        } else {
+            // Canvas aspect beyond 1e18: keep the smaller span at MIN_SPAN.
+            p = ppu_hi
+        }
+        sx = s.width / p
+        sy = s.height / p
+    } else {
+        sx = sx.max(MIN_SPAN).min(MAX_SPAN)
+        sy = sy.max(MIN_SPAN).min(MAX_SPAN)
+    }
+    out.x_min = cx - sx * 0.5
+    out.x_max = cx + sx * 0.5
+    out.y_min = cy - sy * 0.5
+    out.y_max = cy + sy * 0.5
+    out
+}
+
+fn normalize(s: ViewportState) -> ViewportState {
+    place(s, center_x(s), center_y(s), x_span(s), y_span(s))
+}
+
+/// Home view on a canvas of the given size, square aspect locked.
+/// Invalid sizes fall back to 800 by 600.
+pub fn new(width: f64, height: f64) -> ViewportState {
+    let s = ViewportState {}
+    if valid_size(width) && valid_size(height) {
+        s.width = width
+        s.height = height
+    }
+    normalize(s)
+}
