@@ -225,3 +225,80 @@ priv fn bisect(target: Target, mut a: f64, mut b: f64, fa_in: f64, ctx: Context)
     }
     0.5 * (a + b)
 }
+
+/// Brent's method on a bracket [a, b] where h(a) and h(b) have opposite
+/// signs. Falls back to bisection whenever interpolation leaves the bracket
+/// or stops shrinking fast enough.
+priv fn brent(target: Target, a_in: f64, b_in: f64, fa_in: f64, fb_in: f64, ctx: Context) -> f64 fails { PoiError } {
+    let a = a_in
+    let b = b_in
+    let fa = fa_in
+    let fb = fb_in
+    if fa == 0.0 { return a }
+    if fb == 0.0 { return b }
+    if fa.abs() < fb.abs() {
+        a = b
+        b = a_in
+        fa = fb
+        fb = fa_in
+    }
+    let c = a
+    let fc = fa
+    let d = a
+    let mflag = true
+    let tolerance = X_TOLERANCE * ctx.span
+    let steps = 0u64
+    while fb != 0.0 && (b - a).abs() > tolerance && steps < 200u64 {
+        let s = 0.0
+        if fa != fc && fb != fc {
+            // Inverse quadratic interpolation.
+            s = a * fb * fc / ((fa - fb) * (fa - fc)) +
+                b * fa * fc / ((fb - fa) * (fb - fc)) +
+                c * fa * fb / ((fc - fa) * (fc - fb))
+        } else {
+            // Secant step.
+            s = b - fb * (b - a) / (fb - fa)
+        }
+        let lo = (3.0 * a + b) / 4.0
+        let reject = false
+        if !finite(s) { reject = true }
+        else if !((s > lo && s < b) || (s < lo && s > b)) { reject = true }
+        else if mflag && (s - b).abs() >= (b - c).abs() / 2.0 { reject = true }
+        else if !mflag && (s - b).abs() >= (c - d).abs() / 2.0 { reject = true }
+        else if mflag && (b - c).abs() < tolerance { reject = true }
+        else if !mflag && (c - d).abs() < tolerance { reject = true }
+        if reject {
+            s = 0.5 * (a + b)
+            mflag = true
+        } else {
+            mflag = false
+        }
+        let fs = target_value(target, s, ctx)?
+        if !finite(fs) {
+            // A non-finite probe means the bracket straddles a gap; bisect
+            // the side that still changes sign if it can be found.
+            return bisect(target, mut a, mut b, fa, ctx)?
+        }
+        d = c
+        c = b
+        fc = fb
+        if sign_change(fa, fs) {
+            b = s
+            fb = fs
+        } else {
+            a = s
+            fa = fs
+        }
+        if fa.abs() < fb.abs() {
+            let ta = a
+            let tfa = fa
+            a = b
+            fa = fb
+            b = ta
+            fb = tfa
+        }
+        steps += 1u64
+    }
+    b
+}
+
