@@ -802,3 +802,65 @@ pub fn golden_bounded_snapshot(dark: bool) -> str {
 pub fn golden_union_snapshot(dark: bool) -> str {
     card_snapshot(golden_union(), "(x - 1)/(x + 2) >= 0", dark)
 }
+
+fn stroke(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width: width, ink: ink, caps: ui.CAP_ROUND }
+}
+
+fn gpu_line(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), stroke(width, ink))
+}
+
+/// Draws a bound circle on the GPU canvas: a filled disc for closed
+/// bounds and a hollow ring over the background for open bounds.
+fn gpu_marker(mut c: ui.canvas.Ctx, x: f32, y: f32, closed: bool, ink: ui.Color, background: ui.Color) {
+    let tau = (2.0 * std.f64.PI).to_f32()
+    let center = ui.canvas.Pt.new(x, y)
+    if closed {
+        ui.canvas.Ctx.arc(mut c, center, MARK_R * 0.5, 0.0, tau, stroke(MARK_R, ink))
+    } else {
+        ui.canvas.Ctx.arc(mut c, center, MARK_R * 0.5, 0.0, tau, stroke(MARK_R, background))
+        ui.canvas.Ctx.arc(mut c, center, MARK_R - MARK_RING_W * 0.5, 0.0, tau, stroke(MARK_RING_W, ink))
+    }
+}
+
+/// Paints the number line onto the Blood pkg/ui GPU canvas at offset
+/// (ox, oy): axis, arrow heads, highlighted segments and rays, tick
+/// marks, and bound circles. Labels are painted separately as text.
+pub fn paint_line_to_ctx(l: LineLayout, ox: f32, oy: f32, dark: bool, background: ui.Color, mut c: ui.canvas.Ctx) {
+    let colors = line_colors(dark, background)
+    let y = oy + l.range.axis_y
+    let left = ox + l.range.left
+    let right = ox + l.range.right
+    gpu_line(mut c, left, y, right, y, 1.5, colors.axis)
+    gpu_line(mut c, left, y, left + 9.0, y - 5.0, 1.5, colors.axis)
+    gpu_line(mut c, left, y, left + 9.0, y + 5.0, 1.5, colors.axis)
+    gpu_line(mut c, right, y, right - 9.0, y - 5.0, 1.5, colors.axis)
+    gpu_line(mut c, right, y, right - 9.0, y + 5.0, 1.5, colors.axis)
+    for s in l.segments {
+        if s.point { continue }
+        gpu_line(mut c, ox + s.x0, y, ox + s.x1, y, 4.0, colors.solution)
+        if s.to_neg_inf {
+            gpu_line(mut c, ox + s.x0, y, ox + s.x0 + 10.0, y - 6.0, 3.0, colors.solution)
+            gpu_line(mut c, ox + s.x0, y, ox + s.x0 + 10.0, y + 6.0, 3.0, colors.solution)
+        }
+        if s.to_pos_inf {
+            gpu_line(mut c, ox + s.x1, y, ox + s.x1 - 10.0, y - 6.0, 3.0, colors.solution)
+            gpu_line(mut c, ox + s.x1, y, ox + s.x1 - 10.0, y + 6.0, 3.0, colors.solution)
+        }
+    }
+    for t in l.ticks {
+        if t.bound {
+            gpu_marker(mut c, ox + t.x, y, t.closed, colors.solution, colors.background)
+        } else {
+            gpu_line(mut c, ox + t.x, y - 5.0, ox + t.x, y + 5.0, 1.5, colors.tick)
+        }
+    }
+}
+
+/// Number of GPU strokes a layout emits, for tests.
+pub fn stroke_count(l: LineLayout) -> u64 {
+    let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, l.width, l.height), 0u64)
+    paint_line_to_ctx(l, 0.0, 0.0, false, quotient_ui.design.light().surface, mut ctx)
+    ui.canvas.Ctx.len(ctx)
+}
