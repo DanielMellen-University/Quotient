@@ -653,3 +653,84 @@ priv fn solve_linear_case(statement: Statement, form: Form, mut rec: Recorder) -
     (single, .Intervals)
 }
 
+/// Solve one single-variable inequality given as source text.
+pub fn solve(source: str) -> InequalitySolution fails { InequalityError } {
+    let statement = read_statement(source)?
+    let variable = statement.variable.clone()
+    let relation = statement.relation
+    let original_text = pretty(text(clone(statement.original)?)?)
+    let form = standard_form(statement)?
+    let top = poly_text(poly_clone(form.numerator)?, variable.clone())?
+    let bottom = poly_text(poly_clone(form.denominator)?, variable.clone())?
+    let standard_text = if degree(form.denominator) == 0i64 && form.denominator.coefficient(0u64).to_str() == "1" {
+        "${top} ${relation_key(relation)} 0"
+    } else {
+        "(${top})/(${bottom}) ${relation_key(relation)} 0"
+    }
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: original_text.clone() }
+    note(mut rec, .Simplify, "Start with ${original_text}.", original_text.clone())?
+
+    let intervals: Vec<Interval> = []
+    let outcome: Outcome = .Intervals
+    let method: Method = .SignChart
+    let crits: Vec<Crit> = []
+    let chart: Vec<SignRow> = []
+
+    if is_linear(form) {
+        method = .Linear
+        let solved = solve_linear_case(statement, form, mut rec)?
+        intervals = solved.0
+        outcome = solved.1
+    } else {
+        note(mut rec, .Balance, "Move every term to the left side and write it as one fraction compared with zero: ${standard_text}.", standard_text.clone())?
+        crits = critical_points(form, variable.clone())?
+        note(mut rec, .Evaluate, "Find the critical points. Numerator zeros: ${list_points(crits, false)}. Denominator poles: ${list_points(crits, true)}.", standard_text.clone())?
+        let rows = pieces(form, crits, relation)?
+        for row in rows {
+            let verdict = if row.holds { "satisfies" } else { "does not satisfy" }
+            note(mut rec, .Evaluate, "On ${piece_text(row)}, test ${variable} = ${row.test_point}: the expression is ${sign_word(row.sign)}, which ${verdict} the inequality.", piece_text(row))?
+            chart.push(SignRow { interval_text: piece_text(row), test_point: row.test_point.clone(), sign: row.sign, satisfies: row.holds })
+        }
+        for point in crits {
+            if point.pole_multiplicity > 0u64 {
+                note(mut rec, .Evaluate, "${variable} = ${point.text} makes the denominator zero, so it is excluded even though the comparison is ${relation_key(relation)}.", "${variable} != ${point.text}")?
+            } else if !strict(relation) {
+                note(mut rec, .Evaluate, "${variable} = ${point.text} is a numerator zero, and ${relation_key(relation)} includes equality, so it is part of the solution.", "${variable} = ${point.text}")?
+            } else {
+                note(mut rec, .Evaluate, "${variable} = ${point.text} is a numerator zero, and ${relation_key(relation)} is strict, so it is not part of the solution.", "${variable} != ${point.text}")?
+            }
+        }
+        intervals = assemble(crits, rows, relation)
+        if intervals.is_empty() { outcome = .Empty }
+        else if intervals.len() == 1u64 && intervals[0u64].lower.kind is .NegativeInfinity && intervals[0u64].upper.kind is .PositiveInfinity { outcome = .AllReals }
+    }
+    let inequality_text = describe(intervals, variable.clone())
+    let interval_notation = join_intervals(intervals)
+    note(mut rec, .Evaluate, "Union the parts that satisfy the inequality: ${interval_notation}, that is ${inequality_text}.", interval_notation.clone())?
+    let public_points: Vec<CriticalPoint> = []
+    for point in crits {
+        let pole = point.pole_multiplicity > 0u64
+        let multiplicity = if pole { point.pole_multiplicity } else { point.zero_multiplicity }
+        public_points.push(CriticalPoint { text: point.text.clone(), value: point.value, multiplicity: multiplicity, pole: pole, approximate: point.approximate })
+    }
+    InequalitySolution {
+        variable: variable.clone(),
+        relation: relation,
+        outcome: outcome,
+        method: method,
+        original_text: original_text,
+        standard_text: standard_text,
+        intervals: intervals,
+        inequality_text: inequality_text,
+        interval_notation: interval_notation,
+        critical_points: public_points,
+        sign_chart: chart,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Solve one single-variable inequality given as source text.
+pub fn solve_source(source: str) -> InequalitySolution fails { InequalityError } {
+    solve(source)?
+}
