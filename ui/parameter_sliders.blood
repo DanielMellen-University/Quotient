@@ -179,3 +179,99 @@ pub fn drop_row(mut s: SliderState, row_id: u64) {
     }
     s.offers = move kept
 }
+
+/// Formats a slider number with up to 4 decimals and no trailing zeros.
+pub fn format_number(v: f64) -> str {
+    quotient_ui.viewport_controls.format_bound(v)
+}
+
+/// Parses a finite slider number from user text.
+pub fn parse_number(text: str) -> (bool, f64) {
+    quotient_ui.viewport_controls.parse_bound(text)
+}
+
+/// Writes the slider value into its editable value field.
+fn sync_value_field(mut sl: Slider) {
+    let text = format_number(sl.value)
+    if sl.value_field.value != text { sl.value_field.set(text) }
+}
+
+/// Clamps a value into [min, max] and snaps it to the step grid from min.
+pub fn clamp_snap(value: f64, min: f64, max: f64, step: f64) -> f64 {
+    if !value.is_finite() { return min }
+    let v = value
+    if step > 0.0 && step.is_finite() {
+        let ticks = ((v - min) / step).round()
+        v = min + ticks * step
+    }
+    if v < min { v = min }
+    if v > max { v = max }
+    if v.abs() < 1.0e-12 { 0.0 } else { v }
+}
+
+/// Creates a slider for `name` with default bounds and value 1 (or the
+/// nearest in-range value when 1 falls outside the default range).
+pub fn make_slider(name: str) -> Slider {
+    let sl = Slider {
+        name: name.clone()
+        value: clamp_snap(DEFAULT_VALUE, DEFAULT_MIN, DEFAULT_MAX, DEFAULT_STEP)
+    }
+    sl.value_field.set(format_number(sl.value))
+    sl.min_field.set(format_number(sl.min))
+    sl.max_field.set(format_number(sl.max))
+    sl.step_field.set(format_number(sl.step))
+    move sl
+}
+
+fn write_binding(mut s: SliderState, name: str, value: f64) {
+    s.bindings.insert(name.clone(), value)
+    s.revision = s.revision + 1u64
+}
+
+/// Adds a slider for `name` unless it exists or the slider limit is reached.
+pub fn add_slider(mut s: SliderState, name: str) -> bool {
+    if name.is_empty() || has_slider(s, name) || s.sliders.len() >= MAX_SLIDERS { return false }
+    let sl = make_slider(name)
+    let v = sl.value
+    s.sliders.push(move sl)
+    write_binding(mut s, name, v)
+    true
+}
+
+/// Adds sliders for every pending parameter offered by a row. Returns the
+/// number of sliders added.
+pub fn add_offered(mut s: SliderState, row_id: u64) -> u64 {
+    let pending = pending_parameters(s, row_id)
+    let added = 0u64
+    for p in pending {
+        if add_slider(mut s, p) { added = added + 1u64 }
+    }
+    added
+}
+
+/// Removes a slider and its binding.
+pub fn remove_slider(mut s: SliderState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        let kept: Vec<Slider> = []
+        for i in 0u64..s.sliders.len() {
+            if i != idx { kept.push(s.sliders[i].clone()) }
+        }
+        s.sliders = move kept
+        let kept_bindings = Map.new<str, f64>()
+        for (k, v) in s.bindings.entries() {
+            if k != name { kept_bindings.insert(k.clone(), v) }
+        }
+        s.bindings = move kept_bindings
+        s.revision = s.revision + 1u64
+        return true
+    }
+    false
+}
+
+/// Current bound value of a parameter, if a slider owns it.
+pub fn bound_value(s: SliderState, name: str) -> Option<f64> {
+    match s.bindings.lookup_str(name) {
+        .Some(v) => .Some(v)
+        .None => .None
+    }
+}
