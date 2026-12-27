@@ -477,3 +477,238 @@ pub fn typeset_math(source: str, dark: bool, pt: f32) -> Option<quotient_ui.type
 pub fn result_typesets(s: EditorState) -> bool {
     s.has_result && typeset_math(s.result_source, s.dark, 20.0) is .Some(_)
 }
+
+fn ui_font(pt: f32) -> ui.Font { quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt) }
+fn math_font(pt: f32) -> ui.Font { quotient_ui.design.font(quotient_ui.design.FontRole.Math, pt) }
+
+fn decimal(n: u64) -> str { std.text.show(n) }
+
+fn cell_id(row: u64, col: u64) -> str {
+    let out: str = "matrix-cell-"
+    out.push(decimal(row))
+    out.push("-")
+    out.push(decimal(col))
+    move out
+}
+
+/// Label of the grid toggle button.
+pub fn grid_toggle_label(open: bool) -> str {
+    if open { "Hide grid" } else { "Grid builder" }
+}
+
+/// Size label such as "2 x 2".
+pub fn size_label(s: EditorState) -> str {
+    let out: str = ""
+    out.push_u64(s.rows)
+    out.push(" x ")
+    out.push_u64(s.cols)
+    move out
+}
+
+fn small_button(mut v: ui.View<EditorMsg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, move msg: EditorMsg) {
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.canvas)
+        color: .Some(tokens.ink)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 6.0)
+        font: ui_font(13.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn draw_literal(s: EditorState, mut v: ui.View<EditorMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let bar = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(if s.error.is_empty() { tokens.hairline } else { tokens.danger })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_1, quotient_ui.design.SPACE_1)
+    })
+    v.row("matrix-literal-bar", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: quotient_ui.design.SPACE_2, align: .Center, style: bar }) { mut v =>
+        let field_st = v.style(ui.Style {
+            bg: .Some(tokens.surface)
+            color: .Some(tokens.ink)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY)
+            pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+        })
+        v.text_field(
+            "matrix-literal", "Matrix literal", s.literal.clone(),
+            ui.FieldSpec {
+                w: .Fill
+                h: .Fixed { pt: 32.0 }
+                font: .Some(quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY))
+                style: field_st
+            },
+            |move change| EditorMsg.EditLiteral { change },
+        )
+        small_button(mut v, "matrix-grid-toggle", grid_toggle_label(s.grid_open), tokens, EditorMsg.ToggleGrid)
+    }
+}
+
+fn draw_grid(s: EditorState, mut v: ui.View<EditorMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let card = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_3)
+    })
+    v.col("matrix-grid", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, style: card }) { mut v =>
+        v.row("matrix-size", ui.Box { gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("matrix-size-label", size_label(s), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(13.0) }))
+            small_button(mut v, "matrix-add-row", "+ Row", tokens, EditorMsg.AddRow)
+            small_button(mut v, "matrix-remove-row", "- Row", tokens, EditorMsg.RemoveRow)
+            small_button(mut v, "matrix-add-col", "+ Col", tokens, EditorMsg.AddCol)
+            small_button(mut v, "matrix-remove-col", "- Col", tokens, EditorMsg.RemoveCol)
+        }
+        for i in 0u64..s.rows {
+            v.row("matrix-grid-row-${i}", ui.Box { gap: quotient_ui.design.SPACE_2 }) { mut v =>
+                for j in 0u64..s.cols {
+                    let focused = i == s.focus_row && j == s.focus_col
+                    let cell = ui.TextField {}
+                    cell.set(cell_text(s, i, j))
+                    let st = v.style(ui.Style {
+                        bg: .Some(tokens.canvas)
+                        color: .Some(tokens.ink)
+                        border: .Some(if focused { tokens.accent } else { tokens.hairline })
+                        border_w: if focused { quotient_ui.design.FOCUS_RING } else { quotient_ui.design.HAIRLINE }
+                        radius: quotient_ui.design.RADIUS_CONTROL
+                        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+                        font: math_font(16.0)
+                    })
+                    v.text_field(
+                        cell_id(i, j), "Row ${i + 1u64}, column ${j + 1u64}", cell,
+                        ui.FieldSpec {
+                            w: .Fixed { pt: 64.0 }
+                            h: .Fixed { pt: 36.0 }
+                            font: .Some(math_font(16.0))
+                            style: st
+                        },
+                        |move change| EditorMsg.EditCell { row: i, col: j, change },
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn draw_actions(s: EditorState, mut v: ui.View<EditorMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    v.row("matrix-actions", ui.Box { gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        for k in 0u64..OP_COUNT {
+            let op = op_for_index(k)
+            let active = s.has_result && s.op == op
+            let st = v.style(ui.Style {
+                bg: .Some(if active { tokens.accent } else { tokens.surface })
+                color: .Some(if active { tokens.accent_ink } else { tokens.ink })
+                border: .Some(if active { tokens.accent } else { tokens.hairline })
+                border_w: quotient_ui.design.HAIRLINE
+                radius: quotient_ui.design.RADIUS_CONTROL
+                pad: ui.Insets.xy(quotient_ui.design.SPACE_3, quotient_ui.design.SPACE_2)
+                font: ui_font(quotient_ui.design.TEXT_BODY)
+            })
+            v.button_styled("matrix-op-${k}", op_label(op), st, EditorMsg.Run { op })
+        }
+    }
+}
+
+fn draw_math(source: str, fallback: str, mut v: ui.View<EditorMsg>, id: str, dark: bool, pt: f32, ink: ui.Color) {
+    match typeset_math(source, dark, pt) {
+        .Some(res) => quotient_ui.typeset.render_view(res, mut v, id, 1.0)
+        .None => v.text(id, fallback.clone(), v.style(ui.Style { color: .Some(ink), font: math_font(pt) }))
+    }
+}
+
+fn draw_step_matrix<Msg>(text: str, mut v: ui.View<Msg>, id: str, dark: bool, ink: ui.Color) {
+    if text.is_empty() { return }
+    v.row(id, ui.Box { gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+        let left = step_literal(text, false)
+        match typeset_math(left, dark, 15.0) {
+            .Some(res) => quotient_ui.typeset.render_view(res, mut v, "${id}-left", 1.0)
+            .None => v.text("${id}-left", text.clone(), v.style(ui.Style { color: .Some(ink), font: math_font(15.0) }))
+        }
+        if is_augmented(text) {
+            v.text("${id}-bar", "|", v.style(ui.Style { color: .Some(ink), font: math_font(15.0) }))
+            let right = step_literal(text, true)
+            match typeset_math(right, dark, 15.0) {
+                .Some(res) => quotient_ui.typeset.render_view(res, mut v, "${id}-right", 1.0)
+                .None => {}
+            }
+        }
+    }
+}
+
+fn draw_result(s: EditorState, mut v: ui.View<EditorMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    if !s.error.is_empty() {
+        let st = v.style(ui.Style {
+            bg: .Some(tokens.surface)
+            border: .Some(tokens.danger)
+            border_w: quotient_ui.design.HAIRLINE
+            radius: quotient_ui.design.RADIUS_CARD
+            pad: ui.Insets.all(quotient_ui.design.SPACE_3)
+        })
+        v.col("matrix-error", ui.Box { w: .Fill, style: st }) { mut v =>
+            v.text("matrix-error-text", s.error.clone(), v.style(ui.Style { color: .Some(tokens.danger), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+        }
+        return
+    }
+    if !s.has_result { return }
+    let card = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    v.col("matrix-result", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_3, style: card }) { mut v =>
+        v.row("matrix-result-head", ui.Box { gap: quotient_ui.design.SPACE_3, align: .Center }) { mut v =>
+            v.text("matrix-result-label", s.result_label.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            draw_math(s.result_source.clone(), s.result_text.clone(), mut v, "matrix-result-math", s.dark, 20.0, tokens.ink)
+            if s.op is MatrixOp.Rref {
+                let rank = s.result_text.clone()
+                let rank_at = rank.split(", rank ")
+                v.text("matrix-result-rank", if rank_at.len() > 1u64 { "rank ${rank_at[1u64]}" } else { "" }, v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            }
+        }
+        if !s.steps.is_empty() {
+            let count = s.steps.len()
+            let title = if count == 1u64 { "Steps, 1 step" } else { "Steps, ${count} steps" }
+            v.text("matrix-steps-title", title, v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            for i in 0u64..count {
+                let step = s.steps[i].clone()
+                v.col("matrix-step-${i}", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    v.row("matrix-step-${i}-head", ui.Box { gap: quotient_ui.design.SPACE_2 }) { mut v =>
+                        v.text("matrix-step-${i}-number", decimal(i + 1u64), v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+                        v.text("matrix-step-${i}-text", step.description.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+                    }
+                    if step.after != step.before || step.kind == "transpose" {
+                        v.row("matrix-step-${i}-change", ui.Box { gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+                            draw_step_matrix(step.before.clone(), mut v, "matrix-step-${i}-before", s.dark, tokens.ink)
+                            v.text("matrix-step-${i}-arrow", "->", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+                            draw_step_matrix(step.after.clone(), mut v, "matrix-step-${i}-after", s.dark, tokens.ink)
+                        }
+                    } else {
+                        draw_step_matrix(step.after.clone(), mut v, "matrix-step-${i}-matrix", s.dark, tokens.ink)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draw the matrix editor: literal input with the grid toggle, the
+/// grid builder when open, the four operation buttons, and the result
+/// with its steps or a clean error.
+pub fn draw(s: EditorState, mut v: ui.View<EditorMsg>) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_5) })
+    v.col("matrix-editor", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: root }) { mut v =>
+        v.text("matrix-title", "Matrix", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        draw_literal(s, mut v, tokens)
+        if s.grid_open { draw_grid(s, mut v, tokens) }
+        draw_actions(s, mut v, tokens)
+        draw_result(s, mut v, tokens)
+    }
+}
+
