@@ -994,3 +994,61 @@ and `NotTwoVariables` when the equations do not use exactly two variables.
 
 This is a typed engine API only. It is not exposed through the JSON wire
 contract.
+
+### Partial derivatives and gradients (typed engine)
+
+`quotient_engine.api.partial_differentiate_source(source, variable)` parses
+one expression and returns its partial derivative with respect to
+`variable`. `quotient_engine.api.partial_differentiate(expr, variable)`
+does the same for an expression that is already parsed. Every variable
+other than `variable` is treated as a constant, so the partial derivative
+of `x^2*y + sin(x*y)` with respect to `x` is
+`2 * x * y + cos(x * y) * y`, and the partial derivative with respect to
+`y` is `x^2 + cos(x * y) * x`. A partial derivative with respect to a
+variable that does not appear is `0`.
+
+`quotient_engine.api.mixed_partial_differentiate_source(source, variables)`
+and `quotient_engine.api.mixed_partial_differentiate(expr, variables)` take
+the partial derivatives in the given order, left to right. The list
+`["x", "y"]` means `d/dy(d/dx(f))`, and `["x", "y", "x"]` takes three
+partial derivatives in that order. For `x^3*y^2`, `["x", "y"]` gives
+`6 * x^2 * y` and `["x", "y", "x"]` gives `12 * x * y`. An empty list is
+refused with `EmptyOrder`, and a list longer than 8 is refused with
+`Limit`.
+
+`quotient_engine.api.gradient_source(source)` and
+`quotient_engine.api.gradient(expr)` return the gradient vector over all
+free variables. The variables are listed in sorted order, and the
+mathematical constants `e` and `pi` are not variables. The gradient of
+`x^2 + y^3` is `[2 * x, 3 * y^2]` over `x, y`, and the gradient of
+`x*y*z` is `[y * z, x * z, x * y]` over `x, y, z`. An expression with no
+free variables has the empty gradient `[]`.
+
+`quotient_engine.api.gradient_source_in(source, variables)` and
+`quotient_engine.api.gradient_in(expr, variables)` use an explicit variable
+list and keep its order. A listed variable that does not appear gives a
+component of `0`, so `x^2 + y^3` with the list `["y", "x", "z"]` gives
+`[3 * y^2, 2 * x, 0]`.
+
+The module `quotient_engine.partial_diff` also has
+`directional_derivative_source`, which returns the gradient dotted with a
+direction, `jacobian_source`, which returns the matrix of partial
+derivatives of several expressions, and `hessian_source`, which returns
+the matrix of second partial derivatives.
+
+A partial derivative result holds the simplified expression as
+`expression`, `text`, and `latex`, the variables in the order they were
+used as `variables`, the differentiation steps of every stage as `steps`,
+conditions attached to the input as `original_restrictions`, and
+plain-English notes as `notes`. Each note names the stage and says that
+the other variables are treated as constants, or says that the expression
+does not depend on the variable. A gradient result holds `variables`,
+`components`, `texts`, `latex`, `notes`, and `original_restrictions`.
+
+Errors are `Diff`, which wraps a parse, statement, unsupported, or
+undefined failure from differentiation, `InvalidVariable` for a bad
+variable name, `EmptyOrder`, `Shape` when a direction has the wrong
+length, `Limit`, and `Internal`.
+
+These functions are available through the typed API only. They are not
+exposed through the JSON wire contract.
