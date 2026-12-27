@@ -455,3 +455,106 @@ pub fn sync(
     o.dots = move dots
     true
 }
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if hi < lo { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn mono_text_width(text: str) -> f32 {
+    text.len().to_f32() * 7.2
+}
+
+priv fn sans_text_width(text: str) -> f32 {
+    text.len().to_f32() * 6.4
+}
+
+priv fn pills_overlap(a: CalloutPill, b: CalloutPill) -> bool {
+    let pad = 4.0f32
+    !(a.x + a.w + pad <= b.x || b.x + b.w + pad <= a.x || a.y + a.h + pad <= b.y || b.y + b.h + pad <= a.y)
+}
+
+/// Computes minimalist coordinate pill callouts for all pinned POIs currently
+/// inside the viewport, clamping inside canvas edges and nudging overlaps.
+pub fn layout_pills(
+    o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+) -> Vec<CalloutPill> {
+    let out: Vec<CalloutPill> = []
+    let cw = view.width.to_f32()
+    let ch = view.height.to_f32()
+    if !(cw > 0.0) || !(ch > 0.0) { return move out }
+
+    for p in o.pinned {
+        let (ax64, ay64) = quotient_ui.viewport_state.world_to_screen(view, p.x, p.y)
+        let ax = ax64.to_f32()
+        let ay = ay64.to_f32()
+        if ax < 0.0 || ax > cw || ay < 0.0 || ay > ch { continue }
+
+        let coord_text = format_coord(p.x, p.y, o.precision)
+        let kind_text = kind_label(p.kind)
+        let coord_w = mono_text_width(coord_text)
+        let kind_w = sans_text_width(kind_text)
+        let w = PILL_PAD_X + coord_w + PILL_INNER_GAP + kind_w + PILL_PAD_X
+        let h = PILL_HEIGHT
+
+        let x = clamp_f32(ax - w * 0.5, PILL_MARGIN, cw - w - PILL_MARGIN)
+        let above_y = ay - DOT_PINNED_RADIUS - PILL_GAP - h
+        let below_y = ay + DOT_PINNED_RADIUS + PILL_GAP
+        let placed_below = above_y < PILL_MARGIN && below_y + h <= ch - PILL_MARGIN
+        let y = if placed_below { below_y } else { clamp_f32(above_y, PILL_MARGIN, ch - h - PILL_MARGIN) }
+
+        let pill = CalloutPill {
+            key: p.key.clone()
+            kind: p.kind
+            coord_text: coord_text
+            kind_text: kind_text
+            anchor_x: ax
+            anchor_y: ay
+            x: x
+            y: y
+            w: w
+            h: h
+            coord_x: x + PILL_PAD_X
+            coord_y: y + 5.0
+            coord_w: coord_w
+            kind_x: x + PILL_PAD_X + coord_w + PILL_INNER_GAP
+            kind_y: y + 5.5
+            kind_w: kind_w
+            placed_below: placed_below
+        }
+
+        // Nudge vertically if overlapping an already-placed pinned pill.
+        let tries = 0u64
+        while tries < 6u64 {
+            let hit = false
+            for prev in out {
+                if pills_overlap(pill, prev) {
+                    hit = true
+                    break
+                }
+            }
+            if !hit { break }
+            let next_y = if pill.placed_below {
+                pill.y + h + 4.0
+            } else {
+                pill.y - h - 4.0
+            }
+            if next_y < PILL_MARGIN || next_y + h > ch - PILL_MARGIN {
+                pill.placed_below = !pill.placed_below
+                pill.y = clamp_f32(
+                    if pill.placed_below { below_y } else { above_y },
+                    PILL_MARGIN,
+                    ch - h - PILL_MARGIN,
+                )
+            } else {
+                pill.y = next_y
+            }
+            pill.coord_y = pill.y + 5.0
+            pill.kind_y = pill.y + 5.5
+            tries += 1u64
+        }
+        out.push(move pill)
+    }
+    move out
+}
