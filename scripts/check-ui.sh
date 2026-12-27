@@ -24,6 +24,7 @@ export BLOOD_CC="$root/scripts/clang-ui.py"
 cd -- "$root"
 python3 scripts/design_golden.py --check
 python3 scripts/shell_golden.py --check
+python3 scripts/graph_grid_golden.py --check
 python3 scripts/typeset_golden.py --check
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
