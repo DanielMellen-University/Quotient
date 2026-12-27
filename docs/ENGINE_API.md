@@ -890,8 +890,33 @@ The step `rational_terms` records the integrated terms. For example,
 denominator has an irreducible factor of degree three or more, or a quadratic
 factor with irrational real roots, is not handled this way.
 
-An integrand outside this table, such as `e^(x^2)`, `tan(x)`, or a product of
-two functions of the variable, fails with `Unsupported { integrand }`. A bad
+When the table and rational integration do not match a term, and before a
+product is expanded, the integrator tries integration by parts, the integral of
+`u dv` equals `u v` minus the integral of `v du`. It handles a polynomial in
+the variable times `e^(a v)`, `sin(b v)`, or `cos(b v)`, a polynomial times
+`ln(c v)`, the standalone functions `ln(c v)`, `atan(c v)`, and `asin(c v)`
+with `dv = 1 d(variable)`, and `e^(a v)` times `sin(b v)` or `cos(b v)`. The polynomial
+may have rational coefficients and degree up to 8.
+
+The factor `u` is chosen by the LIATE order: logarithms, inverse trigonometric
+functions, algebraic factors, trigonometric functions, then exponentials. Each
+`integration_by_parts` step records the choice in the step fields `u_text`,
+`du_text`, `dv_text`, and `v_text`, where `du_text` and `dv_text` end with
+`d` and the variable. Other steps leave these fields empty. A polynomial of
+degree two or more is reduced by the tabular method, which repeats integration
+by parts until the polynomial differentiates to zero. An exponential times a
+sine or cosine is integrated by parts twice, and the `cyclic_solve` step moves
+the copy of the original integral to the left side and divides by its
+coefficient.
+
+For example, `x * e^x` integrates to `(x - 1) e^x + C`, `ln(x)` integrates to
+`x ln(x) - x + C`, `x^2 * sin(x)` integrates to
+`-x^2 cos(x) + 2 x sin(x) + 2 cos(x) + C`, and `e^x * cos(x)` integrates to
+`(1/2) e^x (sin(x) + cos(x)) + C`.
+
+An integrand outside these methods, such as `e^(x^2)`, `tan(x)`, or a product
+such as `sin(x) * cos(x)` or `ln(x) * e^x`, fails with
+`Unsupported { integrand }`. A bad
 variable name, or an empty name with more than one free variable, fails with
 `InvalidVariable`. This is a typed engine API and does not add a
 `quotient_call` operation.
