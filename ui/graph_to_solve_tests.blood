@@ -372,3 +372,100 @@ test "action bar is hidden when no curve is selected" {
     assert snap.contains("selected=none")
     assert !snap.contains("\"Overlay derivative\"")
 }
+
+enum HostMsg {
+    Handoff { msg: quotient_ui.graph_to_solve.HandoffMsg }
+}
+
+pub struct Host {
+    pub handoff: quotient_ui.graph_to_solve.HandoffState
+    pub dark: bool
+}
+
+fn host_cubic() -> Host {
+    let (s, _) = handoff_with_cubic()
+    Host { handoff: move s, dark: false }
+}
+
+fn draw(s: Host, mut v: ui.View<HostMsg>) {
+    quotient_ui.graph_to_solve.draw(s.handoff, s.dark, mut v, |m| HostMsg.Handoff { msg: m.clone() })
+}
+
+fn on(mut s: Host, move msg: HostMsg, move c: ui.Cmds<HostMsg>) -> ui.Cmds<HostMsg> {
+    match move msg {
+        HostMsg.Handoff { msg } => quotient_ui.graph_to_solve.update(mut s.handoff, move msg)
+    }
+    move c
+}
+
+fn names_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn center_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader, label: str, nth: u64) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    let seen = 0u64
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            if seen == nth { return (c.x + c.w * 0.5, c.y + c.h * 0.5) }
+            seen += 1u64
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn has_control(mut surf: ui.web.Surface<HostMsg>, mut model: Host, label: str, now: u64) -> bool {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, draw, on)
+    let (cx, _) = center_of(mut surf, hdr, label, 0u64)
+    cx >= 0.0
+}
+
+fn click_nth(mut surf: ui.web.Surface<HostMsg>, mut model: Host, label: str, nth: u64, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, draw, on)
+    let (cx, cy) = center_of(mut surf, hdr, label, nth)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, draw, on)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, draw, on)
+}
+
+fn frame_names(mut surf: ui.web.Surface<HostMsg>, mut model: Host, now: u64) -> str {
+    let hdr = surf.step_with(mut model, now, ui.engine.EV_MOVE, 0u32, 2, 2, draw, on)
+    names_of(mut surf, hdr)
+}
+
+test "action bar is hidden until the curve is clicked" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 800.0, false)
+    let model = host_cubic()
+    assert !has_control(mut surf, mut model, "Derivative", 100u64)
+    assert has_control(mut surf, mut model, "y = x^3 - 3x", 200u64)
+}
+
+test "clicking the curve then Derivative shows 3 x squared minus 3 with steps in Solve" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 800.0, false)
+    let model = host_cubic()
+    click_nth(mut surf, mut model, "y = x^3 - 3x", 0u64, 1000u64)
+    assert quotient_ui.graph_to_solve.bar_visible(model.handoff)
+    for label in ["Derivative", "Integral", "Roots", "Extrema", "Taylor", "Overlay derivative"] {
+        assert has_control(mut surf, mut model, label, 2000u64)
+    }
+    click_nth(mut surf, mut model, "Derivative", 0u64, 3000u64)
+    assert model.handoff.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve
+    assert model.handoff.result.ok
+    assert model.handoff.result.answer == "3 * x^2 - 3"
+    assert !model.handoff.result.steps.is_empty()
+    let names = frame_names(mut surf, mut model, 4000u64)
+    assert names.contains("3 * x^2 - 3")
+    assert names.contains("Tab: solve")
+    assert names.contains("steps")
+}
