@@ -353,3 +353,86 @@ priv fn format_float_str(v: f64) -> str {
         raw
     }
 }
+
+priv fn layout_kern(width: f32) -> LayoutBox {
+    LayoutBox {
+        metrics: MathMetrics { width: if width > 0.0 { width } else { 0.0 }, ascent: 0.0, descent: 0.0 }
+        cmds: Vec<DrawCmd>.new()
+    }
+}
+
+priv fn layout_hbox(items: Vec<LayoutBox>) -> LayoutBox {
+    let cmds = Vec<DrawCmd>.new()
+    let cursor: f32 = 0.0
+    let asc: f32 = 0.0
+    let desc: f32 = 0.0
+    for item in items {
+        append_shifted(mut cmds, item.cmds, cursor, 0.0)
+        cursor = cursor + item.metrics.width
+        asc = max_f32(asc, item.metrics.ascent)
+        desc = max_f32(desc, item.metrics.descent)
+    }
+    LayoutBox {
+        metrics: MathMetrics { width: cursor, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+/// Splits an identifier like "x_1" or "alpha_n" into ("x", "1") or ("alpha", "n").
+/// Returns (name, "") when no non-empty subscript suffix is present.
+pub fn split_subscript(name: str) -> (str, str) {
+    let i = 0u64
+    let found = false
+    let pos = 0u64
+    while i < name.len() {
+        if name.byte(i) == 95u8 {
+            found = true
+            pos = i
+            break
+        }
+        i += 1u64
+    }
+    if !found || pos == 0u64 || pos + 1u64 >= name.len() {
+        return (name.clone(), "")
+    }
+    (name[0u64..pos].clone(), name[pos + 1u64..name.len()].clone())
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn layout_subscript_box(base: LayoutBox, sub: LayoutBox, font_pt: f32) -> LayoutBox {
+    let gap = font_pt * 0.05
+    let drop = max_f32(font_pt * 0.24, base.metrics.descent + font_pt * 0.10)
+    let cmds = Vec<DrawCmd>.new()
+    append_shifted(mut cmds, base.cmds, 0.0, 0.0)
+    append_shifted(mut cmds, sub.cmds, base.metrics.width + gap, drop)
+    let asc = max_f32(base.metrics.ascent, sub.metrics.ascent - drop)
+    let desc = max_f32(base.metrics.descent, drop + sub.metrics.descent)
+    LayoutBox {
+        metrics: MathMetrics { width: base.metrics.width + gap + sub.metrics.width, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+priv fn layout_var_atom(name: str, font_pt: f32, depth: u32, color: ui.Color) -> LayoutBox {
+    let (head, tail) = split_subscript(name)
+    let base_sym = greek_symbol(head)
+    let base_box = layout_text_atom(base_sym, font_pt, GlyphStyle.Variable, color)
+    if tail.len() == 0u64 {
+        return base_box
+    }
+    let sub_pt = script_font_pt(font_pt, depth + 1u32)
+    let sub_style = if is_all_digits(tail) { GlyphStyle.Number } else { GlyphStyle.Variable }
+    let sub_sym = greek_symbol(tail)
+    let sub_box = layout_text_atom(sub_sym, sub_pt, sub_style, color)
+    layout_subscript_box(base_box, sub_box, font_pt)
+}
