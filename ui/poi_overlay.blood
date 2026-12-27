@@ -381,3 +381,77 @@ pub fn extract_focused_pois(
     }
     move deduped
 }
+
+priv fn specs_key(specs: Vec<quotient_ui.curve_renderer.CurveSpec>) -> str {
+    let out = ""
+    for sp in specs {
+        out.push_u64(sp.id)
+        out.push("|")
+        out.push(sp.source)
+        out.push(if sp.visible { "|1|" } else { "|0|" })
+        out.push(match sp.kind {
+            quotient_ui.curve_renderer.CurveKind.Explicit => "E;"
+            quotient_ui.curve_renderer.CurveKind.Parametric => "P;"
+            quotient_ui.curve_renderer.CurveKind.Polar => "R;"
+        })
+    }
+    move out
+}
+
+priv fn bindings_key(bindings: Map<str, f64>) -> str {
+    let keys = bindings.keys()
+    let out = ""
+    for k in keys {
+        out.push(k)
+        out.push("=")
+        match bindings.lookup_str(k) {
+            .Some(v) => out.push_f64(v, 6u8)
+            .None => out.push("N")
+        }
+        out.push(";")
+    }
+    move out
+}
+
+/// Focuses a curve by id so its subtle gray POI dots appear on sync.
+pub fn focus_curve(mut o: PoiOverlay, curve_id: u64) {
+    if o.focused_curve_id != curve_id {
+        o.focused_curve_id = curve_id
+        o.hovered_key = ""
+    }
+}
+
+/// Clears curve focus so unpinned POI dots hide on the next sync.
+pub fn clear_focus(mut o: PoiOverlay) {
+    o.focused_curve_id = 0u64
+    o.hovered_key = ""
+    o.dots = []
+}
+
+/// Recomputes focused-curve POIs in-process only when viewport, specs,
+/// slider bindings, angle mode, or focused curve id changed.
+pub fn sync(
+    mut o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> bool {
+    let sk = specs_key(specs)
+    let bk = bindings_key(bindings)
+    if o.initialized && o.last_view == view && o.last_mode == mode &&
+        o.last_specs_key == sk && o.last_bindings_key == bk &&
+        o.last_focused_id == o.focused_curve_id {
+        return false
+    }
+    let dots = extract_focused_pois(specs, o.focused_curve_id, view, bindings, mode)
+    o.initialized = true
+    o.last_view = view
+    o.last_mode = mode
+    o.last_specs_key = sk
+    o.last_bindings_key = bk
+    o.last_focused_id = o.focused_curve_id
+    o.recompute_count += 1u64
+    o.dots = move dots
+    true
+}
