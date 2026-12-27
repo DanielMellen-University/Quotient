@@ -1,0 +1,212 @@
+namespace quotient_engine.implicit_tests
+
+priv fn plot(source: str, options: quotient_engine.implicit.Options) -> quotient_engine.implicit.Plot fails { quotient_engine.implicit.ImplicitError } {
+    quotient_engine.implicit.plot_source(source, Map.new<str, f64>(), options)?
+}
+
+priv fn square(resolution: u64) -> quotient_engine.implicit.Options {
+    let options = quotient_engine.implicit.Options.new(-6.0, 6.0, -6.0, 6.0)
+    options.columns = resolution
+    options.rows = resolution
+    options
+}
+
+priv fn wire(request: str) -> str {
+    quotient_engine.wire.handle_request(request)
+}
+
+test "circle points satisfy x^2 + y^2 = 25 within 0.05" {
+    for resolution in [64u64, 128u64] {
+        let result = plot("x^2 + y^2 = 25", square(resolution))?
+        assert result.segments.len() == 1u64
+        assert result.point_count > 100u64
+        let line = result.segments[0u64]
+        let first = line[0u64]
+        let last = line[line.len() - 1u64]
+        assert first.x == last.x && first.y == last.y
+        for p in line {
+            assert (p.x * p.x + p.y * p.y - 25.0).abs() < 0.05
+        }
+    }
+}
+
+test "direct expression x^2 + y^2 - 25 traces the same circle" {
+    let equation = plot("x^2 + y^2 = 25", square(32u64))?
+    let direct = plot("x^2 + y^2 - 25", square(32u64))?
+    assert direct.point_count == equation.point_count && direct.segments.len() == 1u64
+    for p in direct.segments[0u64] { assert (p.x * p.x + p.y * p.y - 25.0).abs() < 0.05 }
+}
+
+test "x^2 - y^2 = 0 produces both diagonal lines through the origin" {
+    for resolution in [7u64, 8u64, 64u64, 65u64] {
+        let result = plot("x^2 - y^2 = 0", square(resolution))?
+        let rising = false
+        let falling = false
+        let origin = false
+        for line in result.segments {
+            assert line.len() >= 2u64
+            for p in line {
+                let on_rising = (p.x - p.y).abs() < 1e-9
+                let on_falling = (p.x + p.y).abs() < 1e-9
+                assert on_rising || on_falling
+                if p.x.abs() > 5.9 && on_rising { rising = true }
+                if p.x.abs() > 5.9 && on_falling { falling = true }
+                if p.x.abs() < 1e-12 && p.y.abs() < 1e-12 { origin = true }
+            }
+        }
+        assert rising && falling && origin
+    }
+}
+
+test "saddle case 5 follows the center sample" {
+    // Bottom left and top right positive: center decides whether they join.
+    assert quotient_engine.implicit.saddle_joins_positive(5u32, 1.0)
+    assert !quotient_engine.implicit.saddle_joins_positive(5u32, -1.0)
+    // Folium-like product: xy = 1 has two branches that never meet.
+    let options = quotient_engine.implicit.Options.new(-4.0, 4.0, -4.0, 4.0)
+    let result = plot("x*y = 1", options)?
+    assert result.segments.len() == 2u64
+    for line in result.segments {
+        let positive = line[0u64].x > 0.0
+        for p in line {
+            assert (p.x > 0.0) == positive
+            assert (p.x * p.y - 1.0).abs() < 0.05
+        }
+    }
+}
+
+test "saddle case 10 follows the center sample" {
+    assert quotient_engine.implicit.saddle_joins_positive(10u32, 0.5)
+    assert !quotient_engine.implicit.saddle_joins_positive(10u32, -0.5)
+    // (x^2 + y^2 - 1)(x^2 + y^2 - 9) = 0 is two nested circles.
+    let result = plot("(x^2 + y^2 - 1)(x^2 + y^2 - 9) = 0", square(48u64))?
+    assert result.segments.len() == 2u64
+    let inner = false
+    let outer = false
+    for line in result.segments {
+        let r2 = line[0u64].x * line[0u64].x + line[0u64].y * line[0u64].y
+        for p in line {
+            let q = p.x * p.x + p.y * p.y
+            assert (q.sqrt() - 1.0).abs() < 0.05 || (q.sqrt() - 3.0).abs() < 0.05
+        }
+        if r2 < 4.0 { inner = true } else { outer = true }
+    }
+    assert inner && outer
+}
+
+test "cell segments chain into one closed polyline per circle" {
+    let result = plot("x^2 + y^2 = 16", square(40u64))?
+    assert result.segments.len() == 1u64
+    let line = result.segments[0u64]
+    assert line.len() == result.point_count && line.len() > 40u64
+    // Consecutive points stay within one cell diagonal, so the chain never jumps.
+    let step = 12.0 / 40.0 * 1.5
+    let i = 1u64
+    while i < line.len() {
+        let dx = line[i].x - line[i - 1u64].x
+        let dy = line[i].y - line[i - 1u64].y
+        assert (dx * dx + dy * dy).sqrt() <= step
+        i += 1u64
+    }
+    let open = plot("x^2 - y = 0", square(20u64))?
+    assert open.segments.len() == 1u64
+}
+
+test "slider bindings move the implicit curve" {
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 3.0)
+    let result = quotient_engine.implicit.plot_source("x^2 + y^2 = a^2", bindings, square(64u64))?
+    assert result.point_count > 50u64
+    for line in result.segments {
+        for p in line { assert (p.x * p.x + p.y * p.y - 9.0).abs() < 0.05 }
+    }
+    let missing = try quotient_engine.implicit.plot_source("x^2 + y^2 = a^2", Map.new<str, f64>(), square(16u64))
+    assert missing is .Err(.Evaluation(.UnknownVariable))
+    let reserved = Map.new<str, f64>()
+    reserved.insert("x", 1.0)
+    assert (try quotient_engine.implicit.plot_source("x^2 + y^2 = 1", reserved, square(16u64))) is .Err(.InvalidBinding)
+}
+
+test "grid resolution is configurable and reported" {
+    let pan = plot("x^2 + y^2 = 25", square(quotient_engine.implicit.PAN_RESOLUTION))?
+    let rest = plot("x^2 + y^2 = 25", square(quotient_engine.implicit.REST_RESOLUTION))?
+    assert pan.columns == 64u64 && pan.rows == 64u64
+    assert rest.columns == 128u64 && rest.rows == 128u64
+    assert rest.point_count > pan.point_count
+    let oblong = square(16u64)
+    oblong.rows = 32u64
+    let wide = plot("y = 0", oblong)?
+    assert wide.columns == 16u64 && wide.rows == 32u64
+    let bad = square(1u64)
+    assert (try plot("x = 0", bad)) is .Err(.InvalidOptions)
+    let huge = square(257u64)
+    assert (try plot("x = 0", huge)) is .Err(.InvalidOptions)
+    let flipped = quotient_engine.implicit.Options.new(1.0, -1.0, -1.0, 1.0)
+    assert (try plot("x = 0", flipped)) is .Err(.InvalidViewport)
+}
+
+test "non-finite cells are skipped without trapping" {
+    let result = plot("sqrt(x) = y", square(32u64))?
+    assert result.skipped_cells > 0u64
+    for line in result.segments {
+        for p in line {
+            assert p.x.is_finite() && p.y.is_finite()
+            assert p.x >= -0.5
+        }
+    }
+    let undefined = plot("1/(x^2 + y^2 - 4) = 1/0", square(16u64))?
+    assert undefined.segments.is_empty()
+    let logs = plot("ln(x) + ln(y) = 0", square(24u64))?
+    for line in logs.segments {
+        for p in line { assert p.x.is_finite() && p.y.is_finite() }
+    }
+}
+
+test "malformed implicit inputs return errors" {
+    assert (try plot("x^2 +", square(8u64))) is .Err(.Parse(_))
+    assert (try plot("x^2 < 4", square(8u64))) is .Err(.Shape)
+    assert (try plot("(x, y)", square(8u64))) is .Err(.Shape)
+    assert (try plot("x^2 + y^2 = 1 {x > 0}", square(8u64))) is .Err(.Shape)
+    assert (try plot("", square(8u64))) is .Err(.Parse(_))
+}
+
+test "typed api plot_implicit matches the solver" {
+    let result = quotient_engine.api.plot_implicit("x^2 + y^2 = 25", Map.new<str, f64>(), square(32u64))?
+    assert result.segments.len() == 1u64
+    for p in result.segments[0u64] { assert (p.x * p.x + p.y * p.y - 25.0).abs() < 0.05 }
+    let .Ok(parsed) = quotient_engine.api.parse("x^2 - y^2 = 0") else { assert false; return }
+    let expression = quotient_engine.ast.expr_clone(parsed.statements[0u64].expression)?
+    let diagonals = quotient_engine.api.plot_implicit_expression(move expression, Map.new<str, f64>(), square(16u64))?
+    assert diagonals.point_count > 8u64
+}
+
+test "quotient_call wire round trip plots the circle" {
+    let response = wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x^2+y^2=25\",\"xMin\":-6,\"xMax\":6,\"yMin\":-6,\"yMax\":6,\"resolution\":64}}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"columns\":64,\"rows\":64")
+    assert response.contains("\"segments\":[[[")
+    let text = wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":\"x^2+y^2=25\"}")
+    assert text.contains("\"ok\":true") && text.contains("\"columns\":128")
+}
+
+test "quotient_call wire applies slider bindings and pan resolution" {
+    let response = wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x^2+y^2=a\",\"bindings\":{\"a\":9},\"resolution\":64}}")
+    assert response.contains("\"ok\":true") && response.contains("\"columns\":64")
+    let parsed = quotient_engine.json.parse_request("{\"expression\":\"x=a\",\"bindings\":{\"a\":2},\"columns\":10,\"rows\":20,\"angleMode\":\"deg\"}")
+    let .Ok(request) = parsed else { assert false; return }
+    assert request.bindings.lookup_str("a") is .Some(value) && value == 2.0
+    assert request.options.columns == 10u64 && request.options.rows == 20u64
+    assert request.options.mode == .Deg
+}
+
+test "quotient_call wire reports malformed implicit requests" {
+    assert wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x^2 +\"}}").contains("\"code\":\"PARSE_ERROR\"")
+    assert wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"xMin\":-1}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x=1\",\"resolution\":1}}").contains("\"code\":\"PLOT_OPTIONS_ERROR\"")
+    assert wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x=1\",\"xMin\":2,\"xMax\":1}}").contains("\"code\":\"PLOT_VIEWPORT_ERROR\"")
+    assert wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x=a\"}}").contains("\"code\":\"PLOT_EVALUATION_ERROR\"")
+    assert wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x<1\"}}").contains("\"code\":\"PLOT_EXPRESSION_SHAPE\"")
+    assert wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x=1\",\"bogus\":1}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert wire("{\"v\":1,\"op\":\"parse\",\"input\":{\"expression\":\"x\"}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert wire("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x=1\"").contains("\"ok\":false")
+}
