@@ -610,6 +610,58 @@ input or more than one statement, `NOT_EQUATION` for a relation other than
 `=` or a restriction, `AMBIGUOUS_VARIABLE` for more than one variable, and
 `NOT_QUADRATIC` for degree above two or a non-polynomial equation.
 
+## Higher-degree polynomial equations (typed engine)
+
+`quotient_engine.api.solve_polynomial(source)` and
+`quotient_engine.api.solve_polynomial_source(source)` solve one polynomial
+equation of any degree in one unknown. A bare polynomial is read as equal to
+zero, and both sides are expanded and moved to the left. The unknown is the
+one free name in the equation, or `x` when there is none.
+
+The solver picks a method from the standard form:
+
+- A degree four equation with only even powers, such as `x^4 - 5x^2 + 4 = 0`,
+  is biquadratic. The substitution `u = x^2` turns it into a quadratic in
+  `u`, and each value of `u` gives two square roots. Positive values of `u`
+  give real roots, negative values give imaginary roots, and zero gives a
+  repeated root at zero. For example, `x^4 - 5x^2 + 4 = 0` gives
+  `x = -2, x = -1, x = 1, x = 2`, `x^4 - 1 = 0` gives
+  `x = -1, x = 1, x = -i, x = i`, and `x^4 + 5x^2 + 4 = 0` gives four
+  imaginary roots.
+- Otherwise the rational root theorem lists candidate rational roots. Each
+  root found is divided out by synthetic division, including zero roots and
+  repeated roots, until the remaining factor has degree two or less. The
+  remaining linear or quadratic factor is solved exactly, so radical and
+  complex roots of that factor stay exact. For example,
+  `x^3 - 6x^2 + 11x - 6 = 0` gives `x = 1, x = 2, x = 3`.
+- When no rational root is found and the remaining factor has degree three or
+  more, the real roots are found numerically. The solver scans the Cauchy
+  root bound for sign changes, refines each bracket with safeguarded
+  bisection, and checks the zeros of the derivative for roots where the graph
+  touches the axis. These roots are numeric approximations: `approximate` is
+  true on the root, the solution text uses `≈`, and the steps say so. For
+  example, `x^5 - x - 1 = 0` gives `x ≈ 1.16730398`. Only real roots are
+  reported in this case.
+
+The result is a `PolySolution`:
+
+- `variable`, `degree`, `outcome` (`roots`, `all_values`, `no_solution`), and
+  `method` (`deflation`, `biquadratic`, `numeric`, `direct`, `identity`,
+  `contradiction`).
+- `numeric` is true when any reported root is a numeric approximation.
+- `original` text and `standard` text, and `rational_roots`, the rational
+  roots divided out, in the order found.
+- `roots`, sorted with real roots first, each with `exact`, `text`, `latex`,
+  `real`, `imag`, `multiplicity`, and `approximate`.
+- `solution_text`, such as `x = 1, x = 2, x = 3`, with `(multiplicity 2)`
+  after a repeated root.
+- `steps`, the plain-English steps, and `log`, the same steps as a `StepLog`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, more than one variable fails with
+`AmbiguousVariable`, and equations that are not polynomial, such as
+`sin(x) = 0`, fail with `NotPolynomial`.
+
 ### Trigonometric simplification and expansion (typed engine)
 
 `quotient_engine.api.simplify_trig_source(source)` simplifies one
@@ -654,9 +706,35 @@ The engine applies the constant, variable, constant multiple, power, sum,
 product, and quotient rules. The power rule accepts integer, negative, and
 rational exponents, and a symbolic exponent that does not depend on the
 variable. A power whose base is not the variable itself, such as
-`(x + 1)^3`, multiplies by the derivative of the base. Functions such as
-`sin(x)` and powers whose exponent depends on the variable, such as `2^x`,
-are refused with `Unsupported`.
+`(x + 1)^3`, multiplies by the derivative of the base.
+
+Function calls use the chain rule. When the input is the variable itself,
+the function rule is one step. Otherwise the step is a `diff_chain` group
+whose first sub-step differentiates the outer function with respect to its
+input, followed by the sub-steps that differentiate the input. For example,
+`d/dx(sin(x^2))` is `cos(x^2) * 2 * x`, and its chain rule group shows
+`cos(x^2)` as the outer derivative and `2 * x` from the power rule on the
+inner `x^2`.
+
+The supported functions are:
+
+- `sin`, `cos`, `tan`, `csc`, `sec`, and `cot`. For example,
+  `d/dx(tan(x))` is `sec(x)^2` and `d/dx(cot(x))` is `-csc(x)^2`.
+- `asin`, `acos`, `atan`, `acsc`, `asec`, and `acot`. The inverse cosecant
+  and secant derivatives use `abs`, so `d/dx(asec(x))` is
+  `1 / (abs(x) * sqrt(x^2 + -1))`.
+- `exp`, `ln`, `log10`, and `sqrt`. The name `log` is treated as the
+  natural logarithm, the same as `ln`. `d/dx(log10(x))` is
+  `1 / (x * ln(10))`.
+- A constant base raised to an exponent that depends on the variable, such
+  as `2^x`, which gives `2^x * ln(2)`. The base `e` gives `e^x`, the base
+  `1` gives `0`, and a numeric base that is zero or negative is refused
+  with `Undefined`.
+- A variable base raised to a variable exponent, such as `x^x`, which uses
+  logarithmic differentiation and gives `x^x * ln(x) + x^x`.
+
+Other functions, such as `sinh(x)` and `abs(x)`, and calls with more than
+one argument are refused with `Unsupported`.
 
 The result holds the simplified derivative as `expression`, `text`, and
 `latex`, the derivative before simplification as `raw`, the conditions
@@ -669,7 +747,9 @@ whose sub-steps differentiate the terms, factors, top, and bottom. A final
 
 The step rules are `diff_constant`, `diff_variable`,
 `diff_constant_multiple`, `diff_power`, `diff_sum`, `diff_product`, and
-`diff_quotient`. Differentiation is available through the typed API only.
+`diff_quotient`, `diff_chain`, `diff_trig`, `diff_inverse_trig`, `diff_exp`,
+`diff_log`, and `diff_sqrt`. Differentiation is available through the typed
+API only.
 
 ### Trigonometric equations (typed engine)
 
@@ -772,3 +852,45 @@ two functions of the variable, fails with `Unsupported { integrand }`. A bad
 variable name, or an empty name with more than one free variable, fails with
 `InvalidVariable`. This is a typed engine API and does not add a
 `quotient_call` operation.
+
+### Systems of linear equations (typed engine)
+
+`quotient_engine.api.solve_linear_system(source)` and
+`quotient_engine.api.solve_linear_system_source(source)` solve a system of
+linear equations separated by commas or semicolons, for example
+`2x + y = 5, x - y = 1` or `x + y + z = 6; 2x - y + z = 3; x + 2y - z = 2`.
+Variable names are arbitrary and are listed in order of first appearance.
+Terms on both sides are moved to the left, and coefficients, including
+fractions and decimals, are kept as exact rationals.
+
+The system is reduced to reduced row echelon form with exact rational
+Gaussian elimination, swapping rows when a pivot is zero. The result is a
+`SystemSolution`:
+
+- `outcome` is `Unique`, `NoSolution`, or `Infinite`. `outcome_key` turns it
+  into `unique`, `no_solution`, or `infinite`.
+- `solution_text` reads `x = 2, y = 1` for a unique solution, `No solution`
+  for an inconsistent system, and a parametric form such as
+  `x = 3 - y, y is free` when there are infinitely many solutions.
+- `variables`, `values`, and `free_variables` describe each variable. A
+  unique value is also available as an exact rational in `value`.
+- `contradiction` holds the reduced row that is never true, such as `0 = 3`,
+  when the system has no solution.
+- `operations` lists each row operation with its `kind` (`swap`, `scale`,
+  `eliminate`), a plain-English `description`, and the system `before` and
+  `after` it. `steps` holds the same work as a `StepLog`.
+- For a unique solution, `checks` substitutes the values into every original
+  equation, and `verified` is true when every equation holds.
+
+Overdetermined systems are accepted: consistent ones give their unique
+solution, and inconsistent ones report the contradictory row.
+
+Errors: `Empty` for blank input, `Malformed` for an empty equation between
+separators, a trailing separator, or unbalanced brackets, `Parse` for
+expressions the parser rejects, `NotEquation` for a piece that is not an
+equation or uses a relation other than `=`, `NotLinear` for products of
+variables, powers, functions, or division by a variable, `Undefined` for
+division by zero, and `Limit` for more than 16 equations or 12 variables.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
