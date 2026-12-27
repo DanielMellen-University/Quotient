@@ -74,3 +74,94 @@ pub fn boundary_style_for_strict(strict: bool) -> quotient_ui.curve_renderer.Str
         quotient_ui.curve_renderer.StrokeKind.Solid
     }
 }
+
+/// Active marching-squares resolution tier.
+@derive(Copy, Eq)
+pub enum ResolutionTier { Coarse, Fine }
+
+/// Grid resolution (cells per axis) for a resolution tier.
+pub fn resolution_for_tier(tier: ResolutionTier) -> u64 {
+    match tier {
+        ResolutionTier.Coarse => COARSE_RES
+        ResolutionTier.Fine => FINE_RES
+    }
+}
+
+/// Short label for a resolution tier used in deterministic snapshots.
+pub fn resolution_label(tier: ResolutionTier) -> str {
+    match tier {
+        ResolutionTier.Coarse => "64x64"
+        ResolutionTier.Fine => "128x128"
+    }
+}
+
+/// Tracks active pan/zoom motion and the 120 ms settle delay before
+/// upgrading implicit curves from 64x64 to 128x128 resolution.
+@derive(Copy, Eq)
+pub struct MotionState {
+    pub active_motion: bool = false
+    pub idle_elapsed_ms: f64 = 120.0
+    pub tier: ResolutionTier = ResolutionTier.Fine
+}
+
+/// Constructs a settled motion state at crisp 128x128 resolution.
+pub fn new_motion_state() -> MotionState {
+    MotionState {}
+}
+
+/// Records active pan/zoom motion, dropping immediately to 64x64 coarse resolution.
+pub fn on_motion(s: MotionState) -> MotionState {
+    MotionState {
+        active_motion: true
+        idle_elapsed_ms: 0.0
+        tier: ResolutionTier.Coarse
+    }
+}
+
+/// Records that pan/zoom motion has stopped, starting the 120 ms settle timer.
+pub fn on_motion_stop(s: MotionState) -> MotionState {
+    if !s.active_motion && s.tier == ResolutionTier.Fine {
+        return s
+    }
+    MotionState {
+        active_motion: false
+        idle_elapsed_ms: if s.active_motion { 0.0 } else { s.idle_elapsed_ms }
+        tier: ResolutionTier.Coarse
+    }
+}
+
+/// Advances the settle timer by dt_ms while idle. Upgrades to 128x128
+/// once idle_elapsed_ms reaches SETTLE_DELAY_MS (120 ms).
+pub fn advance_motion(s: MotionState, dt_ms: f64) -> MotionState {
+    if s.active_motion || s.tier == ResolutionTier.Fine {
+        return s
+    }
+    let dt = if dt_ms.is_finite() && dt_ms > 0.0 { dt_ms } else { 0.0 }
+    let next_elapsed = s.idle_elapsed_ms + dt
+    if next_elapsed >= SETTLE_DELAY_MS {
+        MotionState {
+            active_motion: false
+            idle_elapsed_ms: SETTLE_DELAY_MS
+            tier: ResolutionTier.Fine
+        }
+    } else {
+        MotionState {
+            active_motion: false
+            idle_elapsed_ms: next_elapsed
+            tier: ResolutionTier.Coarse
+        }
+    }
+}
+
+/// True when a coarse frame is waiting for the 120 ms settle upgrade.
+pub fn needs_settle_upgrade(s: MotionState) -> bool {
+    !s.active_motion && s.tier == ResolutionTier.Coarse
+}
+
+/// Milliseconds remaining until the 64x64 to 128x128 upgrade fires.
+pub fn settle_remaining_ms(s: MotionState) -> f64 {
+    if s.tier == ResolutionTier.Fine { return 0.0 }
+    if s.active_motion { return SETTLE_DELAY_MS }
+    let rem = SETTLE_DELAY_MS - s.idle_elapsed_ms
+    if rem > 0.0 { rem } else { 0.0 }
+}
