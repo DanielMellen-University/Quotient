@@ -798,3 +798,49 @@ two functions of the variable, fails with `Unsupported { integrand }`. A bad
 variable name, or an empty name with more than one free variable, fails with
 `InvalidVariable`. This is a typed engine API and does not add a
 `quotient_call` operation.
+
+## Inequality solver (typed engine)
+
+`quotient_engine.api.solve_inequality(source)` and
+`quotient_engine.api.solve_inequality_source(source)` solve one
+single-variable inequality with `<`, `<=`, `>`, or `>=`. Both sides must be
+rational expressions in one unknown. The unknown is the one free name, or
+`x` when there is none.
+
+The solver moves every term to the left side and writes the difference as one
+fraction compared with zero.
+
+- When the denominator is constant and the numerator has degree one or less,
+  the inequality is linear. The solver isolates the variable and records the
+  division step. Dividing or multiplying by a negative number reverses the
+  inequality sign. For example, `-2x + 4 <= 10` gives `x >= -3`, written
+  `[-3, inf)` in interval notation.
+- Otherwise the solver uses a sign chart. The critical points are the real
+  zeros of the numerator and the real poles of the denominator, including
+  factors that cancel, since those points are still undefined. Each open
+  subinterval is tested at a rational point. A numerator zero is included
+  for `<=` and `>=` and left out for `<` and `>`. A pole is never included.
+  For example, `x^2 - 4 < 0` gives `(-2, 2)`, and `(x - 1)/(x + 2) >= 0`
+  gives `(-inf, -2) U [1, inf)`.
+- A repeated root can give a single point or a gap. `(x - 1)^2 <= 0` gives
+  `[1, 1]`, and `(x - 1)^2 > 0` gives `(-inf, 1) U (1, inf)`.
+- An empty solution set is reported as `empty`, as for `x^2 + 1 < 0`. A
+  solution set of every real number is reported as `(-inf, inf)`, as for
+  `x^2 >= 0`.
+
+The result is an `InequalitySolution`. `intervals` lists the solution pieces
+in order. Each `Interval` has `lower`, `lower_closed`, `upper`, and
+`upper_closed`. Each `Endpoint` has a `kind` of `NegativeInfinity`,
+`Finite`, or `PositiveInfinity`, plus `text`, `latex`, a numeric `value`,
+and `approximate`. `inequality_text` is the solution as an inequality, such
+as `x < -2 or x >= 1`, and `interval_notation` is the same set in interval
+notation. `critical_points` lists the zeros and poles, and `sign_chart`
+lists each tested subinterval with its test point, sign, and whether it
+satisfies the inequality. `steps` holds the plain-English steps, and `log`
+holds the same steps as a `StepLog`. `outcome` is `Intervals`, `Empty`, or
+`AllReals`, and `method` is `Linear` or `SignChart`.
+
+An input that is not an inequality fails with `NotInequality`. Two or more
+unknowns fail with `AmbiguousVariable`. Sides that are not rational, such as
+`sin(x) < 1`, fail with `NotRational`. This is a typed engine API and does
+not add a `quotient_call` operation.
