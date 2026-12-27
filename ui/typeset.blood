@@ -1483,6 +1483,115 @@ pub fn preprocess_plus_minus(source: str) -> str {
     out
 }
 
+priv fn is_ascii_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+priv fn slice_owned(s: str, start: u64, end: u64) -> str {
+    let out = ""
+    if start < end && end <= s.len() {
+        out.push(s[start..end])
+    }
+    out
+}
+
+priv fn trim_ascii(s: str) -> str {
+    let start = 0u64
+    let end = s.len()
+    while start < end && is_ascii_space(s.byte(start)) {
+        start += 1u64
+    }
+    while end > start && is_ascii_space(s.byte(end - 1u64)) {
+        end -= 1u64
+    }
+    slice_owned(s, start, end)
+}
+
+priv fn starts_with_at(s: str, at: u64, prefix: str) -> bool {
+    if at + prefix.len() > s.len() { return false }
+    let i = 0u64
+    while i < prefix.len() {
+        if s.byte(at + i) != prefix.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn skip_spaces(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && is_ascii_space(s.byte(i)) {
+        i += 1u64
+    }
+    i
+}
+
+/// Scans a subscript/superscript argument: either {balanced braces} or a bare token.
+priv fn scan_script_arg(s: str, start: u64) -> (str, u64) {
+    let i = skip_spaces(s, start)
+    if i >= s.len() { return ("", i) }
+    if s.byte(i) == 123u8 {
+        let depth = 1u32
+        let j = i + 1u64
+        while j < s.len() && depth > 0u32 {
+            let b = s.byte(j)
+            if b == 123u8 { depth += 1u32 }
+            else if b == 125u8 { depth -= 1u32 }
+            j += 1u64
+        }
+        if depth == 0u32 {
+            return (trim_ascii(slice_owned(s, i + 1u64, j - 1u64)), j)
+        }
+        return ("", start)
+    }
+    let j = i
+    if j < s.len() && s.byte(j) == 45u8 { j += 1u64 }
+    while j < s.len() && is_ident_byte(s.byte(j)) {
+        j += 1u64
+    }
+    (slice_owned(s, i, j), j)
+}
+
+/// Strips one balanced pair of outer parentheses if they wrap the entire string.
+priv fn strip_outer_parens(s: str) -> str {
+    let t = trim_ascii(s)
+    if t.len() < 2u64 || t.byte(0u64) != 40u8 || t.byte(t.len() - 1u64) != 41u8 {
+        return t
+    }
+    let depth = 0u32
+    let i = 0u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == 40u8 { depth += 1u32 }
+        else if b == 41u8 {
+            if depth == 0u32 { return t }
+            depth -= 1u32
+            if depth == 0u32 && i + 1u64 < t.len() {
+                return t
+            }
+        }
+        i += 1u64
+    }
+    if depth == 0u32 { trim_ascii(slice_owned(t, 1u64, t.len() - 1u64)) } else { t }
+}
+
+priv fn layout_engine_source(source: str, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> Option<LayoutBox> {
+    let normalized = preprocess_plus_minus(source)
+    match quotient_engine.parser.parse(normalized) {
+        .Ok(parsed) => {
+            if parsed.statements.len() == 0u64 {
+                .None
+            } else {
+                .Some(layout_expr(parsed.statements[0u64].expression, font_pt, depth, scale, color))
+            }
+        }
+        .Err(_) => .None
+    }
+}
+
 /// Parses a Quotient math expression string and typesets its first statement.
 pub fn typeset_source(source: str, cfg: TypesetConfig) -> Option<TypesetResult> {
     let normalized = preprocess_plus_minus(source)
