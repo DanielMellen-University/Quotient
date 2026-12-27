@@ -97,7 +97,7 @@ cd -- "$root/ui"
 # of up to $(nproc) jobs (UI_TEST_JOBS overrides it). Each spec writes
 # $out/test-<name>.log, and the same I015 checks run on every log after
 # all workers finish. Output is printed in spec order.
-direct_specs="design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 matrix_editor_tests:14 interval_visualizer_tests:31 solve_to_graph_tests:22 calculus_step_cards_tests:24 graph_to_solve_tests:28 workspace_persistence_tests:24"
+direct_specs="design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 matrix_editor_tests:14 interval_visualizer_tests:31 solve_to_graph_tests:22 calculus_step_cards_tests:24 graph_to_solve_tests:28 workspace_persistence_tests:24 url_json_share_tests:25"
 jobs=${UI_TEST_JOBS:-$(nproc)}
 if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then jobs=1; fi
 
@@ -194,6 +194,7 @@ for spec in $direct_specs; do
   if [[ "$file" == calculus_step_cards_tests.blood ]]; then label='Calculus step cards'; fi
   if [[ "$file" == graph_to_solve_tests.blood ]]; then label='Graph to Solve'; fi
   if [[ "$file" == workspace_persistence_tests.blood ]]; then label='Workspace persistence'; fi
+  if [[ "$file" == url_json_share_tests.blood ]]; then label='URL JSON share'; fi
   if [[ ! -f "$status_file" || "$(cat "$status_file")" != 0 ]]; then
     printf 'Direct native checks failed: %s\n' "$file" >&2
     failed=1
