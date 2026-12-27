@@ -179,12 +179,24 @@ priv fn gap(mut work: Work) {
     if !work.active.is_empty() { work.segments.push(std.mem.take(mut work.active)) }
 }
 
+/// Two consecutive emitted points with opposite radius signs, at least one
+/// far outside the viewport, jumped across an asymptote.
+priv fn jumps_pole(previous: PolarPoint, point: PolarPoint, options: Options) -> bool {
+    let flipped = (previous.r > 0.0 && point.r < 0.0) || (previous.r < 0.0 && point.r > 0.0)
+    let scale = (options.x_max - options.x_min).max(options.y_max - options.y_min)
+    flipped && previous.r.abs().max(point.r.abs()) > 4.0 * scale
+}
+
 priv fn observe(point: PolarPoint, options: Options, mut work: Work) {
     if !finite(point) {
         gap(mut work)
     } else if work.point_count == options.max_points {
         work.point_limit_reached = true
     } else {
+        let last = if work.active.is_empty() { 0u64 } else { work.active.len() - 1u64 }
+        if !work.active.is_empty() && work.active.get_view(last) is .Some(previous) {
+            if jumps_pole(previous, point, options) { gap(mut work) }
+        }
         work.active.push(point)
         work.point_count += 1u64
     }
@@ -216,12 +228,121 @@ pub fn sample(source: str, options: Options) -> PolarCurve fails { PolarError } 
     let (lo, hi) = theta_range(options)?
     let work = Work.new(options.variables.clone())
     let base = base_grid(lo, hi, options, expr, mut work)?
-    for point in base { observe(point, options, mut work) }
+    if base.get_view(0u64) is .Some(first) { observe(first, options, mut work) }
+    let right = 1u64
+    while right < base.len() && !work.point_limit_reached && !work.evaluation_exhausted {
+        let remaining = base.len() - right - 1u64
+        interval(expr, base[right - 1u64], base[right], 0u64, remaining, options, mut work)?
+        right += 1u64
+    }
     gap(mut work)
     PolarCurve {
         segments: move work.segments, theta_min: lo, theta_max: hi,
         point_count: work.point_count, point_limit_reached: work.point_limit_reached,
         evaluation_count: work.evaluation_count, evaluation_limit_reached: work.evaluation_limit_reached,
         depth_limit_reached: work.depth_limit_reached,
+    }
+}
+
+priv fn norm_x(point: PolarPoint, options: Options) -> f64 { (point.x - options.x_min) / (options.x_max - options.x_min) }
+priv fn norm_y(point: PolarPoint, options: Options) -> f64 { (point.y - options.y_min) / (options.y_max - options.y_min) }
+
+/// Distance from `mid` to the chord from `left` to `right`, in viewport units.
+priv fn chord_deviation(left: PolarPoint, mid: PolarPoint, right: PolarPoint, options: Options) -> f64 {
+    let fraction = (mid.theta - left.theta) / (right.theta - left.theta)
+    let cx = (1.0 - fraction) * norm_x(left, options) + fraction * norm_x(right, options)
+    let cy = (1.0 - fraction) * norm_y(left, options) + fraction * norm_y(right, options)
+    let dx = norm_x(mid, options) - cx
+    let dy = norm_y(mid, options) - cy
+    (dx * dx + dy * dy).sqrt()
+}
+
+priv fn direction(left: PolarPoint, right: PolarPoint, options: Options) -> f64 {
+    (norm_y(right, options) - norm_y(left, options)).atan2(norm_x(right, options) - norm_x(left, options))
+}
+
+/// Change in travel direction at `mid`, in radians from 0 to pi.
+priv fn turn_angle(left: PolarPoint, mid: PolarPoint, right: PolarPoint, options: Options) -> f64 {
+    let delta = direction(mid, right, options) - direction(left, mid, options)
+    while delta > std.f64.PI { delta -= std.f64.TAU }
+    while delta < -std.f64.PI { delta += std.f64.TAU }
+    delta.abs()
+}
+
+priv fn distance(a: PolarPoint, b: PolarPoint, options: Options) -> f64 {
+    let dx = norm_x(a, options) - norm_x(b, options)
+    let dy = norm_y(a, options) - norm_y(b, options)
+    (dx * dx + dy * dy).sqrt()
+}
+
+priv fn can_split(depth: u64, reserved: u64, options: Options, mut work: Work) -> bool {
+    if depth >= options.max_depth {
+        work.depth_limit_reached = true
+        return false
+    }
+    if options.max_evaluations - work.evaluation_count < reserved + 2u64 {
+        work.evaluation_limit_reached = true
+        return false
+    }
+    true
+}
+
+/// A finite midpoint that lands far beyond both endpoints, on the side away
+/// from the chord, marks an asymptote crossed between the endpoints.
+priv fn pole_like(left: PolarPoint, mid: PolarPoint, right: PolarPoint, deviation: f64, options: Options) -> bool {
+    let reach = distance(left, right, options)
+    let near = distance(left, mid, options).min(distance(mid, right, options))
+    if deviation > 0.5 && deviation > 2.0 * reach && near > 0.5 { return true }
+    // A radius that changes sign while far from the origin jumped through an
+    // asymptote; a sign change through zero, as on a rose petal, stays joined.
+    let scale = (options.x_max - options.x_min).max(options.y_max - options.y_min)
+    let far = left.r.abs().max(right.r.abs()) > 4.0 * scale
+    let flipped = (left.r > 0.0 && right.r < 0.0) || (left.r < 0.0 && right.r > 0.0)
+    let mid_far = mid.r.abs() > 4.0 * scale
+    (flipped && far && reach > 1.0) || (mid_far && mid.r.abs() > 4.0 * left.r.abs().max(right.r.abs()) && deviation > 0.5)
+}
+
+priv fn interval(expr: quotient_engine.ast.Expr, left: PolarPoint, right: PolarPoint, depth: u64, reserved: u64, options: Options, mut work: Work) fails { PolarError } {
+    let theta = left.theta + (right.theta - left.theta) * 0.5
+    if theta <= left.theta || theta >= right.theta {
+        observe(right, options, mut work)
+        return
+    }
+    let .Some(mid) = probe(expr, theta, options, mut work)? else { return }
+    let left_ok = finite(left)
+    let mid_ok = finite(mid)
+    let right_ok = finite(right)
+    if left_ok && mid_ok && right_ok {
+        let deviation = chord_deviation(left, mid, right, options)
+        let turn = turn_angle(left, mid, right, options)
+        let pole = pole_like(left, mid, right, deviation, options)
+        if pole || deviation > options.chord_tolerance || turn > options.turn_tolerance {
+            if can_split(depth, reserved, options, mut work) {
+                split(expr, left, mid, right, depth, reserved, options, mut work)?
+                return
+            }
+            if pole {
+                // Never draw an unresolved chord across an asymptote.
+                observe(mid, options, mut work)
+                gap(mut work)
+                observe(right, options, mut work)
+                return
+            }
+        }
+        observe(mid, options, mut work)
+    } else if left_ok || mid_ok || right_ok {
+        if can_split(depth, reserved, options, mut work) {
+            split(expr, left, mid, right, depth, reserved, options, mut work)?
+            return
+        }
+        observe(mid, options, mut work)
+    }
+    observe(right, options, mut work)
+}
+
+priv fn split(expr: quotient_engine.ast.Expr, left: PolarPoint, mid: PolarPoint, right: PolarPoint, depth: u64, reserved: u64, options: Options, mut work: Work) fails { PolarError } {
+    interval(expr, left, mid, depth + 1u64, reserved + 1u64, options, mut work)?
+    if !work.point_limit_reached && !work.evaluation_exhausted {
+        interval(expr, mid, right, depth + 1u64, reserved, options, mut work)?
     }
 }
