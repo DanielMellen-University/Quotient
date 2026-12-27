@@ -79,3 +79,68 @@ priv fn numeric(value: quotient_engine.ast.Expr) -> bool fails { Fail } {
     if value is .Div(top, bottom) { return child(top)? is .Num(_) && child(bottom)? is .Num(_) }
     false
 }
+
+priv fn usable(candidate: quotient_engine.ast.Expr, variable: str) -> bool fails { Fail } {
+    if is_var(candidate, variable) { return false }
+    if !depends(candidate, variable)? { return false }
+    if candidate is .Num(_) { return false }
+    true
+}
+
+priv fn offer(mut found: Vec<quotient_engine.ast.Expr>, candidate: quotient_engine.ast.Expr, variable: str) fails { Fail } {
+    if found.len() >= MAX_CANDIDATES { return }
+    if !usable(candidate, variable)? { return }
+    for existing in found {
+        if same(existing, candidate)? { return }
+    }
+    found.push(clone(candidate)?)
+}
+
+/// Collect inner expressions that could serve as u = g(x).
+priv fn collect(value: quotient_engine.ast.Expr, variable: str, mut found: Vec<quotient_engine.ast.Expr>) fails { Fail } {
+    match value {
+        .Add(terms) => {
+            for t in terms { collect(clone(t)?, variable, mut found)? }
+        },
+        .Mul(factors) => {
+            for f in factors { collect(clone(f)?, variable, mut found)? }
+        },
+        .Neg(inner) => collect(child(inner)?, variable, mut found)?,
+        .Div(top, bottom) => {
+            let numerator = child(top)?
+            let denominator = child(bottom)?
+            offer(mut found, clone(denominator)?, variable)?
+            collect(numerator, variable, mut found)?
+            collect(denominator, variable, mut found)?
+        },
+        .Pow(base_box, exp_box) => {
+            let base = child(base_box)?
+            let exponent = child(exp_box)?
+            if numeric(clone(exponent)?)? {
+                offer(mut found, clone(base)?, variable)?
+            } else if !depends(base, variable)? {
+                offer(mut found, clone(exponent)?, variable)?
+            }
+            collect(base, variable, mut found)?
+            collect(exponent, variable, mut found)?
+        },
+        .Call(name, args) => {
+            if args.len() == 1u64 {
+                let arg = clone(args[0u64])?
+                if name == "ln" || name == "log" {
+                    offer(mut found, clone(value)?, variable)?
+                }
+                if name == "sqrt" {
+                    offer(mut found, clone(value)?, variable)?
+                }
+                offer(mut found, clone(arg)?, variable)?
+                // A trig function of the variable is only a candidate when it is raised to a power,
+                // which the power case above records through its base.
+                collect(arg, variable, mut found)?
+            } else {
+                for a in args { collect(clone(a)?, variable, mut found)? }
+            }
+        },
+        _ => (),
+    }
+}
