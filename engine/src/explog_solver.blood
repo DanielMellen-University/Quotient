@@ -347,3 +347,129 @@ priv fn to_poly(expr: quotient_engine.ast.Expr, variable: str) -> Poly fails { E
         },
     }
 }
+
+// ---------- exact bases and logarithms ----------
+
+/// A logarithm or exponential base: the constant e or a positive rational.
+priv enum Base {
+    E,
+    Rat(quotient_engine.rational.Rational),
+}
+
+priv fn base_eq(a: Base, b: Base) -> bool {
+    match a {
+        .E => b is .E,
+        .Rat(x) => if b is .Rat(y) { x == y } else { false },
+    }
+}
+
+priv fn base_expr(base: Base) -> quotient_engine.ast.Expr {
+    match base {
+        .E => .Const(.E),
+        .Rat(value) => rnum(value.clone()),
+    }
+}
+
+priv fn base_text(base: Base) -> str fails { ExpLogError } { text(base_expr(base))? }
+
+priv fn base_value(base: Base) -> f64 {
+    match base {
+        .E => std.f64.E,
+        .Rat(value) => value.to_f64(),
+    }
+}
+
+priv fn base_valid(base: Base) -> bool {
+    match base {
+        .E => true,
+        .Rat(value) => rpositive(value) && value != rone(),
+    }
+}
+
+/// Natural logarithm expression of a constant expression.
+priv fn ln_expr(move value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Call("ln", [value])
+}
+
+/// Expression for the natural logarithm of a base.
+priv fn ln_base_expr(base: Base) -> quotient_engine.ast.Expr {
+    match base {
+        .E => integer(1),
+        .Rat(value) => ln_expr(rnum(value.clone())),
+    }
+}
+
+priv struct Factor {
+    prime: std.bigint.BigInt,
+    exponent: i64,
+}
+
+/// Prime factorization of an integer greater than 1, or none when it is too large.
+priv fn factorize(move value: std.bigint.BigInt) -> Option<Vec<Factor>> {
+    let out: Vec<Factor> = []
+    let divisor = std.bigint.BigInt.from_i64(2)
+    let steps = 0u64
+    while value != std.bigint.BigInt.one() {
+        if steps > 200000u64 { return .None }
+        steps += 1u64
+        let remainder = value.rem(divisor.clone()) ?? std.bigint.BigInt.one()
+        if remainder.is_zero() {
+            let count = 0i64
+            while (value.rem(divisor.clone()) ?? std.bigint.BigInt.one()).is_zero() {
+                value = value.div(divisor.clone()) ?? std.bigint.BigInt.one()
+                count += 1i64
+            }
+            out.push(Factor { prime: divisor.clone(), exponent: count })
+        }
+        if divisor == std.bigint.BigInt.from_i64(2) {
+            divisor = std.bigint.BigInt.from_i64(3)
+        } else {
+            divisor = divisor.add(std.bigint.BigInt.from_i64(2))
+        }
+        let square = divisor.mul(divisor.clone())
+        if square.cmp(value.clone()) is .Greater && value != std.bigint.BigInt.one() {
+            out.push(Factor { prime: value.clone(), exponent: 1i64 })
+            value = std.bigint.BigInt.one()
+        }
+    }
+    .Some(move out)
+}
+
+priv fn signed_factors(value: quotient_engine.rational.Rational) -> Option<Vec<Factor>> {
+    let top = factorize(value.numerator())?
+    let bottom = factorize(value.denominator())?
+    for f in bottom { top.push(Factor { prime: f.prime.clone(), exponent: -f.exponent }) }
+    .Some(move top)
+}
+
+priv fn exponent_of(factors: Vec<Factor>, prime: std.bigint.BigInt) -> i64 {
+    for f in factors {
+        if f.prime == prime { return f.exponent }
+    }
+    0i64
+}
+
+/// Exact rational k with base^k = value, when both are positive rationals.
+priv fn rational_log(base: quotient_engine.rational.Rational, value: quotient_engine.rational.Rational) -> Option<quotient_engine.rational.Rational> fails { ExpLogError } {
+    if value == rone() { return .Some(rzero()) }
+    if !rpositive(base) || !rpositive(value) || base == rone() { return .None }
+    let .Some(bf) = signed_factors(base) else { return .None }
+    let .Some(vf) = signed_factors(value) else { return .None }
+    if bf.is_empty() { return .None }
+    let first = bf[0u64]
+    if first.exponent == 0i64 { return .None }
+    let k = rdiv(rint(exponent_of(vf, first.prime.clone())), rint(first.exponent))?
+    for f in bf {
+        let other = rdiv(rint(exponent_of(vf, f.prime.clone())), rint(f.exponent))?
+        if other != k { return .None }
+    }
+    for f in vf {
+        if exponent_of(bf, f.prime.clone()) == 0i64 { return .None }
+    }
+    .Some(k)
+}
+
+/// Exact rational power of a rational base, for integer exponents.
+priv fn rat_pow(base: quotient_engine.rational.Rational, k: i64) -> quotient_engine.rational.Rational fails { ExpLogError } {
+    try { base.pow_i64(k)? } catch { _ => fail .Limit }
+}
