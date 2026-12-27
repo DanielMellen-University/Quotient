@@ -670,3 +670,165 @@ fn draw_shortcuts(mut v: ui.View<PaletteMsg>, tokens: quotient_ui.design.ThemeTo
         }
     }
 }
+
+/// Scene size for golden snapshots.
+pub const SCENE_W: f32 = 1100.0
+pub const SCENE_H: f32 = 720.0
+
+fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+fn hex(c: ui.Color) -> str { quotient_ui.typeset.color_hex(c) }
+
+fn push_chip(mut out: str, right: f32, y: f32, label: str, fill: str, ink: str, stroke: str) {
+    let w = advance(label, 13.0) + 16.0
+    push_rect(mut out, right - w, y, w, 28.0, 8.0, fill, stroke)
+    push_text(mut out, right - w + 8.0, y + 18.5, 13.0, ink, "ui", label)
+}
+
+/// Draw-command snapshot of the workspace with the command palette.
+pub fn scene_snapshot(p: Palette) -> str {
+    let t = quotient_ui.design.tokens(p.dark)
+    let canvas = hex(t.canvas)
+    let surface = hex(t.surface)
+    let ink = hex(t.ink)
+    let muted = hex(t.muted)
+    let subtle = hex(t.subtle)
+    let hairline = hex(t.hairline)
+    let accent = hex(t.accent)
+    let accent_ink = hex(t.accent_ink)
+    let danger = hex(t.danger)
+    let body: str = ""
+
+    push_text(mut body, 16.0, 40.0, 20.0, ink.clone(), "ui", "Quotient")
+    let chip_label = "Commands  Ctrl/Cmd+K"
+    push_chip(mut body, SCENE_W - 16.0, 16.0, chip_label, if p.open { accent.clone() } else { surface.clone() }, if p.open { accent_ink.clone() } else { ink.clone() }, if p.open { accent.clone() } else { hairline.clone() })
+    let tab = quotient_ui.workspace_state.tab_name(p.workspace.active_tab)
+    push_text(mut body, 16.0, 72.0, 12.0, muted.clone(), "ui", "Active tab: $tab")
+    let y = 100.0
+    if !p.input.is_empty() {
+        push_text(mut body, 16.0, y, 16.0, ink.clone(), "math", p.input.clone())
+        y += 28.0
+    }
+    for i in 0u64..p.workspace.expressions.len() {
+        let e = p.workspace.expressions[i].clone()
+        push_text(mut body, 16.0, y, 16.0, if e.visible { ink.clone() } else { subtle.clone() }, "math", e.source.clone())
+        y += 28.0
+    }
+    if !p.status.is_empty() {
+        push_text(mut body, 16.0, y, 14.0, muted.clone(), "ui", p.status.clone())
+        y += 26.0
+    }
+    if !p.result.is_empty() {
+        push_text(mut body, 16.0, y, 16.0, if p.result_ok { ink.clone() } else { danger.clone() }, "math", p.result.clone())
+    }
+
+    let entries = visible_entries(p)
+    if p.open {
+        let px = (SCENE_W - PALETTE_W) / 2.0
+        let py = 96.0
+        let inner = px + 12.0
+        let right = px + PALETTE_W - 12.0
+        if p.shortcuts_open {
+            let map = shortcut_map()
+            let ph = 56.0 + map.len().to_f32() * 28.0 + 12.0
+            push_rect(mut body, px, py, PALETTE_W, ph, 12.0, surface.clone(), hairline.clone())
+            push_text(mut body, inner, py + 34.0, 20.0, ink.clone(), "ui", "Keyboard shortcuts")
+            let ry = py + 56.0
+            for i in 0u64..map.len() {
+                let s = map[i].clone()
+                push_text(mut body, inner, ry + 18.0, 13.0, accent.clone(), "mono", s.keys.clone())
+                push_text(mut body, inner + 170.0, ry + 18.0, 14.0, ink.clone(), "ui", s.label.clone())
+                let sw = advance(s.scope.clone(), 12.0)
+                push_text(mut body, right - sw, ry + 18.0, 12.0, muted.clone(), "ui", s.scope.clone())
+                ry += 28.0
+            }
+        } else {
+            let shown = if entries.len() < MAX_ROWS { entries.len() } else { MAX_ROWS }
+            let rows = if shown == 0u64 { 1u64 } else { shown }
+            let ph = 12.0 + 36.0 + 8.0 + rows.to_f32() * 34.0 + 22.0 + 8.0
+            push_rect(mut body, px, py, PALETTE_W, ph, 12.0, surface.clone(), hairline.clone())
+            push_rect(mut body, inner, py + 12.0, right - inner, 36.0, 8.0, canvas.clone(), accent.clone())
+            let q = p.query.value.clone()
+            if q.is_empty() {
+                push_text(mut body, inner + 8.0, py + 35.0, 16.0, subtle.clone(), "ui", "Search commands")
+            } else {
+                push_text(mut body, inner + 8.0, py + 35.0, 16.0, ink.clone(), "ui", q)
+            }
+            let ry = py + 56.0
+            if entries.is_empty() {
+                push_text(mut body, inner + 8.0, ry + 22.0, 14.0, subtle.clone(), "ui", "No matching commands")
+                ry += 34.0
+            }
+            for i in 0u64..shown {
+                let e = entries[i].clone()
+                let selected = i == p.selected
+                if selected {
+                    push_rect(mut body, inner, ry, right - inner, 30.0, 8.0, accent.clone(), "none")
+                }
+                push_text(mut body, inner + 8.0, ry + 20.0, 14.0, if selected { accent_ink.clone() } else { ink.clone() }, "ui", e.label.clone())
+                let gw = advance(e.group.clone(), 12.0)
+                let hint_w = if e.hint.is_empty() { 0.0 } else { advance(e.hint.clone(), 12.0) + 12.0 }
+                push_text(mut body, right - 8.0 - gw - hint_w, ry + 20.0, 12.0, if selected { accent_ink.clone() } else { muted.clone() }, "ui", e.group.clone())
+                if !e.hint.is_empty() {
+                    let hw = advance(e.hint.clone(), 12.0)
+                    push_text(mut body, right - 8.0 - hw, ry + 20.0, 12.0, if selected { accent_ink.clone() } else { subtle.clone() }, "mono", e.hint.clone())
+                }
+                ry += 34.0
+            }
+            push_text(mut body, inner + 8.0, ry + 14.0, 12.0, subtle.clone(), "ui", "Up Down to move, Enter to run, Esc to close")
+        }
+    }
+
+    let out: str = if p.dark { "dark" } else { "light" }
+    out.push(" open=${if p.open { 1u64 } else { 0u64 }} entries=${entries.len()} selected=${p.selected} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    out.push(body)
+    move out
+}
+
+/// Golden palette: open with an empty query, two expressions, and two
+/// recent notebooks.
+pub fn golden_palette(dark: bool) -> Palette needs { std.sys.Fs } {
+    let ws = quotient_ui.workspace_state.new_workspace()
+    let _ = quotient_ui.workspace_state.add_expression(mut ws, "y = a x^2")
+    let _ = quotient_ui.workspace_state.add_expression(mut ws, "y = sin(x)")
+    let _ = quotient_ui.workspace_state.switch_tab(mut ws, quotient_ui.workspace_state.WorkspaceTab.Graph)
+    let p = new_palette(move ws, dark)
+    let _ = quotient_ui.workspace_persistence.save_notebook(mut p.backend, "Quadratics", p.workspace, [], 1u64)
+    let _ = quotient_ui.workspace_persistence.save_notebook(mut p.backend, "Polar roses", p.workspace, [], 2u64)
+    refresh_notebooks(mut p)
+    open_palette(mut p)
+    move p
+}
+
+/// Golden snapshot in the requested theme.
+pub fn golden_snapshot(dark: bool) -> str needs { std.sys.Fs } {
+    scene_snapshot(golden_palette(dark))
+}
