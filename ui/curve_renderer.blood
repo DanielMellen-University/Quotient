@@ -421,3 +421,125 @@ pub fn project_scene(curves: Vec<SampledCurve>, s: quotient_ui.viewport_state.Vi
     }
     move out
 }
+
+/// One GPU line stroke command in canvas coordinates.
+@derive(Copy)
+pub struct StrokeCmd {
+    pub curve_id: u64
+    pub x0: f32
+    pub y0: f32
+    pub x1: f32
+    pub y1: f32
+    pub width: f32
+    pub color: ui.Color
+    pub style: StrokeKind
+}
+
+priv fn emit_solid(poly: ScreenPolyline, mut out: Vec<StrokeCmd>) {
+    let i = 0u64
+    while i + 1u64 < poly.points.len() {
+        let a = poly.points[i]
+        let b = poly.points[i + 1u64]
+        out.push(StrokeCmd {
+            curve_id: poly.curve_id, x0: a.x, y0: a.y, x1: b.x, y1: b.y,
+            width: poly.width, color: poly.color, style: poly.style
+        })
+        i += 1u64
+    }
+}
+
+/// Emits dashed sub-segments with continuous arc-length phase across vertices.
+priv fn emit_dashed(poly: ScreenPolyline, mut out: Vec<StrokeCmd>) {
+    let period = DASH_ON_PX + DASH_OFF_PX
+    let phase = 0.0f32
+    let i = 0u64
+    while i + 1u64 < poly.points.len() {
+        let a = poly.points[i]
+        let b = poly.points[i + 1u64]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let seg_len = std.f32.sqrt(dx * dx + dy * dy)
+        if seg_len <= 1.0e-4 {
+            i += 1u64
+            continue
+        }
+        let pos = 0.0f32
+        while pos < seg_len {
+            let in_dash = phase < DASH_ON_PX
+            let remain_state = if in_dash { DASH_ON_PX - phase } else { period - phase }
+            let step = if remain_state < seg_len - pos { remain_state } else { seg_len - pos }
+            if in_dash && step > 0.05 {
+                let t0 = pos / seg_len
+                let t1 = (pos + step) / seg_len
+                out.push(StrokeCmd {
+                    curve_id: poly.curve_id,
+                    x0: a.x + dx * t0, y0: a.y + dy * t0,
+                    x1: a.x + dx * t1, y1: a.y + dy * t1,
+                    width: poly.width, color: poly.color, style: poly.style
+                })
+            }
+            pos += step
+            phase += step
+            if phase >= period - 1.0e-4 { phase = 0.0 }
+        }
+        i += 1u64
+    }
+}
+
+/// Emits evenly spaced round-capped dot stamps along polyline arc length.
+priv fn emit_dotted(poly: ScreenPolyline, mut out: Vec<StrokeCmd>) {
+    let dist_to_next = 0.0f32
+    let i = 0u64
+    while i + 1u64 < poly.points.len() {
+        let a = poly.points[i]
+        let b = poly.points[i + 1u64]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let seg_len = std.f32.sqrt(dx * dx + dy * dy)
+        if seg_len <= 1.0e-4 {
+            i += 1u64
+            continue
+        }
+        let ux = dx / seg_len
+        let uy = dy / seg_len
+        let pos = dist_to_next
+        while pos <= seg_len {
+            let px = a.x + ux * pos
+            let py = a.y + uy * pos
+            out.push(StrokeCmd {
+                curve_id: poly.curve_id,
+                x0: px, y0: py,
+                x1: px + ux * DOT_LEN_PX, y1: py + uy * DOT_LEN_PX,
+                width: poly.width, color: poly.color, style: poly.style
+            })
+            pos += DOT_STEP_PX
+        }
+        dist_to_next = pos - seg_len
+        i += 1u64
+    }
+}
+
+/// Converts projected screen-space polylines into styled GPU stroke commands.
+pub fn stroke_commands_for_polylines(polys: Vec<ScreenPolyline>) -> Vec<StrokeCmd> {
+    let out: Vec<StrokeCmd> = []
+    for poly in polys {
+        match poly.style {
+            StrokeKind.Solid => emit_solid(poly, mut out)
+            StrokeKind.Dashed => emit_dashed(poly, mut out)
+            StrokeKind.Dotted => emit_dotted(poly, mut out)
+        }
+    }
+    move out
+}
+
+/// Samples, projects, and builds GPU stroke commands for a list of curves.
+pub fn stroke_commands(
+    specs: Vec<CurveSpec>,
+    s: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<StrokeCmd> {
+    let sampled = sample_scene(specs, s, bindings, mode)
+    let polys = project_scene(sampled, s)
+    stroke_commands_for_polylines(polys)
+}
