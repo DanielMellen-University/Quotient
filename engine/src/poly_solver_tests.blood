@@ -1,0 +1,214 @@
+namespace quotient_engine.poly_solver_tests
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-7 }
+
+priv fn has_step(result: quotient_engine.poly_solver.PolySolution, fragment: str) -> bool {
+    for step in result.steps {
+        if step.contains(fragment) { return true }
+    }
+    false
+}
+
+priv fn fails_as(source: str, kind: str) -> bool {
+    try {
+        let _ = quotient_engine.api.solve_polynomial(source)?
+        false
+    } catch {
+        error => match error {
+            .NotPolynomial => kind == "not_polynomial",
+            .NotEquation => kind == "not_equation",
+            .AmbiguousVariable => kind == "ambiguous",
+            .Statement => kind == "statement",
+            .Parse(_) => kind == "parse",
+            _ => false,
+        },
+    }
+}
+
+test "x^3 - 6x^2 + 11x - 6 = 0 deflates to the roots 1, 2, and 3" {
+    let r = quotient_engine.api.solve_polynomial("x^3 - 6x^2 + 11x - 6 = 0")?
+    assert r.solution_text == "x = 1, x = 2, x = 3"
+    assert r.method is .Deflation && r.outcome is .Roots && !r.numeric
+    assert r.degree == 3u64 && r.roots.len() == 3u64
+    assert r.roots[0u64].text == "1" && r.roots[1u64].text == "2" && r.roots[2u64].text == "3"
+    assert r.rational_roots.len() == 1u64 && r.rational_roots[0u64].to_str() == "1"
+    assert has_step(r, "Synthetic division by x = 1 gives remainder 0")
+}
+
+test "a cubic written with terms on both sides is moved to standard form" {
+    let r = quotient_engine.api.solve_polynomial("x^3 = 6x^2 - 11x + 6")?
+    assert r.solution_text == "x = 1, x = 2, x = 3"
+    assert has_step(r, "move every term to the left side")
+}
+
+test "a factored cubic product keeps its roots" {
+    let r = quotient_engine.api.solve_polynomial("(x - 1)(x - 2)(x - 3) = 0")?
+    assert r.solution_text == "x = 1, x = 2, x = 3"
+}
+
+test "the cubic x^3 - 4x = 0 has the zero root and roots -2 and 2" {
+    let r = quotient_engine.api.solve_polynomial("x^3 - 4x = 0")?
+    assert r.solution_text == "x = -2, x = 0, x = 2"
+    assert has_step(r, "x = 0 is a root")
+}
+
+test "the repeated root in (x - 1)^2 (x + 2) = 0 has multiplicity 2" {
+    let r = quotient_engine.api.solve_polynomial("(x - 1)^2 (x + 2) = 0")?
+    assert r.solution_text == "x = -2, x = 1 (multiplicity 2)"
+    assert r.roots[1u64].multiplicity == 2u64
+}
+
+test "x^3 - 3x + 2 = 0 has a repeated root at 1 and a root at -2" {
+    let r = quotient_engine.api.solve_polynomial("x^3 - 3x + 2 = 0")?
+    assert r.solution_text == "x = -2, x = 1 (multiplicity 2)"
+}
+
+test "the fractional rational root 1/2 is found in 2x^3 - 3x^2 - 3x + 2 = 0" {
+    let r = quotient_engine.api.solve_polynomial("2x^3 - 3x^2 - 3x + 2 = 0")?
+    assert r.solution_text == "x = -1, x = 1/2, x = 2"
+    assert near(r.roots[1u64].real, 0.5)
+}
+
+test "x^3 - x^2 + x - 1 = 0 mixes the rational root 1 with the complex roots i and -i" {
+    let r = quotient_engine.api.solve_polynomial("x^3 - x^2 + x - 1 = 0")?
+    assert r.solution_text == "x = 1, x = -i, x = i"
+    assert near(r.roots[1u64].imag, -1.0) && near(r.roots[2u64].imag, 1.0)
+    assert !r.roots[2u64].approximate
+}
+
+test "(x^2 - 2)(x - 3) = 0 mixes the rational root 3 with radical roots" {
+    let r = quotient_engine.api.solve_polynomial("(x^2 - 2)(x - 3) = 0")?
+    assert r.solution_text == "x = -sqrt(2), x = sqrt(2), x = 3"
+    assert near(r.roots[1u64].real, 1.4142135623730951)
+}
+
+test "a quartic with rational roots deflates completely" {
+    let r = quotient_engine.api.solve_polynomial("x^4 - 10x^3 + 35x^2 - 50x + 24 = 0")?
+    assert r.solution_text == "x = 1, x = 2, x = 3, x = 4"
+}
+
+test "the unknown can be a letter other than x" {
+    let r = quotient_engine.api.solve_polynomial("t^3 - 6t^2 + 11t - 6 = 0")?
+    assert r.variable == "t"
+    assert r.solution_text == "t = 1, t = 2, t = 3"
+}
+
+test "x^4 - 5x^2 + 4 = 0 is solved by the substitution u = x^2" {
+    let r = quotient_engine.api.solve_polynomial("x^4 - 5x^2 + 4 = 0")?
+    assert r.solution_text == "x = -2, x = -1, x = 1, x = 2"
+    assert r.method is .Biquadratic
+    assert has_step(r, "Substitute u = x^2")
+    assert has_step(r, "u = 4 is positive, so x = sqrt(4) = 2 or x = -2.")
+}
+
+test "x^4 - 1 = 0 gives the real roots -1 and 1 and the imaginary roots -i and i" {
+    let r = quotient_engine.api.solve_polynomial("x^4 - 1 = 0")?
+    assert r.solution_text == "x = -1, x = 1, x = -i, x = i"
+    assert r.method is .Biquadratic
+    assert has_step(r, "u = -1 is negative")
+}
+
+test "x^4 + 5x^2 + 4 = 0 has only imaginary roots" {
+    let r = quotient_engine.api.solve_polynomial("x^4 + 5x^2 + 4 = 0")?
+    assert r.roots.len() == 4u64
+    assert r.method is .Biquadratic
+    for root in r.roots { assert near(root.real, 0.0) && !root.approximate }
+    assert near(r.roots[0u64].imag, -2.0) && near(r.roots[3u64].imag, 2.0)
+}
+
+test "x^4 - 4x^2 = 0 has a repeated zero root" {
+    let r = quotient_engine.api.solve_polynomial("x^4 - 4x^2 = 0")?
+    assert r.solution_text == "x = -2, x = 0 (multiplicity 2), x = 2"
+}
+
+test "(x^2 + 1)^2 = 0 has repeated imaginary roots" {
+    let r = quotient_engine.api.solve_polynomial("(x^2 + 1)^2 = 0")?
+    assert r.solution_text == "x = -i (multiplicity 2), x = i (multiplicity 2)"
+}
+
+test "x^4 - 2x^2 - 1 = 0 keeps nested radical roots exact" {
+    let r = quotient_engine.api.solve_polynomial("x^4 - 2x^2 - 1 = 0")?
+    assert r.roots.len() == 4u64
+    assert near(r.roots[1u64].real, 1.5537739740300374)
+    assert !r.numeric
+}
+
+test "x^4 + 1 = 0 has complex values of u and numeric complex roots" {
+    let r = quotient_engine.api.solve_polynomial("x^4 + 1 = 0")?
+    assert r.roots.len() == 4u64 && r.numeric
+    assert near(r.roots[0u64].real.abs(), 0.7071067811865476)
+    for root in r.roots { assert root.approximate }
+}
+
+test "x^5 - x - 1 = 0 falls back to a numeric approximation near 1.16730398" {
+    let r = quotient_engine.api.solve_polynomial("x^5 - x - 1 = 0")?
+    assert r.method is .Numeric && r.numeric
+    assert r.roots.len() == 1u64
+    assert r.roots[0u64].approximate
+    assert near(r.roots[0u64].real, 1.1673039782614187)
+    assert r.solution_text == "x ≈ 1.16730398"
+    assert has_step(r, "numeric approximation")
+    assert has_step(r, "Safeguarded bisection")
+}
+
+test "x^3 - 2 = 0 has one numeric real root, the cube root of 2" {
+    let r = quotient_engine.api.solve_polynomial("x^3 - 2 = 0")?
+    assert r.numeric && r.roots.len() == 1u64
+    assert near(r.roots[0u64].real, 1.2599210498948732)
+}
+
+test "x^6 - 1 = 0 keeps exact rational roots and reports only real roots numerically" {
+    let r = quotient_engine.api.solve_polynomial("x^6 - 1 = 0")?
+    assert r.solution_text == "x = -1, x = 1"
+    assert !r.roots[0u64].approximate && !r.roots[1u64].approximate
+}
+
+test "a bare polynomial is read as equal to zero" {
+    let r = quotient_engine.api.solve_polynomial_source("x^5 - x - 1")?
+    assert r.solution_text == "x ≈ 1.16730398"
+}
+
+test "linear and quadratic equations are solved directly" {
+    let line = quotient_engine.api.solve_polynomial("2x - 6 = 0")?
+    assert line.solution_text == "x = 3" && line.method is .Direct
+    let quad = quotient_engine.api.solve_polynomial("x^2 + 1 = 0")?
+    assert quad.solution_text == "x = -i, x = i"
+}
+
+test "constant equations are identities or contradictions" {
+    let same = quotient_engine.api.solve_polynomial("2 = 2")?
+    assert same.outcome is .AllValues && same.solution_text == "Every value of x"
+    let bad = quotient_engine.api.solve_polynomial("3 = 5")?
+    assert bad.outcome is .NoSolution && bad.solution_text == "No solution"
+}
+
+test "non-polynomial equations, inequalities, and several variables are rejected" {
+    assert fails_as("sin(x) = 0", "not_polynomial")
+    assert fails_as("x^3 < 1", "not_equation")
+    assert fails_as("x^2 = y", "ambiguous")
+    assert fails_as("x^3 + = 0", "parse")
+}
+
+test "steps are plain English, recorded in the StepLog, and free of em dashes" {
+    let inputs: Vec<str> = ["x^3 - 6x^2 + 11x - 6 = 0", "x^4 - 5x^2 + 4 = 0", "x^5 - x - 1 = 0"]
+    for input in inputs {
+        let r = quotient_engine.api.solve_polynomial(input)?
+        assert r.steps.len() >= 3u64
+        let logged = r.log.finish()?
+        assert logged.len() == r.steps.len()
+        for step in r.steps {
+            assert !step.contains("—")
+            assert !step.contains("–")
+            assert step.byte(step.len() - 1u64) == 46
+        }
+    }
+}
+
+test "solve_polynomial and solve_polynomial_source agree" {
+    let a = quotient_engine.api.solve_polynomial("x^3 - 6x^2 + 11x - 6 = 0")?
+    let b = quotient_engine.api.solve_polynomial_source("x^3 - 6x^2 + 11x - 6 = 0")?
+    assert a.solution_text == b.solution_text
+    assert a.steps == b.steps
+    assert quotient_engine.poly_solver.method_key(a.method) == "deflation"
+    assert quotient_engine.poly_solver.outcome_key(a.outcome) == "roots"
+}
