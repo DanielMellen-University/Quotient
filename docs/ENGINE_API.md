@@ -751,6 +751,49 @@ The step rules are `diff_constant`, `diff_variable`,
 `diff_log`, and `diff_sqrt`. Differentiation is available through the typed
 API only.
 
+### Higher-order derivatives and critical points (typed engine)
+
+`quotient_engine.api.differentiate_nth_source(source, variable, order)` parses
+one expression and differentiates it `order` times with respect to
+`variable`. `quotient_engine.api.differentiate_nth(expr, variable, order)`
+does the same for an expression that is already parsed. The order is a
+signed integer. Order 0 returns the simplified expression, a negative order
+is refused with `NegativeOrder`, and an order above 20 is refused with
+`OrderTooLarge`.
+
+The result holds the simplified derivative as `expression`, `text`, and
+`latex`, the text of the expression at every order from 0 up to the
+requested order in `order_texts`, plain-English `steps` with one step for
+each derivative taken, the same steps as a `StepLog` in `log`, and the
+conditions attached to the input as `original_restrictions`. For example,
+the third derivative of `x^4 + sin(x)` is `24 * x + -cos(x)`, and its steps
+name `d/dx`, `d^2/dx^2`, and `d^3/dx^3` in turn.
+
+`quotient_engine.api.analyze_critical_points_source(source, variable)` and
+`quotient_engine.api.analyze_critical_points(expr, variable)` analyze a
+polynomial. The analysis computes the first and second derivatives, solves
+the first derivative equal to zero with the linear, quadratic, or
+polynomial solver depending on its degree, and keeps the real roots as
+critical points. Each critical point is classified with the second
+derivative test: a negative second derivative means `LocalMax` and a
+positive one means `LocalMin`. When the second derivative is zero, the sign
+of the first derivative on each side decides between `LocalMax`,
+`LocalMin`, and `StationaryInflection`, the flat point of a curve such as
+`x^3` at `x = 0`. The analysis then solves the second derivative equal to
+zero and keeps a root as an inflection point only when the second
+derivative changes sign across it.
+
+For example, `x^3 - 3*x` has a local maximum at `x = -1`, a local minimum
+at `x = 1`, and an inflection point at `x = 0`. `x^4` has a local minimum
+at `x = 0` and no inflection point, because its second derivative
+`12 * x^2` does not change sign there. Each critical point records `x_text`,
+`x_value`, `y_text`, `y_value`, `kind`, `second_value`, and `test_name`.
+Each inflection point records `x_text`, `x_value`, `y_text`, and `y_value`.
+The result also holds the derivative texts, `every_point_critical` for a
+constant function, and plain-English `steps` with the matching `log`.
+Non-polynomial inputs are refused with `NotPolynomial`. Both features are
+available through the typed API only.
+
 ### Trigonometric equations (typed engine)
 
 `quotient_engine.api.solve_trig(source)` and
@@ -963,3 +1006,96 @@ Malformed input fails with `Parse`, several statements fail with
 several free names without `x` fail with `AmbiguousVariable`, a bad
 interval, tolerance, or variable fails with `InvalidOptions`, and an
 expression with another free name that has no value fails with `Undefined`.
+
+### Nonlinear 2x2 systems (typed engine)
+
+`quotient_engine.api.solve_nonlinear_system(source)` and
+`quotient_engine.api.solve_nonlinear_system_source(source)` solve two
+equations in two variables, separated by a comma or semicolon, for example
+`y = x + 1, x^2 + y^2 = 25`. The equations must together use exactly two
+variables. When both `x` and `y` appear, points are reported as `(x, y)`.
+
+The solver first tries symbolic substitution:
+
+- When both equations give the same variable explicitly, as in
+  `y = x^2, y = 2x + 3`, it sets the two expressions equal.
+- Otherwise it isolates a variable that one equation gives explicitly, or a
+  variable that appears linearly, and substitutes it into the other equation.
+
+The resulting one-variable equation is solved with the polynomial solver,
+clearing denominators first when it is a rational equation. Each root is
+substituted back to find the other variable. The result is
+`(x, y) = (-4, -3), (3, 4)` for the example above, `(x, y) = (-1, 1), (3, 9)`
+for `y = x^2, y = 2x + 3`, one point for a tangent line, and
+`No real solution` when the curves do not meet.
+
+When substitution does not lead to a polynomial equation, for example
+`y = exp(x) - 1, x^2 + y^2 = 4` or `sin(x) - y = 0, x^2 + y^2 = 1`, the
+solver falls back to damped 2D Newton-Raphson. The Jacobian is estimated by
+central finite differences, the step is halved while the largest residual
+does not shrink, and the iteration starts from every point of a grid from -4
+to 4 in steps of 1. Roots are deduplicated and kept only when the largest
+residual of the two equations is below 1e-8. These results are numeric:
+`approximate` is true on the solution and on every point, and the steps say
+that the values are numeric approximations.
+
+The result is a `NonlinearSolution`:
+
+- `outcome` is `Solutions`, `NoSolution`, or `Infinite` (both equations
+  describe the same curve). `method` is `Substitution`, `ExplicitPair`, or
+  `Newton`.
+- `points` lists each solution with numeric `first` and `second` values,
+  exact or decimal text in `first_text` and `second_text`, the largest
+  residual, and `approximate`.
+- `solution_text` is a readable list such as `(x, y) = (-4, -3), (3, 4)`,
+  using `≈` for numeric results.
+- `steps` lists plain-English steps, and `log` holds the same steps as a
+  `StepLog`.
+
+Errors: `Empty` for blank input, `Malformed` for an empty equation between
+separators, a trailing separator, or unbalanced brackets, `Parse` for
+expressions the parser rejects, `NotEquation` for a piece that is not an
+equation, `EquationCount` when the input does not have exactly two equations,
+and `NotTwoVariables` when the equations do not use exactly two variables.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
+
+### Limits at a finite point (typed engine)
+
+`quotient_engine.api.limit_source(source)` parses one statement of the form
+`limit(expression, variable -> point)` and evaluates the limit as the variable
+approaches the finite rational point. A `+` or `-` written right after the
+point asks for the right-hand or left-hand limit, as in `limit(1/x, x -> 0+)`.
+`quotient_engine.api.limit(expr, variable, point, side)` does the same for an
+already parsed expression, a point expression, and a side of `.Both`, `.Left`,
+or `.Right`.
+
+The engine first substitutes the point. When the result is defined, that value
+is the limit. When substitution gives `0/0`, a rational quotient is reduced by
+cancelling the common polynomial factor, and a quotient with a square-root
+difference on the top or bottom is multiplied by the conjugate before
+cancelling. When the bottom tends to zero and the top does not, the sign of
+each side decides whether the limit is `+inf` or `-inf`. Absolute values are
+rewritten as the expression or its negative on each side, so jump limits such
+as `abs(x)/x` at `0` are handled.
+
+For example, `limit((x^2 - 4)/(x - 2), x -> 2)` is `4`,
+`limit((sqrt(x + 1) - 1)/x, x -> 0)` is `1/2`, `limit(1/x, x -> 0+)` is
+`+inf`, `limit(1/x, x -> 0-)` is `-inf`, and `limit(1/x, x -> 0)` does not
+exist because the two sides disagree.
+
+The result is a `LimitResult`. `kind` is `Finite`, `PositiveInfinity`,
+`NegativeInfinity`, or `DoesNotExist`, and `value_text` is the matching text,
+such as `4`, `1/2`, `+inf`, `-inf`, or `Does not exist`. `value` holds the
+finite value expression when there is one. For a two-sided limit, `left`,
+`left_text`, `right`, and `right_text` record each one-sided result. `steps`
+is a `StepLog` of the recorded rewrites, and `notes` lists one plain-English
+sentence or two for each step.
+
+A statement that is not in the `limit(...)` form fails with `Malformed`, a bad
+variable name fails with `InvalidVariable`, a point that is not a finite
+rational fails with `InvalidPoint`, and a form this engine does not handle,
+such as `sin(x)/x` at `0`, fails with `Unsupported`. Limits at infinity and
+L'Hopital's rule are not part of this API. This is a typed engine API and does
+not add a `quotient_call` operation.

@@ -1,0 +1,301 @@
+namespace quotient_engine.diff_higher_tests
+
+priv fn nth(source: str, order: i64) -> str fails { quotient_engine.diff_higher.HigherError } {
+    quotient_engine.api.differentiate_nth_source(source, "x", order)?.text.clone()
+}
+
+priv fn analyze(source: str) -> quotient_engine.diff_higher.CriticalAnalysis fails { quotient_engine.diff_higher.HigherError } {
+    quotient_engine.api.analyze_critical_points_source(source, "x")?
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-7 }
+
+priv fn has_step(steps: Vec<str>, fragment: str) -> bool {
+    for step in steps {
+        if step.contains(fragment) { return true }
+    }
+    false
+}
+
+priv fn plain(steps: Vec<str>) -> bool {
+    if steps.is_empty() { return false }
+    for step in steps {
+        if step.len() == 0u64 { return false }
+        if step.contains("\u{2014}") || step.contains("\u{2013}") { return false }
+    }
+    true
+}
+
+priv fn order_error(source: str, order: i64) -> str {
+    try {
+        let _ = quotient_engine.api.differentiate_nth_source(source, "x", order)?
+        "ok"
+    } catch {
+        error => match error {
+            .NegativeOrder => "negative",
+            .OrderTooLarge => "too_large",
+            .InvalidVariable => "variable",
+            .Statement => "statement",
+            .Parse(_) => "parse",
+            _ => "other",
+        },
+    }
+}
+
+priv fn analysis_error(source: str, variable: str) -> str {
+    try {
+        let _ = quotient_engine.api.analyze_critical_points_source(source, variable)?
+        "ok"
+    } catch {
+        error => match error {
+            .NotPolynomial => "not_polynomial",
+            .InvalidVariable => "variable",
+            .Statement => "statement",
+            .Parse(_) => "parse",
+            _ => "other",
+        },
+    }
+}
+
+test "the third derivative of x^4 + sin(x) is 24 * x + -cos(x)" {
+    let r = quotient_engine.api.differentiate_nth_source("x^4 + sin(x)", "x", 3i64)?
+    assert r.text == "24 * x + -cos(x)"
+    assert r.order == 3i64
+    assert r.variable == "x"
+    assert r.order_texts.len() == 4u64
+    assert r.order_texts[0u64] == "x^4 + sin(x)"
+    assert r.order_texts[1u64] == "4 * x^3 + cos(x)"
+    assert r.order_texts[2u64] == "12 * x^2 + -sin(x)"
+    assert r.order_texts[3u64] == "24 * x + -cos(x)"
+}
+
+test "each derivative order is recorded as its own step" {
+    let r = quotient_engine.api.differentiate_nth_source("x^4 + sin(x)", "x", 3i64)?
+    assert r.steps.len() == 4u64
+    assert r.steps[1u64] == "Differentiate f(x) with respect to x to get d/dx = 4 * x^3 + cos(x)."
+    assert r.steps[2u64] == "Differentiate d/dx with respect to x to get d^2/dx^2 = 12 * x^2 + -sin(x)."
+    assert r.steps[3u64] == "Differentiate d^2/dx^2 with respect to x to get d^3/dx^3 = 24 * x + -cos(x)."
+    let logged = r.log.finish() ?? []
+    assert logged.len() == r.steps.len()
+}
+
+test "order labels name the derivative order" {
+    assert quotient_engine.diff_higher.order_label(1i64, "x") == "d/dx"
+    assert quotient_engine.diff_higher.order_label(2i64, "x") == "d^2/dx^2"
+    assert quotient_engine.diff_higher.order_label(3i64, "t") == "d^3/dt^3"
+}
+
+test "order 0 returns the simplified function" {
+    assert nth("x + x + 0", 0i64)? == "2 * x"
+    assert nth("(x + 1)^2", 0i64)? == "(x + 1)^2" || nth("(x + 1)^2", 0i64)? == "x^2 + 2 * x + 1"
+    let r = quotient_engine.api.differentiate_nth_source("3*x", "x", 0i64)?
+    assert r.steps.len() == 1u64
+    assert has_step(r.steps, "derivative of order 0 is the function itself")
+}
+
+test "order 1 matches the first derivative" {
+    assert nth("x^4 + sin(x)", 1i64)? == quotient_engine.api.differentiate_source("x^4 + sin(x)", "x")?.text.clone()
+    assert nth("x^3 - 3*x", 1i64)? == "3 * x^2 + -3"
+}
+
+test "order 2 gives the second derivative" {
+    assert nth("x^4 + sin(x)", 2i64)? == "12 * x^2 + -sin(x)"
+    assert nth("x^3 - 3*x", 2i64)? == "6 * x"
+}
+
+test "orders 4 and 5 of x^5 are 120 * x and 120" {
+    assert nth("x^5", 4i64)? == "120 * x"
+    assert nth("x^5", 5i64)? == "120"
+    assert nth("x^5", 6i64)? == "0"
+}
+
+test "higher derivatives of exp, ln, and cos follow their cycles" {
+    assert nth("exp(x)", 4i64)? == "exp(x)"
+    assert nth("exp(2*x)", 3i64)? == "8 * exp(2 * x)"
+    assert nth("ln(x)", 1i64)? == "1 / x"
+    assert nth("ln(x)", 2i64)? == "-1 / x^2"
+    assert nth("ln(x)", 3i64)? == "2 / x^3"
+    assert nth("cos(x)", 1i64)? == "-sin(x)"
+    assert nth("cos(x)", 2i64)? == "-cos(x)"
+    assert nth("cos(x)", 3i64)? == "sin(x)"
+    assert nth("cos(x)", 4i64)? == "cos(x)"
+    assert nth("cos(x)", 5i64)? == "-sin(x)"
+}
+
+test "higher derivatives work with respect to another variable" {
+    let r = quotient_engine.api.differentiate_nth_source("t^3 + x", "t", 2i64)?
+    assert r.text == "6 * t"
+    assert r.steps[2u64].contains("d^2/dt^2")
+}
+
+test "negative and excessive orders are refused" {
+    assert order_error("x^2", -1i64) == "negative"
+    assert order_error("x^2", -20i64) == "negative"
+    assert order_error("x^2", 21i64) == "too_large"
+    assert nth("x^2", 20i64)? == "0"
+    assert quotient_engine.diff_higher.MAX_ORDER == 20i64
+}
+
+test "bad variables, statements, and syntax are refused for higher derivatives" {
+    assert order_error("x +", 1i64) == "parse"
+    assert order_error("x = 2", 1i64) == "statement"
+    let bad = try {
+        let _ = quotient_engine.api.differentiate_nth_source("x^2", "2x", 1i64)?
+        false
+    } catch { quotient_engine.diff_higher.HigherError.InvalidVariable => true, _ => false }
+    assert bad
+}
+
+test "x^3 - 3*x has a local max at -1, a local min at 1, and an inflection at 0" {
+    let a = analyze("x^3 - 3*x")?
+    assert a.first_derivative_text == "3 * x^2 + -3"
+    assert a.second_derivative_text == "6 * x"
+    assert a.critical_points.len() == 2u64
+    assert a.critical_points[0u64].x_text == "-1"
+    assert a.critical_points[0u64].kind is .LocalMax
+    assert a.critical_points[0u64].y_text == "2"
+    assert a.critical_points[0u64].test_name == "second derivative"
+    assert a.critical_points[1u64].x_text == "1"
+    assert a.critical_points[1u64].kind is .LocalMin
+    assert a.critical_points[1u64].y_text == "-2"
+    assert a.inflection_points.len() == 1u64
+    assert a.inflection_points[0u64].x_text == "0"
+    assert near(a.inflection_points[0u64].y_value, 0.0)
+}
+
+test "x^4 has a local min at 0 and no inflection point" {
+    let a = analyze("x^4")?
+    assert a.critical_points.len() == 1u64
+    assert a.critical_points[0u64].x_text == "0"
+    assert a.critical_points[0u64].kind is .LocalMin
+    assert a.critical_points[0u64].test_name == "first derivative sign change"
+    assert a.inflection_points.is_empty()
+    assert has_step(a.steps, "so x = 0 is not an inflection point")
+}
+
+test "x^3 has a stationary inflection point at 0" {
+    let a = analyze("x^3")?
+    assert a.critical_points.len() == 1u64
+    assert a.critical_points[0u64].x_text == "0"
+    assert a.critical_points[0u64].kind is .StationaryInflection
+    assert a.inflection_points.len() == 1u64
+    assert a.inflection_points[0u64].x_text == "0"
+    assert quotient_engine.diff_higher.kind_key(.StationaryInflection) == "stationary_inflection"
+}
+
+test "x^5 has a stationary inflection point at 0" {
+    let a = analyze("x^5")?
+    assert a.critical_points.len() == 1u64
+    assert a.critical_points[0u64].kind is .StationaryInflection
+    assert a.inflection_points.len() == 1u64
+}
+
+test "a quadratic parabola has one local minimum and no inflection point" {
+    let a = analyze("x^2 - 4*x + 1")?
+    assert a.critical_points.len() == 1u64
+    assert a.critical_points[0u64].x_text == "2"
+    assert a.critical_points[0u64].kind is .LocalMin
+    assert a.critical_points[0u64].y_text == "-3"
+    assert a.inflection_points.is_empty()
+    let down = analyze("1 - x^2")?
+    assert down.critical_points.len() == 1u64
+    assert down.critical_points[0u64].x_text == "0"
+    assert down.critical_points[0u64].kind is .LocalMax
+    assert down.critical_points[0u64].y_text == "1"
+}
+
+test "a downward cubic uses the polynomial solver for its second derivative roots" {
+    let a = analyze("x^4 - 4*x^2")?
+    assert a.critical_points.len() == 3u64
+    assert a.critical_points[0u64].kind is .LocalMin
+    assert near(a.critical_points[0u64].x_value, -1.4142135623730951)
+    assert a.critical_points[1u64].x_text == "0"
+    assert a.critical_points[1u64].kind is .LocalMax
+    assert a.critical_points[2u64].kind is .LocalMin
+    assert near(a.critical_points[2u64].x_value, 1.4142135623730951)
+    assert a.inflection_points.len() == 2u64
+    assert near(a.inflection_points[0u64].x_value, -0.816496580927726)
+    assert near(a.inflection_points[1u64].x_value, 0.816496580927726)
+}
+
+test "a factored cubic and a cubic with irrational critical points are classified" {
+    let a = analyze("(x-1)^2*(x+2)")?
+    assert a.critical_points.len() == 2u64
+    assert a.critical_points[0u64].x_text == "-1" && a.critical_points[0u64].kind is .LocalMax
+    assert a.critical_points[0u64].y_text == "4"
+    assert a.critical_points[1u64].x_text == "1" && a.critical_points[1u64].kind is .LocalMin
+    assert a.inflection_points.len() == 1u64 && a.inflection_points[0u64].y_text == "2"
+    let b = analyze("x^3 - 6x^2 + 11x - 6")?
+    assert b.critical_points.len() == 2u64
+    assert near(b.critical_points[0u64].x_value, 1.4226497308103743) && b.critical_points[0u64].kind is .LocalMax
+    assert near(b.critical_points[1u64].x_value, 2.5773502691896257) && b.critical_points[1u64].kind is .LocalMin
+    assert b.inflection_points.len() == 1u64 && b.inflection_points[0u64].x_text == "2"
+}
+
+test "lines and constants have no isolated critical points" {
+    let line = analyze("2*x + 1")?
+    assert line.critical_points.is_empty()
+    assert !line.every_point_critical
+    assert line.inflection_points.is_empty()
+    let constant = analyze("5")?
+    assert constant.every_point_critical
+    assert constant.critical_points.is_empty()
+    assert has_step(constant.steps, "every point is stationary")
+}
+
+test "analysis of another variable uses that variable" {
+    let a = quotient_engine.api.analyze_critical_points_source("t^3 - 3*t", "t")?
+    assert a.variable == "t"
+    assert a.critical_points.len() == 2u64
+    assert a.critical_points[0u64].kind is .LocalMax
+    assert has_step(a.steps, "t = -1")
+}
+
+test "analysis steps are plain English and name the solvers used" {
+    let a = analyze("x^3 - 3*x")?
+    assert plain(a.steps)
+    assert has_step(a.steps, "with the quadratic solver")
+    assert has_step(a.steps, "with the linear solver")
+    assert has_step(a.steps, "second derivative test gives a local maximum")
+    assert has_step(a.steps, "second derivative test gives a local minimum")
+    assert has_step(a.steps, "is an inflection point")
+    let logged = a.log.finish() ?? []
+    assert logged.len() == a.steps.len()
+    let b = analyze("x^4")?
+    assert plain(b.steps)
+    assert has_step(b.steps, "with the polynomial solver")
+    assert has_step(b.steps, "second derivative test is inconclusive")
+    let r = quotient_engine.api.differentiate_nth_source("x^4 + sin(x)", "x", 3i64)?
+    assert plain(r.steps)
+}
+
+test "analysis refuses non-polynomials, equations, bad syntax, and bad variables" {
+    assert analysis_error("sin(x)", "x") == "not_polynomial"
+    assert analysis_error("1/x", "x") == "not_polynomial"
+    assert analysis_error("x^2 = 1", "x") == "statement"
+    assert analysis_error("x^", "x") == "parse"
+    assert analysis_error("x^2", "9x") == "variable"
+}
+
+test "typed API calls agree with the source calls" {
+    let parsed = quotient_engine.api.parse("x^4 + sin(x)")?
+    assert parsed.statements.len() == 1u64
+    let typed = quotient_engine.api.differentiate_nth(parsed.statements[0u64].expression.clone(), "x", 3i64)?
+    let source = quotient_engine.api.differentiate_nth_source("x^4 + sin(x)", "x", 3i64)?
+    assert typed.text == source.text
+    assert typed.latex == source.latex
+    assert typed.steps.len() == source.steps.len()
+    let curve = quotient_engine.api.parse("x^3 - 3*x")?
+    let a = quotient_engine.api.analyze_critical_points(curve.statements[0u64].expression.clone(), "x")?
+    let b = quotient_engine.api.analyze_critical_points_source("x^3 - 3*x", "x")?
+    assert a.critical_points.len() == b.critical_points.len()
+    assert a.inflection_points.len() == b.inflection_points.len()
+    assert a.critical_points[0u64].x_text == b.critical_points[0u64].x_text
+    assert a.steps.len() == b.steps.len()
+}
+
+test "the latex of a higher derivative is filled in" {
+    let r = quotient_engine.api.differentiate_nth_source("x^4 + sin(x)", "x", 3i64)?
+    assert r.latex.contains("24")
+    assert r.latex.contains("cos")
+}
