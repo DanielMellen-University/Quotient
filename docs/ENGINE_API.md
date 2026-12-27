@@ -610,3 +610,36 @@ tree, `result.steps` lists one entry per rewrite with a rule name, a title, a
 plain-English explanation, and the text and LaTeX before and after, and
 `result.log` is the same sequence as a `StepLog`. `original_restrictions`
 holds the domain restrictions written on the input statement.
+
+### Trigonometric equations (typed engine)
+
+`quotient_engine.api.solve_trig(source)` and
+`quotient_engine.api.solve_trig_source(source)` solve one equation that is a
+linear rearrangement of `sin(ax + b) = c`, `cos(ax + b) = c`, or
+`tan(ax + b) = c`. Examples include `2*sin(x) - 1 = 0` and
+`sqrt(2)*cos(x) = 1`. The unknown is `x` when it appears, otherwise the one
+free name in the equation.
+
+The result is a `TrigSolution`:
+
+- `outcome` is `Solutions`, `NoRealSolution`, or `AllReal`.
+- `principal` lists the solutions in `[0, 2*pi)` in increasing order, and
+  `families` lists the general periodic solutions. Each angle has `text`,
+  `latex`, and a `numeric` value.
+- `principal_text` and `general_text` join those lists for display. Both read
+  `No real solution` when sine or cosine would need a value outside
+  `[-1, 1]`, as in `sin(x) = 2`.
+- When `c` is a special value (`0`, `+-1/2`, `+-sqrt(2)/2`, `+-sqrt(3)/2`,
+  `+-1` for sine and cosine, and `0`, `+-sqrt(3)/3`, `+-1`, `+-sqrt(3)` for
+  tangent), angles are exact fractions of `pi`. For example, `sin(x) = 1/2`
+  gives principal solutions `x = pi/6, x = 5*pi/6` and general families
+  `x = pi/6 + 2*pi*k, k in Z; x = 5*pi/6 + 2*pi*k, k in Z`.
+- For other values of `c`, angles use `asin`, `acos`, or `atan`, and the
+  numeric value is still filled in. For example, `sin(x) = 1/3` gives
+  `x = asin(1/3), x = pi - asin(1/3)`.
+- `steps` records each stage with a title, a plain-English explanation, and
+  the text before and after, and `log` holds the same stages as a `StepLog`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, and equations outside this form, such as
+`sin(x)^2 = 1` or `sin(x) + cos(x) = 1`, fail with `Unsupported`.
