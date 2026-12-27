@@ -137,3 +137,106 @@ test "parametric evaluation reports unknown variables" {
     } catch { error => failed = error is .Evaluation(.UnknownVariable) }
     assert failed
 }
+
+priv struct Work {
+    variables: Map<str, f64>,
+    active: Vec<Sample>,
+    segments: Vec<Vec<Sample>>,
+    point_count: u64,
+    evaluation_count: u64,
+    point_limit_reached: bool,
+    evaluation_limit_reached: bool,
+    depth_limit_reached: bool,
+}
+
+priv fn close_segment(mut work: Work) {
+    if !work.active.is_empty() { work.segments.push(std.mem.take(mut work.active)) }
+}
+
+priv fn record(point: Sample, options: Options, mut work: Work) {
+    if !finite(point) {
+        close_segment(mut work)
+    } else if work.point_count == options.max_points {
+        work.point_limit_reached = true
+    } else {
+        work.active.push(point)
+        work.point_count += 1u64
+    }
+}
+
+/// Sample (x(t), y(t)) on a uniform parameter grid, splitting the curve
+/// wherever a coordinate is NaN or infinite.
+pub fn sample_uniform(x_expr: quotient_engine.ast.Expr, y_expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: Options) -> Curve fails { SampleError } {
+    if !valid_range(options.t_min, options.t_max) { fail .InvalidRange }
+    if options.base_intervals == 0u64 || options.base_intervals > MAX_BASE_INTERVALS ||
+        options.max_points == 0u64 || options.max_points > MAX_POINTS {
+        fail .InvalidOptions
+    }
+    if bindings.len() > MAX_BINDINGS { fail .InvalidBinding }
+    for (name, value) in bindings.entries() {
+        if !valid_binding(name, value) { fail .InvalidBinding }
+    }
+    let work = Work {
+        variables: bindings.clone(), active: [], segments: [],
+        point_count: 0u64, evaluation_count: 0u64,
+        point_limit_reached: false, evaluation_limit_reached: false, depth_limit_reached: false,
+    }
+    let span = options.t_max - options.t_min
+    let at = 0u64
+    while at <= options.base_intervals && !work.point_limit_reached {
+        let t = if at == 0u64 { options.t_min }
+            else if at == options.base_intervals { options.t_max }
+            else { options.t_min + span * (at.to_f64() / options.base_intervals.to_f64()) }
+        let point = point_at(x_expr, y_expr, t, mut work.variables, options.mode)?
+        work.evaluation_count += 1u64
+        record(point, options, mut work)
+        at += 1u64
+    }
+    close_segment(mut work)
+    Curve {
+        segments: move work.segments, point_count: work.point_count,
+        point_limit_reached: work.point_limit_reached, evaluation_count: work.evaluation_count,
+        evaluation_limit_reached: work.evaluation_limit_reached, depth_limit_reached: work.depth_limit_reached,
+    }
+}
+
+test "uniform parametric sampling traces the unit circle and closes it" {
+    let c = pair("(cos(t), sin(t))")
+    try {
+        let curve = sample_uniform(c.first, c.second, Map.new<str, f64>(), Options.default())?
+        assert curve.segments.len() == 1u64 && curve.point_count == 65u64
+        let line = curve.segments[0u64]
+        for p in line { assert ((p.x * p.x + p.y * p.y).sqrt() - 1.0).abs() < 1e-6 }
+        let first = line[0u64]
+        let last = line[line.len() - 1u64]
+        assert ((first.x - last.x) * (first.x - last.x) + (first.y - last.y) * (first.y - last.y)).sqrt() < 1e-6
+    } catch { _ => assert false }
+}
+
+test "uniform parametric sampling splits at undefined parameter values" {
+    let c = pair("(tan(t), t)")
+    try {
+        let curve = sample_uniform(c.first, c.second, Map.new<str, f64>(), Options.new(0.0, std.f64.PI))?
+        assert curve.segments.len() >= 1u64
+        for line in curve.segments {
+            for p in line { assert p.x.is_finite() && p.y.is_finite() }
+        }
+    } catch { _ => assert false }
+}
+
+test "uniform parametric sampling rejects bad ranges, options and bindings" {
+    let c = pair("(t, t)")
+    let bad_range = false
+    try { let _ = sample_uniform(c.first, c.second, Map.new<str, f64>(), Options.new(1.0, 1.0))? } catch { e => bad_range = e is .InvalidRange }
+    assert bad_range
+    let options = Options.default()
+    options.base_intervals = 0u64
+    let bad_options = false
+    try { let _ = sample_uniform(c.first, c.second, Map.new<str, f64>(), options)? } catch { e => bad_options = e is .InvalidOptions }
+    assert bad_options
+    let bindings = Map.new<str, f64>()
+    bindings.insert("t", 1.0)
+    let bad_binding = false
+    try { let _ = sample_uniform(c.first, c.second, bindings, Options.default())? } catch { e => bad_binding = e is .InvalidBinding }
+    assert bad_binding
+}
