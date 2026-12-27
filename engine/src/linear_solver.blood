@@ -117,7 +117,7 @@ pub fn solve_for(source: str, requested: str) -> LinearSolution fails { LinearEr
     let left = child(left_box)?
     let right = child(right_box)?
     LinearSolution {
-        variable: "x",
+        variable: choose_variable(left, right, requested)?,
         outcome: .Unique,
         solution: .None,
         solution_text: text(equation(clone(left)?, clone(right)?))?,
@@ -127,3 +127,101 @@ pub fn solve_for(source: str, requested: str) -> LinearSolution fails { LinearEr
     }
 }
 
+
+priv fn is_letter(byte: u8) -> bool {
+    (byte >= 65u8 && byte <= 90u8) || (byte >= 97u8 && byte <= 122u8)
+}
+
+/// School notation writes a product of single-letter names as one word,
+/// so "ax" means a times x when the unknown is x.
+priv fn split_product(name: str, variable: str) -> Option<Vec<str>> {
+    if variable.len() != 1u64 || name.len() < 2u64 { return .None }
+    let last = name.len() - 1u64
+    if name[last..name.len()] != variable { return .None }
+    let parts: Vec<str> = []
+    for i in 0u64..name.len() {
+        if !is_letter(name.byte(i)) { return .None }
+        parts.push(name[i..i + 1u64].clone())
+    }
+    .Some(move parts)
+}
+
+priv fn rewrite(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { LinearError } {
+    match value {
+        .Var(name) => {
+            match split_product(name, variable) {
+                .Some(parts) => {
+                    let factors: Vec<quotient_engine.ast.Expr> = []
+                    for part in parts { factors.push(.Var(part.clone())) }
+                    .Mul(move factors)
+                },
+                .None => .Var(name.clone()),
+            }
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(rewrite(term, variable)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(rewrite(factor, variable)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(rewrite(child(a)?, variable)?), boxed(rewrite(child(b)?, variable)?)),
+        .Pow(a, b) => .Pow(boxed(rewrite(child(a)?, variable)?), boxed(rewrite(child(b)?, variable)?)),
+        .Neg(a) => .Neg(boxed(rewrite(child(a)?, variable)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(rewrite(arg, variable)?) }
+            .Call(name.clone(), move out)
+        },
+        other => clone(other)?,
+    }
+}
+
+priv fn names(value: quotient_engine.ast.Expr, mut out: Vec<str>) fails { LinearError } {
+    match value {
+        .Var(name) => {
+            if !out.contains(name) { out.push(name.clone()) }
+        },
+        .Add(terms) => {
+            for term in terms { names(term, mut out)? }
+        },
+        .Mul(factors) => {
+            for factor in factors { names(factor, mut out)? }
+        },
+        .Div(a, b) => {
+            names(child(a)?, mut out)?
+            names(child(b)?, mut out)?
+        },
+        .Pow(a, b) => {
+            names(child(a)?, mut out)?
+            names(child(b)?, mut out)?
+        },
+        .Neg(a) => names(child(a)?, mut out)?,
+        .Call(_, args) => {
+            for arg in args { names(arg, mut out)? }
+        },
+        _ => {},
+    }
+}
+
+priv fn choose_variable(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, requested: str) -> str fails { LinearError } {
+    if requested.len() > 0u64 {
+        for i in 0u64..requested.len() {
+            if !is_letter(requested.byte(i)) { fail .InvalidVariable }
+        }
+        return requested.clone()
+    }
+    let found: Vec<str> = []
+    names(left, mut found)?
+    names(right, mut found)?
+    if found.contains("x") { return "x" }
+    for name in found {
+        if split_product(name, "x").is_some() { return "x" }
+    }
+    if found.is_empty() { return "x" }
+    if found.len() == 1u64 { return found[0u64].clone() }
+    fail .AmbiguousVariable
+}
