@@ -1,0 +1,975 @@
+/// Interactive tangent-line and secant-line explorer on the Graph canvas (QT-083).
+/// A curve's action menu toggles a live tangent line at a draggable point of
+/// tangency (x0, f(x0)). The compact badge shows f'(x0) and the tangent
+/// equation, computed in-process from the symbolic derivative in
+/// quotient_engine. An optional secant toggle adds a second draggable handle
+/// x1 and shows the average rate of change (f(x1) - f(x0)) / (x1 - x0),
+/// which approaches f'(x0) as x1 moves toward x0.
+namespace quotient_ui.tangent_explorer
+
+/// Pointer distance in px within which a handle can be grabbed.
+pub const HANDLE_HIT_PX: f32 = 12.0
+
+/// Handle dot radius and its outer ring radius in px.
+pub const HANDLE_R: f32 = 5.5
+pub const HANDLE_RING_R: f32 = 8.0
+
+/// Tangent and secant line stroke widths in px.
+pub const TANGENT_W: f32 = 2.0
+pub const SECANT_W: f32 = 1.75
+
+/// Compact badge geometry in px.
+pub const BADGE_H_1: f32 = 26.0
+pub const BADGE_H_2: f32 = 44.0
+pub const BADGE_RADIUS: f32 = 7.0
+pub const BADGE_PAD_X: f32 = 10.0
+pub const BADGE_MARGIN: f32 = 12.0
+pub const BADGE_LINE_H: f32 = 18.0
+
+/// Two handle x values closer than this (in world units) count as coincident.
+pub const COINCIDENT_EPS: f64 = 1.0e-12
+
+@derive(Copy, Eq)
+pub enum DragHandle { None, Point, Secant }
+
+@derive(Copy, Eq)
+pub enum EvalKind { Idle, Ok, Undefined, Error }
+
+@derive(Copy, Eq)
+pub enum CurveAction { TangentLine, SecantLine }
+
+/// Theme colors for tangent line, secant line, handles, and badge.
+pub struct TangentPalette {
+    pub tangent: ui.Color
+    pub secant: ui.Color
+    pub handle_ring: ui.Color
+    pub badge_bg: ui.Color
+    pub badge_border: ui.Color
+    pub badge_ink: ui.Color
+    pub badge_muted: ui.Color
+}
+
+/// Returns the light or dark tangent explorer palette from Quotient design tokens.
+pub fn palette(dark: bool) -> TangentPalette {
+    let t = quotient_ui.design.tokens(dark)
+    let secant = if dark {
+        ui.Color.from_rgb(0xf0c36du32, 1.0)
+    } else {
+        ui.Color.from_rgb(0xd55e00u32, 1.0)
+    }
+    TangentPalette {
+        tangent: t.accent
+        secant: secant
+        handle_ring: t.surface
+        badge_bg: t.raised
+        badge_border: t.hairline
+        badge_ink: t.ink
+        badge_muted: t.muted
+    }
+}
+
+/// Formats a finite number with up to 4 decimals, trimming trailing zeros.
+pub fn format_number(v: f64) -> str {
+    if !v.is_finite() { return "undefined" }
+    let clean = if v.abs() < 1.0e-9 { 0.0 } else { v }
+    let rounded = (clean * 10000.0).round() / 10000.0
+    if rounded.abs() < 1.0e-9 { return "0" }
+    let s = ""
+    s.push_f64(rounded, 4u8)
+    let end = s.len()
+    let has_dot = false
+    for i in 0u64..s.len() {
+        if s.byte(i) == 46u8 { has_dot = true }
+    }
+    if has_dot {
+        while end > 1u64 && s.byte(end - 1u64) == 48u8 {
+            end -= 1u64
+        }
+        if end > 1u64 && s.byte(end - 1u64) == 46u8 {
+            end -= 1u64
+        }
+    }
+    let out = ""
+    for i in 0u64..end {
+        out.push_byte(s.byte(i))
+    }
+    if out == "-0" { return "0" }
+    move out
+}
+
+priv fn replace_all(text: str, from: str, to: str) -> str {
+    if from.is_empty() { return text.clone() }
+    let out = ""
+    let i = 0u64
+    while i < text.len() {
+        let hit = i + from.len() <= text.len()
+        if hit {
+            let j = 0u64
+            while j < from.len() {
+                if text.byte(i + j) != from.byte(j) {
+                    hit = false
+                    break
+                }
+                j += 1u64
+            }
+        }
+        if hit {
+            out.push(to)
+            i += from.len()
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1u64
+        }
+    }
+    move out
+}
+
+/// Rewrites engine line text such as "y = 6 * x + -9" into "y = 6x - 9".
+pub fn clean_equation(text: str) -> str {
+    let s = replace_all(text, " * x", "x")
+    s = replace_all(s, " + -", " - ")
+    s = replace_all(s, " - -", " + ")
+    if s == "y = 1x" { return "y = x" }
+    if s == "y = -1x" { return "y = -x" }
+    let t = replace_all(s, " = 1x ", " = x ")
+    t = replace_all(t, " = -1x ", " = -x ")
+    move t
+}
+
+priv fn has_long_number(text: str) -> bool {
+    let run = 0u64
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            run += 1u64
+            if run > 6u64 { return true }
+        } else {
+            run = 0u64
+        }
+    }
+    false
+}
+
+priv fn signed_offset(v: f64) -> str {
+    let t = format_number(v.abs())
+    let out = if v < 0.0 && t != "0" { " + " } else { " - " }
+    if t == "0" { return "" }
+    out.push(t)
+    move out
+}
+
+/// Point-slope form of the line through (xa, ya) with slope m, e.g. "y - 1 = 2(x - 1)".
+pub fn point_slope_equation(xa: f64, ya: f64, m: f64) -> str {
+    if !xa.is_finite() || !ya.is_finite() || !m.is_finite() { return "undefined" }
+    if m.abs() < 1.0e-12 {
+        let h = "y = "
+        h.push(format_number(ya))
+        return move h
+    }
+    let out = "y"
+    out.push(signed_offset(ya))
+    out.push(" = ")
+    let ms = format_number(m)
+    if ms == "1" {
+    } else if ms == "-1" {
+        out.push("-")
+    } else {
+        out.push(ms)
+    }
+    let xs = format_number(xa)
+    if xs == "0" {
+        out.push("x")
+    } else {
+        out.push("(x")
+        out.push(signed_offset(xa))
+        out.push(")")
+    }
+    move out
+}
+
+/// Picks the cleaned slope-intercept equation when it reads cleanly, and the
+/// point-slope form when the engine intercept is an unwieldy numeric fraction.
+pub fn display_equation(cleaned: str, xa: f64, ya: f64, m: f64) -> str {
+    if cleaned.is_empty() || cleaned.len() > 28u64 || has_long_number(cleaned) {
+        return point_slope_equation(xa, ya, m)
+    }
+    cleaned.clone()
+}
+
+/// Evaluates the explicit curve f at x in-process. Returns NaN when undefined.
+pub fn curve_value(source: str, x: f64, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 {
+    if !x.is_finite() || source.is_empty() { return std.f64.NAN }
+    try {
+        let expr = quotient_engine.api.parse_explicit_curve(source)?
+        let vars = bindings.clone()
+        vars.insert("x", x)
+        quotient_engine.numeric.evaluate(expr, vars, mode)?
+    } catch {
+        _ => std.f64.NAN
+    }
+}
+
+/// Tangent readout at the point of tangency, from the engine's symbolic derivative.
+pub struct TangentReadout {
+    pub kind: EvalKind = EvalKind.Idle
+    pub x0: f64 = 0.0
+    pub y0: f64 = 0.0
+    pub slope: f64 = 0.0
+    pub slope_text: str = ""
+    pub equation: str = ""
+    pub engine_text: str = ""
+    pub derivative_text: str = ""
+    pub error_text: str = ""
+}
+
+priv fn slope_number(line: quotient_engine.implicit_diff.TangentLine, mode: quotient_engine.numeric.AngleMode) -> f64 {
+    match line.slope {
+        .Some(expr) => {
+            try {
+                let vars: Map<str, f64> = Map.new()
+                quotient_engine.numeric.evaluate(expr, vars, mode)?
+            } catch {
+                _ => std.f64.NAN
+            }
+        }
+        .None => std.f64.NAN
+    }
+}
+
+/// Computes the tangent line at x0 via quotient_engine.api.tangent_line_explicit_source,
+/// which differentiates the curve symbolically and evaluates the slope at x0.
+pub fn evaluate_tangent(source: str, x0: f64, mode: quotient_engine.numeric.AngleMode) -> TangentReadout {
+    if source.is_empty() {
+        return TangentReadout { kind: EvalKind.Error, x0: x0, error_text: "empty expression" }
+    }
+    if !x0.is_finite() {
+        return TangentReadout { kind: EvalKind.Error, x0: x0, error_text: "invalid point" }
+    }
+    try {
+        let line = quotient_engine.api.tangent_line_explicit_source(source, x0)?
+        let m = slope_number(line, mode)
+        if !line.y0.is_finite() || !m.is_finite() {
+            return TangentReadout {
+                kind: EvalKind.Undefined
+                x0: x0
+                y0: line.y0
+                slope_text: line.slope_text.clone()
+                engine_text: line.text.clone()
+                error_text: "undefined"
+            }
+        }
+        TangentReadout {
+            kind: EvalKind.Ok
+            x0: x0
+            y0: line.y0
+            slope: m
+            slope_text: format_number(m)
+            equation: display_equation(clean_equation(line.text), x0, line.y0, m)
+            engine_text: line.text.clone()
+        }
+    } catch {
+        _ => TangentReadout { kind: EvalKind.Error, x0: x0, error_text: "undefined" }
+    }
+}
+
+/// Secant readout between (x0, f(x0)) and the draggable handle (x1, f(x1)).
+pub struct SecantReadout {
+    pub kind: EvalKind = EvalKind.Idle
+    pub x1: f64 = 0.0
+    pub y1: f64 = 0.0
+    /// Average rate of change. When x1 == x0 this holds the limit f'(x0).
+    pub slope: f64 = 0.0
+    pub slope_text: str = ""
+    pub equation: str = ""
+    /// True when x1 coincides with x0, so the secant equals the tangent.
+    pub coincident: bool = false
+}
+
+/// Average rate of change (f(x1) - f(x0)) / (x1 - x0). When x1 == x0 the
+/// quotient is the limit f'(x0), passed in as tangent_slope, so no division
+/// by zero or NaN is produced.
+pub fn secant_slope(y0: f64, y1: f64, x0: f64, x1: f64, tangent_slope: f64) -> f64 {
+    let dx = x1 - x0
+    if !dx.is_finite() || dx.abs() <= COINCIDENT_EPS { return tangent_slope }
+    let m = (y1 - y0) / dx
+    if m.is_finite() { m } else { std.f64.NAN }
+}
+
+/// Computes the secant readout for handles x0 and x1 on the explicit curve.
+pub fn evaluate_secant(
+    source: str,
+    tangent: TangentReadout,
+    x1: f64,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> SecantReadout {
+    if tangent.kind is EvalKind.Idle { return SecantReadout { x1: x1 } }
+    if !(tangent.kind is EvalKind.Ok) {
+        return SecantReadout { kind: tangent.kind, x1: x1 }
+    }
+    let y1 = curve_value(source, x1, bindings, mode)
+    if !x1.is_finite() || !y1.is_finite() {
+        return SecantReadout { kind: EvalKind.Undefined, x1: x1, y1: y1 }
+    }
+    let coincident = (x1 - tangent.x0).abs() <= COINCIDENT_EPS
+    let m = secant_slope(tangent.y0, y1, tangent.x0, x1, tangent.slope)
+    if !m.is_finite() {
+        return SecantReadout { kind: EvalKind.Undefined, x1: x1, y1: y1 }
+    }
+    let equation = if coincident {
+        tangent.equation.clone()
+    } else {
+        point_slope_equation(tangent.x0, tangent.y0, m)
+    }
+    SecantReadout {
+        kind: EvalKind.Ok
+        x1: x1
+        y1: y1
+        slope: m
+        slope_text: format_number(m)
+        equation: move equation
+        coincident: coincident
+    }
+}
+
+/// Interactive state of the tangent and secant explorer on one explicit curve.
+pub struct TangentExplorerState {
+    pub enabled: bool = false
+    pub secant_enabled: bool = false
+    pub curve_id: u64 = 1u64
+    pub source: str = "y = x^2"
+    pub color_index: u64 = 0u64
+    pub x0: f64 = 1.0
+    pub x1: f64 = 3.0
+    pub dragging: DragHandle = DragHandle.None
+    pub hovered: DragHandle = DragHandle.None
+    pub tangent: TangentReadout = TangentReadout {}
+    pub secant: SecantReadout = SecantReadout {}
+    pub eval_count: u64 = 0u64
+}
+
+/// Creates an explorer bound to an explicit curve, disabled until toggled on.
+/// The point of tangency starts at x0 = 1 and the secant handle at x1 = 3.
+pub fn new_state(curve_id: u64, source: str, color_index: u64) -> TangentExplorerState {
+    TangentExplorerState {
+        curve_id: curve_id
+        source: source.clone()
+        color_index: color_index
+    }
+}
+
+/// Recomputes the tangent readout, and the secant readout when enabled.
+pub fn refresh(mut s: TangentExplorerState, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) {
+    if !s.enabled {
+        s.tangent = TangentReadout {}
+        s.secant = SecantReadout {}
+        return
+    }
+    s.tangent = evaluate_tangent(s.source, s.x0, mode)
+    s.eval_count += 1u64
+    if s.secant_enabled {
+        s.secant = evaluate_secant(s.source, s.tangent, s.x1, bindings, mode)
+    } else {
+        s.secant = SecantReadout { x1: s.x1 }
+    }
+}
+
+priv fn refresh_default(mut s: TangentExplorerState) {
+    let bindings: Map<str, f64> = Map.new()
+    refresh(mut s, bindings, .Rad)
+}
+
+/// Enables or disables the tangent line on the bound curve.
+pub fn set_enabled(mut s: TangentExplorerState, enabled: bool) {
+    s.enabled = enabled
+    if !enabled {
+        s.dragging = DragHandle.None
+        s.hovered = DragHandle.None
+    }
+    refresh_default(mut s)
+}
+
+/// Toggles the tangent line and returns the new enabled state.
+pub fn toggle_tangent(mut s: TangentExplorerState) -> bool {
+    set_enabled(mut s, !s.enabled)
+    s.enabled
+}
+
+/// Shows or hides the secant line. Turning the secant on also turns the tangent on.
+pub fn set_secant_enabled(mut s: TangentExplorerState, enabled: bool) {
+    s.secant_enabled = enabled
+    if enabled && !s.enabled { s.enabled = true }
+    if !enabled && s.dragging is DragHandle.Secant { s.dragging = DragHandle.None }
+    refresh_default(mut s)
+}
+
+/// Toggles the secant line and returns the new secant state.
+pub fn toggle_secant(mut s: TangentExplorerState) -> bool {
+    set_secant_enabled(mut s, !s.secant_enabled)
+    s.secant_enabled
+}
+
+/// Binds the explorer to another explicit curve and refreshes readouts.
+pub fn set_curve(mut s: TangentExplorerState, curve_id: u64, source: str, color_index: u64) {
+    s.curve_id = curve_id
+    s.source = source.clone()
+    s.color_index = color_index
+    refresh_default(mut s)
+}
+
+/// Moves the point of tangency to x0 and updates slope and equation live.
+pub fn set_x0(mut s: TangentExplorerState, x0: f64) {
+    if !x0.is_finite() { return }
+    s.x0 = x0
+    refresh_default(mut s)
+}
+
+/// Moves the secant handle to x1 and updates the average rate of change live.
+pub fn set_x1(mut s: TangentExplorerState, x1: f64) {
+    if !x1.is_finite() { return }
+    s.x1 = x1
+    refresh_default(mut s)
+}
+
+/// One entry of a curve's action menu.
+pub struct CurveMenuItem {
+    pub action: CurveAction
+    pub label: str
+    pub checked: bool
+}
+
+/// Action menu entries for an explicit curve: "Tangent line" and "Secant line".
+pub fn curve_action_menu(s: TangentExplorerState) -> Vec<CurveMenuItem> {
+    [
+        CurveMenuItem { action: CurveAction.TangentLine, label: "Tangent line", checked: s.enabled }
+        CurveMenuItem { action: CurveAction.SecantLine, label: "Secant line", checked: s.secant_enabled && s.enabled }
+    ]
+}
+
+/// Applies a click on a curve action menu entry by its label.
+/// Returns true when the label names a known action.
+pub fn click_menu_item(mut s: TangentExplorerState, label: str) -> bool {
+    if label == "Tangent line" {
+        let _ = toggle_tangent(mut s)
+        return true
+    }
+    if label == "Secant line" {
+        let _ = toggle_secant(mut s)
+        return true
+    }
+    false
+}
+
+/// Screen position of the curve point at world x, or none when f(x) is undefined.
+pub fn handle_screen(
+    s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    x: f64,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Option<(f64, f64)> {
+    let y = curve_value(s.source, x, bindings, mode)
+    if !y.is_finite() { return .None }
+    .Some(quotient_ui.viewport_state.world_to_screen(view, x, y))
+}
+
+priv fn near_point(px: f64, py: f64, p: Option<(f64, f64)>) -> f64 {
+    match p {
+        .Some(q) => {
+            let (hx, hy) = q
+            let dx = px - hx
+            let dy = py - hy
+            std.f64.sqrt(dx * dx + dy * dy)
+        }
+        .None => std.f64.INFINITY
+    }
+}
+
+/// Hit-tests the draggable point of tangency x0 and the secant handle x1.
+/// When both handles overlap, the secant handle wins so it can be pulled away.
+pub fn hit_test_handle(
+    s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> DragHandle {
+    if !s.enabled || !px.is_finite() || !py.is_finite() { return DragHandle.None }
+    let bindings: Map<str, f64> = Map.new()
+    let hit = HANDLE_HIT_PX.to_f64()
+    let d0 = near_point(px, py, handle_screen(s, view, s.x0, bindings, .Rad))
+    let d1 = if s.secant_enabled {
+        near_point(px, py, handle_screen(s, view, s.x1, bindings, .Rad))
+    } else {
+        std.f64.INFINITY
+    }
+    if d1 <= hit && d1 <= d0 { return DragHandle.Secant }
+    if d0 <= hit { return DragHandle.Point }
+    DragHandle.None
+}
+
+/// Starts dragging a handle if the pointer hits x0 or x1.
+/// Returns true when the explorer consumed the pointer-down event.
+pub fn pointer_down(
+    mut s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> bool {
+    let target = hit_test_handle(s, view, px, py)
+    if target is DragHandle.None { return false }
+    s.dragging = target
+    s.hovered = target
+    true
+}
+
+/// Updates hover state, or drags the active handle along the curve to the
+/// pointer's x coordinate, recomputing slope and equation live.
+pub fn pointer_move(
+    mut s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> bool {
+    if !s.enabled || !px.is_finite() || !py.is_finite() { return false }
+    if s.dragging is DragHandle.None {
+        s.hovered = hit_test_handle(s, view, px, py)
+        return false
+    }
+    let clamped = px.max(0.0).min(view.width)
+    let (wx, _) = quotient_ui.viewport_state.screen_to_world(view, clamped, py)
+    if !wx.is_finite() { return true }
+    match s.dragging {
+        DragHandle.Point => set_x0(mut s, wx)
+        DragHandle.Secant => set_x1(mut s, wx)
+        DragHandle.None => {}
+    }
+    true
+}
+
+/// Releases any active handle drag. Returns true if a drag was active.
+pub fn pointer_up(mut s: TangentExplorerState) -> bool {
+    if s.dragging is DragHandle.None { return false }
+    s.dragging = DragHandle.None
+    true
+}
+
+/// Cancels any active drag and clears hover state.
+pub fn cancel_drag(mut s: TangentExplorerState) {
+    s.dragging = DragHandle.None
+    s.hovered = DragHandle.None
+}
+
+/// A line segment clipped to the canvas, in screen px.
+pub struct ClippedLine {
+    pub visible: bool = false
+    pub x0: f32 = 0.0
+    pub y0: f32 = 0.0
+    pub x1: f32 = 0.0
+    pub y1: f32 = 0.0
+}
+
+priv fn clip_code(x: f64, y: f64, w: f64, h: f64) -> u64 {
+    let c = 0u64
+    if x < 0.0 { c += 1u64 }
+    if x > w { c += 2u64 }
+    if y < 0.0 { c += 4u64 }
+    if y > h { c += 8u64 }
+    c
+}
+
+/// Cohen-Sutherland clip of the segment (ax, ay)-(bx, by) to [0, w] x [0, h].
+pub fn clip_segment(ax: f64, ay: f64, bx: f64, by: f64, w: f64, h: f64) -> ClippedLine {
+    if !ax.is_finite() || !ay.is_finite() || !bx.is_finite() || !by.is_finite() { return ClippedLine {} }
+    if !(w > 0.0) || !(h > 0.0) { return ClippedLine {} }
+    let x0 = ax
+    let y0 = ay
+    let x1 = bx
+    let y1 = by
+    let guard = 0u64
+    while guard < 8u64 {
+        guard += 1u64
+        let c0 = clip_code(x0, y0, w, h)
+        let c1 = clip_code(x1, y1, w, h)
+        if c0 == 0u64 && c1 == 0u64 {
+            return ClippedLine { visible: true, x0: x0.to_f32(), y0: y0.to_f32(), x1: x1.to_f32(), y1: y1.to_f32() }
+        }
+        if (c0 == 1u64 && c1 == 1u64) || (c0 == 2u64 && c1 == 2u64) || (c0 == 4u64 && c1 == 4u64) || (c0 == 8u64 && c1 == 8u64) {
+            return ClippedLine {}
+        }
+        if c0 != 0u64 && c1 != 0u64 {
+            let left_out = x0 < 0.0 && x1 < 0.0
+            let right_out = x0 > w && x1 > w
+            let top_out = y0 < 0.0 && y1 < 0.0
+            let bottom_out = y0 > h && y1 > h
+            if left_out || right_out || top_out || bottom_out { return ClippedLine {} }
+        }
+        let c = if c0 != 0u64 { c0 } else { c1 }
+        let x = 0.0
+        let y = 0.0
+        if c >= 8u64 {
+            x = x0 + (x1 - x0) * (h - y0) / (y1 - y0)
+            y = h
+        } else if c >= 4u64 {
+            x = x0 + (x1 - x0) * (0.0 - y0) / (y1 - y0)
+            y = 0.0
+        } else if c == 2u64 || c == 3u64 || c == 6u64 || c == 7u64 {
+            y = y0 + (y1 - y0) * (w - x0) / (x1 - x0)
+            x = w
+        } else {
+            y = y0 + (y1 - y0) * (0.0 - x0) / (x1 - x0)
+            x = 0.0
+        }
+        if c == c0 {
+            x0 = x
+            y0 = y
+        } else {
+            x1 = x
+            y1 = y
+        }
+    }
+    ClippedLine {}
+}
+
+/// Screen-space line through the curve point (xa, ya) with world slope m,
+/// extended across the canvas and clipped to it.
+pub fn line_through(
+    view: quotient_ui.viewport_state.ViewportState,
+    xa: f64,
+    ya: f64,
+    m: f64,
+) -> ClippedLine {
+    if !xa.is_finite() || !ya.is_finite() || !m.is_finite() { return ClippedLine {} }
+    let span = quotient_ui.viewport_state.x_span(view)
+    if !(span > 0.0) { return ClippedLine {} }
+    let xa0 = xa - span * 4.0
+    let xa1 = xa + span * 4.0
+    let ya0 = ya + m * (xa0 - xa)
+    let ya1 = ya + m * (xa1 - xa)
+    let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(view, xa0, ya0)
+    let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(view, xa1, ya1)
+    clip_segment(sx0, sy0, sx1, sy1, view.width, view.height)
+}
+
+/// Compact badge text lines: f'(x0) and the tangent equation, plus the
+/// secant average rate of change when the secant line is shown.
+pub fn badge_lines(s: TangentExplorerState) -> Vec<str> {
+    let out: Vec<str> = []
+    if !s.enabled { return move out }
+    let first = "f'("
+    first.push(format_number(s.x0))
+    first.push(") = ")
+    if s.tangent.kind is EvalKind.Ok {
+        first.push(s.tangent.slope_text)
+        first.push("    ")
+        first.push(s.tangent.equation)
+    } else {
+        first.push("undefined")
+    }
+    out.push(move first)
+    if s.secant_enabled {
+        let second = "secant ["
+        second.push(format_number(s.x0))
+        second.push(", ")
+        second.push(format_number(s.x1))
+        second.push("] = ")
+        if s.secant.kind is EvalKind.Ok {
+            second.push(s.secant.slope_text)
+            if s.secant.coincident { second.push(" (x1 = x0)") }
+        } else {
+            second.push("undefined")
+        }
+        out.push(move second)
+    }
+    move out
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if hi < lo { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Positioned compact badge in the top-left corner of the canvas.
+pub struct Badge {
+    pub visible: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub radius: f32 = BADGE_RADIUS
+    pub lines: Vec<str> = []
+    pub fill: ui.Color = ui.Color.from_rgb(0xffffffu32, 1.0)
+    pub stroke: ui.Color = ui.Color.from_rgb(0xe3e3e6u32, 1.0)
+    pub ink: ui.Color = ui.Color.from_rgb(0x141416u32, 1.0)
+}
+
+/// Lays out the badge inside the canvas, shrinking its width to fit.
+pub fn layout_badge(s: TangentExplorerState, view: quotient_ui.viewport_state.ViewportState, dark: bool) -> Badge {
+    let lines = badge_lines(s)
+    if lines.is_empty() { return Badge {} }
+    let p = palette(dark)
+    let longest = 0u64
+    for ln in lines {
+        if ln.len() > longest { longest = ln.len() }
+    }
+    let raw_w = longest.to_f32() * 7.2 + BADGE_PAD_X * 2.0
+    let max_w = (view.width.to_f32() - BADGE_MARGIN * 2.0).max(80.0)
+    let w = raw_w.min(max_w).max(96.0)
+    let h = if lines.len() > 1u64 { BADGE_H_2 } else { BADGE_H_1 }
+    Badge {
+        visible: true
+        x: BADGE_MARGIN
+        y: BADGE_MARGIN
+        w: w
+        h: h
+        radius: BADGE_RADIUS
+        lines: move lines
+        fill: p.badge_bg
+        stroke: p.badge_border
+        ink: p.badge_ink
+    }
+}
+
+/// One draggable handle drawn on the curve.
+pub struct HandleDot {
+    pub which: DragHandle
+    pub name: str
+    pub visible: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub active: bool = false
+    pub color: ui.Color = ui.Color.from_rgb(0x0072b2u32, 1.0)
+}
+
+priv fn handle_dot(
+    s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    which: DragHandle,
+    x: f64,
+    color: ui.Color,
+) -> HandleDot {
+    let name = if which is DragHandle.Secant { "x1" } else { "x0" }
+    let bindings: Map<str, f64> = Map.new()
+    let dot = HandleDot { which: which, name: name, color: color }
+    match handle_screen(s, view, x, bindings, .Rad) {
+        .Some(q) => {
+            let (sx, sy) = q
+            dot.x = sx.to_f32()
+            dot.y = sy.to_f32()
+            dot.visible = sx >= 0.0 && sx <= view.width && sy >= 0.0 && sy <= view.height
+        }
+        .None => {}
+    }
+    dot.active = s.dragging == which || s.hovered == which
+    move dot
+}
+
+/// Builds the visible handle dots x0 and, when enabled, x1.
+pub fn build_handles(s: TangentExplorerState, view: quotient_ui.viewport_state.ViewportState, dark: bool) -> Vec<HandleDot> {
+    let out: Vec<HandleDot> = []
+    if !s.enabled { return move out }
+    let p = palette(dark)
+    out.push(handle_dot(s, view, DragHandle.Point, s.x0, p.tangent))
+    if s.secant_enabled {
+        out.push(handle_dot(s, view, DragHandle.Secant, s.x1, p.secant))
+    }
+    move out
+}
+
+priv fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_color(mut s: str, c: ui.Color) {
+    s.push(" #")
+    s.push_hex_u64(quotient_ui.design.rgb_u32(c).to_u64(), 6u64)
+}
+
+priv fn push_line(mut out: str, name: str, line: ClippedLine, width: f32, color: ui.Color) {
+    if !line.visible { return }
+    out.push(name)
+    out.push(" ")
+    push_px(mut out, line.x0)
+    out.push(" ")
+    push_px(mut out, line.y0)
+    out.push(" ")
+    push_px(mut out, line.x1)
+    out.push(" ")
+    push_px(mut out, line.y1)
+    out.push(" ")
+    push_px(mut out, width)
+    push_color(mut out, color)
+    out.push("\n")
+}
+
+/// Tangent line clipped to the canvas for the current state.
+pub fn tangent_line(s: TangentExplorerState, view: quotient_ui.viewport_state.ViewportState) -> ClippedLine {
+    if !s.enabled || !(s.tangent.kind is EvalKind.Ok) { return ClippedLine {} }
+    line_through(view, s.tangent.x0, s.tangent.y0, s.tangent.slope)
+}
+
+/// Secant line clipped to the canvas for the current state.
+pub fn secant_line(s: TangentExplorerState, view: quotient_ui.viewport_state.ViewportState) -> ClippedLine {
+    if !s.enabled || !s.secant_enabled || !(s.secant.kind is EvalKind.Ok) { return ClippedLine {} }
+    line_through(view, s.tangent.x0, s.tangent.y0, s.secant.slope)
+}
+
+/// Reference viewport for the QT-083 golden SVG: 800x600 framed around [-4, 4].
+pub fn golden_view() -> quotient_ui.viewport_state.ViewportState {
+    let v = quotient_ui.viewport_state.new(800.0, 600.0)
+    quotient_ui.viewport_state.fit_bounds(v, -4.0, 4.0, -3.0, 5.0)
+}
+
+/// Reference state for the QT-083 golden SVG: y = x^2 with the tangent at
+/// x0 = 1 (slope 2, y = 2x - 1) and the secant handle at x1 = 2 (slope 3).
+pub fn golden_state() -> TangentExplorerState {
+    let s = new_state(1u64, "y = x^2", 0u64)
+    set_x1(mut s, 2.0)
+    set_secant_enabled(mut s, true)
+    move s
+}
+
+/// Deterministic text snapshot of the grid, the curve, the secant and tangent
+/// lines, the draggable handles x0 and x1, and the compact badge.
+pub fn scene_snapshot(
+    s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+) -> str {
+    let spec = quotient_ui.curve_renderer.explicit_spec(s.curve_id, s.source, s.color_index)
+    let out = quotient_ui.curve_renderer.scene_snapshot(view, [spec], bindings, mode, dark)
+    if !s.enabled { return move out }
+    let p = palette(dark)
+    push_line(mut out, "secant_line", secant_line(s, view), SECANT_W, p.secant)
+    push_line(mut out, "tangent_line", tangent_line(s, view), TANGENT_W, p.tangent)
+    for h in build_handles(s, view, dark) {
+        if !h.visible { continue }
+        out.push("handle ")
+        out.push(h.name)
+        out.push(" ")
+        push_px(mut out, h.x)
+        out.push(" ")
+        push_px(mut out, h.y)
+        out.push(" ")
+        push_px(mut out, HANDLE_R)
+        push_color(mut out, h.color)
+        push_color(mut out, p.handle_ring)
+        out.push(" \"")
+        out.push(h.name)
+        out.push("\"\n")
+    }
+    let b = layout_badge(s, view, dark)
+    if b.visible {
+        out.push("badge ")
+        push_px(mut out, b.x)
+        out.push(" ")
+        push_px(mut out, b.y)
+        out.push(" ")
+        push_px(mut out, b.w)
+        out.push(" ")
+        push_px(mut out, b.h)
+        out.push(" ")
+        push_px(mut out, b.radius)
+        push_color(mut out, b.fill)
+        push_color(mut out, b.stroke)
+        out.push("\n")
+        let i = 0u64
+        for ln in b.lines {
+            out.push("badge_text ")
+            push_px(mut out, b.x + BADGE_PAD_X)
+            out.push(" ")
+            push_px(mut out, b.y + 6.0 + i.to_f32() * BADGE_LINE_H)
+            push_color(mut out, b.ink)
+            out.push(" \"")
+            out.push(ln)
+            out.push("\"\n")
+            i += 1u64
+        }
+    }
+    move out
+}
+
+/// Paints the tangent line, secant line, handles, and badge onto the Blood pkg/ui View.
+pub fn paint(
+    s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    if !s.enabled { return }
+    let p = palette(dark)
+    let strokes: Vec<quotient_ui.curve_renderer.StrokeCmd> = []
+    let sec = secant_line(s, view)
+    if sec.visible {
+        strokes.push(quotient_ui.curve_renderer.StrokeCmd {
+            curve_id: s.curve_id, x0: sec.x0, y0: sec.y0, x1: sec.x1, y1: sec.y1,
+            width: SECANT_W, color: p.secant, style: quotient_ui.curve_renderer.StrokeKind.Dashed
+        })
+    }
+    let tan = tangent_line(s, view)
+    if tan.visible {
+        strokes.push(quotient_ui.curve_renderer.StrokeCmd {
+            curve_id: s.curve_id, x0: tan.x0, y0: tan.y0, x1: tan.x1, y1: tan.y1,
+            width: TANGENT_W, color: p.tangent, style: quotient_ui.curve_renderer.StrokeKind.Solid
+        })
+    }
+    quotient_ui.curve_renderer.paint_commands(view.width.to_f32(), view.height.to_f32(), strokes, mut v)
+    let font = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    for h in build_handles(s, view, dark) {
+        if !h.visible { continue }
+        let ring = if h.active { HANDLE_RING_R + 1.5 } else { HANDLE_RING_R }
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(h.x - ring, h.y - ring, ring * 2.0, ring * 2.0)
+            fill: p.handle_ring
+            radius: ring
+        })
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(h.x - HANDLE_R, h.y - HANDLE_R, HANDLE_R * 2.0, HANDLE_R * 2.0)
+            fill: h.color
+            radius: HANDLE_R
+        })
+        let _ = v.paint_text(h.name, ui.PaintText {
+            at: ui.Rect.new(h.x + ring + 3.0, h.y - 16.0, 20.0, 14.0)
+            color: h.color
+            font: font
+        })
+    }
+    let b = layout_badge(s, view, dark)
+    if b.visible {
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(b.x - 1.0, b.y - 1.0, b.w + 2.0, b.h + 2.0)
+            fill: b.stroke
+            radius: b.radius + 1.0
+        })
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(b.x, b.y, b.w, b.h)
+            fill: b.fill
+            radius: b.radius
+        })
+        let i = 0u64
+        for ln in b.lines {
+            let _ = v.paint_text(ln, ui.PaintText {
+                at: ui.Rect.new(b.x + BADGE_PAD_X, b.y + 6.0 + i.to_f32() * BADGE_LINE_H, b.w - BADGE_PAD_X, 14.0)
+                color: b.ink
+                font: font
+            })
+            i += 1u64
+        }
+    }
+}
+
+/// Paints the full graph scene: Cartesian grid, the explicit curve, and the
+/// tangent and secant explorer overlay on top.
+pub fn paint_scene(
+    s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    let spec = quotient_ui.curve_renderer.explicit_spec(s.curve_id, s.source, s.color_index)
+    quotient_ui.curve_renderer.paint_scene(view, [spec], bindings, mode, dark, mut v)
+    paint(s, view, dark, mut v)
+}
