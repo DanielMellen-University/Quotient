@@ -1,0 +1,81 @@
+namespace quotient_engine.linear_solver_tests
+
+priv fn solve(source: str) -> quotient_engine.linear_solver.LinearSolution fails { quotient_engine.linear_solver.LinearError } {
+    quotient_engine.api.solve_linear(source)?
+}
+
+priv fn step_texts(result: quotient_engine.linear_solver.LinearSolution) -> Vec<str> {
+    let out: Vec<str> = []
+    let steps = result.steps.finish() ?? []
+    for step in steps {
+        out.push("${step.before_text} -> ${step.after_text}")
+    }
+    out
+}
+
+priv fn rules(result: quotient_engine.linear_solver.LinearSolution) -> Vec<str> {
+    let out: Vec<str> = []
+    let steps = result.steps.finish() ?? []
+    for step in steps { out.push(quotient_engine.steps.rule_key(step.rule)) }
+    out
+}
+
+priv fn continuous(result: quotient_engine.linear_solver.LinearSolution) -> bool {
+    let steps = result.steps.finish() ?? []
+    if steps.is_empty() { return false }
+    for i in 1u64..steps.len() {
+        if steps[i - 1u64].after_text != steps[i].before_text { return false }
+    }
+    for step in steps {
+        if step.explanation.len() == 0u64 || step.explanation.contains("\u{2014}") { return false }
+    }
+    true
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = solve(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .NotEquation => "not equation",
+            .AmbiguousVariable => "ambiguous",
+            .InvalidVariable => "invalid variable",
+            .NotLinear => "not linear",
+            .Undefined => "undefined",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn wire(source: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    quotient_engine.json.write_string(mut bytes, source)
+    let quoted = std.bytes.Bytes.into_str(move bytes) ?? "\"\""
+    let request = "{\"v\":1,\"op\":\"solve_linear\",\"input\":${quoted}}"
+    quotient_engine.wire.handle_request(request)
+}
+
+test "integer coefficients give x = 12 with every move shown" {
+    let r = solve("3x - 7 = 2x + 5")?
+    assert r.solution_text == "x = 12"
+    assert r.outcome == .Unique
+    assert r.variable == "x"
+    assert r.conditions.is_empty()
+    let shown = step_texts(r)
+    assert shown.len() == 6u64
+    assert shown[0u64] == "3 * x + -7 = 2 * x + 5 -> 3 * x + -7 + -(2 * x) = 2 * x + 5 + -(2 * x)"
+    assert shown[1u64] == "3 * x + -7 + -(2 * x) = 2 * x + 5 + -(2 * x) -> x + -7 = 5"
+    assert shown[2u64] == "x + -7 = 5 -> x + -7 + -(-7) = 5 + -(-7)"
+    assert shown[3u64] == "x + -7 + -(-7) = 5 + -(-7) -> x = 12"
+    assert shown[4u64] == "x = 12 -> 3 * 12 + -7 = 2 * 12 + 5"
+    assert shown[5u64] == "3 * 12 + -7 = 2 * 12 + 5 -> 29 = 29"
+    let keys = rules(r)
+    assert keys[0u64] == "balance" && keys[1u64] == "combine_like_terms"
+    assert keys[4u64] == "substitute" && keys[5u64] == "evaluate"
+    assert continuous(r)
+    assert r.verification.equal && r.verification.left_text == "29" && r.verification.right_text == "29"
+}
