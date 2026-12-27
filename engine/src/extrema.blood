@@ -131,3 +131,44 @@ priv fn sample_grid(expr: quotient_engine.ast.Expr, options: Options) -> Vec<f64
     }
     values
 }
+
+/// True when three consecutive samples look continuous. A pole or jump
+/// inside the stencil makes the middle sample disagree with the chord.
+priv fn continuous_stencil(a: f64, b: f64, c: f64, y_span: f64) -> bool {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() { return false }
+    let chord = (c - a).abs()
+    let bend = (b - (a + c) / 2.0).abs()
+    let scale = a.abs().max(b.abs()).max(c.abs()).max(y_span)
+    if bend > 0.5 * chord + 1e-9 * scale && bend > 1e-6 * scale {
+        // Smooth curves can bend, so also compare against the y range.
+        if bend > 4.0 * y_span { return false }
+    }
+    // Opposite signs with large magnitudes on both ends indicate a pole.
+    if a * c < 0.0 && a.abs().min(c.abs()) > 4.0 * y_span { return false }
+    true
+}
+
+/// Central finite-difference slopes at interior grid points. Slopes that
+/// touch an undefined or discontinuous stencil are NaN.
+priv fn derivative_grid(values: Vec<f64>, options: Options) -> Vec<f64> {
+    let slopes: Vec<f64> = []
+    let y_span = options.y_max - options.y_min
+    let i = 0u64
+    while i <= options.samples {
+        if i == 0u64 || i == options.samples {
+            slopes.push(std.f64.NAN)
+        } else {
+            let a = values[i - 1u64]
+            let b = values[i]
+            let c = values[i + 1u64]
+            if continuous_stencil(a, b, c, y_span) {
+                let h = grid_x(options, i + 1u64) - grid_x(options, i - 1u64)
+                slopes.push((c - a) / h)
+            } else {
+                slopes.push(std.f64.NAN)
+            }
+        }
+        i += 1u64
+    }
+    slopes
+}
