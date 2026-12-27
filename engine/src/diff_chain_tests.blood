@@ -1,0 +1,301 @@
+namespace quotient_engine.diff_chain_tests
+
+priv fn diff(source: str, variable: str) -> quotient_engine.diff.Derivative fails { quotient_engine.diff.DiffError } {
+    quotient_engine.api.differentiate_source(source, variable)?
+}
+
+priv fn text_of(source: str, variable: str) -> str fails { quotient_engine.diff.DiffError } {
+    diff(source, variable)?.text.clone()
+}
+
+priv fn steps_of(result: quotient_engine.diff.Derivative) -> Vec<quotient_engine.steps.Step> {
+    result.steps.finish() ?? []
+}
+
+priv fn has_key(steps: Vec<quotient_engine.steps.Step>, key: str) -> bool {
+    for step in steps {
+        if quotient_engine.steps.rule_key(step.rule) == key { return true }
+        if has_key(step.substeps.clone(), key) { return true }
+    }
+    false
+}
+
+priv fn plain(steps: Vec<quotient_engine.steps.Step>) -> bool {
+    for step in steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.title.contains("\u{2014}") || step.explanation.contains("\u{2014}") { return false }
+        if !plain(step.substeps.clone()) { return false }
+    }
+    true
+}
+
+test "the sine of the variable differentiates to cosine" {
+    assert text_of("sin(x)", "x")? == "cos(x)"
+    assert text_of("sin(t)", "t")? == "cos(t)"
+    assert text_of("sin(a)", "x")? == "0"
+}
+
+test "the sine of a composite input uses the chain rule" {
+    assert text_of("sin(x^2)", "x")? == "cos(x^2) * 2 * x"
+    assert text_of("sin(3*x)", "x")? == "cos(3 * x) * 3"
+    assert text_of("sin(x + 1)", "x")? == "cos(x + 1)"
+}
+
+test "a power of a sine combines the power rule and the chain rule" {
+    assert text_of("sin(x)^2", "x")? == "2 * sin(x) * cos(x)"
+}
+
+test "the chain rule records the outer and inner derivatives as sub-steps" {
+    let result = diff("sin(x^2)", "x")?
+    let steps = steps_of(result)
+    assert steps.len() == 2u64
+    assert quotient_engine.steps.rule_key(steps[0u64].rule) == "diff_chain"
+    assert steps[0u64].before_text == "sin(x^2)"
+    assert steps[0u64].substeps.len() >= 2u64
+    assert quotient_engine.steps.rule_key(steps[0u64].substeps[0u64].rule) == "diff_trig"
+    assert steps[0u64].substeps[0u64].after_text == "cos(x^2)"
+    assert has_key(steps[0u64].substeps.clone(), "diff_power")
+    assert quotient_engine.steps.rule_key(steps[1u64].rule) == "simplify"
+    assert steps[1u64].after_text == "cos(x^2) * 2 * x"
+}
+
+test "chain rule step titles and explanations are plain English without em dashes" {
+    for source in ["sin(x)", "sin(x^2)", "sin(3*x)", "sin(x)^2"] {
+        let steps = steps_of(diff(source, "x")?)
+        assert steps.len() > 0u64
+        assert plain(steps)
+    }
+}
+
+test "cosine differentiates to negative sine" {
+    assert text_of("cos(x)", "x")? == "-sin(x)"
+    assert text_of("cos(x^2)", "x")? == "-sin(x^2) * 2 * x"
+    assert text_of("cos(2*x + 1)", "x")? == "-sin(2 * x + 1) * 2"
+}
+
+test "tangent differentiates to secant squared" {
+    assert text_of("tan(x)", "x")? == "sec(x)^2"
+    assert text_of("tan(x^3)", "x")? == "sec(x^3)^2 * 3 * x^2"
+}
+
+test "cosecant differentiates to negative cosecant times cotangent" {
+    assert text_of("csc(x)", "x")? == "-(csc(x) * cot(x))"
+    assert text_of("csc(x^2)", "x")? == "-(csc(x^2) * cot(x^2)) * 2 * x"
+}
+
+test "secant differentiates to secant times tangent" {
+    assert text_of("sec(x)", "x")? == "sec(x) * tan(x)"
+    assert text_of("sec(2*x)", "x")? == "sec(2 * x) * tan(2 * x) * 2"
+}
+
+test "cotangent differentiates to negative cosecant squared" {
+    assert text_of("cot(x)", "x")? == "-csc(x)^2"
+    assert text_of("cot(x^2)", "x")? == "-csc(x^2)^2 * 2 * x"
+}
+
+test "inverse sine and cosine differentiate to reciprocal square roots" {
+    assert text_of("asin(x)", "x")? == "1 / sqrt(1 + -x^2)"
+    assert text_of("acos(x)", "x")? == "-(1 / sqrt(1 + -x^2))"
+    assert text_of("asin(x^2)", "x")? == "(1 / sqrt(1 + -x^4)) * 2 * x"
+}
+
+test "inverse tangent differentiates to one over one plus the square" {
+    assert text_of("atan(x)", "x")? == "1 / (1 + x^2)"
+    assert text_of("atan(3*x)", "x")? == "(1 / (1 + (3 * x)^2)) * 3"
+}
+
+test "inverse cosecant, secant, and cotangent use absolute values" {
+    assert text_of("acsc(x)", "x")? == "-(1 / (abs(x) * sqrt(x^2 + -1)))"
+    assert text_of("asec(x)", "x")? == "1 / (abs(x) * sqrt(x^2 + -1))"
+    assert text_of("acot(x)", "x")? == "-(1 / (1 + x^2))"
+    assert text_of("acot(x^2)", "x")? == "-(1 / (1 + x^4)) * 2 * x"
+}
+
+test "the exponential function is its own derivative" {
+    assert text_of("exp(x)", "x")? == "exp(x)"
+    assert text_of("exp(x^2)", "x")? == "exp(x^2) * 2 * x"
+    assert text_of("exp(-x)", "x")? == "exp(-x) * -1"
+}
+
+test "the natural logarithm differentiates to the reciprocal" {
+    assert text_of("ln(x)", "x")? == "1 / x"
+    assert text_of("ln(x^2 + 1)", "x")? == "(1 / (x^2 + 1)) * 2 * x"
+    assert text_of("log(x)", "x")? == "1 / x"
+}
+
+test "the base ten logarithm divides by the natural logarithm of ten" {
+    assert text_of("log10(x)", "x")? == "1 / (x * ln(10))"
+    assert text_of("log10(x^2)", "x")? == "(1 / (x^2 * ln(10))) * 2 * x"
+}
+
+test "a square root differentiates to one over twice the root" {
+    assert text_of("sqrt(x)", "x")? == "1 / (2 * sqrt(x))"
+    assert text_of("sqrt(x^2 + 1)", "x")? == "(1 / (2 * sqrt(x^2 + 1))) * 2 * x"
+    assert text_of("sqrt(sin(x))", "x")? == "(1 / (2 * sqrt(sin(x)))) * cos(x)"
+}
+
+priv fn error_kind(source: str, variable: str) -> str {
+    try {
+        let _ = diff(source, variable)?
+        "none"
+    } catch {
+        e => match e {
+            .Unsupported => "unsupported",
+            .Undefined => "undefined",
+            _ => "other",
+        },
+    }
+}
+
+test "a constant base with a variable exponent uses the exponential rule" {
+    assert text_of("2^x", "x")? == "2^x * ln(2)"
+    assert text_of("2^(x^2)", "x")? == "2^x^2 * ln(2) * 2 * x"
+    assert text_of("e^x", "x")? == "e^x"
+    assert text_of("a^x", "x")? == "a^x * ln(a)"
+    assert text_of("1^x", "x")? == "0"
+    assert error_kind("(-2)^x", "x") == "undefined"
+}
+
+test "a variable base with a variable exponent uses logarithmic differentiation" {
+    assert text_of("x^x", "x")? == "x^x * ln(x) + x^x"
+    assert text_of("(x + 1)^(2*x)", "x")? == "(x + 1)^(2 * x) * 2 * ln(x + 1) + (x + 1)^(2 * x) * (2 * x / (x + 1))"
+}
+
+priv fn value_at(expr: quotient_engine.ast.Expr, x: f64) -> f64 {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", x)
+    quotient_engine.numeric.evaluate(expr, vars, .Rad) ?? std.f64.NAN
+}
+
+priv fn source_expr(source: str) -> quotient_engine.ast.Expr fails { quotient_engine.diff.DiffError } {
+    match quotient_engine.parser.parse_expansion(source) {
+        .Ok(doc) => doc.statements[0u64].expression.clone(),
+        .Err(_) => fail .Statement,
+    }
+}
+
+/// Next deterministic pseudo-random value in [0, 1).
+priv fn next_unit(state: u64) -> (u64, f64) {
+    let next = (state * 1103515245u64 + 12345u64) % 2147483648u64
+    (next, next.to_f64() / 2147483648.0)
+}
+
+/// Compare the symbolic derivative with central finite differences at 50 points in [low, high].
+priv fn agrees(source: str, low: f64, high: f64) -> bool fails { quotient_engine.diff.DiffError } {
+    let f = source_expr(source)?
+    let d = diff(source, "x")?.expression
+    let h = 0.000001
+    let state = 20261226u64
+    let checked = 0u64
+    for _ in 0u64..50u64 {
+        let (state, unit) = next_unit(state)
+        let x = low + (high - low) * unit
+        let symbolic = value_at(d.clone(), x)
+        let numeric = (value_at(f.clone(), x + h) - value_at(f.clone(), x - h)) / (2.0 * h)
+        if !symbolic.is_finite() || !numeric.is_finite() { return false }
+        let gap = (symbolic - numeric).abs()
+        let scale = 1.0 + numeric.abs()
+        if gap > 0.00001 * scale { return false }
+        checked += 1u64
+    }
+    checked == 50u64
+}
+
+test "symbolic derivatives agree with central finite differences on 20 functions" {
+    let sources = [
+        "sin(x)", "cos(x^2)", "tan(x)", "csc(x)", "sec(x)",
+        "cot(x)", "asin(x)", "acos(x)", "atan(x)", "exp(x)",
+        "2^x", "ln(x)", "log10(x)", "sqrt(x)", "x^x",
+        "sin(cos(x))", "ln(sin(x))", "exp(-x^2)", "(x^2 + 1)^3", "sqrt(sin(x))",
+    ]
+    assert sources.len() == 20u64
+    for source in sources {
+        let low = if source == "asin(x)" || source == "acos(x)" { -0.8 } else if source == "ln(x)" || source == "log10(x)" || source == "sqrt(x)" || source == "x^x" { 0.4 } else if source == "csc(x)" || source == "cot(x)" || source == "ln(sin(x))" || source == "sqrt(sin(x))" { 0.4 } else { -1.2 }
+        let high = if source == "asin(x)" || source == "acos(x)" { 0.8 } else if source == "csc(x)" || source == "cot(x)" || source == "ln(sin(x))" || source == "sqrt(sin(x))" { 2.6 } else { 1.5 }
+        assert agrees(source, low, high)?
+    }
+}
+
+test "nested functions apply the chain rule at every level" {
+    assert text_of("sin(cos(x^2))", "x")? == "cos(cos(x^2)) * -sin(x^2) * 2 * x"
+    assert text_of("ln(sin(x))", "x")? == "(1 / sin(x)) * cos(x)"
+    assert text_of("exp(sin(x^2))", "x")? == "exp(sin(x^2)) * cos(x^2) * 2 * x"
+}
+
+test "functions combine with the product and quotient rules" {
+    assert text_of("x * sin(x)", "x")? == "sin(x) + x * cos(x)"
+    assert text_of("sin(x)/cos(x)", "x")? == "(cos(x) * cos(x) + -(sin(x) * -sin(x))) / cos(x)^2"
+    assert text_of("sin(x) + cos(x) - ln(x)", "x")? == "cos(x) + -sin(x) + -(1 / x)"
+}
+
+test "a constant power of a composite base still uses the chain rule" {
+    assert text_of("(x^2 + 1)^3", "x")? == "6 * x^5 + 12 * x^3 + 6 * x"
+    assert text_of("sin(x)^3", "x")? == "3 * sin(x)^2 * cos(x)"
+}
+
+test "functions differentiate with respect to another variable" {
+    assert text_of("sin(t^2)", "t")? == "cos(t^2) * 2 * t"
+    assert text_of("sin(x) + t", "x")? == "cos(x)"
+}
+
+test "unsupported functions and bad arities are still refused" {
+    assert error_kind("sinh(x)", "x") == "unsupported"
+    assert error_kind("abs(x)", "x") == "unsupported"
+    assert error_kind("sin(x, x)", "x") == "unsupported"
+}
+
+test "nested chain rule steps stay plain English without em dashes" {
+    for source in ["sin(cos(x^2))", "x^x", "2^(x^2)", "sqrt(sin(x))", "log10(x^2)", "atan(x^2)"] {
+        let steps = steps_of(diff(source, "x")?)
+        assert steps.len() > 0u64
+        assert plain(steps)
+    }
+    assert has_key(steps_of(diff("sin(cos(x^2))", "x")?), "diff_chain")
+    assert has_key(steps_of(diff("2^(x^2)", "x")?), "diff_exp")
+    assert has_key(steps_of(diff("sqrt(x^2)", "x")?), "diff_sqrt")
+    assert has_key(steps_of(diff("asin(x^2)", "x")?), "diff_inverse_trig")
+    assert has_key(steps_of(diff("ln(x^2)", "x")?), "diff_log")
+}
+
+test "constant multiples of functions keep the constant factor" {
+    assert text_of("3*sin(x)", "x")? == "3 * cos(x)"
+    assert text_of("-cos(x^2)", "x")? == "-(-sin(x^2) * 2 * x)"
+    assert text_of("exp(x)/2", "x")? == "exp(x) / 2"
+}
+
+test "powers of functions with composite inputs chain through both layers" {
+    assert text_of("sin(x^2)^2", "x")? == "4 * sin(x^2) * cos(x^2) * x"
+    assert text_of("ln(x)^3", "x")? == "3 * ln(x)^2 * (1 / x)"
+    assert text_of("sqrt(x)^3", "x")? == "3 * sqrt(x)^2 * (1 / (2 * sqrt(x)))"
+}
+
+test "exponentials with composite exponents and bases" {
+    assert text_of("e^(x^2)", "x")? == "e^x^2 * 2 * x"
+    assert text_of("3^(sin(x))", "x")? == "3^sin(x) * ln(3) * cos(x)"
+    assert text_of("x^(x^2)", "x")? == "x^x^2 * 2 * x * ln(x) + x^x^2 * x"
+    assert error_kind("0^x", "x") == "undefined"
+}
+
+test "logarithms and inverse functions with composite inputs" {
+    assert text_of("log(x^2 + 1)", "x")? == "(1 / (x^2 + 1)) * 2 * x"
+    assert text_of("log10(sin(x))", "x")? == "(1 / (sin(x) * ln(10))) * cos(x)"
+    assert text_of("acos(2*x)", "x")? == "-(1 / sqrt(1 + -(2 * x)^2)) * 2"
+    assert text_of("acsc(x^2)", "x")? == "-(1 / (abs(x^2) * sqrt(x^4 + -1))) * 2 * x"
+}
+
+priv fn keys_of(steps: Vec<quotient_engine.steps.Step>) -> str {
+    let out = ""
+    for step in steps { let key = quotient_engine.steps.rule_key(step.rule); out = "${out}${key} " }
+    out
+}
+
+test "chain rule groups for exponentials, logarithms, and roots show the outer derivative" {
+    let e = steps_of(diff("2^(x^2)", "x")?)
+    assert quotient_engine.steps.rule_key(e[0u64].rule) == "diff_chain"
+    let l = steps_of(diff("ln(x^2)", "x")?)
+    assert keys_of(l[0u64].substeps.clone()) == "diff_log diff_power "
+    let s = steps_of(diff("sqrt(x^2 + 1)", "x")?)
+    assert keys_of(s[0u64].substeps.clone()) == "diff_sqrt diff_sum "
+    let plain_sin = steps_of(diff("sin(x)", "x")?)
+    assert quotient_engine.steps.rule_key(plain_sin[0u64].rule) == "diff_trig"
+}

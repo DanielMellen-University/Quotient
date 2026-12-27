@@ -365,9 +365,9 @@ for spec in trig_solver_tests:20; do
   done
   printf 'Trig solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
-# QT-065: run the differentiation tests by path and require every declared
+# QT-065 and QT-066: run the differentiation tests by path and require every declared
 # differentiation test to execute and pass (I015).
-for spec in diff_tests:20; do
+for spec in diff_tests:20 diff_chain_tests:22; do
   file=src/${spec%:*}.blood
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
