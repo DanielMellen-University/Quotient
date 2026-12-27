@@ -806,3 +806,108 @@ priv fn depends_on(expr: quotient_engine.ast.Expr, variable: str) -> bool fails 
     for name in names { if name == variable { return true } }
     false
 }
+
+priv fn taylor_core(expr: quotient_engine.ast.Expr, variable: str, center: quotient_engine.ast.Expr, order: i64) -> TaylorSeries fails { TaylorError } {
+    if !valid_variable(variable) { fail .InvalidVariable }
+    check_order(order)?
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    try { quotient_engine.ast.validate(center)? } catch { _ => fail .Limit }
+    if center is .Rel(_, _, _) { fail .InvalidCenter }
+    if depends_on(clone(center)?, variable)? { fail .InvalidCenter }
+    let a = simplified(clone(center)?)?
+    if numerically_undefined(clone(a)?) { fail .InvalidCenter }
+    let maclaurin = is_zero(clone(a)?)
+    let center_text = text(clone(a)?)?
+    let f = reduced(roots_to_powers(simplified(clone(expr)?)?)?, variable)?
+    let function_text = text(clone(f)?)?
+    let base: quotient_engine.ast.Expr = if maclaurin { .Var(variable.clone()) } else { simplified(.Add([.Var(variable.clone()), .Neg(boxed(clone(a)?))]))? }
+    let base_text = text(clone(base)?)?
+
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    let kind = if maclaurin { "Maclaurin" } else { "Taylor" }
+    note(mut rec, .Simplify, "Expand ${function_text} as a ${kind} polynomial around ${variable} = ${center_text} up to order ${order}.", function_text.clone())?
+
+    let terms: Vec<TaylorTerm> = []
+    let kept: Vec<quotient_engine.ast.Expr> = []
+    let current = clone(f)?
+    let degree = 0i64
+    let k = 0i64
+    while k <= order {
+        if k > 0i64 { current = reduced(differentiate_once(clone(current)?, variable)?, variable)? }
+        let derivative_text = text(clone(current)?)?
+        let label = derivative_label(k, variable)
+        if k > 0i64 {
+            note(mut rec, .Evaluate, "Differentiate to get ${label} = ${derivative_text}.", "${label} = ${derivative_text}")?
+        }
+        let value = evaluate_at(clone(current)?, variable, clone(a)?)?
+        let value_text = text(clone(value)?)?
+        note(mut rec, .Substitute, "Evaluate ${label} at ${variable} = ${center_text} to get ${value_text}.", "${label} at ${center_text} = ${value_text}")?
+        let fact = factorial(k)
+        let coefficient = normal(coefficient_of(clone(value)?, k)?)?
+        let coefficient_text = text(clone(coefficient)?)?
+        if k >= 2i64 {
+            note(mut rec, .ReduceFraction, "Divide by ${k}! = ${fact} to get the coefficient ${coefficient_text}.", "${value_text} / ${fact} = ${coefficient_text}")?
+        } else {
+            note(mut rec, .ReduceFraction, "Divide by ${k}! = 1, so the coefficient is ${coefficient_text}.", "${coefficient_text}")?
+        }
+        let zero = is_zero(clone(coefficient)?)
+        let term = if zero { integer(0) } else { term_of(clone(coefficient)?, clone(base)?, k)? }
+        let term_text = text(clone(term)?)?
+        if zero {
+            note(mut rec, .Simplify, "The coefficient is 0, so the term of order ${k} drops out.", "0")?
+        } else {
+            kept.push(clone(term)?)
+            degree = k
+            if k == 0i64 {
+                note(mut rec, .Simplify, "The constant term is ${term_text}.", term_text.clone())?
+            } else {
+                note(mut rec, .Distribute, "Multiply the coefficient by (${base_text})^${k} to get the term ${term_text}.", term_text.clone())?
+            }
+        }
+        terms.push(TaylorTerm {
+            order: k,
+            derivative: clone(current)?,
+            derivative_text: derivative_text,
+            value: value,
+            value_text: value_text,
+            factorial: fact,
+            coefficient: coefficient,
+            coefficient_text: coefficient_text,
+            term: term,
+            term_text: term_text,
+            is_zero: zero,
+        })
+        k += 1i64
+    }
+
+    let polynomial: quotient_engine.ast.Expr = if kept.is_empty() {
+        integer(0)
+    } else if kept.len() == 1u64 {
+        kept[0u64].clone()
+    } else {
+        .Add(kept.clone())
+    }
+    let polynomial_text = text(clone(polynomial)?)?
+    note(mut rec, .CombineLikeTerms, "Add the nonzero terms to get the ${kind} polynomial ${polynomial_text}.", polynomial_text.clone())?
+
+    TaylorSeries {
+        variable: variable.clone(),
+        center: a,
+        center_text: center_text,
+        order: order,
+        maclaurin: maclaurin,
+        function_text: function_text,
+        text: polynomial_text,
+        latex: latex(clone(polynomial)?)?,
+        polynomial: polynomial,
+        degree: degree,
+        terms: terms,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Compute the Taylor polynomial of a typed expression around a typed center up to the given order.
+pub fn taylor(expr: quotient_engine.ast.Expr, variable: str, center: quotient_engine.ast.Expr, order: i64) -> TaylorSeries fails { TaylorError } {
+    taylor_core(expr, variable, center, order)?
+}
