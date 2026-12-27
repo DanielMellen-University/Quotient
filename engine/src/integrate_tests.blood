@@ -1,0 +1,248 @@
+namespace quotient_engine.integrate_tests
+
+priv fn run(source: str, variable: str) -> quotient_engine.integrate.Integral fails { quotient_engine.integrate.IntegrateError } {
+    quotient_engine.api.integrate_source(source, variable)?
+}
+
+priv fn result(source: str) -> str {
+    try {
+        let r = run(source, "x")?
+        r.result_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn result_in(source: str, variable: str) -> str {
+    try {
+        let r = run(source, variable)?
+        r.result_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn error_kind(source: str, variable: str) -> str {
+    try {
+        let _ = run(source, variable)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .InvalidVariable => "invalid variable",
+            .Unsupported { integrand } => "unsupported ${integrand}",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn rules(r: quotient_engine.integrate.Integral) -> Vec<str> {
+    let out: Vec<str> = []
+    for step in r.steps { out.push(step.rule.clone()) }
+    out
+}
+
+priv fn has_rule(r: quotient_engine.integrate.Integral, rule: str) -> bool {
+    for step in r.steps { if step.rule == rule { return true } }
+    false
+}
+
+priv fn plain_steps(r: quotient_engine.integrate.Integral) -> bool {
+    if r.steps.is_empty() { return false }
+    for step in r.steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.explanation.byte(step.explanation.len() - 1u64) != 46u8 { return false }
+        if step.title.contains("\u{2014}") || step.explanation.contains("\u{2014}") { return false }
+        if step.before_text.len() == 0u64 || step.after_text.len() == 0u64 { return false }
+    }
+    true
+}
+
+test "the cubic example integrates term by term to x cubed minus two x squared plus five x" {
+    let r = run("3x^2 - 4x + 5", "x")?
+    assert r.result_text == "x^3 + -2 * x^2 + 5 * x + C"
+    assert r.variable == "x"
+    assert quotient_engine.ast.to_text(r.antiderivative)? == "x^3 + -2 * x^2 + 5 * x"
+    let expected = "${r.antiderivative_latex} + C"
+    assert r.result_latex == expected
+}
+
+test "cosine plus the exponential integrates to sine plus the exponential" {
+    assert result("cos(x) + e^x") == "sin(x) + e^x + C"
+}
+
+test "constants integrate to a constant times the variable" {
+    assert result("5") == "5 * x + C"
+    assert result("-3") == "-3 * x + C"
+    assert result("pi") == "pi * x + C"
+}
+
+test "linear terms use the power rule" {
+    assert result("x") == "(1 / 2) * x^2 + C"
+    assert result("4x") == "2 * x^2 + C"
+    assert result("x/3") == "(1 / 6) * x^2 + C"
+}
+
+test "polynomials with several terms integrate each power" {
+    assert result("x^3 + x^2 + x + 1") == "(1/4) * x^4 + (1/3) * x^3 + (1/2) * x^2 + x + C"
+    assert result("2x^5 - 7") == "(1/3) * x^6 + -7 * x + C"
+}
+
+test "expanded products and powers of sums integrate as polynomials" {
+    assert result("(x + 1)^2") == "(1/3) * x^3 + x^2 + x + C"
+    assert result("x*(x + 1)") == "(1/3) * x^3 + (1/2) * x^2 + C"
+    assert result("(2x)^3") == "2 * x^4 + C"
+}
+
+test "negative powers integrate by the power rule and stay as fractions" {
+    assert result("x^(-2)") == "-(1 / x) + C"
+    assert result("1/x^2") == "-(1 / x) + C"
+    assert result("2/x^3") == "-(1 / x^2) + C"
+}
+
+test "the reciprocal integrates to the logarithm of the absolute value" {
+    assert result("1/x") == "ln(abs(x)) + C"
+    assert result("x^(-1)") == "ln(abs(x)) + C"
+    assert result("3/x") == "3 * ln(abs(x)) + C"
+}
+
+test "square roots and rational powers integrate by the power rule" {
+    assert result("sqrt(x)") == "(2 / 3) * x^(3 / 2) + C"
+    assert result("x^(1/2)") == "(2 / 3) * x^(3 / 2) + C"
+    assert result("x^(3/2)") == "(2 / 5) * x^(5 / 2) + C"
+    assert result("sqrt(x)^3") == "(2 / 5) * x^(5 / 2) + C"
+}
+
+test "negative coefficients keep their sign" {
+    assert result("-x^2") == "(-1 / 3) * x^3 + C"
+    assert result("-sin(x)") == "cos(x) + C"
+}
+
+test "sine and cosine use the elementary table" {
+    assert result("sin(x)") == "-cos(x) + C"
+    assert result("cos(x)") == "sin(x) + C"
+    assert result("2sin(x)") == "-2 * cos(x) + C"
+}
+
+test "squared secant and cosecant integrate to tangent and cotangent" {
+    assert result("sec(x)^2") == "tan(x) + C"
+    assert result("csc(x)^2") == "-cot(x) + C"
+}
+
+test "secant tangent and cosecant cotangent products use the table" {
+    assert result("sec(x)*tan(x)") == "sec(x) + C"
+    assert result("tan(x)*sec(x)") == "sec(x) + C"
+    assert result("csc(x)*cot(x)") == "-csc(x) + C"
+}
+
+test "exponentials with base e are their own integrals" {
+    assert result("e^x") == "e^x + C"
+    assert result("exp(x)") == "e^x + C"
+    assert result("3e^x") == "3 * e^x + C"
+}
+
+test "other constant bases divide by the logarithm of the base" {
+    assert result("a^x") == "a^x / ln(a) + C"
+    assert result("2^x") == "2^x / ln(2) + C"
+    assert result("1^x") == "x + C"
+}
+
+test "inverse trigonometric forms give arctangent and arcsine" {
+    assert result("1/(1 + x^2)") == "atan(x) + C"
+    assert result("1/(x^2 + 1)") == "atan(x) + C"
+    assert result("1/sqrt(1 - x^2)") == "asin(x) + C"
+    assert result("3/(1 + x^2)") == "3 * atan(x) + C"
+}
+
+test "symbolic constant factors stay in front of the antiderivative" {
+    assert result("pi*x") == "(1 / 2) * pi * x^2 + C"
+    assert result("a*cos(x)") == "a * sin(x) + C"
+}
+
+test "integration works with respect to another variable" {
+    assert result_in("t^2", "t") == "(1 / 3) * t^3 + C"
+    assert result_in("sin(t) + 1", "t") == "-cos(t) + t + C"
+    assert result_in("1/t", "t") == "ln(abs(t)) + C"
+    assert result_in("x^2", "t") == "x^2 * t + C"
+    let r = run("t^2", "t")?
+    assert r.variable == "t"
+}
+
+test "an empty variable picks the only free variable" {
+    let r = run("t^2 + 1", "")?
+    assert r.variable == "t"
+    assert r.result_text == "(1/3) * t^3 + t + C"
+    let constant = run("4", "")?
+    assert constant.variable == "x"
+    assert error_kind("x + y", "") == "invalid variable"
+}
+
+test "linearity steps split the sum and pull out constant factors" {
+    let r = run("3x^2 - 4x + 5", "x")?
+    let keys = rules(r)
+    assert keys.len() == 8u64
+    assert keys[0u64] == "split_sum"
+    assert keys[1u64] == "constant_multiple"
+    assert keys[2u64] == "power_rule"
+    assert keys[3u64] == "constant_multiple"
+    assert keys[5u64] == "constant_rule"
+    assert keys[6u64] == "combine"
+    assert keys[7u64] == "add_constant"
+    assert r.steps[0u64].after_text == "integral(3 * x^2, x) + integral(-(4 * x), x) + integral(5, x)"
+    assert r.steps[1u64].after_text == "3 * integral(x^2, x)"
+    assert r.steps[1u64].explanation == "A constant factor can move in front of the integral."
+    assert plain_steps(r)
+}
+
+test "the step log records the same number of steps as the step list" {
+    let r = run("cos(x) + e^x", "x")?
+    assert r.log.step_count() == r.steps.len()
+    let logged = r.log.finish()?
+    assert logged.len() == r.steps.len()
+    for i in 0u64..logged.len() {
+        assert logged[i].after_text == r.steps[i].after_text
+        assert !logged[i].explanation.contains("\u{2014}")
+    }
+    assert has_rule(r, "trig_table") && has_rule(r, "exponential_rule")
+    assert plain_steps(r)
+}
+
+test "every table rule records a plain-English step" {
+    let sources: Vec<str> = ["sin(x)", "sec(x)^2", "csc(x)*cot(x)", "1/x", "sqrt(x)", "2^x", "1/(1 + x^2)", "1/sqrt(1 - x^2)", "(x + 1)^2"]
+    for s in sources {
+        let r = run(s, "x")?
+        assert plain_steps(r)
+        assert r.steps[r.steps.len() - 1u64].rule == "add_constant"
+        assert r.steps[r.steps.len() - 1u64].after_text == r.result_text
+    }
+}
+
+test "unsupported integrands return a structured error" {
+    assert error_kind("e^(x^2)", "x") == "unsupported e^x^2"
+    assert error_kind("tan(x)", "x") == "unsupported tan(x)"
+    assert error_kind("sin(x)*cos(x)", "x") == "unsupported sin(x) * cos(x)"
+    assert error_kind("ln(x)", "x") == "unsupported ln(x)"
+}
+
+test "malformed input and bad variable names are rejected" {
+    assert error_kind("x +", "x") == "parse"
+    assert error_kind("x, x", "x") == "statement"
+    assert error_kind("x", "2x") == "invalid variable"
+    assert error_kind("x", "x y") == "invalid variable"
+}
+
+test "the typed API integrates an already parsed expression" {
+    let parsed = quotient_engine.api.parse("3x^2 - 4x + 5")
+    if parsed is .Ok(doc) {
+        let r = quotient_engine.api.integrate(doc.statements[0].expression, "x")?
+        assert r.result_text == "x^3 + -2 * x^2 + 5 * x + C"
+        let again = quotient_engine.api.parse(r.antiderivative_text)
+        if again is .Ok(back) {
+            assert quotient_engine.ast.to_text(back.statements[0].expression)? == r.antiderivative_text
+        } else { assert false }
+    } else { assert false }
+}
+
+test "the antiderivative keeps exact fractions in LaTeX" {
+    let r = run("x^2", "x")?
+    assert r.original_restrictions.is_empty()
+    assert r.antiderivative_latex == "\\left(\\frac{1}{3}\\right) \\cdot x^{3}"
+}
