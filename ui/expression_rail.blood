@@ -650,3 +650,193 @@ pub fn curve_specs(s: RailState) -> Vec<quotient_ui.curve_renderer.CurveSpec> {
     }
     move out
 }
+
+fn u64_str(n: u64) -> str {
+    let out: str = ""
+    out.push_u64(n)
+    move out
+}
+
+fn keyed(prefix: str, id: u64) -> str {
+    let out = prefix.clone()
+    out.push("-")
+    out.push_u64(id)
+    move out
+}
+
+fn labeled(prefix: str, id: u64) -> str {
+    let out = prefix.clone()
+    out.push(" ")
+    out.push_u64(id)
+    move out
+}
+
+fn row_field_synced(row: ExpressionRow) -> ui.TextField {
+    let f = row.field.clone()
+    if f.value != row.source { f.set(row.source) }
+    move f
+}
+
+/// Renders one expression row: drag handle, visibility color dot, style menu
+/// trigger, inline kind/error badge, duplicate/delete actions, and live math input.
+pub fn draw_row<Msg>(
+    row: ExpressionRow,
+    index: u64,
+    total: u64,
+    active: bool,
+    dragging: bool,
+    menu_open: bool,
+    mut v: ui.View<Msg>,
+    tokens: quotient_ui.design.ThemeTokens,
+    map: fn(RailMsg) -> Msg,
+) {
+    let analysis = analyze_row(row.source)
+    let invalid = analysis.math.state is quotient_ui.math_input.MathState.Invalid
+    let border_col = if invalid {
+        tokens.danger
+    } else if dragging || active {
+        tokens.accent
+    } else {
+        tokens.hairline
+    }
+    let card_st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(border_col)
+        border_w: if dragging || invalid { 2.0 } else { quotient_ui.design.HAIRLINE }
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.all(quotient_ui.design.SPACE_2)
+    })
+    let row_id = row.id
+    let row_y = (index.to_f32()) * (ROW_HEIGHT + ROW_GAP)
+    v.col(keyed("expr-row", row_id), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, style: card_st }) { mut v =>
+        // Top strip: drag handle, color dot (toggles visibility), style trigger, kind badge, duplicate, delete.
+        v.row(keyed("expr-row-head", row_id), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+            let handle_st = v.style(ui.Style {
+                bg: .Some(if dragging { tokens.raised } else { tokens.surface })
+                color: .Some(tokens.subtle)
+                radius: 4.0
+                pad: ui.Insets.xy(4.0, 2.0)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_CAPTION)
+            })
+            v.button_styled(keyed("expr-drag", row_id), "::", handle_st, map(RailMsg.DragStart { id: row_id, y: row_y }))
+            v.on_input(|move e| {
+                match e.kind {
+                    ui.InputKind.Down { .. } => ui.Reply.Send(map(RailMsg.DragStart { id: row_id, y: row_y + e.y }))
+                    ui.InputKind.Move => ui.Reply.Send(map(RailMsg.DragMove { y: row_y + e.y }))
+                    ui.InputKind.Up { .. } => ui.Reply.Send(map(RailMsg.DragEnd))
+                    ui.InputKind.Cancel => ui.Reply.Send(map(RailMsg.DragEnd))
+                    _ => ui.Reply.Pass
+                }
+            })
+
+            let dot_color = quotient_ui.design.curve_color(row.color_index)
+            let dot_st = if row.visible {
+                v.style(ui.Style {
+                    bg: .Some(dot_color)
+                    color: .Some(tokens.accent_ink)
+                    radius: quotient_ui.design.RADIUS_PILL
+                    pad: ui.Insets.xy(6.0, 2.0)
+                    font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+                })
+            } else {
+                v.style(ui.Style {
+                    bg: .Some(tokens.canvas)
+                    color: .Some(tokens.subtle)
+                    border: .Some(dot_color)
+                    border_w: 2.0
+                    radius: quotient_ui.design.RADIUS_PILL
+                    pad: ui.Insets.xy(6.0, 2.0)
+                    font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+                })
+            }
+            v.button_styled(
+                keyed("expr-dot", row_id),
+                if row.visible { "o" } else { " " },
+                dot_st,
+                map(RailMsg.ToggleVisibility { id: row_id }),
+            )
+
+            let style_btn_st = v.style(ui.Style {
+                bg: .Some(if menu_open { tokens.raised } else { tokens.canvas })
+                color: .Some(tokens.muted)
+                border: .Some(tokens.hairline)
+                border_w: quotient_ui.design.HAIRLINE
+                radius: 4.0
+                pad: ui.Insets.xy(6.0, 2.0)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_CAPTION)
+            })
+            v.button_styled(
+                keyed("expr-style", row_id),
+                stroke_glyph(row.stroke),
+                style_btn_st,
+                map(RailMsg.ToggleStyleMenu { id: row_id }),
+            )
+
+            if analysis.badge.show {
+                quotient_ui.components.q_chip(mut v, keyed("expr-badge", row_id), analysis.badge.label, analysis.badge.tone, tokens)
+            }
+
+            v.spacer(keyed("expr-head-sp", row_id), .Fill, .Fixed { pt: 1.0 })
+
+            let act_st = v.style(ui.Style {
+                bg: .Some(tokens.canvas)
+                color: .Some(tokens.muted)
+                radius: 4.0
+                pad: ui.Insets.xy(6.0, 2.0)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+            })
+            if index > 0u64 {
+                v.button_styled(keyed("expr-up", row_id), "^", act_st, map(RailMsg.MoveRow { from: index, to: index - 1u64 }))
+            }
+            if index + 1u64 < total {
+                v.button_styled(keyed("expr-down", row_id), "v", act_st, map(RailMsg.MoveRow { from: index, to: index + 1u64 }))
+            }
+            v.button_styled(keyed("expr-dup", row_id), "Dup", act_st, map(RailMsg.DuplicateRow { id: row_id }))
+            v.button_styled(keyed("expr-del", row_id), "x", act_st, map(RailMsg.DeleteRow { id: row_id }))
+        }
+
+        // Math input field reusing ui/math_input.blood analysis, error underline, and live preview.
+        let field = row_field_synced(row)
+        let field_st = v.style(ui.Style {
+            bg: .Some(tokens.canvas)
+            color: .Some(tokens.ink)
+            border: .Some(if invalid { tokens.danger } else { tokens.hairline })
+            border_w: if invalid { 2.0 } else { quotient_ui.design.HAIRLINE }
+            radius: quotient_ui.design.RADIUS_CONTROL
+            pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY)
+        })
+        v.text_field(
+            keyed("expr-input", row_id),
+            labeled("Math input", row_id),
+            field,
+            ui.FieldSpec {
+                h: .Fixed { pt: 34.0 }
+                font: .Some(quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY))
+                style: field_st
+            },
+            |move change| map(RailMsg.EditRow { id: row_id, change }),
+        )
+        if invalid {
+            let (ux, uw) = quotient_ui.math_input.underline_span(
+                row.source, analysis.math.start, analysis.math.end, quotient_ui.design.TEXT_BODY)
+            v.row(keyed("expr-err-line", row_id), ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                v.spacer(keyed("expr-err-off", row_id), .Fixed { pt: quotient_ui.design.SPACE_2 + ux }, .Fixed { pt: 2.0 })
+                v.rect(keyed("expr-err-bar", row_id), ui.Box {
+                    w: .Fixed { pt: uw }
+                    h: .Fixed { pt: 2.0 }
+                    style: v.style(ui.Style { bg: .Some(tokens.danger), radius: 1.0 })
+                })
+            }
+        }
+        let hint_col = if invalid { tokens.danger } else { tokens.muted }
+        v.text(
+            keyed("expr-hint", row_id),
+            quotient_ui.math_input.hint(analysis.math),
+            v.style(ui.Style {
+                color: .Some(hint_col)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_CAPTION)
+            }),
+        )
+    }
+}
