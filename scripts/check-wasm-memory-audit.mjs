@@ -8,6 +8,7 @@
 // memory stays completely flat across 10,000 calls after warm-up.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { openEngine } from "../engine/tests/wasm-client.mjs";
 
 const path = process.argv[2];
@@ -15,7 +16,20 @@ if (!path || process.argv.length !== 3) {
   throw new Error("usage: node scripts/check-wasm-memory-audit.mjs QUOTIENT_ENGINE.WASM");
 }
 
+const MAX_RAW_BYTES = 955_000;
+const MAX_GZIP_BYTES = 345_000;
+
 const bytes = readFileSync(path);
+const rawBytes = bytes.length;
+const gzipBytes = gzipSync(bytes).length;
+assert.ok(
+  rawBytes <= MAX_RAW_BYTES,
+  `quotient_engine.wasm raw size is ${rawBytes} bytes, over the ${MAX_RAW_BYTES} byte regression budget`,
+);
+assert.ok(
+  gzipBytes <= MAX_GZIP_BYTES,
+  `quotient_engine.wasm gzip size is ${gzipBytes} bytes, over the ${MAX_GZIP_BYTES} byte regression budget`,
+);
 const { call, callRaw, memoryBytes } = openEngine(bytes);
 const encoder = new TextEncoder();
 
@@ -89,6 +103,9 @@ assert.equal(
   `WASM linear memory grew after ${STRESS_CALLS} calls: warmup=${memAfterWarmup} after=${memAfterStress}`,
 );
 
+console.log(
+  `WASM size gate: ${rawBytes} raw bytes (budget ${MAX_RAW_BYTES}) / ${gzipBytes} gzip bytes (budget ${MAX_GZIP_BYTES})`,
+);
 console.log(
   `WASM memory audit: ${STRESS_CALLS} quotient_call iterations flat (before_warmup=${memBeforeWarmup} B, after_warmup=${memAfterWarmup} B, after_10000=${memAfterStress} B, delta=${memAfterStress - memAfterWarmup} B, ${elapsedMs} ms)`,
 );
