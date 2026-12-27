@@ -74,3 +74,111 @@ test "category names are the six gallery labels" {
     assert names[5] == "Taylor Series"
     assert quotient_ui.example_gallery.curve_kind_name(quotient_ui.example_gallery.CurveKind.Polar) == "polar"
 }
+
+fn dirty_workspace() -> quotient_ui.workspace_state.WorkspaceState {
+    let s = quotient_ui.workspace_state.new_workspace()
+    let _ = quotient_ui.workspace_state.add_expression(mut s, "y = 7*x")
+    let _ = quotient_ui.workspace_state.add_expression(mut s, "y = x^4")
+    let _ = quotient_ui.workspace_state.set_slider(mut s, "k", 3.0)
+    quotient_ui.workspace_state.record_solve(mut s, "7x = 1", "solve", "x = 1/7", true)
+    quotient_ui.workspace_state.set_solve_scroll(mut s, 80.0)
+    move s
+}
+
+test "loading an example replaces the previous document cleanly" {
+    let g = quotient_ui.example_gallery.new_gallery(false)
+    g.workspace = dirty_workspace()
+    g.open = true
+    assert quotient_ui.example_gallery.load_index(mut g, 0u64)
+    assert g.loaded_id == "quadratic-roots"
+    assert !g.open
+    assert g.workspace.expressions.len() == 1u64
+    assert g.workspace.expressions[0].source == "y = x^2 - 5*x + 6"
+    assert g.workspace.sliders.is_empty()
+    assert g.workspace.solve_history.len() == 1u64
+    assert g.workspace.solve_history[0].input == "x^2 - 5*x + 6 = 0"
+    assert g.workspace.scroll.solve == 0.0
+    assert g.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve
+    assert g.status == "Loaded Quadratic roots"
+    assert !quotient_ui.example_gallery.load_index(mut g, 42u64)
+    assert g.loaded_id == "quadratic-roots"
+}
+
+test "loading every example frames the viewport and pins its points" {
+    let all = quotient_ui.example_gallery.examples()
+    for i in 0u64..all.len() {
+        let g = quotient_ui.example_gallery.new_gallery(false)
+        g.workspace = dirty_workspace()
+        assert quotient_ui.example_gallery.load_index(mut g, i)
+        let e = all[i].clone()
+        let v = g.workspace.viewport
+        assert v.x_min == e.frame.x_min && v.x_max == e.frame.x_max
+        assert v.y_min == e.frame.y_min && v.y_max == e.frame.y_max
+        assert g.workspace.expressions.len() == e.expressions.len()
+        assert g.workspace.highlights.len() == e.pinned.len()
+        assert g.pinned.len() == e.pinned.len()
+        assert g.points.len() == e.pinned.len()
+        for k in 0u64..e.pinned.len() {
+            assert g.workspace.highlights[k].label == e.pinned[k].label
+            assert g.workspace.highlights[k].anchor == e.pinned[k].x
+            assert g.pinned[k].input == e.pinned[k].label
+        }
+    }
+}
+
+test "the Taylor sine example sets up its order slider" {
+    let g = quotient_ui.example_gallery.new_gallery(false)
+    let i = quotient_ui.example_gallery.find_example("taylor-sine") ?? 99u64
+    assert quotient_ui.example_gallery.load_index(mut g, i)
+    assert g.workspace.sliders.len() == 1u64
+    assert quotient_ui.workspace_state.slider_value(g.workspace, "n") == .Some(5.0)
+    assert g.workspace.expressions.len() == 2u64
+    assert g.workspace.solve_history[0].input == "taylor(sin(x), x, 0, 5)"
+}
+
+test "loading an example is one undo step" {
+    let g = quotient_ui.example_gallery.new_gallery(false)
+    g.workspace = dirty_workspace()
+    assert quotient_ui.example_gallery.load_index(mut g, 1u64)
+    assert quotient_ui.workspace_state.can_undo(g.workspace)
+    assert quotient_ui.workspace_state.undo(mut g.workspace)
+    assert g.workspace.expressions.len() == 2u64
+    assert g.workspace.expressions[0].source == "y = 7*x"
+    assert quotient_ui.workspace_state.slider_value(g.workspace, "k") == .Some(3.0)
+}
+
+test "a loaded example survives a persistence save and restore" {
+    let all = quotient_ui.example_gallery.examples()
+    for i in 0u64..all.len() {
+        let g = quotient_ui.example_gallery.new_gallery(false)
+        assert quotient_ui.example_gallery.load_index(mut g, i)
+        let restored = quotient_ui.example_gallery.persistence_round_trip(g.workspace, g.pinned.clone())
+        assert restored is .Some(_)
+        if restored is .Some((ws, pins)) {
+            assert ws.expressions.len() == g.workspace.expressions.len()
+            for k in 0u64..ws.expressions.len() {
+                assert ws.expressions[k].source == g.workspace.expressions[k].source
+            }
+            assert ws.viewport.x_min == g.workspace.viewport.x_min
+            assert ws.viewport.y_max == g.workspace.viewport.y_max
+            assert ws.active_tab == g.workspace.active_tab
+            assert ws.sliders.len() == g.workspace.sliders.len()
+            assert ws.highlights.len() == g.workspace.highlights.len()
+            assert pins.len() == g.pinned.len()
+            for k in 0u64..pins.len() {
+                assert pins[k].input == g.pinned[k].input
+                assert pins[k].result == g.pinned[k].result
+            }
+        }
+    }
+}
+
+test "load_example finds examples by id and rejects unknown ids" {
+    let s = quotient_ui.workspace_state.new_workspace()
+    let pins = quotient_ui.example_gallery.load_example(mut s, "folium-of-descartes")
+    assert pins is .Some(_)
+    assert s.expressions.len() == 1u64
+    assert s.expressions[0].source == "x^3 + y^3 = 6*x*y"
+    assert quotient_ui.example_gallery.load_example(mut s, "nope") is .None
+    assert s.expressions[0].source == "x^3 + y^3 = 6*x*y"
+}
