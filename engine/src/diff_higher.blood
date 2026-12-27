@@ -304,3 +304,86 @@ priv fn value_text_at(expr: quotient_engine.ast.Expr, variable: str, root: Found
         text(simplified(placed)?)?
     } catch { _ => root.text.clone() }
 }
+
+priv fn add_real(mut roots: Vec<FoundRoot>, move exact: quotient_engine.ast.Expr, root_text: str, real: f64, imag: f64) {
+    if !real.is_finite() || imag.abs() > 1e-9 { return }
+    for existing in roots {
+        if (existing.value - real).abs() < 1e-7 { return }
+    }
+    roots.push(FoundRoot { exact: exact, text: root_text.clone(), value: real })
+}
+
+priv fn sort_found(roots: Vec<FoundRoot>) -> Vec<FoundRoot> {
+    let out: Vec<FoundRoot> = []
+    let used: Vec<bool> = []
+    for _ in 0u64..roots.len() { used.push(false) }
+    for _ in 0u64..roots.len() {
+        let best = 0u64
+        let started = false
+        for i in 0u64..roots.len() {
+            if used[i] { continue }
+            if !started || roots[i].value < roots[best].value {
+                best = i
+                started = true
+            }
+        }
+        used.set(best, true) ?? ()
+        out.push(roots[best].clone())
+    }
+    out
+}
+
+/// Solve p(variable) = 0 with the linear, quadratic, or polynomial solver and keep the real roots.
+priv fn solve_real(p: quotient_engine.polynomial.Poly, variable: str, mut rec: Recorder, what: str) -> Vec<FoundRoot> fails { HigherError } {
+    let roots: Vec<FoundRoot> = []
+    let degree = degree_of(p)
+    let p_text = try { text(quotient_engine.polynomial.poly_to_ast(p, variable)?)? } catch { _ => fail .Limit }
+    if p.is_zero() {
+        note(mut rec, .Evaluate, "${what} is 0 everywhere, so every value of ${variable} satisfies ${what} = 0.", "${what} = 0")?
+        return roots
+    }
+    if degree == 0u64 {
+        note(mut rec, .Evaluate, "${what} is the nonzero constant ${p_text}, so ${what} = 0 has no solution.", "${what} = ${p_text}")?
+        return roots
+    }
+    let equation = "(${p_text}) = 0"
+    if degree == 1u64 {
+        note(mut rec, .Evaluate, "${what} = ${p_text} has degree 1, so solve ${equation} with the linear solver.", equation.clone())?
+        let solved = try { quotient_engine.linear_solver.solve_for(equation.clone(), variable)? } catch { _ => fail .Internal }
+        if solved.outcome is .Unique {
+            if solved.solution is .Some(exact) {
+                let constant = try { quotient_engine.numeric.evaluate(clone(exact)?, Map.new<str, f64>(), .Rad)? } catch { _ => fail .Internal }
+                add_real(mut roots, clone(exact)?, text(exact)?, constant, 0.0)
+            }
+        }
+        let solved_text = solved.solution_text.clone()
+        note(mut rec, .Evaluate, "The linear solver gives ${solved_text}.", solved_text.clone())?
+    } else if degree == 2u64 {
+        note(mut rec, .Evaluate, "${what} = ${p_text} has degree 2, so solve ${equation} with the quadratic solver.", equation.clone())?
+        let solved = try { quotient_engine.quadratic_solver.solve(equation.clone())? } catch { _ => fail .Internal }
+        for root in solved.roots {
+            add_real(mut roots, clone(root.exact)?, root.text.clone(), root.real, root.imag)
+        }
+        let solved_text = solved.solution_text.clone()
+        note(mut rec, .Evaluate, "The quadratic solver gives ${solved_text}.", solved_text.clone())?
+    } else {
+        note(mut rec, .Evaluate, "${what} = ${p_text} has degree ${degree}, so solve ${equation} with the polynomial solver.", equation.clone())?
+        let solved = try { quotient_engine.poly_solver.solve(equation.clone())? } catch { _ => fail .Internal }
+        for root in solved.roots {
+            add_real(mut roots, clone(root.exact)?, root.text.clone(), root.real, root.imag)
+        }
+        let solved_text = solved.solution_text.clone()
+        note(mut rec, .Evaluate, "The polynomial solver gives ${solved_text}.", solved_text.clone())?
+    }
+    let sorted = sort_found(roots)
+    if sorted.is_empty() {
+        note(mut rec, .Evaluate, "There is no real solution of ${what} = 0.", "no real solution")?
+    } else {
+        let list = ""
+        for root in sorted {
+            list = if list.is_empty() { "${variable} = ${root.text}" } else { "${list}, ${variable} = ${root.text}" }
+        }
+        note(mut rec, .Evaluate, "The real solutions of ${what} = 0 are ${list}.", list.clone())?
+    }
+    sorted
+}
