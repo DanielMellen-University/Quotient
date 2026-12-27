@@ -914,3 +914,60 @@ Malformed input fails with `Parse`, several statements fail with
 several free names without `x` fail with `AmbiguousVariable`, a bad
 interval, tolerance, or variable fails with `InvalidOptions`, and an
 expression with another free name that has no value fails with `Undefined`.
+
+### Implicit differentiation and tangent lines (typed engine)
+
+`quotient_engine.api.implicit_differentiate_source(source)` parses one
+equation in `x` and `y` and returns `dy/dx`. A bare expression is read as
+`F(x, y) = 0`, and `LHS = RHS` is read as `F = LHS - RHS`.
+`quotient_engine.api.implicit_differentiate(expr)` does the same for an
+expression or equation that is already parsed.
+
+The engine computes the partial derivatives `F_x` and `F_y` with the
+differentiation engine, treating the other variable as a constant, and
+returns `-F_x / F_y`. When the numerator and denominator are polynomials in
+`x` and `y`, common numeric factors, common powers of `x` and `y`, and the
+greatest common divisor are cancelled. For example, `x^2 + y^2 = 25` gives
+`-x / y`, `x*y + y^2 = 1` gives `-y / (x + 2 * y)`, `sin(y) + x = 0` gives
+`-1 / cos(y)`, and `e^y + x*y = 1` gives `-y / (e^y + x)`.
+
+The result is an `ImplicitDerivative` with `equation_text`, `f_text`,
+`fx_text`, `fy_text`, the simplified derivative as `expression`, `text`,
+and `latex`, and `steps`, a list of plain-English steps with a title, an
+explanation, and the text before and after. The steps write the equation as
+`F(x, y) = 0`, differentiate both sides with respect to `x` using the chain
+rule for terms that contain `y`, group the `dy/dx` terms, solve for
+`dy/dx`, and simplify. `log` holds the same steps as a `StepLog`.
+
+An equation that does not involve `y` fails with `IndependentOfY`. A
+relation other than equality fails with `NotEquation`. Several statements
+fail with `Statement`, and input that does not parse fails with `Parse`.
+
+`quotient_engine.api.tangent_line_explicit_source(source, x0)` returns the
+tangent line to an explicit curve `y = f(x)`, or a bare `f(x)`, at
+`x = x0`. It evaluates `y0 = f(x0)` and the slope `m = f'(x0)`, then writes
+`y = m * x + b` with `b = y0 - m * x0`. For example, `y = x^2` at `x = 3`
+gives `y = 6 * x + -9`, and at `x = 0` it gives the horizontal line
+`y = 0`. A curve that is not explicit fails with `NotExplicit`.
+`quotient_engine.api.tangent_line_explicit(expr, x0)` takes a parsed curve.
+
+`quotient_engine.api.tangent_line_implicit_source(source, x0, y0)` returns
+the tangent line to an implicit curve at `(x0, y0)`.
+`quotient_engine.api.tangent_line_implicit(expr, x0, y0)` takes a parsed
+curve. The point must lie on the curve, exactly or within `1e-9`, otherwise
+the call fails with `OffCurve`. The slope is `dy/dx` evaluated at the
+point. When `F_y` is zero and `F_x` is not, the tangent is vertical and the
+line is `x = x0`, as for `x^2 + y^2 = 25` at `(5, 0)`. When both partial
+derivatives are zero, the point is singular and the call fails with
+`Singular`. For example, `x^2 + y^2 = 25` at `(3, 4)` gives
+`y = (-3/4) * x + 25/4`.
+
+A `TangentLine` has `kind` (`Sloped`, `Horizontal`, or `Vertical`), the
+point `x0` and `y0`, the slope and intercept as expressions and text (none
+for a vertical line), the line as an equation in `equation`, `text`, and
+`latex`, and plain-English `steps` that check the point, find the slope,
+find the intercept, and write the line. A point that is not finite fails
+with `InvalidPoint`.
+
+Implicit differentiation and tangent lines are available through the typed
+API only.
