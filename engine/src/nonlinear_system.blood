@@ -127,3 +127,66 @@ priv fn split_equations(source: str) -> Vec<str> fails { NonlinearError } {
     pieces.push(last)
     pieces
 }
+
+priv struct Equation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    text: str,
+}
+
+priv fn is_known_function(name: str) -> bool {
+    for known in ["sin", "cos", "tan", "csc", "sec", "cot", "asin", "acos", "atan", "sinh", "cosh", "tanh", "log", "ln", "exp", "sqrt", "abs", "floor", "ceil", "round", "min", "max", "sign"] {
+        if name == known { return true }
+    }
+    false
+}
+
+/// Rewrite implicit products such as x(y + 1) as multiplications.
+priv fn rewrite_calls(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    match value {
+        .Call(name, args) => {
+            if !is_known_function(name) && args.len() == 1u64 {
+                let factors: Vec<quotient_engine.ast.Expr> = [.Var(name.clone()), rewrite_calls(args[0u64].clone())?]
+                return .Mul(move factors)
+            }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(rewrite_calls(arg)?) }
+            .Call(name.clone(), move out)
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(rewrite_calls(term)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(rewrite_calls(factor)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(rewrite_calls(child(a)?)?), boxed(rewrite_calls(child(b)?)?)),
+        .Pow(a, b) => .Pow(boxed(rewrite_calls(child(a)?)?), boxed(rewrite_calls(child(b)?)?)),
+        .Neg(a) => .Neg(boxed(rewrite_calls(child(a)?)?)),
+        other => clone_expr(other)?,
+    }
+}
+
+priv fn parse_equation(piece: str) -> Equation fails { NonlinearError } {
+    let parsed = match quotient_engine.parser.parse_expansion(piece) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Malformed }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let .Rel(op, left_box, right_box) = entry.expression else { fail .NotEquation }
+    if op != .Eq { fail .NotEquation }
+    let left = rewrite_calls(child(left_box)?)?
+    let right = rewrite_calls(child(right_box)?)?
+    let shown = pretty(text(clone_expr(entry.expression)?)?)
+    Equation { left: left, right: right, text: shown }
+}
+
+/// left - right, the expression that is zero on the curve.
+priv fn residual(equation: Equation) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    .Add([clone_expr(equation.left)?, .Neg(boxed(clone_expr(equation.right)?))])
+}
