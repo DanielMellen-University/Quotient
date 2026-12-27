@@ -410,3 +410,68 @@ priv fn rational_one_side(f: quotient_engine.rational_expr.Fraction, variable: s
     let outcome: One = if s > 0 { .PosInf } else { .NegInf }
     RationalLimit { outcome: move outcome, reduced: move reduced_ast, cancelled: cancelled, cancelled_text: cancelled_text, numerator_zero: false, denominator_zero: true }
 }
+
+priv fn is_sqrt(expr: quotient_engine.ast.Expr) -> bool fails { LimitError } {
+    if expr is .Call(name, args) { return name == "sqrt" && args.len() == 1u64 }
+    if expr is .Neg(a) { return is_sqrt(child(a)?)? }
+    if expr is .Mul(factors) {
+        for factor in factors { if is_sqrt(factor)? { return true } }
+    }
+    false
+}
+
+priv fn negate(move value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if value is .Neg(a) { return quotient_engine.ast.boxed_child(a) ?? integer(0) }
+    .Neg(boxed(move value))
+}
+
+priv struct Conjugate {
+    first: quotient_engine.ast.Expr,
+    second: quotient_engine.ast.Expr,
+    conjugate: quotient_engine.ast.Expr,
+}
+
+/// A two-term sum with at least one square root, such as sqrt(x + 4) + -2.
+priv fn conjugate_of(expr: quotient_engine.ast.Expr) -> Option<Conjugate> fails { LimitError } {
+    let .Add(terms) = expr else { return .None }
+    if terms.len() != 2u64 { return .None }
+    let a = terms[0u64]
+    let b = terms[1u64]
+    if !is_sqrt(a)? && !is_sqrt(b)? { return .None }
+    let conjugate: quotient_engine.ast.Expr = .Add([clone(a)?, negate(clone(b)?)])
+    .Some(Conjugate { first: clone(a)?, second: clone(b)?, conjugate: move conjugate })
+}
+
+priv fn square(term: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LimitError } {
+    if term is .Neg(a) { return square(child(a)?)? }
+    if term is .Call(name, args) {
+        if name == "sqrt" && args.len() == 1u64 { return clone(args[0u64])? }
+    }
+    if term is .Mul(factors) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for factor in factors { out.push(square(factor)?) }
+        return .Mul(move out)
+    }
+    .Pow(boxed(clone(term)?), boxed(integer(2)))
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LimitError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        move result.expression
+    } catch { _ => fail .Unsupported }
+}
+
+priv fn flatten_mul(expr: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { LimitError } {
+    if expr is .Mul(factors) {
+        for factor in factors { flatten_mul(factor, mut out)? }
+        return
+    }
+    out.push(clone(expr)?)
+}
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.len() == 0u64 { return integer(1) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
