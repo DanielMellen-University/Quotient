@@ -1197,3 +1197,77 @@ pub fn has_styled_run(res: TypesetResult, needle: str, want_style: GlyphStyle, w
     }
     false
 }
+
+priv fn paint_stroke_into_view<Msg>(
+    mut v: ui.View<Msg>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    color: ui.Color,
+) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let dist = std.f32.sqrt(dx * dx + dy * dy)
+    let t = if thickness < 1.0 { 1.0 } else { thickness }
+    if dist <= 0.01 {
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(x0 - t * 0.5, y0 - t * 0.5, t, t)
+            fill: color
+        })
+        return
+    }
+    let step_len = max_f32(t * 0.65, 1.0)
+    let raw_steps = (dist / step_len).to_u64()
+    let steps = if raw_steps < 1u64 { 1u64 } else if raw_steps > 48u64 { 48u64 } else { raw_steps }
+    let i = 0u64
+    while i <= steps {
+        let frac = i.to_f32() / steps.to_f32()
+        let px = x0 + dx * frac
+        let py = y0 + dy * frac
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(px - t * 0.5, py - t * 0.5, t, t)
+            fill: color
+            radius: t * 0.35
+        })
+        i += 1u64
+    }
+}
+
+/// Emits all draw commands of a TypesetResult into the currently open
+/// Blood pkg/ui container group using paint_rect and paint_text.
+pub fn paint_result<Msg>(res: TypesetResult, mut v: ui.View<Msg>, origin_x: f32, origin_y: f32) {
+    let face = quotient_ui.design.font_face(quotient_ui.design.FontRole.Math)
+    for cmd in res.commands {
+        match cmd {
+            DrawCmd.Rule { x, y, w, h, color } => {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(origin_x + x, origin_y + y, w, h)
+                    fill: color
+                })
+            }
+            DrawCmd.Stroke { x0, y0, x1, y1, thickness, color } => {
+                paint_stroke_into_view(mut v, origin_x + x0, origin_y + y0, origin_x + x1, origin_y + y1, thickness, color)
+            }
+            DrawCmd.Text { x, y, w, h, text, size_pt, color, .. } => {
+                let box_w = max_f32(w + size_pt * 0.35, size_pt * 0.5)
+                let box_h = max_f32(h, size_pt * 1.1)
+                let _ = v.paint_text(text, ui.PaintText {
+                    at: ui.Rect.new(origin_x + x, origin_y + y, box_w, box_h)
+                    color
+                    font: ui.Font.sized(size_pt, face)
+                })
+            }
+        }
+    }
+}
+
+/// Renders a TypesetResult inside its own sized stack node in a Blood ui.View.
+pub fn render_view<Msg>(res: TypesetResult, mut v: ui.View<Msg>, id: str, pad: f32) {
+    let w = max_f32(res.metrics.width + pad * 2.0, 16.0)
+    let h = max_f32(metrics_height(res.metrics) + pad * 2.0, 16.0)
+    v.stack(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        paint_result(res, mut v, pad, pad)
+    }
+}
