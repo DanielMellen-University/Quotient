@@ -165,3 +165,79 @@ pub fn settle_remaining_ms(s: MotionState) -> f64 {
     let rem = SETTLE_DELAY_MS - s.idle_elapsed_ms
     if rem > 0.0 { rem } else { 0.0 }
 }
+
+/// One world-space point from an implicit contour or inequality boundary.
+@derive(Copy)
+pub struct WorldPt {
+    pub x: f64
+    pub y: f64
+}
+
+/// Sampled marching-squares contour polylines for one implicit curve spec.
+pub struct SampledImplicit {
+    pub id: u64
+    pub color: ui.Color
+    pub width: f32
+    pub visible: bool
+    pub ok: bool
+    pub tier: ResolutionTier
+    pub columns: u64
+    pub rows: u64
+    pub point_count: u64
+    pub segments: Vec<Vec<WorldPt>>
+}
+
+/// Builds implicit marching-squares options for the active viewport and tier.
+pub fn implicit_options(
+    view: quotient_ui.viewport_state.ViewportState,
+    tier: ResolutionTier,
+    mode: quotient_engine.numeric.AngleMode,
+) -> quotient_engine.implicit.Options {
+    let res = resolution_for_tier(tier)
+    let opts = quotient_engine.implicit.Options.new(view.x_min, view.x_max, view.y_min, view.y_max)
+    opts.columns = res
+    opts.rows = res
+    opts.mode = mode
+    opts
+}
+
+/// Samples an implicit curve in-process via quotient_engine.api.plot_implicit.
+pub fn sample_implicit(
+    spec: RegionSpec,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+) -> SampledImplicit {
+    let color = resolved_color(spec)
+    let width = stroke_width(spec)
+    let res = resolution_for_tier(tier)
+    if !spec.visible {
+        return SampledImplicit {
+            id: spec.id, color: color, width: width, visible: false, ok: true,
+            tier: tier, columns: res, rows: res, point_count: 0u64, segments: []
+        }
+    }
+    let opts = implicit_options(view, tier, mode)
+    match try quotient_engine.api.plot_implicit(spec.source, bindings, opts) {
+        .Ok(plot) => {
+            let segs: Vec<Vec<WorldPt>> = []
+            for seg in plot.segments {
+                let pts: Vec<WorldPt> = []
+                for p in seg {
+                    pts.push(WorldPt { x: p.x, y: p.y })
+                }
+                segs.push(move pts)
+            }
+            SampledImplicit {
+                id: spec.id, color: color, width: width, visible: true, ok: true,
+                tier: tier, columns: plot.columns, rows: plot.rows,
+                point_count: plot.point_count, segments: move segs
+            }
+        }
+        .Err(_) => SampledImplicit {
+            id: spec.id, color: color, width: width, visible: true, ok: false,
+            tier: tier, columns: res, rows: res, point_count: 0u64, segments: []
+        }
+    }
+}
