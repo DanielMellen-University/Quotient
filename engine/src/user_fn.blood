@@ -291,3 +291,89 @@ pub fn define_source(mut scope: FunctionScope, source: str) fails { UserFnError 
     let definition = parse_definition(source)?
     define(mut scope, definition.name, definition.params, definition.body)?
 }
+
+priv fn replacement(name: str, params: Vec<str>, args: Vec<quotient_engine.ast.Expr>) -> Option<u64> {
+    for i in 0u64..params.len() {
+        if params[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn substitute_list(items: Vec<quotient_engine.ast.Expr>, params: Vec<str>, args: Vec<quotient_engine.ast.Expr>, bound: Vec<str>) -> Vec<quotient_engine.ast.Expr> fails { UserFnError } {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for item in items { out.push(substitute(item, params.clone(), args.clone(), bound.clone())?) }
+    out
+}
+
+/// Replace each parameter by its argument. Names bound by an enclosing
+/// integral or limit are left alone.
+priv fn substitute(expr: quotient_engine.ast.Expr, params: Vec<str>, args: Vec<quotient_engine.ast.Expr>, bound: Vec<str>) -> quotient_engine.ast.Expr fails { UserFnError } {
+    match expr {
+        .Var(name) => {
+            if !bound.contains(name) {
+                if replacement(name, params, args.clone()) is .Some(i) { return clone(args[i])? }
+            }
+            .Var(name.clone())
+        },
+        .Add(parts) => .Add(substitute_list(parts, params, args, bound)?),
+        .Mul(parts) => .Mul(substitute_list(parts, params, args, bound)?),
+        .Call(name, parts) => .Call(name.clone(), substitute_list(parts, params, args, bound)?),
+        .Div(a, b) => .Div(
+            boxed(substitute(child(a)?, params.clone(), args.clone(), bound.clone())?),
+            boxed(substitute(child(b)?, params.clone(), args.clone(), bound.clone())?),
+        ),
+        .Pow(a, b) => .Pow(
+            boxed(substitute(child(a)?, params.clone(), args.clone(), bound.clone())?),
+            boxed(substitute(child(b)?, params.clone(), args.clone(), bound.clone())?),
+        ),
+        .Rel(op, a, b) => .Rel(op, 
+            boxed(substitute(child(a)?, params.clone(), args.clone(), bound.clone())?),
+            boxed(substitute(child(b)?, params.clone(), args.clone(), bound.clone())?),
+        ),
+        .Neg(a) => .Neg(boxed(substitute(child(a)?, params, args, bound)?)),
+        .Deriv(a, variable, order) => .Deriv(boxed(substitute(child(a)?, params, args, bound)?), variable.clone(), order),
+        .Integral(body, variable, bounds) => {
+            let inner = bound.clone()
+            if bounds is .Some(_) { inner.push(variable.clone()) }
+            let new_body = substitute(child(body)?, params.clone(), args.clone(), inner)?
+            let new_bounds: Option<quotient_engine.ast.IntegralBounds> = match bounds {
+                .Some(interval) => .Some(quotient_engine.ast.IntegralBounds {
+                    lower: boxed(substitute(child(interval.lower)?, params.clone(), args.clone(), bound.clone())?),
+                    upper: boxed(substitute(child(interval.upper)?, params, args, bound)?),
+                }),
+                .None => .None,
+            }
+            .Integral(boxed(new_body), variable.clone(), move new_bounds)
+        },
+        .Limit(body, variable, target, side) => {
+            let inner = bound.clone()
+            inner.push(variable.clone())
+            .Limit(
+                boxed(substitute(child(body)?, params.clone(), args.clone(), inner)?),
+                variable.clone(),
+                boxed(substitute(child(target)?, params, args, bound)?),
+                side,
+            )
+        },
+        .Matrix(rows) => {
+            let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+            for row in rows { out.push(substitute_list(row, params.clone(), args.clone(), bound.clone())?) }
+            .Matrix(move out)
+        },
+        .Piecewise(cases, otherwise) => {
+            let out: Vec<quotient_engine.ast.Piece> = []
+            for piece in cases {
+                out.push(quotient_engine.ast.Piece {
+                    value: boxed(substitute(child(piece.value)?, params.clone(), args.clone(), bound.clone())?),
+                    condition: boxed(substitute(child(piece.condition)?, params.clone(), args.clone(), bound.clone())?),
+                })
+            }
+            let fallback: Option<Box<quotient_engine.ast.Expr>> = match otherwise {
+                .Some(default_value) => .Some(boxed(substitute(child(default_value)?, params, args, bound)?)),
+                .None => .None,
+            }
+            .Piecewise(move out, move fallback)
+        },
+        leaf => clone(leaf)?,
+    }
+}
