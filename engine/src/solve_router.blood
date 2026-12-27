@@ -435,3 +435,47 @@ priv fn verify_inequality_solution(source: str, sol: quotient_engine.inequality_
         },
     }
 }
+
+priv fn format_expr_pair(expr: quotient_engine.ast.Expr) -> (str, str) fails { RouterError } {
+    let text = try { quotient_engine.ast.to_text(expr)? } catch { _ => fail .Limit("Expression could not be formatted") }
+    let latex = try { quotient_engine.ast.to_latex(expr)? } catch { _ => fail .Limit("Expression could not be formatted as LaTeX") }
+    (text, latex)
+}
+
+priv fn parse_single_expr(source: str) -> Option<quotient_engine.ast.Expr> {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc,
+        .Err(_) => return .None,
+    }
+    if parsed.statements.len() != 1u64 { return .None }
+    let owned = try { quotient_engine.ast.expr_clone(parsed.statements[0u64].expression)? } catch { _ => return .None }
+    .Some(owned)
+}
+
+/// Route an expression through the algebraic simplifier with equivalence verification.
+pub fn route_simplify(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    let simplified = match (try quotient_engine.api.simplify_source(source)) {
+        .Ok(value) => value,
+        .Err(err) => match err {
+            .Parse(pe) => fail .Parse(pe),
+            .Statement => fail .InvalidRequest("simplify takes exactly one expression"),
+            .Rewrite(_) => fail .Unsupported("Expression could not be simplified"),
+        },
+    }
+    let (text, latex) = format_expr_pair(simplified.result.expression)?
+    let numeric = constant_numeric(simplified.result.expression)
+    let verified = match parse_single_expr(source) {
+        .Some(orig) => verify_expr_equivalence(orig, simplified.result.expression),
+        .None => false,
+    }
+    RouteResult {
+        op: .Simplify,
+        text: text,
+        latex: latex,
+        numeric: numeric,
+        intervals: [],
+        verified: verified,
+        steps: simplified.result.steps,
+    }
+}
