@@ -964,3 +964,179 @@ pub fn draw_rail<Msg>(
         )
     }
 }
+
+priv fn hex_digit(v: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let i = (v & 15u32).to_u64()
+    (digits[i..i + 1u64]).clone()
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn badge_fill(tone: quotient_ui.components.QChipTone, t: quotient_ui.design.ThemeTokens) -> ui.Color {
+    match tone {
+        quotient_ui.components.QChipTone.Neutral => t.canvas
+        quotient_ui.components.QChipTone.Accent => t.raised
+        quotient_ui.components.QChipTone.Success => t.raised
+        quotient_ui.components.QChipTone.Warning => t.raised
+        quotient_ui.components.QChipTone.Danger => t.raised
+    }
+}
+
+priv fn badge_ink(tone: quotient_ui.components.QChipTone, t: quotient_ui.design.ThemeTokens) -> ui.Color {
+    match tone {
+        quotient_ui.components.QChipTone.Neutral => t.muted
+        quotient_ui.components.QChipTone.Accent => t.accent
+        quotient_ui.components.QChipTone.Success => t.success
+        quotient_ui.components.QChipTone.Warning => t.warning
+        quotient_ui.components.QChipTone.Danger => t.danger
+    }
+}
+
+/// Deterministic draw-command snapshot of the expression rail for golden SVG
+/// verification in light and dark themes.
+pub fn scene_snapshot(s: RailState, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let w: f32 = if s.collapsed { RAIL_COLLAPSED_WIDTH + 24.0 } else { RAIL_WIDTH + 24.0 }
+    let body_h: f32 = if s.collapsed {
+        80.0
+    } else {
+        76.0 + (s.rows.len().to_f32()) * (ROW_HEIGHT + ROW_GAP) + 52.0
+    }
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" rail=")
+    push_px(mut out, w)
+    out.push("x")
+    push_px(mut out, body_h)
+    out.push(" rows=")
+    out.push_u64(s.rows.len())
+    out.push(" collapsed=")
+    out.push(if s.collapsed { "true" } else { "false" })
+    out.push("\n")
+
+    // Outer rail container.
+    let rx: f32 = 12.0
+    let ry: f32 = 12.0
+    let rw: f32 = if s.collapsed { RAIL_COLLAPSED_WIDTH } else { RAIL_WIDTH }
+    let rh: f32 = body_h - 24.0
+    out.push("ui_rect ")
+    push_px(mut out, rx); out.push(" ")
+    push_px(mut out, ry); out.push(" ")
+    push_px(mut out, rw); out.push(" ")
+    push_px(mut out, rh); out.push(" 12.00 ")
+    out.push(hex_color(t.surface)); out.push(" ")
+    out.push(hex_color(t.hairline)); out.push("\n")
+
+    if s.collapsed {
+        out.push("ui_text 20.00 44.00 12.00 ")
+        out.push(hex_color(t.ink))
+        out.push(" ui \"Expand rail\"\n")
+        return move out
+    }
+
+    // Header title and collapse button.
+    out.push("ui_text 24.00 38.00 14.00 ")
+    out.push(hex_color(t.ink))
+    out.push(" ui \"Expressions\"\n")
+
+    out.push("ui_rect 232.00 22.00 88.00 24.00 8.00 ")
+    out.push(hex_color(t.canvas)); out.push(" ")
+    out.push(hex_color(t.hairline)); out.push("\n")
+    out.push("ui_text 242.00 38.00 11.00 ")
+    out.push(hex_color(t.muted))
+    out.push(" ui \"Collapse rail\"\n")
+
+    // Expression rows.
+    for i in 0u64..s.rows.len() {
+        let row = s.rows[i]
+        let analysis = analyze_row(row.source)
+        let invalid = analysis.math.state is quotient_ui.math_input.MathState.Invalid
+        let y = 56.0 + (i.to_f32()) * (ROW_HEIGHT + ROW_GAP)
+        let border = if invalid { t.danger } else if row.id == s.active_id { t.accent } else { t.hairline }
+        out.push("ui_rect 20.00 ")
+        push_px(mut out, y); out.push(" 304.00 ")
+        push_px(mut out, ROW_HEIGHT); out.push(" 8.00 ")
+        out.push(hex_color(t.surface)); out.push(" ")
+        out.push(hex_color(border)); out.push("\n")
+
+        // Drag handle glyph.
+        out.push("ui_text 28.00 ")
+        push_px(mut out, y + 20.0); out.push(" 11.00 ")
+        out.push(hex_color(t.subtle))
+        out.push(" mono \"::\"\n")
+
+        // Color visibility dot.
+        let dot_col = quotient_ui.design.curve_color(row.color_index)
+        out.push("ui_circle 50.00 ")
+        push_px(mut out, y + 16.0); out.push(" 7.00 ")
+        out.push(if row.visible { hex_color(dot_col) } else { hex_color(t.canvas) }); out.push(" ")
+        out.push(hex_color(dot_col)); out.push("\n")
+
+        // Stroke style indicator.
+        out.push("ui_text 64.00 ")
+        push_px(mut out, y + 20.0); out.push(" 10.00 ")
+        out.push(hex_color(t.muted))
+        out.push(" mono \""); out.push(stroke_glyph(row.stroke)); out.push("\"\n")
+
+        // Inline kind or error badge.
+        if analysis.badge.show {
+            out.push("ui_rect 92.00 ")
+            push_px(mut out, y + 7.0); out.push(" 74.00 18.00 9.00 ")
+            out.push(hex_color(badge_fill(analysis.badge.tone, t))); out.push(" ")
+            out.push(hex_color(t.hairline)); out.push("\n")
+            out.push("ui_text 100.00 ")
+            push_px(mut out, y + 20.0); out.push(" 10.00 ")
+            out.push(hex_color(badge_ink(analysis.badge.tone, t)))
+            out.push(" ui \""); out.push(analysis.badge.label); out.push("\"\n")
+        }
+
+        // Quick duplicate and delete affordances.
+        out.push("ui_text 268.00 ")
+        push_px(mut out, y + 20.0); out.push(" 10.00 ")
+        out.push(hex_color(t.muted))
+        out.push(" ui \"Dup  x\"\n")
+
+        // Math input box.
+        out.push("ui_rect 28.00 ")
+        push_px(mut out, y + 30.0); out.push(" 288.00 30.00 6.00 ")
+        out.push(hex_color(t.canvas)); out.push(" ")
+        out.push(hex_color(if invalid { t.danger } else { t.hairline })); out.push("\n")
+        out.push("ui_text 36.00 ")
+        push_px(mut out, y + 49.0); out.push(" 13.00 ")
+        out.push(hex_color(t.ink))
+        out.push(" mono \""); out.push(row.source); out.push("\"\n")
+
+        // Live preview or syntax error hint.
+        out.push("ui_text 36.00 ")
+        push_px(mut out, y + 76.0); out.push(" 11.00 ")
+        out.push(hex_color(if invalid { t.danger } else { t.muted }))
+        out.push(" math \""); out.push(quotient_ui.math_input.hint(analysis.math)); out.push("\"\n")
+    }
+
+    // Footer + Add expression button.
+    let add_y = 60.0 + (s.rows.len().to_f32()) * (ROW_HEIGHT + ROW_GAP)
+    out.push("ui_rect 20.00 ")
+    push_px(mut out, add_y); out.push(" 304.00 34.00 8.00 ")
+    out.push(hex_color(t.canvas)); out.push(" ")
+    out.push(hex_color(t.hairline)); out.push("\n")
+    out.push("ui_text 118.00 ")
+    push_px(mut out, add_y + 21.0); out.push(" 12.00 ")
+    out.push(hex_color(t.ink))
+    out.push(" ui \"+ Add expression\"\n")
+
+    move out
+}
