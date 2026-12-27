@@ -1,0 +1,736 @@
+namespace quotient_engine.inequality_solver
+
+/// Structured failures from the single-variable inequality solver.
+pub enum InequalityError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    NotInequality,
+    AmbiguousVariable,
+    NotRational,
+    Limit,
+    Internal,
+}
+
+/// The comparison in the inequality.
+@derive(Copy, Eq)
+pub enum Relation { Less, LessEqual, Greater, GreaterEqual }
+
+/// How the solution set was found.
+@derive(Copy, Eq)
+pub enum Method { Linear, SignChart }
+
+/// What kind of solution set the inequality has.
+@derive(Copy, Eq)
+pub enum Outcome { Intervals, Empty, AllReals }
+
+/// One end of an interval. Infinite ends carry the text "-inf" or "inf".
+@derive(Copy, Eq)
+pub enum BoundKind { NegativeInfinity, Finite, PositiveInfinity }
+
+pub struct Endpoint {
+    pub kind: BoundKind,
+    /// Exact endpoint expression, or none for an infinite end.
+    pub exact: Option<quotient_engine.ast.Expr>,
+    pub text: str,
+    pub latex: str,
+    pub value: f64,
+    pub approximate: bool,
+}
+
+/// One interval { lower, lower_closed, upper, upper_closed }.
+pub struct Interval {
+    pub lower: Endpoint,
+    pub lower_closed: bool,
+    pub upper: Endpoint,
+    pub upper_closed: bool,
+    /// Interval notation for this piece, for example "[-3, inf)".
+    pub text: str,
+}
+
+/// A numerator zero or denominator pole used on the sign chart.
+pub struct CriticalPoint {
+    pub text: str,
+    pub value: f64,
+    pub multiplicity: u64,
+    /// True when the point is a denominator pole, which is never a solution.
+    pub pole: bool,
+    pub approximate: bool,
+}
+
+/// One row of the sign chart.
+pub struct SignRow {
+    pub interval_text: str,
+    pub test_point: str,
+    pub sign: i64,
+    pub satisfies: bool,
+}
+
+pub struct InequalitySolution {
+    pub variable: str,
+    pub relation: Relation,
+    pub outcome: Outcome,
+    pub method: Method,
+    pub original_text: str,
+    /// The inequality rewritten as one rational expression compared with zero.
+    pub standard_text: str,
+    pub intervals: Vec<Interval>,
+    /// For example "x >= -3" or "x < -2 or x >= 1".
+    pub inequality_text: str,
+    /// For example "[-3, inf)" or "(-inf, -2) U [1, inf)".
+    pub interval_notation: str,
+    pub critical_points: Vec<CriticalPoint>,
+    pub sign_chart: Vec<SignRow>,
+    /// Plain-English steps in solving order.
+    pub steps: Vec<str>,
+    /// The same steps recorded as a StepLog.
+    pub log: quotient_engine.steps.StepLog,
+}
+
+pub fn relation_key(relation: Relation) -> str {
+    match relation {
+        .Less => "<",
+        .LessEqual => "<=",
+        .Greater => ">",
+        .GreaterEqual => ">=",
+    }
+}
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Intervals => "intervals",
+        .Empty => "empty",
+        .AllReals => "all_reals",
+    }
+}
+
+priv fn strict(relation: Relation) -> bool { relation is .Less || relation is .Greater }
+priv fn wants_positive(relation: Relation) -> bool { relation is .Greater || relation is .GreaterEqual }
+
+priv fn flipped(relation: Relation) -> Relation {
+    match relation {
+        .Less => .Greater,
+        .LessEqual => .GreaterEqual,
+        .Greater => .Less,
+        .GreaterEqual => .LessEqual,
+    }
+}
+
+priv fn n(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+priv fn integer(value: i64) -> quotient_engine.ast.Expr { .Num(n(value)) }
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move child) }
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { InequalityError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { InequalityError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { InequalityError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { InequalityError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Internal }
+}
+
+/// Show a subtracted term with a minus sign instead of a plus and a negative.
+priv fn pretty(value: str) -> str {
+    value.replace(" + -(", " - (").replace(" + -", " - ")
+}
+
+priv fn poly_clone(p: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { InequalityError } {
+    if p.is_zero() { return quotient_engine.polynomial.Poly.zero() }
+    let values: Vec<quotient_engine.rational.Rational> = []
+    let degree = p.degree() ?? 0u64
+    for k in 0u64..(degree + 1u64) { values.push(p.coefficient(k)) }
+    try { quotient_engine.polynomial.Poly.new(move values)? } catch { _ => fail .Limit }
+}
+
+priv fn poly_mul(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { InequalityError } {
+    try { quotient_engine.polynomial.poly_mul(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn poly_text(p: quotient_engine.polynomial.Poly, variable: str) -> str fails { InequalityError } {
+    let ast = try { quotient_engine.polynomial.poly_to_ast(p, variable)? } catch { _ => fail .Limit }
+    pretty(text(ast)?)
+}
+
+priv fn degree(p: quotient_engine.polynomial.Poly) -> i64 {
+    match p.degree() { .Some(d) => d.to_i64(), .None => -1i64 }
+}
+
+/// Evaluate a polynomial exactly at a rational point with Horner's rule.
+priv fn evaluate(p: quotient_engine.polynomial.Poly, x: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { InequalityError } {
+    let total = n(0)
+    if p.is_zero() { return total }
+    let top = degree(p).to_u64()
+    for index in 0u64..(top + 1u64) {
+        let k = top - index
+        total = try { total.mul(x)?.add(p.coefficient(k))? } catch { _ => fail .Limit }
+    }
+    total
+}
+
+priv fn sign_of(value: quotient_engine.rational.Rational) -> i64 {
+    if value.is_zero() { 0i64 } else if value.is_negative() { -1i64 } else { 1i64 }
+}
+
+priv struct Recorder {
+    steps: Vec<str>,
+    log: quotient_engine.steps.StepLog,
+    previous: str,
+}
+
+/// Record one plain-English step and the state it leads to.
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, sentence: str, after: str) fails { InequalityError } {
+    let before = if rec.previous.is_empty() { "start" } else { rec.previous.clone() }
+    let shown = if after == before { "${after} " } else { after.clone() }
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(before, before.clone()), quotient_engine.steps.snapshot(shown, after.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(sentence.clone())
+    rec.previous = after.clone()
+}
+
+priv struct Statement {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    relation: Relation,
+    original: quotient_engine.ast.Expr,
+    variable: str,
+}
+
+priv fn names_of(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Vec<str> fails { InequalityError } {
+    let names = try { quotient_engine.ast.free_vars(left)? } catch { _ => fail .Internal }
+    let more = try { quotient_engine.ast.free_vars(right)? } catch { _ => fail .Internal }
+    let out: Vec<str> = []
+    for name in names { if !out.contains(name) { out.push(name.clone()) } }
+    for name in more { if !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+
+/// Read one inequality with a single comparison.
+priv fn read_statement(source: str) -> Statement fails { InequalityError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotInequality }
+    let expression = clone(entry.expression)?
+    let original = clone(expression)?
+    let .Rel(op, left_box, right_box) = expression else { fail .NotInequality }
+    let relation: Relation = match op {
+        .Lt => .Less,
+        .Le => .LessEqual,
+        .Gt => .Greater,
+        .Ge => .GreaterEqual,
+        _ => fail .NotInequality,
+    }
+    let left = child(left_box)?
+    let right = child(right_box)?
+    let names = names_of(clone(left)?, clone(right)?)?
+    if names.len() > 1u64 { fail .AmbiguousVariable }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    Statement { left: move left, right: move right, relation: relation, original: move original, variable: variable }
+}
+
+priv fn fraction_of(expression: quotient_engine.ast.Expr, variable: str) -> quotient_engine.rational_expr.Fraction fails { InequalityError } {
+    try { quotient_engine.rational_expr.fraction_from_ast(expression, variable)? } catch {
+        error => match error {
+            .NotRational | .Variable => fail .NotRational,
+            _ => fail .Limit,
+        },
+    }
+}
+
+/// Values where a subexpression divides by zero, including cancelled factors
+/// such as the (x - 1) in (x - 1)/(x - 1).
+priv fn holes_of(expression: quotient_engine.ast.Expr, variable: str) -> quotient_engine.polynomial.Poly fails { InequalityError } {
+    let one = try { quotient_engine.polynomial.Poly.constant(n(1))? } catch { _ => fail .Limit }
+    match expression {
+        .Neg(inner) => holes_of(child(inner)?, variable)?,
+        .Add(terms) => {
+            let total = one
+            for term in terms { total = poly_mul(total, holes_of(term, variable)?)? }
+            total
+        },
+        .Mul(factors) => {
+            let total = one
+            for factor in factors { total = poly_mul(total, holes_of(factor, variable)?)? }
+            total
+        },
+        .Div(top, bottom) => {
+            let divisor = fraction_of(child(bottom)?, variable)?
+            let total = poly_mul(holes_of(child(top)?, variable)?, holes_of(child(bottom)?, variable)?)?
+            poly_mul(total, divisor.numerator)?
+        },
+        .Pow(base, exponent) => {
+            let inner = child(base)?
+            let total = holes_of(clone(inner)?, variable)?
+            let e = child(exponent)?
+            let negative = match e {
+                .Neg(_) => true,
+                .Num(value) => value.is_negative(),
+                _ => false,
+            }
+            if negative {
+                let base_fraction = fraction_of(inner, variable)?
+                total = poly_mul(total, base_fraction.numerator)?
+            }
+            total
+        },
+        _ => one,
+    }
+}
+
+priv struct Form {
+    numerator: quotient_engine.polynomial.Poly,
+    denominator: quotient_engine.polynomial.Poly,
+    /// Divisors that must stay nonzero, including factors cancelled from the value.
+    holes: quotient_engine.polynomial.Poly,
+}
+
+/// Rewrite left ? right as (left - right) ? 0 and read the difference as one
+/// fraction. The denominator also carries every divisor that must stay nonzero.
+priv fn standard_form(statement: Statement) -> Form fails { InequalityError } {
+    let variable = statement.variable.clone()
+    let left = fraction_of(clone(statement.left)?, variable.clone())?
+    let right = fraction_of(clone(statement.right)?, variable.clone())?
+    let a = poly_mul(left.numerator, poly_clone(right.denominator)?)?
+    let b = poly_mul(right.numerator, poly_clone(left.denominator)?)?
+    let numerator = try { quotient_engine.polynomial.poly_sub(a, b)? } catch { _ => fail .Limit }
+    let denominator = poly_mul(left.denominator, right.denominator)?
+    if denominator.is_zero() { fail .NotRational }
+    let holes = poly_mul(holes_of(clone(statement.left)?, variable.clone())?, holes_of(clone(statement.right)?, variable)?)?
+    Form { numerator: move numerator, denominator: move denominator, holes: move holes }
+}
+
+priv struct Crit {
+    exact: quotient_engine.ast.Expr,
+    text: str,
+    latex: str,
+    value: f64,
+    approximate: bool,
+    zero_multiplicity: u64,
+    pole_multiplicity: u64,
+}
+
+/// Real roots of one polynomial with multiplicity, from the polynomial solver.
+priv fn real_roots(p: quotient_engine.polynomial.Poly, variable: str) -> Vec<Crit> fails { InequalityError } {
+    let out: Vec<Crit> = []
+    if degree(p) <= 0i64 { return out }
+    let source = "${poly_text(p, variable)?} = 0"
+    let solved = try { quotient_engine.poly_solver.solve(source)? } catch { _ => fail .Internal }
+    for root in solved.roots {
+        if root.imag.abs() > 1e-9 { continue }
+        out.push(Crit { exact: clone(root.exact)?, text: pretty(root.text.clone()), latex: root.latex.clone(), value: root.real, approximate: root.approximate, zero_multiplicity: root.multiplicity, pole_multiplicity: 0u64 })
+    }
+    out
+}
+
+priv fn insert_sorted(points: Vec<Crit>, point: Crit) -> Vec<Crit> {
+    let out: Vec<Crit> = []
+    let placed = false
+    for existing in points {
+        if !placed && point.value < existing.value - 1e-9 {
+            out.push(point.clone())
+            placed = true
+        }
+        out.push(existing.clone())
+    }
+    if !placed { out.push(point.clone()) }
+    out
+}
+
+/// Numerator zeros and denominator poles, merged and sorted left to right.
+/// A point that is both is kept as a pole.
+priv fn critical_points(form: Form, variable: str) -> Vec<Crit> fails { InequalityError } {
+    let points: Vec<Crit> = []
+    for zero in real_roots(form.numerator, variable)? {
+        points = insert_sorted(points, zero)
+    }
+    let poles = real_roots(form.denominator, variable)?
+    for hole in real_roots(form.holes, variable)? {
+        let known = false
+        for pole in poles { if (pole.value - hole.value).abs() < 1e-7 { known = true } }
+        if !known { poles.push(hole.clone()) }
+    }
+    for pole in poles {
+        let merged = false
+        let next: Vec<Crit> = []
+        for existing in points {
+            if !merged && (existing.value - pole.value).abs() < 1e-7 {
+                next.push(Crit { exact: existing.exact.clone(), text: existing.text.clone(), latex: existing.latex.clone(), value: existing.value, approximate: existing.approximate, zero_multiplicity: existing.zero_multiplicity, pole_multiplicity: pole.zero_multiplicity })
+                merged = true
+            } else {
+                next.push(existing.clone())
+            }
+        }
+        if !merged {
+            next = insert_sorted(next, Crit { exact: pole.exact.clone(), text: pole.text.clone(), latex: pole.latex.clone(), value: pole.value, approximate: pole.approximate, zero_multiplicity: 0u64, pole_multiplicity: pole.zero_multiplicity })
+        }
+        points = next
+    }
+    points
+}
+
+/// A rational strictly between two values, or none when the gap is too narrow.
+priv fn rational_between(low: f64, high: f64) -> Option<quotient_engine.rational.Rational> {
+    let denominators: Vec<i64> = [1i64, 2i64, 4i64, 8i64, 16i64, 64i64, 256i64, 1024i64, 65536i64]
+    for d in denominators {
+        let start = (low * d.to_f64()).floor() - 1.0
+        for k in 0u64..6u64 {
+            let candidate = start + k.to_f64()
+            let value = candidate / d.to_f64()
+            if value > low + 1e-12 && value < high - 1e-12 {
+                let top = candidate.to_i64()
+                let made: Option<quotient_engine.rational.Rational> = try { .Some(quotient_engine.rational.Rational.new(std.bigint.BigInt.from_i64(top), std.bigint.BigInt.from_i64(d))?) } catch { _ => .None }
+                if made is .Some(_) { return made }
+            }
+        }
+    }
+    .None
+}
+
+/// Sign of the rational expression at a rational test point.
+priv fn sign_at(form: Form, x: quotient_engine.rational.Rational) -> i64 fails { InequalityError } {
+    let top = sign_of(evaluate(form.numerator, x.clone())?)
+    let bottom = sign_of(evaluate(form.denominator, x)?)
+    if bottom == 0i64 { fail .Internal }
+    top * bottom
+}
+
+priv fn satisfies(sign: i64, relation: Relation) -> bool {
+    if sign == 0i64 { return !strict(relation) }
+    if wants_positive(relation) { sign > 0i64 } else { sign < 0i64 }
+}
+
+priv fn neg_inf() -> Endpoint {
+    Endpoint { kind: .NegativeInfinity, exact: .None, text: "-inf", latex: "-\\infty", value: -1.0e308, approximate: false }
+}
+
+priv fn pos_inf() -> Endpoint {
+    Endpoint { kind: .PositiveInfinity, exact: .None, text: "inf", latex: "\\infty", value: 1.0e308, approximate: false }
+}
+
+priv fn finite(point: Crit) -> Endpoint {
+    Endpoint { kind: .Finite, exact: .Some(point.exact.clone()), text: point.text.clone(), latex: point.latex.clone(), value: point.value, approximate: point.approximate }
+}
+
+priv fn endpoint_shown(e: Endpoint) -> str {
+    if e.approximate && e.kind is .Finite { "${e.text}" } else { e.text.clone() }
+}
+
+priv fn interval_text(lower: Endpoint, lower_closed: bool, upper: Endpoint, upper_closed: bool) -> str {
+    let left = if lower_closed && lower.kind is .Finite { "[" } else { "(" }
+    let right = if upper_closed && upper.kind is .Finite { "]" } else { ")" }
+    "${left}${endpoint_shown(lower)}, ${endpoint_shown(upper)}${right}"
+}
+
+priv fn make_interval(lower: Endpoint, lower_closed: bool, upper: Endpoint, upper_closed: bool) -> Interval {
+    let shown = interval_text(lower.clone(), lower_closed, upper.clone(), upper_closed)
+    Interval { lower: lower.clone(), lower_closed: lower_closed, upper: upper.clone(), upper_closed: upper_closed, text: shown }
+}
+
+priv struct Piece {
+    low: Option<Crit>,
+    high: Option<Crit>,
+    sign: i64,
+    holds: bool,
+    test_point: str,
+}
+
+priv fn rational_text(value: quotient_engine.rational.Rational) -> str { value.to_str() }
+
+/// Test each open subinterval between consecutive critical points.
+priv fn pieces(form: Form, points: Vec<Crit>, relation: Relation) -> Vec<Piece> fails { InequalityError } {
+    let out: Vec<Piece> = []
+    for index in 0u64..(points.len() + 1u64) {
+        let low: Option<Crit> = if index == 0u64 { .None } else { .Some(points[index - 1u64].clone()) }
+        let high: Option<Crit> = if index == points.len() { .None } else { .Some(points[index].clone()) }
+        let low_value = match low { .Some(p) => p.value, .None => -1.0e18 }
+        let high_value = match high { .Some(p) => p.value, .None => 1.0e18 }
+        let probe: Option<quotient_engine.rational.Rational> = if low is .None && high is .None {
+            .Some(n(0))
+        } else if low is .None {
+            .Some(n((high_value - 1.0).floor().to_i64()))
+        } else if high is .None {
+            .Some(n((low_value + 1.0).ceil().to_i64()))
+        } else {
+            rational_between(low_value, high_value)
+        }
+        let .Some(probe_value) = probe else { fail .Limit }
+        // Keep the probe strictly inside the open subinterval.
+        if low is .Some(_) && !(probe_value.to_f64() > low_value) { fail .Limit }
+        if high is .Some(_) && !(probe_value.to_f64() < high_value) { fail .Limit }
+        let sign = sign_at(form, probe_value.clone())?
+        out.push(Piece { low: low, high: high, sign: sign, holds: satisfies(sign, relation), test_point: rational_text(probe_value) })
+    }
+    out
+}
+
+priv fn point_holds(point: Crit, relation: Relation) -> bool {
+    point.pole_multiplicity == 0u64 && !strict(relation)
+}
+
+/// Build the solution intervals from the sign chart, merging neighbours that
+/// meet at an included zero and keeping isolated point solutions.
+priv fn assemble(points: Vec<Crit>, rows: Vec<Piece>, relation: Relation) -> Vec<Interval> {
+    let out: Vec<Interval> = []
+    let open = false
+    let start: Endpoint = neg_inf()
+    let start_closed = false
+    for index in 0u64..rows.len() {
+        let row = rows[index].clone()
+        if row.holds && !open {
+            open = true
+            start = match row.low { .Some(p) => finite(p), .None => neg_inf() }
+            start_closed = match row.low { .Some(p) => point_holds(p, relation), .None => false }
+        }
+        if index + 1u64 < rows.len() {
+            let joint = points[index].clone()
+            let included = point_holds(joint, relation)
+            let next_holds = rows[index + 1u64].holds
+            if open {
+                if included && next_holds { continue }
+                if row.holds || included {
+                    out.push(make_interval(start.clone(), start_closed, finite(joint), included))
+                }
+                open = false
+            } else if included && next_holds {
+                open = true
+                start = finite(joint)
+                start_closed = true
+            } else if included {
+                out.push(make_interval(finite(joint.clone()), true, finite(joint), true))
+            }
+        } else if open {
+            out.push(make_interval(start.clone(), start_closed, pos_inf(), false))
+            open = false
+        }
+    }
+    out
+}
+
+priv fn paren(value: str) -> str {
+    if value.starts_with("-") || value.contains(" ") || value.contains("/") { "(${value})" } else { value.clone() }
+}
+
+/// Inequality text for the solution, for example "x >= -3" or "-2 < x < 2".
+priv fn describe(intervals: Vec<Interval>, variable: str) -> str {
+    if intervals.is_empty() { return "empty set" }
+    let parts: Vec<str> = []
+    for interval in intervals {
+        let lower_finite = interval.lower.kind is .Finite
+        let upper_finite = interval.upper.kind is .Finite
+        if !lower_finite && !upper_finite {
+            parts.push("all real ${variable}")
+        } else if lower_finite && upper_finite && interval.lower.text == interval.upper.text && interval.lower_closed && interval.upper_closed {
+            parts.push("${variable} = ${interval.lower.text}")
+        } else if lower_finite && upper_finite {
+            let left_op = if interval.lower_closed { "<=" } else { "<" }
+            let right_op = if interval.upper_closed { "<=" } else { "<" }
+            parts.push("${interval.lower.text} ${left_op} ${variable} ${right_op} ${interval.upper.text}")
+        } else if lower_finite {
+            let op = if interval.lower_closed { ">=" } else { ">" }
+            parts.push("${variable} ${op} ${interval.lower.text}")
+        } else {
+            let op = if interval.upper_closed { "<=" } else { "<" }
+            parts.push("${variable} ${op} ${interval.upper.text}")
+        }
+    }
+    let out = ""
+    for i in 0u64..parts.len() {
+        if i > 0u64 { out.push(" or ") }
+        out.push(parts[i].clone())
+    }
+    out
+}
+
+priv fn join_intervals(intervals: Vec<Interval>) -> str {
+    if intervals.is_empty() { return "empty" }
+    let out = ""
+    for i in 0u64..intervals.len() {
+        if i > 0u64 { out.push(" U ") }
+        out.push(intervals[i].text.clone())
+    }
+    out
+}
+
+priv fn relation_word(relation: Relation) -> str {
+    match relation {
+        .Less => "less than zero",
+        .LessEqual => "less than or equal to zero",
+        .Greater => "greater than zero",
+        .GreaterEqual => "greater than or equal to zero",
+    }
+}
+
+priv fn sign_word(sign: i64) -> str {
+    if sign > 0i64 { "positive" } else if sign < 0i64 { "negative" } else { "zero" }
+}
+
+priv fn piece_text(piece: Piece) -> str {
+    let left = match piece.low { .Some(p) => p.text.clone(), .None => "-inf" }
+    let right = match piece.high { .Some(p) => p.text.clone(), .None => "inf" }
+    "(${left}, ${right})"
+}
+
+priv fn list_points(points: Vec<Crit>, poles: bool) -> str {
+    let out = ""
+    let count = 0u64
+    for point in points {
+        if (point.pole_multiplicity > 0u64) != poles { continue }
+        if count > 0u64 { out.push(", ") }
+        out.push(point.text.clone())
+        count += 1u64
+    }
+    if count == 0u64 { "none" } else { out }
+}
+
+priv fn is_linear(form: Form) -> bool {
+    degree(form.denominator) == 0i64 && degree(form.numerator) <= 1i64
+}
+
+/// Solve a linear inequality by isolating the variable, reversing the sign
+/// when dividing by a negative coefficient.
+priv fn solve_linear_case(statement: Statement, form: Form, mut rec: Recorder) -> (Vec<Interval>, Outcome) fails { InequalityError } {
+    let variable = statement.variable.clone()
+    let relation = statement.relation
+    let lead = if degree(form.numerator) == 1i64 { form.numerator.coefficient(1u64) } else { n(0) }
+    let constant = form.numerator.coefficient(0u64)
+    let den = form.denominator.coefficient(0u64)
+    // Sign of the denominator moves into the numerator coefficients.
+    let scale = if den.is_negative() { n(-1) } else { n(1) }
+    let a = try { lead.mul(scale)?.div(den.abs())? } catch { _ => fail .Limit }
+    let b = try { constant.mul(scale)?.div(den.abs())? } catch { _ => fail .Limit }
+    let standard = if degree(form.numerator) < 1i64 {
+        "${b.to_str()} ${relation_key(relation)} 0"
+    } else {
+        let body = poly_text(try { quotient_engine.polynomial.Poly.new([b.clone(), a.clone()])? } catch { _ => fail .Limit }, variable.clone())?
+        "${body} ${relation_key(relation)} 0"
+    }
+    note(mut rec, .Balance, "Move every term to the left side and compare with zero: ${standard}.", standard.clone())?
+    if a.is_zero() {
+        let holds = satisfies(sign_of(b), relation)
+        if holds {
+            note(mut rec, .Evaluate, "The variable drops out and ${b.to_str()} ${relation_key(relation)} 0 is true, so every real ${variable} is a solution.", "all real ${variable}")?
+            let all: Vec<Interval> = []
+            all.push(make_interval(neg_inf(), false, pos_inf(), false))
+            return (all, .AllReals)
+        }
+        note(mut rec, .Evaluate, "The variable drops out and ${b.to_str()} ${relation_key(relation)} 0 is false, so there is no solution.", "empty")?
+        return ([], .Empty)
+    }
+    if !b.is_zero() {
+        let moved = b.neg()
+        let rhs = moved.to_str()
+        let lhs = if a.to_str() == "1" { variable.clone() } else if a.to_str() == "-1" { "-${variable}" } else { "${a.to_str()}${variable}" }
+        let action = if b.is_negative() { "Add ${b.neg().to_str()}" } else { "Subtract ${b.to_str()}" }
+        note(mut rec, .Balance, "${action} on both sides: ${lhs} ${relation_key(relation)} ${rhs}.", "${lhs} ${relation_key(relation)} ${rhs}")?
+    }
+    let root = try { b.neg().div(a)? } catch { _ => fail .Limit }
+    let final_relation: Relation = if a.is_negative() { flipped(relation) } else { relation }
+    if a.is_negative() {
+        note(mut rec, .Balance, "Divide both sides by ${a.to_str()}. Dividing by a negative number reverses the inequality sign: ${variable} ${relation_key(final_relation)} ${root.to_str()}.", "${variable} ${relation_key(final_relation)} ${root.to_str()}")?
+    } else if a.to_str() != "1" {
+        note(mut rec, .Balance, "Divide both sides by ${a.to_str()}. The coefficient is positive, so the inequality sign stays the same: ${variable} ${relation_key(final_relation)} ${root.to_str()}.", "${variable} ${relation_key(final_relation)} ${root.to_str()}")?
+    }
+    let root_expr: quotient_engine.ast.Expr = .Num(root.clone())
+    let point = Crit { exact: root_expr, text: root.to_str(), latex: root.to_str(), value: root.to_f64(), approximate: false, zero_multiplicity: 1u64, pole_multiplicity: 0u64 }
+    let closed = !strict(final_relation)
+    let interval = if wants_positive(final_relation) {
+        make_interval(finite(point), closed, pos_inf(), false)
+    } else {
+        make_interval(neg_inf(), false, finite(point), closed)
+    }
+    let single: Vec<Interval> = []
+    single.push(interval)
+    (single, .Intervals)
+}
+
+/// Solve one single-variable inequality given as source text.
+pub fn solve(source: str) -> InequalitySolution fails { InequalityError } {
+    let statement = read_statement(source)?
+    let variable = statement.variable.clone()
+    let relation = statement.relation
+    let original_text = pretty(text(clone(statement.original)?)?)
+    let form = standard_form(statement)?
+    let top = poly_text(poly_clone(form.numerator)?, variable.clone())?
+    let bottom = poly_text(poly_clone(form.denominator)?, variable.clone())?
+    let standard_text = if degree(form.denominator) == 0i64 && form.denominator.coefficient(0u64).to_str() == "1" {
+        "${top} ${relation_key(relation)} 0"
+    } else {
+        "(${top})/(${bottom}) ${relation_key(relation)} 0"
+    }
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: original_text.clone() }
+    note(mut rec, .Simplify, "Start with ${original_text}.", original_text.clone())?
+
+    let intervals: Vec<Interval> = []
+    let outcome: Outcome = .Intervals
+    let method: Method = .SignChart
+    let crits: Vec<Crit> = []
+    let chart: Vec<SignRow> = []
+
+    if is_linear(form) {
+        method = .Linear
+        let solved = solve_linear_case(statement, form, mut rec)?
+        intervals = solved.0
+        outcome = solved.1
+    } else {
+        note(mut rec, .Balance, "Move every term to the left side and write it as one fraction compared with zero: ${standard_text}.", standard_text.clone())?
+        crits = critical_points(form, variable.clone())?
+        note(mut rec, .Evaluate, "Find the critical points. Numerator zeros: ${list_points(crits, false)}. Denominator poles: ${list_points(crits, true)}.", standard_text.clone())?
+        let rows = pieces(form, crits, relation)?
+        for row in rows {
+            let verdict = if row.holds { "satisfies" } else { "does not satisfy" }
+            note(mut rec, .Evaluate, "On ${piece_text(row)}, test ${variable} = ${row.test_point}: the expression is ${sign_word(row.sign)}, which ${verdict} the inequality.", piece_text(row))?
+            chart.push(SignRow { interval_text: piece_text(row), test_point: row.test_point.clone(), sign: row.sign, satisfies: row.holds })
+        }
+        for point in crits {
+            if point.pole_multiplicity > 0u64 {
+                note(mut rec, .Evaluate, "${variable} = ${point.text} makes the denominator zero, so it is excluded even though the comparison is ${relation_key(relation)}.", "${variable} != ${point.text}")?
+            } else if !strict(relation) {
+                note(mut rec, .Evaluate, "${variable} = ${point.text} is a numerator zero, and ${relation_key(relation)} includes equality, so it is part of the solution.", "${variable} = ${point.text}")?
+            } else {
+                note(mut rec, .Evaluate, "${variable} = ${point.text} is a numerator zero, and ${relation_key(relation)} is strict, so it is not part of the solution.", "${variable} != ${point.text}")?
+            }
+        }
+        intervals = assemble(crits, rows, relation)
+        if intervals.is_empty() { outcome = .Empty }
+        else if intervals.len() == 1u64 && intervals[0u64].lower.kind is .NegativeInfinity && intervals[0u64].upper.kind is .PositiveInfinity { outcome = .AllReals }
+    }
+    let inequality_text = describe(intervals, variable.clone())
+    let interval_notation = join_intervals(intervals)
+    note(mut rec, .Evaluate, "Union the parts that satisfy the inequality: ${interval_notation}, that is ${inequality_text}.", interval_notation.clone())?
+    let public_points: Vec<CriticalPoint> = []
+    for point in crits {
+        let pole = point.pole_multiplicity > 0u64
+        let multiplicity = if pole { point.pole_multiplicity } else { point.zero_multiplicity }
+        public_points.push(CriticalPoint { text: point.text.clone(), value: point.value, multiplicity: multiplicity, pole: pole, approximate: point.approximate })
+    }
+    InequalitySolution {
+        variable: variable.clone(),
+        relation: relation,
+        outcome: outcome,
+        method: method,
+        original_text: original_text,
+        standard_text: standard_text,
+        intervals: intervals,
+        inequality_text: inequality_text,
+        interval_notation: interval_notation,
+        critical_points: public_points,
+        sign_chart: chart,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Solve one single-variable inequality given as source text.
+pub fn solve_source(source: str) -> InequalitySolution fails { InequalityError } {
+    solve(source)?
+}
