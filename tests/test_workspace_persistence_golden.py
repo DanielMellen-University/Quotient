@@ -9,13 +9,13 @@ against ui/design.blood, and renders or checks
 ui/goldens/workspace-persistence-<theme>.svg. Pass --write to regenerate
 the SVGs.
 
-It also checks a real temp-dir file round trip: the saved workspace JSON
-from the pinned snapshot's session is written to and read back from a
-temporary directory shaped like ~/.local/share/quotient/, without touching
-$HOME.
+It also runs a real temp-dir file round trip through the Blood filesystem
+backend. The ui package declares no filesystem capability, so this script
+copies the workspace sources to a temporary directory, grants the copy
+test-only filesystem access, and runs a Blood test that saves and reloads
+the workspace under <temp>/.local/share/quotient/. $HOME is never touched.
 """
 import html
-import json
 import re
 import sys
 import tempfile
@@ -84,58 +84,105 @@ def render_svg(commands, theme):
     )
 
 
-def check_temp_dir_round_trip():
-    """Write and read a saved workspace JSON in a real temporary directory."""
-    doc = {
-        "version": 1,
-        "expressions": [
-            {"id": 1, "source": "y = a x^2", "cursor": 3, "visible": True},
-            {"id": 2, "source": "y = sin(x)", "cursor": 10, "visible": False},
-        ],
-        "next_expression_id": 3,
-        "sliders": [{"name": "a", "value": 2.5}, {"name": "b", "value": -0.125}],
-        "angle_mode": "deg",
-        "precision": 4,
-        "solve_history": [
-            {"input": "x^2 - 5x + 6 = 0", "action": "solve", "result": "x = 2, x = 3", "ok": True},
-        ],
-        "active_tab": "solve",
-        "highlights": [],
-        "focus_target": "solve_input",
-        "focus_id": 0,
-        "focus_caret": 5,
-        "scroll_solve": 120.0,
-        "scroll_rail": 0.0,
-        "scroll_history": 0.0,
-        "view_x_min": -4.0,
-        "view_x_max": 6.0,
-        "view_y_min": -2.5,
-        "view_y_max": 5.0,
-        "view_width": 800.0,
-        "view_height": 600.0,
-        "view_square": True,
-        "pinned": [{"input": "x^2 - 5x + 6 = 0", "result": "x = 2, x = 3"}],
+REAL_FS_TEST = "real temp dir file round trip restores the workspace"
+
+REAL_FS_SOURCE = r'''
+namespace quotient_ui.workspace_persistence_real_fs_tests
+
+test "real temp dir file round trip restores the workspace" {
+    provide { std.sys.Host } {
+        let dir = std.sys.Env.var("QT094_DATA_DIR") ?? ""
+        assert !dir.is_empty()
+        let b = quotient_ui.workspace_persistence.file_backend(dir)
+        let s = quotient_ui.workspace_state.new_workspace()
+        let a = quotient_ui.workspace_state.add_expression(mut s, "y = a x^2")
+        let _ = quotient_ui.workspace_state.add_expression(mut s, "y = sin(x)")
+        let _ = quotient_ui.workspace_state.set_expression_cursor(mut s, a, 3u64)
+        let _ = quotient_ui.workspace_state.set_slider(mut s, "a", 2.5)
+        quotient_ui.workspace_state.record_solve(mut s, "x^2 - 5x + 6 = 0", "solve", "x = 2, x = 3", true)
+        let _ = quotient_ui.workspace_state.switch_tab(mut s, quotient_ui.workspace_state.WorkspaceTab.Solve)
+        let v = s.viewport
+        v.x_min = -4.0
+        v.x_max = 6.0
+        v.y_min = -2.5
+        v.y_max = 5.0
+        quotient_ui.workspace_state.set_viewport(mut s, v)
+        let pins: Vec<quotient_ui.workspace_persistence.PinnedSolution> = [quotient_ui.workspace_persistence.PinnedSolution { input: "x^2 - 5x + 6 = 0", result: "x = 2, x = 3" }]
+
+        let timer = quotient_ui.workspace_persistence.autosave_with_delay(4u64)
+        quotient_ui.workspace_persistence.mark_changed(mut timer, 0u64)
+        assert !quotient_ui.workspace_persistence.autosave_tick(mut timer, mut b, s, pins, 3u64)
+        assert quotient_ui.workspace_persistence.autosave_tick(mut timer, mut b, s, pins, 4u64)
+        let saved = std.path.join(dir, "quotient.workspace.json")
+        assert std.sys.Fs.exists(saved)?
+        let on_disk = std.sys.Fs.read_text(saved)?
+        assert on_disk.contains("\"active_tab\":\"solve\"")
+
+        let fresh = quotient_ui.workspace_persistence.start_session(move quotient_ui.workspace_persistence.file_backend(dir), false)
+        assert quotient_ui.workspace_state.same_snapshot(quotient_ui.workspace_state.snapshot(s), quotient_ui.workspace_state.snapshot(fresh.workspace))
+        assert fresh.workspace.expressions[0].cursor == 3u64
+        assert fresh.workspace.sliders[0].value == 2.5
+        assert fresh.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve
+        assert fresh.workspace.viewport.x_min == -4.0 && fresh.workspace.viewport.y_max == 5.0
+        assert fresh.pinned.len() == 1u64 && fresh.pinned[0].result == "x = 2, x = 3"
+
+        let id = quotient_ui.workspace_persistence.save_notebook(mut b, "Quadratics", s, pins, 1u64) ?? ""
+        assert id == "nb-1"
+        assert std.sys.Fs.exists(std.path.join(dir, "notebook.nb-1.json"))?
+        assert quotient_ui.workspace_persistence.rename_notebook(mut b, id.clone(), "Algebra")
+        assert quotient_ui.workspace_persistence.list_notebooks(b)[0].name == "Algebra"
+        let opened = quotient_ui.workspace_persistence.open_notebook(b, id.clone())
+        assert opened is .Some(_)
+        if opened is .Some(doc) {
+            assert quotient_ui.workspace_persistence.restore(doc).viewport.x_max == 6.0
+        }
+        assert quotient_ui.workspace_persistence.delete_notebook(mut b, id.clone())
+        assert !std.sys.Fs.exists(std.path.join(dir, "notebook.nb-1.json"))?
     }
-    with tempfile.TemporaryDirectory(prefix="quotient-qt094-") as tmp:
-        data_dir = Path(tmp) / ".local" / "share" / "quotient"
-        data_dir.mkdir(parents=True)
-        path = data_dir / "quotient.workspace.json"
-        path.write_text(json.dumps(doc, separators=(",", ":")))
-        back = json.loads(path.read_text())
-        assert back == doc, "temp-dir workspace JSON round trip changed the document"
-        assert back["expressions"][0]["source"] == "y = a x^2"
-        assert back["sliders"][1]["value"] == -0.125
-        assert back["active_tab"] == "solve"
-        assert back["pinned"][0]["result"] == "x = 2, x = 3"
-        assert (back["view_x_min"], back["view_y_max"]) == (-4.0, 5.0)
-        notebook = data_dir / "notebook.nb-1.json"
-        notebook.write_text(json.dumps(doc))
-        assert json.loads(notebook.read_text()) == doc
-        notebook.unlink()
-        assert not notebook.exists()
-    source = (ROOT / "ui" / "workspace_persistence.blood").read_text()
-    for field in doc:
-        assert f"pub {field}:" in source, f"saved field {field} is missing from ui/workspace_persistence.blood"
+}
+'''
+
+
+def check_real_temp_dir_round_trip():
+    """Run the Blood filesystem backend against a real temporary directory."""
+    import os
+    import shutil
+    import subprocess
+
+    blood = shutil.which("blood")
+    assert blood, "blood is not on PATH"
+    with tempfile.TemporaryDirectory(prefix="quotient-qt094-real-fs-") as tmp:
+        copy = Path(tmp) / "src"
+        copy.mkdir()
+        for name in ("ui", "engine", "bench"):
+            shutil.copytree(ROOT / name, copy / name, ignore=shutil.ignore_patterns(".blood"))
+        for name in ("workspace.blood", "package.lock"):
+            shutil.copy2(ROOT / name, copy / name)
+        manifest = copy / "ui" / "package.blood"
+        text = manifest.read_text()
+        assert "caps: []" in text and "test_caps" not in text
+        manifest.write_text(text.replace("caps: []", "caps: []\n    test_caps: [.Fs, .Env]", 1))
+        (copy / "ui" / "workspace_persistence_real_fs_tests.blood").write_text(REAL_FS_SOURCE)
+        env = dict(os.environ)
+        env.update({"BLOOD_TOOLCHAIN_AUTO": "0", "BLOOD_CALLS": "off", "BLOOD_NO_VERDICT_CACHE": "1"})
+        data_dir = Path(tmp) / "home" / ".local" / "share" / "quotient"
+        env["QT094_DATA_DIR"] = str(data_dir)
+        env["BLOOD_CC"] = str(ROOT / "scripts" / "clang-ui.py")
+        if (ROOT / ".blood").exists():
+            shutil.copytree(ROOT / ".blood", copy / ".blood", symlinks=True)
+        run = subprocess.run(
+            [blood, "test", "--engine", "native", "--show-output", "ui/workspace_persistence_real_fs_tests.blood"],
+            cwd=copy, env=env, capture_output=True, text=True, timeout=600,
+        )
+        out = run.stdout + run.stderr
+        ok = re.search(r"^ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0\s*$", out, re.M)
+        direct = f"quotient_ui.workspace_persistence_real_fs_tests.{REAL_FS_TEST} (depth 0, Direct) native" in out
+        if run.returncode != 0 or not ok or not direct:
+            print(out)
+            raise AssertionError("real temp-dir file round trip failed")
+        assert (data_dir / "quotient.workspace.json").is_file(), "auto-save file was not written to the temp dir"
+        assert (data_dir / "quotient.notebooks.json").is_file(), "notebook index was not written to the temp dir"
+        print("workspace persistence real temp-dir file round trip: executed=1 passed=1 failed=0 skipped=0 refused=0")
 
 
 def main():
@@ -166,11 +213,10 @@ def main():
         assert svg.count(">Open</text>") == 2, f"expected two Open buttons in {svg_path.relative_to(ROOT)}"
         assert svg.count(">Delete</text>") == 2, f"expected two Delete buttons in {svg_path.relative_to(ROOT)}"
         assert svg.count("<rect") >= 15, f"missing drawer panels and buttons in {svg_path.relative_to(ROOT)}"
-    check_temp_dir_round_trip()
+    check_real_temp_dir_round_trip()
     if failed:
         return 1
     print("workspace persistence goldens match ui/design.blood tokens (Notebooks & History drawer, light and dark)")
-    print("workspace persistence temp-dir file round trip ok")
     return 0
 
 
