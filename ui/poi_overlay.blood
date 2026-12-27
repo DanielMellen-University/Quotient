@@ -661,3 +661,140 @@ pub fn pointer_click(
     }
     ClickOutcome.Noop
 }
+
+/// Theme-aware colors for subtle gray POI dots and minimalist coordinate pills.
+pub struct PoiPalette {
+    pub dot_fill: ui.Color
+    pub dot_hover: ui.Color
+    pub dot_pinned: ui.Color
+    pub dot_ring: ui.Color
+    pub pill_bg: ui.Color
+    pub pill_border: ui.Color
+    pub coord_ink: ui.Color
+    pub kind_ink: ui.Color
+}
+
+/// Returns the light or dark POI overlay palette derived from Quotient design tokens.
+pub fn palette(dark: bool) -> PoiPalette {
+    let t = quotient_ui.design.tokens(dark)
+    PoiPalette {
+        dot_fill: t.subtle
+        dot_hover: t.muted
+        dot_pinned: t.ink
+        dot_ring: t.surface
+        pill_bg: t.raised
+        pill_border: t.hairline
+        coord_ink: t.ink
+        kind_ink: t.muted
+    }
+}
+
+/// Draw command category emitted by overlay_commands.
+@derive(Copy, Eq)
+pub enum OverlayCmdKind {
+    Dot
+    PillRect
+    CoordText
+    KindText
+}
+
+/// One deterministic draw command for POI dots and pinned coordinate pills.
+pub struct OverlayCmd {
+    pub kind: OverlayCmdKind
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub radius: f32
+    pub fill: ui.Color
+    pub stroke: ui.Color
+    pub has_stroke: bool
+    pub text: str
+    pub poi_kind: PoiKind
+    pub pinned: bool
+    pub hovered: bool
+}
+
+/// Builds deterministic draw commands for all subtle gray POI dots on the
+/// focused curve plus all pinned minimalist coordinate pill callouts.
+pub fn overlay_commands(
+    o: PoiOverlay,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+) -> Vec<OverlayCmd> {
+    let p = palette(dark)
+    let out: Vec<OverlayCmd> = []
+
+    // Emit focused curve POI dots (subtle gray by default, elevated on hover/pin).
+    for d in o.dots {
+        let pinned = is_pinned(o, d.key)
+        let hovered = o.hovered_key == d.key
+        let r = if pinned { DOT_PINNED_RADIUS } else if hovered { DOT_HOVER_RADIUS } else { DOT_RADIUS }
+        let fill = if pinned { p.dot_pinned } else if hovered { p.dot_hover } else { p.dot_fill }
+        out.push(OverlayCmd {
+            kind: OverlayCmdKind.Dot
+            x: d.screen_x - r
+            y: d.screen_y - r
+            w: r * 2.0
+            h: r * 2.0
+            radius: r
+            fill: fill
+            stroke: p.dot_ring
+            has_stroke: true
+            text: ""
+            poi_kind: d.kind
+            pinned: pinned
+            hovered: hovered
+        })
+    }
+
+    // Emit pinned coordinate pill callouts on top of the dots.
+    for pill in layout_pills(o, view) {
+        out.push(OverlayCmd {
+            kind: OverlayCmdKind.PillRect
+            x: pill.x
+            y: pill.y
+            w: pill.w
+            h: pill.h
+            radius: PILL_RADIUS
+            fill: p.pill_bg
+            stroke: p.pill_border
+            has_stroke: true
+            text: ""
+            poi_kind: pill.kind
+            pinned: true
+            hovered: false
+        })
+        out.push(OverlayCmd {
+            kind: OverlayCmdKind.CoordText
+            x: pill.coord_x
+            y: pill.coord_y
+            w: pill.coord_w
+            h: 14.0
+            radius: 0.0
+            fill: p.coord_ink
+            stroke: p.coord_ink
+            has_stroke: false
+            text: pill.coord_text.clone()
+            poi_kind: pill.kind
+            pinned: true
+            hovered: false
+        })
+        out.push(OverlayCmd {
+            kind: OverlayCmdKind.KindText
+            x: pill.kind_x
+            y: pill.kind_y
+            w: pill.kind_w
+            h: 13.0
+            radius: 0.0
+            fill: p.kind_ink
+            stroke: p.kind_ink
+            has_stroke: false
+            text: pill.kind_text.clone()
+            poi_kind: pill.kind
+            pinned: true
+            hovered: false
+        })
+    }
+    move out
+}
