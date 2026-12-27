@@ -750,3 +750,59 @@ priv fn derivative_label(k: i64, variable: str) -> str {
     if k == 3i64 { return "f'''(${variable})" }
     "f^(${k})(${variable})"
 }
+
+priv fn diff_error(error: quotient_engine.diff.DiffError) -> TaylorError {
+    match error {
+        .InvalidVariable => .InvalidVariable,
+        .Unsupported => .Unsupported,
+        .Undefined => .Undefined,
+        .Statement => .Statement,
+        .Limit => .Limit,
+        _ => .Internal,
+    }
+}
+
+priv fn differentiate_whole(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let d = try {
+        quotient_engine.diff.differentiate(expr, variable)?
+    } catch {
+        error => fail diff_error(error)
+    }
+    clone(d.expression)?
+}
+
+/// Differentiate once. Sums are differentiated term by term when the whole
+/// sum makes the derivative step log too large.
+priv fn differentiate_once(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let whole: Option<quotient_engine.ast.Expr> = try { .Some(differentiate_whole(clone(expr)?, variable)?) } catch {
+        error => match error {
+            .Limit => .None,
+            other => fail other,
+        },
+    }
+    if whole is .Some(result) { return result }
+    if expr is .Add(terms) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for term in terms { out.push(differentiate_once(term.clone(), variable)?) }
+        return .Add(move out)
+    }
+    if expr is .Mul(factors) {
+        // Product rule, one factor at a time, keeps each derivative small.
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for i in 0u64..factors.len() {
+            let parts: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..factors.len() {
+                if i == j { parts.push(differentiate_once(factors[j].clone(), variable)?) } else { parts.push(clone(factors[j])?) }
+            }
+            out.push(.Mul(move parts))
+        }
+        return .Add(move out)
+    }
+    fail .Limit
+}
+
+priv fn depends_on(expr: quotient_engine.ast.Expr, variable: str) -> bool fails { TaylorError } {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Limit }
+    for name in names { if name == variable { return true } }
+    false
+}
