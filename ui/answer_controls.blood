@@ -615,3 +615,107 @@ priv fn palette(dark: bool) -> Palette {
         success: hex_color(t.success)
     }
 }
+
+/// Snapshot the header controls at the right edge of the card, ending
+/// at right. Order from the right: Copy, toggle, badge.
+fn snap_header(mut out: str, s: ControlsState, x: f32, right: f32, y: f32, p: Palette) {
+    push_text(mut out, x, y + 22.0, 12.0, p.muted, "ui", "Answer")
+    let copy_w = 24.0 + advance(COPY_LABEL, 13.0)
+    let cx = right - copy_w
+    push_rect(mut out, cx, y, copy_w, 32.0, 8.0, p.surface, p.hairline)
+    push_text(mut out, cx + 12.0, y + 21.0, 13.0, p.ink, "ui", COPY_LABEL)
+    let edge = cx - 8.0
+    if has_both_forms(s.answer) {
+        let ew = 20.0 + advance(EXACT_LABEL, 13.0)
+        let dw = 20.0 + advance(DECIMAL_LABEL, 13.0)
+        let tw = ew + dw + 6.0
+        let tx = edge - tw
+        push_rect(mut out, tx, y, tw, 32.0, 16.0, p.canvas, p.hairline)
+        let exact = s.mode is AnswerMode.Exact
+        push_rect(mut out, tx + 2.0, y + 2.0, ew, 28.0, 14.0, if exact { p.accent } else { p.canvas }, "none")
+        push_text(mut out, tx + 12.0, y + 21.0, 13.0, if exact { p.accent_ink } else { p.ink }, "ui", EXACT_LABEL)
+        push_rect(mut out, tx + ew + 4.0, y + 2.0, dw, 28.0, 14.0, if exact { p.canvas } else { p.accent }, "none")
+        push_text(mut out, tx + ew + 14.0, y + 21.0, 13.0, if exact { p.ink } else { p.accent_ink }, "ui", DECIMAL_LABEL)
+        edge = tx - 8.0
+    }
+    let badge = badge_for(s.answer)
+    if !(badge is Badge.None) {
+        let label = badge_label(badge)
+        let bw = 16.0 + advance(label, 12.0)
+        let bx = edge - bw
+        push_rect(mut out, bx, y + 5.0, bw, 22.0, 11.0, p.surface, p.hairline)
+        push_text(mut out, bx + 8.0, y + 20.0, 12.0, if badge is Badge.Verified { p.success } else { p.muted }, "ui", label)
+    }
+}
+
+/// Snapshot the open copy menu, right aligned at right.
+fn snap_menu(mut out: str, right: f32, y: f32, p: Palette) -> f32 {
+    let w = 24.0 + advance(COPY_LATEX_LABEL, 13.0)
+    let h = 72.0
+    let x = right - w
+    push_rect(mut out, x, y, w, h, 8.0, p.raised, p.hairline)
+    push_text(mut out, x + 12.0, y + 24.0, 13.0, p.ink, "ui", COPY_TEXT_LABEL)
+    push_text(mut out, x + 12.0, y + 56.0, 13.0, p.ink, "ui", COPY_LATEX_LABEL)
+    h
+}
+
+/// Snapshot the typeset answer pieces on one row.
+fn snap_answer(mut out: str, s: ControlsState, x: f32, baseline: f32, p: Palette) {
+    let pieces = quotient_ui.solve_tab.answer_pieces(shown_text(s))
+    let px = x
+    for piece in pieces {
+        push_text(mut out, px, baseline, ANSWER_PT, p.ink, "math", piece.text.clone())
+        px += advance(piece.text, ANSWER_PT) + 8.0
+    }
+}
+
+/// Deterministic draw-command snapshot of the result card with its
+/// header controls, centered in the Solve column. The copy menu is
+/// drawn open so the golden shows both copy choices. The first line
+/// carries the theme and scene size; the Python verifier renders it.
+pub fn scene_snapshot(s: ControlsState, dark: bool) -> str {
+    let p = palette(dark)
+    let column = quotient_ui.solve_tab.MAX_COLUMN_W
+    let x = (SCENE_W - column) * 0.5
+    let body: str = ""
+    let top = 120.0
+    let pad = 16.0
+    let menu_h = if s.menu_open { 72.0 + 8.0 } else { 0.0 }
+    let card_h = pad + 32.0 + menu_h + 8.0 + 48.0 + 8.0 + 20.0 + pad
+    push_rect(mut body, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, p.canvas, "none")
+    push_rect(mut body, x, top, column, card_h, 12.0, p.surface, p.hairline)
+    let ix = x + pad
+    let right = x + column - pad
+    snap_header(mut body, s, ix, right, top + pad, p)
+    let y = top + pad + 32.0 + 8.0
+    if s.menu_open {
+        let _ = snap_menu(mut body, right, y, p)
+        y += menu_h
+    }
+    snap_answer(mut body, s, ix, y + 36.0, p)
+    y += 48.0 + 8.0
+    push_text(mut body, ix, y + 14.0, 14.0, p.muted, "ui", s.answer.problem.clone())
+    if s.toast.visible {
+        let tw = 24.0 + advance(s.toast.message, 12.0)
+        let tx = right - tw
+        let ty = top + card_h + 12.0
+        push_rect(mut body, tx, ty, tw, 26.0, 13.0, p.raised, p.hairline)
+        push_text(mut body, tx + 12.0, ty + 17.0, 12.0, p.ink, "ui", s.toast.message.clone())
+    }
+    let mode = if s.mode is AnswerMode.Exact { "exact" } else { "decimal" }
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" mode=${mode} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    out.push(body)
+    move out
+}
+
+/// Golden: the result card for x^2 - 2x - 1 = 0 with the copy menu open.
+pub fn golden_controls(dark: bool) -> str {
+    let s = golden_state(dark)
+    s.menu_open = true
+    scene_snapshot(s, dark)
+}
