@@ -572,3 +572,151 @@ pub fn draw(g: Gallery, mut v: ui.View<GalleryMsg>) {
         if g.open { draw_modal(g, mut v) }
     }
 }
+
+/// Scene size for golden snapshots.
+pub const SCENE_W: f32 = 1100.0
+pub const SCENE_H: f32 = 760.0
+
+fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+fn hex(c: ui.Color) -> str { quotient_ui.typeset.color_hex(c) }
+
+fn button_w(label: str, size: f32) -> f32 { advance(label, size) + 16.0 }
+
+fn push_button(mut out: str, x: f32, y: f32, label: str, fill: str, ink: str, stroke: str, radius: f32) -> f32 {
+    let w = button_w(label, 13.0)
+    push_rect(mut out, x, y, w, 28.0, radius, fill, stroke)
+    push_text(mut out, x + 8.0, y + 18.5, 13.0, ink, "ui", label)
+    w
+}
+
+/// Shortens text so it fits in `max_w` points at `size`, adding "...".
+fn fit_text(text: str, size: f32, max_w: f32) -> str {
+    if advance(text, size) <= max_w { return text.clone() }
+    let keep = ((max_w / (size * 0.55)).to_u64())
+    let n = if keep > 3u64 { keep - 3u64 } else { 0u64 }
+    let out: str = text[0..(if n > text.len() { text.len() } else { n })]
+    out.push("...")
+    move out
+}
+
+/// Draw-command snapshot of the workspace with the gallery modal open.
+pub fn scene_snapshot(g: Gallery) -> str {
+    let t = quotient_ui.design.tokens(g.dark)
+    let canvas = hex(t.canvas)
+    let surface = hex(t.surface)
+    let ink = hex(t.ink)
+    let muted = hex(t.muted)
+    let hairline = hex(t.hairline)
+    let accent = hex(t.accent)
+    let accent_ink = hex(t.accent_ink)
+    let body: str = ""
+
+    let toggle_fill = if g.open { accent.clone() } else { surface.clone() }
+    let toggle_ink = if g.open { accent_ink.clone() } else { ink.clone() }
+    let _ = push_button(mut body, 16.0, 16.0, GALLERY_TOGGLE, toggle_fill, toggle_ink, hairline.clone(), 8.0)
+    if !g.status.is_empty() {
+        push_text(mut body, 16.0 + button_w(GALLERY_TOGGLE, 13.0) + 12.0, 34.5, 12.0, muted.clone(), "ui", g.status.clone())
+    }
+    let tab = if g.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve { "Solve" } else { "Graph" }
+    push_text(mut body, 16.0, 72.0, 12.0, muted.clone(), "ui", "Active tab: $tab")
+    for i in 0u64..g.workspace.expressions.len() {
+        let e = g.workspace.expressions[i].clone()
+        push_text(mut body, 16.0, 100.0 + i.to_f32() * 28.0, 16.0, ink.clone(), "math", e.source.clone())
+    }
+
+    let shown = visible_indexes(g)
+    if g.open {
+        let mx = (SCENE_W - MODAL_W) * 0.5
+        let my = 56.0
+        push_rect(mut body, mx, my, MODAL_W, MODAL_H, 12.0, surface.clone(), hairline.clone())
+        let x = mx + 24.0
+        let right = mx + MODAL_W - 24.0
+        push_text(mut body, x, my + 40.0, 20.0, ink.clone(), "ui", "Example gallery")
+        let close_w = button_w("Close", 13.0)
+        let _ = push_button(mut body, right - close_w, my + 22.0, "Close", canvas.clone(), ink.clone(), hairline.clone(), 8.0)
+
+        let cy = my + 60.0
+        let cx = x
+        let all_active = g.filter is .None
+        cx += push_button(mut body, cx, cy, "All", if all_active { accent.clone() } else { surface.clone() }, if all_active { accent_ink.clone() } else { muted.clone() }, if all_active { accent.clone() } else { hairline.clone() }, 999.0) + 8.0
+        for c in categories() {
+            let active = if g.filter is .Some(f) { f == c } else { false }
+            cx += push_button(mut body, cx, cy, category_name(c), if active { accent.clone() } else { surface.clone() }, if active { accent_ink.clone() } else { muted.clone() }, if active { accent.clone() } else { hairline.clone() }, 999.0) + 8.0
+        }
+
+        let all = examples()
+        let gap = 12.0
+        let card_w = (right - x - gap) * 0.5
+        let card_h = 104.0
+        let top = my + 104.0
+        for k in 0u64..shown.len() {
+            let index = shown[k]
+            if index >= all.len() { continue }
+            let e = all[index].clone()
+            let col = (k % 2u64).to_f32()
+            let row = (k / 2u64).to_f32()
+            let bx = x + col * (card_w + gap)
+            let by = top + row * (card_h + gap)
+            let current = e.id == g.loaded_id
+            push_rect(mut body, bx, by, card_w, card_h, 12.0, canvas.clone(), if current { accent.clone() } else { hairline.clone() })
+            push_text(mut body, bx + 12.0, by + 20.0, 12.0, muted.clone(), "ui", category_name(e.category))
+            push_text(mut body, bx + 12.0, by + 40.0, 16.0, ink.clone(), "ui", e.title.clone())
+            push_text(mut body, bx + 12.0, by + 60.0, 14.0, ink.clone(), "math", e.expressions[0].clone())
+            push_text(mut body, bx + 12.0, by + 80.0, 12.0, muted.clone(), "ui", fit_text(e.summary, 12.0, card_w - 110.0))
+            let label: str = "Load"
+            let lw = button_w(label, 13.0)
+            let _ = push_button(mut body, bx + card_w - lw - 12.0, by + card_h - 40.0, label, accent.clone(), accent_ink.clone(), accent.clone(), 8.0)
+        }
+    }
+
+    let filter_name = if g.filter is .Some(f) { category_name(f) } else { "All" }
+    let out: str = if g.dark { "dark" } else { "light" }
+    let open_flag = if g.open { "1" } else { "0" }
+    out.push(" open=$open_flag filter=$filter_name shown=${shown.len()} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    out.push(body)
+    move out
+}
+
+/// Golden gallery: the modal open on All, with the polar rose loaded
+/// before the modal was reopened.
+pub fn golden_gallery(dark: bool) -> Gallery {
+    let g = new_gallery(dark)
+    let _ = load_index(mut g, 0u64)
+    g.open = true
+    g.status = ""
+    move g
+}
+
+/// Golden snapshot in the requested theme.
+pub fn golden_modal(dark: bool) -> str {
+    scene_snapshot(golden_gallery(dark))
+}
