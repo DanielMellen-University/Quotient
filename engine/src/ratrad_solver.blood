@@ -64,3 +64,76 @@ pub struct RatRadSolution {
     pub steps: Vec<SolveStep>,
     pub log: quotient_engine.steps.StepLog,
 }
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { RatRadError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { RatRadError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { RatRadError } {
+    let shown = try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+    pretty(shown)
+}
+
+/// Show a subtracted term with a minus sign instead of a plus and a negative.
+priv fn pretty(value: str) -> str {
+    value.replace(" + -(", " - (").replace(" + -", " - ")
+}
+
+priv fn equation(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Rel(.Eq, boxed(move left), boxed(move right))
+}
+
+priv fn equation_text(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> str fails { RatRadError } {
+    "${text(left)?} = ${text(right)?}"
+}
+
+priv struct Equation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    variable: str,
+}
+
+priv fn names_of(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Vec<str> fails { RatRadError } {
+    let names = try { quotient_engine.ast.free_vars(left)? } catch { _ => fail .Internal }
+    let more = try { quotient_engine.ast.free_vars(right)? } catch { _ => fail .Internal }
+    let out: Vec<str> = []
+    for name in names { if !out.contains(name) { out.push(name.clone()) } }
+    for name in more { if !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+
+/// Read one equation, or a bare expression taken as equal to zero.
+priv fn read_equation(source: str) -> Equation fails { RatRadError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let expression = clone(entry.expression)?
+    let sides: (quotient_engine.ast.Expr, quotient_engine.ast.Expr) = match expression {
+        .Rel(op, left_box, right_box) => {
+            if !(op is .Eq) { fail .NotEquation }
+            (child(left_box)?, child(right_box)?)
+        },
+        other => (other, integer(0)),
+    }
+    let (left, right) = sides
+    let names = names_of(clone(left)?, clone(right)?)?
+    if names.len() > 1u64 { fail .AmbiguousVariable }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    Equation { left: move left, right: move right, variable: variable }
+}
