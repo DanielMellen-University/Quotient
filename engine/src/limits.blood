@@ -115,3 +115,92 @@ priv fn substitute(expr: quotient_engine.ast.Expr, variable: str, value: quotien
         _ => fail .Unsupported,
     }
 }
+
+priv enum Exact {
+    Value(quotient_engine.rational.Rational),
+    Undefined,
+    NonRational,
+}
+
+priv fn as_integer(value: quotient_engine.ast.Expr) -> Option<i64> {
+    if value is .Num(n) {
+        if n.denominator() == std.bigint.BigInt.from_i64(1) {
+            return .Some(try { n.numerator().to_i64_checked()? } catch { _ => return .None })
+        }
+    }
+    .None
+}
+
+priv fn exact(expr: quotient_engine.ast.Expr) -> Exact fails { LimitError } {
+    match expr {
+        .Num(n) => .Value(n.clone()),
+        .Neg(a) => {
+            let inner = exact(child(a)?)?
+            match inner {
+            .Value(v) => .Value(v.neg()),
+            other => other,
+            }
+        },
+        .Add(terms) => {
+            let total = quotient_engine.rational.Rational.zero()
+            for term in terms {
+                let t = exact(term)?
+                match t {
+                    .Value(v) => total = try { total.add(v)? } catch { e => fail .Arithmetic(e) },
+                    other => return other,
+                }
+            }
+            .Value(total)
+        },
+        .Mul(factors) => {
+            let total = quotient_engine.rational.Rational.one()
+            for factor in factors {
+                let f = exact(factor)?
+                match f {
+                    .Value(v) => total = try { total.mul(v)? } catch { e => fail .Arithmetic(e) },
+                    other => return other,
+                }
+            }
+            .Value(total)
+        },
+        .Div(a, b) => {
+            let top = exact(child(a)?)?
+            let bottom = exact(child(b)?)?
+            if bottom is .Value(d) {
+                if d.is_zero() { return .Undefined }
+                if top is .Value(t) { return .Value(try { t.div(d)? } catch { e => fail .Arithmetic(e) }) }
+                return top
+            }
+            if bottom is .Undefined { return .Undefined }
+            .NonRational
+        },
+        .Pow(a, b) => {
+            let base = exact(child(a)?)?
+            let exponent = exact(child(b)?)?
+            if base is .Value(v) {
+                if exponent is .Value(e) {
+                    let .Some(k) = as_integer(.Num(e.clone())) else { return .NonRational }
+                    if v.is_zero() && k <= 0 { return .Undefined }
+                    return .Value(try { v.pow_i64(k)? } catch { err => fail .Arithmetic(err) })
+                }
+                if exponent is .Undefined { return .Undefined }
+                return .NonRational
+            }
+            if base is .Undefined { return .Undefined }
+            .NonRational
+        },
+        .Call(name, args) => {
+            if args.len() != 1u64 { return .NonRational }
+            let inner = exact(args[0u64])?
+            if inner is .Undefined { return .Undefined }
+            let .Value(v) = inner else { return .NonRational }
+            if name == "abs" { return .Value(v.abs()) }
+            if name == "sqrt" {
+                if v.is_negative() { return .Undefined }
+                return .NonRational
+            }
+            .NonRational
+        },
+        _ => .NonRational,
+    }
+}
