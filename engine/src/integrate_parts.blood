@@ -152,6 +152,111 @@ priv fn linear_slope(value: quotient_engine.ast.Expr, variable: str) -> Option<q
 }
 
 /// One factor of the integrand that depends on the variable.
+// LIATE category of one factor.
+@derive(Copy, Eq)
+priv enum Kind { Algebraic, Log, InverseTrig, Trig, Exp, Other }
+
+priv struct Factor {
+    kind: Kind,
+    /// Function name: ln, atan, asin, sin, cos, or exp.
+    name: str,
+    /// Coefficient of the variable inside the function, or 1.
+    slope: quotient_engine.rational.Rational,
+    expr: quotient_engine.ast.Expr,
+}
+
+priv struct Split {
+    coeff: quotient_engine.rational.Rational,
+    factors: Vec<Factor>,
+}
+
+priv fn algebraic(expr: quotient_engine.ast.Expr) -> Factor {
+    Factor { kind: .Algebraic, name: "", slope: n(1), expr: expr.clone() }
+}
+
+priv fn function_factor(kind: Kind, name: str, slope: quotient_engine.rational.Rational, expr: quotient_engine.ast.Expr) -> Factor {
+    Factor { kind: kind, name: name.clone(), slope: slope.clone(), expr: expr.clone() }
+}
+
+priv fn classify(expr: quotient_engine.ast.Expr, variable: str) -> Factor fails { Fail } {
+    if expr is .Call(name, args) {
+        if args.len() == 1u64 {
+            match linear_slope(clone(args[0u64])?, variable)? {
+                .Some(slope) => {
+                    if name == "ln" || name == "log" { return function_factor(.Log, "ln", slope, clone(expr)?) }
+                    if name == "atan" || name == "asin" { return function_factor(.InverseTrig, name, slope, clone(expr)?) }
+                    if name == "sin" || name == "cos" { return function_factor(.Trig, name, slope, clone(expr)?) }
+                    if name == "exp" { return function_factor(.Exp, "exp", slope, clone(expr)?) }
+                },
+                .None => (),
+            }
+        }
+    }
+    if expr is .Pow(base_box, exp_box) {
+        let base = child(base_box)?
+        if base is .Const(c) {
+            if c == .E {
+                match linear_slope(child(exp_box)?, variable)? {
+                    .Some(slope) => return function_factor(.Exp, "exp", slope, clone(expr)?),
+                    .None => (),
+                }
+            }
+        }
+    }
+    let polynomial = try { quotient_engine.polynomial.poly_from_ast(clone(expr)?, variable)? } catch { _ => quotient_engine.polynomial.Poly.zero() }
+    if !polynomial.is_zero() || !depends(expr, variable)? {
+        if depends(expr, variable)? { return algebraic(clone(expr)?) }
+    }
+    Factor { kind: .Other, name: "", slope: n(1), expr: expr.clone() }
+}
+
+/// Split the term into a rational coefficient and the factors that depend on the variable.
+/// Constant symbolic factors are folded into the coefficient only when they are rational.
+priv fn split(value: quotient_engine.ast.Expr, variable: str, mut out: Split) -> bool fails { Fail } {
+    if value is .Num(k) {
+        out.coeff = mul(out.coeff, k)?
+        return true
+    }
+    if value is .Neg(inner) {
+        out.coeff = out.coeff.neg()
+        return split(child(inner)?, variable, mut out)?
+    }
+    if value is .Mul(factors) {
+        for f in factors {
+            if !split(clone(f)?, variable, mut out)? { return false }
+        }
+        return true
+    }
+    if value is .Div(top, bottom) {
+        let denominator = child(bottom)?
+        if !depends(denominator, variable)? {
+            let .Some(d) = rational_of(clone(denominator)?)? else { return false }
+            if d.is_zero() { return false }
+            out.coeff = div(out.coeff, d)?
+            return split(child(top)?, variable, mut out)?
+        }
+        // A reciprocal of a power of the variable is algebraic.
+        let numerator = child(top)?
+        if numerator is .Num(k) {
+            if k == n(1) {
+                let f = classify(clone(value)?, variable)?
+                if f.kind is .Algebraic { out.factors.push(f); return true }
+            }
+        }
+        return false
+    }
+    if !depends(value, variable)? {
+        match rational_of(clone(value)?)? {
+            .Some(k) => { out.coeff = mul(out.coeff, k)?; return true },
+            .None => return false,
+        }
+    }
+    let f = classify(clone(value)?, variable)?
+    if f.kind is .Other { return false }
+    out.factors.push(f)
+    true
+}
+
 /// Try integration by parts on one term. Returns none when the term is not a supported parts case.
 pub fn try_integrate(term: quotient_engine.ast.Expr, variable: str) -> Option<PartsResult> {
     let _ = term
