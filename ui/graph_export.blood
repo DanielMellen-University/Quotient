@@ -216,3 +216,133 @@ pub fn grid_svg(view: quotient_ui.viewport_state.ViewportState, o: ExportOptions
     out.push("</svg>\n")
     move out
 }
+
+/// Builds smooth SVG path data through screen points with Catmull-Rom
+/// cubics converted to Bezier curves. Two-point runs stay straight lines.
+pub fn smooth_path_data(pts: Vec<quotient_ui.curve_renderer.ScreenPt>) -> str {
+    let out = ""
+    let n = pts.len()
+    if n == 0u64 { return move out }
+    out.push("M")
+    out.push(fmtc(pts[0].x))
+    out.push(" ")
+    out.push(fmtc(pts[0].y))
+    if n == 2u64 {
+        out.push("L")
+        out.push(fmtc(pts[1].x))
+        out.push(" ")
+        out.push(fmtc(pts[1].y))
+        return move out
+    }
+    let i = 0u64
+    while i + 1u64 < n {
+        let p0 = if i == 0u64 { pts[0] } else { pts[i - 1u64] }
+        let p1 = pts[i]
+        let p2 = pts[i + 1u64]
+        let p3 = if i + 2u64 < n { pts[i + 2u64] } else { pts[n - 1u64] }
+        let c1x = p1.x + (p2.x - p0.x) / 6.0
+        let c1y = p1.y + (p2.y - p0.y) / 6.0
+        let c2x = p2.x - (p3.x - p1.x) / 6.0
+        let c2y = p2.y - (p3.y - p1.y) / 6.0
+        out.push("C")
+        out.push(fmtc(c1x))
+        out.push(" ")
+        out.push(fmtc(c1y))
+        out.push(" ")
+        out.push(fmtc(c2x))
+        out.push(" ")
+        out.push(fmtc(c2y))
+        out.push(" ")
+        out.push(fmtc(p2.x))
+        out.push(" ")
+        out.push(fmtc(p2.y))
+        i += 1u64
+    }
+    move out
+}
+
+/// Builds straight polyline path data, used for dashed and dotted strokes
+/// so dash patterns follow the sampled segments exactly.
+pub fn line_path_data(pts: Vec<quotient_ui.curve_renderer.ScreenPt>) -> str {
+    let out = ""
+    let i = 0u64
+    for p in pts {
+        out.push(if i == 0u64 { "M" } else { "L" })
+        out.push(fmtc(p.x))
+        out.push(" ")
+        out.push(fmtc(p.y))
+        i += 1u64
+    }
+    move out
+}
+
+/// Dash pattern for a stroke style, empty for solid strokes.
+pub fn dash_array(style: quotient_ui.curve_renderer.StrokeKind) -> str {
+    match style {
+        quotient_ui.curve_renderer.StrokeKind.Solid => ""
+        quotient_ui.curve_renderer.StrokeKind.Dashed => "10 6"
+        quotient_ui.curve_renderer.StrokeKind.Dotted => "0.25 5.75"
+    }
+}
+
+fn kind_name(k: quotient_ui.curve_renderer.CurveKind) -> str {
+    match k {
+        quotient_ui.curve_renderer.CurveKind.Explicit => "explicit"
+        quotient_ui.curve_renderer.CurveKind.Parametric => "parametric"
+        quotient_ui.curve_renderer.CurveKind.Polar => "polar"
+    }
+}
+
+/// Writes one projected curve polyline as a <path> element.
+priv fn push_curve_path(
+    mut out: str,
+    poly: quotient_ui.curve_renderer.ScreenPolyline,
+    kind: str,
+    cls: str,
+) {
+    let solid = poly.style is quotient_ui.curve_renderer.StrokeKind.Solid
+    let d = if solid { smooth_path_data(poly.points) } else { line_path_data(poly.points) }
+    out.push("<path class=\"")
+    out.push(cls)
+    out.push("\" data-id=\"")
+    out.push_u64(poly.curve_id)
+    out.push("\" data-kind=\"")
+    out.push(kind)
+    out.push("\" data-style=\"")
+    out.push(quotient_ui.curve_renderer.style_name(poly.style))
+    out.push("\" d=\"")
+    out.push(d)
+    out.push("\" fill=\"none\" stroke=\"")
+    out.push(color_hex(poly.color))
+    out.push("\" stroke-width=\"")
+    out.push(fmtc(poly.width))
+    out.push("\" stroke-linecap=\"round\" stroke-linejoin=\"round\"")
+    let dash = dash_array(poly.style)
+    if !dash.is_empty() {
+        out.push(" stroke-dasharray=\"")
+        out.push(dash)
+        out.push("\"")
+    }
+    out.push("/>\n")
+}
+
+/// Writes explicit, parametric and polar curves sampled by curve_renderer.
+priv fn push_curves(
+    mut out: str,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) {
+    out.push("<g id=\"curves\">\n")
+    let sampled = quotient_ui.curve_renderer.sample_scene(specs, view, bindings, mode)
+    let i = 0u64
+    for c in sampled {
+        let kind = if i < specs.len() { kind_name(specs[i].kind) } else { "explicit" }
+        for poly in quotient_ui.curve_renderer.project_curve(c, view) {
+            push_curve_path(mut out, poly, kind, "curve")
+        }
+        i += 1u64
+    }
+    out.push("</g>\n")
+}
