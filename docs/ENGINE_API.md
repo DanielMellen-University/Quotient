@@ -1030,6 +1030,42 @@ sentence or two for each step.
 A statement that is not in the `limit(...)` form fails with `Malformed`, a bad
 variable name fails with `InvalidVariable`, a point that is not a finite
 rational fails with `InvalidPoint`, and a form this engine does not handle,
-such as `sin(x)/x` at `0`, fails with `Unsupported`. Limits at infinity and
-L'Hopital's rule are not part of this API. This is a typed engine API and does
-not add a `quotient_call` operation.
+that none of these methods and not L'Hopital's rule can settle fails with
+`Unsupported`. This is a typed engine API and does not add a `quotient_call`
+operation.
+
+### Limits at infinity and L'Hopital's rule (typed engine)
+
+The same two functions also accept an infinite approach point. The point may
+be written `inf`, `+inf`, `-inf`, `infinity`, `+infinity`, or `-infinity`, as
+in `limit(1/x, x -> inf)` or `limit(x, x -> -infinity)`. The typed
+`limit(expr, variable, point, side)` call accepts `inf` and `-inf` as the
+point expression. `LimitResult.point` is a rational, so for an infinite point
+it holds `0`; read the direction from the notes, which say whether the
+variable approaches `+inf` or `-inf`.
+
+At infinity, rational and algebraic expressions are compared by dominant
+terms. Each top and bottom is replaced by its leading term, including the
+sign that a square root takes on the negative side, and the quotient of those
+terms gives the limit. For example, `limit((3x^2 + 1)/(2x^2 - 5), x -> inf)`
+and the same limit as `x -> -inf` are both `3/2`,
+`limit((x + 1)/(x^2 + 1), x -> inf)` is `0`,
+`limit((x^3 + 1)/(2x^2 - 1), x -> inf)` is `+inf` while the limit as
+`x -> -inf` is `-inf`, and `limit(sqrt(4x^2 + 1)/(x + 1), x -> inf)` is `2`
+while the limit as `x -> -inf` is `-2`. Simple limits follow directly:
+`limit(1/x, x -> inf)` is `0`, `limit(e^(-x), x -> inf)` is `0`, and
+`limit(atan(x), x -> inf)` is `pi / 2`, or `-(pi / 2)` as `x -> -inf`.
+
+When a quotient is the indeterminate form `0/0` or `inf/inf` and the earlier
+methods do not apply, the engine applies L'Hopital's rule: it differentiates
+the top and the bottom separately and takes the limit of the new quotient.
+Each round adds a note naming the form, the round number, and the new
+quotient `f'(x) / g'(x)`. At most 6 rounds are tried. If the form is still
+indeterminate after 6 rounds, as with a quotient whose derivatives cycle, the
+call fails with `Unsupported`.
+
+For example, `limit(sin(x)/x, x -> 0)` is `1` after one round,
+`limit((1 - cos(x))/x^2, x -> 0)` is `1/2` after two rounds,
+`limit((e^x - 1)/x, x -> 0)` is `1`, `limit((e^x - 1 - x)/x^2, x -> 0)` is
+`1/2` after two rounds, and `limit(x/e^x, x -> inf)`,
+`limit(x^2/e^x, x -> inf)`, and `limit(ln(x)/x, x -> inf)` are all `0`.
