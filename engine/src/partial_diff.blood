@@ -1,0 +1,452 @@
+namespace quotient_engine.partial_diff
+
+/// Structured failures from partial derivatives and gradients.
+pub enum PartialError {
+    Diff(quotient_engine.diff.DiffError),
+    InvalidVariable,
+    EmptyOrder,
+    Shape,
+    Limit,
+    Internal,
+}
+
+/// One partial derivative, possibly taken several times in a given order.
+pub struct PartialDerivative {
+    /// Variables in the order the partials were taken.
+    pub variables: Vec<str>,
+    /// The simplified result.
+    pub expression: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    /// Differentiation steps from every stage, in order.
+    pub steps: Vec<quotient_engine.steps.Step>,
+    /// Plain-English description of each stage.
+    pub notes: Vec<str>,
+    /// Conditions attached to the input statement, kept for the caller.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PartialError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Limit }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { PartialError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Limit }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { PartialError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Limit }
+}
+
+priv fn from_diff(error: quotient_engine.diff.DiffError) -> PartialError {
+    match error {
+        .InvalidVariable => .InvalidVariable,
+        .Limit => .Limit,
+        other => .Diff(other.clone()),
+    }
+}
+
+priv fn valid_variable(variable: str) -> bool {
+    if variable.len() == 0u64 || variable.len() > 64u64 { return false }
+    for i in 0u64..variable.len() {
+        let b = variable.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        let digit = b >= 48 && b <= 57
+        if !letter && !(digit && i > 0u64) { return false }
+    }
+    true
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { PartialError } {
+    let names = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Limit }
+    names.contains(variable)
+}
+
+priv struct Parsed {
+    expression: quotient_engine.ast.Expr,
+    restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn parse_one(source: str) -> Parsed fails { PartialError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Diff(.Parse(error)),
+    }
+    if parsed.statements.len() != 1u64 { fail .Diff(.Statement) }
+    let entry = parsed.statements[0u64]
+    if entry.expression is .Rel(_, _, _) { fail .Diff(.Statement) }
+    Parsed { expression: entry.expression.clone(), restrictions: entry.restrictions.clone() }
+}
+
+priv fn join_names(names: Vec<str>) -> str {
+    let out = ""
+    for i in 0u64..names.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(names[i])
+    }
+    out
+}
+
+priv fn decimal(value: u64) -> str {
+    if value == 0u64 { return "0" }
+    let digits = ""
+    let rest = value
+    while rest > 0u64 {
+        let d = rest % 10u64
+        digits.push(match d {
+            0u64 => "0", 1u64 => "1", 2u64 => "2", 3u64 => "3", 4u64 => "4",
+            5u64 => "5", 6u64 => "6", 7u64 => "7", 8u64 => "8", _ => "9",
+        })
+        rest = rest / 10u64
+    }
+    let out = ""
+    let i = digits.len()
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(digits.byte(i))
+    }
+    out
+}
+
+/// Largest number of partial derivatives in one mixed sequence.
+pub const MAX_ORDER: u64 = 8u64
+
+priv fn differentiate_order(expr: quotient_engine.ast.Expr, order: Vec<str>, restrictions: Vec<quotient_engine.ast.Expr>) -> PartialDerivative fails { PartialError } {
+    if order.is_empty() { fail .EmptyOrder }
+    if order.len() > MAX_ORDER { fail .Limit }
+    for name in order {
+        if !valid_variable(name) { fail .InvalidVariable }
+    }
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let mut_current = clone(expr)?
+    let steps: Vec<quotient_engine.steps.Step> = []
+    let notes: Vec<str> = []
+    for i in 0u64..order.len() {
+        let variable = order[i]
+        let before = text(mut_current.clone())?
+        let present = depends(mut_current.clone(), variable)?
+        let stage = try { quotient_engine.diff.differentiate(mut_current.clone(), variable)? } catch { error => fail from_diff(error) }
+        let stage_steps = try { stage.steps.finish()? } catch { _ => fail .Limit }
+        for step in stage_steps { steps.push(step.clone()) }
+        let note = ""
+        if order.len() > 1u64 {
+            note.push("Stage ")
+            note.push(decimal(i + 1u64))
+            note.push(" of ")
+            note.push(decimal(order.len()))
+            note.push(": ")
+        }
+        if present {
+            note.push("Differentiate ${before} with respect to ${variable}, treating every other variable as a constant. The result is ${stage.text}.")
+        } else {
+            note.push("${before} does not depend on ${variable}, so it is constant with respect to ${variable} and the partial derivative is ${stage.text}.")
+        }
+        notes.push(note)
+        mut_current = stage.expression.clone()
+    }
+    PartialDerivative {
+        variables: order.clone(),
+        text: text(mut_current.clone())?,
+        latex: latex(mut_current.clone())?,
+        expression: mut_current,
+        steps: steps,
+        notes: notes,
+        original_restrictions: restrictions.clone(),
+    }
+}
+
+/// Partial derivative of a typed expression with respect to one variable.
+/// Every other variable is treated as a constant.
+pub fn partial_differentiate(expr: quotient_engine.ast.Expr, variable: str) -> PartialDerivative fails { PartialError } {
+    differentiate_order(expr, [variable.clone()], [])?
+}
+
+/// Parse one expression and take its partial derivative with respect to one variable.
+pub fn partial_differentiate_source(source: str, variable: str) -> PartialDerivative fails { PartialError } {
+    let parsed = parse_one(source)?
+    differentiate_order(parsed.expression, [variable.clone()], parsed.restrictions)?
+}
+
+/// Mixed or higher-order partial derivative of a typed expression. The
+/// variables are applied left to right, so ["x", "y"] means d/dy(d/dx(f)).
+pub fn mixed_partial_differentiate(expr: quotient_engine.ast.Expr, variables: Vec<str>) -> PartialDerivative fails { PartialError } {
+    differentiate_order(expr, variables, [])?
+}
+
+/// Parse one expression and take the partial derivatives in the given order.
+pub fn mixed_partial_differentiate_source(source: str, variables: Vec<str>) -> PartialDerivative fails { PartialError } {
+    let parsed = parse_one(source)?
+    differentiate_order(parsed.expression, variables, parsed.restrictions)?
+}
+
+/// The gradient vector of a scalar expression.
+pub struct Gradient {
+    /// Variables in the order of the components.
+    pub variables: Vec<str>,
+    /// One partial derivative per variable.
+    pub components: Vec<quotient_engine.ast.Expr>,
+    pub texts: Vec<str>,
+    pub latex: Vec<str>,
+    /// Plain-English description of the computation.
+    pub notes: Vec<str>,
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+/// A matrix of partial derivatives, such as a Jacobian or a Hessian.
+pub struct PartialMatrix {
+    /// Variables that label the columns, and for a Hessian also the rows.
+    pub variables: Vec<str>,
+    pub rows: Vec<Vec<quotient_engine.ast.Expr>>,
+    pub texts: Vec<Vec<str>>,
+    pub notes: Vec<str>,
+}
+
+/// Largest number of variables handled by a gradient, Jacobian, or Hessian.
+pub const MAX_VARIABLES: u64 = 16u64
+
+priv fn name_before(a: str, b: str) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0u64..n {
+        if a.byte(i) != b.byte(i) { return a.byte(i) < b.byte(i) }
+    }
+    a.len() < b.len()
+}
+
+priv fn sorted_names(names: Vec<str>) -> Vec<str> {
+    let out = names.clone()
+    for i in 1u64..out.len() {
+        let j = i
+        while j > 0u64 && name_before(out[j], out[j - 1u64]) {
+            let swap = out[j].clone()
+            out[j] = out[j - 1u64].clone()
+            out[j - 1u64] = swap
+            j -= 1u64
+        }
+    }
+    out
+}
+
+priv fn is_math_constant(name: str) -> bool {
+    name == "e" || name == "pi"
+}
+
+/// Free variables of an expression in sorted order, without math constants.
+pub fn free_variables(expr: quotient_engine.ast.Expr) -> Vec<str> fails { PartialError } {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Limit }
+    let kept: Vec<str> = []
+    for name in names {
+        if !is_math_constant(name) { kept.push(name.clone()) }
+    }
+    sorted_names(kept)
+}
+
+priv fn check_variables(variables: Vec<str>) fails { PartialError } {
+    if variables.len() > MAX_VARIABLES { fail .Limit }
+    for name in variables {
+        if !valid_variable(name) || is_math_constant(name) { fail .InvalidVariable }
+    }
+}
+
+priv fn gradient_of(expr: quotient_engine.ast.Expr, variables: Vec<str>, automatic: bool, restrictions: Vec<quotient_engine.ast.Expr>) -> Gradient fails { PartialError } {
+    check_variables(variables.clone())?
+    let components: Vec<quotient_engine.ast.Expr> = []
+    let texts: Vec<str> = []
+    let latexes: Vec<str> = []
+    let notes: Vec<str> = []
+    let source = text(expr.clone())?
+    if variables.is_empty() {
+        notes.push("${source} has no free variables, so its gradient is the empty vector [].")
+    } else if automatic {
+        notes.push("The free variables of ${source} in sorted order are ${join_names(variables.clone())}.")
+    } else {
+        notes.push("Use the given variable list ${join_names(variables.clone())} for ${source}.")
+    }
+    for variable in variables {
+        let part = partial_differentiate(clone(expr)?, variable)?
+        for note in part.notes { notes.push(note.clone()) }
+        texts.push(part.text.clone())
+        latexes.push(part.latex.clone())
+        components.push(part.expression.clone())
+    }
+    if !variables.is_empty() {
+        let listed = ""
+        for i in 0u64..texts.len() {
+            if i > 0u64 { listed.push(", ") }
+            listed.push(texts[i])
+        }
+        notes.push("The gradient is [${listed}].")
+    }
+    Gradient {
+        variables: variables.clone(),
+        components: components,
+        texts: texts,
+        latex: latexes,
+        notes: notes,
+        original_restrictions: restrictions.clone(),
+    }
+}
+
+/// Gradient over all free variables, in sorted order.
+pub fn gradient(expr: quotient_engine.ast.Expr) -> Gradient fails { PartialError } {
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let variables = free_variables(expr.clone())?
+    gradient_of(expr, variables, true, [])?
+}
+
+/// Parse one expression and compute its gradient over all free variables.
+pub fn gradient_source(source: str) -> Gradient fails { PartialError } {
+    let parsed = parse_one(source)?
+    let variables = free_variables(parsed.expression.clone())?
+    gradient_of(parsed.expression, variables, true, parsed.restrictions)?
+}
+
+/// Gradient of a typed expression with respect to an explicit variable list,
+/// keeping the given order.
+pub fn gradient_in(expr: quotient_engine.ast.Expr, variables: Vec<str>) -> Gradient fails { PartialError } {
+    gradient_of(expr, variables, false, [])?
+}
+
+/// Parse one expression and compute its gradient with respect to an explicit variable list.
+pub fn gradient_source_in(source: str, variables: Vec<str>) -> Gradient fails { PartialError } {
+    let parsed = parse_one(source)?
+    gradient_of(parsed.expression, variables, false, parsed.restrictions)?
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PartialError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .DivisionByZero | .UndefinedPower => fail .Diff(.Undefined),
+            .UnsupportedExpression => fail .Diff(.Unsupported),
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+/// Directional derivative of a typed expression in the direction given by
+/// one expression per variable. An empty variable list uses the free
+/// variables in sorted order.
+pub fn directional_derivative(expr: quotient_engine.ast.Expr, variables: Vec<str>, direction: Vec<quotient_engine.ast.Expr>) -> PartialDerivative fails { PartialError } {
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let names = if variables.is_empty() { free_variables(expr.clone())? } else { variables.clone() }
+    if names.len() != direction.len() { fail .Shape }
+    check_variables(names.clone())?
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    let steps: Vec<quotient_engine.steps.Step> = []
+    let notes: Vec<str> = []
+    let source = text(expr.clone())?
+    notes.push("The directional derivative of ${source} is the dot product of its gradient with the direction, using ${join_names(names.clone())}.")
+    for i in 0u64..names.len() {
+        let part = partial_differentiate(clone(expr)?, names[i])?
+        for step in part.steps { steps.push(step.clone()) }
+        let d = clone(direction[i])?
+        notes.push("Multiply the partial derivative with respect to ${names[i]}, ${part.text}, by the direction component ${text(d.clone())?}.")
+        terms.push(.Mul([part.expression.clone(), d]))
+    }
+    let raw = if terms.is_empty() { integer(0) } else if terms.len() == 1u64 { terms[0u64].clone() } else { quotient_engine.ast.Expr.Add(terms) }
+    let result = simplified(raw)?
+    notes.push("Add the products and simplify to get ${text(result.clone())?}.")
+    PartialDerivative {
+        variables: names,
+        text: text(result.clone())?,
+        latex: latex(result.clone())?,
+        expression: result,
+        steps: steps,
+        notes: notes,
+        original_restrictions: [],
+    }
+}
+
+/// Parse one expression and direction components, then compute the directional derivative.
+pub fn directional_derivative_source(source: str, variables: Vec<str>, direction: Vec<str>) -> PartialDerivative fails { PartialError } {
+    let parsed = parse_one(source)?
+    let components: Vec<quotient_engine.ast.Expr> = []
+    for piece in direction { components.push(parse_one(piece.clone())?.expression.clone()) }
+    let mut_result = directional_derivative(parsed.expression, variables, components)?
+    mut_result.original_restrictions = parsed.restrictions.clone()
+    mut_result
+}
+
+priv fn matrix_row_texts(row: Vec<quotient_engine.ast.Expr>) -> Vec<str> fails { PartialError } {
+    let out: Vec<str> = []
+    for item in row { out.push(text(item.clone())?) }
+    out
+}
+
+/// Jacobian matrix of several typed expressions. Row i, column j is the
+/// partial derivative of expression i with respect to variable j. An empty
+/// variable list uses all free variables of all expressions, sorted.
+pub fn jacobian(exprs: Vec<quotient_engine.ast.Expr>, variables: Vec<str>) -> PartialMatrix fails { PartialError } {
+    if exprs.len() > MAX_VARIABLES { fail .Limit }
+    let mut_names = variables.clone()
+    if mut_names.is_empty() {
+        let all: Vec<str> = []
+        for expr in exprs {
+            for name in free_variables(expr.clone())? {
+                if !all.contains(name) { all.push(name.clone()) }
+            }
+        }
+        mut_names = sorted_names(all)
+    }
+    check_variables(mut_names.clone())?
+    let rows: Vec<Vec<quotient_engine.ast.Expr>> = []
+    let texts: Vec<Vec<str>> = []
+    for expr in exprs {
+        let row: Vec<quotient_engine.ast.Expr> = []
+        for name in mut_names {
+            row.push(partial_differentiate(clone(expr)?, name.clone())?.expression.clone())
+        }
+        texts.push(matrix_row_texts(row.clone())?)
+        rows.push(row)
+    }
+    let notes: Vec<str> = []
+    if mut_names.is_empty() {
+        notes.push("There are no free variables, so the Jacobian has no columns.")
+    } else {
+        notes.push("Build the Jacobian with one row per expression and columns for ${join_names(mut_names.clone())}. Each entry is the partial derivative of its row expression with respect to its column variable.")
+    }
+    PartialMatrix { variables: mut_names, rows: rows, texts: texts, notes: notes }
+}
+
+/// Parse expressions and compute their Jacobian matrix.
+pub fn jacobian_source(sources: Vec<str>, variables: Vec<str>) -> PartialMatrix fails { PartialError } {
+    let exprs: Vec<quotient_engine.ast.Expr> = []
+    for source in sources { exprs.push(parse_one(source.clone())?.expression.clone()) }
+    jacobian(exprs, variables)?
+}
+
+/// Hessian matrix of second partial derivatives of a typed expression. An
+/// empty variable list uses the free variables in sorted order.
+pub fn hessian(expr: quotient_engine.ast.Expr, variables: Vec<str>) -> PartialMatrix fails { PartialError } {
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let names = if variables.is_empty() { free_variables(expr.clone())? } else { variables.clone() }
+    check_variables(names.clone())?
+    let rows: Vec<Vec<quotient_engine.ast.Expr>> = []
+    let texts: Vec<Vec<str>> = []
+    for a in names {
+        let row: Vec<quotient_engine.ast.Expr> = []
+        for b in names {
+            row.push(mixed_partial_differentiate(clone(expr)?, [a.clone(), b.clone()])?.expression.clone())
+        }
+        texts.push(matrix_row_texts(row.clone())?)
+        rows.push(row)
+    }
+    let notes: Vec<str> = []
+    if names.is_empty() {
+        notes.push("${text(expr.clone())?} has no free variables, so its Hessian is empty.")
+    } else {
+        notes.push("Build the Hessian for ${join_names(names.clone())}. The entry in row i and column j is the second partial derivative with respect to variable i and then variable j.")
+    }
+    PartialMatrix { variables: names, rows: rows, texts: texts, notes: notes }
+}
+
+/// Parse one expression and compute its Hessian matrix.
+pub fn hessian_source(source: str, variables: Vec<str>) -> PartialMatrix fails { PartialError } {
+    hessian(parse_one(source)?.expression, variables)?
+}
