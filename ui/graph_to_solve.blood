@@ -352,3 +352,58 @@ pub fn compute(action: CurveAction, body: str) -> SolveResult {
         CurveAction.Taylor => taylor_of(body)
     }
 }
+
+/// Runs `action` on the selected curve. On success or failure the run
+/// is recorded in the shared solve history. A successful run switches
+/// the workspace to Solve, or marks the Solve pane updated when split
+/// view keeps Graph beside it. Returns true when the engine answered.
+pub fn run_action(mut s: HandoffState, action: CurveAction) -> bool {
+    let .Some(id) = s.selected else {
+        s.result = failed(action, 0u64, "", "Select a curve first.")
+        s.has_result = true
+        return false
+    }
+    let source = selected_source(s) ?? ""
+    let .Some(body) = curve_body(source) else {
+        s.result = failed(action, id, source, "That curve is not a function of x.")
+        s.has_result = true
+        quotient_ui.workspace_state.edit_submit_solve(mut s.workspace, source, action_key(action), s.result.error.clone(), false)
+        return false
+    }
+    let result = compute(action, body)
+    result.curve_id = id
+    result.source = source.clone()
+    let recorded = if result.ok { result.answer.clone() } else { result.error.clone() }
+    quotient_ui.workspace_state.edit_submit_solve(mut s.workspace, source, action_key(action), recorded, result.ok)
+    let ok = result.ok
+    s.result = move result
+    s.has_result = true
+    if ok {
+        if s.split_view {
+            s.solve_pane_updated = true
+        } else {
+            let _ = quotient_ui.workspace_state.switch_tab(mut s.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+            s.solve_pane_updated = true
+        }
+        quotient_ui.workspace_state.set_solve_scroll(mut s.workspace, 0.0)
+    }
+    ok
+}
+
+/// Applies one handoff message.
+pub fn update(mut s: HandoffState, move msg: HandoffMsg) {
+    match move msg {
+        HandoffMsg.SelectCurve { id } => {
+            let _ = select_curve(mut s, id, SelectSource.Canvas)
+        }
+        HandoffMsg.RailMenu { id } => {
+            let _ = select_curve(mut s, id, SelectSource.RailMenu)
+        }
+        HandoffMsg.ClearSelection => clear_selection(mut s)
+        HandoffMsg.Run { action } => {
+            let _ = run_action(mut s, action)
+        }
+        HandoffMsg.OverlayDerivative => ()
+        HandoffMsg.SetSplit { on } => set_split(mut s, on)
+    }
+}

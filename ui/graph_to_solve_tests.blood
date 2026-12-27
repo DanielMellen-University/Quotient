@@ -152,3 +152,44 @@ test "compute dispatches every action to its engine operation" {
         assert !r.steps.is_empty()
     }
 }
+
+test "derivative action switches to solve and records the run" {
+    let (s, id) = handoff_with_cubic()
+    quotient_ui.graph_to_solve.update(mut s, quotient_ui.graph_to_solve.HandoffMsg.SelectCurve { id })
+    quotient_ui.graph_to_solve.update(mut s, quotient_ui.graph_to_solve.HandoffMsg.Run { action: quotient_ui.graph_to_solve.CurveAction.Derivative })
+    assert s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve
+    assert s.has_result && s.result.ok
+    assert s.result.answer == "3 * x^2 - 3"
+    assert s.result.curve_id == id
+    assert s.result.source == "y = x^3 - 3x"
+    assert !s.result.steps.is_empty()
+    assert quotient_ui.workspace_state.last_solve(s.workspace) is .Some(e) && e.action == "derivative" && e.result == "3 * x^2 - 3" && e.ok
+}
+
+test "split view updates the solve pane and stays on graph" {
+    let (s, id) = handoff_with_cubic()
+    quotient_ui.graph_to_solve.update(mut s, quotient_ui.graph_to_solve.HandoffMsg.SetSplit { on: true })
+    quotient_ui.graph_to_solve.update(mut s, quotient_ui.graph_to_solve.HandoffMsg.RailMenu { id })
+    quotient_ui.graph_to_solve.update(mut s, quotient_ui.graph_to_solve.HandoffMsg.Run { action: quotient_ui.graph_to_solve.CurveAction.Integral })
+    assert s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Graph
+    assert s.solve_pane_updated
+    assert s.result.answer == "(1/4) * x^4 - (3/2) * x^2 + C"
+}
+
+test "running an action without a selection reports it" {
+    let (s, _) = handoff_with_cubic()
+    assert !quotient_ui.graph_to_solve.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Roots)
+    assert s.has_result && !s.result.ok
+    assert s.result.error == "Select a curve first."
+    assert s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Graph
+}
+
+test "a curve that is not a function of x records a failed run" {
+    let s = quotient_ui.graph_to_solve.new_handoff()
+    let id = quotient_ui.workspace_state.add_expression(mut s.workspace, "x^2 + y^2 = 1")
+    let _ = quotient_ui.graph_to_solve.select_curve(mut s, id, quotient_ui.graph_to_solve.SelectSource.Canvas)
+    assert !quotient_ui.graph_to_solve.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Derivative)
+    assert s.result.error == "That curve is not a function of x."
+    assert quotient_ui.workspace_state.last_solve(s.workspace) is .Some(e) && !e.ok
+    assert s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Graph
+}
