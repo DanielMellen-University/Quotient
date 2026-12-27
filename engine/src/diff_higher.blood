@@ -1,0 +1,558 @@
+namespace quotient_engine.diff_higher
+
+/// Largest derivative order accepted by the higher-order derivative functions.
+pub const MAX_ORDER: i64 = 20i64
+
+/// Structured failures from higher-order differentiation and critical point analysis.
+pub enum HigherError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    InvalidVariable,
+    NegativeOrder,
+    OrderTooLarge,
+    NotPolynomial,
+    Unsupported,
+    Undefined,
+    Limit,
+    Internal,
+}
+
+/// One higher-order derivative with the expression at every order on the way.
+pub struct HigherDerivative {
+    pub variable: str,
+    pub order: i64,
+    /// The simplified derivative of the requested order.
+    pub expression: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    /// Text of the simplified expression at order 0, 1, ..., order.
+    pub order_texts: Vec<str>,
+    /// Plain-English steps, one for each derivative order taken.
+    pub steps: Vec<str>,
+    pub log: quotient_engine.steps.StepLog,
+    /// Conditions attached to the input statement, kept for the caller.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv struct Recorder {
+    steps: Vec<str>,
+    log: quotient_engine.steps.StepLog,
+    previous: str,
+}
+
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, sentence: str, after: str) fails { HigherError } {
+    let before = if rec.previous.is_empty() { "start" } else { rec.previous.clone() }
+    let shown = if after == before { "${after} " } else { after.clone() }
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(before, before.clone()), quotient_engine.steps.snapshot(shown, after.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(sentence.clone())
+    rec.previous = after.clone()
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { HigherError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Limit }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { HigherError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Limit }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { HigherError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Limit }
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { HigherError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .DivisionByZero | .UndefinedPower => fail .Undefined,
+            .UnsupportedExpression => fail .Unsupported,
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn valid_variable(variable: str) -> bool {
+    if variable.len() == 0u64 || variable.len() > 64u64 { return false }
+    for i in 0u64..variable.len() {
+        let b = variable.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        let digit = b >= 48 && b <= 57
+        if !letter && !(digit && i > 0u64) { return false }
+    }
+    true
+}
+
+priv fn check_order(order: i64) fails { HigherError } {
+    if order < 0i64 { fail .NegativeOrder }
+    if order > MAX_ORDER { fail .OrderTooLarge }
+}
+
+/// Label such as d/dx, d^2/dx^2, or d^3/dx^3 for a derivative order.
+pub fn order_label(order: i64, variable: str) -> str {
+    if order == 1i64 { return "d/d${variable}" }
+    "d^${order}/d${variable}^${order}"
+}
+
+priv fn differentiate_once(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.diff.Derivative fails { HigherError } {
+    try {
+        quotient_engine.diff.differentiate(expr, variable)?
+    } catch {
+        error => match error {
+            .InvalidVariable => fail .InvalidVariable,
+            .Unsupported => fail .Unsupported,
+            .Undefined => fail .Undefined,
+            .Statement => fail .Statement,
+            .Limit => fail .Limit,
+            _ => fail .Internal,
+        },
+    }
+}
+
+priv fn higher_with_restrictions(expr: quotient_engine.ast.Expr, variable: str, order: i64, restrictions: Vec<quotient_engine.ast.Expr>) -> HigherDerivative fails { HigherError } {
+    if !valid_variable(variable) { fail .InvalidVariable }
+    check_order(order)?
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    let current = simplified(clone(expr)?)?
+    let order_texts: Vec<str> = []
+    let start_text = text(clone(current)?)?
+    order_texts.push(start_text.clone())
+    if order == 0i64 {
+        note(mut rec, .Simplify, "The derivative of order 0 is the function itself, simplified to ${start_text}.", start_text.clone())?
+    } else {
+        note(mut rec, .Simplify, "Start with the function simplified to ${start_text}.", start_text.clone())?
+    }
+    let k = 1i64
+    while k <= order {
+        let derived = differentiate_once(clone(current)?, variable)?
+        current = clone(derived.expression)?
+        let current_text = text(clone(current)?)?
+        order_texts.push(current_text.clone())
+        let label = order_label(k, variable)
+        let previous_label = if k == 1i64 { "f(${variable})" } else { order_label(k - 1i64, variable) }
+        note(mut rec, .Evaluate, "Differentiate ${previous_label} with respect to ${variable} to get ${label} = ${current_text}.", "${label} = ${current_text}")?
+        k += 1i64
+    }
+    HigherDerivative {
+        variable: variable.clone(),
+        order: order,
+        text: text(clone(current)?)?,
+        latex: latex(clone(current)?)?,
+        expression: current,
+        order_texts: order_texts,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+        original_restrictions: restrictions.clone(),
+    }
+}
+
+/// Differentiate a typed expression order times with respect to the named variable.
+/// Order 0 returns the simplified expression.
+pub fn differentiate_nth(expr: quotient_engine.ast.Expr, variable: str, order: i64) -> HigherDerivative fails { HigherError } {
+    higher_with_restrictions(expr, variable, order, [])?
+}
+
+priv struct SourceInput {
+    expression: quotient_engine.ast.Expr,
+    restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn read_source(source: str) -> SourceInput fails { HigherError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if entry.expression is .Rel(_, _, _) { fail .Statement }
+    SourceInput { expression: entry.expression.clone(), restrictions: entry.restrictions.clone() }
+}
+
+/// Parse one expression and differentiate it order times with respect to the named variable.
+pub fn differentiate_nth_source(source: str, variable: str, order: i64) -> HigherDerivative fails { HigherError } {
+    let input = read_source(source)?
+    higher_with_restrictions(input.expression, variable, order, input.restrictions)?
+}
+
+
+@derive(Copy, Eq)
+pub enum CriticalKind { LocalMax, LocalMin, StationaryInflection, Neither }
+
+pub fn kind_key(kind: CriticalKind) -> str {
+    match kind {
+        .LocalMax => "local_max",
+        .LocalMin => "local_min",
+        .StationaryInflection => "stationary_inflection",
+        .Neither => "neither",
+    }
+}
+
+pub fn kind_words(kind: CriticalKind) -> str {
+    match kind {
+        .LocalMax => "a local maximum",
+        .LocalMin => "a local minimum",
+        .StationaryInflection => "a stationary inflection point",
+        .Neither => "neither a local maximum nor a local minimum",
+    }
+}
+
+/// One real critical point with its classification.
+pub struct CriticalPoint {
+    pub x: quotient_engine.ast.Expr,
+    pub x_text: str,
+    pub x_value: f64,
+    pub y_text: str,
+    pub y_value: f64,
+    pub kind: CriticalKind,
+    /// Value of the second derivative at the point.
+    pub second_value: f64,
+    /// Which test decided the kind: "second derivative" or "first derivative sign change".
+    pub test_name: str,
+}
+
+/// One real inflection point, where the concavity changes.
+pub struct InflectionPoint {
+    pub x: quotient_engine.ast.Expr,
+    pub x_text: str,
+    pub x_value: f64,
+    pub y_text: str,
+    pub y_value: f64,
+}
+
+pub struct CriticalAnalysis {
+    pub variable: str,
+    pub function_text: str,
+    pub first_derivative_text: str,
+    pub second_derivative_text: str,
+    /// Real critical points in increasing order.
+    pub critical_points: Vec<CriticalPoint>,
+    /// Real inflection points in increasing order.
+    pub inflection_points: Vec<InflectionPoint>,
+    /// True when the first derivative is zero everywhere.
+    pub every_point_critical: bool,
+    pub steps: Vec<str>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv struct FoundRoot {
+    exact: quotient_engine.ast.Expr,
+    text: str,
+    value: f64,
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn polynomial_of(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.polynomial.Poly> fails { HigherError } {
+    let spread = try {
+        let result = quotient_engine.expansion.expand(clone(expr)?)?
+        move result.expression
+    } catch { _ => clone(expr)? }
+    try {
+        .Some(quotient_engine.polynomial.poly_from_ast(spread, variable)?)
+    } catch { _ => .None }
+}
+
+priv fn degree_of(p: quotient_engine.polynomial.Poly) -> u64 { p.degree() ?? 0u64 }
+
+priv fn eval_at(expr: quotient_engine.ast.Expr, variable: str, x: f64) -> Option<f64> fails { HigherError } {
+    let vars = Map.new<str, f64>()
+    vars.insert(variable.clone(), x)
+    try {
+        let value = quotient_engine.numeric.evaluate(clone(expr)?, vars, .Rad)?
+        if value.is_finite() { .Some(value) } else { .None }
+    } catch { _ => .None }
+}
+
+priv fn child_of(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { HigherError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn substitute(move expr: quotient_engine.ast.Expr, variable: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { HigherError } {
+    match expr {
+        .Var(name) => if name == variable { clone(value)? } else { .Var(name.clone()) },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term.clone(), variable.clone(), clone(value)?)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor.clone(), variable.clone(), clone(value)?)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child_of(a)?, variable.clone(), clone(value)?)?), boxed(substitute(child_of(b)?, variable.clone(), clone(value)?)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child_of(a)?, variable.clone(), clone(value)?)?), boxed(substitute(child_of(b)?, variable.clone(), clone(value)?)?)),
+        .Neg(a) => .Neg(boxed(substitute(child_of(a)?, variable.clone(), clone(value)?)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg.clone(), variable.clone(), clone(value)?)?) }
+            .Call(name.clone(), move out)
+        },
+        leaf => leaf,
+    }
+}
+
+priv fn value_text_at(expr: quotient_engine.ast.Expr, variable: str, root: FoundRoot) -> str fails { HigherError } {
+    let placed = substitute(clone(expr)?, variable, clone(root.exact)?)?
+    try {
+        text(simplified(placed)?)?
+    } catch { _ => root.text.clone() }
+}
+
+priv fn add_real(mut roots: Vec<FoundRoot>, move exact: quotient_engine.ast.Expr, root_text: str, real: f64, imag: f64) {
+    if !real.is_finite() || imag.abs() > 1e-9 { return }
+    for existing in roots {
+        if (existing.value - real).abs() < 1e-7 { return }
+    }
+    roots.push(FoundRoot { exact: exact, text: root_text.clone(), value: real })
+}
+
+priv fn sort_found(roots: Vec<FoundRoot>) -> Vec<FoundRoot> {
+    let out: Vec<FoundRoot> = []
+    let used: Vec<bool> = []
+    for _ in 0u64..roots.len() { used.push(false) }
+    for _ in 0u64..roots.len() {
+        let best = 0u64
+        let started = false
+        for i in 0u64..roots.len() {
+            if used[i] { continue }
+            if !started || roots[i].value < roots[best].value {
+                best = i
+                started = true
+            }
+        }
+        used.set(best, true) ?? ()
+        out.push(roots[best].clone())
+    }
+    out
+}
+
+/// Solve p(variable) = 0 with the linear, quadratic, or polynomial solver and keep the real roots.
+priv fn solve_real(p: quotient_engine.polynomial.Poly, variable: str, mut rec: Recorder, what: str) -> Vec<FoundRoot> fails { HigherError } {
+    let roots: Vec<FoundRoot> = []
+    let degree = degree_of(p)
+    let p_text = try { text(quotient_engine.polynomial.poly_to_ast(p, variable)?)? } catch { _ => fail .Limit }
+    if p.is_zero() {
+        note(mut rec, .Evaluate, "${what} is 0 everywhere, so every value of ${variable} satisfies ${what} = 0.", "${what} = 0")?
+        return roots
+    }
+    if degree == 0u64 {
+        note(mut rec, .Evaluate, "${what} is the nonzero constant ${p_text}, so ${what} = 0 has no solution.", "${what} = ${p_text}")?
+        return roots
+    }
+    let equation = "(${p_text}) = 0"
+    if degree == 1u64 {
+        note(mut rec, .Evaluate, "${what} = ${p_text} has degree 1, so solve ${equation} with the linear solver.", equation.clone())?
+        let solved = try { quotient_engine.linear_solver.solve_for(equation.clone(), variable)? } catch { _ => fail .Internal }
+        if solved.outcome is .Unique {
+            if solved.solution is .Some(exact) {
+                let constant = try { quotient_engine.numeric.evaluate(clone(exact)?, Map.new<str, f64>(), .Rad)? } catch { _ => fail .Internal }
+                add_real(mut roots, clone(exact)?, text(exact)?, constant, 0.0)
+            }
+        }
+        let solved_text = solved.solution_text.clone()
+        note(mut rec, .Evaluate, "The linear solver gives ${solved_text}.", solved_text.clone())?
+    } else if degree == 2u64 {
+        note(mut rec, .Evaluate, "${what} = ${p_text} has degree 2, so solve ${equation} with the quadratic solver.", equation.clone())?
+        let solved = try { quotient_engine.quadratic_solver.solve(equation.clone())? } catch { _ => fail .Internal }
+        for root in solved.roots {
+            add_real(mut roots, clone(root.exact)?, root.text.clone(), root.real, root.imag)
+        }
+        let solved_text = solved.solution_text.clone()
+        note(mut rec, .Evaluate, "The quadratic solver gives ${solved_text}.", solved_text.clone())?
+    } else {
+        note(mut rec, .Evaluate, "${what} = ${p_text} has degree ${degree}, so solve ${equation} with the polynomial solver.", equation.clone())?
+        let solved = try { quotient_engine.poly_solver.solve(equation.clone())? } catch { _ => fail .Internal }
+        for root in solved.roots {
+            add_real(mut roots, clone(root.exact)?, root.text.clone(), root.real, root.imag)
+        }
+        let solved_text = solved.solution_text.clone()
+        note(mut rec, .Evaluate, "The polynomial solver gives ${solved_text}.", solved_text.clone())?
+    }
+    let sorted = sort_found(roots)
+    if sorted.is_empty() {
+        note(mut rec, .Evaluate, "There is no real solution of ${what} = 0.", "no real solution")?
+    } else {
+        let list = ""
+        for root in sorted {
+            list = if list.is_empty() { "${variable} = ${root.text}" } else { "${list}, ${variable} = ${root.text}" }
+        }
+        note(mut rec, .Evaluate, "The real solutions of ${what} = 0 are ${list}.", list.clone())?
+    }
+    sorted
+}
+
+priv fn sign_of(value: Option<f64>) -> i64 {
+    if value is .Some(v) {
+        if v > 1e-9 { return 1i64 }
+        if v < -1e-9 { return -1i64 }
+    }
+    0i64
+}
+
+priv fn sign_word(sign: i64) -> str {
+    if sign > 0i64 { "positive" } else if sign < 0i64 { "negative" } else { "zero or undefined" }
+}
+
+/// Distance used to sample on each side of a root, kept inside the gap to its neighbors.
+priv fn sample_gap(points: Vec<f64>, index: u64) -> f64 {
+    let here = points[index]
+    let gap = 1.0
+    if index > 0u64 {
+        let left = (here - points[index - 1u64]).abs() / 2.0
+        if left < gap { gap = left }
+    }
+    if index + 1u64 < points.len() {
+        let right = (points[index + 1u64] - here).abs() / 2.0
+        if right < gap { gap = right }
+    }
+    if gap <= 0.0 { 1e-3 } else { gap }
+}
+
+priv fn values_of(roots: Vec<FoundRoot>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for root in roots { out.push(root.value) }
+    out
+}
+
+priv fn decimal(value: f64) -> str {
+    let rounded = (value * 1000000.0).round() / 1000000.0
+    let shown = if rounded == 0.0 { 0.0 } else { rounded }
+    "${shown}"
+}
+
+priv fn analyze_with_restrictions(expr: quotient_engine.ast.Expr, variable: str) -> CriticalAnalysis fails { HigherError } {
+    if !valid_variable(variable) { fail .InvalidVariable }
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let f = simplified(clone(expr)?)?
+    if polynomial_of(clone(f)?, variable)? is .None { fail .NotPolynomial }
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    let f_text = text(clone(f)?)?
+    note(mut rec, .Simplify, "Analyze f(${variable}) = ${f_text} for critical points and inflection points.", f_text.clone())?
+
+    let first = differentiate_once(clone(f)?, variable)?
+    let d1 = clone(first.expression)?
+    let d1_text = text(clone(d1)?)?
+    note(mut rec, .Evaluate, "The first derivative is d1(${variable}) = ${d1_text}.", "d1(${variable}) = ${d1_text}")?
+    let second = differentiate_once(clone(d1)?, variable)?
+    let d2 = clone(second.expression)?
+    let d2_text = text(clone(d2)?)?
+    note(mut rec, .Evaluate, "The second derivative is d2(${variable}) = ${d2_text}.", "d2(${variable}) = ${d2_text}")?
+
+    let p1 = match polynomial_of(clone(d1)?, variable)? { .Some(p) => p, .None => fail .NotPolynomial }
+    let p2 = match polynomial_of(clone(d2)?, variable)? { .Some(p) => p, .None => fail .NotPolynomial }
+
+    let every_point_critical = p1.is_zero()
+    let critical: Vec<CriticalPoint> = []
+    if every_point_critical {
+        note(mut rec, .Evaluate, "The first derivative is 0 everywhere, so the function is constant and every point is stationary.", "d1(${variable}) = 0")?
+    } else {
+        note(mut rec, .Evaluate, "Critical points are the real solutions of d1(${variable}) = 0.", "d1(${variable}) = 0")?
+        let candidates = solve_real(p1, variable, mut rec, "d1(${variable})")?
+        let spots = values_of(candidates)
+        for index in 0u64..candidates.len() {
+            let root = candidates[index].clone()
+            let c = root.value
+            let second_value = eval_at(clone(d2)?, variable, c)? ?? 0.0
+            let gap = sample_gap(spots, index)
+            let kind: CriticalKind = .Neither
+            let test_name = "second derivative"
+            let second_sign = sign_of(.Some(second_value))
+            if second_sign < 0i64 {
+                kind = .LocalMax
+                note(mut rec, .Evaluate, "At ${variable} = ${root.text}, d2(${root.text}) = ${decimal(second_value)} is negative, so the second derivative test gives a local maximum.", "${variable} = ${root.text}")?
+            } else if second_sign > 0i64 {
+                kind = .LocalMin
+                note(mut rec, .Evaluate, "At ${variable} = ${root.text}, d2(${root.text}) = ${decimal(second_value)} is positive, so the second derivative test gives a local minimum.", "${variable} = ${root.text}")?
+            } else {
+                test_name = "first derivative sign change"
+                let left = c - gap
+                let right = c + gap
+                let left_sign = sign_of(eval_at(clone(d1)?, variable, left)?)
+                let right_sign = sign_of(eval_at(clone(d1)?, variable, right)?)
+                if left_sign > 0i64 && right_sign < 0i64 {
+                    kind = .LocalMax
+                } else if left_sign < 0i64 && right_sign > 0i64 {
+                    kind = .LocalMin
+                } else if left_sign != 0i64 && left_sign == right_sign {
+                    kind = .StationaryInflection
+                } else {
+                    kind = .Neither
+                }
+                note(mut rec, .Evaluate, "At ${variable} = ${root.text}, d2(${root.text}) = 0, so the second derivative test is inconclusive. Check the sign of the first derivative on each side.", "${variable} = ${root.text}")?
+                note(mut rec, .Evaluate, "The first derivative is ${sign_word(left_sign)} at ${variable} = ${decimal(left)} and ${sign_word(right_sign)} at ${variable} = ${decimal(right)}, so ${variable} = ${root.text} is ${kind_words(kind)}.", "${variable} = ${root.text}")?
+            }
+            let y_value = eval_at(clone(f)?, variable, c)? ?? 0.0
+            critical.push(CriticalPoint {
+                x: clone(root.exact)?,
+                x_text: root.text.clone(),
+                x_value: c,
+                y_text: value_text_at(clone(f)?, variable, root.clone())?,
+                y_value: y_value,
+                kind: kind,
+                second_value: second_value,
+                test_name: test_name.clone(),
+            })
+        }
+    }
+
+    let inflection: Vec<InflectionPoint> = []
+    note(mut rec, .Evaluate, "Inflection candidates are the real solutions of d2(${variable}) = 0.", "d2(${variable}) = 0")?
+    if p2.is_zero() {
+        note(mut rec, .Evaluate, "The second derivative is 0 everywhere, so the graph has no concavity change and no inflection point.", "d2(${variable}) = 0")?
+    } else {
+        let candidates = solve_real(p2, variable, mut rec, "d2(${variable})")?
+        let spots = values_of(candidates)
+        for index in 0u64..candidates.len() {
+            let root = candidates[index].clone()
+            let c = root.value
+            let gap = sample_gap(spots, index)
+            let left = c - gap
+            let right = c + gap
+            let left_sign = sign_of(eval_at(clone(d2)?, variable, left)?)
+            let right_sign = sign_of(eval_at(clone(d2)?, variable, right)?)
+            if left_sign != 0i64 && right_sign != 0i64 && left_sign != right_sign {
+                let y_value = eval_at(clone(f)?, variable, c)? ?? 0.0
+                inflection.push(InflectionPoint {
+                    x: clone(root.exact)?,
+                    x_text: root.text.clone(),
+                    x_value: c,
+                    y_text: value_text_at(clone(f)?, variable, root.clone())?,
+                    y_value: y_value,
+                })
+                note(mut rec, .Evaluate, "The second derivative changes sign, so ${variable} = ${root.text} is an inflection point.", "${variable} = ${root.text}")?
+            } else {
+                note(mut rec, .Evaluate, "The second derivative is ${sign_word(left_sign)} on the left and ${sign_word(right_sign)} on the right, so ${variable} = ${root.text} is not an inflection point.", "${variable} = ${root.text}")?
+            }
+        }
+    }
+
+    CriticalAnalysis {
+        variable: variable.clone(),
+        function_text: f_text,
+        first_derivative_text: d1_text,
+        second_derivative_text: d2_text,
+        critical_points: critical,
+        inflection_points: inflection,
+        every_point_critical: every_point_critical,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Find and classify the real critical points of a typed polynomial and find its inflection points.
+pub fn analyze_critical_points(expr: quotient_engine.ast.Expr, variable: str) -> CriticalAnalysis fails { HigherError } {
+    analyze_with_restrictions(expr, variable)?
+}
+
+/// Parse one polynomial expression, then find and classify its real critical points and inflection points.
+pub fn analyze_critical_points_source(source: str, variable: str) -> CriticalAnalysis fails { HigherError } {
+    let input = read_source(source)?
+    analyze_with_restrictions(input.expression, variable)?
+}
