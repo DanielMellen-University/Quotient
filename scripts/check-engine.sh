@@ -880,4 +880,12 @@ bash "$root/scripts/check-expansion-wasm.sh"
 
 printf '%s\n' '+ bash scripts/check-factoring-wasm.sh'
 bash "$root/scripts/check-factoring-wasm.sh"
+
+# QT-103: engine benchmark suite. Builds the separate bench package in release
+# mode, writes benchmarks.json and benchmarks.md under OUTPUT_DIR/bench, and
+# fails if the output schema is wrong or a gated budget is missed.
+printf '%s\n' '+ python3 tests/test_bench_engine.py'
+python3 "$root/tests/test_bench_engine.py"
+printf '%s\n' '+ python3 scripts/bench-engine.py OUTPUT_DIR/bench'
+python3 "$root/scripts/bench-engine.py" "$out/bench"
 printf '%s\n' 'check-engine: all engine checks passed'

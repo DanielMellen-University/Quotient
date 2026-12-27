@@ -1,0 +1,1142 @@
+/// Left expression rail in Blood UI (QT-033): add, edit, reorder,
+/// visibility, colors, stroke styles, kind badges, and rail collapse.
+namespace quotient_ui.expression_rail
+
+/// Layout dimensions for the collapsible left expression rail.
+pub const RAIL_WIDTH: f32 = 320.0
+pub const RAIL_COLLAPSED_WIDTH: f32 = 44.0
+pub const RAIL_MIN_CANVAS_W: f32 = 280.0
+pub const ROW_HEIGHT: f32 = 88.0
+pub const ROW_GAP: f32 = 8.0
+pub const DOT_SIZE: f32 = 16.0
+pub const MAX_ROWS: u64 = 64u64
+
+/// Inline badge classification for one expression row.
+@derive(Copy, Eq)
+pub enum ExpressionKind {
+    Empty
+    Explicit
+    Implicit
+    Parametric
+    Polar
+    Inequality
+    Point
+    Slider
+    Constant
+    Error
+}
+
+/// Visual badge metadata shown inline on an expression row.
+pub struct BadgeSpec {
+    pub label: str = ""
+    pub tone: quotient_ui.components.QChipTone = quotient_ui.components.QChipTone.Neutral
+    pub show: bool = false
+}
+
+/// One mathematical expression entry in the left rail.
+pub struct ExpressionRow {
+    pub id: u64
+    pub source: str = ""
+    pub field: ui.TextField = ui.TextField {}
+    pub color_index: u64 = 0u64
+    pub stroke: quotient_ui.curve_renderer.StrokeKind = quotient_ui.curve_renderer.StrokeKind.Solid
+    pub visible: bool = true
+}
+
+/// Active pointer drag state for row reordering.
+@derive(Copy, Eq)
+pub struct DragReorderState {
+    pub active: bool = false
+    pub row_id: u64 = 0u64
+    pub from_index: u64 = 0u64
+    pub target_index: u64 = 0u64
+    pub start_y: f32 = 0.0
+    pub current_y: f32 = 0.0
+}
+
+/// Complete state of the collapsible left expression rail.
+pub struct RailState {
+    pub rows: Vec<ExpressionRow> = []
+    pub next_id: u64 = 1u64
+    pub active_id: u64 = 0u64
+    pub collapsed: bool = false
+    pub style_menu_row: Option<u64> = .None
+    pub drag: DragReorderState = DragReorderState {}
+}
+
+/// Messages handled by the expression rail reducer.
+pub enum RailMsg {
+    AddRow
+    InsertBelow { id: u64 }
+    FocusRow { id: u64 }
+    EditRow { id: u64, change: ui.FieldChange }
+    SetRowText { id: u64, text: str }
+    ToggleVisibility { id: u64 }
+    ToggleStyleMenu { id: u64 }
+    CloseStyleMenu
+    SetColor { id: u64, color_index: u64 }
+    SetStroke { id: u64, stroke: quotient_ui.curve_renderer.StrokeKind }
+    DuplicateRow { id: u64 }
+    DeleteRow { id: u64 }
+    MoveRow { from: u64, to: u64 }
+    DragStart { id: u64, y: f32 }
+    DragMove { y: f32 }
+    DragEnd
+    ToggleCollapse
+}
+
+fn is_blank(text: str) -> bool {
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 { return false }
+    }
+    true
+}
+
+fn has_param_t(expr: quotient_engine.ast.Expr) -> bool {
+    try {
+        let vars = quotient_engine.ast.free_vars(expr)?
+        vars.contains("t")
+    } catch { _ => false }
+}
+
+/// Classifies a row's source into a rail badge kind, distinguishing static
+/// coordinate points like (2, 3) from parametric curves like (cos(t), sin(t)).
+pub fn classify_row(source: str) -> ExpressionKind {
+    if is_blank(source) { return ExpressionKind.Empty }
+    match quotient_engine.parser.parse_graph(source) {
+        .Err(_) => ExpressionKind.Error
+        .Ok(graph) => match graph {
+            .Pair(pair) => {
+                if has_param_t(pair.first) || has_param_t(pair.second) {
+                    ExpressionKind.Parametric
+                } else {
+                    ExpressionKind.Point
+                }
+            }
+            .Single(_) => match quotient_engine.api.classify(source) {
+                .Ok(info) => match info.kind {
+                    .Explicit => ExpressionKind.Explicit
+                    .Implicit => ExpressionKind.Implicit
+                    .Parametric => ExpressionKind.Parametric
+                    .Polar => ExpressionKind.Polar
+                    .Inequality => ExpressionKind.Inequality
+                    .SliderDef => ExpressionKind.Slider
+                    .Constant => ExpressionKind.Constant
+                }
+                .Err(_) => ExpressionKind.Error
+            }
+        }
+    }
+}
+
+/// Short lowercase badge label for an expression kind.
+pub fn kind_name(kind: ExpressionKind) -> str {
+    match kind {
+        ExpressionKind.Empty => ""
+        ExpressionKind.Explicit => "explicit"
+        ExpressionKind.Implicit => "implicit"
+        ExpressionKind.Parametric => "parametric"
+        ExpressionKind.Polar => "polar"
+        ExpressionKind.Inequality => "inequality"
+        ExpressionKind.Point => "point"
+        ExpressionKind.Slider => "slider"
+        ExpressionKind.Constant => "constant"
+        ExpressionKind.Error => "error"
+    }
+}
+
+/// Badge text and chip tone for a classified expression kind.
+pub fn badge_spec(kind: ExpressionKind) -> BadgeSpec {
+    match kind {
+        ExpressionKind.Empty => BadgeSpec { label: "", tone: quotient_ui.components.QChipTone.Neutral, show: false }
+        ExpressionKind.Explicit => BadgeSpec { label: "explicit", tone: quotient_ui.components.QChipTone.Neutral, show: true }
+        ExpressionKind.Implicit => BadgeSpec { label: "implicit", tone: quotient_ui.components.QChipTone.Neutral, show: true }
+        ExpressionKind.Parametric => BadgeSpec { label: "parametric", tone: quotient_ui.components.QChipTone.Accent, show: true }
+        ExpressionKind.Polar => BadgeSpec { label: "polar", tone: quotient_ui.components.QChipTone.Accent, show: true }
+        ExpressionKind.Inequality => BadgeSpec { label: "inequality", tone: quotient_ui.components.QChipTone.Warning, show: true }
+        ExpressionKind.Point => BadgeSpec { label: "point", tone: quotient_ui.components.QChipTone.Success, show: true }
+        ExpressionKind.Slider => BadgeSpec { label: "slider", tone: quotient_ui.components.QChipTone.Accent, show: true }
+        ExpressionKind.Constant => BadgeSpec { label: "constant", tone: quotient_ui.components.QChipTone.Neutral, show: true }
+        ExpressionKind.Error => BadgeSpec { label: "error", tone: quotient_ui.components.QChipTone.Danger, show: true }
+    }
+}
+
+/// Combined live math input analysis and structural kind badge for a row.
+pub struct RowAnalysis {
+    pub math: quotient_ui.math_input.Analysis
+    pub kind: ExpressionKind
+    pub badge: BadgeSpec
+}
+
+fn format_pair_preview(pair: quotient_engine.parser.CoordinatePair, source: str) -> str {
+    let out: str = "("
+    match quotient_engine.api.format(pair.first, .Text) {
+        .Ok(rendered) => out.push(rendered)
+        .Err(_) => return source.clone()
+    }
+    out.push(", ")
+    match quotient_engine.api.format(pair.second, .Text) {
+        .Ok(rendered) => out.push(rendered)
+        .Err(_) => return source.clone()
+    }
+    out.push(")")
+    for r in 0u64..pair.restrictions.len() {
+        out.push(if r == 0u64 { " {" } else { ", " })
+        match quotient_engine.api.format(pair.restrictions[r], .Text) {
+            .Ok(rendered) => out.push(rendered)
+            .Err(_) => out.push("...")
+        }
+        if r + 1u64 == pair.restrictions.len() { out.push("}") }
+    }
+    quotient_ui.math_input.glyphify(out)
+}
+
+/// Analyzes one row's text for live preview, syntax error span, and kind badge.
+/// Reuses ui/math_input.blood for single statements and extends pair syntax
+/// for parametric curves and points.
+pub fn analyze_row(source: str) -> RowAnalysis {
+    if is_blank(source) {
+        return RowAnalysis {
+            math: quotient_ui.math_input.analyze(source)
+            kind: ExpressionKind.Empty
+            badge: badge_spec(ExpressionKind.Empty)
+        }
+    }
+    let kind = classify_row(source)
+    let math = match quotient_engine.parser.parse_graph(source) {
+        .Ok(graph) => match graph {
+            .Pair(pair) => quotient_ui.math_input.Analysis {
+                state: quotient_ui.math_input.MathState.Valid
+                preview: format_pair_preview(pair, source)
+                message: "Ready"
+                start: 0u64
+                end: 0u64
+            }
+            .Single(_) => quotient_ui.math_input.analyze(source)
+        }
+        .Err(err) => {
+            let base = quotient_ui.math_input.analyze(source)
+            if base.state is quotient_ui.math_input.MathState.Invalid {
+                move base
+            } else {
+                quotient_ui.math_input.Analysis {
+                    state: quotient_ui.math_input.MathState.Invalid
+                    preview: ""
+                    message: err.message
+                    start: err.start
+                    end: err.end
+                }
+            }
+        }
+    }
+    let final_kind = if math.state is quotient_ui.math_input.MathState.Invalid {
+        ExpressionKind.Error
+    } else {
+        kind
+    }
+    RowAnalysis { math: move math, kind: final_kind, badge: badge_spec(final_kind) }
+}
+
+/// Creates a single expression row with its TextField synchronized to source.
+pub fn make_row(
+    id: u64,
+    source: str,
+    color_index: u64,
+    stroke: quotient_ui.curve_renderer.StrokeKind,
+    visible: bool,
+) -> ExpressionRow {
+    let field = ui.TextField {}
+    field.set(source)
+    ExpressionRow {
+        id: id
+        source: source.clone()
+        field: move field
+        color_index: color_index % quotient_ui.design.CURVE_COUNT
+        stroke: stroke
+        visible: visible
+    }
+}
+
+/// Empty rail with no expression rows.
+pub fn empty_state() -> RailState {
+    RailState {
+        rows: []
+        next_id: 1u64
+        active_id: 0u64
+        collapsed: false
+        style_menu_row: .None
+        drag: DragReorderState {}
+    }
+}
+
+/// Default rail seeded with y = sin(x) so the Graph tab plots immediately.
+pub fn default_state() -> RailState {
+    let first = make_row(1u64, "sin(x)", 0u64, quotient_ui.curve_renderer.StrokeKind.Solid, true)
+    RailState {
+        rows: [move first]
+        next_id: 2u64
+        active_id: 1u64
+        collapsed: false
+        style_menu_row: .None
+        drag: DragReorderState {}
+    }
+}
+
+/// Four-expression showcase rail used for light and dark golden snapshots.
+pub fn sample_four_state() -> RailState {
+    let r1 = make_row(1u64, "y = sin(x)", 0u64, quotient_ui.curve_renderer.StrokeKind.Solid, true)
+    let r2 = make_row(2u64, "x^2 + y^2 = 4", 1u64, quotient_ui.curve_renderer.StrokeKind.Dashed, true)
+    let r3 = make_row(3u64, "r = 2*cos(3*theta)", 2u64, quotient_ui.curve_renderer.StrokeKind.Solid, false)
+    let r4 = make_row(4u64, "(2, 3)", 3u64, quotient_ui.curve_renderer.StrokeKind.Dotted, true)
+    RailState {
+        rows: [move r1, move r2, move r3, move r4]
+        next_id: 5u64
+        active_id: 1u64
+        collapsed: false
+        style_menu_row: .None
+        drag: DragReorderState {}
+    }
+}
+
+/// Index of a row by stable id, or None if not present.
+pub fn find_index(s: RailState, id: u64) -> Option<u64> {
+    for i in 0u64..s.rows.len() {
+        if s.rows[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Next color index in the Okabe-Ito cycle for newly added rows.
+pub fn next_color_index(s: RailState) -> u64 {
+    if s.rows.len() == 0u64 { return 0u64 }
+    (s.next_id - 1u64) % quotient_ui.design.CURVE_COUNT
+}
+
+/// Number of currently visible expression rows.
+pub fn visible_count(s: RailState) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..s.rows.len() {
+        if s.rows[i].visible { n += 1u64 }
+    }
+    n
+}
+
+/// Source text of the active row, or the first row if active_id is unset.
+pub fn active_source(s: RailState) -> str {
+    if find_index(s, s.active_id) is .Some(idx) {
+        return s.rows[idx].source.clone()
+    }
+    if s.rows.len() > 0u64 { return s.rows[0u64].source.clone() }
+    ""
+}
+
+fn insert_at(mut rows: Vec<ExpressionRow>, index: u64, move row: ExpressionRow) {
+    let at = if index > rows.len() { rows.len() } else { index }
+    let next: Vec<ExpressionRow> = []
+    for i in 0u64..at {
+        next.push(rows[i].clone())
+    }
+    next.push(move row)
+    for i in at..rows.len() {
+        next.push(rows[i].clone())
+    }
+    rows = move next
+}
+
+/// Appends a new expression row with the next Okabe-Ito color and focuses it.
+/// Returns the new row id, or 0 if MAX_ROWS is reached.
+pub fn add_row(mut s: RailState, source: str) -> u64 {
+    if s.rows.len() >= MAX_ROWS { return 0u64 }
+    let id = s.next_id
+    let color = next_color_index(s)
+    s.next_id += 1u64
+    let row = make_row(id, source, color, quotient_ui.curve_renderer.StrokeKind.Solid, true)
+    s.rows.push(move row)
+    s.active_id = id
+    s.style_menu_row = .None
+    id
+}
+
+/// Inserts an empty expression row directly below the given row id and focuses it.
+/// Used when pressing Enter inside a row.
+pub fn insert_below(mut s: RailState, id: u64) -> u64 {
+    if s.rows.len() >= MAX_ROWS { return 0u64 }
+    let pos = match find_index(s, id) {
+        .Some(idx) => idx + 1u64
+        .None => s.rows.len()
+    }
+    let new_id = s.next_id
+    let color = next_color_index(s)
+    s.next_id += 1u64
+    let row = make_row(new_id, "", color, quotient_ui.curve_renderer.StrokeKind.Solid, true)
+    insert_at(mut s.rows, pos, move row)
+    s.active_id = new_id
+    s.style_menu_row = .None
+    new_id
+}
+
+/// True when a field edit represents pressing Enter to add a new row below.
+pub fn is_enter_edit(change: ui.FieldChange) -> bool {
+    if !(change.operation is ui.FieldOperation.Type) { return false }
+    change.text == "\n" || change.text == "\r" || change.text == "\r\n"
+}
+
+/// Replaces a row's source text directly and syncs its TextField.
+pub fn set_row_text(mut s: RailState, id: u64, text: str) -> bool {
+    if find_index(s, id) is .Some(idx) {
+        s.rows[idx].source = text.clone()
+        s.rows[idx].field.set(text)
+        s.active_id = id
+        return true
+    }
+    false
+}
+
+/// Applies a keyboard edit to a row through ui/math_input.blood.
+/// Pressing Enter inserts a new expression row directly below.
+pub fn edit_row(mut s: RailState, id: u64, change: ui.FieldChange) -> bool {
+    if is_enter_edit(change) {
+        return insert_below(mut s, id) != 0u64
+    }
+    if find_index(s, id) is .Some(idx) {
+        if s.rows[idx].field.value != s.rows[idx].source {
+            s.rows[idx].field.set(s.rows[idx].source)
+        }
+        quotient_ui.math_input.apply_edit(mut s.rows[idx].field, change)
+        s.rows[idx].source = s.rows[idx].field.value.clone()
+        s.active_id = id
+        return true
+    }
+    false
+}
+
+/// Compact ASCII stroke indicator shown in row controls and snapshots.
+pub fn stroke_glyph(style: quotient_ui.curve_renderer.StrokeKind) -> str {
+    match style {
+        quotient_ui.curve_renderer.StrokeKind.Solid => "---"
+        quotient_ui.curve_renderer.StrokeKind.Dashed => "- -"
+        quotient_ui.curve_renderer.StrokeKind.Dotted => "..."
+    }
+}
+
+/// Toggles visibility for one expression row (bound to clicking its color dot).
+pub fn toggle_visibility(mut s: RailState, id: u64) -> bool {
+    if find_index(s, id) is .Some(idx) {
+        s.rows[idx].visible = !s.rows[idx].visible
+        return true
+    }
+    false
+}
+
+/// Opens or closes the color and stroke style popover for one row.
+pub fn toggle_style_menu(mut s: RailState, id: u64) {
+    if find_index(s, id) is .None {
+        s.style_menu_row = .None
+        return
+    }
+    if s.style_menu_row is .Some(open_id) && open_id == id {
+        s.style_menu_row = .None
+    } else {
+        s.style_menu_row = .Some(id)
+        s.active_id = id
+    }
+}
+
+/// Closes any open color and stroke style menu.
+pub fn close_style_menu(mut s: RailState) {
+    s.style_menu_row = .None
+}
+
+/// Assigns a palette color index (wrapped over Okabe-Ito CURVE_COUNT) to a row.
+pub fn set_color(mut s: RailState, id: u64, color_index: u64) -> bool {
+    if find_index(s, id) is .Some(idx) {
+        s.rows[idx].color_index = color_index % quotient_ui.design.CURVE_COUNT
+        return true
+    }
+    false
+}
+
+/// Assigns a curve stroke style (Solid, Dashed, or Dotted) to a row.
+pub fn set_stroke(mut s: RailState, id: u64, stroke: quotient_ui.curve_renderer.StrokeKind) -> bool {
+    if find_index(s, id) is .Some(idx) {
+        s.rows[idx].stroke = stroke
+        return true
+    }
+    false
+}
+
+/// Duplicates a row directly below it with a fresh id and the next palette color.
+pub fn duplicate_row(mut s: RailState, id: u64) -> u64 {
+    if s.rows.len() >= MAX_ROWS { return 0u64 }
+    if find_index(s, id) is .Some(idx) {
+        let new_id = s.next_id
+        let color = next_color_index(s)
+        s.next_id += 1u64
+        let copy = make_row(new_id, s.rows[idx].source, color, s.rows[idx].stroke, s.rows[idx].visible)
+        insert_at(mut s.rows, idx + 1u64, move copy)
+        s.active_id = new_id
+        s.style_menu_row = .None
+        return new_id
+    }
+    0u64
+}
+
+/// Removes a row by id and keeps active_id focused on a neighboring row.
+pub fn delete_row(mut s: RailState, id: u64) -> bool {
+    if find_index(s, id) is .Some(idx) {
+        let next: Vec<ExpressionRow> = []
+        for i in 0u64..s.rows.len() {
+            if i != idx { next.push(s.rows[i].clone()) }
+        }
+        s.rows = move next
+        if s.style_menu_row is .Some(open_id) && open_id == id {
+            s.style_menu_row = .None
+        }
+        if s.drag.active && s.drag.row_id == id {
+            s.drag = DragReorderState {}
+        }
+        if s.active_id == id {
+            if s.rows.len() == 0u64 {
+                s.active_id = 0u64
+            } else if idx < s.rows.len() {
+                s.active_id = s.rows[idx].id
+            } else {
+                s.active_id = s.rows[s.rows.len() - 1u64].id
+            }
+        }
+        return true
+    }
+    false
+}
+
+/// Moves the row at index 'from' to index 'to', preserving relative order of others.
+pub fn move_row(mut s: RailState, from: u64, to: u64) -> bool {
+    let n = s.rows.len()
+    if n < 2u64 || from >= n { return false }
+    let dst = if to >= n { n - 1u64 } else { to }
+    if from == dst { return false }
+    let picked = s.rows[from].clone()
+    let without: Vec<ExpressionRow> = []
+    for i in 0u64..n {
+        if i != from { without.push(s.rows[i].clone()) }
+    }
+    insert_at(mut without, dst, move picked)
+    s.rows = move without
+    true
+}
+
+/// Computes the target row index for a pointer drag delta along the vertical list.
+pub fn target_index_for_y(from_index: u64, start_y: f32, current_y: f32, count: u64) -> u64 {
+    if count <= 1u64 { return 0u64 }
+    let stride = ROW_HEIGHT + ROW_GAP
+    let delta = current_y - start_y
+    let shift = if delta >= 0.0 {
+        ((delta + stride * 0.5) / stride).floor().to_i64()
+    } else {
+        -((-delta + stride * 0.5) / stride).floor().to_i64()
+    }
+    let raw = from_index.to_i64() + shift
+    if raw <= 0i64 { return 0u64 }
+    let max_idx = (count - 1u64).to_i64()
+    if raw >= max_idx { return count - 1u64 }
+    raw.to_u64()
+}
+
+/// Starts a drag-to-reorder gesture on a row at pointer vertical position y.
+pub fn drag_start(mut s: RailState, id: u64, y: f32) -> bool {
+    if find_index(s, id) is .Some(idx) {
+        s.drag = DragReorderState {
+            active: true
+            row_id: id
+            from_index: idx
+            target_index: idx
+            start_y: y
+            current_y: y
+        }
+        s.active_id = id
+        s.style_menu_row = .None
+        return true
+    }
+    false
+}
+
+/// Updates the active drag target index as the pointer moves vertically.
+pub fn drag_move(mut s: RailState, y: f32) {
+    if !s.drag.active { return }
+    s.drag.current_y = y
+    s.drag.target_index = target_index_for_y(s.drag.from_index, s.drag.start_y, y, s.rows.len())
+}
+
+/// Finishes the drag gesture and commits the row reorder when the index changed.
+pub fn drag_end(mut s: RailState) -> bool {
+    if !s.drag.active { return false }
+    let from = s.drag.from_index
+    let to = s.drag.target_index
+    s.drag = DragReorderState {}
+    move_row(mut s, from, to)
+}
+
+/// Collapses or expands the left expression rail for full-screen graphing.
+pub fn toggle_collapse(mut s: RailState) {
+    s.collapsed = !s.collapsed
+    if s.collapsed {
+        s.style_menu_row = .None
+        s.drag = DragReorderState {}
+    }
+}
+
+/// Rendered width of the left rail in points.
+pub fn rail_width(s: RailState) -> f32 {
+    if s.collapsed { RAIL_COLLAPSED_WIDTH } else { RAIL_WIDTH }
+}
+
+/// Remaining graph canvas width when the rail sits to its left inside total_w.
+pub fn canvas_width_for(s: RailState, total_w: f32, gap: f32) -> f32 {
+    let rw = rail_width(s)
+    let rem = total_w - rw - gap
+    if rem < RAIL_MIN_CANVAS_W { RAIL_MIN_CANVAS_W } else { rem }
+}
+
+/// Applies one RailMsg to RailState.
+pub fn update(mut s: RailState, move msg: RailMsg) {
+    match move msg {
+        RailMsg.AddRow => { let _ = add_row(mut s, "") }
+        RailMsg.InsertBelow { id } => { let _ = insert_below(mut s, id) }
+        RailMsg.FocusRow { id } => {
+            if find_index(s, id) is .Some(_) { s.active_id = id }
+        }
+        RailMsg.EditRow { id, change } => { let _ = edit_row(mut s, id, change) }
+        RailMsg.SetRowText { id, text } => { let _ = set_row_text(mut s, id, text) }
+        RailMsg.ToggleVisibility { id } => { let _ = toggle_visibility(mut s, id) }
+        RailMsg.ToggleStyleMenu { id } => { toggle_style_menu(mut s, id) }
+        RailMsg.CloseStyleMenu => { close_style_menu(mut s) }
+        RailMsg.SetColor { id, color_index } => { let _ = set_color(mut s, id, color_index) }
+        RailMsg.SetStroke { id, stroke } => { let _ = set_stroke(mut s, id, stroke) }
+        RailMsg.DuplicateRow { id } => { let _ = duplicate_row(mut s, id) }
+        RailMsg.DeleteRow { id } => { let _ = delete_row(mut s, id) }
+        RailMsg.MoveRow { from, to } => { let _ = move_row(mut s, from, to) }
+        RailMsg.DragStart { id, y } => { let _ = drag_start(mut s, id, y) }
+        RailMsg.DragMove { y } => { drag_move(mut s, y) }
+        RailMsg.DragEnd => { let _ = drag_end(mut s) }
+        RailMsg.ToggleCollapse => { toggle_collapse(mut s) }
+    }
+}
+
+/// Converts plottable rail rows (explicit, parametric, polar) into CurveSpecs
+/// carrying each row's visibility, Okabe-Ito color index, and stroke style.
+pub fn curve_specs(s: RailState) -> Vec<quotient_ui.curve_renderer.CurveSpec> {
+    let out: Vec<quotient_ui.curve_renderer.CurveSpec> = []
+    for i in 0u64..s.rows.len() {
+        let row = s.rows[i]
+        let kind = classify_row(row.source)
+        let curve_kind: Option<quotient_ui.curve_renderer.CurveKind> = match kind {
+            ExpressionKind.Explicit => .Some(quotient_ui.curve_renderer.CurveKind.Explicit)
+            ExpressionKind.Parametric => .Some(quotient_ui.curve_renderer.CurveKind.Parametric)
+            ExpressionKind.Polar => .Some(quotient_ui.curve_renderer.CurveKind.Polar)
+            _ => .None
+        }
+        if curve_kind is .Some(ck) {
+            out.push(quotient_ui.curve_renderer.CurveSpec {
+                id: row.id
+                source: row.source.clone()
+                kind: ck
+                color_index: row.color_index
+                style: row.stroke
+                visible: row.visible
+                selected: row.id == s.active_id
+            })
+        }
+    }
+    move out
+}
+
+fn u64_str(n: u64) -> str {
+    let out: str = ""
+    out.push_u64(n)
+    move out
+}
+
+fn keyed(prefix: str, id: u64) -> str {
+    let out = prefix.clone()
+    out.push("-")
+    out.push_u64(id)
+    move out
+}
+
+fn labeled(prefix: str, id: u64) -> str {
+    let out = prefix.clone()
+    out.push(" ")
+    out.push_u64(id)
+    move out
+}
+
+fn row_field_synced(row: ExpressionRow) -> ui.TextField {
+    let f = row.field.clone()
+    if f.value != row.source { f.set(row.source) }
+    move f
+}
+
+/// Renders one expression row: drag handle, visibility color dot, style menu
+/// trigger, inline kind/error badge, duplicate/delete actions, and live math input.
+pub fn draw_row<Msg>(
+    row: ExpressionRow,
+    index: u64,
+    total: u64,
+    active: bool,
+    dragging: bool,
+    menu_open: bool,
+    mut v: ui.View<Msg>,
+    tokens: quotient_ui.design.ThemeTokens,
+    map: fn(RailMsg) -> Msg,
+) {
+    let analysis = analyze_row(row.source)
+    let invalid = analysis.math.state is quotient_ui.math_input.MathState.Invalid
+    let border_col = if invalid {
+        tokens.danger
+    } else if dragging || active {
+        tokens.accent
+    } else {
+        tokens.hairline
+    }
+    let card_st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(border_col)
+        border_w: if dragging || invalid { 2.0 } else { quotient_ui.design.HAIRLINE }
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.all(quotient_ui.design.SPACE_2)
+    })
+    let row_id = row.id
+    let row_y = (index.to_f32()) * (ROW_HEIGHT + ROW_GAP)
+    v.col(keyed("expr-row", row_id), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, style: card_st }) { mut v =>
+        // Top strip: drag handle, color dot (toggles visibility), style trigger, kind badge, duplicate, delete.
+        v.row(keyed("expr-row-head", row_id), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+            let handle_st = v.style(ui.Style {
+                bg: .Some(if dragging { tokens.raised } else { tokens.surface })
+                color: .Some(tokens.subtle)
+                radius: 4.0
+                pad: ui.Insets.xy(4.0, 2.0)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_CAPTION)
+            })
+            v.button_styled(keyed("expr-drag", row_id), "::", handle_st, map(RailMsg.DragStart { id: row_id, y: row_y }))
+            v.on_input(|move e| {
+                match e.kind {
+                    ui.InputKind.Down { .. } => ui.Reply.Send(map(RailMsg.DragStart { id: row_id, y: row_y + e.y }))
+                    ui.InputKind.Move => ui.Reply.Send(map(RailMsg.DragMove { y: row_y + e.y }))
+                    ui.InputKind.Up { .. } => ui.Reply.Send(map(RailMsg.DragEnd))
+                    ui.InputKind.Cancel => ui.Reply.Send(map(RailMsg.DragEnd))
+                    _ => ui.Reply.Pass
+                }
+            })
+
+            let dot_color = quotient_ui.design.curve_color(row.color_index)
+            let dot_st = if row.visible {
+                v.style(ui.Style {
+                    bg: .Some(dot_color)
+                    color: .Some(tokens.accent_ink)
+                    radius: quotient_ui.design.RADIUS_PILL
+                    pad: ui.Insets.xy(6.0, 2.0)
+                    font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+                })
+            } else {
+                v.style(ui.Style {
+                    bg: .Some(tokens.canvas)
+                    color: .Some(tokens.subtle)
+                    border: .Some(dot_color)
+                    border_w: 2.0
+                    radius: quotient_ui.design.RADIUS_PILL
+                    pad: ui.Insets.xy(6.0, 2.0)
+                    font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+                })
+            }
+            v.button_styled(
+                keyed("expr-dot", row_id),
+                if row.visible { "o" } else { " " },
+                dot_st,
+                map(RailMsg.ToggleVisibility { id: row_id }),
+            )
+
+            let style_btn_st = v.style(ui.Style {
+                bg: .Some(if menu_open { tokens.raised } else { tokens.canvas })
+                color: .Some(tokens.muted)
+                border: .Some(tokens.hairline)
+                border_w: quotient_ui.design.HAIRLINE
+                radius: 4.0
+                pad: ui.Insets.xy(6.0, 2.0)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_CAPTION)
+            })
+            v.button_styled(
+                keyed("expr-style", row_id),
+                stroke_glyph(row.stroke),
+                style_btn_st,
+                map(RailMsg.ToggleStyleMenu { id: row_id }),
+            )
+
+            if analysis.badge.show {
+                quotient_ui.components.q_chip(mut v, keyed("expr-badge", row_id), analysis.badge.label, analysis.badge.tone, tokens)
+            }
+
+            v.spacer(keyed("expr-head-sp", row_id), .Fill, .Fixed { pt: 1.0 })
+
+            let act_st = v.style(ui.Style {
+                bg: .Some(tokens.canvas)
+                color: .Some(tokens.muted)
+                radius: 4.0
+                pad: ui.Insets.xy(6.0, 2.0)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+            })
+            if index > 0u64 {
+                v.button_styled(keyed("expr-up", row_id), "^", act_st, map(RailMsg.MoveRow { from: index, to: index - 1u64 }))
+            }
+            if index + 1u64 < total {
+                v.button_styled(keyed("expr-down", row_id), "v", act_st, map(RailMsg.MoveRow { from: index, to: index + 1u64 }))
+            }
+            v.button_styled(keyed("expr-dup", row_id), "Dup", act_st, map(RailMsg.DuplicateRow { id: row_id }))
+            v.button_styled(keyed("expr-del", row_id), "x", act_st, map(RailMsg.DeleteRow { id: row_id }))
+        }
+
+        // Math input field reusing ui/math_input.blood analysis, error underline, and live preview.
+        let field = row_field_synced(row)
+        let field_st = v.style(ui.Style {
+            bg: .Some(tokens.canvas)
+            color: .Some(tokens.ink)
+            border: .Some(if invalid { tokens.danger } else { tokens.hairline })
+            border_w: if invalid { 2.0 } else { quotient_ui.design.HAIRLINE }
+            radius: quotient_ui.design.RADIUS_CONTROL
+            pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY)
+        })
+        v.text_field(
+            keyed("expr-input", row_id),
+            labeled("Math input", row_id),
+            field,
+            ui.FieldSpec {
+                h: .Fixed { pt: 34.0 }
+                font: .Some(quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY))
+                style: field_st
+            },
+            |move change| map(RailMsg.EditRow { id: row_id, change }),
+        )
+        if invalid {
+            let (ux, uw) = quotient_ui.math_input.underline_span(
+                row.source, analysis.math.start, analysis.math.end, quotient_ui.design.TEXT_BODY)
+            v.row(keyed("expr-err-line", row_id), ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                v.spacer(keyed("expr-err-off", row_id), .Fixed { pt: quotient_ui.design.SPACE_2 + ux }, .Fixed { pt: 2.0 })
+                v.rect(keyed("expr-err-bar", row_id), ui.Box {
+                    w: .Fixed { pt: uw }
+                    h: .Fixed { pt: 2.0 }
+                    style: v.style(ui.Style { bg: .Some(tokens.danger), radius: 1.0 })
+                })
+            }
+        }
+        let hint_col = if invalid { tokens.danger } else { tokens.muted }
+        v.text(
+            keyed("expr-hint", row_id),
+            quotient_ui.math_input.hint(analysis.math),
+            v.style(ui.Style {
+                color: .Some(hint_col)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_CAPTION)
+            }),
+        )
+    }
+}
+
+/// Renders the inline color palette and stroke style menu for a row.
+pub fn draw_style_menu<Msg>(
+    row: ExpressionRow,
+    mut v: ui.View<Msg>,
+    tokens: quotient_ui.design.ThemeTokens,
+    map: fn(RailMsg) -> Msg,
+) {
+    let menu_st = v.style(ui.Style {
+        bg: .Some(tokens.raised)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.all(quotient_ui.design.SPACE_2)
+    })
+    let row_id = row.id
+    v.col(keyed("expr-style-menu", row_id), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, style: menu_st }) { mut v =>
+        v.row(keyed("expr-colors", row_id), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+            v.text(keyed("expr-color-lbl", row_id), "Color", v.style(ui.Style {
+                color: .Some(tokens.muted)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+            }))
+            for c in 0u64..quotient_ui.design.CURVE_COUNT {
+                let swatch = quotient_ui.design.curve_color(c)
+                let chosen = row.color_index == c
+                let sw_st = v.style(ui.Style {
+                    bg: .Some(swatch)
+                    color: .Some(tokens.accent_ink)
+                    border: .Some(if chosen { tokens.ink } else { swatch })
+                    border_w: if chosen { 2.0 } else { 1.0 }
+                    radius: quotient_ui.design.RADIUS_PILL
+                    pad: ui.Insets.xy(7.0, 2.0)
+                    font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+                })
+                let key = keyed("expr-swatch", row_id * 10u64 + c)
+                v.button_styled(key, if chosen { "*" } else { " " }, sw_st, map(RailMsg.SetColor { id: row_id, color_index: c }))
+            }
+        }
+        v.row(keyed("expr-strokes", row_id), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+            v.text(keyed("expr-stroke-lbl", row_id), "Stroke", v.style(ui.Style {
+                color: .Some(tokens.muted)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+            }))
+            let solid_sel = row.stroke is quotient_ui.curve_renderer.StrokeKind.Solid
+            let dashed_sel = row.stroke is quotient_ui.curve_renderer.StrokeKind.Dashed
+            let dotted_sel = row.stroke is quotient_ui.curve_renderer.StrokeKind.Dotted
+            quotient_ui.components.q_action_chip(mut v, keyed("expr-st-solid", row_id), "Solid", solid_sel, tokens, map(RailMsg.SetStroke { id: row_id, stroke: quotient_ui.curve_renderer.StrokeKind.Solid }))
+            quotient_ui.components.q_action_chip(mut v, keyed("expr-st-dashed", row_id), "Dashed", dashed_sel, tokens, map(RailMsg.SetStroke { id: row_id, stroke: quotient_ui.curve_renderer.StrokeKind.Dashed }))
+            quotient_ui.components.q_action_chip(mut v, keyed("expr-st-dotted", row_id), "Dotted", dotted_sel, tokens, map(RailMsg.SetStroke { id: row_id, stroke: quotient_ui.curve_renderer.StrokeKind.Dotted }))
+        }
+    }
+}
+
+/// Renders the complete collapsible left expression rail.
+pub fn draw_rail<Msg>(
+    s: RailState,
+    mut v: ui.View<Msg>,
+    tokens: quotient_ui.design.ThemeTokens,
+    map: fn(RailMsg) -> Msg,
+) {
+    let shell_st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_2)
+    })
+    if s.collapsed {
+        v.col("expr-rail-collapsed", ui.Box { w: .Fixed { pt: RAIL_COLLAPSED_WIDTH }, gap: quotient_ui.design.SPACE_2, align: .Center, style: shell_st }) { mut v =>
+            let btn_st = v.style(ui.Style {
+                bg: .Some(tokens.canvas)
+                color: .Some(tokens.ink)
+                radius: quotient_ui.design.RADIUS_CONTROL
+                pad: ui.Insets.xy(8.0, 6.0)
+            })
+            v.button_styled("expr-rail-expand", "Expand rail", btn_st, map(RailMsg.ToggleCollapse))
+        }
+        return
+    }
+    v.col("expr-rail", ui.Box { w: .Fixed { pt: RAIL_WIDTH }, gap: quotient_ui.design.SPACE_2, style: shell_st }) { mut v =>
+        if s.active_id != 0u64 {
+            v.key(ui.KeyIn.Enter, ui.Mods {}, map(RailMsg.InsertBelow { id: s.active_id }))
+        }
+        v.row("expr-rail-header", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("expr-rail-title", "Expressions", v.style(ui.Style {
+                color: .Some(tokens.ink)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_BODY)
+            }))
+            v.text("expr-rail-count", u64_str(s.rows.len()), v.style(ui.Style {
+                color: .Some(tokens.muted)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_CAPTION)
+            }))
+            v.spacer("expr-rail-hdr-sp", .Fill, .Fixed { pt: 1.0 })
+            let col_st = v.style(ui.Style {
+                bg: .Some(tokens.canvas)
+                color: .Some(tokens.muted)
+                border: .Some(tokens.hairline)
+                border_w: quotient_ui.design.HAIRLINE
+                radius: quotient_ui.design.RADIUS_CONTROL
+                pad: ui.Insets.xy(8.0, 4.0)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+            })
+            v.button_styled("expr-rail-collapse", "Collapse rail", col_st, map(RailMsg.ToggleCollapse))
+        }
+        for i in 0u64..s.rows.len() {
+            let row = s.rows[i]
+            let is_active = row.id == s.active_id
+            let is_dragging = s.drag.active && s.drag.row_id == row.id
+            let menu_open = if s.style_menu_row is .Some(open_id) { open_id == row.id } else { false }
+            draw_row(row, i, s.rows.len(), is_active, is_dragging, menu_open, mut v, tokens, map)
+            if menu_open {
+                draw_style_menu(row, mut v, tokens, map)
+            }
+        }
+        quotient_ui.components.q_button(
+            mut v,
+            "expr-rail-add",
+            "+ Add expression",
+            quotient_ui.components.QButtonKind.Secondary,
+            tokens,
+            map(RailMsg.AddRow),
+        )
+    }
+}
+
+priv fn hex_digit(v: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let i = (v & 15u32).to_u64()
+    (digits[i..i + 1u64]).clone()
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn badge_fill(tone: quotient_ui.components.QChipTone, t: quotient_ui.design.ThemeTokens) -> ui.Color {
+    match tone {
+        quotient_ui.components.QChipTone.Neutral => t.canvas
+        quotient_ui.components.QChipTone.Accent => t.raised
+        quotient_ui.components.QChipTone.Success => t.raised
+        quotient_ui.components.QChipTone.Warning => t.raised
+        quotient_ui.components.QChipTone.Danger => t.raised
+    }
+}
+
+priv fn badge_ink(tone: quotient_ui.components.QChipTone, t: quotient_ui.design.ThemeTokens) -> ui.Color {
+    match tone {
+        quotient_ui.components.QChipTone.Neutral => t.muted
+        quotient_ui.components.QChipTone.Accent => t.accent
+        quotient_ui.components.QChipTone.Success => t.success
+        quotient_ui.components.QChipTone.Warning => t.warning
+        quotient_ui.components.QChipTone.Danger => t.danger
+    }
+}
+
+/// Deterministic draw-command snapshot of the expression rail for golden SVG
+/// verification in light and dark themes.
+pub fn scene_snapshot(s: RailState, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let w: f32 = if s.collapsed { RAIL_COLLAPSED_WIDTH + 24.0 } else { RAIL_WIDTH + 24.0 }
+    let body_h: f32 = if s.collapsed {
+        80.0
+    } else {
+        76.0 + (s.rows.len().to_f32()) * (ROW_HEIGHT + ROW_GAP) + 52.0
+    }
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" rail=")
+    push_px(mut out, w)
+    out.push("x")
+    push_px(mut out, body_h)
+    out.push(" rows=")
+    out.push_u64(s.rows.len())
+    out.push(" collapsed=")
+    out.push(if s.collapsed { "true" } else { "false" })
+    out.push("\n")
+
+    // Outer rail container.
+    let rx: f32 = 12.0
+    let ry: f32 = 12.0
+    let rw: f32 = if s.collapsed { RAIL_COLLAPSED_WIDTH } else { RAIL_WIDTH }
+    let rh: f32 = body_h - 24.0
+    out.push("ui_rect ")
+    push_px(mut out, rx); out.push(" ")
+    push_px(mut out, ry); out.push(" ")
+    push_px(mut out, rw); out.push(" ")
+    push_px(mut out, rh); out.push(" 12.00 ")
+    out.push(hex_color(t.surface)); out.push(" ")
+    out.push(hex_color(t.hairline)); out.push("\n")
+
+    if s.collapsed {
+        out.push("ui_text 20.00 44.00 12.00 ")
+        out.push(hex_color(t.ink))
+        out.push(" ui \"Expand rail\"\n")
+        return move out
+    }
+
+    // Header title and collapse button.
+    out.push("ui_text 24.00 38.00 14.00 ")
+    out.push(hex_color(t.ink))
+    out.push(" ui \"Expressions\"\n")
+
+    out.push("ui_rect 232.00 22.00 88.00 24.00 8.00 ")
+    out.push(hex_color(t.canvas)); out.push(" ")
+    out.push(hex_color(t.hairline)); out.push("\n")
+    out.push("ui_text 242.00 38.00 11.00 ")
+    out.push(hex_color(t.muted))
+    out.push(" ui \"Collapse rail\"\n")
+
+    // Expression rows.
+    for i in 0u64..s.rows.len() {
+        let row = s.rows[i]
+        let analysis = analyze_row(row.source)
+        let invalid = analysis.math.state is quotient_ui.math_input.MathState.Invalid
+        let y = 56.0 + (i.to_f32()) * (ROW_HEIGHT + ROW_GAP)
+        let border = if invalid { t.danger } else if row.id == s.active_id { t.accent } else { t.hairline }
+        out.push("ui_rect 20.00 ")
+        push_px(mut out, y); out.push(" 304.00 ")
+        push_px(mut out, ROW_HEIGHT); out.push(" 8.00 ")
+        out.push(hex_color(t.surface)); out.push(" ")
+        out.push(hex_color(border)); out.push("\n")
+
+        // Drag handle glyph.
+        out.push("ui_text 28.00 ")
+        push_px(mut out, y + 20.0); out.push(" 11.00 ")
+        out.push(hex_color(t.subtle))
+        out.push(" mono \"::\"\n")
+
+        // Color visibility dot.
+        let dot_col = quotient_ui.design.curve_color(row.color_index)
+        out.push("ui_circle 50.00 ")
+        push_px(mut out, y + 16.0); out.push(" 7.00 ")
+        out.push(if row.visible { hex_color(dot_col) } else { hex_color(t.canvas) }); out.push(" ")
+        out.push(hex_color(dot_col)); out.push("\n")
+
+        // Stroke style indicator.
+        out.push("ui_text 64.00 ")
+        push_px(mut out, y + 20.0); out.push(" 10.00 ")
+        out.push(hex_color(t.muted))
+        out.push(" mono \""); out.push(stroke_glyph(row.stroke)); out.push("\"\n")
+
+        // Inline kind or error badge.
+        if analysis.badge.show {
+            out.push("ui_rect 92.00 ")
+            push_px(mut out, y + 7.0); out.push(" 74.00 18.00 9.00 ")
+            out.push(hex_color(badge_fill(analysis.badge.tone, t))); out.push(" ")
+            out.push(hex_color(t.hairline)); out.push("\n")
+            out.push("ui_text 100.00 ")
+            push_px(mut out, y + 20.0); out.push(" 10.00 ")
+            out.push(hex_color(badge_ink(analysis.badge.tone, t)))
+            out.push(" ui \""); out.push(analysis.badge.label); out.push("\"\n")
+        }
+
+        // Quick duplicate and delete affordances.
+        out.push("ui_text 268.00 ")
+        push_px(mut out, y + 20.0); out.push(" 10.00 ")
+        out.push(hex_color(t.muted))
+        out.push(" ui \"Dup  x\"\n")
+
+        // Math input box.
+        out.push("ui_rect 28.00 ")
+        push_px(mut out, y + 30.0); out.push(" 288.00 30.00 6.00 ")
+        out.push(hex_color(t.canvas)); out.push(" ")
+        out.push(hex_color(if invalid { t.danger } else { t.hairline })); out.push("\n")
+        out.push("ui_text 36.00 ")
+        push_px(mut out, y + 49.0); out.push(" 13.00 ")
+        out.push(hex_color(t.ink))
+        out.push(" mono \""); out.push(row.source); out.push("\"\n")
+
+        // Live preview or syntax error hint.
+        out.push("ui_text 36.00 ")
+        push_px(mut out, y + 76.0); out.push(" 11.00 ")
+        out.push(hex_color(if invalid { t.danger } else { t.muted }))
+        out.push(" math \""); out.push(quotient_ui.math_input.hint(analysis.math)); out.push("\"\n")
+    }
+
+    // Footer + Add expression button.
+    let add_y = 60.0 + (s.rows.len().to_f32()) * (ROW_HEIGHT + ROW_GAP)
+    out.push("ui_rect 20.00 ")
+    push_px(mut out, add_y); out.push(" 304.00 34.00 8.00 ")
+    out.push(hex_color(t.canvas)); out.push(" ")
+    out.push(hex_color(t.hairline)); out.push("\n")
+    out.push("ui_text 118.00 ")
+    push_px(mut out, add_y + 21.0); out.push(" 12.00 ")
+    out.push(hex_color(t.ink))
+    out.push(" ui \"+ Add expression\"\n")
+
+    move out
+}

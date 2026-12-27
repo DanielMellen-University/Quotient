@@ -1,0 +1,418 @@
+namespace quotient_ui.expression_rail_tests
+
+fn field_edit(f: ui.TextField, op: ui.FieldOperation, text: str) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: op
+        selection: f.selection
+        text: text.clone()
+        time_ns: 1000u64
+    }
+}
+
+test "explicit implicit and constant rows classify cleanly" {
+    assert quotient_ui.expression_rail.classify_row("y = sin(x)") is quotient_ui.expression_rail.ExpressionKind.Explicit
+    assert quotient_ui.expression_rail.classify_row("x^2 + 3*x") is quotient_ui.expression_rail.ExpressionKind.Explicit
+    assert quotient_ui.expression_rail.classify_row("x^2 + y^2 = 4") is quotient_ui.expression_rail.ExpressionKind.Implicit
+    assert quotient_ui.expression_rail.classify_row("42") is quotient_ui.expression_rail.ExpressionKind.Constant
+    assert quotient_ui.expression_rail.kind_name(quotient_ui.expression_rail.ExpressionKind.Explicit) == "explicit"
+    assert quotient_ui.expression_rail.kind_name(quotient_ui.expression_rail.ExpressionKind.Implicit) == "implicit"
+}
+
+test "parametric polar inequality slider and point rows classify cleanly" {
+    assert quotient_ui.expression_rail.classify_row("(cos(t), sin(t))") is quotient_ui.expression_rail.ExpressionKind.Parametric
+    assert quotient_ui.expression_rail.classify_row("r = 2*cos(3*theta)") is quotient_ui.expression_rail.ExpressionKind.Polar
+    assert quotient_ui.expression_rail.classify_row("y >= x^2") is quotient_ui.expression_rail.ExpressionKind.Inequality
+    assert quotient_ui.expression_rail.classify_row("a = 2.5") is quotient_ui.expression_rail.ExpressionKind.Slider
+    assert quotient_ui.expression_rail.classify_row("(2, 3)") is quotient_ui.expression_rail.ExpressionKind.Point
+    assert quotient_ui.expression_rail.badge_spec(quotient_ui.expression_rail.ExpressionKind.Point).label == "point"
+    assert quotient_ui.expression_rail.badge_spec(quotient_ui.expression_rail.ExpressionKind.Slider).label == "slider"
+    assert quotient_ui.expression_rail.badge_spec(quotient_ui.expression_rail.ExpressionKind.Polar).label == "polar"
+    assert quotient_ui.expression_rail.badge_spec(quotient_ui.expression_rail.ExpressionKind.Inequality).label == "inequality"
+}
+
+test "blank and malformed rows produce empty and syntax error badges" {
+    let empty = quotient_ui.expression_rail.analyze_row("   ")
+    assert empty.kind is quotient_ui.expression_rail.ExpressionKind.Empty
+    assert !empty.badge.show
+    let bad = quotient_ui.expression_rail.analyze_row("2 + * 3")
+    assert bad.kind is quotient_ui.expression_rail.ExpressionKind.Error
+    assert bad.badge.show && bad.badge.label == "error"
+    assert bad.badge.tone is quotient_ui.components.QChipTone.Danger
+}
+
+test "live row analysis reuses math input preview and glyphification" {
+    let a = quotient_ui.expression_rail.analyze_row("sqrt(x) + pi")
+    assert a.math.state is quotient_ui.math_input.MathState.Valid
+    assert a.math.preview.contains("√")
+    assert a.math.preview.contains("π")
+    assert a.badge.label == "explicit"
+}
+
+test "coordinate pair analysis formats parametric and point previews" {
+    let pt = quotient_ui.expression_rail.analyze_row("(2, 3)")
+    assert pt.math.state is quotient_ui.math_input.MathState.Valid
+    assert pt.kind is quotient_ui.expression_rail.ExpressionKind.Point
+    assert pt.math.preview == "(2, 3)"
+    let par = quotient_ui.expression_rail.analyze_row("(cos(t), sin(t))")
+    assert par.math.state is quotient_ui.math_input.MathState.Valid
+    assert par.kind is quotient_ui.expression_rail.ExpressionKind.Parametric
+    assert par.math.preview == "(cos(t), sin(t))"
+}
+
+test "invalid row analysis preserves parser hint and byte span" {
+    let bad = quotient_ui.expression_rail.analyze_row("2 + * 3")
+    assert bad.math.state is quotient_ui.math_input.MathState.Invalid
+    assert bad.math.message.len() > 0u64
+    assert bad.math.end >= bad.math.start
+}
+
+test "default and empty states initialize ids and active row" {
+    let d = quotient_ui.expression_rail.default_state()
+    assert d.rows.len() == 1u64
+    assert d.active_id == 1u64
+    assert d.rows[0u64].source == "sin(x)"
+    let e = quotient_ui.expression_rail.empty_state()
+    assert e.rows.len() == 0u64 && e.active_id == 0u64
+}
+
+test "add row appends with cycling okabe ito colors" {
+    let s = quotient_ui.expression_rail.empty_state()
+    for i in 0u64..8u64 {
+        let id = quotient_ui.expression_rail.add_row(mut s, "x")
+        assert id == i + 1u64
+    }
+    assert s.rows.len() == 8u64
+    assert s.rows[0u64].color_index == 0u64
+    assert s.rows[5u64].color_index == 5u64
+    assert s.rows[6u64].color_index == 0u64
+    assert s.active_id == 8u64
+}
+
+test "typing into a row applies math input symbol replacement and brackets" {
+    let s = quotient_ui.expression_rail.empty_state()
+    let id = quotient_ui.expression_rail.add_row(mut s, "")
+    let c1 = field_edit(s.rows[0u64].field, ui.FieldOperation.Type, "p")
+    assert quotient_ui.expression_rail.edit_row(mut s, id, c1)
+    let c2 = field_edit(s.rows[0u64].field, ui.FieldOperation.Type, "i")
+    assert quotient_ui.expression_rail.edit_row(mut s, id, c2)
+    assert s.rows[0u64].source == "π"
+    let c3 = field_edit(s.rows[0u64].field, ui.FieldOperation.Type, "(")
+    assert quotient_ui.expression_rail.edit_row(mut s, id, c3)
+    assert s.rows[0u64].source == "π()"
+}
+
+test "pressing enter in a row inserts a new empty row directly below" {
+    let s = quotient_ui.expression_rail.default_state()
+    let id2 = quotient_ui.expression_rail.add_row(mut s, "x^2")
+    let enter = field_edit(s.rows[0u64].field, ui.FieldOperation.Type, "\n")
+    assert quotient_ui.expression_rail.edit_row(mut s, 1u64, enter)
+    assert s.rows.len() == 3u64
+    assert s.rows[0u64].source == "sin(x)"
+    assert s.rows[1u64].source == ""
+    assert s.rows[2u64].id == id2 && s.rows[2u64].source == "x^2"
+    assert s.active_id == s.rows[1u64].id
+}
+
+test "duplicate row clones expression stroke and visibility with next color" {
+    let s = quotient_ui.expression_rail.default_state()
+    assert quotient_ui.expression_rail.set_stroke(mut s, 1u64, quotient_ui.curve_renderer.StrokeKind.Dashed)
+    assert quotient_ui.expression_rail.toggle_visibility(mut s, 1u64)
+    let dup_id = quotient_ui.expression_rail.duplicate_row(mut s, 1u64)
+    assert dup_id == 2u64
+    assert s.rows.len() == 2u64
+    assert s.rows[1u64].source == "sin(x)"
+    assert s.rows[1u64].stroke is quotient_ui.curve_renderer.StrokeKind.Dashed
+    assert !s.rows[1u64].visible
+    assert s.rows[1u64].color_index != s.rows[0u64].color_index
+    assert s.active_id == dup_id
+}
+
+test "delete row removes entry and recovers active focus cleanly" {
+    let s = quotient_ui.expression_rail.default_state()
+    let id2 = quotient_ui.expression_rail.add_row(mut s, "cos(x)")
+    let id3 = quotient_ui.expression_rail.add_row(mut s, "tan(x)")
+    assert s.active_id == id3
+    assert quotient_ui.expression_rail.delete_row(mut s, id3)
+    assert s.rows.len() == 2u64
+    assert s.active_id == id2
+    assert quotient_ui.expression_rail.delete_row(mut s, 1u64)
+    assert s.rows.len() == 1u64 && s.rows[0u64].id == id2
+    assert quotient_ui.expression_rail.delete_row(mut s, id2)
+    assert s.rows.len() == 0u64 && s.active_id == 0u64
+}
+
+test "clicking color dot toggles row visibility without changing color" {
+    let s = quotient_ui.expression_rail.default_state()
+    let c0 = s.rows[0u64].color_index
+    assert quotient_ui.expression_rail.visible_count(s) == 1u64
+    assert quotient_ui.expression_rail.toggle_visibility(mut s, 1u64)
+    assert !s.rows[0u64].visible
+    assert s.rows[0u64].color_index == c0
+    assert quotient_ui.expression_rail.visible_count(s) == 0u64
+    assert quotient_ui.expression_rail.toggle_visibility(mut s, 1u64)
+    assert s.rows[0u64].visible
+}
+
+test "style menu toggles open switches rows and closes cleanly" {
+    let s = quotient_ui.expression_rail.default_state()
+    let id2 = quotient_ui.expression_rail.add_row(mut s, "x^2")
+    quotient_ui.expression_rail.toggle_style_menu(mut s, 1u64)
+    assert s.style_menu_row is .Some(1u64)
+    quotient_ui.expression_rail.toggle_style_menu(mut s, id2)
+    assert s.style_menu_row is .Some(2u64)
+    quotient_ui.expression_rail.toggle_style_menu(mut s, id2)
+    assert s.style_menu_row is .None
+    quotient_ui.expression_rail.toggle_style_menu(mut s, 1u64)
+    quotient_ui.expression_rail.close_style_menu(mut s)
+    assert s.style_menu_row is .None
+}
+
+test "set color wraps across six okabe ito hues and set stroke updates style" {
+    let s = quotient_ui.expression_rail.default_state()
+    assert quotient_ui.expression_rail.set_color(mut s, 1u64, 8u64)
+    assert s.rows[0u64].color_index == 2u64
+    assert quotient_ui.expression_rail.set_stroke(mut s, 1u64, quotient_ui.curve_renderer.StrokeKind.Dotted)
+    assert s.rows[0u64].stroke is quotient_ui.curve_renderer.StrokeKind.Dotted
+}
+
+test "stroke glyph renders distinct indicators for solid dashed and dotted" {
+    assert quotient_ui.expression_rail.stroke_glyph(quotient_ui.curve_renderer.StrokeKind.Solid) == "---"
+    assert quotient_ui.expression_rail.stroke_glyph(quotient_ui.curve_renderer.StrokeKind.Dashed) == "- -"
+    assert quotient_ui.expression_rail.stroke_glyph(quotient_ui.curve_renderer.StrokeKind.Dotted) == "..."
+}
+
+test "curve specs export plottable rows with color style visibility and active state" {
+    let s = quotient_ui.expression_rail.sample_four_state()
+    let specs = quotient_ui.expression_rail.curve_specs(s)
+    // y = sin(x) (explicit) and r = 2*cos(3*theta) (polar) are plottable CurveSpecs;
+    // implicit and point are handled by their dedicated renderers.
+    assert specs.len() == 2u64
+    assert specs[0u64].id == 1u64 && specs[0u64].visible && specs[0u64].selected
+    assert specs[1u64].id == 3u64 && !specs[1u64].visible && !specs[1u64].selected
+}
+
+test "move row reorders rows upward downward and clamps out of bounds" {
+    let s = quotient_ui.expression_rail.sample_four_state()
+    assert quotient_ui.expression_rail.move_row(mut s, 0u64, 2u64)
+    assert s.rows[0u64].id == 2u64
+    assert s.rows[1u64].id == 3u64
+    assert s.rows[2u64].id == 1u64
+    assert s.rows[3u64].id == 4u64
+    assert quotient_ui.expression_rail.move_row(mut s, 3u64, 0u64)
+    assert s.rows[0u64].id == 4u64
+    assert quotient_ui.expression_rail.move_row(mut s, 0u64, 99u64)
+    assert s.rows[3u64].id == 4u64
+}
+
+test "drag to reorder computes target index from pointer y and commits on release" {
+    let s = quotient_ui.expression_rail.sample_four_state()
+    assert quotient_ui.expression_rail.drag_start(mut s, 1u64, 10.0)
+    assert s.drag.active && s.drag.from_index == 0u64
+    let stride = quotient_ui.expression_rail.ROW_HEIGHT + quotient_ui.expression_rail.ROW_GAP
+    quotient_ui.expression_rail.drag_move(mut s, 10.0 + stride * 2.0)
+    assert s.drag.target_index == 2u64
+    assert quotient_ui.expression_rail.drag_end(mut s)
+    assert !s.drag.active
+    assert s.rows[0u64].id == 2u64
+    assert s.rows[1u64].id == 3u64
+    assert s.rows[2u64].id == 1u64
+}
+
+test "toggle collapse shrinks rail width and expands graph canvas width" {
+    let s = quotient_ui.expression_rail.default_state()
+    let expanded_w = quotient_ui.expression_rail.canvas_width_for(s, 1120.0, 16.0)
+    assert quotient_ui.expression_rail.rail_width(s) == quotient_ui.expression_rail.RAIL_WIDTH
+    quotient_ui.expression_rail.toggle_style_menu(mut s, 1u64)
+    quotient_ui.expression_rail.toggle_collapse(mut s)
+    assert s.collapsed
+    assert s.style_menu_row is .None
+    assert quotient_ui.expression_rail.rail_width(s) == quotient_ui.expression_rail.RAIL_COLLAPSED_WIDTH
+    let collapsed_w = quotient_ui.expression_rail.canvas_width_for(s, 1120.0, 16.0)
+    assert collapsed_w > expanded_w
+}
+
+test "interaction workflow adds edits hides reorders duplicates and deletes rows" {
+    let s = quotient_ui.expression_rail.default_state()
+    // Add two more rows.
+    let id2 = quotient_ui.expression_rail.add_row(mut s, "x^2")
+    let id3 = quotient_ui.expression_rail.add_row(mut s, "(1, 2)")
+    assert s.rows.len() == 3u64
+    // Edit row 2.
+    assert quotient_ui.expression_rail.set_row_text(mut s, id2, "x^2 + y^2 = 9")
+    assert quotient_ui.expression_rail.classify_row(s.rows[1u64].source) is quotient_ui.expression_rail.ExpressionKind.Implicit
+    // Hide row 1.
+    assert quotient_ui.expression_rail.toggle_visibility(mut s, 1u64)
+    assert quotient_ui.expression_rail.visible_count(s) == 2u64
+    // Reorder row 3 to top via drag.
+    assert quotient_ui.expression_rail.drag_start(mut s, id3, 250.0)
+    let stride = quotient_ui.expression_rail.ROW_HEIGHT + quotient_ui.expression_rail.ROW_GAP
+    quotient_ui.expression_rail.drag_move(mut s, 250.0 - stride * 2.0)
+    assert quotient_ui.expression_rail.drag_end(mut s)
+    assert s.rows[0u64].id == id3
+    // Duplicate top row then delete the original.
+    let id4 = quotient_ui.expression_rail.duplicate_row(mut s, id3)
+    assert s.rows.len() == 4u64
+    assert quotient_ui.expression_rail.delete_row(mut s, id3)
+    assert s.rows.len() == 3u64
+    assert s.rows[0u64].id == id4
+}
+
+test "reducer update dispatches every rail message variant" {
+    let s = quotient_ui.expression_rail.default_state()
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.AddRow)
+    assert s.rows.len() == 2u64
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.SetRowText { id: 2u64, text: "a = 3" })
+    assert quotient_ui.expression_rail.classify_row(s.rows[1u64].source) is quotient_ui.expression_rail.ExpressionKind.Slider
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.ToggleStyleMenu { id: 2u64 })
+    assert s.style_menu_row is .Some(2u64)
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.SetColor { id: 2u64, color_index: 4u64 })
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.SetStroke { id: 2u64, stroke: quotient_ui.curve_renderer.StrokeKind.Dashed })
+    assert s.rows[1u64].color_index == 4u64
+    assert s.rows[1u64].stroke is quotient_ui.curve_renderer.StrokeKind.Dashed
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.ToggleCollapse)
+    assert s.collapsed
+    quotient_ui.expression_rail.update(mut s, quotient_ui.expression_rail.RailMsg.ToggleCollapse)
+    assert !s.collapsed
+}
+
+fn surface_names(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+test "mounted graph tab exposes expression rail controls on web surface" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.Model { tab: quotient_ui.Tab.Graph }
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let names = surface_names(mut surf, hdr)
+    assert names.contains("Expressions")
+    assert names.contains("Collapse rail")
+    assert names.contains("+ Add expression")
+    assert names.contains("Math input 1")
+    assert names.contains("explicit")
+}
+
+test "mounted rail messages sync active row and toggle collapse on model" {
+    let s = quotient_ui.Model { tab: quotient_ui.Tab.Graph }
+    let c1 = ui.Cmds<quotient_ui.Msg>.new()
+    let _ = quotient_ui.on(mut s, quotient_ui.Msg.Rail { msg: quotient_ui.expression_rail.RailMsg.AddRow }, move c1)
+    assert s.rail.rows.len() == 2u64
+    let c2 = ui.Cmds<quotient_ui.Msg>.new()
+    let _ = quotient_ui.on(mut s, quotient_ui.Msg.Rail { msg: quotient_ui.expression_rail.RailMsg.SetRowText { id: 2u64, text: "y = cos(x)" } }, move c2)
+    assert s.input == "y = cos(x)"
+    let c3 = ui.Cmds<quotient_ui.Msg>.new()
+    let _ = quotient_ui.on(mut s, quotient_ui.Msg.Rail { msg: quotient_ui.expression_rail.RailMsg.ToggleCollapse }, move c3)
+    assert s.rail.collapsed
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let hdr = surf.step_with(mut s, 1000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let names = surface_names(mut surf, hdr)
+    assert names.contains("Expand rail")
+}
+
+test "four expression rail snapshot pins light mode layout and tokens" {
+    let s = quotient_ui.expression_rail.sample_four_state()
+    let golden = r##"light rail=344.00x512.00 rows=4 collapsed=false
+ui_rect 12.00 12.00 320.00 488.00 12.00 #FFFFFF #E3E3E6
+ui_text 24.00 38.00 14.00 #141416 ui "Expressions"
+ui_rect 232.00 22.00 88.00 24.00 8.00 #FAFAFA #E3E3E6
+ui_text 242.00 38.00 11.00 #5A5A60 ui "Collapse rail"
+ui_rect 20.00 56.00 304.00 88.00 8.00 #FFFFFF #0072B2
+ui_text 28.00 76.00 11.00 #8A8A92 mono "::"
+ui_circle 50.00 72.00 7.00 #0072B2 #0072B2
+ui_text 64.00 76.00 10.00 #5A5A60 mono "---"
+ui_rect 92.00 63.00 74.00 18.00 9.00 #FAFAFA #E3E3E6
+ui_text 100.00 76.00 10.00 #5A5A60 ui "explicit"
+ui_text 268.00 76.00 10.00 #5A5A60 ui "Dup  x"
+ui_rect 28.00 86.00 288.00 30.00 6.00 #FAFAFA #E3E3E6
+ui_text 36.00 105.00 13.00 #141416 mono "y = sin(x)"
+ui_text 36.00 132.00 11.00 #5A5A60 math "y = sin(x)"
+ui_rect 20.00 152.00 304.00 88.00 8.00 #FFFFFF #E3E3E6
+ui_text 28.00 172.00 11.00 #8A8A92 mono "::"
+ui_circle 50.00 168.00 7.00 #E69F00 #E69F00
+ui_text 64.00 172.00 10.00 #5A5A60 mono "- -"
+ui_rect 92.00 159.00 74.00 18.00 9.00 #FAFAFA #E3E3E6
+ui_text 100.00 172.00 10.00 #5A5A60 ui "implicit"
+ui_text 268.00 172.00 10.00 #5A5A60 ui "Dup  x"
+ui_rect 28.00 182.00 288.00 30.00 6.00 #FAFAFA #E3E3E6
+ui_text 36.00 201.00 13.00 #141416 mono "x^2 + y^2 = 4"
+ui_text 36.00 228.00 11.00 #5A5A60 math "x^2 + y^2 = 4"
+ui_rect 20.00 248.00 304.00 88.00 8.00 #FFFFFF #E3E3E6
+ui_text 28.00 268.00 11.00 #8A8A92 mono "::"
+ui_circle 50.00 264.00 7.00 #FAFAFA #009E73
+ui_text 64.00 268.00 10.00 #5A5A60 mono "---"
+ui_rect 92.00 255.00 74.00 18.00 9.00 #FFFFFF #E3E3E6
+ui_text 100.00 268.00 10.00 #0072B2 ui "polar"
+ui_text 268.00 268.00 10.00 #5A5A60 ui "Dup  x"
+ui_rect 28.00 278.00 288.00 30.00 6.00 #FAFAFA #E3E3E6
+ui_text 36.00 297.00 13.00 #141416 mono "r = 2*cos(3*theta)"
+ui_text 36.00 324.00 11.00 #5A5A60 math "r = 2 * cos(3 * theta)"
+ui_rect 20.00 344.00 304.00 88.00 8.00 #FFFFFF #E3E3E6
+ui_text 28.00 364.00 11.00 #8A8A92 mono "::"
+ui_circle 50.00 360.00 7.00 #D55E00 #D55E00
+ui_text 64.00 364.00 10.00 #5A5A60 mono "..."
+ui_rect 92.00 351.00 74.00 18.00 9.00 #FFFFFF #E3E3E6
+ui_text 100.00 364.00 10.00 #146C43 ui "point"
+ui_text 268.00 364.00 10.00 #5A5A60 ui "Dup  x"
+ui_rect 28.00 374.00 288.00 30.00 6.00 #FAFAFA #E3E3E6
+ui_text 36.00 393.00 13.00 #141416 mono "(2, 3)"
+ui_text 36.00 420.00 11.00 #5A5A60 math "(2, 3)"
+ui_rect 20.00 444.00 304.00 34.00 8.00 #FAFAFA #E3E3E6
+ui_text 118.00 465.00 12.00 #141416 ui "+ Add expression"
+"##
+    assert quotient_ui.expression_rail.scene_snapshot(s, false) == golden
+}
+
+test "four expression rail snapshot pins dark mode layout and tokens" {
+    let s = quotient_ui.expression_rail.sample_four_state()
+    let golden = r##"dark rail=344.00x512.00 rows=4 collapsed=false
+ui_rect 12.00 12.00 320.00 488.00 12.00 #17181C #2A2C31
+ui_text 24.00 38.00 14.00 #EAECEF ui "Expressions"
+ui_rect 232.00 22.00 88.00 24.00 8.00 #111214 #2A2C31
+ui_text 242.00 38.00 11.00 #A7ABB3 ui "Collapse rail"
+ui_rect 20.00 56.00 304.00 88.00 8.00 #17181C #56B4E9
+ui_text 28.00 76.00 11.00 #7C818A mono "::"
+ui_circle 50.00 72.00 7.00 #0072B2 #0072B2
+ui_text 64.00 76.00 10.00 #A7ABB3 mono "---"
+ui_rect 92.00 63.00 74.00 18.00 9.00 #111214 #2A2C31
+ui_text 100.00 76.00 10.00 #A7ABB3 ui "explicit"
+ui_text 268.00 76.00 10.00 #A7ABB3 ui "Dup  x"
+ui_rect 28.00 86.00 288.00 30.00 6.00 #111214 #2A2C31
+ui_text 36.00 105.00 13.00 #EAECEF mono "y = sin(x)"
+ui_text 36.00 132.00 11.00 #A7ABB3 math "y = sin(x)"
+ui_rect 20.00 152.00 304.00 88.00 8.00 #17181C #2A2C31
+ui_text 28.00 172.00 11.00 #7C818A mono "::"
+ui_circle 50.00 168.00 7.00 #E69F00 #E69F00
+ui_text 64.00 172.00 10.00 #A7ABB3 mono "- -"
+ui_rect 92.00 159.00 74.00 18.00 9.00 #111214 #2A2C31
+ui_text 100.00 172.00 10.00 #A7ABB3 ui "implicit"
+ui_text 268.00 172.00 10.00 #A7ABB3 ui "Dup  x"
+ui_rect 28.00 182.00 288.00 30.00 6.00 #111214 #2A2C31
+ui_text 36.00 201.00 13.00 #EAECEF mono "x^2 + y^2 = 4"
+ui_text 36.00 228.00 11.00 #A7ABB3 math "x^2 + y^2 = 4"
+ui_rect 20.00 248.00 304.00 88.00 8.00 #17181C #2A2C31
+ui_text 28.00 268.00 11.00 #7C818A mono "::"
+ui_circle 50.00 264.00 7.00 #111214 #009E73
+ui_text 64.00 268.00 10.00 #A7ABB3 mono "---"
+ui_rect 92.00 255.00 74.00 18.00 9.00 #1D1F24 #2A2C31
+ui_text 100.00 268.00 10.00 #56B4E9 ui "polar"
+ui_text 268.00 268.00 10.00 #A7ABB3 ui "Dup  x"
+ui_rect 28.00 278.00 288.00 30.00 6.00 #111214 #2A2C31
+ui_text 36.00 297.00 13.00 #EAECEF mono "r = 2*cos(3*theta)"
+ui_text 36.00 324.00 11.00 #A7ABB3 math "r = 2 * cos(3 * theta)"
+ui_rect 20.00 344.00 304.00 88.00 8.00 #17181C #2A2C31
+ui_text 28.00 364.00 11.00 #7C818A mono "::"
+ui_circle 50.00 360.00 7.00 #D55E00 #D55E00
+ui_text 64.00 364.00 10.00 #A7ABB3 mono "..."
+ui_rect 92.00 351.00 74.00 18.00 9.00 #1D1F24 #2A2C31
+ui_text 100.00 364.00 10.00 #7FD6A8 ui "point"
+ui_text 268.00 364.00 10.00 #A7ABB3 ui "Dup  x"
+ui_rect 28.00 374.00 288.00 30.00 6.00 #111214 #2A2C31
+ui_text 36.00 393.00 13.00 #EAECEF mono "(2, 3)"
+ui_text 36.00 420.00 11.00 #A7ABB3 math "(2, 3)"
+ui_rect 20.00 444.00 304.00 34.00 8.00 #111214 #2A2C31
+ui_text 118.00 465.00 12.00 #EAECEF ui "+ Add expression"
+"##
+    assert quotient_ui.expression_rail.scene_snapshot(s, true) == golden
+}
