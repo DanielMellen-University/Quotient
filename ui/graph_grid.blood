@@ -87,3 +87,75 @@ pub fn minor_ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
     }
     move out
 }
+
+/// Removes trailing fraction zeros and a bare trailing point.
+fn trim_fraction(s: str) -> str {
+    if !s.contains(".") { return s.clone() }
+    let out = s.clone()
+    while out.ends_with("0") { out = out.strip_suffix("0") ?? out }
+    if out.ends_with(".") { out = out.strip_suffix(".") ?? out }
+    move out
+}
+
+/// Turns a negative zero result into plain "0".
+fn drop_negative_zero(move s: str) -> str {
+    if s == "-0" { return "0" }
+    if s.starts_with("-") {
+        let rest = s.strip_prefix("-") ?? s
+        let digits = rest.replace(".", "").replace("e", "").replace("-", "").replace("+", "")
+        let nonzero = digits.replace("0", "")
+        if nonzero.is_empty() { return "0" }
+    }
+    s
+}
+
+/// Decimal exponent of |v|, corrected for log10 rounding at powers of ten.
+fn exponent_of(v: f64) -> i64 {
+    let a = v.abs()
+    let e = std.f64.floor(std.f64.log10(a) + 1.0e-12)
+    let p = std.f64.pow(10.0, e)
+    let e2 = if a < p * (1.0 - 1.0e-12) { e - 1.0 } else if a >= p * 10.0 * (1.0 - 1.0e-12) { e + 1.0 } else { e }
+    e2.to_i64()
+}
+
+/// Scientific label such as "1.5e-7" or "2e9", without trailing zeros.
+fn scientific(v: f64, step: f64) -> str {
+    let e = exponent_of(v)
+    let m = v / std.f64.pow(10.0, e.to_f64())
+    // Mantissa digits follow the step relative to the value's decade.
+    let rel = std.f64.floor(std.f64.log10(step) + 1.0e-9).to_i64()
+    let decimals = e - rel
+    if decimals < 0 { decimals = 0 }
+    if decimals > 12 { decimals = 12 }
+    let s = ""
+    s.push_f64(m, decimals.to_u8())
+    s = trim_fraction(s)
+    // Rounding can carry the mantissa to 10.
+    if s == "10" || s == "-10" {
+        s = if s == "10" { "1" } else { "-1" }
+        e += 1
+    }
+    s.push("e")
+    s.push_i64(e)
+    drop_negative_zero(s)
+}
+
+/// Clean numeric label for a tick at `value` on a grid of major `step`.
+/// Plain decimals while the magnitude is between 1e-4 and 1e6, scientific
+/// notation outside that, never "-0" and never trailing fraction zeros.
+pub fn format_tick(value: f64, step: f64) -> str {
+    if !value.is_finite() { return "" }
+    let st = if step > 0.0 && step.is_finite() { step } else { 1.0 }
+    let k = std.f64.round(value / st)
+    let v = if k == 0.0 { 0.0 } else { value }
+    if v == 0.0 { return "0" }
+    let a = v.abs()
+    if a >= 1.0e6 || a < 1.0e-4 { return scientific(v, st) }
+    let step_exp = std.f64.floor(std.f64.log10(st) + 1.0e-9).to_i64()
+    let decimals = -step_exp
+    if decimals < 0 { decimals = 0 }
+    if decimals > 18 { decimals = 18 }
+    let s = ""
+    s.push_f64(v, decimals.to_u8())
+    drop_negative_zero(trim_fraction(s))
+}
