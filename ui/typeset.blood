@@ -643,3 +643,99 @@ priv fn layout_radical_box(radicand: LayoutBox, index: Option<LayoutBox>, font_p
         cmds
     }
 }
+
+priv fn needs_parens_in_mul(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Add(_) | .Rel(_, _, _) => true
+        .Call(name, args) => name == "pm" && args.len() == 2u64
+        _ => false
+    }
+}
+
+priv fn needs_parens_in_pow_base(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Add(_) | .Mul(_) | .Div(_, _) | .Neg(_) | .Pow(_, _) | .Rel(_, _, _) => true
+        .Num(n) => n.is_negative() || n.denominator() != std.bigint.BigInt.one()
+        .Float(f) => f < 0.0
+        _ => false
+    }
+}
+
+priv fn needs_parens_in_neg(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Add(_) | .Rel(_, _, _) => true
+        _ => false
+    }
+}
+
+priv fn is_numeric_expr(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Num(_) | .Float(_) => true
+        _ => false
+    }
+}
+
+priv fn should_show_mul_dot(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> bool {
+    if is_numeric_expr(right) { return true }
+    if is_numeric_expr(left) {
+        return match right {
+            .Pow(base, _) => is_numeric_expr(std.Box.view(base))
+            _ => false
+        }
+    }
+    false
+}
+
+priv fn rel_symbol(op: quotient_engine.ast.RelOp) -> str {
+    match op {
+        .Eq => "="
+        .Ne => "\u{2260}"
+        .Lt => "<"
+        .Le => "\u{2264}"
+        .Gt => ">"
+        .Ge => "\u{2265}"
+    }
+}
+
+priv fn layout_binary_op(sym: str, font_pt: f32, color: ui.Color) -> LayoutBox {
+    let sp = med_space(font_pt)
+    let items = Vec<LayoutBox>.new()
+    items.push(layout_kern(sp))
+    items.push(layout_text_atom(sym, font_pt, GlyphStyle.Operator, color))
+    items.push(layout_kern(sp))
+    layout_hbox(items)
+}
+
+priv fn layout_rel_op(op: quotient_engine.ast.RelOp, font_pt: f32, color: ui.Color) -> LayoutBox {
+    let sp = thick_space(font_pt)
+    let items = Vec<LayoutBox>.new()
+    items.push(layout_kern(sp))
+    items.push(layout_text_atom(rel_symbol(op), font_pt, GlyphStyle.Operator, color))
+    items.push(layout_kern(sp))
+    layout_hbox(items)
+}
+
+priv fn layout_num_atom(n: quotient_engine.rational.Rational, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
+    let den = n.denominator()
+    if den == std.bigint.BigInt.one() {
+        if n.is_negative() {
+            let items = Vec<LayoutBox>.new()
+            items.push(layout_text_atom("\u{2212}", font_pt, GlyphStyle.Operator, color))
+            items.push(layout_text_atom(n.numerator().abs().to_str(), font_pt, GlyphStyle.Number, color))
+            return layout_hbox(items)
+        }
+        return layout_text_atom(n.to_str(), font_pt, GlyphStyle.Number, color)
+    }
+    let frac_pt = script_font_pt(font_pt, depth + 1u32)
+    let num_box = layout_text_atom(n.numerator().abs().to_str(), frac_pt, GlyphStyle.Number, color)
+    let den_box = layout_text_atom(den.to_str(), frac_pt, GlyphStyle.Number, color)
+    let frac = layout_fraction_box(num_box, den_box, font_pt, scale, color)
+    if n.is_negative() {
+        let items = Vec<LayoutBox>.new()
+        items.push(layout_text_atom("\u{2212}", font_pt, GlyphStyle.Operator, color))
+        items.push(layout_kern(font_pt * 0.08))
+        items.push(move frac)
+        return layout_hbox(items)
+    }
+    frac
+}
