@@ -306,3 +306,259 @@ priv fn poly_of(value: quotient_engine.ast.Expr) -> Option<Poly2> fails { Implic
         _ => .None,
     }
 }
+
+priv fn poly_is_zero(a: Poly2) -> bool { a.terms.is_empty() }
+
+/// Leading term: highest power of x, then highest power of y.
+priv fn leading(a: Poly2) -> Option<Term> {
+    let best: Option<Term> = .None
+    for term in a.terms {
+        if best is .Some(b) {
+            if term.px > b.px || (term.px == b.px && term.py > b.py) { best = .Some(term.clone()) }
+        } else {
+            best = .Some(term.clone())
+        }
+    }
+    best
+}
+
+/// Exact division a / b when b divides a, or none.
+priv fn poly_divide(a: Poly2, b: Poly2) -> Option<Poly2> fails { ImplicitDiffError } {
+    if poly_is_zero(b) { return .None }
+    let rest = a.clone()
+    let quotient = Poly2 { terms: [] }
+    let guard = 0u64
+    while !poly_is_zero(rest) {
+        guard += 1u64
+        if guard > 4096u64 { fail .Limit }
+        let lr = leading(rest) ?? fail .Internal
+        let lb = leading(b) ?? fail .Internal
+        if lr.px < lb.px || lr.py < lb.py { return .None }
+        let factor = Term { px: lr.px - lb.px, py: lr.py - lb.py, c: rdiv(lr.c.clone(), lb.c.clone())? }
+        quotient = add_term(quotient, factor.clone())?
+        let piece = poly_mul2(Poly2 { terms: [factor] }, b.clone())?
+        rest = poly_add2(rest, poly_neg2(piece))?
+    }
+    .Some(quotient)
+}
+
+priv fn leading_degree(a: Poly2) -> u64 {
+    if leading(a) is .Some(t) { return t.px + t.py }
+    0u64
+}
+
+/// Divide out every common factor of the numerator and denominator.
+priv fn cancel_common(num: Poly2, den: Poly2) -> (Poly2, Poly2) fails { ImplicitDiffError } {
+    let n = num.clone()
+    let d = den.clone()
+    // Numeric content: scale both to integers, then divide by the gcd.
+    let scale = std.bigint.BigInt.one()
+    for term in n.terms { scale = quotient_engine.rational.bigint_lcm(scale, term.c.denominator()) }
+    for term in d.terms { scale = quotient_engine.rational.bigint_lcm(scale, term.c.denominator()) }
+    let scale_rat = try { quotient_engine.rational.Rational.new(scale.clone(), std.bigint.BigInt.one())? } catch { _ => fail .Limit }
+    let content = std.bigint.BigInt.zero()
+    for term in n.terms { content = quotient_engine.rational.bigint_gcd(content, rmul(term.c.clone(), scale_rat.clone())?.numerator()) }
+    for term in d.terms { content = quotient_engine.rational.bigint_gcd(content, rmul(term.c.clone(), scale_rat.clone())?.numerator()) }
+    if !content.is_zero() {
+        let content_rat = try { quotient_engine.rational.Rational.new(content, scale)? } catch { _ => fail .Limit }
+        let inverse = rdiv(rat(1), content_rat)?
+        n = poly_scale2(n, inverse.clone())?
+        d = poly_scale2(d, inverse)?
+    }
+    // Common powers of x and of y.
+    for axis in 0u64..2u64 {
+        let low_n = 65u64
+        let low_d = 65u64
+        for term in n.terms {
+            let p = if axis == 0u64 { term.px } else { term.py }
+            if p < low_n { low_n = p }
+        }
+        for term in d.terms {
+            let p = if axis == 0u64 { term.px } else { term.py }
+            if p < low_d { low_d = p }
+        }
+        let common = if low_n < low_d { low_n } else { low_d }
+        if common > 0u64 && common <= 64u64 {
+            let shift_n: Vec<Term> = []
+            for term in n.terms {
+                if axis == 0u64 { shift_n.push(Term { px: term.px - common, py: term.py, c: term.c.clone() }) }
+                else { shift_n.push(Term { px: term.px, py: term.py - common, c: term.c.clone() }) }
+            }
+            let shift_d: Vec<Term> = []
+            for term in d.terms {
+                if axis == 0u64 { shift_d.push(Term { px: term.px - common, py: term.py, c: term.c.clone() }) }
+                else { shift_d.push(Term { px: term.px, py: term.py - common, c: term.c.clone() }) }
+            }
+            n = Poly2 { terms: move shift_n }
+            d = Poly2 { terms: move shift_d }
+        }
+    }
+    // Divide out the greatest common divisor.
+    let g = poly_gcd2(n.clone(), d.clone())?
+    if !poly_is_zero(g.clone()) && g.terms.len() + leading_degree(g.clone()) > 1u64 {
+        if poly_divide(n.clone(), g.clone())? is .Some(qn) {
+            if poly_divide(d.clone(), g.clone())? is .Some(qd) {
+                n = qn
+                d = qd
+            }
+        }
+    }
+    // If the denominator divides the numerator, the quotient is a polynomial.
+    if poly_divide(n.clone(), d.clone())? is .Some(q) {
+        return (q, constant_poly(rat(1)))
+    }
+    // If the numerator divides the denominator, keep a reciprocal.
+    if poly_divide(d.clone(), n.clone())? is .Some(q) {
+        return (constant_poly(rat(1)), q)
+    }
+    (n, d)
+}
+
+
+// ---------- bivariate gcd, as polynomials in x with coefficients in y ----------
+
+/// Coefficients of powers of x, each a polynomial in y only.
+priv fn x_coefficients(a: Poly2) -> Vec<Poly2> {
+    let degree = 0u64
+    for term in a.terms {
+        if term.px > degree { degree = term.px }
+    }
+    let out: Vec<Poly2> = []
+    for _ in 0u64..(degree + 1u64) { out.push(Poly2 { terms: [] }) }
+    for term in a.terms {
+        let slot = out[term.px].clone()
+        let updated = try { add_term(slot, Term { px: 0u64, py: term.py, c: term.c.clone() })? } catch { _ => slot.clone() }
+        out[term.px] = updated
+    }
+    out
+}
+
+priv fn from_x_coefficients(coefficients: Vec<Poly2>) -> Poly2 fails { ImplicitDiffError } {
+    let out = Poly2 { terms: [] }
+    for i in 0u64..coefficients.len() {
+        for term in coefficients[i].terms {
+            out = add_term(out, Term { px: i, py: term.py, c: term.c.clone() })?
+        }
+    }
+    out
+}
+
+priv fn x_degree(coefficients: Vec<Poly2>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0u64..coefficients.len() {
+        if !poly_is_zero(coefficients[i].clone()) { best = .Some(i) }
+    }
+    best
+}
+
+/// Polynomials in y only: exact division, or none.
+priv fn y_divide(a: Poly2, b: Poly2) -> Option<Poly2> fails { ImplicitDiffError } {
+    poly_divide(a, b)?
+}
+
+priv fn y_gcd(move a: Poly2, move b: Poly2) -> Poly2 fails { ImplicitDiffError } {
+    let left = a
+    let right = b
+    let guard = 0u64
+    while !poly_is_zero(right.clone()) {
+        guard += 1u64
+        if guard > 512u64 { fail .Limit }
+        // Remainder of left divided by right, both univariate in y.
+        let rest = left.clone()
+        let inner = 0u64
+        while !poly_is_zero(rest.clone()) {
+            inner += 1u64
+            if inner > 512u64 { fail .Limit }
+            let lr = leading(rest.clone()) ?? fail .Internal
+            let lb = leading(right.clone()) ?? fail .Internal
+            if lr.py < lb.py { break }
+            let factor = Term { px: 0u64, py: lr.py - lb.py, c: rdiv(lr.c.clone(), lb.c.clone())? }
+            let piece = poly_mul2(Poly2 { terms: [factor] }, right.clone())?
+            rest = poly_add2(rest, poly_neg2(piece))?
+        }
+        left = right.clone()
+        right = rest
+    }
+    // Make monic.
+    if leading(left.clone()) is .Some(lead) {
+        left = poly_scale2(left, rdiv(rat(1), lead.c.clone())?)?
+    }
+    left
+}
+
+/// Content: gcd of the coefficients in y.
+priv fn x_content(coefficients: Vec<Poly2>) -> Poly2 fails { ImplicitDiffError } {
+    let content = Poly2 { terms: [] }
+    for c in coefficients {
+        if !poly_is_zero(c.clone()) { content = y_gcd(content, c.clone())? }
+    }
+    content
+}
+
+priv fn x_primitive(coefficients: Vec<Poly2>) -> Vec<Poly2> fails { ImplicitDiffError } {
+    let content = x_content(coefficients.clone())?
+    if poly_is_zero(content.clone()) { return coefficients.clone() }
+    let out: Vec<Poly2> = []
+    for c in coefficients {
+        if poly_is_zero(c.clone()) { out.push(c.clone()) }
+        else { out.push(y_divide(c, content.clone())? ?? fail .Internal) }
+    }
+    out
+}
+
+/// Pseudo-remainder of a divided by b in x.
+priv fn pseudo_remainder(move a: Vec<Poly2>, b: Vec<Poly2>) -> Vec<Poly2> fails { ImplicitDiffError } {
+    let rest = a
+    let da = x_degree(rest.clone()) ?? fail .Internal
+    let db = x_degree(b.clone()) ?? fail .Internal
+    if da < db { return rest }
+    let lead_b = b[db].clone()
+    for _ in 0u64..(da - db + 1u64) {
+        if x_degree(rest.clone()) is .Some(dr) {
+            if dr < db { break }
+            let lead_r = rest[dr].clone()
+            let scaled: Vec<Poly2> = []
+            for c in rest { scaled.push(poly_mul2(c, lead_b.clone())?) }
+            let shift = dr - db
+            for i in 0u64..b.len() {
+                if i + shift < scaled.len() {
+                    let piece = poly_mul2(b[i].clone(), lead_r.clone())?
+                    scaled[i + shift] = poly_add2(scaled[i + shift].clone(), poly_neg2(piece))?
+                }
+            }
+            rest = scaled
+        } else { break }
+    }
+    rest
+}
+
+priv fn x_gcd_coefficients(move a: Vec<Poly2>, move b: Vec<Poly2>) -> Vec<Poly2> fails { ImplicitDiffError } {
+    let left = a
+    let right = b
+    let guard = 0u64
+    while x_degree(right.clone()) is .Some(_) {
+        guard += 1u64
+        if guard > 128u64 { fail .Limit }
+        let rest = pseudo_remainder(left.clone(), right.clone())?
+        left = x_primitive(right)?
+        right = if x_degree(rest.clone()) is .Some(_) { x_primitive(rest)? } else { rest }
+    }
+    // right is zero or a polynomial in y only.
+    left
+}
+
+/// Greatest common divisor of two polynomials in x and y, primitive in x.
+priv fn poly_gcd2(a: Poly2, b: Poly2) -> Poly2 fails { ImplicitDiffError } {
+    let ca = x_coefficients(a)
+    let cb = x_coefficients(b)
+    let content = y_gcd(x_content(ca.clone())?, x_content(cb.clone())?)?
+    let pa = x_primitive(ca)?
+    let pb = x_primitive(cb)?
+    let g = if x_degree(pa.clone()) is .None { pb.clone() }
+        else if x_degree(pb.clone()) is .None { pa.clone() }
+        else { x_gcd_coefficients(pa, pb)? }
+    let pg = x_primitive(g)?
+    let gp = from_x_coefficients(pg)?
+    if poly_is_zero(content.clone()) { return gp }
+    poly_mul2(gp, content)?
+}
