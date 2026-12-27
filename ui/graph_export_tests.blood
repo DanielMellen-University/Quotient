@@ -846,3 +846,70 @@ test "golden graph export SVG in light transparent mode matches snapshot" {
 "##
     assert actual == golden
 }
+
+priv fn overlay_has_text(p: quotient_ui.graph_export.ExportPopover, want: str) -> bool {
+    for c in quotient_ui.graph_export.overlay_commands(p, false) {
+        if c.text == want { return true }
+    }
+    false
+}
+
+test "popover shows the export status only after an export" {
+    let p = open_at_trigger(quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene()))
+    assert quotient_ui.graph_export.status_text(p) == ""
+    assert !overlay_has_text(p, "Exported PNG (2x) 1600x1200")
+    let l = quotient_ui.graph_export.layout(p)
+    let p = click_box(p, l.btn_export)
+    assert overlay_has_text(p, "Exported PNG (2x) 1600x1200")
+    let p = click_box(p, l.btn_svg)
+    let p = click_box(p, l.btn_export)
+    assert overlay_has_text(p, "Exported SVG 800x600")
+    assert !overlay_has_text(p, "Exported PNG (2x) 1600x1200")
+    assert l.status.x + l.status.w <= l.popover.x + l.popover.w
+    let closed = quotient_ui.graph_export.close_popover(p.clone())
+    assert !overlay_has_text(closed, "Exported SVG 800x600")
+}
+
+test "dotted curves export with the dotted dash pattern" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    let curves: Vec<quotient_ui.curve_renderer.CurveSpec> = []
+    for c in scene.curves {
+        let cc = c.clone()
+        if cc.id == 1u64 { cc.style = quotient_ui.curve_renderer.StrokeKind.Dotted }
+        curves.push(cc)
+    }
+    let s2 = scene
+    s2.curves = curves
+    let svg = quotient_ui.graph_export.export_svg(s2, opts(.Svg, false, false, true))
+    assert contains_substr(svg, "data-id=\"1\" data-kind=\"explicit\" data-style=\"dotted\"")
+    assert count_substr(svg, "stroke-dasharray=\"0.25 5.75\"") >= 2u64
+}
+
+test "replacing the scene exports the new viewport size and viewBox" {
+    let p = quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene())
+    let scene = quotient_ui.graph_export.golden_scene()
+    scene.view = quotient_ui.viewport_state.resize(scene.view, 640.0, 480.0)
+    let p = quotient_ui.graph_export.set_scene(move p, scene)
+    let p = quotient_ui.graph_export.set_format(p, quotient_ui.graph_export.ExportFormat.Svg)
+    let p = quotient_ui.graph_export.export_now(p)
+    match p.last {
+        .Some(r) => {
+            assert r.pixel_width == 640u64 && r.pixel_height == 480u64
+            assert contains_substr(r.payload, "viewBox=\"0 0 640.00 480.00\"")
+        }
+        .None => { assert false }
+    }
+    let plan = quotient_ui.graph_export.png_plan(p.scene, p.options)
+    assert plan.pixel_width == 1280u64 && plan.pixel_height == 960u64
+}
+
+test "invalid expressions are skipped without breaking the SVG" {
+    let scene = quotient_ui.graph_export.golden_scene()
+    scene.curves.push(quotient_ui.curve_renderer.explicit_spec(7u64, "sin(", 5u64))
+    scene.regions.push(quotient_ui.implicit_renderer.implicit_spec(17u64, "x^2 +", 5u64))
+    let svg = quotient_ui.graph_export.export_svg(scene, opts(.Svg, false, false, false))
+    assert !contains_substr(svg, "data-id=\"7\"")
+    assert !contains_substr(svg, "data-id=\"17\"")
+    assert svg.ends_with("</svg>\n")
+    assert contains_substr(svg, "data-id=\"1\" data-kind=\"explicit\"")
+}
