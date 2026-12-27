@@ -1,0 +1,98 @@
+namespace quotient_engine.diff_higher
+
+/// Largest derivative order accepted by the higher-order derivative functions.
+pub const MAX_ORDER: i64 = 20i64
+
+/// Structured failures from higher-order differentiation and critical point analysis.
+pub enum HigherError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    InvalidVariable,
+    NegativeOrder,
+    OrderTooLarge,
+    NotPolynomial,
+    Unsupported,
+    Undefined,
+    Limit,
+    Internal,
+}
+
+/// One higher-order derivative with the expression at every order on the way.
+pub struct HigherDerivative {
+    pub variable: str,
+    pub order: i64,
+    /// The simplified derivative of the requested order.
+    pub expression: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    /// Text of the simplified expression at order 0, 1, ..., order.
+    pub order_texts: Vec<str>,
+    /// Plain-English steps, one for each derivative order taken.
+    pub steps: Vec<str>,
+    pub log: quotient_engine.steps.StepLog,
+    /// Conditions attached to the input statement, kept for the caller.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv struct Recorder {
+    steps: Vec<str>,
+    log: quotient_engine.steps.StepLog,
+    previous: str,
+}
+
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, sentence: str, after: str) fails { HigherError } {
+    let before = if rec.previous.is_empty() { "start" } else { rec.previous.clone() }
+    let shown = if after == before { "${after} " } else { after.clone() }
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(before, before.clone()), quotient_engine.steps.snapshot(shown, after.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(sentence.clone())
+    rec.previous = after.clone()
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { HigherError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Limit }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { HigherError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Limit }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { HigherError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Limit }
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { HigherError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .DivisionByZero | .UndefinedPower => fail .Undefined,
+            .UnsupportedExpression => fail .Unsupported,
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn valid_variable(variable: str) -> bool {
+    if variable.len() == 0u64 || variable.len() > 64u64 { return false }
+    for i in 0u64..variable.len() {
+        let b = variable.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        let digit = b >= 48 && b <= 57
+        if !letter && !(digit && i > 0u64) { return false }
+    }
+    true
+}
+
+priv fn check_order(order: i64) fails { HigherError } {
+    if order < 0i64 { fail .NegativeOrder }
+    if order > MAX_ORDER { fail .OrderTooLarge }
+}
+
+/// Label such as d/dx, d^2/dx^2, or d^3/dx^3 for a derivative order.
+pub fn order_label(order: i64, variable: str) -> str {
+    if order == 1i64 { return "d/d${variable}" }
+    "d^${order}/d${variable}^${order}"
+}
