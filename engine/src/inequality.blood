@@ -359,11 +359,19 @@ pub fn contains_source(source: str, x: f64, y: f64, options: Options) -> Members
 pub fn plot(source: str, options: Options) -> Region fails { InequalityError } {
     if !valid_options(options) { fail .InvalidOptions }
     let parsed = parse_inequality(source)?
-    let segments: Vec<Vec<Point>> = if parsed.form is .Implicit { [] } else { explicit_boundary(parsed, options)? }
+    let segments: Vec<Vec<Point>> = []
+    let mask = Mask { cells: [], undefined_cells: 0u64 }
+    if parsed.form is .Implicit {
+        let grid = sign_grid(parsed, options)?
+        segments = implicit_boundary(parsed, grid, options)?
+        mask = cell_mask(parsed, options)?
+    } else {
+        segments = explicit_boundary(parsed, options)?
+    }
     Region {
         form: parsed.form, relation: parsed.relation, strict: is_strict(parsed.relation),
         fill: fill_of(parsed), segments: move segments,
-        columns: options.columns, rows: options.rows, mask: [], undefined_cells: 0u64,
+        columns: options.columns, rows: options.rows, mask: move mask.cells, undefined_cells: mask.undefined_cells,
         left: parsed.left, right: parsed.right, axis_on_left: parsed.axis_on_left,
         options: options.clone(),
     }
@@ -416,4 +424,190 @@ pub fn implicit_sign_grid(source: str, options: Options) -> SignGrid fails { Ine
     if !valid_options(options) { fail .InvalidOptions }
     let parsed = parse_inequality(source)?
     sign_grid(parsed, options)?
+}
+
+priv fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+/// Crossing of the zero level on the edge from `p0` to `p1`.
+priv fn crossing(p0: Point, v0: f64, p1: Point, v1: f64) -> Point {
+    let t = if v0 == 0.0 { 0.0 }
+        else if v1 == 0.0 { 1.0 }
+        else {
+            let fraction = v0 / (v0 - v1)
+            if fraction.is_finite() { fraction.min(1.0).max(0.0) } else { 0.5 }
+        }
+    Point { x: lerp(p0.x, p1.x, t), y: lerp(p0.y, p1.y, t) }
+}
+
+priv struct Segment {
+    a: Point,
+    b: Point,
+}
+
+/// Marching-squares case for one cell. Corner bits: 1 bottom-left,
+/// 2 bottom-right, 4 top-right, 8 top-left, set when the corner is >= 0.
+/// Saddle cases 5 and 10 use the cell center sign to decide the pairing.
+priv fn cell_segments(corners: [Point; 4], values: [f64; 4], center: f64, mut out: Vec<Segment>) {
+    for v in values { if !v.is_finite() { return } }
+    let bl = corners[0u64]
+    let br = corners[1u64]
+    let tr = corners[2u64]
+    let tl = corners[3u64]
+    let case = (if values[0u64] >= 0.0 { 1u64 } else { 0u64 }) +
+        (if values[1u64] >= 0.0 { 2u64 } else { 0u64 }) +
+        (if values[2u64] >= 0.0 { 4u64 } else { 0u64 }) +
+        (if values[3u64] >= 0.0 { 8u64 } else { 0u64 })
+    if case == 0u64 || case == 15u64 { return }
+    let bottom = crossing(bl, values[0u64], br, values[1u64])
+    let right = crossing(br, values[1u64], tr, values[2u64])
+    let top = crossing(tl, values[3u64], tr, values[2u64])
+    let left = crossing(bl, values[0u64], tl, values[3u64])
+    match case {
+        1u64 | 14u64 => out.push(Segment { a: left, b: bottom }),
+        2u64 | 13u64 => out.push(Segment { a: bottom, b: right }),
+        3u64 | 12u64 => out.push(Segment { a: left, b: right }),
+        4u64 | 11u64 => out.push(Segment { a: right, b: top }),
+        6u64 | 9u64 => out.push(Segment { a: bottom, b: top }),
+        7u64 | 8u64 => out.push(Segment { a: left, b: top }),
+        5u64 => {
+            // Bottom-left and top-right are nonnegative.
+            if center >= 0.0 {
+                out.push(Segment { a: left, b: top })
+                out.push(Segment { a: bottom, b: right })
+            } else {
+                out.push(Segment { a: left, b: bottom })
+                out.push(Segment { a: right, b: top })
+            }
+        },
+        _ => {
+            // Case 10: bottom-right and top-left are nonnegative.
+            if center >= 0.0 {
+                out.push(Segment { a: left, b: bottom })
+                out.push(Segment { a: right, b: top })
+            } else {
+                out.push(Segment { a: left, b: top })
+                out.push(Segment { a: bottom, b: right })
+            }
+        },
+    }
+}
+
+priv fn same_point(a: Point, b: Point) -> bool { a.x == b.x && a.y == b.y }
+
+/// Join marching-squares segments into polylines by matching endpoints.
+priv fn chain(segments: Vec<Segment>) -> Vec<Vec<Point>> {
+    let used: Vec<bool> = []
+    for _ in segments { used.push(false) }
+    let lines: Vec<Vec<Point>> = []
+    let start = 0u64
+    while start < segments.len() {
+        if used[start] { start += 1u64; continue }
+        used[start] = true
+        let line: Vec<Point> = [segments[start].a, segments[start].b]
+        // Extend forward from the end, then backward from the front.
+        let grown = true
+        while grown {
+            grown = false
+            let end = line[line.len() - 1u64]
+            let k = 0u64
+            while k < segments.len() {
+                if !used[k] {
+                    if same_point(segments[k].a, end) {
+                        line.push(segments[k].b)
+                        used[k] = true
+                        grown = true
+                        break
+                    }
+                    if same_point(segments[k].b, end) {
+                        line.push(segments[k].a)
+                        used[k] = true
+                        grown = true
+                        break
+                    }
+                }
+                k += 1u64
+            }
+        }
+        grown = true
+        while grown {
+            grown = false
+            let front = line[0u64]
+            let k = 0u64
+            while k < segments.len() {
+                if !used[k] {
+                    let next: Option<Point> = if same_point(segments[k].a, front) { .Some(segments[k].b) }
+                        else if same_point(segments[k].b, front) { .Some(segments[k].a) }
+                        else { .None }
+                    if next is .Some(p) {
+                        let prepended: Vec<Point> = [p]
+                        for q in line { prepended.push(q) }
+                        line = move prepended
+                        used[k] = true
+                        grown = true
+                        break
+                    }
+                }
+                k += 1u64
+            }
+        }
+        lines.push(move line)
+        start += 1u64
+    }
+    lines
+}
+
+priv fn implicit_boundary(parsed: Parsed, grid: SignGrid, options: Options) -> Vec<Vec<Point>> fails { InequalityError } {
+    let stride = options.columns + 1u64
+    let segments: Vec<Segment> = []
+    let j = 0u64
+    while j < options.rows {
+        let i = 0u64
+        while i < options.columns {
+            let bl = Point { x: grid_x(options, i), y: grid_y(options, j) }
+            let br = Point { x: grid_x(options, i + 1u64), y: grid_y(options, j) }
+            let tr = Point { x: grid_x(options, i + 1u64), y: grid_y(options, j + 1u64) }
+            let tl = Point { x: grid_x(options, i), y: grid_y(options, j + 1u64) }
+            let values: [f64; 4] = [
+                grid.values[j * stride + i],
+                grid.values[j * stride + i + 1u64],
+                grid.values[(j + 1u64) * stride + i + 1u64],
+                grid.values[(j + 1u64) * stride + i],
+            ]
+            let center = difference_at(parsed, (bl.x + br.x) / 2.0, (bl.y + tl.y) / 2.0, options)?
+            cell_segments([bl, br, tr, tl], values, center, mut segments)
+            i += 1u64
+        }
+        j += 1u64
+    }
+    chain(segments)
+}
+
+priv struct Mask {
+    cells: Vec<u8>,
+    undefined_cells: u64,
+}
+
+/// Classify each grid cell by the inequality at its center.
+priv fn cell_mask(parsed: Parsed, options: Options) -> Mask fails { InequalityError } {
+    let cells: Vec<u8> = []
+    let undefined_cells = 0u64
+    let j = 0u64
+    while j < options.rows {
+        let y = (grid_y(options, j) + grid_y(options, j + 1u64)) / 2.0
+        let i = 0u64
+        while i < options.columns {
+            let x = (grid_x(options, i) + grid_x(options, i + 1u64)) / 2.0
+            match membership_of(parsed.relation, parsed.left, parsed.right, x, y, options)? {
+                .Inside => cells.push(MASK_INSIDE),
+                .Outside => cells.push(MASK_OUTSIDE),
+                .Undefined => {
+                    cells.push(MASK_UNDEFINED)
+                    undefined_cells += 1u64
+                },
+            }
+            i += 1u64
+        }
+        j += 1u64
+    }
+    Mask { cells: move cells, undefined_cells: undefined_cells }
 }
