@@ -722,3 +722,96 @@ priv fn choose_variable(left: quotient_engine.ast.Expr, right: quotient_engine.a
     fail .AmbiguousVariable
 }
 
+// ---------- reference angles ----------
+
+priv fn surd_is(s: Surd, num: i64, den: i64, rad: i64) -> bool fails { TrigSolveError } {
+    if s.exact { return s.rad == rad && s.coeff == rat(num, den)? }
+    let target = (num.to_f64() / den.to_f64()) * (rad.to_f64()).sqrt()
+    close(s.value, target)
+}
+
+/// Reference angle as a multiple of pi for a special right-hand side.
+/// kind: 0 sin, 1 cos, 2 tan. Returns the angle in the conventional range.
+priv fn special_reference(kind: i64, c: Surd) -> Option<Aff> fails { TrigSolveError } {
+    let found: Option<(i64, i64)> = .None
+    if kind == 0i64 {
+        if surd_is(c, 0, 1, 1)? { found = .Some((0i64, 1i64)) }
+        else if surd_is(c, 1, 2, 1)? { found = .Some((1i64, 6i64)) }
+        else if surd_is(c, -1, 2, 1)? { found = .Some((-1i64, 6i64)) }
+        else if surd_is(c, 1, 2, 2)? { found = .Some((1i64, 4i64)) }
+        else if surd_is(c, -1, 2, 2)? { found = .Some((-1i64, 4i64)) }
+        else if surd_is(c, 1, 2, 3)? { found = .Some((1i64, 3i64)) }
+        else if surd_is(c, -1, 2, 3)? { found = .Some((-1i64, 3i64)) }
+        else if surd_is(c, 1, 1, 1)? { found = .Some((1i64, 2i64)) }
+        else if surd_is(c, -1, 1, 1)? { found = .Some((-1i64, 2i64)) }
+    } else if kind == 1i64 {
+        if surd_is(c, 1, 1, 1)? { found = .Some((0i64, 1i64)) }
+        else if surd_is(c, 1, 2, 3)? { found = .Some((1i64, 6i64)) }
+        else if surd_is(c, 1, 2, 2)? { found = .Some((1i64, 4i64)) }
+        else if surd_is(c, 1, 2, 1)? { found = .Some((1i64, 3i64)) }
+        else if surd_is(c, 0, 1, 1)? { found = .Some((1i64, 2i64)) }
+        else if surd_is(c, -1, 2, 1)? { found = .Some((2i64, 3i64)) }
+        else if surd_is(c, -1, 2, 2)? { found = .Some((3i64, 4i64)) }
+        else if surd_is(c, -1, 2, 3)? { found = .Some((5i64, 6i64)) }
+        else if surd_is(c, -1, 1, 1)? { found = .Some((1i64, 1i64)) }
+    } else {
+        if surd_is(c, 0, 1, 1)? { found = .Some((0i64, 1i64)) }
+        else if surd_is(c, 1, 3, 3)? { found = .Some((1i64, 6i64)) }
+        else if surd_is(c, -1, 3, 3)? { found = .Some((-1i64, 6i64)) }
+        else if surd_is(c, 1, 1, 1)? { found = .Some((1i64, 4i64)) }
+        else if surd_is(c, -1, 1, 1)? { found = .Some((-1i64, 4i64)) }
+        else if surd_is(c, 1, 1, 3)? { found = .Some((1i64, 3i64)) }
+        else if surd_is(c, -1, 1, 3)? { found = .Some((-1i64, 3i64)) }
+    }
+    if found is .Some(pair) {
+        let (n, d) = pair
+        return .Some(aff_pi(rat(n, d)?))
+    }
+    .None
+}
+
+priv fn kind_of(name: str) -> i64 {
+    if name == "sin" { return 0i64 }
+    if name == "cos" { return 1i64 }
+    2i64
+}
+
+priv fn inverse_name(kind: i64) -> str {
+    if kind == 0i64 { return "asin" }
+    if kind == 1i64 { return "acos" }
+    "atan"
+}
+
+priv fn inverse_numeric(kind: i64, c: f64) -> f64 {
+    if kind == 0i64 { return c.asin() }
+    if kind == 1i64 { return c.acos() }
+    c.atan()
+}
+
+/// Simplified expression for the right-hand side, used inside inverse calls.
+priv fn surd_expr(s: Surd, fallback: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TrigSolveError } {
+    if !s.exact { return clone(fallback)? }
+    let magnitude = s.coeff.abs()
+    let one = quotient_engine.rational.Rational.one()
+    let body = if s.rad == 1i64 {
+        quotient_engine.ast.Expr.Num(magnitude)
+    } else {
+        let root: quotient_engine.ast.Expr = .Call("sqrt", [integer(s.rad)])
+        if magnitude == one {
+            root
+        } else if magnitude.denominator() == std.bigint.BigInt.one() {
+            quotient_engine.ast.Expr.Mul([.Num(magnitude), root])
+        } else if magnitude.numerator() == std.bigint.BigInt.one() {
+            quotient_engine.ast.Expr.Div(boxed(root), boxed(.Num(whole(magnitude.denominator()))))
+        } else {
+            quotient_engine.ast.Expr.Div(boxed(.Mul([.Num(whole(magnitude.numerator())), root])), boxed(.Num(whole(magnitude.denominator()))))
+        }
+    }
+    if !s.coeff.is_negative() { return body }
+    match body {
+        .Div(top, bottom) => .Div(boxed(.Neg(top)), bottom),
+        .Num(value) => .Num(value.neg()),
+        other => .Neg(boxed(other)),
+    }
+}
+
