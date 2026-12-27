@@ -147,3 +147,127 @@ pub fn resize(mut s: EditorState, rows: u64, cols: u64) -> bool {
     if s.focus_col >= c { s.focus_col = c - 1u64 }
     true
 }
+
+fn copy_steps(steps: Vec<quotient_engine.matrix_algebra.MatrixStep>) -> Vec<EditorStep> {
+    let out: Vec<EditorStep> = []
+    for s in steps {
+        out.push(EditorStep {
+            kind: s.kind.clone()
+            description: s.description.clone()
+            before: s.before.clone()
+            after: s.after.clone()
+        })
+    }
+    move out
+}
+
+/// Build the literal for the current grid, for example [[1, 2], [3, 4]].
+/// Empty cells count as 0 so a partly filled grid still reads.
+pub fn grid_literal(s: EditorState) -> str {
+    let out: str = "["
+    for i in 0u64..s.rows {
+        if i > 0u64 { out.push(", ") }
+        out.push("[")
+        for j in 0u64..s.cols {
+            if j > 0u64 { out.push(", ") }
+            let t = cell_text(s, i, j).trim()
+            if t.is_empty() { out.push("0") } else { out.push(t) }
+        }
+        out.push("]")
+    }
+    out.push("]")
+    move out
+}
+
+/// Literal the next operation reads: the grid when the grid is the
+/// active source, otherwise the typed literal.
+pub fn source_literal(s: EditorState) -> str {
+    if s.use_grid { grid_literal(s) } else { literal_text(s).trim() }
+}
+
+fn error_text(e: quotient_engine.matrix_algebra.MatrixError, op: MatrixOp) -> str {
+    match e {
+        .NotSquare => {
+            if op is MatrixOp.Inverse {
+                "The inverse needs a square matrix."
+            } else {
+                "The determinant needs a square matrix."
+            }
+        }
+        .SingularMatrix => "This matrix is singular, so it has no inverse."
+        .EmptyMatrix => "Enter a matrix first, for example [[1, 2], [3, 4]]."
+        .RaggedRows => "Every row of the matrix needs the same number of entries."
+        .InvalidEntry => "Every entry must be a number or a fraction, such as 3 or -1/2."
+        .Limit => "The matrix entries are too large to compute exactly."
+        _ => "Enter a matrix like [[1, 2], [3, 4]], or fill the grid."
+    }
+}
+
+fn clear_result(mut s: EditorState) {
+    s.has_result = false
+    s.result_label = ""
+    s.result_source = ""
+    s.result_text = ""
+    s.steps = []
+    s.error = ""
+}
+
+/// Run one operation on the current matrix through the engine.
+pub fn run(mut s: EditorState, op: MatrixOp) {
+    clear_result(mut s)
+    s.op = op
+    let source = source_literal(s)
+    if source.is_empty() {
+        s.error = "Enter a matrix first, for example [[1, 2], [3, 4]]."
+        return
+    }
+    try {
+        let m = quotient_engine.api.parse_matrix(source)?
+        match op {
+            MatrixOp.Rref => {
+                let res = quotient_engine.api.matrix_rref(m)?
+                let text = quotient_engine.matrix_algebra.matrix_to_inline(res.matrix)?
+                s.result_label = "RREF"
+                s.result_source = text.clone()
+                let summary: str = "rank "
+                summary.push_u64(res.rank)
+                s.result_text = "${text}, ${summary}"
+                s.steps = copy_steps(res.steps)
+            }
+            MatrixOp.Determinant => {
+                let res = quotient_engine.api.matrix_det(m)?
+                let text = res.value.to_str()
+                s.result_label = "Determinant"
+                s.result_source = text.clone()
+                s.result_text = text.clone()
+                s.steps = copy_steps(res.steps)
+            }
+            MatrixOp.Inverse => {
+                let res = quotient_engine.api.matrix_inv(m)?
+                let text = quotient_engine.matrix_algebra.matrix_to_inline(res.matrix)?
+                s.result_label = "Inverse"
+                s.result_source = text.clone()
+                s.result_text = text.clone()
+                s.steps = copy_steps(res.steps)
+            }
+            MatrixOp.Transpose => {
+                let before = quotient_engine.matrix_algebra.matrix_to_inline(m.clone())?
+                let t = quotient_engine.api.matrix_transpose(m)?
+                let text = quotient_engine.matrix_algebra.matrix_to_inline(t)?
+                s.result_label = "Transpose"
+                s.result_source = text.clone()
+                s.result_text = text.clone()
+                s.steps = [EditorStep {
+                    kind: "transpose"
+                    description: "Write row 1 as column 1, row 2 as column 2, and so on."
+                    before: before.clone()
+                    after: text.clone()
+                }]
+            }
+        }
+        s.has_result = true
+    } catch {
+        e => s.error = error_text(e, op)
+    }
+}
+
