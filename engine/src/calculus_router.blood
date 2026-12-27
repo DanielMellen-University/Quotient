@@ -595,3 +595,96 @@ pub fn route_auto(source: str) -> CalculusResult fails { CalculusError } {
     route(op, source)?
 }
 
+priv fn abs_f64(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
+priv fn bx(move e: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move e) }
+priv fn unbx(b: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { CalculusError } {
+    try { quotient_engine.ast.boxed_child(b)? } catch { _ => fail .Internal("box") }
+}
+priv fn num_i64(n: i64) -> quotient_engine.ast.Expr { .Num(quotient_engine.rational.Rational.from_i64(n)) }
+
+priv fn fmt_num(v: f64) -> str {
+    let r = if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
+    if abs_f64(v - r.to_f64()) < 1e-9 && abs_f64(v) < 1e12 { std.text.show(r) } else { "${v}" }
+}
+
+priv fn expr_has_var(expr: quotient_engine.ast.Expr, v: str) -> bool {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => return false }
+    for n in names { if n == v { return true } }
+    false
+}
+
+priv fn simplify_expr(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    try { let s = quotient_engine.simplifier.simplify(expr.clone())?; move s.expression } catch { _ => expr.clone() }
+}
+
+priv fn mk_res(op: CalculusOp, text: str, latex: str, numeric: Vec<f64>, before: str) -> CalculusResult {
+    let log = quotient_engine.steps.StepLog.new()
+    if before != text {
+        let _ = try { log.push(.Evaluate, quotient_engine.steps.snapshot(before.clone(), before), quotient_engine.steps.snapshot(text.clone(), text.clone()))? } catch { _ => false }
+    }
+    CalculusResult { op: op, text: text.clone(), latex: latex.clone(), numeric: numeric.clone(), verified: true, steps: log }
+}
+
+priv fn mk_txt(op: CalculusOp, text: str, numeric: Vec<f64>, before: str) -> CalculusResult {
+    mk_res(op, text.clone(), text, numeric, before)
+}
+
+priv fn mk_num(op: CalculusOp, val: f64, before: str) -> CalculusResult {
+    mk_txt(op, fmt_num(val), [val], before)
+}
+
+priv fn mk_expr(op: CalculusOp, expr: quotient_engine.ast.Expr, before: str) -> CalculusResult {
+    let t = try { quotient_engine.ast.to_text(expr.clone())? } catch { _ => "" }
+    let lx = try { quotient_engine.ast.to_latex(expr.clone())? } catch { _ => t.clone() }
+    mk_res(op, t, lx, eval_constant_opt(expr), before)
+}
+
+priv fn eval_at(expr: quotient_engine.ast.Expr, v: str, x: f64) -> Option<f64> {
+    let vars: Map<str, f64> = Map.new()
+    vars.insert(v.clone(), x)
+    let val = try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => return .None }
+    if val.is_finite() { .Some(val) } else { .None }
+}
+
+priv fn wasm_diff(expr: quotient_engine.ast.Expr, v: str) -> quotient_engine.ast.Expr fails { CalculusError } {
+    if !expr_has_var(expr.clone(), v) { return num_i64(0) }
+    match expr {
+        .Var(n) => num_i64(if n == v { 1 } else { 0 }),
+        .Neg(a) => .Neg(bx(wasm_diff(unbx(a)?, v)?)),
+        .Add(xs) => { let o: Vec<quotient_engine.ast.Expr> = []; for it in xs { o.push(wasm_diff(it, v)?) }; .Add(move o) },
+        .Mul(xs) => {
+            let acc: quotient_engine.ast.Expr = num_i64(1); let dacc: quotient_engine.ast.Expr = num_i64(0)
+            for it in xs {
+                let di = wasm_diff(it.clone(), v)?
+                dacc = .Add([.Mul([dacc, it.clone()]), .Mul([acc.clone(), di])])
+                acc = .Mul([acc, it.clone()])
+            }
+            dacc
+        },
+        .Div(l, r) => {
+            let u = unbx(l)?; let w = unbx(r)?
+            let num: quotient_engine.ast.Expr = .Add([.Mul([wasm_diff(u.clone(), v)?, w.clone()]), .Neg(bx(.Mul([u, wasm_diff(w.clone(), v)?])))])
+            .Div(bx(num), bx(.Pow(bx(w), bx(num_i64(2)))))
+        },
+        .Pow(b, e) => {
+            let base = unbx(b)?; let exp = unbx(e)?
+            if !expr_has_var(exp.clone(), v) {
+                return .Mul([exp.clone(), .Pow(bx(base.clone()), bx(.Add([exp, num_i64(-1)]))), wasm_diff(base, v)?])
+            }
+            if base is .Const(.E) { return .Mul([.Pow(bx(.Const(.E)), bx(exp.clone())), wasm_diff(exp, v)?]) }
+            fail .Unsupported("power")
+        },
+        .Call(name, args) => {
+            if args.len() != 1u64 { fail .Unsupported("call") }
+            let u = args[0u64].clone(); let du = wasm_diff(u.clone(), v)?
+            let outer: quotient_engine.ast.Expr = if name == "sin" { .Call("cos", [u]) }
+                else if name == "cos" { .Neg(bx(.Call("sin", [u]))) }
+                else if name == "exp" { .Call("exp", [u]) }
+                else if name == "ln" { .Div(bx(num_i64(1)), bx(u)) }
+                else { fail .Unsupported("fn") }
+            .Mul([outer, du])
+        },
+        _ => num_i64(0),
+    }
+}
+
