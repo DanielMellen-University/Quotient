@@ -12,9 +12,14 @@ all-Blood.
   plus the Linux desktop entry point (`quotient_ui.main`).
 - `web_frame.blood`: `ui.web` browser surface exports (`open_surface`
   and friends) driven by the Blood JavaScript host.
-- `viewport.blood`, `graph.blood`, `input.blood`, `typeset.blood`: pure
-  pan and zoom math, curve sampling, input validation and fraction
-  layout, each with unit tests.
+- `viewport.blood`, `graph.blood`, `input.blood`: pure pan and zoom
+  math, curve sampling and input validation, each with unit tests.
+- `typeset.blood`, `typeset_tests.blood`: QT-013 custom math typesetter
+  v1 with recursive box-metric layout over `quotient_engine.ast.Expr`,
+  stacked fractions, superscripts, subscripts, square/nth root radicals,
+  height-scaling delimiters, STIX Two Math styling metadata, Blood
+  `pkg/ui` GPU draw emission, and deterministic SVG snapshots. See
+  [docs/TYPESETTER.md](../docs/TYPESETTER.md).
 - `design.blood`, `components.blood`, `showcase.blood`: the QT-010
   minimalist design system. Theme tokens for light and dark, spacing,
   typography and motion tokens, QButton, QChip, QSurfaceCard, QDivider
