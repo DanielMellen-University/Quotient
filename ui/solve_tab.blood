@@ -435,3 +435,148 @@ pub fn draw_below_input<Msg>(s: SolveState, mut v: ui.View<Msg>, t: ui.Theme, to
     }
 }
 
+/// Golden scene size: the desktop shell frame.
+pub const SCENE_W: f32 = 1280.0
+pub const SCENE_H: f32 = 800.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+fn chip_width(label: str) -> f32 { 28.0 + label.len().to_f32() * 8.0 }
+
+/// Deterministic draw-command snapshot of the Solve tab inside the
+/// desktop shell: top bar, centered 760 px column, math input bar,
+/// action chips, and either the empty state or the hero result card.
+/// input is the math bar text; state decides chips and result.
+pub fn scene_snapshot(state: SolveState, input: str, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let canvas = hex_color(t.canvas)
+    let surface = hex_color(t.surface)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let hairline = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let accent_ink = hex_color(t.accent_ink)
+    let success = hex_color(t.success)
+    let column = column_width(1120.0)
+    let x = (SCENE_W - column) * 0.5
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(if state.has_result { " solved" } else { " empty" })
+    out.push(" scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push(" column=")
+    push_px(mut out, x)
+    out.push(",")
+    push_px(mut out, column)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    // Top bar.
+    push_text(mut out, 24.0, 48.0, 20.0, ink, "ui", "Quotient")
+    push_rect(mut out, 552.0, 24.0, 176.0, 36.0, 18.0, surface, hairline)
+    push_rect(mut out, 556.0, 28.0, 84.0, 28.0, 14.0, accent, "none")
+    push_text(mut out, 578.0, 47.0, 14.0, accent_ink, "ui", "Solve")
+    push_text(mut out, 658.0, 47.0, 14.0, muted, "ui", "Graph")
+    push_rect(mut out, 1020.0, 26.0, 132.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1032.0, 47.0, 13.0, ink, "ui", if dark { "Dark mode: on" } else { "Dark mode: off" })
+    push_rect(mut out, 1164.0, 26.0, 92.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1180.0, 47.0, 13.0, ink, "ui", "Settings")
+    push_rect(mut out, 80.0, 76.0, 1120.0, 1.0, 0.0, hairline, "none")
+    // Math input bar.
+    push_text(mut out, x, 116.0, 14.0, muted, "ui", "Expression")
+    push_rect(mut out, x, 128.0, column, 40.0, 8.0, surface, hairline)
+    push_text(mut out, x + 12.0, 153.0, 14.0, ink, "mono", input)
+    let analysis = quotient_ui.math_input.analyze(input)
+    push_text(mut out, x, 188.0, 14.0, muted, "math", quotient_ui.math_input.hint(analysis))
+    if analysis.state is quotient_ui.math_input.MathState.Valid {
+        push_rect(mut out, x + 150.0, 174.0, 48.0, 20.0, 10.0, surface, hairline)
+        push_text(mut out, x + 158.0, 188.0, 12.0, success, "ui", "Valid")
+    }
+    // Action chips and Solve button.
+    let cx = x
+    for i in 0u64..ACTION_COUNT {
+        let action = action_for_index(i)
+        let label = action_label(action)
+        let w = chip_width(label)
+        let selected = state.action == action
+        push_rect(mut out, cx, 204.0, w, 30.0, 15.0, if selected { accent } else { surface }, hairline)
+        push_text(mut out, cx + 14.0, 224.0, 13.0, if selected { accent_ink } else { ink }, "ui", label)
+        cx += w + 8.0
+    }
+    push_rect(mut out, x + column - 104.0, 202.0, 104.0, 34.0, 8.0, accent, "none")
+    push_text(mut out, x + column - 84.0, 224.0, 14.0, accent_ink, "ui", "Solve now")
+    if state.has_result {
+        push_rect(mut out, x + column - 226.0, 202.0, 114.0, 34.0, 8.0, surface, hairline)
+        push_text(mut out, x + column - 212.0, 224.0, 14.0, ink, "ui", "New problem")
+    }
+    if !state.has_result {
+        push_rect(mut out, x, 252.0, column, 252.0, 12.0, surface, hairline)
+        push_text(mut out, x + 16.0, 276.0, 12.0, muted, "ui", "Try one")
+        push_text(mut out, x + 16.0, 298.0, 14.0, muted, "ui", "Pick a starter example, or type your own problem above and press Enter.")
+        for i in 0u64..EXAMPLE_COUNT {
+            let y = 310.0 + i.to_f32() * 46.0
+            push_rect(mut out, x + 16.0, y, column - 32.0, 36.0, 8.0, canvas, hairline)
+            push_text(mut out, x + 28.0, y + 23.0, 14.0, ink, "mono", example(i))
+        }
+    } else if state.outcome.ok {
+        push_rect(mut out, x, 252.0, column, 150.0, 12.0, surface, hairline)
+        push_text(mut out, x + 16.0, 276.0, 12.0, muted, "ui", "Answer")
+        let pieces = answer_pieces(state.outcome.text)
+        let ax = x + 16.0
+        for p in pieces {
+            push_text(mut out, ax, 326.0, ANSWER_PT, ink, "math", p.text)
+            ax += p.text.len().to_f32() * ANSWER_PT * 0.55 + 8.0
+        }
+        push_text(mut out, x + 16.0, 362.0, 14.0, muted, "mono", state.submitted)
+        push_text(mut out, x + 16.0, 386.0, 14.0, muted, "ui", meta_text(state.outcome))
+    } else {
+        push_rect(mut out, x, 252.0, column, 110.0, 12.0, surface, hairline)
+        push_text(mut out, x + 16.0, 276.0, 12.0, muted, "ui", "Could not solve that")
+        push_text(mut out, x + 16.0, 306.0, 14.0, accent, "ui", state.outcome.error)
+        push_text(mut out, x + 16.0, 334.0, 14.0, muted, "mono", state.submitted)
+    }
+    move out
+}
+
