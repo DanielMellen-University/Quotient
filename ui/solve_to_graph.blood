@@ -556,3 +556,96 @@ pub fn integral_plot(source: str, definite: bool) -> CalculusPlot {
     out.curves.push(curve(anti, "F(x) = ${anti}", 1u64, false))
     move out
 }
+
+/// The curves, pins, and shaded regions one solved input produces.
+pub struct GraphPlan {
+    pub kind: PlotKind = PlotKind.None
+    pub input: str = ""
+    pub answer: str = ""
+    pub curves: Vec<PlotCurve> = []
+    pub pins: Vec<Pin> = []
+    /// Vertical bands (inequality in x) or areas down to the x axis
+    /// (definite integral), in world x.
+    pub bands: Vec<ShadeRect> = []
+    pub bands_to_axis: bool = false
+    /// Two-variable inequality whose shaded region comes from the
+    /// engine region mask.
+    pub region_source: str = ""
+    pub reason: str = ""
+}
+
+pub fn plan_is_plottable(plan: GraphPlan) -> bool {
+    plan.kind != PlotKind.None && !plan.curves.is_empty()
+}
+
+fn answer_of(source: str) -> str {
+    try { quotient_engine.api.solve_auto(source)?.text.clone() } catch { _ => "" }
+}
+
+/// Builds the graph plan for one solved input.
+pub fn build_plan(source: str) -> GraphPlan {
+    let src = trim_space(source)
+    let cls = classify(src)
+    let plan = GraphPlan { kind: cls.kind, input: src.clone(), reason: cls.reason }
+    match cls.kind {
+        PlotKind.None => {}
+        PlotKind.Equation => {
+            plan.curves = curves_for_statement(src, 0u64)
+            plan.answer = answer_of(src)
+            let sh = statement_shape(src)
+            if !has_y(sh.vars) { plan.pins = equation_pins(src) }
+        }
+        PlotKind.Expression => {
+            plan.curves = curves_for_statement(src, 0u64)
+            plan.answer = answer_of(src)
+            plan.pins = expression_pins(src)
+        }
+        PlotKind.Inequality => {
+            let sh = statement_shape(src)
+            plan.curves = curves_for_statement(src, 0u64)
+            if has_y(sh.vars) {
+                plan.region_source = src.clone()
+                plan.answer = src.clone()
+            } else {
+                let ineq = inequality_in_x(src)
+                plan.answer = ineq.text
+                plan.pins = ineq.pins
+                plan.bands = ineq.bands
+            }
+            // Strict inequalities draw a dashed boundary.
+            if sh.op == quotient_engine.ast.RelOp.Lt || sh.op == quotient_engine.ast.RelOp.Gt {
+                for i in 0u64..plan.curves.len() { plan.curves[i].dashed = true }
+            }
+        }
+        PlotKind.System => {
+            for part in cls.statements {
+                let next = plan.curves.len()
+                for c in curves_for_statement(part, next) {
+                    let cc = c.clone()
+                    cc.color_index = plan.curves.len()
+                    plan.curves.push(cc)
+                }
+            }
+            plan.answer = answer_of(join_statements(cls.statements))
+            plan.pins = system_pins(src)
+        }
+        PlotKind.Derivative => {
+            let p = derivative_plot(src)
+            plan.curves = p.curves
+            plan.pins = p.pins
+            plan.answer = p.answer
+            if !p.ok { plan.kind = PlotKind.None; plan.reason = "derivative did not solve" }
+        }
+        PlotKind.Integral => {
+            let definite = calculus_intent(src) is .Some(quotient_engine.calculus_router.CalculusOp.DefiniteIntegral)
+            let p = integral_plot(src, definite)
+            plan.curves = p.curves
+            plan.pins = p.pins
+            plan.bands = p.bands
+            plan.bands_to_axis = definite
+            plan.answer = p.answer
+            if !p.ok { plan.kind = PlotKind.None; plan.reason = "integral did not solve" }
+        }
+    }
+    move plan
+}
