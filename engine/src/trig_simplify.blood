@@ -1,0 +1,852 @@
+namespace quotient_engine.trig_simplify
+
+/// Structured failures from trigonometric simplification and expansion.
+pub enum TrigError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    /// A trigonometric function evaluated at one of its poles, such as tan(pi / 2).
+    Undefined { function: str, angle: str },
+    Shape(quotient_engine.ast.ExprError),
+    Arithmetic(quotient_engine.rational.RationalError),
+    Steps(quotient_engine.steps.StepError),
+    RewriteLimit,
+}
+
+/// One recorded rewrite with a plain-English title and explanation.
+pub struct TrigStep {
+    pub rule: str,
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub before_latex: str,
+    pub after_text: str,
+    pub after_latex: str,
+}
+
+pub struct TrigResult {
+    pub expression: quotient_engine.ast.Expr,
+    pub steps: Vec<TrigStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+pub struct TrigSourceResult {
+    pub result: TrigResult,
+    /// Domain restrictions written on the input statement, kept for the caller.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+pub const MAX_REWRITES: u64 = 128u64
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { TrigError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { e => fail .Shape(e) }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { TrigError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { e => fail .Shape(e) }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { TrigError } {
+    try { quotient_engine.ast.to_text(value)? } catch { e => fail .Shape(e) }
+}
+
+priv fn snapshot(value: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { TrigError } {
+    try { quotient_engine.steps.snapshot_expr(value)? } catch { e => fail .Steps(e) }
+}
+
+priv fn call(name: str, move arg: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr { .Call(name.clone(), [arg]) }
+
+priv fn square(move base: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr { .Pow(boxed(move base), boxed(integer(2))) }
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(factors)
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(terms)
+}
+
+priv fn is_trig(name: str) -> bool {
+    name == "sin" || name == "cos" || name == "tan" || name == "csc" || name == "sec" || name == "cot"
+}
+
+priv fn is_even_trig(name: str) -> bool { name == "cos" || name == "sec" }
+
+priv fn small(value: std.bigint.BigInt) -> i64 {
+    try { value.to_i64_checked()? } catch { _ => 0i64 }
+}
+
+// Exact values of the form coefficient * sqrt(rad), with rad 1, 2, or 3.
+priv struct Exact {
+    value: quotient_engine.rational.Rational,
+    rad: i64,
+}
+
+priv fn exact(num: i64, den: i64, rad: i64) -> Exact fails { TrigError } {
+    let value = try { quotient_engine.rational.Rational.new(std.bigint.BigInt.from_i64(num), std.bigint.BigInt.from_i64(den))? } catch { e => fail .Arithmetic(e) }
+    Exact { value: value, rad: rad }
+}
+
+priv fn rat_div(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigError } {
+    try { a.div(b)? } catch { e => fail .Arithmetic(e) }
+}
+
+priv fn rat_mul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigError } {
+    try { a.mul(b)? } catch { e => fail .Arithmetic(e) }
+}
+
+/// Build the expression for an exact value, using positive magnitudes under a leading minus.
+priv fn exact_ast(v: Exact) -> quotient_engine.ast.Expr {
+    let magnitude = v.value.abs()
+    let one = quotient_engine.rational.Rational.one()
+    let whole = magnitude.denominator() == std.bigint.BigInt.one()
+    let body = if v.rad == 1i64 {
+        quotient_engine.ast.Expr.Num(magnitude)
+    } else {
+        let root: quotient_engine.ast.Expr = .Call("sqrt", [integer(v.rad)])
+        if magnitude == one {
+            root
+        } else if whole {
+            product([.Num(magnitude), root])
+        } else {
+            let top = if magnitude.numerator() == std.bigint.BigInt.one() {
+                root
+            } else {
+                product([integer(small(magnitude.numerator())), root])
+            }
+            quotient_engine.ast.Expr.Div(boxed(top), boxed(integer(small(magnitude.denominator()))))
+        }
+    }
+    if !v.value.is_negative() { return body }
+    // Keep the minus sign on the leading factor so the text reads -sqrt(2) / 2.
+    match body {
+        .Div(top, bottom) => .Div(boxed(.Neg(top)), bottom),
+        .Num(value) => .Num(value.neg()),
+        other => .Neg(boxed(other)),
+    }
+}
+
+/// Divide two exact values and rationalize a square root in the denominator.
+priv fn exact_div(a: Exact, b: Exact) -> Exact fails { TrigError } {
+    if b.value.is_zero() { fail .Arithmetic(.DivisionByZero) }
+    let ratio = rat_div(a.value, b.value)?
+    if a.rad == b.rad { return Exact { value: ratio, rad: 1i64 } }
+    if b.rad == 1i64 { return Exact { value: ratio, rad: a.rad } }
+    if a.rad == 1i64 {
+        let scaled = rat_div(ratio, quotient_engine.rational.Rational.from_i64(b.rad))?
+        return Exact { value: scaled, rad: b.rad }
+    }
+    fail .Arithmetic(.DivisionByZero)
+}
+
+/// Read an exact rational number, including negated and divided numbers.
+priv fn as_rational(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { TrigError } {
+    match expr {
+        .Num(value) => .Some(value.clone()),
+        .Neg(inner) => {
+            let .Some(value) = as_rational(child(inner)?)? else { return .None }
+            .Some(value.neg())
+        },
+        .Div(a, b) => {
+            let .Some(top) = as_rational(child(a)?)? else { return .None }
+            let .Some(bottom) = as_rational(child(b)?)? else { return .None }
+            if bottom.is_zero() { return .None }
+            .Some(rat_div(top, bottom)?)
+        },
+        .Mul(factors) => {
+            let total = quotient_engine.rational.Rational.one()
+            for factor in factors {
+                let .Some(value) = as_rational(factor)? else { return .None }
+                total = rat_mul(total, value)?
+            }
+            .Some(total)
+        },
+        _ => .None,
+    }
+}
+
+/// Read an angle as a rational multiple of pi. Zero is the multiple 0.
+priv fn pi_multiple(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { TrigError } {
+    match expr {
+        .Const(.Pi) => .Some(quotient_engine.rational.Rational.one()),
+        .Num(value) => if value.is_zero() { .Some(value.clone()) } else { .None },
+        .Neg(inner) => {
+            let .Some(value) = pi_multiple(child(inner)?)? else { return .None }
+            .Some(value.neg())
+        },
+        .Div(a, b) => {
+            let .Some(top) = pi_multiple(child(a)?)? else { return .None }
+            let .Some(bottom) = as_rational(child(b)?)? else { return .None }
+            if bottom.is_zero() { return .None }
+            .Some(rat_div(top, bottom)?)
+        },
+        .Mul(factors) => {
+            let scale = quotient_engine.rational.Rational.one()
+            let pis = 0u64
+            for factor in factors {
+                if pi_multiple(factor)? is .Some(value) {
+                    // A factor that is the number zero is not a pi multiple marker.
+                    if as_rational(factor)? is .Some(_) {
+                        scale = rat_mul(scale, value)?
+                    } else {
+                        pis += 1u64
+                        scale = rat_mul(scale, value)?
+                    }
+                } else if as_rational(factor)? is .Some(number) {
+                    scale = rat_mul(scale, number)?
+                } else {
+                    return .None
+                }
+            }
+            if pis == 1u64 { return .Some(scale) }
+            if pis == 0u64 && scale.is_zero() { return .Some(scale) }
+            .None
+        },
+        .Add(terms) => {
+            let total = quotient_engine.rational.Rational.zero()
+            for term in terms {
+                let .Some(value) = pi_multiple(term)? else { return .None }
+                total = try { total.add(value)? } catch { e => fail .Arithmetic(e) }
+            }
+            .Some(total)
+        },
+        _ => .None,
+    }
+}
+
+/// Reduce a multiple of pi into [0, 2) by whole turns.
+priv fn reduce_turn(k: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigError } {
+    let n = k.numerator()
+    let d = k.denominator()
+    let two_d = d.mul(std.bigint.BigInt.from_i64(2))
+    let parts = try { n.div_rem(two_d)? } catch { _ => fail .Arithmetic(.DivisionByZero) }
+    let rem = if parts.1.is_neg() { parts.1.add(two_d) } else { parts.1 }
+    try { quotient_engine.rational.Rational.new(rem, d)? } catch { e => fail .Arithmetic(e) }
+}
+
+/// Position of a reduced angle in twelfths of pi, when it is a multiple of pi/6 or pi/4.
+priv fn special_index(k: quotient_engine.rational.Rational) -> Option<i64> fails { TrigError } {
+    let reduced = reduce_turn(k)?
+    let den = small(reduced.denominator())
+    if den == 0i64 { return .None }
+    let sixths = 6i64 % den == 0i64
+    let quarters = 4i64 % den == 0i64
+    if !sixths && !quarters { return .None }
+    let scaled = reduced.numerator().mul(std.bigint.BigInt.from_i64(12))
+    let index = try { scaled.div(reduced.denominator())? } catch { _ => fail .Arithmetic(.DivisionByZero) }
+    .Some(small(index))
+}
+
+priv fn sin_exact(index: i64) -> Exact fails { TrigError } {
+    match index {
+        0i64 | 12i64 => exact(0, 1, 1)?,
+        2i64 | 10i64 => exact(1, 2, 1)?,
+        3i64 | 9i64 => exact(1, 2, 2)?,
+        4i64 | 8i64 => exact(1, 2, 3)?,
+        6i64 => exact(1, 1, 1)?,
+        14i64 | 22i64 => exact(-1, 2, 1)?,
+        15i64 | 21i64 => exact(-1, 2, 2)?,
+        16i64 | 20i64 => exact(-1, 2, 3)?,
+        18i64 => exact(-1, 1, 1)?,
+        _ => exact(0, 1, 1)?,
+    }
+}
+
+priv fn cos_exact(index: i64) -> Exact fails { TrigError } {
+    sin_exact((index + 6i64) % 24i64)?
+}
+
+/// Exact value of one trig function at a special index, or none at a pole.
+priv fn special_value(name: str, index: i64) -> Option<Exact> fails { TrigError } {
+    let s = sin_exact(index)?
+    let c = cos_exact(index)?
+    let value = match name {
+        "sin" => s,
+        "cos" => c,
+        "tan" => {
+            if c.value.is_zero() { return .None }
+            exact_div(s, c)?
+        },
+        "cot" => {
+            if s.value.is_zero() { return .None }
+            exact_div(c, s)?
+        },
+        "sec" => {
+            if c.value.is_zero() { return .None }
+            exact_div(exact(1, 1, 1)?, c)?
+        },
+        "csc" => {
+            if s.value.is_zero() { return .None }
+            exact_div(exact(1, 1, 1)?, s)?
+        },
+        _ => return .None,
+    }
+    .Some(value)
+}
+
+priv struct Change {
+    next: quotient_engine.ast.Expr,
+    rule: str,
+    title: str,
+    explanation: str,
+}
+
+priv fn change(move next: quotient_engine.ast.Expr, rule: str, title: str, explanation: str) -> Change {
+    Change { next: move next, rule: rule.clone(), title: title.clone(), explanation: explanation.clone() }
+}
+
+/// Evaluate a trig call at a special angle, failing at a pole.
+priv fn special_angle(name: str, arg: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    let .Some(k) = pi_multiple(arg)? else { return .None }
+    let .Some(index) = special_index(k)? else { return .None }
+    let shown = text(arg)?
+    let .Some(value) = special_value(name, index)? else {
+        fail .Undefined { function: name.clone(), angle: shown }
+    }
+    let next = exact_ast(value)
+    let explanation = "The angle ${shown} is a special angle, so ${name}(${shown}) has the exact value ${text(next)?}."
+    .Some(change(move next, "special_angle", "Use the exact special-angle value", explanation))
+}
+
+/// Pull a minus sign out of a trig argument by parity.
+priv fn parity(name: str, arg: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    let inner: Option<quotient_engine.ast.Expr> = match arg {
+        .Neg(value) => .Some(child(value)?),
+        .Mul(factors) => negative_factor_rest(factors)?,
+        _ => .None,
+    }
+    let .Some(rest) = inner else { return .None }
+    let shown = text(rest)?
+    if is_even_trig(name) {
+        let next = call(name, rest)
+        let explanation = "${name} is an even function, so ${name}(-${shown}) equals ${name}(${shown})."
+        return .Some(change(move next, "parity", "Drop the minus sign inside an even function", explanation))
+    }
+    let next: quotient_engine.ast.Expr = .Neg(boxed(call(name, rest)))
+    let explanation = "${name} is an odd function, so ${name}(-${shown}) equals -${name}(${shown})."
+    .Some(change(move next, "parity", "Move the minus sign out of an odd function", explanation))
+}
+
+/// When a product has a negative rational factor, return the product without that sign.
+priv fn negative_factor_rest(factors: Vec<quotient_engine.ast.Expr>) -> Option<quotient_engine.ast.Expr> fails { TrigError } {
+    for i in 0u64..factors.len() {
+        let negative = if as_rational(factors[i].clone())? is .Some(value) {
+            value.is_negative()
+        } else if factors[i] is .Neg(_) { true } else { false }
+        if negative {
+            let rest: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..factors.len() {
+                if j == i {
+                    if as_rational(factors[j].clone())? is .Some(value) {
+                        let positive = value.abs()
+                        if positive != quotient_engine.rational.Rational.one() { rest.push(.Num(positive)) }
+                    } else if factors[j] is .Neg(inner) {
+                        rest.push(child(inner)?)
+                    }
+                } else {
+                    rest.push(factors[j].clone())
+                }
+            }
+            if rest.is_empty() { return .Some(integer(1)) }
+            return .Some(product(move rest))
+        }
+    }
+    .None
+}
+
+priv fn flatten_add(expr: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { TrigError } {
+    if expr is .Add(terms) {
+        for term in terms { flatten_add(term, mut out)? }
+    } else {
+        out.push(expr.clone())
+    }
+}
+
+priv fn flatten_mul(expr: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { TrigError } {
+    if expr is .Mul(factors) {
+        for factor in factors { flatten_mul(factor, mut out)? }
+    } else {
+        out.push(expr.clone())
+    }
+}
+
+/// A term written as coefficient times the square of one trig call.
+priv struct SquareTerm {
+    coefficient: quotient_engine.rational.Rational,
+    name: str,
+    arg: quotient_engine.ast.Expr,
+}
+
+priv fn square_base(expr: quotient_engine.ast.Expr) -> Option<(str, quotient_engine.ast.Expr)> fails { TrigError } {
+    if expr is .Pow(base_box, exponent_box) {
+        let exponent = child(exponent_box)?
+        let .Some(power) = as_rational(exponent)? else { return .None }
+        if power != quotient_engine.rational.Rational.from_i64(2) { return .None }
+        let base = child(base_box)?
+        if base is .Call(name, args) {
+            if args.len() == 1u64 && is_trig(name) { return .Some((name.clone(), args[0u64].clone())) }
+        }
+        return .None
+    }
+    // A product of the same trig call with itself is also a square.
+    if expr is .Mul(_) {
+        let factors: Vec<quotient_engine.ast.Expr> = []
+        flatten_mul(expr, mut factors)?
+        if factors.len() == 2u64 && same(factors[0u64].clone(), factors[1u64].clone())? {
+            if factors[0u64] is .Call(name, args) {
+                if args.len() == 1u64 && is_trig(name) { return .Some((name.clone(), args[0u64].clone())) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn square_term(term: quotient_engine.ast.Expr) -> Option<SquareTerm> fails { TrigError } {
+    let sign = quotient_engine.rational.Rational.one()
+    let body = term.clone()
+    if term is .Neg(inner) {
+        sign = quotient_engine.rational.Rational.from_i64(-1)
+        body = child(inner)?
+    }
+    if square_base(body.clone())? is .Some(found) {
+        return .Some(SquareTerm { coefficient: sign, name: found.0.clone(), arg: found.1.clone() })
+    }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(body, mut factors)?
+    if factors.len() < 2u64 { return .None }
+    let coefficient = sign
+    let rest: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        if as_rational(factor.clone())? is .Some(value) {
+            coefficient = rat_mul(coefficient, value)?
+        } else {
+            rest.push(factor.clone())
+        }
+    }
+    if rest.is_empty() { return .None }
+    let .Some(found) = square_base(product(move rest))? else { return .None }
+    .Some(SquareTerm { coefficient: coefficient, name: found.0.clone(), arg: found.1.clone() })
+}
+
+priv fn scaled(coefficient: quotient_engine.rational.Rational, move body: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if coefficient == quotient_engine.rational.Rational.one() { return move body }
+    if coefficient == quotient_engine.rational.Rational.from_i64(-1) { return .Neg(boxed(move body)) }
+    if coefficient.is_negative() {
+        return .Neg(boxed(product([.Num(coefficient.abs()), move body])))
+    }
+    product([.Num(coefficient.clone()), move body])
+}
+
+/// Apply one Pythagorean identity inside a sum.
+/// Add the numeric terms of a sum into one constant term.
+priv fn merge_constants(terms: Vec<quotient_engine.ast.Expr>) -> Vec<quotient_engine.ast.Expr> fails { TrigError } {
+    let total = quotient_engine.rational.Rational.zero()
+    let count = 0u64
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for term in terms {
+        if as_rational(term.clone())? is .Some(value) {
+            total = try { total.add(value)? } catch { e => fail .Arithmetic(e) }
+            count += 1u64
+        } else {
+            out.push(term.clone())
+        }
+    }
+    if count < 2u64 { return terms.clone() }
+    if !total.is_zero() { out.push(.Num(total)) }
+    if out.is_empty() { out.push(integer(0)) }
+    move out
+}
+
+priv fn pythagorean(expr: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    let flat: Vec<quotient_engine.ast.Expr> = []
+    flatten_add(expr, mut flat)?
+    let terms = merge_constants(flat)?
+    if terms.len() < 2u64 { return .None }
+    let squares: Vec<Option<SquareTerm>> = []
+    let constants: Vec<Option<quotient_engine.rational.Rational>> = []
+    for term in terms {
+        squares.push(square_term(term.clone())?)
+        constants.push(as_rational(term.clone())?)
+    }
+    // c*sin(u)^2 + c*cos(u)^2 = c
+    for i in 0u64..terms.len() {
+        for j in 0u64..terms.len() {
+            if i == j { continue }
+            let .Some(a) = squares[i].clone() else { continue }
+            let .Some(b) = squares[j].clone() else { continue }
+            let pair = (a.name == "sin" && b.name == "cos") || (a.name == "cos" && b.name == "sin")
+            if !pair || a.coefficient != b.coefficient { continue }
+            if !same(a.arg.clone(), b.arg.clone())? { continue }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for k in 0u64..terms.len() {
+                if k != i && k != j { out.push(terms[k].clone()) }
+            }
+            if a.coefficient != quotient_engine.rational.Rational.one() || !out.is_empty() {
+                out.push(.Num(a.coefficient.clone()))
+            } else {
+                out.push(integer(1))
+            }
+            let u = text(a.arg)?
+            let explanation = "The Pythagorean identity says sin(${u})^2 + cos(${u})^2 = 1, so these terms combine into ${a.coefficient.to_str()}."
+            return .Some(change(sum(move out), "pythagorean", "Use sin squared plus cos squared equals one", explanation))
+        }
+    }
+    // c - c*cos(u)^2 = c*sin(u)^2 and c - c*sin(u)^2 = c*cos(u)^2
+    for i in 0u64..terms.len() {
+        let .Some(c) = constants[i].clone() else { continue }
+        if c.is_zero() || c.is_negative() { continue }
+        for j in 0u64..terms.len() {
+            if i == j { continue }
+            let .Some(b) = squares[j].clone() else { continue }
+            if b.coefficient != c.neg() { continue }
+            let replacement = if b.name == "cos" { "sin" } else if b.name == "sin" { "cos" } else { "" }
+            if replacement == "" { continue }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for k in 0u64..terms.len() {
+                if k != i && k != j { out.push(terms[k].clone()) }
+            }
+            out.push(scaled(c.clone(), square(call(replacement, b.arg.clone()))))
+            let u = text(b.arg)?
+            let explanation = "Rearranging sin(${u})^2 + cos(${u})^2 = 1 gives ${text(terms[i])?} + -${b.name}(${u})^2 = ${replacement}(${u})^2."
+            return .Some(change(sum(move out), "pythagorean", "Rewrite one minus a squared trig function", explanation))
+        }
+    }
+    // c + c*tan(u)^2 = c*sec(u)^2 and c + c*cot(u)^2 = c*csc(u)^2
+    for i in 0u64..terms.len() {
+        let .Some(c) = constants[i].clone() else { continue }
+        if c.is_zero() || c.is_negative() { continue }
+        for j in 0u64..terms.len() {
+            if i == j { continue }
+            let .Some(b) = squares[j].clone() else { continue }
+            if b.coefficient != c { continue }
+            let replacement = if b.name == "tan" { "sec" } else if b.name == "cot" { "csc" } else { "" }
+            if replacement == "" { continue }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for k in 0u64..terms.len() {
+                if k != i && k != j { out.push(terms[k].clone()) }
+            }
+            out.push(scaled(c.clone(), square(call(replacement, b.arg.clone()))))
+            let u = text(b.arg)?
+            let explanation = "The identity 1 + ${b.name}(${u})^2 = ${replacement}(${u})^2 turns these terms into ${replacement}(${u})^2."
+            return .Some(change(sum(move out), "pythagorean", "Use one plus tangent squared", explanation))
+        }
+    }
+    .None
+}
+
+/// A factor written as coefficient times one trig call.
+priv struct TrigFactor {
+    coefficient: quotient_engine.rational.Rational,
+    name: str,
+    arg: quotient_engine.ast.Expr,
+}
+
+priv fn trig_factor(expr: quotient_engine.ast.Expr) -> Option<TrigFactor> fails { TrigError } {
+    let sign = quotient_engine.rational.Rational.one()
+    let body = expr.clone()
+    if expr is .Neg(inner) {
+        sign = quotient_engine.rational.Rational.from_i64(-1)
+        body = child(inner)?
+    }
+    if body is .Call(name, args) {
+        if args.len() == 1u64 && is_trig(name) {
+            return .Some(TrigFactor { coefficient: sign, name: name.clone(), arg: args[0u64].clone() })
+        }
+    }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(body, mut factors)?
+    let coefficient = sign
+    let found: Option<(str, quotient_engine.ast.Expr)> = .None
+    for factor in factors {
+        if as_rational(factor.clone())? is .Some(value) {
+            coefficient = rat_mul(coefficient, value)?
+        } else if factor is .Call(name, args) {
+            if args.len() != 1u64 || !is_trig(name) || found.is_some() { return .None }
+            found = .Some((name.clone(), args[0u64].clone()))
+        } else {
+            return .None
+        }
+    }
+    let .Some(item) = found else { return .None }
+    .Some(TrigFactor { coefficient: coefficient, name: item.0.clone(), arg: item.1.clone() })
+}
+
+/// sin(u)/cos(u) = tan(u) and cos(u)/sin(u) = cot(u), with coefficients.
+priv fn quotient_rule(top: quotient_engine.ast.Expr, bottom: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    let .Some(a) = trig_factor(top)? else { return .None }
+    let .Some(b) = trig_factor(bottom)? else { return .None }
+    if b.coefficient.is_zero() { return .None }
+    if !same(a.arg.clone(), b.arg.clone())? { return .None }
+    let target = if a.name == "sin" && b.name == "cos" { "tan" } else if a.name == "cos" && b.name == "sin" { "cot" } else { "" }
+    if target == "" { return .None }
+    let ratio = rat_div(a.coefficient, b.coefficient)?
+    let next = scaled(ratio, call(target, a.arg.clone()))
+    let u = text(a.arg)?
+    let explanation = if target == "tan" {
+        "The quotient identity says sin(${u}) / cos(${u}) = tan(${u})."
+    } else {
+        "The quotient identity says cos(${u}) / sin(${u}) = cot(${u})."
+    }
+    .Some(change(move next, "quotient", "Write the quotient as a single trig function", explanation))
+}
+
+/// If the argument is twice one expression, return that expression.
+priv fn half_double(arg: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { TrigError } {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(arg.clone(), mut factors)?
+    let scale = quotient_engine.rational.Rational.one()
+    let rest: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        if as_rational(factor.clone())? is .Some(value) {
+            scale = rat_mul(scale, value)?
+        } else {
+            rest.push(factor.clone())
+        }
+    }
+    let two = quotient_engine.rational.Rational.from_i64(2)
+    if scale.abs() == two && !rest.is_empty() {
+        let body = product(move rest)
+        if scale.is_negative() { return .Some(.Neg(boxed(body))) }
+        return .Some(body)
+    }
+    // u + u is also twice u.
+    if arg is .Add(_) {
+        let terms: Vec<quotient_engine.ast.Expr> = []
+        flatten_add(arg, mut terms)?
+        if terms.len() == 2u64 && same(terms[0u64].clone(), terms[1u64].clone())? {
+            return .Some(terms[0u64].clone())
+        }
+    }
+    .None
+}
+
+priv fn double_angle(name: str, arg: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    if name != "sin" && name != "cos" && name != "tan" { return .None }
+    let .Some(u) = half_double(arg)? else { return .None }
+    let shown = text(u)?
+    if name == "sin" {
+        let next = product([integer(2), call("sin", u.clone()), call("cos", u)])
+        let explanation = "The double-angle formula says sin(2 * ${shown}) = 2 * sin(${shown}) * cos(${shown})."
+        return .Some(change(move next, "double_angle", "Expand the sine of a double angle", explanation))
+    }
+    if name == "cos" {
+        let next: quotient_engine.ast.Expr = .Add([square(call("cos", u.clone())), .Neg(boxed(square(call("sin", u))))])
+        let explanation = "The double-angle formula says cos(2 * ${shown}) = cos(${shown})^2 - sin(${shown})^2."
+        return .Some(change(move next, "double_angle", "Expand the cosine of a double angle", explanation))
+    }
+    let top = product([integer(2), call("tan", u.clone())])
+    let bottom: quotient_engine.ast.Expr = .Add([integer(1), .Neg(boxed(square(call("tan", u))))])
+    let next: quotient_engine.ast.Expr = .Div(boxed(top), boxed(bottom))
+    let explanation = "The double-angle formula says tan(2 * ${shown}) = 2 * tan(${shown}) / (1 - tan(${shown})^2)."
+    .Some(change(move next, "double_angle", "Expand the tangent of a double angle", explanation))
+}
+
+/// Split a sum argument into a left part, a right part, and whether the right part is subtracted.
+priv fn split_sum(arg: quotient_engine.ast.Expr) -> Option<(quotient_engine.ast.Expr, quotient_engine.ast.Expr, bool)> fails { TrigError } {
+    if !(arg is .Add(_)) { return .None }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    flatten_add(arg, mut terms)?
+    if terms.len() < 2u64 { return .None }
+    let left_terms: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..terms.len() - 1u64 { left_terms.push(terms[i].clone()) }
+    let left = sum(move left_terms)
+    let last = terms[terms.len() - 1u64].clone()
+    if last is .Neg(inner) { return .Some((left, child(inner)?, true)) }
+    if as_rational(last.clone())? is .Some(value) {
+        if value.is_negative() { return .Some((left, .Num(value.abs()), true)) }
+    }
+    .Some((left, last, false))
+}
+
+priv fn sum_difference(name: str, arg: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    if name != "sin" && name != "cos" && name != "tan" { return .None }
+    let .Some(parts) = split_sum(arg)? else { return .None }
+    let a = parts.0.clone()
+    let b = parts.1.clone()
+    let minus = parts.2
+    let sa = text(a)?
+    let sb = text(b)?
+    let op = if minus { "-" } else { "+" }
+    if name == "sin" {
+        let first = product([call("sin", a.clone()), call("cos", b.clone())])
+        let second = product([call("cos", a), call("sin", b)])
+        let next: quotient_engine.ast.Expr = if minus { .Add([first, .Neg(boxed(second))]) } else { .Add([first, second]) }
+        let sign = if minus { "-" } else { "+" }
+        let explanation = "The sum and difference formula says sin(${sa} ${op} ${sb}) = sin(${sa}) * cos(${sb}) ${sign} cos(${sa}) * sin(${sb})."
+        return .Some(change(move next, "sum_difference", "Expand the sine of a sum or difference", explanation))
+    }
+    if name == "cos" {
+        let first = product([call("cos", a.clone()), call("cos", b.clone())])
+        let second = product([call("sin", a), call("sin", b)])
+        let next: quotient_engine.ast.Expr = if minus { .Add([first, second]) } else { .Add([first, .Neg(boxed(second))]) }
+        let sign = if minus { "+" } else { "-" }
+        let explanation = "The sum and difference formula says cos(${sa} ${op} ${sb}) = cos(${sa}) * cos(${sb}) ${sign} sin(${sa}) * sin(${sb})."
+        return .Some(change(move next, "sum_difference", "Expand the cosine of a sum or difference", explanation))
+    }
+    let ta = call("tan", a.clone())
+    let tb = call("tan", b.clone())
+    let top: quotient_engine.ast.Expr = if minus { .Add([ta.clone(), .Neg(boxed(tb.clone()))]) } else { .Add([ta.clone(), tb.clone()]) }
+    let prod = product([ta, tb])
+    let bottom: quotient_engine.ast.Expr = if minus { .Add([integer(1), prod]) } else { .Add([integer(1), .Neg(boxed(prod))]) }
+    let next: quotient_engine.ast.Expr = .Div(boxed(top), boxed(bottom))
+    let top_sign = if minus { "-" } else { "+" }
+    let bottom_sign = if minus { "+" } else { "-" }
+    let explanation = "The sum and difference formula says tan(${sa} ${op} ${sb}) = (tan(${sa}) ${top_sign} tan(${sb})) / (1 ${bottom_sign} tan(${sa}) * tan(${sb}))."
+    .Some(change(move next, "sum_difference", "Expand the tangent of a sum or difference", explanation))
+}
+
+priv fn local(expr: quotient_engine.ast.Expr, expand: bool) -> Option<Change> fails { TrigError } {
+    match expr {
+        .Call(name, args) => {
+            if args.len() != 1u64 || !is_trig(name) { return .None }
+            let found = special_angle(name, args[0u64].clone())?
+            if found.is_some() { return move found }
+            let found = parity(name, args[0u64].clone())?
+            if found.is_some() { return move found }
+            if expand {
+                let found = double_angle(name, args[0u64].clone())?
+                if found.is_some() { return move found }
+                return sum_difference(name, args[0u64].clone())?
+            }
+            .None
+        },
+        .Add(_) => pythagorean(expr)?,
+        .Div(top, bottom) => quotient_rule(child(top)?, child(bottom)?)?,
+        _ => .None,
+    }
+}
+
+priv fn rebuild_list(items: Vec<quotient_engine.ast.Expr>, index: u64, next: quotient_engine.ast.Expr, is_product: bool) -> quotient_engine.ast.Expr {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..items.len() {
+        out.push(if i == index { next.clone() } else { items[i].clone() })
+    }
+    if is_product { .Mul(move out) } else { .Add(move out) }
+}
+
+/// Find the first rewrite in expression order: children before the node itself.
+priv fn rewrite_once(expr: quotient_engine.ast.Expr, expand: bool) -> Option<Change> fails { TrigError } {
+    match expr {
+        .Add(items) | .Mul(items) => {
+            let is_product = expr is .Mul(_)
+            for i in 0u64..items.len() {
+                if rewrite_once(items[i].clone(), expand)? is .Some(found) {
+                    return .Some(change(rebuild_list(items.clone(), i, found.next.clone(), is_product), found.rule, found.title, found.explanation))
+                }
+            }
+        },
+        .Call(name, args) => {
+            for i in 0u64..args.len() {
+                if rewrite_once(args[i].clone(), expand)? is .Some(found) {
+                    let out: Vec<quotient_engine.ast.Expr> = []
+                    for j in 0u64..args.len() {
+                        out.push(if j == i { found.next.clone() } else { args[j].clone() })
+                    }
+                    return .Some(change(.Call(name.clone(), move out), found.rule, found.title, found.explanation))
+                }
+            }
+        },
+        .Div(a, b) | .Pow(a, b) => {
+            let is_div = expr is .Div(_, _)
+            if rewrite_once(child(a.clone())?, expand)? is .Some(found) {
+                let right = child(b)?
+                let next: quotient_engine.ast.Expr = if is_div { .Div(boxed(found.next.clone()), boxed(right)) } else { .Pow(boxed(found.next.clone()), boxed(right)) }
+                return .Some(change(move next, found.rule, found.title, found.explanation))
+            }
+            if rewrite_once(child(b.clone())?, expand)? is .Some(found) {
+                let left = child(a)?
+                let next: quotient_engine.ast.Expr = if is_div { .Div(boxed(left), boxed(found.next.clone())) } else { .Pow(boxed(left), boxed(found.next.clone())) }
+                return .Some(change(move next, found.rule, found.title, found.explanation))
+            }
+        },
+        .Neg(inner) => {
+            if rewrite_once(child(inner)?, expand)? is .Some(found) {
+                return .Some(change(.Neg(boxed(found.next.clone())), found.rule, found.title, found.explanation))
+            }
+        },
+        _ => (),
+    }
+    local(expr, expand)?
+}
+
+/// Fold exact arithmetic with the scalar simplifier, keeping the input when it cannot.
+priv fn cleaned(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    try {
+        let result = quotient_engine.simplifier.simplify(expr)?
+        move result.expression
+    } catch { _ => expr.clone() }
+}
+
+priv fn checked(expr: quotient_engine.ast.Expr) fails { TrigError } {
+    try { quotient_engine.ast.validate(expr)? } catch { e => fail .Shape(e) }
+}
+
+priv fn run(tree: quotient_engine.ast.Expr, expand: bool) -> TrigResult fails { TrigError } {
+    checked(tree)?
+    let current = tree.clone()
+    let steps: Vec<TrigStep> = []
+    let log = quotient_engine.steps.StepLog.new()
+    for count in 0u64..MAX_REWRITES + 1u64 {
+        let .Some(found) = rewrite_once(current.clone(), expand)? else {
+            return TrigResult { expression: move current, steps: move steps, log: move log }
+        }
+        if count == MAX_REWRITES { fail .RewriteLimit }
+        let next = cleaned(found.next)
+        checked(next)?
+        let before = snapshot(current.clone())?
+        let after = snapshot(next.clone())?
+        let rule: quotient_engine.steps.Rule = if found.rule == "sum_difference" || found.rule == "double_angle" { .Distribute } else if found.rule == "special_angle" { .Evaluate } else { .Simplify }
+        let _ = try { log.push(rule, before.clone(), after.clone())? } catch { e => fail .Steps(e) }
+        steps.push(TrigStep {
+            rule: found.rule.clone(),
+            title: found.title.clone(),
+            explanation: found.explanation.clone(),
+            before_text: before.text.clone(),
+            before_latex: before.latex.clone(),
+            after_text: after.text.clone(),
+            after_latex: after.latex.clone(),
+        })
+        current = move next
+    }
+    fail .RewriteLimit
+}
+
+/// Simplify a trigonometric expression with special angles, parity, Pythagorean, and quotient rules.
+pub fn simplify_trig(tree: quotient_engine.ast.Expr) -> TrigResult fails { TrigError } {
+    run(tree, false)?
+}
+
+/// Expand double angles and sums or differences, then simplify the result.
+pub fn expand_trig(tree: quotient_engine.ast.Expr) -> TrigResult fails { TrigError } {
+    run(tree, true)?
+}
+
+priv fn source_result(source: str, expand: bool) -> TrigSourceResult fails { TrigError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => move document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let result = run(entry.expression.clone(), expand)?
+    TrigSourceResult { result: move result, original_restrictions: entry.restrictions.clone() }
+}
+
+/// Parse and simplify one trigonometric expression.
+pub fn simplify_trig_source(source: str) -> TrigSourceResult fails { TrigError } {
+    source_result(source, false)?
+}
+
+/// Parse and expand one trigonometric expression.
+pub fn expand_trig_source(source: str) -> TrigSourceResult fails { TrigError } {
+    source_result(source, true)?
+}
