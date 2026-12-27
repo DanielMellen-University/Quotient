@@ -697,18 +697,49 @@ priv fn push_label(mut out: str, cx: f32, baseline: f32, color: str, text: str) 
     out.push(" \""); out.push(shown); out.push("\"\n")
 }
 
+/// Vertical distance between staggered label rows.
+pub const LABEL_ROW_H: f32 = 16.0
+
+/// One placed label: center x, row (0 under the axis, 1 below it), text.
+pub struct PlacedLabel {
+    pub cx: f32
+    pub row: u64
+    pub text: str
+    pub muted: bool
+}
+
+/// Places the -inf and inf labels and every tick label. A tick label
+/// that would overlap the label before it moves to a second row.
+pub fn place_labels(l: LineLayout, ox: f32) -> Vec<PlacedLabel> {
+    let out: Vec<PlacedLabel> = []
+    out.push(PlacedLabel { cx: ox + l.range.left + 4.0, row: 0u64, text: display_label("-inf"), muted: true })
+    out.push(PlacedLabel { cx: ox + l.range.right - 4.0, row: 0u64, text: display_label("inf"), muted: true })
+    let prev_right = ox + l.range.left + 4.0 + label_width(display_label("-inf")) * 0.5
+    let prev_row = 0u64
+    for t in l.ticks {
+        let shown = display_label(t.label)
+        let half = label_width(shown) * 0.5
+        let cx = ox + t.x
+        let row = 0u64
+        if cx - half < prev_right + 6.0 {
+            row = if prev_row == 0u64 { 1u64 } else { 0u64 }
+        }
+        out.push(PlacedLabel { cx: cx, row: row, text: shown, muted: false })
+        prev_right = cx + half
+        prev_row = row
+    }
+    move out
+}
+
 /// Appends tick labels under the axis and the -inf and inf labels at
 /// the arrow ends.
 pub fn push_label_commands(mut out: str, l: LineLayout, ox: f32, oy: f32, dark: bool) {
     let colors = line_colors(dark, quotient_ui.design.tokens(dark).surface)
     let label = hex_color(colors.label)
     let muted = hex_color(colors.muted)
-    let y = oy + l.range.axis_y
-    let baseline = y + MARK_R + 18.0
-    push_label(mut out, ox + l.range.left + 4.0, baseline, muted, "-inf")
-    push_label(mut out, ox + l.range.right - 4.0, baseline, muted, "inf")
-    for t in l.ticks {
-        push_label(mut out, ox + t.x, baseline, label, t.label)
+    let baseline = oy + l.range.axis_y + MARK_R + 18.0
+    for p in place_labels(l, ox) {
+        push_label(mut out, p.cx, baseline + p.row.to_f32() * LABEL_ROW_H, if p.muted { muted } else { label }, p.text)
     }
 }
 
@@ -866,22 +897,17 @@ pub fn stroke_count(l: LineLayout) -> u64 {
 }
 
 /// Paints the tick labels and the -inf and inf labels as text over the
-/// number line at offset (ox, oy).
+/// number line at offset (ox, oy), staggering overlapping labels.
 pub fn paint_labels<Msg>(l: LineLayout, ox: f32, oy: f32, dark: bool, mut v: ui.View<Msg>) {
     let colors = line_colors(dark, quotient_ui.design.tokens(dark).surface)
     let font = quotient_ui.design.font(quotient_ui.design.FontRole.Math, LABEL_PT)
     let top = oy + l.range.axis_y + MARK_R + 18.0 - LABEL_PT
     let h = LABEL_PT * 1.4
-    let left_label = display_label("-inf")
-    let right_label = display_label("inf")
-    let lw = label_width(left_label)
-    let rw = label_width(right_label)
-    let _ = v.paint_text(left_label, ui.PaintText { at: ui.Rect.new(ox + l.range.left + 4.0 - lw * 0.5, top, lw + 4.0, h), color: colors.muted, font: font })
-    let _ = v.paint_text(right_label, ui.PaintText { at: ui.Rect.new(ox + l.range.right - 4.0 - rw * 0.5, top, rw + 4.0, h), color: colors.muted, font: font })
-    for t in l.ticks {
-        let shown = display_label(t.label)
-        let w = label_width(shown)
-        let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(ox + t.x - w * 0.5, top, w + 4.0, h), color: colors.label, font: font })
+    for p in place_labels(l, ox) {
+        let w = label_width(p.text)
+        let color = if p.muted { colors.muted } else { colors.label }
+        let y = top + p.row.to_f32() * LABEL_ROW_H
+        let _ = v.paint_text(p.text, ui.PaintText { at: ui.Rect.new(p.cx - w * 0.5, y, w + 4.0, h), color: color, font: font })
     }
 }
 
