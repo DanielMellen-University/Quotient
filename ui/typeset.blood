@@ -1,6 +1,7 @@
-/// Typeset fraction layout for (x^2 + 1) / 2: numerator, rule and
-/// denominator geometry in points, plus the superscript offset. Pure math
-/// so alignment is unit tested; drawing uses text runs and one canvas rule.
+/// Custom math typesetter v1 for Quotient (QT-013).
+/// Recursive box-metric layout (width, ascent, descent) over Quotient AST
+/// nodes, STIX Two Math styling metadata, deterministic draw commands, and
+/// Blood pkg/ui rendering primitives.
 namespace quotient_ui.typeset
 
 @derive(Copy, Eq)
@@ -41,4 +42,1367 @@ pub fn fraction(num_w: f32, den_w: f32, font_pt: f32) -> FractionLayout {
 /// Superscript rise and scale relative to the base font size.
 pub fn superscript(font_pt: f32) -> (f32, f32) {
     (font_pt * 0.42, 0.72)
+}
+
+/// Box metrics in logical points around the horizontal math baseline (y = 0).
+/// Total height is ascent + descent.
+@derive(Copy, Eq)
+pub struct MathMetrics {
+    pub width: f32
+    pub ascent: f32
+    pub descent: f32
+}
+
+pub fn metrics_empty() -> MathMetrics {
+    MathMetrics { width: 0.0, ascent: 0.0, descent: 0.0 }
+}
+
+pub fn metrics_height(m: MathMetrics) -> f32 {
+    m.ascent + m.descent
+}
+
+/// Typographic role for a math glyph run under STIX Two Math conventions.
+@derive(Copy, Eq)
+pub enum GlyphStyle {
+    Variable
+    Function
+    Number
+    Operator
+    Delimiter
+}
+
+/// Configuration for one typeset pass.
+@derive(Copy, Eq)
+pub struct TypesetConfig {
+    pub font_pt: f32
+    pub scale: f32
+    pub dark: bool
+}
+
+pub fn config_light(font_pt: f32) -> TypesetConfig {
+    TypesetConfig { font_pt, scale: 1.0, dark: false }
+}
+
+pub fn config_dark(font_pt: f32) -> TypesetConfig {
+    TypesetConfig { font_pt, scale: 1.0, dark: true }
+}
+
+pub fn config_with_scale(cfg: TypesetConfig, scale: f32) -> TypesetConfig {
+    let s = if scale > 0.0 { scale } else { 1.0 }
+    TypesetConfig { font_pt: cfg.font_pt, scale: s, dark: cfg.dark }
+}
+
+/// One primitive draw command in layout space (origin at top-left of the
+/// bounding box, y increasing downward, baseline at y = metrics.ascent).
+pub enum DrawCmd {
+    Text {
+        x: f32
+        y: f32
+        w: f32
+        h: f32
+        text: str
+        size_pt: f32
+        style: GlyphStyle
+        italic: bool
+        color: ui.Color
+    }
+    Rule {
+        x: f32
+        y: f32
+        w: f32
+        h: f32
+        color: ui.Color
+    }
+    Stroke {
+        x0: f32
+        y0: f32
+        x1: f32
+        y1: f32
+        thickness: f32
+        color: ui.Color
+    }
+}
+
+/// Complete layout and draw list produced for one math expression.
+pub struct TypesetResult {
+    pub metrics: MathMetrics
+    pub commands: Vec<DrawCmd>
+    pub dark: bool
+    pub scale: f32
+    pub font_pt: f32
+    pub font_stack: str
+}
+
+/// Primary math ink resolved from the QT-010 theme tokens.
+pub fn math_ink(dark: bool) -> ui.Color {
+    quotient_ui.design.tokens(dark).ink
+}
+
+/// Secondary math ink for subtle annotations from the QT-010 theme tokens.
+pub fn math_muted(dark: bool) -> ui.Color {
+    quotient_ui.design.tokens(dark).muted
+}
+
+/// Whether a glyph style uses italic STIX Two Math posture.
+pub fn is_italic_style(style: GlyphStyle) -> bool {
+    match style {
+        GlyphStyle.Variable => true
+        _ => false
+    }
+}
+
+/// Standard upright named functions under STIX Two Math / TeX conventions.
+pub fn is_upright_function(name: str) -> bool {
+    name == "sin" || name == "cos" || name == "tan"
+        || name == "csc" || name == "sec" || name == "cot"
+        || name == "asin" || name == "acos" || name == "atan"
+        || name == "arcsin" || name == "arccos" || name == "arctan"
+        || name == "sinh" || name == "cosh" || name == "tanh"
+        || name == "ln" || name == "log" || name == "exp"
+        || name == "lim" || name == "max" || name == "min"
+        || name == "det" || name == "gcd" || name == "lcm"
+        || name == "mod" || name == "Re" || name == "Im"
+        || name == "abs" || name == "sqrt" || name == "cbrt"
+}
+
+/// Height of the math axis above the baseline (fraction bars, minus signs).
+pub fn math_axis(font_pt: f32) -> f32 {
+    font_pt * 0.28
+}
+
+/// Thin space (3mu = 1/6 em), used after upright function names.
+pub fn thin_space(font_pt: f32) -> f32 {
+    font_pt * 0.167
+}
+
+/// Medium space (4mu = 2/9 em), used around binary operators (+, -, pm, dot).
+pub fn med_space(font_pt: f32) -> f32 {
+    font_pt * 0.222
+}
+
+/// Thick space (5mu = 5/18 em), used around relations (=, <, >, <=, >=).
+pub fn thick_space(font_pt: f32) -> f32 {
+    font_pt * 0.278
+}
+
+/// Crisp vinculum and overbar thickness, snapped to device pixels at 1x/2x.
+pub fn rule_thickness(font_pt: f32, scale: f32) -> f32 {
+    let s = if scale > 0.0 { scale } else { 1.0 }
+    let raw = font_pt * 0.055
+    let clamped = if raw < 1.0 { 1.0 } else { raw }
+    let px = std.f32.round(clamped * s)
+    let min_px = if px < 1.0 { 1.0 } else { px }
+    min_px / s
+}
+
+/// Script font size at nesting depth (0 = display, 1 = script, 2+ = scriptscript).
+pub fn script_font_pt(base_pt: f32, depth: u32) -> f32 {
+    let factor = if depth == 0u32 {
+        1.0
+    } else if depth == 1u32 {
+        0.72
+    } else {
+        0.55
+    }
+    let pt = base_pt * factor
+    if pt < 9.0 { 9.0 } else { pt }
+}
+
+priv fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+/// Internal baseline-relative layout box (x = 0 at left, y = 0 at baseline).
+priv struct LayoutBox {
+    metrics: MathMetrics
+    cmds: Vec<DrawCmd>
+}
+
+priv fn box_empty() -> LayoutBox {
+    LayoutBox { metrics: metrics_empty(), cmds: Vec<DrawCmd>.new() }
+}
+
+priv fn shift_cmd(cmd: DrawCmd, dx: f32, dy: f32) -> DrawCmd {
+    match cmd {
+        DrawCmd.Text { x, y, w, h, text, size_pt, style, italic, color } =>
+            DrawCmd.Text { x: x + dx, y: y + dy, w, h, text: text.clone(), size_pt, style, italic, color }
+        DrawCmd.Rule { x, y, w, h, color } =>
+            DrawCmd.Rule { x: x + dx, y: y + dy, w, h, color }
+        DrawCmd.Stroke { x0, y0, x1, y1, thickness, color } =>
+            DrawCmd.Stroke { x0: x0 + dx, y0: y0 + dy, x1: x1 + dx, y1: y1 + dy, thickness, color }
+    }
+}
+
+priv fn append_shifted(mut dst: Vec<DrawCmd>, src: Vec<DrawCmd>, dx: f32, dy: f32) {
+    for cmd in src {
+        dst.push(shift_cmd(cmd, dx, dy))
+    }
+}
+
+/// Converts a baseline-relative LayoutBox into a top-left TypesetResult.
+priv fn finalize_box(b: LayoutBox, cfg: TypesetConfig) -> TypesetResult {
+    let cmds = Vec<DrawCmd>.new()
+    append_shifted(mut cmds, b.cmds, 0.0, b.metrics.ascent)
+    TypesetResult {
+        metrics: b.metrics
+        commands: cmds
+        dark: cfg.dark
+        scale: if cfg.scale > 0.0 { cfg.scale } else { 1.0 }
+        font_pt: cfg.font_pt
+        font_stack: quotient_ui.design.FONT_MATH
+    }
+}
+
+/// Proportional character advance ratio in em units for STIX Two Math.
+priv fn char_advance_em(ch: std.text.Char, italic: bool) -> f32 {
+    let base = match ch {
+        32 => 0.25 // space
+        46 | 44 | 58 | 59 => 0.28 // . , : ;
+        105 | 106 | 108 | 73 | 124 => 0.30 // i j l I |
+        40 | 41 | 91 | 93 => 0.34 // ( ) [ ]
+        102 | 114 | 116 => 0.38 // f r t
+        49 => 0.50 // 1
+        48 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 => 0.52 // digits
+        109 | 119 => 0.78 // m w
+        77 | 87 => 0.86 // M W
+        43 | 45 | 61 | 60 | 62 => 0.68 // + - = < >
+        177 | 8722 | 8800 | 8804 | 8805 => 0.68 // +- minus != <= >=
+        183 => 0.32 // middle dot
+        8734 => 0.82 // infinity
+        _ => if ch >= 65 && ch <= 90 { 0.66 } else { 0.54 }
+    }
+    if italic { base + 0.03 } else { base }
+}
+
+/// Estimates horizontal advance width in logical points for a math text run.
+pub fn measure_advance(text: str, size_pt: f32, style: GlyphStyle) -> f32 {
+    let italic = is_italic_style(style)
+    let total_em: f32 = 0.0
+    let at = 0u64
+    while at < text.len() {
+        let sc = std.text.decode_char(text, at)
+        total_em = total_em + char_advance_em(sc.c, italic)
+        at = at + sc.len
+    }
+    total_em * size_pt
+}
+
+/// Maps common Greek identifier names to their STIX Two Math Unicode glyphs.
+pub fn greek_symbol(name: str) -> str {
+    if name == "alpha" { "\u{03b1}" }
+    else if name == "beta" { "\u{03b2}" }
+    else if name == "gamma" { "\u{03b3}" }
+    else if name == "delta" { "\u{03b4}" }
+    else if name == "Delta" { "\u{0394}" }
+    else if name == "epsilon" { "\u{03b5}" }
+    else if name == "theta" { "\u{03b8}" }
+    else if name == "lambda" { "\u{03bb}" }
+    else if name == "mu" { "\u{03bc}" }
+    else if name == "pi" { "\u{03c0}" }
+    else if name == "sigma" { "\u{03c3}" }
+    else if name == "phi" { "\u{03c6}" }
+    else if name == "omega" { "\u{03c9}" }
+    else if name == "Omega" { "\u{03a9}" }
+    else { name.clone() }
+}
+
+priv fn layout_text_atom(text: str, size_pt: f32, style: GlyphStyle, color: ui.Color) -> LayoutBox {
+    let w = measure_advance(text, size_pt, style)
+    let asc = size_pt * 0.78
+    let desc = size_pt * 0.22
+    let cmds = Vec<DrawCmd>.new()
+    let italic = is_italic_style(style)
+    cmds.push(DrawCmd.Text {
+        x: 0.0
+        y: -asc
+        w
+        h: asc + desc
+        text: text.clone()
+        size_pt
+        style
+        italic
+        color
+    })
+    LayoutBox {
+        metrics: MathMetrics { width: w, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+priv fn layout_const(c: quotient_engine.ast.MathConst, size_pt: f32, color: ui.Color) -> LayoutBox {
+    match c {
+        .Pi => layout_text_atom("\u{03c0}", size_pt, GlyphStyle.Variable, color)
+        .E => layout_text_atom("e", size_pt, GlyphStyle.Variable, color)
+        .I => layout_text_atom("i", size_pt, GlyphStyle.Variable, color)
+        .Inf => layout_text_atom("\u{221e}", size_pt, GlyphStyle.Operator, color)
+    }
+}
+
+priv fn format_float_str(v: f64) -> str {
+    let raw = std.text.show(v)
+    if raw.contains(".") {
+        let end = raw.len()
+        while end > 1u64 && raw.byte(end - 1u64) == 48u8 {
+            end -= 1u64
+        }
+        if end > 1u64 && raw.byte(end - 1u64) == 46u8 {
+            end -= 1u64
+        }
+        raw[0u64..end].clone()
+    } else {
+        raw
+    }
+}
+
+priv fn layout_kern(width: f32) -> LayoutBox {
+    LayoutBox {
+        metrics: MathMetrics { width: if width > 0.0 { width } else { 0.0 }, ascent: 0.0, descent: 0.0 }
+        cmds: Vec<DrawCmd>.new()
+    }
+}
+
+priv fn layout_hbox(items: Vec<LayoutBox>) -> LayoutBox {
+    let cmds = Vec<DrawCmd>.new()
+    let cursor: f32 = 0.0
+    let asc: f32 = 0.0
+    let desc: f32 = 0.0
+    for item in items {
+        append_shifted(mut cmds, item.cmds, cursor, 0.0)
+        cursor = cursor + item.metrics.width
+        asc = max_f32(asc, item.metrics.ascent)
+        desc = max_f32(desc, item.metrics.descent)
+    }
+    LayoutBox {
+        metrics: MathMetrics { width: cursor, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+/// Splits an identifier like "x_1" or "alpha_n" into ("x", "1") or ("alpha", "n").
+/// Returns (name, "") when no non-empty subscript suffix is present.
+pub fn split_subscript(name: str) -> (str, str) {
+    let i = 0u64
+    let found = false
+    let pos = 0u64
+    while i < name.len() {
+        if name.byte(i) == 95u8 {
+            found = true
+            pos = i
+            break
+        }
+        i += 1u64
+    }
+    if !found || pos == 0u64 || pos + 1u64 >= name.len() {
+        return (name.clone(), "")
+    }
+    (name[0u64..pos].clone(), name[pos + 1u64..name.len()].clone())
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn layout_subscript_box(base: LayoutBox, sub: LayoutBox, font_pt: f32) -> LayoutBox {
+    let gap = font_pt * 0.05
+    let drop = max_f32(font_pt * 0.24, base.metrics.descent + font_pt * 0.10)
+    let cmds = Vec<DrawCmd>.new()
+    append_shifted(mut cmds, base.cmds, 0.0, 0.0)
+    append_shifted(mut cmds, sub.cmds, base.metrics.width + gap, drop)
+    let asc = max_f32(base.metrics.ascent, sub.metrics.ascent - drop)
+    let desc = max_f32(base.metrics.descent, drop + sub.metrics.descent)
+    LayoutBox {
+        metrics: MathMetrics { width: base.metrics.width + gap + sub.metrics.width, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+priv fn layout_var_atom(name: str, font_pt: f32, depth: u32, color: ui.Color) -> LayoutBox {
+    let (head, tail) = split_subscript(name)
+    let base_sym = greek_symbol(head)
+    let base_box = layout_text_atom(base_sym, font_pt, GlyphStyle.Variable, color)
+    if tail.len() == 0u64 {
+        return base_box
+    }
+    let sub_pt = script_font_pt(font_pt, depth + 1u32)
+    let sub_style = if is_all_digits(tail) { GlyphStyle.Number } else { GlyphStyle.Variable }
+    let sub_sym = greek_symbol(tail)
+    let sub_box = layout_text_atom(sub_sym, sub_pt, sub_style, color)
+    layout_subscript_box(base_box, sub_box, font_pt)
+}
+
+priv fn layout_superscript_box(base: LayoutBox, sup: LayoutBox, font_pt: f32) -> LayoutBox {
+    let gap = font_pt * 0.05
+    let rise = max_f32(font_pt * 0.42, base.metrics.ascent - font_pt * 0.28)
+    let cmds = Vec<DrawCmd>.new()
+    append_shifted(mut cmds, base.cmds, 0.0, 0.0)
+    append_shifted(mut cmds, sup.cmds, base.metrics.width + gap, -rise)
+    let asc = max_f32(base.metrics.ascent, rise + sup.metrics.ascent)
+    let desc = max_f32(base.metrics.descent, sup.metrics.descent - rise)
+    LayoutBox {
+        metrics: MathMetrics { width: base.metrics.width + gap + sup.metrics.width, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+priv fn layout_sub_sup_box(base: LayoutBox, sub: LayoutBox, sup: LayoutBox, font_pt: f32) -> LayoutBox {
+    let gap = font_pt * 0.05
+    let rise = max_f32(font_pt * 0.44, base.metrics.ascent - font_pt * 0.24)
+    let drop = max_f32(font_pt * 0.26, base.metrics.descent + font_pt * 0.12)
+    let cmds = Vec<DrawCmd>.new()
+    append_shifted(mut cmds, base.cmds, 0.0, 0.0)
+    append_shifted(mut cmds, sub.cmds, base.metrics.width + gap, drop)
+    append_shifted(mut cmds, sup.cmds, base.metrics.width + gap, -rise)
+    let script_w = max_f32(sub.metrics.width, sup.metrics.width)
+    let asc = max_f32(base.metrics.ascent, rise + sup.metrics.ascent)
+    let desc = max_f32(base.metrics.descent, drop + sub.metrics.descent)
+    LayoutBox {
+        metrics: MathMetrics { width: base.metrics.width + gap + script_w, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+priv fn layout_fraction_box(num: LayoutBox, den: LayoutBox, font_pt: f32, scale: f32, color: ui.Color) -> LayoutBox {
+    let pad = font_pt * 0.24
+    let inner_w = max_f32(num.metrics.width, den.metrics.width)
+    let rule_w = inner_w + pad * 2.0
+    let rule_h = rule_thickness(font_pt, scale)
+    let axis = math_axis(font_pt)
+    let gap = max_f32(font_pt * 0.16, rule_h * 1.8)
+    let y_rule = -axis - rule_h * 0.5
+    let num_x = (rule_w - num.metrics.width) * 0.5
+    let den_x = (rule_w - den.metrics.width) * 0.5
+    let num_dy = y_rule - gap - num.metrics.descent
+    let den_dy = y_rule + rule_h + gap + den.metrics.ascent
+
+    let cmds = Vec<DrawCmd>.new()
+    append_shifted(mut cmds, num.cmds, num_x, num_dy)
+    cmds.push(DrawCmd.Rule { x: 0.0, y: y_rule, w: rule_w, h: rule_h, color })
+    append_shifted(mut cmds, den.cmds, den_x, den_dy)
+
+    let asc = -num_dy + num.metrics.ascent
+    let desc = den_dy + den.metrics.descent
+    LayoutBox {
+        metrics: MathMetrics { width: rule_w, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+priv fn layout_paren_glyph(is_left: bool, asc: f32, desc: f32, font_pt: f32, scale: f32, color: ui.Color) -> LayoutBox {
+    let total_h = asc + desc
+    if total_h <= font_pt * 1.35 {
+        let sym = if is_left { "(" } else { ")" }
+        return layout_text_atom(sym, font_pt, GlyphStyle.Delimiter, color)
+    }
+    let thick = rule_thickness(font_pt, scale)
+    let w = max_f32(font_pt * 0.34, thick * 4.5)
+    let pad = font_pt * 0.08
+    let top = -(asc + pad)
+    let bot = desc + pad
+    let curve_h = min_f32((bot - top) * 0.22, font_pt * 0.55)
+    let cmds = Vec<DrawCmd>.new()
+    if is_left {
+        let x_outer = w * 0.25
+        let x_tip = w * 0.85
+        cmds.push(DrawCmd.Stroke { x0: x_tip, y0: top, x1: x_outer, y1: top + curve_h, thickness: thick, color })
+        cmds.push(DrawCmd.Stroke { x0: x_outer, y0: top + curve_h, x1: x_outer, y1: bot - curve_h, thickness: thick, color })
+        cmds.push(DrawCmd.Stroke { x0: x_outer, y0: bot - curve_h, x1: x_tip, y1: bot, thickness: thick, color })
+    } else {
+        let x_outer = w * 0.75
+        let x_tip = w * 0.15
+        cmds.push(DrawCmd.Stroke { x0: x_tip, y0: top, x1: x_outer, y1: top + curve_h, thickness: thick, color })
+        cmds.push(DrawCmd.Stroke { x0: x_outer, y0: top + curve_h, x1: x_outer, y1: bot - curve_h, thickness: thick, color })
+        cmds.push(DrawCmd.Stroke { x0: x_outer, y0: bot - curve_h, x1: x_tip, y1: bot, thickness: thick, color })
+    }
+    LayoutBox {
+        metrics: MathMetrics { width: w, ascent: asc + pad, descent: desc + pad }
+        cmds
+    }
+}
+
+priv fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+priv fn layout_parens(move inner: LayoutBox, font_pt: f32, scale: f32, color: ui.Color) -> LayoutBox {
+    let lp = layout_paren_glyph(true, inner.metrics.ascent, inner.metrics.descent, font_pt, scale, color)
+    let rp = layout_paren_glyph(false, inner.metrics.ascent, inner.metrics.descent, font_pt, scale, color)
+    let pad = font_pt * 0.05
+    let items = Vec<LayoutBox>.new()
+    items.push(lp)
+    items.push(layout_kern(pad))
+    items.push(move inner)
+    items.push(layout_kern(pad))
+    items.push(rp)
+    layout_hbox(items)
+}
+
+priv fn layout_brackets(move inner: LayoutBox, font_pt: f32, scale: f32, color: ui.Color) -> LayoutBox {
+    let thick = rule_thickness(font_pt, scale)
+    let w = max_f32(font_pt * 0.30, thick * 4.0)
+    let pad = font_pt * 0.08
+    let top = -(inner.metrics.ascent + pad)
+    let bot = inner.metrics.descent + pad
+    let h = bot - top
+    let lcmds = Vec<DrawCmd>.new()
+    lcmds.push(DrawCmd.Rule { x: w * 0.25, y: top, w: w * 0.65, h: thick, color })
+    lcmds.push(DrawCmd.Rule { x: w * 0.25, y: top, w: thick, h, color })
+    lcmds.push(DrawCmd.Rule { x: w * 0.25, y: bot - thick, w: w * 0.65, h: thick, color })
+    let lb = LayoutBox { metrics: MathMetrics { width: w, ascent: inner.metrics.ascent + pad, descent: inner.metrics.descent + pad }, cmds: lcmds }
+
+    let rcmds = Vec<DrawCmd>.new()
+    rcmds.push(DrawCmd.Rule { x: w * 0.10, y: top, w: w * 0.65, h: thick, color })
+    rcmds.push(DrawCmd.Rule { x: w * 0.75 - thick, y: top, w: thick, h, color })
+    rcmds.push(DrawCmd.Rule { x: w * 0.10, y: bot - thick, w: w * 0.65, h: thick, color })
+    let rb = LayoutBox { metrics: MathMetrics { width: w, ascent: inner.metrics.ascent + pad, descent: inner.metrics.descent + pad }, cmds: rcmds }
+
+    let items = Vec<LayoutBox>.new()
+    items.push(lb)
+    items.push(layout_kern(font_pt * 0.06))
+    items.push(move inner)
+    items.push(layout_kern(font_pt * 0.06))
+    items.push(rb)
+    layout_hbox(items)
+}
+
+priv fn layout_abs_bars(move inner: LayoutBox, font_pt: f32, scale: f32, color: ui.Color) -> LayoutBox {
+    let thick = rule_thickness(font_pt, scale)
+    let pad = font_pt * 0.08
+    let top = -(inner.metrics.ascent + pad)
+    let bot = inner.metrics.descent + pad
+    let h = bot - top
+    let bar_w = max_f32(font_pt * 0.18, thick * 2.5)
+    let lcmds = Vec<DrawCmd>.new()
+    lcmds.push(DrawCmd.Rule { x: (bar_w - thick) * 0.5, y: top, w: thick, h, color })
+    let lb = LayoutBox { metrics: MathMetrics { width: bar_w, ascent: inner.metrics.ascent + pad, descent: inner.metrics.descent + pad }, cmds: lcmds }
+    let rcmds = Vec<DrawCmd>.new()
+    rcmds.push(DrawCmd.Rule { x: (bar_w - thick) * 0.5, y: top, w: thick, h, color })
+    let rb = LayoutBox { metrics: MathMetrics { width: bar_w, ascent: inner.metrics.ascent + pad, descent: inner.metrics.descent + pad }, cmds: rcmds }
+    let items = Vec<LayoutBox>.new()
+    items.push(lb)
+    items.push(move inner)
+    items.push(rb)
+    layout_hbox(items)
+}
+
+priv fn layout_radical_box(radicand: LayoutBox, index: Option<LayoutBox>, font_pt: f32, scale: f32, color: ui.Color) -> LayoutBox {
+    let thick = rule_thickness(font_pt, scale)
+    let top_gap = max_f32(font_pt * 0.14, thick * 2.0)
+    let overbar_y = -(radicand.metrics.ascent + top_gap + thick)
+    let valley_y = radicand.metrics.descent + font_pt * 0.06
+    let knee_y = overbar_y + (valley_y - overbar_y) * 0.52
+
+    let hook_w = font_pt * 0.22
+    let down_w = font_pt * 0.20
+    let slant_w = font_pt * 0.30
+    let rad_pad_l = font_pt * 0.10
+    let rad_pad_r = font_pt * 0.14
+
+    let idx_w: f32 = 0.0
+    let idx_extra_asc: f32 = 0.0
+    let cmds = Vec<DrawCmd>.new()
+
+    if index is .Some(idx_box) {
+        idx_w = max_f32(0.0, idx_box.metrics.width - hook_w * 0.4)
+        let idx_dy = knee_y - font_pt * 0.14 - idx_box.metrics.descent
+        let idx_top = -(idx_dy - idx_box.metrics.ascent)
+        if idx_top > -(overbar_y) {
+            idx_extra_asc = idx_top - (-overbar_y)
+        }
+        append_shifted(mut cmds, idx_box.cmds, 0.0, idx_dy)
+    }
+
+    let x0 = idx_w
+    let x1 = x0 + hook_w
+    let x2 = x1 + down_w
+    let x3 = x2 + slant_w
+    let rad_x = x3 + rad_pad_l
+    let total_w = rad_x + radicand.metrics.width + rad_pad_r
+
+    // Hook: short upward tick into the knee
+    cmds.push(DrawCmd.Stroke { x0, y0: knee_y + font_pt * 0.10, x1, y1: knee_y, thickness: thick, color })
+    // Downstroke: knee down to the valley
+    cmds.push(DrawCmd.Stroke { x0: x1, y0: knee_y, x1: x2, y1: valley_y, thickness: thick * 1.15, color })
+    // Slanted upstroke: valley up to the left end of the overbar
+    cmds.push(DrawCmd.Stroke { x0: x2, y0: valley_y, x1: x3, y1: overbar_y + thick * 0.5, thickness: thick, color })
+    // Crisp horizontal overbar across the radicand
+    cmds.push(DrawCmd.Rule { x: x3, y: overbar_y, w: total_w - x3, h: thick, color })
+    // Radicand content
+    append_shifted(mut cmds, radicand.cmds, rad_x, 0.0)
+
+    let asc = (-overbar_y) + idx_extra_asc
+    let desc = max_f32(radicand.metrics.descent, valley_y)
+    LayoutBox {
+        metrics: MathMetrics { width: total_w, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+priv fn needs_parens_in_mul(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Add(_) | .Rel(_, _, _) => true
+        .Call(name, args) => name == "pm" && args.len() == 2u64
+        _ => false
+    }
+}
+
+priv fn needs_parens_in_pow_base(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Add(_) | .Mul(_) | .Div(_, _) | .Neg(_) | .Pow(_, _) | .Rel(_, _, _) => true
+        .Num(n) => n.is_negative() || n.denominator() != std.bigint.BigInt.one()
+        .Float(f) => f < 0.0
+        _ => false
+    }
+}
+
+priv fn needs_parens_in_neg(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Add(_) | .Rel(_, _, _) => true
+        _ => false
+    }
+}
+
+priv fn is_numeric_expr(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Num(_) | .Float(_) => true
+        _ => false
+    }
+}
+
+priv fn should_show_mul_dot(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> bool {
+    if is_numeric_expr(right) { return true }
+    if is_numeric_expr(left) {
+        return match right {
+            .Pow(base, _) => is_numeric_expr(std.Box.view(base))
+            _ => false
+        }
+    }
+    false
+}
+
+priv fn rel_symbol(op: quotient_engine.ast.RelOp) -> str {
+    match op {
+        .Eq => "="
+        .Ne => "\u{2260}"
+        .Lt => "<"
+        .Le => "\u{2264}"
+        .Gt => ">"
+        .Ge => "\u{2265}"
+    }
+}
+
+priv fn layout_binary_op(sym: str, font_pt: f32, color: ui.Color) -> LayoutBox {
+    let sp = med_space(font_pt)
+    let items = Vec<LayoutBox>.new()
+    items.push(layout_kern(sp))
+    items.push(layout_text_atom(sym, font_pt, GlyphStyle.Operator, color))
+    items.push(layout_kern(sp))
+    layout_hbox(items)
+}
+
+priv fn layout_rel_op(op: quotient_engine.ast.RelOp, font_pt: f32, color: ui.Color) -> LayoutBox {
+    let sp = thick_space(font_pt)
+    let items = Vec<LayoutBox>.new()
+    items.push(layout_kern(sp))
+    items.push(layout_text_atom(rel_symbol(op), font_pt, GlyphStyle.Operator, color))
+    items.push(layout_kern(sp))
+    layout_hbox(items)
+}
+
+priv fn layout_num_atom(n: quotient_engine.rational.Rational, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
+    let den = n.denominator()
+    if den == std.bigint.BigInt.one() {
+        if n.is_negative() {
+            let items = Vec<LayoutBox>.new()
+            items.push(layout_text_atom("\u{2212}", font_pt, GlyphStyle.Operator, color))
+            items.push(layout_text_atom(n.numerator().abs().to_str(), font_pt, GlyphStyle.Number, color))
+            return layout_hbox(items)
+        }
+        return layout_text_atom(n.to_str(), font_pt, GlyphStyle.Number, color)
+    }
+    let frac_pt = script_font_pt(font_pt, depth + 1u32)
+    let num_box = layout_text_atom(n.numerator().abs().to_str(), frac_pt, GlyphStyle.Number, color)
+    let den_box = layout_text_atom(den.to_str(), frac_pt, GlyphStyle.Number, color)
+    let frac = layout_fraction_box(num_box, den_box, font_pt, scale, color)
+    if n.is_negative() {
+        let items = Vec<LayoutBox>.new()
+        items.push(layout_text_atom("\u{2212}", font_pt, GlyphStyle.Operator, color))
+        items.push(layout_kern(font_pt * 0.08))
+        items.push(move frac)
+        return layout_hbox(items)
+    }
+    frac
+}
+
+priv fn is_pm_sentinel(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Var(name) => name == "__quotient_pm__"
+        _ => false
+    }
+}
+
+priv fn layout_mul_slice(factors: Vec<quotient_engine.ast.Expr>, start: u64, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
+    if start >= factors.len() {
+        return layout_text_atom("1", font_pt, GlyphStyle.Number, color)
+    }
+    let items = Vec<LayoutBox>.new()
+    let i = start
+    while i < factors.len() {
+        if i > start {
+            if should_show_mul_dot(factors[i - 1u64], factors[i]) {
+                items.push(layout_binary_op("\u{00b7}", font_pt, color))
+            } else {
+                items.push(layout_kern(font_pt * 0.04))
+            }
+        }
+        let child = layout_expr(factors[i], font_pt, depth, scale, color)
+        if needs_parens_in_mul(factors[i]) {
+            items.push(layout_parens(move child, font_pt, scale, color))
+        } else {
+            items.push(move child)
+        }
+        i += 1u64
+    }
+    layout_hbox(items)
+}
+
+priv fn layout_add(terms: Vec<quotient_engine.ast.Expr>, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
+    if terms.len() == 0u64 {
+        return layout_text_atom("0", font_pt, GlyphStyle.Number, color)
+    }
+    let items = Vec<LayoutBox>.new()
+    let i = 0u64
+    while i < terms.len() {
+        let term = terms[i]
+        let handled = false
+        match term {
+            .Mul(factors) => {
+                if factors.len() >= 2u64 && is_pm_sentinel(factors[0u64]) {
+                    if i == 0u64 {
+                        items.push(layout_text_atom("\u{00b1}", font_pt, GlyphStyle.Operator, color))
+                        items.push(layout_kern(font_pt * 0.06))
+                    } else {
+                        items.push(layout_binary_op("\u{00b1}", font_pt, color))
+                    }
+                    items.push(layout_mul_slice(factors, 1u64, font_pt, depth, scale, color))
+                    handled = true
+                }
+            }
+            _ => ()
+        }
+        if !handled {
+            if i == 0u64 {
+                items.push(layout_expr(term, font_pt, depth, scale, color))
+            } else {
+                match term {
+                    .Neg(inner) => {
+                        items.push(layout_binary_op("\u{2212}", font_pt, color))
+                        let inner_expr = std.Box.view(inner)
+                        let child = layout_expr(inner_expr, font_pt, depth, scale, color)
+                        if needs_parens_in_neg(inner_expr) {
+                            items.push(layout_parens(move child, font_pt, scale, color))
+                        } else {
+                            items.push(move child)
+                        }
+                    }
+                    .Num(n) => {
+                        if n.is_negative() {
+                            items.push(layout_binary_op("\u{2212}", font_pt, color))
+                            items.push(layout_num_atom(n.neg(), font_pt, depth, scale, color))
+                        } else {
+                            items.push(layout_binary_op("+", font_pt, color))
+                            items.push(layout_num_atom(n, font_pt, depth, scale, color))
+                        }
+                    }
+                    .Float(f) => {
+                        if f < 0.0 {
+                            items.push(layout_binary_op("\u{2212}", font_pt, color))
+                            items.push(layout_text_atom(format_float_str(-f), font_pt, GlyphStyle.Number, color))
+                        } else {
+                            items.push(layout_binary_op("+", font_pt, color))
+                            items.push(layout_text_atom(format_float_str(f), font_pt, GlyphStyle.Number, color))
+                        }
+                    }
+                    _ => {
+                        items.push(layout_binary_op("+", font_pt, color))
+                        items.push(layout_expr(term, font_pt, depth, scale, color))
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    layout_hbox(items)
+}
+
+priv fn layout_pow(base_expr: quotient_engine.ast.Expr, exp_expr: quotient_engine.ast.Expr, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
+    let sup_pt = script_font_pt(font_pt, depth + 1u32)
+    let sup_box = layout_expr(exp_expr, sup_pt, depth + 1u32, scale, color)
+
+    // Combined sub + sup for subscripted variables like x_1^2
+    match base_expr {
+        .Var(name) => {
+            let (head, tail) = split_subscript(name)
+            if tail.len() > 0u64 {
+                let base_box = layout_text_atom(greek_symbol(head), font_pt, GlyphStyle.Variable, color)
+                let sub_style = if is_all_digits(tail) { GlyphStyle.Number } else { GlyphStyle.Variable }
+                let sub_box = layout_text_atom(greek_symbol(tail), sup_pt, sub_style, color)
+                return layout_sub_sup_box(base_box, sub_box, sup_box, font_pt)
+            }
+        }
+        .Call(name, args) => {
+            if (name == "sub" || name == "subscript") && args.len() == 2u64 {
+                let base_box = layout_expr(args[0u64], font_pt, depth, scale, color)
+                let sub_box = layout_expr(args[1u64], sup_pt, depth + 1u32, scale, color)
+                return layout_sub_sup_box(base_box, sub_box, sup_box, font_pt)
+            }
+        }
+        _ => ()
+    }
+
+    let raw_base = layout_expr(base_expr, font_pt, depth, scale, color)
+    let base_box = if needs_parens_in_pow_base(base_expr) {
+        layout_parens(move raw_base, font_pt, scale, color)
+    } else {
+        move raw_base
+    }
+    layout_superscript_box(base_box, sup_box, font_pt)
+}
+
+priv fn layout_call(name: str, args: Vec<quotient_engine.ast.Expr>, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
+    if name == "sqrt" && args.len() == 1u64 {
+        let rad = layout_expr(args[0u64], font_pt, depth, scale, color)
+        return layout_radical_box(rad, .None, font_pt, scale, color)
+    }
+    if name == "cbrt" && args.len() == 1u64 {
+        let rad = layout_expr(args[0u64], font_pt, depth, scale, color)
+        let idx_pt = script_font_pt(font_pt, depth + 2u32)
+        let idx = layout_text_atom("3", idx_pt, GlyphStyle.Number, color)
+        return layout_radical_box(rad, .Some(move idx), font_pt, scale, color)
+    }
+    if (name == "root" || name == "nthroot") && args.len() == 2u64 {
+        let idx_pt = script_font_pt(font_pt, depth + 2u32)
+        let idx = layout_expr(args[0u64], idx_pt, depth + 2u32, scale, color)
+        let rad = layout_expr(args[1u64], font_pt, depth, scale, color)
+        return layout_radical_box(rad, .Some(move idx), font_pt, scale, color)
+    }
+    if (name == "sub" || name == "subscript") && args.len() == 2u64 {
+        let base_box = layout_expr(args[0u64], font_pt, depth, scale, color)
+        let sub_pt = script_font_pt(font_pt, depth + 1u32)
+        let sub_box = layout_expr(args[1u64], sub_pt, depth + 1u32, scale, color)
+        return layout_subscript_box(base_box, sub_box, font_pt)
+    }
+    if name == "pm" && args.len() == 2u64 {
+        let items = Vec<LayoutBox>.new()
+        items.push(layout_expr(args[0u64], font_pt, depth, scale, color))
+        items.push(layout_binary_op("\u{00b1}", font_pt, color))
+        items.push(layout_expr(args[1u64], font_pt, depth, scale, color))
+        return layout_hbox(items)
+    }
+    if name == "pm" && args.len() == 1u64 {
+        let items = Vec<LayoutBox>.new()
+        items.push(layout_text_atom("\u{00b1}", font_pt, GlyphStyle.Operator, color))
+        items.push(layout_kern(font_pt * 0.06))
+        items.push(layout_expr(args[0u64], font_pt, depth, scale, color))
+        return layout_hbox(items)
+    }
+    if name == "abs" && args.len() == 1u64 {
+        let inner = layout_expr(args[0u64], font_pt, depth, scale, color)
+        return layout_abs_bars(move inner, font_pt, scale, color)
+    }
+
+    let fn_style = if is_upright_function(name) { GlyphStyle.Function } else { GlyphStyle.Variable }
+    let fn_box = layout_text_atom(greek_symbol(name), font_pt, fn_style, color)
+    let arg_items = Vec<LayoutBox>.new()
+    let i = 0u64
+    while i < args.len() {
+        if i > 0u64 {
+            arg_items.push(layout_text_atom(",", font_pt, GlyphStyle.Operator, color))
+            arg_items.push(layout_kern(thin_space(font_pt)))
+        }
+        arg_items.push(layout_expr(args[i], font_pt, depth, scale, color))
+        i += 1u64
+    }
+    let inner = layout_hbox(arg_items)
+    let wrapped = layout_parens(move inner, font_pt, scale, color)
+    let items = Vec<LayoutBox>.new()
+    items.push(move fn_box)
+    if is_upright_function(name) {
+        items.push(layout_kern(font_pt * 0.06))
+    }
+    items.push(move wrapped)
+    layout_hbox(items)
+}
+
+priv fn layout_matrix(rows: Vec<Vec<quotient_engine.ast.Expr>>, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
+    if rows.len() == 0u64 {
+        return layout_brackets(box_empty(), font_pt, scale, color)
+    }
+    let cell_pt = script_font_pt(font_pt, depth + 1u32)
+    let row_gap = cell_pt * 0.35
+    let col_gap = cell_pt * 0.65
+    let cmds = Vec<DrawCmd>.new()
+    let total_h: f32 = 0.0
+    let max_w: f32 = 0.0
+    let row_boxes = Vec<LayoutBox>.new()
+    for row in rows {
+        let r_items = Vec<LayoutBox>.new()
+        let c = 0u64
+        while c < row.len() {
+            if c > 0u64 { r_items.push(layout_kern(col_gap)) }
+            r_items.push(layout_expr(row[c], cell_pt, depth + 1u32, scale, color))
+            c += 1u64
+        }
+        let rb = layout_hbox(r_items)
+        max_w = max_f32(max_w, rb.metrics.width)
+        total_h = total_h + metrics_height(rb.metrics)
+        row_boxes.push(move rb)
+    }
+    if row_boxes.len() > 1u64 {
+        total_h = total_h + row_gap * (row_boxes.len() - 1u64).to_f32()
+    }
+    let axis = math_axis(font_pt)
+    let y_cur = -axis - total_h * 0.5
+    let r = 0u64
+    while r < row_boxes.len() {
+        let rb = row_boxes[r]
+        let x_off = (max_w - rb.metrics.width) * 0.5
+        let base_y = y_cur + rb.metrics.ascent
+        append_shifted(mut cmds, rb.cmds, x_off, base_y)
+        y_cur = y_cur + metrics_height(rb.metrics) + row_gap
+        r += 1u64
+    }
+    let asc = axis + total_h * 0.5
+    let desc = max_f32(0.0, total_h * 0.5 - axis)
+    let grid = LayoutBox { metrics: MathMetrics { width: max_w, ascent: asc, descent: desc }, cmds }
+    layout_brackets(move grid, font_pt, scale, color)
+}
+
+priv fn layout_expr(expr: quotient_engine.ast.Expr, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
+    if depth > 16u32 {
+        return layout_text_atom("...", font_pt, GlyphStyle.Operator, color)
+    }
+    match expr {
+        .Num(n) => layout_num_atom(n, font_pt, depth, scale, color)
+        .Float(f) => {
+            if f < 0.0 {
+                let items = Vec<LayoutBox>.new()
+                items.push(layout_text_atom("\u{2212}", font_pt, GlyphStyle.Operator, color))
+                items.push(layout_text_atom(format_float_str(-f), font_pt, GlyphStyle.Number, color))
+                layout_hbox(items)
+            } else {
+                layout_text_atom(format_float_str(f), font_pt, GlyphStyle.Number, color)
+            }
+        }
+        .Var(name) => layout_var_atom(name, font_pt, depth, color)
+        .Const(c) => layout_const(c, font_pt, color)
+        .Add(terms) => layout_add(terms, font_pt, depth, scale, color)
+        .Mul(factors) => layout_mul_slice(factors, 0u64, font_pt, depth, scale, color)
+        .Div(num, den) => {
+            let child_depth = depth + 1u32
+            let child_pt = if depth == 0u32 { font_pt * 0.88 } else { script_font_pt(font_pt, child_depth) }
+            let num_box = layout_expr(std.Box.view(num), child_pt, child_depth, scale, color)
+            let den_box = layout_expr(std.Box.view(den), child_pt, child_depth, scale, color)
+            layout_fraction_box(num_box, den_box, font_pt, scale, color)
+        }
+        .Pow(base, exp) => layout_pow(std.Box.view(base), std.Box.view(exp), font_pt, depth, scale, color)
+        .Neg(inner) => {
+            let inner_expr = std.Box.view(inner)
+            let child = layout_expr(inner_expr, font_pt, depth, scale, color)
+            let items = Vec<LayoutBox>.new()
+            items.push(layout_text_atom("\u{2212}", font_pt, GlyphStyle.Operator, color))
+            if needs_parens_in_neg(inner_expr) {
+                items.push(layout_parens(move child, font_pt, scale, color))
+            } else {
+                items.push(move child)
+            }
+            layout_hbox(items)
+        }
+        .Call(name, args) => layout_call(name, args, font_pt, depth, scale, color)
+        .Rel(op, lhs, rhs) => {
+            let items = Vec<LayoutBox>.new()
+            items.push(layout_expr(std.Box.view(lhs), font_pt, depth, scale, color))
+            items.push(layout_rel_op(op, font_pt, color))
+            items.push(layout_expr(std.Box.view(rhs), font_pt, depth, scale, color))
+            layout_hbox(items)
+        }
+        .Deriv(body, var_name, order) => {
+            let frac_pt = script_font_pt(font_pt, depth + 1u32)
+            let d_num = if order <= 1u32 {
+                layout_text_atom("d", frac_pt, GlyphStyle.Function, color)
+            } else {
+                let d_base = layout_text_atom("d", frac_pt, GlyphStyle.Function, color)
+                let ord_box = layout_text_atom(std.text.show(order), script_font_pt(frac_pt, depth + 2u32), GlyphStyle.Number, color)
+                layout_superscript_box(d_base, ord_box, frac_pt)
+            }
+            let d_den_items = Vec<LayoutBox>.new()
+            d_den_items.push(layout_text_atom("d", frac_pt, GlyphStyle.Function, color))
+            let v_box = layout_var_atom(var_name, frac_pt, depth + 1u32, color)
+            if order <= 1u32 {
+                d_den_items.push(move v_box)
+            } else {
+                let ord_box = layout_text_atom(std.text.show(order), script_font_pt(frac_pt, depth + 2u32), GlyphStyle.Number, color)
+                d_den_items.push(layout_superscript_box(v_box, ord_box, frac_pt))
+            }
+            let op_box = layout_fraction_box(d_num, layout_hbox(d_den_items), font_pt, scale, color)
+            let body_box = layout_expr(std.Box.view(body), font_pt, depth, scale, color)
+            let items = Vec<LayoutBox>.new()
+            items.push(move op_box)
+            items.push(layout_kern(thin_space(font_pt)))
+            items.push(layout_parens(move body_box, font_pt, scale, color))
+            layout_hbox(items)
+        }
+        .Integral(body, var_name, bounds) => {
+            let items = Vec<LayoutBox>.new()
+            let sym = layout_text_atom("\u{222b}", font_pt * 1.25, GlyphStyle.Operator, color)
+            if bounds is .Some(b) {
+                let b_pt = script_font_pt(font_pt, depth + 1u32)
+                let lo = layout_expr(std.Box.view(b.lower), b_pt, depth + 1u32, scale, color)
+                let hi = layout_expr(std.Box.view(b.upper), b_pt, depth + 1u32, scale, color)
+                items.push(layout_sub_sup_box(sym, lo, hi, font_pt))
+            } else {
+                items.push(move sym)
+            }
+            items.push(layout_kern(thin_space(font_pt)))
+            items.push(layout_expr(std.Box.view(body), font_pt, depth, scale, color))
+            items.push(layout_kern(thin_space(font_pt)))
+            items.push(layout_text_atom("d", font_pt, GlyphStyle.Function, color))
+            items.push(layout_var_atom(var_name, font_pt, depth, color))
+            layout_hbox(items)
+        }
+        .Limit(body, var_name, target, _) => {
+            let lim_box = layout_text_atom("lim", font_pt, GlyphStyle.Function, color)
+            let sub_pt = script_font_pt(font_pt, depth + 1u32)
+            let sub_items = Vec<LayoutBox>.new()
+            sub_items.push(layout_var_atom(var_name, sub_pt, depth + 1u32, color))
+            sub_items.push(layout_text_atom("\u{2192}", sub_pt, GlyphStyle.Operator, color))
+            sub_items.push(layout_expr(std.Box.view(target), sub_pt, depth + 1u32, scale, color))
+            let head = layout_subscript_box(lim_box, layout_hbox(sub_items), font_pt)
+            let items = Vec<LayoutBox>.new()
+            items.push(move head)
+            items.push(layout_kern(thin_space(font_pt)))
+            items.push(layout_expr(std.Box.view(body), font_pt, depth, scale, color))
+            layout_hbox(items)
+        }
+        .Matrix(rows) => layout_matrix(rows, font_pt, depth, scale, color)
+        .Piecewise(cases, _) => {
+            let items = Vec<LayoutBox>.new()
+            items.push(layout_text_atom("{", font_pt * 1.2, GlyphStyle.Delimiter, color))
+            let i = 0u64
+            while i < cases.len() {
+                if i > 0u64 {
+                    items.push(layout_text_atom(";", font_pt, GlyphStyle.Operator, color))
+                    items.push(layout_kern(thin_space(font_pt)))
+                }
+                items.push(layout_expr(std.Box.view(cases[i].value), font_pt, depth, scale, color))
+                i += 1u64
+            }
+            layout_hbox(items)
+        }
+    }
+}
+
+/// Typesets a parsed Quotient AST expression into box metrics and draw commands.
+pub fn typeset_expr(expr: quotient_engine.ast.Expr, cfg: TypesetConfig) -> TypesetResult {
+    let pt = if cfg.font_pt > 0.0 { cfg.font_pt } else { 24.0 }
+    let sc = if cfg.scale > 0.0 { cfg.scale } else { 1.0 }
+    let ink = math_ink(cfg.dark)
+    let boxed = layout_expr(expr, pt, 0u32, sc, ink)
+    finalize_box(boxed, TypesetConfig { font_pt: pt, scale: sc, dark: cfg.dark })
+}
+
+/// Rewrites Unicode plus-minus (±) to a sentinel product term so
+/// quotient_engine.parser parses expressions like (-b ± sqrt(b^2 - 4ac)) / (2a)
+/// with exact additive precedence.
+pub fn preprocess_plus_minus(source: str) -> str {
+    let out = ""
+    let at = 0u64
+    while at < source.len() {
+        let sc = std.text.decode_char(source, at)
+        if sc.c == 177 {
+            out.push(" + __quotient_pm__ * ")
+        } else {
+            out.push(source[at..at + sc.len])
+        }
+        at = at + sc.len
+    }
+    out
+}
+
+/// Parses a Quotient math expression string and typesets its first statement.
+pub fn typeset_source(source: str, cfg: TypesetConfig) -> Option<TypesetResult> {
+    let normalized = preprocess_plus_minus(source)
+    match quotient_engine.parser.parse(normalized) {
+        .Ok(parsed) => {
+            if parsed.statements.len() == 0u64 {
+                .None
+            } else {
+                .Some(typeset_expr(parsed.statements[0u64].expression, cfg))
+            }
+        }
+        .Err(_) => .None
+    }
+}
+
+pub fn count_text_cmds(res: TypesetResult) -> u64 {
+    let n = 0u64
+    for cmd in res.commands {
+        if cmd is DrawCmd.Text { .. } { n += 1u64 }
+    }
+    n
+}
+
+pub fn count_rule_cmds(res: TypesetResult) -> u64 {
+    let n = 0u64
+    for cmd in res.commands {
+        if cmd is DrawCmd.Rule { .. } { n += 1u64 }
+    }
+    n
+}
+
+pub fn count_stroke_cmds(res: TypesetResult) -> u64 {
+    let n = 0u64
+    for cmd in res.commands {
+        if cmd is DrawCmd.Stroke { .. } { n += 1u64 }
+    }
+    n
+}
+
+pub fn contains_text_run(res: TypesetResult, needle: str) -> bool {
+    for cmd in res.commands {
+        match cmd {
+            DrawCmd.Text { text, .. } => if text == needle { return true }
+            _ => ()
+        }
+    }
+    false
+}
+
+pub fn has_styled_run(res: TypesetResult, needle: str, want_style: GlyphStyle, want_italic: bool) -> bool {
+    for cmd in res.commands {
+        match cmd {
+            DrawCmd.Text { text, style, italic, .. } => {
+                if text == needle && style == want_style && italic == want_italic {
+                    return true
+                }
+            }
+            _ => ()
+        }
+    }
+    false
+}
+
+priv fn paint_stroke_into_view<Msg>(
+    mut v: ui.View<Msg>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    color: ui.Color,
+) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let dist = std.f32.sqrt(dx * dx + dy * dy)
+    let t = if thickness < 1.0 { 1.0 } else { thickness }
+    if dist <= 0.01 {
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(x0 - t * 0.5, y0 - t * 0.5, t, t)
+            fill: color
+        })
+        return
+    }
+    let step_len = max_f32(t * 0.65, 1.0)
+    let raw_steps = (dist / step_len).to_u64()
+    let steps = if raw_steps < 1u64 { 1u64 } else if raw_steps > 48u64 { 48u64 } else { raw_steps }
+    let i = 0u64
+    while i <= steps {
+        let frac = i.to_f32() / steps.to_f32()
+        let px = x0 + dx * frac
+        let py = y0 + dy * frac
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(px - t * 0.5, py - t * 0.5, t, t)
+            fill: color
+            radius: t * 0.35
+        })
+        i += 1u64
+    }
+}
+
+/// Emits all draw commands of a TypesetResult into the currently open
+/// Blood pkg/ui container group using paint_rect and paint_text.
+pub fn paint_result<Msg>(res: TypesetResult, mut v: ui.View<Msg>, origin_x: f32, origin_y: f32) {
+    let face = quotient_ui.design.font_face(quotient_ui.design.FontRole.Math)
+    for cmd in res.commands {
+        match cmd {
+            DrawCmd.Rule { x, y, w, h, color } => {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(origin_x + x, origin_y + y, w, h)
+                    fill: color
+                })
+            }
+            DrawCmd.Stroke { x0, y0, x1, y1, thickness, color } => {
+                paint_stroke_into_view(mut v, origin_x + x0, origin_y + y0, origin_x + x1, origin_y + y1, thickness, color)
+            }
+            DrawCmd.Text { x, y, w, h, text, size_pt, color, .. } => {
+                let box_w = max_f32(w + size_pt * 0.35, size_pt * 0.5)
+                let box_h = max_f32(h, size_pt * 1.1)
+                let _ = v.paint_text(text, ui.PaintText {
+                    at: ui.Rect.new(origin_x + x, origin_y + y, box_w, box_h)
+                    color
+                    font: ui.Font.sized(size_pt, face)
+                })
+            }
+        }
+    }
+}
+
+/// Renders a TypesetResult inside its own sized stack node in a Blood ui.View.
+pub fn render_view<Msg>(res: TypesetResult, mut v: ui.View<Msg>, id: str, pad: f32) {
+    let w = max_f32(res.metrics.width + pad * 2.0, 16.0)
+    let h = max_f32(metrics_height(res.metrics) + pad * 2.0, 16.0)
+    v.stack(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        paint_result(res, mut v, pad, pad)
+    }
+}
+
+priv fn hex_digit(n: u8) -> str {
+    match n {
+        0u8 => "0", 1u8 => "1", 2u8 => "2", 3u8 => "3"
+        4u8 => "4", 5u8 => "5", 6u8 => "6", 7u8 => "7"
+        8u8 => "8", 9u8 => "9", 10u8 => "A", 11u8 => "B"
+        12u8 => "C", 13u8 => "D", 14u8 => "E", _ => "F"
+    }
+}
+
+priv fn u8_hex(b: u32) -> str {
+    let hi = ((b >> 4u32) & 15u32).to_u8()
+    let lo = (b & 15u32).to_u8()
+    let out = ""
+    out.push(hex_digit(hi))
+    out.push(hex_digit(lo))
+    out
+}
+
+pub fn color_hex(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out = "#"
+    out.push(u8_hex((rgb >> 16u32) & 255u32))
+    out.push(u8_hex((rgb >> 8u32) & 255u32))
+    out.push(u8_hex(rgb & 255u32))
+    out
+}
+
+priv fn fmt_tenth(v: f32) -> str {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let scaled = std.f32.round(av * 10.0).to_i64()
+    let whole = scaled / 10
+    let frac = scaled - whole * 10
+    let out = if neg && scaled != 0 { "-" } else { "" }
+    out.push(std.text.show(whole))
+    out.push(".")
+    out.push(std.text.show(frac))
+    out
+}
+
+priv fn escape_xml(s: str) -> str {
+    let out = ""
+    let at = 0u64
+    while at < s.len() {
+        let sc = std.text.decode_char(s, at)
+        if sc.c == 38 { out.push("&amp;") }
+        else if sc.c == 60 { out.push("&lt;") }
+        else if sc.c == 62 { out.push("&gt;") }
+        else if sc.c == 34 { out.push("&quot;") }
+        else { out.push(s[at..at + sc.len]) }
+        at = at + sc.len
+    }
+    out
+}
+
+/// Serializes a TypesetResult into a deterministic standalone SVG snapshot
+/// using the active QT-010 theme palette, STIX Two Math font stack, and 1x/2x scale.
+pub fn to_svg(res: TypesetResult, pad: f32) -> str {
+    let w = res.metrics.width + pad * 2.0
+    let h = metrics_height(res.metrics) + pad * 2.0
+    let px_w = w * res.scale
+    let px_h = h * res.scale
+    let bg = color_hex(quotient_ui.design.tokens(res.dark).surface)
+
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""
+    out.push(fmt_tenth(px_w))
+    out.push("\" height=\"")
+    out.push(fmt_tenth(px_h))
+    out.push("\" viewBox=\"0 0 ")
+    out.push(fmt_tenth(w))
+    out.push(" ")
+    out.push(fmt_tenth(h))
+    out.push("\">\n")
+    out.push("<rect width=\"")
+    out.push(fmt_tenth(w))
+    out.push("\" height=\"")
+    out.push(fmt_tenth(h))
+    out.push("\" fill=\"")
+    out.push(bg)
+    out.push("\"/>\n")
+
+    for cmd in res.commands {
+        match cmd {
+            DrawCmd.Rule { x, y, w: rw, h: rh, color } => {
+                out.push("<rect x=\"")
+                out.push(fmt_tenth(x + pad))
+                out.push("\" y=\"")
+                out.push(fmt_tenth(y + pad))
+                out.push("\" width=\"")
+                out.push(fmt_tenth(rw))
+                out.push("\" height=\"")
+                out.push(fmt_tenth(rh))
+                out.push("\" fill=\"")
+                out.push(color_hex(color))
+                out.push("\"/>\n")
+            }
+            DrawCmd.Stroke { x0, y0, x1, y1, thickness, color } => {
+                out.push("<line x1=\"")
+                out.push(fmt_tenth(x0 + pad))
+                out.push("\" y1=\"")
+                out.push(fmt_tenth(y0 + pad))
+                out.push("\" x2=\"")
+                out.push(fmt_tenth(x1 + pad))
+                out.push("\" y2=\"")
+                out.push(fmt_tenth(y1 + pad))
+                out.push("\" stroke=\"")
+                out.push(color_hex(color))
+                out.push("\" stroke-width=\"")
+                out.push(fmt_tenth(thickness))
+                out.push("\" stroke-linecap=\"round\"/>\n")
+            }
+            DrawCmd.Text { x, y, text, size_pt, italic, color, .. } => {
+                let baseline_y = y + size_pt * 0.78 + pad
+                out.push("<text x=\"")
+                out.push(fmt_tenth(x + pad))
+                out.push("\" y=\"")
+                out.push(fmt_tenth(baseline_y))
+                out.push("\" font-family=\"")
+                out.push(res.font_stack)
+                out.push("\" font-size=\"")
+                out.push(fmt_tenth(size_pt))
+                out.push("\" font-style=\"")
+                out.push(if italic { "italic" } else { "normal" })
+                out.push("\" fill=\"")
+                out.push(color_hex(color))
+                out.push("\">")
+                out.push(escape_xml(text))
+                out.push("</text>\n")
+            }
+        }
+    }
+    out.push("</svg>\n")
+    out
 }
