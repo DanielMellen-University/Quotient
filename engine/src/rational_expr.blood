@@ -1,0 +1,157 @@
+namespace quotient_engine.rational_expr
+
+@derive(Copy, Eq)
+pub enum RationalExprError {
+    Polynomial(quotient_engine.polynomial.PolyError),
+    Arithmetic(quotient_engine.rational.RationalError),
+    ZeroDenominator,
+    NotRational,
+    Variable,
+    UnsupportedFactor,
+    Singular,
+    Steps(quotient_engine.steps.StepError),
+    Shape(quotient_engine.ast.ExprError),
+}
+
+/// One exact rational function as a numerator and denominator polynomial.
+pub struct Fraction {
+    pub numerator: quotient_engine.polynomial.Poly,
+    pub denominator: quotient_engine.polynomial.Poly,
+}
+
+priv fn n(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+
+priv fn poly_error(error: quotient_engine.polynomial.PolyError) -> RationalExprError {
+    match error {
+        .DivisionByZero => .ZeroDenominator,
+        other => .Polynomial(other),
+    }
+}
+
+priv fn one() -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    try { quotient_engine.polynomial.Poly.constant(n(1))? } catch { e => fail poly_error(e) }
+}
+
+priv fn mul(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    try { quotient_engine.polynomial.poly_mul(a, b)? } catch { e => fail poly_error(e) }
+}
+
+priv fn add(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    try { quotient_engine.polynomial.poly_add(a, b)? } catch { e => fail poly_error(e) }
+}
+
+priv fn degree(p: quotient_engine.polynomial.Poly) -> i64 {
+    match p.degree() { .Some(d) => d.to_i64(), .None => -1i64 }
+}
+
+priv struct Converted {
+    value: Fraction,
+    holes: quotient_engine.polynomial.Poly,
+}
+
+priv fn polynomial_part(expression: quotient_engine.ast.Expr, variable: str) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    try { quotient_engine.polynomial.poly_from_ast(expression, variable)? } catch {
+        e => match e {
+            .DivisionByZero => fail .ZeroDenominator,
+            .NotPolynomial | .UndefinedPower => fail .NotRational,
+            other => fail .Polynomial(other),
+        },
+    }
+}
+
+priv fn exponent_value(exponent: quotient_engine.ast.Expr) -> i64 fails { RationalExprError } {
+    let .Num(value) = exponent else { fail .NotRational }
+    if value.denominator() != std.bigint.BigInt.one() { fail .NotRational }
+    let converted = try { value.numerator().to_i64_checked()? } catch { _ => fail .NotRational }
+    if converted > 64i64 || converted < -64i64 { fail .NotRational }
+    converted
+}
+
+priv fn power(base: Fraction, exponent: i64) -> Fraction fails { RationalExprError } {
+    if exponent < 0i64 && base.numerator.is_zero() { fail .ZeroDenominator }
+    let (top, bottom, count) = if exponent < 0i64 {
+        (base.denominator.clone(), base.numerator.clone(), (-(exponent + 1i64)).to_u64() + 1u64)
+    } else {
+        (base.numerator.clone(), base.denominator.clone(), exponent.to_u64())
+    }
+    let numerator = one()?
+    let denominator = one()?
+    for _ in 0u64..count {
+        numerator = mul(numerator, top)?
+        denominator = mul(denominator, bottom)?
+    }
+    Fraction { numerator: move numerator, denominator: move denominator }
+}
+
+/// Convert an exact rational expression tree into one fraction, collecting
+/// every denominator that must stay nonzero.
+priv fn convert(expression: quotient_engine.ast.Expr, variable: str) -> Converted fails { RationalExprError } {
+    match expression {
+        .Num(_) | .Var(_) => {
+            let p = polynomial_part(expression, variable)?
+            Converted { value: Fraction { numerator: p, denominator: one()? }, holes: one()? }
+        },
+        .Neg(child) => {
+            let inner = convert(std.Box.view(child), variable)?
+            let negated = mul(inner.value.numerator, try { quotient_engine.polynomial.Poly.constant(n(-1))? } catch { e => fail poly_error(e) })?
+            Converted { value: Fraction { numerator: negated, denominator: inner.value.denominator }, holes: inner.holes }
+        },
+        .Add(terms) => {
+            let numerator = quotient_engine.polynomial.Poly.zero()
+            let denominator = one()?
+            let holes = one()?
+            let parts: Vec<Fraction> = []
+            for term in terms {
+                let piece = convert(term, variable)?
+                parts.push(piece.value)
+                holes = mul(holes, piece.holes)?
+            }
+            for part in parts { denominator = mul(denominator, part.denominator)? }
+            for part in parts {
+                let (scale, rest) = try { quotient_engine.polynomial.poly_div_rem(denominator, part.denominator)? } catch { e => fail poly_error(e) }
+                if !rest.is_zero() { fail .Singular }
+                numerator = add(numerator, mul(part.numerator, scale)?)?
+            }
+            Converted { value: Fraction { numerator: move numerator, denominator: move denominator }, holes: move holes }
+        },
+        .Mul(factors) => {
+            let numerator = one()?
+            let denominator = one()?
+            let holes = one()?
+            for factor in factors {
+                let piece = convert(factor, variable)?
+                numerator = mul(numerator, piece.value.numerator)?
+                denominator = mul(denominator, piece.value.denominator)?
+                holes = mul(holes, piece.holes)?
+            }
+            Converted { value: Fraction { numerator: move numerator, denominator: move denominator }, holes: move holes }
+        },
+        .Div(top, bottom) => {
+            let a = convert(std.Box.view(top), variable)?
+            let b = convert(std.Box.view(bottom), variable)?
+            if b.value.numerator.is_zero() { fail .ZeroDenominator }
+            let numerator = mul(a.value.numerator, b.value.denominator)?
+            let denominator = mul(a.value.denominator, b.value.numerator)?
+            let holes = mul(mul(a.holes, b.holes)?, b.value.numerator)?
+            Converted { value: Fraction { numerator: move numerator, denominator: move denominator }, holes: move holes }
+        },
+        .Pow(base, exponent) => {
+            let e = exponent_value(std.Box.view(exponent))?
+            let inner = convert(std.Box.view(base), variable)?
+            if e == 0i64 && inner.value.numerator.is_zero() { fail .ZeroDenominator }
+            let holes = if e < 0i64 { mul(inner.holes, inner.value.numerator)? } else { inner.holes }
+            Converted { value: power(inner.value, e)?, holes: move holes }
+        },
+        _ => fail .NotRational,
+    }
+}
+
+/// Read one expression as a single fraction over the chosen variable.
+pub fn fraction_from_ast(expression: quotient_engine.ast.Expr, variable: str) -> Fraction fails { RationalExprError } {
+    try { quotient_engine.ast.validate(expression)? } catch { e => fail .Shape(e) }
+    let names = try { quotient_engine.ast.free_vars(expression)? } catch { e => fail .Shape(e) }
+    for name in names { if name != variable { fail .Variable } }
+    let converted = convert(expression, variable)?
+    if converted.value.denominator.is_zero() { fail .ZeroDenominator }
+    converted.value
+}
