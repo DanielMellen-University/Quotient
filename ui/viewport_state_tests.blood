@@ -1,0 +1,249 @@
+namespace quotient_ui.viewport_state_tests
+
+fn near(a: f64, b: f64) -> bool {
+    let d = a - b
+    d < 1e-9 && d > -1e-9
+}
+
+fn rel_near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * b.abs().max(1e-300)
+}
+
+fn same(a: quotient_ui.viewport_state.ViewportState, b: quotient_ui.viewport_state.ViewportState) -> bool {
+    a.x_min == b.x_min && a.x_max == b.x_max && a.y_min == b.y_min && a.y_max == b.y_max && a.width == b.width && a.height == b.height && a.square == b.square
+}
+
+test "world to screen and back round trips" {
+    let s = quotient_ui.viewport_state.fit_bounds(quotient_ui.viewport_state.new(1280.0, 800.0), -3.0, 7.0, -2.0, 4.0)
+    let pts: [(f64, f64)] = [(-3.0, -2.0), (0.0, 0.0), (6.5, 3.25), (1.0e-3, -1.5)]
+    for p in pts {
+        let (px, py) = quotient_ui.viewport_state.world_to_screen(s, p.0, p.1)
+        let (x, y) = quotient_ui.viewport_state.screen_to_world(s, px, py)
+        assert near(x, p.0) && near(y, p.1)
+    }
+}
+
+test "screen to world and back round trips" {
+    let s = quotient_ui.viewport_state.new(1280.0, 800.0)
+    let pxs: [(f64, f64)] = [(0.0, 0.0), (640.0, 400.0), (1279.0, 12.5), (33.3, 799.0)]
+    for p in pxs {
+        let (x, y) = quotient_ui.viewport_state.screen_to_world(s, p.0, p.1)
+        let (px, py) = quotient_ui.viewport_state.world_to_screen(s, x, y)
+        assert near(px, p.0) && near(py, p.1)
+    }
+}
+
+test "unlocked aspect round trips both ways" {
+    let s = quotient_ui.viewport_state.fit_bounds(quotient_ui.viewport_state.set_square(quotient_ui.viewport_state.new(900.0, 300.0), false), -4.0, 6.0, -1.0, 1.0)
+    assert !s.square
+    let (px, py) = quotient_ui.viewport_state.world_to_screen(s, 2.5, 0.75)
+    let (x, y) = quotient_ui.viewport_state.screen_to_world(s, px, py)
+    assert near(x, 2.5) && near(y, 0.75)
+    let (wx, wy) = quotient_ui.viewport_state.screen_to_world(s, 123.0, 45.0)
+    let (qx, qy) = quotient_ui.viewport_state.world_to_screen(s, wx, wy)
+    assert near(qx, 123.0) && near(qy, 45.0)
+    assert near(px, (2.5 + 4.0) / 10.0 * 900.0) && near(py, (1.0 - 0.75) / 2.0 * 300.0)
+}
+
+test "screen y grows downward" {
+    let s = quotient_ui.viewport_state.new(800.0, 800.0)
+    let (_, top) = quotient_ui.viewport_state.world_to_screen(s, 0.0, 5.0)
+    let (_, bottom) = quotient_ui.viewport_state.world_to_screen(s, 0.0, -5.0)
+    let (ox, oy) = quotient_ui.viewport_state.world_to_screen(s, 0.0, 0.0)
+    assert top < oy && oy < bottom && near(ox, 400.0) && near(oy, 400.0)
+}
+
+test "zoom in keeps the anchor world point fixed" {
+    let s = quotient_ui.viewport_state.new(1280.0, 800.0)
+    let anchors: [(f64, f64)] = [(0.0, 0.0), (100.0, 700.0), (1279.0, 1.0), (640.0, 400.0), (333.3, 222.2)]
+    for a in anchors {
+        let (wx, wy) = quotient_ui.viewport_state.screen_to_world(s, a.0, a.1)
+        let z = quotient_ui.viewport_state.zoom_at(s, a.0, a.1, 2.5)
+        let (ax, ay) = quotient_ui.viewport_state.screen_to_world(z, a.0, a.1)
+        assert near(ax, wx) && near(ay, wy)
+        assert rel_near(quotient_ui.viewport_state.x_span(z), quotient_ui.viewport_state.x_span(s) / 2.5)
+    }
+}
+
+test "zoom out keeps the anchor world point fixed" {
+    let s = quotient_ui.viewport_state.fit_bounds(quotient_ui.viewport_state.new(640.0, 480.0), -1.0, 1.0, -1.0, 1.0)
+    let anchors: [(f64, f64)] = [(5.0, 475.0), (600.0, 20.0), (320.0, 240.0)]
+    for a in anchors {
+        let (wx, wy) = quotient_ui.viewport_state.screen_to_world(s, a.0, a.1)
+        let z = quotient_ui.viewport_state.zoom_at(s, a.0, a.1, 0.4)
+        let (ax, ay) = quotient_ui.viewport_state.screen_to_world(z, a.0, a.1)
+        assert near(ax, wx) && near(ay, wy)
+        assert rel_near(quotient_ui.viewport_state.y_span(z), quotient_ui.viewport_state.y_span(s) / 0.4)
+    }
+}
+
+test "unlocked zoom keeps the anchor fixed" {
+    let s = quotient_ui.viewport_state.fit_bounds(quotient_ui.viewport_state.set_square(quotient_ui.viewport_state.new(1000.0, 250.0), false), -5.0, 5.0, -1.0, 3.0)
+    let (wx, wy) = quotient_ui.viewport_state.screen_to_world(s, 150.0, 200.0)
+    let zin = quotient_ui.viewport_state.zoom_at(s, 150.0, 200.0, 3.0)
+    let zout = quotient_ui.viewport_state.zoom_at(s, 150.0, 200.0, 0.25)
+    let (ix, iy) = quotient_ui.viewport_state.screen_to_world(zin, 150.0, 200.0)
+    let (ox, oy) = quotient_ui.viewport_state.screen_to_world(zout, 150.0, 200.0)
+    assert near(ix, wx) && near(iy, wy) && near(ox, wx) && near(oy, wy)
+}
+
+test "repeated zoom in and out returns near the start" {
+    let start = quotient_ui.viewport_state.new(800.0, 600.0)
+    let s = start
+    for _ in 0u64..5u64 { s = quotient_ui.viewport_state.zoom_at(s, 200.0, 150.0, 1.7) }
+    for _ in 0u64..5u64 { s = quotient_ui.viewport_state.zoom_at(s, 200.0, 150.0, 1.0 / 1.7) }
+    assert near(s.x_min, start.x_min) && near(s.x_max, start.x_max) && near(s.y_min, start.y_min) && near(s.y_max, start.y_max)
+}
+
+test "square aspect holds on a wide canvas" {
+    let s = quotient_ui.viewport_state.new(1600.0, 400.0)
+    assert rel_near(quotient_ui.viewport_state.scale_x(s), quotient_ui.viewport_state.scale_y(s))
+    assert near(quotient_ui.viewport_state.y_span(s), 20.0)
+    assert near(quotient_ui.viewport_state.x_span(s), 80.0)
+    let z = quotient_ui.viewport_state.zoom_at(s, 10.0, 10.0, 4.0)
+    assert rel_near(quotient_ui.viewport_state.scale_x(z), quotient_ui.viewport_state.scale_y(z))
+}
+
+test "square aspect holds on a tall canvas" {
+    let s = quotient_ui.viewport_state.new(300.0, 1200.0)
+    assert rel_near(quotient_ui.viewport_state.scale_x(s), quotient_ui.viewport_state.scale_y(s))
+    assert near(quotient_ui.viewport_state.x_span(s), 20.0)
+    assert near(quotient_ui.viewport_state.y_span(s), 80.0)
+    let f = quotient_ui.viewport_state.fit_bounds(s, -1.0, 1.0, -10.0, 10.0)
+    assert rel_near(quotient_ui.viewport_state.scale_x(f), quotient_ui.viewport_state.scale_y(f))
+    assert f.y_min <= -10.0 && f.y_max >= 10.0 && f.x_min <= -1.0 && f.x_max >= 1.0
+}
+
+test "unlocked aspect lets the axes scale independently" {
+    let s = quotient_ui.viewport_state.fit_bounds(quotient_ui.viewport_state.set_square(quotient_ui.viewport_state.new(1600.0, 400.0), false), -10.0, 10.0, -10.0, 10.0)
+    assert near(quotient_ui.viewport_state.x_span(s), 20.0) && near(quotient_ui.viewport_state.y_span(s), 20.0)
+    assert near(quotient_ui.viewport_state.scale_x(s), 80.0) && near(quotient_ui.viewport_state.scale_y(s), 20.0)
+    let locked = quotient_ui.viewport_state.set_square(s, true)
+    assert locked.square && rel_near(quotient_ui.viewport_state.scale_x(locked), quotient_ui.viewport_state.scale_y(locked))
+}
+
+test "zoom in clamps the span at 1e-9" {
+    let s = quotient_ui.viewport_state.new(800.0, 800.0)
+    let z = quotient_ui.viewport_state.zoom_at(s, 400.0, 400.0, 1e30)
+    assert rel_near(quotient_ui.viewport_state.x_span(z), 1e-9) && rel_near(quotient_ui.viewport_state.y_span(z), 1e-9)
+    let more = quotient_ui.viewport_state.zoom_at(z, 100.0, 100.0, 10.0)
+    assert rel_near(quotient_ui.viewport_state.x_span(more), 1e-9)
+    assert near(quotient_ui.viewport_state.center_x(more), quotient_ui.viewport_state.center_x(z))
+}
+
+test "zoom out clamps the span at 1e9" {
+    let s = quotient_ui.viewport_state.new(800.0, 800.0)
+    let z = quotient_ui.viewport_state.zoom_at(s, 400.0, 400.0, 1e-30)
+    assert rel_near(quotient_ui.viewport_state.x_span(z), 1e9) && rel_near(quotient_ui.viewport_state.y_span(z), 1e9)
+    let more = quotient_ui.viewport_state.zoom_at(z, 0.0, 0.0, 0.1)
+    assert rel_near(quotient_ui.viewport_state.x_span(more), 1e9)
+}
+
+test "square clamp keeps both spans inside the limits on wide canvases" {
+    let s = quotient_ui.viewport_state.new(1600.0, 400.0)
+    let zin = quotient_ui.viewport_state.zoom_at(s, 800.0, 200.0, 1e30)
+    assert rel_near(quotient_ui.viewport_state.y_span(zin), 1e-9) && quotient_ui.viewport_state.x_span(zin) <= 1e9
+    let zout = quotient_ui.viewport_state.zoom_at(s, 800.0, 200.0, 1e-30)
+    assert rel_near(quotient_ui.viewport_state.x_span(zout), 1e9) && quotient_ui.viewport_state.y_span(zout) >= 1e-9
+    assert rel_near(quotient_ui.viewport_state.scale_x(zout), quotient_ui.viewport_state.scale_y(zout))
+}
+
+test "fit bounds clamps oversized and tiny ranges" {
+    let s = quotient_ui.viewport_state.new(500.0, 500.0)
+    let big = quotient_ui.viewport_state.fit_bounds(s, -1e12, 1e12, -1e12, 1e12)
+    assert rel_near(quotient_ui.viewport_state.x_span(big), 1e9)
+    let tiny = quotient_ui.viewport_state.fit_bounds(s, 0.0, 1e-15, 0.0, 1e-15)
+    assert rel_near(quotient_ui.viewport_state.x_span(tiny), 1e-9)
+    let free = quotient_ui.viewport_state.set_square(s, false)
+    let wide = quotient_ui.viewport_state.fit_bounds(free, -1e12, 1e12, -1.0, 1.0)
+    assert rel_near(quotient_ui.viewport_state.x_span(wide), 1e9) && near(quotient_ui.viewport_state.y_span(wide), 2.0)
+}
+
+test "pan in pixels follows the drag" {
+    let s = quotient_ui.viewport_state.new(800.0, 800.0)
+    let scale = quotient_ui.viewport_state.scale_x(s)
+    let p = quotient_ui.viewport_state.pan_pixels(s, 40.0, -20.0)
+    assert near(quotient_ui.viewport_state.center_x(p), -40.0 / scale)
+    assert near(quotient_ui.viewport_state.center_y(p), -20.0 / scale)
+    assert near(quotient_ui.viewport_state.x_span(p), quotient_ui.viewport_state.x_span(s))
+    let (px, _) = quotient_ui.viewport_state.world_to_screen(p, 0.0, 0.0)
+    assert near(px, 400.0 + 40.0)
+}
+
+test "pan in world units shifts the window" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let p = quotient_ui.viewport_state.pan_world(s, 3.0, -2.0)
+    assert near(quotient_ui.viewport_state.center_x(p), quotient_ui.viewport_state.center_x(s) + 3.0)
+    assert near(quotient_ui.viewport_state.center_y(p), quotient_ui.viewport_state.center_y(s) - 2.0)
+    assert near(p.x_min, s.x_min + 3.0) && near(p.y_max, s.y_max - 2.0)
+}
+
+test "reset returns to the home window" {
+    let s = quotient_ui.viewport_state.new(1280.0, 720.0)
+    let moved = quotient_ui.viewport_state.zoom_at(quotient_ui.viewport_state.pan_world(s, 50.0, 20.0), 10.0, 10.0, 8.0)
+    let home = quotient_ui.viewport_state.reset(moved)
+    assert same(home, s)
+    let custom = quotient_ui.viewport_state.set_home(s, 0.0, 4.0, 0.0, 2.0)
+    let r = quotient_ui.viewport_state.reset(quotient_ui.viewport_state.pan_world(custom, 9.0, 9.0))
+    assert near(quotient_ui.viewport_state.center_x(r), 2.0) && near(quotient_ui.viewport_state.center_y(r), 1.0)
+    assert r.y_min <= 0.0 && r.y_max >= 2.0
+}
+
+test "fit bounds centers the requested range" {
+    let s = quotient_ui.viewport_state.new(1000.0, 500.0)
+    let f = quotient_ui.viewport_state.fit_bounds(s, 2.0, 12.0, -3.0, 2.0)
+    assert near(quotient_ui.viewport_state.center_x(f), 7.0) && near(quotient_ui.viewport_state.center_y(f), -0.5)
+    assert near(quotient_ui.viewport_state.y_span(f), 5.0) && near(quotient_ui.viewport_state.x_span(f), 10.0)
+    let free = quotient_ui.viewport_state.fit_bounds(quotient_ui.viewport_state.set_square(s, false), 2.0, 12.0, -3.0, 2.0)
+    assert near(free.x_min, 2.0) && near(free.x_max, 12.0) && near(free.y_min, -3.0) && near(free.y_max, 2.0)
+}
+
+test "resize keeps the center and the zoom level" {
+    let s = quotient_ui.viewport_state.zoom_at(quotient_ui.viewport_state.pan_world(quotient_ui.viewport_state.new(800.0, 600.0), 2.0, 1.0), 300.0, 200.0, 3.0)
+    let r = quotient_ui.viewport_state.resize(s, 1000.0, 250.0)
+    assert r.width == 1000.0 && r.height == 250.0
+    assert near(quotient_ui.viewport_state.center_x(r), quotient_ui.viewport_state.center_x(s))
+    assert near(quotient_ui.viewport_state.center_y(r), quotient_ui.viewport_state.center_y(s))
+    assert rel_near(quotient_ui.viewport_state.scale_x(r), quotient_ui.viewport_state.scale_x(s))
+    assert rel_near(quotient_ui.viewport_state.scale_x(r), quotient_ui.viewport_state.scale_y(r))
+    let back = quotient_ui.viewport_state.resize(r, 800.0, 600.0)
+    assert near(back.x_min, s.x_min) && near(back.y_max, s.y_max)
+}
+
+test "unlocked resize keeps both axis scales" {
+    let s = quotient_ui.viewport_state.fit_bounds(quotient_ui.viewport_state.set_square(quotient_ui.viewport_state.new(800.0, 600.0), false), -4.0, 4.0, -1.0, 1.0)
+    let r = quotient_ui.viewport_state.resize(s, 400.0, 900.0)
+    assert rel_near(quotient_ui.viewport_state.scale_x(r), quotient_ui.viewport_state.scale_x(s))
+    assert rel_near(quotient_ui.viewport_state.scale_y(r), quotient_ui.viewport_state.scale_y(s))
+    assert near(quotient_ui.viewport_state.center_x(r), 0.0) && near(quotient_ui.viewport_state.center_y(r), 0.0)
+}
+
+test "zero and negative canvas sizes are ignored" {
+    let bad = quotient_ui.viewport_state.new(0.0, -5.0)
+    assert bad.width == 800.0 && bad.height == 600.0
+    let s = quotient_ui.viewport_state.new(640.0, 480.0)
+    assert same(quotient_ui.viewport_state.resize(s, 0.0, 100.0), s)
+    assert same(quotient_ui.viewport_state.resize(s, 100.0, -1.0), s)
+}
+
+test "non-finite inputs leave the state unchanged" {
+    let nan = std.f64.NAN
+    let inf = std.f64.INFINITY
+    let s = quotient_ui.viewport_state.new(640.0, 480.0)
+    assert same(quotient_ui.viewport_state.zoom_at(s, 10.0, 10.0, nan), s)
+    assert same(quotient_ui.viewport_state.zoom_at(s, 10.0, 10.0, inf), s)
+    assert same(quotient_ui.viewport_state.zoom_at(s, 10.0, 10.0, 0.0), s)
+    assert same(quotient_ui.viewport_state.zoom_at(s, 10.0, 10.0, -2.0), s)
+    assert same(quotient_ui.viewport_state.zoom_at(s, nan, 10.0, 2.0), s)
+    assert same(quotient_ui.viewport_state.pan_pixels(s, inf, 0.0), s)
+    assert same(quotient_ui.viewport_state.pan_world(s, 0.0, nan), s)
+    assert same(quotient_ui.viewport_state.fit_bounds(s, nan, 1.0, 0.0, 1.0), s)
+    assert same(quotient_ui.viewport_state.fit_bounds(s, 1.0, 1.0, 0.0, 1.0), s)
+    assert same(quotient_ui.viewport_state.fit_bounds(s, 2.0, 1.0, 0.0, 1.0), s)
+    assert same(quotient_ui.viewport_state.fit_bounds(s, -inf, inf, 0.0, 1.0), s)
+    assert same(quotient_ui.viewport_state.resize(s, inf, 100.0), s)
+    assert same(quotient_ui.viewport_state.resize(s, 100.0, nan), s)
+    assert same(quotient_ui.viewport_state.set_home(s, 0.0, nan, 0.0, 1.0), s)
+    let bad = quotient_ui.viewport_state.new(nan, 100.0)
+    assert bad.width == 800.0 && bad.height == 600.0
+}
