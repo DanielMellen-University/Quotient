@@ -334,3 +334,61 @@ priv fn quadratic_factor(p: quotient_engine.polynomial.Poly) -> Option<quotient_
     .None
 }
 
+priv fn discriminant(b: quotient_engine.rational.Rational, c: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } {
+    sub(mul(b, b)?, mul(n(4), c)?)?
+}
+
+/// Make a quadratic monic.
+priv fn monic_quad(q: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { Fail } {
+    let lead = q.coefficient(2u64)
+    if lead.is_zero() { fail .No }
+    pscale(q, div(n(1), lead)?)?
+}
+
+/// Factor a monic denominator into rational linear factors and irreducible monic quadratics.
+/// Fails when a factor outside those shapes remains, such as an irreducible cubic.
+priv fn factor_denominator(denominator: quotient_engine.polynomial.Poly) -> Factors fails { Fail } {
+    let lead = denominator.coefficient(degree(denominator).to_u64())
+    let rest = pscale(denominator, div(n(1), lead)?)?
+    let linears: Vec<LinearFactor> = []
+    let quads: Vec<QuadFactor> = []
+    let roots = rational_roots(rest)?
+    for root in roots {
+        let m = 0u64
+        while degree(rest) > 0i64 {
+            match exact_div(rest, linear(root)?)? {
+                .Some(q) => { rest = q; m += 1u64 },
+                .None => break,
+            }
+        }
+        if m > 0u64 { linears.push(LinearFactor { root: root.clone(), multiplicity: m }) }
+    }
+    while degree(rest) >= 2i64 {
+        let quad = if degree(rest) == 2i64 { rest.clone() } else {
+            let .Some(found) = quadratic_factor(rest)? else { fail .No }
+            monic_quad(found)?
+        }
+        let quad = monic_quad(quad)?
+        let b = quad.coefficient(1u64)
+        let c = quad.coefficient(0u64)
+        let disc = discriminant(b, c)?
+        if !disc.is_negative() {
+            // A rational root would already have been removed, so a nonnegative
+            // discriminant here means irrational linear roots or a square.
+            if disc.is_zero() { fail .No }
+            fail .No
+        }
+        let m = 0u64
+        while degree(rest) >= 2i64 {
+            match exact_div(rest, quad)? {
+                .Some(q) => { rest = q; m += 1u64 },
+                .None => break,
+            }
+        }
+        if m == 0u64 { fail .No }
+        quads.push(QuadFactor { b: b, c: c, multiplicity: m })
+    }
+    if degree(rest) > 0i64 { fail .No }
+    Factors { linears: move linears, quads: move quads }
+}
+
