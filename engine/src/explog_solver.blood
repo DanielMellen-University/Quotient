@@ -1090,6 +1090,48 @@ priv fn solve_exp_pair(lhs: ExpSide, rhs: ExpSide, left: quotient_engine.ast.Exp
     fail .Unsupported
 }
 
+/// If a constant is e raised to a rational power, return that power.
+priv fn e_power_exponent(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { ExpLogError } {
+    if expr is .Const(.E) { return .Some(rone()) }
+    if expr is .Pow(base, exponent) {
+        if child(base)? is .Const(.E) { return rational_value(child(exponent)?)? }
+    }
+    if expr is .Call(name, args) {
+        if name == "exp" && args.len() == 1u64 { return rational_value(clone(args[0u64])?)? }
+    }
+    .None
+}
+
+/// Solve a^u = e^k, where the right-hand side is a power of e.
+priv fn solve_exp_symbolic_constant(side: ExpSide, k: quotient_engine.rational.Rational, left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, variable: str, mut rec: Recorder) -> Worked fails { ExpLogError } {
+    let .Some(form) = side.form else { fail .Internal }
+    if !base_valid(form.base) { fail .Undefined }
+    let candidates: Vec<Candidate> = []
+    let original = text(equation(clone(left)?, clone(right)?))?
+    if side.coeff.is_negative() || side.coeff.is_zero() {
+        note(mut rec, .Evaluate, "Check the right-hand side", "A positive base raised to a real power is always positive, so the two sides have opposite signs and never agree.", original, "No real solution")?
+        return Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], rejected: [] }
+    }
+    let exponent = to_poly(clone(form.exponent)?, variable)?
+    if poly_degree(exponent) != 1i64 { fail .Unsupported }
+    let target: quotient_engine.ast.Expr = if side.coeff == rone() {
+        if form.base is .E { rnum(k.clone()) } else { .Div(boxed(rnum(k.clone())), boxed(ln_base_expr(form.base))) }
+    } else {
+        fail .Unsupported
+    }
+    let cleaned = simplified_or(target)?
+    let exponent_text = text(poly_expr(exponent, variable)?)?
+    let taken = equation_text(exponent_text, text(clone(cleaned)?)?)
+    note(mut rec, .Evaluate, "Take the logarithm of both sides", "Take the natural logarithm of both sides and use the power rule to bring the exponent down.", original, taken)?
+    let solution = solve_linear_exponent(exponent, cleaned, variable)?
+    let solved = text(equation(.Var(variable.clone()), clone(solution)?))?
+    if exponent_text != variable || poly_coeff(exponent, 1u64) != rone() {
+        note(mut rec, .Balance, "Solve for ${variable}", "Undo the remaining operations on the exponent to isolate ${variable}.", taken, solved)?
+    }
+    candidates.push(candidate_of(solution, variable)?)
+    Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], rejected: [] }
+}
+
 priv fn flatten_terms(expr: quotient_engine.ast.Expr, sign: quotient_engine.rational.Rational, mut out: Vec<quotient_engine.ast.Expr>, mut signs: Vec<quotient_engine.rational.Rational>) fails { ExpLogError } {
     match expr {
         .Add(terms) => {
@@ -1112,6 +1154,8 @@ priv fn normalize_exponential(left: quotient_engine.ast.Expr, right: quotient_en
     let exp_terms: Vec<quotient_engine.ast.Expr> = []
     let exp_signs: Vec<quotient_engine.rational.Rational> = []
     let constant = rzero()
+    let symbolic: Vec<quotient_engine.ast.Expr> = []
+    let symbolic_signs: Vec<quotient_engine.rational.Rational> = []
     for i in 0u64..terms.len() {
         let term = terms[i].clone()
         if has_variable_exp(clone(term)?, variable)? {
@@ -1121,10 +1165,24 @@ priv fn normalize_exponential(left: quotient_engine.ast.Expr, right: quotient_en
             fail .Unsupported
         } else if contains_var(term, variable)? {
             fail .Unsupported
-        } else {
-            let .Some(value) = rational_value(term)? else { fail .Unsupported }
+        } else if rational_value(clone(term)?)? is .Some(value) {
             constant = radd(constant, rmul(signs[i].clone(), value)?)?
+        } else if e_power_exponent(clone(term)?)? is .Some(_) {
+            symbolic.push(term)
+            symbolic_signs.push(signs[i].clone())
+        } else {
+            fail .Unsupported
         }
+    }
+    if !symbolic.is_empty() {
+        if symbolic.len() != 1u64 || exp_terms.len() != 1u64 || !constant.is_zero() { fail .Unsupported }
+        let side = exp_terms[0u64].clone()
+        let value = symbolic[0u64].clone()
+        if exp_signs[0u64].is_negative() != symbolic_signs[0u64].is_negative() {
+            if exp_signs[0u64].is_negative() { return (value, side, true) }
+            return (side, value, true)
+        }
+        return (side, .Neg(boxed(value)), true)
     }
     if exp_terms.len() == 1u64 {
         let side = exp_terms[0u64].clone()
@@ -1158,8 +1216,23 @@ priv fn solve_exponential(left: quotient_engine.ast.Expr, right: quotient_engine
             note(mut rec, .Balance, "Collect the exponential terms", "Move constant terms to one side and exponential terms to the other, keeping the equation balanced.", original, moved)?
         }
     }
-    let lhs = read_exp_side(clone(work_left)?, variable)?
-    let rhs = read_exp_side(clone(work_right)?, variable)?
+    let lhs = if !contains_var(work_left, variable)? && e_power_exponent(clone(work_left)?)? is .Some(_) {
+        ExpSide { coeff: rone(), form: .None, constant: .None }
+    } else { read_exp_side(clone(work_left)?, variable)? }
+    let rhs = if !contains_var(work_right, variable)? && e_power_exponent(clone(work_right)?)? is .Some(_) {
+        ExpSide { coeff: rone(), form: .None, constant: .None }
+    } else { read_exp_side(clone(work_right)?, variable)? }
+    // A right-hand side such as e or e^2 is the base e raised to a rational power.
+    if lhs.form is .Some(_) && rhs.constant is .None && rhs.form is .None && !contains_var(work_right, variable)? {
+        if e_power_exponent(clone(work_right)?)? is .Some(k) {
+            return solve_exp_symbolic_constant(lhs, k, work_left, work_right, variable, mut rec)?
+        }
+    }
+    if rhs.form is .Some(_) && lhs.constant is .None && lhs.form is .None && !contains_var(work_left, variable)? {
+        if e_power_exponent(clone(work_left)?)? is .Some(k) {
+            return solve_exp_symbolic_constant(rhs, k, work_right, work_left, variable, mut rec)?
+        }
+    }
     if lhs.form is .Some(_) && rhs.constant is .Some(value) {
         return solve_exp_constant(lhs, value, work_left, work_right, variable, mut rec)?
     }
