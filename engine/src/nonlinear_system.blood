@@ -377,3 +377,51 @@ priv fn to_bi(value: quotient_engine.ast.Expr, name: str) -> Option<BiPoly> fail
         _ => .None,
     }
 }
+
+priv fn is_zero_expr(value: quotient_engine.ast.Expr) -> bool fails { NonlinearError } {
+    let simple = simplified(clone_expr(value)?)?
+    match simple {
+        .Num(n) => n.is_zero(),
+        .Float(f) => f == 0.0,
+        _ => false,
+    }
+}
+
+/// Drop leading coefficients that simplify to zero.
+priv fn bi_trim(p: BiPoly) -> BiPoly fails { NonlinearError } {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for c in p.coeffs { out.push(simplified(c)?) }
+    while !out.is_empty() && is_zero_expr(out[out.len() - 1u64].clone())? { let _ = out.pop() ?? constant_expr(0) }
+    BiPoly { coeffs: move out }
+}
+
+priv fn constant_rational(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { NonlinearError } {
+    let simple = simplified(value)?
+    match simple {
+        .Num(n) => .Some(n.clone()),
+        _ => .None,
+    }
+}
+
+/// An isolation of one variable: the variable equals the expression.
+priv struct Isolation {
+    equation: u64,
+    variable: str,
+    other: str,
+    value: quotient_engine.ast.Expr,
+    explicit: bool,
+}
+
+/// If the equation is v = f(...) with f free of v, isolate v directly.
+priv fn explicit_isolation(equation: Equation, index: u64, names: Vec<str>) -> Option<Isolation> fails { NonlinearError } {
+    for side in 0u64..2u64 {
+        let candidate = if side == 0u64 { clone_expr(equation.left)? } else { clone_expr(equation.right)? }
+        let rest = if side == 0u64 { clone_expr(equation.right)? } else { clone_expr(equation.left)? }
+        let .Var(v) = candidate else { continue }
+        if !names.contains(v) { continue }
+        if contains_var(clone_expr(rest)?, v)? { continue }
+        let other = if names[0u64] == v { names[1u64].clone() } else { names[0u64].clone() }
+        return .Some(Isolation { equation: index, variable: v.clone(), other: other, value: rest, explicit: true })
+    }
+    .None
+}
