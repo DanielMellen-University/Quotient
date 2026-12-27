@@ -1,0 +1,1014 @@
+namespace quotient_engine.limits
+
+/// Structured failures from the limits engine.
+pub enum LimitError {
+    Parse(quotient_engine.parser.ParseError),
+    /// The source is not one `limit(expression, variable -> point)` statement.
+    Malformed,
+    /// The variable name is empty or not a plain identifier.
+    InvalidVariable,
+    /// The approach point is not a finite rational number.
+    InvalidPoint,
+    /// The expression uses a construct this limits engine does not handle.
+    Unsupported,
+    /// The expression is undefined at and near the approach point, such as 1/0.
+    Undefined,
+    Shape(quotient_engine.ast.ExprError),
+    Arithmetic(quotient_engine.rational.RationalError),
+    Steps(quotient_engine.steps.StepError),
+}
+
+@derive(Copy, Eq)
+pub enum LimitKind { Finite, PositiveInfinity, NegativeInfinity, DoesNotExist }
+
+pub fn kind_key(kind: LimitKind) -> str {
+    match kind {
+        .Finite => "finite",
+        .PositiveInfinity => "positive_infinity",
+        .NegativeInfinity => "negative_infinity",
+        .DoesNotExist => "does_not_exist",
+    }
+}
+
+pub struct LimitResult {
+    pub expression: quotient_engine.ast.Expr,
+    pub variable: str,
+    pub point: quotient_engine.rational.Rational,
+    pub side: quotient_engine.ast.LimitSide,
+    pub kind: LimitKind,
+    /// The finite limit value, present only when `kind` is `Finite`.
+    pub value: Option<quotient_engine.ast.Expr>,
+    /// "17", "1/4", "+inf", "-inf", or "Does not exist".
+    pub value_text: str,
+    /// The left-hand limit, present for two-sided limits.
+    pub left: Option<LimitKind>,
+    pub left_text: str,
+    /// The right-hand limit, present for two-sided limits.
+    pub right: Option<LimitKind>,
+    pub right_text: str,
+    pub steps: quotient_engine.steps.StepLog,
+    /// Plain-English sentences explaining each step, in order.
+    pub notes: Vec<str>,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { LimitError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { e => fail .Shape(e) }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LimitError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { e => fail .Shape(e) }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { LimitError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { e => fail .Shape(e) }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { LimitError } {
+    try { quotient_engine.ast.to_text(value)? } catch { e => fail .Shape(e) }
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LimitError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .DivisionByZero => fail .Undefined,
+            .UnsupportedExpression => fail .Unsupported,
+            _ => fail .Unsupported,
+        },
+    }
+}
+
+/// Replace every occurrence of the variable with the given value.
+priv fn substitute(expr: quotient_engine.ast.Expr, variable: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LimitError } {
+    match expr {
+        .Var(name) => if name == variable { clone(value)? } else { .Var(name.clone()) },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term, variable, clone(value)?)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor, variable, clone(value)?)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child(a)?, variable, clone(value)?)?), boxed(substitute(child(b)?, variable, clone(value)?)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child(a)?, variable, clone(value)?)?), boxed(substitute(child(b)?, variable, clone(value)?)?)),
+        .Neg(a) => .Neg(boxed(substitute(child(a)?, variable, clone(value)?)?)),
+        .Call(name, args) => {
+            if (name != "sqrt" && name != "abs") || args.len() != 1u64 { fail .Unsupported }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg, variable, clone(value)?)?) }
+            .Call(name.clone(), move out)
+        },
+        .Num(_) | .Float(_) | .Const(_) => clone(expr)?,
+        _ => fail .Unsupported,
+    }
+}
+
+priv enum Exact {
+    Value(quotient_engine.rational.Rational),
+    Undefined,
+    NonRational,
+}
+
+priv fn as_integer(value: quotient_engine.ast.Expr) -> Option<i64> {
+    if value is .Num(n) {
+        if n.denominator() == std.bigint.BigInt.from_i64(1) {
+            return .Some(try { n.numerator().to_i64_checked()? } catch { _ => return .None })
+        }
+    }
+    .None
+}
+
+priv fn exact(expr: quotient_engine.ast.Expr) -> Exact fails { LimitError } {
+    match expr {
+        .Num(n) => .Value(n.clone()),
+        .Neg(a) => {
+            let inner = exact(child(a)?)?
+            match inner {
+            .Value(v) => .Value(v.neg()),
+            other => other,
+            }
+        },
+        .Add(terms) => {
+            let total = quotient_engine.rational.Rational.zero()
+            for term in terms {
+                let t = exact(term)?
+                match t {
+                    .Value(v) => total = try { total.add(v)? } catch { e => fail .Arithmetic(e) },
+                    other => return other,
+                }
+            }
+            .Value(total)
+        },
+        .Mul(factors) => {
+            let total = quotient_engine.rational.Rational.one()
+            for factor in factors {
+                let f = exact(factor)?
+                match f {
+                    .Value(v) => total = try { total.mul(v)? } catch { e => fail .Arithmetic(e) },
+                    other => return other,
+                }
+            }
+            .Value(total)
+        },
+        .Div(a, b) => {
+            let top = exact(child(a)?)?
+            let bottom = exact(child(b)?)?
+            if bottom is .Value(d) {
+                if d.is_zero() { return .Undefined }
+                if top is .Value(t) { return .Value(try { t.div(d)? } catch { e => fail .Arithmetic(e) }) }
+                return top
+            }
+            if bottom is .Undefined { return .Undefined }
+            .NonRational
+        },
+        .Pow(a, b) => {
+            let base = exact(child(a)?)?
+            let exponent = exact(child(b)?)?
+            if base is .Value(v) {
+                if exponent is .Value(e) {
+                    let .Some(k) = as_integer(.Num(e.clone())) else { return .NonRational }
+                    if v.is_zero() && k <= 0 { return .Undefined }
+                    return .Value(try { v.pow_i64(k)? } catch { err => fail .Arithmetic(err) })
+                }
+                if exponent is .Undefined { return .Undefined }
+                return .NonRational
+            }
+            if base is .Undefined { return .Undefined }
+            .NonRational
+        },
+        .Call(name, args) => {
+            if args.len() != 1u64 { return .NonRational }
+            let inner = exact(args[0u64])?
+            if inner is .Undefined { return .Undefined }
+            let .Value(v) = inner else { return .NonRational }
+            if name == "abs" { return .Value(v.abs()) }
+            if name == "sqrt" {
+                if v.is_negative() { return .Undefined }
+                return .NonRational
+            }
+            .NonRational
+        },
+        _ => .NonRational,
+    }
+}
+
+priv fn poly_of(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.polynomial.Poly> {
+    try { .Some(quotient_engine.polynomial.poly_from_ast(expr, variable)?) } catch { _ => .None }
+}
+
+priv fn poly_eval(p: quotient_engine.polynomial.Poly, at: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { LimitError } {
+    let total = quotient_engine.rational.Rational.zero()
+    let degree = p.degree() ?? return total
+    let power = quotient_engine.rational.Rational.one()
+    for i in 0u64..(degree + 1u64) {
+        let term = try { p.coefficient(i).mul(power)? } catch { e => fail .Arithmetic(e) }
+        total = try { total.add(term)? } catch { e => fail .Arithmetic(e) }
+        power = try { power.mul(at)? } catch { e => fail .Arithmetic(e) }
+    }
+    total
+}
+
+priv fn sign_of(v: quotient_engine.rational.Rational) -> i64 {
+    if v.is_zero() { 0 } else if v.is_negative() { -1 } else { 1 }
+}
+
+/// Sign of a polynomial just to the left (side -1) or right (side +1) of `at`.
+/// Returns 0 only when the polynomial is identically zero.
+priv fn side_sign(p: quotient_engine.polynomial.Poly, at: quotient_engine.rational.Rational, side: i64) -> i64 fails { LimitError } {
+    if p.is_zero() { return 0 }
+    let here = sign_of(poly_eval(p, at)?)
+    if here != 0 { return here }
+    let root = try { quotient_engine.polynomial.Poly.new([at.neg(), quotient_engine.rational.Rational.one()])? } catch { e => fail .Unsupported }
+    let rest = p.clone()
+    let multiplicity = 0u64
+    while true {
+        let (q, r) = try { quotient_engine.polynomial.poly_div_rem(rest, root)? } catch { e => fail .Unsupported }
+        if !r.is_zero() { break }
+        rest = move q
+        multiplicity += 1u64
+        if rest.is_zero() { return 0 }
+    }
+    let base = sign_of(poly_eval(rest, at)?)
+    if side < 0 && multiplicity % 2u64 == 1u64 { -base } else { base }
+}
+
+/// Sign of an expression just to one side of the approach point, when known.
+priv fn expr_side_sign(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: i64) -> i64 fails { LimitError } {
+    if expr is .Neg(a) { return -expr_side_sign(child(a)?, variable, at, side)? }
+    if expr is .Mul(factors) {
+        let total = 1
+        for factor in factors {
+            let s = expr_side_sign(factor, variable, at, side)?
+            if s == 0 { return 0 }
+            total = total * s
+        }
+        return total
+    }
+    if expr is .Div(a, b) {
+        let top = expr_side_sign(child(a)?, variable, at, side)?
+        let bottom = expr_side_sign(child(b)?, variable, at, side)?
+        if top == 0 || bottom == 0 { return 0 }
+        return top * bottom
+    }
+    if expr is .Call(name, args) {
+        if name == "abs" { return 1 }
+        if name == "sqrt" { return 1 }
+    }
+    if expr is .Pow(a, b) {
+        let exponent = child(b)?
+        let .Some(k) = as_integer(exponent) else { return 0 }
+        let base = expr_side_sign(child(a)?, variable, at, side)?
+        if base == 0 { return 0 }
+        if base > 0 || k % 2 == 0 { return 1 }
+        return -1
+    }
+    if poly_of(expr, variable) is .Some(p) { return side_sign(p, at, side)? }
+    let placed = substitute(expr, variable, .Num(at.clone()))?
+    let value = exact(placed)?
+    if value is .Value(v) { return sign_of(v) }
+    0
+}
+
+priv struct Rewritten {
+    expression: quotient_engine.ast.Expr,
+    changed: bool,
+    unknown: bool,
+}
+
+/// Replace each abs(u) by u or -u according to the sign of u on the chosen side.
+priv fn rewrite_abs(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: i64) -> Rewritten fails { LimitError } {
+    match expr {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            let changed = false
+            let unknown = false
+            for term in terms {
+                let r = rewrite_abs(term, variable, at, side)?
+                out.push(move r.expression)
+                if r.changed { changed = true }
+                if r.unknown { unknown = true }
+            }
+            Rewritten { expression: .Add(move out), changed: changed, unknown: unknown }
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            let changed = false
+            let unknown = false
+            for factor in factors {
+                let r = rewrite_abs(factor, variable, at, side)?
+                out.push(move r.expression)
+                if r.changed { changed = true }
+                if r.unknown { unknown = true }
+            }
+            Rewritten { expression: .Mul(move out), changed: changed, unknown: unknown }
+        },
+        .Div(a, b) => {
+            let top = rewrite_abs(child(a)?, variable, at, side)?
+            let bottom = rewrite_abs(child(b)?, variable, at, side)?
+            Rewritten { expression: .Div(boxed(move top.expression), boxed(move bottom.expression)), changed: top.changed || bottom.changed, unknown: top.unknown || bottom.unknown }
+        },
+        .Pow(a, b) => {
+            let base = rewrite_abs(child(a)?, variable, at, side)?
+            let exponent = rewrite_abs(child(b)?, variable, at, side)?
+            Rewritten { expression: .Pow(boxed(move base.expression), boxed(move exponent.expression)), changed: base.changed || exponent.changed, unknown: base.unknown || exponent.unknown }
+        },
+        .Neg(a) => {
+            let inner = rewrite_abs(child(a)?, variable, at, side)?
+            Rewritten { expression: .Neg(boxed(move inner.expression)), changed: inner.changed, unknown: inner.unknown }
+        },
+        .Call(name, args) => {
+            if name == "abs" && args.len() == 1u64 {
+                let inner = rewrite_abs(args[0u64], variable, at, side)?
+                let s = expr_side_sign(inner.expression, variable, at, side)?
+                if s > 0 {
+                    return Rewritten { expression: move inner.expression, changed: true, unknown: inner.unknown }
+                }
+                if s < 0 {
+                    return Rewritten { expression: .Neg(boxed(move inner.expression)), changed: true, unknown: inner.unknown }
+                }
+                // u is zero at the point and on this side, so abs(u) is zero there.
+                let placed = substitute(inner.expression, variable, .Num(at.clone()))?
+                let value = exact(placed)?
+                if value is .Value(v) {
+                    if v.is_zero() { return Rewritten { expression: integer(0), changed: true, unknown: inner.unknown } }
+                }
+                return Rewritten { expression: .Call("abs", [move inner.expression]), changed: inner.changed, unknown: true }
+            }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            let changed = false
+            let unknown = false
+            for arg in args {
+                let r = rewrite_abs(arg, variable, at, side)?
+                out.push(move r.expression)
+                if r.changed { changed = true }
+                if r.unknown { unknown = true }
+            }
+            Rewritten { expression: .Call(name.clone(), move out), changed: changed, unknown: unknown }
+        },
+        _ => Rewritten { expression: clone(expr)?, changed: false, unknown: false },
+    }
+}
+
+priv enum One {
+    Finite(quotient_engine.ast.Expr),
+    PosInf,
+    NegInf,
+    Indeterminate,
+    Unsupported,
+}
+
+priv fn rational_fraction(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.rational_expr.Fraction> {
+    try { .Some(quotient_engine.rational_expr.fraction_from_ast(expr, variable)?) } catch { _ => .None }
+}
+
+priv fn poly_ast(p: quotient_engine.polynomial.Poly, variable: str) -> quotient_engine.ast.Expr fails { LimitError } {
+    try { quotient_engine.polynomial.poly_to_ast(p, variable)? } catch { e => fail .Unsupported }
+}
+
+priv struct RationalLimit {
+    outcome: One,
+    reduced: quotient_engine.ast.Expr,
+    cancelled: bool,
+    cancelled_text: str,
+    numerator_zero: bool,
+    denominator_zero: bool,
+}
+
+/// Limit of a rational function from one side, after cancelling common factors.
+priv fn rational_one_side(f: quotient_engine.rational_expr.Fraction, variable: str, at: quotient_engine.rational.Rational, side: i64) -> RationalLimit fails { LimitError } {
+    let (reduced, g) = try { quotient_engine.rational_expr.reduce_fraction(f)? } catch { e => fail .Unsupported }
+    let cancelled = (g.degree() ?? 0u64) > 0u64
+    let cancelled_text = text(poly_ast(g, variable)?)?
+    let reduced_ast = try { quotient_engine.rational_expr.fraction_to_ast(reduced, variable)? } catch { e => fail .Unsupported }
+    let n = poly_eval(reduced.numerator, at)?
+    let d = poly_eval(reduced.denominator, at)?
+    let numerator_zero = n.is_zero()
+    let denominator_zero = d.is_zero()
+    if !denominator_zero {
+        let value = try { n.div(d)? } catch { e => fail .Arithmetic(e) }
+        return RationalLimit { outcome: .Finite(.Num(value)), reduced: move reduced_ast, cancelled: cancelled, cancelled_text: cancelled_text, numerator_zero: numerator_zero, denominator_zero: false }
+    }
+    if numerator_zero {
+        return RationalLimit { outcome: .Unsupported, reduced: move reduced_ast, cancelled: cancelled, cancelled_text: cancelled_text, numerator_zero: true, denominator_zero: true }
+    }
+    let ds = side_sign(reduced.denominator, at, side)?
+    if ds == 0 { fail .Undefined }
+    let s = sign_of(n) * ds
+    let outcome: One = if s > 0 { .PosInf } else { .NegInf }
+    RationalLimit { outcome: move outcome, reduced: move reduced_ast, cancelled: cancelled, cancelled_text: cancelled_text, numerator_zero: false, denominator_zero: true }
+}
+
+priv fn is_sqrt(expr: quotient_engine.ast.Expr) -> bool fails { LimitError } {
+    if expr is .Call(name, args) { return name == "sqrt" && args.len() == 1u64 }
+    if expr is .Neg(a) { return is_sqrt(child(a)?)? }
+    if expr is .Mul(factors) {
+        for factor in factors { if is_sqrt(factor)? { return true } }
+    }
+    false
+}
+
+priv fn negate(move value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if value is .Neg(a) { return quotient_engine.ast.boxed_child(a) ?? integer(0) }
+    .Neg(boxed(move value))
+}
+
+priv struct Conjugate {
+    first: quotient_engine.ast.Expr,
+    second: quotient_engine.ast.Expr,
+    conjugate: quotient_engine.ast.Expr,
+}
+
+/// A two-term sum with at least one square root, such as sqrt(x + 4) + -2.
+priv fn conjugate_of(expr: quotient_engine.ast.Expr) -> Option<Conjugate> fails { LimitError } {
+    let .Add(terms) = expr else { return .None }
+    if terms.len() != 2u64 { return .None }
+    let a = terms[0u64]
+    let b = terms[1u64]
+    if !is_sqrt(a)? && !is_sqrt(b)? { return .None }
+    let conjugate: quotient_engine.ast.Expr = .Add([clone(a)?, negate(clone(b)?)])
+    .Some(Conjugate { first: clone(a)?, second: clone(b)?, conjugate: move conjugate })
+}
+
+priv fn square(term: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LimitError } {
+    if term is .Neg(a) { return square(child(a)?)? }
+    if term is .Call(name, args) {
+        if name == "sqrt" && args.len() == 1u64 { return clone(args[0u64])? }
+    }
+    if term is .Mul(factors) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for factor in factors { out.push(square(factor)?) }
+        return .Mul(move out)
+    }
+    .Pow(boxed(clone(term)?), boxed(integer(2)))
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LimitError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        move result.expression
+    } catch { _ => fail .Unsupported }
+}
+
+priv fn flatten_mul(expr: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { LimitError } {
+    if expr is .Mul(factors) {
+        for factor in factors { flatten_mul(factor, mut out)? }
+        return
+    }
+    out.push(clone(expr)?)
+}
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.len() == 0u64 { return integer(1) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
+
+priv struct Rationalized {
+    expression: quotient_engine.ast.Expr,
+    conjugate: quotient_engine.ast.Expr,
+    multiplied: quotient_engine.ast.Expr,
+}
+
+/// Multiply the top and bottom by the conjugate of a square-root difference,
+/// then cancel the common polynomial factor.
+priv fn rationalize(expr: quotient_engine.ast.Expr, variable: str) -> Option<Rationalized> fails { LimitError } {
+    let .Div(num_box, den_box) = expr else { return .None }
+    let numerator = child(num_box)?
+    let denominator = child(den_box)?
+    let top = conjugate_of(numerator)?
+    let bottom = conjugate_of(denominator)?
+    let use_top = top is .Some(_)
+    if !use_top && bottom is .None { return .None }
+    let chosen = if use_top { top } else { bottom }
+    let .Some(c) = chosen else { return .None }
+    let difference = expanded(.Add([square(c.first)?, .Neg(boxed(square(c.second)?))]))?
+    let difference = simplified(difference)?
+    let multiplied: quotient_engine.ast.Expr = if use_top {
+        .Div(boxed(clone(difference)?), boxed(.Mul([clone(denominator)?, clone(c.conjugate)?])))
+    } else {
+        .Div(boxed(.Mul([clone(numerator)?, clone(c.conjugate)?])), boxed(clone(difference)?))
+    }
+    // Split the side that is a product into polynomial and non-polynomial factors.
+    let poly_side: quotient_engine.ast.Expr = if use_top { .Mul([clone(denominator)?, clone(c.conjugate)?]) } else { clone(difference)? }
+    let other_poly: quotient_engine.ast.Expr = if use_top { clone(difference)? } else { expanded(clone(numerator)?)? }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(poly_side, mut factors)?
+    let poly_factors: Vec<quotient_engine.ast.Expr> = []
+    let rest: Vec<quotient_engine.ast.Expr> = []
+    let poly_product = quotient_engine.polynomial.Poly.constant(quotient_engine.rational.Rational.one()) ?? fail .Unsupported
+    for factor in factors {
+        if poly_of(factor, variable) is .Some(p) {
+            poly_product = try { quotient_engine.polynomial.poly_mul(poly_product, p)? } catch { e => fail .Unsupported }
+            poly_factors.push(factor.clone())
+        } else {
+            rest.push(factor.clone())
+        }
+    }
+    let .Some(num_poly) = poly_of(other_poly, variable) else { return .None }
+    if use_top {
+        let fraction = quotient_engine.rational_expr.Fraction { numerator: num_poly, denominator: poly_product }
+        let (reduced, _) = try { quotient_engine.rational_expr.reduce_fraction(fraction)? } catch { e => fail .Unsupported }
+        let reduced_ast = try { quotient_engine.rational_expr.fraction_to_ast(reduced, variable)? } catch { e => fail .Unsupported }
+        let result: quotient_engine.ast.Expr = if rest.is_empty() {
+            reduced_ast
+        } else if reduced_ast is .Div(rn, rd) {
+            let bottom_factors: Vec<quotient_engine.ast.Expr> = [child(rd)?]
+            for r in rest { bottom_factors.push(r.clone()) }
+            .Div(boxed(child(rn)?), boxed(product(move bottom_factors)))
+        } else {
+            .Div(boxed(reduced_ast), boxed(product(move rest)))
+        }
+        return .Some(Rationalized { expression: result, conjugate: c.conjugate, multiplied: multiplied })
+    }
+    // Conjugate was in the denominator: the new numerator is the old numerator
+    // times the conjugate, and the new denominator is the difference of squares.
+    let top_all: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(.Mul([clone(numerator)?, clone(c.conjugate)?]), mut top_all)?
+    let top_poly = quotient_engine.polynomial.Poly.constant(quotient_engine.rational.Rational.one()) ?? fail .Unsupported
+    let top_rest: Vec<quotient_engine.ast.Expr> = []
+    for factor in top_all {
+        if poly_of(factor, variable) is .Some(p) {
+            top_poly = try { quotient_engine.polynomial.poly_mul(top_poly, p)? } catch { e => fail .Unsupported }
+        } else {
+            top_rest.push(factor.clone())
+        }
+    }
+    let fraction = quotient_engine.rational_expr.Fraction { numerator: top_poly, denominator: poly_product }
+    let (reduced, _) = try { quotient_engine.rational_expr.reduce_fraction(fraction)? } catch { e => fail .Unsupported }
+    let reduced_ast = try { quotient_engine.rational_expr.fraction_to_ast(reduced, variable)? } catch { e => fail .Unsupported }
+    let result: quotient_engine.ast.Expr = if top_rest.is_empty() {
+        reduced_ast
+    } else if reduced_ast is .Div(rn, rd) {
+        let tops: Vec<quotient_engine.ast.Expr> = [child(rn)?]
+        for r in top_rest { tops.push(r.clone()) }
+        .Div(boxed(product(move tops)), boxed(child(rd)?))
+    } else {
+        let tops: Vec<quotient_engine.ast.Expr> = [reduced_ast]
+        for r in top_rest { tops.push(r.clone()) }
+        product(move tops)
+    }
+    .Some(Rationalized { expression: result, conjugate: c.conjugate, multiplied: multiplied })
+}
+
+priv fn depends_on(expr: quotient_engine.ast.Expr, variable: str) -> bool fails { LimitError } {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { e => fail .Shape(e) }
+    for name in names { if name == variable { return true } }
+    false
+}
+
+priv enum Subst {
+    Defined(quotient_engine.ast.Expr),
+    Undefined,
+}
+
+/// Substitute the approach point and simplify. Undefined means a division by
+/// zero or another undefined operation appears.
+priv fn substituted_value(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational) -> Subst fails { LimitError } {
+    let placed = substitute(expr, variable, .Num(at.clone()))?
+    let checked = exact(placed)?
+    if checked is .Undefined { return .Undefined }
+    if checked is .Value(v) { return .Defined(.Num(v)) }
+    let result: Option<quotient_engine.ast.Expr> = try {
+        let s = quotient_engine.simplifier.simplify(placed)?
+        .Some(move s.expression)
+    } catch { _ => .None }
+    let .Some(value) = result else { return .Undefined }
+    let again = exact(value)?
+    if again is .Undefined { return .Undefined }
+    if again is .Value(v) { return .Defined(.Num(v)) }
+    if depends_on(value, variable)? { return .Undefined }
+    .Defined(value)
+}
+
+priv fn is_zero_value(value: quotient_engine.ast.Expr) -> bool fails { LimitError } {
+    let e = exact(value)?
+    if e is .Value(v) { return v.is_zero() }
+    false
+}
+
+/// Direct substitution result of a quotient's top and bottom, used to spot 0/0.
+priv fn quotient_form(expr: quotient_engine.ast.Expr) -> Option<(quotient_engine.ast.Expr, quotient_engine.ast.Expr)> fails { LimitError } {
+    if expr is .Div(a, b) { return .Some((child(a)?, child(b)?)) }
+    .None
+}
+
+priv struct SideWork {
+    outcome: One,
+    /// Expression after abs rewriting, used for the substitution step.
+    working: quotient_engine.ast.Expr,
+    rewritten_abs: bool,
+    method: str,
+    detail: str,
+    reduced: Option<quotient_engine.ast.Expr>,
+}
+
+priv fn side_code(side: quotient_engine.ast.LimitSide) -> i64 {
+    match side {
+        .Left => -1,
+        .Right => 1,
+        .Both => 1,
+    }
+}
+
+/// Evaluate the limit of `expr` from one side of the finite point `at`.
+priv fn one_side(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: i64) -> SideWork fails { LimitError } {
+    let rewritten = rewrite_abs(expr, variable, at, side)?
+    if rewritten.unknown { fail .Unsupported }
+    let working = rewritten.expression
+    let direct = substituted_value(working, variable, at)?
+    if direct is .Defined(value) {
+        return SideWork { outcome: .Finite(value), working: move working, rewritten_abs: rewritten.changed, method: "direct", detail: "", reduced: .None }
+    }
+    // Rational functions: cancel common factors, then read the pole sign.
+    if rational_fraction(working, variable) is .Some(f) {
+        let r = rational_one_side(f, variable, at, side)?
+        let method = if r.denominator_zero { "pole" } else if r.cancelled { "cancel" } else { "direct" }
+        return SideWork { outcome: move r.outcome, working: move working, rewritten_abs: rewritten.changed, method: method, detail: r.cancelled_text, reduced: .Some(move r.reduced) }
+    }
+    // Square-root differences that give 0/0: multiply by the conjugate.
+    if rationalize(working, variable)? is .Some(done) {
+        let after = substituted_value(done.expression, variable, at)?
+        if after is .Defined(value) {
+            return SideWork { outcome: .Finite(value), working: move working, rewritten_abs: rewritten.changed, method: "conjugate", detail: text(done.conjugate)?, reduced: .Some(move done.expression) }
+        }
+        if rational_fraction(done.expression, variable) is .Some(f) {
+            let r = rational_one_side(f, variable, at, side)?
+            return SideWork { outcome: move r.outcome, working: move working, rewritten_abs: rewritten.changed, method: "conjugate", detail: text(done.conjugate)?, reduced: .Some(move done.expression) }
+        }
+        // The rationalized form may still be a quotient with a square root below.
+        if quotient_form(done.expression)? is .Some((top, bottom)) {
+            let tv = substituted_value(top, variable, at)?
+            let bv = substituted_value(bottom, variable, at)?
+            if tv is .Defined(t) {
+                if bv is .Defined(b) {
+                    if !is_zero_value(b)? {
+                        let value = simplified(.Div(boxed(t), boxed(b)))?
+                        return SideWork { outcome: .Finite(value), working: move working, rewritten_abs: rewritten.changed, method: "conjugate", detail: text(done.conjugate)?, reduced: .Some(move done.expression) }
+                    }
+                }
+            }
+        }
+    }
+    // A quotient whose bottom tends to zero and whose top does not.
+    if quotient_form(working)? is .Some((top, bottom)) {
+        let tv = substituted_value(top, variable, at)?
+        let bv = substituted_value(bottom, variable, at)?
+        if bv is .Defined(b) {
+            if is_zero_value(b)? {
+                if tv is .Defined(t) {
+                    if !is_zero_value(t)? {
+                        let ns = expr_side_sign(top, variable, at, side)?
+                        let ds = expr_side_sign(bottom, variable, at, side)?
+                        if ds == 0 { fail .Undefined }
+                        if ns == 0 { fail .Unsupported }
+                        let outcome: One = if ns * ds > 0 { .PosInf } else { .NegInf }
+                        return SideWork { outcome: move outcome, working: move working, rewritten_abs: rewritten.changed, method: "pole", detail: "", reduced: .None }
+                    }
+                }
+            }
+        }
+    }
+    SideWork { outcome: .Unsupported, working: move working, rewritten_abs: rewritten.changed, method: "none", detail: "", reduced: .None }
+}
+
+priv fn outcome_kind(outcome: One) -> LimitKind {
+    match outcome {
+        .Finite(_) => .Finite,
+        .PosInf => .PositiveInfinity,
+        .NegInf => .NegativeInfinity,
+        .Indeterminate | .Unsupported => .DoesNotExist,
+    }
+}
+
+priv fn outcome_text(outcome: One) -> str fails { LimitError } {
+    match outcome {
+        .Finite(value) => text(value)?,
+        .PosInf => "+inf",
+        .NegInf => "-inf",
+        .Indeterminate | .Unsupported => "Does not exist",
+    }
+}
+
+priv fn same_outcome(a: One, b: One) -> bool fails { LimitError } {
+    match a {
+        .Finite(x) => if b is .Finite(y) { same(x, y)? } else { false },
+        .PosInf => b is .PosInf,
+        .NegInf => b is .NegInf,
+        .Indeterminate | .Unsupported => false,
+    }
+}
+
+priv fn limit_expr(body: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: quotient_engine.ast.LimitSide) -> quotient_engine.ast.Expr {
+    .Limit(boxed(body.clone()), variable.clone(), boxed(.Num(at.clone())), side)
+}
+
+priv fn snapshot(value: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { LimitError } {
+    try { quotient_engine.steps.snapshot_expr(value)? } catch { e => fail .Steps(e) }
+}
+
+priv fn record(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { LimitError } {
+    let b = snapshot(before)?
+    let a = snapshot(after)?
+    try { let _ = log.push(rule, b, a)?; } catch { e => fail .Steps(e) }
+}
+
+priv fn point_text(at: quotient_engine.rational.Rational) -> str { at.to_str() }
+
+priv fn approach_text(variable: str, at: quotient_engine.rational.Rational, side: quotient_engine.ast.LimitSide) -> str {
+    let suffix = match side {
+        .Left => " from the left",
+        .Right => " from the right",
+        .Both => "",
+    }
+    "${variable} approaches ${point_text(at)}${suffix}"
+}
+
+priv fn side_name(side: quotient_engine.ast.LimitSide) -> str {
+    match side {
+        .Left => "left-hand",
+        .Right => "right-hand",
+        .Both => "two-sided",
+    }
+}
+
+priv fn record_text(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after_text: str) fails { LimitError } {
+    let b = snapshot(before)?
+    let a = quotient_engine.steps.snapshot(after_text, after_text)
+    try { let _ = log.push(rule, b, a)?; } catch { e => fail .Steps(e) }
+}
+
+priv fn outcome_expr(outcome: One) -> Option<quotient_engine.ast.Expr> {
+    if outcome is .Finite(value) { return .Some(value.clone()) }
+    .None
+}
+
+priv fn record_outcome(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, outcome: One) fails { LimitError } {
+    if outcome is .Finite(value) {
+        record(mut log, rule, before, value)?
+    } else {
+        record_text(mut log, rule, before, outcome_text(outcome)?)?
+    }
+}
+
+priv fn substituted_text(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational) -> str fails { LimitError } {
+    text(substitute(expr, variable, .Num(at.clone()))?)?
+}
+
+/// Describe the one-sided work and append its steps.
+priv fn explain_side(mut log: quotient_engine.steps.StepLog, mut notes: Vec<str>, expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: quotient_engine.ast.LimitSide, work: SideWork) fails { LimitError } {
+    let start = limit_expr(clone(expr)?, variable, at, side)
+    let approach = approach_text(variable, at, side)
+    if work.rewritten_abs {
+        let rewritten_limit = limit_expr(clone(work.working)?, variable, at, side)
+        record(mut log, .Simplify, clone(start)?, clone(rewritten_limit)?)?
+        notes.push("On this side, ${approach}, rewrite each absolute value using the sign of its inside: ${text(work.working)?}.")
+    }
+    let shown = if work.rewritten_abs { limit_expr(clone(work.working)?, variable, at, side) } else { clone(start)? }
+    if work.method == "direct" {
+        record_outcome(mut log, .Substitute, shown, work.outcome)?
+        notes.push("Use direct substitution: the expression approaches the value obtained by setting ${variable} = ${point_text(at)}, which is ${outcome_text(work.outcome)?}.")
+        return
+    }
+    if work.method == "cancel" {
+        notes.push("Direct substitution gives 0/0, which is indeterminate, so factor and cancel the common factor ${work.detail}.")
+        if work.reduced is .Some(reduced) {
+            let reduced_limit = limit_expr(clone(reduced)?, variable, at, side)
+            record(mut log, .ReduceFraction, clone(shown)?, clone(reduced_limit)?)?
+            record_outcome(mut log, .Substitute, reduced_limit, work.outcome)?
+            notes.push("After cancelling, substitute ${variable} = ${point_text(at)} into ${text(reduced)?} to get ${outcome_text(work.outcome)?}.")
+        }
+        return
+    }
+    if work.method == "conjugate" {
+        notes.push("Direct substitution gives 0/0, which is indeterminate, so multiply the top and bottom by the conjugate ${work.detail}.")
+        if work.reduced is .Some(reduced) {
+            let reduced_limit = limit_expr(clone(reduced)?, variable, at, side)
+            record(mut log, .RationalizeRadical, clone(shown)?, clone(reduced_limit)?)?
+            record_outcome(mut log, .Substitute, reduced_limit, work.outcome)?
+            notes.push("After rationalizing and cancelling, substitute ${variable} = ${point_text(at)} into ${text(reduced)?} to get ${outcome_text(work.outcome)?}.")
+        }
+        return
+    }
+    if work.method == "pole" {
+        let placed = substituted_text(work.working, variable, at)?
+        notes.push("Substituting ${variable} = ${point_text(at)} gives ${placed}, a nonzero value divided by zero, so the expression grows without bound.")
+        if work.reduced is .Some(reduced) {
+            if work.detail != "1" && !same(reduced, work.working)? {
+                let reduced_limit = limit_expr(clone(reduced)?, variable, at, side)
+                record(mut log, .ReduceFraction, clone(shown)?, clone(reduced_limit)?)?
+                shown = reduced_limit
+            }
+        }
+        record_outcome(mut log, .Evaluate, shown, work.outcome)?
+        let direction = match side {
+            .Left => "From the left",
+            .Right => "From the right",
+            .Both => "From both sides",
+        }
+        if work.outcome is .PosInf {
+            notes.push("${direction}, the denominator approaches zero with the same sign as the numerator, so the ${side_name(side)} limit is +inf.")
+        } else if work.outcome is .NegInf {
+            notes.push("${direction}, the denominator approaches zero with the opposite sign to the numerator, so the ${side_name(side)} limit is -inf.")
+        }
+        return
+    }
+    notes.push("This limit is not handled by direct substitution, cancellation, or rationalization.")
+}
+
+priv fn point_rational(point: quotient_engine.ast.Expr) -> quotient_engine.rational.Rational fails { LimitError } {
+    if point is .Const(.Inf) { fail .InvalidPoint }
+    let value = exact(point)?
+    if value is .Value(v) { return v }
+    fail .InvalidPoint
+}
+
+priv fn valid_variable(variable: str) -> bool {
+    if variable.len() == 0u64 || variable.len() > 32u64 { return false }
+    for i in 0u64..variable.len() {
+        let b = variable.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        let digit = b >= 48 && b <= 57
+        if !letter && !(digit && i > 0u64) { return false }
+    }
+    true
+}
+
+priv fn clone_outcome(outcome: One) -> One {
+    match outcome {
+        .Finite(value) => .Finite(value.clone()),
+        .PosInf => .PosInf,
+        .NegInf => .NegInf,
+        .Indeterminate => .Indeterminate,
+        .Unsupported => .Unsupported,
+    }
+}
+
+/// Compute the limit of an expression as the variable approaches a finite point.
+pub fn limit(expression: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr, side: quotient_engine.ast.LimitSide) -> LimitResult fails { LimitError } {
+    try { quotient_engine.ast.validate(expression)? } catch { e => fail .Shape(e) }
+    if !valid_variable(variable) { fail .InvalidVariable }
+    let at = point_rational(point)?
+    let log = quotient_engine.steps.StepLog.new()
+    let notes: Vec<str> = []
+    let left_kind: Option<LimitKind> = .None
+    let right_kind: Option<LimitKind> = .None
+    let left_text = ""
+    let right_text = ""
+    let outcome: One = .Unsupported
+    if side == .Both {
+        let left = one_side(expression, variable, at, -1)?
+        let right = one_side(expression, variable, at, 1)?
+        if left.outcome is .Unsupported || right.outcome is .Unsupported { fail .Unsupported }
+        left_kind = .Some(outcome_kind(left.outcome))
+        right_kind = .Some(outcome_kind(right.outcome))
+        left_text = outcome_text(left.outcome)?
+        right_text = outcome_text(right.outcome)?
+        if same_outcome(left.outcome, right.outcome)? {
+            outcome = clone_outcome(left.outcome)
+            if left.method == right.method && !left.rewritten_abs && !right.rewritten_abs {
+                explain_side(mut log, mut notes, expression, variable, at, .Both, left)?
+            } else {
+                explain_side(mut log, mut notes, expression, variable, at, .Left, left)?
+                explain_side(mut log, mut notes, expression, variable, at, .Right, right)?
+                notes.push("The left-hand and right-hand limits are both ${left_text}, so the two-sided limit is ${left_text}.")
+            }
+        } else {
+            outcome = .Indeterminate
+            explain_side(mut log, mut notes, expression, variable, at, .Left, left)?
+            explain_side(mut log, mut notes, expression, variable, at, .Right, right)?
+            notes.push("The left-hand limit is ${left_text} and the right-hand limit is ${right_text}. They disagree, so the two-sided limit does not exist.")
+            record_text(mut log, .Evaluate, limit_expr(clone(expression)?, variable, at, .Both), "Does not exist")?
+        }
+    } else {
+        let work = one_side(expression, variable, at, side_code(side))?
+        if work.outcome is .Unsupported { fail .Unsupported }
+        outcome = clone_outcome(work.outcome)
+        explain_side(mut log, mut notes, expression, variable, at, side, work)?
+    }
+    let value = outcome_expr(outcome)
+    LimitResult {
+        expression: clone(expression)?,
+        variable: variable.clone(),
+        point: at,
+        side: side,
+        kind: outcome_kind(outcome),
+        value: value,
+        value_text: outcome_text(outcome)?,
+        left: left_kind,
+        left_text: left_text.clone(),
+        right: right_kind,
+        right_text: right_text.clone(),
+        steps: log,
+        notes: move notes,
+    }
+}
+
+priv fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+priv fn slice(source: str, start: u64, end: u64) -> str fails { LimitError } {
+    let out = std.bytes.Bytes.new()
+    for i in start..end { out.push_byte(source.byte(i)) }
+    std.bytes.Bytes.into_str(move out) ?? fail .Malformed
+}
+
+priv fn trimmed(source: str, start: u64, end: u64) -> (u64, u64) {
+    let a = start
+    let b = end
+    while a < b && is_space(source.byte(a)) { a += 1u64 }
+    while b > a && is_space(source.byte(b - 1u64)) { b -= 1u64 }
+    (a, b)
+}
+
+priv struct LimitSource {
+    expression: str,
+    variable: str,
+    point: str,
+    side: quotient_engine.ast.LimitSide,
+}
+
+/// Split `limit(expression, variable -> point)` with an optional `+` or `-`
+/// after the point for a one-sided limit.
+priv fn split_limit_source(source: str) -> LimitSource fails { LimitError } {
+    let (start, end) = trimmed(source, 0u64, source.len())
+    if end - start < 7u64 { fail .Malformed }
+    let head = slice(source, start, start + 6u64)?
+    if head != "limit(" { fail .Malformed }
+    if source.byte(end - 1u64) != 41 { fail .Malformed }
+    let inner_start = start + 6u64
+    let inner_end = end - 1u64
+    // Find the top-level comma and the arrow.
+    let depth = 0u64
+    let comma: Option<u64> = .None
+    let arrow: Option<u64> = .None
+    let i = inner_start
+    while i < inner_end {
+        let b = source.byte(i)
+        if b == 40 || b == 91 || b == 123 { depth += 1u64 }
+        if b == 41 || b == 93 || b == 125 {
+            if depth == 0u64 { fail .Malformed }
+            depth -= 1u64
+        }
+        if depth == 0u64 && b == 44 {
+            if comma is .Some(_) { fail .Malformed }
+            comma = .Some(i)
+        }
+        if depth == 0u64 && b == 45 && i + 1u64 < inner_end && source.byte(i + 1u64) == 62 {
+            if arrow is .Some(_) { fail .Malformed }
+            arrow = .Some(i)
+        }
+        i += 1u64
+    }
+    if depth != 0u64 { fail .Malformed }
+    let .Some(comma_at) = comma else { fail .Malformed }
+    let .Some(arrow_at) = arrow else { fail .Malformed }
+    if arrow_at < comma_at { fail .Malformed }
+    let (es, ee) = trimmed(source, inner_start, comma_at)
+    if es == ee { fail .Malformed }
+    let (vs, ve) = trimmed(source, comma_at + 1u64, arrow_at)
+    if vs == ve { fail .Malformed }
+    let variable = slice(source, vs, ve)?
+    if !valid_variable(variable) { fail .InvalidVariable }
+    let (ps, pe) = trimmed(source, arrow_at + 2u64, inner_end)
+    if ps == pe { fail .Malformed }
+    let side: quotient_engine.ast.LimitSide = .Both
+    let last = source.byte(pe - 1u64)
+    let point_end = pe
+    if pe - ps > 1u64 && (last == 43 || last == 45) {
+        side = if last == 43 { .Right } else { .Left }
+        point_end = pe - 1u64
+    }
+    let (qs, qe) = trimmed(source, ps, point_end)
+    if qs == qe { fail .Malformed }
+    LimitSource { expression: slice(source, es, ee)?, variable: variable, point: slice(source, qs, qe)?, side: side }
+}
+
+priv fn parse_one(source: str) -> quotient_engine.ast.Expr fails { LimitError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Malformed }
+    clone(parsed.statements[0u64].expression)?
+}
+
+/// Parse and evaluate `limit(expression, variable -> point)`, where the point
+/// may end with `+` or `-` to ask for a right-hand or left-hand limit.
+pub fn limit_source(source: str) -> LimitResult fails { LimitError } {
+    let parts = split_limit_source(source)?
+    let expression = parse_one(parts.expression)?
+    let point = parse_one(parts.point)?
+    limit(expression, parts.variable, point, parts.side)?
+}
