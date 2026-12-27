@@ -459,3 +459,102 @@ pub fn click_menu_item(mut s: TangentExplorerState, label: str) -> bool {
     }
     false
 }
+
+/// Screen position of the curve point at world x, or none when f(x) is undefined.
+pub fn handle_screen(
+    s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    x: f64,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Option<(f64, f64)> {
+    let y = curve_value(s.source, x, bindings, mode)
+    if !y.is_finite() { return .None }
+    .Some(quotient_ui.viewport_state.world_to_screen(view, x, y))
+}
+
+priv fn near_point(px: f64, py: f64, p: Option<(f64, f64)>) -> f64 {
+    match p {
+        .Some(q) => {
+            let (hx, hy) = q
+            let dx = px - hx
+            let dy = py - hy
+            std.f64.sqrt(dx * dx + dy * dy)
+        }
+        .None => std.f64.INFINITY
+    }
+}
+
+/// Hit-tests the draggable point of tangency x0 and the secant handle x1.
+/// When both handles overlap, the secant handle wins so it can be pulled away.
+pub fn hit_test_handle(
+    s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> DragHandle {
+    if !s.enabled || !px.is_finite() || !py.is_finite() { return DragHandle.None }
+    let bindings: Map<str, f64> = Map.new()
+    let hit = HANDLE_HIT_PX.to_f64()
+    let d0 = near_point(px, py, handle_screen(s, view, s.x0, bindings, .Rad))
+    let d1 = if s.secant_enabled {
+        near_point(px, py, handle_screen(s, view, s.x1, bindings, .Rad))
+    } else {
+        std.f64.INFINITY
+    }
+    if d1 <= hit && d1 <= d0 { return DragHandle.Secant }
+    if d0 <= hit { return DragHandle.Point }
+    DragHandle.None
+}
+
+/// Starts dragging a handle if the pointer hits x0 or x1.
+/// Returns true when the explorer consumed the pointer-down event.
+pub fn pointer_down(
+    mut s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> bool {
+    let target = hit_test_handle(s, view, px, py)
+    if target is DragHandle.None { return false }
+    s.dragging = target
+    s.hovered = target
+    true
+}
+
+/// Updates hover state, or drags the active handle along the curve to the
+/// pointer's x coordinate, recomputing slope and equation live.
+pub fn pointer_move(
+    mut s: TangentExplorerState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> bool {
+    if !s.enabled || !px.is_finite() || !py.is_finite() { return false }
+    if s.dragging is DragHandle.None {
+        s.hovered = hit_test_handle(s, view, px, py)
+        return false
+    }
+    let clamped = px.max(0.0).min(view.width)
+    let (wx, _) = quotient_ui.viewport_state.screen_to_world(view, clamped, py)
+    if !wx.is_finite() { return true }
+    match s.dragging {
+        DragHandle.Point => set_x0(mut s, wx)
+        DragHandle.Secant => set_x1(mut s, wx)
+        DragHandle.None => {}
+    }
+    true
+}
+
+/// Releases any active handle drag. Returns true if a drag was active.
+pub fn pointer_up(mut s: TangentExplorerState) -> bool {
+    if s.dragging is DragHandle.None { return false }
+    s.dragging = DragHandle.None
+    true
+}
+
+/// Cancels any active drag and clears hover state.
+pub fn cancel_drag(mut s: TangentExplorerState) {
+    s.dragging = DragHandle.None
+    s.hovered = DragHandle.None
+}
