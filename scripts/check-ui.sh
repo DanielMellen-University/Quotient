@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-013 typesetter, QT-028 viewport, QT-029 graph grid): type check, unit tests, ui.web bundle build with the
+# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-013 typesetter, QT-028 viewport, QT-029 graph grid, QT-030 interaction): type check, unit tests, ui.web bundle build with the
 # 4 MB gzipped budget, and a Linux desktop build that is run headless.
 # Desktop exit 2 (no window could open) is expected without wgpu-native
 # and a display; exit 0 is a clean close. Anything else fails.
@@ -47,10 +47,10 @@ for spec in typeset_tests:27; do
   done
   printf 'Typeset native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
-# QT-028 and QT-029: run the viewport state and graph grid tests by path and require every
+# QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in viewport_state_tests:20 graph_grid_tests:25; do
+for spec in viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30; do
   file="${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -67,6 +67,7 @@ for spec in viewport_state_tests:20 graph_grid_tests:25; do
   done
   label='Viewport state'
   if [[ "$file" == graph_grid_tests.blood ]]; then label='Graph grid'; fi
+  if [[ "$file" == graph_interaction_tests.blood ]]; then label='Graph interaction'; fi
   printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
 done
 cd -- "$root"
