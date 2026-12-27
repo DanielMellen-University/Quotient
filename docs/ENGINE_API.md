@@ -1562,3 +1562,37 @@ that is neither separable nor first-order linear, or that is not linear in
 `y'`, fails with `Unsupported`. An input without `=` fails with
 `NotEquation`. This is a typed engine API and does not add a
 `quotient_call` operation.
+
+### User-defined functions (typed engine)
+
+A workspace can define named functions such as `f(x) = x^2 + 1` and use them
+in later expressions. The definitions live in a
+`quotient_engine.user_fn.FunctionScope`, created with
+`quotient_engine.api.user_function_scope()`. This is a typed engine API and
+does not add a `quotient_call` operation.
+
+`quotient_engine.api.define_user_function(mut scope, source)` parses
+`name(arg1, ...) = body` and registers it. Defining a name again replaces the
+earlier body and parameter list in place. `quotient_engine.user_fn.define`
+takes the name, parameters, and body directly, `lookup` returns a definition,
+`remove` drops one, and `names` lists the defined names in order.
+
+`quotient_engine.api.expand_user_functions(scope, source)` replaces every user
+call by its body with the arguments substituted, which is the Solve path
+before other symbolic steps. `simplify_user_functions` also distributes and
+simplifies the result, and `differentiate_user_functions` expands first and
+then differentiates, which covers `f'(x)` because the parser has no prime
+syntax. `quotient_engine.api.evaluate_user_functions(scope, source, bindings,
+angle_mode)` is the Graph path: it expands the user calls and evaluates the
+result numerically.
+
+A definition that depends on itself is rejected with `RecursiveDefinition`,
+whether the call is direct (`f(x) = f(x) + 1`), mutual (`f(x) = g(x)` and
+`g(x) = f(x)`), or through a longer chain. The rejected definition leaves the
+scope unchanged. Expansion also tracks the functions being expanded and stops
+a cycle with the same error, and a chain deeper than 32 expansions fails with
+`ExpansionDepth`. A call with the wrong number of arguments fails with
+`ArityMismatch`, a name that belongs to a built-in function or constant fails
+with `BuiltinCollision`, and repeated parameter names fail with
+`DuplicateParameter`. `quotient_engine.api.user_function_error_code(error)`
+returns the stable spelling, such as `RECURSIVE_DEFINITION`.
