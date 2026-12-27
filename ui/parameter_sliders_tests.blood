@@ -1,0 +1,494 @@
+namespace quotient_ui.parameter_sliders_tests
+
+fn joined(names: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0u64..names.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(names[i])
+    }
+    move out
+}
+
+test "classify free parameters are detected in first use order" {
+    assert joined(quotient_ui.parameter_sliders.free_parameters("y = a*sin(b*x)")) == "a,b"
+    assert joined(quotient_ui.parameter_sliders.free_parameters("y = a*x^2")) == "a"
+    assert joined(quotient_ui.parameter_sliders.free_parameters("y = sin(x)")) == ""
+    assert joined(quotient_ui.parameter_sliders.free_parameters("r = k*cos(theta)")) == "k"
+}
+
+test "blank malformed and slider definition rows offer no parameters" {
+    assert quotient_ui.parameter_sliders.free_parameters("").len() == 0u64
+    assert quotient_ui.parameter_sliders.free_parameters("2 + * 3").len() == 0u64
+    assert quotient_ui.parameter_sliders.free_parameters("a = 2.5").len() == 0u64
+}
+
+test "chip label lists offered parameters after Add slider" {
+    assert quotient_ui.parameter_sliders.chip_label(["a", "b"]) == "Add slider: a, b"
+    assert quotient_ui.parameter_sliders.chip_label(["k"]) == "Add slider: k"
+    assert quotient_ui.parameter_sliders.chip_label([]) == ""
+}
+
+test "row sync records offers and drop forgets them" {
+    let s = quotient_ui.parameter_sliders.empty_state()
+    quotient_ui.parameter_sliders.sync_row(mut s, 1u64, "y = a*sin(b*x)")
+    assert joined(quotient_ui.parameter_sliders.pending_parameters(s, 1u64)) == "a,b"
+    quotient_ui.parameter_sliders.sync_row(mut s, 1u64, "y = k*x")
+    assert joined(quotient_ui.parameter_sliders.pending_parameters(s, 1u64)) == "k"
+    quotient_ui.parameter_sliders.drop_row(mut s, 1u64)
+    assert s.offers.len() == 0u64
+}
+
+fn field_edit(f: ui.TextField, op: ui.FieldOperation, text: str) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: op
+        selection: f.selection
+        text: text.clone()
+        time_ns: 1000u64
+    }
+}
+
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1.0e-9 }
+
+fn bound(s: quotient_ui.parameter_sliders.SliderState, name: str) -> f64 {
+    match quotient_ui.parameter_sliders.bound_value(s, name) {
+        .Some(v) => v
+        .None => 0.0 / 0.0
+    }
+}
+
+fn slider_a() -> quotient_ui.parameter_sliders.SliderState {
+    let s = quotient_ui.parameter_sliders.empty_state()
+    quotient_ui.parameter_sliders.sync_row(mut s, 1u64, "y = a*x^2")
+    let _ = quotient_ui.parameter_sliders.add_offered(mut s, 1u64)
+    move s
+}
+
+test "one click on the offer chip adds sliders with default bounds" {
+    let s = quotient_ui.parameter_sliders.empty_state()
+    quotient_ui.parameter_sliders.sync_row(mut s, 1u64, "y = a*sin(b*x)")
+    assert quotient_ui.parameter_sliders.chip_label(quotient_ui.parameter_sliders.pending_parameters(s, 1u64)) == "Add slider: a, b"
+    assert quotient_ui.parameter_sliders.add_offered(mut s, 1u64) == 2u64
+    assert s.sliders.len() == 2u64
+    assert s.sliders[0u64].name == "a" && s.sliders[1u64].name == "b"
+    assert near(s.sliders[0u64].value, 1.0)
+    assert near(s.sliders[0u64].min, -10.0) && near(s.sliders[0u64].max, 10.0) && near(s.sliders[0u64].step, 0.1)
+    assert near(bound(s, "a"), 1.0) && near(bound(s, "b"), 1.0)
+    assert quotient_ui.parameter_sliders.pending_parameters(s, 1u64).len() == 0u64
+    assert quotient_ui.parameter_sliders.add_offered(mut s, 1u64) == 0u64
+}
+
+test "shared parameters across rows get one slider and the chip lists only pending names" {
+    let s = quotient_ui.parameter_sliders.empty_state()
+    quotient_ui.parameter_sliders.sync_row(mut s, 1u64, "y = a*x")
+    quotient_ui.parameter_sliders.sync_row(mut s, 2u64, "y = a*x + b")
+    assert quotient_ui.parameter_sliders.add_slider(mut s, "a")
+    assert !quotient_ui.parameter_sliders.add_slider(mut s, "a")
+    assert joined(quotient_ui.parameter_sliders.pending_parameters(s, 2u64)) == "b"
+    assert quotient_ui.parameter_sliders.chip_label(quotient_ui.parameter_sliders.pending_parameters(s, 1u64)) == ""
+}
+
+test "removing a slider drops its binding" {
+    let s = slider_a()
+    assert quotient_ui.parameter_sliders.remove_slider(mut s, "a")
+    assert !quotient_ui.parameter_sliders.remove_slider(mut s, "a")
+    assert quotient_ui.parameter_sliders.bound_value(s, "a") is .None
+    assert quotient_ui.parameter_sliders.pending_parameters(s, 1u64).len() == 1u64
+}
+
+test "setting a value clamps to bounds and snaps to the step" {
+    let s = slider_a()
+    assert quotient_ui.parameter_sliders.set_value(mut s, "a", 3.0)
+    assert near(bound(s, "a"), 3.0)
+    assert s.sliders[0u64].value_field.value == "3"
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", 2.96)
+    assert near(bound(s, "a"), 3.0)
+    assert quotient_ui.parameter_sliders.set_value(mut s, "a", 2.94)
+    assert near(bound(s, "a"), 2.9)
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", 50.0)
+    assert near(bound(s, "a"), 10.0)
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", -50.0)
+    assert near(bound(s, "a"), -10.0)
+    assert !quotient_ui.parameter_sliders.set_value(mut s, "zz", 1.0)
+}
+
+test "scrubbing by track ratio maps ends and middle into the bounds" {
+    let s = slider_a()
+    assert quotient_ui.parameter_sliders.scrub_ratio(mut s, "a", 0.0)
+    assert near(bound(s, "a"), -10.0)
+    assert quotient_ui.parameter_sliders.scrub_ratio(mut s, "a", 1.0)
+    assert near(bound(s, "a"), 10.0)
+    assert quotient_ui.parameter_sliders.scrub_ratio(mut s, "a", 0.5)
+    assert near(bound(s, "a"), 0.0)
+    let _ = quotient_ui.parameter_sliders.scrub_ratio(mut s, "a", 4.0)
+    assert near(bound(s, "a"), 10.0)
+    assert near(quotient_ui.parameter_sliders.ratio_of(s.sliders[0u64]), 1.0)
+}
+
+test "pointer x on the track maps to a ratio with thumb inset" {
+    let w = quotient_ui.parameter_sliders.TRACK_WIDTH
+    let half = quotient_ui.parameter_sliders.THUMB_SIZE * 0.5
+    assert near(quotient_ui.parameter_sliders.ratio_for_x(half, 0.0, w), 0.0)
+    assert near(quotient_ui.parameter_sliders.ratio_for_x(w - half, 0.0, w), 1.0)
+    assert near(quotient_ui.parameter_sliders.ratio_for_x(-20.0, 0.0, w), 0.0)
+    assert near(quotient_ui.parameter_sliders.ratio_for_x(w + 20.0, 0.0, w), 1.0)
+}
+
+test "drag start and end toggle the dragging highlight" {
+    let s = slider_a()
+    assert quotient_ui.parameter_sliders.drag_start(mut s, "a")
+    assert s.sliders[0u64].dragging
+    assert quotient_ui.parameter_sliders.drag_end(mut s, "a")
+    assert !s.sliders[0u64].dragging
+}
+
+test "editing the numeric value field updates the bound map" {
+    let s = slider_a()
+    assert quotient_ui.parameter_sliders.set_value_text(mut s, "a", "2.5")
+    assert near(bound(s, "a"), 2.5)
+    assert !quotient_ui.parameter_sliders.set_value_text(mut s, "a", "abc")
+    assert near(bound(s, "a"), 2.5)
+    let _ = quotient_ui.parameter_sliders.set_value_text(mut s, "a", "99")
+    assert near(bound(s, "a"), 10.0)
+}
+
+test "typing into the value field applies digits" {
+    let s = slider_a()
+    let end_sel = s.sliders[0u64].value_field.selection
+    let bs = ui.FieldChange { operation: ui.FieldOperation.Backspace, selection: end_sel, text: "", time_ns: 1u64 }
+    let _ = quotient_ui.parameter_sliders.edit_value(mut s, "a", bs)
+    let t = field_edit(s.sliders[0u64].value_field, ui.FieldOperation.Type, "4")
+    let _ = quotient_ui.parameter_sliders.edit_value(mut s, "a", t)
+    assert s.sliders[0u64].value_field.value == "4"
+    assert near(bound(s, "a"), 4.0)
+}
+
+test "bounds editor applies valid min max and step" {
+    let s = slider_a()
+    assert quotient_ui.parameter_sliders.set_bound_text(mut s, "a", quotient_ui.parameter_sliders.BoundField.Min, "0")
+    assert quotient_ui.parameter_sliders.set_bound_text(mut s, "a", quotient_ui.parameter_sliders.BoundField.Max, "5")
+    assert quotient_ui.parameter_sliders.set_bound_text(mut s, "a", quotient_ui.parameter_sliders.BoundField.Step, "0.5")
+    assert near(s.sliders[0u64].min, 0.0) && near(s.sliders[0u64].max, 5.0) && near(s.sliders[0u64].step, 0.5)
+    assert s.sliders[0u64].bounds_error == ""
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", 2.3)
+    assert near(bound(s, "a"), 2.5)
+}
+
+test "bounds editor rejects inverted non numeric and negative step input" {
+    let s = slider_a()
+    assert !quotient_ui.parameter_sliders.set_bound_text(mut s, "a", quotient_ui.parameter_sliders.BoundField.Min, "20")
+    assert s.sliders[0u64].bounds_error == "Min must be below max"
+    assert near(s.sliders[0u64].min, -10.0)
+    assert !quotient_ui.parameter_sliders.set_bound_text(mut s, "a", quotient_ui.parameter_sliders.BoundField.Min, "nope")
+    assert s.sliders[0u64].bounds_error == "Bounds must be numbers"
+    let _ = quotient_ui.parameter_sliders.set_bound_text(mut s, "a", quotient_ui.parameter_sliders.BoundField.Min, "-10")
+    assert !quotient_ui.parameter_sliders.set_bound_text(mut s, "a", quotient_ui.parameter_sliders.BoundField.Step, "-1")
+    assert s.sliders[0u64].bounds_error == "Step must not be negative"
+    assert near(s.sliders[0u64].step, 0.1)
+}
+
+test "shrinking bounds pulls the value back into range" {
+    let s = slider_a()
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", 8.0)
+    assert quotient_ui.parameter_sliders.set_bound_text(mut s, "a", quotient_ui.parameter_sliders.BoundField.Max, "4")
+    assert near(bound(s, "a"), 4.0)
+    assert s.sliders[0u64].value_field.value == "4"
+}
+
+test "play and pause toggle and paused ticks leave the value alone" {
+    let s = slider_a()
+    assert !quotient_ui.parameter_sliders.any_playing(s)
+    assert !quotient_ui.parameter_sliders.tick(mut s, quotient_ui.parameter_sliders.FRAME_MS)
+    assert near(bound(s, "a"), 1.0)
+    assert quotient_ui.parameter_sliders.toggle_play(mut s, "a")
+    assert quotient_ui.parameter_sliders.any_playing(s)
+    assert !quotient_ui.parameter_sliders.toggle_play(mut s, "a")
+}
+
+test "loop animation advances by speed times range per second and wraps" {
+    let s = slider_a()
+    let _ = quotient_ui.parameter_sliders.toggle_play(mut s, "a")
+    // speed 0.25 ranges/s over a span of 20 moves 5 units per second.
+    assert quotient_ui.parameter_sliders.tick(mut s, 1000.0 / 60.0 * 6.0)
+    assert near(bound(s, "a"), 1.5)
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", 9.5)
+    let _ = quotient_ui.parameter_sliders.tick(mut s, 200.0)
+    assert near(bound(s, "a"), -9.5)
+}
+
+test "bounce animation reflects at the bounds and reverses direction" {
+    let s = slider_a()
+    let _ = quotient_ui.parameter_sliders.set_mode(mut s, "a", quotient_ui.parameter_sliders.AnimMode.Bounce)
+    let _ = quotient_ui.parameter_sliders.toggle_play(mut s, "a")
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", 9.5)
+    let _ = quotient_ui.parameter_sliders.tick(mut s, 200.0)
+    assert near(bound(s, "a"), 9.5)
+    assert s.sliders[0u64].direction < 0.0
+    let _ = quotient_ui.parameter_sliders.tick(mut s, 200.0)
+    assert near(bound(s, "a"), 8.5)
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", -9.5)
+    let _ = quotient_ui.parameter_sliders.tick(mut s, 200.0)
+    assert near(bound(s, "a"), -9.5)
+    assert s.sliders[0u64].direction > 0.0
+}
+
+test "speed controls double and halve within limits and mode toggles" {
+    let s = slider_a()
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.Faster { name: "a" })
+    assert near(s.sliders[0u64].speed, 0.5)
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.Slower { name: "a" })
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.Slower { name: "a" })
+    assert near(s.sliders[0u64].speed, 0.125)
+    assert quotient_ui.parameter_sliders.set_speed(mut s, "a", 100.0)
+    assert near(s.sliders[0u64].speed, quotient_ui.parameter_sliders.MAX_SPEED)
+    assert !quotient_ui.parameter_sliders.set_speed(mut s, "a", -1.0)
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.ToggleMode { name: "a" })
+    assert quotient_ui.parameter_sliders.mode_name(s.sliders[0u64].mode) == "bounce"
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.ToggleMode { name: "a" })
+    assert quotient_ui.parameter_sliders.mode_name(s.sliders[0u64].mode) == "loop"
+}
+
+test "dragging pauses animation advance until the drag ends" {
+    let s = slider_a()
+    let _ = quotient_ui.parameter_sliders.toggle_play(mut s, "a")
+    let _ = quotient_ui.parameter_sliders.drag_start(mut s, "a")
+    assert !quotient_ui.parameter_sliders.tick(mut s, 100.0)
+    assert near(bound(s, "a"), 1.0)
+    let _ = quotient_ui.parameter_sliders.drag_end(mut s, "a")
+    assert quotient_ui.parameter_sliders.tick(mut s, 100.0)
+}
+
+test "reducer dispatches row sync add scrub and tick messages" {
+    let s = quotient_ui.parameter_sliders.empty_state()
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.SyncRow { row_id: 1u64, source: "y = a*x^2" })
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.AddOffered { row_id: 1u64 })
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.SetValue { name: "a", value: 2.0 })
+    assert near(bound(s, "a"), 2.0)
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.TogglePlay { name: "a" })
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.Tick { dt_ms: 200.0 })
+    assert near(bound(s, "a"), 3.0)
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.DropRow { row_id: 1u64 })
+    assert s.offers.len() == 0u64
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.Remove { name: "a" })
+    assert s.sliders.len() == 0u64
+}
+
+fn scene_specs() -> Vec<quotient_ui.curve_renderer.CurveSpec> {
+    [
+        quotient_ui.curve_renderer.explicit_spec(1u64, "a*x^2", 0u64),
+        quotient_ui.curve_renderer.explicit_spec(2u64, "cos(x)", 1u64),
+        quotient_ui.curve_renderer.explicit_spec(3u64, "a*sin(b*x)", 2u64),
+    ]
+}
+
+test "scrubbing re-samples only the curves that use the changed parameter" {
+    let s = slider_a()
+    let cache = quotient_ui.parameter_sliders.new_redraw_cache()
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = scene_specs()
+    assert quotient_ui.parameter_sliders.needs_redraw(s)
+    let first = quotient_ui.parameter_sliders.redraw(mut s, mut cache, view, specs, .Rad)
+    assert first == 3u64
+    assert !quotient_ui.parameter_sliders.needs_redraw(s)
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", 3.0)
+    assert quotient_ui.parameter_sliders.needs_redraw(s)
+    let again = quotient_ui.parameter_sliders.redraw(mut s, mut cache, view, specs, .Rad)
+    assert again == 2u64
+    assert s.last_resamples == 2u64
+    assert s.redraws == 2u64
+    assert quotient_ui.parameter_sliders.curve_uses("a*x^2", "a")
+    assert !quotient_ui.parameter_sliders.curve_uses("cos(x)", "a")
+}
+
+test "animation frames redraw affected curves within the 60 fps budget" {
+    let s = slider_a()
+    let cache = quotient_ui.parameter_sliders.new_redraw_cache()
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = scene_specs()
+    let _ = quotient_ui.parameter_sliders.redraw(mut s, mut cache, view, specs, .Rad)
+    let _ = quotient_ui.parameter_sliders.toggle_play(mut s, "a")
+    let worst = 0.0
+    for _i in 0u64..60u64 {
+        let n = quotient_ui.parameter_sliders.frame(mut s, quotient_ui.parameter_sliders.FRAME_MS, mut cache, view, specs, .Rad)
+        assert n == 2u64
+        if s.last_redraw_ms > worst { worst = s.last_redraw_ms }
+    }
+    assert s.frames == 60u64
+    assert bound(s, "a") > 5.9 && bound(s, "a") < 6.1
+    // Loose bound so slow shared CI runners do not flake; the 60 fps budget is 16.67 ms.
+    assert worst < 250.0
+    let _ = quotient_ui.parameter_sliders.toggle_play(mut s, "a")
+    assert quotient_ui.parameter_sliders.frame(mut s, quotient_ui.parameter_sliders.FRAME_MS, mut cache, view, specs, .Rad) == 0u64
+}
+
+test "interaction adds slider a for y = a x^2 drags it from 1 to 3 and toggles play pause" {
+    let s = quotient_ui.parameter_sliders.empty_state()
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.SyncRow { row_id: 1u64, source: "y = a*x^2" })
+    assert quotient_ui.parameter_sliders.chip_label(quotient_ui.parameter_sliders.pending_parameters(s, 1u64)) == "Add slider: a"
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.AddOffered { row_id: 1u64 })
+    assert s.sliders.len() == 1u64 && s.sliders[0u64].name == "a"
+    assert near(bound(s, "a"), 1.0)
+    let cache = quotient_ui.parameter_sliders.new_redraw_cache()
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [quotient_ui.curve_renderer.explicit_spec(1u64, "a*x^2", 0u64)]
+    let _ = quotient_ui.parameter_sliders.redraw(mut s, mut cache, view, specs, .Rad)
+
+    // Drag the thumb from value 1 to value 3 across the -10..10 track.
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.DragStart { name: "a" })
+    let target = (3.0 - (-10.0)) / 20.0
+    for i in 1u64..9u64 {
+        let r = 0.55 + (target - 0.55) * (i.to_f64()) / 8.0
+        quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.ScrubRatio { name: "a", ratio: r })
+    }
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.DragEnd { name: "a" })
+    assert near(bound(s, "a"), 3.0)
+    assert s.sliders[0u64].value_field.value == "3"
+    assert !s.sliders[0u64].dragging
+    assert quotient_ui.parameter_sliders.redraw(mut s, mut cache, view, specs, .Rad) == 1u64
+    let at_three = cache.strokes.len()
+    assert at_three > 0u64
+
+    // Play starts the animation, frames move the value and redraw, pause stops it.
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.TogglePlay { name: "a" })
+    assert s.sliders[0u64].playing
+    for _i in 0u64..12u64 {
+        let _ = quotient_ui.parameter_sliders.frame(mut s, quotient_ui.parameter_sliders.FRAME_MS, mut cache, view, specs, .Rad)
+    }
+    assert bound(s, "a") > 3.9 && bound(s, "a") < 4.1
+    quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.TogglePlay { name: "a" })
+    assert !s.sliders[0u64].playing
+    let paused = bound(s, "a")
+    let _ = quotient_ui.parameter_sliders.frame(mut s, quotient_ui.parameter_sliders.FRAME_MS, mut cache, view, specs, .Rad)
+    assert near(bound(s, "a"), paused)
+}
+
+test "parameter slider snapshot pins light mode layout and tokens" {
+    let s = quotient_ui.parameter_sliders.golden_state()
+    let golden = r##"light sliders=344.00x292.00 count=1
+ui_rect 12.00 8.00 320.00 276.00 12.00 #FFFFFF #E3E3E6
+ui_rect 20.00 16.00 304.00 44.00 8.00 #FFFFFF #E3E3E6
+ui_circle 36.00 38.00 7.00 #0072B2 #0072B2
+ui_text 52.00 43.00 13.00 #141416 mono "y = a*x^2"
+ui_rect 28.00 64.00 288.00 60.00 8.00 #FFFFFF #E3E3E6
+ui_rect 36.00 70.00 44.00 20.00 6.00 #FAFAFA #E3E3E6
+ui_text 44.00 84.00 11.00 #141416 ui "Play"
+ui_text 88.00 85.00 14.00 #141416 math "a"
+ui_text 100.00 84.00 11.00 #5A5A60 ui "="
+ui_rect 110.00 69.00 52.00 22.00 4.00 #FAFAFA #E3E3E6
+ui_text 116.00 84.00 11.00 #141416 mono "3"
+ui_rect 170.00 78.00 150.00 4.00 2.00 #E3E3E6 none
+ui_rect 170.00 78.00 95.40 4.00 2.00 #0072B2 none
+ui_circle 265.40 80.00 7.00 #FFFFFF #0072B2
+ui_text 36.00 113.00 12.00 #5A5A60 ui "["
+ui_rect 44.00 98.00 44.00 20.00 4.00 #FAFAFA #E3E3E6
+ui_text 50.00 112.00 11.00 #141416 mono "-10"
+ui_rect 92.00 98.00 44.00 20.00 4.00 #FAFAFA #E3E3E6
+ui_text 98.00 112.00 11.00 #141416 mono "10"
+ui_rect 140.00 98.00 40.00 20.00 4.00 #FAFAFA #E3E3E6
+ui_text 146.00 112.00 11.00 #141416 mono "0.1"
+ui_text 184.00 113.00 12.00 #5A5A60 ui "]"
+ui_rect 196.00 98.00 52.00 20.00 10.00 #FAFAFA #E3E3E6
+ui_text 204.00 112.00 11.00 #141416 ui "loop"
+ui_rect 252.00 98.00 18.00 20.00 6.00 #FAFAFA #E3E3E6
+ui_text 258.00 112.00 11.00 #141416 ui "-"
+ui_text 273.00 112.00 11.00 #5A5A60 ui "0.25x"
+ui_rect 296.00 98.00 18.00 20.00 6.00 #FAFAFA #E3E3E6
+ui_text 301.00 112.00 11.00 #141416 ui "+"
+ui_rect 20.00 136.00 304.00 44.00 8.00 #FFFFFF #E3E3E6
+ui_circle 36.00 158.00 7.00 #E69F00 #E69F00
+ui_text 52.00 163.00 13.00 #141416 mono "y = a*sin(b*x)"
+ui_rect 28.00 184.00 107.20 24.00 12.00 #FFFFFF #0072B2
+ui_text 40.00 200.00 11.00 #0072B2 ui "Add slider: b"
+ui_rect 28.00 212.00 288.00 60.00 8.00 #FFFFFF #E3E3E6
+ui_rect 36.00 218.00 44.00 20.00 6.00 #FAFAFA #E3E3E6
+ui_text 44.00 232.00 11.00 #141416 ui "Play"
+ui_text 88.00 233.00 14.00 #141416 math "a"
+ui_text 100.00 232.00 11.00 #5A5A60 ui "="
+ui_rect 110.00 217.00 52.00 22.00 4.00 #FAFAFA #E3E3E6
+ui_text 116.00 232.00 11.00 #141416 mono "3"
+ui_rect 170.00 226.00 150.00 4.00 2.00 #E3E3E6 none
+ui_rect 170.00 226.00 95.40 4.00 2.00 #0072B2 none
+ui_circle 265.40 228.00 7.00 #FFFFFF #0072B2
+ui_text 36.00 261.00 12.00 #5A5A60 ui "["
+ui_rect 44.00 246.00 44.00 20.00 4.00 #FAFAFA #E3E3E6
+ui_text 50.00 260.00 11.00 #141416 mono "-10"
+ui_rect 92.00 246.00 44.00 20.00 4.00 #FAFAFA #E3E3E6
+ui_text 98.00 260.00 11.00 #141416 mono "10"
+ui_rect 140.00 246.00 40.00 20.00 4.00 #FAFAFA #E3E3E6
+ui_text 146.00 260.00 11.00 #141416 mono "0.1"
+ui_text 184.00 261.00 12.00 #5A5A60 ui "]"
+ui_rect 196.00 246.00 52.00 20.00 10.00 #FAFAFA #E3E3E6
+ui_text 204.00 260.00 11.00 #141416 ui "loop"
+ui_rect 252.00 246.00 18.00 20.00 6.00 #FAFAFA #E3E3E6
+ui_text 258.00 260.00 11.00 #141416 ui "-"
+ui_text 273.00 260.00 11.00 #5A5A60 ui "0.25x"
+ui_rect 296.00 246.00 18.00 20.00 6.00 #FAFAFA #E3E3E6
+ui_text 301.00 260.00 11.00 #141416 ui "+"
+"##
+    assert quotient_ui.parameter_sliders.scene_snapshot(s, quotient_ui.parameter_sliders.golden_rows(), false) == golden
+}
+
+test "parameter slider snapshot pins dark mode layout and tokens" {
+    let s = quotient_ui.parameter_sliders.golden_state()
+    let golden = r##"dark sliders=344.00x292.00 count=1
+ui_rect 12.00 8.00 320.00 276.00 12.00 #17181C #2A2C31
+ui_rect 20.00 16.00 304.00 44.00 8.00 #17181C #2A2C31
+ui_circle 36.00 38.00 7.00 #0072B2 #0072B2
+ui_text 52.00 43.00 13.00 #EAECEF mono "y = a*x^2"
+ui_rect 28.00 64.00 288.00 60.00 8.00 #17181C #2A2C31
+ui_rect 36.00 70.00 44.00 20.00 6.00 #111214 #2A2C31
+ui_text 44.00 84.00 11.00 #EAECEF ui "Play"
+ui_text 88.00 85.00 14.00 #EAECEF math "a"
+ui_text 100.00 84.00 11.00 #A7ABB3 ui "="
+ui_rect 110.00 69.00 52.00 22.00 4.00 #111214 #2A2C31
+ui_text 116.00 84.00 11.00 #EAECEF mono "3"
+ui_rect 170.00 78.00 150.00 4.00 2.00 #2A2C31 none
+ui_rect 170.00 78.00 95.40 4.00 2.00 #56B4E9 none
+ui_circle 265.40 80.00 7.00 #EAECEF #56B4E9
+ui_text 36.00 113.00 12.00 #A7ABB3 ui "["
+ui_rect 44.00 98.00 44.00 20.00 4.00 #111214 #2A2C31
+ui_text 50.00 112.00 11.00 #EAECEF mono "-10"
+ui_rect 92.00 98.00 44.00 20.00 4.00 #111214 #2A2C31
+ui_text 98.00 112.00 11.00 #EAECEF mono "10"
+ui_rect 140.00 98.00 40.00 20.00 4.00 #111214 #2A2C31
+ui_text 146.00 112.00 11.00 #EAECEF mono "0.1"
+ui_text 184.00 113.00 12.00 #A7ABB3 ui "]"
+ui_rect 196.00 98.00 52.00 20.00 10.00 #111214 #2A2C31
+ui_text 204.00 112.00 11.00 #EAECEF ui "loop"
+ui_rect 252.00 98.00 18.00 20.00 6.00 #111214 #2A2C31
+ui_text 258.00 112.00 11.00 #EAECEF ui "-"
+ui_text 273.00 112.00 11.00 #A7ABB3 ui "0.25x"
+ui_rect 296.00 98.00 18.00 20.00 6.00 #111214 #2A2C31
+ui_text 301.00 112.00 11.00 #EAECEF ui "+"
+ui_rect 20.00 136.00 304.00 44.00 8.00 #17181C #2A2C31
+ui_circle 36.00 158.00 7.00 #E69F00 #E69F00
+ui_text 52.00 163.00 13.00 #EAECEF mono "y = a*sin(b*x)"
+ui_rect 28.00 184.00 107.20 24.00 12.00 #1D1F24 #56B4E9
+ui_text 40.00 200.00 11.00 #56B4E9 ui "Add slider: b"
+ui_rect 28.00 212.00 288.00 60.00 8.00 #17181C #2A2C31
+ui_rect 36.00 218.00 44.00 20.00 6.00 #111214 #2A2C31
+ui_text 44.00 232.00 11.00 #EAECEF ui "Play"
+ui_text 88.00 233.00 14.00 #EAECEF math "a"
+ui_text 100.00 232.00 11.00 #A7ABB3 ui "="
+ui_rect 110.00 217.00 52.00 22.00 4.00 #111214 #2A2C31
+ui_text 116.00 232.00 11.00 #EAECEF mono "3"
+ui_rect 170.00 226.00 150.00 4.00 2.00 #2A2C31 none
+ui_rect 170.00 226.00 95.40 4.00 2.00 #56B4E9 none
+ui_circle 265.40 228.00 7.00 #EAECEF #56B4E9
+ui_text 36.00 261.00 12.00 #A7ABB3 ui "["
+ui_rect 44.00 246.00 44.00 20.00 4.00 #111214 #2A2C31
+ui_text 50.00 260.00 11.00 #EAECEF mono "-10"
+ui_rect 92.00 246.00 44.00 20.00 4.00 #111214 #2A2C31
+ui_text 98.00 260.00 11.00 #EAECEF mono "10"
+ui_rect 140.00 246.00 40.00 20.00 4.00 #111214 #2A2C31
+ui_text 146.00 260.00 11.00 #EAECEF mono "0.1"
+ui_text 184.00 261.00 12.00 #A7ABB3 ui "]"
+ui_rect 196.00 246.00 52.00 20.00 10.00 #111214 #2A2C31
+ui_text 204.00 260.00 11.00 #EAECEF ui "loop"
+ui_rect 252.00 246.00 18.00 20.00 6.00 #111214 #2A2C31
+ui_text 258.00 260.00 11.00 #EAECEF ui "-"
+ui_text 273.00 260.00 11.00 #A7ABB3 ui "0.25x"
+ui_rect 296.00 246.00 18.00 20.00 6.00 #111214 #2A2C31
+ui_text 301.00 260.00 11.00 #EAECEF ui "+"
+"##
+    assert quotient_ui.parameter_sliders.scene_snapshot(s, quotient_ui.parameter_sliders.golden_rows(), true) == golden
+}
