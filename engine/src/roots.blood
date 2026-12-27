@@ -134,3 +134,75 @@ priv fn opposite(a: f64, b: f64) -> bool {
     (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
 }
 
+priv struct Bracket {
+    x: f64,
+    converged: bool,
+}
+
+/// Brent's method on [a, b] with f(a) and f(b) of opposite sign. Falls back
+/// to bisection whenever interpolation does not shrink the bracket fast
+/// enough or leaves the interval.
+priv fn brent(mut state: Eval, a0: f64, b0: f64, fa0: f64, fb0: f64) -> Bracket fails { RootError } {
+    let a = a0
+    let b = b0
+    let fa = fa0
+    let fb = fb0
+    if fa.abs() < fb.abs() {
+        a = b0
+        b = a0
+        fa = fb0
+        fb = fa0
+    }
+    let c = a
+    let fc = fa
+    let d = b - a
+    let mflag = true
+    let iteration = 0u64
+    while iteration < MAX_ITERATIONS && fb != 0.0 && (b - a).abs() > TOLERANCE {
+        iteration += 1u64
+        let s = b
+        if fa != fc && fb != fc {
+            s = a * fb * fc / ((fa - fb) * (fa - fc)) + b * fa * fc / ((fb - fa) * (fb - fc)) + c * fa * fb / ((fc - fa) * (fc - fb))
+        } else if fa != fb {
+            s = b - fb * (b - a) / (fb - fa)
+        }
+        let lo = (3.0 * a + b) / 4.0
+        let inside = (s > lo && s < b) || (s < lo && s > b)
+        let reference = if mflag { (b - c).abs() } else { (c - d).abs() }
+        let slow = (s - b).abs() >= reference / 2.0 || reference < TOLERANCE
+        if !inside || slow || !s.is_finite() {
+            s = (a + b) / 2.0
+            mflag = true
+        } else {
+            mflag = false
+        }
+        let fs = at(mut state, s)?
+        if !fs.is_finite() {
+            // Step off a domain gap with a bisection toward the side that stays finite.
+            s = (s + b) / 2.0
+            fs = at(mut state, s)?
+            mflag = true
+            if !fs.is_finite() { return Bracket { x: b, converged: false } }
+        }
+        d = c
+        c = b
+        fc = fb
+        if opposite(fa, fs) {
+            b = s
+            fb = fs
+        } else {
+            a = s
+            fa = fs
+        }
+        if fa.abs() < fb.abs() {
+            let t = a
+            a = b
+            b = t
+            let tf = fa
+            fa = fb
+            fb = tf
+        }
+    }
+    Bracket { x: b, converged: fb == 0.0 || (b - a).abs() <= TOLERANCE }
+}
+
