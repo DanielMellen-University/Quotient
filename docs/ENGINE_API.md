@@ -552,3 +552,31 @@ and maxima of one explicit curve inside the viewport. The `find_extrema`
 operation takes a bare curve, or a JSON object string, in `input`. See
 [EXTREMA.md](EXTREMA.md) for the method, request fields, the result shape,
 and error codes.
+
+### Rational expressions and partial fractions (typed engine)
+
+`quotient_engine.api.simplify_rational_source(source)` accepts one exact
+rational expression in a single variable. It reads the expression as one
+fraction of polynomials, cancels the monic polynomial GCD of the top and
+bottom, and makes the denominator monic. Sums and differences are combined
+over the product of their denominators before that reduction, which gives the
+least common denominator once common factors cancel. For example,
+`(x^2 - 1)/(x^2 - 2x + 1)` becomes `(x + 1)/(x - 1)`, and
+`1/(x - 1) + 1/(x + 1)` becomes `2x/(x^2 - 1)`.
+
+The result lists the rational values of the variable where an original
+denominator is zero, including values removed by cancellation and values
+inside nested denominators or negative powers. `required_nonzero` holds the
+product of those original denominators, so callers can also state the
+condition when some roots are irrational. `excluded_complete` is false only
+when the rational-root search stops at a size limit.
+
+`quotient_engine.api.partial_fractions_source(source)` reduces the fraction,
+divides when the numerator degree is at least the denominator degree, and
+splits the proper remainder over distinct or repeated linear factors by
+solving for the unknown numerators exactly. Denominators with a factor that
+has no rational root are refused with `UnsupportedFactor`.
+
+Both results carry a `StepLog` and plain notes. A zero denominator anywhere
+in the input is a `ZeroDenominator` error, and inputs that are not rational
+functions of one variable are refused.
