@@ -1202,11 +1202,11 @@ export async function start(opts = {}) {
         }
       }
       if (!e.defaultPrevented && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.isComposing
-        && (e.key === '1' || e.key === '2')
+        && (e.code === 'Digit1' || e.code === 'Numpad1' || e.code === 'Digit2' || e.code === 'Numpad2' || e.key === '1' || e.key === '2')
         && !(access.contains(e.target) || accessOverlay.contains(e.target))) {
         // Quotient patch: Alt+1 / Alt+2 tab shortcuts while focus is on the page.
         e.preventDefault()
-        send(ev.key, 4, e.key === '1' ? 49 : 50)
+        send(ev.key, 4, (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') ? 49 : 50)
         return
       }
       if (e.defaultPrevented || !noMod || e.isComposing) return
