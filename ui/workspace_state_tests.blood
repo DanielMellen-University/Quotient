@@ -302,3 +302,54 @@ test "undo history keeps at most the newest two hundred edits" {
     assert quotient_ui.workspace_state.undo_depth(s) <= 200u64
     assert quotient_ui.workspace_state.can_undo(s)
 }
+
+/// Workspace with expressions, sliders, history, highlights, focus,
+/// scroll, and a moved viewport, used by the retention tests.
+fn loaded() -> quotient_ui.workspace_state.WorkspaceState {
+    let s = ws()
+    let a = quotient_ui.workspace_state.edit_add_expression(mut s, "y = a*sin(b*x)")
+    quotient_ui.workspace_state.edit_add_expression(mut s, "y = x^2 - 4")
+    quotient_ui.workspace_state.edit_slider(mut s, "a", 2.5)
+    quotient_ui.workspace_state.edit_slider(mut s, "b", 0.75)
+    quotient_ui.workspace_state.edit_angle_mode(mut s, quotient_ui.workspace_state.AngleMode.Degrees)
+    quotient_ui.workspace_state.edit_precision(mut s, 4u64)
+    quotient_ui.workspace_state.edit_submit_solve(mut s, "x^2 - 4 = 0", "solve", "x = -2, x = 2", true)
+    quotient_ui.workspace_state.edit_add_highlight(mut s, a, "peak", 1.5707963)
+    quotient_ui.workspace_state.set_expression_cursor(mut s, a, 5u64)
+    quotient_ui.workspace_state.focus_expression(mut s, a)
+    quotient_ui.workspace_state.set_solve_scroll(mut s, 144.0)
+    quotient_ui.workspace_state.set_rail_scroll(mut s, 36.0)
+    quotient_ui.workspace_state.set_history_scroll(mut s, 12.0)
+    quotient_ui.workspace_state.set_viewport(mut s, quotient_ui.viewport_state.fit_bounds(s.viewport, -3.0, 7.0, -2.0, 4.0))
+    move s
+}
+
+fn context_kept(s: quotient_ui.workspace_state.WorkspaceState, view: quotient_ui.viewport_state.ViewportState) -> bool {
+    s.expressions.len() == 2u64 && s.expressions[0].source == "y = a*sin(b*x)" && s.expressions[0].cursor == 5u64 && s.expressions[1].source == "y = x^2 - 4" && s.sliders.len() == 2u64 && near(s.sliders[0].value, 2.5) && near(s.sliders[1].value, 0.75) && s.angle_mode == quotient_ui.workspace_state.AngleMode.Degrees && s.precision == 4u64 && s.solve_history.len() == 1u64 && s.solve_history[0].result == "x = -2, x = 2" && s.highlights.len() == 1u64 && s.highlights[0].label == "peak" && s.focus.target == quotient_ui.workspace_state.FocusTarget.Expression && s.focus.id == 1u64 && s.focus.caret == 5u64 && near(s.scroll.solve, 144.0) && near(s.scroll.graph_rail, 36.0) && near(s.scroll.history, 12.0) && same_view(s.viewport, view)
+}
+
+test "twelve tab switches keep focus scroll viewport and all shared content" {
+    let s = loaded()
+    let view = s.viewport
+    assert !near(view.x_min, -10.0)
+    for i in 0u64..12u64 {
+        quotient_ui.workspace_state.toggle_tab(mut s)
+        let expect = if i % 2u64 == 0u64 { quotient_ui.workspace_state.WorkspaceTab.Solve } else { quotient_ui.workspace_state.WorkspaceTab.Graph }
+        assert s.active_tab == expect
+        assert context_kept(s, view)
+    }
+    assert s.tab_switches == 12u64
+    assert quotient_ui.workspace_state.undo_depth(s) == 8u64
+}
+
+test "direct tab picks across fourteen switches keep the full context" {
+    let s = loaded()
+    let view = s.viewport
+    for i in 0u64..14u64 {
+        let tab = if i % 3u64 == 0u64 { quotient_ui.workspace_state.WorkspaceTab.Solve } else { quotient_ui.workspace_state.WorkspaceTab.Graph }
+        quotient_ui.workspace_state.switch_tab(mut s, tab)
+        assert s.active_tab == tab
+        assert context_kept(s, view)
+    }
+    assert s.active_tab == quotient_ui.workspace_state.WorkspaceTab.Graph
+}
