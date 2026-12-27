@@ -106,3 +106,49 @@ priv fn latex(value: quotient_engine.ast.Expr) -> str fails { TaylorError } {
 priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { TaylorError } {
     try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .Limit }
 }
+
+priv fn simplify_error(error: quotient_engine.simplifier.SimplifyError) -> TaylorError {
+    match error {
+        .DivisionByZero | .UndefinedPower => .Undefined,
+        .UnsupportedExpression => .Unsupported,
+        _ => .Limit,
+    }
+}
+
+priv fn simplify_whole(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let result = try {
+        quotient_engine.simplifier.simplify(value)?
+    } catch {
+        error => fail simplify_error(error)
+    }
+    move result.expression
+}
+
+/// Simplify an expression. When a large sum or product exhausts the
+/// simplifier rewrite budget, simplify each part separately instead.
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let whole: Option<quotient_engine.ast.Expr> = try { .Some(simplify_whole(clone(value)?)?) } catch {
+        error => match error {
+            .Limit => .None,
+            other => fail other,
+        },
+    }
+    if whole is .Some(result) { return result }
+    match value {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(simplified(term.clone())?) }
+            if out.len() == 1u64 { return out[0u64].clone() }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(simplified(factor.clone())?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(simplified(child_of(a)?)?), boxed(simplified(child_of(b)?)?)),
+        .Pow(a, b) => .Pow(boxed(simplified(child_of(a)?)?), boxed(simplified(child_of(b)?)?)),
+        .Neg(a) => .Neg(boxed(simplified(child_of(a)?)?)),
+        _ => fail .Limit,
+    }
+}
