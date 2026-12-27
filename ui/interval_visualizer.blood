@@ -1,0 +1,978 @@
+/// Number-line interval visualizer for solved inequalities (QT-064).
+/// Renders a minimalist 1D number line for the interval solution of an
+/// inequality: a horizontal axis with arrows to -inf and inf, labeled
+/// critical points, filled circles for closed bounds, hollow circles
+/// for open bounds, and highlighted solution segments and rays.
+/// Reads the structured output of the inequality solver
+/// (engine::inequality_solver) and of the solve router
+/// (engine::solve_router), and can also read interval notation text
+/// such as "(-inf, -2) U [1, inf)". Everything lives in this module so
+/// the Solve result card can mount it later.
+namespace quotient_ui.interval_visualizer
+
+/// What kind of solution set is drawn.
+@derive(Copy, Eq)
+pub enum SetKind { Intervals, Empty, AllReals }
+
+/// One end of an interval. Infinite ends have no finite value.
+@derive(Copy, Eq)
+pub enum EndKind { NegativeInfinity, Finite, PositiveInfinity }
+
+/// One end of an interval with its exact label and numeric position.
+pub struct Bound {
+    pub kind: EndKind
+    pub value: f64
+    pub label: str
+    pub closed: bool
+}
+
+/// One interval of the solution set.
+pub struct Span {
+    pub lower: Bound
+    pub upper: Bound
+    /// Interval notation for this piece, for example "[1, inf)".
+    pub text: str
+}
+
+/// A numerator zero or denominator pole marked on the axis.
+pub struct Critical {
+    pub value: f64
+    pub label: str
+    pub pole: bool
+}
+
+/// The solution set to draw, independent of which engine type produced it.
+pub struct IntervalSet {
+    pub variable: str
+    pub kind: SetKind
+    pub spans: Vec<Span>
+    pub criticals: Vec<Critical>
+    /// Interval notation for the whole set, for example "(-inf, -2) U [1, inf)".
+    pub notation: str
+}
+
+fn trim_space(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+pub fn neg_inf_bound() -> Bound {
+    Bound { kind: .NegativeInfinity, value: -1.0e308, label: "-inf", closed: false }
+}
+
+pub fn pos_inf_bound() -> Bound {
+    Bound { kind: .PositiveInfinity, value: 1.0e308, label: "inf", closed: false }
+}
+
+pub fn finite_bound(value: f64, label: str, closed: bool) -> Bound {
+    Bound { kind: .Finite, value: value, label: label.clone(), closed: closed }
+}
+
+/// Interval notation for one span, matching the engine format, for
+/// example "(-inf, -2)" or "[1, 1]".
+pub fn span_text(lower: Bound, upper: Bound) -> str {
+    let left = if lower.closed && lower.kind is .Finite { "[" } else { "(" }
+    let right = if upper.closed && upper.kind is .Finite { "]" } else { ")" }
+    "${left}${lower.label}, ${upper.label}${right}"
+}
+
+pub fn span(lower: Bound, upper: Bound) -> Span {
+    Span { lower: lower.clone(), upper: upper.clone(), text: span_text(lower, upper) }
+}
+
+/// Interval notation for a whole set: "empty", or the spans joined by " U ".
+pub fn set_notation(spans: Vec<Span>) -> str {
+    if spans.is_empty() { return "empty" }
+    let out = ""
+    for i in 0u64..spans.len() {
+        if i > 0u64 { out.push(" U ") }
+        out.push(spans[i].text.clone())
+    }
+    move out
+}
+
+fn is_all_reals(spans: Vec<Span>) -> bool {
+    spans.len() == 1u64 && spans[0u64].lower.kind is .NegativeInfinity && spans[0u64].upper.kind is .PositiveInfinity
+}
+
+/// Builds a set from spans, deriving the kind and notation.
+pub fn make_set(variable: str, spans: Vec<Span>, criticals: Vec<Critical>) -> IntervalSet {
+    let kind = if spans.is_empty() { SetKind.Empty } else if is_all_reals(spans) { SetKind.AllReals } else { SetKind.Intervals }
+    IntervalSet { variable: variable.clone(), kind: kind, spans: spans.clone(), criticals: criticals.clone(), notation: set_notation(spans) }
+}
+
+fn endpoint_label(e: quotient_engine.inequality_solver.Endpoint) -> str {
+    match e.kind {
+        .NegativeInfinity => "-inf"
+        .PositiveInfinity => "inf"
+        .Finite => e.text.clone()
+    }
+}
+
+fn from_endpoint(e: quotient_engine.inequality_solver.Endpoint, closed: bool) -> Bound {
+    let kind = match e.kind {
+        .NegativeInfinity => EndKind.NegativeInfinity
+        .PositiveInfinity => EndKind.PositiveInfinity
+        .Finite => EndKind.Finite
+    }
+    let finite_closed = closed && kind is .Finite
+    Bound { kind: kind, value: e.value, label: endpoint_label(e), closed: finite_closed }
+}
+
+/// Reads a solved inequality from engine::inequality_solver, keeping
+/// the exact endpoint labels, numeric positions, and critical points.
+pub fn from_solution(sol: quotient_engine.inequality_solver.InequalitySolution) -> IntervalSet {
+    let spans: Vec<Span> = []
+    for iv in sol.intervals {
+        let lo = from_endpoint(iv.lower, iv.lower_closed)
+        let hi = from_endpoint(iv.upper, iv.upper_closed)
+        spans.push(Span { lower: lo, upper: hi, text: iv.text.clone() })
+    }
+    let criticals: Vec<Critical> = []
+    for p in sol.critical_points {
+        if p.value.is_finite() {
+            criticals.push(Critical { value: p.value, label: p.text.clone(), pole: p.pole })
+        }
+    }
+    make_set(sol.variable, spans, criticals)
+}
+
+/// Solves an inequality through the engine and reads its solution set.
+/// Returns none when the engine rejects the input.
+pub fn solve_set(source: str) -> Option<IntervalSet> {
+    match (try quotient_engine.api.solve_inequality(source)) {
+        .Ok(sol) => .Some(from_solution(sol))
+        .Err(_) => .None
+    }
+}
+
+/// Reads a decimal label such as "-2", "0.5", or "3/4". Returns none
+/// for symbolic labels such as "sqrt(2)".
+pub fn parse_decimal(label: str) -> Option<f64> {
+    let s = trim_space(label)
+    if s.is_empty() { return .None }
+    let slash: Option<u64> = .None
+    let k = 0u64
+    while k < s.len() {
+        if s.byte(k) == 47u8 && slash.is_none() { slash = .Some(k) }
+        k += 1u64
+    }
+    match slash {
+        .Some(at) => {
+            let num = parse_decimal(s[0u64..at])
+            let den = parse_decimal(s[at + 1u64..s.len()])
+            match (num, den) {
+                (.Some(a), .Some(b)) => if b == 0.0 { .None } else { .Some(a / b) }
+                _ => .None
+            }
+        }
+        .None => {
+            let i = 0u64
+            let neg = false
+            if s.byte(0u64) == 45u8 { neg = true; i = 1u64 }
+            if i >= s.len() { return .None }
+            let whole: f64 = 0.0
+            let frac: f64 = 0.0
+            let scale: f64 = 1.0
+            let dot = false
+            let digits = 0u64
+            while i < s.len() {
+                let b = s.byte(i)
+                if b == 46u8 {
+                    if dot { return .None }
+                    dot = true
+                } else if b >= 48u8 && b <= 57u8 {
+                    let d = (b - 48u8).to_f64()
+                    if dot { scale = scale * 10.0; frac = frac + d / scale } else { whole = whole * 10.0 + d }
+                    digits += 1u64
+                } else {
+                    return .None
+                }
+                i += 1u64
+            }
+            if digits == 0u64 { return .None }
+            let v = whole + frac
+            .Some(if neg { -v } else { v })
+        }
+    }
+}
+
+fn route_bound(label: str, closed: bool, numeric: Vec<f64>, mut cursor: Vec<u64>) -> Bound {
+    if label == "-inf" { return neg_inf_bound() }
+    if label == "inf" { return pos_inf_bound() }
+    let at = cursor[0u64]
+    let value = 0.0
+    let known = false
+    if at < numeric.len() {
+        value = numeric[at]
+        known = true
+        cursor[0u64] = at + 1u64
+    }
+    if !known {
+        match parse_decimal(label) {
+            .Some(v) => value = v
+            .None => value = 0.0
+        }
+    }
+    finite_bound(value, label, closed)
+}
+
+/// Reads the structured intervals of a solve router result
+/// (engine::solve_router route_inequality). Finite endpoint positions
+/// come from the result's numeric list, in endpoint order.
+pub fn from_route(res: quotient_engine.solve_router.RouteResult) -> IntervalSet {
+    let spans: Vec<Span> = []
+    let cursor: Vec<u64> = [0u64]
+    for iv in res.intervals {
+        let lo = route_bound(iv.lower, iv.lower_closed, res.numeric, mut cursor)
+        let hi = route_bound(iv.upper, iv.upper_closed, res.numeric, mut cursor)
+        spans.push(Span { lower: lo, upper: hi, text: iv.text.clone() })
+    }
+    make_set("x", spans, [])
+}
+
+/// Removes one pair of parentheses that wraps the whole label.
+fn strip_parens(label: str) -> str {
+    let s = trim_space(label)
+    if s.len() >= 2u64 && s.byte(0u64) == 40u8 && s.byte(s.len() - 1u64) == 41u8 {
+        let depth: i64 = 0
+        let wraps = true
+        let i = 0u64
+        while i < s.len() {
+            let b = s.byte(i)
+            if b == 40u8 { depth += 1 }
+            else if b == 41u8 {
+                depth -= 1
+                if depth == 0 && i + 1u64 < s.len() { wraps = false }
+            }
+            i += 1u64
+        }
+        if wraps { return strip_parens(s[1u64..s.len() - 1u64]) }
+    }
+    move s
+}
+
+/// Numeric position of an endpoint label: decimals, fractions,
+/// "sqrt(n)", "-sqrt(n)", "sqrt(n)/d", and parenthesized forms.
+/// Returns none when the label cannot be placed.
+pub fn label_value(label: str) -> Option<f64> {
+    let s = strip_parens(label)
+    match parse_decimal(s) {
+        .Some(v) => return .Some(v)
+        .None => ()
+    }
+    let neg = s.starts_with("-")
+    let body = if neg { trim_space(s[1u64..s.len()]) } else { s.clone() }
+    if body.starts_with("sqrt(") {
+        let close: Option<u64> = .None
+        let k = 5u64
+        while k < body.len() {
+            if body.byte(k) == 41u8 && close.is_none() { close = .Some(k) }
+            k += 1u64
+        }
+        match close {
+            .Some(at) => {
+                match parse_decimal(body[5u64..at]) {
+                    .Some(n) => {
+                        if n < 0.0 { return .None }
+                        let rest = trim_space(body[at + 1u64..body.len()])
+                        let scale = 1.0
+                        if !rest.is_empty() {
+                            if rest.byte(0u64) != 47u8 { return .None }
+                            match parse_decimal(rest[1u64..rest.len()]) {
+                                .Some(d) => { if d == 0.0 { return .None }; scale = 1.0 / d }
+                                .None => return .None
+                            }
+                        }
+                        let v = std.f64.sqrt(n) * scale
+                        return .Some(if neg { -v } else { v })
+                    }
+                    .None => return .None
+                }
+            }
+            .None => return .None
+        }
+    }
+    .None
+}
+
+/// Split on a separator that sits outside brackets and parentheses.
+fn split_top(text: str, sep: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let depth: i64 = 0
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1 }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0 { depth -= 1 } }
+        if depth == 0 && i + sep.len() <= text.len() && text[i..i + sep.len()] == sep {
+            parts.push(trim_space(text[start..i]))
+            i += sep.len()
+            start = i
+            continue
+        }
+        i += 1u64
+    }
+    parts.push(trim_space(text[start..text.len()]))
+    move parts
+}
+
+fn notation_bound(label: str, closed: bool) -> Option<Bound> {
+    let s = trim_space(label)
+    if s == "-inf" || s == "-infinity" { return .Some(neg_inf_bound()) }
+    if s == "inf" || s == "+inf" || s == "infinity" { return .Some(pos_inf_bound()) }
+    match label_value(s) {
+        .Some(v) => .Some(finite_bound(v, s, closed))
+        .None => .None
+    }
+}
+
+/// Parses one interval such as "(-2, 2)", "[1, inf)", or a single
+/// point written "{2}".
+fn parse_span(part: str) -> Option<Span> {
+    let s = trim_space(part)
+    if s.len() < 3u64 { return .None }
+    let open = s.byte(0u64)
+    let close = s.byte(s.len() - 1u64)
+    if open == 123u8 && close == 125u8 {
+        let inner = trim_space(s[1u64..s.len() - 1u64])
+        match notation_bound(inner, true) {
+            .Some(b) => {
+                if !(b.kind is .Finite) { return .None }
+                return .Some(span(b, finite_bound(b.value, b.label, true)))
+            }
+            .None => return .None
+        }
+    }
+    if !((open == 40u8 || open == 91u8) && (close == 41u8 || close == 93u8)) { return .None }
+    let bounds = split_top(s[1u64..s.len() - 1u64], ",")
+    if bounds.len() != 2u64 { return .None }
+    let lo = notation_bound(bounds[0u64], open == 91u8)
+    let hi = notation_bound(bounds[1u64], close == 93u8)
+    match (lo, hi) {
+        (.Some(a), .Some(b)) => {
+            if a.kind is .PositiveInfinity || b.kind is .NegativeInfinity { return .None }
+            .Some(span(a, b))
+        }
+        _ => .None
+    }
+}
+
+/// Reads interval notation such as "(-inf, -2) U [1, inf)", "empty",
+/// "(-inf, inf)", or "{2}". Returns none when the text is not
+/// interval notation.
+pub fn parse_notation(text: str) -> Option<IntervalSet> {
+    let s = trim_space(text)
+    if s == "empty" || s == "empty set" || s == "{}" {
+        return .Some(make_set("x", [], []))
+    }
+    let spans: Vec<Span> = []
+    for part in split_top(s, " U ") {
+        match parse_span(part) {
+            .Some(sp) => spans.push(sp)
+            .None => return .None
+        }
+    }
+    .Some(make_set("x", spans, []))
+}
+
+/// Default number-line size inside the Solve result card.
+pub const LINE_W: f32 = 728.0
+pub const LINE_H: f32 = 112.0
+/// Distance from each side to the axis arrow tips.
+pub const ARROW_INSET: f32 = 14.0
+/// Distance from each side to the mapped value range, leaving room
+/// for the arrow heads and the -inf and inf labels.
+pub const RANGE_INSET: f32 = 64.0
+
+/// Value range mapped onto the axis, plus the screen x positions of
+/// the axis ends and the mapped range.
+pub struct AxisRange {
+    pub lo: f64
+    pub hi: f64
+    pub axis_y: f32
+    pub left: f32
+    pub right: f32
+    pub map_left: f32
+    pub map_right: f32
+}
+
+fn push_value(mut values: Vec<f64>, v: f64) {
+    if v.is_finite() { values.push(v) }
+}
+
+/// Finite positions that must fit on the axis: interval bounds and
+/// critical points.
+pub fn finite_values(set: IntervalSet) -> Vec<f64> {
+    let values: Vec<f64> = []
+    for s in set.spans {
+        if s.lower.kind is .Finite { push_value(mut values, s.lower.value) }
+        if s.upper.kind is .Finite { push_value(mut values, s.upper.value) }
+    }
+    for c in set.criticals { push_value(mut values, c.value) }
+    move values
+}
+
+/// Chooses the value range so every finite bound and critical point
+/// sits inside the axis with padding. Sets without finite points use
+/// the range -3 to 3.
+pub fn axis_range(set: IntervalSet, width: f32, height: f32) -> AxisRange {
+    let values = finite_values(set)
+    let lo = -3.0
+    let hi = 3.0
+    if !values.is_empty() {
+        let mn = values[0u64]
+        let mx = values[0u64]
+        for v in values {
+            if v < mn { mn = v }
+            if v > mx { mx = v }
+        }
+        let spread = mx - mn
+        let pad = if spread > 0.0 { spread * 0.35 } else { 2.0 }
+        let pad2 = if pad < 1.0 { 1.0 } else { pad }
+        lo = mn - pad2
+        hi = mx + pad2
+        // Keep zero on the axis when it is close to the labeled points.
+        if lo > 0.0 && lo < pad2 { lo = -pad2 * 0.5 }
+        if hi < 0.0 && hi > -pad2 { hi = pad2 * 0.5 }
+    }
+    AxisRange {
+        lo: lo
+        hi: hi
+        axis_y: height * 0.46
+        left: ARROW_INSET
+        right: width - ARROW_INSET
+        map_left: RANGE_INSET
+        map_right: width - RANGE_INSET
+    }
+}
+
+/// Screen x of a value on the axis. Values outside the range clamp to
+/// the mapped range ends.
+pub fn map_x(range: AxisRange, value: f64) -> f32 {
+    let span = range.hi - range.lo
+    if !(span > 0.0) { return (range.map_left + range.map_right) * 0.5 }
+    let t = (value - range.lo) / span
+    let tc = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    range.map_left + tc.to_f32() * (range.map_right - range.map_left)
+}
+
+/// Marker radius in points.
+pub const MARK_R: f32 = 6.0
+/// Ring thickness of hollow open-bound markers.
+pub const MARK_RING_W: f32 = 2.0
+
+/// A labeled position on the axis.
+pub struct Tick {
+    pub x: f32
+    pub value: f64
+    pub label: str
+    /// True when the position is an interval bound.
+    pub bound: bool
+    /// True for closed bounds, drawn as a filled circle.
+    pub closed: bool
+    /// True when the position is a critical point of the inequality.
+    pub critical: bool
+    pub pole: bool
+}
+
+/// A highlighted solution piece on the axis.
+pub struct Segment {
+    pub x0: f32
+    pub x1: f32
+    pub to_neg_inf: bool
+    pub to_pos_inf: bool
+    /// True for a single-point interval, drawn as one filled circle.
+    pub point: bool
+}
+
+/// Everything needed to draw one number line.
+pub struct LineLayout {
+    pub width: f32
+    pub height: f32
+    pub range: AxisRange
+    pub ticks: Vec<Tick>
+    pub segments: Vec<Segment>
+    pub kind: SetKind
+    pub notation: str
+}
+
+fn same_value(a: f64, b: f64) -> bool {
+    let d = a - b
+    (if d < 0.0 { -d } else { d }) < 1.0e-9
+}
+
+fn add_tick(mut ticks: Vec<Tick>, range: AxisRange, value: f64, label: str, bound: bool, closed: bool, critical: bool, pole: bool) {
+    for i in 0u64..ticks.len() {
+        if same_value(ticks[i].value, value) {
+            if bound {
+                ticks[i].bound = true
+                ticks[i].closed = closed
+                ticks[i].label = label.clone()
+            }
+            if critical { ticks[i].critical = true }
+            if pole { ticks[i].pole = true }
+            return
+        }
+    }
+    ticks.push(Tick { x: map_x(range, value), value: value, label: label.clone(), bound: bound, closed: closed, critical: critical, pole: pole })
+}
+
+fn sort_ticks(mut ticks: Vec<Tick>) {
+    let i = 1u64
+    while i < ticks.len() {
+        let j = i
+        while j > 0u64 && ticks[j].value < ticks[j - 1u64].value {
+            let tmp = ticks[j].clone()
+            ticks[j] = ticks[j - 1u64].clone()
+            ticks[j - 1u64] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Plain labels for sets with no finite bound or critical point.
+fn fallback_ticks(mut ticks: Vec<Tick>, range: AxisRange) {
+    if !ticks.is_empty() { return }
+    for v in [-2.0f64, 0.0, 2.0] {
+        let label = if v < 0.0 { "-2" } else if v == 0.0 { "0" } else { "2" }
+        ticks.push(Tick { x: map_x(range, v), value: v, label: label, bound: false, closed: false, critical: false, pole: false })
+    }
+}
+
+/// Marks zero with a plain tick when the labeled points leave it out,
+/// so the reader can see where the axis crosses zero.
+fn origin_tick(mut ticks: Vec<Tick>, range: AxisRange) {
+    if ticks.is_empty() || range.lo >= 0.0 || range.hi <= 0.0 { return }
+    for t in ticks {
+        if same_value(t.value, 0.0) { return }
+    }
+    ticks.push(Tick { x: map_x(range, 0.0), value: 0.0, label: "0", bound: false, closed: false, critical: false, pole: false })
+}
+
+/// Lays out the axis ticks, bound markers, and solution segments for a
+/// set at the given size.
+pub fn layout(set: IntervalSet, width: f32, height: f32) -> LineLayout {
+    let range = axis_range(set, width, height)
+    let ticks: Vec<Tick> = []
+    for c in set.criticals {
+        add_tick(mut ticks, range, c.value, c.label, false, false, true, c.pole)
+    }
+    let segments: Vec<Segment> = []
+    for s in set.spans {
+        let point = s.lower.kind is .Finite && s.upper.kind is .Finite && same_value(s.lower.value, s.upper.value)
+        if s.lower.kind is .Finite {
+            add_tick(mut ticks, range, s.lower.value, s.lower.label, true, s.lower.closed || point, false, false)
+        }
+        if s.upper.kind is .Finite && !point {
+            add_tick(mut ticks, range, s.upper.value, s.upper.label, true, s.upper.closed, false, false)
+        }
+        let x0 = if s.lower.kind is .NegativeInfinity { range.left } else { map_x(range, s.lower.value) }
+        let x1 = if s.upper.kind is .PositiveInfinity { range.right } else { map_x(range, s.upper.value) }
+        segments.push(Segment {
+            x0: x0
+            x1: x1
+            to_neg_inf: s.lower.kind is .NegativeInfinity
+            to_pos_inf: s.upper.kind is .PositiveInfinity
+            point: point
+        })
+    }
+    fallback_ticks(mut ticks, range)
+    origin_tick(mut ticks, range)
+    sort_ticks(mut ticks)
+    LineLayout { width: width, height: height, range: range, ticks: ticks, segments: segments, kind: set.kind, notation: set.notation.clone() }
+}
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+/// Colors used by one number line.
+pub struct LineColors {
+    pub background: ui.Color
+    pub axis: ui.Color
+    pub tick: ui.Color
+    pub label: ui.Color
+    pub solution: ui.Color
+    pub muted: ui.Color
+}
+
+/// Axis and label colors come from the design tokens. The solution
+/// highlight uses the accent color.
+pub fn line_colors(dark: bool, background: ui.Color) -> LineColors {
+    let t = quotient_ui.design.tokens(dark)
+    LineColors { background: background, axis: t.muted, tick: t.muted, label: t.ink, solution: t.accent, muted: t.subtle }
+}
+
+priv fn push_line(mut out: str, kind: str, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: str) {
+    out.push(kind); out.push(" ")
+    push_px(mut out, x0); out.push(" ")
+    push_px(mut out, y0); out.push(" ")
+    push_px(mut out, x1); out.push(" ")
+    push_px(mut out, y1); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    out.push(color); out.push("\n")
+}
+
+/// Appends the draw commands of one number line at offset (ox, oy):
+/// axis with arrow heads, tick marks, highlighted segments, bound
+/// circles, and labels.
+pub fn push_line_commands(mut out: str, l: LineLayout, ox: f32, oy: f32, dark: bool, background: ui.Color) {
+    let colors = line_colors(dark, background)
+    let axis = hex_color(colors.axis)
+    let tick = hex_color(colors.tick)
+    let label = hex_color(colors.label)
+    let solution = hex_color(colors.solution)
+    let bg = hex_color(colors.background)
+    let y = oy + l.range.axis_y
+    let left = ox + l.range.left
+    let right = ox + l.range.right
+    push_line(mut out, "axis", left, y, right, y, 1.5, axis)
+    // Arrow heads at both ends of the axis.
+    push_line(mut out, "arrow_head", left, y, left + 9.0, y - 5.0, 1.5, axis)
+    push_line(mut out, "arrow_head", left, y, left + 9.0, y + 5.0, 1.5, axis)
+    push_line(mut out, "arrow_head", right, y, right - 9.0, y - 5.0, 1.5, axis)
+    push_line(mut out, "arrow_head", right, y, right - 9.0, y + 5.0, 1.5, axis)
+    for s in l.segments {
+        if s.point { continue }
+        push_line(mut out, "segment", ox + s.x0, y, ox + s.x1, y, 4.0, solution)
+        if s.to_neg_inf {
+            push_line(mut out, "ray_arrow", ox + s.x0, y, ox + s.x0 + 10.0, y - 6.0, 3.0, solution)
+            push_line(mut out, "ray_arrow", ox + s.x0, y, ox + s.x0 + 10.0, y + 6.0, 3.0, solution)
+        }
+        if s.to_pos_inf {
+            push_line(mut out, "ray_arrow", ox + s.x1, y, ox + s.x1 - 10.0, y - 6.0, 3.0, solution)
+            push_line(mut out, "ray_arrow", ox + s.x1, y, ox + s.x1 - 10.0, y + 6.0, 3.0, solution)
+        }
+    }
+    for t in l.ticks {
+        let x = ox + t.x
+        if t.bound {
+            out.push(if t.closed { "endpoint closed " } else { "endpoint open " })
+            push_px(mut out, x); out.push(" ")
+            push_px(mut out, y); out.push(" ")
+            push_px(mut out, MARK_R); out.push(" ")
+            if t.closed { out.push(solution); out.push(" "); out.push(solution) }
+            else { out.push(bg); out.push(" "); out.push(solution) }
+            out.push("\n")
+        } else {
+            push_line(mut out, "tick", x, y - 5.0, x, y + 5.0, 1.5, tick)
+        }
+    }
+}
+
+/// Label shown for an endpoint or critical point. Engine labels such
+/// as "sqrt(2)" stay as written; infinities use the infinity sign.
+pub fn display_label(label: str) -> str {
+    if label == "-inf" { return "-∞" }
+    if label == "inf" { return "∞" }
+    label.clone()
+}
+
+priv fn label_width(text: str) -> f32 {
+    quotient_ui.typeset.measure_advance(text, LABEL_PT, quotient_ui.typeset.GlyphStyle.Number)
+}
+
+pub const LABEL_PT: f32 = 13.0
+
+priv fn push_label(mut out: str, cx: f32, baseline: f32, color: str, text: str) {
+    let shown = display_label(text)
+    let x = cx - label_width(shown) * 0.5
+    out.push("label ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, baseline); out.push(" ")
+    push_px(mut out, LABEL_PT); out.push(" ")
+    out.push(color)
+    out.push(" \""); out.push(shown); out.push("\"\n")
+}
+
+/// Vertical distance between staggered label rows.
+pub const LABEL_ROW_H: f32 = 16.0
+
+/// One placed label: center x, row (0 under the axis, 1 below it), text.
+pub struct PlacedLabel {
+    pub cx: f32
+    pub row: u64
+    pub text: str
+    pub muted: bool
+}
+
+/// Places the -inf and inf labels and every tick label. A tick label
+/// that would overlap the label before it moves to a second row.
+pub fn place_labels(l: LineLayout, ox: f32) -> Vec<PlacedLabel> {
+    let out: Vec<PlacedLabel> = []
+    out.push(PlacedLabel { cx: ox + l.range.left + 4.0, row: 0u64, text: display_label("-inf"), muted: true })
+    out.push(PlacedLabel { cx: ox + l.range.right - 4.0, row: 0u64, text: display_label("inf"), muted: true })
+    let prev_right = ox + l.range.left + 4.0 + label_width(display_label("-inf")) * 0.5
+    let prev_row = 0u64
+    for t in l.ticks {
+        let shown = display_label(t.label)
+        let half = label_width(shown) * 0.5
+        let cx = ox + t.x
+        let row = 0u64
+        if cx - half < prev_right + 6.0 {
+            row = if prev_row == 0u64 { 1u64 } else { 0u64 }
+        }
+        out.push(PlacedLabel { cx: cx, row: row, text: shown, muted: false })
+        prev_right = cx + half
+        prev_row = row
+    }
+    move out
+}
+
+/// Appends tick labels under the axis and the -inf and inf labels at
+/// the arrow ends.
+pub fn push_label_commands(mut out: str, l: LineLayout, ox: f32, oy: f32, dark: bool) {
+    let colors = line_colors(dark, quotient_ui.design.tokens(dark).surface)
+    let label = hex_color(colors.label)
+    let muted = hex_color(colors.muted)
+    let baseline = oy + l.range.axis_y + MARK_R + 18.0
+    for p in place_labels(l, ox) {
+        push_label(mut out, p.cx, baseline + p.row.to_f32() * LABEL_ROW_H, if p.muted { muted } else { label }, p.text)
+    }
+}
+
+/// Draw-command snapshot of one number line on its own.
+pub fn line_snapshot(set: IntervalSet, width: f32, height: f32, dark: bool) -> str {
+    let l = layout(set, width, height)
+    let out = if dark { "dark" } else { "light" }
+    out.push(" line size=")
+    push_px(mut out, width); out.push("x"); push_px(mut out, height)
+    out.push(" notation=\""); out.push(set.notation); out.push("\"\n")
+    let bg = quotient_ui.design.tokens(dark).surface
+    push_line_commands(mut out, l, 0.0, 0.0, dark, bg)
+    push_label_commands(mut out, l, 0.0, 0.0, dark)
+    move out
+}
+
+/// Golden scene size: the 760 px Solve column with the result card.
+pub const SCENE_W: f32 = 760.0
+pub const SCENE_H: f32 = 300.0
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+/// Caption under the number line: the interval notation, or "empty set".
+pub fn caption(set: IntervalSet) -> str {
+    if set.kind is .Empty { return "empty set" }
+    set.notation.clone()
+}
+
+/// Draw-command snapshot of the Solve result card with the answer and
+/// the number line for a solved inequality.
+pub fn card_snapshot(set: IntervalSet, problem: str, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let canvas = hex_color(t.canvas)
+    let surface = hex_color(t.surface)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let hairline = hex_color(t.hairline)
+    let out = if dark { "dark" } else { "light" }
+    out.push(" card scene=")
+    push_px(mut out, SCENE_W); out.push("x"); push_px(mut out, SCENE_H)
+    out.push(" notation=\""); out.push(set.notation); out.push("\"\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    push_rect(mut out, 16.0, 16.0, SCENE_W - 32.0, SCENE_H - 32.0, quotient_ui.design.RADIUS_CARD, surface, hairline)
+    push_text(mut out, 32.0, 44.0, quotient_ui.design.TEXT_CAPTION, muted, "ui", "Answer")
+    push_text(mut out, 32.0, 80.0, 28.0, ink, "math", caption(set))
+    push_text(mut out, 32.0, 106.0, quotient_ui.design.TEXT_BODY, muted, "mono", problem)
+    let line_w = SCENE_W - 64.0
+    let l = layout(set, line_w, LINE_H)
+    push_line_commands(mut out, l, 32.0, 118.0, dark, t.surface)
+    push_label_commands(mut out, l, 32.0, 118.0, dark)
+    move out
+}
+
+/// Golden sets: the bounded interval (-2, 2) and the union
+/// (-inf, -2) U [1, inf), both solved by the engine.
+pub fn golden_bounded() -> IntervalSet {
+    match solve_set("x^2 - 4 < 0") {
+        .Some(set) => set
+        .None => make_set("x", [], [])
+    }
+}
+
+pub fn golden_union() -> IntervalSet {
+    match solve_set("(x - 1)/(x + 2) >= 0") {
+        .Some(set) => set
+        .None => make_set("x", [], [])
+    }
+}
+
+pub fn golden_bounded_snapshot(dark: bool) -> str {
+    card_snapshot(golden_bounded(), "x^2 - 4 < 0", dark)
+}
+
+pub fn golden_union_snapshot(dark: bool) -> str {
+    card_snapshot(golden_union(), "(x - 1)/(x + 2) >= 0", dark)
+}
+
+fn stroke(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width: width, ink: ink, caps: ui.CAP_ROUND }
+}
+
+fn gpu_line(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), stroke(width, ink))
+}
+
+/// Draws a bound circle on the GPU canvas: a filled disc for closed
+/// bounds and a hollow ring over the background for open bounds.
+fn gpu_marker(mut c: ui.canvas.Ctx, x: f32, y: f32, closed: bool, ink: ui.Color, background: ui.Color) {
+    let tau = (2.0 * std.f64.PI).to_f32()
+    let center = ui.canvas.Pt.new(x, y)
+    if closed {
+        ui.canvas.Ctx.arc(mut c, center, MARK_R * 0.5, 0.0, tau, stroke(MARK_R, ink))
+    } else {
+        ui.canvas.Ctx.arc(mut c, center, MARK_R * 0.5, 0.0, tau, stroke(MARK_R, background))
+        ui.canvas.Ctx.arc(mut c, center, MARK_R - MARK_RING_W * 0.5, 0.0, tau, stroke(MARK_RING_W, ink))
+    }
+}
+
+/// Paints the number line onto the Blood pkg/ui GPU canvas at offset
+/// (ox, oy): axis, arrow heads, highlighted segments and rays, tick
+/// marks, and bound circles. Labels are painted separately as text.
+pub fn paint_line_to_ctx(l: LineLayout, ox: f32, oy: f32, dark: bool, background: ui.Color, mut c: ui.canvas.Ctx) {
+    let colors = line_colors(dark, background)
+    let y = oy + l.range.axis_y
+    let left = ox + l.range.left
+    let right = ox + l.range.right
+    gpu_line(mut c, left, y, right, y, 1.5, colors.axis)
+    gpu_line(mut c, left, y, left + 9.0, y - 5.0, 1.5, colors.axis)
+    gpu_line(mut c, left, y, left + 9.0, y + 5.0, 1.5, colors.axis)
+    gpu_line(mut c, right, y, right - 9.0, y - 5.0, 1.5, colors.axis)
+    gpu_line(mut c, right, y, right - 9.0, y + 5.0, 1.5, colors.axis)
+    for s in l.segments {
+        if s.point { continue }
+        gpu_line(mut c, ox + s.x0, y, ox + s.x1, y, 4.0, colors.solution)
+        if s.to_neg_inf {
+            gpu_line(mut c, ox + s.x0, y, ox + s.x0 + 10.0, y - 6.0, 3.0, colors.solution)
+            gpu_line(mut c, ox + s.x0, y, ox + s.x0 + 10.0, y + 6.0, 3.0, colors.solution)
+        }
+        if s.to_pos_inf {
+            gpu_line(mut c, ox + s.x1, y, ox + s.x1 - 10.0, y - 6.0, 3.0, colors.solution)
+            gpu_line(mut c, ox + s.x1, y, ox + s.x1 - 10.0, y + 6.0, 3.0, colors.solution)
+        }
+    }
+    for t in l.ticks {
+        if t.bound {
+            gpu_marker(mut c, ox + t.x, y, t.closed, colors.solution, colors.background)
+        } else {
+            gpu_line(mut c, ox + t.x, y - 5.0, ox + t.x, y + 5.0, 1.5, colors.tick)
+        }
+    }
+}
+
+/// Number of GPU strokes a layout emits, for tests.
+pub fn stroke_count(l: LineLayout) -> u64 {
+    let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, l.width, l.height), 0u64)
+    paint_line_to_ctx(l, 0.0, 0.0, false, quotient_ui.design.light().surface, mut ctx)
+    ui.canvas.Ctx.len(ctx)
+}
+
+/// Paints the tick labels and the -inf and inf labels as text over the
+/// number line at offset (ox, oy), staggering overlapping labels.
+pub fn paint_labels<Msg>(l: LineLayout, ox: f32, oy: f32, dark: bool, mut v: ui.View<Msg>) {
+    let colors = line_colors(dark, quotient_ui.design.tokens(dark).surface)
+    let font = quotient_ui.design.font(quotient_ui.design.FontRole.Math, LABEL_PT)
+    let top = oy + l.range.axis_y + MARK_R + 18.0 - LABEL_PT
+    let h = LABEL_PT * 1.4
+    for p in place_labels(l, ox) {
+        let w = label_width(p.text)
+        let color = if p.muted { colors.muted } else { colors.label }
+        let y = top + p.row.to_f32() * LABEL_ROW_H
+        let _ = v.paint_text(p.text, ui.PaintText { at: ui.Rect.new(p.cx - w * 0.5, y, w + 4.0, h), color: color, font: font })
+    }
+}
+
+/// Paints one number line for a set at offset (ox, oy) on the GPU
+/// canvas, then its labels.
+pub fn paint_line<Msg>(set: IntervalSet, ox: f32, oy: f32, width: f32, height: f32, dark: bool, background: ui.Color, mut v: ui.View<Msg>) {
+    if !(width > 0.0) || !(height > 0.0) { return }
+    let l = layout(set, width, height)
+    let size = ui.Size { w: ox + width, h: oy + height }
+    v.canvas_static("quotient:interval-visualizer", size, |mut c| {
+        c.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+        paint_line_to_ctx(l, ox, oy, dark, background, mut c)
+    })
+    paint_labels(l, ox, oy, dark, mut v)
+}
+
+/// True when a solve router result carries an inequality solution that
+/// the number line can show.
+pub fn shows_for_route(res: quotient_engine.solve_router.RouteResult) -> bool {
+    res.op is quotient_engine.solve_router.SolveOp.Inequality
+}
+
+/// Draws the Solve result card for a solved inequality: the caption,
+/// the interval notation answer, the problem, and the number line.
+pub fn draw_result_card<Msg>(set: IntervalSet, problem: str, mut v: ui.View<Msg>, dark: bool) {
+    let tokens = quotient_ui.design.tokens(dark)
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    v.col("interval-result", ui.Box { h: .Hug, gap: quotient_ui.design.SPACE_2, style: st }) { mut v =>
+        v.text("interval-result-caption", "Answer", v.style(ui.Style {
+            color: .Some(tokens.muted)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+        }))
+        v.text("interval-result-answer", caption(set), v.style(ui.Style {
+            color: .Some(tokens.ink)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 28.0)
+        }))
+        v.text("interval-result-problem", problem, v.style(ui.Style {
+            color: .Some(tokens.muted)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_BODY)
+        }))
+        let line_w = SCENE_W - 64.0
+        let l = layout(set, line_w, LINE_H)
+        v.zstack(|mut v| {
+            v.canvas_static("quotient:interval-visualizer-card", ui.Size { w: line_w, h: LINE_H }, |mut c| {
+                c.set_clip(ui.Rect.new(0.0, 0.0, line_w, LINE_H))
+                paint_line_to_ctx(l, 0.0, 0.0, dark, tokens.surface, mut c)
+            })
+            paint_labels(l, 0.0, 0.0, dark, mut v)
+        })
+    }
+}
