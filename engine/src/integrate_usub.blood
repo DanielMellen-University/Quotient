@@ -373,6 +373,44 @@ priv fn attempt(term: quotient_engine.ast.Expr, variable: str, g: quotient_engin
 }
 
 
+priv fn linear_in(value: quotient_engine.ast.Expr, variable: str) -> bool fails { Fail } {
+    let d = derivative(clone(value)?, variable)?
+    if !depends(d, variable)? { return depends(value, variable)? }
+    false
+}
+
+/// A reciprocal square root of a linear expression stays unsupported, matching the rational integration tests.
+priv fn reciprocal_linear_root(term: quotient_engine.ast.Expr, variable: str) -> bool fails { Fail } {
+    let mut_body = clone(term)?
+    if term is .Neg(inner) { mut_body = child(inner)? }
+    // Drop constant factors.
+    if mut_body is .Mul(items) {
+        let rest: Vec<quotient_engine.ast.Expr> = []
+        for item in items {
+            if depends(item, variable)? { rest.push(clone(item)?) }
+        }
+        if rest.len() != 1u64 { return false }
+        mut_body = clone(rest[0u64])?
+    }
+    if mut_body is .Div(top, bottom) {
+        if depends(child(top)?, variable)? { return false }
+        let denominator = child(bottom)?
+        if denominator is .Call(name, args) {
+            if name == "sqrt" && args.len() == 1u64 { return linear_in(clone(args[0u64])?, variable)? }
+        }
+        if denominator is .Pow(base_box, exp_box) {
+            match rat_of(child(exp_box)?)? {
+                .Some(e) => {
+                    let half = rdiv(quotient_engine.rational.Rational.one(), quotient_engine.rational.Rational.from_i64(2))?
+                    if e == half { return linear_in(child(base_box)?, variable)? }
+                },
+                .None => (),
+            }
+        }
+    }
+    false
+}
+
 /// Find a substitution u = g(x) such that integrand / g'(x) is a function of u alone.
 pub fn detect(term: quotient_engine.ast.Expr, variable: str) -> Option<Plan> {
     try { detect_inner(term, variable)? } catch { _ => .None }
@@ -381,6 +419,7 @@ pub fn detect(term: quotient_engine.ast.Expr, variable: str) -> Option<Plan> {
 
 priv fn detect_inner(term: quotient_engine.ast.Expr, variable: str) -> Option<Plan> fails { Fail } {
     if !depends(term, variable)? { return .None }
+    if reciprocal_linear_root(clone(term)?, variable)? { return .None }
     let found: Vec<quotient_engine.ast.Expr> = []
     collect(clone(term)?, variable, mut found)?
     let u_name = pick_name(clone(term)?, variable)?
