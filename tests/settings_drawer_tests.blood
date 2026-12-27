@@ -247,3 +247,121 @@ test "opening and closing the popover leaves preferences alone" {
     assert !s.open
     assert s.changes == 0u64
 }
+
+test "interaction switches radians to degrees and sin(30) updates to 0.5" {
+    let s = quotient_ui.settings_drawer.new_state()
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.ToggleOpen)
+    assert s.open
+    assert quotient_ui.settings_drawer.solve_readout("sin(30)", s.prefs) == "sin(30) = -0.988032"
+    assert quotient_ui.settings_drawer.scene_snapshot(s).contains("\"sin(30) = -0.988032\"")
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetAngle(quotient_ui.workspace_state.AngleMode.Degrees))
+    assert s.workspace.angle_mode is quotient_ui.workspace_state.AngleMode.Degrees
+    assert quotient_ui.settings_drawer.solve_readout("sin(30)", s.prefs) == "sin(30) = 0.5"
+    let scene = quotient_ui.settings_drawer.scene_snapshot(s)
+    assert scene.contains("\"sin(30) = 0.5\"")
+    assert scene.contains("\"Grid: cartesian, degrees\"")
+    assert scene.contains("deg system(light)")
+    assert s.saved.contains("angle=deg\n")
+    assert s.open && s.changes == 1u64
+}
+
+test "interaction changes decimal precision and the solve readout updates" {
+    let s = quotient_ui.settings_drawer.new_state()
+    assert quotient_ui.settings_drawer.scene_snapshot(s).contains("\"pi = 3.141593\"")
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetDigits(2u64))
+    assert s.workspace.precision == 2u64
+    assert quotient_ui.settings_drawer.scene_snapshot(s).contains("\"pi = 3.14\"")
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.StepDigits(1i64))
+    assert s.prefs.digits == 3u64
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetDigits(10u64))
+    assert s.workspace.precision == 10u64
+    assert quotient_ui.settings_drawer.scene_snapshot(s).contains("\"pi = 3.1415926536\"")
+    assert s.saved.contains("digits=10\n")
+}
+
+test "precision stepper stops at 2 and 10 digits" {
+    let s = quotient_ui.settings_drawer.new_state()
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetDigits(2u64))
+    assert !quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.StepDigits(-1i64))
+    assert s.prefs.digits == 2u64
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetDigits(10u64))
+    assert !quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.StepDigits(5i64))
+    assert s.prefs.digits == 10u64
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetDigits(1u64))
+    assert s.prefs.digits == 2u64 && s.workspace.precision == 2u64
+}
+
+test "interaction changes theme and the scene switches appearance" {
+    let s = quotient_ui.settings_drawer.new_state()
+    assert quotient_ui.settings_drawer.scene_snapshot(s).starts_with("light settings")
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetTheme(quotient_ui.settings_drawer.ThemePref.Dark))
+    let dark = quotient_ui.settings_drawer.scene_snapshot(s)
+    assert dark.starts_with("dark settings") && dark.contains("#111214")
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetTheme(quotient_ui.settings_drawer.ThemePref.Light))
+    quotient_ui.settings_drawer.set_system_dark(mut s, true)
+    assert quotient_ui.settings_drawer.scene_snapshot(s).starts_with("light settings")
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetTheme(quotient_ui.settings_drawer.ThemePref.System))
+    assert quotient_ui.settings_drawer.scene_snapshot(s).starts_with("dark settings")
+    quotient_ui.settings_drawer.set_system_dark(mut s, false)
+    assert quotient_ui.settings_drawer.scene_snapshot(s).starts_with("light settings")
+    assert s.saved.contains("theme=system\n")
+}
+
+test "interaction changes grid style on the graph preview" {
+    let s = quotient_ui.settings_drawer.new_state()
+    let cartesian = quotient_ui.settings_drawer.scene_snapshot(s)
+    assert cartesian.contains("\"Grid: cartesian, radians\"") && !cartesian.contains("circle ")
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetGrid(quotient_ui.polar_grid.GridMode.Polar))
+    let polar = quotient_ui.settings_drawer.scene_snapshot(s)
+    assert polar.contains("\"Grid: polar, radians\"")
+    assert polar.contains("circle 300.00 412.00 48.00")
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetGrid(quotient_ui.polar_grid.GridMode.Off))
+    let off = quotient_ui.settings_drawer.scene_snapshot(s)
+    assert off.contains("\"Grid: off, radians\"") && !off.contains("circle ")
+    assert off.split("\n").len() < cartesian.split("\n").len()
+    assert s.saved.contains("grid=off\n")
+}
+
+test "interaction turns on high-contrast mode" {
+    let s = quotient_ui.settings_drawer.new_state()
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetHighContrast(true))
+    let hc = quotient_ui.settings_drawer.scene_snapshot(s)
+    assert hc.contains("contrast=on")
+    assert hc.contains("#000000") && !hc.contains("#FAFAFA")
+    assert s.saved.contains("contrast=on\n")
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetTheme(quotient_ui.settings_drawer.ThemePref.Dark))
+    let hd = quotient_ui.settings_drawer.scene_snapshot(s)
+    assert hd.starts_with("dark settings") && hd.contains("#000000") && !hd.contains("#111214")
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetHighContrast(false))
+    assert quotient_ui.settings_drawer.scene_snapshot(s).contains("#111214")
+}
+
+test "reset restores defaults and unchanged choices report no change" {
+    let s = quotient_ui.settings_drawer.new_state()
+    assert !quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetAngle(quotient_ui.workspace_state.AngleMode.Radians))
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetAngle(quotient_ui.workspace_state.AngleMode.Degrees))
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetGrid(quotient_ui.polar_grid.GridMode.Polar))
+    assert s.changes == 2u64
+    assert quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.Reset)
+    assert s.prefs == quotient_ui.settings_drawer.defaults()
+    assert s.workspace.angle_mode is quotient_ui.workspace_state.AngleMode.Radians
+    assert s.saved == quotient_ui.settings_drawer.serialize(quotient_ui.settings_drawer.defaults())
+}
+
+test "preferences persist across sessions through the saved text" {
+    let s = quotient_ui.settings_drawer.new_state()
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetAngle(quotient_ui.workspace_state.AngleMode.Degrees))
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetTheme(quotient_ui.settings_drawer.ThemePref.Dark))
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetDigits(8u64))
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetGrid(quotient_ui.polar_grid.GridMode.Polar))
+    quotient_ui.settings_drawer.update(mut s, quotient_ui.settings_drawer.SettingsMsg.SetHighContrast(true))
+    let next = quotient_ui.settings_drawer.restore_state(s.saved)
+    assert next.prefs == s.prefs
+    assert !next.open
+    assert next.workspace.angle_mode is quotient_ui.workspace_state.AngleMode.Degrees
+    assert next.workspace.precision == 8u64
+    assert next.saved == s.saved
+    assert quotient_ui.settings_drawer.solve_readout("sin(30)", next.prefs) == "sin(30) = 0.5"
+    let fresh = quotient_ui.settings_drawer.restore_state("")
+    assert fresh.prefs == quotient_ui.settings_drawer.defaults()
+}
