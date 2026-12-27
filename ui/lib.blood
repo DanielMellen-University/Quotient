@@ -18,6 +18,7 @@ pub enum Msg {
     ZoomAt { x: f32, y: f32, w: f32, h: f32, factor: f32 }
     ResetView
     PanBy { dx: f32, dy: f32 }
+    Rail { msg: quotient_ui.expression_rail.RailMsg }
 }
 
 pub struct Model {
@@ -33,6 +34,7 @@ pub struct Model {
     pub dragging: bool = false
     pub drag_x: f32 = 0.0
     pub drag_y: f32 = 0.0
+    pub rail: quotient_ui.expression_rail.RailState = quotient_ui.expression_rail.default_state()
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
@@ -49,10 +51,7 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
             settings_panel(s, mut v, t)
         }
         if s.tab is Tab.Graph {
-            v.col("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap }) { mut v =>
-                math_bar(s, mut v, t, s.dark)
-                graph_canvas(s, mut v, t, s.dark, layout)
-            }
+            graph_workspace(s, mut v, t, tokens, s.dark, layout)
         } else {
             solve_tab(s, mut v, t, s.dark, layout)
         }
@@ -123,11 +122,22 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         Msg.Input { text } => {
             s.input = move text
             s.math.set(s.input)
+            if s.rail.active_id != 0u64 {
+                let _ = quotient_ui.expression_rail.set_row_text(mut s.rail, s.rail.active_id, s.input)
+            }
         }
         Msg.MathEdit { change } => {
             sync_field(mut s)
             quotient_ui.math_input.apply_edit(mut s.math, change)
             s.input = s.math.value.clone()
+            if s.rail.active_id != 0u64 {
+                let _ = quotient_ui.expression_rail.set_row_text(mut s.rail, s.rail.active_id, s.input)
+            }
+        }
+        Msg.Rail { msg } => {
+            quotient_ui.expression_rail.update(mut s.rail, move msg)
+            s.input = quotient_ui.expression_rail.active_source(s.rail)
+            s.math.set(s.input)
         }
         Msg.DragStart { x, y } => { s.dragging = true; s.drag_x = x; s.drag_y = y }
         Msg.DragMove { x, y } => {
@@ -178,6 +188,15 @@ pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, origin.1, gw, 1.5), fill: axis })
     }
     for seg in segs {
+        if gw < 640.0 {
+            let mx = (seg.x0 + seg.x1) * 0.5
+            let my = (seg.y0 + seg.y1) * 0.5
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(mx - 1.5, my - 1.5, 3.0, 3.0)
+                fill: accent
+                radius: 1.0
+            })
+        }
         let x = if seg.x0 < seg.x1 { seg.x0 } else { seg.x1 }
         let y = if seg.y0 < seg.y1 { seg.y0 } else { seg.y1 }
         let w = seg.x1 - seg.x0
@@ -192,8 +211,24 @@ pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui
     }
 }
 
-fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: quotient_ui.shell.ShellLayout) {
-    let gw = layout.graph_w
+fn graph_workspace(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_ui.design.ThemeTokens, dark: bool, layout: quotient_ui.shell.ShellLayout) {
+    if layout.mode is quotient_ui.shell.LayoutMode.Narrow {
+        v.col("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap }) { mut v =>
+            quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+            graph_canvas(s, mut v, t, dark, layout, layout.graph_w)
+        }
+    } else {
+        let canvas_w = quotient_ui.expression_rail.canvas_width_for(s.rail, layout.graph_w, layout.gap)
+        v.row("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap, align: .Start }) { mut v =>
+            quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+            v.col("graph-main", ui.Box { w: .Fixed { pt: canvas_w }, gap: layout.gap }) { mut v =>
+                graph_canvas(s, mut v, t, dark, layout, canvas_w)
+            }
+        }
+    }
+}
+
+fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: quotient_ui.shell.ShellLayout, gw: f32) {
     let gh = layout.graph_h
     let tokens = quotient_ui.design.tokens(dark)
     let vp = s.viewport
