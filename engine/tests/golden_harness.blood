@@ -120,3 +120,52 @@ pub fn exprs_equiv_on(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr, 
     }
     true
 }
+
+/// Verify that substituting `root_expr` for `variable` in `equation_source`
+/// satisfies lhs == rhs either symbolically (simplifies to 0) or numerically.
+pub fn verify_equation_symbolic(equation_source: str, variable: str, root_expr: quotient_engine.ast.Expr) -> bool fails { GoldenError } {
+    let (lhs, rhs) = parse_equation(equation_source)?
+    let sub_l = substitute_var(lhs, variable, root_expr)?
+    let sub_r = substitute_var(rhs, variable, root_expr)?
+    let diff_args: Vec<quotient_engine.ast.Expr> = Vec.with_capacity(2u64)
+    diff_args.push(move sub_l)
+    diff_args.push(.Neg(quotient_engine.ast.boxed(move sub_r)))
+    let diff: quotient_engine.ast.Expr = .Add(move diff_args)
+    let simp = try { quotient_engine.simplifier.simplify(diff)? } catch { _ => fail .Simplify }
+    let text = expr_text(simp.expression)?
+    if text == "0" { return true }
+    let empty: Map<str, f64> = Map.new()
+    let val = eval_map(simp.expression, empty)?
+    approx_eq(val, 0.0, 1e-6)
+}
+
+/// Verify that substituting a numeric value `root_val` for `variable` in
+/// `equation_source` satisfies |lhs(root_val) - rhs(root_val)| <= tol.
+pub fn verify_equation_numeric(equation_source: str, variable: str, root_val: f64, tol: f64) -> bool fails { GoldenError } {
+    let (lhs, rhs) = parse_equation(equation_source)?
+    let lv = eval_at(lhs, variable, root_val)?
+    let rv = eval_at(rhs, variable, root_val)?
+    approx_eq(lv, rv, tol)
+}
+
+/// Verify a complex root a + b*i for a quadratic equation a*x^2 + b*x + c = 0.
+pub fn verify_quadratic_complex(a: f64, b: f64, c: f64, re: f64, im: f64, tol: f64) -> bool {
+    let z2_re = re * re - im * im
+    let z2_im = 2.0 * re * im
+    let res_re = a * z2_re + b * re + c
+    let res_im = a * z2_im + b * im
+    approx_eq(res_re, 0.0, tol) && approx_eq(res_im, 0.0, tol)
+}
+
+/// Verify that a variable assignment map satisfies every equation in a
+/// comma/semicolon/newline-separated system of equations.
+pub fn verify_system_numeric(equations: Vec<str>, vars: Map<str, f64>, tol: f64) -> bool fails { GoldenError } {
+    if equations.is_empty() { return false }
+    for eq in equations {
+        let (lhs, rhs) = parse_equation(eq)?
+        let lv = eval_map(lhs, vars)?
+        let rv = eval_map(rhs, vars)?
+        if !approx_eq(lv, rv, tol) { return false }
+    }
+    true
+}
