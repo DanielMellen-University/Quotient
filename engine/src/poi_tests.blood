@@ -1,0 +1,239 @@
+namespace quotient_engine.poi_tests
+
+priv fn curves(sources: Vec<str>) -> Vec<quotient_engine.poi.Curve> {
+    let out: Vec<quotient_engine.poi.Curve> = []
+    let i = 0u64
+    for s in sources {
+        let id = ""
+        std.text.push_u64(mut id, i)
+        out.push(quotient_engine.poi.Curve { id: move id, source: s.clone() })
+        i += 1u64
+    }
+    out
+}
+
+priv fn none() -> Map<str, f64> { Map.new<str, f64>() }
+
+priv fn view(x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> quotient_engine.poi.Options {
+    quotient_engine.poi.Options.new(x_min, x_max, y_min, y_max)
+}
+
+priv fn of_kind(points: Vec<quotient_engine.poi.Point>, kind: quotient_engine.poi.Kind) -> Vec<quotient_engine.poi.Point> {
+    let out: Vec<quotient_engine.poi.Point> = []
+    for p in points {
+        if p.kind == kind { out.push(p.clone()) }
+    }
+    out
+}
+
+test "kind names are stable" {
+    assert quotient_engine.poi.kind_name(.Root) == "root"
+    assert quotient_engine.poi.kind_name(.YIntercept) == "y-intercept"
+    assert quotient_engine.poi.kind_name(.Minimum) == "minimum"
+    assert quotient_engine.poi.kind_name(.Maximum) == "maximum"
+    assert quotient_engine.poi.kind_name(.Intersection) == "intersection"
+}
+
+test "parabola and line intersect at (-1, 1) and (2, 4)" {
+    let hits = quotient_engine.poi.intersections(curves(["x^2", "x + 2"]), none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert hits.len() == 2u64
+    assert (hits[0].x + 1.0).abs() < 1e-7 && (hits[0].y - 1.0).abs() < 1e-7
+    assert (hits[1].x - 2.0).abs() < 1e-7 && (hits[1].y - 4.0).abs() < 1e-7
+    assert hits[0].expr_ids.len() == 2u64 && hits[0].expr_ids[0] == "0" && hits[0].expr_ids[1] == "1"
+}
+
+test "explicit y = forms give the same intersections" {
+    let hits = quotient_engine.poi.intersections(curves(["y = x^2", "x + 2 = y"]), none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert hits.len() == 2u64
+    assert (hits[0].x + 1.0).abs() < 1e-7
+    assert (hits[1].x - 2.0).abs() < 1e-7
+}
+
+test "vertical viewport range filters intersections" {
+    let hits = quotient_engine.poi.intersections(curves(["x^2", "x + 2"]), none(), view(-5.0, 5.0, 0.0, 2.0))?
+    assert hits.len() == 1u64
+    assert (hits[0].x + 1.0).abs() < 1e-7 && (hits[0].y - 1.0).abs() < 1e-7
+}
+
+test "tangent intersection of x^2 and the x axis is found" {
+    let hits = quotient_engine.poi.intersections(curves(["x^2", "0"]), none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert hits.len() == 1u64
+    assert hits[0].x.abs() < 1e-6 && hits[0].y.abs() < 1e-6
+}
+
+test "tangent intersection of x^2 and 2x - 1 is found" {
+    let hits = quotient_engine.poi.intersections(curves(["x^2", "2x - 1"]), none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert hits.len() == 1u64
+    assert (hits[0].x - 1.0).abs() < 1e-6 && (hits[0].y - 1.0).abs() < 1e-6
+}
+
+test "three curves keep exact ids on each pair" {
+    let input: Vec<quotient_engine.poi.Curve> = [
+        quotient_engine.poi.Curve { id: "para", source: "x^2" },
+        quotient_engine.poi.Curve { id: "line", source: "x + 2" },
+        quotient_engine.poi.Curve { id: "flat", source: "4" },
+    ]
+    let hits = quotient_engine.poi.intersections(input, none(), view(-5.0, 5.0, -10.0, 10.0))?
+    let seen_para_line = 0u64
+    let seen_para_flat = 0u64
+    let seen_line_flat = 0u64
+    for p in hits {
+        assert p.expr_ids.len() == 2u64
+        if p.expr_ids[0] == "para" && p.expr_ids[1] == "line" { seen_para_line += 1u64 }
+        if p.expr_ids[0] == "para" && p.expr_ids[1] == "flat" { seen_para_flat += 1u64 }
+        if p.expr_ids[0] == "line" && p.expr_ids[1] == "flat" { seen_line_flat += 1u64 }
+    }
+    assert seen_para_line == 2u64
+    assert seen_para_flat == 2u64
+    assert seen_line_flat == 1u64
+    assert hits.len() == 5u64
+}
+
+test "unified poi returns roots, intercepts, extrema, and intersections" {
+    let points = quotient_engine.poi.find(curves(["x^3 - 3x", "1"]), none(), view(-3.0, 3.0, -5.0, 5.0))?
+    let roots = of_kind(points, .Root)
+    let intercepts = of_kind(points, .YIntercept)
+    let minima = of_kind(points, .Minimum)
+    let maxima = of_kind(points, .Maximum)
+    let hits = of_kind(points, .Intersection)
+    assert roots.len() == 3u64
+    assert (roots[0].x + (3.0f64).sqrt()).abs() < 1e-7
+    assert roots[1].x.abs() < 1e-7
+    assert (roots[2].x - (3.0f64).sqrt()).abs() < 1e-7
+    assert roots[0].expr_ids.len() == 1u64 && roots[0].expr_ids[0] == "0"
+    assert intercepts.len() == 2u64
+    assert intercepts[0].x == 0.0 && intercepts[0].y.abs() < 1e-12
+    assert intercepts[1].y == 1.0 && intercepts[1].expr_ids[0] == "1"
+    assert maxima.len() == 1u64 && (maxima[0].x + 1.0).abs() < 1e-6 && (maxima[0].y - 2.0).abs() < 1e-6
+    assert minima.len() == 1u64 && (minima[0].x - 1.0).abs() < 1e-6 && (minima[0].y + 2.0).abs() < 1e-6
+    assert hits.len() == 3u64
+    for p in hits { assert (p.y - 1.0).abs() < 1e-6 && p.expr_ids.len() == 2u64 }
+}
+
+test "x^3 has no extrema and a tangent root at zero" {
+    let points = quotient_engine.poi.find(curves(["x^3"]), none(), view(-2.0, 2.0, -5.0, 5.0))?
+    assert of_kind(points, .Minimum).len() == 0u64
+    assert of_kind(points, .Maximum).len() == 0u64
+    let roots = of_kind(points, .Root)
+    assert roots.len() == 1u64 && roots[0].x.abs() < 1e-6
+}
+
+test "squared curve finds its even multiplicity root" {
+    let points = quotient_engine.poi.find(curves(["(x - 1)^2"]), none(), view(-2.0, 4.0, -5.0, 5.0))?
+    let roots = of_kind(points, .Root)
+    assert roots.len() == 1u64 && (roots[0].x - 1.0).abs() < 1e-6
+}
+
+test "slider bindings shift the curves" {
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 2.0)
+    let hits = quotient_engine.poi.intersections(curves(["x^2", "a"]), bindings, view(-5.0, 5.0, -5.0, 5.0))?
+    assert hits.len() == 2u64
+    assert (hits[0].x + (2.0f64).sqrt()).abs() < 1e-7
+    assert (hits[1].x - (2.0f64).sqrt()).abs() < 1e-7
+}
+
+test "degree mode evaluates trig in degrees" {
+    let options = view(-360.0, 360.0, -2.0, 2.0)
+    options.mode = .Deg
+    let points = quotient_engine.poi.find(curves(["sin(x)"]), none(), options)?
+    let maxima = of_kind(points, .Maximum)
+    assert maxima.len() == 2u64
+    assert (maxima[0].x + 270.0).abs() < 1e-4
+    assert (maxima[1].x - 90.0).abs() < 1e-4
+}
+
+test "reciprocal curves do not emit intersections at the pole" {
+    let hits = quotient_engine.poi.intersections(curves(["1/x", "0"]), none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert hits.len() == 0u64
+    let points = quotient_engine.poi.find(curves(["1/x", "x"]), none(), view(-5.0, 5.0, -5.0, 5.0))?
+    for p in points {
+        assert p.x.is_finite() && p.y.is_finite()
+        if p.kind is .Intersection || p.expr_ids[0] == "0" { assert p.x.abs() > 1e-3 }
+    }
+    let hits2 = of_kind(points, .Intersection)
+    assert hits2.len() == 2u64
+    assert (hits2[0].x + 1.0).abs() < 1e-7 && (hits2[1].x - 1.0).abs() < 1e-7
+}
+
+test "identical curves do not flood duplicate intersections" {
+    let hits = quotient_engine.poi.intersections(curves(["x^2", "x^2"]), none(), view(-5.0, 5.0, -5.0, 30.0))?
+    assert hits.len() == 0u64
+    let partial = quotient_engine.poi.intersections(curves(["abs(x)", "x"]), none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert partial.len() <= 1u64
+}
+
+test "vertical line intersects a curve once" {
+    let hits = quotient_engine.poi.intersections(curves(["x^2", "x = 2"]), none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert hits.len() == 1u64
+    assert (hits[0].x - 2.0).abs() < 1e-12 && (hits[0].y - 4.0).abs() < 1e-9
+}
+
+test "malformed inputs fail without trapping" {
+    let bad_view = try quotient_engine.poi.find(curves(["x"]), none(), view(5.0, -5.0, -5.0, 5.0))
+    assert bad_view is .Err(.InvalidViewport)
+    let bad_parse = try quotient_engine.poi.find(curves(["x^"]), none(), view(-5.0, 5.0, -5.0, 5.0))
+    assert bad_parse is .Err(.Parse(_))
+    let bad_shape = try quotient_engine.poi.find(curves(["x^2 + y^2 = 1"]), none(), view(-5.0, 5.0, -5.0, 5.0))
+    assert bad_shape is .Err(.Shape)
+    let dup: Vec<quotient_engine.poi.Curve> = [
+        quotient_engine.poi.Curve { id: "a", source: "x" },
+        quotient_engine.poi.Curve { id: "a", source: "2" },
+    ]
+    let bad_dup = try quotient_engine.poi.find(dup, none(), view(-5.0, 5.0, -5.0, 5.0))
+    assert bad_dup is .Err(.DuplicateId)
+    let unbound = try quotient_engine.poi.find(curves(["a*x"]), none(), view(-5.0, 5.0, -5.0, 5.0))
+    assert unbound is .Err(.Evaluation(_)) || unbound is .Ok(_)
+}
+
+priv fn call(request: str) -> str {
+    quotient_engine.wire.handle_request(request)
+}
+
+test "poi wire returns intersections with ids" {
+    let response = call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"p\",\"expression\":\"x^2\"},{\"id\":\"l\",\"expression\":\"x + 2\"}],\"xMin\":-5,\"xMax\":5,\"yMin\":-5,\"yMax\":5}}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("{\"kind\":\"intersection\",\"x\":-1,\"y\":1,\"exprIds\":[\"p\",\"l\"]}")
+    assert response.contains("{\"kind\":\"intersection\",\"x\":2,\"y\":4,\"exprIds\":[\"p\",\"l\"]}")
+}
+
+test "poi wire reports roots, intercepts, and extrema kinds" {
+    let response = call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"c\",\"expression\":\"x^3 - 3x\"}],\"xMin\":-3,\"xMax\":3}}")
+    assert response.contains("\"kind\":\"root\"")
+    assert response.contains("\"kind\":\"y-intercept\"")
+    assert response.contains("\"kind\":\"minimum\"")
+    assert response.contains("\"kind\":\"maximum\"")
+}
+
+test "poi wire applies slider bindings and degree mode" {
+    let response = call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"s\",\"expression\":\"sin(x)\"}],\"xMin\":-360,\"xMax\":360,\"angleMode\":\"deg\"}}")
+    assert response.contains("\"kind\":\"maximum\"")
+    let shifted = call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x^2\"},{\"id\":\"b\",\"expression\":\"k\"}],\"bindings\":{\"k\":4},\"xMin\":-5,\"xMax\":5}}")
+    assert shifted.contains("\"x\":2,\"y\":4,\"exprIds\":[\"a\",\"b\"]")
+    assert shifted.contains("\"x\":-2,\"y\":4,\"exprIds\":[\"a\",\"b\"]")
+}
+
+test "poi wire rejects malformed inputs" {
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":\"x\"}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\"}]}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[],\"wat\":1}}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x^\"}]}}").contains("\"ok\":false")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x^2 + y^2 = 1\"}]}}").contains("\"code\":\"POI_EXPRESSION_SHAPE\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x\"}],\"xMin\":5,\"xMax\":-5}}").contains("\"code\":\"POI_RANGE_ERROR\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"a*x\"}]}}").contains("\"code\":\"POI_EVALUATION_ERROR\"")
+    assert call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x\"},{\"id\":\"a\",\"expression\":\"1\"}]}}").contains("duplicate") ||
+        call("{\"v\":1,\"op\":\"poi\",\"input\":{\"expressions\":[{\"id\":\"a\",\"expression\":\"x\"},{\"id\":\"a\",\"expression\":\"1\"}]}}").contains("unique")
+}
+
+test "typed api poi matches the engine finder" {
+    let input: Vec<quotient_engine.poi.Curve> = [
+        quotient_engine.poi.Curve { id: "p", source: "x^2" },
+        quotient_engine.poi.Curve { id: "l", source: "x + 2" },
+    ]
+    let hits = quotient_engine.api.intersections(input, none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert hits.len() == 2u64
+    let all = quotient_engine.api.poi(input, none(), view(-5.0, 5.0, -5.0, 5.0))?
+    assert of_kind(all, .Intersection).len() == 2u64
+    assert of_kind(all, .Root).len() == 2u64
+}
