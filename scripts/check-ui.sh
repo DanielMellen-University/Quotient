@@ -93,21 +93,58 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 matrix_editor_tests:14 interval_visualizer_tests:31 solve_to_graph_tests:22 calculus_step_cards_tests:24 graph_to_solve_tests:28 workspace_persistence_tests:24; do
-  file="${spec%%:*}.blood"
-  minimum=${spec#*:}
-  count=$(grep -c '^test "' "$file")
-  test "$count" -ge "$minimum"
+# Direct native UI test specs run in parallel with a bounded worker pool
+# of up to $(nproc) jobs (UI_TEST_JOBS overrides it). Each spec writes
+# $out/test-<name>.log, and the same I015 checks run on every log after
+# all workers finish. Output is printed in spec order.
+direct_specs="design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 matrix_editor_tests:14 interval_visualizer_tests:31 solve_to_graph_tests:22 calculus_step_cards_tests:24 graph_to_solve_tests:28 workspace_persistence_tests:24"
+jobs=${UI_TEST_JOBS:-$(nproc)}
+if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then jobs=1; fi
+
+run_direct_spec() {
+  local spec=$1
+  local file="${spec%%:*}.blood"
+  local minimum=${spec#*:}
+  local count namespace log status=0
+  local -a names=()
+  count=$(grep -c '^test "' "$file") || status=1
+  if [[ $status -eq 0 ]] && ! test "$count" -ge "$minimum"; then status=1; fi
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%%:*}.log"
-  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
-  for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
-  done
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file" > "$log"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" >> "$log" 2>&1 || status=1
+  if [[ $status -eq 0 ]]; then
+    grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log" || status=1
+  fi
+  if [[ $status -eq 0 ]]; then
+    for name in "${names[@]}"; do
+      grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log" || status=1
+      grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1' || status=1
+    done
+  fi
+  printf '%s\n' "$status" > "$out/test-${spec%%:*}.status"
+}
+
+running=0
+for spec in $direct_specs; do
+  rm -f "$out/test-${spec%%:*}.status"
+  run_direct_spec "$spec" &
+  running=$((running + 1))
+  if [[ $running -ge $jobs ]]; then
+    wait -n || true
+    running=$((running - 1))
+  fi
+done
+wait
+
+failed=0
+for spec in $direct_specs; do
+  file="${spec%%:*}.blood"
+  log="$out/test-${spec%%:*}.log"
+  status_file="$out/test-${spec%%:*}.status"
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  if [[ -f "$log" ]]; then cat "$log"; fi
   label='Viewport state'
   if [[ "$file" == design_tests.blood ]]; then label='Design'; fi
   if [[ "$file" == shell_tests.blood ]]; then label='Shell'; fi
@@ -144,8 +181,17 @@ for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 compon
   if [[ "$file" == calculus_step_cards_tests.blood ]]; then label='Calculus step cards'; fi
   if [[ "$file" == graph_to_solve_tests.blood ]]; then label='Graph to Solve'; fi
   if [[ "$file" == workspace_persistence_tests.blood ]]; then label='Workspace persistence'; fi
+  if [[ ! -f "$status_file" || "$(cat "$status_file")" != 0 ]]; then
+    printf 'Direct native checks failed: %s\n' "$file" >&2
+    failed=1
+    continue
+  fi
   printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
 done
+if [[ $failed -ne 0 ]]; then
+  printf 'one or more direct native UI test specs failed\n' >&2
+  exit 1
+fi
 cd -- "$root"
 bash scripts/build-ui-web.sh "$out/web"
 # QT-106: native 20-curve pan/zoom p95 budget, plus the headless browser HUD
