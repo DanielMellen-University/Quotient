@@ -135,3 +135,81 @@ test "square roots on both sides sqrt(x + 1) = sqrt(2x - 3) solve to x = 4" {
     let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 1) = sqrt(2x - 3)")?
     assert r.solution_text == "x = 4"
 }
+
+test "plain-English rejection text names the extraneous root" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 3) = x - 3")?
+    let found = false
+    for step in r.steps {
+        if step.title == "Reject an extraneous root" {
+            assert step.explanation.starts_with("Substitute x = 1 into the original equation.")
+            assert step.explanation.contains("rejected as extraneous")
+            found = true
+        }
+    }
+    assert found
+}
+
+test "every recorded step is a plain-English sentence without em dashes" {
+    for source in ["1/(x - 1) = x/(x - 1)", "sqrt(x + 5) - sqrt(x) = 1", "(x - 1)/(x - 1) = 1"] {
+        let r = quotient_engine.api.solve_rational_or_radical(source)?
+        assert r.steps.len() >= 3u64
+        for step in r.steps {
+            assert step.explanation.len() > 0u64
+            assert step.explanation.byte(step.explanation.len() - 1u64) == 46
+            assert !step.explanation.contains("\u{2014}")
+            assert !step.title.contains("\u{2014}")
+        }
+        assert r.log.step_count() == r.steps.len()
+    }
+}
+
+test "the step log keeps the excluded values and the cleared equation" {
+    let r = quotient_engine.api.solve_rational_or_radical("2/(x + 1) = 1/(x - 2)")?
+    let json = r.log.to_json()?
+    assert json.contains("x = -1, x = 2")
+    assert json.contains("-5 + x = 0")
+}
+
+test "API source entry gives the same result as the main entry" {
+    let a = quotient_engine.api.solve_rational_or_radical("sqrt(x + 3) = x - 3")?
+    let b = quotient_engine.api.solve_rational_or_radical_source("sqrt(x + 3) = x - 3")?
+    assert a.solution_text == b.solution_text
+    assert a.steps.len() == b.steps.len()
+    assert a.original_text == "sqrt(x + 3) = x - 3"
+    assert a.variable == "x"
+}
+
+test "another variable name is solved by name" {
+    let r = quotient_engine.api.solve_rational_or_radical("2/(t + 1) = 1/(t - 2)")?
+    assert r.variable == "t"
+    assert r.solution_text == "t = 5"
+}
+
+test "outcome and kind keys are stable" {
+    assert quotient_engine.ratrad_solver.outcome_key(.Solutions) == "solutions"
+    assert quotient_engine.ratrad_solver.outcome_key(.NoSolution) == "no_solution"
+    assert quotient_engine.ratrad_solver.outcome_key(.AllExceptExcluded) == "all_except_excluded"
+    assert quotient_engine.ratrad_solver.kind_key(.Rational) == "rational"
+    assert quotient_engine.ratrad_solver.kind_key(.Radical) == "radical"
+}
+
+test "malformed, inequality, and multivariable inputs are rejected" {
+    let bad_parse = try { let _ = quotient_engine.api.solve_rational_or_radical("1/(x -")? ; false } catch { e => e is .Parse(_) }
+    assert bad_parse
+    let inequality = try { let _ = quotient_engine.api.solve_rational_or_radical("1/x > 2")? ; false } catch { e => e is .NotEquation }
+    assert inequality
+    let multi = try { let _ = quotient_engine.api.solve_rational_or_radical("1/x = y")? ; false } catch { e => e is .AmbiguousVariable }
+    assert multi
+    let unsupported = try { let _ = quotient_engine.api.solve_rational_or_radical("sin(x) = 1/x")? ; false } catch { e => e is .Unsupported }
+    assert unsupported
+}
+
+test "two-radical sum sqrt(x + 3) + sqrt(x) = 3 rejects nothing and solves to x = 1" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x) + sqrt(x + 3) = 3")?
+    assert r.solution_text == "x = 1"
+}
+
+test "sqrt(x) = 2 solves to x = 4" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x) = 2")?
+    assert r.solution_text == "x = 4"
+}
