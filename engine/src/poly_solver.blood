@@ -582,3 +582,104 @@ priv fn numeric_root(real: f64) -> Root {
     Root { exact: .Float(real), text: shown.clone(), latex: shown, real: real, imag: 0.0, multiplicity: 1u64, approximate: true }
 }
 
+priv fn eval_f64(p: quotient_engine.polynomial.Poly, x: f64) -> f64 {
+    let degree = p.degree() ?? 0u64
+    if p.is_zero() { return 0.0 }
+    let acc = 0.0
+    let k = degree
+    loop {
+        acc = acc * x + p.coefficient(k).to_f64()
+        if k == 0u64 { break }
+        k -= 1u64
+    }
+    acc
+}
+
+priv fn root_bound(p: quotient_engine.polynomial.Poly) -> f64 {
+    let degree = p.degree() ?? 0u64
+    let lead = p.coefficient(degree).to_f64().abs()
+    let largest = 0.0
+    for k in 0u64..degree {
+        let c = p.coefficient(k).to_f64().abs() / lead
+        if c > largest { largest = c }
+    }
+    1.0 + largest
+}
+
+/// Safeguarded refinement: bisection that keeps the sign-changing bracket.
+priv fn bisect(p: quotient_engine.polynomial.Poly, left: f64, right: f64) -> f64 {
+    let lo = left
+    let hi = right
+    let flo = eval_f64(p, lo)
+    for _ in 0u64..200u64 {
+        let mid = (lo + hi) / 2.0
+        if mid == lo || mid == hi { break }
+        let fm = eval_f64(p, mid)
+        if fm == 0.0 { return mid }
+        if (flo < 0.0 && fm < 0.0) || (flo > 0.0 && fm > 0.0) {
+            lo = mid
+            flo = fm
+        } else {
+            hi = mid
+        }
+        if hi - lo < 1e-15 * (1.0 + mid.abs()) { break }
+    }
+    (lo + hi) / 2.0
+}
+
+priv fn already_found(roots: Vec<f64>, x: f64) -> bool {
+    for r in roots { if (r - x).abs() < 1e-7 { return true } }
+    false
+}
+
+/// Real roots of the derivative, used to catch roots where the graph touches the axis.
+priv fn derivative_zeros(p: quotient_engine.polynomial.Poly) -> Vec<f64> fails { PolySolveError } {
+    let d = try { quotient_engine.polynomial.poly_deriv(poly_clone(p)?)? } catch { _ => fail .Limit }
+    bracket_real(d, 0u64)?
+}
+
+/// Bracket sign changes on a grid inside the root bound and refine each bracket.
+priv fn bracket_real(p: quotient_engine.polynomial.Poly, depth: u64) -> Vec<f64> fails { PolySolveError } {
+    let found: Vec<f64> = []
+    let degree = p.degree() ?? 0u64
+    if degree == 0u64 { return found }
+    if degree == 1u64 {
+        found.push(-p.coefficient(0u64).to_f64() / p.coefficient(1u64).to_f64())
+        return found
+    }
+    let bound = root_bound(p)
+    let samples = 4000u64
+    let step = 2.0 * bound / samples.to_f64()
+    let prev_x = -bound
+    let prev_y = eval_f64(p, prev_x)
+    if prev_y == 0.0 { found.push(prev_x) }
+    for i in 1u64..(samples + 1u64) {
+        let x = -bound + step * i.to_f64()
+        let y = eval_f64(p, x)
+        if y == 0.0 {
+            if !already_found(found, x) { found.push(x) }
+        } else if prev_y != 0.0 && ((prev_y < 0.0 && y > 0.0) || (prev_y > 0.0 && y < 0.0)) {
+            let root = bisect(p, prev_x, x)
+            if !already_found(found, root) { found.push(root) }
+        }
+        prev_x = x
+        prev_y = y
+    }
+    if depth == 0u64 && degree >= 3u64 {
+        for c in derivative_zeros(p)? {
+            let scale = 1.0 + eval_scale(p)
+            if eval_f64(p, c).abs() < 1e-9 * scale && c.abs() <= bound + 1e-9 && !already_found(found, c) {
+                found.push(c)
+            }
+        }
+    }
+    found
+}
+
+priv fn eval_scale(p: quotient_engine.polynomial.Poly) -> f64 {
+    let degree = p.degree() ?? 0u64
+    let total = 0.0
+    for k in 0u64..(degree + 1u64) { total += p.coefficient(k).to_f64().abs() }
+    total
+}
+
