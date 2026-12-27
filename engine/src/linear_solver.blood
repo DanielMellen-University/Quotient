@@ -106,6 +106,94 @@ pub fn solve(source: str) -> LinearSolution fails { LinearError } {
 }
 
 /// Solve one equation for the named unknown. An empty name infers it.
+priv struct BranchResult {
+    outcome: Outcome,
+    solution: Option<quotient_engine.ast.Expr>,
+    solution_text: str,
+    conditions: Vec<str>,
+}
+
+priv fn solve_zero_coeff(
+    left_const: quotient_engine.ast.Expr,
+    right_const: quotient_engine.ast.Expr,
+    constant: quotient_engine.ast.Expr,
+    previous: quotient_engine.ast.Expr,
+    mut log: quotient_engine.steps.StepLog,
+) -> BranchResult fails { LinearError } {
+    let conditions: Vec<str> = []
+    let constants = equation(clone(left_const)?, clone(right_const)?)
+    record(mut log, .Simplify, clone(previous)?, clone(constants)?)?
+    let outcome: Outcome = .Unique
+    let solution_text = ""
+    if is_zero_expr(constant)? {
+        outcome = .AllReal
+        solution_text = "All real numbers"
+    } else if is_number(constant) {
+        outcome = .NoSolution
+        solution_text = "No solution"
+    } else {
+        outcome = .Conditional
+        let shown = text(clone(constant)?)?
+        solution_text = "All real numbers when ${shown} = 0, otherwise no solution"
+    }
+    let conclusion = equation(integer(0), clean(clone(constant)?)?)
+    record(mut log, .CombineLikeTerms, constants, conclusion)?
+    BranchResult { outcome: outcome, solution: .None, solution_text: solution_text, conditions: move conditions }
+}
+
+priv fn solve_nonzero_coeff(
+    variable: str,
+    coefficient: quotient_engine.ast.Expr,
+    left_const: quotient_engine.ast.Expr,
+    right_const: quotient_engine.ast.Expr,
+    previous_in: quotient_engine.ast.Expr,
+    mut log: quotient_engine.steps.StepLog,
+) -> BranchResult fails { LinearError } {
+    let conditions: Vec<str> = []
+    let previous = clone(previous_in)?
+    if !is_zero_expr(left_const)? {
+        let moved_constants = equation(
+            subtract(clone(previous_left(previous, variable)?)?, clone(left_const)?),
+            subtract(clone(right_const)?, clone(left_const)?),
+        )
+        let isolated = equation(
+            clean(variable_term(clone(coefficient)?, variable))?,
+            clean(subtract(clone(right_const)?, clone(left_const)?))?,
+        )
+        record(mut log, .Balance, clone(previous)?, clone(moved_constants)?)?
+        record(mut log, .CombineLikeTerms, moved_constants, clone(isolated)?)?
+        previous = isolated
+    }
+    let numerator = clean(subtract(clone(right_const)?, clone(left_const)?))?
+    let quotient = normalized(.Div(boxed(numerator), boxed(clone(coefficient)?)))?
+    let solved = equation(.Var(variable.clone()), clone(quotient)?)
+    if !same_value(coefficient, integer(1))? {
+        record(mut log, .Balance, previous, clone(solved)?)?
+    }
+    let solution_text = text(solved)?
+    collect_conditions(coefficient, mut conditions)?
+    BranchResult { outcome: .Unique, solution: .Some(quotient), solution_text: solution_text, conditions: move conditions }
+}
+
+priv fn record_verification(
+    left_expanded: quotient_engine.ast.Expr,
+    right_expanded: quotient_engine.ast.Expr,
+    variable: str,
+    value: quotient_engine.ast.Expr,
+    mut log: quotient_engine.steps.StepLog,
+) fails { LinearError } {
+    let substituted = equation(
+        replace(clone(left_expanded)?, variable, clone(value)?)?,
+        replace(clone(right_expanded)?, variable, clone(value)?)?,
+    )
+    record(mut log, .Substitute, equation(.Var(variable.clone()), clone(value)?), clone(substituted)?)?
+    let checked = equation(
+        simplified(replace(clone(left_expanded)?, variable, clone(value)?)?)?,
+        simplified(replace(clone(right_expanded)?, variable, clone(value)?)?)?,
+    )
+    record(mut log, .Evaluate, substituted, checked)?
+}
+
 pub fn solve_for(source: str, requested: str) -> LinearSolution fails { LinearError } {
     let parsed = match quotient_engine.parser.parse_expansion(source) {
         .Ok(document) => document,
@@ -153,74 +241,25 @@ pub fn solve_for(source: str, requested: str) -> LinearSolution fails { LinearEr
         previous = collected_variables
     }
 
-    let conditions: Vec<str> = []
-    let outcome: Outcome = .Unique
-    let solution: Option<quotient_engine.ast.Expr> = .None
-    let solution_text = ""
-
-    if is_zero_expr(coefficient)? {
-        let constants = equation(clone(left_const)?, clone(right_const)?)
-        record(mut log, .Simplify, clone(previous)?, clone(constants)?)?
-        if is_zero_expr(constant)? {
-            outcome = .AllReal
-            solution_text = "All real numbers"
-        } else if is_number(constant) {
-            outcome = .NoSolution
-            solution_text = "No solution"
-        } else {
-            outcome = .Conditional
-            let shown = text(constant)?
-            solution_text = "All real numbers when ${shown} = 0, otherwise no solution"
-        }
-        let conclusion = equation(integer(0), clean(clone(constant)?)?)
-        record(mut log, .CombineLikeTerms, constants, conclusion)?
+    let branch = if is_zero_expr(coefficient)? {
+        solve_zero_coeff(left_const, right_const, constant, previous, mut log)?
     } else {
-        if !is_zero_expr(left_const)? {
-            let moved_constants = equation(
-                subtract(clone(previous_left(previous, variable)?)?, clone(left_const)?),
-                subtract(clone(right_const)?, clone(left_const)?),
-            )
-            let isolated = equation(
-                clean(variable_term(clone(coefficient)?, variable))?,
-                clean(subtract(clone(right_const)?, clone(left_const)?))?,
-            )
-            record(mut log, .Balance, clone(previous)?, clone(moved_constants)?)?
-            record(mut log, .CombineLikeTerms, moved_constants, clone(isolated)?)?
-            previous = isolated
-        }
-        let numerator = clean(subtract(clone(right_const)?, clone(left_const)?))?
-        let quotient = normalized(.Div(boxed(numerator), boxed(clone(coefficient)?)))?
-        let solved = equation(.Var(variable.clone()), clone(quotient)?)
-        if !same_value(coefficient, integer(1))? {
-            record(mut log, .Balance, clone(previous)?, clone(solved)?)?
-        }
-        solution_text = text(solved)?
-        collect_conditions(coefficient, mut conditions)?
-        solution = .Some(quotient)
+        solve_nonzero_coeff(variable, coefficient, left_const, right_const, previous, mut log)?
     }
 
-    let verification = verify(left_work, right_work, variable, outcome, solution)?
-    if outcome is .Unique {
-        if solution is .Some(value) {
-            let substituted = equation(
-                replace(clone(left_expanded)?, variable, clone(value)?)?,
-                replace(clone(right_expanded)?, variable, clone(value)?)?,
-            )
-            record(mut log, .Substitute, equation(.Var(variable.clone()), clone(value)?), clone(substituted)?)?
-            let checked = equation(
-                simplified(replace(clone(left_expanded)?, variable, clone(value)?)?)?,
-                simplified(replace(clone(right_expanded)?, variable, clone(value)?)?)?,
-            )
-            record(mut log, .Evaluate, substituted, checked)?
+    let verification = verify(left_work, right_work, variable, branch.outcome, branch.solution)?
+    if branch.outcome is .Unique {
+        if branch.solution is .Some(value) {
+            record_verification(left_expanded, right_expanded, variable, clone(value)?, mut log)?
         }
     }
 
     LinearSolution {
-        variable: variable.clone(),
-        outcome: outcome,
-        solution: solution,
-        solution_text: solution_text.clone(),
-        conditions: move conditions,
+        variable: variable,
+        outcome: branch.outcome,
+        solution: branch.solution,
+        solution_text: branch.solution_text,
+        conditions: move branch.conditions,
         steps: log,
         verification: verification,
     }
