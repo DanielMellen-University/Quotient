@@ -1,0 +1,417 @@
+/// Direct native tests for shareable URL hashes and .quotient.json
+/// import/export (QT-095).
+namespace quotient_ui.url_json_share_tests
+
+fn sample() -> quotient_ui.workspace_state.WorkspaceState {
+    let s = quotient_ui.workspace_state.new_workspace()
+    let a = quotient_ui.workspace_state.add_expression(mut s, "y = a x^2 + b")
+    let _ = quotient_ui.workspace_state.add_expression(mut s, "y = sin(x) / x")
+    let _ = quotient_ui.workspace_state.add_expression(mut s, "x^2 + y^2 = 9")
+    let _ = quotient_ui.workspace_state.set_expression_visible(mut s, a + 1u64, false)
+    let _ = quotient_ui.workspace_state.set_expression_cursor(mut s, a, 4u64)
+    let _ = quotient_ui.workspace_state.set_slider(mut s, "a", 2.5)
+    let _ = quotient_ui.workspace_state.set_slider(mut s, "b", -0.125)
+    let _ = quotient_ui.workspace_state.set_slider(mut s, "k", 0.333333333333)
+    quotient_ui.workspace_state.set_angle_mode(mut s, quotient_ui.workspace_state.AngleMode.Degrees)
+    quotient_ui.workspace_state.set_precision(mut s, 4u64)
+    quotient_ui.workspace_state.record_solve(mut s, "x^2 - 5x + 6 = 0", "solve", "x = 2, x = 3", true)
+    let _ = quotient_ui.workspace_state.add_highlight(mut s, a, "x = 2", 2.0)
+    let _ = quotient_ui.workspace_state.switch_tab(mut s, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    quotient_ui.workspace_state.focus_solve_input(mut s, 5u64)
+    quotient_ui.workspace_state.set_solve_scroll(mut s, 120.0)
+    let v = s.viewport
+    v.x_min = -4.25
+    v.x_max = 6.5
+    v.y_min = -2.5
+    v.y_max = 5.125
+    quotient_ui.workspace_state.set_viewport(mut s, v)
+    move s
+}
+
+fn pins() -> Vec<quotient_ui.workspace_persistence.PinnedSolution> {
+    [
+        quotient_ui.workspace_persistence.PinnedSolution { input: "x^2 - 5x + 6 = 0", result: "x = 2, x = 3" }
+        quotient_ui.workspace_persistence.PinnedSolution { input: "d/dx x^3", result: "3x^2" }
+    ]
+}
+
+fn sample_doc() -> quotient_ui.workspace_persistence.SavedWorkspace {
+    quotient_ui.workspace_persistence.capture(sample(), pins())
+}
+
+fn same_pins(a: Vec<quotient_ui.workspace_persistence.PinnedSolution>, b: Vec<quotient_ui.workspace_persistence.PinnedSolution>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].input != b[i].input || a[i].result != b[i].result { return false }
+    }
+    true
+}
+
+fn same_workspace(a: quotient_ui.workspace_state.WorkspaceState, b: quotient_ui.workspace_state.WorkspaceState) -> bool {
+    if !quotient_ui.workspace_state.same_snapshot(quotient_ui.workspace_state.snapshot(a), quotient_ui.workspace_state.snapshot(b)) { return false }
+    if a.active_tab != b.active_tab { return false }
+    if a.scroll.solve != b.scroll.solve || a.scroll.graph_rail != b.scroll.graph_rail || a.scroll.history != b.scroll.history { return false }
+    let va = a.viewport
+    let vb = b.viewport
+    va.x_min == vb.x_min && va.x_max == vb.x_max && va.y_min == vb.y_min && va.y_max == vb.y_max && va.width == vb.width && va.height == vb.height && va.square == vb.square
+}
+
+/// Checks that a decoded document restores the sample workspace
+/// exactly: expressions, sliders, viewport bounds, and pins.
+fn restores_sample(outcome: quotient_ui.url_json_share.ShareOutcome) -> bool {
+    if !outcome.ok { return false }
+    let restored = quotient_ui.workspace_persistence.restore(outcome.doc)
+    let original = sample()
+    if !same_workspace(original, restored) { return false }
+    if restored.expressions.len() != 3u64 || restored.sliders.len() != 3u64 { return false }
+    if restored.viewport.x_min != -4.25 || restored.viewport.x_max != 6.5 { return false }
+    if restored.viewport.y_min != -2.5 || restored.viewport.y_max != 5.125 { return false }
+    same_pins(outcome.doc.pinned, pins())
+}
+
+test "URL-safe base64 round trips bytes" {
+    let bytes: Vec<u8> = [0u8, 1u8, 250u8, 251u8, 252u8, 253u8, 254u8, 255u8, 62u8, 63u8]
+    let enc = quotient_ui.url_json_share.base64url_encode(bytes.clone())
+    assert !enc.contains("+") && !enc.contains("/") && !enc.contains("=")
+    let back = quotient_ui.url_json_share.base64url_decode(enc)
+    assert back is .Some(_)
+    if back is .Some(b) { assert b == bytes }
+}
+
+test "URL-safe base64 rejects padding and foreign characters" {
+    assert quotient_ui.url_json_share.base64url_decode("") is .None
+    assert quotient_ui.url_json_share.base64url_decode("abc=") is .None
+    assert quotient_ui.url_json_share.base64url_decode("ab+c") is .None
+    assert quotient_ui.url_json_share.base64url_decode("ab/c") is .None
+    assert quotient_ui.url_json_share.base64url_decode("a b") is .None
+    assert quotient_ui.url_json_share.base64url_decode("%41") is .None
+}
+
+test "zlib compression round trips workspace JSON" {
+    let json = quotient_ui.workspace_persistence.encode(sample_doc())
+    let z = quotient_ui.url_json_share.compress_json(json.clone())
+    assert z.len() < json.len()
+    let back = quotient_ui.url_json_share.decompress_json(z.clone(), 1048576u64)
+    assert back is .Some(_)
+    if back is .Some(t) { assert t == json }
+    assert quotient_ui.url_json_share.compress_json(json.clone()) == z
+    assert quotient_ui.url_json_share.decompress_json(z, 8u64) is .None
+}
+
+test "share payload round trip preserves expressions, sliders, and viewport" {
+    let payload = quotient_ui.url_json_share.encode_payload(sample_doc())
+    assert restores_sample(quotient_ui.url_json_share.decode_payload(payload))
+}
+
+test "share link replaces the fragment and round trips through the URL" {
+    let link = quotient_ui.url_json_share.share_link("https://quotient.example/app?x=1#old", sample_doc())
+    assert link.starts_with("https://quotient.example/app?x=1#q=")
+    assert !link.contains("#old")
+    let fragment = quotient_ui.url_json_share.share_fragment(sample_doc())
+    assert fragment.starts_with("#q=")
+    assert restores_sample(quotient_ui.url_json_share.open_share_url(link))
+    assert restores_sample(quotient_ui.url_json_share.open_share_url(fragment))
+}
+
+test "empty workspace round trips through a share link" {
+    let doc = quotient_ui.workspace_persistence.capture(quotient_ui.workspace_state.new_workspace(), [])
+    let link = quotient_ui.url_json_share.share_link("", doc.clone())
+    let outcome = quotient_ui.url_json_share.open_share_url(link)
+    assert outcome.ok
+    assert quotient_ui.workspace_persistence.encode(outcome.doc) == quotient_ui.workspace_persistence.encode(doc)
+}
+
+fn flip_payload_byte(payload: str, index: u64) -> str {
+    let bytes = quotient_ui.url_json_share.base64url_decode(payload) ?? []
+    if index < bytes.len() { bytes[index] = bytes[index] ^ 255u8 }
+    quotient_ui.url_json_share.base64url_encode(bytes)
+}
+
+test "malformed share hashes are rejected" {
+    let bad = quotient_ui.url_json_share.decode_payload("not*base64")
+    assert !bad.ok && bad.error == quotient_ui.url_json_share.ShareError.Malformed
+    let empty = quotient_ui.url_json_share.decode_payload("")
+    assert !empty.ok && empty.error == quotient_ui.url_json_share.ShareError.Malformed
+    let missing = quotient_ui.url_json_share.open_share_url("https://quotient.example/app")
+    assert !missing.ok && missing.error == quotient_ui.url_json_share.ShareError.Malformed
+    let padded = quotient_ui.url_json_share.open_share_url("https://quotient.example/app#q=abc=")
+    assert !padded.ok && padded.error == quotient_ui.url_json_share.ShareError.Malformed
+}
+
+test "corrupt share hashes are rejected" {
+    let payload = quotient_ui.url_json_share.encode_payload(sample_doc())
+    let flipped = quotient_ui.url_json_share.decode_payload(flip_payload_byte(payload.clone(), 5u64))
+    assert !flipped.ok && flipped.error == quotient_ui.url_json_share.ShareError.Corrupt
+    let cut = quotient_ui.url_json_share.decode_payload(payload[0u64..payload.len() - 6u64].clone())
+    assert !cut.ok
+    assert cut.error == quotient_ui.url_json_share.ShareError.Corrupt || cut.error == quotient_ui.url_json_share.ShareError.Malformed
+    let plain = quotient_ui.url_json_share.decode_payload(quotient_ui.url_json_share.base64url_encode(std.bytes.of_str("hello world")))
+    assert !plain.ok && plain.error == quotient_ui.url_json_share.ShareError.Corrupt
+}
+
+test "oversized share hashes are rejected before decoding" {
+    let big: str = "A".repeat(quotient_ui.url_json_share.MAX_HASH_CHARS + 1u64)
+    let outcome = quotient_ui.url_json_share.decode_payload(big)
+    assert !outcome.ok && outcome.error == quotient_ui.url_json_share.ShareError.Oversized
+    let url: str = "https://quotient.example/#q="
+    url.push("A".repeat(quotient_ui.url_json_share.MAX_HASH_CHARS + 1u64))
+    let from_url = quotient_ui.url_json_share.open_share_url(url)
+    assert !from_url.ok && from_url.error == quotient_ui.url_json_share.ShareError.Oversized
+}
+
+test "share links with a newer schema version are rejected" {
+    let json = quotient_ui.workspace_persistence.encode(sample_doc())
+    let newer = json.replace("\"version\":1", "\"version\":99")
+    assert newer != json
+    let payload = quotient_ui.url_json_share.base64url_encode(quotient_ui.url_json_share.compress_json(newer))
+    let outcome = quotient_ui.url_json_share.decode_payload(payload)
+    assert !outcome.ok && outcome.error == quotient_ui.url_json_share.ShareError.UnsupportedVersion
+}
+
+test "exported .quotient.json keeps the schema version and round trips" {
+    let text = quotient_ui.url_json_share.export_json(sample_doc())
+    assert text.contains("\"version\": 1")
+    assert restores_sample(quotient_ui.url_json_share.import_json(text))
+    assert quotient_ui.url_json_share.export_file_name("My graph") == "My-graph.quotient.json"
+    assert quotient_ui.url_json_share.export_file_name("") == "workspace.quotient.json"
+    assert quotient_ui.url_json_share.export_file_name("a/b.quotient.json") == "abquotientjson.quotient.json"
+}
+
+test "corrupt .quotient.json text is rejected as malformed" {
+    for text in ["not json", "{", "[1, 2]", "   ", "{\"version\": 1,"] {
+        let outcome = quotient_ui.url_json_share.import_json(text)
+        assert !outcome.ok && outcome.error == quotient_ui.url_json_share.ShareError.Malformed
+    }
+}
+
+test "unsupported .quotient.json schema versions are rejected" {
+    let newer = quotient_ui.url_json_share.import_json("{\"version\": 2, \"expressions\": []}")
+    assert !newer.ok && newer.error == quotient_ui.url_json_share.ShareError.UnsupportedVersion
+    let zero = quotient_ui.url_json_share.import_json("{\"version\": 0}")
+    assert !zero.ok && zero.error == quotient_ui.url_json_share.ShareError.UnsupportedVersion
+    let text_version = quotient_ui.url_json_share.import_json("{\"version\": \"1\"}")
+    assert !text_version.ok && text_version.error == quotient_ui.url_json_share.ShareError.Malformed
+}
+
+test "oversized .quotient.json text is rejected" {
+    let big: str = "{".repeat(quotient_ui.url_json_share.MAX_FILE_BYTES + 1u64)
+    let outcome = quotient_ui.url_json_share.import_json(big)
+    assert !outcome.ok && outcome.error == quotient_ui.url_json_share.ShareError.Oversized
+}
+
+test "temp directory .quotient.json export and import round trip" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let home = std.sys.Env.var("HOME") ?? ""
+        let dir = std.path.join(quotient_ui.workspace_persistence.desktop_data_dir(home, ""), "qt095-temp")
+        let written = quotient_ui.url_json_share.export_file(dir, "Shared graph", sample_doc())
+        assert written is .Some(_)
+        let path = written ?? ""
+        assert path == "/home/tester/.local/share/quotient/qt095-temp/Shared-graph.quotient.json"
+        assert std.sys.Fs.exists(path.clone())?
+        let text = std.sys.Fs.read_text(path.clone())?
+        assert text == quotient_ui.url_json_share.export_json(sample_doc())
+        assert restores_sample(quotient_ui.url_json_share.import_file(path.clone()))
+        std.sys.Fs.write(std.path.join(dir, "broken.quotient.json"), std.bytes.of_str("{not json"))?
+        let broken = quotient_ui.url_json_share.import_file(std.path.join(dir, "broken.quotient.json"))
+        assert !broken.ok && broken.error == quotient_ui.url_json_share.ShareError.Malformed
+        std.sys.Fs.write(std.path.join(dir, "future.quotient.json"), std.bytes.of_str("{\"version\": 7}"))?
+        let future = quotient_ui.url_json_share.import_file(std.path.join(dir, "future.quotient.json"))
+        assert !future.ok && future.error == quotient_ui.url_json_share.ShareError.UnsupportedVersion
+        let missing = quotient_ui.url_json_share.import_file(std.path.join(dir, "missing.quotient.json"))
+        assert !missing.ok && missing.error == quotient_ui.url_json_share.ShareError.Malformed
+        let wrong_ext = quotient_ui.url_json_share.import_file(std.path.join(dir, "notes.txt"))
+        assert !wrong_ext.ok && wrong_ext.error == quotient_ui.url_json_share.ShareError.Malformed
+    }
+}
+
+fn panel() -> quotient_ui.url_json_share.ShareState {
+    quotient_ui.url_json_share.new_share_state(sample(), pins(), "https://quotient.example/app", false)
+}
+
+test "Share button prepares and copies the share link" {
+    let s = panel()
+    assert !s.open
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.Toggle)
+    assert s.open
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.Share)
+    assert s.link.starts_with("https://quotient.example/app#q=")
+    assert s.copied == s.link
+    assert s.banner_kind == quotient_ui.url_json_share.BannerKind.Info
+    assert s.banner == "Share link copied"
+    let link = s.link.clone()
+    s.copied = ""
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.CopyLink)
+    assert s.copied == link
+    assert restores_sample(quotient_ui.url_json_share.open_share_url(link))
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.Close)
+    assert !s.open
+}
+
+test "opening a share URL restores the exact workspace" {
+    let link = quotient_ui.url_json_share.share_link("https://quotient.example/app", sample_doc())
+    let s = quotient_ui.url_json_share.new_share_state(quotient_ui.workspace_state.new_workspace(), [], "https://quotient.example/app", true)
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.OpenUrl { url: link })
+    assert same_workspace(sample(), s.workspace)
+    assert same_pins(s.pinned, pins())
+    assert s.workspace.sliders.len() == 3u64
+    assert s.workspace.viewport.x_min == -4.25 && s.workspace.viewport.y_max == 5.125
+    assert s.banner_kind == quotient_ui.url_json_share.BannerKind.Info
+    assert s.banner == "Opened shared workspace"
+}
+
+test "bad share URLs show error banners and keep the workspace" {
+    let s = panel()
+    let payload = quotient_ui.url_json_share.encode_payload(sample_doc())
+    let cases: Vec<str> = [
+        "https://quotient.example/app#q=@@@"
+        "https://quotient.example/app"
+    ]
+    for url in cases {
+        quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.OpenUrl { url: url.clone() })
+        assert s.banner_kind == quotient_ui.url_json_share.BannerKind.Error
+        assert s.banner == quotient_ui.url_json_share.error_banner(quotient_ui.url_json_share.ShareError.Malformed)
+        assert same_workspace(sample(), s.workspace)
+    }
+    let corrupt: str = "#q="
+    corrupt.push(flip_payload_byte(payload.clone(), 6u64))
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.OpenUrl { url: corrupt })
+    assert s.banner_kind == quotient_ui.url_json_share.BannerKind.Error
+    assert s.banner == quotient_ui.url_json_share.error_banner(quotient_ui.url_json_share.ShareError.Corrupt)
+    let big: str = "#q="
+    big.push("A".repeat(quotient_ui.url_json_share.MAX_HASH_CHARS + 1u64))
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.OpenUrl { url: big })
+    assert s.banner == quotient_ui.url_json_share.error_banner(quotient_ui.url_json_share.ShareError.Oversized)
+    assert same_workspace(sample(), s.workspace)
+    assert same_pins(s.pinned, pins())
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.DismissBanner)
+    assert s.banner_kind == quotient_ui.url_json_share.BannerKind.None && s.banner.is_empty()
+}
+
+test "Download prepares the .quotient.json file contents" {
+    let s = panel()
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.Download)
+    assert s.download_name == "workspace.quotient.json"
+    assert s.download_text == quotient_ui.url_json_share.export_json(sample_doc())
+    assert s.banner_kind == quotient_ui.url_json_share.BannerKind.Info
+    let other = quotient_ui.url_json_share.new_share_state(quotient_ui.workspace_state.new_workspace(), [], "", false)
+    quotient_ui.url_json_share.update(mut other, quotient_ui.url_json_share.ShareMsg.ImportText { text: s.download_text.clone() })
+    assert same_workspace(sample(), other.workspace)
+    assert same_pins(other.pinned, pins())
+    assert other.banner == "Imported workspace from file"
+}
+
+test "corrupt or unsupported imports show friendly error banners" {
+    let s = panel()
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.ImportText { text: "{broken" })
+    assert s.banner_kind == quotient_ui.url_json_share.BannerKind.Error
+    assert s.banner == "This share link or file is not a valid Quotient workspace."
+    assert same_workspace(sample(), s.workspace)
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.ImportText { text: "{\"version\": 42}" })
+    assert s.banner_kind == quotient_ui.url_json_share.BannerKind.Error
+    assert s.banner == "This workspace was saved by a newer version of Quotient and cannot be opened."
+    assert same_workspace(sample(), s.workspace)
+    assert same_pins(s.pinned, pins())
+    let empty = quotient_ui.url_json_share.new_share_state(quotient_ui.workspace_state.new_workspace(), [], "", false)
+    let link = quotient_ui.url_json_share.share_link("", sample_doc())
+    quotient_ui.url_json_share.update(mut empty, quotient_ui.url_json_share.ShareMsg.ImportText { text: "nope" })
+    assert empty.workspace.expressions.len() == 0u64
+    quotient_ui.url_json_share.update(mut empty, quotient_ui.url_json_share.ShareMsg.OpenUrl { url: link })
+    assert same_workspace(sample(), empty.workspace)
+}
+
+test "every share error has a friendly banner" {
+    assert quotient_ui.url_json_share.error_banner(quotient_ui.url_json_share.ShareError.Malformed).contains("not a valid")
+    assert quotient_ui.url_json_share.error_banner(quotient_ui.url_json_share.ShareError.Oversized).contains("too large")
+    assert quotient_ui.url_json_share.error_banner(quotient_ui.url_json_share.ShareError.Corrupt).contains("damaged")
+    assert quotient_ui.url_json_share.error_banner(quotient_ui.url_json_share.ShareError.UnsupportedVersion).contains("newer version")
+}
+
+fn names_of(mut surf: ui.web.Surface<quotient_ui.url_json_share.ShareMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn frame_names(mut surf: ui.web.Surface<quotient_ui.url_json_share.ShareMsg>, mut model: quotient_ui.url_json_share.ShareState, now: u64) -> str {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, quotient_ui.url_json_share.draw_share, quotient_ui.url_json_share.update_cmds)
+    names_of(mut surf, hdr)
+}
+
+fn center_of(mut surf: ui.web.Surface<quotient_ui.url_json_share.ShareMsg>, hdr: ui.web.FrameHeader, label: str) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            return (c.x + c.w * 0.5, c.y + c.h * 0.5)
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn click_label(mut surf: ui.web.Surface<quotient_ui.url_json_share.ShareMsg>, mut model: quotient_ui.url_json_share.ShareState, label: str, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, quotient_ui.url_json_share.draw_share, quotient_ui.url_json_share.update_cmds)
+    let (cx, cy) = center_of(mut surf, hdr, label)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.url_json_share.draw_share, quotient_ui.url_json_share.update_cmds)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.url_json_share.draw_share, quotient_ui.url_json_share.update_cmds)
+}
+
+test "the share panel is closed until the Share button is clicked" {
+    let s = panel()
+    let surf = ui.web.Surface.open<quotient_ui.url_json_share.ShareMsg>(1100.0, 760.0, true)
+    let names = frame_names(mut surf, mut s, 1000u64)
+    assert names.contains("Share")
+    assert !names.contains("Share workspace")
+    click_label(mut surf, mut s, "Share", 2000u64)
+    assert s.open
+    let opened = frame_names(mut surf, mut s, 3000u64)
+    assert opened.contains("Share workspace")
+    assert opened.contains("Copy link")
+    assert opened.contains("Download .quotient.json")
+}
+
+test "clicking Copy link prepares the link and shows it in the panel" {
+    let s = panel()
+    let surf = ui.web.Surface.open<quotient_ui.url_json_share.ShareMsg>(1100.0, 760.0, true)
+    click_label(mut surf, mut s, "Share", 1000u64)
+    click_label(mut surf, mut s, "Copy link", 2000u64)
+    assert s.link.starts_with("https://quotient.example/app#q=")
+    assert s.copied == s.link
+    let names = frame_names(mut surf, mut s, 3000u64)
+    assert names.contains("#q=")
+    assert names.contains("Share link copied")
+}
+
+test "clicking Download prepares the download and shows the file name" {
+    let s = panel()
+    let surf = ui.web.Surface.open<quotient_ui.url_json_share.ShareMsg>(1100.0, 760.0, true)
+    click_label(mut surf, mut s, "Share", 1000u64)
+    click_label(mut surf, mut s, "Download .quotient.json", 2000u64)
+    assert s.download_name == "workspace.quotient.json"
+    let names = frame_names(mut surf, mut s, 3000u64)
+    assert names.contains("workspace.quotient.json")
+}
+
+test "error banners are drawn and can be dismissed" {
+    let s = panel()
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.ImportText { text: "{\"version\": 9}" })
+    let surf = ui.web.Surface.open<quotient_ui.url_json_share.ShareMsg>(1100.0, 760.0, true)
+    click_label(mut surf, mut s, "Share", 1000u64)
+    let names = frame_names(mut surf, mut s, 2000u64)
+    assert names.contains("newer version of Quotient")
+    click_label(mut surf, mut s, "Dismiss", 3000u64)
+    assert s.banner_kind == quotient_ui.url_json_share.BannerKind.None
+    let after = frame_names(mut surf, mut s, 4000u64)
+    assert !after.contains("newer version of Quotient")
+    click_label(mut surf, mut s, "Close", 5000u64)
+    assert !s.open
+}
