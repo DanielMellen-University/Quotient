@@ -149,3 +149,116 @@ priv fn build_entry(
         sampled: move sampled, polylines: move polys, strokes: move strokes
     }
 }
+
+priv fn project_entry(mut entry: CachedCurve, view: quotient_ui.viewport_state.ViewportState) {
+    entry.polylines = quotient_ui.curve_renderer.project_curve(entry.sampled, view)
+    entry.strokes = quotient_ui.curve_renderer.stroke_commands_for_polylines(entry.polylines)
+    entry.projected_view = view
+}
+
+/// Synchronizes the cache with the current curves and viewport.
+/// Only curves whose expression, style, bindings, mode, or viewport changed
+/// rebuild geometry; unchanged curves reuse cached samples, projections, and
+/// strokes. Returns the number of visible curves served from the cache.
+pub fn sync(
+    mut c: GeometryCache,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> u64 {
+    let next: Vec<CachedCurve> = []
+    let strokes: Vec<quotient_ui.curve_renderer.StrokeCmd> = []
+    let hits = 0u64
+    let lookups = 0u64
+    let resamples = 0u64
+    let reprojects = 0u64
+    let restyles = 0u64
+    let active = 0u64
+    for spec in specs {
+        let sk = sample_key(spec, bindings, mode)
+        let stk = style_key(spec)
+        let idx = find_entry(c, spec.id)
+        let reused = false
+        let entry = CachedCurve {
+            id: spec.id, kind: spec.kind, sample_key: sk.clone(), style_key: stk.clone(),
+            sampled_view: view, projected_view: view,
+            sampled: quotient_ui.curve_renderer.SampledCurve {
+                id: spec.id, kind: spec.kind, color: quotient_ui.curve_renderer.resolved_color(spec),
+                width: quotient_ui.curve_renderer.stroke_width(spec), style: spec.style,
+                visible: spec.visible, ok: true, point_count: 0u64, segments: []
+            },
+            polylines: [], strokes: []
+        }
+        let have_samples = false
+        if idx >= 0 {
+            let old = c.entries[idx.to_u64()]
+            let old_style = old.sampled.style
+            if old.sample_key == sk && (old.sampled_view == view || !samples_depend_on_view(spec.kind)) {
+                entry.sampled = old.sampled
+                entry.sampled_view = old.sampled_view
+                have_samples = true
+                if old.projected_view == view {
+                    entry.polylines = old.polylines
+                    entry.projected_view = view
+                    if old.style_key == stk {
+                        entry.strokes = old.strokes
+                    } else if old_style == spec.style {
+                        entry.strokes = restyle_strokes(old.strokes, quotient_ui.curve_renderer.stroke_width(spec), quotient_ui.curve_renderer.resolved_color(spec))
+                        restyles += 1u64
+                    } else {
+                        for poly in mut entry.polylines {
+                            poly.style = spec.style
+                            poly.width = quotient_ui.curve_renderer.stroke_width(spec)
+                            poly.color = quotient_ui.curve_renderer.resolved_color(spec)
+                        }
+                        entry.strokes = quotient_ui.curve_renderer.stroke_commands_for_polylines(entry.polylines)
+                        restyles += 1u64
+                    }
+                    entry.sampled.style = spec.style
+                    entry.sampled.width = quotient_ui.curve_renderer.stroke_width(spec)
+                    entry.sampled.color = quotient_ui.curve_renderer.resolved_color(spec)
+                    reused = true
+                } else {
+                    entry.sampled.style = spec.style
+                    entry.sampled.width = quotient_ui.curve_renderer.stroke_width(spec)
+                    entry.sampled.color = quotient_ui.curve_renderer.resolved_color(spec)
+                    project_entry(mut entry, view)
+                    reprojects += 1u64
+                }
+            }
+        }
+        if !have_samples {
+            entry = build_entry(spec, view, bindings, mode, sk, stk)
+            resamples += 1u64
+        }
+        entry.style_key = stk.clone()
+        if spec.visible {
+            lookups += 1u64
+            active += 1u64
+            if reused { hits += 1u64 }
+        }
+        for s in entry.strokes {
+            strokes.push(s)
+        }
+        next.push(move entry)
+    }
+    c.entries = move next
+    c.strokes = move strokes
+    c.frames += 1u64
+    c.frame_hits = hits
+    c.frame_lookups = lookups
+    c.frame_resamples = resamples
+    c.frame_reprojects = reprojects
+    c.frame_restyles = restyles
+    c.total_hits += hits
+    c.total_lookups += lookups
+    c.active_curves = active
+    hits
+}
+
+/// Fraction of visible curves whose geometry came from the cache this frame.
+pub fn frame_hit_ratio(c: GeometryCache) -> f64 {
+    if c.frame_lookups == 0u64 { return 1.0 }
+    c.frame_hits.to_f64() / c.frame_lookups.to_f64()
+}
