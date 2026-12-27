@@ -62,3 +62,43 @@ priv fn check(bindings: Map<str, f64>, options: Options) fails { RootError } {
         }
     }
 }
+
+/// The curve y = f(x) whose roots are sought.
+pub enum Curve {
+    Direct(quotient_engine.ast.Expr),
+    Difference(quotient_engine.ast.Expr, quotient_engine.ast.Expr),
+}
+
+priv fn is_y(expr: quotient_engine.ast.Expr) -> bool {
+    expr is .Var(name) && name == "y"
+}
+
+priv fn child(node: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { RootError } {
+    try { quotient_engine.ast.boxed_child(node)? } catch { error => fail .Expression(error) }
+}
+
+/// y = f(x) and f(x) = y read as f; LHS = RHS reads as LHS - RHS; a bare
+/// expression reads as f directly.
+pub fn curve_of(move expr: quotient_engine.ast.Expr) -> Curve fails { RootError } {
+    if expr is .Rel(op, left, right) {
+        if op != .Eq { fail .Shape }
+        if is_y(std.Box.view(left)) { return .Direct(child(right)?) }
+        if is_y(std.Box.view(right)) { return .Direct(child(left)?) }
+        return .Difference(child(left)?, child(right)?)
+    }
+    .Direct(expr)
+}
+
+pub fn parse_curve(source: str) -> Curve fails { RootError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    match graph {
+        .Pair(_) => fail .Shape,
+        .Single(row) => {
+            if !row.restrictions.is_empty() { fail .Shape }
+            curve_of(row.expression)?
+        },
+    }
+}
