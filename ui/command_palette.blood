@@ -516,3 +516,157 @@ pub fn focus_target_id(focus: quotient_ui.workspace_state.CursorFocus) -> ui.Id 
         quotient_ui.workspace_state.FocusTarget.Slider => ui.key("palette-slider").index(focus.id)
     }
 }
+
+/// Width of the palette panel in points.
+pub const PALETTE_W: f32 = 560.0
+/// Maximum number of result rows shown at once.
+pub const MAX_ROWS: u64 = 8u64
+
+fn ui_font(pt: f32) -> ui.Font { quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt) }
+
+/// Declares the keyboard bindings shared by both tabs and the palette.
+fn bind_keys(p: Palette, mut v: ui.View<PaletteMsg>) {
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, PaletteMsg.Toggle)
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { ctrl: true }, PaletteMsg.Toggle)
+    v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { opt: true }, key_msg("1", false, false, true, false))
+    v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { opt: true }, key_msg("2", false, false, true, false))
+    v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods { cmd: true, shift: true }, key_msg("g", false, true, false, true))
+    v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods { ctrl: true, shift: true }, key_msg("g", true, false, false, true))
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, key_msg("z", false, true, false, false))
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { ctrl: true }, key_msg("z", true, false, false, false))
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, key_msg("z", false, true, false, true))
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { ctrl: true, shift: true }, key_msg("z", true, false, false, true))
+    v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { cmd: true }, key_msg("y", false, true, false, false))
+    v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { ctrl: true }, key_msg("y", true, false, false, false))
+    v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true }, key_msg("0", false, true, false, false))
+    v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { ctrl: true }, key_msg("0", true, false, false, false))
+    v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { cmd: true, shift: true }, key_msg("d", false, true, false, true))
+    v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { ctrl: true, shift: true }, key_msg("d", true, false, false, true))
+    v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods { cmd: true, shift: true }, key_msg("e", false, true, false, true))
+    v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods { ctrl: true, shift: true }, key_msg("e", true, false, false, true))
+    v.key(ui.KeyIn.Char { ch: 47u32 }, ui.Mods { cmd: true }, key_msg("/", false, true, false, false))
+    v.key(ui.KeyIn.Char { ch: 47u32 }, ui.Mods { ctrl: true }, key_msg("/", true, false, false, false))
+    if p.open {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, key_msg("escape", false, false, false, false))
+        v.key(ui.KeyIn.Enter, ui.Mods {}, key_msg("enter", false, false, false, false))
+        v.key(ui.KeyIn.Down, ui.Mods {}, key_msg("down", false, false, false, false))
+        v.key(ui.KeyIn.Up, ui.Mods {}, key_msg("up", false, false, false, false))
+    }
+}
+
+fn chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, active: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { tokens.accent } else { tokens.surface })
+        color: .Some(if active { tokens.accent_ink } else { tokens.ink })
+        border: .Some(if active { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 6.0)
+        font: ui_font(13.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// Draws the workspace summary with the palette button, and the open
+/// command palette centered over it.
+pub fn draw(p: Palette, mut v: ui.View<PaletteMsg>) {
+    let tokens = quotient_ui.design.tokens(p.dark)
+    bind_keys(p, mut v)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_4) })
+    v.col("palette-root", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: root }) { mut v =>
+        v.row("palette-toolbar", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("palette-wordmark", "Quotient", v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+            v.spacer("palette-toolbar-space", .Fill, .Fixed { pt: 1.0 })
+            chip(mut v, "palette-open", "Commands  Ctrl/Cmd+K", tokens, p.open, PaletteMsg.Toggle)
+        }
+        let tab = quotient_ui.workspace_state.tab_name(p.workspace.active_tab)
+        v.text("palette-tab", "Active tab: $tab", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        if !p.input.is_empty() {
+            v.text("palette-input", p.input.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+        }
+        for i in 0u64..p.workspace.expressions.len() {
+            let e = p.workspace.expressions[i].clone()
+            v.text("palette-expression-${e.id}", e.source.clone(), v.style(ui.Style { color: .Some(if e.visible { tokens.ink } else { tokens.subtle }), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+        }
+        if !p.status.is_empty() {
+            v.text("palette-status", p.status.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+        }
+        if !p.result.is_empty() {
+            v.text("palette-result", p.result.clone(), v.style(ui.Style { color: .Some(if p.result_ok { tokens.ink } else { tokens.danger }), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+        }
+        if p.open { draw_palette(p, mut v, tokens) }
+    }
+}
+
+fn draw_palette(p: Palette, mut v: ui.View<PaletteMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let panel = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_3)
+    })
+    v.row("palette-center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+        v.col("command-palette", ui.Box { w: .Fixed { pt: PALETTE_W }, gap: quotient_ui.design.SPACE_2, style: panel }) { mut v =>
+            if p.shortcuts_open {
+                draw_shortcuts(mut v, tokens)
+            } else {
+                let field_st = v.style(ui.Style {
+                    bg: .Some(tokens.canvas)
+                    color: .Some(tokens.ink)
+                    border: .Some(tokens.accent)
+                    border_w: quotient_ui.design.HAIRLINE
+                    radius: quotient_ui.design.RADIUS_CONTROL
+                    font: ui_font(quotient_ui.design.TEXT_BODY)
+                    pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+                })
+                v.text_field(
+                    "palette-query", "Search commands", p.query.clone(),
+                    ui.FieldSpec {
+                        w: .Fill
+                        h: .Fixed { pt: 36.0 }
+                        font: .Some(ui_font(16.0))
+                        style: field_st
+                    },
+                    |move change| PaletteMsg.EditQuery { change },
+                )
+                let entries = visible_entries(p)
+                if entries.is_empty() {
+                    v.text("palette-empty", "No matching commands", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+                }
+                let shown = if entries.len() < MAX_ROWS { entries.len() } else { MAX_ROWS }
+                for i in 0u64..shown {
+                    let e = entries[i].clone()
+                    let selected = i == p.selected
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(if selected { tokens.accent } else { tokens.surface })
+                        color: .Some(if selected { tokens.accent_ink } else { tokens.ink })
+                        radius: quotient_ui.design.RADIUS_CONTROL
+                        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 6.0)
+                        font: ui_font(quotient_ui.design.TEXT_BODY)
+                    })
+                    v.button_styled("palette-row-$i", e.label.clone(), row_st, PaletteMsg.Pick { index: i })
+                }
+                v.text("palette-footer", "Up Down to move, Enter to run, Esc to close", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            }
+        }
+    }
+}
+
+fn draw_shortcuts(mut v: ui.View<PaletteMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    v.row("palette-shortcuts-header", ui.Box { w: .Fill, align: .Center, gap: quotient_ui.design.SPACE_2 }) { mut v =>
+        v.text("palette-shortcuts-title", "Keyboard shortcuts", v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+        v.spacer("palette-shortcuts-space", .Fill, .Fixed { pt: 1.0 })
+        chip(mut v, "palette-shortcuts-back", "Back", tokens, false, PaletteMsg.BackToList)
+    }
+    let map = shortcut_map()
+    for i in 0u64..map.len() {
+        let s = map[i].clone()
+        v.row("palette-shortcut-$i", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_3, align: .Center }) { mut v =>
+            v.text("palette-shortcut-keys-$i", s.keys.clone(), v.style(ui.Style { color: .Some(tokens.accent), font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 13.0) }))
+            v.text("palette-shortcut-label-$i", s.label.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+            v.spacer("palette-shortcut-space-$i", .Fill, .Fixed { pt: 1.0 })
+            v.text("palette-shortcut-scope-$i", s.scope.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        }
+    }
+}
