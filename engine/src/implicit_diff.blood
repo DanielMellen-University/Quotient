@@ -419,6 +419,135 @@ priv fn rational_expr(move value: quotient_engine.rational.Rational) -> quotient
 }
 
 
+priv fn power_expr(move base: quotient_engine.ast.Expr, exponent: u64) -> quotient_engine.ast.Expr {
+    if exponent == 1u64 { return base }
+    .Pow(boxed(base), boxed(integer(exponent.to_i64())))
+}
+
+priv fn term_expr(term: Term) -> quotient_engine.ast.Expr {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    let unit = term.c.numerator() == std.bigint.BigInt.one() && term.c.denominator() == std.bigint.BigInt.one()
+    let negative_one = term.c.numerator() == std.bigint.BigInt.one().neg() && term.c.denominator() == std.bigint.BigInt.one()
+    let has_vars = term.px > 0u64 || term.py > 0u64
+    if (!unit && !(negative_one && has_vars)) || !has_vars { factors.push(rational_expr(term.c.clone())) }
+    if term.px > 0u64 { factors.push(power_expr(.Var("x"), term.px)) }
+    if term.py > 0u64 { factors.push(power_expr(.Var("y"), term.py)) }
+    let body: quotient_engine.ast.Expr = if factors.len() == 1u64 { factors[0u64].clone() } else { .Mul(move factors) }
+    if negative_one && has_vars { return .Neg(boxed(body)) }
+    body
+}
+
+priv fn before_term(a: Term, b: Term) -> bool {
+    if a.px != b.px { return a.px > b.px }
+    a.py > b.py
+}
+
+priv fn poly_expr(a: Poly2) -> quotient_engine.ast.Expr {
+    if a.terms.is_empty() { return integer(0) }
+    let sorted: Vec<Term> = []
+    for term in a.terms {
+        let index = sorted.len()
+        for i in 0u64..sorted.len() {
+            if before_term(term.clone(), sorted[i].clone()) { index = i; break }
+        }
+        try { sorted.insert(index, term.clone())? } catch { _ => sorted.push(term.clone()) }
+    }
+    if sorted.len() == 1u64 { return term_expr(sorted[0u64].clone()) }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    for term in sorted { terms.push(term_expr(term)) }
+    .Add(move terms)
+}
+
+/// Make the denominator start with a positive leading coefficient.
+priv fn normalize_sign(move n: Poly2, move d: Poly2) -> (Poly2, Poly2) {
+    if leading(d.clone()) is .Some(lead) {
+        if quotient_engine.rational.Rational.is_negative(lead.c) {
+            return (poly_neg2(n), poly_neg2(d))
+        }
+    }
+    (n, d)
+}
+
+/// Write -(a / b) as (-a) / b and -1 * a as -a.
+priv fn negate_numerator(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    if value is .Neg(inner) {
+        let inside = child(inner)?
+        if inside is .Div(a, b) {
+            return .Div(boxed(.Neg(boxed(child(a)?))), b)
+        }
+    }
+    if value is .Mul(factors) {
+        if factors.len() > 1u64 && is_negative_one(factors[0u64].clone())? {
+            let rest: Vec<quotient_engine.ast.Expr> = []
+            for i in 1u64..factors.len() { rest.push(factors[i].clone()) }
+            let body: quotient_engine.ast.Expr = if rest.len() == 1u64 { rest[0u64].clone() } else { .Mul(move rest) }
+            return .Neg(boxed(body))
+        }
+    }
+    clone(value)?
+}
+
+/// Flatten quotients inside quotients: (a / b) / c = a / (b * c), a / (b / c) = a * c / b,
+/// and -(a) / b = -(a / b) stays as is.
+priv fn flatten_division(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    match value {
+        .Div(top_box, bottom_box) => {
+            let top = flatten_division(child(top_box)?)?
+            let bottom = flatten_division(child(bottom_box)?)?
+            if bottom is .Div(b_box, c_box) {
+                let b = child(b_box)?
+                let c = child(c_box)?
+                return flatten_division(.Div(boxed(.Mul([top, c])), boxed(b)))?
+            }
+            if top is .Div(a_box, b_box) {
+                let a = child(a_box)?
+                let b = child(b_box)?
+                return flatten_division(.Div(boxed(a), boxed(.Mul([b, bottom]))))?
+            }
+            if top is .Neg(inner) {
+                return .Neg(boxed(flatten_division(.Div(boxed(child(inner)?), boxed(bottom)))?))
+            }
+            .Div(boxed(top), boxed(bottom))
+        },
+        .Neg(inner) => .Neg(boxed(flatten_division(child(inner)?)?)),
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(flatten_division(factor)?) }
+            .Mul(move out)
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(flatten_division(term)?) }
+            .Add(move out)
+        },
+        _ => clone(value)?,
+    }
+}
+
+/// Build -Fx / Fy and cancel common factors when both are polynomials.
+priv fn quotient_derivative(fx: quotient_engine.ast.Expr, fy: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    let flat_top = flatten_division(fx)?
+    let flat_bottom = flatten_division(fy)?
+    let top = simplified(.Neg(boxed(flat_top)))?
+    let bottom = simplified(flat_bottom)?
+    let raw = negate_numerator(simplified(flatten_division(.Div(boxed(clone(top)?), boxed(clone(bottom)?)))?)?)?
+    let top_poly = poly_of(top.clone())?
+    let bottom_poly = poly_of(bottom.clone())?
+    if top_poly is .Some(np) {
+        if bottom_poly is .Some(dp) {
+            if poly_is_zero(dp.clone()) { return raw }
+            let (cn, cd) = cancel_common(np, dp)?
+            let (sn, sd) = normalize_sign(cn, cd)
+            if sd.terms.len() == 1u64 && sd.terms[0u64].px == 0u64 && sd.terms[0u64].py == 0u64 {
+                let scale = rdiv(rat(1), sd.terms[0u64].c.clone())?
+                return negate_numerator(simplified(poly_expr(poly_scale2(sn, scale)?))?)?
+            }
+            return negate_numerator(simplified(.Div(boxed(poly_expr(sn)), boxed(poly_expr(sd))))?)?
+        }
+    }
+    raw
+}
+
 
 // ---------- bivariate gcd, as polynomials in x with coefficients in y ----------
 
@@ -566,4 +695,22 @@ priv fn poly_gcd2(a: Poly2, b: Poly2) -> Poly2 fails { ImplicitDiffError } {
     let gp = from_x_coefficients(pg)?
     if poly_is_zero(content.clone()) { return gp }
     poly_mul2(gp, content)?
+}
+
+
+priv fn is_negative_one(value: quotient_engine.ast.Expr) -> bool fails { ImplicitDiffError } {
+    if rational_constant(value)? is .Some(r) {
+        return r.numerator() == std.bigint.BigInt.one().neg() && r.denominator() == std.bigint.BigInt.one()
+    }
+    false
+}
+
+priv fn rational_constant(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { ImplicitDiffError } {
+    match value {
+        .Num(n) => .Some(n.clone()),
+        .Neg(inner) => {
+            if rational_constant(child(inner)?)? is .Some(v) { .Some(quotient_engine.rational.Rational.neg(v)) } else { .None }
+        },
+        _ => .None,
+    }
 }
