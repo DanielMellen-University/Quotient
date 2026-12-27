@@ -381,6 +381,122 @@ priv fn coefficient_sentence(a: quotient_engine.rational.Rational, b: quotient_e
     "Read the coefficients: a = ${a.to_str()}, b = ${b.to_str()}, c = ${c.to_str()}."
 }
 
+priv struct SolveBody {
+    outcome: Outcome,
+    method: Method,
+    factored_text: str,
+    roots: Vec<Root>,
+}
+
+priv fn solve_degenerate(variable: str, b: quotient_engine.rational.Rational, c: quotient_engine.rational.Rational, mut steps: Vec<str>) -> SolveBody fails { QuadraticError } {
+    let roots: Vec<Root> = []
+    if b.is_zero() {
+        if c.is_zero() {
+            steps.push("Every coefficient is zero, so the equation 0 = 0 is true for every value of ${variable}.")
+            return SolveBody { outcome: .AllValues, method: .Identity, factored_text: "", roots: move roots }
+        }
+        steps.push("The variable terms cancel and leave ${c.to_str()} = 0, which is never true, so there is no solution.")
+        return SolveBody { outcome: .NoSolution, method: .Contradiction, factored_text: "", roots: move roots }
+    }
+    steps.push("The coefficient of ${variable}^2 is zero, so this is the linear equation ${b.to_str()} * ${variable} + ${c.to_str()} = 0.")
+    let value = try { c.neg().div(b)? } catch { _ => fail .Limit }
+    steps.push("Move the constant term to the right side and divide both sides by ${b.to_str()} to get ${variable} = ${value.to_str()}.")
+    roots.push(root_of(.Num(value.clone()), value.to_f64(), 0.0)?)
+    SolveBody { outcome: .Unique, method: .Linear, factored_text: "", roots: move roots }
+}
+
+priv fn solve_factored(
+    variable: str,
+    a: quotient_engine.rational.Rational,
+    ints: Integers,
+    square_root: std.bigint.BigInt,
+    mut steps: Vec<str>,
+) -> SolveBody fails { QuadraticError } {
+    let roots: Vec<Root> = []
+    let denominator = std.bigint.BigInt.from_i64(2).mul(ints.a)
+    let lower = rational_of(ints.b.neg().sub(square_root.clone()), denominator.clone())?
+    let upper = rational_of(ints.b.neg().add(square_root), denominator)?
+    let (first, second) = if lower.cmp(upper) is .Greater { (upper, lower) } else { (lower, upper) }
+    let factored = factored_form(a, first.clone(), second.clone(), variable)?
+    let shown = text(factored)?
+    let factored_text = "${pretty(shown)} = 0"
+    if first == second {
+        steps.push("The discriminant is zero, so the quadratic is a perfect square with one repeated root.")
+        steps.push("Write the equation in factored form: ${factored_text}.")
+        let factor = pretty(text(linear_factor(first.clone(), variable)?)?)
+        steps.push("A square is zero only when its base is zero, so ${factor} = 0.")
+        steps.push("Solving that equation gives ${variable} = ${first.to_str()}.")
+        roots.push(root_of(.Num(first.clone()), first.to_f64(), 0.0)?)
+        return SolveBody { outcome: .Repeated, method: .Factoring, factored_text: factored_text, roots: move roots }
+    }
+    steps.push("The discriminant is a positive perfect square, so both roots are rational and the quadratic factors over the rationals.")
+    steps.push("Write the equation in factored form: ${factored_text}.")
+    let f1 = pretty(text(linear_factor(first.clone(), variable)?)?)
+    let f2 = pretty(text(linear_factor(second.clone(), variable)?)?)
+    steps.push("A product is zero only when one of its factors is zero, so ${f1} = 0 or ${f2} = 0.")
+    steps.push("Solving each equation gives ${variable} = ${first.to_str()} and ${variable} = ${second.to_str()}.")
+    roots.push(root_of(.Num(first.clone()), first.to_f64(), 0.0)?)
+    roots.push(root_of(.Num(second.clone()), second.to_f64(), 0.0)?)
+    SolveBody { outcome: .TwoReal, method: .Factoring, factored_text: factored_text, roots: move roots }
+}
+
+priv fn solve_formula(
+    variable: str,
+    ints: Integers,
+    disc: std.bigint.BigInt,
+    discriminant: quotient_engine.rational.Rational,
+    disc_text: str,
+    whole_coefficients: bool,
+    mut steps: Vec<str>,
+) -> SolveBody fails { QuadraticError } {
+    let roots: Vec<Root> = []
+    let magnitude = if disc.is_neg() { disc.neg() } else { disc.clone() }
+    let (outside, inside) = square_free(magnitude)?
+    let denominator = std.bigint.BigInt.from_i64(2).mul(ints.a)
+    let flip = denominator.is_neg()
+    let positive_denominator = denominator.abs()
+    let parts = reduce_parts(Parts {
+        real: if flip { ints.b.clone() } else { ints.b.neg() },
+        factor: outside.clone(),
+        inside: inside.clone(),
+        denominator: positive_denominator,
+    })
+    let den_value = rational_of(parts.denominator.clone(), std.bigint.BigInt.one())?.to_f64()
+    let center = rational_of(parts.real.clone(), parts.denominator.clone())?.to_f64()
+    let spread = rat(parts.factor.clone())?.to_f64() * rat(parts.inside.clone())?.to_f64().sqrt() / den_value
+    let radical = text(radical_term(outside.clone(), inside)?)?
+    let shown_magnitude = if discriminant.is_negative() { discriminant.abs() } else { discriminant }
+    let shown_root = text(.Call("sqrt", [.Num(shown_magnitude)]))?
+    steps.push("Apply the quadratic formula: ${variable} = (-b +/- sqrt(b^2 - 4 * a * c)) / (2 * a).")
+    if !disc.is_neg() {
+        steps.push("The discriminant is positive but not a perfect square, so the two roots are irrational.")
+        if outside != std.bigint.BigInt.one() && whole_coefficients {
+            steps.push("Simplify the square root: ${shown_root} = ${radical}.")
+        }
+        let plus = real_root_expr(Parts { real: parts.real.clone(), factor: parts.factor.clone(), inside: parts.inside.clone(), denominator: parts.denominator.clone() }, true)?
+        let minus = real_root_expr(parts, false)?
+        let plus_text = text(clone(plus)?)?
+        let minus_text = text(clone(minus)?)?
+        steps.push("Write both roots and reduce any common factor: ${variable} = ${pretty(plus_text)} and ${variable} = ${pretty(minus_text)}.")
+        roots.push(root_of(plus, center + spread, 0.0)?)
+        roots.push(root_of(minus, center - spread, 0.0)?)
+        return SolveBody { outcome: .TwoReal, method: .QuadraticFormula, factored_text: "", roots: move roots }
+    }
+    steps.push("The discriminant is negative, so there are no real roots and the two roots are complex conjugates.")
+    steps.push("Write the square root of the negative discriminant using i: sqrt(${disc_text}) = ${shown_root} * i.")
+    if outside != std.bigint.BigInt.one() && whole_coefficients {
+        steps.push("Simplify the square root: ${shown_root} = ${radical}.")
+    }
+    let plus = complex_root_expr(Parts { real: parts.real.clone(), factor: parts.factor.clone(), inside: parts.inside.clone(), denominator: parts.denominator.clone() }, true)?
+    let minus = complex_root_expr(parts, false)?
+    let plus_text = text(clone(plus)?)?
+    let minus_text = text(clone(minus)?)?
+    steps.push("Write both roots and reduce any common factor: ${variable} = ${pretty(plus_text)} and ${variable} = ${pretty(minus_text)}.")
+    roots.push(root_of(plus, center, spread)?)
+    roots.push(root_of(minus, center, -spread)?)
+    SolveBody { outcome: .TwoComplex, method: .QuadraticFormula, factored_text: "", roots: move roots }
+}
+
 /// Solve one quadratic equation given as text.
 pub fn solve(source: str) -> QuadraticSolution fails { QuadraticError } {
     let equation = read_equation(source)?
@@ -393,10 +509,6 @@ pub fn solve(source: str) -> QuadraticSolution fails { QuadraticError } {
     let discriminant = try { b.mul(b)?.sub(quotient_engine.rational.Rational.from_i64(4).mul(a)?.mul(c)?)? } catch { _ => fail .Limit }
     let standard_text = pretty(standard_equation_text(form, variable)?)
     let steps: Vec<str> = []
-    let roots: Vec<Root> = []
-    let factored_text = ""
-    let method: Method = .QuadraticFormula
-    let outcome: Outcome = .TwoReal
 
     if original_text != standard_text {
         steps.push("Rewrite the equation in standard form by expanding and moving every term to the left side: ${standard_text}.")
@@ -404,28 +516,9 @@ pub fn solve(source: str) -> QuadraticSolution fails { QuadraticError } {
         steps.push("The equation is already in standard form: ${standard_text}.")
     }
 
-    if a.is_zero() {
-        if b.is_zero() {
-            if c.is_zero() {
-                method = .Identity
-                outcome = .AllValues
-                steps.push("Every coefficient is zero, so the equation 0 = 0 is true for every value of ${variable}.")
-            } else {
-                method = .Contradiction
-                outcome = .NoSolution
-                steps.push("The variable terms cancel and leave ${c.to_str()} = 0, which is never true, so there is no solution.")
-            }
-        } else {
-            method = .Linear
-            outcome = .Unique
-            steps.push("The coefficient of ${variable}^2 is zero, so this is the linear equation ${b.to_str()} * ${variable} + ${c.to_str()} = 0.")
-            let value = try { c.neg().div(b)? } catch { _ => fail .Limit }
-            steps.push("Move the constant term to the right side and divide both sides by ${b.to_str()} to get ${variable} = ${value.to_str()}.")
-            roots.push(root_of(.Num(value.clone()), value.to_f64(), 0.0)?)
-        }
-    }
-
-    if !a.is_zero() {
+    let body = if a.is_zero() {
+        solve_degenerate(variable, b, c, mut steps)?
+    } else {
         let ints = clear_denominators(form)
         let disc = ints.b.mul(ints.b).sub(std.bigint.BigInt.from_i64(4).mul(ints.a).mul(ints.c))
         steps.push(coefficient_sentence(a, b, c))
@@ -434,112 +527,35 @@ pub fn solve(source: str) -> QuadraticSolution fails { QuadraticError } {
         let whole_coefficients = a.denominator() == one && b.denominator() == one && c.denominator() == one
         steps.push("Compute the discriminant b^2 - 4 * a * c = ${disc_text}.")
         if integer_square_root(disc.clone())? is .Some(square_root) {
-            method = .Factoring
-            let denominator = std.bigint.BigInt.from_i64(2).mul(ints.a)
-            let lower = rational_of(ints.b.neg().sub(square_root.clone()), denominator.clone())?
-            let upper = rational_of(ints.b.neg().add(square_root.clone()), denominator.clone())?
-            let (first, second) = if lower.cmp(upper) is .Greater { (upper, lower) } else { (lower, upper) }
-            let factored = factored_form(a, first.clone(), second.clone(), variable)?
-            let shown = text(factored)?
-            factored_text = "${pretty(shown)} = 0"
-            if first == second {
-                outcome = .Repeated
-                steps.push("The discriminant is zero, so the quadratic is a perfect square with one repeated root.")
-                steps.push("Write the equation in factored form: ${factored_text}.")
-                let factor = pretty(text(linear_factor(first.clone(), variable)?)?)
-                steps.push("A square is zero only when its base is zero, so ${factor} = 0.")
-                steps.push("Solving that equation gives ${variable} = ${first.to_str()}.")
-                roots.push(root_of(.Num(first.clone()), first.to_f64(), 0.0)?)
-            } else {
-                outcome = .TwoReal
-                steps.push("The discriminant is a positive perfect square, so both roots are rational and the quadratic factors over the rationals.")
-                steps.push("Write the equation in factored form: ${factored_text}.")
-                let f1 = pretty(text(linear_factor(first.clone(), variable)?)?)
-                let f2 = pretty(text(linear_factor(second.clone(), variable)?)?)
-                steps.push("A product is zero only when one of its factors is zero, so ${f1} = 0 or ${f2} = 0.")
-                steps.push("Solving each equation gives ${variable} = ${first.to_str()} and ${variable} = ${second.to_str()}.")
-                roots.push(root_of(.Num(first.clone()), first.to_f64(), 0.0)?)
-                roots.push(root_of(.Num(second.clone()), second.to_f64(), 0.0)?)
-            }
+            solve_factored(variable, a, ints, square_root, mut steps)?
         } else {
-            method = .QuadraticFormula
-            let magnitude = if disc.is_neg() { disc.neg() } else { disc.clone() }
-            let (outside, inside) = square_free(magnitude)?
-            let denominator = std.bigint.BigInt.from_i64(2).mul(ints.a)
-            let flip = denominator.is_neg()
-            let positive_denominator = denominator.abs()
-            let parts = reduce_parts(Parts {
-                real: if flip { ints.b.clone() } else { ints.b.neg() },
-                factor: outside.clone(),
-                inside: inside.clone(),
-                denominator: positive_denominator.clone(),
-            })
-            let den_value = rational_of(parts.denominator.clone(), std.bigint.BigInt.one())?.to_f64()
-            let center = rational_of(parts.real.clone(), parts.denominator.clone())?.to_f64()
-            let spread = rat(parts.factor.clone())?.to_f64() * rat(parts.inside.clone())?.to_f64().sqrt() / den_value
-            let radical = text(radical_term(outside.clone(), inside.clone())?)?
-            let root_text = text(sqrt_of(magnitude.clone())?)?
-            let shown_magnitude = if discriminant.is_negative() { discriminant.abs() } else { discriminant.clone() }
-            let shown_root = text(.Call("sqrt", [.Num(shown_magnitude.clone())]))?
-            steps.push("Apply the quadratic formula: ${variable} = (-b +/- sqrt(b^2 - 4 * a * c)) / (2 * a).")
-            if !disc.is_neg() {
-                outcome = .TwoReal
-                steps.push("The discriminant is positive but not a perfect square, so the two roots are irrational.")
-                if outside != std.bigint.BigInt.one() && whole_coefficients {
-                    steps.push("Simplify the square root: ${shown_root} = ${radical}.")
-                }
-                let plus = real_root_expr(Parts { real: parts.real.clone(), factor: parts.factor.clone(), inside: parts.inside.clone(), denominator: parts.denominator.clone() }, true)?
-                let minus = real_root_expr(Parts { real: parts.real.clone(), factor: parts.factor.clone(), inside: parts.inside.clone(), denominator: parts.denominator.clone() }, false)?
-                let plus_text = text(clone(plus)?)?
-                let minus_text = text(clone(minus)?)?
-                steps.push("Write both roots and reduce any common factor: ${variable} = ${pretty(plus_text)} and ${variable} = ${pretty(minus_text)}.")
-                roots.push(root_of(plus, center + spread, 0.0)?)
-                roots.push(root_of(minus, center - spread, 0.0)?)
-            } else {
-                outcome = .TwoComplex
-                steps.push("The discriminant is negative, so there are no real roots and the two roots are complex conjugates.")
-                steps.push("Write the square root of the negative discriminant using i: sqrt(${disc_text}) = ${shown_root} * i.")
-                if outside != std.bigint.BigInt.one() && whole_coefficients {
-                    steps.push("Simplify the square root: ${shown_root} = ${radical}.")
-                }
-                let plus = complex_root_expr(Parts { real: parts.real.clone(), factor: parts.factor.clone(), inside: parts.inside.clone(), denominator: parts.denominator.clone() }, true)?
-                let minus = complex_root_expr(Parts { real: parts.real.clone(), factor: parts.factor.clone(), inside: parts.inside.clone(), denominator: parts.denominator.clone() }, false)?
-                let plus_text = text(clone(plus)?)?
-                let minus_text = text(clone(minus)?)?
-                steps.push("Write both roots and reduce any common factor: ${variable} = ${pretty(plus_text)} and ${variable} = ${pretty(minus_text)}.")
-                roots.push(root_of(plus, center, spread)?)
-                roots.push(root_of(minus, center, -spread)?)
-            }
+            solve_formula(variable, ints, disc, discriminant.clone(), disc_text, whole_coefficients, mut steps)?
         }
     }
 
-    let solution_text = if outcome is .AllValues {
+    let solution_text = if body.outcome is .AllValues {
         "Every value of ${variable}"
-    } else if outcome is .NoSolution {
+    } else if body.outcome is .NoSolution {
         "No solution"
     } else {
-        join_solutions(variable, roots)
+        join_solutions(variable, body.roots)
     }
     QuadraticSolution {
-        variable: variable.clone(),
-        outcome: outcome,
-        method: method,
-        a: a.clone(),
-        b: b.clone(),
-        c: c.clone(),
+        variable: variable,
+        outcome: body.outcome,
+        method: body.method,
+        a: a,
+        b: b,
+        c: c,
         discriminant: discriminant,
-        original_text: original_text.clone(),
-        standard_text: standard_text.clone(),
-        factored_text: factored_text.clone(),
-        roots: move roots,
-        solution_text: solution_text.clone(),
+        original_text: original_text,
+        standard_text: standard_text,
+        factored_text: body.factored_text,
+        roots: move body.roots,
+        solution_text: solution_text,
         steps: move steps,
     }
 }
-
-
-
-
 
 priv fn write_number(mut out: std.bytes.Bytes, value: f64) {
     if value.is_finite() { out.push_str("${value}") } else { out.push_str("null") }
