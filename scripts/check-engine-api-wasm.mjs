@@ -56,7 +56,7 @@ const unsupported = call({ v: 2, op: "version", input: "" });
 assert.equal(unsupported.ok, false);
 assert.equal(unsupported.error.code, "UNSUPPORTED_VERSION");
 
-const unknown = call({ v: 1, op: "solve", input: "x" });
+const unknown = call({ v: 1, op: "unknown_op", input: "x" });
 assert.equal(unknown.ok, false);
 assert.equal(unknown.error.code, "UNKNOWN_OP");
 
@@ -82,6 +82,103 @@ assert.ok(
   memoryBytes() <= memoryBefore + 1_048_576,
   "repeated calls grew WASM memory by more than 1 MiB",
 );
+
+// QT-059: exercise simplify, expand, factor, solve, system, inequality, and auto end-to-end in WASM.
+const simpConst = call({ v: 1, op: "simplify", input: "2 + 3 * 4" });
+assert.equal(simpConst.ok, true, JSON.stringify(simpConst));
+assert.equal(simpConst.result.op, "simplify");
+assert.equal(simpConst.result.text, "14");
+assert.deepEqual(simpConst.result.numeric, [14]);
+assert.deepEqual(simpConst.result.intervals, []);
+assert.equal(simpConst.result.verified, true);
+assert.ok(Array.isArray(simpConst.steps));
+
+const simpSym = call({ v: 1, op: "simplify", input: "2x + 3x - x" });
+assert.equal(simpSym.ok, true, JSON.stringify(simpSym));
+assert.equal(simpSym.result.text, "4 * x");
+assert.equal(simpSym.result.verified, true);
+
+const expanded = call({ v: 1, op: "expand", input: "(x + 1)^2" });
+assert.equal(expanded.ok, true, JSON.stringify(expanded));
+assert.equal(expanded.result.op, "expand");
+assert.match(expanded.result.text, /x\^2/);
+assert.equal(expanded.result.verified, true);
+
+const factored = call({ v: 1, op: "factor", input: "x^2 - 9" });
+assert.equal(factored.ok, true, JSON.stringify(factored));
+assert.equal(factored.result.op, "factor");
+assert.equal(factored.result.verified, true);
+
+const solvedLinear = call({ v: 1, op: "solve", input: "2x + 3 = 7" });
+assert.equal(solvedLinear.ok, true, JSON.stringify(solvedLinear));
+assert.equal(solvedLinear.result.op, "solve");
+assert.equal(solvedLinear.result.text, "x = 2");
+assert.deepEqual(solvedLinear.result.numeric, [2]);
+assert.equal(solvedLinear.result.verified, true);
+
+const solvedQuad = call({ v: 1, op: "solve", input: "x^2 - 5x + 6 = 0" });
+assert.equal(solvedQuad.ok, true, JSON.stringify(solvedQuad));
+assert.equal(solvedQuad.result.verified, true);
+assert.ok(solvedQuad.result.numeric.some((n) => Math.abs(n - 2) < 1e-6));
+assert.ok(solvedQuad.result.numeric.some((n) => Math.abs(n - 3) < 1e-6));
+
+const solvedTrans = call({ v: 1, op: "solve", input: "cos(x) = x" });
+assert.equal(solvedTrans.ok, true, JSON.stringify(solvedTrans));
+assert.equal(solvedTrans.result.verified, true);
+assert.ok(solvedTrans.result.numeric.some((n) => Math.abs(n - 0.739085) < 1e-3));
+
+const sysComma = call({ v: 1, op: "system", input: "x + y = 3, x - y = 1" });
+assert.equal(sysComma.ok, true, JSON.stringify(sysComma));
+assert.equal(sysComma.result.op, "system");
+assert.deepEqual(sysComma.result.numeric, [2, 1]);
+assert.equal(sysComma.result.verified, true);
+
+const sysSemi = call({ v: 1, op: "system", input: "2x + y = 5; x - y = 1" });
+assert.equal(sysSemi.ok, true, JSON.stringify(sysSemi));
+assert.equal(sysSemi.result.op, "system");
+assert.deepEqual(sysSemi.result.numeric, [2, 1]);
+assert.equal(sysSemi.result.verified, true);
+
+const ineqLin = call({ v: 1, op: "inequality", input: "2x + 3 < 7" });
+assert.equal(ineqLin.ok, true, JSON.stringify(ineqLin));
+assert.equal(ineqLin.result.op, "inequality");
+assert.equal(ineqLin.result.intervals.length, 1);
+assert.equal(ineqLin.result.intervals[0].lower, "-inf");
+assert.equal(ineqLin.result.intervals[0].upper, "2");
+assert.equal(ineqLin.result.intervals[0].upper_closed, false);
+assert.equal(ineqLin.result.verified, true);
+
+const ineqQuad = call({ v: 1, op: "inequality", input: "x^2 - 4 > 0" });
+assert.equal(ineqQuad.ok, true, JSON.stringify(ineqQuad));
+assert.equal(ineqQuad.result.intervals.length, 2);
+assert.equal(ineqQuad.result.verified, true);
+
+const autoEq = call({ v: 1, op: "auto", input: "3x - 9 = 0" });
+assert.equal(autoEq.ok, true, JSON.stringify(autoEq));
+assert.equal(autoEq.result.op, "solve");
+assert.deepEqual(autoEq.result.numeric, [3]);
+assert.equal(autoEq.result.verified, true);
+
+const autoSys = call({ v: 1, op: "auto", input: "x + y = 5; x - y = 1" });
+assert.equal(autoSys.ok, true, JSON.stringify(autoSys));
+assert.equal(autoSys.result.op, "system");
+assert.equal(autoSys.result.verified, true);
+
+const autoIneq = call({ v: 1, op: "auto", input: "x^2 - 4 <= 0" });
+assert.equal(autoIneq.ok, true, JSON.stringify(autoIneq));
+assert.equal(autoIneq.result.op, "inequality");
+assert.equal(autoIneq.result.intervals.length, 1);
+assert.equal(autoIneq.result.verified, true);
+
+const autoExpr = call({ v: 1, op: "auto", input: "4 + 5 * 2" });
+assert.equal(autoExpr.ok, true, JSON.stringify(autoExpr));
+assert.equal(autoExpr.result.op, "simplify");
+assert.equal(autoExpr.result.text, "14");
+assert.equal(autoExpr.result.verified, true);
+
+const autoEmpty = call({ v: 1, op: "auto", input: "   " });
+assert.equal(autoEmpty.ok, false);
+assert.equal(autoEmpty.error.code, "INVALID_REQUEST");
 
 console.log(
   `WASM engine API smoke: protocol 1, parse/format/version, INVALID_JSON on malformed input, ` +

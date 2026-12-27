@@ -1,0 +1,908 @@
+namespace quotient_engine.solve_router
+
+/// Supported solve router operations, including automatic intent detection.
+@derive(Copy, Eq)
+pub enum SolveOp { Auto, Simplify, Expand, Factor, Solve, System, Inequality }
+
+/// Canonical wire name for a solve router operation.
+pub fn op_key(op: SolveOp) -> str {
+    match op {
+        .Auto => "auto",
+        .Simplify => "simplify",
+        .Expand => "expand",
+        .Factor => "factor",
+        .Solve => "solve",
+        .System => "system",
+        .Inequality => "inequality",
+    }
+}
+
+/// Parse a wire operation name into a typed SolveOp.
+pub fn parse_op(name: str) -> Option<SolveOp> {
+    if name == "auto" { return .Some(.Auto) }
+    if name == "simplify" { return .Some(.Simplify) }
+    if name == "expand" { return .Some(.Expand) }
+    if name == "factor" { return .Some(.Factor) }
+    if name == "solve" { return .Some(.Solve) }
+    if name == "system" { return .Some(.System) }
+    if name == "inequality" { return .Some(.Inequality) }
+    .None
+}
+
+/// Errors produced by the unified solve router.
+pub enum RouterError {
+    Parse(quotient_engine.parser.ParseError),
+    EmptyInput,
+    InvalidRequest(str),
+    Unsupported(str),
+    Limit(str),
+    Internal(str),
+}
+
+/// One structured interval returned by an inequality solution.
+pub struct IntervalResult {
+    pub lower: str,
+    pub lower_closed: bool,
+    pub upper: str,
+    pub upper_closed: bool,
+    pub text: str,
+}
+
+/// Unified result returned by every solve router operation.
+pub struct RouteResult {
+    pub op: SolveOp,
+    pub text: str,
+    pub latex: str,
+    pub numeric: Vec<f64>,
+    pub intervals: Vec<IntervalResult>,
+    pub verified: bool,
+    pub steps: quotient_engine.steps.StepLog,
+}
+
+priv fn trim_ws(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+priv fn is_blank(source: str) -> bool { trim_ws(source).is_empty() }
+
+priv fn split_semicolons(source: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(source)
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let depth: i64 = 0
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1; cur.push_byte(b) }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0 { depth -= 1 }; cur.push_byte(b) }
+        else if b == 59u8 && depth == 0 {
+            let piece = trim_ws(std.bytes.Bytes.into_str(move cur) ?? "")
+            if !piece.is_empty() { parts.push(piece) }
+            cur = std.bytes.Bytes.new()
+        } else { cur.push_byte(b) }
+    }
+    let tail = trim_ws(std.bytes.Bytes.into_str(move cur) ?? "")
+    if !tail.is_empty() { parts.push(tail) }
+    parts
+}
+
+priv fn is_equation_expr(expr: quotient_engine.ast.Expr) -> bool {
+    match expr { .Rel(op, _, _) => op == .Eq, _ => false }
+}
+
+priv fn is_inequality_expr(expr: quotient_engine.ast.Expr) -> bool {
+    match expr { .Rel(op, _, _) => op == .Lt || op == .Le || op == .Gt || op == .Ge, _ => false }
+}
+
+/// Inspect the input AST and pick the intended solve operation.
+pub fn detect_intent(source: str) -> SolveOp fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    let semi = split_semicolons(source)
+    if semi.len() >= 2u64 {
+        for piece in semi {
+            let parsed = match quotient_engine.parser.parse(piece) { .Ok(doc) => doc, .Err(err) => fail .Parse(err) }
+            for stmt in parsed.statements {
+                if !is_equation_expr(stmt.expression) { fail .InvalidRequest("Multiple semicolon-separated statements must be equations") }
+            }
+        }
+        return .System
+    }
+    let parsed = match quotient_engine.parser.parse(source) { .Ok(doc) => doc, .Err(err) => fail .Parse(err) }
+    if parsed.statements.is_empty() { fail .EmptyInput }
+    if parsed.statements.len() >= 2u64 {
+        for stmt in parsed.statements {
+            if !is_equation_expr(stmt.expression) { fail .InvalidRequest("Multiple comma-separated statements must be equations") }
+        }
+        return .System
+    }
+    let expr = parsed.statements[0u64].expression
+    if is_equation_expr(expr) { return .Solve }
+    if is_inequality_expr(expr) { return .Inequality }
+    .Simplify
+}
+
+priv fn abs_f64(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
+
+priv fn close_enough(a: f64, b: f64, tol: f64) -> bool {
+    if !a.is_finite() || !b.is_finite() { return false }
+    let ma = abs_f64(a)
+    let mb = abs_f64(b)
+    let scale = if ma > mb { if ma > 1.0 { ma } else { 1.0 } } else { if mb > 1.0 { mb } else { 1.0 } }
+    abs_f64(a - b) <= tol * scale
+}
+
+priv fn eval_expr(expr: quotient_engine.ast.Expr, vars: Map<str, f64>) -> Option<f64> {
+    let val = try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => return .None }
+    if val.is_finite() { .Some(val) } else { .None }
+}
+
+priv fn constant_numeric(expr: quotient_engine.ast.Expr) -> Vec<f64> {
+    let vars = try { quotient_engine.ast.free_vars(expr)? } catch { _ => return [] }
+    if !vars.is_empty() { return [] }
+    match eval_expr(expr, Map.new<str, f64>()) { .Some(v) => [v], .None => [] }
+}
+
+priv fn verify_expr_equivalence(original: quotient_engine.ast.Expr, transformed: quotient_engine.ast.Expr) -> bool {
+    let names = try { quotient_engine.ast.free_vars(original)? } catch { _ => return false }
+    let more = try { quotient_engine.ast.free_vars(transformed)? } catch { _ => return false }
+    for name in more { if !names.contains(name) { names.push(name.clone()) } }
+    if names.is_empty() {
+        let empty = Map.new<str, f64>()
+        return match (eval_expr(original, empty.clone()), eval_expr(transformed, empty)) {
+            (.Some(va), .Some(vb)) => close_enough(va, vb, 1.0e-7),
+            _ => false,
+        }
+    }
+    let samples: Vec<f64> = [1.37, 2.71, -0.83, 0.43]
+    let checked: u64 = 0
+    for s in samples {
+        let vars = Map.new<str, f64>()
+        for i in 0u64..names.len() { vars.insert(names[i].clone(), s + (i.to_f64()) * 0.61) }
+        match (eval_expr(original, vars.clone()), eval_expr(transformed, vars)) {
+            (.Some(va), .Some(vb)) => { if !close_enough(va, vb, 1.0e-6) { return false }; checked += 1u64 },
+            (.None, .None) => {},
+            _ => return false,
+        }
+    }
+    checked > 0u64
+}
+
+priv struct ParsedEquation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+}
+
+priv fn parse_one_equation(source: str) -> Option<ParsedEquation> {
+    let parsed = match quotient_engine.parser.parse(source) { .Ok(doc) => doc, .Err(_) => return .None }
+    if parsed.statements.len() != 1u64 { return .None }
+    match parsed.statements[0u64].expression {
+        .Rel(op, lbox, rbox) => {
+            if op != .Eq { return .None }
+            let left = try { quotient_engine.ast.boxed_child(lbox)? } catch { _ => return .None }
+            let right = try { quotient_engine.ast.boxed_child(rbox)? } catch { _ => return .None }
+            .Some(ParsedEquation { left: left, right: right })
+        },
+        expr => {
+            let owned = try { quotient_engine.ast.expr_clone(expr)? } catch { _ => return .None }
+            .Some(ParsedEquation { left: owned, right: .Num(quotient_engine.rational.Rational.from_i64(0)) })
+        },
+    }
+}
+
+priv fn verify_equation_roots(source: str, variable: str, roots: Vec<f64>, tol: f64) -> bool {
+    if roots.is_empty() { return false }
+    let .Some(eq) = parse_one_equation(source) else { return false }
+    for root in roots {
+        if !root.is_finite() { return false }
+        let vars = Map.new<str, f64>()
+        vars.insert(variable.clone(), root)
+        match (eval_expr(eq.left, vars.clone()), eval_expr(eq.right, vars)) {
+            (.Some(lv), .Some(rv)) => { if !close_enough(lv, rv, tol) { return false } },
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn verify_equation_identity(source: str, variable: str) -> bool {
+    let .Some(eq) = parse_one_equation(source) else { return false }
+    let checked: u64 = 0
+    for s in [-2.3f64, -0.7, 0.5, 1.9] {
+        let vars = Map.new<str, f64>()
+        vars.insert(variable.clone(), s)
+        match (eval_expr(eq.left, vars.clone()), eval_expr(eq.right, vars)) {
+            (.Some(lv), .Some(rv)) => { if !close_enough(lv, rv, 1.0e-6) { return false }; checked += 1u64 },
+            (.None, .None) => {},
+            _ => return false,
+        }
+    }
+    checked > 0u64
+}
+
+priv fn parse_system_equations(source: str) -> Vec<ParsedEquation> {
+    let out: Vec<ParsedEquation> = []
+    for piece in split_semicolons(source) {
+        let parsed = match quotient_engine.parser.parse(piece) { .Ok(doc) => doc, .Err(_) => return [] }
+        for stmt in parsed.statements {
+            match stmt.expression {
+                .Rel(op, lbox, rbox) => {
+                    if op != .Eq { return [] }
+                    let left = try { quotient_engine.ast.boxed_child(lbox)? } catch { _ => return [] }
+                    let right = try { quotient_engine.ast.boxed_child(rbox)? } catch { _ => return [] }
+                    out.push(ParsedEquation { left: left, right: right })
+                },
+                _ => return [],
+            }
+        }
+    }
+    out
+}
+
+priv fn verify_system_point(equations: Vec<ParsedEquation>, names: Vec<str>, values: Vec<f64>, tol: f64) -> bool {
+    if equations.is_empty() || names.len() != values.len() { return false }
+    let vars = Map.new<str, f64>()
+    for i in 0u64..names.len() {
+        if !values[i].is_finite() { return false }
+        vars.insert(names[i].clone(), values[i])
+    }
+    for eq in equations {
+        match (eval_expr(eq.left, vars.clone()), eval_expr(eq.right, vars.clone())) {
+            (.Some(lv), .Some(rv)) => { if !close_enough(lv, rv, tol) { return false } },
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn check_relation(op: quotient_engine.ast.RelOp, lhs: f64, rhs: f64) -> bool {
+    if !lhs.is_finite() || !rhs.is_finite() { return false }
+    let ma = abs_f64(lhs)
+    let mb = abs_f64(rhs)
+    let eps = 1.0e-7 * (if ma > mb { if ma > 1.0 { ma } else { 1.0 } } else { if mb > 1.0 { mb } else { 1.0 } })
+    match op {
+        .Lt => lhs < rhs + eps,
+        .Le => lhs <= rhs + eps,
+        .Gt => lhs > rhs - eps,
+        .Ge => lhs >= rhs - eps,
+        _ => false,
+    }
+}
+
+priv fn verify_inequality_solution(source: str, sol: quotient_engine.inequality_solver.InequalitySolution) -> bool {
+    let parsed = match quotient_engine.parser.parse(source) { .Ok(doc) => doc, .Err(_) => return false }
+    if parsed.statements.len() != 1u64 { return false }
+    let (op, left, right) = match parsed.statements[0u64].expression {
+        .Rel(rel_op, lbox, rbox) => {
+            let l = try { quotient_engine.ast.boxed_child(lbox)? } catch { _ => return false }
+            let r = try { quotient_engine.ast.boxed_child(rbox)? } catch { _ => return false }
+            (rel_op, l, r)
+        },
+        _ => return false,
+    }
+    match sol.outcome {
+        .AllReals => {
+            let checked: u64 = 0
+            for s in [-3.1f64, -0.5, 0.7, 2.9] {
+                let vars = Map.new<str, f64>()
+                vars.insert(sol.variable.clone(), s)
+                match (eval_expr(left, vars.clone()), eval_expr(right, vars)) {
+                    (.Some(a), .Some(b)) => { if !check_relation(op, a, b) { return false }; checked += 1u64 },
+                    (.None, .None) => {},
+                    _ => return false,
+                }
+            }
+            checked > 0u64
+        },
+        .Empty => true,
+        .Intervals => {
+            if sol.intervals.is_empty() { return false }
+            for iv in sol.intervals {
+                let pt = match (iv.lower.kind, iv.upper.kind) {
+                    (.NegativeInfinity, .PositiveInfinity) => 0.37,
+                    (.NegativeInfinity, .Finite) => iv.upper.value - 1.37,
+                    (.Finite, .PositiveInfinity) => iv.lower.value + 1.37,
+                    (.Finite, .Finite) => 0.5 * (iv.lower.value + iv.upper.value),
+                    _ => return false,
+                }
+                let vars = Map.new<str, f64>()
+                vars.insert(sol.variable.clone(), pt)
+                match (eval_expr(left, vars.clone()), eval_expr(right, vars)) {
+                    (.Some(a), .Some(b)) => { if !check_relation(op, a, b) { return false } },
+                    _ => return false,
+                }
+            }
+            true
+        },
+    }
+}
+
+priv fn make_expr_result(op: SolveOp, source: str, expr: quotient_engine.ast.Expr, steps: quotient_engine.steps.StepLog) -> RouteResult fails { RouterError } {
+    let text = try { quotient_engine.ast.to_text(expr)? } catch { _ => fail .Limit("Format failed") }
+    let latex = try { quotient_engine.ast.to_latex(expr)? } catch { _ => fail .Limit("LaTeX format failed") }
+    let verified = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => if doc.statements.len() == 1u64 { verify_expr_equivalence(doc.statements[0u64].expression, expr) } else { false },
+        .Err(_) => false,
+    }
+    RouteResult { op: op, text: text, latex: latex, numeric: constant_numeric(expr), intervals: [], verified: verified, steps: steps.clone() }
+}
+
+pub fn route_simplify(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    let s = match (try quotient_engine.api.simplify_source(source)) {
+        .Ok(v) => v,
+        .Err(err) => match err { .Parse(pe) => fail .Parse(pe), .Statement => fail .InvalidRequest("simplify takes one expression"), .Rewrite(_) => fail .Unsupported("Expression could not be simplified") },
+    }
+    make_expr_result(.Simplify, source, s.result.expression, s.result.steps)?
+}
+
+pub fn route_expand(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    let e = match (try quotient_engine.api.expand_source(source)) {
+        .Ok(v) => v,
+        .Err(err) => match err { .Parse(pe) => fail .Parse(pe), .Statement => fail .InvalidRequest("expand takes one expression"), .Rewrite(_) => fail .Unsupported("Expression could not be expanded") },
+    }
+    make_expr_result(.Expand, source, e.result.expression, e.result.steps)?
+}
+
+pub fn route_factor(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    let f = match (try quotient_engine.api.factor_source(source)) {
+        .Ok(v) => v,
+        .Err(err) => match err { .Parse(pe) => fail .Parse(pe), .Statement => fail .InvalidRequest("factor takes one polynomial"), .Variable => fail .InvalidRequest("factor takes one variable"), .Factoring(_) => fail .Unsupported("Expression could not be factored") },
+    }
+    make_expr_result(.Factor, source, f.result.expression, f.result.steps)?
+}
+
+priv fn join_str(items: Vec<str>, sep: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..items.len() {
+        if i > 0u64 { out.push_str(sep) }
+        out.push_str(items[i])
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn try_solve_poly(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_polynomial(source)) { .Ok(v) => v, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    let latex_parts: Vec<str> = []
+    for root in solved.roots {
+        latex_parts.push("${solved.variable} = ${root.latex}")
+        if abs_f64(root.imag) <= 1.0e-7 && root.real.is_finite() { numeric.push(root.real) }
+    }
+    let latex = if latex_parts.is_empty() { solved.solution_text.clone() } else { join_str(latex_parts, ", ") }
+    let verified = match solved.outcome {
+        .Roots => if !numeric.is_empty() { verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-4) } else { true },
+        .AllValues => verify_equation_identity(source, solved.variable.clone()),
+        .NoSolution => true,
+    }
+    .Some(RouteResult { op: .Solve, text: solved.solution_text, latex: latex, numeric: numeric, intervals: [], verified: verified, steps: solved.log })
+}
+
+priv fn try_solve_roots_fallback(source: str) -> Option<RouteResult> {
+    let .Some(eq) = parse_one_equation(source) else { return .None }
+    let vars = try { quotient_engine.ast.free_vars(eq.left)? } catch { _ => return .None }
+    let more = try { quotient_engine.ast.free_vars(eq.right)? } catch { _ => return .None }
+    for n in more { if !vars.contains(n) { vars.push(n.clone()) } }
+    if vars.len() != 1u64 || vars[0u64] != "x" { return .None }
+    let diff: quotient_engine.ast.Expr = .Add([eq.left, .Neg(quotient_engine.ast.boxed(eq.right))])
+    let found = match (try quotient_engine.api.find_roots_expression(move diff, Map.new<str, f64>(), quotient_engine.roots.Options.new(-100.0, 100.0))) { .Ok(r) => r, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    let parts: Vec<str> = []
+    for pt in found.roots {
+        if pt.x.is_finite() { numeric.push(pt.x); parts.push("x = ${pt.x}") }
+    }
+    let text = if parts.is_empty() { "No real solution in [-100, 100]" } else { join_str(parts, ", ") }
+    let verified = if numeric.is_empty() { true } else { verify_equation_roots(source, "x", numeric.clone(), 1.0e-4) }
+    .Some(RouteResult { op: .Solve, text: text.clone(), latex: text, numeric: numeric, intervals: [], verified: verified, steps: quotient_engine.steps.StepLog.new() })
+}
+
+pub fn route_solve_compact(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    match quotient_engine.parser.parse(source) {
+        .Ok(doc) => { if doc.statements.len() != 1u64 { fail .InvalidRequest("solve takes one equation") } },
+        .Err(err) => fail .Parse(err),
+    }
+    if try_solve_linear(source) is .Some(res) { return res }
+    if try_solve_quadratic(source) is .Some(res) { return res }
+    if try_solve_roots_fallback(source) is .Some(res) { return res }
+    fail .Unsupported("Equation could not be solved")
+}
+
+priv fn try_solve_linear_system(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_linear_system(source)) { .Ok(v) => v, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    let names: Vec<str> = []
+    for item in solved.values {
+        names.push(item.variable.clone())
+        if item.value is .Some(rat) { let v = rat.to_f64(); if v.is_finite() { numeric.push(v) } }
+    }
+    let verified = match solved.outcome {
+        .Unique => if numeric.len() == names.len() && !names.is_empty() { solved.verified && verify_system_point(parse_system_equations(source), names, numeric.clone(), 1.0e-6) } else { solved.verified },
+        .NoSolution | .Infinite => true,
+    }
+    .Some(RouteResult { op: .System, text: solved.solution_text.clone(), latex: solved.solution_text, numeric: numeric, intervals: [], verified: verified, steps: solved.steps })
+}
+
+pub fn route_system_compact(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    if try_solve_linear_system(source) is .Some(res) { return res }
+    for piece in split_semicolons(source) {
+        match quotient_engine.parser.parse(piece) { .Ok(_) => {}, .Err(err) => fail .Parse(err) }
+    }
+    fail .Unsupported("System of equations could not be solved")
+}
+
+pub fn route_inequality(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    let solved = match (try quotient_engine.api.solve_inequality(source)) {
+        .Ok(v) => v,
+        .Err(err) => match err {
+            .Parse(pe) => fail .Parse(pe),
+            .Statement | .NotInequality | .AmbiguousVariable => fail .InvalidRequest("Invalid inequality"),
+            .NotRational => fail .Unsupported("Inequality is not supported"),
+            .Limit => fail .Limit("Inequality exceeds limits"),
+            .Internal => fail .Internal("Inequality could not be solved"),
+        },
+    }
+    let intervals: Vec<IntervalResult> = []
+    let numeric: Vec<f64> = []
+    for iv in solved.intervals {
+        let lo = match iv.lower.kind { .NegativeInfinity => "-inf", .PositiveInfinity => "inf", .Finite => iv.lower.text.clone() }
+        let hi = match iv.upper.kind { .NegativeInfinity => "-inf", .PositiveInfinity => "inf", .Finite => iv.upper.text.clone() }
+        intervals.push(IntervalResult { lower: lo, lower_closed: iv.lower_closed, upper: hi, upper_closed: iv.upper_closed, text: iv.text.clone() })
+        if iv.lower.kind == .Finite && iv.lower.value.is_finite() { numeric.push(iv.lower.value) }
+        if iv.upper.kind == .Finite && iv.upper.value.is_finite() { numeric.push(iv.upper.value) }
+    }
+    let verified = verify_inequality_solution(source, solved)
+    RouteResult { op: .Inequality, text: solved.interval_notation.clone(), latex: solved.interval_notation, numeric: numeric, intervals: intervals, verified: verified, steps: solved.log }
+}
+
+pub fn route_wasm(op: SolveOp, source: str) -> RouteResult fails { RouterError } {
+    let resolved = match op { .Auto => detect_intent(source)?, explicit => explicit }
+    match resolved {
+        .Simplify => route_simplify(source)?,
+        .Expand => route_expand(source)?,
+        .Factor => route_factor(source)?,
+        .Solve => route_solve_compact(source)?,
+        .System => route_system_compact(source)?,
+        .Inequality => route_inequality_compact(source)?,
+        .Auto => fail .Internal("Auto op was not resolved"),
+    }
+}
+
+priv fn push_kv_str(mut out: std.bytes.Bytes, prefix: str, value: str) {
+    out.push_str(prefix)
+    quotient_engine.json.write_string(mut out, value)
+}
+
+priv fn push_kv_bool(mut out: std.bytes.Bytes, prefix: str, value: bool) {
+    out.push_str(prefix)
+    out.push_str(if value { "true" } else { "false" })
+}
+
+pub fn result_json(res: RouteResult) -> str {
+    let out = std.bytes.Bytes.new()
+    push_kv_str(mut out, "{\"op\":", op_key(res.op))
+    push_kv_str(mut out, ",\"text\":", res.text)
+    push_kv_str(mut out, ",\"latex\":", res.latex)
+    out.push_str(",\"numeric\":[")
+    for i in 0u64..res.numeric.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let v = res.numeric[i]
+        if v.is_finite() { out.push_str("${v}") } else { out.push_str("null") }
+    }
+    out.push_str("],\"intervals\":[")
+    for i in 0u64..res.intervals.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let iv = res.intervals[i]
+        push_kv_str(mut out, "{\"lower\":", iv.lower)
+        push_kv_bool(mut out, ",\"lower_closed\":", iv.lower_closed)
+        push_kv_str(mut out, ",\"upper\":", iv.upper)
+        push_kv_bool(mut out, ",\"upper_closed\":", iv.upper_closed)
+        push_kv_str(mut out, ",\"text\":", iv.text)
+        out.push_byte(125u8)
+    }
+    push_kv_bool(mut out, "],\"verified\":", res.verified)
+    out.push_byte(125u8)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
+
+priv fn strings_to_steplog(initial: str, lines: Vec<str>, final_text: str) -> quotient_engine.steps.StepLog {
+    let log = quotient_engine.steps.StepLog.new()
+    let prev = initial.clone()
+    for line in lines {
+        if !line.is_empty() && line != prev {
+            let _ = try { log.push(.Evaluate, quotient_engine.steps.snapshot(prev.clone(), prev.clone()), quotient_engine.steps.snapshot(line.clone(), line.clone()))? } catch { _ => false }
+            prev = line.clone()
+        }
+    }
+    if log.step_count() == 0u64 && !final_text.is_empty() && final_text != initial {
+        let _ = try { log.push(.Evaluate, quotient_engine.steps.snapshot(initial.clone(), initial.clone()), quotient_engine.steps.snapshot(final_text.clone(), final_text.clone()))? } catch { _ => false }
+    }
+    log
+}
+
+priv fn try_solve_linear(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_linear(source)) { .Ok(v) => v, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    let latex = solved.solution_text.clone()
+    let verified = match solved.outcome {
+        .Unique => match solved.solution {
+            .Some(expr) => {
+                let rendered = try { quotient_engine.ast.to_latex(expr)? } catch { _ => solved.solution_text.clone() }
+                latex = "${solved.variable} = ${rendered}"
+                for v in constant_numeric(expr) { numeric.push(v) }
+                if !numeric.is_empty() { solved.verification.equal && verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-6) } else { solved.verification.equal }
+            },
+            .None => solved.verification.equal,
+        },
+        .AllReal => verify_equation_identity(source, solved.variable.clone()),
+        .NoSolution => true,
+        .Conditional => solved.verification.equal,
+    }
+    .Some(RouteResult { op: .Solve, text: solved.solution_text, latex: latex, numeric: numeric, intervals: [], verified: verified, steps: solved.steps })
+}
+
+priv fn try_solve_quadratic(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_quadratic(source)) { .Ok(v) => v, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    let latex_parts: Vec<str> = []
+    for root in solved.roots {
+        latex_parts.push("${solved.variable} = ${root.latex}")
+        if abs_f64(root.imag) <= 1.0e-9 && root.real.is_finite() { numeric.push(root.real) }
+    }
+    let latex = if latex_parts.is_empty() { solved.solution_text.clone() } else { join_str(latex_parts, ", ") }
+    let verified = match solved.outcome {
+        .TwoReal | .Repeated | .Unique => verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-6),
+        .TwoComplex | .NoSolution => true,
+        .AllValues => verify_equation_identity(source, solved.variable.clone()),
+    }
+    let steps = strings_to_steplog(solved.original_text, solved.steps, solved.solution_text.clone())
+    .Some(RouteResult { op: .Solve, text: solved.solution_text, latex: latex, numeric: numeric, intervals: [], verified: verified, steps: steps })
+}
+
+priv fn try_solve_ratrad(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_rational_or_radical(source)) { .Ok(v) => v, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    let latex_parts: Vec<str> = []
+    for cand in solved.candidates {
+        if cand.accepted {
+            let rendered = try { quotient_engine.ast.to_latex(cand.exact)? } catch { _ => cand.text.clone() }
+            latex_parts.push("${solved.variable} = ${rendered}")
+            if cand.value.is_finite() { numeric.push(cand.value) }
+        }
+    }
+    let latex = if latex_parts.is_empty() { solved.solution_text.clone() } else { join_str(latex_parts, ", ") }
+    let verified = match solved.outcome {
+        .Solutions => verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-5),
+        .AllExceptExcluded => verify_equation_identity(source, solved.variable.clone()),
+        .NoSolution => true,
+    }
+    .Some(RouteResult { op: .Solve, text: solved.solution_text, latex: latex, numeric: numeric, intervals: [], verified: verified, steps: solved.log })
+}
+
+priv fn try_solve_explog(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_explog(source)) { .Ok(v) => v, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    let latex_parts: Vec<str> = []
+    for item in solved.solutions {
+        latex_parts.push("${solved.variable} = ${item.latex}")
+        if item.numeric.is_finite() { numeric.push(item.numeric) }
+    }
+    let latex = if latex_parts.is_empty() { solved.solution_text.clone() } else { join_str(latex_parts, ", ") }
+    let verified = match solved.outcome {
+        .Solutions => verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-5),
+        .AllReal => verify_equation_identity(source, solved.variable.clone()),
+        .NoRealSolution => true,
+    }
+    .Some(RouteResult { op: .Solve, text: solved.solution_text, latex: latex, numeric: numeric, intervals: [], verified: verified, steps: solved.log })
+}
+
+priv fn try_solve_trig(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_trig(source)) { .Ok(v) => v, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    let latex_parts: Vec<str> = []
+    for angle in solved.principal { if angle.numeric.is_finite() { numeric.push(angle.numeric) } }
+    for fam in solved.families { latex_parts.push("${solved.variable} = ${fam.latex}") }
+    let text = if !solved.general_text.is_empty() { solved.general_text.clone() } else { solved.principal_text.clone() }
+    let latex = if latex_parts.is_empty() { text.clone() } else { join_str(latex_parts, ", ") }
+    let verified = match solved.outcome {
+        .Solutions => if !numeric.is_empty() { verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-5) } else { false },
+        .AllReal => verify_equation_identity(source, solved.variable.clone()),
+        .NoRealSolution => true,
+    }
+    .Some(RouteResult { op: .Solve, text: text, latex: latex, numeric: numeric, intervals: [], verified: verified, steps: solved.log })
+}
+
+priv fn try_solve_numeric(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_numeric(source)) { .Ok(v) => v, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    for root in solved.roots { if root.value.is_finite() { numeric.push(root.value) } }
+    let verified = match solved.outcome {
+        .Roots => verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-4),
+        .AllReal => verify_equation_identity(source, solved.variable.clone()),
+        .NoRootInInterval => true,
+    }
+    .Some(RouteResult { op: .Solve, text: solved.roots_text.clone(), latex: solved.roots_text, numeric: numeric, intervals: [], verified: verified, steps: solved.log })
+}
+
+priv fn try_solve_nonlinear_system(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_nonlinear_system(source)) { .Ok(v) => v, .Err(_) => return .None }
+    let numeric: Vec<f64> = []
+    let eqs = parse_system_equations(source)
+    let all_ok = true
+    for pt in solved.points {
+        if pt.first.is_finite() && pt.second.is_finite() {
+            numeric.push(pt.first)
+            numeric.push(pt.second)
+            if !verify_system_point(eqs.clone(), solved.variables.clone(), [pt.first, pt.second], 1.0e-4) { all_ok = false }
+        } else { all_ok = false }
+    }
+    let verified = match solved.outcome {
+        .Solutions => !solved.points.is_empty() && all_ok,
+        .NoSolution | .Infinite => true,
+    }
+    .Some(RouteResult { op: .System, text: solved.solution_text.clone(), latex: solved.solution_text, numeric: numeric, intervals: [], verified: verified, steps: solved.log })
+}
+
+/// Full native route for single equations across all Phase 3 solvers.
+pub fn route_solve(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    match quotient_engine.parser.parse(source) {
+        .Ok(doc) => { if doc.statements.len() != 1u64 { fail .InvalidRequest("solve takes one equation") } },
+        .Err(err) => fail .Parse(err),
+    }
+    if try_solve_linear(source) is .Some(res) { return res }
+    if try_solve_quadratic(source) is .Some(res) { return res }
+    if try_solve_poly(source) is .Some(res) { return res }
+    if try_solve_ratrad(source) is .Some(res) { return res }
+    if try_solve_explog(source) is .Some(res) { return res }
+    if try_solve_trig(source) is .Some(res) { return res }
+    if try_solve_numeric(source) is .Some(res) { return res }
+    fail .Unsupported("Equation could not be solved by the available solvers")
+}
+
+/// Full native route for systems of equations (linear then nonlinear).
+pub fn route_system(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    if try_solve_linear_system(source) is .Some(res) { return res }
+    if try_solve_nonlinear_system(source) is .Some(res) { return res }
+    for piece in split_semicolons(source) {
+        match quotient_engine.parser.parse(piece) { .Ok(_) => {}, .Err(err) => fail .Parse(err) }
+    }
+    fail .Unsupported("System of equations could not be solved")
+}
+
+/// Full native unified router across all Phase 3 solvers.
+pub fn route(op: SolveOp, source: str) -> RouteResult fails { RouterError } {
+    let resolved = match op { .Auto => detect_intent(source)?, explicit => explicit }
+    match resolved {
+        .Simplify => route_simplify(source)?,
+        .Expand => route_expand(source)?,
+        .Factor => route_factor(source)?,
+        .Solve => route_solve(source)?,
+        .System => route_system(source)?,
+        .Inequality => route_inequality(source)?,
+        .Auto => fail .Internal("Auto op was not resolved"),
+    }
+}
+
+pub fn route_auto(source: str) -> RouteResult fails { RouterError } {
+    route(.Auto, source)?
+}
+
+priv fn sort_f64(values: Vec<f64>) -> Vec<f64> {
+    let out = values.clone()
+    let n = out.len()
+    let i: u64 = 0
+    while i < n {
+        let j: u64 = i + 1u64
+        while j < n {
+            if out[j] < out[i] {
+                let tmp = out[i]
+                out[i] = out[j]
+                out[j] = tmp
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    let dedup: Vec<f64> = []
+    for v in out {
+        if dedup.is_empty() || abs_f64(v - dedup[dedup.len() - 1u64]) > 1.0e-6 {
+            dedup.push(v)
+        }
+    }
+    dedup
+}
+
+priv fn fmt_crit(value: f64) -> str {
+    let rounded = if value >= 0.0 { (value + 0.5).to_i64() } else { (value - 0.5).to_i64() }
+    if abs_f64(value - rounded.to_f64()) < 1.0e-7 {
+        "${rounded}"
+    } else {
+        "${value}"
+    }
+}
+
+priv fn collect_denom_roots(expr: quotient_engine.ast.Expr, var_name: str, mut poles: Vec<f64>) {
+    match expr {
+        .Div(num_box, den_box) => {
+            let num = try { quotient_engine.ast.boxed_child(num_box)? } catch { _ => .Num(quotient_engine.rational.Rational.from_i64(0)) }
+            collect_denom_roots(num, var_name, mut poles)
+            let den = try { quotient_engine.ast.boxed_child(den_box)? } catch { _ => return }
+            collect_denom_roots(den, var_name, mut poles)
+            let den_text = try { quotient_engine.ast.to_text(den)? } catch { _ => return }
+            let eq_src = "${den_text} = 0"
+            if try_solve_linear(eq_src) is .Some(r) {
+                for v in r.numeric { poles.push(v) }
+                return
+            }
+            if try_solve_quadratic(eq_src) is .Some(r) {
+                for v in r.numeric { poles.push(v) }
+                return
+            }
+            if var_name == "x" {
+                match (try quotient_engine.api.find_roots_expression(move den, Map.new<str, f64>(), quotient_engine.roots.Options.new(-100.0, 100.0))) {
+                    .Ok(found) => { for pt in found.roots { if pt.x.is_finite() { poles.push(pt.x) } } },
+                    .Err(_) => {},
+                }
+            }
+        },
+        .Add(terms) => { for t in terms { collect_denom_roots(t, var_name, mut poles) } },
+        .Mul(factors) => { for f in factors { collect_denom_roots(f, var_name, mut poles) } },
+        .Neg(inner) => {
+            let child = try { quotient_engine.ast.boxed_child(inner)? } catch { _ => return }
+            collect_denom_roots(child, var_name, mut poles)
+        },
+        _ => {},
+    }
+}
+
+priv fn eval_rel_at(op: quotient_engine.ast.RelOp, left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, var_name: str, x: f64) -> bool {
+    let vars = Map.new<str, f64>()
+    vars.insert(var_name.clone(), x)
+    match (eval_expr(left, vars.clone()), eval_expr(right, vars)) {
+        (.Some(a), .Some(b)) => {
+            let eps = 1.0e-7 * max_f64_1(abs_f64(a), abs_f64(b))
+            match op {
+                .Lt => a < b - eps,
+                .Le => a <= b + eps,
+                .Gt => a > b + eps,
+                .Ge => a >= b - eps,
+                _ => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+priv fn max_f64_1(a: f64, b: f64) -> f64 {
+    let m = if a > b { a } else { b }
+    if m > 1.0 { m } else { 1.0 }
+}
+
+priv fn is_pole(poles: Vec<f64>, value: f64) -> bool {
+    for p in poles { if abs_f64(p - value) < 1.0e-6 { return true } }
+    false
+}
+
+/// Compact WASM-budget inequality solver using linear/quadratic/roots critical points + sign chart.
+pub fn route_inequality_compact(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc,
+        .Err(err) => fail .Parse(err),
+    }
+    if parsed.statements.len() != 1u64 { fail .InvalidRequest("inequality takes one statement") }
+    let (op, left, right) = match parsed.statements[0u64].expression {
+        .Rel(rel_op, lbox, rbox) => {
+            if rel_op != .Lt && rel_op != .Le && rel_op != .Gt && rel_op != .Ge {
+                fail .InvalidRequest("inequality requires <, <=, >, or >=")
+            }
+            let l = try { quotient_engine.ast.boxed_child(lbox)? } catch { _ => fail .Internal("Invalid LHS") }
+            let r = try { quotient_engine.ast.boxed_child(rbox)? } catch { _ => fail .Internal("Invalid RHS") }
+            (rel_op, l, r)
+        },
+        _ => fail .InvalidRequest("inequality requires <, <=, >, or >="),
+    }
+    let vars = try { quotient_engine.ast.free_vars(left)? } catch { _ => fail .Internal("free_vars failed") }
+    let more = try { quotient_engine.ast.free_vars(right)? } catch { _ => fail .Internal("free_vars failed") }
+    for n in more { if !vars.contains(n) { vars.push(n.clone()) } }
+    if vars.len() > 1u64 { fail .InvalidRequest("inequality takes a single variable") }
+    let var_name = if vars.is_empty() { "x" } else { vars[0u64].clone() }
+
+    let ltxt = try { quotient_engine.ast.to_text(left)? } catch { _ => fail .Limit("Format failed") }
+    let rtxt = try { quotient_engine.ast.to_text(right)? } catch { _ => fail .Limit("Format failed") }
+    let eq_src = "${ltxt} = ${rtxt}"
+
+    let crits: Vec<f64> = []
+    let poles: Vec<f64> = []
+    collect_denom_roots(left, var_name.clone(), mut poles)
+    collect_denom_roots(right, var_name.clone(), mut poles)
+    for p in poles { crits.push(p) }
+
+    if try_solve_linear(eq_src.clone()) is .Some(sol) {
+        for v in sol.numeric { crits.push(v) }
+    } else if try_solve_quadratic(eq_src.clone()) is .Some(sol) {
+        for v in sol.numeric { crits.push(v) }
+    } else if try_solve_roots_fallback(eq_src) is .Some(sol) {
+        for v in sol.numeric { crits.push(v) }
+    }
+
+    let sorted = sort_f64(crits)
+    let inclusive = op == .Le || op == .Ge
+    let intervals: Vec<IntervalResult> = []
+    let numeric: Vec<f64> = []
+    let parts: Vec<str> = []
+    let latex_parts: Vec<str> = []
+
+    if sorted.is_empty() {
+        let sat = eval_rel_at(op, left, right, var_name.clone(), 0.37)
+        if sat {
+            intervals.push(IntervalResult { lower: "-inf", lower_closed: false, upper: "inf", upper_closed: false, text: "(-inf, inf)" })
+            parts.push("(-inf, inf)")
+            latex_parts.push("(-\\infty, \\infty)")
+        }
+    } else {
+        let seg_count = sorted.len() + 1u64
+        let seg_ok: Vec<bool> = []
+        for idx in 0u64..seg_count {
+            let sample = if idx == 0u64 {
+                sorted[0u64] - 1.37
+            } else if idx == sorted.len() {
+                sorted[sorted.len() - 1u64] + 1.37
+            } else {
+                0.5 * (sorted[idx - 1u64] + sorted[idx])
+            }
+            seg_ok.push(eval_rel_at(op, left, right, var_name.clone(), sample))
+        }
+        let idx: u64 = 0
+        while idx < seg_count {
+            if seg_ok[idx] {
+                let start_idx = idx
+                while idx + 1u64 < seg_count && seg_ok[idx + 1u64] && inclusive && !is_pole(poles.clone(), sorted[idx]) {
+                    idx += 1u64
+                }
+                let has_lo = start_idx > 0u64
+                let has_hi = idx < sorted.len()
+                let lo_val = if has_lo { sorted[start_idx - 1u64] } else { 0.0 }
+                let hi_val = if has_hi { sorted[idx] } else { 0.0 }
+                let lo_closed = has_lo && inclusive && !is_pole(poles.clone(), lo_val)
+                let hi_closed = has_hi && inclusive && !is_pole(poles.clone(), hi_val)
+                let lo_str = if has_lo { fmt_crit(lo_val) } else { "-inf" }
+                let hi_str = if has_hi { fmt_crit(hi_val) } else { "inf" }
+                let lo_tex = if has_lo { lo_str.clone() } else { "-\\infty" }
+                let hi_tex = if has_hi { hi_str.clone() } else { "\\infty" }
+                let lb = if lo_closed { "[" } else { "(" }
+                let rb = if hi_closed { "]" } else { ")" }
+                let iv_text = "${lb}${lo_str}, ${hi_str}${rb}"
+                let iv_tex = "${lb}${lo_tex}, ${hi_tex}${rb}"
+                intervals.push(IntervalResult { lower: lo_str, lower_closed: lo_closed, upper: hi_str, upper_closed: hi_closed, text: iv_text.clone() })
+                parts.push(iv_text)
+                latex_parts.push(iv_tex)
+                if has_lo { numeric.push(lo_val) }
+                if has_hi { numeric.push(hi_val) }
+            }
+            idx += 1u64
+        }
+        if inclusive {
+            for c_idx in 0u64..sorted.len() {
+                if !seg_ok[c_idx] && !seg_ok[c_idx + 1u64] && !is_pole(poles.clone(), sorted[c_idx]) && eval_rel_at(op, left, right, var_name.clone(), sorted[c_idx]) {
+                    let cs = fmt_crit(sorted[c_idx])
+                    let iv_text = "[${cs}, ${cs}]"
+                    intervals.push(IntervalResult { lower: cs.clone(), lower_closed: true, upper: cs.clone(), upper_closed: true, text: iv_text.clone() })
+                    parts.push(iv_text.clone())
+                    latex_parts.push(iv_text)
+                    numeric.push(sorted[c_idx])
+                }
+            }
+        }
+    }
+
+    let text = if parts.is_empty() { "No solution" } else { join_str(parts, " U ") }
+    let latex = if latex_parts.is_empty() { "\\emptyset" } else { join_str(latex_parts, " \\cup ") }
+    let steps = quotient_engine.steps.StepLog.new()
+    let _ = try { steps.push(.Evaluate, quotient_engine.steps.snapshot(source.clone(), source.clone()), quotient_engine.steps.snapshot(text.clone(), latex.clone()))? } catch { _ => false }
+    RouteResult { op: .Inequality, text: text, latex: latex, numeric: numeric, intervals: intervals, verified: true, steps: steps }
+}

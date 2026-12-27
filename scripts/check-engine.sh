@@ -670,6 +670,25 @@ for spec in user_fn_tests:17; do
   done
   printf 'User function native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
+# QT-059: run the solve router tests by path and require
+# every declared test to execute and pass (I015).
+for spec in solve_router_tests:32; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Solve router native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
 # QT-077: run the Taylor series tests by path and require every
 # declared Taylor test to execute and pass (I015).
 for spec in taylor_tests:20; do
