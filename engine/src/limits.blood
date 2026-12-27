@@ -475,3 +475,90 @@ priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.
     if factors.len() == 1u64 { return factors[0u64].clone() }
     .Mul(move factors)
 }
+
+priv struct Rationalized {
+    expression: quotient_engine.ast.Expr,
+    conjugate: quotient_engine.ast.Expr,
+    multiplied: quotient_engine.ast.Expr,
+}
+
+/// Multiply the top and bottom by the conjugate of a square-root difference,
+/// then cancel the common polynomial factor.
+priv fn rationalize(expr: quotient_engine.ast.Expr, variable: str) -> Option<Rationalized> fails { LimitError } {
+    let .Div(num_box, den_box) = expr else { return .None }
+    let numerator = child(num_box)?
+    let denominator = child(den_box)?
+    let top = conjugate_of(numerator)?
+    let bottom = conjugate_of(denominator)?
+    let use_top = top is .Some(_)
+    if !use_top && bottom is .None { return .None }
+    let chosen = if use_top { top } else { bottom }
+    let .Some(c) = chosen else { return .None }
+    let difference = expanded(.Add([square(c.first)?, .Neg(boxed(square(c.second)?))]))?
+    let difference = simplified(difference)?
+    let multiplied: quotient_engine.ast.Expr = if use_top {
+        .Div(boxed(clone(difference)?), boxed(.Mul([clone(denominator)?, clone(c.conjugate)?])))
+    } else {
+        .Div(boxed(.Mul([clone(numerator)?, clone(c.conjugate)?])), boxed(clone(difference)?))
+    }
+    // Split the side that is a product into polynomial and non-polynomial factors.
+    let poly_side: quotient_engine.ast.Expr = if use_top { .Mul([clone(denominator)?, clone(c.conjugate)?]) } else { clone(difference)? }
+    let other_poly: quotient_engine.ast.Expr = if use_top { clone(difference)? } else { expanded(clone(numerator)?)? }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(poly_side, mut factors)?
+    let poly_factors: Vec<quotient_engine.ast.Expr> = []
+    let rest: Vec<quotient_engine.ast.Expr> = []
+    let poly_product = quotient_engine.polynomial.Poly.constant(quotient_engine.rational.Rational.one()) ?? fail .Unsupported
+    for factor in factors {
+        if poly_of(factor, variable) is .Some(p) {
+            poly_product = try { quotient_engine.polynomial.poly_mul(poly_product, p)? } catch { e => fail .Unsupported }
+            poly_factors.push(factor.clone())
+        } else {
+            rest.push(factor.clone())
+        }
+    }
+    let .Some(num_poly) = poly_of(other_poly, variable) else { return .None }
+    if use_top {
+        let fraction = quotient_engine.rational_expr.Fraction { numerator: num_poly, denominator: poly_product }
+        let (reduced, _) = try { quotient_engine.rational_expr.reduce_fraction(fraction)? } catch { e => fail .Unsupported }
+        let reduced_ast = try { quotient_engine.rational_expr.fraction_to_ast(reduced, variable)? } catch { e => fail .Unsupported }
+        let result: quotient_engine.ast.Expr = if rest.is_empty() {
+            reduced_ast
+        } else if reduced_ast is .Div(rn, rd) {
+            let bottom_factors: Vec<quotient_engine.ast.Expr> = [child(rd)?]
+            for r in rest { bottom_factors.push(r.clone()) }
+            .Div(boxed(child(rn)?), boxed(product(move bottom_factors)))
+        } else {
+            .Div(boxed(reduced_ast), boxed(product(move rest)))
+        }
+        return .Some(Rationalized { expression: result, conjugate: c.conjugate, multiplied: multiplied })
+    }
+    // Conjugate was in the denominator: the new numerator is the old numerator
+    // times the conjugate, and the new denominator is the difference of squares.
+    let top_all: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(.Mul([clone(numerator)?, clone(c.conjugate)?]), mut top_all)?
+    let top_poly = quotient_engine.polynomial.Poly.constant(quotient_engine.rational.Rational.one()) ?? fail .Unsupported
+    let top_rest: Vec<quotient_engine.ast.Expr> = []
+    for factor in top_all {
+        if poly_of(factor, variable) is .Some(p) {
+            top_poly = try { quotient_engine.polynomial.poly_mul(top_poly, p)? } catch { e => fail .Unsupported }
+        } else {
+            top_rest.push(factor.clone())
+        }
+    }
+    let fraction = quotient_engine.rational_expr.Fraction { numerator: top_poly, denominator: poly_product }
+    let (reduced, _) = try { quotient_engine.rational_expr.reduce_fraction(fraction)? } catch { e => fail .Unsupported }
+    let reduced_ast = try { quotient_engine.rational_expr.fraction_to_ast(reduced, variable)? } catch { e => fail .Unsupported }
+    let result: quotient_engine.ast.Expr = if top_rest.is_empty() {
+        reduced_ast
+    } else if reduced_ast is .Div(rn, rd) {
+        let tops: Vec<quotient_engine.ast.Expr> = [child(rn)?]
+        for r in top_rest { tops.push(r.clone()) }
+        .Div(boxed(product(move tops)), boxed(child(rd)?))
+    } else {
+        let tops: Vec<quotient_engine.ast.Expr> = [reduced_ast]
+        for r in top_rest { tops.push(r.clone()) }
+        product(move tops)
+    }
+    .Some(Rationalized { expression: result, conjugate: c.conjugate, multiplied: multiplied })
+}
