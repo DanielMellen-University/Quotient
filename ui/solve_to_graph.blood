@@ -909,3 +909,310 @@ pub fn draw_graph_view<Msg>(s: LinkState, mut v: ui.View<Msg>, tokens: quotient_
         quotient_ui.components.q_button(mut v, "stg-back", "Back to Solve", quotient_ui.components.QButtonKind.Ghost, tokens, map(LinkMsg.BackToSolve {}))
     }
 }
+
+/// Golden scene size.
+pub const SCENE_W: f32 = 960.0
+pub const SCENE_H: f32 = 640.0
+/// Header strip above the graph canvas with the input and answer.
+pub const HEADER_H: f32 = 56.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+priv fn push_line(mut out: str, x1: f32, y1: f32, x2: f32, y2: f32, w: f32, color: str) {
+    out.push("ui_line ")
+    push_px(mut out, x1); out.push(" ")
+    push_px(mut out, y1); out.push(" ")
+    push_px(mut out, x2); out.push(" ")
+    push_px(mut out, y2); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    out.push(color); out.push("\n")
+}
+
+priv fn push_dot(mut out: str, x: f32, y: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_dot ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+/// Viewport of the golden graph canvas.
+pub fn scene_viewport(s: LinkState) -> quotient_ui.viewport_state.ViewportState {
+    let v = s.workspace.viewport
+    v.width = SCENE_W.to_f64()
+    v.height = (SCENE_H - HEADER_H).to_f64()
+    move v
+}
+
+fn screen_of(view: quotient_ui.viewport_state.ViewportState, x: f64, y: f64) -> (f32, f32) {
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, x, y)
+    (sx.to_f32(), sy.to_f32() + HEADER_H)
+}
+
+/// Draws the grid and axes of the framed viewport.
+fn snap_grid(mut out: str, view: quotient_ui.viewport_state.ViewportState, dark: bool) {
+    for c in quotient_ui.graph_grid.commands(view, dark) {
+        let color = hex_color(c.color)
+        if c.kind is quotient_ui.graph_grid.CmdKind.Label {
+            push_text(mut out, c.x, c.y + c.h + HEADER_H - 3.0, 11.0, color, "mono", c.text)
+        } else {
+            push_rect(mut out, c.x, c.y + HEADER_H, c.w, c.h, 0.0, color, "none")
+        }
+    }
+}
+
+/// Clips a screen segment to the graph canvas with Liang-Barsky.
+/// Returns None when the segment is fully outside.
+fn clip_line(x1: f32, y1: f32, x2: f32, y2: f32) -> Option<(f32, f32, f32, f32)> {
+    let dx = x2 - x1
+    let dy = y2 - y1
+    let p = [-dx, dx, -dy, dy]
+    let q = [x1 - 0.0, SCENE_W - x1, y1 - HEADER_H, SCENE_H - y1]
+    let t0 = 0.0
+    let t1 = 1.0
+    for i in 0u64..4u64 {
+        if p[i] == 0.0 {
+            if q[i] < 0.0 { return .None }
+        } else {
+            let r = q[i] / p[i]
+            if p[i] < 0.0 {
+                if r > t1 { return .None }
+                if r > t0 { t0 = r }
+            } else {
+                if r < t0 { return .None }
+                if r < t1 { t1 = r }
+            }
+        }
+    }
+    .Some((x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy))
+}
+
+/// Draws one clipped curve segment.
+fn snap_segment(mut out: str, x1: f32, y1: f32, x2: f32, y2: f32, color: str) {
+    if clip_line(x1, y1, x2, y2) is .Some((a, b, c, d)) {
+        push_line(mut out, a, b, c, d, 2.5, color)
+    }
+}
+
+/// Draws sampled segments of one curve, dashed when asked.
+fn snap_segments(mut out: str, segments: Vec<Vec<quotient_engine.sampler.Point>>, view: quotient_ui.viewport_state.ViewportState, color: str, dashed: bool) {
+    for seg in segments {
+        for i in 1u64..seg.len() {
+            if dashed && (i / 3u64) % 2u64 == 1u64 { continue }
+            let a = seg[i - 1u64]
+            let b = seg[i]
+            if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() { continue }
+            let (x1, y1) = screen_of(view, a.x, a.y)
+            let (x2, y2) = screen_of(view, b.x, b.y)
+            snap_segment(mut out, x1, y1, x2, y2, color)
+        }
+    }
+}
+
+/// Samples and draws one planned curve.
+fn snap_curve(mut out: str, c: PlotCurve, view: quotient_ui.viewport_state.ViewportState) {
+    let color = hex_color(quotient_ui.design.curve_color(c.color_index))
+    if c.implicit {
+        let opts = quotient_engine.implicit.Options.new(view.x_min, view.x_max, view.y_min, view.y_max)
+        try {
+            let plot = quotient_engine.api.plot_implicit(c.source, Map.new<str, f64>(), opts)?
+            for seg in plot.segments {
+                for i in 1u64..seg.len() {
+                    let (x1, y1) = screen_of(view, seg[i - 1u64].x, seg[i - 1u64].y)
+                    let (x2, y2) = screen_of(view, seg[i].x, seg[i].y)
+                    snap_segment(mut out, x1, y1, x2, y2, color)
+                }
+            }
+        } catch { _ => {} }
+        return
+    }
+    let spec = quotient_ui.curve_renderer.explicit_spec(c.color_index + 1u64, c.source, c.color_index)
+    let sampled = quotient_ui.curve_renderer.sample_explicit(spec, view, Map.new<str, f64>(), .Rad)
+    snap_segments(mut out, sampled.segments, view, color, c.dashed)
+}
+
+priv fn push_shade(mut out: str, x: f32, y: f32, w: f32, h: f32, color: str) {
+    if w <= 0.0 || h <= 0.0 { return }
+    out.push("ui_shade ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    out.push(color); out.push("\n")
+}
+
+fn clamp_x(view: quotient_ui.viewport_state.ViewportState, x: f64) -> f64 {
+    if x < view.x_min || x.is_nan() { view.x_min } else if x > view.x_max { view.x_max } else { x }
+}
+
+/// Shades the planned regions: vertical bands for inequalities in x,
+/// the area between the integrand and the x axis for definite
+/// integrals, and the engine region mask for inequalities in x and y.
+fn snap_shades(mut out: str, plan: GraphPlan, view: quotient_ui.viewport_state.ViewportState, dark: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let color = hex_color(quotient_ui.design.curve_color(0u64))
+    let _ = t
+    if !plan.region_source.is_empty() {
+        let opts = quotient_engine.inequality.Options.new()
+        opts.x_min = view.x_min
+        opts.x_max = view.x_max
+        opts.y_min = view.y_min
+        opts.y_max = view.y_max
+        opts.columns = 48u64
+        opts.rows = 32u64
+        try {
+            let reg = quotient_engine.api.plot_inequality(plan.region_source, opts)?
+            let cols = reg.columns
+            let rows = reg.rows
+            if cols > 0u64 && rows > 0u64 && reg.mask.len() >= cols * rows {
+                let cw = view.width / cols.to_f64()
+                let ch = view.height / rows.to_f64()
+                for r in 0u64..rows {
+                    let c = 0u64
+                    while c < cols {
+                        if reg.mask[r * cols + c] == quotient_engine.inequality.MASK_INSIDE {
+                            let start = c
+                            while c < cols && reg.mask[r * cols + c] == quotient_engine.inequality.MASK_INSIDE { c += 1u64 }
+                            let top = view.height - (r + 1u64).to_f64() * ch
+                            push_shade(mut out, (start.to_f64() * cw).to_f32(), top.to_f32() + HEADER_H, ((c - start).to_f64() * cw).to_f32(), ch.to_f32(), color)
+                        } else { c += 1u64 }
+                    }
+                }
+            }
+        } catch { _ => {} }
+        return
+    }
+    for b in plan.bands {
+        let x0 = clamp_x(view, b.x_min)
+        let x1 = clamp_x(view, b.x_max)
+        if x1 <= x0 { continue }
+        let (sx0, _) = screen_of(view, x0, 0.0)
+        let (sx1, _) = screen_of(view, x1, 0.0)
+        if !plan.bands_to_axis {
+            push_shade(mut out, sx0, HEADER_H, sx1 - sx0, view.height.to_f32(), color)
+        } else {
+            if plan.curves.is_empty() { continue }
+            let src = plan.curves[0u64].source
+            let steps = 96u64
+            let (_, axis_y) = screen_of(view, 0.0, 0.0)
+            for i in 0u64..steps {
+                let xa = x0 + (x1 - x0) * i.to_f64() / steps.to_f64()
+                let xb = x0 + (x1 - x0) * (i + 1u64).to_f64() / steps.to_f64()
+                let ya = eval_at(src, xa) ?? 0.0
+                let yb = eval_at(src, xb) ?? 0.0
+                let ym = (ya + yb) * 0.5
+                let (sa, sy) = screen_of(view, xa, ym)
+                let (sb, _) = screen_of(view, xb, ym)
+                let top = sy.min(axis_y).max(HEADER_H)
+                let bot = sy.max(axis_y).min(SCENE_H)
+                push_shade(mut out, sa, top, sb - sa, bot - top, color)
+            }
+        }
+    }
+}
+
+/// Draws pinned solutions with their exact coordinate labels.
+fn snap_pins(mut out: str, plan: GraphPlan, view: quotient_ui.viewport_state.ViewportState, dark: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let ink = hex_color(t.ink)
+    let fill = hex_color(t.surface)
+    let accent = hex_color(t.accent)
+    for p in plan.pins {
+        if !p.x.is_finite() || !p.y.is_finite() { continue }
+        if p.x < view.x_min || p.x > view.x_max || p.y < view.y_min || p.y > view.y_max { continue }
+        let (sx, sy) = screen_of(view, p.x, p.y)
+        push_dot(mut out, sx, sy, 5.5, if p.closed { accent } else { fill }, accent)
+        let lw = p.label.len().to_f32() * 13.0 * 0.6 + 16.0
+        let lx = (sx + 10.0).min(SCENE_W - lw - 6.0)
+        let ly = (sy - 34.0).max(HEADER_H + 6.0)
+        push_rect(mut out, lx, ly, lw, 24.0, 12.0, fill, t_hairline(dark))
+        push_text(mut out, lx + 8.0, ly + 16.5, 13.0, ink, "math", p.label)
+    }
+}
+
+fn t_hairline(dark: bool) -> str { hex_color(quotient_ui.design.tokens(dark).hairline) }
+
+/// Deterministic draw-command snapshot of the linked Graph view after
+/// Graph this. The first line carries the theme, curve and pin counts,
+/// and scene size; the Python verifier renders it to SVG.
+pub fn scene_snapshot(s: LinkState, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let plan = s.handoff.plan
+    let view = scene_viewport(s)
+    let body: str = ""
+    push_rect(mut body, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, hex_color(t.canvas), "none")
+    push_text(mut body, 24.0, 24.0, 12.0, hex_color(t.muted), "ui", "Graph")
+    push_text(mut body, 24.0, 46.0, 18.0, hex_color(t.ink), "math", plan.input)
+    let answer = "-> ${plan.answer}"
+    push_text(mut body, 24.0 + plan.input.len().to_f32() * 18.0 * 0.55 + 16.0, 46.0, 16.0, hex_color(t.muted), "math", answer)
+    snap_grid(mut body, view, dark)
+    snap_shades(mut body, plan, view, dark)
+    for c in plan.curves { snap_curve(mut body, c, view) }
+    snap_pins(mut body, plan, view, dark)
+    // Legend of plotted curves.
+    let ly = HEADER_H + 22.0
+    for c in plan.curves {
+        let color = hex_color(quotient_ui.design.curve_color(c.color_index))
+        push_line(mut body, SCENE_W - 250.0, ly - 4.0, SCENE_W - 222.0, ly - 4.0, 3.0, color)
+        push_text(mut body, SCENE_W - 214.0, ly, 13.0, hex_color(t.ink), "math", c.label)
+        ly += 22.0
+    }
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" curves=${plan.curves.len()} pins=${plan.pins.len()} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    out.push(body)
+    move out
+}
+
+/// Golden: x^2 - 5x + 6 = 0 solved by the engine, then Graph this.
+pub fn golden_quadratic(dark: bool) -> str {
+    let s = new_link(dark)
+    solve_input(mut s, "x^2 - 5x + 6 = 0")
+    update(mut s, LinkMsg.GraphThis {})
+    scene_snapshot(s, dark)
+}
