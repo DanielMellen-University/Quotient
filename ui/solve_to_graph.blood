@@ -744,3 +744,87 @@ pub fn graph_this(mut s: quotient_ui.workspace_state.WorkspaceState, source: str
     let ids = apply_plan(mut s, plan)
     Handoff { plan: move plan, applied: true, expression_ids: move ids }
 }
+
+/// Solve result card with the Graph this handoff, linked to one shared
+/// workspace. The card solves through the real engine router.
+pub struct LinkState {
+    pub input: str = ""
+    pub has_result: bool = false
+    pub ok: bool = false
+    pub answer: str = ""
+    pub op_label: str = ""
+    pub error: str = ""
+    pub kind: PlotKind = PlotKind.None
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.new_workspace()
+    pub handoff: Handoff = Handoff {}
+    pub handoffs: u64 = 0u64
+    pub dark: bool = false
+}
+
+/// Messages handled by the linked card.
+pub enum LinkMsg { Submit { input: str }, GraphThis, BackToSolve }
+
+/// Fresh card on the Solve tab.
+pub fn new_link(dark: bool) -> LinkState {
+    let s = LinkState { dark: dark }
+    let _ = quotient_ui.workspace_state.switch_tab(mut s.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    move s
+}
+
+/// Solves the input with the engine: calculus requests go through the
+/// calculus router, everything else through the solve router.
+pub fn solve_input(mut s: LinkState, input: str) {
+    let src = trim_space(input)
+    s.input = src.clone()
+    s.has_result = true
+    s.ok = false
+    s.answer = ""
+    s.op_label = ""
+    s.error = ""
+    s.kind = PlotKind.None
+    s.handoff = Handoff {}
+    if src.is_empty() { s.error = "Enter something to solve"; return }
+    if calculus_intent(src) is .Some(_) {
+        try {
+            let res = quotient_engine.api.calculus_auto(src)?
+            s.ok = true
+            s.answer = res.text.clone()
+            s.op_label = quotient_engine.calculus_router.op_key(res.op)
+        } catch { _ => s.error = "Could not evaluate that" }
+    } else {
+        try {
+            let res = quotient_engine.api.solve_auto(src)?
+            s.ok = true
+            s.answer = res.text.clone()
+            s.op_label = quotient_engine.solve_router.op_key(res.op)
+        } catch { _ => s.error = "Could not solve that" }
+    }
+    if s.ok { s.kind = classify(src).kind }
+    quotient_ui.workspace_state.record_solve(mut s.workspace, src, s.op_label, if s.ok { s.answer.clone() } else { s.error.clone() }, s.ok)
+}
+
+/// True when the card shows the Graph this button.
+pub fn card_shows_button(s: LinkState) -> bool {
+    s.has_result && s.ok && s.kind != PlotKind.None && plan_is_plottable(build_plan(s.input))
+}
+
+/// True when the linked Graph view is showing.
+pub fn shows_graph(s: LinkState) -> bool {
+    s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Graph && s.handoff.applied
+}
+
+/// Handles one card message.
+pub fn update(mut s: LinkState, move msg: LinkMsg) {
+    match move msg {
+        LinkMsg.Submit { input } => solve_input(mut s, input)
+        LinkMsg.GraphThis => {
+            if card_shows_button(s) {
+                s.handoff = graph_this(mut s.workspace, s.input)
+                if s.handoff.applied { s.handoffs = s.handoffs + 1u64 }
+            }
+        }
+        LinkMsg.BackToSolve => {
+            let _ = quotient_ui.workspace_state.switch_tab(mut s.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+        }
+    }
+}
