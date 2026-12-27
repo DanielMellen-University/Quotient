@@ -476,6 +476,41 @@ fn boundary_endpoint(piece: Piece, index: u64, x: f64, kind: EndpointKind, view:
     Endpoint { x: x, y: y, kind: kind, piece: index, visible: !hidden && inside_view && y.is_finite() }
 }
 
+
+fn has_endpoint_at(endpoints: Vec<Endpoint>, x: f64) -> bool {
+    for e in endpoints { if e.x == x { return true } }
+    false
+}
+
+/// Boundary candidates from earlier piecewise conditions, for branches such as
+/// `otherwise` whose own interval is unbounded.
+fn exclusion_boundaries(piece: Piece, index: u64, view: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>, mut endpoints: Vec<Endpoint>) {
+    if piece.excluded.is_empty() { return }
+    let eps = (view.x_max - view.x_min) * 1e-7
+    for group in piece.excluded {
+        let ivs = try { apply_restrictions([unbounded()], group, bindings)? } catch { _ => [] }
+        for iv in ivs {
+            let candidates: Vec<f64> = []
+            if iv.has_lo { candidates.push(iv.lo) }
+            if iv.has_hi && !(iv.has_lo && iv.lo == iv.hi) { candidates.push(iv.hi) }
+            if iv.has_lo && iv.has_hi && iv.lo == iv.hi { candidates.push(iv.lo) }
+            for c in candidates {
+                if has_endpoint_at(endpoints, c) { continue }
+                let here = piece_contains(piece, c, bindings)
+                let left = piece_contains(piece, c - eps, bindings)
+                let right = piece_contains(piece, c + eps, bindings)
+                if here {
+                    if left && right { continue }
+                } else if left == right {
+                    continue
+                }
+                let kind = if here { EndpointKind.Closed } else { EndpointKind.Open }
+                endpoints.push(boundary_endpoint(piece, index, c, kind, view, bindings))
+            }
+        }
+    }
+}
+
 /// Samples every piece of a source over the viewport, clipped to its guards.
 pub fn sample_plot(source: str, view: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>) -> SampledPlot {
     let pieces = try {
@@ -509,6 +544,7 @@ pub fn sample_plot(source: str, view: quotient_ui.viewport_state.ViewportState, 
                 endpoints.push(boundary_endpoint(piece, index, iv.hi, iv.hi_kind, view, bindings))
             }
         }
+        exclusion_boundaries(piece, index, view, bindings, mut endpoints)
         let count = 0u64
         for seg in segments { count += seg.len() }
         out.push(SampledPiece { index: index, segments: move segments, endpoints: move endpoints, point_count: count })
