@@ -124,7 +124,7 @@ done
 
 # QT-021: run the polar sampler tests and its typed API and wire tests by
 # path, and require every declared polar test to execute.
-for spec in polar_tests:19 api_tests:10 wire_tests:22; do
+for spec in polar_tests:20 api_tests:10 wire_tests:22; do
   file=src/${spec%:*}.blood
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
