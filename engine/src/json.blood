@@ -189,7 +189,7 @@ pub fn decode_string(source: str) -> Result<str, RequestError> {
 pub struct Envelope {
     pub op: str,
     pub input: str,
-    /// Raw JSON text of an object input. Only plot_implicit and plot_parametric accept one;
+    /// Raw JSON text of an object input. Only plot_implicit, plot_parametric, and poi accept one;
     /// every other operation keeps the string input.
     pub object_input: Option<str>,
 }
@@ -326,7 +326,7 @@ pub fn parse_envelope(source: str) -> Result<Envelope, RequestError> {
         if !seen_version || !seen_op || !seen_input {
             fail request_error("INVALID_REQUEST", "Envelope requires v, op, and input")
         }
-        if object_input is .Some(_) && op != "plot_implicit" && op != "plot_parametric" {
+        if object_input is .Some(_) && op != "plot_implicit" && op != "plot_parametric" && op != "poi" {
             fail request_error("INVALID_REQUEST", "Envelope input must be a string")
         }
         .Ok(Envelope { op: move op, input: move input, object_input: move object_input })
@@ -768,5 +768,136 @@ pub fn parse_parametric_input(source: str) -> Result<ParametricInput, RequestErr
         skip_ws(mut cursor)
         if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after parametric plot input") }
         .Ok(ParametricInput { expression: move expression, bindings: move bindings, options: options })
+    } catch { error => .Err(error) }
+}
+
+/// Structured input of the poi operation.
+pub struct PoiInput {
+    pub curves: Vec<quotient_engine.poi.Curve>,
+    pub bindings: Map<str, f64>,
+    pub options: quotient_engine.poi.Options,
+}
+
+/// Read one curve entry: { "id": ..., "expression": ... }.
+priv fn poi_curve(mut cursor: Cursor) -> quotient_engine.poi.Curve fails { RequestError } {
+    expect(mut cursor, 123, "Each poi curve must be an object")?
+    let id = ""
+    let source = ""
+    let seen = 0u64
+    skip_ws(mut cursor)
+    if peek(cursor) != 125 {
+        while true {
+            skip_ws(mut cursor)
+            if peek(cursor) != 34 { fail syntax_error("Expected a poi curve key") }
+            let key = parse_string(mut cursor)?
+            skip_ws(mut cursor)
+            expect(mut cursor, 58, "Expected ':' after poi curve key")?
+            skip_ws(mut cursor)
+            if key == "id" {
+                if (seen & 1u64) != 0u64 { fail invalid("Duplicate poi curve key") }
+                seen |= 1u64
+                id = parse_string_field(mut cursor, "Poi curve id")?
+            } else if key == "expression" {
+                if (seen & 2u64) != 0u64 { fail invalid("Duplicate poi curve key") }
+                seen |= 2u64
+                source = parse_string_field(mut cursor, "Poi curve expression")?
+            } else {
+                fail invalid("Unknown poi curve key")
+            }
+            skip_ws(mut cursor)
+            if peek(cursor) == 125 { break }
+            expect(mut cursor, 44, "Expected ',' or '}' in poi curve")?
+            skip_ws(mut cursor)
+            if peek(cursor) == 125 { fail syntax_error("Trailing comma in poi curve") }
+        }
+    }
+    expect(mut cursor, 125, "Expected end of poi curve")?
+    if seen != 3u64 { fail invalid("Each poi curve requires id and expression") }
+    quotient_engine.poi.Curve { id: move id, source: move source }
+}
+
+priv fn poi_curves(mut cursor: Cursor) -> Vec<quotient_engine.poi.Curve> fails { RequestError } {
+    expect(mut cursor, 91, "Poi expressions must be an array")?
+    let curves: Vec<quotient_engine.poi.Curve> = []
+    skip_ws(mut cursor)
+    if peek(cursor) == 93 {
+        cursor.at += 1u64
+        return curves
+    }
+    while true {
+        if curves.len() == quotient_engine.poi.MAX_CURVES {
+            fail invalid("Poi expressions exceed the 32 curve limit")
+        }
+        skip_ws(mut cursor)
+        let curve = poi_curve(mut cursor)?
+        curves.push(move curve)
+        skip_ws(mut cursor)
+        if peek(cursor) == 93 {
+            cursor.at += 1u64
+            break
+        }
+        expect(mut cursor, 44, "Expected ',' or ']' in poi expressions")?
+        skip_ws(mut cursor)
+        if peek(cursor) == 93 { fail syntax_error("Trailing comma in poi expressions") }
+    }
+    curves
+}
+
+/// Parse the object form of a poi input:
+/// { expressions: [{ id, expression }], bindings?, xMin?, xMax?, yMin?, yMax?, angleMode? }.
+pub fn parse_poi_input(source: str) -> Result<PoiInput, RequestError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        skip_ws(mut cursor)
+        expect(mut cursor, 123, "Poi input must be an object")?
+        let curves: Vec<quotient_engine.poi.Curve> = []
+        let bindings = Map.new<str, f64>()
+        let options = quotient_engine.poi.Options.default()
+        let seen = 0u64
+        skip_ws(mut cursor)
+        if peek(cursor) != 125 {
+            while true {
+                skip_ws(mut cursor)
+                if peek(cursor) != 34 { fail syntax_error("Expected a poi input key") }
+                let key = parse_string(mut cursor)?
+                skip_ws(mut cursor)
+                expect(mut cursor, 58, "Expected ':' after poi input key")?
+                skip_ws(mut cursor)
+                let bit = if key == "expressions" { 1u64 } else if key == "bindings" { 2u64 } else if key == "xMin" { 4u64 } else if key == "xMax" { 8u64 } else if key == "yMin" { 16u64 } else if key == "yMax" { 32u64 } else if key == "angleMode" { 64u64 } else { 0u64 }
+                if bit == 0u64 { fail invalid("Unknown poi input key") }
+                if (seen & bit) != 0u64 { fail invalid("Duplicate poi input key") }
+                seen |= bit
+                if bit == 1u64 {
+                    curves = poi_curves(mut cursor)?
+                } else if bit == 2u64 {
+                    bindings = parametric_bindings(mut cursor)?
+                } else if bit == 4u64 {
+                    options.x_min = finite_number(mut cursor)?
+                } else if bit == 8u64 {
+                    options.x_max = finite_number(mut cursor)?
+                } else if bit == 16u64 {
+                    options.y_min = finite_number(mut cursor)?
+                } else if bit == 32u64 {
+                    options.y_max = finite_number(mut cursor)?
+                } else {
+                    let mode = parse_string_field(mut cursor, "Poi angleMode")?
+                    options.mode = match mode {
+                        "rad" => .Rad,
+                        "deg" => .Deg,
+                        _ => fail invalid("Poi angleMode must be rad or deg"),
+                    }
+                }
+                skip_ws(mut cursor)
+                if peek(cursor) == 125 { break }
+                expect(mut cursor, 44, "Expected ',' or '}' in poi input")?
+                skip_ws(mut cursor)
+                if peek(cursor) == 125 { fail syntax_error("Trailing comma in poi input") }
+            }
+        }
+        expect(mut cursor, 125, "Expected end of poi input")?
+        if (seen & 1u64) == 0u64 { fail invalid("Poi input requires expressions") }
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail syntax_error("Trailing content after poi input") }
+        .Ok(PoiInput { curves: move curves, bindings: move bindings, options: options })
     } catch { error => .Err(error) }
 }
