@@ -204,3 +204,91 @@ test "POI cache recomputes only when the traced curve, view, or inputs change" {
     assert hover_at(mut t, zoomed, specs, 1.6, 2.56, 0.0, 0.0)
     assert t.poi_compute_count == 2u64
 }
+
+test "hidden trace emits no crosshair, dot, or readout commands" {
+    let s = default_view()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert quotient_ui.hover_crosshair.trace_commands(t, s, parabola(), false).is_empty()
+    assert !quotient_ui.hover_crosshair.layout_readout(t, s).visible
+}
+
+test "active trace emits crosshair guides, trace dot, and coordinate readout" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 2.0, 4.0, 0.0, 0.0)
+    assert !t.snapped
+    let cmds = quotient_ui.hover_crosshair.trace_commands(t, s, specs, false)
+    let v = 0u64
+    let h = 0u64
+    let dot = 0u64
+    let ring = 0u64
+    let coord = ""
+    for c in cmds {
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.CrosshairV { v += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.CrosshairH { h += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.TraceDot { dot += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.SnapRing { ring += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.CoordText { coord = c.text.clone() }
+    }
+    assert v == 1u64 && h == 1u64 && dot == 1u64 && ring == 0u64
+    assert coord == quotient_ui.poi_overlay.format_coord(t.x, t.y, 4u8)
+    assert (t.x - 2.0).abs() < 0.02 && (t.y - 4.0).abs() < 0.05
+}
+
+test "snapped trace adds a snap ring and the POI kind label" {
+    let s = default_view()
+    let specs = quotient_ui.hover_crosshair.golden_specs()
+    let t = quotient_ui.hover_crosshair.golden_trace(s)
+    assert t.active && t.snapped
+    assert t.coord_text == "(0, 0)"
+    let cmds = quotient_ui.hover_crosshair.trace_commands(t, s, specs, true)
+    let ring = 0u64
+    let kind = ""
+    for c in cmds {
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.SnapRing { ring += 1u64 }
+        if c.kind is quotient_ui.hover_crosshair.TraceCmdKind.KindText { kind = c.text.clone() }
+    }
+    assert ring == 1u64
+    assert kind == "Root" || kind == "Minimum"
+}
+
+test "readout pill flips left near the right edge and below near the top edge" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 2.0, 4.0, 0.0, 0.0)
+    let normal = quotient_ui.hover_crosshair.layout_readout(t, s)
+    assert normal.x > t.screen_x && normal.y + normal.h < t.screen_y
+    t.screen_x = 790.0
+    let flipped = quotient_ui.hover_crosshair.layout_readout(t, s)
+    assert flipped.x + flipped.w < 790.0
+    assert flipped.x >= quotient_ui.hover_crosshair.READOUT_MARGIN
+    t.screen_x = 460.0
+    t.screen_y = 4.0
+    let below = quotient_ui.hover_crosshair.layout_readout(t, s)
+    assert below.y > 4.0
+}
+
+test "light and dark trace palettes use distinct readout ink and surface colors" {
+    let light = quotient_ui.hover_crosshair.palette(false)
+    let dark = quotient_ui.hover_crosshair.palette(true)
+    assert quotient_ui.design.rgb_u32(light.coord_ink) != quotient_ui.design.rgb_u32(dark.coord_ink)
+    assert quotient_ui.design.rgb_u32(light.pill_bg) != quotient_ui.design.rgb_u32(dark.pill_bg)
+}
+
+fn draw_hover_scene(m: quotient_ui.Model, mut v: ui.View<quotient_ui.Msg>) {
+    let s = default_view()
+    let specs = quotient_ui.hover_crosshair.golden_specs()
+    let t = quotient_ui.hover_crosshair.golden_trace(s)
+    v.stack("root", ui.Box {}, |mut v| {
+        quotient_ui.hover_crosshair.paint_scene(t, s, specs, Map.new<str, f64>(), .Rad, m.dark, mut v)
+    })
+}
+
+test "paint_scene renders grid, highlighted curve, and snapped crosshair onto ui.web.Surface" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(800.0, 600.0, true)
+    let model = quotient_ui.Model { dark: false }
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, draw_hover_scene, quotient_ui.on)
+    assert hdr.quads > 0u32 && hdr.strokes > 0u32
+}
