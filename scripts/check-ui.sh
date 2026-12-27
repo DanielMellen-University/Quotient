@@ -51,6 +51,8 @@ python3 tests/test_table_regression_golden.py
 python3 tests/test_parameter_sliders_golden.py
 # QT-060: Solve tab empty and solved goldens in light and dark modes.
 python3 tests/test_solve_tab_golden.py
+# QT-063: math keypad open drawer goldens in light and dark modes.
+python3 tests/test_math_keypad_golden.py
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
 # QT-013 / QT-080: run the math typesetter v1 and v2 tests by path and require
