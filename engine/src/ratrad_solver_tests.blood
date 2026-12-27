@@ -1,0 +1,255 @@
+namespace quotient_engine.ratrad_solver_tests
+
+priv fn has_step(result: quotient_engine.ratrad_solver.RatRadSolution, fragment: str) -> bool {
+    for step in result.steps {
+        if step.explanation.contains(fragment) || step.title.contains(fragment) { return true }
+    }
+    false
+}
+
+priv fn rejected(result: quotient_engine.ratrad_solver.RatRadSolution, value: str) -> bool {
+    for c in result.candidates {
+        if c.text == value && !c.accepted { return true }
+    }
+    false
+}
+
+test "1/(x - 1) = x/(x - 1) rejects the candidate x = 1 as extraneous" {
+    let r = quotient_engine.api.solve_rational_or_radical("1/(x - 1) = x/(x - 1)")?
+    assert r.kind is .Rational
+    assert r.outcome is .NoSolution
+    assert r.solution_text == "No solution"
+    assert r.excluded.len() == 1u64 && r.excluded[0u64] == "1"
+    assert rejected(r, "1")
+    assert has_step(r, "rejected as extraneous because it makes the denominator x - 1 equal to zero")
+}
+
+test "2/(x + 1) = 1/(x - 2) solves to x = 5" {
+    let r = quotient_engine.api.solve_rational_or_radical("2/(x + 1) = 1/(x - 2)")?
+    assert r.solution_text == "x = 5"
+    assert r.outcome is .Solutions
+    assert r.excluded.len() == 2u64
+    assert has_step(r, "excluded from the domain")
+    assert has_step(r, "Clear the denominators")
+}
+
+test "1/(x - 1) + 1/(x + 1) = 4/(x^2 - 1) solves to x = 2" {
+    let r = quotient_engine.api.solve_rational_or_radical("1/(x - 1) + 1/(x + 1) = 4/(x^2 - 1)")?
+    assert r.solution_text == "x = 2"
+    assert r.excluded.contains("1") && r.excluded.contains("-1")
+}
+
+test "sqrt(x + 3) = x - 3 gives x = 6 and rejects x = 1" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 3) = x - 3")?
+    assert r.kind is .Radical
+    assert r.solution_text == "x = 6"
+    assert rejected(r, "1")
+    assert has_step(r, "square both sides")
+    assert has_step(r, "rejected as extraneous because the two sides are not equal")
+}
+
+test "sqrt(2x + 1) = 3 solves to x = 4" {
+    let r = quotient_engine.api.solve_rational_or_radical_source("sqrt(2x + 1) = 3")?
+    assert r.solution_text == "x = 4"
+    assert r.candidates.len() == 1u64 && r.candidates[0u64].accepted
+}
+
+test "sqrt(x) = -2 has no solution because a square root is never negative" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x) = -2")?
+    assert r.solution_text == "No solution"
+    assert r.outcome is .NoSolution
+    assert rejected(r, "4")
+    assert has_step(r, "Reject an extraneous root")
+}
+
+test "two radicals sqrt(x + 5) - sqrt(x) = 1 solve to x = 4" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 5) - sqrt(x) = 1")?
+    assert r.solution_text == "x = 4"
+    assert r.kind is .Radical
+    let squares = 0u64
+    for step in r.steps { if step.title == "Isolate a square root and square both sides" { squares += 1u64 } }
+    assert squares == 2u64
+}
+
+test "mixed candidates (x - 2)/(x - 2) = x - 2 keep x = 3 and reject x = 2" {
+    let r = quotient_engine.api.solve_rational_or_radical("(x - 2)/(x - 2) = x - 2")?
+    assert r.solution_text == "x = 3"
+    assert r.candidates.len() == 2u64
+    assert rejected(r, "2")
+}
+
+test "mixed candidates (x^2 - 1)/(x - 1) = 3 keep x = 2 and reject x = 1" {
+    let r = quotient_engine.api.solve_rational_or_radical("(x^2 - 1)/(x - 1) = 3")?
+    assert r.solution_text == "x = 2"
+    assert rejected(r, "1")
+    assert has_step(r, "candidates x = 1, x = 2")
+}
+
+test "mixed candidates (x^2 - 5x + 6)/(x - 2) = 0 keep x = 3 and reject x = 2" {
+    let r = quotient_engine.api.solve_rational_or_radical("(x^2 - 5x + 6)/(x - 2) = 0")?
+    assert r.solution_text == "x = 3"
+    assert rejected(r, "2")
+}
+
+test "rational equation 1/x + 1/(x - 1) = 1 keeps two irrational solutions" {
+    let r = quotient_engine.api.solve_rational_or_radical("1/x + 1/(x - 1) = 1")?
+    assert r.solution_text == "x = (3 + sqrt(5)) / 2, x = (3 - sqrt(5)) / 2"
+    assert r.candidates.len() == 2u64
+    assert r.candidates[0u64].accepted && r.candidates[1u64].accepted
+}
+
+test "identity (x - 1)/(x - 1) = 1 holds for every real except x = 1" {
+    let r = quotient_engine.api.solve_rational_or_radical("(x - 1)/(x - 1) = 1")?
+    assert r.outcome is .AllExceptExcluded
+    assert r.solution_text == "Every real number except x = 1"
+}
+
+test "contradiction after clearing denominators gives no solution" {
+    let r = quotient_engine.api.solve_rational_or_radical("1/(x - 1) = 2/(x^2 - 1)")?
+    assert r.solution_text == "No solution"
+    assert rejected(r, "1")
+}
+
+test "negative right side sqrt(x + 1) = -3 is rejected after squaring" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 1) = -3")?
+    assert r.solution_text == "No solution"
+    assert rejected(r, "8")
+}
+
+test "sqrt(x + 7) = x + 1 solves to x = 2" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 7) = x + 1")?
+    assert r.solution_text == "x = 2"
+}
+
+test "sqrt(x^2 + 9) = x + 1 solves to x = 4" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x^2 + 9) = x + 1")?
+    assert r.solution_text == "x = 4"
+}
+
+test "coefficient before a radical 2*sqrt(x) = 6 solves to x = 9" {
+    let r = quotient_engine.api.solve_rational_or_radical("2*sqrt(x) = 6")?
+    assert r.solution_text == "x = 9"
+}
+
+test "square roots on both sides sqrt(x + 1) = sqrt(2x - 3) solve to x = 4" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 1) = sqrt(2x - 3)")?
+    assert r.solution_text == "x = 4"
+}
+
+test "plain-English rejection text names the extraneous root" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 3) = x - 3")?
+    let found = false
+    for step in r.steps {
+        if step.title == "Reject an extraneous root" {
+            assert step.explanation.starts_with("Substitute x = 1 into the original equation.")
+            assert step.explanation.contains("rejected as extraneous")
+            found = true
+        }
+    }
+    assert found
+}
+
+test "every recorded step is a plain-English sentence without em dashes" {
+    for source in ["1/(x - 1) = x/(x - 1)", "sqrt(x + 5) - sqrt(x) = 1", "(x - 1)/(x - 1) = 1"] {
+        let r = quotient_engine.api.solve_rational_or_radical(source)?
+        assert r.steps.len() >= 3u64
+        for step in r.steps {
+            assert step.explanation.len() > 0u64
+            assert step.explanation.byte(step.explanation.len() - 1u64) == 46
+            assert !step.explanation.contains("\u{2014}")
+            assert !step.title.contains("\u{2014}")
+        }
+        assert r.log.step_count() == r.steps.len()
+    }
+}
+
+test "the step log keeps the excluded values and the cleared equation" {
+    let r = quotient_engine.api.solve_rational_or_radical("2/(x + 1) = 1/(x - 2)")?
+    let json = r.log.to_json()?
+    assert json.contains("x = -1, x = 2")
+    assert json.contains("-5 + x = 0")
+}
+
+test "API source entry gives the same result as the main entry" {
+    let a = quotient_engine.api.solve_rational_or_radical("sqrt(x + 3) = x - 3")?
+    let b = quotient_engine.api.solve_rational_or_radical_source("sqrt(x + 3) = x - 3")?
+    assert a.solution_text == b.solution_text
+    assert a.steps.len() == b.steps.len()
+    assert a.original_text == "sqrt(x + 3) = x - 3"
+    assert a.variable == "x"
+}
+
+test "another variable name is solved by name" {
+    let r = quotient_engine.api.solve_rational_or_radical("2/(t + 1) = 1/(t - 2)")?
+    assert r.variable == "t"
+    assert r.solution_text == "t = 5"
+}
+
+test "outcome and kind keys are stable" {
+    assert quotient_engine.ratrad_solver.outcome_key(.Solutions) == "solutions"
+    assert quotient_engine.ratrad_solver.outcome_key(.NoSolution) == "no_solution"
+    assert quotient_engine.ratrad_solver.outcome_key(.AllExceptExcluded) == "all_except_excluded"
+    assert quotient_engine.ratrad_solver.kind_key(.Rational) == "rational"
+    assert quotient_engine.ratrad_solver.kind_key(.Radical) == "radical"
+}
+
+test "malformed, inequality, and multivariable inputs are rejected" {
+    let bad_parse = try { let _ = quotient_engine.api.solve_rational_or_radical("1/(x -")? ; false } catch { e => e is .Parse(_) }
+    assert bad_parse
+    let inequality = try { let _ = quotient_engine.api.solve_rational_or_radical("1/x > 2")? ; false } catch { e => e is .NotEquation }
+    assert inequality
+    let multi = try { let _ = quotient_engine.api.solve_rational_or_radical("1/x = y")? ; false } catch { e => e is .AmbiguousVariable }
+    assert multi
+    let unsupported = try { let _ = quotient_engine.api.solve_rational_or_radical("sin(x) = 1/x")? ; false } catch { e => e is .Unsupported }
+    assert unsupported
+}
+
+test "two-radical sum sqrt(x + 3) + sqrt(x) = 3 rejects nothing and solves to x = 1" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x) + sqrt(x + 3) = 3")?
+    assert r.solution_text == "x = 1"
+}
+
+test "sqrt(x) = 2 solves to x = 4" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x) = 2")?
+    assert r.solution_text == "x = 4"
+}
+
+test "cleared equations are written in descending powers" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 3) = x - 3")?
+    assert has_step(r, "-6 - x^2 + 7 * x = 0")
+    let s = quotient_engine.api.solve_rational_or_radical("1/(x - 1) = x/(x - 1)")?
+    assert has_step(s, "-1 - x^2 + 2 * x = 0")
+    assert !has_step(s, "1 * x")
+}
+
+test "rational equations with fractional and negative solutions" {
+    let a = quotient_engine.api.solve_rational_or_radical("1/(x + 2) = 3")?
+    assert a.solution_text == "x = -5/3"
+    let b = quotient_engine.api.solve_rational_or_radical("3/(x - 1) = 2/x")?
+    assert b.solution_text == "x = -2"
+    let c = quotient_engine.api.solve_rational_or_radical("(2x + 1)/(x - 3) = 1")?
+    assert c.solution_text == "x = -4"
+}
+
+test "x + 1/x = 2 has the repeated solution x = 1" {
+    let r = quotient_engine.api.solve_rational_or_radical("x + 1/x = 2")?
+    assert r.solution_text == "x = 1"
+    assert r.excluded.contains("0")
+}
+
+test "sqrt(3x - 2) = x - 2 gives x = 6 and rejects x = 1" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(3x - 2) = x - 2")?
+    assert r.solution_text == "x = 6"
+    assert rejected(r, "1")
+}
+
+test "two-radical sum sqrt(x + 2) + sqrt(x - 1) = 3 solves to x = 2" {
+    let r = quotient_engine.api.solve_rational_or_radical("sqrt(x + 2) + sqrt(x - 1) = 3")?
+    assert r.solution_text == "x = 2"
+}
+
+test "1/(x^2 - 4) = 1/(x - 2) keeps x = -1 and rejects the excluded candidate x = 2" {
+    let r = quotient_engine.api.solve_rational_or_radical("1/(x^2 - 4) = 1/(x - 2)")?
+    assert r.solution_text == "x = -1"
+    assert rejected(r, "2")
+}
