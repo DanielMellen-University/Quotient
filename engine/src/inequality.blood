@@ -611,3 +611,103 @@ priv fn cell_mask(parsed: Parsed, options: Options) -> Mask fails { InequalityEr
     }
     Mask { cells: move cells, undefined_cells: undefined_cells }
 }
+
+
+pub enum RequestError {
+    InvalidJson,
+    InvalidRequest(str),
+}
+
+priv fn ascii_space(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }
+
+priv const REQUEST_KEYS: [str; 11] = ["expr", "mode", "vars", "xMin", "xMax", "yMin", "yMax", "columns", "rows", "baseIntervals", "query"]
+
+priv fn number_field(doc: std.json.Value, key: str) -> Option<f64> fails { RequestError } {
+    let .Some(value) = doc.get_view(key) else { return .None }
+    let .Some(number) = value.as_f64() else { fail .InvalidRequest("${key} must be a number") }
+    if !number.is_finite() { fail .InvalidRequest("${key} must be finite") }
+    .Some(number)
+}
+
+priv fn count_field(doc: std.json.Value, key: str) -> Option<u64> fails { RequestError } {
+    let .Some(value) = doc.get_view(key) else { return .None }
+    let .Some(count) = value.as_u64() else { fail .InvalidRequest("${key} must be a nonnegative integer") }
+    .Some(count)
+}
+
+/// Optional membership query point, `[x, y]`.
+pub struct Query {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub struct WireRequest {
+    pub source: str,
+    pub options: Options,
+    pub query: Option<Query>,
+}
+
+/// Decode a `plot_inequality` input: a bare inequality row, or a JSON
+/// object with an `expr` field and optional viewport, grid, angle mode,
+/// slider values, and a `query` point.
+pub fn parse_request(input: str) -> WireRequest fails { RequestError } {
+    let trimmed = std.text.trim_bytes(input, ascii_space)
+    let options = Options.new()
+    if !trimmed.starts_with("{") {
+        if trimmed.is_empty() { fail .InvalidRequest("plot_inequality needs an inequality row") }
+        if trimmed.starts_with("[") { fail .InvalidRequest("plot_inequality input must be an inequality row or a JSON object") }
+        return WireRequest { source: input.clone(), options: options, query: .None }
+    }
+    let doc = std.json.Value.parse(trimmed) ?? fail .InvalidJson
+    if !doc.is_object() { fail .InvalidRequest("plot_inequality input must be a JSON object") }
+    let known = 0u64
+    for key in REQUEST_KEYS {
+        if doc.get_view(key) is .Some(_) { known += 1u64 }
+    }
+    if doc.len() != known { fail .InvalidRequest("Unknown or duplicate plot_inequality key") }
+    let .Some(expr) = doc.get_view("expr") else { fail .InvalidRequest("plot_inequality object needs an expr string") }
+    let .Some(source) = expr.as_str() else { fail .InvalidRequest("expr must be a string") }
+    if source.is_empty() { fail .InvalidRequest("plot_inequality needs an inequality row") }
+    if doc.get_view("mode") is .Some(mode) {
+        let .Some(name) = mode.as_str() else { fail .InvalidRequest("mode must be a string") }
+        if name == "deg" { options.mode = .Deg }
+        else if name != "rad" { fail .InvalidRequest("mode must be rad or deg") }
+    }
+    if number_field(doc, "xMin")? is .Some(value) { options.x_min = value }
+    if number_field(doc, "xMax")? is .Some(value) { options.x_max = value }
+    if number_field(doc, "yMin")? is .Some(value) { options.y_min = value }
+    if number_field(doc, "yMax")? is .Some(value) { options.y_max = value }
+    if count_field(doc, "columns")? is .Some(value) { options.columns = value }
+    if count_field(doc, "rows")? is .Some(value) { options.rows = value }
+    if count_field(doc, "baseIntervals")? is .Some(value) { options.base_intervals = value }
+    if doc.get_view("vars") is .Some(vars) {
+        match vars {
+            .Object { keys, values } => {
+                let i = 0u64
+                while i < keys.len() {
+                    let .Some(number) = values[i].as_f64() else { fail .InvalidRequest("vars values must be numbers") }
+                    if !number.is_finite() { fail .InvalidRequest("vars values must be finite") }
+                    let j = 0u64
+                    while j < i {
+                        if keys[j] == keys[i] { fail .InvalidRequest("Duplicate slider name") }
+                        j += 1u64
+                    }
+                    options.variables.insert(keys[i].clone(), number)
+                    i += 1u64
+                }
+            },
+            _ => fail .InvalidRequest("vars must be an object of numbers"),
+        }
+    }
+    let query: Option<Query> = .None
+    if doc.get_view("query") is .Some(point) {
+        if !point.is_array() || point.len() != 2u64 { fail .InvalidRequest("query must be [x, y]") }
+        let .Some(first) = point.at_view(0u64) else { fail .InvalidRequest("query must be [x, y]") }
+        let .Some(second) = point.at_view(1u64) else { fail .InvalidRequest("query must be [x, y]") }
+        let .Some(x) = first.as_f64() else { fail .InvalidRequest("query must be [x, y]") }
+        let .Some(y) = second.as_f64() else { fail .InvalidRequest("query must be [x, y]") }
+        query = .Some(Query { x: x, y: y })
+    }
+    WireRequest { source: source.clone(), options: options, query: query }
+}
+
