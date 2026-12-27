@@ -940,3 +940,199 @@ pub fn draw(s: Session, mut v: ui.View<DrawerMsg>) {
         if s.drawer_open { draw_drawer(s, mut v) }
     }
 }
+
+/// Scene size for golden snapshots.
+pub const SCENE_W: f32 = 1100.0
+pub const SCENE_H: f32 = 720.0
+
+fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+fn hex(c: ui.Color) -> str { quotient_ui.typeset.color_hex(c) }
+
+fn button_w(label: str, size: f32) -> f32 { advance(label, size) + 16.0 }
+
+fn push_button(mut out: str, x: f32, y: f32, label: str, fill: str, ink: str, stroke: str) -> f32 {
+    let w = button_w(label, 13.0)
+    push_rect(mut out, x, y, w, 28.0, 8.0, fill, stroke)
+    push_text(mut out, x + 8.0, y + 18.5, 13.0, ink, "ui", label)
+    w
+}
+
+/// Draw-command snapshot of the open Notebooks & History drawer.
+pub fn scene_snapshot(s: Session) -> str {
+    let t = quotient_ui.design.tokens(s.dark)
+    let canvas = hex(t.canvas)
+    let surface = hex(t.surface)
+    let ink = hex(t.ink)
+    let muted = hex(t.muted)
+    let subtle = hex(t.subtle)
+    let hairline = hex(t.hairline)
+    let accent = hex(t.accent)
+    let accent_ink = hex(t.accent_ink)
+    let body: str = ""
+
+    // Main workspace area on the left.
+    let toggle_fill = if s.drawer_open { accent.clone() } else { surface.clone() }
+    let toggle_ink = if s.drawer_open { accent_ink.clone() } else { ink.clone() }
+    let _ = push_button(mut body, 16.0, 16.0, DRAWER_TOGGLE, toggle_fill, toggle_ink, hairline.clone())
+    let saved = if s.autosave.dirty { "Unsaved changes" } else if s.autosave.saves > 0u64 { "Saved" } else { "Auto-save on" }
+    push_text(mut body, 16.0 + button_w(DRAWER_TOGGLE, 13.0) + 12.0, 34.5, 12.0, muted.clone(), "ui", saved)
+    let tab = if s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve { "Solve" } else { "Graph" }
+    push_text(mut body, 16.0, 72.0, 12.0, muted.clone(), "ui", "Active tab: $tab")
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i].clone()
+        push_text(mut body, 16.0, 100.0 + i.to_f32() * 28.0, 16.0, if e.visible { ink.clone() } else { subtle.clone() }, "math", e.source.clone())
+    }
+
+    if s.drawer_open {
+        let dx = SCENE_W - DRAWER_W
+        push_rect(mut body, dx, 0.0, DRAWER_W, SCENE_H, 0.0, surface.clone(), hairline.clone())
+        let x = dx + 16.0
+        let right = SCENE_W - 16.0
+        push_text(mut body, x, 40.0, 20.0, ink.clone(), "ui", DRAWER_TOGGLE)
+        let close_w = button_w("Close", 13.0)
+        let _ = push_button(mut body, right - close_w, 22.0, "Close", canvas.clone(), ink.clone(), hairline.clone())
+
+        let notebooks_active = s.section == DrawerSection.Notebooks
+        let nw = button_w("Notebooks", 13.0)
+        push_rect(mut body, x, 60.0, nw, 28.0, 999.0, if notebooks_active { accent.clone() } else { surface.clone() }, if notebooks_active { accent.clone() } else { hairline.clone() })
+        push_text(mut body, x + 8.0, 78.5, 13.0, if notebooks_active { accent_ink.clone() } else { muted.clone() }, "ui", "Notebooks")
+        let hw = button_w("History", 13.0)
+        push_rect(mut body, x + nw + 8.0, 60.0, hw, 28.0, 999.0, if notebooks_active { surface.clone() } else { accent.clone() }, if notebooks_active { hairline.clone() } else { accent.clone() })
+        push_text(mut body, x + nw + 16.0, 78.5, 13.0, if notebooks_active { muted.clone() } else { accent_ink.clone() }, "ui", "History")
+
+        let y = 104.0
+        if notebooks_active {
+            let renaming = s.renaming is .Some(_)
+            let action = if renaming { "Rename" } else { "Save" }
+            let aw = button_w(action, 13.0)
+            let cancel_w = if renaming { button_w("Cancel", 13.0) + 8.0 } else { 0.0 }
+            let field_w = right - x - aw - 8.0 - cancel_w
+            push_rect(mut body, x, y, field_w, 32.0, 8.0, canvas.clone(), hairline.clone())
+            let name = s.name_field.value.clone()
+            if name.is_empty() {
+                push_text(mut body, x + 8.0, y + 21.0, 14.0, subtle.clone(), "ui", "Notebook name")
+            } else {
+                push_text(mut body, x + 8.0, y + 21.0, 14.0, ink.clone(), "ui", name)
+            }
+            let _ = push_button(mut body, x + field_w + 8.0, y + 2.0, action, accent.clone(), accent_ink.clone(), accent.clone())
+            if renaming {
+                let _ = push_button(mut body, x + field_w + 16.0 + aw, y + 2.0, "Cancel", canvas.clone(), ink.clone(), hairline.clone())
+            }
+            y += 48.0
+            if s.notebooks.is_empty() {
+                push_text(mut body, x, y + 18.0, 14.0, subtle.clone(), "ui", "No saved notebooks yet")
+                y += 32.0
+            }
+            for i in 0u64..s.notebooks.len() {
+                let n = s.notebooks[i].clone()
+                let current = n.id == s.open_notebook
+                push_rect(mut body, x, y, right - x, 44.0, 12.0, canvas.clone(), if current { accent.clone() } else { hairline.clone() })
+                push_text(mut body, x + 12.0, y + 27.0, 14.0, ink.clone(), "ui", n.name.clone())
+                let labels = ["Delete", "Rename", "Open"]
+                let bx = right - 8.0
+                for label in labels {
+                    let bw = button_w(label, 13.0)
+                    bx -= bw
+                    let _ = push_button(mut body, bx, y + 8.0, label, surface.clone(), ink.clone(), hairline.clone())
+                    bx -= 6.0
+                }
+                y += 52.0
+            }
+            y += 8.0
+            push_text(mut body, x, y + 14.0, 12.0, muted.clone(), "ui", "Pinned solutions")
+            y += 26.0
+            if s.pinned.is_empty() {
+                push_text(mut body, x, y + 18.0, 14.0, subtle.clone(), "ui", "No pinned solutions")
+                y += 32.0
+            }
+            for i in 0u64..s.pinned.len() {
+                let p = s.pinned[i].clone()
+                push_text(mut body, x, y + 19.0, 14.0, ink.clone(), "math", "${p.input} : ${p.result}")
+                let uw = button_w("Unpin", 13.0)
+                let _ = push_button(mut body, right - uw, y, "Unpin", canvas.clone(), ink.clone(), hairline.clone())
+                y += 36.0
+            }
+        } else {
+            let recent = recent_solves(s.workspace)
+            if recent.is_empty() {
+                push_text(mut body, x, y + 18.0, 14.0, subtle.clone(), "ui", "No Solve history yet")
+            }
+            for i in 0u64..recent.len() {
+                let h = recent[i].clone()
+                push_rect(mut body, x, y, right - x, 92.0, 12.0, canvas.clone(), hairline.clone())
+                push_text(mut body, x + 12.0, y + 24.0, 14.0, ink.clone(), "math", h.input.clone())
+                push_text(mut body, x + 12.0, y + 46.0, 13.0, muted.clone(), "math", h.result.clone())
+                let rw = push_button(mut body, x + 12.0, y + 56.0, "Re-run", accent.clone(), accent_ink.clone(), accent.clone())
+                let _ = push_button(mut body, x + 20.0 + rw, y + 56.0, "Pin", surface.clone(), ink.clone(), hairline.clone())
+                y += 100.0
+            }
+        }
+        if !s.status.is_empty() {
+            push_text(mut body, x, SCENE_H - 20.0, 12.0, muted.clone(), "ui", s.status.clone())
+        }
+    }
+
+    let out: str = if s.dark { "dark" } else { "light" }
+    out.push(" notebooks=${s.notebooks.len()} pinned=${s.pinned.len()} history=${s.workspace.solve_history.len()} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    out.push(body)
+    move out
+}
+
+/// Golden session: the drawer open on Notebooks with two saved
+/// notebooks, the first one open, and two pinned solutions.
+pub fn golden_session(dark: bool) -> Session needs { std.sys.Fs } {
+    let s = start_session(move memory_backend(), dark)
+    let ws = quotient_ui.workspace_state.new_workspace()
+    let a = quotient_ui.workspace_state.add_expression(mut ws, "y = a x^2")
+    let _ = quotient_ui.workspace_state.add_expression(mut ws, "y = sin(x)")
+    let _ = quotient_ui.workspace_state.set_slider(mut ws, "a", 2.5)
+    quotient_ui.workspace_state.record_solve(mut ws, "x^2 - 5x + 6 = 0", "solve", "x = 2, x = 3", true)
+    quotient_ui.workspace_state.record_solve(mut ws, "factor(x^2 - 1)", "factor", "(x - 1)(x + 1)", true)
+    let _ = quotient_ui.workspace_state.switch_tab(mut ws, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    let _ = a
+    s.workspace = move ws
+    let _ = pin_solution(mut s.pinned, "x^2 - 5x + 6 = 0", "x = 2, x = 3")
+    let _ = pin_solution(mut s.pinned, "d/dx x^3", "3x^2")
+    if save_notebook(mut s.backend, "Quadratics", s.workspace, s.pinned.clone(), 1u64) is .Some(id) {
+        s.open_notebook = id
+    }
+    let _ = save_notebook(mut s.backend, "Polar roses", s.workspace, [], 2u64)
+    s.notebooks = list_notebooks(s.backend)
+    s.drawer_open = true
+    s.status = "Restored your last workspace"
+    move s
+}
+
+/// Golden snapshot in the requested theme.
+pub fn golden_drawer(dark: bool) -> str needs { std.sys.Fs } {
+    scene_snapshot(golden_session(dark))
+}
