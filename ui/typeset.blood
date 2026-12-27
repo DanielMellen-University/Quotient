@@ -1592,6 +1592,114 @@ priv fn layout_engine_source(source: str, font_pt: f32, depth: u32, scale: f32, 
     }
 }
 
+/// Lays out an already-measured integral with optional lower/upper bound boxes.
+priv fn layout_integral_ready(
+    move body_box: LayoutBox,
+    var_name: str,
+    lo_box: Option<LayoutBox>,
+    hi_box: Option<LayoutBox>,
+    font_pt: f32,
+    depth: u32,
+    scale: f32,
+    color: ui.Color
+) -> LayoutBox {
+    let sign = layout_integral_sign(metrics_height(body_box.metrics), font_pt, scale, color)
+    let op_box = if lo_box is .Some(lo) {
+        let cmds = Vec<DrawCmd>.new()
+        append_shifted(mut cmds, sign.cmds, 0.0, 0.0)
+        let total_w = sign.metrics.width
+        let asc = sign.metrics.ascent
+        let desc = sign.metrics.descent
+        let lo_x = max_f32(sign.metrics.width * 0.72, sign.metrics.width - font_pt * 0.12)
+        let lo_y = sign.metrics.descent - lo.metrics.descent * 0.65 + font_pt * 0.06
+        append_shifted(mut cmds, lo.cmds, lo_x, lo_y)
+        total_w = max_f32(total_w, lo_x + lo.metrics.width)
+        desc = max_f32(desc, lo_y + lo.metrics.descent)
+        if hi_box is .Some(hi) {
+            let hi_x = sign.metrics.width + font_pt * 0.04
+            let hi_y = -sign.metrics.ascent + hi.metrics.ascent * 0.85
+            append_shifted(mut cmds, hi.cmds, hi_x, hi_y)
+            total_w = max_f32(total_w, hi_x + hi.metrics.width)
+            asc = max_f32(asc, -hi_y + hi.metrics.ascent)
+        }
+        LayoutBox { metrics: MathMetrics { width: total_w, ascent: asc, descent: desc }, cmds }
+    } else {
+        move sign
+    }
+    let items = Vec<LayoutBox>.new()
+    items.push(move op_box)
+    items.push(layout_kern(thin_space(font_pt)))
+    items.push(move body_box)
+    items.push(layout_kern(thin_space(font_pt)))
+    items.push(layout_text_atom("d", font_pt, GlyphStyle.Function, color))
+    items.push(layout_var_atom(var_name, font_pt, depth, color))
+    layout_hbox(items)
+}
+
+/// Parses and lays out integral notation like "int_0^pi sin(x) dx" or "int sin(x) dx".
+priv fn try_layout_integral_source(source: str, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> Option<LayoutBox> {
+    let t = trim_ascii(source)
+    if !starts_with_at(t, 0u64, "int") || t.len() <= 3u64 { return .None }
+    let next_b = t.byte(3u64)
+    if next_b != 95u8 && next_b != 94u8 && !is_ascii_space(next_b) {
+        return .None
+    }
+    let pos = skip_spaces(t, 3u64)
+    let lo_str = ""
+    let hi_str = ""
+    let has_lo = false
+    let has_hi = false
+    let pass = 0u32
+    while pass < 2u32 && pos < t.len() {
+        let b = t.byte(pos)
+        if b == 95u8 && !has_lo {
+            let (arg, next_pos) = scan_script_arg(t, pos + 1u64)
+            if arg.len() == 0u64 { return .None }
+            lo_str = arg
+            has_lo = true
+            pos = skip_spaces(t, next_pos)
+        } else if b == 94u8 && !has_hi {
+            let (arg, next_pos) = scan_script_arg(t, pos + 1u64)
+            if arg.len() == 0u64 { return .None }
+            hi_str = arg
+            has_hi = true
+            pos = skip_spaces(t, next_pos)
+        } else {
+            break
+        }
+        pass += 1u32
+    }
+    let rest = trim_ascii(slice_owned(t, pos, t.len()))
+    if rest.len() == 0u64 { return .None }
+
+    let var_name = "x"
+    let body_str = rest.clone()
+    let end = rest.len()
+    let v_start = end
+    while v_start > 0u64 && is_ident_byte(rest.byte(v_start - 1u64)) {
+        v_start -= 1u64
+    }
+    if v_start < end && rest.byte(v_start) == 100u8 && v_start + 1u64 < end {
+        if v_start > 0u64 && is_ascii_space(rest.byte(v_start - 1u64)) {
+            var_name = slice_owned(rest, v_start + 1u64, end)
+            body_str = trim_ascii(slice_owned(rest, 0u64, v_start))
+        }
+    }
+    if body_str.len() == 0u64 { return .None }
+    let .Some(body_box) = layout_engine_source(body_str, font_pt, depth, scale, color) else { return .None }
+    let b_pt = script_font_pt(font_pt, depth + 1u32)
+    if has_lo && has_hi {
+        let .Some(lo_box) = layout_engine_source(lo_str, b_pt, depth + 1u32, scale, color) else { return .None }
+        let .Some(hi_box) = layout_engine_source(hi_str, b_pt, depth + 1u32, scale, color) else { return .None }
+        return .Some(layout_integral_ready(move body_box, var_name, .Some(move lo_box), .Some(move hi_box), font_pt, depth, scale, color))
+    }
+    if has_lo {
+        let .Some(lo_box) = layout_engine_source(lo_str, b_pt, depth + 1u32, scale, color) else { return .None }
+        return .Some(layout_integral_ready(move body_box, var_name, .Some(move lo_box), .None, font_pt, depth, scale, color))
+    }
+    .Some(layout_integral_ready(move body_box, var_name, .None, .None, font_pt, depth, scale, color))
+}
+
 /// Parses a Quotient math expression string and typesets its first statement.
 pub fn typeset_source(source: str, cfg: TypesetConfig) -> Option<TypesetResult> {
     let normalized = preprocess_plus_minus(source)
