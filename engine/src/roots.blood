@@ -256,3 +256,74 @@ priv fn sort(mut xs: Vec<f64>) {
     }
 }
 
+/// Find the roots and y-intercept of an explicit curve on [x_min, x_max].
+pub fn find_curve(move curve: Curve, bindings: Map<str, f64>, options: Options) -> Roots fails { RootError } {
+    check(bindings, options)?
+    let variables = Map.new<str, f64>()
+    for (name, value) in bindings.entries() { variables.insert(name.clone(), value) }
+    let state = Eval { curve: curve, variables: move variables, mode: options.mode, count: 0u64 }
+    let n = options.samples
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let scale: f64 = 0.0
+    let i = 0u64
+    while i <= n {
+        let x = grid_x(options, i)
+        let y = at(mut state, x)?
+        xs.push(x)
+        ys.push(y)
+        if y.is_finite() { scale = scale.max(y.abs()) }
+        i += 1u64
+    }
+    let found: Vec<f64> = []
+    i = 0u64
+    while i <= n {
+        if ys[i] == 0.0 { found.push(xs[i]) }
+        if i < n {
+            let ya = ys[i]
+            let yb = ys[i + 1u64]
+            if ya.is_finite() && yb.is_finite() && opposite(ya, yb) {
+                let refined = brent(mut state, xs[i], xs[i + 1u64], ya, yb)?
+                let residual = at(mut state, refined.x)?
+                let limit = 1e-6 * ya.abs().max(yb.abs())
+                if refined.converged && residual.is_finite() && residual.abs() <= limit {
+                    found.push(refined.x)
+                }
+            }
+        }
+        i += 1u64
+    }
+    // Local minima of |f| catch roots of even multiplicity, which never change sign.
+    let eps = viewport_epsilon(options)
+    i = 1u64
+    while i < n {
+        let left = ys[i - 1u64].abs()
+        let mid = ys[i].abs()
+        let right = ys[i + 1u64].abs()
+        if mid.is_finite() && left.is_finite() && right.is_finite() && mid <= left && mid <= right && mid < left.max(right) {
+            let low = golden_min(mut state, xs[i - 1u64], xs[i + 1u64])?
+            if low.y.is_finite() && low.y.abs() <= 1e-7 * scale.max(1e-300) {
+                let h = eps
+                let before = at(mut state, low.x - h)?
+                let after = at(mut state, low.x + h)?
+                let touches = low.y == 0.0 || (before.is_finite() && after.is_finite() && before.abs() > low.y.abs() && after.abs() > low.y.abs())
+                if touches { found.push(low.x) }
+            }
+        }
+        i += 1u64
+    }
+    sort(mut found)
+    let ordered = found
+    let roots: Vec<Point> = []
+    for x in ordered {
+        if !roots.is_empty() && (x - roots[roots.len() - 1u64].x).abs() <= eps { continue }
+        roots.push(Point { x: x, y: 0.0 })
+    }
+    let y_intercept: Option<Point> = .None
+    if options.x_min <= 0.0 && 0.0 <= options.x_max {
+        let y0 = at(mut state, 0.0)?
+        if y0.is_finite() { y_intercept = .Some(Point { x: 0.0, y: y0 }) }
+    }
+    Roots { roots: move roots, y_intercept: y_intercept, samples: n, evaluation_count: state.count }
+}
+
