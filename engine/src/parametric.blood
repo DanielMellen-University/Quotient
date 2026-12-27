@@ -1,0 +1,670 @@
+namespace quotient_engine.parametric
+
+/// One evaluated point on a parametric curve, with the parameter that
+/// produced it. The parameter lets callers trace or label samples.
+@derive(Copy)
+pub struct Sample {
+    pub t: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+pub struct Curve {
+    pub segments: Vec<Vec<Sample>>,
+    pub point_count: u64,
+    pub point_limit_reached: bool,
+    pub evaluation_count: u64,
+    pub evaluation_limit_reached: bool,
+    pub depth_limit_reached: bool,
+}
+
+@derive(Copy, Eq)
+pub enum SampleError {
+    InvalidRange,
+    InvalidOptions,
+    InvalidBinding,
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+pub const MAX_BASE_INTERVALS: u64 = 512u64
+pub const MAX_POINTS: u64 = 8192u64
+pub const MAX_EVALUATIONS: u64 = 16384u64
+pub const MAX_DEPTH: u64 = 16u64
+pub const MAX_BINDINGS: u64 = 64u64
+
+@derive(Copy)
+pub struct Options {
+    pub t_min: f64,
+    pub t_max: f64,
+    pub base_intervals: u64,
+    pub max_points: u64,
+    pub max_evaluations: u64,
+    pub max_depth: u64,
+    /// Largest direction change, in radians, allowed between the two
+    /// chords meeting at an interval midpoint before the interval splits.
+    pub angle_tolerance: f64,
+    /// Largest midpoint distance from its chord, relative to the chord
+    /// length, allowed before the interval splits.
+    pub deviation_tolerance: f64,
+    pub mode: quotient_engine.numeric.AngleMode,
+}
+
+/// Default parameter range is one full turn, [0, 2*pi].
+pub fn Options.default() -> Options {
+    Options {
+        t_min: 0.0, t_max: 2.0 * std.f64.PI, base_intervals: 64u64,
+        max_points: 4096u64, max_evaluations: 8192u64, max_depth: 10u64,
+        angle_tolerance: 0.1, deviation_tolerance: 0.02, mode: .Rad,
+    }
+}
+
+pub fn Options.new(t_min: f64, t_max: f64) -> Options {
+    let options = Options.default()
+    options.t_min = t_min
+    options.t_max = t_max
+    options
+}
+
+priv fn valid_range(lo: f64, hi: f64) -> bool {
+    let span = hi - lo
+    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
+}
+
+priv fn valid_binding(name: str, value: f64) -> bool {
+    name.len() > 0u64 && name.len() <= 128u64 && name != "t" &&
+        name != "pi" && name != "e" && name != "tau" && value.is_finite()
+}
+
+test "default parametric options cover one full turn" {
+    let options = Options.default()
+    assert options.t_min == 0.0 && options.t_max == 2.0 * std.f64.PI
+    let custom = Options.new(-1.0, 1.0)
+    assert custom.t_min == -1.0 && custom.t_max == 1.0 && custom.base_intervals == options.base_intervals
+}
+
+test "parametric ranges and slider bindings are validated" {
+    assert valid_range(0.0, 1.0) && !valid_range(1.0, 1.0) && !valid_range(2.0, 1.0)
+    assert !valid_range(std.f64.NEG_INFINITY, 1.0) && !valid_range(0.0, std.f64.NAN)
+    assert valid_binding("a", 2.0) && !valid_binding("t", 1.0) && !valid_binding("pi", 1.0)
+    assert !valid_binding("", 1.0) && !valid_binding("a", std.f64.INFINITY)
+}
+
+priv fn coordinate(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { SampleError } {
+    try {
+        quotient_engine.numeric.evaluate(expr, variables, mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+}
+
+/// Evaluate (x(t), y(t)) at one parameter value with the slider bindings.
+/// The parameter `t` overrides nothing: a slider named `t` is rejected
+/// before sampling starts.
+priv fn point_at(x_expr: quotient_engine.ast.Expr, y_expr: quotient_engine.ast.Expr, t: f64, mut variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> Sample fails { SampleError } {
+    variables.insert("t", t)
+    let x = coordinate(x_expr, variables, mode)?
+    let y = coordinate(y_expr, variables, mode)?
+    Sample { t: t, x: x, y: y }
+}
+
+priv fn finite(point: Sample) -> bool {
+    point.x.is_finite() && point.y.is_finite()
+}
+
+priv fn pair(source: str) -> quotient_engine.parser.CoordinatePair {
+    let .Ok(.Pair(coords)) = quotient_engine.parser.parse_graph(source) else { return quotient_engine.parser.CoordinatePair { first: quotient_engine.ast.Expr.Const(.Pi), second: quotient_engine.ast.Expr.Const(.Pi), restrictions: [] } }
+    coords
+}
+
+test "parametric points evaluate both coordinates at t with sliders" {
+    let vars = Map.new<str, f64>()
+    vars.insert("a", 3.0)
+    let c = pair("(a*cos(t), a*sin(t))")
+    try {
+        let p = point_at(c.first, c.second, 0.0, mut vars, .Rad)?
+        assert p.t == 0.0 && (p.x - 3.0).abs() < 1e-12 && p.y.abs() < 1e-12
+        let q = point_at(c.first, c.second, std.f64.PI / 2.0, mut vars, .Rad)?
+        assert q.x.abs() < 1e-12 && (q.y - 3.0).abs() < 1e-12
+    } catch { _ => assert false }
+}
+
+test "parametric evaluation reports unknown variables" {
+    let vars = Map.new<str, f64>()
+    let c = pair("(b*t, t)")
+    let failed = false
+    try {
+        let _ = point_at(c.first, c.second, 1.0, mut vars, .Rad)?
+    } catch { error => failed = error is .Evaluation(.UnknownVariable) }
+    assert failed
+}
+
+priv struct Work {
+    variables: Map<str, f64>,
+    active: Vec<Sample>,
+    segments: Vec<Vec<Sample>>,
+    point_count: u64,
+    evaluation_count: u64,
+    point_limit_reached: bool,
+    evaluation_limit_reached: bool,
+    depth_limit_reached: bool,
+}
+
+priv fn close_segment(mut work: Work) {
+    if !work.active.is_empty() { work.segments.push(std.mem.take(mut work.active)) }
+}
+
+priv fn record(point: Sample, options: Options, mut work: Work) {
+    if !finite(point) {
+        close_segment(mut work)
+    } else if work.point_count == options.max_points {
+        work.point_limit_reached = true
+    } else {
+        work.active.push(point)
+        work.point_count += 1u64
+    }
+}
+
+/// Sample (x(t), y(t)) on a uniform parameter grid, splitting the curve
+/// wherever a coordinate is NaN or infinite.
+pub fn sample_uniform(x_expr: quotient_engine.ast.Expr, y_expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: Options) -> Curve fails { SampleError } {
+    if !valid_range(options.t_min, options.t_max) { fail .InvalidRange }
+    if options.base_intervals == 0u64 || options.base_intervals > MAX_BASE_INTERVALS ||
+        options.max_points == 0u64 || options.max_points > MAX_POINTS {
+        fail .InvalidOptions
+    }
+    if bindings.len() > MAX_BINDINGS { fail .InvalidBinding }
+    for (name, value) in bindings.entries() {
+        if !valid_binding(name, value) { fail .InvalidBinding }
+    }
+    let work = Work {
+        variables: bindings.clone(), active: [], segments: [],
+        point_count: 0u64, evaluation_count: 0u64,
+        point_limit_reached: false, evaluation_limit_reached: false, depth_limit_reached: false,
+    }
+    let span = options.t_max - options.t_min
+    let at = 0u64
+    while at <= options.base_intervals && !work.point_limit_reached {
+        let t = if at == 0u64 { options.t_min }
+            else if at == options.base_intervals { options.t_max }
+            else { options.t_min + span * (at.to_f64() / options.base_intervals.to_f64()) }
+        let point = point_at(x_expr, y_expr, t, mut work.variables, options.mode)?
+        work.evaluation_count += 1u64
+        record(point, options, mut work)
+        at += 1u64
+    }
+    close_segment(mut work)
+    Curve {
+        segments: move work.segments, point_count: work.point_count,
+        point_limit_reached: work.point_limit_reached, evaluation_count: work.evaluation_count,
+        evaluation_limit_reached: work.evaluation_limit_reached, depth_limit_reached: work.depth_limit_reached,
+    }
+}
+
+test "uniform parametric sampling traces the unit circle and closes it" {
+    let c = pair("(cos(t), sin(t))")
+    try {
+        let curve = sample_uniform(c.first, c.second, Map.new<str, f64>(), Options.default())?
+        assert curve.segments.len() == 1u64 && curve.point_count == 65u64
+        let line = curve.segments[0u64]
+        for p in line { assert ((p.x * p.x + p.y * p.y).sqrt() - 1.0).abs() < 1e-6 }
+        let first = line[0u64]
+        let last = line[line.len() - 1u64]
+        assert ((first.x - last.x) * (first.x - last.x) + (first.y - last.y) * (first.y - last.y)).sqrt() < 1e-6
+    } catch { _ => assert false }
+}
+
+test "uniform parametric sampling splits at undefined parameter values" {
+    let c = pair("(tan(t), t)")
+    try {
+        let curve = sample_uniform(c.first, c.second, Map.new<str, f64>(), Options.new(0.0, std.f64.PI))?
+        assert curve.segments.len() >= 1u64
+        for line in curve.segments {
+            for p in line { assert p.x.is_finite() && p.y.is_finite() }
+        }
+    } catch { _ => assert false }
+}
+
+test "uniform parametric sampling rejects bad ranges, options and bindings" {
+    let c = pair("(t, t)")
+    let bad_range = false
+    try { let _ = sample_uniform(c.first, c.second, Map.new<str, f64>(), Options.new(1.0, 1.0))? } catch { e => bad_range = e is .InvalidRange }
+    assert bad_range
+    let options = Options.default()
+    options.base_intervals = 0u64
+    let bad_options = false
+    try { let _ = sample_uniform(c.first, c.second, Map.new<str, f64>(), options)? } catch { e => bad_options = e is .InvalidOptions }
+    assert bad_options
+    let bindings = Map.new<str, f64>()
+    bindings.insert("t", 1.0)
+    let bad_binding = false
+    try { let _ = sample_uniform(c.first, c.second, bindings, Options.default())? } catch { e => bad_binding = e is .InvalidBinding }
+    assert bad_binding
+}
+
+priv fn distance(a: Sample, b: Sample) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Direction change between the chords left-mid and mid-right, in
+/// radians from 0 (straight) to pi (full reversal). A zero-length chord
+/// has no direction, so it reports no turn.
+priv fn turn_angle(left: Sample, mid: Sample, right: Sample) -> f64 {
+    let ax = mid.x - left.x
+    let ay = mid.y - left.y
+    let bx = right.x - mid.x
+    let by = right.y - mid.y
+    if (ax == 0.0 && ay == 0.0) || (bx == 0.0 && by == 0.0) { return 0.0 }
+    (ax * by - ay * bx).atan2(ax * bx + ay * by).abs()
+}
+
+priv struct Chord {
+    /// Distance from the midpoint to the chord line, over the chord length.
+    deviation: f64,
+    /// Position of the midpoint's projection along the chord, 0 at left
+    /// and 1 at right.
+    fraction: f64,
+}
+
+priv fn chord_offset(left: Sample, mid: Sample, right: Sample) -> Chord {
+    let dx = right.x - left.x
+    let dy = right.y - left.y
+    let length = (dx * dx + dy * dy).sqrt()
+    if !(length > 0.0) || !length.is_finite() {
+        let away = distance(left, mid)
+        return Chord { deviation: if away > 0.0 { std.f64.INFINITY } else { 0.0 }, fraction: 0.5 }
+    }
+    let fraction = ((mid.x - left.x) * dx + (mid.y - left.y) * dy) / (length * length)
+    let cross = ((mid.x - left.x) * dy - (mid.y - left.y) * dx).abs() / length
+    Chord { deviation: cross / length, fraction: fraction }
+}
+
+test "parametric turn angle measures direction change" {
+    let a = Sample { t: 0.0, x: 0.0, y: 0.0 }
+    let b = Sample { t: 1.0, x: 1.0, y: 0.0 }
+    let straight = Sample { t: 2.0, x: 2.0, y: 0.0 }
+    let corner = Sample { t: 2.0, x: 1.0, y: 1.0 }
+    let back = Sample { t: 2.0, x: 0.0, y: 0.0 }
+    assert turn_angle(a, b, straight) == 0.0
+    assert (turn_angle(a, b, corner) - std.f64.PI / 2.0).abs() < 1e-12
+    assert (turn_angle(a, b, back) - std.f64.PI).abs() < 1e-12
+    assert turn_angle(a, a, corner) == 0.0
+}
+
+test "parametric chord offset measures midpoint deviation" {
+    let a = Sample { t: 0.0, x: 0.0, y: 0.0 }
+    let c = Sample { t: 2.0, x: 2.0, y: 0.0 }
+    let on = chord_offset(a, Sample { t: 1.0, x: 1.0, y: 0.0 }, c)
+    assert on.deviation == 0.0 && on.fraction == 0.5
+    let off = chord_offset(a, Sample { t: 1.0, x: 1.0, y: 1.0 }, c)
+    assert (off.deviation - 0.5).abs() < 1e-12
+    let beyond = chord_offset(a, Sample { t: 1.0, x: 3.0, y: 0.0 }, c)
+    assert beyond.fraction == 1.5
+}
+priv fn probe(x_expr: quotient_engine.ast.Expr, y_expr: quotient_engine.ast.Expr, t: f64, options: Options, mut work: Work) -> Option<Sample> fails { SampleError } {
+    if work.evaluation_count == options.max_evaluations {
+        work.evaluation_limit_reached = true
+        return .None
+    }
+    work.evaluation_count += 1u64
+    .Some(point_at(x_expr, y_expr, t, mut work.variables, options.mode)?)
+}
+
+priv fn can_split(depth: u64, options: Options, mut work: Work) -> bool {
+    if depth >= options.max_depth {
+        work.depth_limit_reached = true
+        return false
+    }
+    if work.evaluation_count >= options.max_evaluations {
+        work.evaluation_limit_reached = true
+        return false
+    }
+    if work.point_count >= options.max_points {
+        work.point_limit_reached = true
+        return false
+    }
+    true
+}
+
+/// A finite midpoint that lands far outside the chord, or whose projection
+/// falls beyond the chord ends, suggests the curve ran off to infinity and
+/// came back on another branch.
+priv fn pole_like(left: Sample, mid: Sample, right: Sample, chord: Chord) -> bool {
+    let reach = distance(left, mid) + distance(mid, right)
+    let span = distance(left, right)
+    if reach > 8.0 * span && (chord.deviation > 1.0 || chord.fraction < -0.5 || chord.fraction > 1.5) {
+        return true
+    }
+    chord.deviation > 4.0
+}
+
+priv fn refine(x_expr: quotient_engine.ast.Expr, y_expr: quotient_engine.ast.Expr, left: Sample, right: Sample, depth: u64, options: Options, mut work: Work) fails { SampleError } {
+    let t = left.t + (right.t - left.t) * 0.5
+    if t <= left.t || t >= right.t {
+        if finite(right) { record(right, options, mut work) } else { close_segment(mut work) }
+        return
+    }
+    let .Some(mid) = probe(x_expr, y_expr, t, options, mut work)? else {
+        if finite(right) { record(right, options, mut work) }
+        return
+    }
+    if finite(left) && finite(mid) && finite(right) {
+        let chord = chord_offset(left, mid, right)
+        let turn = turn_angle(left, mid, right)
+        let pole = pole_like(left, mid, right, chord)
+        if pole || turn > options.angle_tolerance || chord.deviation > options.deviation_tolerance {
+            if can_split(depth, options, mut work) {
+                refine(x_expr, y_expr, left, mid, depth + 1u64, options, mut work)?
+                refine(x_expr, y_expr, mid, right, depth + 1u64, options, mut work)?
+                return
+            }
+            if pole {
+                close_segment(mut work)
+                record(right, options, mut work)
+                return
+            }
+        }
+        record(mid, options, mut work)
+        record(right, options, mut work)
+        return
+    }
+    // At least one of the three samples is undefined. Split to locate the
+    // edge of the gap, then keep only finite samples on each side.
+    if (finite(left) || finite(mid) || finite(right)) && can_split(depth, options, mut work) {
+        refine(x_expr, y_expr, left, mid, depth + 1u64, options, mut work)?
+        refine(x_expr, y_expr, mid, right, depth + 1u64, options, mut work)?
+        return
+    }
+    if finite(left) && !finite(mid) { close_segment(mut work) }
+    if finite(mid) { record(mid, options, mut work) }
+    if finite(right) {
+        record(right, options, mut work)
+    } else {
+        close_segment(mut work)
+    }
+}
+
+/// Sample the parametric curve (x(t), y(t)) over [t_min, t_max]. The
+/// parameter grid is refined where the 2D tangent direction turns sharply
+/// or the midpoint leaves its chord, and the curve is split wherever a
+/// coordinate is NaN or infinite or the curve runs off to infinity.
+pub fn sample(x_expr: quotient_engine.ast.Expr, y_expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: Options) -> Curve fails { SampleError } {
+    if !valid_range(options.t_min, options.t_max) { fail .InvalidRange }
+    if options.base_intervals == 0u64 || options.base_intervals > MAX_BASE_INTERVALS ||
+        options.max_points == 0u64 || options.max_points > MAX_POINTS ||
+        options.max_evaluations == 0u64 || options.max_evaluations > MAX_EVALUATIONS ||
+        options.max_depth > MAX_DEPTH ||
+        !options.angle_tolerance.is_finite() || options.angle_tolerance <= 0.0 || options.angle_tolerance > std.f64.PI ||
+        !options.deviation_tolerance.is_finite() || options.deviation_tolerance <= 0.0 {
+        fail .InvalidOptions
+    }
+    if bindings.len() > MAX_BINDINGS || bindings.capacity() > quotient_engine.numeric.MAX_BINDING_CAPACITY {
+        fail .InvalidBinding
+    }
+    for (name, value) in bindings.entries() {
+        if !valid_binding(name, value) { fail .InvalidBinding }
+    }
+    let work = Work {
+        variables: bindings.clone(), active: [], segments: [],
+        point_count: 0u64, evaluation_count: 0u64,
+        point_limit_reached: false, evaluation_limit_reached: false, depth_limit_reached: false,
+    }
+    let span = options.t_max - options.t_min
+    let base: Vec<Sample> = []
+    let at = 0u64
+    while at <= options.base_intervals {
+        let t = if at == 0u64 { options.t_min }
+            else if at == options.base_intervals { options.t_max }
+            else { options.t_min + span * (at.to_f64() / options.base_intervals.to_f64()) }
+        let .Some(point) = probe(x_expr, y_expr, t, options, mut work)? else { break }
+        base.push(point)
+        at += 1u64
+    }
+    if base.get_view(0u64) is .Some(first) { record(first, options, mut work) }
+    let right = 1u64
+    while right < base.len() {
+        refine(x_expr, y_expr, base[right - 1u64], base[right], 0u64, options, mut work)?
+        right += 1u64
+    }
+    close_segment(mut work)
+    let segments = split_outliers(move work.segments)
+    let point_count = count_points(segments)
+    Curve {
+        segments: move segments, point_count: point_count,
+        point_limit_reached: work.point_limit_reached, evaluation_count: work.evaluation_count,
+        evaluation_limit_reached: work.evaluation_limit_reached, depth_limit_reached: work.depth_limit_reached,
+    }
+}
+
+priv fn radius_error(p: Sample) -> f64 { ((p.x * p.x + p.y * p.y).sqrt() - 1.0).abs() }
+
+test "adaptive parametric sampling keeps the unit circle on radius one and closed" {
+    let c = pair("(cos(t), sin(t))")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.default())?
+        assert curve.segments.len() == 1u64
+        let line = curve.segments[0u64]
+        assert line.len() >= 65u64
+        for p in line { assert radius_error(p) < 1e-6 }
+        let first = line[0u64]
+        let last = line[line.len() - 1u64]
+        assert first.t == 0.0 && last.t == 2.0 * std.f64.PI
+        assert distance(first, last) < 1e-6
+    } catch { _ => assert false }
+}
+
+test "adaptive parametric sampling refines a sharp corner" {
+    let c = pair("(t, abs(t - 0.1))")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.new(-1.0, 1.0))?
+        assert curve.segments.len() == 1u64
+        let line = curve.segments[0u64]
+        let near = std.f64.INFINITY
+        let far = 0.0
+        let i = 1u64
+        while i < line.len() {
+            let a = line[i - 1u64]
+            let b = line[i]
+            if a.t <= 0.1 && b.t >= 0.1 { near = (b.t - a.t).min(near) }
+            if b.t < -0.5 { far = (b.t - a.t).max(far) }
+            i += 1u64
+        }
+        assert near < 0.001 && far > 0.01 && near < far / 50.0
+        let closest = std.f64.INFINITY
+        for p in line { closest = (p.t - 0.1).abs().min(closest) }
+        assert closest < 0.001
+    } catch { _ => assert false }
+}
+
+priv fn median(mut values: Vec<f64>) -> f64 {
+    if values.is_empty() { return 0.0 }
+    std.perf.stats.sort_f64(mut values)
+    values[values.len() / 2u64]
+}
+
+/// Finite samples can still stand in for infinity: tan(pi/2) evaluates to
+/// about 1.6e16 rather than NaN. A point farther from the curve's median
+/// center than 1e9 typical radii is treated as off to infinity, so the
+/// segments on either side of an asymptote are not joined through it.
+priv fn split_outliers(move segments: Vec<Vec<Sample>>) -> Vec<Vec<Sample>> {
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for line in segments {
+        for p in line {
+            xs.push(p.x)
+            ys.push(p.y)
+        }
+    }
+    if xs.len() < 3u64 { return segments }
+    let cx = median(mut xs)
+    let cy = median(mut ys)
+    let radii: Vec<f64> = []
+    for line in segments {
+        for p in line {
+            let dx = p.x - cx
+            let dy = p.y - cy
+            radii.push((dx * dx + dy * dy).sqrt())
+        }
+    }
+    let scale = median(mut radii)
+    if !(scale > 0.0) || !scale.is_finite() { return segments }
+    let limit = scale * 1e9
+    let out: Vec<Vec<Sample>> = []
+    for line in segments {
+        let active: Vec<Sample> = []
+        for p in line {
+            let dx = p.x - cx
+            let dy = p.y - cy
+            if (dx * dx + dy * dy).sqrt() > limit {
+                if !active.is_empty() { out.push(std.mem.take(mut active)) }
+            } else {
+                active.push(p)
+            }
+        }
+        if !active.is_empty() { out.push(move active) }
+    }
+    out
+}
+
+priv fn count_points(segments: Vec<Vec<Sample>>) -> u64 {
+    let total = 0u64
+    for line in segments { total += line.len() }
+    total
+}
+
+test "parametric sampling splits tan at its asymptote" {
+    let c = pair("(tan(t), t)")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.new(0.0, std.f64.PI))?
+        assert curve.segments.len() == 2u64
+        for p in curve.segments[0u64] { assert p.t < std.f64.PI / 2.0 && p.x.is_finite() && p.x < 1e9 }
+        for p in curve.segments[1u64] { assert p.t > std.f64.PI / 2.0 && p.x.is_finite() && p.x > -1e9 }
+    } catch { _ => assert false }
+}
+
+test "parametric sampling splits a reciprocal at its NaN gap" {
+    let c = pair("(1/t, t)")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.new(-1.0, 1.0))?
+        assert curve.segments.len() == 2u64
+        for p in curve.segments[0u64] { assert p.t < 0.0 && p.x.is_finite() }
+        for p in curve.segments[1u64] { assert p.t > 0.0 && p.x.is_finite() }
+    } catch { _ => assert false }
+}
+
+test "parametric sampling starts sqrt at the edge of its domain" {
+    let c = pair("(sqrt(t), t)")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.new(-1.0, 1.0))?
+        assert curve.segments.len() == 1u64
+        let line = curve.segments[0u64]
+        assert line[0u64].t >= 0.0 && line[0u64].t < 1e-3
+        for p in line { assert p.x.is_finite() && p.y.is_finite() }
+        assert (line[line.len() - 1u64].t - 1.0).abs() < 1e-12
+    } catch { _ => assert false }
+}
+
+test "parametric sampling keeps a smooth circle in one segment" {
+    let c = pair("(cos(t), sin(t))")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.default())?
+        assert curve.segments.len() == 1u64
+    } catch { _ => assert false }
+}
+
+test "parametric sampling traces a Lissajous figure" {
+    let c = pair("(sin(3t), sin(2t))")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.default())?
+        assert curve.segments.len() == 1u64
+        let line = curve.segments[0u64]
+        let max_x = 0.0
+        let min_x = 0.0
+        let max_y = 0.0
+        for p in line {
+            assert p.x.abs() <= 1.0 + 1e-9 && p.y.abs() <= 1.0 + 1e-9
+            assert (p.x - (3.0 * p.t).sin()).abs() < 1e-9
+            assert (p.y - (2.0 * p.t).sin()).abs() < 1e-9
+            max_x = p.x.max(max_x)
+            min_x = p.x.min(min_x)
+            max_y = p.y.max(max_y)
+        }
+        assert max_x > 0.999 && min_x < -0.999 && max_y > 0.999
+        let first = line[0u64]
+        let last = line[line.len() - 1u64]
+        assert distance(first, last) < 1e-9
+    } catch { _ => assert false }
+}
+
+test "parametric sampling applies slider bindings" {
+    let c = pair("(a*cos(t), b*sin(t))")
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 3.0)
+    bindings.insert("b", 2.0)
+    try {
+        let curve = sample(c.first, c.second, bindings, Options.default())?
+        assert curve.segments.len() == 1u64
+        for p in curve.segments[0u64] {
+            let e = (p.x / 3.0) * (p.x / 3.0) + (p.y / 2.0) * (p.y / 2.0)
+            assert (e - 1.0).abs() < 1e-6
+        }
+        let unbound = false
+        try {
+            let _ = sample(c.first, c.second, Map.new<str, f64>(), Options.default())?
+        } catch { error => unbound = error is .Evaluation(.UnknownVariable) }
+        assert unbound
+    } catch { _ => assert false }
+}
+
+test "parametric sampling uses degrees when asked" {
+    let c = pair("(cos(t), sin(t))")
+    let options = Options.new(0.0, 360.0)
+    options.mode = .Deg
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), options)?
+        let line = curve.segments[0u64]
+        for p in line { assert radius_error(p) < 1e-6 }
+        assert distance(line[0u64], line[line.len() - 1u64]) < 1e-6
+    } catch { _ => assert false }
+}
+
+test "parametric sampling respects a custom parameter range" {
+    let c = pair("(cos(t), sin(t))")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.new(0.0, std.f64.PI))?
+        assert curve.segments.len() == 1u64
+        let line = curve.segments[0u64]
+        assert line[0u64].t == 0.0 && (line[line.len() - 1u64].t - std.f64.PI).abs() < 1e-12
+        for p in line { assert p.y >= -1e-12 && radius_error(p) < 1e-6 }
+        assert distance(line[0u64], line[line.len() - 1u64]) > 1.9
+    } catch { _ => assert false }
+}
+
+test "parametric sampling stops adding points at the point limit" {
+    let c = pair("(cos(t), sin(t))")
+    let options = Options.default()
+    options.max_points = 20u64
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), options)?
+        assert curve.point_limit_reached && curve.point_count <= 20u64
+    } catch { _ => assert false }
+}
+
+test "parametric sampling rejects invalid tolerances and depth" {
+    let c = pair("(t, t)")
+    let options = Options.default()
+    options.angle_tolerance = 0.0
+    let bad_angle = false
+    try { let _ = sample(c.first, c.second, Map.new<str, f64>(), options)? } catch { e => bad_angle = e is .InvalidOptions }
+    assert bad_angle
+    let deep = Options.default()
+    deep.max_depth = MAX_DEPTH + 1u64
+    let bad_depth = false
+    try { let _ = sample(c.first, c.second, Map.new<str, f64>(), deep)? } catch { e => bad_depth = e is .InvalidOptions }
+    assert bad_depth
+    let negative = Options.new(1.0, -1.0)
+    let bad_range = false
+    try { let _ = sample(c.first, c.second, Map.new<str, f64>(), negative)? } catch { e => bad_range = e is .InvalidRange }
+    assert bad_range
+}

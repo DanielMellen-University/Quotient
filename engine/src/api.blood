@@ -63,3 +63,62 @@ pub fn plot_implicit(source: str, bindings: Map<str, f64>, options: quotient_eng
 pub fn plot_implicit_expression(move expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: quotient_engine.implicit.Options) -> quotient_engine.implicit.Plot fails { quotient_engine.implicit.ImplicitError } {
     quotient_engine.implicit.plot_expression(move expr, bindings, options)?
 }
+pub const MAX_PLOT_BINDINGS: u64 = 64u64
+
+pub struct ParametricPlot {
+    pub segments: Vec<Vec<quotient_engine.sampler.Point>>,
+    pub point_count: u64,
+    pub t_min: f64,
+    pub t_max: f64,
+}
+
+pub enum ParametricError {
+    Parse(quotient_engine.parser.ParseError),
+    Shape,
+    InvalidBinding,
+    Sample(quotient_engine.parametric.SampleError),
+}
+
+pub struct ParametricSource {
+    pub x: quotient_engine.ast.Expr,
+    pub y: quotient_engine.ast.Expr,
+}
+
+/// Parse one ordered pair (x(t), y(t)). A single expression, a system, or
+/// a pair with domain clauses is a shape error.
+pub fn parse_parametric(source: str) -> ParametricSource fails { ParametricError } {
+    let input = match quotient_engine.parser.parse_graph(source) {
+        .Ok(value) => value,
+        .Err(error) => fail .Parse(error),
+    }
+    match input {
+        .Pair(coords) => {
+            if !coords.restrictions.is_empty() { fail .Shape }
+            ParametricSource { x: coords.first.clone(), y: coords.second.clone() }
+        },
+        .Single(_) => fail .Shape,
+    }
+}
+
+/// Sample one parametric curve with shared slider bindings. The default
+/// options cover [0, 2*pi]. Returned segments hold plain (x, y) points and
+/// stay separate at undefined gaps and asymptotes.
+pub fn plot_parametric(source: str, bindings: Map<str, f64>, options: quotient_engine.parametric.Options) -> ParametricPlot fails { ParametricError } {
+    let parsed = parse_parametric(source)?
+    if bindings.len() > MAX_PLOT_BINDINGS { fail .InvalidBinding }
+    let curve = try {
+        quotient_engine.parametric.sample(parsed.x, parsed.y, bindings, options)?
+    } catch {
+        error => match error {
+            .InvalidBinding => fail .InvalidBinding,
+            other => fail .Sample(other),
+        },
+    }
+    let segments: Vec<Vec<quotient_engine.sampler.Point>> = []
+    for line in curve.segments {
+        let points: Vec<quotient_engine.sampler.Point> = []
+        for p in line { points.push(quotient_engine.sampler.Point { x: p.x, y: p.y }) }
+        segments.push(move points)
+    }
+    ParametricPlot { segments: move segments, point_count: curve.point_count, t_min: options.t_min, t_max: options.t_max }
+}
