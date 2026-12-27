@@ -445,3 +445,67 @@ pub fn center_for_ratio(ratio: f64) -> f64 {
     let snapped = (raw / CENTER_STEP).round() * CENTER_STEP
     snapped.max(CENTER_MIN).min(CENTER_MAX)
 }
+
+priv fn track_ratio(p: PanelLayout, px: f64) -> f64 {
+    let tw = TRACK_W.min(p.w - PANEL_PAD * 2.0 - 64.0 - 44.0).max(20.0)
+    (px - p.track_x.to_f64()) / tw.to_f64()
+}
+
+priv fn hits_row(p: PanelLayout, px: f64, py: f64, row_y: f32) -> bool {
+    let tw = TRACK_W.min(p.w - PANEL_PAD * 2.0 - 64.0 - 44.0).max(20.0)
+    px >= (p.track_x - THUMB_R).to_f64() && px <= (p.track_x + tw + THUMB_R).to_f64() && (py - row_y.to_f64()).abs() <= 12.0
+}
+
+/// Which slider, if any, lies under a canvas point.
+pub fn hit_test_slider(s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState, px: f64, py: f64) -> SliderTarget {
+    let p = layout_panel(s, view)
+    if !p.visible || !px.is_finite() || !py.is_finite() { return SliderTarget.None }
+    if hits_row(p, px, py, p.order_y) { return SliderTarget.Order }
+    if hits_row(p, px, py, p.center_y) { return SliderTarget.Center }
+    SliderTarget.None
+}
+
+priv fn apply_drag(mut s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState, px: f64) {
+    let p = layout_panel(s, view)
+    let ratio = track_ratio(p, px)
+    match s.dragging {
+        SliderTarget.Order => set_order(mut s, order_for_ratio(ratio))
+        SliderTarget.Center => set_center(mut s, center_for_ratio(ratio))
+        SliderTarget.None => {}
+    }
+}
+
+/// Starts a slider drag, moving the slider to the pressed position.
+/// Returns true when the panel consumed the pointer-down event.
+pub fn pointer_down(mut s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState, px: f64, py: f64) -> bool {
+    let target = hit_test_slider(s, view, px, py)
+    if target is SliderTarget.None { return false }
+    s.dragging = target
+    apply_drag(mut s, view, px)
+    true
+}
+
+/// Drags the active slider, recomputing the polynomial live.
+pub fn pointer_move(mut s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState, px: f64, py: f64) -> bool {
+    if s.dragging is SliderTarget.None || !px.is_finite() || !py.is_finite() { return false }
+    apply_drag(mut s, view, px)
+    true
+}
+
+/// Ends a slider drag. Returns true if a drag was active.
+pub fn pointer_up(mut s: TaylorSliderState) -> bool {
+    if s.dragging is SliderTarget.None { return false }
+    s.dragging = SliderTarget.None
+    true
+}
+
+/// Slides the order slider to n, as a drag would.
+pub fn slide_order(mut s: TaylorSliderState, n: i64) {
+    set_order(mut s, n)
+}
+
+/// Slides the center slider to a, snapped to CENTER_STEP.
+pub fn slide_center(mut s: TaylorSliderState, a: f64) {
+    if !a.is_finite() { return }
+    set_center(mut s, ((a / CENTER_STEP).round() * CENTER_STEP).max(CENTER_MIN).min(CENTER_MAX))
+}
