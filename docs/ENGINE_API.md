@@ -118,8 +118,6 @@ kind for `PARSE_ERROR` (for example `UnexpectedToken` or
 | `STEP_LIMIT` | Step input or recorded display data exceeds its bounds. |
 | `OUTPUT_LIMIT` | The response would exceed 262,144 bytes. |
 | `POLAR_ERROR` | `plot_polar` received a row that is not a polar radius. |
-| `INVALID_RANGE` | `plot_polar` received a theta range that is empty, reversed, or not finite. |
-| `INVALID_OPTIONS` | `plot_polar` received a viewport, budget, or tolerance out of range. |
 | `EVALUATION_ERROR` | `plot_polar` could not evaluate the radius, for example an unbound slider. |
 
 Malformed JSON and math syntax errors return an error envelope. They never
@@ -381,7 +379,6 @@ This typed feature adds no production JSON operation or WASM export.
 ## Polar sampling
 
 `quotient_engine.api.plot_polar(source, options)` samples `r = f(theta)`
-and returns Cartesian segments. The `plot_polar` operation takes a bare
-polar row, or a JSON object string with `expr` and optional settings, in
-`input`. See [POLAR_SAMPLER.md](POLAR_SAMPLER.md) for the request fields,
+and returns Cartesian segments. The `plot_polar` operation takes a polar
+row in `input` and uses the default options. See [POLAR_SAMPLER.md](POLAR_SAMPLER.md) for the request fields,
 the result shape, and how segments break at asymptotes.

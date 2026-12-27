@@ -54,27 +54,21 @@ reports point, evaluation and depth limit flags.
 ## API and wire
 
 `quotient_engine.api.plot_polar(source, options)` is the typed entry point.
+It takes the full `Options` value, so callers can set the theta range, degree
+mode, slider bindings, viewport scale and budgets there.
 
-The `plot_polar` wire operation takes either a bare polar row as `input`, or
-a JSON object encoded in the `input` string:
+The `plot_polar` wire operation takes a polar row as its `input` string and
+samples it with the default options, one full turn in radians:
 
 ```json
-{ "v": 1, "op": "plot_polar", "input": "{\"expr\": \"r = a*cos(3*theta)\", \"mode\": \"deg\", \"vars\": {\"a\": 2}}" }
+{ "v": 1, "op": "plot_polar", "input": "r = 2*cos(3*theta)" }
 ```
 
-Object keys: `expr` (required string), `thetaMin`, `thetaMax`, `mode`
-(`"rad"` or `"deg"`), `vars` (object of finite numbers), `xMin`, `xMax`,
-`yMin`, `yMax`, `baseIntervals`, `maxPoints`, `maxEvaluations`,
-`maxDepth`, `chordTolerance`, `turnTolerance`. Unknown or duplicate keys
-are rejected.
+The result object holds `segments`, a list of polylines. Each point is a
+two-element array `[x, y]`.
 
-The result object holds `segments`, a list of polylines whose points carry
-`x`, `y`, `theta` and `r`, plus `thetaMin`, `thetaMax`, `pointCount`,
-`evaluationCount`, `pointLimitReached`, `evaluationLimitReached` and
-`depthLimitReached`.
-
-Errors: `INVALID_JSON` for a malformed JSON object input, `INVALID_REQUEST`
-for bad option shapes or unknown keys, `PARSE_ERROR` for malformed math,
-`POLAR_ERROR` for a row that is not polar, `INVALID_RANGE`,
-`INVALID_OPTIONS`, and `EVALUATION_ERROR` for an unbound slider or an
-unknown function.
+Errors: `INVALID_REQUEST` for blank input, `PARSE_ERROR` for malformed math,
+`POLAR_ERROR` for a row that is not polar, and `EVALUATION_ERROR` when the
+radius cannot be evaluated, for example an unbound slider. Range and option
+validation errors (`InvalidRange`, `InvalidOptions`) are reported by the
+typed API.
