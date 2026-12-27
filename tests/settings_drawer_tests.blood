@@ -124,3 +124,73 @@ test "preferences apply to the shared workspace angle mode and precision" {
     quotient_ui.workspace_state.set_precision(mut ws, 15u64)
     assert quotient_ui.settings_drawer.from_workspace(back, ws).digits == 10u64
 }
+
+test "theme preference resolves system, light, and dark" {
+    assert !quotient_ui.settings_drawer.resolved_dark(quotient_ui.settings_drawer.ThemePref.System, false)
+    assert quotient_ui.settings_drawer.resolved_dark(quotient_ui.settings_drawer.ThemePref.System, true)
+    assert !quotient_ui.settings_drawer.resolved_dark(quotient_ui.settings_drawer.ThemePref.Light, true)
+    assert quotient_ui.settings_drawer.resolved_dark(quotient_ui.settings_drawer.ThemePref.Dark, false)
+    let p = quotient_ui.settings_drawer.defaults()
+    assert !quotient_ui.settings_drawer.resolved_tokens(p, false).dark
+    assert quotient_ui.settings_drawer.resolved_tokens(p, true).dark
+}
+
+test "high-contrast palettes use pure black and white with stronger contrast" {
+    let light = quotient_ui.settings_drawer.high_contrast_light()
+    let dark = quotient_ui.settings_drawer.high_contrast_dark()
+    assert quotient_ui.design.rgb_u32(light.ink) == 0x000000u32
+    assert quotient_ui.design.rgb_u32(light.canvas) == 0xffffffu32
+    assert quotient_ui.design.rgb_u32(dark.ink) == 0xffffffu32
+    assert quotient_ui.design.rgb_u32(dark.canvas) == 0x000000u32
+    let base_light = quotient_ui.design.contrast_ratio(quotient_ui.design.light().muted, quotient_ui.design.light().canvas)
+    let base_dark = quotient_ui.design.contrast_ratio(quotient_ui.design.dark().muted, quotient_ui.design.dark().canvas)
+    assert quotient_ui.design.contrast_ratio(light.muted, light.canvas) > base_light
+    assert quotient_ui.design.contrast_ratio(dark.muted, dark.canvas) > base_dark
+    assert quotient_ui.design.contrast_ratio(light.ink, light.canvas) >= 20.0
+    assert quotient_ui.design.contrast_ratio(dark.ink, dark.canvas) >= 20.0
+}
+
+test "effective tokens follow theme and high-contrast mode" {
+    let p = quotient_ui.settings_drawer.defaults()
+    assert quotient_ui.design.rgb_u32(quotient_ui.settings_drawer.effective_tokens(p, false).canvas) == quotient_ui.design.rgb_u32(quotient_ui.design.light().canvas)
+    assert quotient_ui.design.rgb_u32(quotient_ui.settings_drawer.effective_tokens(p, true).canvas) == quotient_ui.design.rgb_u32(quotient_ui.design.dark().canvas)
+    p.high_contrast = true
+    assert quotient_ui.design.rgb_u32(quotient_ui.settings_drawer.effective_tokens(p, false).ink) == 0x000000u32
+    assert quotient_ui.design.rgb_u32(quotient_ui.settings_drawer.effective_tokens(p, true).ink) == 0xffffffu32
+    p.theme = quotient_ui.settings_drawer.ThemePref.Light
+    assert quotient_ui.design.rgb_u32(quotient_ui.settings_drawer.effective_tokens(p, true).canvas) == 0xffffffu32
+}
+
+test "graph view reflects grid style, angle unit, and contrast" {
+    let p = quotient_ui.settings_drawer.defaults()
+    let v = quotient_ui.settings_drawer.graph_view(p, false)
+    assert v.grid is quotient_ui.polar_grid.GridMode.Cartesian && !v.dark
+    assert v.angle_unit is quotient_ui.polar_grid.AngleUnit.Radians
+    assert v.stroke_scale == 1.0
+    p.grid = quotient_ui.polar_grid.GridMode.Polar
+    p.angle_mode = quotient_ui.workspace_state.AngleMode.Degrees
+    p.high_contrast = true
+    p.theme = quotient_ui.settings_drawer.ThemePref.Dark
+    let w = quotient_ui.settings_drawer.graph_view(p, false)
+    assert w.grid is quotient_ui.polar_grid.GridMode.Polar && w.dark
+    assert w.angle_unit is quotient_ui.polar_grid.AngleUnit.Degrees
+    assert w.stroke_scale == 1.5
+    assert quotient_ui.design.rgb_u32(w.tokens.canvas) == 0x000000u32
+}
+
+test "engine evaluation honors the angle mode" {
+    match quotient_ui.settings_drawer.evaluate("sin(30)", quotient_ui.workspace_state.AngleMode.Degrees) {
+        .Some(v) => assert (v - 0.5).abs() < 1.0e-12
+        .None => assert false
+    }
+    match quotient_ui.settings_drawer.evaluate("sin(30)", quotient_ui.workspace_state.AngleMode.Radians) {
+        .Some(v) => assert (v + 0.9880316240928618).abs() < 1.0e-12
+        .None => assert false
+    }
+    match quotient_ui.settings_drawer.evaluate("cos(60)", quotient_ui.workspace_state.AngleMode.Degrees) {
+        .Some(v) => assert (v - 0.5).abs() < 1.0e-12
+        .None => assert false
+    }
+    assert quotient_ui.settings_drawer.evaluate("sin(", quotient_ui.workspace_state.AngleMode.Degrees) is .None
+    assert quotient_ui.settings_drawer.evaluate("1/0", quotient_ui.workspace_state.AngleMode.Degrees) is .None
+}
