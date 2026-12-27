@@ -68,7 +68,9 @@ and test the prototype. The [design system](docs/DESIGN_SYSTEM.md) defines
 the light and dark tokens, curve palette, typography, motion, and reusable
 Q components the shell is built from, and the [app shell](docs/APP_SHELL.md)
 covers the Solve and Graph top bar, Alt+1 and Alt+2 shortcuts, and the
-responsive desktop and narrow layouts.
+responsive desktop and narrow layouts. The [Solve tab](docs/SOLVE_TAB.md)
+covers the centered 760px workspace, action chips, starter examples, and
+the typeset Answer card.
 
 To check the design docs without building the engine or requesting external
 links, run:
