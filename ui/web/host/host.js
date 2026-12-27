@@ -531,7 +531,7 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     const altDigit = e.defaultPrevented ? 0 : altTabDigit(e)
     if (altDigit) {
       e.preventDefault()
-      send(ev.key, 4, altDigit)
+      if (!e.repeat) send(ev.key, 4, altDigit)
       return
     }
     if (e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey || e.isComposing) return
