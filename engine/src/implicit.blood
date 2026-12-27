@@ -697,3 +697,133 @@ priv fn trace_cells(field: Field, bindings: Map<str, f64>, grid: Grid, options: 
     Traced { segments: move kept.segments, skipped: skipped, evaluations: evaluations }
 }
 
+priv fn other_end(segment: Segment, node: u64) -> Crossing {
+    if segment.a.node == node { segment.b } else { segment.a }
+}
+
+priv fn end_at(segment: Segment, node: u64) -> Crossing {
+    if segment.a.node == node { segment.a } else { segment.b }
+}
+
+priv fn unused_at(links: Vec<Vec<u64>>, used: Vec<bool>, node: u64, avoid: Option<u64>) -> Option<u64> {
+    if node >= links.len() { return .None }
+    let list = links[node]
+    let at = 0u64
+    while at < list.len() {
+        let index = list[at]
+        at += 1u64
+        if used[index] { continue }
+        if avoid is .Some(skip) && skip == index { continue }
+        return .Some(index)
+    }
+    .None
+}
+
+priv fn degree(links: Vec<Vec<u64>>, node: u64) -> u64 {
+    if node >= links.len() { return 0u64 }
+    links[node].len()
+}
+
+/// Walk forward from `node` while exactly one unused segment continues the
+/// line. A node where three or more segments meet is a junction: the walk
+/// stops there instead of guessing which branch continues.
+priv fn extend(segments: Vec<Segment>, links: Vec<Vec<u64>>, mut used: Vec<bool>, mut line: Vec<Point>, start_node: u64) {
+    let node = start_node
+    while degree(links, node) == 2u64 {
+        let .Some(index) = unused_at(links, used, node, .None) else { return }
+        used.set(index, true) ?? ()
+        let next = other_end(segments[index], node)
+        line.push(next.point)
+        if next.node == start_node { return }
+        node = next.node
+    }
+}
+
+/// Join cell segments into polylines through shared edge crossings.
+priv fn chain(segments: Vec<Segment>, options: Options) -> Vec<Vec<Point>> {
+    let links: Vec<Vec<u64>> = []
+    let nodes = center_node(options.columns, options.rows, options) + 1u64
+    let fill = 0u64
+    while fill < nodes {
+        links.push([])
+        fill += 1u64
+    }
+    let used: Vec<bool> = []
+    let index = 0u64
+    while index < segments.len() {
+        used.push(false)
+        for node in [segments[index].a.node, segments[index].b.node] {
+            let list = links[node].clone()
+            list.push(index)
+            links[node] = move list
+        }
+        index += 1u64
+    }
+    let lines: Vec<Vec<Point>> = []
+    // Open lines first, starting at endpoints and junctions.
+    index = 0u64
+    while index < segments.len() {
+        if !used[index] {
+            let segment = segments[index]
+            let start: Option<u64> = if degree(links, segment.a.node) != 2u64 { .Some(segment.a.node) }
+                else if degree(links, segment.b.node) != 2u64 { .Some(segment.b.node) }
+                else { .None }
+            if start is .Some(node) {
+                used.set(index, true) ?? ()
+                let far = other_end(segment, node)
+                let line: Vec<Point> = [end_at(segment, node).point, far.point]
+                extend(segments, links, mut used, mut line, far.node)
+                lines.push(move line)
+                continue
+            }
+        }
+        index += 1u64
+    }
+    // Whatever remains is a closed loop.
+    index = 0u64
+    while index < segments.len() {
+        if !used[index] {
+            used.set(index, true) ?? ()
+            let segment = segments[index]
+            let line: Vec<Point> = [segment.a.point, segment.b.point]
+            extend(segments, links, mut used, mut line, segment.b.node)
+            lines.push(move line)
+        }
+        index += 1u64
+    }
+    lines
+}
+
+/// Trace the zero level of `field` over the viewport grid.
+pub fn plot_field(field: Field, bindings: Map<str, f64>, options: Options) -> Plot fails { ImplicitError } {
+    check_options(options)?
+    check_bindings(bindings)?
+    let grid = sample_grid(field, bindings, options)?
+    let traced = trace_cells(field, bindings, grid, options)?
+    let segments = chain(traced.segments, options)
+    let point_count = 0u64
+    for line in segments { point_count += line.len() }
+    Plot {
+        segments: move segments, point_count: point_count,
+        columns: options.columns, rows: options.rows,
+        evaluation_count: traced.evaluations, skipped_cells: traced.skipped,
+    }
+}
+
+/// Plot `LHS = RHS` or a bare `H(x, y) = 0` given as source text.
+pub fn plot_source(source: str, bindings: Map<str, f64>, options: Options) -> Plot fails { ImplicitError } {
+    let field = parse_field(source)?
+    plot_field(field, bindings, options)?
+}
+
+/// Plot a parsed expression: an equation, or a bare expression read as zero.
+pub fn plot_expression(move expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: Options) -> Plot fails { ImplicitError } {
+    let field = field_of(expr)?
+    plot_field(field, bindings, options)?
+}
+
+/// Which pairing a saddle cell uses: true when the positive corners join
+/// through the center, false when the negative corners join.
+pub fn saddle_joins_positive(index: u32, center: f64) -> bool {
+    (index == 5u32 || index == 10u32) && center >= 0.0
+}
