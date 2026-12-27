@@ -690,3 +690,165 @@ fn format_id(n: u64) -> str {
     out.push_u64(n)
     move out
 }
+
+fn small_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.canvas)
+        color: .Some(tokens.ink)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(6.0, 2.0)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn number_field<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    f: ui.TextField,
+    width: f32,
+    tokens: quotient_ui.design.ThemeTokens,
+    invalid: bool,
+    send: |move ui.FieldChange| -> Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.canvas)
+        color: .Some(tokens.ink)
+        border: .Some(if invalid { tokens.danger } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: 4.0
+        pad: ui.Insets.xy(4.0, 1.0)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_CAPTION)
+    })
+    v.col(keyed("param-cell", key), ui.Box { w: .Fixed { pt: width } }) { mut v =>
+        v.text_field(key, label, f, ui.FieldSpec {
+            h: .Fixed { pt: 22.0 }
+            font: .Some(quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_CAPTION))
+            style: st
+        }, |move change| send(change))
+    }
+}
+
+/// Renders one slider row: play/pause, name, smooth track and thumb,
+/// editable value, editable [min, max, step] bounds, loop/bounce, and speed.
+pub fn draw_slider<Msg>(
+    sl: Slider,
+    mut v: ui.View<Msg>,
+    tokens: quotient_ui.design.ThemeTokens,
+    map: fn(SliderMsg) -> Msg,
+) {
+    let name = sl.name.clone()
+    let card_st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(if sl.dragging { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.all(quotient_ui.design.SPACE_1)
+    })
+    let label_st = v.style(ui.Style {
+        color: .Some(tokens.ink)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    let n_value = name.clone()
+    let n_min = name.clone()
+    let n_max = name.clone()
+    let n_step = name.clone()
+    let n_scrub = name.clone()
+    let invalid = !sl.bounds_error.is_empty()
+    v.col(keyed("param-slider", name), ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
+        v.row(keyed("param-main", name), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+            small_button(mut v, keyed("param-play", name), if sl.playing { "Pause" } else { "Play" }, tokens, map(SliderMsg.TogglePlay { name: name.clone() }))
+            v.text(keyed("param-name", name), name, label_st)
+            v.text(keyed("param-eq", name), "=", muted_st)
+            number_field(mut v, keyed("param-value", name), keyed("Slider value", name), sl.value_field, 52.0, tokens, false, |move change| map(SliderMsg.EditValue { name: n_value.clone(), change: change }))
+            let ratio = ratio_of(sl).to_f32()
+            let travel = TRACK_WIDTH - THUMB_SIZE
+            let thumb_x = travel * ratio
+            let fill_w = thumb_x + THUMB_SIZE * 0.5
+            let track_key = keyed("param-track", name)
+            v.stack(track_key, ui.Box { w: .Fixed { pt: TRACK_WIDTH }, h: .Fixed { pt: 24.0 } }) { mut v =>
+                v.row(keyed("param-track-line", name), ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    let line_st = v.style(ui.Style { bg: .Some(tokens.hairline), radius: 2.0, clip_children: true })
+                    v.row(keyed("param-track-bg", name), ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: line_st }) { mut v =>
+                        let fill_st = v.style(ui.Style { bg: .Some(tokens.accent), radius: 2.0 })
+                        v.col(keyed("param-track-fill", name), ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: fill_st }) { mut _v => }
+                    }
+                }
+                let thumb_row_st = v.style(ui.Style {
+                    pad: ui.Insets { left: thumb_x, top: 0.0, right: travel - thumb_x, bottom: 0.0 }
+                })
+                v.row(keyed("param-thumb-row", name), ui.Box { w: .Fill, h: .Fill, align: .Center, style: thumb_row_st }) { mut v =>
+                    let thumb_st = v.style(ui.Style {
+                        bg: .Some(if tokens.dark { tokens.ink } else { tokens.surface })
+                        border: .Some(tokens.accent)
+                        border_w: 2.0
+                        radius: THUMB_SIZE * 0.5
+                    })
+                    v.col(keyed("param-thumb", name), ui.Box { w: .Fixed { pt: THUMB_SIZE }, h: .Fixed { pt: THUMB_SIZE }, style: thumb_st }) { mut _v => }
+                }
+            }
+            let scrub_name = name.clone()
+            v.on_input(|move e| {
+                match e.kind {
+                    ui.InputKind.Down { .. } => ui.Reply.Send(map(SliderMsg.ScrubStart { name: scrub_name.clone(), ratio: ratio_for_x(e.x, 0.0, TRACK_WIDTH) }))
+                    ui.InputKind.Move => ui.Reply.Send(map(SliderMsg.ScrubRatio { name: scrub_name.clone(), ratio: ratio_for_x(e.x, 0.0, TRACK_WIDTH) }))
+                    ui.InputKind.Up { .. } => ui.Reply.Send(map(SliderMsg.DragEnd { name: scrub_name.clone() }))
+                    ui.InputKind.Cancel => ui.Reply.Send(map(SliderMsg.DragEnd { name: scrub_name.clone() }))
+                    _ => ui.Reply.Pass
+                }
+            })
+        }
+        v.row(keyed("param-bounds", name), ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            v.text(keyed("param-lb", name), "[", muted_st)
+            number_field(mut v, keyed("param-min", name), keyed("Slider min", name), sl.min_field, 44.0, tokens, invalid, |move change| map(SliderMsg.EditBound { name: n_min.clone(), which: BoundField.Min, change: change }))
+            number_field(mut v, keyed("param-max", name), keyed("Slider max", name), sl.max_field, 44.0, tokens, invalid, |move change| map(SliderMsg.EditBound { name: n_max.clone(), which: BoundField.Max, change: change }))
+            number_field(mut v, keyed("param-step", name), keyed("Slider step", name), sl.step_field, 40.0, tokens, invalid, |move change| map(SliderMsg.EditBound { name: n_step.clone(), which: BoundField.Step, change: change }))
+            v.text(keyed("param-rb", name), "]", muted_st)
+            quotient_ui.components.q_action_chip(mut v, keyed("param-mode", name), mode_name(sl.mode), sl.mode is AnimMode.Bounce, tokens, map(SliderMsg.ToggleMode { name: name.clone() }))
+            small_button(mut v, keyed("param-slower", name), "-", tokens, map(SliderMsg.Slower { name: name.clone() }))
+            let speed_text = format_number(sl.speed)
+            let speed_label: str = ""
+            speed_label.push(speed_text)
+            speed_label.push("x")
+            v.text(keyed("param-speed", name), speed_label, muted_st)
+            small_button(mut v, keyed("param-faster", name), "+", tokens, map(SliderMsg.Faster { name: name.clone() }))
+            small_button(mut v, keyed("param-remove", name), "x", tokens, map(SliderMsg.Remove { name: name.clone() }))
+        }
+        if invalid {
+            let err_st = v.style(ui.Style {
+                color: .Some(tokens.danger)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+            })
+            v.text(keyed("param-error", name), sl.bounds_error, err_st)
+        }
+    }
+}
+
+/// Renders the slider block that sits directly under an expression row:
+/// the add-slider chip for pending parameters, then one row per slider
+/// bound to a parameter this row uses.
+pub fn draw_row_sliders<Msg>(
+    s: SliderState,
+    row_id: u64,
+    source: str,
+    mut v: ui.View<Msg>,
+    tokens: quotient_ui.design.ThemeTokens,
+    map: fn(SliderMsg) -> Msg,
+) {
+    v.col(keyed("param-block", format_id(row_id)), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1 }) { mut v =>
+        draw_offer_chip(s, row_id, mut v, tokens, map)
+        for i in 0u64..s.sliders.len() {
+            let owned = s.sliders[i].clone()
+            if curve_uses(source, owned.name) {
+                draw_slider(owned, mut v, tokens, map)
+            }
+        }
+    }
+}
