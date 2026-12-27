@@ -981,3 +981,223 @@ priv fn surd_text(s: Surd, fallback: quotient_engine.ast.Expr) -> str fails { Tr
 }
 
 
+// ---------- solver ----------
+
+priv fn equation_text(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> str fails { TrigSolveError } {
+    "${text(left)?} = ${text(right)?}"
+}
+
+priv fn call_expr(name: str, arg: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Call(name.clone(), [arg.clone()])
+}
+
+priv fn finish_none(variable: str, function: str, rhs: str, rec: Recorder, all_real: bool) -> TrigSolution {
+    let message = if all_real { "All real numbers" } else { "No real solution" }
+    TrigSolution {
+        variable: variable.clone(),
+        function: function.clone(),
+        outcome: if all_real { .AllReal } else { .NoRealSolution },
+        rhs_text: rhs.clone(),
+        principal: [],
+        families: [],
+        principal_text: message.clone(),
+        general_text: message.clone(),
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Solve one basic trigonometric equation for the inferred unknown.
+pub fn solve_trig(source: str) -> TrigSolution fails { TrigSolveError } {
+    solve_trig_source(source)?
+}
+
+/// Solve one basic trigonometric equation given as source text.
+pub fn solve_trig_source(source: str) -> TrigSolution fails { TrigSolveError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let .Rel(op, left_box, right_box) = entry.expression else { fail .NotEquation }
+    if op != .Eq { fail .NotEquation }
+    let left = child(left_box)?
+    let right = child(right_box)?
+    let variable = choose_variable(clone(left)?, clone(right)?)?
+    let lhs = side_of(clone(left)?, variable)?
+    let rhs = side_of(clone(right)?, variable)?
+    if !lhs.has && !rhs.has { fail .Unsupported }
+    if lhs.has && rhs.has {
+        if lhs.name != rhs.name || !arg_matches(clone(lhs.arg)?, clone(rhs.arg)?, variable)? { fail .Unsupported }
+    }
+    let name = if lhs.has { lhs.name.clone() } else { rhs.name.clone() }
+    let arg = if lhs.has { clone(lhs.arg)? } else { clone(rhs.arg)? }
+    let kind = kind_of(name)
+    let coefficient = surd_add(lhs.coeff, surd_neg(rhs.coeff))?
+    let constant = surd_add(lhs.constant, surd_neg(rhs.constant))?
+    let original = equation_text(clone(left)?, clone(right)?)?
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new() }
+
+    if coefficient.value.abs() < 1e-12 {
+        // The trig terms cancel, so the equation is a constant statement.
+        if constant.value.abs() < 1e-9 {
+            note(mut rec, .Simplify, "Cancel matching terms", "The trigonometric terms cancel and both sides agree, so every real number is a solution.", original, "All real numbers")?
+            return finish_none(variable, name, "", rec, true)
+        }
+        note(mut rec, .Simplify, "Cancel matching terms", "The trigonometric terms cancel and the two sides differ by a nonzero constant, so no real number is a solution.", original, "No real solution")?
+        return finish_none(variable, name, "", rec, false)
+    }
+
+    let c = surd_div(surd_neg(constant), coefficient)?
+    let c_expr = surd_expr(c, integer(0))?
+    let arg_shown = text(clone(arg)?)?
+    let c_shown = surd_text(c, clone(c_expr)?)?
+    let isolated = "${name}(${arg_shown}) = ${c_shown}"
+    if original != isolated {
+        note(mut rec, .Balance, "Isolate the trigonometric function", "Move the constant terms and divide by the coefficient so the trigonometric function stands alone on one side.", original, isolated.clone())?
+    }
+
+    if kind != 2i64 && c.value.abs() > 1.0 + 1e-12 {
+        let shown = surd_text(c, clone(c_expr)?)?
+        let explanation = "The value ${shown} is outside the range from -1 to 1 of ${name}, so the equation has no real solution."
+        note(mut rec, .Evaluate, "Check the range", explanation, isolated, "No real solution")?
+        return finish_none(variable, name, shown, rec, false)
+    }
+
+    let linear = linear_of(clone(arg)?, variable)?
+    let argument_text = text(clone(arg)?)?
+
+    // Constant argument: the equation is a true or false statement.
+    let a_zero = if linear.coeff_exact is .Some(ar) { ar.is_zero() } else { linear.coeff.abs() < 1e-12 }
+    if a_zero {
+        let value = evaluate(call_expr(name, clone(arg)?))?
+        let holds = close(value, c.value)
+        let message = if holds { "All real numbers" } else { "No real solution" }
+        note(mut rec, .Evaluate, "Evaluate the constant angle", "The argument does not depend on ${variable}, so the equation is either true for every value or never true.", isolated, message)?
+        return finish_none(variable, name, surd_text(c, c_expr)?, rec, holds)
+    }
+
+    let special = special_reference(kind, c)?
+    let inverse = inverse_name(kind)
+    let negative_general = c.value < 0.0 && special is .None
+    let magnitude = if negative_general { surd_neg(c) } else { c.clone() }
+    let magnitude_expr = surd_expr(magnitude, clone(c_expr)?)?
+    let reference_value = inverse_numeric(kind, if negative_general && kind != 1i64 { magnitude.value } else { c.value })
+    let reference = if special is .Some(exact_angle) {
+        angle_exact(exact_angle)
+    } else if kind == 1i64 {
+        angle_symbolic(quotient_engine.rational.Rational.zero(), quotient_engine.rational.Rational.zero(), quotient_engine.rational.Rational.one(), inverse, clone(c_expr)?, reference_value)
+    } else if negative_general {
+        angle_symbolic(quotient_engine.rational.Rational.zero(), quotient_engine.rational.Rational.zero(), quotient_engine.rational.Rational.from_i64(-1), inverse, clone(magnitude_expr)?, reference_value)
+    } else {
+        angle_symbolic(quotient_engine.rational.Rational.zero(), quotient_engine.rational.Rational.zero(), quotient_engine.rational.Rational.one(), inverse, clone(c_expr)?, reference_value)
+    }
+    let reference_text = angle_format(reference, false)?
+    let reference_note = if special is .Some(_) {
+        "The right-hand side is a special value, so the reference angle is exactly ${reference_text}."
+    } else {
+        "The right-hand side is not a special value, so the reference angle is ${reference_text}, about ${decimal(reference.value)}."
+    }
+    note(mut rec, .Evaluate, "Find the reference angle", reference_note, isolated.clone(), "${argument_text} = ${reference_text}")?
+
+    let pi = aff_pi(quotient_engine.rational.Rational.one())
+    let two = two_pi()?
+    let theta_families: Vec<(AngleForm, Aff)> = []
+    if kind == 0i64 {
+        let second = angle_shift(angle_scale(reference, quotient_engine.rational.Rational.from_i64(-1))?, pi)?
+        theta_families.push((reference.clone(), two.clone()))
+        if !same_angle_mod(second, reference.clone(), two) { theta_families.push((second, two.clone())) }
+    } else if kind == 1i64 {
+        let second = angle_scale(reference, quotient_engine.rational.Rational.from_i64(-1))?
+        theta_families.push((reference.clone(), two.clone()))
+        if !same_angle_mod(second, reference.clone(), two) { theta_families.push((second, two.clone())) }
+    } else {
+        theta_families.push((reference, pi.clone()))
+    }
+
+    let period_label = if kind == 2i64 { "pi" } else { "2*pi" }
+    let argument_families = ""
+    for item in theta_families {
+        let (theta, period) = item.clone()
+        let shown = family_text(RawFamily { offset: theta, period: angle_exact(period) }, argument_text, false)?
+        argument_families = if argument_families.len() == 0u64 { shown } else { "${argument_families}; ${shown}" }
+    }
+    let family_note = if kind == 0i64 {
+        "Sine repeats every ${period_label}, and sin(theta) equals sin(pi - theta), so the argument takes these two families unless they coincide."
+    } else if kind == 1i64 {
+        "Cosine repeats every ${period_label}, and cos(theta) equals cos(-theta), so the argument takes these two families unless they coincide."
+    } else {
+        "Tangent repeats every pi, so the argument is the reference angle plus any whole multiple of pi."
+    }
+    note(mut rec, .Simplify, "Write the general solutions for the argument", family_note, "${argument_text} = ${reference_text}", argument_families.clone())?
+
+    let families: Vec<RawFamily> = []
+    for item in theta_families {
+        let (theta, period) = item.clone()
+        families.push(to_x_family(theta, period, linear)?)
+    }
+    let i = 1u64
+    while i < families.len() {
+        let j = i
+        while j > 0u64 && families[j].offset.value < families[j - 1u64].offset.value {
+            let t = families[j].clone()
+            families.set(j, families[j - 1u64].clone()) ?? ()
+            families.set(j - 1u64, t) ?? ()
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    let general = ""
+    let out_families: Vec<Family> = []
+    for family in families {
+        let shown = family_text(family, variable, false)?
+        general = if general.len() == 0u64 { shown.clone() } else { "${general}; ${shown}" }
+        out_families.push(Family {
+            text: shown.clone(),
+            latex: family_text(family, variable, true)?,
+            offset: to_angle(family.offset)?,
+            period: to_angle(family.period)?,
+        })
+    }
+    let a_text = linear_coeff_text(linear)
+    let solve_note = "Solve ${argument_text} = ${variable} for ${variable} by undoing the shift and dividing by ${a_text}, then reduce each offset into one period."
+    note(mut rec, .Balance, "Solve for the variable", solve_note, argument_families, general.clone())?
+
+    let principal_forms = principal_of(families)?
+    let principal: Vec<Angle> = []
+    for form in principal_forms { principal.push(to_angle(form)?) }
+    let principal_text = join_angles(principal, variable)
+    let principal_note = "Keep the solutions from each family that lie in the interval from 0 up to but not including 2*pi, and list them in increasing order."
+    note(mut rec, .Evaluate, "List the principal solutions", principal_note, general.clone(), principal_text.clone())?
+
+    TrigSolution {
+        variable: variable.clone(),
+        function: name.clone(),
+        outcome: .Solutions,
+        rhs_text: surd_text(c, c_expr)?,
+        principal: principal,
+        families: out_families,
+        principal_text: principal_text.clone(),
+        general_text: general.clone(),
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+priv fn same_angle_mod(a: AngleForm, b: AngleForm, period: Aff) -> bool {
+    let pv = aff_value(period)
+    let d = (a.value - b.value) / pv
+    (d - d.round()).abs() < 1e-9
+}
+
+priv fn linear_coeff_text(linear: Linear) -> str {
+    if linear.coeff_exact is .Some(r) { return r.to_str() }
+    decimal(linear.coeff)
+}
+
+priv fn variable_equation_rhs(linear: Linear, variable: str) -> str {
+    let _ = linear.shift
+    variable.clone()
+}
