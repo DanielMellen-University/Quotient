@@ -73,6 +73,7 @@ priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angl
     }
 }
 
+@derive(Copy)
 priv enum Unary { Round, Ceil, Floor, Abs, Sqrt, Exp, Log10, Ln, Tanh, Cosh, Sinh, Atan, Acos, Asin, Cot, Sec, Csc, Sin, Cos, Tan }
 
 priv fn unary(name: str) -> Unary fails { EvalError } {
@@ -174,4 +175,219 @@ pub fn is_function_name(name: str) -> bool {
         let _ = unary(name)?
         true
     } catch { _ => false }
+}
+
+@derive(Copy)
+priv enum Op {
+    PushConst(f64),
+    PushX,
+    Add,
+    Mul,
+    Neg,
+    Div,
+    Pow,
+    Sq,
+    Cube,
+    Unary(Unary),
+    Min,
+    Max,
+}
+
+/// Pre-validated, binding-resolved flat program for fast batch evaluation in x.
+pub struct CompiledExpr {
+    priv ops: Vec<Op>,
+    priv mode: AngleMode,
+}
+
+priv fn small_pow_op(expr: quotient_engine.ast.Expr) -> Option<Op> {
+    let v = match expr {
+        .Num(n) => n.to_f64(),
+        .Float(f) => f,
+        _ => return .None,
+    }
+    if v == 2.0 { .Some(.Sq) } else if v == 3.0 { .Some(.Cube) } else { .None }
+}
+
+priv fn compile_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mut ops: Vec<Op>) fails { EvalError } {
+    match expr {
+        .Num(number) => ops.push(.PushConst(number.to_f64())),
+        .Float(value) => ops.push(.PushConst(value)),
+        .Const(constant) => {
+            let v = match constant {
+                .Pi => std.f64.PI,
+                .E => std.f64.E,
+                .Inf => std.f64.INFINITY,
+                .I => std.f64.NAN,
+            }
+            ops.push(.PushConst(v))
+        },
+        .Var(name) => {
+            if name == "x" { ops.push(.PushX); return }
+            if name == "pi" { ops.push(.PushConst(std.f64.PI)); return }
+            if name == "e" { ops.push(.PushConst(std.f64.E)); return }
+            if name == "tau" { ops.push(.PushConst(std.f64.TAU)); return }
+            let .Some(value) = variables.lookup_str(name) else { fail .UnknownVariable }
+            ops.push(.PushConst(value))
+        },
+        .Add(parts) => {
+            if parts.len() == 0u64 { ops.push(.PushConst(0.0)); return }
+            compile_node(parts[0u64], variables, mut ops)?
+            let at = 1u64
+            while at < parts.len() {
+                compile_node(parts[at], variables, mut ops)?
+                ops.push(.Add)
+                at += 1u64
+            }
+        },
+        .Mul(parts) => {
+            if parts.len() == 0u64 { ops.push(.PushConst(1.0)); return }
+            compile_node(parts[0u64], variables, mut ops)?
+            let at = 1u64
+            while at < parts.len() {
+                compile_node(parts[at], variables, mut ops)?
+                ops.push(.Mul)
+                at += 1u64
+            }
+        },
+        .Neg(child) => {
+            compile_node(std.Box.view(child), variables, mut ops)?
+            ops.push(.Neg)
+        },
+        .Div(left, right) => {
+            compile_node(std.Box.view(left), variables, mut ops)?
+            compile_node(std.Box.view(right), variables, mut ops)?
+            ops.push(.Div)
+        },
+        .Pow(left, right) => {
+            compile_node(std.Box.view(left), variables, mut ops)?
+            if small_pow_op(std.Box.view(right)) is .Some(fast_op) {
+                ops.push(fast_op)
+            } else {
+                compile_node(std.Box.view(right), variables, mut ops)?
+                ops.push(.Pow)
+            }
+        },
+        .Call(name, args) => {
+            if name == "min" || name == "max" {
+                if args.len() == 0u64 { fail .WrongArity }
+                let op = if name == "min" { Op.Min } else { Op.Max }
+                compile_node(args[0u64], variables, mut ops)?
+                let at = 1u64
+                while at < args.len() {
+                    compile_node(args[at], variables, mut ops)?
+                    ops.push(op)
+                    at += 1u64
+                }
+                return
+            }
+            let op = unary(name)?
+            if args.len() != 1u64 { fail .WrongArity }
+            compile_node(args[0u64], variables, mut ops)?
+            ops.push(.Unary(op))
+        },
+        _ => fail .UnsupportedExpression,
+    }
+}
+
+/// Validate and compile a single-variable expression in x with fixed slider bindings.
+pub fn compile_x(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode: AngleMode) -> CompiledExpr fails { EvalError } {
+    if variables.len() > MAX_BINDINGS || variables.capacity() > MAX_BINDING_CAPACITY {
+        fail .BindingLimit
+    }
+    try {
+        quotient_engine.ast.validate(expr)?
+    } catch {
+        error => fail .InvalidExpression(error),
+    }
+    let ops: Vec<Op> = []
+    compile_node(expr, variables, mut ops)?
+    CompiledExpr { ops: move ops, mode: mode }
+}
+
+priv fn run_compiled(program: CompiledExpr, x: f64, mut stack: buf<f64>) -> f64 {
+    std.buf.clear<f64>(mut stack)
+    let pc = 0u64
+    let n = program.ops.len()
+    while pc < n {
+        match program.ops[pc] {
+            .PushConst(v) => std.buf.push<f64>(mut stack, v),
+            .PushX => std.buf.push<f64>(mut stack, x),
+            .Add => {
+                let r = std.buf.pop<f64>(mut stack)
+                let l = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, l + r)
+            },
+            .Mul => {
+                let r = std.buf.pop<f64>(mut stack)
+                let l = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, l * r)
+            },
+            .Neg => {
+                let v = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, -v)
+            },
+            .Div => {
+                let r = std.buf.pop<f64>(mut stack)
+                let l = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, l / r)
+            },
+            .Pow => {
+                let r = std.buf.pop<f64>(mut stack)
+                let l = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, l.pow(r))
+            },
+            .Sq => {
+                let v = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, v * v)
+            },
+            .Cube => {
+                let v = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, v * v * v)
+            },
+            .Unary(op) => {
+                let v = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, apply(op, v, program.mode))
+            },
+            .Min => {
+                let r = std.buf.pop<f64>(mut stack)
+                let l = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, l.minimum(r))
+            },
+            .Max => {
+                let r = std.buf.pop<f64>(mut stack)
+                let l = std.buf.pop<f64>(mut stack)
+                std.buf.push<f64>(mut stack, l.maximum(r))
+            },
+        }
+        pc += 1u64
+    }
+    if std.buf.len<f64>(stack) == 0u64 { std.f64.NAN } else { std.buf.pop<f64>(mut stack) }
+}
+
+/// Evaluate a compiled expression across a slice of x values into a caller-supplied output slice.
+pub fn eval_compiled_into(program: CompiledExpr, xs: [f64], mut out: [f64]) -> u64 {
+    let n = if xs.len() < out.len() { xs.len() } else { out.len() }
+    let stack = std.buf.new<f64>()
+    std.buf.reserve<f64>(mut stack, 64u64)
+    let i = 0u64
+    while i < n {
+        out[i] = run_compiled(program, xs[i], mut stack)
+        i += 1u64
+    }
+    n
+}
+
+/// Evaluate a compiled expression across xs and write little-endian f64 bytes into out_bytes.
+pub fn eval_compiled_le_bytes(program: CompiledExpr, xs: [f64]) -> buf<u8> {
+    let n = xs.len()
+    let out = std.buf.filled<u8>(n * 8u64, 0u8)
+    let stack = std.buf.new<f64>()
+    std.buf.reserve<f64>(mut stack, 64u64)
+    let i = 0u64
+    while i < n {
+        let y = run_compiled(program, xs[i], mut stack)
+        std.bytes.store_u64_le(mut out, i * 8u64, std.f64.to_bits(y))
+        i += 1u64
+    }
+    out
 }
