@@ -284,3 +284,80 @@ priv fn abs_beh(u: Beh) -> Beh fails { LimitError } {
         .Unknown => .Unknown,
     }
 }
+
+priv fn is_exp_base(e: quotient_engine.ast.Expr) -> bool {
+    if e is .Const(.E) { return true }
+    if e is .Call(name, args) { return name == "exp" && args.len() == 0u64 }
+    false
+}
+
+/// Structural limit, combining the limits of the parts. Quotients that stay
+/// indeterminate are left Unknown for dominant terms or L'Hopital.
+priv fn structural(expr: quotient_engine.ast.Expr, variable: str, t: Target) -> Beh fails { LimitError } {
+    if !depends_on(expr, variable)? { return beh_of_constant(expr)? }
+    match expr {
+        .Var(name) => {
+            if name != variable { return beh_of_constant(expr)? }
+            match t {
+                .PosInf => .Pos,
+                .NegInf => .Neg,
+                .Finite(v) => .Fin(.Num(v.clone())),
+            }
+        },
+        .Neg(a) => flip(structural(child(a)?, variable, t)?)?,
+        .Add(terms) => {
+            let total: Beh = .Fin(integer(0))
+            for term in terms { total = combine_sum(total, structural(term, variable, t)?)? }
+            total
+        },
+        .Mul(factors) => {
+            let total: Beh = .Fin(integer(1))
+            for factor in factors { total = combine_product(total, structural(factor, variable, t)?)? }
+            total
+        },
+        .Div(a, b) => combine_quotient(structural(child(a)?, variable, t)?, structural(child(b)?, variable, t)?)?,
+        .Pow(a, b) => {
+            let base = child(a)?
+            let exponent = child(b)?
+            if !depends_on(exponent, variable)? {
+                if is_exp_base(base) { return exp_beh(structural(exponent, variable, t)?)? }
+                let .Some(k) = as_integer(simplified(clone(exponent)?)?) else {
+                    return .Unknown
+                }
+                return beh_pow(structural(base, variable, t)?, k)?
+            }
+            if !depends_on(base, variable)? {
+                let c = beh_of_constant(base)?
+                if c is .Fin(v) {
+                    if numeric_sign(v) > 0 {
+                        let l = ln_beh(c)?
+                        if l is .Fin(lv) {
+                            let u = structural(exponent, variable, t)?
+                            return exp_beh(combine_product(u, l)?)?
+                        }
+                    }
+                }
+            }
+            .Unknown
+        },
+        .Call(name, args) => {
+            if name == "exp" && args.len() == 1u64 { return exp_beh(structural(args[0u64], variable, t)?)? }
+            if args.len() != 1u64 { return .Unknown }
+            let u = structural(args[0u64], variable, t)?
+            if name == "ln" || name == "log" { return ln_beh(u)? }
+            if name == "atan" { return atan_beh(u)? }
+            if name == "sqrt" { return sqrt_beh(u)? }
+            if name == "abs" { return abs_beh(u)? }
+            if name == "sin" || name == "cos" {
+                if u is .Fin(v) {
+                    if is_zero_value(v)? { return if name == "sin" { .Fin(integer(0)) } else { .Fin(integer(1)) } }
+                    return .Fin(.Call(name.clone(), [clone(v)?]))
+                }
+                if u is .Pos || u is .Neg { return .Osc }
+                return .Unknown
+            }
+            .Unknown
+        },
+        _ => .Unknown,
+    }
+}
