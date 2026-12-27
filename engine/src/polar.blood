@@ -1,0 +1,88 @@
+namespace quotient_engine.polar
+
+/// A projected polar sample. `theta` and `r` keep the sampled parameter
+/// and radius, so callers can tell a negative radius from its reflection.
+@derive(Copy)
+pub struct PolarPoint {
+    pub x: f64,
+    pub y: f64,
+    pub theta: f64,
+    pub r: f64,
+}
+
+pub struct PolarCurve {
+    pub segments: Vec<Vec<PolarPoint>>,
+    pub theta_min: f64,
+    pub theta_max: f64,
+    pub point_count: u64,
+    pub point_limit_reached: bool,
+    pub evaluation_count: u64,
+    pub evaluation_limit_reached: bool,
+    pub depth_limit_reached: bool,
+}
+
+pub enum PolarError {
+    Parse(quotient_engine.parser.ParseError),
+    NotPolar,
+    InvalidRange,
+    InvalidOptions,
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+pub const MAX_BASE_INTERVALS: u64 = 512u64
+pub const MAX_POINTS: u64 = 8192u64
+pub const MAX_EVALUATIONS: u64 = 16384u64
+pub const MAX_DEPTH: u64 = 16u64
+
+/// Sampling settings. `theta_min` and `theta_max` are `None` for the
+/// default full turn, `[0, 2*pi]` in radians or `[0, 360]` in degrees.
+pub struct Options {
+    pub theta_min: Option<f64>,
+    pub theta_max: Option<f64>,
+    pub mode: quotient_engine.numeric.AngleMode,
+    pub variables: Map<str, f64>,
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    pub base_intervals: u64,
+    pub max_points: u64,
+    pub max_evaluations: u64,
+    pub max_depth: u64,
+    pub chord_tolerance: f64,
+    pub turn_tolerance: f64,
+}
+
+pub fn Options.new() -> Options {
+    Options {
+        theta_min: .None, theta_max: .None, mode: .Rad, variables: Map.new<str, f64>(),
+        x_min: -10.0, x_max: 10.0, y_min: -10.0, y_max: 10.0,
+        base_intervals: 72u64, max_points: 2048u64, max_evaluations: 4096u64, max_depth: 10u64,
+        chord_tolerance: 0.001, turn_tolerance: 0.1,
+    }
+}
+
+priv fn is_radius(expr: quotient_engine.ast.Expr) -> bool {
+    expr is .Var(name) && name == "r"
+}
+
+/// Accept a bare radius expression, `r = f(theta)`, or `f(theta) = r`.
+pub fn radius_expression(source: str) -> quotient_engine.ast.Expr fails { PolarError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    let .Single(row) = graph else { fail .NotPolar }
+    if !row.restrictions.is_empty() { fail .NotPolar }
+    let expr = row.expression
+    if expr is .Rel(op, left, right) {
+        if op != .Eq { fail .NotPolar }
+        let lhs = std.Box.get(left)
+        let rhs = std.Box.get(right)
+        if is_radius(lhs) && !is_radius(rhs) { return rhs }
+        if is_radius(rhs) && !is_radius(lhs) { return lhs }
+        fail .NotPolar
+    }
+    if is_radius(expr) { fail .NotPolar }
+    expr
+}
