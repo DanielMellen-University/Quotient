@@ -815,3 +815,125 @@ priv fn surd_expr(s: Surd, fallback: quotient_engine.ast.Expr) -> quotient_engin
     }
 }
 
+// ---------- solution families ----------
+
+priv struct RawFamily {
+    offset: AngleForm,
+    period: AngleForm,
+}
+
+priv fn rat_floor(r: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigSolveError } {
+    let parts = try { r.numerator().div_rem(r.denominator())? } catch { _ => fail .Internal }
+    let q = if parts.1.is_neg() { parts.0.sub(std.bigint.BigInt.one()) } else { parts.0 }
+    whole(q)
+}
+
+/// Reduce an exact affine value into [0, period) by whole periods.
+priv fn reduce_exact(value: Aff, period: Aff) -> Aff fails { TrigSolveError } {
+    if period.p.is_zero() || !period.q.is_zero() {
+        // Periods are always rational multiples of pi here.
+        fail .Internal
+    }
+    if !value.q.is_zero() { fail .Internal }
+    let ratio = rdiv(value.p, period.p)?
+    let k = rat_floor(ratio)?
+    aff_sub(value, aff_scale(period, k)?)?
+}
+
+/// Reduce any angle form into [0, period) using its numeric value.
+priv fn reduce_angle(value: AngleForm, period: AngleForm) -> AngleForm fails { TrigSolveError } {
+    let pv = period.value
+    if pv <= 0.0 { fail .Internal }
+    if value.kind == 0i64 && period.kind == 0i64 && value.base.q.is_zero() && period.base.q.is_zero() {
+        return angle_exact(reduce_exact(value.base, period.base)?)
+    }
+    let k = (value.value / pv + 1e-12).floor()
+    let count = k.to_i64()
+    if value.kind == 0i64 && period.kind == 0i64 {
+        // Exact value with a rational part, such as a shift by a constant.
+    }
+    if period.kind == 0i64 && value.kind != 2i64 {
+        let shifted = angle_shift(value, aff_scale(period.base, quotient_engine.rational.Rational.from_i64(-count))?)?
+        let v = shifted.value
+        if v < -1e-9 || v >= pv - 1e-9 {
+            let fix = if v < 0.0 { 1i64 } else { -1i64 }
+            return angle_shift(shifted, aff_scale(period.base, quotient_engine.rational.Rational.from_i64(fix))?)?
+        }
+        if v.abs() < 1e-12 { return angle_exact(aff_int(0)) }
+        return shifted
+    }
+    let v = value.value - k * pv
+    if v.abs() < 1e-12 || (pv - v).abs() < 1e-12 { return angle_numeric(0.0) }
+    angle_numeric(v)
+}
+
+priv fn same_angle(a: AngleForm, b: AngleForm) -> bool {
+    (a.value - b.value).abs() < 1e-9
+}
+
+/// Build the x families from the argument families.
+priv fn to_x_family(theta: AngleForm, period_theta: Aff, arg: Linear) -> RawFamily fails { TrigSolveError } {
+    let a = arg.coeff
+    if arg.coeff_exact is .Some(ar) {
+        if ar.is_zero() { fail .Internal }
+        let inv = rdiv(quotient_engine.rational.Rational.one(), ar)?
+        let shifted: Option<AngleForm> = .None
+        if arg.shift_exact is .Some(b) { shifted = .Some(angle_shift(theta, aff_neg(b))?) }
+        if shifted is .Some(s) {
+            let offset = angle_scale(s, inv)?
+            let period = angle_exact(aff_scale(period_theta, inv)?)
+            let period = if period.value < 0.0 { angle_exact(aff_neg(period.base)) } else { period }
+            let offset = reduce_angle(offset, period)?
+            return RawFamily { offset: offset, period: period }
+        }
+    }
+    // Numeric fallback when a coefficient or shift is not exact.
+    let offset = angle_numeric((theta.value - arg.shift) / a)
+    let period = angle_numeric((aff_value(period_theta) / a).abs())
+    let offset = reduce_angle(offset, period)?
+    RawFamily { offset: offset, period: period }
+}
+
+priv fn two_pi() -> Aff fails { TrigSolveError } { aff_pi(quotient_engine.rational.Rational.from_i64(2)) }
+
+/// Principal solutions in [0, 2*pi) from the reduced families.
+priv fn principal_of(families: Vec<RawFamily>) -> Vec<AngleForm> fails { TrigSolveError } {
+    let found: Vec<AngleForm> = []
+    let limit = aff_value(two_pi()?)
+    for family in families {
+        let pv = family.period.value
+        if pv <= 1e-12 { fail .Limit }
+        let count = (limit / pv).ceil().to_i64() + 2i64
+        if count > 100000i64 { fail .Limit }
+        for k in 0i64..count {
+            let candidate = if family.period.kind == 0i64 && family.offset.kind != 2i64 {
+                angle_shift(family.offset, aff_scale(family.period.base, quotient_engine.rational.Rational.from_i64(k))?)?
+            } else {
+                angle_numeric(family.offset.value + pv * k.to_f64())
+            }
+            let v = candidate.value
+            if v < -1e-9 { continue }
+            if v >= limit - 1e-9 { continue }
+            let candidate = if v.abs() < 1e-9 { angle_exact(aff_int(0)) } else { candidate }
+            let duplicate = false
+            for existing in found {
+                if (existing.value - candidate.value).abs() < 1e-8 { duplicate = true }
+            }
+            if !duplicate { found.push(candidate) }
+        }
+    }
+    // Insertion sort by numeric value.
+    let i = 1u64
+    while i < found.len() {
+        let j = i
+        while j > 0u64 && found[j].value < found[j - 1u64].value {
+            let t = found[j].clone()
+            found.set(j, found[j - 1u64].clone()) ?? ()
+            found.set(j - 1u64, t) ?? ()
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    found
+}
+
