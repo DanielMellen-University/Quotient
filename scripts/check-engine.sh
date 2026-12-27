@@ -498,10 +498,10 @@ for spec in implicit_diff_tests:22; do
   done
   printf 'Implicit differentiation native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
-# QT-070, QT-073, and QT-071: run the indefinite integration tests, the rational
+# QT-070, QT-073, QT-071, and QT-074: run the indefinite integration tests, the rational
 # integration tests, and the u-substitution tests by path and require every
 # declared test to execute and pass (I015).
-for spec in integrate_tests:20 integrate_rational_tests:20 integrate_usub_tests:22; do
+for spec in integrate_tests:20 integrate_rational_tests:20 integrate_usub_tests:22 definite_integral_tests:20; do
   file=src/${spec%:*}.blood
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
