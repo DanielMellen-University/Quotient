@@ -1,0 +1,778 @@
+namespace quotient_engine.linear_system
+
+/// Structured failures from the linear system solver.
+pub enum SystemError {
+    Parse(quotient_engine.parser.ParseError),
+    Empty,
+    Malformed,
+    NotEquation,
+    NotLinear,
+    Undefined,
+    Limit,
+    Internal,
+}
+
+@derive(Copy, Eq)
+pub enum Outcome { Unique, NoSolution, Infinite }
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Unique => "unique",
+        .NoSolution => "no_solution",
+        .Infinite => "infinite",
+    }
+}
+
+/// One row operation performed during elimination, described in plain English.
+pub struct RowOperation {
+    pub kind: str,
+    pub description: str,
+    pub before: str,
+    pub after: str,
+}
+
+/// One original equation with both sides evaluated at the unique solution.
+pub struct EquationCheck {
+    pub equation: str,
+    pub left_text: str,
+    pub right_text: str,
+    pub equal: bool,
+}
+
+/// The exact value or parametric expression of one variable.
+pub struct VariableValue {
+    pub variable: str,
+    pub expression: str,
+    pub value: Option<quotient_engine.rational.Rational>,
+    pub free: bool,
+}
+
+pub struct SystemSolution {
+    pub outcome: Outcome,
+    pub variables: Vec<str>,
+    pub values: Vec<VariableValue>,
+    pub free_variables: Vec<str>,
+    /// "x = 2, y = 1", "No solution", or "x = 3 - y, y is free".
+    pub solution_text: str,
+    /// The contradictory reduced row, such as "0 = 4", for inconsistent systems.
+    pub contradiction: Option<str>,
+    pub operations: Vec<RowOperation>,
+    pub steps: quotient_engine.steps.StepLog,
+    pub checks: Vec<EquationCheck>,
+    pub verified: bool,
+}
+
+pub const MAX_EQUATIONS: u64 = 16u64
+pub const MAX_VARIABLES: u64 = 12u64
+
+
+priv fn clone_expr(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { SystemError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { SystemError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn boxed(move child_value: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child_value)
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { SystemError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .UnsupportedExpression => fail .NotLinear,
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn is_space(byte: u8) -> bool {
+    byte == 32u8 || byte == 9u8 || byte == 10u8 || byte == 13u8
+}
+
+priv fn trim(piece: str) -> str {
+    let start = 0u64
+    while start < piece.len() && is_space(piece.byte(start)) { start += 1u64 }
+    let end = piece.len()
+    while end > start && is_space(piece.byte(end - 1u64)) { end -= 1u64 }
+    piece[start..end].clone()
+}
+
+/// Split on commas and semicolons that no bracket pair encloses.
+priv fn split_equations(source: str) -> Vec<str> fails { SystemError } {
+    let pieces: Vec<str> = []
+    let depth = 0u64
+    let start = 0u64
+    let saw_separator = false
+    for i in 0u64..source.len() {
+        let byte = source.byte(i)
+        if byte == 40u8 || byte == 91u8 || byte == 123u8 { depth += 1u64 }
+        if byte == 41u8 || byte == 93u8 || byte == 125u8 {
+            if depth == 0u64 { fail .Malformed }
+            depth -= 1u64
+        }
+        if (byte == 44u8 || byte == 59u8) && depth == 0u64 {
+            let piece = trim(source[start..i])
+            if piece.is_empty() { fail .Malformed }
+            pieces.push(piece)
+            start = i + 1u64
+            saw_separator = true
+        }
+    }
+    if depth != 0u64 { fail .Malformed }
+    let last = trim(source[start..source.len()])
+    if last.is_empty() {
+        if saw_separator || !pieces.is_empty() { fail .Malformed }
+        fail .Empty
+    }
+    pieces.push(last)
+    if pieces.len() > MAX_EQUATIONS { fail .Limit }
+    pieces
+}
+
+priv struct Equation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    text: str,
+}
+
+/// Reject a constant zero denominator anywhere in the equation.
+priv fn reject_zero_divisor(value: quotient_engine.ast.Expr) fails { SystemError } {
+    match value {
+        .Div(a, b) => {
+            let bottom = child(b)?
+            reject_zero_divisor(child(a)?)?
+            reject_zero_divisor(clone_expr(bottom)?)?
+            if !has_variable(bottom)? {
+                let rewritten = rewrite_calls(bottom)?
+                if constant_value(rewritten)?.is_zero() { fail .Undefined }
+            }
+        },
+        .Add(terms) => { for term in terms { reject_zero_divisor(term)? } },
+        .Mul(factors) => { for factor in factors { reject_zero_divisor(factor)? } },
+        .Pow(a, b) => {
+            reject_zero_divisor(child(a)?)?
+            reject_zero_divisor(child(b)?)?
+        },
+        .Neg(a) => reject_zero_divisor(child(a)?)?,
+        .Call(_, args) => { for arg in args { reject_zero_divisor(arg)? } },
+        .Rel(_, a, b) => {
+            reject_zero_divisor(child(a)?)?
+            reject_zero_divisor(child(b)?)?
+        },
+        _ => {},
+    }
+}
+
+priv fn parse_equation(piece: str) -> Equation fails { SystemError } {
+    let parsed = match quotient_engine.parser.parse_expansion(piece) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Malformed }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let .Rel(op, left_box, right_box) = entry.expression else { fail .NotEquation }
+    if op != .Eq { fail .NotEquation }
+    let left = child(left_box)?
+    let right = child(right_box)?
+    reject_zero_divisor(clone_expr(left)?)?
+    reject_zero_divisor(clone_expr(right)?)?
+    let shown = try { quotient_engine.ast.to_text(entry.expression)? } catch { _ => fail .Internal }
+    Equation { left: left, right: right, text: shown }
+}
+
+priv fn is_known_function(name: str) -> bool {
+    for known in ["sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "log", "ln", "exp", "sqrt", "abs", "floor", "ceil", "min", "max", "sign"] {
+        if name == known { return true }
+    }
+    false
+}
+
+/// Rewrite implicit products such as x(y + 1), and reject named functions.
+priv fn rewrite_calls(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { SystemError } {
+    match value {
+        .Call(name, args) => {
+            if is_known_function(name) || args.len() != 1u64 { fail .NotLinear }
+            let factors: Vec<quotient_engine.ast.Expr> = [.Var(name.clone()), rewrite_calls(args[0u64].clone())?]
+            .Mul(move factors)
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(rewrite_calls(term)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(rewrite_calls(factor)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(rewrite_calls(child(a)?)?), boxed(rewrite_calls(child(b)?)?)),
+        .Pow(a, b) => .Pow(boxed(rewrite_calls(child(a)?)?), boxed(rewrite_calls(child(b)?)?)),
+        .Neg(a) => .Neg(boxed(rewrite_calls(child(a)?)?)),
+        .Var(name) => {
+            if is_known_function(name) { fail .NotLinear }
+            .Var(name.clone())
+        },
+        .Num(n) => .Num(n.clone()),
+        .Float(_) => fail .NotLinear,
+        .Const(_) => fail .NotLinear,
+        _ => fail .NotLinear,
+    }
+}
+
+priv fn collect_names(value: quotient_engine.ast.Expr, mut names: Vec<str>) fails { SystemError } {
+    match value {
+        .Var(name) => {
+            if !names.contains(name) {
+                names.push(name.clone())
+                if names.len() > MAX_VARIABLES { fail .Limit }
+            }
+        },
+        .Add(terms) => { for term in terms { collect_names(term, mut names)? } },
+        .Mul(factors) => { for factor in factors { collect_names(factor, mut names)? } },
+        .Div(a, b) => {
+            collect_names(child(a)?, mut names)?
+            collect_names(child(b)?, mut names)?
+        },
+        .Pow(a, b) => {
+            collect_names(child(a)?, mut names)?
+            collect_names(child(b)?, mut names)?
+        },
+        .Neg(a) => collect_names(child(a)?, mut names)?,
+        _ => {},
+    }
+}
+
+priv fn has_variable(value: quotient_engine.ast.Expr) -> bool fails { SystemError } {
+    let found: Vec<str> = []
+    collect_names(value, mut found)?
+    !found.is_empty()
+}
+
+priv fn rational_error(error: quotient_engine.rational.RationalError) -> SystemError {
+    match error {
+        .DivisionByZero => .Undefined,
+        .ZeroDenominator => .Undefined,
+        .SizeLimit => .Limit,
+    }
+}
+
+/// Evaluate an expression that contains no variables to an exact rational.
+priv fn constant_value(value: quotient_engine.ast.Expr) -> quotient_engine.rational.Rational fails { SystemError } {
+    match value {
+        .Num(n) => n.clone(),
+        .Neg(a) => constant_value(child(a)?)?.neg(),
+        .Add(terms) => {
+            let total = quotient_engine.rational.Rational.zero()
+            for term in terms {
+                let v = constant_value(term)?
+                total = try { total.add(v)? } catch { e => fail rational_error(e) }
+            }
+            total
+        },
+        .Mul(factors) => {
+            let total = quotient_engine.rational.Rational.one()
+            for factor in factors {
+                let v = constant_value(factor)?
+                total = try { total.mul(v)? } catch { e => fail rational_error(e) }
+            }
+            total
+        },
+        .Div(a, b) => {
+            let top = constant_value(child(a)?)?
+            let bottom = constant_value(child(b)?)?
+            try { top.div(bottom)? } catch { e => fail rational_error(e) }
+        },
+        .Pow(a, b) => {
+            let base = constant_value(child(a)?)?
+            let exponent = constant_value(child(b)?)?
+            if exponent.denominator() != std.bigint.BigInt.one() { fail .NotLinear }
+            let k = try { exponent.numerator().to_i64_checked()? } catch { _ => fail .Limit }
+            if base.is_zero() && k < 0 { fail .Undefined }
+            try { base.pow_i64(k)? } catch { e => fail rational_error(e) }
+        },
+        _ => fail .NotLinear,
+    }
+}
+
+priv struct Form {
+    coeffs: Vec<quotient_engine.rational.Rational>,
+    constant: quotient_engine.rational.Rational,
+}
+
+priv fn zero_form(count: u64) -> Form {
+    let coeffs: Vec<quotient_engine.rational.Rational> = []
+    for _ in 0u64..count { coeffs.push(quotient_engine.rational.Rational.zero()) }
+    Form { coeffs: move coeffs, constant: quotient_engine.rational.Rational.zero() }
+}
+
+priv fn scale_form(form: Form, factor: quotient_engine.rational.Rational) -> Form fails { SystemError } {
+    let coeffs: Vec<quotient_engine.rational.Rational> = []
+    for c in form.coeffs { coeffs.push(try { c.mul(factor)? } catch { e => fail rational_error(e) }) }
+    Form { coeffs: move coeffs, constant: try { form.constant.mul(factor)? } catch { e => fail rational_error(e) } }
+}
+
+priv fn negate_form(form: Form) -> Form fails { SystemError } {
+    scale_form(form, quotient_engine.rational.Rational.from_i64(-1))?
+}
+
+priv fn add_forms(a: Form, b: Form) -> Form fails { SystemError } {
+    let coeffs: Vec<quotient_engine.rational.Rational> = []
+    for i in 0u64..a.coeffs.len() {
+        coeffs.push(try { a.coeffs[i].add(b.coeffs[i])? } catch { e => fail rational_error(e) })
+    }
+    Form { coeffs: move coeffs, constant: try { a.constant.add(b.constant)? } catch { e => fail rational_error(e) } }
+}
+
+priv fn index_of(names: Vec<str>, name: str) -> Option<u64> {
+    for i in 0u64..names.len() {
+        if names[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Read an expanded expression as an exact linear combination of the variables.
+priv fn linear_form(value: quotient_engine.ast.Expr, names: Vec<str>) -> Form fails { SystemError } {
+    match value {
+        .Num(n) => {
+            let form = zero_form(names.len())
+            Form { coeffs: move form.coeffs, constant: n.clone() }
+        },
+        .Var(name) => {
+            let form = zero_form(names.len())
+            let coeffs = form.coeffs
+            match index_of(names, name) {
+                .Some(i) => coeffs[i] = quotient_engine.rational.Rational.one(),
+                .None => fail .Internal,
+            }
+            Form { coeffs: move coeffs, constant: quotient_engine.rational.Rational.zero() }
+        },
+        .Neg(a) => negate_form(linear_form(child(a)?, names)?)?,
+        .Add(terms) => {
+            let total = zero_form(names.len())
+            for term in terms { total = add_forms(total, linear_form(term, names)?)? }
+            total
+        },
+        .Mul(factors) => {
+            let dependent: Vec<quotient_engine.ast.Expr> = []
+            let scale = quotient_engine.rational.Rational.one()
+            for factor in factors {
+                if has_variable(factor)? {
+                    dependent.push(factor.clone())
+                } else {
+                    let v = constant_value(factor)?
+                    scale = try { scale.mul(v)? } catch { e => fail rational_error(e) }
+                }
+            }
+            if dependent.len() > 1u64 { fail .NotLinear }
+            if dependent.is_empty() {
+                let form = zero_form(names.len())
+                return Form { coeffs: move form.coeffs, constant: scale }
+            }
+            scale_form(linear_form(dependent[0u64].clone(), names)?, scale)?
+        },
+        .Div(a, b) => {
+            let bottom = child(b)?
+            if has_variable(bottom)? { fail .NotLinear }
+            let divisor = constant_value(bottom)?
+            if divisor.is_zero() { fail .Undefined }
+            let inverse = try { quotient_engine.rational.Rational.one().div(divisor)? } catch { e => fail rational_error(e) }
+            scale_form(linear_form(child(a)?, names)?, inverse)?
+        },
+        .Pow(a, b) => {
+            let base = child(a)?
+            let exponent = child(b)?
+            if has_variable(exponent)? { fail .NotLinear }
+            let k = constant_value(exponent)?
+            if k.denominator() != std.bigint.BigInt.one() { fail .NotLinear }
+            let power = try { k.numerator().to_i64_checked()? } catch { _ => fail .Limit }
+            if power == 1 { return linear_form(base, names)? }
+            if power == 0 {
+                if has_variable(base)? { fail .NotLinear }
+                let form = zero_form(names.len())
+                return Form { coeffs: move form.coeffs, constant: quotient_engine.rational.Rational.one() }
+            }
+            if has_variable(base)? { fail .NotLinear }
+            let form = zero_form(names.len())
+            Form { coeffs: move form.coeffs, constant: constant_value(value)? }
+        },
+        _ => fail .NotLinear,
+    }
+}
+
+priv fn rational_text(value: quotient_engine.rational.Rational) -> str {
+    value.to_str()
+}
+
+/// Format c * name as a term, with the sign handled by the caller.
+priv fn term_text(magnitude: quotient_engine.rational.Rational, name: str) -> str {
+    if magnitude == quotient_engine.rational.Rational.one() { return name.clone() }
+    let shown = magnitude.to_str()
+    if magnitude.denominator() == std.bigint.BigInt.one() { return "${shown}${name}" }
+    "(${shown})${name}"
+
+}
+/// Render one matrix row as an equation in the system variables.
+priv fn row_text(row: Vec<quotient_engine.rational.Rational>, names: Vec<str>) -> str {
+    let out = ""
+    let wrote = false
+    for j in 0u64..names.len() {
+        let c = row[j].clone()
+        if c.is_zero() { continue }
+        if !wrote {
+            if c.is_negative() { out.push("-") }
+        } else {
+            if c.is_negative() { out.push(" - ") } else { out.push(" + ") }
+        }
+        out.push(term_text(c.abs(), names[j]))
+        wrote = true
+    }
+    if !wrote { out.push("0") }
+    out.push(" = ")
+    out.push(rational_text(row[names.len()].clone()))
+    out
+}
+
+priv fn matrix_text(matrix: Vec<Vec<quotient_engine.rational.Rational>>, names: Vec<str>) -> str {
+    let out = ""
+    for i in 0u64..matrix.len() {
+        if i > 0u64 { out.push("; ") }
+        let label = std.bigint.BigInt.from_u64(i + 1u64).to_str()
+        out.push("R")
+        out.push(label)
+        out.push(": ")
+        out.push(row_text(matrix[i].clone(), names.clone()))
+    }
+    out
+}
+
+priv struct Work {
+    matrix: Vec<Vec<quotient_engine.rational.Rational>>,
+    names: Vec<str>,
+    operations: Vec<RowOperation>,
+    log: quotient_engine.steps.StepLog,
+}
+
+priv fn record_operation(mut work: Work, kind: str, description: str, before: str) fails { SystemError } {
+    let after = matrix_text(work.matrix.clone(), work.names.clone())
+    let before_shown = description.clone()
+    before_shown.push(" Before: ")
+    before_shown.push(before)
+    let after_shown = "After: "
+    after_shown.push(after)
+    try {
+        let _ = work.log.push(.Balance, quotient_engine.steps.snapshot(before_shown, before.clone()), quotient_engine.steps.snapshot(after_shown, after.clone()))?
+    } catch { _ => fail .Limit }
+    work.operations.push(RowOperation { kind: kind.clone(), description: description.clone(), before: before.clone(), after: after.clone() })
+}
+
+priv fn row_label(index: u64) -> str {
+    std.bigint.BigInt.from_u64(index + 1u64).to_str()
+}
+
+priv fn swap_rows(mut work: Work, a: u64, b: u64) fails { SystemError } {
+    let before = matrix_text(work.matrix.clone(), work.names.clone())
+    let row = work.matrix[a].clone()
+    work.matrix[a] = work.matrix[b].clone()
+    work.matrix[b] = row
+    let description = "Swap row "
+    description.push(row_label(a))
+    description.push(" and row ")
+    description.push(row_label(b))
+    description.push(" so the next pivot is not zero.")
+    record_operation(mut work, "swap", description, before)?
+}
+
+priv fn scale_row(mut work: Work, row: u64, factor: quotient_engine.rational.Rational) fails { SystemError } {
+    let before = matrix_text(work.matrix.clone(), work.names.clone())
+    for j in 0u64..work.matrix[row].len() {
+        let v = work.matrix[row][j].clone()
+        work.matrix[row][j] = try { v.div(factor)? } catch { e => fail rational_error(e) }
+    }
+    let description = ""
+    if factor == quotient_engine.rational.Rational.from_i64(-1) {
+        description.push("Multiply row ")
+        description.push(row_label(row))
+        description.push(" by -1 so the pivot becomes 1.")
+    } else {
+        description.push("Divide row ")
+        description.push(row_label(row))
+        description.push(" by ")
+        description.push(factor.to_str())
+        description.push(" so the pivot becomes 1.")
+    }
+    record_operation(mut work, "scale", description, before)?
+}
+
+priv fn eliminate_row(mut work: Work, target: u64, pivot: u64, factor: quotient_engine.rational.Rational, column: str) fails { SystemError } {
+    let before = matrix_text(work.matrix.clone(), work.names.clone())
+    for j in 0u64..work.matrix[target].len() {
+        let product = try { factor.mul(work.matrix[pivot][j])? } catch { e => fail rational_error(e) }
+        let v = work.matrix[target][j].clone()
+        work.matrix[target][j] = try { v.sub(product)? } catch { e => fail rational_error(e) }
+    }
+    let description = ""
+    let one = quotient_engine.rational.Rational.one()
+    if factor.is_negative() {
+        description.push("Add ")
+        if factor.abs() != one {
+            description.push(factor.abs().to_str())
+            description.push(" times ")
+        }
+        description.push("row ")
+        description.push(row_label(pivot))
+        description.push(" to row ")
+    } else {
+        description.push("Subtract ")
+        if factor != one {
+            description.push(factor.to_str())
+            description.push(" times ")
+        }
+        description.push("row ")
+        description.push(row_label(pivot))
+        description.push(" from row ")
+    }
+    description.push(row_label(target))
+    description.push(" to clear the ")
+    description.push(column)
+    description.push(" entry in row ")
+    description.push(row_label(target))
+    description.push(".")
+    record_operation(mut work, "eliminate", description, before)?
+}
+
+/// Exact Gauss-Jordan elimination to reduced row echelon form.
+priv fn reduce(mut work: Work) -> Vec<u64> fails { SystemError } {
+    let columns = work.names.len()
+    let rows = work.matrix.len()
+    let pivots: Vec<u64> = []
+    let pivot_row = 0u64
+    for col in 0u64..columns {
+        if pivot_row >= rows { break }
+        let found = pivot_row
+        while found < rows && work.matrix[found][col].is_zero() { found += 1u64 }
+        if found == rows { continue }
+        if found != pivot_row { swap_rows(mut work, pivot_row, found)? }
+        let pivot = work.matrix[pivot_row][col].clone()
+        if pivot != quotient_engine.rational.Rational.one() { scale_row(mut work, pivot_row, pivot)? }
+        for row in 0u64..rows {
+            if row == pivot_row { continue }
+            let factor = work.matrix[row][col].clone()
+            if factor.is_zero() { continue }
+            eliminate_row(mut work, row, pivot_row, factor, work.names[col].clone())?
+        }
+        pivots.push(col)
+        pivot_row += 1u64
+    }
+    pivots
+}
+
+priv fn is_pivot(pivots: Vec<u64>, col: u64) -> bool {
+    for p in pivots {
+        if p == col { return true }
+    }
+    false
+}
+
+priv fn pivot_row_of(pivots: Vec<u64>, col: u64) -> Option<u64> {
+    for i in 0u64..pivots.len() {
+        if pivots[i] == col { return .Some(i) }
+    }
+    .None
+}
+
+/// Render rhs minus the free-variable terms of one reduced row.
+priv fn parametric_text(row: Vec<quotient_engine.rational.Rational>, names: Vec<str>, pivots: Vec<u64>) -> str {
+    let rhs = row[names.len()].clone()
+    let out = ""
+    let wrote = false
+    if !rhs.is_zero() || pivots.len() == names.len() {
+        out.push(rhs.to_str())
+        wrote = true
+    }
+    for j in 0u64..names.len() {
+        if is_pivot(pivots, j) { continue }
+        let c = row[j].clone()
+        if c.is_zero() { continue }
+        let moved = c.neg()
+        if !wrote {
+            if moved.is_negative() { out.push("-") }
+        } else {
+            if moved.is_negative() { out.push(" - ") } else { out.push(" + ") }
+        }
+        out.push(term_text(moved.abs(), names[j]))
+        wrote = true
+    }
+    if !wrote { out.push("0") }
+    out
+}
+
+priv fn evaluate_side(value: quotient_engine.ast.Expr, names: Vec<str>, values: Vec<quotient_engine.rational.Rational>) -> quotient_engine.rational.Rational fails { SystemError } {
+    let form = linear_form(expanded(rewrite_calls(value)?)?, names.clone())?
+    let total = form.constant.clone()
+    for j in 0u64..names.len() {
+        let term = try { form.coeffs[j].mul(values[j])? } catch { e => fail rational_error(e) }
+        total = try { total.add(term)? } catch { e => fail rational_error(e) }
+    }
+    total
+}
+
+/// Solve a comma- or semicolon-separated system of linear equations exactly.
+pub fn solve(source: str) -> SystemSolution fails { SystemError } {
+    let pieces = split_equations(source)?
+    let equations: Vec<Equation> = []
+    for piece in pieces { equations.push(parse_equation(piece)?) }
+
+    let rewritten: Vec<Equation> = []
+    for eq in equations {
+        rewritten.push(Equation { left: rewrite_calls(eq.left)?, right: rewrite_calls(eq.right)?, text: eq.text.clone() })
+    }
+
+    let names: Vec<str> = []
+    for eq in rewritten {
+        collect_names(eq.left, mut names)?
+        collect_names(eq.right, mut names)?
+    }
+
+    let originals: Vec<Equation> = []
+    let matrix: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for eq in rewritten {
+        let left = expanded(clone_expr(eq.left)?)?
+        let right = expanded(clone_expr(eq.right)?)?
+        let difference = expanded(.Add([left, .Neg(boxed(right))]))?
+        let form = linear_form(difference, names.clone())?
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for c in form.coeffs { row.push(c.clone()) }
+        row.push(form.constant.neg())
+        matrix.push(row)
+        originals.push(Equation { left: clone_expr(eq.left)?, right: clone_expr(eq.right)?, text: eq.text.clone() })
+    }
+
+    let log = quotient_engine.steps.StepLog.new()
+    let start = matrix_text(matrix.clone(), names.clone())
+    try {
+        let _ = log.push(.Simplify, quotient_engine.steps.snapshot("Write the system with every variable term on the left and the constant on the right.", "start"), quotient_engine.steps.snapshot(start.clone(), start.clone()))?
+    } catch { _ => fail .Limit }
+    let work = Work { matrix: matrix, names: names.clone(), operations: [], log: log }
+    let pivots = reduce(mut work)?
+
+    let rows = work.matrix.len()
+    let contradiction: Option<str> = .None
+    for i in 0u64..rows {
+        let all_zero = true
+        for j in 0u64..names.len() {
+            if !work.matrix[i][j].is_zero() { all_zero = false }
+        }
+        if all_zero && !work.matrix[i][names.len()].is_zero() {
+            let text = "0 = "
+            text.push(work.matrix[i][names.len()].to_str())
+            contradiction = .Some(text)
+        }
+    }
+
+    let values: Vec<VariableValue> = []
+    let free_variables: Vec<str> = []
+    let numeric: Vec<quotient_engine.rational.Rational> = []
+    let outcome: Outcome = .Unique
+    let solution_text = ""
+
+    if contradiction is .Some(_) {
+        outcome = .NoSolution
+        solution_text = "No solution"
+    } else if pivots.len() == names.len() {
+        outcome = .Unique
+        for j in 0u64..names.len() {
+            let row = match pivot_row_of(pivots, j) {
+                .Some(i) => i,
+                .None => fail .Internal,
+            }
+            let value = work.matrix[row][names.len()].clone()
+            numeric.push(value.clone())
+            values.push(VariableValue { variable: names[j].clone(), expression: value.to_str(), value: .Some(value), free: false })
+        }
+        if names.is_empty() { solution_text = "All values satisfy the system" }
+    } else {
+        outcome = .Infinite
+        for j in 0u64..names.len() {
+            if is_pivot(pivots, j) {
+                let row = match pivot_row_of(pivots, j) {
+                    .Some(i) => i,
+                    .None => fail .Internal,
+                }
+                let expression = parametric_text(work.matrix[row].clone(), names.clone(), pivots.clone())
+                values.push(VariableValue { variable: names[j].clone(), expression: expression, value: .None, free: false })
+            } else {
+                free_variables.push(names[j].clone())
+                values.push(VariableValue { variable: names[j].clone(), expression: names[j].clone(), value: .None, free: true })
+            }
+        }
+    }
+
+    if outcome is .Unique || outcome is .Infinite {
+        for i in 0u64..values.len() {
+            if i > 0u64 { solution_text.push(", ") }
+            solution_text.push(values[i].variable)
+            if values[i].free {
+                solution_text.push(" is free")
+            } else {
+                solution_text.push(" = ")
+                solution_text.push(values[i].expression)
+            }
+        }
+    }
+
+    let checks: Vec<EquationCheck> = []
+    let verified = true
+    if outcome is .Unique && !names.is_empty() {
+        for eq in originals {
+            let left = evaluate_side(clone_expr(eq.left)?, names.clone(), numeric.clone())?
+            let right = evaluate_side(clone_expr(eq.right)?, names.clone(), numeric.clone())?
+            let equal = left == right
+            if !equal { verified = false }
+            checks.push(EquationCheck { equation: eq.text.clone(), left_text: left.to_str(), right_text: right.to_str(), equal: equal })
+        }
+        let summary_before = "Substitute "
+        summary_before.push(solution_text)
+        summary_before.push(" into each original equation.")
+        let summary_after = if verified { "Every equation holds with these values." } else { "The substitution check failed." }
+        try {
+            let _ = work.log.push(.Substitute, quotient_engine.steps.snapshot(summary_before, solution_text.clone()), quotient_engine.steps.snapshot(summary_after, summary_after))?
+        } catch { _ => fail .Limit }
+    } else if outcome is .NoSolution {
+        if contradiction is .Some(text) {
+            let before = "Look for a row that says zero equals a nonzero number."
+            let after = "The reduced system contains the row "
+            after.push(text)
+            after.push(", which is never true, so the system has no solution.")
+            try {
+                let _ = work.log.push(.Evaluate, quotient_engine.steps.snapshot(before, before), quotient_engine.steps.snapshot(after, text.clone()))?
+            } catch { _ => fail .Limit }
+        }
+    } else if outcome is .Infinite {
+        let before = "Read each pivot variable in terms of the free variables."
+        let after = "The solutions are "
+        after.push(solution_text)
+        after.push(".")
+        try {
+            let _ = work.log.push(.Evaluate, quotient_engine.steps.snapshot(before, before), quotient_engine.steps.snapshot(after, solution_text.clone()))?
+        } catch { _ => fail .Limit }
+    }
+
+    SystemSolution {
+        outcome: outcome,
+        variables: names,
+        values: move values,
+        free_variables: move free_variables,
+        solution_text: solution_text,
+        contradiction: contradiction,
+        operations: move work.operations,
+        steps: work.log,
+        checks: move checks,
+        verified: verified,
+    }
+}
