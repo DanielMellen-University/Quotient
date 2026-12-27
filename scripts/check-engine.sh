@@ -843,6 +843,17 @@ node "$root/engine/tests/run-wasm-corpus.mjs" "$out/quotient_engine.wasm"
 printf '%s\n' '+ bash engine/tests/check-native-corpus.sh'
 bash "$root/engine/tests/check-native-corpus.sh"
 
+# QT-105: run the permanent parser/ABI fuzz regression corpus and 25k seeded
+# fuzz campaigns across both WASM quotient_call and native engine::api.
+printf '%s\n' '+ node --test engine/fuzz/corpus_integrity.test.mjs'
+node --test "$root/engine/fuzz/corpus_integrity.test.mjs"
+printf '%s\n' '+ node engine/fuzz/run-wasm-corpus.mjs QUOTIENT_ENGINE.WASM'
+node "$root/engine/fuzz/run-wasm-corpus.mjs" "$out/quotient_engine.wasm"
+printf '%s\n' '+ node engine/fuzz/run-wasm-fuzz.mjs QUOTIENT_ENGINE.WASM --count 25000'
+node "$root/engine/fuzz/run-wasm-fuzz.mjs" "$out/quotient_engine.wasm" --count 25000
+printf '%s\n' '+ bash engine/fuzz/check-native-fuzz.sh'
+bash "$root/engine/fuzz/check-native-fuzz.sh"
+
 printf '%s\n' '+ bash scripts/check-sampler-wasm.sh --source-tree'
 bash "$root/scripts/check-sampler-wasm.sh" --source-tree
 
