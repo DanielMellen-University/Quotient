@@ -412,3 +412,204 @@ pub fn simplify_rational(expression: quotient_engine.ast.Expr, variable: str) ->
         notes: notes,
     }
 }
+
+priv struct LinearPower {
+    root: quotient_engine.rational.Rational,
+    multiplicity: u64,
+}
+
+/// Split a polynomial into its leading coefficient and linear factors with
+/// multiplicity. Fails when a factor of degree above one remains.
+priv fn linear_factors(p: quotient_engine.polynomial.Poly) -> (quotient_engine.rational.Rational, Vec<LinearPower>) fails { RationalExprError } {
+    let d = degree(p)
+    if d < 1i64 { fail .UnsupportedFactor }
+    let lead = p.coefficient(d.to_u64())
+    let rest = p.clone()
+    let factors: Vec<LinearPower> = []
+    let candidates: Vec<quotient_engine.rational.Rational> = []
+    let (found, complete) = rational_roots(p)?
+    if !complete { fail .UnsupportedFactor }
+    candidates = found
+    // Largest root first, so x - 1 comes before x + 1.
+    for i in 0u64..candidates.len() {
+        let root = candidates[candidates.len() - 1u64 - i].clone()
+        let m = 0u64
+        while degree(rest) > 0i64 {
+            let divisor = linear(root)?
+            let (q, r) = try { quotient_engine.polynomial.poly_div_rem(rest, divisor)? } catch { e => fail poly_error(e) }
+            if !r.is_zero() { break }
+            rest = q
+            m += 1u64
+        }
+        if m > 0u64 { factors.push(LinearPower { root: root, multiplicity: m }) }
+    }
+    if degree(rest) > 0i64 { fail .UnsupportedFactor }
+    (lead, factors)
+}
+
+priv fn poly_power(p: quotient_engine.polynomial.Poly, count: u64) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    let result = one()?
+    for _ in 0u64..count { result = mul(result, p)? }
+    result
+}
+
+/// Solve a square linear system over the rationals by Gauss-Jordan elimination.
+priv fn solve(move matrix: Vec<Vec<quotient_engine.rational.Rational>>, move rhs: Vec<quotient_engine.rational.Rational>) -> Vec<quotient_engine.rational.Rational> fails { RationalExprError } {
+    let size = rhs.len()
+    let a = matrix
+    let b = rhs
+    for col in 0u64..size {
+        let pivot = col
+        while pivot < size && a[pivot][col].is_zero() { pivot += 1u64 }
+        if pivot == size { fail .Singular }
+        if pivot != col {
+            let row = a[col].clone()
+            a[col] = a[pivot].clone()
+            a[pivot] = row
+            let v = b[col].clone()
+            b[col] = b[pivot].clone()
+            b[pivot] = v
+        }
+        let scale_value = a[col][col].clone()
+        for j in col..size { a[col][j] = try { a[col][j].div(scale_value)? } catch { e => fail .Arithmetic(e) } }
+        b[col] = try { b[col].div(scale_value)? } catch { e => fail .Arithmetic(e) }
+        for row in 0u64..size {
+            if row == col || a[row][col].is_zero() { continue }
+            let factor = a[row][col].clone()
+            for j in col..size {
+                let sub = try { factor.mul(a[col][j])? } catch { e => fail .Arithmetic(e) }
+                a[row][j] = try { a[row][j].sub(sub)? } catch { e => fail .Arithmetic(e) }
+            }
+            let sub = try { factor.mul(b[col])? } catch { e => fail .Arithmetic(e) }
+            b[row] = try { b[row].sub(sub)? } catch { e => fail .Arithmetic(e) }
+        }
+    }
+    b
+}
+
+pub struct PartialTerm {
+    pub coefficient: quotient_engine.rational.Rational,
+    pub root: quotient_engine.rational.Rational,
+    pub power: u64,
+}
+
+pub struct PartialFractions {
+    /// Polynomial part, zero when the input is proper.
+    pub polynomial_part: quotient_engine.ast.Expr,
+    pub terms: Vec<PartialTerm>,
+    pub expression: quotient_engine.ast.Expr,
+    pub excluded: Vec<quotient_engine.rational.Rational>,
+    pub steps: quotient_engine.steps.StepLog,
+    pub notes: Vec<str>,
+}
+
+priv fn coefficients_of(p: quotient_engine.polynomial.Poly, size: u64) -> Vec<quotient_engine.rational.Rational> {
+    let out: Vec<quotient_engine.rational.Rational> = []
+    for i in 0u64..size { out.push(p.coefficient(i)) }
+    out
+}
+
+priv fn from_big(value: std.bigint.BigInt) -> quotient_engine.rational.Rational fails { RationalExprError } {
+    try { quotient_engine.rational.Rational.new(value, std.bigint.BigInt.one())? } catch { e => fail .Arithmetic(e) }
+}
+
+/// Render c / (x - r)^k, writing a fractional coefficient as a division by its denominator.
+priv fn term_ast(term: PartialTerm, variable: str) -> quotient_engine.ast.Expr fails { RationalExprError } {
+    let base = show(linear(term.root)?, variable)?
+    let denominator: quotient_engine.ast.Expr = if term.power == 1u64 { base } else {
+        .Pow(quotient_engine.ast.boxed(base), quotient_engine.ast.boxed(.Num(n(term.power.to_i64()))))
+    }
+    let magnitude = term.coefficient.abs()
+    let top = from_big(magnitude.numerator())?
+    let bottom = from_big(magnitude.denominator())?
+    let body: quotient_engine.ast.Expr = if bottom == n(1) {
+        if top == n(1) { .Div(quotient_engine.ast.boxed(.Num(n(1))), quotient_engine.ast.boxed(denominator)) }
+        else { .Div(quotient_engine.ast.boxed(.Num(top.clone())), quotient_engine.ast.boxed(denominator)) }
+    } else {
+        let scaled: quotient_engine.ast.Expr = .Mul([.Num(bottom.clone()), denominator])
+        .Div(quotient_engine.ast.boxed(.Num(top.clone())), quotient_engine.ast.boxed(scaled))
+    }
+    if term.coefficient.is_negative() { .Neg(quotient_engine.ast.boxed(body)) } else { body }
+}
+
+priv fn sum_ast(move parts: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if parts.is_empty() { return .Num(n(0)) }
+    if parts.len() == 1u64 { return parts[0u64].clone() }
+    .Add(parts)
+}
+
+/// Decompose one rational function into a polynomial part and partial fractions
+/// over distinct or repeated linear factors.
+pub fn partial_fractions(expression: quotient_engine.ast.Expr, variable: str) -> PartialFractions fails { RationalExprError } {
+    let a = analyze(expression, variable)?
+    let reduced = a.reduced
+    let steps = quotient_engine.steps.StepLog.new()
+    let notes: Vec<str> = []
+    let start = fraction_to_ast(reduced, variable)?
+    if a.cancelled != one()? {
+        trace(mut steps, .ReduceFraction, expression, start)?
+        let note = "The common factor "
+        note.push(text_of(show(a.cancelled, variable)?)?)
+        note.push(" cancels first, but its zeros stay excluded from the domain.")
+        notes.push(note)
+    }
+    let (quotient, remainder) = try { quotient_engine.polynomial.poly_div_rem(reduced.numerator, reduced.denominator)? } catch { e => fail poly_error(e) }
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    let polynomial_ast = show(quotient, variable)?
+    if !quotient.is_zero() {
+        parts.push(polynomial_ast.clone())
+        notes.push("The fraction is improper, so divide the numerator by the denominator and decompose the remainder.")
+    }
+    let terms: Vec<PartialTerm> = []
+    let den_degree = degree(reduced.denominator)
+    if den_degree >= 1i64 && !remainder.is_zero() {
+        let (lead, factors) = linear_factors(reduced.denominator)?
+        let size = den_degree.to_u64()
+        // Each unknown is the numerator of one term c / (x - r)^k.
+        let columns: Vec<quotient_engine.polynomial.Poly> = []
+        let slots: Vec<(quotient_engine.rational.Rational, u64)> = []
+        for f in factors {
+            for k in 1u64..(f.multiplicity + 1u64) {
+                let piece = one()?
+                for g in factors {
+                    let count = if g.root == f.root { g.multiplicity - k } else { g.multiplicity }
+                    piece = mul(piece, poly_power(linear(g.root)?, count)?)?
+                }
+                columns.push(scale(piece, lead)?)
+                slots.push((f.root.clone(), k))
+            }
+        }
+        let matrix: Vec<Vec<quotient_engine.rational.Rational>> = []
+        for row in 0u64..size {
+            let line: Vec<quotient_engine.rational.Rational> = []
+            for col in 0u64..size { line.push(columns[col].coefficient(row)) }
+            matrix.push(move line)
+        }
+        let solution = solve(move matrix, coefficients_of(remainder, size))?
+        for i in 0u64..size {
+            if solution[i].is_zero() { continue }
+            let (root, power) = slots[i].clone()
+            terms.push(PartialTerm { coefficient: solution[i].clone(), root: root, power: power })
+        }
+        let factored = "Write the denominator as "
+        factored.push(lead.to_str())
+        if lead == n(1) { factored = "Write the denominator as a product of linear factors" }
+        notes.push("Split the fraction into one term for each linear factor and each power of a repeated factor.")
+    } else if den_degree < 1i64 {
+        if !remainder.is_zero() { parts.push(show(remainder, variable)?) }
+    }
+    for term in terms { parts.push(term_ast(term, variable)?) }
+    let result = sum_ast(move parts)
+    let before = if a.cancelled != one()? { start.clone() } else { expression.clone() }
+    trace(mut steps, .Simplify, before, result)?
+    let (excluded, _) = rational_roots(a.holes)?
+    notes.push(domain_note(excluded, variable))
+    PartialFractions {
+        polynomial_part: polynomial_ast,
+        terms: terms,
+        expression: result,
+        excluded: excluded,
+        steps: steps,
+        notes: notes,
+    }
+}

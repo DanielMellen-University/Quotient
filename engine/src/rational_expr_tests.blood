@@ -92,7 +92,7 @@ test "combining a sum keeps both excluded values" {
 test "domain notes name the excluded values in plain English" {
     let r = quotient_engine.rational_expr.simplify_rational(parsed("1/(x - 1) + 1/(x + 1)")?, "x")?
     assert r.notes[r.notes.len() - 1u64] == "The original expression is undefined where x = -1 and x = 1, so these values stay excluded from the domain."
-    for note in r.notes { assert !note.contains("\u{2014}") }
+    for note in r.notes { assert !note.contains("—") }
 }
 
 priv fn error_kind(source: str) -> str {
@@ -117,4 +117,53 @@ test "zero denominators are rejected and non-rational inputs are refused" {
     assert error_kind("sin(x)/(x - 1)") == "not_rational"
     assert error_kind("1/(x + y)") == "variable"
     assert error_kind("sqrt(x)/x") == "not_rational"
+}
+
+priv fn partial_text(source: str) -> str fails { quotient_engine.rational_expr.RationalExprError } {
+    let r = quotient_engine.rational_expr.partial_fractions(parsed(source)?, "x")?
+    text_of_test(r.expression)?
+}
+
+priv fn text_of_test(e: quotient_engine.ast.Expr) -> str fails { quotient_engine.rational_expr.RationalExprError } {
+    try { quotient_engine.ast.to_text(e)? } catch { err => fail .Shape(err) }
+}
+
+
+test "distinct linear factors decompose into partial fractions" {
+    assert partial_text("1/(x^2 - 1)")? == "1 / (2 * (-1 + x)) + -(1 / (2 * (1 + x)))"
+    let r = quotient_engine.rational_expr.partial_fractions(parsed("1/(x^2 - 1)")?, "x")?
+    assert excluded_text(r.excluded) == "-1,1"
+    assert r.terms.len() == 2u64
+}
+
+test "repeated linear factors get one term per power" {
+    assert partial_text("1/((x - 1)^2 * (x + 1))")? == "-(1 / (4 * (-1 + x))) + 1 / (2 * (-1 + x)^2) + 1 / (4 * (1 + x))"
+    assert partial_text("(2x + 3)/(x + 1)^2")? == "2 / (1 + x) + 1 / (1 + x)^2"
+}
+
+test "improper rational functions split off the polynomial part first" {
+    assert partial_text("(x^2 + 1)/(x - 1)")? == "1 + x + 2 / (-1 + x)"
+    assert partial_text("(x^3 + 1)/(x^2 - 1)")? == "x + 1 / (-1 + x)"
+    let r = quotient_engine.rational_expr.partial_fractions(parsed("(x^3 + 1)/(x^2 - 1)")?, "x")?
+    assert excluded_text(r.excluded) == "-1,1"
+}
+
+test "denominators that are not products of linear factors are refused" {
+    let refused = try { let _ = quotient_engine.rational_expr.partial_fractions(parsed("1/(x^2 + 1)")?, "x")?; false } catch { e => e is .UnsupportedFactor }
+    assert refused
+}
+
+test "partial fraction steps and notes read as plain sentences" {
+    let r = quotient_engine.rational_expr.partial_fractions(parsed("(x^2 + 1)/(x - 1)")?, "x")?
+    let steps = r.steps.finish()?
+    assert steps.len() >= 1u64
+    for s in steps {
+        assert !s.title.contains("—")
+        assert s.before_text != s.after_text
+    }
+    assert steps[steps.len() - 1u64].after_text == partial_text("(x^2 + 1)/(x - 1)")?
+    for note in r.notes {
+        assert !note.contains("—")
+        assert note.byte(note.len() - 1u64) == 46
+    }
 }
