@@ -197,3 +197,69 @@ pub fn is_plottable(source: str) -> bool {
 pub fn shows_button(source: str, solved_ok: bool) -> bool {
     solved_ok && is_plottable(source)
 }
+
+/// One curve the handoff plots on the Graph tab.
+pub struct PlotCurve {
+    pub source: str = ""
+    pub label: str = ""
+    pub color_index: u64 = 0u64
+    pub implicit: bool = false
+    pub dashed: bool = false
+}
+
+fn curve(source: str, label: str, color_index: u64, implicit: bool) -> PlotCurve {
+    PlotCurve { source: source.clone(), label: label.clone(), color_index: color_index, implicit: implicit }
+}
+
+/// True when the source is the bare variable y.
+fn is_bare_y(text: str) -> bool { trim_space(text) == "y" }
+
+/// Explicit right-hand side when a relation reads y = f(x), y < f(x),
+/// or f(x) = y.
+pub fn explicit_rhs(sh: StatementShape) -> Option<str> {
+    if sh.shape != Shape.Relation || sh.op == quotient_engine.ast.RelOp.Ne { return .None }
+    if is_bare_y(sh.left) && !sh.right.contains("y") { return .Some(sh.right.clone()) }
+    if is_bare_y(sh.right) && !sh.left.contains("y") { return .Some(sh.left.clone()) }
+    .None
+}
+
+/// Right-hand side of y solved from an equation that is linear in y,
+/// for example x + y = 4 gives -x + 4.
+pub fn solve_for_y(source: str) -> Option<str> {
+    try {
+        let sol = quotient_engine.api.solve_linear_for(source, "y")?
+        match sol.solution {
+            .Some(e) => {
+                let t = text_of(e)
+                if t.is_empty() || t.contains("y") { .None } else { .Some(t) }
+            }
+            .None => .None
+        }
+    } catch { _ => .None }
+}
+
+/// Curves for one equation or inequality boundary statement.
+pub fn curves_for_statement(source: str, first_color: u64) -> Vec<PlotCurve> {
+    let sh = statement_shape(source)
+    let out: Vec<PlotCurve> = []
+    if sh.shape == Shape.Plain {
+        out.push(curve(sh.text, "y = ${sh.text}", first_color, false))
+        return move out
+    }
+    if sh.shape != Shape.Relation { return move out }
+    if explicit_rhs(sh) is .Some(rhs) {
+        out.push(curve(rhs, "y = ${rhs}", first_color, false))
+        return move out
+    }
+    if !has_y(sh.vars) {
+        out.push(curve(sh.left, "y = ${sh.left}", first_color, false))
+        out.push(curve(sh.right, "y = ${sh.right}", first_color + 1u64, false))
+        return move out
+    }
+    if solve_for_y(source) is .Some(rhs) {
+        out.push(curve(rhs, "y = ${rhs}", first_color, false))
+        return move out
+    }
+    out.push(curve(source, sh.text, first_color, true))
+    move out
+}
