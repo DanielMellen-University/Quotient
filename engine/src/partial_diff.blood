@@ -1,0 +1,156 @@
+namespace quotient_engine.partial_diff
+
+/// Structured failures from partial derivatives and gradients.
+pub enum PartialError {
+    Diff(quotient_engine.diff.DiffError),
+    InvalidVariable,
+    EmptyOrder,
+    Shape,
+    Limit,
+    Internal,
+}
+
+/// One partial derivative, possibly taken several times in a given order.
+pub struct PartialDerivative {
+    /// Variables in the order the partials were taken.
+    pub variables: Vec<str>,
+    /// The simplified result.
+    pub expression: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    /// Differentiation steps from every stage, in order.
+    pub steps: Vec<quotient_engine.steps.Step>,
+    /// Plain-English description of each stage.
+    pub notes: Vec<str>,
+    /// Conditions attached to the input statement, kept for the caller.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PartialError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Limit }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { PartialError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Limit }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { PartialError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Limit }
+}
+
+priv fn from_diff(error: quotient_engine.diff.DiffError) -> PartialError {
+    match error {
+        .InvalidVariable => .InvalidVariable,
+        .Limit => .Limit,
+        other => .Diff(other.clone()),
+    }
+}
+
+priv fn valid_variable(variable: str) -> bool {
+    if variable.len() == 0u64 || variable.len() > 64u64 { return false }
+    for i in 0u64..variable.len() {
+        let b = variable.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        let digit = b >= 48 && b <= 57
+        if !letter && !(digit && i > 0u64) { return false }
+    }
+    true
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { PartialError } {
+    let names = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Limit }
+    names.contains(variable)
+}
+
+priv struct Parsed {
+    expression: quotient_engine.ast.Expr,
+    restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn parse_one(source: str) -> Parsed fails { PartialError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Diff(.Parse(error)),
+    }
+    if parsed.statements.len() != 1u64 { fail .Diff(.Statement) }
+    let entry = parsed.statements[0u64]
+    if entry.expression is .Rel(_, _, _) { fail .Diff(.Statement) }
+    Parsed { expression: entry.expression.clone(), restrictions: entry.restrictions.clone() }
+}
+
+priv fn join_names(names: Vec<str>) -> str {
+    let out = ""
+    for i in 0u64..names.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(names[i])
+    }
+    out
+}
+
+priv fn decimal(value: u64) -> str {
+    if value == 0u64 { return "0" }
+    let digits = ""
+    let rest = value
+    while rest > 0u64 {
+        let d = rest % 10u64
+        digits.push(match d {
+            0u64 => "0", 1u64 => "1", 2u64 => "2", 3u64 => "3", 4u64 => "4",
+            5u64 => "5", 6u64 => "6", 7u64 => "7", 8u64 => "8", _ => "9",
+        })
+        rest = rest / 10u64
+    }
+    let out = ""
+    let i = digits.len()
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(digits.byte(i))
+    }
+    out
+}
+
+/// Largest number of partial derivatives in one mixed sequence.
+pub const MAX_ORDER: u64 = 8u64
+
+priv fn differentiate_order(expr: quotient_engine.ast.Expr, order: Vec<str>, restrictions: Vec<quotient_engine.ast.Expr>) -> PartialDerivative fails { PartialError } {
+    if order.is_empty() { fail .EmptyOrder }
+    if order.len() > MAX_ORDER { fail .Limit }
+    for name in order {
+        if !valid_variable(name) { fail .InvalidVariable }
+    }
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let mut_current = clone(expr)?
+    let steps: Vec<quotient_engine.steps.Step> = []
+    let notes: Vec<str> = []
+    for i in 0u64..order.len() {
+        let variable = order[i]
+        let before = text(mut_current.clone())?
+        let present = depends(mut_current.clone(), variable)?
+        let stage = try { quotient_engine.diff.differentiate(mut_current.clone(), variable)? } catch { error => fail from_diff(error) }
+        let stage_steps = try { stage.steps.finish()? } catch { _ => fail .Limit }
+        for step in stage_steps { steps.push(step.clone()) }
+        let note = ""
+        if order.len() > 1u64 {
+            note.push("Stage ")
+            note.push(decimal(i + 1u64))
+            note.push(" of ")
+            note.push(decimal(order.len()))
+            note.push(": ")
+        }
+        if present {
+            note.push("Differentiate ${before} with respect to ${variable}, treating every other variable as a constant. The result is ${stage.text}.")
+        } else {
+            note.push("${before} does not depend on ${variable}, so it is constant with respect to ${variable} and the partial derivative is ${stage.text}.")
+        }
+        notes.push(note)
+        mut_current = stage.expression.clone()
+    }
+    PartialDerivative {
+        variables: order.clone(),
+        text: text(mut_current.clone())?,
+        latex: latex(mut_current.clone())?,
+        expression: mut_current,
+        steps: steps,
+        notes: notes,
+        original_restrictions: restrictions.clone(),
+    }
+}
