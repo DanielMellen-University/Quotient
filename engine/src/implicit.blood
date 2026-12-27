@@ -494,3 +494,75 @@ priv fn center_node(i: u64, j: u64, options: Options) -> u64 {
         options.rows * (options.columns + 1u64) + j * options.columns + i
 }
 
+priv fn crosses(a: f64, b: f64) -> bool { (a >= 0.0) != (b >= 0.0) }
+
+@derive(Copy)
+priv struct Cell {
+    i: u64,
+    j: u64,
+    bl: f64,
+    br: f64,
+    tr: f64,
+    tl: f64,
+}
+
+// Edge slots inside one cell: 0 bottom, 1 right, 2 top, 3 left.
+priv fn cell_crossing(cell: Cell, edge: u32, options: Options) -> Crossing {
+    match edge {
+        0u32 => horizontal_crossing(cell.i, cell.j, cell.bl, cell.br, options),
+        1u32 => vertical_crossing(cell.i + 1u64, cell.j, cell.br, cell.tr, options),
+        2u32 => horizontal_crossing(cell.i, cell.j + 1u64, cell.tl, cell.tr, options),
+        _ => vertical_crossing(cell.i, cell.j, cell.bl, cell.tl, options),
+    }
+}
+
+priv fn push_segment(mut out: Vec<Segment>, cell: Cell, first: u32, second: u32, options: Options) {
+    let a = cell_crossing(cell, first, options)
+    let b = cell_crossing(cell, second, options)
+    if a.node == b.node { return }
+    out.push(Segment { a: a, b: b })
+}
+
+/// Emit the segments of one cell. Saddle cases 5 and 10 use the sign of the
+/// center sample to decide whether the positive corners join through the
+/// middle (asymptotic decider).
+priv fn cell_segments(cell: Cell, index: u32, center: f64, mut out: Vec<Segment>, options: Options) {
+    match index {
+        1u32 | 14u32 => push_segment(mut out, cell, 3u32, 0u32, options),
+        2u32 | 13u32 => push_segment(mut out, cell, 0u32, 1u32, options),
+        3u32 | 12u32 => push_segment(mut out, cell, 3u32, 1u32, options),
+        4u32 | 11u32 => push_segment(mut out, cell, 1u32, 2u32, options),
+        6u32 | 9u32 => push_segment(mut out, cell, 0u32, 2u32, options),
+        7u32 | 8u32 => push_segment(mut out, cell, 2u32, 3u32, options),
+        5u32 => {
+            if center >= 0.0 {
+                // Positive corners join: cut off the negative top left and bottom right.
+                push_segment(mut out, cell, 2u32, 3u32, options)
+                push_segment(mut out, cell, 0u32, 1u32, options)
+            } else {
+                push_segment(mut out, cell, 3u32, 0u32, options)
+                push_segment(mut out, cell, 1u32, 2u32, options)
+            }
+        },
+        10u32 => {
+            if center >= 0.0 {
+                // Positive corners join: cut off the negative bottom left and top right.
+                push_segment(mut out, cell, 3u32, 0u32, options)
+                push_segment(mut out, cell, 1u32, 2u32, options)
+            } else {
+                push_segment(mut out, cell, 2u32, 3u32, options)
+                push_segment(mut out, cell, 0u32, 1u32, options)
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn saddle_center(field: Field, bindings: Map<str, f64>, cell: Cell, options: Options) -> f64 fails { ImplicitError } {
+    let variables = Map.new<str, f64>()
+    for (name, value) in bindings.entries() { variables.insert(name.clone(), value) }
+    variables.insert("x", (grid_x(options, cell.i) + grid_x(options, cell.i + 1u64)) * 0.5)
+    variables.insert("y", (grid_y(options, cell.j) + grid_y(options, cell.j + 1u64)) * 0.5)
+    field_value(field, variables, options.mode)?
+}
+
