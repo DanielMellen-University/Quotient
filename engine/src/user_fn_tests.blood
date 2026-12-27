@@ -89,3 +89,47 @@ test "shadowing a parameter name inside a nested call substitutes correctly" {
     assert quotient_engine.user_fn.eval_call(scope, "p", [2.0], .Rad)? == 11.0
 }
 
+test "remove drops a definition and reports missing names" {
+    let scope = scope_of(["f(x) = x + 1", "g(x) = 2 * x"])?
+    assert quotient_engine.user_fn.remove(mut scope, "f")
+    assert !quotient_engine.user_fn.remove(mut scope, "f")
+    assert !quotient_engine.user_fn.contains(scope, "f")
+    assert quotient_engine.user_fn.lookup(scope, "f") is .None
+    assert quotient_engine.user_fn.names(scope) == ["g"]
+    assert shown(quotient_engine.api.expand_user_functions(scope, "f(3) + g(3)")?)? == "f(3) + 2 * 3"
+}
+
+test "built-in and constant names cannot be redefined" {
+    assert code_of_define(["sin(x) = x"]) == "BUILTIN_COLLISION"
+    assert code_of_define(["cos(x) = x"]) == "BUILTIN_COLLISION"
+    assert code_of_define(["ln(x) = x"]) == "BUILTIN_COLLISION"
+    assert code_of_define(["max(x, y) = x"]) == "BUILTIN_COLLISION"
+    assert code_of_define(["pi(x) = x"]) == "INVALID_DEFINITION"
+    let scope = scope_of(["f(x) = sin(x) + cos(x)"])?
+    assert shown(quotient_engine.api.expand_user_functions(scope, "f(x)")?)? == "sin(x) + cos(x)"
+}
+
+test "arity mismatch and malformed definitions report their codes" {
+    let scope = scope_of(["h(x, y) = x + y"])?
+    let code = try {
+        let _ = quotient_engine.api.expand_user_functions(scope, "h(1)")?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert code == "ARITY_MISMATCH"
+    let call_code = try {
+        let _ = quotient_engine.user_fn.eval_call(scope, "h", [1.0], .Rad)?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert call_code == "ARITY_MISMATCH"
+    let missing = try {
+        let _ = quotient_engine.user_fn.eval_call(scope, "q", [1.0], .Rad)?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert missing == "UNKNOWN_FUNCTION"
+    assert code_of_define(["f(x, x) = x"]) == "DUPLICATE_PARAMETER"
+    assert code_of_define(["f(2) = x"]) == "INVALID_DEFINITION"
+    assert code_of_define(["y = x"]) == "INVALID_DEFINITION"
+    assert code_of_define(["f(x) < x"]) == "INVALID_DEFINITION"
+    assert code_of_define(["f(x) ="]) == "PARSE_ERROR"
+}
+
