@@ -373,3 +373,67 @@ pub fn draw_header<Msg>(s: ViewerState, mut v: ui.View<Msg>, tokens: quotient_ui
         }
     }
 }
+
+/// Estimated height of one detail block, used to size the reveal
+/// animation. Each sub-step card is about 96 px plus its own details.
+fn detail_height(step: ViewerStep, s: ViewerState, path: str) -> f32 {
+    let h: f32 = 0.0
+    for i in 0u64..step.substeps.len() {
+        let child = step.substeps[i]
+        h += 96.0
+        let cp = child_path(path, i)
+        if !child.substeps.is_empty() {
+            h += detail_height(child, s, cp) * progress_at(s, cp)
+        }
+    }
+    h + 8.0
+}
+
+/// Draw one step card: subtle number, plain-English title, one-sentence
+/// explanation, the transition, and a Show details toggle when the step
+/// has sub-steps. Details reveal with the fold progress.
+fn draw_step<Msg>(s: ViewerState, step: ViewerStep, path: str, depth: u64, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(ViewerMsg) -> Msg) {
+    let nested = depth > 0u64
+    let st = v.style(ui.Style {
+        bg: .Some(if nested { tokens.canvas } else { tokens.surface })
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: if nested { quotient_ui.design.RADIUS_CONTROL } else { quotient_ui.design.RADIUS_CARD }
+        pad: ui.Insets.all(if nested { quotient_ui.design.SPACE_3 } else { quotient_ui.design.SPACE_4 })
+    })
+    let id = "step-${path}"
+    v.col(id, ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, style: st }) { mut v =>
+        v.row("${id}-head", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("${id}-number", step_number(path), v.style(ui.Style {
+                color: .Some(tokens.subtle)
+                font: ui_font(quotient_ui.design.TEXT_CAPTION)
+            }))
+            v.text("${id}-title", step.title.clone(), v.style(ui.Style {
+                color: .Some(tokens.ink)
+                font: ui_font(if nested { quotient_ui.design.TEXT_BODY } else { 16.0 })
+            }))
+        }
+        let expl = wrap_text(step.explanation, WRAP_CHARS)
+        for i in 0u64..expl.len() {
+            v.text("${id}-expl-${i}", expl[i].clone(), v.style(ui.Style {
+                color: .Some(tokens.muted)
+                font: ui_font(quotient_ui.design.TEXT_BODY)
+            }))
+        }
+        draw_transition(step.clone(), mut v, "${id}-transition", tokens, depth)
+        if !step.substeps.is_empty() {
+            let open = is_open(s, path)
+            ghost_button(mut v, "${id}-details", details_label(open), tokens, map(ViewerMsg.Toggle { path: path.clone() }))
+            let p = progress_at(s, path)
+            if p > 0.0 {
+                let full = detail_height(step.clone(), s, path)
+                let clip = v.style(ui.Style { clip_children: true, opacity: p })
+                v.col("${id}-detail", ui.Box { w: .Fill, h: .Fixed { pt: full * p }, gap: quotient_ui.design.SPACE_2, style: clip }) { mut v =>
+                    for i in 0u64..step.substeps.len() {
+                        draw_step(s, step.substeps[i].clone(), child_path(path, i), depth + 1u64, mut v, tokens, map)
+                    }
+                }
+            }
+        }
+    }
+}
