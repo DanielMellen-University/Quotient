@@ -972,6 +972,21 @@ priv fn layout_call(name: str, args: Vec<quotient_engine.ast.Expr>, font_pt: f32
         let ord = if args.len() == 3u64 { expr_order_u32(args[2u64]) } else { 1u32 }
         return layout_leibniz_deriv(args[0u64], vname, ord, true, font_pt, depth, scale, color)
     }
+    if (name == "lim" || name == "limit") && args.len() == 3u64 {
+        let vname = expr_var_name(args[1u64])
+        return layout_limit(args[0u64], vname, args[2u64], quotient_engine.ast.LimitSide.Both, font_pt, depth, scale, color)
+    }
+    if (name == "int" || name == "integrate") && args.len() == 2u64 {
+        let vname = expr_var_name(args[1u64])
+        return layout_integral(args[0u64], vname, .None, font_pt, depth, scale, color)
+    }
+    if (name == "int" || name == "integrate") && args.len() == 4u64 {
+        let vname = expr_var_name(args[1u64])
+        let b_pt = script_font_pt(font_pt, depth + 1u32)
+        let lo = layout_expr(args[2u64], b_pt, depth + 1u32, scale, color)
+        let hi = layout_expr(args[3u64], b_pt, depth + 1u32, scale, color)
+        return layout_integral_boxes(args[0u64], vname, .Some(move lo), .Some(move hi), font_pt, depth, scale, color)
+    }
 
     let fn_style = if is_upright_function(name) { GlyphStyle.Function } else { GlyphStyle.Variable }
     let fn_box = layout_text_atom(greek_symbol(name), font_pt, fn_style, color)
@@ -1030,10 +1045,11 @@ priv fn layout_integral_sign(target_h: f32, font_pt: f32, scale: f32, color: ui.
 
 /// Lays out an integral with a tall scaling sign, optional slanted lower/upper
 /// bounds, integrand on the main baseline, and upright differential d<var>.
-priv fn layout_integral(
+priv fn layout_integral_boxes(
     body: quotient_engine.ast.Expr,
     var_name: str,
-    bounds: Option<quotient_engine.ast.IntegralBounds>,
+    lo_box: Option<LayoutBox>,
+    hi_box: Option<LayoutBox>,
     font_pt: f32,
     depth: u32,
     scale: f32,
@@ -1041,21 +1057,24 @@ priv fn layout_integral(
 ) -> LayoutBox {
     let body_box = layout_expr(body, font_pt, depth, scale, color)
     let sign = layout_integral_sign(metrics_height(body_box.metrics), font_pt, scale, color)
-    let op_box = if bounds is .Some(b) {
-        let b_pt = script_font_pt(font_pt, depth + 1u32)
-        let lo = layout_expr(std.Box.view(b.lower), b_pt, depth + 1u32, scale, color)
-        let hi = layout_expr(std.Box.view(b.upper), b_pt, depth + 1u32, scale, color)
-        let hi_x = sign.metrics.width + font_pt * 0.04
-        let hi_y = -sign.metrics.ascent + hi.metrics.ascent * 0.85
-        let lo_x = max_f32(sign.metrics.width * 0.72, sign.metrics.width - font_pt * 0.12)
-        let lo_y = sign.metrics.descent - lo.metrics.descent * 0.65 + font_pt * 0.06
+    let op_box = if lo_box is .Some(lo) {
         let cmds = Vec<DrawCmd>.new()
         append_shifted(mut cmds, sign.cmds, 0.0, 0.0)
-        append_shifted(mut cmds, hi.cmds, hi_x, hi_y)
+        let total_w = sign.metrics.width
+        let asc = sign.metrics.ascent
+        let desc = sign.metrics.descent
+        let lo_x = max_f32(sign.metrics.width * 0.72, sign.metrics.width - font_pt * 0.12)
+        let lo_y = sign.metrics.descent - lo.metrics.descent * 0.65 + font_pt * 0.06
         append_shifted(mut cmds, lo.cmds, lo_x, lo_y)
-        let total_w = max_f32(sign.metrics.width, max_f32(hi_x + hi.metrics.width, lo_x + lo.metrics.width))
-        let asc = max_f32(sign.metrics.ascent, -hi_y + hi.metrics.ascent)
-        let desc = max_f32(sign.metrics.descent, lo_y + lo.metrics.descent)
+        total_w = max_f32(total_w, lo_x + lo.metrics.width)
+        desc = max_f32(desc, lo_y + lo.metrics.descent)
+        if hi_box is .Some(hi) {
+            let hi_x = sign.metrics.width + font_pt * 0.04
+            let hi_y = -sign.metrics.ascent + hi.metrics.ascent * 0.85
+            append_shifted(mut cmds, hi.cmds, hi_x, hi_y)
+            total_w = max_f32(total_w, hi_x + hi.metrics.width)
+            asc = max_f32(asc, -hi_y + hi.metrics.ascent)
+        }
         LayoutBox { metrics: MathMetrics { width: total_w, ascent: asc, descent: desc }, cmds }
     } else {
         move sign
@@ -1068,6 +1087,25 @@ priv fn layout_integral(
     items.push(layout_text_atom("d", font_pt, GlyphStyle.Function, color))
     items.push(layout_var_atom(var_name, font_pt, depth, color))
     layout_hbox(items)
+}
+
+priv fn layout_integral(
+    body: quotient_engine.ast.Expr,
+    var_name: str,
+    bounds: Option<quotient_engine.ast.IntegralBounds>,
+    font_pt: f32,
+    depth: u32,
+    scale: f32,
+    color: ui.Color
+) -> LayoutBox {
+    if bounds is .Some(b) {
+        let b_pt = script_font_pt(font_pt, depth + 1u32)
+        let lo = layout_expr(std.Box.view(b.lower), b_pt, depth + 1u32, scale, color)
+        let hi = layout_expr(std.Box.view(b.upper), b_pt, depth + 1u32, scale, color)
+        layout_integral_boxes(body, var_name, .Some(move lo), .Some(move hi), font_pt, depth, scale, color)
+    } else {
+        layout_integral_boxes(body, var_name, .None, .None, font_pt, depth, scale, color)
+    }
 }
 
 /// Lays out a Leibniz ordinary (d/dx, d^n/dx^n) or partial (∂/∂x, ∂^n/∂x^n)
