@@ -412,3 +412,96 @@ fn draw_solve_card<Msg>(s: SplitState, mut v: ui.View<Msg>, tokens: quotient_ui.
         }
     }
 }
+
+/// Viewport of the Graph pane canvas at `w` x `h`, keeping the shared
+/// workspace bounds.
+pub fn pane_view(s: SplitState, w: f32, h: f32) -> quotient_ui.viewport_state.ViewportState {
+    let view = s.workspace.viewport
+    quotient_ui.viewport_state.resize(view, w.to_f64(), h.to_f64())
+}
+
+/// Paints the grid, axes, plotted curves, and pinned solutions of the
+/// shared workspace inside the open Graph canvas.
+fn paint_graph_pane<Msg>(s: SplitState, w: f32, h: f32, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens) {
+    let view = pane_view(s, w, h)
+    for c in quotient_ui.graph_grid.commands(view, s.dark) {
+        if c.kind is quotient_ui.graph_grid.CmdKind.Label {
+        } else {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.x, c.y, c.w, c.h), fill: c.color })
+        }
+    }
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i]
+        if !e.visible { continue }
+        let .Some(body) = quotient_ui.graph_to_solve.curve_body(e.source) else { continue }
+        let spec = quotient_ui.curve_renderer.explicit_spec(e.id, body, i)
+        let sampled = quotient_ui.curve_renderer.sample_explicit(spec, view, Map.new<str, f64>(), .Rad)
+        let color = quotient_ui.design.curve_color(i)
+        for poly in quotient_ui.curve_renderer.project_curve(sampled, view) {
+            for k in 1u64..poly.points.len() {
+                let a = poly.points[k - 1u64]
+                let b = poly.points[k]
+                let x = if a.x < b.x { a.x } else { b.x }
+                let y = if a.y < b.y { a.y } else { b.y }
+                let dw = b.x - a.x
+                let dh = b.y - a.y
+                let aw = if dw < 0.0 { -dw } else { dw }
+                let ah = if dh < 0.0 { -dh } else { dh }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(x - 1.25, y - 1.25, aw + 2.5, ah + 2.5)
+                    fill: color
+                    radius: 1.0
+                })
+            }
+        }
+    }
+    for hl in s.workspace.highlights {
+        let (px, py) = quotient_ui.viewport_state.world_to_screen(view, hl.anchor, 0.0)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(px.to_f32() - 4.0, py.to_f32() - 4.0, 8.0, 8.0)
+            fill: tokens.accent
+            radius: 4.0
+        })
+    }
+}
+
+/// Graph pane: plotted curve chips that select a curve, the canvas,
+/// and the contextual action bar when a curve is selected.
+fn graph_pane<Msg>(s: SplitState, w: f32, h: f32, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(SplitMsg) -> Msg) {
+    let caption = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    let pad = quotient_ui.design.SPACE_4
+    v.col("split-graph-pane", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(pad) }) }) { mut v =>
+        v.row("split-graph-curves", ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("split-graph-title", "Graph", caption)
+            if s.workspace.expressions.is_empty() {
+                v.text("split-graph-empty", "No curves yet", caption)
+            }
+            for i in 0u64..s.workspace.expressions.len() {
+                let e = s.workspace.expressions[i]
+                let selected = if s.handoff.selected is .Some(id) { id == e.id } else { false }
+                quotient_ui.components.q_action_chip(mut v, "split-curve-${i}", e.source.clone(), selected, tokens, map(SplitMsg.SelectCurve { id: e.id }))
+            }
+        }
+        let cw = if w > pad * 2.0 { w - pad * 2.0 } else { 1.0 }
+        let ch = if h > 220.0 { h - 180.0 } else { 40.0 }
+        v.stack("split-graph-canvas", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, style: v.style(ui.Style { bg: .Some(tokens.surface), radius: 10.0 }) }) { mut v =>
+            paint_graph_pane(s, cw, ch, mut v, tokens)
+            v.spacer("split-graph-hit", .Fill, .Fill)
+        }
+        if action_bar_visible(s) {
+            v.row("split-action-bar", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                for i in 0u64..quotient_ui.graph_to_solve.ACTION_COUNT {
+                    let action = quotient_ui.graph_to_solve.action_for_index(i)
+                    quotient_ui.components.q_action_chip(mut v, "split-action-${i}", quotient_ui.graph_to_solve.action_label(action), false, tokens, map(SplitMsg.Run { action }))
+                }
+                quotient_ui.components.q_action_chip(mut v, "split-overlay", quotient_ui.graph_to_solve.OVERLAY_LABEL, false, tokens, map(SplitMsg.OverlayDerivative {}))
+            }
+        }
+        for i in 0u64..s.workspace.highlights.len() {
+            v.text("split-pin-${i}", s.workspace.highlights[i].label.clone(), caption)
+        }
+    }
+}
