@@ -80,6 +80,27 @@ in for infinity, such as `tan(pi/2)`, is dropped and splits the segment
 when it lies more than 1e9 typical radii from the curve's median center.
 Point, evaluation and depth limits bound the work.
 
+### Points of interest
+
+`poi(curves, bindings, options)` takes active explicit curves, each with a
+caller id and a source row, and returns the points of interest inside the
+viewport. `intersections(curves, bindings, options)` returns only the
+pairwise intersections. A curve is a bare `f(x)`, `y = f(x)`, `f(x) = y`,
+or a vertical line `x = c`.
+
+Each point has a `kind` (`root`, `y-intercept`, `minimum`, `maximum`, or
+`intersection`), coordinates `x` and `y`, and `expr_ids`. Roots,
+intercepts, and extrema carry the id of their curve. Intersections carry
+the ids of the two curves, in input order.
+
+Zeros come from sign changes on a 512 interval grid, refined with Brent's
+method and a bisection fallback, plus local minima of the absolute value
+to catch even-multiplicity tangencies. Candidates at poles, jumps, and
+undefined points are dropped, and runs where two curves overlap are not
+reported as points. Extrema come from sign changes of the central
+difference derivative, refined with golden-section search; inflection
+points are ignored.
+
 ## JSON contract, version 1
 
 A request is one JSON object with exactly three keys, each appearing once:
@@ -231,6 +252,42 @@ asymptotes.
 | `PLOT_BINDING_ERROR` | A slider name or value is invalid. |
 | `PLOT_RANGE_ERROR` | The parameter range is not finite and strictly increasing. |
 | `PLOT_EVALUATION_ERROR` | A coordinate cannot be evaluated, for example an unbound slider. |
+
+### `poi`
+
+`input` is an object. It requires `expressions`, an array of at most 32
+objects `{ "id": ..., "expression": ... }` with nonempty unique ids.
+Optional `bindings` is an object of at most 64 slider names and finite
+values. Optional `xMin`, `xMax`, `yMin`, and `yMax` default to `-10` and
+`10`. Optional `angleMode` is `rad` or `deg`.
+
+```json
+{
+  "v": 1,
+  "op": "poi",
+  "input": {
+    "expressions": [
+      { "id": "p", "expression": "x^2" },
+      { "id": "l", "expression": "x + 2" }
+    ],
+    "xMin": -5,
+    "xMax": 5,
+    "yMin": -5,
+    "yMax": 5
+  }
+}
+```
+
+The result is `{ "points": [ { "kind": ..., "x": ..., "y": ...,
+"exprIds": [...] }, ... ] }`.
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_REQUEST` | The input is not an object, a key is missing or unknown, or curve ids are empty or repeated. |
+| `POI_EXPRESSION_SHAPE` | A curve is not explicit in x or a vertical line. |
+| `POI_RANGE_ERROR` | Viewport bounds are not finite and strictly increasing. |
+| `POI_BINDING_ERROR` | A slider name or value is invalid. |
+| `POI_EVALUATION_ERROR` | A curve cannot be evaluated, for example an unbound slider. |
 
 ## WASM ABI
 
