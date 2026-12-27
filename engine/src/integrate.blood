@@ -457,8 +457,39 @@ priv fn rational_or_unsupported(term: quotient_engine.ast.Expr, variable: str) -
     }
 }
 
-/// Integrate one term that is not a sum.
+/// Integrate one term with the table rules, then try a substitution when those rules do not apply.
 priv fn integrate_term(term: quotient_engine.ast.Expr, variable: str, depth: u64) -> Done fails { IntegrateError } {
+    if depth > MAX_DEPTH { fail .Limit }
+    let known: Option<Done> = try { Option.Some(integrate_known(clone(term)?, variable, depth)?) } catch {
+        e => match e {
+            .Unsupported { integrand: _ } => .None,
+            _ => fail e,
+        },
+    }
+    if known is .Some(found) { return found }
+    match substitution(clone(term)?, variable, depth)? {
+        .Some(found) => found,
+        .None => fail unsupported(clone(term)?),
+    }
+}
+
+/// Try u-substitution on a term the table rules could not integrate.
+priv fn substitution(term: quotient_engine.ast.Expr, variable: str, depth: u64) -> Option<Done> fails { IntegrateError } {
+    let .Some(plan) = quotient_engine.integrate_usub.detect(clone(term)?, variable) else { return .None }
+    let reduced_integral: Option<quotient_engine.ast.Expr> = try { Option.Some(integrate_sum(clone(plan.reduced)?, plan.u_name, depth + 1u64)?) } catch {
+        e => match e {
+            .Unsupported { integrand: _ } => .None,
+            _ => fail e,
+        },
+    }
+    let .Some(in_u) = reduced_integral else { return .None }
+    let back = quotient_engine.integrate_usub.substitute_back(clone(in_u)?, plan.u_name, clone(plan.u)?)?
+    let value = simplified(back)?
+    Option.Some(done(value, "u_substitution", "Use substitution", "Substitute an inner expression and integrate the rewritten expression."))
+}
+
+/// Integrate one term that is not a sum.
+priv fn integrate_known(term: quotient_engine.ast.Expr, variable: str, depth: u64) -> Done fails { IntegrateError } {
     if depth > MAX_DEPTH { fail .Limit }
     let parts = Parts { coeff: quotient_engine.rational.Rational.one(), consts: [], cores: [] }
     split(clone(term)?, variable, mut parts)?
