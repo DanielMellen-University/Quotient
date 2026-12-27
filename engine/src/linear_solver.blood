@@ -347,3 +347,217 @@ priv fn linear_form(value: quotient_engine.ast.Expr, variable: str) -> Form fail
     }
 }
 
+
+/// Sparse multivariate polynomial over the rationals, used only to decide
+/// exact equality and exact zero for verification and classification.
+priv struct Term {
+    names: Vec<str>,
+    powers: Vec<i64>,
+    coeff: quotient_engine.rational.Rational,
+}
+
+priv struct Poly {
+    terms: Vec<Term>,
+}
+
+priv struct Frac {
+    num: Poly,
+    den: Poly,
+}
+
+priv fn poly_zero() -> Poly { Poly { terms: [] } }
+
+priv fn poly_one() -> Poly {
+    Poly { terms: [Term { names: [], powers: [], coeff: quotient_engine.rational.Rational.one() }] }
+}
+
+priv fn poly_const(move value: quotient_engine.rational.Rational) -> Poly {
+    if value.is_zero() { return poly_zero() }
+    Poly { terms: [Term { names: [], powers: [], coeff: value }] }
+}
+
+priv fn poly_atom(name: str) -> Poly {
+    Poly { terms: [Term { names: [name.clone()], powers: [1i64], coeff: quotient_engine.rational.Rational.one() }] }
+}
+
+priv fn mono_cmp(a: Term, b: Term) -> i64 {
+    let i = 0u64
+    while i < a.names.len() && i < b.names.len() {
+        let order = std.text.cmp(a.names[i], b.names[i])
+        if order is .Less { return -1i64 }
+        if order is .Greater { return 1i64 }
+        if a.powers[i] != b.powers[i] {
+            if a.powers[i] < b.powers[i] { return -1i64 }
+            return 1i64
+        }
+        i += 1u64
+    }
+    if a.names.len() < b.names.len() { return -1i64 }
+    if a.names.len() > b.names.len() { return 1i64 }
+    0i64
+}
+
+priv fn poly_insert(move poly: Poly, term: Term) -> Poly fails { LinearError } {
+    if term.coeff.is_zero() { return poly }
+    let out: Vec<Term> = []
+    let placed = false
+    for existing in poly.terms {
+        let order = mono_cmp(existing, term)
+        if order == 0i64 {
+            let merged = try { existing.coeff.add(term.coeff)? } catch { _ => fail .Limit }
+            if !merged.is_zero() {
+                out.push(Term { names: existing.names.clone(), powers: existing.powers.clone(), coeff: move merged })
+            }
+            placed = true
+        } else {
+            if order > 0i64 && !placed {
+                out.push(Term { names: term.names.clone(), powers: term.powers.clone(), coeff: term.coeff.clone() })
+                placed = true
+            }
+            out.push(existing.clone())
+        }
+    }
+    if !placed {
+        out.push(Term { names: term.names.clone(), powers: term.powers.clone(), coeff: term.coeff.clone() })
+    }
+    if out.len() > 4096u64 { fail .Limit }
+    Poly { terms: move out }
+}
+
+priv fn poly_add(move a: Poly, b: Poly) -> Poly fails { LinearError } {
+    let out = a
+    for term in b.terms { out = poly_insert(out, term.clone())? }
+    out
+}
+
+priv fn poly_neg(a: Poly) -> Poly {
+    let out: Vec<Term> = []
+    for term in a.terms {
+        out.push(Term { names: term.names.clone(), powers: term.powers.clone(), coeff: term.coeff.neg() })
+    }
+    Poly { terms: move out }
+}
+
+priv fn mono_mul(a: Term, b: Term) -> Term fails { LinearError } {
+    let names: Vec<str> = []
+    let powers: Vec<i64> = []
+    let i = 0u64
+    let j = 0u64
+    while i < a.names.len() || j < b.names.len() {
+        if j >= b.names.len() || (i < a.names.len() && std.text.cmp(a.names[i], b.names[j]) is .Less) {
+            names.push(a.names[i].clone())
+            powers.push(a.powers[i])
+            i += 1u64
+        } else if i >= a.names.len() || std.text.cmp(b.names[j], a.names[i]) is .Less {
+            names.push(b.names[j].clone())
+            powers.push(b.powers[j])
+            j += 1u64
+        } else {
+            names.push(a.names[i].clone())
+            powers.push(a.powers[i] + b.powers[j])
+            i += 1u64
+            j += 1u64
+        }
+    }
+    let coeff = try { a.coeff.mul(b.coeff)? } catch { _ => fail .Limit }
+    Term { names: move names, powers: move powers, coeff: move coeff }
+}
+
+priv fn poly_mul(a: Poly, b: Poly) -> Poly fails { LinearError } {
+    let out = poly_zero()
+    for left in a.terms {
+        for right in b.terms {
+            out = poly_insert(out, mono_mul(left, right)?)?
+        }
+    }
+    out
+}
+
+priv fn poly_is_zero(a: Poly) -> bool { a.terms.is_empty() }
+
+priv fn frac_add(a: Frac, b: Frac) -> Frac fails { LinearError } {
+    Frac { num: poly_add(poly_mul(a.num, b.den.clone())?, poly_mul(b.num, a.den.clone())?)?, den: poly_mul(a.den, b.den)? }
+}
+
+priv fn frac_mul(a: Frac, b: Frac) -> Frac fails { LinearError } {
+    Frac { num: poly_mul(a.num, b.num)?, den: poly_mul(a.den, b.den)? }
+}
+
+priv fn frac_neg(move a: Frac) -> Frac { Frac { num: poly_neg(a.num), den: a.den } }
+
+priv fn frac_div(a: Frac, b: Frac) -> Frac fails { LinearError } {
+    if poly_is_zero(b.num) { fail .Undefined }
+    Frac { num: poly_mul(a.num, b.den)?, den: poly_mul(a.den, b.num)? }
+}
+
+priv fn frac_pow(move a: Frac, exponent: i64) -> Frac fails { LinearError } {
+    if exponent < -12i64 || exponent > 12i64 { fail .Limit }
+    if exponent < 0i64 && poly_is_zero(a.num) { fail .Undefined }
+    let count = if exponent < 0i64 { -exponent } else { exponent }
+    let base = if exponent < 0i64 { Frac { num: a.den, den: a.num } } else { a }
+    let out = Frac { num: poly_one(), den: poly_one() }
+    for _ in 0i64..count { out = frac_mul(out, base.clone())? }
+    out
+}
+
+priv fn to_frac(value: quotient_engine.ast.Expr) -> Frac fails { LinearError } {
+    match value {
+        .Num(n) => Frac { num: poly_const(n.clone()), den: poly_one() },
+        .Var(name) => Frac { num: poly_atom(name), den: poly_one() },
+        .Neg(inner) => frac_neg(to_frac(child(inner)?)?),
+        .Add(terms) => {
+            let out = Frac { num: poly_zero(), den: poly_one() }
+            for term in terms { out = frac_add(out, to_frac(term)?)? }
+            out
+        },
+        .Mul(factors) => {
+            let out = Frac { num: poly_one(), den: poly_one() }
+            for factor in factors { out = frac_mul(out, to_frac(factor)?)? }
+            out
+        },
+        .Div(top, bottom) => frac_div(to_frac(child(top)?)?, to_frac(child(bottom)?)?)?,
+        .Pow(base, exponent) => {
+            match as_integer(child(exponent)?)? {
+                .Some(k) => frac_pow(to_frac(child(base)?)?, k)?,
+                .None => fail .NotLinear,
+            }
+        },
+        .Call(name, args) => {
+            // Treat an unevaluated call without the unknown as one opaque symbol.
+            let label = text(value)?
+            let _ = name
+            let _ = args
+            Frac { num: poly_atom(label), den: poly_one() }
+        },
+        .Const(c) => {
+            let label = match c {
+                .Pi => "pi",
+                .E => "e",
+                .I => "i",
+                .Inf => "inf",
+            }
+            Frac { num: poly_atom(label), den: poly_one() }
+        },
+        _ => fail .NotLinear,
+    }
+}
+
+/// Exact equality of two rational expressions in any symbols.
+priv fn same_value(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { LinearError } {
+    let left = to_frac(a)?
+    let right = to_frac(b)?
+    let difference = poly_add(poly_mul(left.num, right.den)?, poly_neg(poly_mul(right.num, left.den)?))?
+    poly_is_zero(difference)
+}
+
+priv fn is_zero_expr(value: quotient_engine.ast.Expr) -> bool fails { LinearError } {
+    let form = to_frac(value)?
+    poly_is_zero(form.num)
+}
+
+/// A nonzero rational constant, which needs no side condition.
+priv fn nonzero_constant(value: quotient_engine.ast.Expr) -> bool fails { LinearError } {
+    let form = to_frac(simplified(value)?)?
+    if form.num.terms.len() != 1u64 { return false }
+    form.num.terms[0u64].names.is_empty() && form.den.terms.len() == 1u64 && form.den.terms[0u64].names.is_empty()
+}
