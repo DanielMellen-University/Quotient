@@ -161,7 +161,7 @@ for spec in polar_tests:20 api_tests:10 wire_tests:22; do
 done
 # QT-047: run the rational expression tests by path and require every
 # declared rational expression test to execute (I015).
-for spec in rational_expr_tests:19; do
+for spec in rational_expr_tests:37; do
   file=src/${spec%:*}.blood
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
