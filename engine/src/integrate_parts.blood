@@ -376,9 +376,162 @@ priv fn poly_divide_var(p: quotient_engine.polynomial.Poly) -> quotient_engine.p
     try { quotient_engine.polynomial.Poly.new(move values)? } catch { _ => fail .No }
 }
 
+priv fn integral_node(move body: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr {
+    .Integral(boxed(move body), variable.clone(), .None)
+}
+
+priv fn plain(rule: str, title: str, explanation: str, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) -> Note {
+    Note {
+        rule: rule.clone(), title: title.clone(), explanation: explanation.clone(),
+        before: before.clone(), after: after.clone(),
+        u_text: "", du_text: "", dv_text: "", v_text: "",
+    }
+}
+
+/// Record the LIATE choice u, du, dv, and v for one integration by parts stage.
+priv fn choice(title: str, explanation: str, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr, u: quotient_engine.ast.Expr, du: quotient_engine.ast.Expr, dv: quotient_engine.ast.Expr, v: quotient_engine.ast.Expr, variable: str) -> Note fails { Fail } {
+    let d = "d${variable}"
+    Note {
+        rule: "integration_by_parts",
+        title: title.clone(),
+        explanation: explanation.clone(),
+        before: before.clone(),
+        after: after.clone(),
+        u_text: text(u)?,
+        du_text: "${text(du)?} ${d}",
+        dv_text: "${text(dv)?} ${d}",
+        v_text: text(v)?,
+    }
+}
+
+/// The expression for the antiderivative of dv, used as v.
+priv fn antiderivative_of(dv: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    // dv is a polynomial, an exponential, or a sine or cosine of a linear argument.
+    let s = Split { coeff: n(1), factors: [] }
+    if !split(clone(dv)?, variable, mut s)? { fail .No }
+    let poly = quotient_engine.polynomial.Poly.constant(s.coeff) ?? quotient_engine.polynomial.Poly.zero()
+    let others: Vec<Factor> = []
+    for f in s.factors {
+        if f.kind is .Algebraic {
+            poly = poly_mul(poly, poly_of(clone(f.expr)?, variable)?)?
+        } else {
+            others.push(f.clone())
+        }
+    }
+    if others.is_empty() { return simplified(poly_ast(poly_integral(poly)?, variable)?)? }
+    if others.len() != 1u64 || poly_degree(poly) != 0u64 { fail .No }
+    let c = poly.coefficient(0u64)
+    let f = others[0u64].clone()
+    if f.kind is .Exp { return simplified(scaled(div(c, f.slope)?, e_power(f.slope, variable)?))? }
+    if f.kind is .Trig {
+        let state = integrate_trig(Repeated { coeff: c, name: f.name.clone() }, f.slope)?
+        return simplified(scaled(state.coeff, trig_of(state.name, f.slope, variable)?))?
+    }
+    fail .No
+}
+
+/// The derivative of u, used as du.
+priv fn derivative_of(u: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    try {
+        let d = quotient_engine.diff.differentiate(u, variable)?
+        move d.expression
+    } catch { _ => fail .No }
+}
+
 /// Try integration by parts on one term. Returns none when the term is not a supported parts case.
 pub fn try_integrate(term: quotient_engine.ast.Expr, variable: str) -> Option<PartsResult> {
-    let _ = term
-    let _ = variable
-    .None
+    try { .Some(attempt(term, variable)?) } catch { _ => .None }
 }
+
+priv fn attempt(term: quotient_engine.ast.Expr, variable: str) -> PartsResult fails { Fail } {
+    let s = Split { coeff: n(1), factors: [] }
+    if !split(clone(term)?, variable, mut s)? { fail .No }
+    if s.coeff.is_zero() { fail .No }
+    let poly = try { quotient_engine.polynomial.Poly.constant(n(1))? } catch { _ => fail .No }
+    let logs: Vec<Factor> = []
+    let inverses: Vec<Factor> = []
+    let trigs: Vec<Factor> = []
+    let exps: Vec<Factor> = []
+    for f in s.factors {
+        match f.kind {
+            .Algebraic => { poly = poly_mul(poly, poly_of(clone(f.expr)?, variable)?)? },
+            .Log => logs.push(f.clone()),
+            .InverseTrig => inverses.push(f.clone()),
+            .Trig => trigs.push(f.clone()),
+            .Exp => exps.push(f.clone()),
+            .Other => fail .No,
+        }
+    }
+    let degree = poly_degree(poly)
+    if degree > MAX_POLY_DEGREE { fail .No }
+    let start = integral_node(clone(term)?, variable)
+
+    if logs.len() == 1u64 && inverses.is_empty() && trigs.is_empty() && exps.is_empty() {
+        return log_case(s.coeff, poly, logs[0u64].clone(), variable, start)?
+    }
+    if inverses.len() == 1u64 && logs.is_empty() && trigs.is_empty() && exps.is_empty() && degree == 0u64 && poly.coefficient(0u64) == n(1) {
+        return inverse_case(s.coeff, inverses[0u64].clone(), variable, start)?
+    }
+    fail .No
+}
+
+priv fn finish(coeff: quotient_engine.rational.Rational, value: quotient_engine.ast.Expr, move notes: Vec<Note>) -> PartsResult fails { Fail } {
+    PartsResult { value: simplified(scaled(coeff, value)?)?, notes: move notes }
+}
+
+/// Apply the outer coefficient to the recorded stages so the steps match the original term.
+priv fn scale_notes(coeff: quotient_engine.rational.Rational, move notes: Vec<Note>) -> Vec<Note> fails { Fail } {
+    if coeff == n(1) { return notes }
+    let out: Vec<Note> = []
+    for note in notes {
+        let mut_note = note.clone()
+        // The recorded "before" is the original term, which already has its coefficient.
+        mut_note.after = scaled(coeff, note.after)?
+        out.push(mut_note)
+    }
+    out
+}
+
+/// Polynomial times a logarithm: u is the logarithm by LIATE, dv is the polynomial.
+priv fn log_case(coeff: quotient_engine.rational.Rational, poly: quotient_engine.polynomial.Poly, log: Factor, variable: str, start: quotient_engine.ast.Expr) -> PartsResult fails { Fail } {
+    let u = clone(log.expr)?
+    let dv = poly_ast(poly, variable)?
+    let big_p = poly_integral(poly)?
+    let v = simplified(poly_ast(big_p, variable)?)?
+    let du = derivative_of(clone(u)?, variable)?
+    let quotient = poly_divide_var(big_p)?
+    let rest = simplified(poly_ast(poly_integral(quotient)?, variable)?)?
+    let value = sum([product([clone(v)?, clone(u)?]), .Neg(boxed(clone(rest)?))])
+    let value = simplified(value)?
+    let after: quotient_engine.ast.Expr = .Add([product([clone(u)?, clone(v)?]), .Neg(boxed(integral_node(product([clone(v)?, clone(du)?]), variable)))])
+    let explanation = "By LIATE the logarithm comes before the algebraic factor, so u is the logarithm and dv is the polynomial times d${variable}. Integration by parts gives u v minus the integral of v du."
+    let notes: Vec<Note> = []
+    notes.push(choice("Choose u and dv by LIATE", explanation, clone(start)?, after, clone(u)?, du, dv, clone(v)?, variable)?)
+    notes.push(plain("integration_by_parts_result", "Integrate v du and subtract", "Divide v by the variable to get a polynomial, integrate it, and subtract the result from u v.", clone(start)?, clone(value)?))
+    finish(coeff, value, scale_notes(coeff, move notes)?)?
+}
+
+/// A standalone inverse trigonometric function: u is the function and dv is d(variable).
+priv fn inverse_case(coeff: quotient_engine.rational.Rational, inv: Factor, variable: str, start: quotient_engine.ast.Expr) -> PartsResult fails { Fail } {
+    let u = clone(inv.expr)?
+    let dv: quotient_engine.ast.Expr = .Num(n(1))
+    let v: quotient_engine.ast.Expr = .Var(variable.clone())
+    let du = derivative_of(clone(u)?, variable)?
+    let b = inv.slope
+    let square = scaled(mul(b, b)?, .Pow(boxed(.Var(variable.clone())), boxed(.Num(n(2)))))?
+    let rest = if inv.name == "atan" {
+        scaled(div(n(1), mul(n(2), b)?)?, .Call("ln", [.Add([.Num(n(1)), square])]))?
+    } else {
+        let root: quotient_engine.ast.Expr = .Call("sqrt", [.Add([.Num(n(1)), .Neg(boxed(square))])])
+        let negative: quotient_engine.ast.Expr = .Neg(boxed(scaled(div(n(1), b)?, root)?))
+        negative
+    }
+    let value = simplified(sum([product([clone(v)?, clone(u)?]), .Neg(boxed(clone(rest)?))]))?
+    let after: quotient_engine.ast.Expr = .Add([product([clone(u)?, clone(v)?]), .Neg(boxed(integral_node(product([clone(v)?, clone(du)?]), variable)))])
+    let explanation = "The integrand is a single inverse trigonometric function, so u is that function and dv is 1 d${variable}. Integration by parts gives u v minus the integral of v du."
+    let notes: Vec<Note> = []
+    notes.push(choice("Choose u and dv by LIATE", explanation, clone(start)?, after, clone(u)?, du, dv, clone(v)?, variable)?)
+    notes.push(plain("integration_by_parts_result", "Integrate v du and subtract", "Integrate the product of v and du, then subtract it from u v.", clone(start)?, clone(value)?))
+    finish(coeff, value, scale_notes(coeff, move notes)?)?
+}
+
