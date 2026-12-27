@@ -226,3 +226,102 @@ test "curve action without a selection reports no result" {
     assert !quotient_ui.split_screen.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Derivative)
     assert s.solve_updates == 0u64
 }
+
+enum HostMsg {
+    Split { msg: quotient_ui.split_screen.SplitMsg }
+}
+
+pub struct Host {
+    pub split: quotient_ui.split_screen.SplitState
+}
+
+fn draw(s: Host, mut v: ui.View<HostMsg>) {
+    quotient_ui.split_screen.draw(s.split, mut v, |m| HostMsg.Split { msg: m.clone() })
+}
+
+fn on(mut s: Host, move msg: HostMsg, move c: ui.Cmds<HostMsg>) -> ui.Cmds<HostMsg> {
+    match move msg {
+        HostMsg.Split { msg } => quotient_ui.split_screen.update(mut s.split, move msg)
+    }
+    move c
+}
+
+fn names_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+/// Center and left edge of the nth control labeled `label`, or (-1, -1, -1).
+fn find_control(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader, label: str, nth: u64) -> (f32, f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    let seen = 0u64
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            if seen == nth { return (c.x + c.w * 0.5, c.y + c.h * 0.5, c.x) }
+            seen += 1u64
+        }
+    }
+    (-1.0, -1.0, -1.0)
+}
+
+fn has_control(mut surf: ui.web.Surface<HostMsg>, mut model: Host, label: str, now: u64) -> bool {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, draw, on)
+    let (cx, _, _) = find_control(mut surf, hdr, label, 0u64)
+    cx >= 0.0
+}
+
+fn click_nth(mut surf: ui.web.Surface<HostMsg>, mut model: Host, label: str, nth: u64, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, draw, on)
+    let (cx, cy, _) = find_control(mut surf, hdr, label, nth)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, draw, on)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, draw, on)
+}
+
+fn frame_names(mut surf: ui.web.Surface<HostMsg>, mut model: Host, now: u64) -> str {
+    let hdr = surf.step_with(mut model, now, ui.engine.EV_MOVE, 0u32, 2, 2, draw, on)
+    names_of(mut surf, hdr)
+}
+
+test "Split toggle is hidden below 1100 px" {
+    for w in [430.0f32, 1024.0, 1099.0] {
+        let surf = ui.web.Surface.open<HostMsg>(w, 800.0, false)
+        let model = Host { split: quotient_ui.split_screen.new_split(w, 800.0, false) }
+        assert has_control(mut surf, mut model, "Solve", 100u64)
+        assert !has_control(mut surf, mut model, "Split", 200u64)
+    }
+}
+
+test "Split toggle shows at 1100 px and on wider desktops" {
+    for w in [1100.0f32, 1280.0, 1440.0] {
+        let surf = ui.web.Surface.open<HostMsg>(w, 900.0, false)
+        let model = Host { split: quotient_ui.split_screen.new_split(w, 900.0, false) }
+        assert has_control(mut surf, mut model, "Split", 100u64)
+    }
+}
+
+test "clicking Split opens Solve beside Graph" {
+    let surf = ui.web.Surface.open<HostMsg>(1440.0, 900.0, false)
+    let model = Host { split: quotient_ui.split_screen.new_split(1440.0, 900.0, false) }
+    let names = frame_names(mut surf, mut model, 100u64)
+    assert !names.contains("No curves yet")
+    click_nth(mut surf, mut model, "Split", 0u64, 1000u64)
+    assert quotient_ui.split_screen.split_active(model.split)
+    let after = frame_names(mut surf, mut model, 2000u64)
+    assert after.contains("Solve a problem to graph it")
+    assert after.contains("No curves yet")
+    click_nth(mut surf, mut model, "Split", 0u64, 3000u64)
+    assert !quotient_ui.split_screen.split_active(model.split)
+    let closed = frame_names(mut surf, mut model, 4000u64)
+    assert !closed.contains("No curves yet")
+}
