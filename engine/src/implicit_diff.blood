@@ -1,0 +1,1086 @@
+namespace quotient_engine.implicit_diff
+
+/// Structured failures from implicit differentiation and tangent lines.
+pub enum ImplicitDiffError {
+    Parse(quotient_engine.parser.ParseError),
+    /// More than one statement, or a statement with restrictions.
+    Statement,
+    /// A relation other than equality, such as an inequality.
+    NotEquation,
+    /// The equation does not involve y, so it does not define y as a function of x.
+    IndependentOfY,
+    /// An explicit tangent was asked for a curve that is not y = f(x).
+    NotExplicit,
+    /// The given point does not lie on the curve.
+    OffCurve,
+    /// Both partial derivatives vanish at the point, so there is no tangent line.
+    Singular,
+    /// The point is not a finite number, or the curve is undefined there.
+    InvalidPoint,
+    Unsupported,
+    Limit,
+    Internal,
+}
+
+/// One plain-English step of the working.
+pub struct WorkStep {
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub after_text: str,
+}
+
+/// The derivative dy/dx of y defined implicitly by an equation in x and y.
+pub struct ImplicitDerivative {
+    /// The input written as an equation.
+    pub equation_text: str,
+    /// F = LHS - RHS, simplified.
+    pub f_text: str,
+    /// The partial derivative of F with respect to x.
+    pub fx_text: str,
+    /// The partial derivative of F with respect to y.
+    pub fy_text: str,
+    /// The simplified dy/dx.
+    pub expression: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    pub steps: Vec<WorkStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+@derive(Copy, Eq)
+pub enum TangentKind { Sloped, Horizontal, Vertical }
+
+/// The tangent line to a curve at one point.
+pub struct TangentLine {
+    pub kind: TangentKind,
+    pub x0: f64,
+    pub y0: f64,
+    /// The slope as an exact expression, or none for a vertical tangent.
+    pub slope: Option<quotient_engine.ast.Expr>,
+    pub slope_text: str,
+    /// The y-intercept as an exact expression, or none for a vertical tangent.
+    pub intercept: Option<quotient_engine.ast.Expr>,
+    pub intercept_text: str,
+    /// The tangent line as an equation.
+    pub equation: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    pub steps: Vec<WorkStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Limit }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { ImplicitDiffError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Limit }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { ImplicitDiffError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Limit }
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { ImplicitDiffError } {
+    let names = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Limit }
+    for name in names {
+        if name == variable { return true }
+    }
+    false
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .DivisionByZero | .UndefinedPower => fail .InvalidPoint,
+            .UnsupportedExpression => fail .Unsupported,
+            _ => fail .Limit,
+        },
+    }
+}
+
+/// The two sides of the input. A bare expression is read as F = 0.
+priv struct Sides {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    equation: bool,
+}
+
+priv fn sides_of_expression(move expr: quotient_engine.ast.Expr) -> Sides fails { ImplicitDiffError } {
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    if expr is .Rel(op, left_box, right_box) {
+        if op != .Eq { fail .NotEquation }
+        return Sides { left: child(left_box)?, right: child(right_box)?, equation: true }
+    }
+    Sides { left: expr, right: integer(0), equation: false }
+}
+
+priv fn sides_of_source(source: str) -> Sides fails { ImplicitDiffError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .Statement }
+    sides_of_expression(entry.expression.clone())?
+}
+
+priv fn equation_text(sides: Sides) -> str fails { ImplicitDiffError } {
+    if sides.equation {
+        "${text(sides.left.clone())?} = ${text(sides.right.clone())?}"
+    } else {
+        "${text(sides.left.clone())?} = 0"
+    }
+}
+
+priv fn is_zero(value: quotient_engine.ast.Expr) -> bool fails { ImplicitDiffError } {
+    match value {
+        .Num(n) => quotient_engine.rational.Rational.is_zero(n),
+        .Float(v) => v == 0.0,
+        _ => false,
+    }
+}
+
+/// F = LHS - RHS.
+priv fn difference(sides: Sides) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    if is_zero(sides.right.clone())? { return clone(sides.left)? }
+    simplified(.Add([clone(sides.left)?, .Neg(boxed(clone(sides.right)?))]))?
+}
+
+priv fn partial(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    try {
+        let result = quotient_engine.diff.differentiate(clone(value)?, variable)?
+        move result.expression
+    } catch {
+        _ => fail .Limit,
+    }
+}
+
+// ---------- polynomial cancellation in x and y ----------
+
+priv struct Term {
+    px: u64,
+    py: u64,
+    c: quotient_engine.rational.Rational,
+}
+
+priv struct Poly2 {
+    terms: Vec<Term>,
+}
+
+priv fn rat(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+
+priv fn radd(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ImplicitDiffError } {
+    try { quotient_engine.rational.Rational.add(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn rmul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ImplicitDiffError } {
+    try { quotient_engine.rational.Rational.mul(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn rdiv(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ImplicitDiffError } {
+    try { quotient_engine.rational.Rational.div(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn constant_poly(move value: quotient_engine.rational.Rational) -> Poly2 {
+    if quotient_engine.rational.Rational.is_zero(value) { return Poly2 { terms: [] } }
+    Poly2 { terms: [Term { px: 0u64, py: 0u64, c: value }] }
+}
+
+priv fn add_term(poly: Poly2, term: Term) -> Poly2 fails { ImplicitDiffError } {
+    let out: Vec<Term> = []
+    let placed = false
+    for existing in poly.terms {
+        if existing.px == term.px && existing.py == term.py {
+            let c = radd(existing.c.clone(), term.c.clone())?
+            if !quotient_engine.rational.Rational.is_zero(c) { out.push(Term { px: existing.px, py: existing.py, c: c }) }
+            placed = true
+        } else {
+            out.push(existing.clone())
+        }
+    }
+    if !placed && !quotient_engine.rational.Rational.is_zero(term.c) { out.push(term.clone()) }
+    Poly2 { terms: move out }
+}
+
+priv fn poly_add2(a: Poly2, b: Poly2) -> Poly2 fails { ImplicitDiffError } {
+    let out = a.clone()
+    for term in b.terms { out = add_term(out, term)? }
+    out
+}
+
+priv fn poly_neg2(a: Poly2) -> Poly2 {
+    let out: Vec<Term> = []
+    for term in a.terms { out.push(Term { px: term.px, py: term.py, c: quotient_engine.rational.Rational.neg(term.c.clone()) }) }
+    Poly2 { terms: move out }
+}
+
+priv fn poly_mul2(a: Poly2, b: Poly2) -> Poly2 fails { ImplicitDiffError } {
+    let out = Poly2 { terms: [] }
+    for left in a.terms {
+        for right in b.terms {
+            if left.px + right.px > 64u64 || left.py + right.py > 64u64 { fail .Limit }
+            out = add_term(out, Term { px: left.px + right.px, py: left.py + right.py, c: rmul(left.c.clone(), right.c.clone())? })?
+        }
+    }
+    out
+}
+
+priv fn poly_scale2(a: Poly2, factor: quotient_engine.rational.Rational) -> Poly2 fails { ImplicitDiffError } {
+    poly_mul2(a, constant_poly(factor.clone()))?
+}
+
+priv fn poly_pow2(a: Poly2, exponent: u64) -> Poly2 fails { ImplicitDiffError } {
+    let out = constant_poly(rat(1))
+    for _ in 0u64..exponent { out = poly_mul2(out, a.clone())? }
+    out
+}
+
+priv fn exponent_of(value: quotient_engine.ast.Expr) -> Option<u64> fails { ImplicitDiffError } {
+    if value is .Num(n) {
+        if n.denominator() != std.bigint.BigInt.one() { return .None }
+        if quotient_engine.rational.Rational.is_negative(n) { return .None }
+        let v = try { n.numerator().to_i64_checked()? } catch { _ => fail .Limit }
+        if v > 64 { return .None }
+        return .Some(v.to_u64())
+    }
+    .None
+}
+
+/// Read an expression as a polynomial in x and y, or none.
+priv fn poly_of(value: quotient_engine.ast.Expr) -> Option<Poly2> fails { ImplicitDiffError } {
+    match value {
+        .Num(n) => .Some(constant_poly(n.clone())),
+        .Var(name) => {
+            if name == "x" { .Some(Poly2 { terms: [Term { px: 1u64, py: 0u64, c: rat(1) }] }) }
+            else if name == "y" { .Some(Poly2 { terms: [Term { px: 0u64, py: 1u64, c: rat(1) }] }) }
+            else { .None }
+        },
+        .Neg(inner) => {
+            if poly_of(child(inner)?)? is .Some(p) { .Some(poly_neg2(p)) } else { .None }
+        },
+        .Add(terms) => {
+            let out = Poly2 { terms: [] }
+            for term in terms {
+                if poly_of(term)? is .Some(p) { out = poly_add2(out, p)? } else { return .None }
+            }
+            .Some(out)
+        },
+        .Mul(factors) => {
+            let out = constant_poly(rat(1))
+            for factor in factors {
+                if poly_of(factor)? is .Some(p) { out = poly_mul2(out, p)? } else { return .None }
+            }
+            .Some(out)
+        },
+        .Div(top, bottom) => {
+            let divisor = child(bottom)?
+            if divisor is .Num(n) {
+                if quotient_engine.rational.Rational.is_zero(n) { return .None }
+                if poly_of(child(top)?)? is .Some(p) { .Some(poly_scale2(p, rdiv(rat(1), n)?)?) } else { .None }
+            } else { .None }
+        },
+        .Pow(base, exponent) => {
+            let power = exponent_of(child(exponent)?)?
+            if power is .Some(k) {
+                if poly_of(child(base)?)? is .Some(p) { .Some(poly_pow2(p, k)?) } else { .None }
+            } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+priv fn poly_is_zero(a: Poly2) -> bool { a.terms.is_empty() }
+
+/// Leading term: highest power of x, then highest power of y.
+priv fn leading(a: Poly2) -> Option<Term> {
+    let best: Option<Term> = .None
+    for term in a.terms {
+        if best is .Some(b) {
+            if term.px > b.px || (term.px == b.px && term.py > b.py) { best = .Some(term.clone()) }
+        } else {
+            best = .Some(term.clone())
+        }
+    }
+    best
+}
+
+/// Exact division a / b when b divides a, or none.
+priv fn poly_divide(a: Poly2, b: Poly2) -> Option<Poly2> fails { ImplicitDiffError } {
+    if poly_is_zero(b) { return .None }
+    let rest = a.clone()
+    let quotient = Poly2 { terms: [] }
+    let guard = 0u64
+    while !poly_is_zero(rest) {
+        guard += 1u64
+        if guard > 4096u64 { fail .Limit }
+        let lr = leading(rest) ?? fail .Internal
+        let lb = leading(b) ?? fail .Internal
+        if lr.px < lb.px || lr.py < lb.py { return .None }
+        let factor = Term { px: lr.px - lb.px, py: lr.py - lb.py, c: rdiv(lr.c.clone(), lb.c.clone())? }
+        quotient = add_term(quotient, factor.clone())?
+        let piece = poly_mul2(Poly2 { terms: [factor] }, b.clone())?
+        rest = poly_add2(rest, poly_neg2(piece))?
+    }
+    .Some(quotient)
+}
+
+priv fn leading_degree(a: Poly2) -> u64 {
+    if leading(a) is .Some(t) { return t.px + t.py }
+    0u64
+}
+
+/// Divide out every common factor of the numerator and denominator.
+priv fn cancel_common(num: Poly2, den: Poly2) -> (Poly2, Poly2) fails { ImplicitDiffError } {
+    let n = num.clone()
+    let d = den.clone()
+    // Numeric content: scale both to integers, then divide by the gcd.
+    let scale = std.bigint.BigInt.one()
+    for term in n.terms { scale = quotient_engine.rational.bigint_lcm(scale, term.c.denominator()) }
+    for term in d.terms { scale = quotient_engine.rational.bigint_lcm(scale, term.c.denominator()) }
+    let scale_rat = try { quotient_engine.rational.Rational.new(scale.clone(), std.bigint.BigInt.one())? } catch { _ => fail .Limit }
+    let content = std.bigint.BigInt.zero()
+    for term in n.terms { content = quotient_engine.rational.bigint_gcd(content, rmul(term.c.clone(), scale_rat.clone())?.numerator()) }
+    for term in d.terms { content = quotient_engine.rational.bigint_gcd(content, rmul(term.c.clone(), scale_rat.clone())?.numerator()) }
+    if !content.is_zero() {
+        let content_rat = try { quotient_engine.rational.Rational.new(content, scale)? } catch { _ => fail .Limit }
+        let inverse = rdiv(rat(1), content_rat)?
+        n = poly_scale2(n, inverse.clone())?
+        d = poly_scale2(d, inverse)?
+    }
+    // Common powers of x and of y.
+    for axis in 0u64..2u64 {
+        let low_n = 65u64
+        let low_d = 65u64
+        for term in n.terms {
+            let p = if axis == 0u64 { term.px } else { term.py }
+            if p < low_n { low_n = p }
+        }
+        for term in d.terms {
+            let p = if axis == 0u64 { term.px } else { term.py }
+            if p < low_d { low_d = p }
+        }
+        let common = if low_n < low_d { low_n } else { low_d }
+        if common > 0u64 && common <= 64u64 {
+            let shift_n: Vec<Term> = []
+            for term in n.terms {
+                if axis == 0u64 { shift_n.push(Term { px: term.px - common, py: term.py, c: term.c.clone() }) }
+                else { shift_n.push(Term { px: term.px, py: term.py - common, c: term.c.clone() }) }
+            }
+            let shift_d: Vec<Term> = []
+            for term in d.terms {
+                if axis == 0u64 { shift_d.push(Term { px: term.px - common, py: term.py, c: term.c.clone() }) }
+                else { shift_d.push(Term { px: term.px, py: term.py - common, c: term.c.clone() }) }
+            }
+            n = Poly2 { terms: move shift_n }
+            d = Poly2 { terms: move shift_d }
+        }
+    }
+    // Divide out the greatest common divisor.
+    let g = poly_gcd2(n.clone(), d.clone())?
+    if !poly_is_zero(g.clone()) && g.terms.len() + leading_degree(g.clone()) > 1u64 {
+        if poly_divide(n.clone(), g.clone())? is .Some(qn) {
+            if poly_divide(d.clone(), g.clone())? is .Some(qd) {
+                n = qn
+                d = qd
+            }
+        }
+    }
+    // If the denominator divides the numerator, the quotient is a polynomial.
+    if poly_divide(n.clone(), d.clone())? is .Some(q) {
+        return (q, constant_poly(rat(1)))
+    }
+    // If the numerator divides the denominator, keep a reciprocal.
+    if poly_divide(d.clone(), n.clone())? is .Some(q) {
+        return (constant_poly(rat(1)), q)
+    }
+    (n, d)
+}
+
+priv fn rational_expr(move value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    .Num(value)
+}
+
+
+priv fn power_expr(move base: quotient_engine.ast.Expr, exponent: u64) -> quotient_engine.ast.Expr {
+    if exponent == 1u64 { return base }
+    .Pow(boxed(base), boxed(integer(exponent.to_i64())))
+}
+
+priv fn term_expr(term: Term) -> quotient_engine.ast.Expr {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    let unit = term.c.numerator() == std.bigint.BigInt.one() && term.c.denominator() == std.bigint.BigInt.one()
+    let negative_one = term.c.numerator() == std.bigint.BigInt.one().neg() && term.c.denominator() == std.bigint.BigInt.one()
+    let has_vars = term.px > 0u64 || term.py > 0u64
+    if (!unit && !(negative_one && has_vars)) || !has_vars { factors.push(rational_expr(term.c.clone())) }
+    if term.px > 0u64 { factors.push(power_expr(.Var("x"), term.px)) }
+    if term.py > 0u64 { factors.push(power_expr(.Var("y"), term.py)) }
+    let body: quotient_engine.ast.Expr = if factors.len() == 1u64 { factors[0u64].clone() } else { .Mul(move factors) }
+    if negative_one && has_vars { return .Neg(boxed(body)) }
+    body
+}
+
+priv fn before_term(a: Term, b: Term) -> bool {
+    if a.px != b.px { return a.px > b.px }
+    a.py > b.py
+}
+
+priv fn poly_expr(a: Poly2) -> quotient_engine.ast.Expr {
+    if a.terms.is_empty() { return integer(0) }
+    let sorted: Vec<Term> = []
+    for term in a.terms {
+        let index = sorted.len()
+        for i in 0u64..sorted.len() {
+            if before_term(term.clone(), sorted[i].clone()) { index = i; break }
+        }
+        try { sorted.insert(index, term.clone())? } catch { _ => sorted.push(term.clone()) }
+    }
+    if sorted.len() == 1u64 { return term_expr(sorted[0u64].clone()) }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    for term in sorted { terms.push(term_expr(term)) }
+    .Add(move terms)
+}
+
+/// Make the denominator start with a positive leading coefficient.
+priv fn normalize_sign(move n: Poly2, move d: Poly2) -> (Poly2, Poly2) {
+    if leading(d.clone()) is .Some(lead) {
+        if quotient_engine.rational.Rational.is_negative(lead.c) {
+            return (poly_neg2(n), poly_neg2(d))
+        }
+    }
+    (n, d)
+}
+
+/// Write -(a / b) as (-a) / b and -1 * a as -a.
+priv fn negate_numerator(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    if value is .Neg(inner) {
+        let inside = child(inner)?
+        if inside is .Div(a, b) {
+            return .Div(boxed(.Neg(boxed(child(a)?))), b)
+        }
+    }
+    if value is .Mul(factors) {
+        if factors.len() > 1u64 && is_negative_one(factors[0u64].clone())? {
+            let rest: Vec<quotient_engine.ast.Expr> = []
+            for i in 1u64..factors.len() { rest.push(factors[i].clone()) }
+            let body: quotient_engine.ast.Expr = if rest.len() == 1u64 { rest[0u64].clone() } else { .Mul(move rest) }
+            return .Neg(boxed(body))
+        }
+    }
+    clone(value)?
+}
+
+/// Flatten quotients inside quotients: (a / b) / c = a / (b * c), a / (b / c) = a * c / b,
+/// and -(a) / b = -(a / b) stays as is.
+priv fn flatten_division(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    match value {
+        .Div(top_box, bottom_box) => {
+            let top = flatten_division(child(top_box)?)?
+            let bottom = flatten_division(child(bottom_box)?)?
+            if bottom is .Div(b_box, c_box) {
+                let b = child(b_box)?
+                let c = child(c_box)?
+                return flatten_division(.Div(boxed(.Mul([top, c])), boxed(b)))?
+            }
+            if top is .Div(a_box, b_box) {
+                let a = child(a_box)?
+                let b = child(b_box)?
+                return flatten_division(.Div(boxed(a), boxed(.Mul([b, bottom]))))?
+            }
+            if top is .Neg(inner) {
+                return .Neg(boxed(flatten_division(.Div(boxed(child(inner)?), boxed(bottom)))?))
+            }
+            .Div(boxed(top), boxed(bottom))
+        },
+        .Neg(inner) => .Neg(boxed(flatten_division(child(inner)?)?)),
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(flatten_division(factor)?) }
+            .Mul(move out)
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(flatten_division(term)?) }
+            .Add(move out)
+        },
+        _ => clone(value)?,
+    }
+}
+
+/// Build -Fx / Fy and cancel common factors when both are polynomials.
+priv fn quotient_derivative(fx: quotient_engine.ast.Expr, fy: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    let flat_top = flatten_division(fx)?
+    let flat_bottom = flatten_division(fy)?
+    let top = simplified(.Neg(boxed(flat_top)))?
+    let bottom = simplified(flat_bottom)?
+    let raw = negate_numerator(simplified(flatten_division(.Div(boxed(clone(top)?), boxed(clone(bottom)?)))?)?)?
+    let top_poly = poly_of(top.clone())?
+    let bottom_poly = poly_of(bottom.clone())?
+    if top_poly is .Some(np) {
+        if bottom_poly is .Some(dp) {
+            if poly_is_zero(dp.clone()) { return raw }
+            let (cn, cd) = cancel_common(np, dp)?
+            let (sn, sd) = normalize_sign(cn, cd)
+            if sd.terms.len() == 1u64 && sd.terms[0u64].px == 0u64 && sd.terms[0u64].py == 0u64 {
+                let scale = rdiv(rat(1), sd.terms[0u64].c.clone())?
+                return negate_numerator(simplified(poly_expr(poly_scale2(sn, scale)?))?)?
+            }
+            return negate_numerator(simplified(.Div(boxed(poly_expr(sn)), boxed(poly_expr(sd))))?)?
+        }
+    }
+    raw
+}
+
+// ---------- steps ----------
+
+priv struct Recorder {
+    steps: Vec<WorkStep>,
+    log: quotient_engine.steps.StepLog,
+}
+
+priv fn Recorder.new() -> Recorder {
+    Recorder { steps: [], log: quotient_engine.steps.StepLog.new() }
+}
+
+priv fn clip(value: str) -> str {
+    if value.len() <= 1800u64 { return value.clone() }
+    "The step text is too long to show here."
+}
+
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, title: str, explanation: str, before: str, after: str) fails { ImplicitDiffError } {
+    let shown_before = clip("${title}: ${before}")
+    let shown_after = clip("${explanation} Result: ${after}")
+    try {
+        let _ = rec.log.push(rule, quotient_engine.steps.snapshot(shown_before.clone(), shown_before.clone()), quotient_engine.steps.snapshot(shown_after.clone(), shown_after.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(WorkStep { title: title.clone(), explanation: explanation.clone(), before_text: before.clone(), after_text: after.clone() })
+}
+
+// ---------- implicit differentiation ----------
+
+priv fn implicit_from_sides(sides: Sides) -> ImplicitDerivative fails { ImplicitDiffError } {
+    let shown = equation_text(sides.clone())?
+    let f = difference(sides.clone())?
+    let fx = partial(f.clone(), "x")?
+    let fy = partial(f.clone(), "y")?
+    if is_zero(fy.clone())? || !depends(f.clone(), "y")? { fail .IndependentOfY }
+    let result = quotient_derivative(fx.clone(), fy.clone())?
+    let f_text = text(f.clone())?
+    let fx_text = text(fx.clone())?
+    let fy_text = text(fy.clone())?
+    let result_text = text(result.clone())?
+    let left_text = text(sides.left.clone())?
+    let right_text = text(sides.right.clone())?
+    let rec = Recorder.new()
+    if sides.equation && !is_zero(sides.right.clone())? {
+        note(mut rec, .Balance, "Move every term to one side", "Subtract the right side from both sides so the equation reads F(x, y) = 0.", shown.clone(), "${f_text} = 0")?
+    } else {
+        note(mut rec, .Balance, "Write the equation as F(x, y) = 0", "Treat y as a function of x and call the left side minus the right side F(x, y).", shown.clone(), "${f_text} = 0")?
+    }
+    note(mut rec, .DiffChain, "Differentiate both sides with respect to x", "Differentiate each term with respect to x. Where a term contains y, the chain rule multiplies its derivative with respect to y by dy/dx, because y depends on x.", "${left_text} = ${right_text}", "(${fx_text}) + (${fy_text}) * dy/dx = 0")?
+    note(mut rec, .Balance, "Group the dy/dx terms", "Move the terms without dy/dx to the other side.", "(${fx_text}) + (${fy_text}) * dy/dx = 0", "(${fy_text}) * dy/dx = -(${fx_text})")?
+    note(mut rec, .Evaluate, "Solve for dy/dx", "Divide both sides by the coefficient of dy/dx, which is the partial derivative of F with respect to y.", "(${fy_text}) * dy/dx = -(${fx_text})", "dy/dx = -(${fx_text}) / (${fy_text})")?
+    note(mut rec, .Simplify, "Simplify dy/dx", "Cancel common factors and collect like terms.", "dy/dx = -(${fx_text}) / (${fy_text})", "dy/dx = ${result_text}")?
+    ImplicitDerivative {
+        equation_text: shown,
+        f_text: f_text,
+        fx_text: fx_text,
+        fy_text: fy_text,
+        latex: latex(result.clone())?,
+        text: result_text,
+        expression: result,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Differentiate y with respect to x for an equation in x and y, or a bare
+/// expression read as F(x, y) = 0.
+pub fn implicit_differentiate(expr: quotient_engine.ast.Expr) -> ImplicitDerivative fails { ImplicitDiffError } {
+    implicit_from_sides(sides_of_expression(expr.clone())?)?
+}
+
+/// Parse one equation in x and y and find dy/dx.
+pub fn implicit_differentiate_source(source: str) -> ImplicitDerivative fails { ImplicitDiffError } {
+    implicit_from_sides(sides_of_source(source)?)?
+}
+
+// ---------- points and substitution ----------
+
+priv fn finite(value: f64) -> bool {
+    value == value && value != std.f64.INFINITY && value != -std.f64.INFINITY
+}
+
+priv fn digit_value(b: u8) -> Option<i64> {
+    if b >= 48 && b <= 57 { .Some((b - 48).to_i64()) } else { .None }
+}
+
+/// Exact rational for a finite binary64 value, read from its shortest decimal text.
+priv fn rational_of_float(value: f64) -> quotient_engine.rational.Rational fails { ImplicitDiffError } {
+    if !finite(value) { fail .InvalidPoint }
+    let shown = "${value}"
+    let negative = false
+    let digits = std.bigint.BigInt.zero()
+    let fraction = 0i64
+    let exponent = 0i64
+    let seen_dot = false
+    let seen_exp = false
+    let exp_negative = false
+    let exp_value = 0i64
+    let any_digit = false
+    for i in 0u64..shown.len() {
+        let b = shown.byte(i)
+        if b == 45 && !seen_exp && i == 0u64 { negative = true }
+        else if b == 45 && seen_exp { exp_negative = true }
+        else if b == 43 && seen_exp { }
+        else if b == 46 && !seen_dot && !seen_exp { seen_dot = true }
+        else if (b == 101 || b == 69) && !seen_exp { seen_exp = true }
+        else if digit_value(b) is .Some(d) {
+            if seen_exp {
+                exp_value = exp_value * 10i64 + d
+                if exp_value > 400i64 { fail .InvalidPoint }
+            } else {
+                digits = digits.mul(std.bigint.BigInt.from_i64(10)).add(std.bigint.BigInt.from_i64(d))
+                if seen_dot { fraction += 1i64 }
+                any_digit = true
+                if digits.bit_len() > 4096u64 { fail .Limit }
+            }
+        } else { fail .InvalidPoint }
+    }
+    if !any_digit { fail .InvalidPoint }
+    if exp_negative { exponent = fraction + exp_value } else { exponent = fraction - exp_value }
+    if negative { digits = digits.neg() }
+    if exponent <= 0i64 {
+        let scale = try { rat(10).pow_i64(-exponent)? } catch { _ => fail .Limit }
+        let whole = try { quotient_engine.rational.Rational.new(digits, std.bigint.BigInt.one())? } catch { _ => fail .Limit }
+        return rmul(whole, scale)?
+    }
+    let scale = try { rat(10).pow_i64(exponent)? } catch { _ => fail .Limit }
+    try { quotient_engine.rational.Rational.new(digits, scale.numerator())? } catch { _ => fail .Limit }
+}
+
+priv fn point_expr(value: f64) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    rational_expr(rational_of_float(value)?)
+}
+
+/// Replace x with x0 and y with y0.
+priv fn substitute(value: quotient_engine.ast.Expr, x0: quotient_engine.ast.Expr, y0: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    match value {
+        .Var(name) => {
+            if name == "x" { return clone(x0)? }
+            if name == "y" { return clone(y0)? }
+            .Var(name.clone())
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term, x0.clone(), y0.clone())?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor, x0.clone(), y0.clone())?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child(a)?, x0.clone(), y0.clone())?), boxed(substitute(child(b)?, x0, y0)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child(a)?, x0.clone(), y0.clone())?), boxed(substitute(child(b)?, x0, y0)?)),
+        .Neg(a) => .Neg(boxed(substitute(child(a)?, x0, y0)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg, x0.clone(), y0.clone())?) }
+            .Call(name.clone(), move out)
+        },
+        .Num(n) => .Num(n.clone()),
+        .Float(v) => .Float(v),
+        .Const(c) => .Const(c),
+        _ => fail .Unsupported,
+    }
+}
+
+priv fn evaluate_at(value: quotient_engine.ast.Expr, x0: f64, y0: f64) -> f64 fails { ImplicitDiffError } {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", x0)
+    vars.insert("y", y0)
+    let result = try { quotient_engine.numeric.evaluate(value, vars, .Rad)? } catch { _ => fail .InvalidPoint }
+    if !finite(result) { fail .InvalidPoint }
+    result
+}
+
+/// Closest rational with a denominator up to 1000, when it matches the value.
+priv fn nearest_rational(value: f64) -> Option<quotient_engine.rational.Rational> fails { ImplicitDiffError } {
+    if !finite(value) || value.abs() > 1.0e12 { return .None }
+    for denominator in 1u64..1001u64 {
+        let scaled = value * denominator.to_f64()
+        let rounded = scaled.round()
+        if (scaled - rounded).abs() <= 1.0e-9 * (1.0 + scaled.abs()) {
+            if rounded.abs() > 9.0e15 { return .None }
+            let numerator = rational_of_float(rounded)?
+            let result = rdiv(numerator, rat(denominator.to_i64()))?
+            return .Some(result)
+        }
+    }
+    .None
+}
+
+/// Value of an expression at a point, exact when it simplifies to a rational.
+priv struct Value {
+    exact: Option<quotient_engine.rational.Rational>,
+    numeric: f64,
+    expression: quotient_engine.ast.Expr,
+}
+
+priv fn rational_constant(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { ImplicitDiffError } {
+    match value {
+        .Num(n) => .Some(n.clone()),
+        .Neg(inner) => {
+            if rational_constant(child(inner)?)? is .Some(v) { .Some(quotient_engine.rational.Rational.neg(v)) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+priv fn value_at(value: quotient_engine.ast.Expr, x0: f64, y0: f64) -> Value fails { ImplicitDiffError } {
+    let placed = substitute(clone(value)?, point_expr(x0)?, point_expr(y0)?)?
+    let reduced = try { simplified(placed.clone())? } catch { _ => clone(placed)? }
+    let numeric = evaluate_at(clone(placed)?, x0, y0)?
+    let exact = rational_constant(reduced.clone())?
+    let names = try { quotient_engine.ast.free_vars(reduced.clone())? } catch { _ => fail .Limit }
+    if exact is .None {
+        if names.is_empty() {
+            if nearest_rational(numeric)? is .Some(r) {
+                return Value { exact: .Some(r.clone()), numeric: numeric, expression: rational_expr(r) }
+            }
+        }
+    }
+    Value { exact: exact, numeric: numeric, expression: reduced }
+}
+
+priv fn value_is_zero(v: Value) -> bool {
+    if v.exact is .Some(r) {
+        if quotient_engine.rational.Rational.is_zero(r) { return true }
+    }
+    v.numeric.abs() <= 1.0e-9
+}
+
+priv fn value_expr(v: Value) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    if v.exact is .Some(r) { return rational_expr(r.clone()) }
+    clone(v.expression)?
+}
+
+priv fn number_text(value: f64) -> str fails { ImplicitDiffError } {
+    text(point_expr(value)?)?
+}
+
+// ---------- tangent lines ----------
+
+priv fn relation(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Rel(.Eq, boxed(left), boxed(right))
+}
+
+/// Build m * x + b as an expression.
+priv fn line_body(slope: quotient_engine.ast.Expr, intercept: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    if is_zero(slope.clone())? { return clone(intercept)? }
+    let lead: quotient_engine.ast.Expr = if is_one(slope.clone())? { .Var("x") }
+        else if is_negative_one(slope.clone())? { .Neg(boxed(.Var("x"))) }
+        else { .Mul([clone(slope)?, .Var("x")]) }
+    if is_zero(intercept.clone())? { return lead }
+    simplified(.Add([lead, clone(intercept)?]))?
+}
+
+priv fn is_negative_one(value: quotient_engine.ast.Expr) -> bool fails { ImplicitDiffError } {
+    if rational_constant(value)? is .Some(r) {
+        return r.numerator() == std.bigint.BigInt.one().neg() && r.denominator() == std.bigint.BigInt.one()
+    }
+    false
+}
+
+priv fn is_one(value: quotient_engine.ast.Expr) -> bool fails { ImplicitDiffError } {
+    if rational_constant(value)? is .Some(r) {
+        return r.numerator() == std.bigint.BigInt.one() && r.denominator() == std.bigint.BigInt.one()
+    }
+    false
+}
+
+/// y0 - m * x0
+priv fn intercept_of(slope: quotient_engine.ast.Expr, x0: f64, y0: f64) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    let raw: quotient_engine.ast.Expr = .Add([point_expr(y0)?, .Neg(boxed(.Mul([clone(slope)?, point_expr(x0)?])))])
+    simplified(raw)?
+}
+
+priv fn finish_line(kind: TangentKind, x0: f64, y0: f64, move slope: Option<quotient_engine.ast.Expr>, move intercept: Option<quotient_engine.ast.Expr>, move equation: quotient_engine.ast.Expr, rec: Recorder) -> TangentLine fails { ImplicitDiffError } {
+    let slope_text = if slope is .Some(m) { text(m.clone())? } else { "undefined" }
+    let intercept_text = if intercept is .Some(b) { text(b.clone())? } else { "none" }
+    TangentLine {
+        kind: kind,
+        x0: x0,
+        y0: y0,
+        slope: slope,
+        slope_text: slope_text,
+        intercept: intercept,
+        intercept_text: intercept_text,
+        text: text(equation.clone())?,
+        latex: latex(equation.clone())?,
+        equation: equation,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// The function f in an explicit curve y = f(x), or none when the input is not explicit.
+priv fn explicit_function(sides: Sides) -> Option<quotient_engine.ast.Expr> fails { ImplicitDiffError } {
+    if !sides.equation {
+        if depends(sides.left.clone(), "y")? { return .None }
+        return .Some(clone(sides.left)?)
+    }
+    if sides.left is .Var(name) {
+        if name == "y" && !depends(sides.right.clone(), "y")? { return .Some(clone(sides.right)?) }
+    }
+    if sides.right is .Var(name) {
+        if name == "y" && !depends(sides.left.clone(), "y")? { return .Some(clone(sides.left)?) }
+    }
+    .None
+}
+
+priv fn tangent_explicit_from_sides(sides: Sides, x0: f64) -> TangentLine fails { ImplicitDiffError } {
+    if !finite(x0) { fail .InvalidPoint }
+    let f = explicit_function(sides.clone())? ?? fail .NotExplicit
+    let y0_value = value_at(f.clone(), x0, 0.0)?
+    let y0 = y0_value.numeric
+    let y0_expr = value_expr(y0_value)?
+    let derivative = partial(f.clone(), "x")?
+    let slope_value = value_at(derivative.clone(), x0, 0.0)?
+    let slope = value_expr(slope_value)?
+    let intercept = intercept_of(slope.clone(), x0, y0)?
+    let body = line_body(slope.clone(), intercept.clone())?
+    let equation = relation(.Var("y"), body)
+    let x0_text = number_text(x0)?
+    let rec = Recorder.new()
+    note(mut rec, .Substitute, "Evaluate the curve at the point", "Put x = ${x0_text} into the function to find the y-coordinate of the point.", "y = ${text(f.clone())?}", "y0 = ${text(y0_expr.clone())?}")?
+    note(mut rec, .DiffChain, "Differentiate the function", "Find dy/dx so the slope of the tangent can be evaluated.", "y = ${text(f.clone())?}", "dy/dx = ${text(derivative.clone())?}")?
+    note(mut rec, .Evaluate, "Evaluate the slope at the point", "Put x = ${x0_text} into the derivative.", "dy/dx = ${text(derivative.clone())?}", "m = ${text(slope.clone())?}")?
+    note(mut rec, .Evaluate, "Find the intercept", "Use b = y0 - m * x0.", "b = ${text(y0_expr.clone())?} - (${text(slope.clone())?}) * ${x0_text}", "b = ${text(intercept.clone())?}")?
+    note(mut rec, .Simplify, "Write the tangent line", "Write the line as y = m * x + b.", "y - ${text(y0_expr.clone())?} = (${text(slope.clone())?}) * (x - ${x0_text})", text(equation.clone())?)?
+    let kind: TangentKind = if is_zero(slope.clone())? { .Horizontal } else { .Sloped }
+    finish_line(kind, x0, y0, .Some(slope), .Some(intercept), equation, rec)?
+}
+
+/// Tangent line to an explicit curve y = f(x), or a bare f(x), at x = x0.
+pub fn tangent_line_explicit(expr: quotient_engine.ast.Expr, x0: f64) -> TangentLine fails { ImplicitDiffError } {
+    tangent_explicit_from_sides(sides_of_expression(expr.clone())?, x0)?
+}
+
+/// Parse an explicit curve and find its tangent line at x = x0.
+pub fn tangent_line_explicit_source(source: str, x0: f64) -> TangentLine fails { ImplicitDiffError } {
+    tangent_explicit_from_sides(sides_of_source(source)?, x0)?
+}
+
+priv fn tangent_implicit_from_sides(sides: Sides, x0: f64, y0: f64) -> TangentLine fails { ImplicitDiffError } {
+    if !finite(x0) || !finite(y0) { fail .InvalidPoint }
+    let f = difference(sides.clone())?
+    let on_curve = value_at(f.clone(), x0, y0)?
+    if !value_is_zero(on_curve) { fail .OffCurve }
+    let fx = partial(f.clone(), "x")?
+    let fy = partial(f.clone(), "y")?
+    if !depends(f.clone(), "y")? { fail .IndependentOfY }
+    let fx_value = value_at(fx.clone(), x0, y0)?
+    let fy_value = value_at(fy.clone(), x0, y0)?
+    let x0_text = number_text(x0)?
+    let y0_text = number_text(y0)?
+    let point = "(${x0_text}, ${y0_text})"
+    let shown = equation_text(sides.clone())?
+    let rec = Recorder.new()
+    note(mut rec, .Substitute, "Check that the point lies on the curve", "Put the point into F(x, y) = LHS - RHS. The result must be zero.", shown.clone(), "F${point} = ${text(on_curve.expression.clone())?}")?
+    note(mut rec, .DiffChain, "Differentiate both sides with respect to x", "Treat y as a function of x, so the chain rule multiplies each derivative with respect to y by dy/dx.", "F(x, y) = ${text(f.clone())?}", "(${text(fx.clone())?}) + (${text(fy.clone())?}) * dy/dx = 0")?
+    if value_is_zero(fy_value.clone()) {
+        if value_is_zero(fx_value.clone()) { fail .Singular }
+        let equation = relation(.Var("x"), point_expr(x0)?)
+        note(mut rec, .Evaluate, "Evaluate the partial derivatives at the point", "The partial derivative with respect to y is zero and the partial derivative with respect to x is not, so the tangent is vertical.", "Fx${point} = ${text(value_expr(fx_value)? )?}, Fy${point} = ${text(value_expr(fy_value)? )?}", text(equation.clone())?)?
+        return finish_line(.Vertical, x0, y0, .None, .None, equation, rec)?
+    }
+    let slope_expr = quotient_derivative(fx.clone(), fy.clone())?
+    let slope_value = value_at(slope_expr.clone(), x0, y0)?
+    let slope = value_expr(slope_value)?
+    let intercept = intercept_of(slope.clone(), x0, y0)?
+    let body = line_body(slope.clone(), intercept.clone())?
+    let equation = relation(.Var("y"), body)
+    note(mut rec, .Evaluate, "Solve for dy/dx", "Divide the negative partial derivative with respect to x by the partial derivative with respect to y.", "dy/dx = -(${text(fx.clone())?}) / (${text(fy.clone())?})", "dy/dx = ${text(slope_expr.clone())?}")?
+    note(mut rec, .Evaluate, "Evaluate the slope at the point", "Put the point into dy/dx.", "dy/dx = ${text(slope_expr.clone())?} at ${point}", "m = ${text(slope.clone())?}")?
+    note(mut rec, .Evaluate, "Find the intercept", "Use b = y0 - m * x0.", "b = ${y0_text} - (${text(slope.clone())?}) * ${x0_text}", "b = ${text(intercept.clone())?}")?
+    note(mut rec, .Simplify, "Write the tangent line", "Write the line as y = m * x + b.", "y - ${y0_text} = (${text(slope.clone())?}) * (x - ${x0_text})", text(equation.clone())?)?
+    let kind: TangentKind = if is_zero(slope.clone())? { .Horizontal } else { .Sloped }
+    finish_line(kind, x0, y0, .Some(slope), .Some(intercept), equation, rec)?
+}
+
+/// Tangent line to an implicit curve F(x, y) = 0 at the point (x0, y0).
+pub fn tangent_line_implicit(expr: quotient_engine.ast.Expr, x0: f64, y0: f64) -> TangentLine fails { ImplicitDiffError } {
+    tangent_implicit_from_sides(sides_of_expression(expr.clone())?, x0, y0)?
+}
+
+/// Parse an implicit curve and find its tangent line at (x0, y0).
+pub fn tangent_line_implicit_source(source: str, x0: f64, y0: f64) -> TangentLine fails { ImplicitDiffError } {
+    tangent_implicit_from_sides(sides_of_source(source)?, x0, y0)?
+}
+
+// ---------- bivariate gcd, as polynomials in x with coefficients in y ----------
+
+/// Coefficients of powers of x, each a polynomial in y only.
+priv fn x_coefficients(a: Poly2) -> Vec<Poly2> {
+    let degree = 0u64
+    for term in a.terms {
+        if term.px > degree { degree = term.px }
+    }
+    let out: Vec<Poly2> = []
+    for _ in 0u64..(degree + 1u64) { out.push(Poly2 { terms: [] }) }
+    for term in a.terms {
+        let slot = out[term.px].clone()
+        let updated = try { add_term(slot, Term { px: 0u64, py: term.py, c: term.c.clone() })? } catch { _ => slot.clone() }
+        out[term.px] = updated
+    }
+    out
+}
+
+priv fn from_x_coefficients(coefficients: Vec<Poly2>) -> Poly2 fails { ImplicitDiffError } {
+    let out = Poly2 { terms: [] }
+    for i in 0u64..coefficients.len() {
+        for term in coefficients[i].terms {
+            out = add_term(out, Term { px: i, py: term.py, c: term.c.clone() })?
+        }
+    }
+    out
+}
+
+priv fn x_degree(coefficients: Vec<Poly2>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0u64..coefficients.len() {
+        if !poly_is_zero(coefficients[i].clone()) { best = .Some(i) }
+    }
+    best
+}
+
+/// Polynomials in y only: exact division, or none.
+priv fn y_divide(a: Poly2, b: Poly2) -> Option<Poly2> fails { ImplicitDiffError } {
+    poly_divide(a, b)?
+}
+
+priv fn y_gcd(move a: Poly2, move b: Poly2) -> Poly2 fails { ImplicitDiffError } {
+    let left = a
+    let right = b
+    let guard = 0u64
+    while !poly_is_zero(right.clone()) {
+        guard += 1u64
+        if guard > 512u64 { fail .Limit }
+        // Remainder of left divided by right, both univariate in y.
+        let rest = left.clone()
+        let inner = 0u64
+        while !poly_is_zero(rest.clone()) {
+            inner += 1u64
+            if inner > 512u64 { fail .Limit }
+            let lr = leading(rest.clone()) ?? fail .Internal
+            let lb = leading(right.clone()) ?? fail .Internal
+            if lr.py < lb.py { break }
+            let factor = Term { px: 0u64, py: lr.py - lb.py, c: rdiv(lr.c.clone(), lb.c.clone())? }
+            let piece = poly_mul2(Poly2 { terms: [factor] }, right.clone())?
+            rest = poly_add2(rest, poly_neg2(piece))?
+        }
+        left = right.clone()
+        right = rest
+    }
+    // Make monic.
+    if leading(left.clone()) is .Some(lead) {
+        left = poly_scale2(left, rdiv(rat(1), lead.c.clone())?)?
+    }
+    left
+}
+
+/// Content: gcd of the coefficients in y.
+priv fn x_content(coefficients: Vec<Poly2>) -> Poly2 fails { ImplicitDiffError } {
+    let content = Poly2 { terms: [] }
+    for c in coefficients {
+        if !poly_is_zero(c.clone()) { content = y_gcd(content, c.clone())? }
+    }
+    content
+}
+
+priv fn x_primitive(coefficients: Vec<Poly2>) -> Vec<Poly2> fails { ImplicitDiffError } {
+    let content = x_content(coefficients.clone())?
+    if poly_is_zero(content.clone()) { return coefficients.clone() }
+    let out: Vec<Poly2> = []
+    for c in coefficients {
+        if poly_is_zero(c.clone()) { out.push(c.clone()) }
+        else { out.push(y_divide(c, content.clone())? ?? fail .Internal) }
+    }
+    out
+}
+
+/// Pseudo-remainder of a divided by b in x.
+priv fn pseudo_remainder(move a: Vec<Poly2>, b: Vec<Poly2>) -> Vec<Poly2> fails { ImplicitDiffError } {
+    let rest = a
+    let da = x_degree(rest.clone()) ?? fail .Internal
+    let db = x_degree(b.clone()) ?? fail .Internal
+    if da < db { return rest }
+    let lead_b = b[db].clone()
+    for _ in 0u64..(da - db + 1u64) {
+        if x_degree(rest.clone()) is .Some(dr) {
+            if dr < db { break }
+            let lead_r = rest[dr].clone()
+            let scaled: Vec<Poly2> = []
+            for c in rest { scaled.push(poly_mul2(c, lead_b.clone())?) }
+            let shift = dr - db
+            for i in 0u64..b.len() {
+                if i + shift < scaled.len() {
+                    let piece = poly_mul2(b[i].clone(), lead_r.clone())?
+                    scaled[i + shift] = poly_add2(scaled[i + shift].clone(), poly_neg2(piece))?
+                }
+            }
+            rest = scaled
+        } else { break }
+    }
+    rest
+}
+
+priv fn x_gcd_coefficients(move a: Vec<Poly2>, move b: Vec<Poly2>) -> Vec<Poly2> fails { ImplicitDiffError } {
+    let left = a
+    let right = b
+    let guard = 0u64
+    while x_degree(right.clone()) is .Some(_) {
+        guard += 1u64
+        if guard > 128u64 { fail .Limit }
+        let rest = pseudo_remainder(left.clone(), right.clone())?
+        left = x_primitive(right)?
+        right = if x_degree(rest.clone()) is .Some(_) { x_primitive(rest)? } else { rest }
+    }
+    // right is zero or a polynomial in y only.
+    left
+}
+
+/// Greatest common divisor of two polynomials in x and y, primitive in x.
+priv fn poly_gcd2(a: Poly2, b: Poly2) -> Poly2 fails { ImplicitDiffError } {
+    let ca = x_coefficients(a)
+    let cb = x_coefficients(b)
+    let content = y_gcd(x_content(ca.clone())?, x_content(cb.clone())?)?
+    let pa = x_primitive(ca)?
+    let pb = x_primitive(cb)?
+    let g = if x_degree(pa.clone()) is .None { pb.clone() }
+        else if x_degree(pb.clone()) is .None { pa.clone() }
+        else { x_gcd_coefficients(pa, pb)? }
+    let pg = x_primitive(g)?
+    let gp = from_x_coefficients(pg)?
+    if poly_is_zero(content.clone()) { return gp }
+    poly_mul2(gp, content)?
+}

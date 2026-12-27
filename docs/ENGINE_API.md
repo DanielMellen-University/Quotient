@@ -1009,6 +1009,63 @@ several free names without `x` fail with `AmbiguousVariable`, a bad
 interval, tolerance, or variable fails with `InvalidOptions`, and an
 expression with another free name that has no value fails with `Undefined`.
 
+### Implicit differentiation and tangent lines (typed engine)
+
+`quotient_engine.api.implicit_differentiate_source(source)` parses one
+equation in `x` and `y` and returns `dy/dx`. A bare expression is read as
+`F(x, y) = 0`, and `LHS = RHS` is read as `F = LHS - RHS`.
+`quotient_engine.api.implicit_differentiate(expr)` does the same for an
+expression or equation that is already parsed.
+
+The engine computes the partial derivatives `F_x` and `F_y` with the
+differentiation engine, treating the other variable as a constant, and
+returns `-F_x / F_y`. When the numerator and denominator are polynomials in
+`x` and `y`, common numeric factors, common powers of `x` and `y`, and the
+greatest common divisor are cancelled. For example, `x^2 + y^2 = 25` gives
+`-x / y`, `x*y + y^2 = 1` gives `-y / (x + 2 * y)`, `sin(y) + x = 0` gives
+`-1 / cos(y)`, and `e^y + x*y = 1` gives `-y / (e^y + x)`.
+
+The result is an `ImplicitDerivative` with `equation_text`, `f_text`,
+`fx_text`, `fy_text`, the simplified derivative as `expression`, `text`,
+and `latex`, and `steps`, a list of plain-English steps with a title, an
+explanation, and the text before and after. The steps write the equation as
+`F(x, y) = 0`, differentiate both sides with respect to `x` using the chain
+rule for terms that contain `y`, group the `dy/dx` terms, solve for
+`dy/dx`, and simplify. `log` holds the same steps as a `StepLog`.
+
+An equation that does not involve `y` fails with `IndependentOfY`. A
+relation other than equality fails with `NotEquation`. Several statements
+fail with `Statement`, and input that does not parse fails with `Parse`.
+
+`quotient_engine.api.tangent_line_explicit_source(source, x0)` returns the
+tangent line to an explicit curve `y = f(x)`, or a bare `f(x)`, at
+`x = x0`. It evaluates `y0 = f(x0)` and the slope `m = f'(x0)`, then writes
+`y = m * x + b` with `b = y0 - m * x0`. For example, `y = x^2` at `x = 3`
+gives `y = 6 * x + -9`, and at `x = 0` it gives the horizontal line
+`y = 0`. A curve that is not explicit fails with `NotExplicit`.
+`quotient_engine.api.tangent_line_explicit(expr, x0)` takes a parsed curve.
+
+`quotient_engine.api.tangent_line_implicit_source(source, x0, y0)` returns
+the tangent line to an implicit curve at `(x0, y0)`.
+`quotient_engine.api.tangent_line_implicit(expr, x0, y0)` takes a parsed
+curve. The point must lie on the curve, exactly or within `1e-9`, otherwise
+the call fails with `OffCurve`. The slope is `dy/dx` evaluated at the
+point. When `F_y` is zero and `F_x` is not, the tangent is vertical and the
+line is `x = x0`, as for `x^2 + y^2 = 25` at `(5, 0)`. When both partial
+derivatives are zero, the point is singular and the call fails with
+`Singular`. For example, `x^2 + y^2 = 25` at `(3, 4)` gives
+`y = (-3/4) * x + 25/4`.
+
+A `TangentLine` has `kind` (`Sloped`, `Horizontal`, or `Vertical`), the
+point `x0` and `y0`, the slope and intercept as expressions and text (none
+for a vertical line), the line as an equation in `equation`, `text`, and
+`latex`, and plain-English `steps` that check the point, find the slope,
+find the intercept, and write the line. A point that is not finite fails
+with `InvalidPoint`.
+
+Implicit differentiation and tangent lines are available through the typed
+API only.
+
 ### Nonlinear 2x2 systems (typed engine)
 
 `quotient_engine.api.solve_nonlinear_system(source)` and
@@ -1062,6 +1119,43 @@ and `NotTwoVariables` when the equations do not use exactly two variables.
 
 This is a typed engine API only. It is not exposed through the JSON wire
 contract.
+
+### Rational and radical equations (typed engine)
+
+`quotient_engine.api.solve_rational_or_radical(source)` and
+`quotient_engine.api.solve_rational_or_radical_source(source)` solve one
+equation in a single unknown that is rational (it has the unknown in a
+denominator) or that contains square roots. The unknown is the one free name
+in the equation, or `x` when there is none.
+
+The result is a `RatRadSolution`:
+
+- `kind` is `Rational` or `Radical`.
+- `outcome` is `Solutions`, `NoSolution`, or `AllExceptExcluded`.
+- `excluded` lists the values where a denominator is zero.
+- `candidates` lists every candidate found after clearing denominators or
+  squaring, each with `text`, `value`, `accepted`, and a `reason` when it was
+  rejected.
+- `solution_text` joins the accepted solutions, or reads `No solution`.
+- `steps` records each stage with a title, a plain-English explanation, and
+  the text before and after, and `log` holds the same stages as a `StepLog`.
+
+For a rational equation the solver records the excluded values, clears the
+denominators, and solves the resulting linear or quadratic equation. For a
+square-root equation it isolates a square root and squares both sides,
+repeating when a square root remains. Every candidate is then substituted
+back into the original equation, checking that no denominator is zero, that
+every expression under a square root is zero or positive, and that both sides
+are equal. A candidate that fails is rejected with a step that says it is
+extraneous. For example, `1/(x - 1) = x/(x - 1)` gives the candidate `x = 1`,
+which is rejected, so the result is `No solution`. `sqrt(x + 3) = x - 3`
+gives `x = 6` and rejects `x = 1`, and `sqrt(x + 5) - sqrt(x) = 1` gives
+`x = 4`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, an equation with two unknowns fails with
+`AmbiguousVariable`, and equations outside these forms fail with
+`Unsupported`.
 
 ### Limits at a finite point (typed engine)
 

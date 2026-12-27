@@ -1,0 +1,808 @@
+namespace quotient_engine.ratrad_solver
+
+/// Structured failures from the rational and radical equation solver.
+pub enum RatRadError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    NotEquation,
+    AmbiguousVariable,
+    /// The equation is neither rational nor a square-root equation this solver handles.
+    Unsupported,
+    Limit,
+    Internal,
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Rational, Radical }
+
+@derive(Copy, Eq)
+pub enum Outcome { Solutions, NoSolution, AllExceptExcluded }
+
+pub fn kind_key(kind: Kind) -> str {
+    match kind {
+        .Rational => "rational",
+        .Radical => "radical",
+    }
+}
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Solutions => "solutions",
+        .NoSolution => "no_solution",
+        .AllExceptExcluded => "all_except_excluded",
+    }
+}
+
+/// One candidate produced after clearing denominators or squaring.
+pub struct Candidate {
+    pub exact: quotient_engine.ast.Expr,
+    pub text: str,
+    pub value: f64,
+    pub accepted: bool,
+    /// Why the candidate was rejected, empty when it was accepted.
+    pub reason: str,
+}
+
+/// One recorded step with a plain-English title and explanation.
+pub struct SolveStep {
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub after_text: str,
+}
+
+pub struct RatRadSolution {
+    pub variable: str,
+    pub kind: Kind,
+    pub outcome: Outcome,
+    pub original_text: str,
+    /// Values excluded from the domain because a denominator is zero there.
+    pub excluded: Vec<str>,
+    pub candidates: Vec<Candidate>,
+    /// Accepted solutions joined for display, or "No solution".
+    pub solution_text: str,
+    pub steps: Vec<SolveStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { RatRadError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { RatRadError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { RatRadError } {
+    let shown = try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+    pretty(shown)
+}
+
+/// Show a subtracted term with a minus sign instead of a plus and a negative.
+priv fn pretty(value: str) -> str {
+    value.replace(" + -(", " - (").replace(" + -", " - ")
+}
+
+priv fn equation(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Rel(.Eq, boxed(move left), boxed(move right))
+}
+
+priv fn equation_text(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> str fails { RatRadError } {
+    "${text(left)?} = ${text(right)?}"
+}
+
+priv struct Equation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    variable: str,
+}
+
+priv fn names_of(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Vec<str> fails { RatRadError } {
+    let names = try { quotient_engine.ast.free_vars(left)? } catch { _ => fail .Internal }
+    let more = try { quotient_engine.ast.free_vars(right)? } catch { _ => fail .Internal }
+    let out: Vec<str> = []
+    for name in names { if !out.contains(name) { out.push(name.clone()) } }
+    for name in more { if !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+
+/// Read one equation, or a bare expression taken as equal to zero.
+priv fn read_equation(source: str) -> Equation fails { RatRadError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let expression = clone(entry.expression)?
+    let sides: (quotient_engine.ast.Expr, quotient_engine.ast.Expr) = match expression {
+        .Rel(op, left_box, right_box) => {
+            if !(op is .Eq) { fail .NotEquation }
+            (child(left_box)?, child(right_box)?)
+        },
+        other => (other, integer(0)),
+    }
+    let (left, right) = sides
+    let names = names_of(clone(left)?, clone(right)?)?
+    if names.len() > 1u64 { fail .AmbiguousVariable }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    Equation { left: move left, right: move right, variable: variable }
+}
+
+priv fn uses_variable(value: quotient_engine.ast.Expr, variable: str) -> bool fails { RatRadError } {
+    let names = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Internal }
+    names.contains(variable)
+}
+
+priv fn negative_exponent(exponent: quotient_engine.ast.Expr) -> bool {
+    match exponent {
+        .Neg(_) => true,
+        .Num(value) => value.is_negative(),
+        _ => false,
+    }
+}
+
+/// Collect every denominator (and negative-power base) that contains the variable.
+priv fn collect_denominators(value: quotient_engine.ast.Expr, variable: str, mut out: Vec<quotient_engine.ast.Expr>) fails { RatRadError } {
+    match value {
+        .Div(top, bottom) => {
+            let denominator = child(bottom)?
+            if uses_variable(clone(denominator)?, variable)? { out.push(clone(denominator)?) }
+            collect_denominators(child(top)?, variable, mut out)?
+            collect_denominators(denominator, variable, mut out)?
+        },
+        .Pow(base, exponent) => {
+            let b = child(base)?
+            let e = child(exponent)?
+            if negative_exponent(clone(e)?) && uses_variable(clone(b)?, variable)? { out.push(clone(b)?) }
+            collect_denominators(b, variable, mut out)?
+            collect_denominators(e, variable, mut out)?
+        },
+        .Neg(inner) => collect_denominators(child(inner)?, variable, mut out)?,
+        .Add(terms) => { for term in terms { collect_denominators(term, variable, mut out)? } },
+        .Mul(factors) => { for factor in factors { collect_denominators(factor, variable, mut out)? } },
+        .Call(_, args) => { for arg in args { collect_denominators(arg, variable, mut out)? } },
+        _ => (),
+    }
+}
+
+/// True when the expression contains a square root call anywhere.
+priv fn has_sqrt(value: quotient_engine.ast.Expr) -> bool fails { RatRadError } {
+    match value {
+        .Call(name, args) => {
+            if name == "sqrt" { return true }
+            for arg in args { if has_sqrt(arg)? { return true } }
+            false
+        },
+        .Div(a, b) => has_sqrt(child(a)?)? || has_sqrt(child(b)?)?,
+        .Pow(a, b) => has_sqrt(child(a)?)? || has_sqrt(child(b)?)?,
+        .Neg(inner) => has_sqrt(child(inner)?)?,
+        .Add(terms) => {
+            for term in terms { if has_sqrt(term)? { return true } }
+            false
+        },
+        .Mul(factors) => {
+            for factor in factors { if has_sqrt(factor)? { return true } }
+            false
+        },
+        .Rel(_, a, b) => has_sqrt(child(a)?)? || has_sqrt(child(b)?)?,
+        _ => false,
+    }
+}
+
+priv fn padd(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RatRadError } {
+    try { quotient_engine.polynomial.poly_add(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn psub(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RatRadError } {
+    try { quotient_engine.polynomial.poly_sub(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn pmul(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RatRadError } {
+    try { quotient_engine.polynomial.poly_mul(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn pconst(value: i64) -> quotient_engine.polynomial.Poly fails { RatRadError } {
+    try { quotient_engine.polynomial.Poly.constant(quotient_engine.rational.Rational.from_i64(value))? } catch { _ => fail .Limit }
+}
+
+priv fn degree(p: quotient_engine.polynomial.Poly) -> i64 {
+    match p.degree() { .Some(d) => d.to_i64(), .None => -1i64 }
+}
+
+priv fn poly_text(p: quotient_engine.polynomial.Poly, variable: str) -> str fails { RatRadError } {
+    let body = try { quotient_engine.polynomial.poly_to_ast(p, variable)? } catch { _ => fail .Limit }
+    let shown = try { quotient_engine.ast.canonical_text(body)? } catch { _ => fail .Internal }
+    pretty(shown)
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { RatRadError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .UnsupportedExpression => fail .Unsupported,
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { RatRadError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch { _ => fail .Internal }
+}
+
+/// One side written as a single fraction.
+priv fn fraction(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.rational_expr.Fraction fails { RatRadError } {
+    let ready = expanded(value)?
+    try { quotient_engine.rational_expr.fraction_from_ast(ready, variable)? } catch {
+        error => match error {
+            .Variable => fail .AmbiguousVariable,
+            .NotRational => fail .Unsupported,
+            _ => fail .Limit,
+        },
+    }
+}
+
+/// The cleared numerator before and after cancelling shared factors.
+priv struct Cleared {
+    raw: quotient_engine.polynomial.Poly,
+    reduced: quotient_engine.polynomial.Poly,
+}
+
+/// left = right cleared of denominators: left.num * right.den - right.num * left.den.
+priv fn cleared_difference(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, variable: str) -> Cleared fails { RatRadError } {
+    let l = fraction(left, variable)?
+    let r = fraction(right, variable)?
+    let numerator = psub(pmul(l.numerator, r.denominator)?, pmul(r.numerator, l.denominator)?)?
+    if numerator.is_zero() { return Cleared { raw: numerator.clone(), reduced: numerator } }
+    // Cancelling shared factors lowers the degree, but a cancelled factor can
+    // hide an excluded value that was a candidate, so keep both forms.
+    let combined = quotient_engine.rational_expr.Fraction { numerator: numerator.clone(), denominator: pmul(l.denominator, r.denominator)? }
+    let reduced = try { quotient_engine.rational_expr.reduce_fraction(combined)? } catch { _ => fail .Limit }
+    let (fraction_value, _) = reduced
+    Cleared { raw: numerator.clone(), reduced: fraction_value.numerator }
+}
+
+priv fn same_root(a: Root, b: Root) -> bool { (a.value - b.value).abs() < 1e-9 }
+
+/// Candidates of the cleared equation. When cancelling lowered the degree,
+/// excluded values that solved the uncleared equation are candidates too.
+priv fn cleared_candidates(cleared: Cleared, excluded: Vec<Root>, variable: str) -> Vec<Root> fails { RatRadError } {
+    if degree(cleared.raw) <= 2i64 { return polynomial_roots(cleared.raw, variable)? }
+    let roots = polynomial_roots(cleared.reduced, variable)?
+    for value in excluded {
+        if !value.real { continue }
+        let placed = substitute(try { quotient_engine.polynomial.poly_to_ast(cleared.raw, variable)? } catch { _ => fail .Limit }, variable, clone(value.exact)?)?
+        let evaluated = evaluate_at(placed, variable, value.value)
+        if evaluated is .Some(v) && v.abs() < 1e-9 {
+            let present = false
+            for root in roots { if same_root(root, value) { present = true } }
+            if !present {
+                roots.push(Root { exact: clone(value.exact)?, text: value.text.clone(), value: value.value, real: true })
+            }
+        }
+    }
+    roots
+}
+
+/// One root of the cleared equation, with its exact expression.
+priv struct Root {
+    exact: quotient_engine.ast.Expr,
+    text: str,
+    value: f64,
+    real: bool,
+}
+
+priv fn decimal(value: quotient_engine.ast.Expr) -> f64 fails { RatRadError } {
+    try { quotient_engine.numeric.evaluate(value, Map.new<str, f64>(), .Rad)? } catch { _ => fail .Internal }
+}
+
+/// Real roots of p = 0 when the degree is at most two.
+priv fn polynomial_roots(p: quotient_engine.polynomial.Poly, variable: str) -> Vec<Root> fails { RatRadError } {
+    if degree(p) > 2i64 { fail .Unsupported }
+    let body = poly_text(p, variable)?
+    let solved = try { quotient_engine.quadratic_solver.solve("${body} = 0")? } catch { _ => fail .Unsupported }
+    let out: Vec<Root> = []
+    if solved.outcome is .AllValues { return out }
+    for root in solved.roots {
+        out.push(Root { exact: clone(root.exact)?, text: pretty(root.text.clone()), value: root.real, real: root.imag.abs() < 1e-12 })
+    }
+    out
+}
+
+priv fn evaluate_at(value: quotient_engine.ast.Expr, variable: str, point: f64) -> Option<f64> {
+    let bindings: Map<str, f64> = Map.new<str, f64>()
+    bindings.insert(variable.clone(), point)
+    try { .Some(quotient_engine.numeric.evaluate(value, bindings, .Rad)?) } catch { _ => .None }
+}
+
+/// Substitute the candidate into an expression and simplify the result.
+priv fn substitute(value: quotient_engine.ast.Expr, variable: str, replacement: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { RatRadError } {
+    match value {
+        .Var(name) => if name == variable { clone(replacement)? } else { .Var(name.clone()) },
+        .Neg(inner) => .Neg(boxed(substitute(child(inner)?, variable, replacement)?)),
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term, variable, replacement)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor, variable, replacement)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child(a)?, variable, replacement)?), boxed(substitute(child(b)?, variable, replacement)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child(a)?, variable, replacement)?), boxed(substitute(child(b)?, variable, replacement)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg, variable, replacement)?) }
+            .Call(name.clone(), move out)
+        },
+        other => clone(other)?,
+    }
+}
+
+/// Collect every square-root argument in the expression.
+priv fn collect_radicands(value: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { RatRadError } {
+    match value {
+        .Call(name, args) => {
+            if name == "sqrt" && args.len() == 1u64 { out.push(clone(args[0u64])?) }
+            for arg in args { collect_radicands(arg, mut out)? }
+        },
+        .Div(a, b) => { collect_radicands(child(a)?, mut out)?; collect_radicands(child(b)?, mut out)? },
+        .Pow(a, b) => { collect_radicands(child(a)?, mut out)?; collect_radicands(child(b)?, mut out)? },
+        .Neg(inner) => collect_radicands(child(inner)?, mut out)?,
+        .Add(terms) => { for term in terms { collect_radicands(term, mut out)? } },
+        .Mul(factors) => { for factor in factors { collect_radicands(factor, mut out)? } },
+        _ => (),
+    }
+}
+
+priv struct Check {
+    accepted: bool,
+    reason: str,
+    left_text: str,
+    right_text: str,
+}
+
+priv fn shown_value(value: quotient_engine.ast.Expr, variable: str, replacement: quotient_engine.ast.Expr) -> str fails { RatRadError } {
+    let placed = substitute(value, variable, replacement)?
+    let reduced = simplified(expanded(clone(placed)?)?)?
+    let reduced_again = simplified(reduced)?
+    text(reduced_again)?
+}
+
+/// Substitute one candidate into the original equation and decide whether it holds.
+priv fn check_candidate(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, variable: str, root: Root, denominators: Vec<quotient_engine.ast.Expr>) -> Check fails { RatRadError } {
+    if !root.real { return Check { accepted: false, reason: "it is not a real number", left_text: "", right_text: "" } }
+    for denominator in denominators {
+        if evaluate_at(clone(denominator)?, variable, root.value) is .Some(v) {
+            if v.abs() < 1e-9 {
+                let shown = text(denominator)?
+                return Check { accepted: false, reason: "it makes the denominator ${shown} equal to zero", left_text: "", right_text: "" }
+            }
+        } else {
+            return Check { accepted: false, reason: "a denominator is undefined there", left_text: "", right_text: "" }
+        }
+    }
+    let radicands: Vec<quotient_engine.ast.Expr> = []
+    collect_radicands(clone(left)?, mut radicands)?
+    collect_radicands(clone(right)?, mut radicands)?
+    for radicand in radicands {
+        if evaluate_at(clone(radicand)?, variable, root.value) is .Some(v) {
+            if v < -1e-9 {
+                let shown = text(radicand)?
+                return Check { accepted: false, reason: "it makes the expression ${shown} under a square root negative", left_text: "", right_text: "" }
+            }
+        } else {
+            let shown = text(radicand)?
+            return Check { accepted: false, reason: "it makes the expression ${shown} under a square root negative", left_text: "", right_text: "" }
+        }
+    }
+    let left_text = shown_value(clone(left)?, variable, clone(root.exact)?)?
+    let right_text = shown_value(clone(right)?, variable, clone(root.exact)?)?
+    let lv = evaluate_at(clone(left)?, variable, root.value)
+    let rv = evaluate_at(clone(right)?, variable, root.value)
+    if lv is .Some(a) && rv is .Some(b) {
+        if a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-7 * (1.0 + a.abs() + b.abs()) {
+            return Check { accepted: true, reason: "", left_text: left_text.clone(), right_text: right_text.clone() }
+        }
+        return Check { accepted: false, reason: "the two sides are not equal", left_text: left_text.clone(), right_text: right_text.clone() }
+    }
+    Check { accepted: false, reason: "the original equation is undefined there", left_text: left_text.clone(), right_text: right_text.clone() }
+}
+
+priv struct Recorder {
+    steps: Vec<SolveStep>,
+    log: quotient_engine.steps.StepLog,
+}
+
+priv fn snapshot_text(value: str) -> quotient_engine.steps.Snapshot {
+    quotient_engine.steps.snapshot(value.clone(), value.clone())
+}
+
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, title: str, explanation: str, before: str, after: str) fails { RatRadError } {
+    // The log drops a transition whose two sides are identical, so a step that
+    // only explains something records its explanation as the result.
+    let logged_after = if before == after { explanation.clone() } else { after.clone() }
+    let _ = try { rec.log.push(rule, snapshot_text(before), snapshot_text(logged_after))? } catch { _ => fail .Limit }
+    rec.steps.push(SolveStep { title: title.clone(), explanation: explanation.clone(), before_text: before.clone(), after_text: after.clone() })
+}
+
+/// Distinct excluded values from the collected denominators, as text.
+priv fn excluded_values(denominators: Vec<quotient_engine.ast.Expr>, variable: str) -> Vec<Root> fails { RatRadError } {
+    let out: Vec<Root> = []
+    for denominator in denominators {
+        let p = try { quotient_engine.polynomial.poly_from_ast(expanded(clone(denominator)?)?, variable)? } catch { _ => fail .Unsupported }
+        if degree(p) < 1i64 { continue }
+        if degree(p) > 2i64 {
+            out.push(Root { exact: clone(denominator)?, text: "zeros of ${text(denominator)?}", value: 0.0, real: false })
+            continue
+        }
+        for root in polynomial_roots(p, variable)? {
+            if !root.real { continue }
+            let seen = false
+            for existing in out { if (existing.value - root.value).abs() < 1e-9 { seen = true } }
+            if !seen { out.push(Root { exact: clone(root.exact)?, text: root.text.clone(), value: root.value, real: root.real }) }
+        }
+    }
+    out
+}
+
+priv fn join_values(variable: str, roots: Vec<Root>) -> str {
+    let out = ""
+    for root in roots {
+        let piece = "${variable} = ${root.text}"
+        out = if out.len() == 0u64 { piece } else { "${out}, ${piece}" }
+    }
+    out
+}
+
+priv fn excluded_texts(roots: Vec<Root>) -> Vec<str> {
+    let out: Vec<str> = []
+    for root in roots { out.push(root.text.clone()) }
+    out
+}
+
+priv fn candidate_list(variable: str, roots: Vec<Root>) -> str {
+    let out = ""
+    for root in roots {
+        if !root.real { continue }
+        let piece = "${variable} = ${root.text}"
+        out = if out.len() == 0u64 { piece } else { "${out}, ${piece}" }
+    }
+    if out.len() == 0u64 { "no real candidates" } else { out }
+}
+
+/// Check every candidate against the original equation and record the result.
+priv fn verify_candidates(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, variable: str, roots: Vec<Root>, denominators: Vec<quotient_engine.ast.Expr>, mut rec: Recorder) -> Vec<Candidate> fails { RatRadError } {
+    let out: Vec<Candidate> = []
+    for root in roots {
+        if !root.real { continue }
+        let checked = check_candidate(clone(left)?, clone(right)?, variable, Root { exact: clone(root.exact)?, text: root.text.clone(), value: root.value, real: root.real }, denominators)?
+        let placed = "${variable} = ${root.text}"
+        if checked.accepted {
+            let explanation = "Substitute ${placed} into the original equation: the left side is ${checked.left_text} and the right side is ${checked.right_text}. Both sides agree and every square root and denominator is defined, so ${placed} is a solution."
+            note(mut rec, .Substitute, "Check a candidate", explanation, placed, "${checked.left_text} = ${checked.right_text}")?
+        } else {
+            let detail = if checked.left_text.len() == 0u64 {
+                ""
+            } else {
+                " The left side is ${checked.left_text} and the right side is ${checked.right_text}."
+            }
+            let explanation = "Substitute ${placed} into the original equation.${detail} This candidate is rejected as extraneous because ${checked.reason}."
+            note(mut rec, .Substitute, "Reject an extraneous root", explanation, placed, "rejected")?
+        }
+        out.push(Candidate { exact: clone(root.exact)?, text: root.text.clone(), value: root.value, accepted: checked.accepted, reason: checked.reason.clone() })
+    }
+    out
+}
+
+priv fn accepted_text(variable: str, candidates: Vec<Candidate>) -> str {
+    let out = ""
+    for c in candidates {
+        if !c.accepted { continue }
+        let piece = "${variable} = ${c.text}"
+        out = if out.len() == 0u64 { piece } else { "${out}, ${piece}" }
+    }
+    out
+}
+
+priv fn finish(variable: str, kind: Kind, original: str, excluded: Vec<Root>, move candidates: Vec<Candidate>, mut rec: Recorder, identity_text: str) -> RatRadSolution fails { RatRadError } {
+    let accepted = accepted_text(variable, candidates)
+    let outcome: Outcome = .Solutions
+    let solution_text = ""
+    if identity_text.len() > 0u64 {
+        outcome = .AllExceptExcluded
+        solution_text = identity_text.clone()
+    } else if accepted.len() == 0u64 {
+        outcome = .NoSolution
+        solution_text = "No solution"
+        note(mut rec, .Evaluate, "State the solution", "No candidate satisfies the original equation, so the solution is: No solution.", original, "No solution")?
+    } else {
+        solution_text = accepted.clone()
+        note(mut rec, .Evaluate, "State the solution", "The solutions that satisfy the original equation are ${accepted}.", original, accepted)?
+    }
+    RatRadSolution {
+        variable: variable.clone(),
+        kind: kind,
+        outcome: outcome,
+        original_text: original.clone(),
+        excluded: excluded_texts(excluded),
+        candidates: move candidates,
+        solution_text: solution_text.clone(),
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+priv fn denominator_list(denominators: Vec<quotient_engine.ast.Expr>) -> str fails { RatRadError } {
+    let out = ""
+    for d in denominators {
+        let shown = text(d)?
+        if out.len() == 0u64 { out = shown } else if !out.contains(shown) { out = "${out}, ${shown}" }
+    }
+    out
+}
+
+/// Solve a rational equation by clearing denominators.
+priv fn solve_rational(equation: Equation, original: str, denominators: Vec<quotient_engine.ast.Expr>, mut rec: Recorder) -> RatRadSolution fails { RatRadError } {
+    let variable = equation.variable.clone()
+    let excluded = excluded_values(denominators, variable)?
+    if denominators.is_empty() {
+        note(mut rec, .Simplify, "Check the domain", "The equation has no denominator that contains ${variable}, so no value is excluded.", original, original)?
+    } else if excluded.is_empty() {
+        note(mut rec, .Simplify, "Check the domain", "The denominators ${denominator_list(denominators)?} have no real zeros, so no real value is excluded.", original, original)?
+    } else {
+        let listed = join_values(variable, excluded)
+        note(mut rec, .Simplify, "Find excluded values", "Set each denominator to zero. The denominators ${denominator_list(denominators)?} are zero when ${listed}, so these values are excluded from the domain.", original, listed)?
+    }
+    let difference = cleared_difference(clone(equation.left)?, clone(equation.right)?, variable)?
+    let shown_poly = if degree(difference.raw) <= 2i64 { difference.raw } else { difference.reduced }
+    let cleared = "${poly_text(shown_poly, variable)?} = 0"
+    let multiplier = if denominators.is_empty() { "" } else { " after multiplying both sides by the common denominator" }
+    note(mut rec, .Balance, "Clear the denominators", "Clear the denominators${multiplier} and move every term to the left side: ${cleared}.", original, cleared)?
+
+    if difference.raw.is_zero() {
+        let identity = if excluded.is_empty() {
+            "Every real number"
+        } else {
+            "Every real number except ${join_values(variable, excluded)}"
+        }
+        note(mut rec, .Evaluate, "State the solution", "Clearing the denominators leaves 0 = 0, which is true for every value in the domain, so the solution is: ${identity}.", cleared, identity)?
+        return finish(variable, .Rational, original, excluded, [], mut rec, identity)?
+    }
+    let roots = cleared_candidates(difference, excluded, variable)?
+    let real_roots = candidate_list(variable, roots)
+    if real_roots == "no real candidates" {
+        note(mut rec, .Evaluate, "Solve the cleared equation", "Clearing the denominators leaves ${cleared}, which gives no candidate in the domain.", original, cleared)?
+        return finish(variable, .Rational, original, excluded, [], mut rec, "")?
+    }
+    let listed = candidate_list(variable, roots)
+    note(mut rec, .Evaluate, "Solve the cleared equation", "Solve the cleared equation ${cleared} to get the candidates ${listed}.", original, listed)?
+    let candidates = verify_candidates(clone(equation.left)?, clone(equation.right)?, variable, roots, denominators, mut rec)?
+    finish(variable, .Rational, original, excluded, move candidates, mut rec, "")?
+}
+
+priv struct Term {
+    negative: bool,
+    value: quotient_engine.ast.Expr,
+}
+
+/// Split a sum into signed terms, pushing signs through nested sums and negations.
+priv fn flatten(move value: quotient_engine.ast.Expr, negative: bool, mut out: Vec<Term>) fails { RatRadError } {
+    match value {
+        .Add(terms) => { for term in terms { flatten(clone(term)?, negative, mut out)? } },
+        .Neg(inner) => flatten(child(inner)?, !negative, mut out)?,
+        other => out.push(Term { negative: negative, value: other }),
+    }
+}
+
+priv fn rebuild(move terms: Vec<Term>) -> quotient_engine.ast.Expr fails { RatRadError } {
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    for term in terms {
+        if term.negative { parts.push(.Neg(boxed(clone(term.value)?))) } else { parts.push(clone(term.value)?) }
+    }
+    if parts.is_empty() { return integer(0) }
+    if parts.len() == 1u64 { return clone(parts[0u64])? }
+    .Add(move parts)
+}
+
+/// Move every term to the left side and split it into radical and non-radical terms.
+priv fn split_sides(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> (Vec<Term>, Vec<Term>) fails { RatRadError } {
+    let all: Vec<Term> = []
+    flatten(move left, false, mut all)?
+    flatten(move right, true, mut all)?
+    let radicals: Vec<Term> = []
+    let plain: Vec<Term> = []
+    for term in all {
+        if has_sqrt(clone(term.value)?)? {
+            radicals.push(Term { negative: term.negative, value: clone(term.value)? })
+        } else {
+            plain.push(Term { negative: term.negative, value: clone(term.value)? })
+        }
+    }
+    (move radicals, move plain)
+}
+
+priv fn negate_terms(move terms: Vec<Term>) -> Vec<Term> fails { RatRadError } {
+    let out: Vec<Term> = []
+    for term in terms { out.push(Term { negative: !term.negative, value: clone(term.value)? }) }
+    out
+}
+
+priv fn squared(move value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Pow(boxed(value), boxed(integer(2)))
+}
+
+/// Isolate the radical terms on the left and square both sides.
+priv fn square_once(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> (quotient_engine.ast.Expr, quotient_engine.ast.Expr, str, str) fails { RatRadError } {
+    let (radicals, plain) = split_sides(move left, move right)?
+    if radicals.is_empty() { fail .Unsupported }
+    if radicals.len() > 2u64 { fail .Unsupported }
+    let (iso_left, iso_right) = if radicals.len() == 1u64 {
+        (rebuild(radicals)?, rebuild(negate_terms(plain)?)?)
+    } else {
+        // Keep one radical on the left and move the other radical and the plain terms right.
+        let first: Vec<Term> = []
+        let rest: Vec<Term> = []
+        let index = 0u64
+        for term in radicals {
+            if index == 0u64 { first.push(Term { negative: term.negative, value: clone(term.value)? }) } else { rest.push(Term { negative: !term.negative, value: clone(term.value)? }) }
+            index += 1u64
+        }
+        for term in plain { rest.push(Term { negative: !term.negative, value: clone(term.value)? }) }
+        (rebuild(first)?, rebuild(rest)?)
+    }
+    let shown_left = simplified(clone(iso_left)?)?
+    let shown_right = simplified(clone(iso_right)?)?
+    let before = equation_text(shown_left, shown_right)?
+    let next_left = expanded(unsquare(expanded(squared(iso_left))?)?)?
+    let next_right = expanded(unsquare(expanded(squared(iso_right))?)?)?
+    let after = equation_text(clone(next_left)?, clone(next_right)?)?
+    (move next_left, move next_right, before, after)
+}
+
+/// Solve a square-root equation by isolating radicals and squaring both sides.
+priv fn solve_radical(equation: Equation, original: str, denominators: Vec<quotient_engine.ast.Expr>, mut rec: Recorder) -> RatRadSolution fails { RatRadError } {
+    let variable = equation.variable.clone()
+    let excluded = excluded_values(denominators, variable)?
+    if !excluded.is_empty() {
+        let listed = join_values(variable, excluded)
+        note(mut rec, .Simplify, "Find excluded values", "The denominators are zero when ${listed}, so these values are excluded from the domain.", original, listed)?
+    }
+    note(mut rec, .Simplify, "Check the domain", "Every expression under a square root must be zero or positive, and a square root is never negative.", original, original)?
+    let left = clone(equation.left)?
+    let right = clone(equation.right)?
+    let rounds = 0u64
+    while has_sqrt(clone(left)?)? || has_sqrt(clone(right)?)? {
+        if rounds >= 4u64 { fail .Unsupported }
+        let (next_left, next_right, before, after) = square_once(clone(left)?, clone(right)?)?
+        note(mut rec, .Balance, "Isolate a square root and square both sides", "Isolate the square root terms so the equation reads ${before}, then square both sides to get ${after}. Squaring can introduce extraneous roots, so every candidate must be checked in the original equation.", before, after)?
+        left = next_left
+        right = next_right
+        rounds += 1u64
+    }
+    let difference = cleared_difference(clone(left)?, clone(right)?, variable)?
+    let cleared = "${poly_text(difference.reduced, variable)?} = 0"
+    let roots: Vec<Root> = []
+    if difference.raw.is_zero() {
+        fail .Unsupported
+    } else if degree(difference.reduced) >= 1i64 {
+        roots = polynomial_roots(difference.reduced, variable)?
+        let listed = candidate_list(variable, roots)
+        note(mut rec, .Evaluate, "Solve for the candidates", "Write the equation without square roots as ${cleared} and solve it to get the candidates ${listed}.", cleared, listed)?
+    } else {
+        note(mut rec, .Evaluate, "Solve for the candidates", "Squaring leaves ${cleared}, which is never true, so there are no candidates.", original, cleared)?
+    }
+    let candidates = verify_candidates(clone(equation.left)?, clone(equation.right)?, variable, roots, denominators, mut rec)?
+    finish(variable, .Radical, original, excluded, move candidates, mut rec, "")?
+}
+
+/// Solve one rational or square-root equation given as source text.
+pub fn solve_rational_or_radical(source: str) -> RatRadSolution fails { RatRadError } {
+    solve_rational_or_radical_source(source)?
+}
+
+/// Solve one rational or square-root equation, checking every candidate in the original equation.
+pub fn solve_rational_or_radical_source(source: str) -> RatRadSolution fails { RatRadError } {
+    let equation = read_equation(source)?
+    let original = equation_text(clone(equation.left)?, clone(equation.right)?)?
+    let denominators: Vec<quotient_engine.ast.Expr> = []
+    collect_denominators(clone(equation.left)?, equation.variable, mut denominators)?
+    collect_denominators(clone(equation.right)?, equation.variable, mut denominators)?
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new() }
+    note(mut rec, .Simplify, "Write the equation", "Start from the equation ${original}.", original, original)?
+    if has_sqrt(clone(equation.left)?)? || has_sqrt(clone(equation.right)?)? {
+        solve_radical(equation, original, denominators, mut rec)?
+    } else {
+        solve_rational(equation, original, denominators, mut rec)?
+    }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { RatRadError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .Internal }
+}
+
+priv fn sqrt_arg(value: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { RatRadError } {
+    match value {
+        .Call(name, args) => {
+            if name == "sqrt" && args.len() == 1u64 { return Option.Some(clone(args[0u64])?) }
+            Option.None
+        },
+        _ => Option.None,
+    }
+}
+
+/// Replace sqrt(u)^2 and sqrt(u) * sqrt(u) by u, recursively.
+priv fn unsquare(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { RatRadError } {
+    match value {
+        .Pow(base, exponent) => {
+            let b = unsquare(child(base)?)?
+            let e = child(exponent)?
+            let base_root = sqrt_arg(clone(b)?)?
+            if base_root is .Some(inner) {
+                if e is .Num(n) && n == quotient_engine.rational.Rational.from_i64(2) { return unsquare(inner)? }
+            }
+            .Pow(boxed(b), boxed(e))
+        },
+        .Mul(factors) => {
+            let parts: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { parts.push(unsquare(factor)?) }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            let used: Vec<bool> = []
+            for _ in parts { used.push(false) }
+            let i = 0u64
+            while i < parts.len() {
+                if !used[i] {
+                    let factor_root = sqrt_arg(clone(parts[i])?)?
+                    if factor_root is .Some(inner) {
+                        let j = i + 1u64
+                        let paired = false
+                        while j < parts.len() {
+                            let equal = same(clone(parts[i])?, clone(parts[j])?)?
+                            if !used[j] && equal {
+                                used[j] = true
+                                paired = true
+                                break
+                            }
+                            j += 1u64
+                        }
+                        if paired { out.push(unsquare(inner)?) } else { out.push(clone(parts[i])?) }
+                    } else {
+                        out.push(clone(parts[i])?)
+                    }
+                }
+                i += 1u64
+            }
+            if out.len() == 1u64 { return clone(out[0u64])? }
+            .Mul(move out)
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(unsquare(term)?) }
+            .Add(move out)
+        },
+        .Neg(inner) => .Neg(boxed(unsquare(child(inner)?)?)),
+        .Div(a, b) => .Div(boxed(unsquare(child(a)?)?), boxed(unsquare(child(b)?)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(unsquare(arg)?) }
+            .Call(name.clone(), move out)
+        },
+        other => clone(other)?,
+    }
+}
