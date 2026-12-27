@@ -153,3 +153,76 @@ test "Graph this does nothing before a plottable solve" {
     assert !quotient_ui.split_screen.shows_graph_this(s)
     assert !quotient_ui.split_screen.graph_this(mut s)
 }
+
+fn split_with_cubic() -> quotient_ui.split_screen.SplitState {
+    let s = split_with_quadratic()
+    let _ = quotient_ui.split_screen.graph_this(mut s)
+    let id = quotient_ui.workspace_state.add_expression(mut s.workspace, "y = x^3 - 3x")
+    s.handoff.workspace = s.workspace.clone()
+    let _ = id
+    move s
+}
+
+test "selecting a plotted curve shows the contextual action bar" {
+    let s = split_with_cubic()
+    assert !quotient_ui.split_screen.action_bar_visible(s)
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    assert quotient_ui.split_screen.action_bar_visible(s)
+    assert !quotient_ui.split_screen.select_source(mut s, "y = missing")
+}
+
+test "Derivative in split mode updates the Solve pane without switching tabs" {
+    let s = split_with_cubic()
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    let pane = s.pane
+    assert quotient_ui.split_screen.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Derivative)
+    assert s.handoff.result.ok
+    assert s.handoff.result.answer == "3 * x^2 - 3"
+    assert !s.handoff.result.steps.is_empty()
+    assert s.pane is quotient_ui.split_screen.Pane.Solve
+    assert pane is quotient_ui.split_screen.Pane.Solve
+    assert s.tab_switches == 0u64
+    assert s.solve_updates == 1u64
+    assert s.handoff.solve_pane_updated
+    assert quotient_ui.split_screen.split_active(s)
+    assert s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve
+}
+
+test "Roots in split mode updates the Solve pane and keeps the Graph beside it" {
+    let s = split_with_cubic()
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    assert quotient_ui.split_screen.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Roots)
+    assert s.handoff.result.answer == "x = -sqrt(3), x = 0, x = sqrt(3)"
+    assert s.tab_switches == 0u64
+    assert s.solve_updates == 1u64
+    assert quotient_ui.split_screen.plotted_sources(s).len() == 3u64
+}
+
+test "curve action outside split mode moves to the Solve pane" {
+    let s = split_with_cubic()
+    quotient_ui.split_screen.set_split(mut s, false)
+    quotient_ui.split_screen.pick_pane(mut s, quotient_ui.split_screen.Pane.Graph)
+    let switches = s.tab_switches
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    assert quotient_ui.split_screen.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Integral)
+    assert s.handoff.result.answer == "(1/4) * x^4 - (3/2) * x^2 + C"
+    assert s.pane is quotient_ui.split_screen.Pane.Solve
+    assert s.tab_switches == switches + 1u64
+    assert s.solve_updates == 0u64
+}
+
+test "Overlay derivative adds a curve and stays in split mode" {
+    let s = split_with_cubic()
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    assert quotient_ui.split_screen.overlay_derivative(mut s)
+    let sources = quotient_ui.split_screen.plotted_sources(s)
+    assert sources[sources.len() - 1u64] == "y = 3 * x^2 - 3"
+    assert quotient_ui.split_screen.split_active(s)
+    assert s.tab_switches == 0u64
+}
+
+test "curve action without a selection reports no result" {
+    let s = split_with_cubic()
+    assert !quotient_ui.split_screen.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Derivative)
+    assert s.solve_updates == 0u64
+}
