@@ -316,3 +316,49 @@ priv fn special_angle(name: str, arg: quotient_engine.ast.Expr) -> Option<Change
     let explanation = "The angle ${shown} is a special angle, so ${name}(${shown}) has the exact value ${text(next)?}."
     .Some(change(move next, "special_angle", "Use the exact special-angle value", explanation))
 }
+
+/// Pull a minus sign out of a trig argument by parity.
+priv fn parity(name: str, arg: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    let inner: Option<quotient_engine.ast.Expr> = match arg {
+        .Neg(value) => .Some(child(value)?),
+        .Mul(factors) => negative_factor_rest(factors)?,
+        _ => .None,
+    }
+    let .Some(rest) = inner else { return .None }
+    let shown = text(rest)?
+    if is_even_trig(name) {
+        let next = call(name, rest)
+        let explanation = "${name} is an even function, so ${name}(-${shown}) equals ${name}(${shown})."
+        return .Some(change(move next, "parity", "Drop the minus sign inside an even function", explanation))
+    }
+    let next: quotient_engine.ast.Expr = .Neg(boxed(call(name, rest)))
+    let explanation = "${name} is an odd function, so ${name}(-${shown}) equals -${name}(${shown})."
+    .Some(change(move next, "parity", "Move the minus sign out of an odd function", explanation))
+}
+
+/// When a product has a negative rational factor, return the product without that sign.
+priv fn negative_factor_rest(factors: Vec<quotient_engine.ast.Expr>) -> Option<quotient_engine.ast.Expr> fails { TrigError } {
+    for i in 0u64..factors.len() {
+        let negative = if as_rational(factors[i].clone())? is .Some(value) {
+            value.is_negative()
+        } else if factors[i] is .Neg(_) { true } else { false }
+        if negative {
+            let rest: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..factors.len() {
+                if j == i {
+                    if as_rational(factors[j].clone())? is .Some(value) {
+                        let positive = value.abs()
+                        if positive != quotient_engine.rational.Rational.one() { rest.push(.Num(positive)) }
+                    } else if factors[j] is .Neg(inner) {
+                        rest.push(child(inner)?)
+                    }
+                } else {
+                    rest.push(factors[j].clone())
+                }
+            }
+            if rest.is_empty() { return .Some(integer(1)) }
+            return .Some(product(move rest))
+        }
+    }
+    .None
+}
