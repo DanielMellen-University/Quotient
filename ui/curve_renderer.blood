@@ -543,3 +543,99 @@ pub fn stroke_commands(
     let polys = project_scene(sampled, s)
     stroke_commands_for_polylines(polys)
 }
+
+/// Stateful multi-curve renderer caching sampled engine polylines and
+/// recomputing directly via quotient_engine.api whenever the viewport,
+/// angle mode, slider bindings, or expression specs change.
+pub struct CurveRenderer {
+    pub initialized: bool = false
+    pub last_view: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    pub last_mode: quotient_engine.numeric.AngleMode = .Rad
+    pub last_bindings_key: str = ""
+    pub last_specs_key: str = ""
+    pub recompute_count: u64 = 0u64
+    pub curves: Vec<SampledCurve> = []
+    pub polylines: Vec<ScreenPolyline> = []
+    pub strokes: Vec<StrokeCmd> = []
+}
+
+pub fn new_renderer() -> CurveRenderer {
+    CurveRenderer {}
+}
+
+priv fn specs_fingerprint(specs: Vec<CurveSpec>) -> str {
+    let out = ""
+    for sp in specs {
+        out.push_u64(sp.id)
+        out.push("|")
+        out.push(sp.source)
+        out.push("|")
+        out.push(match sp.kind {
+            CurveKind.Explicit => "E"
+            CurveKind.Parametric => "P"
+            CurveKind.Polar => "R"
+        })
+        out.push("|")
+        out.push_u64(sp.color_index)
+        out.push("|")
+        out.push(style_name(sp.style))
+        out.push(if sp.visible { "|1|" } else { "|0|" })
+        out.push(if sp.hovered { "1|" } else { "0|" })
+        out.push(if sp.selected { "1|" } else { "0|" })
+        out.push_f64(sp.t_min, 6u8)
+        out.push(",")
+        out.push_f64(sp.t_max, 6u8)
+        out.push(",")
+        match sp.theta_min {
+            .Some(v) => out.push_f64(v, 6u8)
+            .None => out.push("N")
+        }
+        out.push(",")
+        match sp.theta_max {
+            .Some(v) => out.push_f64(v, 6u8)
+            .None => out.push("N")
+        }
+        out.push(";")
+    }
+    move out
+}
+
+priv fn bindings_fingerprint(bindings: Map<str, f64>) -> str {
+    let out = ""
+    for (k, v) in bindings.entries() {
+        out.push(k)
+        out.push("=")
+        out.push_f64(v, 9u8)
+        out.push(";")
+    }
+    move out
+}
+
+/// Synchronizes cached curves with the active viewport and expression list.
+/// Returns true when curves were recomputed via quotient_engine.api.
+pub fn sync(
+    mut r: CurveRenderer,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> bool {
+    let sk = specs_fingerprint(specs)
+    let bk = bindings_fingerprint(bindings)
+    if r.initialized && r.last_view == view && r.last_mode == mode && r.last_specs_key == sk && r.last_bindings_key == bk {
+        return false
+    }
+    let sampled = sample_scene(specs, view, bindings, mode)
+    let polys = project_scene(sampled, view)
+    let cmds = stroke_commands_for_polylines(polys)
+    r.initialized = true
+    r.last_view = view
+    r.last_mode = mode
+    r.last_specs_key = sk
+    r.last_bindings_key = bk
+    r.recompute_count += 1u64
+    r.curves = move sampled
+    r.polylines = move polys
+    r.strokes = move cmds
+    true
+}
