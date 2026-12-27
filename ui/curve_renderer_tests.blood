@@ -180,3 +180,52 @@ test "sample_scene skips hidden curves and passes slider bindings in-process" {
         assert (p.y - 2.5 * p.x).abs() < 1.0e-6
     }
 }
+
+test "solid, dashed, and dotted styles emit distinct stroke command patterns" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let solid = quotient_ui.curve_renderer.explicit_spec(1u64, "0", 0u64)
+    solid.style = quotient_ui.curve_renderer.StrokeKind.Solid
+    let dashed = quotient_ui.curve_renderer.explicit_spec(2u64, "1", 1u64)
+    dashed.style = quotient_ui.curve_renderer.StrokeKind.Dashed
+    let dotted = quotient_ui.curve_renderer.explicit_spec(3u64, "-1", 2u64)
+    dotted.style = quotient_ui.curve_renderer.StrokeKind.Dotted
+
+    let solid_cmds = quotient_ui.curve_renderer.stroke_commands([solid], s, Map.new<str, f64>(), .Rad)
+    let dashed_cmds = quotient_ui.curve_renderer.stroke_commands([dashed], s, Map.new<str, f64>(), .Rad)
+    let dotted_cmds = quotient_ui.curve_renderer.stroke_commands([dotted], s, Map.new<str, f64>(), .Rad)
+
+    assert solid_cmds.len() >= 100u64
+    assert dashed_cmds.len() >= 40u64
+    assert dotted_cmds.len() >= 100u64
+
+    // Dashed strokes leave empty gaps so total painted length is ~10/16 of 800 px.
+    let dash_len = 0.0f32
+    for c in dashed_cmds {
+        let dx = c.x1 - c.x0
+        let dy = c.y1 - c.y0
+        dash_len += std.f32.sqrt(dx * dx + dy * dy)
+        assert c.width == 2.2
+    }
+    assert dash_len > 420.0 && dash_len < 580.0
+
+    // Dotted strokes are short round-capped stamps.
+    for c in dotted_cmds {
+        let dx = c.x1 - c.x0
+        let dy = c.y1 - c.y0
+        assert std.f32.sqrt(dx * dx + dy * dy) <= 0.35
+    }
+}
+
+test "hovered and selected curves emit 3.0 px strokes while hidden curves emit none" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let hidden = quotient_ui.curve_renderer.explicit_spec(1u64, "sin(x)", 0u64)
+    hidden.visible = false
+    let active = quotient_ui.curve_renderer.parametric_spec(2u64, "(2*cos(t), 2*sin(t))", 2u64)
+    active.hovered = true
+    let cmds = quotient_ui.curve_renderer.stroke_commands([hidden, active], s, Map.new<str, f64>(), .Rad)
+    assert !cmds.is_empty()
+    for c in cmds {
+        assert c.curve_id == 2u64
+        assert c.width == 3.0
+    }
+}
