@@ -215,3 +215,117 @@ priv fn verify_expr_equivalence(original: quotient_engine.ast.Expr, transformed:
     }
     checked > 0u64
 }
+
+priv struct ParsedEquation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+}
+
+priv fn parse_one_equation(source: str) -> Option<ParsedEquation> {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc,
+        .Err(_) => return .None,
+    }
+    if parsed.statements.len() != 1u64 { return .None }
+    match parsed.statements[0u64].expression {
+        .Rel(op, left_box, right_box) => {
+            if op != .Eq { return .None }
+            let left = try { quotient_engine.ast.boxed_child(left_box)? } catch { _ => return .None }
+            let right = try { quotient_engine.ast.boxed_child(right_box)? } catch { _ => return .None }
+            .Some(ParsedEquation { left: left, right: right })
+        },
+        expr => {
+            let owned = try { quotient_engine.ast.expr_clone(expr)? } catch { _ => return .None }
+            .Some(ParsedEquation {
+                left: owned,
+                right: .Num(quotient_engine.rational.Rational.from_i64(0)),
+            })
+        },
+    }
+}
+
+/// Verify that every real root satisfies the equation within tolerance.
+priv fn verify_equation_roots(source: str, variable: str, roots: Vec<f64>, tol: f64) -> bool {
+    if roots.is_empty() { return false }
+    let .Some(eq) = parse_one_equation(source) else { return false }
+    for root in roots {
+        if !root.is_finite() { return false }
+        let vars = Map.new<str, f64>()
+        vars.insert(variable.clone(), root)
+        let lhs = eval_expr(eq.left, vars.clone())
+        let rhs = eval_expr(eq.right, vars)
+        match (lhs, rhs) {
+            (.Some(lv), .Some(rv)) => {
+                if !close_enough(lv, rv, tol) { return false }
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Verify an identity equation (all real values) at deterministic sample points.
+priv fn verify_equation_identity(source: str, variable: str) -> bool {
+    let .Some(eq) = parse_one_equation(source) else { return false }
+    let samples: Vec<f64> = [-2.3, -0.7, 0.5, 1.9, 3.4]
+    let checked: u64 = 0
+    for s in samples {
+        let vars = Map.new<str, f64>()
+        vars.insert(variable.clone(), s)
+        let lhs = eval_expr(eq.left, vars.clone())
+        let rhs = eval_expr(eq.right, vars)
+        match (lhs, rhs) {
+            (.Some(lv), .Some(rv)) => {
+                if !close_enough(lv, rv, 1.0e-6) { return false }
+                checked += 1u64
+            },
+            (.None, .None) => {},
+            _ => return false,
+        }
+    }
+    checked > 0u64
+}
+
+priv fn parse_system_equations(source: str) -> Vec<ParsedEquation> {
+    let out: Vec<ParsedEquation> = []
+    let semi = split_semicolons(source)
+    for piece in semi {
+        let parsed = match quotient_engine.parser.parse(piece) {
+            .Ok(doc) => doc,
+            .Err(_) => return [],
+        }
+        for stmt in parsed.statements {
+            match stmt.expression {
+                .Rel(op, left_box, right_box) => {
+                    if op != .Eq { return [] }
+                    let left = try { quotient_engine.ast.boxed_child(left_box)? } catch { _ => return [] }
+                    let right = try { quotient_engine.ast.boxed_child(right_box)? } catch { _ => return [] }
+                    out.push(ParsedEquation { left: left, right: right })
+                },
+                _ => return [],
+            }
+        }
+    }
+    out
+}
+
+/// Verify that a candidate assignment satisfies every equation in a system.
+priv fn verify_system_point(equations: Vec<ParsedEquation>, names: Vec<str>, values: Vec<f64>, tol: f64) -> bool {
+    if equations.is_empty() || names.len() != values.len() { return false }
+    let vars = Map.new<str, f64>()
+    for i in 0u64..names.len() {
+        if !values[i].is_finite() { return false }
+        vars.insert(names[i].clone(), values[i])
+    }
+    for eq in equations {
+        let lhs = eval_expr(eq.left, vars.clone())
+        let rhs = eval_expr(eq.right, vars.clone())
+        match (lhs, rhs) {
+            (.Some(lv), .Some(rv)) => {
+                if !close_enough(lv, rv, tol) { return false }
+            },
+            _ => return false,
+        }
+    }
+    true
+}
