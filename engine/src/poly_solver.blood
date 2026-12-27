@@ -411,3 +411,174 @@ priv fn solve_low_degree(p: quotient_engine.polynomial.Poly, variable: str, give
     roots
 }
 
+priv fn is_biquadratic(p: quotient_engine.polynomial.Poly) -> bool {
+    (p.degree() ?? 0u64) == 4u64 && p.coefficient(1u64).is_zero() && p.coefficient(3u64).is_zero()
+}
+
+/// Build an exact expression for the square root of a nonnegative rational, signed.
+priv fn sqrt_rational(value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr fails { PolySolveError } {
+    .Call("sqrt", [.Num(value.clone())])
+}
+
+priv fn decimal_of(value: quotient_engine.ast.Expr) -> f64 fails { PolySolveError } {
+    try { quotient_engine.numeric.evaluate(value, Map.new<str, f64>(), .Rad)? } catch { _ => fail .Internal }
+}
+
+/// Simplify a square root expression through the simplifier when possible.
+priv fn simplify_expr(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PolySolveError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(clone(value)?)?
+        move result.expression
+    } catch { _ => clone(value)? }
+}
+
+priv fn exact_root(move exact: quotient_engine.ast.Expr, real: f64, imag: f64, multiplicity: u64) -> Root fails { PolySolveError } {
+    Root { text: pretty(text(clone(exact)?)?), latex: latex(clone(exact)?)?, exact: move exact, real: real, imag: imag, multiplicity: multiplicity, approximate: false }
+}
+
+/// Square roots +-sqrt(u) of one value of u = x^2 in a biquadratic.
+priv fn biquadratic_roots(u: quotient_engine.quadratic_solver.Root, times: u64, variable: str, roots: Vec<Root>, mut rec: Recorder) -> Vec<Root> fails { PolySolveError } {
+    let u_text = pretty(u.text.clone())
+    let out = roots.clone()
+    if u.imag.abs() > 1e-12 {
+        // Complex u: take numeric square roots.
+        let modulus = (u.real * u.real + u.imag * u.imag).sqrt()
+        let re = ((modulus + u.real) / 2.0).max(0.0).sqrt()
+        let im_mag = ((modulus - u.real) / 2.0).max(0.0).sqrt()
+        let im = if u.imag < 0.0 { -im_mag } else { im_mag }
+        note(mut rec, .Evaluate, "u = ${u_text} is complex, so its two square roots are found numerically.", "u = ${u_text}")?
+        let first = with_multiplicity(numeric_root_complex(re, im), times)
+        let second = with_multiplicity(numeric_root_complex(-re, -im), times)
+        return add_root(add_root(out, first), second)
+    }
+    if u.real.abs() < 1e-15 {
+        note(mut rec, .Evaluate, "u = 0, so ${variable}^2 = 0 gives the repeated root ${variable} = 0.", "${variable} = 0")?
+        return add_root(out, rational_root(n(0), 2u64 * times)?)
+    }
+    let magnitude = simplify_expr(sqrt_rational_expr(clone(u.exact)?, u.real < 0.0)?)?
+    let value = decimal_of(clone(magnitude)?)?
+    let shown = pretty(text(clone(magnitude)?)?)
+    if u.real > 0.0 {
+        note(mut rec, .Evaluate, "u = ${u_text} is positive, so ${variable} = sqrt(${u_text}) = ${shown} or ${variable} = -${shown}.", "${variable} = +-${shown}")?
+        let positive = exact_root(clone(magnitude)?, value, 0.0, times)?
+        let negative = exact_root(.Neg(boxed(clone(magnitude)?)), -value, 0.0, times)?
+        let negative = simplify_root(negative)?
+        return add_root(add_root(out, positive), negative)
+    }
+    note(mut rec, .Evaluate, "u = ${u_text} is negative, so ${variable} = ${shown} * i or ${variable} = -${shown} * i.", "${variable} = +-${shown} * i")?
+    let unit: quotient_engine.ast.Expr = .Const(.I)
+    let imag_expr: quotient_engine.ast.Expr = if shown == "1" { unit } else { .Mul([clone(magnitude)?, unit]) }
+    let imag_expr = simplify_expr(imag_expr)?
+    let positive = exact_root(clone(imag_expr)?, 0.0, value, times)?
+    let negative = simplify_root(exact_root(.Neg(boxed(imag_expr)), 0.0, -value, times)?)?
+    add_root(add_root(out, positive), negative)
+}
+
+priv fn with_multiplicity(root: Root, times: u64) -> Root {
+    Root { exact: root.exact.clone(), text: root.text.clone(), latex: root.latex.clone(), real: root.real, imag: root.imag, multiplicity: root.multiplicity * times, approximate: root.approximate }
+}
+
+priv fn sqrt_rational_expr(move u: quotient_engine.ast.Expr, negative: bool) -> quotient_engine.ast.Expr fails { PolySolveError } {
+    if negative { return .Call("sqrt", [.Neg(boxed(u))]) }
+    .Call("sqrt", [u])
+}
+
+/// Re-render a root after simplifying its exact expression.
+priv fn simplify_root(root: Root) -> Root fails { PolySolveError } {
+    let simplified = simplify_expr(clone(root.exact)?)?
+    Root { text: pretty(text(clone(simplified)?)?), latex: latex(clone(simplified)?)?, exact: simplified, real: root.real, imag: root.imag, multiplicity: root.multiplicity, approximate: root.approximate }
+}
+
+priv fn fixed8(value: f64) -> str {
+    let negative = value < 0.0
+    let magnitude = if negative { -value } else { value }
+    let scaled = (magnitude * 100000000.0).round()
+    let whole = (scaled / 100000000.0).floor()
+    let frac = scaled - whole * 100000000.0
+    let digits = ""
+    let rest = frac
+    for _ in 0u64..8u64 {
+        rest = rest / 10.0
+    }
+    let _ = digits
+    let _ = rest
+    let whole_text = whole_number(whole)
+    let frac_text = fraction_digits(frac)
+    let sign = if negative && (whole != 0.0 || frac != 0.0) { "-" } else { "" }
+    "${sign}${whole_text}.${frac_text}"
+}
+
+priv fn whole_number(value: f64) -> str {
+    if value < 1.0 { return "0" }
+    let digits = ""
+    let rest = value
+    while rest >= 1.0 {
+        let lower = (rest / 10.0).floor()
+        let digit = (rest - lower * 10.0).round()
+        digits = "${digit_char(digit)}${digits}"
+        rest = lower
+    }
+    digits
+}
+
+priv fn fraction_digits(value: f64) -> str {
+    let digits = ""
+    let rest = value
+    for _ in 0u64..8u64 {
+        let d = (rest / 10000000.0).floor()
+        // take leading digit by dividing successively
+        digits = "${digits}"
+        let _ = d
+        rest = rest
+    }
+    let out = ""
+    let scale = 10000000.0
+    let left = value
+    for _ in 0u64..8u64 {
+        let digit = (left / scale).floor()
+        out = "${out}${digit_char(digit)}"
+        left = left - digit * scale
+        scale = scale / 10.0
+    }
+    let _ = digits
+    let _ = rest
+    out
+}
+
+priv fn digit_char(digit: f64) -> str {
+    let d = digit.round()
+    if d < 0.5 { return "0" }
+    if d < 1.5 { return "1" }
+    if d < 2.5 { return "2" }
+    if d < 3.5 { return "3" }
+    if d < 4.5 { return "4" }
+    if d < 5.5 { return "5" }
+    if d < 6.5 { return "6" }
+    if d < 7.5 { return "7" }
+    if d < 8.5 { return "8" }
+    "9"
+}
+
+priv fn numeric_text(real: f64, imag: f64) -> str {
+    if imag.abs() < 1e-12 { return fixed8(real) }
+    let sign = if imag < 0.0 { " - " } else { " + " }
+    let lead = if real.abs() < 1e-12 { "" } else { fixed8(real) }
+    let mag = fixed8(imag.abs())
+    let unit = if mag == "1.00000000" { "i" } else { "${mag} * i" }
+    if lead.is_empty() {
+        if imag < 0.0 { "-${unit}" } else { unit }
+    } else {
+        "${lead}${sign}${unit}"
+    }
+}
+
+priv fn numeric_root_complex(real: f64, imag: f64) -> Root {
+    let shown = numeric_text(real, imag)
+    Root { exact: .Float(real), text: shown.clone(), latex: shown, real: real, imag: imag, multiplicity: 1u64, approximate: true }
+}
+
+priv fn numeric_root(real: f64) -> Root {
+    let shown = fixed8(real)
+    Root { exact: .Float(real), text: shown.clone(), latex: shown, real: real, imag: 0.0, multiplicity: 1u64, approximate: true }
+}
+
