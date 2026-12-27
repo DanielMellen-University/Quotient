@@ -368,7 +368,13 @@ fn solve_pane<Msg>(s: SplitState, mut v: ui.View<Msg>, tokens: quotient_ui.desig
         v.text("split-solve-title", "Solve", caption)
         draw_solve_card(s, mut v, tokens, map)
         if s.handoff.has_result {
-            quotient_ui.components.q_surface_card(mut v, "split-curve-result", s.dark) { mut v =>
+            v.col("split-curve-result", ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, style: v.style(ui.Style {
+                bg: .Some(tokens.surface)
+                border: .Some(tokens.hairline)
+                border_w: quotient_ui.design.HAIRLINE
+                radius: quotient_ui.design.RADIUS_CARD
+                pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+            }) }) { mut v =>
                 quotient_ui.graph_to_solve.draw_result(s.handoff, mut v, tokens)
             }
         }
@@ -502,6 +508,59 @@ fn graph_pane<Msg>(s: SplitState, w: f32, h: f32, mut v: ui.View<Msg>, tokens: q
         }
         for i in 0u64..s.workspace.highlights.len() {
             v.text("split-pin-${i}", s.workspace.highlights[i].label.clone(), caption)
+        }
+    }
+}
+
+/// The divider: a 1 px hairline inside a wider drag target. Dragging
+/// reports the pointer x in workspace coordinates.
+fn divider<Msg>(s: SplitState, h: f32, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(SplitMsg) -> Msg) {
+    let line = if s.dragging { tokens.accent } else { tokens.hairline }
+    let side = (DIVIDER_HIT_W - DIVIDER_W) * 0.5
+    v.row("split-divider-hit", ui.Box { w: .Fixed { pt: DIVIDER_HIT_W }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v =>
+        v.spacer("split-divider-left", .Fixed { pt: side }, .Fixed { pt: 1.0 })
+        v.col("split-divider", ui.Box { w: .Fixed { pt: DIVIDER_W }, h: .Fill, style: v.style(ui.Style { bg: .Some(line) }) }) { mut v =>
+            v.decorative()
+        }
+        v.spacer("split-divider-right", .Fixed { pt: side }, .Fixed { pt: 1.0 })
+    }
+    v.on_drag(|ev| {
+        match ev.kind {
+            ui.DragKind.Start => .Some(map(SplitMsg.DividerStart {}))
+            ui.DragKind.Move => .Some(map(SplitMsg.DividerMove { x: ev.x }))
+            ui.DragKind.End => .Some(map(SplitMsg.DividerEnd {}))
+            ui.DragKind.Cancel => .Some(map(SplitMsg.DividerEnd {}))
+        }
+    })
+}
+
+/// The split-screen workspace: top bar, then either Solve beside Graph
+/// with the divider, or the single picked pane.
+pub fn draw<Msg>(s: SplitState, mut v: ui.View<Msg>, map: fn(SplitMsg) -> Msg) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let width = if v.width() > 0.0 { v.width() } else { s.width }
+    let height = if v.height() > 0.0 { v.height() } else { s.height }
+    let body_h = if height > TOP_BAR_H + 1.0 { height - TOP_BAR_H - 1.0 } else { 1.0 }
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas) })
+    v.col("split-root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        top_bar(s, width, mut v, tokens.clone(), map)
+        quotient_ui.components.q_divider(mut v, "split-top-divider", tokens)
+        if split_active(s) {
+            let p = pane_layout(width, s.ratio)
+            let shift = (DIVIDER_HIT_W - DIVIDER_W) * 0.5
+            v.row("split-panes", ui.Box { w: .Fill, h: .Fixed { pt: body_h }, align: .Start }) { mut v =>
+                v.col("split-left", ui.Box { w: .Fixed { pt: p.left_w - shift }, h: .Fill }) { mut v =>
+                    solve_pane(s, mut v, tokens.clone(), map)
+                }
+                divider(s, body_h, mut v, tokens.clone(), map)
+                v.col("split-right", ui.Box { w: .Fixed { pt: p.right_w - shift }, h: .Fill }) { mut v =>
+                    graph_pane(s, p.right_w, body_h, mut v, tokens.clone(), map)
+                }
+            }
+        } else if s.pane is Pane.Graph {
+            graph_pane(s, width, body_h, mut v, tokens.clone(), map)
+        } else {
+            solve_pane(s, mut v, tokens.clone(), map)
         }
     }
 }
