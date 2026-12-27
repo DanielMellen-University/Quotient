@@ -938,6 +938,69 @@ division by zero, and `Limit` for more than 16 equations or 12 variables.
 This is a typed engine API only. It is not exposed through the JSON wire
 contract.
 
+### Exponential and logarithmic equations (typed engine)
+
+`quotient_engine.api.solve_explog(source)` and
+`quotient_engine.api.solve_explog_source(source)` solve one exponential or
+logarithmic equation. The unknown is `x` when it appears, otherwise the one
+free name in the equation.
+
+Exponential equations have a constant multiple of one exponential on each
+side, or one exponential and a constant, after constant terms are moved.
+Exponents must be linear in the unknown. Examples:
+
+- `2^x = 8` gives `x = 3`, because 8 is `2^3`.
+- `e^(2x - 1) = 5` gives `x = (ln(5) + 1) / 2`.
+- `3^(x + 1) = 7` gives `x = ln(7) / ln(3) + -1`.
+- `2^(x+1) = 4^(x-1)` is rewritten with base 2 and gives `x = 3`.
+- `e^x = -1` and `2^x = 0` give `No real solution`, because a positive base
+  raised to a real power is always positive.
+- `e^x = e` gives `x = 1`, and `2^x = e` gives `x = 1 / ln(2)`.
+- When the bases differ and neither is a rational power of the other, both
+  sides are rewritten with natural logarithms. `2^x = 3^(x+1)` gives
+  `x = ln(3) / (ln(2) + -ln(3))`, and `e^x = 2^x` gives `x = 0`.
+
+Logarithmic equations are sums and differences of logarithms with the same
+base, each multiplied by an integer, equal to a rational constant or to
+logarithms of the same base. Logarithms are written `ln(u)`, `log10(u)`,
+`log2(u)`, `log3(u)` and similar, `log(u)` for base 10, or `log(u, b)`.
+The logarithms are combined into one, the equation is rewritten in
+exponential form, and the resulting linear or quadratic equation is solved.
+Every candidate is then checked against the original equation: each
+logarithm argument must be positive. Examples:
+
+- `ln(2x - 3) = 0` gives `x = 2`.
+- `log10(x) + log10(x - 3) = 1` gives candidates `x = -2` and `x = 5`.
+  The domain is `x > 0` and `x > 3`, so `x = -2` is rejected as extraneous
+  and the solution is `x = 5`.
+- `ln(x + 1) - ln(x - 1) = ln(2)` gives `x = 3`.
+- `log2(x + 1) = 3` gives `x = 7`.
+- A logarithm may carry an integer coefficient. `2*log10(x) = 2` gives
+  candidates `x = 10` and `x = -10`, and `x = -10` is rejected because
+  `x > 0`.
+
+The result is an `ExpLogSolution`:
+
+- `kind` is `Exponential` or `Logarithmic`, and `outcome` is `Solutions`,
+  `NoRealSolution`, or `AllReal`.
+- `solutions` lists the accepted solutions in increasing numeric order, each
+  with `text`, `latex`, and a `numeric` value. `solution_text` joins them
+  for display, or reads `No real solution` or `All real numbers`.
+- `rejected` lists candidates that solve the rewritten equation but fail a
+  domain check, each with a plain-English `reason`.
+- `domain` lists the conditions from the original logarithms, such as
+  `x > 3`.
+- `steps` records each stage with a title, a plain-English explanation, and
+  the text before and after, and `log` holds the same stages as a `StepLog`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, a logarithm whose base or constant argument is
+invalid fails with `Undefined`, and equations outside these forms fail with
+`Unsupported`.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
+
 ### Numeric equation solving (typed engine)
 
 `quotient_engine.api.solve_numeric(source)` and
@@ -983,6 +1046,63 @@ Malformed input fails with `Parse`, several statements fail with
 several free names without `x` fail with `AmbiguousVariable`, a bad
 interval, tolerance, or variable fails with `InvalidOptions`, and an
 expression with another free name that has no value fails with `Undefined`.
+
+### Implicit differentiation and tangent lines (typed engine)
+
+`quotient_engine.api.implicit_differentiate_source(source)` parses one
+equation in `x` and `y` and returns `dy/dx`. A bare expression is read as
+`F(x, y) = 0`, and `LHS = RHS` is read as `F = LHS - RHS`.
+`quotient_engine.api.implicit_differentiate(expr)` does the same for an
+expression or equation that is already parsed.
+
+The engine computes the partial derivatives `F_x` and `F_y` with the
+differentiation engine, treating the other variable as a constant, and
+returns `-F_x / F_y`. When the numerator and denominator are polynomials in
+`x` and `y`, common numeric factors, common powers of `x` and `y`, and the
+greatest common divisor are cancelled. For example, `x^2 + y^2 = 25` gives
+`-x / y`, `x*y + y^2 = 1` gives `-y / (x + 2 * y)`, `sin(y) + x = 0` gives
+`-1 / cos(y)`, and `e^y + x*y = 1` gives `-y / (e^y + x)`.
+
+The result is an `ImplicitDerivative` with `equation_text`, `f_text`,
+`fx_text`, `fy_text`, the simplified derivative as `expression`, `text`,
+and `latex`, and `steps`, a list of plain-English steps with a title, an
+explanation, and the text before and after. The steps write the equation as
+`F(x, y) = 0`, differentiate both sides with respect to `x` using the chain
+rule for terms that contain `y`, group the `dy/dx` terms, solve for
+`dy/dx`, and simplify. `log` holds the same steps as a `StepLog`.
+
+An equation that does not involve `y` fails with `IndependentOfY`. A
+relation other than equality fails with `NotEquation`. Several statements
+fail with `Statement`, and input that does not parse fails with `Parse`.
+
+`quotient_engine.api.tangent_line_explicit_source(source, x0)` returns the
+tangent line to an explicit curve `y = f(x)`, or a bare `f(x)`, at
+`x = x0`. It evaluates `y0 = f(x0)` and the slope `m = f'(x0)`, then writes
+`y = m * x + b` with `b = y0 - m * x0`. For example, `y = x^2` at `x = 3`
+gives `y = 6 * x + -9`, and at `x = 0` it gives the horizontal line
+`y = 0`. A curve that is not explicit fails with `NotExplicit`.
+`quotient_engine.api.tangent_line_explicit(expr, x0)` takes a parsed curve.
+
+`quotient_engine.api.tangent_line_implicit_source(source, x0, y0)` returns
+the tangent line to an implicit curve at `(x0, y0)`.
+`quotient_engine.api.tangent_line_implicit(expr, x0, y0)` takes a parsed
+curve. The point must lie on the curve, exactly or within `1e-9`, otherwise
+the call fails with `OffCurve`. The slope is `dy/dx` evaluated at the
+point. When `F_y` is zero and `F_x` is not, the tangent is vertical and the
+line is `x = x0`, as for `x^2 + y^2 = 25` at `(5, 0)`. When both partial
+derivatives are zero, the point is singular and the call fails with
+`Singular`. For example, `x^2 + y^2 = 25` at `(3, 4)` gives
+`y = (-3/4) * x + 25/4`.
+
+A `TangentLine` has `kind` (`Sloped`, `Horizontal`, or `Vertical`), the
+point `x0` and `y0`, the slope and intercept as expressions and text (none
+for a vertical line), the line as an equation in `equation`, `text`, and
+`latex`, and plain-English `steps` that check the point, find the slope,
+find the intercept, and write the line. A point that is not finite fails
+with `InvalidPoint`.
+
+Implicit differentiation and tangent lines are available through the typed
+API only.
 
 ### Nonlinear 2x2 systems (typed engine)
 
@@ -1037,6 +1157,64 @@ and `NotTwoVariables` when the equations do not use exactly two variables.
 
 This is a typed engine API only. It is not exposed through the JSON wire
 contract.
+
+### Partial derivatives and gradients (typed engine)
+
+`quotient_engine.api.partial_differentiate_source(source, variable)` parses
+one expression and returns its partial derivative with respect to
+`variable`. `quotient_engine.api.partial_differentiate(expr, variable)`
+does the same for an expression that is already parsed. Every variable
+other than `variable` is treated as a constant, so the partial derivative
+of `x^2*y + sin(x*y)` with respect to `x` is
+`2 * x * y + cos(x * y) * y`, and the partial derivative with respect to
+`y` is `x^2 + cos(x * y) * x`. A partial derivative with respect to a
+variable that does not appear is `0`.
+
+`quotient_engine.api.mixed_partial_differentiate_source(source, variables)`
+and `quotient_engine.api.mixed_partial_differentiate(expr, variables)` take
+the partial derivatives in the given order, left to right. The list
+`["x", "y"]` means `d/dy(d/dx(f))`, and `["x", "y", "x"]` takes three
+partial derivatives in that order. For `x^3*y^2`, `["x", "y"]` gives
+`6 * x^2 * y` and `["x", "y", "x"]` gives `12 * x * y`. An empty list is
+refused with `EmptyOrder`, and a list longer than 8 is refused with
+`Limit`.
+
+`quotient_engine.api.gradient_source(source)` and
+`quotient_engine.api.gradient(expr)` return the gradient vector over all
+free variables. The variables are listed in sorted order, and the
+mathematical constants `e` and `pi` are not variables. The gradient of
+`x^2 + y^3` is `[2 * x, 3 * y^2]` over `x, y`, and the gradient of
+`x*y*z` is `[y * z, x * z, x * y]` over `x, y, z`. An expression with no
+free variables has the empty gradient `[]`.
+
+`quotient_engine.api.gradient_source_in(source, variables)` and
+`quotient_engine.api.gradient_in(expr, variables)` use an explicit variable
+list and keep its order. A listed variable that does not appear gives a
+component of `0`, so `x^2 + y^3` with the list `["y", "x", "z"]` gives
+`[3 * y^2, 2 * x, 0]`.
+
+The module `quotient_engine.partial_diff` also has
+`directional_derivative_source`, which returns the gradient dotted with a
+direction, `jacobian_source`, which returns the matrix of partial
+derivatives of several expressions, and `hessian_source`, which returns
+the matrix of second partial derivatives.
+
+A partial derivative result holds the simplified expression as
+`expression`, `text`, and `latex`, the variables in the order they were
+used as `variables`, the differentiation steps of every stage as `steps`,
+conditions attached to the input as `original_restrictions`, and
+plain-English notes as `notes`. Each note names the stage and says that
+the other variables are treated as constants, or says that the expression
+does not depend on the variable. A gradient result holds `variables`,
+`components`, `texts`, `latex`, `notes`, and `original_restrictions`.
+
+Errors are `Diff`, which wraps a parse, statement, unsupported, or
+undefined failure from differentiation, `InvalidVariable` for a bad
+variable name, `EmptyOrder`, `Shape` when a direction has the wrong
+length, `Limit`, and `Internal`.
+
+These functions are available through the typed API only. They are not
+exposed through the JSON wire contract.
 
 ### Rational and radical equations (typed engine)
 
