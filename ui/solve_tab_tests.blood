@@ -218,3 +218,117 @@ test "example message fills the input and solves" {
     assert model.solve.has_result && model.solve.outcome.ok
 }
 
+test "empty state shows the four starter examples" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.Model {}
+    let names = frame_names(mut surf, mut model)
+    assert names.contains("Math input")
+    assert names.contains("Try one")
+    for i in 0u64..4u64 {
+        assert names.contains(quotient_ui.solve_tab.example(i))
+    }
+    for i in 0u64..5u64 {
+        assert names.contains(quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.action_for_index(i)))
+    }
+    assert !names.contains("Answer")
+}
+
+test "typing the quadratic and pressing Enter shows x = 2, x = 3" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("")
+    focus_bar(mut surf, mut model)
+    type_on_surface(mut surf, mut model, "x^2 - 5x + 6 = 0", 2000u64)
+    assert model.input == "x^2 - 5x + 6 = 0"
+    let _ = surf.step_with(mut model, 5000u64, ui.engine.EV_KEY, 0u32, 13, 0, quotient_ui.draw, quotient_ui.on)
+    assert model.solve.has_result && model.solve.outcome.ok
+    assert model.solve.outcome.text == "x = 2, x = 3"
+    let names = frame_names(mut surf, mut model)
+    assert names.contains("Answer")
+    assert !names.contains("Try one")
+}
+
+fn focus_bar(mut surf: ui.web.Surface<quotient_ui.Msg>, mut model: quotient_ui.Model) {
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let (cx, cy) = center_of(mut surf, hdr, "Math input")
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, 1100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+    let _ = surf.step_with(mut model, 1200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+}
+
+test "clicking each starter example solves it on the surface" {
+    for i in 0u64..4u64 {
+        let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, i % 2u64 == 0u64)
+        let model = quotient_ui.Model {}
+        click_label(mut surf, mut model, quotient_ui.solve_tab.example(i), 1000u64)
+        assert model.input == quotient_ui.solve_tab.example(i)
+        assert model.solve.has_result && model.solve.outcome.ok
+        let expected = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.example_action(i), quotient_ui.solve_tab.example(i))
+        assert model.solve.outcome.text == expected.text
+        let names = frame_names(mut surf, mut model)
+        assert names.contains("Answer")
+    }
+    let quad = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, quotient_ui.solve_tab.example(0u64))
+    assert quad.text == "x = 2, x = 3"
+}
+
+test "clicking each action chip selects it and Solve now runs it" {
+    for i in 0u64..5u64 {
+        let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, false)
+        let model = quotient_ui.model_with_input("(x+1)^2")
+        click_chip(mut surf, mut model, quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.action_for_index(i)), 1000u64)
+        assert quotient_ui.solve_tab.action_index(model.solve.action) == i
+        assert !model.solve.has_result
+        click_label(mut surf, mut model, "Solve now", 2000u64)
+        assert model.solve.has_result
+        let expected = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.action_for_index(i), "(x+1)^2")
+        assert model.solve.outcome.ok == expected.ok
+        assert model.solve.outcome.text == expected.text
+        assert model.solve.outcome.op_label == expected.op_label
+    }
+    let expanded = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Expand, "(x+1)^2")
+    assert expanded.text == "x^2 + 2 * x + 1"
+    let factored = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Factor, "(x+1)^2")
+    assert factored.ok && factored.op_label == "factor" && factored.text != expanded.text
+}
+
+test "Solve now on an invalid expression shows the error card" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("2 + * 3")
+    click_label(mut surf, mut model, "Solve now", 1000u64)
+    assert model.solve.has_result && !model.solve.outcome.ok
+    assert model.solve.outcome.error == "Expected expression"
+    let names = frame_names(mut surf, mut model)
+    assert names.contains("Could not solve that")
+    click_label(mut surf, mut model, "New problem", 3000u64)
+    assert !model.solve.has_result && model.input == ""
+    let after = frame_names(mut surf, mut model)
+    assert after.contains("Try one")
+}
+
+test "empty and solved states render in light and dark themes" {
+    for dark in [false, true] {
+        let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, dark)
+        let model = quotient_ui.Model { dark }
+        let empty = frame_names(mut surf, mut model)
+        assert empty.contains("Try one") && empty.contains("x^2 - 4 < 0")
+        click_label(mut surf, mut model, quotient_ui.solve_tab.example(0u64), 2000u64)
+        let solved = frame_names(mut surf, mut model)
+        assert solved.contains("Answer") && !solved.contains("Try one")
+        assert model.solve.outcome.text == "x = 2, x = 3"
+        let hdr = surf.step_with(mut model, 4000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+        assert hdr.quads > 0u32
+    }
+}
+
+test "narrow frames keep the column inside the content width" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(430.0, 900.0, false)
+    let model = quotient_ui.Model {}
+    let names = frame_names(mut surf, mut model)
+    assert names.contains("Try one")
+    let layout = quotient_ui.shell.layout_for(430.0, 900.0)
+    assert quotient_ui.solve_tab.column_width(layout.content_w) == layout.content_w
+}
+
+
