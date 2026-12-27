@@ -34,6 +34,7 @@ python3 scripts/poi_overlay_golden.py --check
 python3 scripts/hover_crosshair_golden.py --check
 python3 scripts/implicit_renderer_golden.py --check
 python3 scripts/area_overlay_golden.py --check
+python3 scripts/perf_hud_golden.py --check
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
 # QT-013 / QT-080: run the math typesetter v1 and v2 tests by path and require
@@ -58,7 +59,7 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26; do
+for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:9 perf_hud_tests:11 perf_bench_tests:2; do
   file="${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -87,10 +88,16 @@ for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 compon
   if [[ "$file" == hover_crosshair_tests.blood ]]; then label='Hover crosshair'; fi
   if [[ "$file" == implicit_renderer_tests.blood ]]; then label='Implicit renderer'; fi
   if [[ "$file" == area_overlay_tests.blood ]]; then label='Area overlay'; fi
+  if [[ "$file" == geometry_cache_tests.blood ]]; then label='Geometry cache'; fi
+  if [[ "$file" == perf_hud_tests.blood ]]; then label='Perf HUD'; fi
+  if [[ "$file" == perf_bench_tests.blood ]]; then label='Graph perf'; fi
   printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
 done
 cd -- "$root"
 bash scripts/build-ui-web.sh "$out/web"
+# QT-106: native 20-curve pan/zoom p95 budget, plus the headless browser HUD
+# and pan/zoom harness when Chrome or Chromium is installed.
+node scripts/check-graph-perf.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"
 set +e
 timeout 10 "$out/quotient-ui"
