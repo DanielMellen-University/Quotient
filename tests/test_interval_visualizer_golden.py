@@ -119,7 +119,7 @@ def render_svg(commands):
     assert counts["arrow_head"] == 4, "golden snapshot is missing the axis arrows to -inf and inf"
     assert counts["segment"] >= 1, "golden snapshot has no highlighted solution segment"
     assert counts["endpoint"] == 2, "golden snapshot should mark two bounds"
-    assert counts["label"] == 4, "golden snapshot should label -inf, inf, and two bounds"
+    assert counts["label"] == 5, "golden snapshot should label -inf, inf, zero, and two bounds"
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">\n'
         + "\n".join(body)
