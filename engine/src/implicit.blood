@@ -338,3 +338,159 @@ priv fn field_value(field: Field, variables: Map<str, f64>, mode: quotient_engin
         },
     }
 }
+
+priv fn coordinate(lo: f64, hi: f64, index: u64, cells: u64) -> f64 {
+    if index == 0u64 { return lo }
+    if index == cells { return hi }
+    (lo + (hi - lo) * (index.to_f64() / cells.to_f64())).min(hi)
+}
+
+priv fn grid_x(options: Options, i: u64) -> f64 { coordinate(options.x_min, options.x_max, i, options.columns) }
+priv fn grid_y(options: Options, j: u64) -> f64 { coordinate(options.y_min, options.y_max, j, options.rows) }
+
+priv struct Grid {
+    values: Vec<f64>,
+    stride: u64,
+    evaluations: u64,
+    scale: f64,
+}
+
+priv fn Grid.at(grid: Grid, i: u64, j: u64) -> f64 { grid.values[j * grid.stride + i] }
+
+priv fn sample_grid(field: Field, bindings: Map<str, f64>, options: Options) -> Grid fails { ImplicitError } {
+    let stride = options.columns + 1u64
+    let values: Vec<f64> = []
+    let variables = Map.new<str, f64>()
+    for (name, value) in bindings.entries() { variables.insert(name.clone(), value) }
+    let evaluations = 0u64
+    let j = 0u64
+    while j <= options.rows {
+        let y = grid_y(options, j)
+        let i = 0u64
+        while i <= options.columns {
+            variables.insert("x", grid_x(options, i))
+            variables.insert("y", y)
+            values.push(field_value(field, variables, options.mode)?)
+            evaluations += 1u64
+            i += 1u64
+        }
+        j += 1u64
+    }
+    let scale = snap_noise(mut values)
+    Grid { values: move values, stride: stride, evaluations: evaluations, scale: scale }
+}
+
+/// A sample such as (-0.857)^2 - (0.857)^2 can land a few ulps off zero when
+/// the true value is zero. Snap samples that are negligible compared with
+/// the field's scale on this grid, so a grid point on the curve reads as
+/// exactly zero and the contour passes through it.
+priv fn snap_noise(mut values: Vec<f64>) -> f64 {
+    let scale: f64 = 0.0
+    for v in values {
+        if v.is_finite() { scale = scale.max(v.abs()) }
+    }
+    if scale == 0.0 || !scale.is_finite() { return scale }
+    let threshold = scale * 1e-12
+    let at = 0u64
+    while at < values.len() {
+        let v = values[at]
+        if v != 0.0 && v.abs() <= threshold { values.set(at, 0.0) ?? () }
+        at += 1u64
+    }
+    scale
+}
+
+priv fn snap_one(value: f64, scale: f64) -> f64 {
+    if value != 0.0 && scale > 0.0 && scale.is_finite() && value.abs() <= scale * 1e-12 { 0.0 } else { value }
+}
+
+/// One crossing of the zero level on a grid edge.
+@derive(Copy)
+priv struct Crossing {
+    point: Point,
+    node: u64,
+}
+
+@derive(Copy)
+priv struct Segment {
+    a: Crossing,
+    b: Crossing,
+}
+
+// Corner bits: 1 bottom left, 2 bottom right, 4 top right, 8 top left.
+// A corner is inside the level when H >= 0.
+priv fn case_index(bl: f64, br: f64, tr: f64, tl: f64) -> u32 {
+    let index = 0u32
+    if bl >= 0.0 { index |= 1u32 }
+    if br >= 0.0 { index |= 2u32 }
+    if tr >= 0.0 { index |= 4u32 }
+    if tl >= 0.0 { index |= 8u32 }
+    index
+}
+
+/// Linear interpolation of the zero between two finite samples of opposite
+/// sign. A sample of exactly zero puts the crossing on that sample.
+priv fn fraction(a: f64, b: f64) -> f64 {
+    if a == 0.0 { return 0.0 }
+    if b == 0.0 { return 1.0 }
+    let denominator = a - b
+    if !denominator.is_finite() || denominator == 0.0 { return 0.5 }
+    let t = a / denominator
+    if !t.is_finite() { return 0.5 }
+    t.max(0.0).min(1.0)
+}
+
+priv fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    if t <= 0.0 { return a }
+    if t >= 1.0 { return b }
+    a + (b - a) * t
+}
+
+// Node ids name the grid feature that owns a crossing, so segments from
+// neighbouring cells join exactly. Corners come first, then horizontal
+// edges, then vertical edges.
+priv fn corner_node(i: u64, j: u64, options: Options) -> u64 {
+    j * (options.columns + 1u64) + i
+}
+
+priv fn corner_count(options: Options) -> u64 {
+    (options.columns + 1u64) * (options.rows + 1u64)
+}
+
+priv fn horizontal_node(i: u64, j: u64, options: Options) -> u64 {
+    corner_count(options) + j * options.columns + i
+}
+
+priv fn vertical_node(i: u64, j: u64, options: Options) -> u64 {
+    corner_count(options) + options.columns * (options.rows + 1u64) + j * (options.columns + 1u64) + i
+}
+
+/// Crossing on the horizontal edge from corner (i, j) to (i + 1, j).
+priv fn horizontal_crossing(i: u64, j: u64, left: f64, right: f64, options: Options) -> Crossing {
+    let t = fraction(left, right)
+    let y = grid_y(options, j)
+    if t <= 0.0 { return Crossing { point: Point { x: grid_x(options, i), y: y }, node: corner_node(i, j, options) } }
+    if t >= 1.0 { return Crossing { point: Point { x: grid_x(options, i + 1u64), y: y }, node: corner_node(i + 1u64, j, options) } }
+    Crossing {
+        point: Point { x: lerp(grid_x(options, i), grid_x(options, i + 1u64), t), y: y },
+        node: horizontal_node(i, j, options),
+    }
+}
+
+/// Crossing on the vertical edge from corner (i, j) to (i, j + 1).
+priv fn vertical_crossing(i: u64, j: u64, bottom: f64, top: f64, options: Options) -> Crossing {
+    let t = fraction(bottom, top)
+    let x = grid_x(options, i)
+    if t <= 0.0 { return Crossing { point: Point { x: x, y: grid_y(options, j) }, node: corner_node(i, j, options) } }
+    if t >= 1.0 { return Crossing { point: Point { x: x, y: grid_y(options, j + 1u64) }, node: corner_node(i, j + 1u64, options) } }
+    Crossing {
+        point: Point { x: x, y: lerp(grid_y(options, j), grid_y(options, j + 1u64), t) },
+        node: vertical_node(i, j, options),
+    }
+}
+
+priv fn center_node(i: u64, j: u64, options: Options) -> u64 {
+    corner_count(options) + options.columns * (options.rows + 1u64) +
+        options.rows * (options.columns + 1u64) + j * options.columns + i
+}
+
