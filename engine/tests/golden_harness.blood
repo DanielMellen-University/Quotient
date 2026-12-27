@@ -169,3 +169,43 @@ pub fn verify_system_numeric(equations: Vec<str>, vars: Map<str, f64>, tol: f64)
     }
     true
 }
+
+/// Verify that d/d(variable) [antiderivative] == integrand symbolically or
+/// at every point in `sample_points`.
+pub fn verify_antiderivative(integrand_source: str, variable: str, antiderivative: quotient_engine.ast.Expr, sample_points: Vec<f64>) -> bool fails { GoldenError } {
+    let deriv = try {
+        quotient_engine.diff.differentiate(antiderivative, variable)?
+    } catch { _ => fail .Diff }
+    let target = parse_expr(integrand_source)?
+    let diff_args: Vec<quotient_engine.ast.Expr> = Vec.with_capacity(2u64)
+    let d_clone = try { quotient_engine.ast.expr_clone(deriv.expression)? } catch { _ => fail .Ast }
+    let t_clone = try { quotient_engine.ast.expr_clone(target)? } catch { _ => fail .Ast }
+    diff_args.push(move d_clone)
+    diff_args.push(.Neg(quotient_engine.ast.boxed(move t_clone)))
+    let diff_expr: quotient_engine.ast.Expr = .Add(move diff_args)
+    let exact_zero = try {
+        let s = quotient_engine.simplifier.simplify(diff_expr)?
+        expr_text(s.expression)? == "0"
+    } catch { _ => false }
+    if exact_zero { return true }
+    exprs_equiv_on(deriv.expression, target, variable, sample_points, 1e-5)?
+}
+
+/// Verify an explicit ODE solution y = y(x) against y' = rhs(x, y) at sample points.
+pub fn verify_ode_explicit(rhs_source: str, y_expr: quotient_engine.ast.Expr, x_var: str, y_var: str, sample_points: Vec<f64>) -> bool fails { GoldenError } {
+    if sample_points.is_empty() { return false }
+    let y_prime = try {
+        quotient_engine.diff.differentiate(y_expr, x_var)?
+    } catch { _ => fail .Diff }
+    let rhs = parse_expr(rhs_source)?
+    for x in sample_points {
+        let yv = eval_at(y_expr, x_var, x)?
+        let ypv = eval_at(y_prime.expression, x_var, x)?
+        let vars: Map<str, f64> = Map.new()
+        vars.insert(x_var.clone(), x)
+        vars.insert(y_var.clone(), yv)
+        let rv = eval_map(rhs, vars)?
+        if !approx_eq(ypv, rv, 1e-5) { return false }
+    }
+    true
+}
