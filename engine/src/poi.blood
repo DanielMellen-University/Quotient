@@ -77,3 +77,64 @@ priv fn valid_axis(lo: f64, hi: f64) -> bool {
 pub fn valid_options(options: Options) -> bool {
     valid_axis(options.x_min, options.x_max) && valid_axis(options.y_min, options.y_max)
 }
+
+priv fn mentions(expr: quotient_engine.ast.Expr, name: str) -> bool fails { PoiError } {
+    try {
+        quotient_engine.ast.free_vars(expr)?.contains(name)
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+priv fn clone_expr(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PoiError } {
+    try {
+        quotient_engine.ast.expr_clone(expr)?
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+priv fn bare_axis(expr: quotient_engine.ast.Expr, name: str) -> bool {
+    expr is .Var(found) && found == name
+}
+
+priv fn eval_constant(expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { PoiError } {
+    try {
+        quotient_engine.numeric.evaluate(expr, bindings.clone(), mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+}
+
+/// Read one row as an explicit curve. Accepts a bare f(x), `y = f(x)`,
+/// `f(x) = y`, and vertical lines `x = c` or `c = x`.
+priv fn prepare(curve: Curve, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> Prepared fails { PoiError } {
+    let graph = match quotient_engine.parser.parse_graph(curve.source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    let .Single(row) = graph else { fail .Shape }
+    if !row.restrictions.is_empty() { fail .Shape }
+    let expr = row.expression
+    if expr is .Rel(op, left_box, right_box) {
+        if op != .Eq { fail .Shape }
+        let left = std.Box.view(left_box)
+        let right = std.Box.view(right_box)
+        if bare_axis(left, "y") && !mentions(right, "y")? {
+            return Prepared { id: curve.id.clone(), shape: .Function(clone_expr(right)?) }
+        }
+        if bare_axis(right, "y") && !mentions(left, "y")? {
+            return Prepared { id: curve.id.clone(), shape: .Function(clone_expr(left)?) }
+        }
+        if bare_axis(left, "x") && !mentions(right, "x")? && !mentions(right, "y")? {
+            return Prepared { id: curve.id.clone(), shape: .Vertical(eval_constant(right, bindings, mode)?) }
+        }
+        if bare_axis(right, "x") && !mentions(left, "x")? && !mentions(left, "y")? {
+            return Prepared { id: curve.id.clone(), shape: .Vertical(eval_constant(left, bindings, mode)?) }
+        }
+        fail .Shape
+    }
+    if mentions(expr, "y")? { fail .Shape }
+    Prepared { id: curve.id.clone(), shape: .Function(clone_expr(expr)?) }
+}
+
