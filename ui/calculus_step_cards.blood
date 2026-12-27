@@ -1,0 +1,594 @@
+/// Calculus step cards (QT-082): step cards for indefinite integrals that
+/// add a bordered u-substitution callout (u = ..., du = ...) and a 2x2
+/// integration-by-parts grid (u, dv, du, v). Steps come from the engine's
+/// IntegrateStep list, which keeps the rule names and the substitution and
+/// LIATE metadata that the generic StepLog drops. Math inside the callout
+/// and the grid is laid out by ui/typeset.blood.
+namespace quotient_ui.calculus_step_cards
+
+/// One integration step copied out of the engine, with its metadata.
+pub struct CalcStep {
+    pub rule: str
+    pub title: str
+    pub explanation: str
+    pub before_text: str
+    pub after_text: str
+    pub u_text: str
+    pub du_text: str
+    pub dv_text: str
+    pub v_text: str
+    pub substitution_u: str
+    pub substitution_du: str
+}
+
+/// Copy one engine integration step.
+pub fn from_engine(step: quotient_engine.integrate.IntegrateStep) -> CalcStep {
+    CalcStep {
+        rule: step.rule.clone()
+        title: step.title.clone()
+        explanation: step.explanation.clone()
+        before_text: step.before_text.clone()
+        after_text: step.after_text.clone()
+        u_text: step.u_text.clone()
+        du_text: step.du_text.clone()
+        dv_text: step.dv_text.clone()
+        v_text: step.v_text.clone()
+        substitution_u: step.substitution_u.clone()
+        substitution_du: step.substitution_du.clone()
+    }
+}
+
+/// A step with no metadata, for plain rules and tests.
+pub fn plain_step(rule: str, title: str, explanation: str, before_text: str, after_text: str) -> CalcStep {
+    CalcStep {
+        rule: rule.clone()
+        title: title.clone()
+        explanation: explanation.clone()
+        before_text: before_text.clone()
+        after_text: after_text.clone()
+        u_text: ""
+        du_text: ""
+        dv_text: ""
+        v_text: ""
+        substitution_u: ""
+        substitution_du: ""
+    }
+}
+
+fn trim_space(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+fn starts_with(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    for i in 0u64..prefix.len() {
+        if s.byte(i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+/// Split a source such as "int(2*x*cos(x^2), x)" or "integrate(x*e^x)"
+/// into the integrand and the variable. A bare integrand uses x, or the
+/// given default when it is not empty.
+pub fn split_integral(source: str, default_variable: str) -> (str, str) {
+    let s = trim_space(source)
+    let inner: Option<str> = .None
+    for name in ["integrate", "int"] {
+        let head: str = name.clone()
+        head.push("(")
+        if inner is .None && starts_with(s, head) && s.byte(s.len() - 1u64) == 41u8 {
+            let body: str = ""
+            for i in head.len()..(s.len() - 1u64) { body.push_byte(s.byte(i)) }
+            inner = .Some(move body)
+        }
+    }
+    let fallback = if trim_space(default_variable).is_empty() { "x" } else { trim_space(default_variable) }
+    let .Some(body) = inner else { return (s, fallback) }
+    // Find the last top-level comma, which separates the variable.
+    let depth = 0i64
+    let comma: Option<u64> = .None
+    for i in 0u64..body.len() {
+        let b = body.byte(i)
+        if b == 40u8 || b == 91u8 { depth += 1i64 }
+        if b == 41u8 || b == 93u8 { depth -= 1i64 }
+        if b == 44u8 && depth == 0i64 { comma = .Some(i) }
+    }
+    let .Some(at) = comma else { return (trim_space(body), fallback) }
+    let expr: str = ""
+    for i in 0u64..at { expr.push_byte(body.byte(i)) }
+    let var: str = ""
+    for i in (at + 1u64)..body.len() { var.push_byte(body.byte(i)) }
+    let v = trim_space(var)
+    (trim_space(expr), if v.is_empty() { fallback } else { v })
+}
+
+/// Steps recorded by the engine for one indefinite integral. Accepts a
+/// bare integrand or an int(...) call. Empty when the integral fails.
+pub fn integral_steps(source: str, variable: str) -> Vec<CalcStep> {
+    let (expr, var) = split_integral(source, variable)
+    let out: Vec<CalcStep> = []
+    try {
+        let res = quotient_engine.api.integrate_source(expr, var)?
+        for s in res.steps { out.push(from_engine(s.clone())) }
+    } catch { _ => () }
+    move out
+}
+
+/// Result text of one indefinite integral, or empty on failure.
+pub fn integral_answer(source: str, variable: str) -> str {
+    let (expr, var) = split_integral(source, variable)
+    try {
+        let res = quotient_engine.api.integrate_source(expr, var)?
+        res.result_text.clone()
+    } catch { _ => "" }
+}
+
+/// Problem caption for one integral, such as "integral(2x*cos(x^2), x)".
+pub fn integral_problem(source: str, variable: str) -> str {
+    let (expr, var) = split_integral(source, variable)
+    let out: str = "integral("
+    out.push(expr)
+    out.push(", ")
+    out.push(var)
+    out.push(")")
+    move out
+}
+
+/// Kind of card a step gets.
+pub enum CardKind { Plain, USub, Ibp }
+
+/// True for the engine's u-substitution rule names.
+pub fn is_usub_rule(rule: str) -> bool {
+    rule == "u_substitution" || rule == "u_sub"
+}
+
+/// True for the engine's integration-by-parts choice rule names.
+pub fn is_ibp_rule(rule: str) -> bool {
+    rule == "integration_by_parts" || rule == "ibp"
+}
+
+/// The two lines of a u-substitution callout.
+pub struct USubCallout {
+    pub u_line: str
+    pub du_line: str
+}
+
+/// The four cells of an integration-by-parts grid.
+pub struct IbpTable {
+    pub u: str
+    pub dv: str
+    pub du: str
+    pub v: str
+}
+
+/// Extract the u and du lines of a u-substitution step, or .None when the
+/// step is not a substitution or its metadata is missing.
+pub fn usub_callout(step: CalcStep) -> Option<USubCallout> {
+    if !is_usub_rule(step.rule) { return .None }
+    let u = trim_space(step.substitution_u)
+    let du = trim_space(step.substitution_du)
+    if u.is_empty() || du.is_empty() { return .None }
+    .Some(USubCallout { u_line: u, du_line: du })
+}
+
+/// Extract the 2x2 table of an integration-by-parts step, or .None when
+/// the step is not a parts choice or any of u, du, dv, v is missing.
+pub fn ibp_table(step: CalcStep) -> Option<IbpTable> {
+    if !is_ibp_rule(step.rule) { return .None }
+    let u = trim_space(step.u_text)
+    let du = trim_space(step.du_text)
+    let dv = trim_space(step.dv_text)
+    let v = trim_space(step.v_text)
+    if u.is_empty() || du.is_empty() || dv.is_empty() || v.is_empty() { return .None }
+    .Some(IbpTable { u, dv, du, v })
+}
+
+/// Card kind for a step. A matching rule with missing metadata stays plain.
+pub fn card_kind(step: CalcStep) -> CardKind {
+    if usub_callout(step.clone()) is .Some(_) { return .USub }
+    if ibp_table(step.clone()) is .Some(_) { return .Ibp }
+    .Plain
+}
+
+/// Number of steps that carry a u-substitution callout.
+pub fn usub_count(steps: Vec<CalcStep>) -> u64 {
+    let n = 0u64
+    for s in steps { if card_kind(s.clone()) is .USub { n += 1u64 } }
+    n
+}
+
+/// Number of steps that carry an integration-by-parts grid.
+pub fn ibp_count(steps: Vec<CalcStep>) -> u64 {
+    let n = 0u64
+    for s in steps { if card_kind(s.clone()) is .Ibp { n += 1u64 } }
+    n
+}
+
+/// Widest the card column gets, matching the step viewer and Solve column.
+pub const MAX_COLUMN_W: f32 = 760.0
+
+/// Golden scene width.
+pub const SCENE_W: f32 = 1280.0
+
+/// Characters per line for prose at body size inside a card.
+pub const WRAP_CHARS: u64 = 88u64
+
+/// Math size inside cards, the callout, and the grid.
+pub const MATH_PT: f32 = 18.0
+
+/// Caption drawn above the u-substitution lines.
+pub const USUB_CAPTION: str = "Substitution"
+
+/// Caption drawn above the integration-by-parts grid.
+pub const IBP_CAPTION: str = "Integration by parts"
+
+/// Greedy word wrap for prose.
+pub fn wrap_text(text: str, width: u64) -> Vec<str> {
+    let words = text.split(" ")
+    let lines: Vec<str> = []
+    let cur: str = ""
+    for w in words {
+        if cur.is_empty() {
+            cur.push(w)
+        } else if cur.len() + 1u64 + w.len() <= width {
+            cur.push(" ")
+            cur.push(w)
+        } else {
+            lines.push(cur.clone())
+            cur = w.clone()
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() { lines.push(move cur) }
+    move lines
+}
+
+/// Lay out one math source through the typesetter, or .None.
+pub fn typeset_math(source: str, dark: bool, pt: f32) -> Option<quotient_ui.typeset.TypesetResult> {
+    if source.is_empty() { return .None }
+    let cfg = if dark { quotient_ui.typeset.config_dark(pt) } else { quotient_ui.typeset.config_light(pt) }
+    quotient_ui.typeset.typeset_source(source, cfg)
+}
+
+/// True when a math source lays out through the typesetter.
+pub fn math_typesets(source: str, dark: bool) -> bool {
+    typeset_math(source, dark, MATH_PT) is .Some(_)
+}
+
+/// Size of one math source: width and height. Falls back to a rough
+/// estimate when the typesetter cannot lay the source out.
+pub fn math_size(source: str, dark: bool, pt: f32) -> (f32, f32) {
+    match typeset_math(source, dark, pt) {
+        .Some(res) => (res.metrics.width, quotient_ui.typeset.metrics_height(res.metrics))
+        .None => (source.len().to_f32() * pt * 0.55, pt)
+    }
+}
+
+priv struct Palette {
+    canvas: str
+    surface: str
+    raised: str
+    ink: str
+    muted: str
+    subtle: str
+    hairline: str
+}
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn palette(dark: bool) -> Palette {
+    let t = quotient_ui.design.tokens(dark)
+    Palette {
+        canvas: hex_color(t.canvas)
+        surface: hex_color(t.surface)
+        raised: hex_color(t.raised)
+        ink: hex_color(t.ink)
+        muted: hex_color(t.muted)
+        subtle: hex_color(t.subtle)
+        hairline: hex_color(t.hairline)
+    }
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+/// Append the typesetter's draw commands for one math source at (x, top).
+/// Returns the width used.
+priv fn push_math(mut out: str, source: str, x: f32, top: f32, pt: f32, dark: bool, ink: str) -> f32 {
+    match typeset_math(source, dark, pt) {
+        .Some(res) => {
+            for cmd in res.commands {
+                match cmd {
+                    quotient_ui.typeset.DrawCmd.Text { x: tx, y: ty, text, size_pt, italic, color, .. } => {
+                        out.push("math_text ")
+                        push_px(mut out, x + tx); out.push(" ")
+                        push_px(mut out, top + ty); out.push(" ")
+                        push_px(mut out, size_pt); out.push(" ")
+                        out.push(if italic { "italic" } else { "normal" })
+                        out.push(" "); out.push(hex_color(color))
+                        out.push(" \""); out.push(text); out.push("\"\n")
+                    }
+                    quotient_ui.typeset.DrawCmd.Rule { x: rx, y: ry, w: rw, h: rh, color } => {
+                        out.push("math_rule ")
+                        push_px(mut out, x + rx); out.push(" ")
+                        push_px(mut out, top + ry); out.push(" ")
+                        push_px(mut out, rw); out.push(" ")
+                        push_px(mut out, rh); out.push(" ")
+                        out.push(hex_color(color)); out.push("\n")
+                    }
+                    quotient_ui.typeset.DrawCmd.Stroke { x0, y0, x1, y1, thickness, color } => {
+                        out.push("math_stroke ")
+                        push_px(mut out, x + x0); out.push(" ")
+                        push_px(mut out, top + y0); out.push(" ")
+                        push_px(mut out, x + x1); out.push(" ")
+                        push_px(mut out, top + y1); out.push(" ")
+                        push_px(mut out, thickness); out.push(" ")
+                        out.push(hex_color(color)); out.push("\n")
+                    }
+                }
+            }
+            res.metrics.width
+        }
+        .None => {
+            push_text(mut out, x, top + pt * 0.78, pt, ink, "math", source)
+            source.len().to_f32() * pt * 0.55
+        }
+    }
+}
+
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+/// Padding inside the callout and the grid.
+pub const BOX_PAD: f32 = 12.0
+
+/// Gap between the u line and the du line in the callout.
+pub const CALLOUT_GAP: f32 = 6.0
+
+/// Height of the caption line above a callout or grid.
+pub const CAPTION_H: f32 = 20.0
+
+/// Size of the u-substitution callout: width and height.
+pub fn callout_size(c: USubCallout, dark: bool) -> (f32, f32) {
+    let (uw, uh) = math_size(c.u_line, dark, MATH_PT)
+    let (dw, dh) = math_size(c.du_line, dark, MATH_PT)
+    let inner = if uw > dw { uw } else { dw }
+    let cap = advance(USUB_CAPTION, 12.0)
+    let w = (if inner > cap { inner } else { cap }) + BOX_PAD * 2.0
+    (w, BOX_PAD * 2.0 + CAPTION_H + uh + CALLOUT_GAP + dh)
+}
+
+/// Snapshot the u-substitution callout at (x, y). Returns its height.
+pub fn snap_callout(mut out: str, c: USubCallout, x: f32, y: f32, dark: bool) -> f32 {
+    let p = palette(dark)
+    let (w, h) = callout_size(c.clone(), dark)
+    push_rect(mut out, x, y, w, h, 8.0, p.canvas, p.hairline)
+    push_text(mut out, x + BOX_PAD, y + BOX_PAD + 13.0, 12.0, p.muted, "ui", USUB_CAPTION)
+    let (_, uh) = math_size(c.u_line, dark, MATH_PT)
+    let uy = y + BOX_PAD + CAPTION_H
+    let _ = push_math(mut out, c.u_line, x + BOX_PAD, uy, MATH_PT, dark, p.ink)
+    let _ = push_math(mut out, c.du_line, x + BOX_PAD, uy + uh + CALLOUT_GAP, MATH_PT, dark, p.ink)
+    h
+}
+
+/// Padding inside one grid cell.
+pub const CELL_PAD_X: f32 = 14.0
+pub const CELL_PAD_Y: f32 = 10.0
+
+/// Label column width inside a grid cell, before the value.
+pub const CELL_LABEL_W: f32 = 34.0
+
+fn cell_size(label: str, value: str, dark: bool) -> (f32, f32) {
+    let (vw, vh) = math_size(value, dark, MATH_PT)
+    let _ = label
+    (CELL_PAD_X * 2.0 + CELL_LABEL_W + vw, CELL_PAD_Y * 2.0 + (if vh > MATH_PT { vh } else { MATH_PT }))
+}
+
+/// Column widths and row heights of the grid: (left column, right column, top row, bottom row).
+pub fn grid_tracks(t: IbpTable, dark: bool) -> (f32, f32, f32, f32) {
+    let (uw, uh) = cell_size("u", t.u, dark)
+    let (dvw, dvh) = cell_size("dv", t.dv, dark)
+    let (duw, duh) = cell_size("du", t.du, dark)
+    let (vw, vh) = cell_size("v", t.v, dark)
+    (if uw > duw { uw } else { duw }, if dvw > vw { dvw } else { vw }, if uh > dvh { uh } else { dvh }, if duh > vh { duh } else { vh })
+}
+
+/// Size of the integration-by-parts grid including its caption: width and height.
+pub fn grid_size(t: IbpTable, dark: bool) -> (f32, f32) {
+    let (c0, c1, r0, r1) = grid_tracks(t, dark)
+    (c0 + c1, CAPTION_H + r0 + r1)
+}
+
+fn snap_cell(mut out: str, label: str, value: str, x: f32, y: f32, h: f32, dark: bool, p: Palette) {
+    push_text(mut out, x + CELL_PAD_X, y + h * 0.5 + 4.0, 12.0, p.muted, "ui", label)
+    let (_, vh) = math_size(value, dark, MATH_PT)
+    let _ = push_math(mut out, value, x + CELL_PAD_X + CELL_LABEL_W, y + (h - vh) * 0.5, MATH_PT, dark, p.ink)
+}
+
+/// Snapshot the 2x2 integration-by-parts grid at (x, y), laid out as
+/// u | dv over du | v. Returns its height.
+pub fn snap_grid(mut out: str, t: IbpTable, x: f32, y: f32, dark: bool) -> f32 {
+    let p = palette(dark)
+    let (c0, c1, r0, r1) = grid_tracks(t.clone(), dark)
+    let (w, h) = grid_size(t.clone(), dark)
+    push_text(mut out, x, y + 13.0, 12.0, p.muted, "ui", IBP_CAPTION)
+    let gy = y + CAPTION_H
+    push_rect(mut out, x, gy, w, r0 + r1, 8.0, p.canvas, p.hairline)
+    // Column divider and row divider.
+    push_rect(mut out, x + c0, gy, 1.0, r0 + r1, 0.0, p.hairline, "none")
+    push_rect(mut out, x, gy + r0, w, 1.0, 0.0, p.hairline, "none")
+    snap_cell(mut out, "u", t.u, x, gy, r0, dark, p)
+    snap_cell(mut out, "dv", t.dv, x + c0, gy, r0, dark, p)
+    snap_cell(mut out, "du", t.du, x, gy + r0, r1, dark, p)
+    snap_cell(mut out, "v", t.v, x + c0, gy + r0, r1, dark, p)
+    h
+}
+
+/// Card padding.
+pub const CARD_PAD: f32 = 16.0
+
+/// Height of the before -> after transition line.
+fn transition_height(step: CalcStep, dark: bool) -> f32 {
+    let (_, bh) = math_size(step.before_text, dark, MATH_PT)
+    let (_, ah) = math_size(step.after_text, dark, MATH_PT)
+    let m = if bh > ah { bh } else { ah }
+    if m > MATH_PT + 8.0 { m } else { MATH_PT + 8.0 }
+}
+
+/// Height of the extra box under a card's transition, with the gap above it.
+fn extra_height(step: CalcStep, dark: bool) -> f32 {
+    match usub_callout(step.clone()) {
+        .Some(c) => {
+            let (_, h) = callout_size(c, dark)
+            return 12.0 + h
+        }
+        .None => ()
+    }
+    match ibp_table(step.clone()) {
+        .Some(t) => {
+            let (_, h) = grid_size(t, dark)
+            return 12.0 + h
+        }
+        .None => ()
+    }
+    0.0
+}
+
+/// Height of one step card.
+pub fn card_height(step: CalcStep, dark: bool) -> f32 {
+    let expl = wrap_text(step.explanation, WRAP_CHARS).len().to_f32() * 20.0
+    CARD_PAD + 22.0 + 6.0 + expl + 8.0 + transition_height(step.clone(), dark) + extra_height(step.clone(), dark) + CARD_PAD
+}
+
+/// Snapshot one step card at (x, y) with width w. Returns the height used.
+pub fn snap_card(mut out: str, step: CalcStep, index: u64, x: f32, y: f32, w: f32, dark: bool) -> f32 {
+    let p = palette(dark)
+    let h = card_height(step.clone(), dark)
+    push_rect(mut out, x, y, w, h, 12.0, p.surface, p.hairline)
+    let ix = x + CARD_PAD
+    let num: str = ""
+    num.push_u64(index + 1u64)
+    push_text(mut out, ix, y + CARD_PAD + 14.0, 12.0, p.subtle, "ui", num.clone())
+    push_text(mut out, ix + advance(num, 12.0) + 10.0, y + CARD_PAD + 15.0, 16.0, p.ink, "ui", step.title.clone())
+    let expl = wrap_text(step.explanation, WRAP_CHARS)
+    let ey = y + CARD_PAD + 22.0 + 6.0
+    for i in 0u64..expl.len() {
+        push_text(mut out, ix, ey + i.to_f32() * 20.0 + 14.0, 14.0, p.muted, "ui", expl[i].clone())
+    }
+    let ty = ey + expl.len().to_f32() * 20.0 + 8.0
+    let th = transition_height(step.clone(), dark)
+    let (_, bh) = math_size(step.before_text, dark, MATH_PT)
+    let bw = push_math(mut out, step.before_text, ix, ty + (th - bh) * 0.5, MATH_PT, dark, p.ink)
+    push_text(mut out, ix + bw + 12.0, ty + th * 0.5 + 5.0, 14.0, p.muted, "ui", "->")
+    let (_, ah) = math_size(step.after_text, dark, MATH_PT)
+    let _ = push_math(mut out, step.after_text, ix + bw + 40.0, ty + (th - ah) * 0.5, MATH_PT, dark, p.ink)
+    let by = ty + th + 12.0
+    match usub_callout(step.clone()) {
+        .Some(c) => { let _ = snap_callout(mut out, c, ix, by, dark) }
+        .None => {
+            match ibp_table(step.clone()) {
+                .Some(t) => { let _ = snap_grid(mut out, t, ix, by, dark) }
+                .None => ()
+            }
+        }
+    }
+    h
+}
+
+/// Cards for one integral solution.
+pub struct CardsState {
+    pub steps: Vec<CalcStep>
+    pub problem: str
+    pub answer: str
+    pub dark: bool
+}
+
+/// Build the cards for one integral source, such as "int(x*e^x, x)".
+pub fn cards_for(source: str, variable: str, dark: bool) -> CardsState {
+    CardsState {
+        steps: integral_steps(source, variable)
+        problem: integral_problem(source, variable)
+        answer: integral_answer(source, variable)
+        dark
+    }
+}
+/// Deterministic draw-command snapshot of the calculus step cards,
+/// centered in a 760 px column. The first line carries the theme, the
+/// step count, the callout and grid counts, and the scene size.
+pub fn scene_snapshot(s: CardsState, dark: bool) -> str {
+    let p = palette(dark)
+    let column = MAX_COLUMN_W
+    let x = (SCENE_W - column) * 0.5
+    let body: str = ""
+    push_text(mut body, x, 48.0, 12.0, p.muted, "ui", "Solution steps")
+    let pw = push_math(mut body, s.problem, x, 58.0, MATH_PT, dark, p.ink)
+    if !s.answer.is_empty() {
+        push_text(mut body, x + pw + 24.0, 76.0, 18.0, p.muted, "ui", "->")
+        let _ = push_math(mut body, s.answer, x + pw + 52.0, 58.0, MATH_PT, dark, p.ink)
+    }
+    let count = s.steps.len()
+    let title = if count == 1u64 { "Steps, 1 step" } else { "Steps, ${count} steps" }
+    push_text(mut body, x, 116.0, 12.0, p.muted, "ui", title)
+    let y = 140.0
+    for i in 0u64..s.steps.len() {
+        let h = snap_card(mut body, s.steps[i].clone(), i, x, y, column, dark)
+        y += h + 12.0
+    }
+    let scene_h = y + 20.0
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" steps=${count} usub=${usub_count(s.steps.clone())} ibp=${ibp_count(s.steps.clone())} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, scene_h)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, scene_h, 0.0, p.canvas, "none")
+    out.push(body)
+    move out
+}
+
+/// Golden: u-substitution for int(2x*cos(x^2)).
+pub fn golden_usub(dark: bool) -> str {
+    scene_snapshot(cards_for("int(2x*cos(x^2))", "x", dark), dark)
+}
+
+/// Golden: integration by parts for int(x*e^x).
+pub fn golden_ibp(dark: bool) -> str {
+    scene_snapshot(cards_for("int(x*e^x)", "x", dark), dark)
+}

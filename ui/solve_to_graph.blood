@@ -1,0 +1,1218 @@
+/// Solve-to-Graph one-click handoff (QT-086): a "Graph this" button on a
+/// Solve result card that jumps to the Graph tab with the relevant curves
+/// plotted, the viewport framed around the real solutions, and the exact
+/// solutions pinned. The module reads the shared workspace state and the
+/// engine API without changing either.
+namespace quotient_ui.solve_to_graph
+
+/// Label of the handoff button.
+pub const BUTTON_LABEL: str = "Graph this"
+
+/// What kind of solved input the handoff plots.
+@derive(Copy, Eq)
+pub enum PlotKind { None, Equation, Inequality, System, Expression, Derivative, Integral }
+
+/// Short lowercase name of a plot kind.
+pub fn kind_name(kind: PlotKind) -> str {
+    match kind {
+        PlotKind.None => "none"
+        PlotKind.Equation => "equation"
+        PlotKind.Inequality => "inequality"
+        PlotKind.System => "system"
+        PlotKind.Expression => "expression"
+        PlotKind.Derivative => "derivative"
+        PlotKind.Integral => "integral"
+    }
+}
+
+fn trim_space(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+/// Splits a system source on top-level semicolons, commas, and newlines.
+pub fn split_statements(source: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(source)
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let depth: i64 = 0
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1; cur.push_byte(b) }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0 { depth -= 1 }; cur.push_byte(b) }
+        else if (b == 59u8 || b == 44u8 || b == 10u8) && depth == 0 {
+            let piece = trim_space(std.bytes.Bytes.into_str(move cur) ?? "")
+            if !piece.is_empty() { parts.push(piece) }
+            cur = std.bytes.Bytes.new()
+        } else { cur.push_byte(b) }
+    }
+    let tail = trim_space(std.bytes.Bytes.into_str(move cur) ?? "")
+    if !tail.is_empty() { parts.push(tail) }
+    move parts
+}
+
+/// Parsed shape of one statement.
+@derive(Copy, Eq)
+pub enum Shape { Invalid, Matrix, Relation, Plain }
+
+pub struct StatementShape {
+    pub shape: Shape = Shape.Invalid
+    pub op: quotient_engine.ast.RelOp = quotient_engine.ast.RelOp.Eq
+    pub left: str = ""
+    pub right: str = ""
+    pub text: str = ""
+    pub vars: Vec<str> = []
+}
+
+fn text_of(expr: quotient_engine.ast.Expr) -> str {
+    try { quotient_engine.ast.to_text(expr)? } catch { _ => "" }
+}
+
+fn vars_of(expr: quotient_engine.ast.Expr) -> Vec<str> {
+    try { quotient_engine.ast.free_vars(expr)? } catch { _ => [] }
+}
+
+fn child_of(child: Box<quotient_engine.ast.Expr>) -> Option<quotient_engine.ast.Expr> {
+    try { .Some(quotient_engine.ast.boxed_child(child)?) } catch { _ => .None }
+}
+
+fn has_matrix(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Matrix(_) => true
+        .Add(terms) => { let hit = false; for t in terms { if has_matrix(t) { hit = true } }; hit }
+        .Mul(factors) => { let hit = false; for f in factors { if has_matrix(f) { hit = true } }; hit }
+        .Div(a, b) => child_has_matrix(a) || child_has_matrix(b)
+        .Pow(a, b) => child_has_matrix(a) || child_has_matrix(b)
+        .Neg(a) => child_has_matrix(a)
+        .Call(_, args) => { let hit = false; for a in args { if has_matrix(a) { hit = true } }; hit }
+        .Rel(_, a, b) => child_has_matrix(a) || child_has_matrix(b)
+        _ => false
+    }
+}
+
+fn child_has_matrix(child: Box<quotient_engine.ast.Expr>) -> bool {
+    match child_of(child) {
+        .Some(e) => has_matrix(e)
+        .None => false
+    }
+}
+
+/// Shape of one statement source.
+pub fn statement_shape(source: str) -> StatementShape {
+    let parsed = match quotient_engine.api.parse(source) {
+        .Ok(doc) => doc
+        .Err(_) => return StatementShape {}
+    }
+    if parsed.statements.len() != 1u64 { return StatementShape {} }
+    let expr = parsed.statements[0u64].expression
+    if has_matrix(expr) { return StatementShape { shape: Shape.Matrix } }
+    let vars = vars_of(expr)
+    let text = text_of(expr)
+    match expr {
+        .Rel(op, l, r) => {
+            let lt = match child_of(l) { .Some(e) => text_of(e), .None => "" }
+            let rt = match child_of(r) { .Some(e) => text_of(e), .None => "" }
+            StatementShape { shape: Shape.Relation, op: op, left: lt, right: rt, text: text, vars: vars }
+        }
+        _ => StatementShape { shape: Shape.Plain, text: text, vars: vars }
+    }
+}
+
+/// True when every free variable is x or y.
+pub fn only_xy(vars: Vec<str>) -> bool {
+    for v in vars {
+        if v != "x" && v != "y" { return false }
+    }
+    true
+}
+
+/// True when y is a free variable.
+pub fn has_y(vars: Vec<str>) -> bool {
+    for v in vars { if v == "y" { return true } }
+    false
+}
+
+/// Calculus intent of the input, or None for plain algebra.
+pub fn calculus_intent(source: str) -> Option<quotient_engine.calculus_router.CalculusOp> {
+    quotient_engine.api.detect_calculus_intent(trim_space(source))
+}
+
+/// Classification of a solved input for the handoff.
+pub struct Classification {
+    pub kind: PlotKind = PlotKind.None
+    pub statements: Vec<str> = []
+    pub reason: str = ""
+}
+
+fn classify_calculus(source: str, op: quotient_engine.calculus_router.CalculusOp) -> Classification {
+    match op {
+        .Diff => Classification { kind: PlotKind.Derivative, statements: [source.clone()] }
+        .Integrate => Classification { kind: PlotKind.Integral, statements: [source.clone()] }
+        .DefiniteIntegral => Classification { kind: PlotKind.Integral, statements: [source.clone()] }
+        _ => Classification { reason: "calculus result is not a curve" }
+    }
+}
+
+/// Classifies the solved input. Plottable kinds are equations,
+/// inequalities, systems, expressions in x, derivatives, and integrals.
+pub fn classify(source: str) -> Classification {
+    let src = trim_space(source)
+    if src.is_empty() { return Classification { reason: "empty input" } }
+    if calculus_intent(src) is .Some(op) { return classify_calculus(src, op) }
+    let parts = split_statements(src)
+    if parts.len() >= 2u64 {
+        for p in parts {
+            let sh = statement_shape(p)
+            if sh.shape != Shape.Relation || sh.op != quotient_engine.ast.RelOp.Eq { return Classification { reason: "system statements must be equations" } }
+            if !only_xy(sh.vars) { return Classification { reason: "system uses other variables" } }
+        }
+        return Classification { kind: PlotKind.System, statements: parts }
+    }
+    let sh = statement_shape(src)
+    match sh.shape {
+        Shape.Invalid => Classification { reason: "input does not parse" }
+        Shape.Matrix => Classification { reason: "matrices are not plotted" }
+        Shape.Plain => {
+            if !only_xy(sh.vars) || has_y(sh.vars) { return Classification { reason: "expression is not a function of x" } }
+            Classification { kind: PlotKind.Expression, statements: [src.clone()] }
+        }
+        Shape.Relation => {
+            if sh.op == quotient_engine.ast.RelOp.Ne { return Classification { reason: "not-equal relations are not plotted" } }
+            if !only_xy(sh.vars) { return Classification { reason: "relation uses other variables" } }
+            if sh.op == quotient_engine.ast.RelOp.Eq {
+                Classification { kind: PlotKind.Equation, statements: [src.clone()] }
+            } else {
+                Classification { kind: PlotKind.Inequality, statements: [src.clone()] }
+            }
+        }
+    }
+}
+
+/// True when the solved input can be handed off to the Graph tab.
+pub fn is_plottable(source: str) -> bool {
+    classify(source).kind != PlotKind.None
+}
+
+/// True when the result card should show the Graph this button: the
+/// solve succeeded and the input is plottable.
+pub fn shows_button(source: str, solved_ok: bool) -> bool {
+    solved_ok && is_plottable(source)
+}
+
+/// One curve the handoff plots on the Graph tab.
+pub struct PlotCurve {
+    pub source: str = ""
+    pub label: str = ""
+    pub color_index: u64 = 0u64
+    pub implicit: bool = false
+    pub dashed: bool = false
+}
+
+fn curve(source: str, label: str, color_index: u64, implicit: bool) -> PlotCurve {
+    PlotCurve { source: source.clone(), label: label.clone(), color_index: color_index, implicit: implicit }
+}
+
+/// True when the source is the bare variable y.
+fn is_bare_y(text: str) -> bool { trim_space(text) == "y" }
+
+/// Explicit right-hand side when a relation reads y = f(x), y < f(x),
+/// or f(x) = y.
+pub fn explicit_rhs(sh: StatementShape) -> Option<str> {
+    if sh.shape != Shape.Relation || sh.op == quotient_engine.ast.RelOp.Ne { return .None }
+    if is_bare_y(sh.left) && !sh.right.contains("y") { return .Some(sh.right.clone()) }
+    if is_bare_y(sh.right) && !sh.left.contains("y") { return .Some(sh.left.clone()) }
+    .None
+}
+
+/// Right-hand side of y solved from an equation that is linear in y,
+/// for example x + y = 4 gives -x + 4.
+pub fn solve_for_y(source: str) -> Option<str> {
+    try {
+        let sol = quotient_engine.api.solve_linear_for(source, "y")?
+        match sol.solution {
+            .Some(e) => {
+                let t = text_of(e)
+                if t.is_empty() || t.contains("y") { .None } else { .Some(t) }
+            }
+            .None => .None
+        }
+    } catch { _ => .None }
+}
+
+/// Curves for one equation or inequality boundary statement.
+pub fn curves_for_statement(source: str, first_color: u64) -> Vec<PlotCurve> {
+    let sh = statement_shape(source)
+    let out: Vec<PlotCurve> = []
+    if sh.shape == Shape.Plain {
+        out.push(curve(sh.text, "y = ${sh.text}", first_color, false))
+        return move out
+    }
+    if sh.shape != Shape.Relation { return move out }
+    if explicit_rhs(sh) is .Some(rhs) {
+        out.push(curve(rhs, "y = ${rhs}", first_color, false))
+        return move out
+    }
+    if !has_y(sh.vars) {
+        out.push(curve(sh.left, "y = ${sh.left}", first_color, false))
+        out.push(curve(sh.right, "y = ${sh.right}", first_color + 1u64, false))
+        return move out
+    }
+    if solve_for_y(source) is .Some(rhs) {
+        out.push(curve(rhs, "y = ${rhs}", first_color, false))
+        return move out
+    }
+    out.push(curve(source, sh.text, first_color, true))
+    move out
+}
+
+/// One pinned exact solution on the graph.
+pub struct Pin {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub label: str = ""
+    pub exact_x: str = ""
+    pub exact_y: str = ""
+    /// False for strict inequality endpoints, drawn as open circles.
+    pub closed: bool = true
+}
+
+fn abs_f(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
+
+/// Formats a coordinate: integers without a decimal point, otherwise
+/// up to six decimals with trailing zeros trimmed.
+pub fn format_coord(v: f64) -> str {
+    if !v.is_finite() { return "?" }
+    let r = if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
+    if abs_f(v - r.to_f64()) < 1.0e-9 {
+        if r == 0 { return "0" }
+        return "${r}"
+    }
+    let out: str = ""
+    out.push_f64(v, 6u8)
+    while out.ends_with("0") { out = out[0u64..out.len() - 1u64].clone() }
+    if out.ends_with(".") { out = out[0u64..out.len() - 1u64].clone() }
+    move out
+}
+
+/// Pin label in exact form when exact texts are known.
+pub fn pin_label(exact_x: str, exact_y: str) -> str {
+    "(${exact_x}, ${exact_y})"
+}
+
+pub fn make_pin(x: f64, y: f64, exact_x: str, exact_y: str, closed: bool) -> Pin {
+    let ex = if exact_x.is_empty() { format_coord(x) } else { exact_x.clone() }
+    let ey = if exact_y.is_empty() { format_coord(y) } else { exact_y.clone() }
+    Pin { x: x, y: y, label: pin_label(ex, ey), exact_x: ex, exact_y: ey, closed: closed }
+}
+
+/// Evaluates an expression in x at one x, or None when undefined.
+pub fn eval_at(source: str, x: f64) -> Option<f64> {
+    let parsed = match quotient_engine.api.parse(source) {
+        .Ok(doc) => doc
+        .Err(_) => return .None
+    }
+    if parsed.statements.len() != 1u64 { return .None }
+    let vars = Map.new<str, f64>()
+    vars.insert("x", x)
+    let v = try { quotient_engine.numeric.evaluate(parsed.statements[0u64].expression, vars, .Rad)? } catch { _ => return .None }
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+/// Evaluates a constant bound text such as "0", "3", or "pi".
+pub fn eval_constant(source: str) -> Option<f64> {
+    let t = trim_space(source)
+    if t == "-inf" || t == "inf" || t == "-infinity" || t == "infinity" { return .None }
+    eval_at(t, 0.0)
+}
+
+/// Splits an answer list on top-level commas and semicolons.
+fn split_answers(text: str) -> Vec<str> {
+    split_statements(text)
+}
+
+/// Exact right-hand sides of "x = ..." pieces in a solve answer, in order.
+pub fn exact_roots(answer: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for piece in split_answers(answer) {
+        let p = trim_space(piece)
+        if p.starts_with("x = ") {
+            let rhs = trim_space(p[4u64..p.len()].clone())
+            // Drop family suffixes such as ", k in Z".
+            if rhs.contains(", k in") {
+                let parts = rhs.split(", k in")
+                rhs = trim_space(parts[0u64].clone())
+            }
+            out.push(rhs)
+        }
+    }
+    move out
+}
+
+/// Real roots of an equation in x from the engine, with exact texts
+/// taken from the answer when they line up one to one.
+pub fn equation_pins(source: str) -> Vec<Pin> {
+    let out: Vec<Pin> = []
+    let res = try { quotient_engine.api.solve_auto(source)? } catch { _ => return move out }
+    let exact = exact_roots(res.text)
+    let sh = statement_shape(source)
+    let use_exact = exact.len() == res.numeric.len()
+    for i in 0u64..res.numeric.len() {
+        let x = res.numeric[i]
+        if !x.is_finite() { continue }
+        let y = if sh.shape == Shape.Relation { eval_at(sh.left, x) ?? 0.0 } else { 0.0 }
+        let ex = if use_exact { exact[i].clone() } else { "" }
+        out.push(make_pin(x, y, ex, format_coord(y), true))
+    }
+    move out
+}
+
+/// Real roots of an expression f(x), pinned where the curve crosses y = 0.
+pub fn expression_pins(source: str) -> Vec<Pin> {
+    let eq = "(${trim_space(source)}) = 0"
+    let out: Vec<Pin> = []
+    let res = try { quotient_engine.api.solve_auto(eq)? } catch { _ => return move out }
+    let exact = exact_roots(res.text)
+    let use_exact = exact.len() == res.numeric.len()
+    for i in 0u64..res.numeric.len() {
+        let x = res.numeric[i]
+        if !x.is_finite() { continue }
+        let ex = if use_exact { exact[i].clone() } else { "" }
+        out.push(make_pin(x, 0.0, ex, "0", true))
+    }
+    move out
+}
+
+/// One shaded region in world coordinates.
+pub struct ShadeRect {
+    pub x_min: f64 = 0.0
+    pub x_max: f64 = 0.0
+    pub y_min: f64 = 0.0
+    pub y_max: f64 = 0.0
+}
+
+/// Solution of a one-variable inequality: endpoint pins and the
+/// x ranges to shade as vertical bands.
+pub struct InequalityPlot {
+    pub pins: Vec<Pin> = []
+    pub bands: Vec<ShadeRect> = []
+    pub text: str = ""
+    pub ok: bool = false
+}
+
+/// Reads the engine inequality solution for an inequality in x only.
+pub fn inequality_in_x(source: str) -> InequalityPlot {
+    let out = InequalityPlot {}
+    let res = try { quotient_engine.api.solve_auto(source)? } catch { _ => return out }
+    out.text = res.text.clone()
+    out.ok = true
+    for iv in res.intervals {
+        let lo = eval_constant(iv.lower)
+        let hi = eval_constant(iv.upper)
+        if lo is .Some(a) {
+            out.pins.push(make_pin(a, 0.0, iv.lower, "0", iv.lower_closed))
+        }
+        if hi is .Some(b) {
+            out.pins.push(make_pin(b, 0.0, iv.upper, "0", iv.upper_closed))
+        }
+        out.bands.push(ShadeRect {
+            x_min: lo ?? std.f64.NEG_INFINITY
+            x_max: hi ?? std.f64.INFINITY
+            y_min: std.f64.NEG_INFINITY
+            y_max: std.f64.INFINITY
+        })
+    }
+    move out
+}
+
+/// Exact value text of one variable in a "x = 3, y = 1" answer.
+fn exact_value(answer: str, name: str) -> str {
+    let prefix = "${name} = "
+    for piece in split_answers(answer) {
+        let p = trim_space(piece)
+        if p.starts_with(prefix) { return trim_space(p[prefix.len()..p.len()].clone()) }
+    }
+    ""
+}
+
+/// Intersection pins of a system in x and y, from the engine system solver.
+pub fn system_pins(source: str) -> Vec<Pin> {
+    let out: Vec<Pin> = []
+    let joined = join_statements(split_statements(source))
+    try {
+        let sol = quotient_engine.api.solve_linear_system(joined)?
+        let ex = ""
+        let ey = ""
+        let vx: Option<f64> = .None
+        let vy: Option<f64> = .None
+        for item in sol.values {
+            if item.variable == "x" {
+                ex = item.expression.clone()
+                if item.value is .Some(r) { vx = .Some(r.to_f64()) }
+            }
+            if item.variable == "y" {
+                ey = item.expression.clone()
+                if item.value is .Some(r) { vy = .Some(r.to_f64()) }
+            }
+        }
+        if vx is .Some(x) && vy is .Some(y) {
+            if x.is_finite() && y.is_finite() { out.push(make_pin(x, y, ex, ey, true)) }
+        }
+        return move out
+    } catch { _ => {} }
+    try {
+        let sol = quotient_engine.api.solve_nonlinear_system(joined)?
+        for p in sol.points {
+            if p.first.is_finite() && p.second.is_finite() {
+                out.push(make_pin(p.first, p.second, p.first_text, p.second_text, true))
+            }
+        }
+    } catch { _ => {} }
+    move out
+}
+
+/// Joins statements with commas for the system solvers.
+pub fn join_statements(parts: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0u64..parts.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(parts[i])
+    }
+    move out
+}
+
+/// Curves and pins for a derivative: f and f', with the critical
+/// points of f pinned on f.
+pub struct CalculusPlot {
+    pub curves: Vec<PlotCurve> = []
+    pub pins: Vec<Pin> = []
+    pub bands: Vec<ShadeRect> = []
+    pub answer: str = ""
+    pub ok: bool = false
+}
+
+fn critical_pins(f: str) -> Vec<Pin> {
+    let out: Vec<Pin> = []
+    try {
+        let d = quotient_engine.api.differentiate_source(f, "x")?
+        let dt = text_of(d.expression)
+        if dt.is_empty() { return move out }
+        let res = quotient_engine.api.solve_auto("(${dt}) = 0")?
+        let exact = exact_roots(res.text)
+        let use_exact = exact.len() == res.numeric.len()
+        for i in 0u64..res.numeric.len() {
+            let x = res.numeric[i]
+            if !x.is_finite() { continue }
+            let y = eval_at(f, x) ?? 0.0
+            let ex = if use_exact { exact[i].clone() } else { "" }
+            out.push(make_pin(x, y, ex, format_coord(y), true))
+        }
+    } catch { _ => {} }
+    move out
+}
+
+/// Derivative handoff: plots f(x) and f'(x).
+pub fn derivative_plot(source: str) -> CalculusPlot {
+    let out = CalculusPlot {}
+    let input = try { quotient_engine.calculus_router.parse_diff_input(source)? } catch { _ => return out }
+    let f = trim_space(input.expression)
+    let res = try { quotient_engine.api.route_diff(source)? } catch { _ => return out }
+    out.answer = res.text.clone()
+    out.ok = true
+    out.curves.push(curve(f, "y = ${f}", 0u64, false))
+    out.curves.push(curve(res.text, "y' = ${res.text}", 1u64, false))
+    out.pins = critical_pins(f)
+    move out
+}
+
+/// Integral handoff: plots the integrand and, for an indefinite
+/// integral, its antiderivative. A definite integral shades the area
+/// between its bounds and pins the endpoints on the integrand.
+pub fn integral_plot(source: str, definite: bool) -> CalculusPlot {
+    let out = CalculusPlot {}
+    if definite {
+        let input = try { quotient_engine.calculus_router.parse_definite_input(source)? } catch { _ => return out }
+        let f = trim_space(input.expression)
+        let res = try { quotient_engine.api.route_definite_integral(source)? } catch { _ => return out }
+        out.answer = res.text.clone()
+        out.ok = true
+        out.curves.push(curve(f, "y = ${f}", 0u64, false))
+        let a = eval_constant(input.lower)
+        let b = eval_constant(input.upper)
+        if a is .Some(lo) && b is .Some(hi) {
+            let x0 = lo.min(hi)
+            let x1 = lo.max(hi)
+            out.bands.push(ShadeRect { x_min: x0, x_max: x1, y_min: 0.0, y_max: 0.0 })
+            out.pins.push(make_pin(lo, eval_at(f, lo) ?? 0.0, trim_space(input.lower), "", true))
+            if hi != lo { out.pins.push(make_pin(hi, eval_at(f, hi) ?? 0.0, trim_space(input.upper), "", true)) }
+        }
+        return move out
+    }
+    let input = try { quotient_engine.calculus_router.parse_integrate_input(source)? } catch { _ => return out }
+    let f = trim_space(input.expression)
+    let res = try { quotient_engine.api.integrate_source(f, input.variable)? } catch { _ => return out }
+    out.answer = res.result_text.clone()
+    out.ok = true
+    out.curves.push(curve(f, "y = ${f}", 0u64, false))
+    let anti = res.antiderivative_text.clone()
+    out.curves.push(curve(anti, "F(x) = ${anti}", 1u64, false))
+    move out
+}
+
+/// The curves, pins, and shaded regions one solved input produces.
+pub struct GraphPlan {
+    pub kind: PlotKind = PlotKind.None
+    pub input: str = ""
+    pub answer: str = ""
+    pub curves: Vec<PlotCurve> = []
+    pub pins: Vec<Pin> = []
+    /// Vertical bands (inequality in x) or areas down to the x axis
+    /// (definite integral), in world x.
+    pub bands: Vec<ShadeRect> = []
+    pub bands_to_axis: bool = false
+    /// Two-variable inequality whose shaded region comes from the
+    /// engine region mask.
+    pub region_source: str = ""
+    pub reason: str = ""
+}
+
+pub fn plan_is_plottable(plan: GraphPlan) -> bool {
+    plan.kind != PlotKind.None && !plan.curves.is_empty()
+}
+
+fn answer_of(source: str) -> str {
+    try { quotient_engine.api.solve_auto(source)?.text.clone() } catch { _ => "" }
+}
+
+/// Builds the graph plan for one solved input.
+pub fn build_plan(source: str) -> GraphPlan {
+    let src = trim_space(source)
+    let cls = classify(src)
+    let plan = GraphPlan { kind: cls.kind, input: src.clone(), reason: cls.reason }
+    match cls.kind {
+        PlotKind.None => {}
+        PlotKind.Equation => {
+            plan.curves = curves_for_statement(src, 0u64)
+            plan.answer = answer_of(src)
+            let sh = statement_shape(src)
+            if !has_y(sh.vars) { plan.pins = equation_pins(src) }
+        }
+        PlotKind.Expression => {
+            plan.curves = curves_for_statement(src, 0u64)
+            plan.answer = answer_of(src)
+            plan.pins = expression_pins(src)
+        }
+        PlotKind.Inequality => {
+            let sh = statement_shape(src)
+            plan.curves = curves_for_statement(src, 0u64)
+            if has_y(sh.vars) {
+                plan.region_source = src.clone()
+                plan.answer = src.clone()
+            } else {
+                let ineq = inequality_in_x(src)
+                plan.answer = ineq.text
+                plan.pins = ineq.pins
+                plan.bands = ineq.bands
+            }
+            // Strict inequalities draw a dashed boundary.
+            if sh.op == quotient_engine.ast.RelOp.Lt || sh.op == quotient_engine.ast.RelOp.Gt {
+                for i in 0u64..plan.curves.len() { plan.curves[i].dashed = true }
+            }
+        }
+        PlotKind.System => {
+            for part in cls.statements {
+                let next = plan.curves.len()
+                for c in curves_for_statement(part, next) {
+                    let cc = c.clone()
+                    cc.color_index = plan.curves.len()
+                    plan.curves.push(cc)
+                }
+            }
+            plan.answer = answer_of(join_statements(cls.statements))
+            plan.pins = system_pins(src)
+        }
+        PlotKind.Derivative => {
+            let p = derivative_plot(src)
+            plan.curves = p.curves
+            plan.pins = p.pins
+            plan.answer = p.answer
+            if !p.ok { plan.kind = PlotKind.None; plan.reason = "derivative did not solve" }
+        }
+        PlotKind.Integral => {
+            let definite = calculus_intent(src) is .Some(quotient_engine.calculus_router.CalculusOp.DefiniteIntegral)
+            let p = integral_plot(src, definite)
+            plan.curves = p.curves
+            plan.pins = p.pins
+            plan.bands = p.bands
+            plan.bands_to_axis = definite
+            plan.answer = p.answer
+            if !p.ok { plan.kind = PlotKind.None; plan.reason = "integral did not solve" }
+        }
+    }
+    move plan
+}
+
+/// Padding around the solution bounds, as a fraction of their span.
+pub const FRAME_PADDING: f64 = 0.5
+/// Smallest padding in world units on each side.
+pub const MIN_PADDING: f64 = 1.0
+/// Smallest framed span in world units.
+pub const MIN_FRAME_SPAN: f64 = 4.0
+
+/// Frames the viewport around all real pinned solutions with padding.
+/// Bands add their finite edges. With no finite points the view is
+/// centered on the origin.
+pub fn frame_viewport(view: quotient_ui.viewport_state.ViewportState, plan: GraphPlan) -> quotient_ui.viewport_state.ViewportState {
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for p in plan.pins {
+        if p.x.is_finite() && p.y.is_finite() { xs.push(p.x); ys.push(p.y) }
+    }
+    for b in plan.bands {
+        if b.x_min.is_finite() { xs.push(b.x_min) }
+        if b.x_max.is_finite() { xs.push(b.x_max) }
+    }
+    if xs.is_empty() {
+        return quotient_ui.viewport_state.fit_bounds(view, -5.0, 5.0, -5.0, 5.0)
+    }
+    let x_lo = xs[0u64]
+    let x_hi = xs[0u64]
+    for x in xs { x_lo = x_lo.min(x); x_hi = x_hi.max(x) }
+    let y_lo = ys[0u64]
+    let y_hi = ys[0u64]
+    for y in ys { y_lo = y_lo.min(y); y_hi = y_hi.max(y) }
+    // Keep the x axis in view so roots and endpoints read against it.
+    y_lo = y_lo.min(0.0)
+    y_hi = y_hi.max(0.0)
+    let px = ((x_hi - x_lo) * FRAME_PADDING).max(MIN_PADDING)
+    let py = ((y_hi - y_lo) * FRAME_PADDING).max(MIN_PADDING)
+    x_lo = x_lo - px
+    x_hi = x_hi + px
+    y_lo = y_lo - py
+    y_hi = y_hi + py
+    if x_hi - x_lo < MIN_FRAME_SPAN {
+        let cx = (x_lo + x_hi) * 0.5
+        x_lo = cx - MIN_FRAME_SPAN * 0.5
+        x_hi = cx + MIN_FRAME_SPAN * 0.5
+    }
+    if y_hi - y_lo < MIN_FRAME_SPAN {
+        let cy = (y_lo + y_hi) * 0.5
+        y_lo = cy - MIN_FRAME_SPAN * 0.5
+        y_hi = cy + MIN_FRAME_SPAN * 0.5
+    }
+    quotient_ui.viewport_state.fit_bounds(view, x_lo, x_hi, y_lo, y_hi)
+}
+
+/// Result of one Graph this click.
+pub struct Handoff {
+    pub plan: GraphPlan = GraphPlan {}
+    pub applied: bool = false
+    pub expression_ids: Vec<u64> = []
+}
+
+fn has_expression(s: quotient_ui.workspace_state.WorkspaceState, source: str) -> Option<u64> {
+    for e in s.expressions {
+        if e.source == source { return .Some(e.id) }
+    }
+    .None
+}
+
+/// Applies a plan to the shared workspace: adds each curve as an
+/// expression (skipping ones already present), pins each solution as a
+/// linked highlight, frames the viewport, and switches to the Graph tab.
+pub fn apply_plan(mut s: quotient_ui.workspace_state.WorkspaceState, plan: GraphPlan) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    if !plan_is_plottable(plan) { return move ids }
+    for c in plan.curves {
+        let src = if c.implicit { c.source.clone() } else { "y = ${c.source}" }
+        let id = has_expression(s, src) ?? quotient_ui.workspace_state.edit_add_expression(mut s, src)
+        ids.push(id)
+    }
+    let anchor_id = if ids.is_empty() { 0u64 } else { ids[0u64] }
+    quotient_ui.workspace_state.clear_highlights(mut s)
+    for p in plan.pins {
+        let _ = quotient_ui.workspace_state.add_highlight(mut s, anchor_id, p.label, p.x)
+    }
+    quotient_ui.workspace_state.set_viewport(mut s, frame_viewport(s.viewport, plan))
+    let _ = quotient_ui.workspace_state.switch_tab(mut s, quotient_ui.workspace_state.WorkspaceTab.Graph)
+    move ids
+}
+
+/// Graph this: builds the plan for the solved input and applies it.
+/// Non-plottable inputs leave the workspace unchanged.
+pub fn graph_this(mut s: quotient_ui.workspace_state.WorkspaceState, source: str) -> Handoff {
+    let plan = build_plan(source)
+    if !plan_is_plottable(plan) { return Handoff { plan: move plan } }
+    let ids = apply_plan(mut s, plan)
+    Handoff { plan: move plan, applied: true, expression_ids: move ids }
+}
+
+/// Solve result card with the Graph this handoff, linked to one shared
+/// workspace. The card solves through the real engine router.
+pub struct LinkState {
+    pub input: str = ""
+    pub has_result: bool = false
+    pub ok: bool = false
+    pub answer: str = ""
+    pub op_label: str = ""
+    pub error: str = ""
+    pub kind: PlotKind = PlotKind.None
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.new_workspace()
+    pub handoff: Handoff = Handoff {}
+    pub handoffs: u64 = 0u64
+    pub dark: bool = false
+}
+
+/// Messages handled by the linked card.
+pub enum LinkMsg { Submit { input: str }, GraphThis, BackToSolve }
+
+/// Fresh card on the Solve tab.
+pub fn new_link(dark: bool) -> LinkState {
+    let s = LinkState { dark: dark }
+    let _ = quotient_ui.workspace_state.switch_tab(mut s.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    move s
+}
+
+/// Solves the input with the engine: calculus requests go through the
+/// calculus router, everything else through the solve router.
+pub fn solve_input(mut s: LinkState, input: str) {
+    let src = trim_space(input)
+    s.input = src.clone()
+    s.has_result = true
+    s.ok = false
+    s.answer = ""
+    s.op_label = ""
+    s.error = ""
+    s.kind = PlotKind.None
+    s.handoff = Handoff {}
+    if src.is_empty() { s.error = "Enter something to solve"; return }
+    if calculus_intent(src) is .Some(_) {
+        try {
+            let res = quotient_engine.api.calculus_auto(src)?
+            s.ok = true
+            s.answer = res.text.clone()
+            s.op_label = quotient_engine.calculus_router.op_key(res.op)
+        } catch { _ => s.error = "Could not evaluate that" }
+    } else {
+        try {
+            let res = quotient_engine.api.solve_auto(src)?
+            s.ok = true
+            s.answer = res.text.clone()
+            s.op_label = quotient_engine.solve_router.op_key(res.op)
+        } catch { _ => s.error = "Could not solve that" }
+    }
+    if s.ok { s.kind = classify(src).kind }
+    quotient_ui.workspace_state.record_solve(mut s.workspace, src, s.op_label, if s.ok { s.answer.clone() } else { s.error.clone() }, s.ok)
+}
+
+/// True when the card shows the Graph this button.
+pub fn card_shows_button(s: LinkState) -> bool {
+    s.has_result && s.ok && s.kind != PlotKind.None && plan_is_plottable(build_plan(s.input))
+}
+
+/// True when the linked Graph view is showing.
+pub fn shows_graph(s: LinkState) -> bool {
+    s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Graph && s.handoff.applied
+}
+
+/// Handles one card message.
+pub fn update(mut s: LinkState, move msg: LinkMsg) {
+    match move msg {
+        LinkMsg.Submit { input } => solve_input(mut s, input)
+        LinkMsg.GraphThis => {
+            if card_shows_button(s) {
+                s.handoff = graph_this(mut s.workspace, s.input)
+                if s.handoff.applied { s.handoffs = s.handoffs + 1u64 }
+            }
+        }
+        LinkMsg.BackToSolve => {
+            let _ = quotient_ui.workspace_state.switch_tab(mut s.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+        }
+    }
+}
+
+/// Draws the Solve result card. The Graph this button is added only
+/// when the solved input is plottable.
+pub fn draw_card<Msg>(s: LinkState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(LinkMsg) -> Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    let caption = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    let answer_st = v.style(ui.Style {
+        color: .Some(tokens.ink)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_DISPLAY)
+    })
+    v.col("solve-to-graph-card", ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, style: st }) { mut v =>
+        if !s.has_result {
+            v.text("stg-empty", "Solve a problem to graph it", caption)
+        } else if s.ok {
+            v.text("stg-title", "Answer", caption)
+            v.text("stg-answer", s.answer.clone(), answer_st)
+            v.text("stg-input", s.input.clone(), caption)
+            if card_shows_button(s) {
+                v.row("stg-actions", ui.Box { h: .Hug, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+                    quotient_ui.components.q_button(mut v, "stg-graph-this", BUTTON_LABEL, quotient_ui.components.QButtonKind.Secondary, tokens, map(LinkMsg.GraphThis {}))
+                }
+            }
+        } else {
+            v.text("stg-title", "Could not solve that", caption)
+            v.text("stg-error", s.error.clone(), caption)
+            v.text("stg-input", s.input.clone(), caption)
+        }
+    }
+}
+
+/// Draws the linked card, or the Graph view after a handoff.
+pub fn draw<Msg>(s: LinkState, mut v: ui.View<Msg>, map: fn(LinkMsg) -> Msg) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_5) })
+    v.col("solve-to-graph", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, align: .Center, style: root }) { mut v =>
+        if shows_graph(s) {
+            draw_graph_view(s, mut v, tokens, map)
+        } else {
+            draw_card(s, mut v, tokens, map)
+        }
+    }
+}
+
+/// Graph view after the handoff: tab label, plotted curve labels,
+/// pinned solutions, and a way back to Solve.
+pub fn draw_graph_view<Msg>(s: LinkState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(LinkMsg) -> Msg) {
+    let caption = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    let ink = v.style(ui.Style {
+        color: .Some(tokens.ink)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY)
+    })
+    v.col("stg-graph-view", ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, style: v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    }) }) { mut v =>
+        v.text("stg-graph-tab", "Graph", caption)
+        v.text("stg-graph-input", s.input.clone(), ink)
+        for c in s.handoff.plan.curves {
+            v.text("stg-curve-${c.color_index}", c.label.clone(), ink)
+        }
+        for i in 0u64..s.handoff.plan.pins.len() {
+            v.text("stg-pin-${i}", s.handoff.plan.pins[i].label.clone(), ink)
+        }
+        quotient_ui.components.q_button(mut v, "stg-back", "Back to Solve", quotient_ui.components.QButtonKind.Ghost, tokens, map(LinkMsg.BackToSolve {}))
+    }
+}
+
+/// Golden scene size.
+pub const SCENE_W: f32 = 960.0
+pub const SCENE_H: f32 = 640.0
+/// Header strip above the graph canvas with the input and answer.
+pub const HEADER_H: f32 = 56.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+priv fn push_line(mut out: str, x1: f32, y1: f32, x2: f32, y2: f32, w: f32, color: str) {
+    out.push("ui_line ")
+    push_px(mut out, x1); out.push(" ")
+    push_px(mut out, y1); out.push(" ")
+    push_px(mut out, x2); out.push(" ")
+    push_px(mut out, y2); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    out.push(color); out.push("\n")
+}
+
+priv fn push_dot(mut out: str, x: f32, y: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_dot ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+/// Viewport of the golden graph canvas.
+pub fn scene_viewport(s: LinkState) -> quotient_ui.viewport_state.ViewportState {
+    let v = s.workspace.viewport
+    v.width = SCENE_W.to_f64()
+    v.height = (SCENE_H - HEADER_H).to_f64()
+    move v
+}
+
+fn screen_of(view: quotient_ui.viewport_state.ViewportState, x: f64, y: f64) -> (f32, f32) {
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, x, y)
+    (sx.to_f32(), sy.to_f32() + HEADER_H)
+}
+
+/// Draws the grid and axes of the framed viewport.
+fn snap_grid(mut out: str, view: quotient_ui.viewport_state.ViewportState, dark: bool) {
+    for c in quotient_ui.graph_grid.commands(view, dark) {
+        let color = hex_color(c.color)
+        if c.kind is quotient_ui.graph_grid.CmdKind.Label {
+            push_text(mut out, c.x, c.y + c.h + HEADER_H - 3.0, 11.0, color, "mono", c.text)
+        } else {
+            push_rect(mut out, c.x, c.y + HEADER_H, c.w, c.h, 0.0, color, "none")
+        }
+    }
+}
+
+/// Clips a screen segment to the graph canvas with Liang-Barsky.
+/// Returns None when the segment is fully outside.
+fn clip_line(x1: f32, y1: f32, x2: f32, y2: f32) -> Option<(f32, f32, f32, f32)> {
+    let dx = x2 - x1
+    let dy = y2 - y1
+    let p = [-dx, dx, -dy, dy]
+    let q = [x1 - 0.0, SCENE_W - x1, y1 - HEADER_H, SCENE_H - y1]
+    let t0 = 0.0
+    let t1 = 1.0
+    for i in 0u64..4u64 {
+        if p[i] == 0.0 {
+            if q[i] < 0.0 { return .None }
+        } else {
+            let r = q[i] / p[i]
+            if p[i] < 0.0 {
+                if r > t1 { return .None }
+                if r > t0 { t0 = r }
+            } else {
+                if r < t0 { return .None }
+                if r < t1 { t1 = r }
+            }
+        }
+    }
+    .Some((x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy))
+}
+
+/// Draws one clipped curve segment.
+fn snap_segment(mut out: str, x1: f32, y1: f32, x2: f32, y2: f32, color: str) {
+    if clip_line(x1, y1, x2, y2) is .Some((a, b, c, d)) {
+        push_line(mut out, a, b, c, d, 2.5, color)
+    }
+}
+
+/// Draws sampled segments of one curve, dashed when asked.
+fn snap_segments(mut out: str, segments: Vec<Vec<quotient_engine.sampler.Point>>, view: quotient_ui.viewport_state.ViewportState, color: str, dashed: bool) {
+    for seg in segments {
+        for i in 1u64..seg.len() {
+            if dashed && (i / 3u64) % 2u64 == 1u64 { continue }
+            let a = seg[i - 1u64]
+            let b = seg[i]
+            if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() { continue }
+            let (x1, y1) = screen_of(view, a.x, a.y)
+            let (x2, y2) = screen_of(view, b.x, b.y)
+            snap_segment(mut out, x1, y1, x2, y2, color)
+        }
+    }
+}
+
+/// Samples and draws one planned curve.
+fn snap_curve(mut out: str, c: PlotCurve, view: quotient_ui.viewport_state.ViewportState) {
+    let color = hex_color(quotient_ui.design.curve_color(c.color_index))
+    if c.implicit {
+        let opts = quotient_engine.implicit.Options.new(view.x_min, view.x_max, view.y_min, view.y_max)
+        try {
+            let plot = quotient_engine.api.plot_implicit(c.source, Map.new<str, f64>(), opts)?
+            for seg in plot.segments {
+                for i in 1u64..seg.len() {
+                    let (x1, y1) = screen_of(view, seg[i - 1u64].x, seg[i - 1u64].y)
+                    let (x2, y2) = screen_of(view, seg[i].x, seg[i].y)
+                    snap_segment(mut out, x1, y1, x2, y2, color)
+                }
+            }
+        } catch { _ => {} }
+        return
+    }
+    let spec = quotient_ui.curve_renderer.explicit_spec(c.color_index + 1u64, c.source, c.color_index)
+    let sampled = quotient_ui.curve_renderer.sample_explicit(spec, view, Map.new<str, f64>(), .Rad)
+    snap_segments(mut out, sampled.segments, view, color, c.dashed)
+}
+
+priv fn push_shade(mut out: str, x: f32, y: f32, w: f32, h: f32, color: str) {
+    if w <= 0.0 || h <= 0.0 { return }
+    out.push("ui_shade ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    out.push(color); out.push("\n")
+}
+
+fn clamp_x(view: quotient_ui.viewport_state.ViewportState, x: f64) -> f64 {
+    if x < view.x_min || x.is_nan() { view.x_min } else if x > view.x_max { view.x_max } else { x }
+}
+
+/// Shades the planned regions: vertical bands for inequalities in x,
+/// the area between the integrand and the x axis for definite
+/// integrals, and the engine region mask for inequalities in x and y.
+fn snap_shades(mut out: str, plan: GraphPlan, view: quotient_ui.viewport_state.ViewportState, dark: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let color = hex_color(quotient_ui.design.curve_color(0u64))
+    let _ = t
+    if !plan.region_source.is_empty() {
+        let opts = quotient_engine.inequality.Options.new()
+        opts.x_min = view.x_min
+        opts.x_max = view.x_max
+        opts.y_min = view.y_min
+        opts.y_max = view.y_max
+        opts.columns = 48u64
+        opts.rows = 32u64
+        try {
+            let reg = quotient_engine.api.plot_inequality(plan.region_source, opts)?
+            let cols = reg.columns
+            let rows = reg.rows
+            if cols > 0u64 && rows > 0u64 && reg.mask.len() >= cols * rows {
+                let cw = view.width / cols.to_f64()
+                let ch = view.height / rows.to_f64()
+                for r in 0u64..rows {
+                    let c = 0u64
+                    while c < cols {
+                        if reg.mask[r * cols + c] == quotient_engine.inequality.MASK_INSIDE {
+                            let start = c
+                            while c < cols && reg.mask[r * cols + c] == quotient_engine.inequality.MASK_INSIDE { c += 1u64 }
+                            let top = view.height - (r + 1u64).to_f64() * ch
+                            push_shade(mut out, (start.to_f64() * cw).to_f32(), top.to_f32() + HEADER_H, ((c - start).to_f64() * cw).to_f32(), ch.to_f32(), color)
+                        } else { c += 1u64 }
+                    }
+                }
+            }
+        } catch { _ => {} }
+        return
+    }
+    for b in plan.bands {
+        let x0 = clamp_x(view, b.x_min)
+        let x1 = clamp_x(view, b.x_max)
+        if x1 <= x0 { continue }
+        let (sx0, _) = screen_of(view, x0, 0.0)
+        let (sx1, _) = screen_of(view, x1, 0.0)
+        if !plan.bands_to_axis {
+            push_shade(mut out, sx0, HEADER_H, sx1 - sx0, view.height.to_f32(), color)
+        } else {
+            if plan.curves.is_empty() { continue }
+            let src = plan.curves[0u64].source
+            let steps = 96u64
+            let (_, axis_y) = screen_of(view, 0.0, 0.0)
+            for i in 0u64..steps {
+                let xa = x0 + (x1 - x0) * i.to_f64() / steps.to_f64()
+                let xb = x0 + (x1 - x0) * (i + 1u64).to_f64() / steps.to_f64()
+                let ya = eval_at(src, xa) ?? 0.0
+                let yb = eval_at(src, xb) ?? 0.0
+                let ym = (ya + yb) * 0.5
+                let (sa, sy) = screen_of(view, xa, ym)
+                let (sb, _) = screen_of(view, xb, ym)
+                let top = sy.min(axis_y).max(HEADER_H)
+                let bot = sy.max(axis_y).min(SCENE_H)
+                push_shade(mut out, sa, top, sb - sa, bot - top, color)
+            }
+        }
+    }
+}
+
+/// Draws pinned solutions with their exact coordinate labels.
+fn snap_pins(mut out: str, plan: GraphPlan, view: quotient_ui.viewport_state.ViewportState, dark: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let ink = hex_color(t.ink)
+    let fill = hex_color(t.surface)
+    let accent = hex_color(t.accent)
+    for p in plan.pins {
+        if !p.x.is_finite() || !p.y.is_finite() { continue }
+        if p.x < view.x_min || p.x > view.x_max || p.y < view.y_min || p.y > view.y_max { continue }
+        let (sx, sy) = screen_of(view, p.x, p.y)
+        push_dot(mut out, sx, sy, 5.5, if p.closed { accent } else { fill }, accent)
+        let lw = p.label.len().to_f32() * 13.0 * 0.6 + 16.0
+        let lx = (sx + 10.0).min(SCENE_W - lw - 6.0)
+        let ly = (sy - 34.0).max(HEADER_H + 6.0)
+        push_rect(mut out, lx, ly, lw, 24.0, 12.0, fill, t_hairline(dark))
+        push_text(mut out, lx + 8.0, ly + 16.5, 13.0, ink, "math", p.label)
+    }
+}
+
+fn t_hairline(dark: bool) -> str { hex_color(quotient_ui.design.tokens(dark).hairline) }
+
+/// Deterministic draw-command snapshot of the linked Graph view after
+/// Graph this. The first line carries the theme, curve and pin counts,
+/// and scene size; the Python verifier renders it to SVG.
+pub fn scene_snapshot(s: LinkState, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let plan = s.handoff.plan
+    let view = scene_viewport(s)
+    let body: str = ""
+    push_rect(mut body, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, hex_color(t.canvas), "none")
+    push_text(mut body, 24.0, 24.0, 12.0, hex_color(t.muted), "ui", "Graph")
+    push_text(mut body, 24.0, 46.0, 18.0, hex_color(t.ink), "math", plan.input)
+    let answer = "-> ${plan.answer}"
+    push_text(mut body, 24.0 + plan.input.len().to_f32() * 18.0 * 0.55 + 16.0, 46.0, 16.0, hex_color(t.muted), "math", answer)
+    snap_grid(mut body, view, dark)
+    snap_shades(mut body, plan, view, dark)
+    for c in plan.curves { snap_curve(mut body, c, view) }
+    snap_pins(mut body, plan, view, dark)
+    // Legend of plotted curves.
+    let ly = SCENE_H - 18.0 - (plan.curves.len().to_f32() - 1.0) * 22.0
+    for c in plan.curves {
+        let color = hex_color(quotient_ui.design.curve_color(c.color_index))
+        push_line(mut body, 24.0, ly - 4.0, 52.0, ly - 4.0, 3.0, color)
+        push_text(mut body, 60.0, ly, 13.0, hex_color(t.ink), "math", c.label)
+        ly += 22.0
+    }
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" curves=${plan.curves.len()} pins=${plan.pins.len()} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    out.push(body)
+    move out
+}
+
+/// Golden: x^2 - 5x + 6 = 0 solved by the engine, then Graph this.
+pub fn golden_quadratic(dark: bool) -> str {
+    let s = new_link(dark)
+    solve_input(mut s, "x^2 - 5x + 6 = 0")
+    update(mut s, LinkMsg.GraphThis {})
+    scene_snapshot(s, dark)
+}
