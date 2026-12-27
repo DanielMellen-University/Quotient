@@ -1060,6 +1060,81 @@ priv fn layout_integral(
     layout_hbox(items)
 }
 
+/// Lays out a Leibniz ordinary (d/dx, d^n/dx^n) or partial (∂/∂x, ∂^n/∂x^n)
+/// derivative operator fraction followed by the parenthesized operand.
+priv fn layout_leibniz_deriv(
+    body: quotient_engine.ast.Expr,
+    var_name: str,
+    order: u32,
+    is_partial: bool,
+    font_pt: f32,
+    depth: u32,
+    scale: f32,
+    color: ui.Color
+) -> LayoutBox {
+    let frac_pt = if depth == 0u32 { font_pt * 0.88 } else { script_font_pt(font_pt, depth + 1u32) }
+    let sym = if is_partial { "\u{2202}" } else { "d" }
+    let sym_style = if is_partial { GlyphStyle.Operator } else { GlyphStyle.Function }
+    let d_num = if order <= 1u32 {
+        layout_text_atom(sym, frac_pt, sym_style, color)
+    } else {
+        let d_base = layout_text_atom(sym, frac_pt, sym_style, color)
+        let ord_pt = script_font_pt(frac_pt, depth + 2u32)
+        let ord_box = layout_text_atom(std.text.show(order), ord_pt, GlyphStyle.Number, color)
+        layout_superscript_box(d_base, ord_box, frac_pt)
+    }
+    let d_den_items = Vec<LayoutBox>.new()
+    d_den_items.push(layout_text_atom(sym, frac_pt, sym_style, color))
+    let v_box = layout_var_atom(var_name, frac_pt, depth + 1u32, color)
+    if order <= 1u32 {
+        d_den_items.push(move v_box)
+    } else {
+        let ord_pt = script_font_pt(frac_pt, depth + 2u32)
+        let ord_box = layout_text_atom(std.text.show(order), ord_pt, GlyphStyle.Number, color)
+        d_den_items.push(layout_superscript_box(v_box, ord_box, frac_pt))
+    }
+    let op_box = layout_fraction_box(d_num, layout_hbox(d_den_items), font_pt, scale, color)
+    let body_box = layout_expr(body, font_pt, depth, scale, color)
+    let items = Vec<LayoutBox>.new()
+    items.push(move op_box)
+    items.push(layout_kern(thin_space(font_pt)))
+    items.push(layout_parens(move body_box, font_pt, scale, color))
+    layout_hbox(items)
+}
+
+priv fn expr_var_name(expr: quotient_engine.ast.Expr) -> str {
+    match expr {
+        .Var(name) => name.clone()
+        _ => "x"
+    }
+}
+
+priv fn parse_small_u32(s: str) -> u32 {
+    if s.len() == 0u64 { return 1u32 }
+    let val = 0u32
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return 1u32 }
+        val = val * 10u32 + (b - 48u8).to_u32()
+        i += 1u64
+    }
+    if val == 0u32 { 1u32 } else { val }
+}
+
+priv fn expr_order_u32(expr: quotient_engine.ast.Expr) -> u32 {
+    match expr {
+        .Num(n) => {
+            if n.is_negative() || n.denominator() != std.bigint.BigInt.one() {
+                1u32
+            } else {
+                parse_small_u32(n.numerator().to_str())
+            }
+        }
+        _ => 1u32
+    }
+}
+
 priv fn layout_matrix(rows: Vec<Vec<quotient_engine.ast.Expr>>, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
     if rows.len() == 0u64 {
         return layout_brackets(box_empty(), font_pt, scale, color)
@@ -1152,32 +1227,7 @@ priv fn layout_expr(expr: quotient_engine.ast.Expr, font_pt: f32, depth: u32, sc
             items.push(layout_expr(std.Box.view(rhs), font_pt, depth, scale, color))
             layout_hbox(items)
         }
-        .Deriv(body, var_name, order) => {
-            let frac_pt = script_font_pt(font_pt, depth + 1u32)
-            let d_num = if order <= 1u32 {
-                layout_text_atom("d", frac_pt, GlyphStyle.Function, color)
-            } else {
-                let d_base = layout_text_atom("d", frac_pt, GlyphStyle.Function, color)
-                let ord_box = layout_text_atom(std.text.show(order), script_font_pt(frac_pt, depth + 2u32), GlyphStyle.Number, color)
-                layout_superscript_box(d_base, ord_box, frac_pt)
-            }
-            let d_den_items = Vec<LayoutBox>.new()
-            d_den_items.push(layout_text_atom("d", frac_pt, GlyphStyle.Function, color))
-            let v_box = layout_var_atom(var_name, frac_pt, depth + 1u32, color)
-            if order <= 1u32 {
-                d_den_items.push(move v_box)
-            } else {
-                let ord_box = layout_text_atom(std.text.show(order), script_font_pt(frac_pt, depth + 2u32), GlyphStyle.Number, color)
-                d_den_items.push(layout_superscript_box(v_box, ord_box, frac_pt))
-            }
-            let op_box = layout_fraction_box(d_num, layout_hbox(d_den_items), font_pt, scale, color)
-            let body_box = layout_expr(std.Box.view(body), font_pt, depth, scale, color)
-            let items = Vec<LayoutBox>.new()
-            items.push(move op_box)
-            items.push(layout_kern(thin_space(font_pt)))
-            items.push(layout_parens(move body_box, font_pt, scale, color))
-            layout_hbox(items)
-        }
+        .Deriv(body, var_name, order) => layout_leibniz_deriv(std.Box.view(body), var_name, order, false, font_pt, depth, scale, color)
         .Integral(body, var_name, bounds) => layout_integral(std.Box.view(body), var_name, bounds, font_pt, depth, scale, color)
         .Limit(body, var_name, target, _) => {
             let lim_box = layout_text_atom("lim", font_pt, GlyphStyle.Function, color)
