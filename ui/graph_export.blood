@@ -346,3 +346,131 @@ priv fn push_curves(
     }
     out.push("</g>\n")
 }
+
+/// Closed path data for one inequality fill strip: the boundary polyline
+/// followed by the two corners on the opposite viewport edge.
+pub fn strip_path_data(strip: quotient_ui.implicit_renderer.FillStrip) -> str {
+    let out = line_path_data(strip.boundary)
+    let n = strip.boundary.len()
+    if n < 2u64 { return "" }
+    let first = strip.boundary[0]
+    let last = strip.boundary[n - 1u64]
+    if strip.vertical {
+        out.push("L")
+        out.push(fmtc(last.x))
+        out.push(" ")
+        out.push(fmtc(strip.edge_coord))
+        out.push("L")
+        out.push(fmtc(first.x))
+        out.push(" ")
+        out.push(fmtc(strip.edge_coord))
+    } else {
+        out.push("L")
+        out.push(fmtc(strip.edge_coord))
+        out.push(" ")
+        out.push(fmtc(last.y))
+        out.push("L")
+        out.push(fmtc(strip.edge_coord))
+        out.push(" ")
+        out.push(fmtc(first.y))
+    }
+    out.push("Z")
+    move out
+}
+
+priv fn push_fill_path(mut out: str, region_id: u64, d: str, color: ui.Color) {
+    if d.is_empty() { return }
+    out.push("<path class=\"ineq-fill\" data-id=\"")
+    out.push_u64(region_id)
+    out.push("\" d=\"")
+    out.push(d)
+    out.push("\" fill=\"")
+    out.push(color_hex(color))
+    out.push("\" fill-opacity=\"")
+    out.push(fmta(color.a))
+    out.push("\" stroke=\"none\"/>\n")
+}
+
+/// Writes 18% opacity inequality fills: closed strips for explicit forms
+/// and merged mask rectangles for implicit forms.
+priv fn push_inequality_fills(
+    mut out: str,
+    q: quotient_ui.implicit_renderer.SampledInequality,
+    view: quotient_ui.viewport_state.ViewportState,
+) {
+    if !q.visible || !q.ok { return }
+    match q.fill {
+        quotient_engine.inequality.Fill.Mask => {
+            for r in quotient_ui.implicit_renderer.mask_fill_rects(q, view) {
+                out.push("<rect class=\"ineq-fill\" data-id=\"")
+                out.push_u64(r.region_id)
+                out.push("\" x=\"")
+                out.push(fmtc(r.x))
+                out.push("\" y=\"")
+                out.push(fmtc(r.y))
+                out.push("\" width=\"")
+                out.push(fmtc(r.w))
+                out.push("\" height=\"")
+                out.push(fmtc(r.h))
+                out.push("\" fill=\"")
+                out.push(color_hex(r.color))
+                out.push("\" fill-opacity=\"")
+                out.push(fmta(r.color.a))
+                out.push("\" shape-rendering=\"crispEdges\"/>\n")
+            }
+        }
+        _ => {
+            for strip in quotient_ui.implicit_renderer.explicit_fill_strips(q, view) {
+                push_fill_path(mut out, strip.region_id, strip_path_data(strip), strip.color)
+            }
+        }
+    }
+}
+
+/// Writes inequality fills first, then implicit curves and inequality
+/// boundaries, matching the QT-032 paint order.
+priv fn push_regions(
+    mut out: str,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.implicit_renderer.RegionSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) {
+    let tier = quotient_ui.implicit_renderer.ResolutionTier.Fine
+    out.push("<g id=\"inequality-fills\">\n")
+    for sp in specs {
+        if sp.kind is quotient_ui.implicit_renderer.RegionKind.Inequality {
+            let q = quotient_ui.implicit_renderer.sample_inequality(sp, view, bindings, mode, tier)
+            push_inequality_fills(mut out, q, view)
+        }
+    }
+    out.push("</g>\n")
+    out.push("<g id=\"regions\">\n")
+    for sp in specs {
+        match sp.kind {
+            quotient_ui.implicit_renderer.RegionKind.Implicit => {
+                let s = quotient_ui.implicit_renderer.sample_implicit(sp, view, bindings, mode, tier)
+                if s.visible && s.ok {
+                    let polys = quotient_ui.implicit_renderer.project_segments(
+                        s.id, s.color, s.width, quotient_ui.curve_renderer.StrokeKind.Solid, s.segments, view
+                    )
+                    for poly in polys {
+                        push_curve_path(mut out, poly, "implicit", "implicit")
+                    }
+                }
+            }
+            quotient_ui.implicit_renderer.RegionKind.Inequality => {
+                let q = quotient_ui.implicit_renderer.sample_inequality(sp, view, bindings, mode, tier)
+                if q.visible && q.ok {
+                    let polys = quotient_ui.implicit_renderer.project_segments(
+                        q.id, q.stroke_color, q.width, q.style, q.segments, view
+                    )
+                    for poly in polys {
+                        push_curve_path(mut out, poly, "inequality", "inequality")
+                    }
+                }
+            }
+        }
+    }
+    out.push("</g>\n")
+}
