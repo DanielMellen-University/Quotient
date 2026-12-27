@@ -49,3 +49,108 @@ test "golden cat01 exact rationals arithmetic and powers (10 fixtures)" {
     }
     assert sum.to_str() == "49/20"
 }
+
+priv fn simp_text(source: str) -> str fails { quotient_engine.api.SimplifyInputError } {
+    let res = quotient_engine.api.simplify_source(source)?
+    try { quotient_engine.ast.to_text(res.result.expression)? } catch { _ => "" }
+}
+
+test "golden cat02 algebraic simplification identities (10 fixtures)" {
+    // 1. Combine like polynomial terms
+    assert simp_text("3x + 5x - 2x")? == "6 * x"
+    // 2. Zero cancellation
+    assert simp_text("4x^2 - 4x^2 + 7")? == "7"
+    // 3. Monomial multiplication and exponent addition
+    assert simp_text("(2x^3)*(3x^2)")? == "6 * x^5"
+    // 4. Rational monomial cancellation with domain restriction
+    let cancelled = quotient_engine.api.simplify_source("(6x^4)/(2x)")?
+    assert quotient_engine.ast.to_text(cancelled.result.expression)? == "3 * x^3"
+    assert cancelled.result.required_nonzero.len() == 1u64
+    // 5. Additive identity and multiplicative identity
+    assert simp_text("0 + 1 * y")? == "y"
+    // 6. Multiplication by zero collapses
+    assert simp_text("0 * (x^3 + 2x + 1)")? == "0"
+    // 7. Nested negation
+    assert simp_text("-(-(-x))")? == "-x"
+    // 8. Exact fraction addition inside expression
+    assert simp_text("1/3 + 1/6")? == "1/2"
+    // 9. Power of power
+    assert simp_text("(x^2)^3")? == "x^6"
+    // 10. Multivariate like terms
+    assert simp_text("2*x*y + 3*y*x - x*y")? == "4 * x * y"
+}
+
+test "golden cat02 trig and rational expression simplification (8 fixtures)" {
+    // 11. Pythagorean identity sin^2(x) + cos^2(x) = 1
+    let t1 = quotient_engine.trig_simplify.simplify_trig_source("sin(x)^2 + cos(x)^2")?
+    assert quotient_engine.ast.to_text(t1.result.expression)? == "1"
+    // 12. 1 - sin^2(x) = cos^2(x)
+    let t2 = quotient_engine.trig_simplify.simplify_trig_source("1 - sin(x)^2")?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        t2.result.expression,
+        quotient_engine.tests.golden_harness.parse_expr("cos(x)^2")?,
+        "x",
+        [0.2, 0.7, 1.3],
+        1e-9,
+    )?
+    // 13. sin(x)/cos(x) = tan(x)
+    let t3 = quotient_engine.trig_simplify.simplify_trig_source("sin(x)/cos(x)")?
+    assert quotient_engine.ast.to_text(t3.result.expression)? == "tan(x)"
+    // 14. Double-angle expansion sin(2x) = 2*sin(x)*cos(x)
+    let t4 = quotient_engine.trig_simplify.expand_trig_source("sin(2*x)")?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        t4.result.expression,
+        quotient_engine.tests.golden_harness.parse_expr("2*sin(x)*cos(x)")?,
+        "x",
+        [0.3, 1.1, 2.0],
+        1e-9,
+    )?
+    // 15. Rational expression reduction (x^2 - 1)/(x - 1) = x + 1
+    let r1 = quotient_engine.rational_expr.simplify_rational(
+        quotient_engine.tests.golden_harness.parse_expr("(x^2 - 1)/(x - 1)")?,
+        "x",
+    )?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        r1.expression,
+        quotient_engine.tests.golden_harness.parse_expr("x + 1")?,
+        "x",
+        [-2.0, 0.0, 3.0],
+        1e-9,
+    )?
+    // 16. Rational expression reduction (x^2 - 9)/(x^2 + 6x + 9) = (x - 3)/(x + 3)
+    let r2 = quotient_engine.rational_expr.simplify_rational(
+        quotient_engine.tests.golden_harness.parse_expr("(x^2 - 9)/(x^2 + 6*x + 9)")?,
+        "x",
+    )?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        r2.expression,
+        quotient_engine.tests.golden_harness.parse_expr("(x - 3)/(x + 3)")?,
+        "x",
+        [-1.0, 0.5, 4.0],
+        1e-9,
+    )?
+    // 17. Partial fractions 1/(x^2 - 1)
+    let pf1 = quotient_engine.rational_expr.partial_fractions(
+        quotient_engine.tests.golden_harness.parse_expr("1/(x^2 - 1)")?,
+        "x",
+    )?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        pf1.expression,
+        quotient_engine.tests.golden_harness.parse_expr("1/(x^2 - 1)")?,
+        "x",
+        [-3.0, 0.25, 2.5],
+        1e-9,
+    )?
+    // 18. Partial fractions (2*x + 3)/(x^2 + 3*x + 2)
+    let pf2 = quotient_engine.rational_expr.partial_fractions(
+        quotient_engine.tests.golden_harness.parse_expr("(2*x + 3)/(x^2 + 3*x + 2)")?,
+        "x",
+    )?
+    assert quotient_engine.tests.golden_harness.exprs_equiv_on(
+        pf2.expression,
+        quotient_engine.tests.golden_harness.parse_expr("(2*x + 3)/(x^2 + 3*x + 2)")?,
+        "x",
+        [-4.0, 0.5, 3.0],
+        1e-9,
+    )?
+}
