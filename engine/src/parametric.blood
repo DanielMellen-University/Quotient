@@ -240,3 +240,65 @@ test "uniform parametric sampling rejects bad ranges, options and bindings" {
     try { let _ = sample_uniform(c.first, c.second, bindings, Options.default())? } catch { e => bad_binding = e is .InvalidBinding }
     assert bad_binding
 }
+
+priv fn distance(a: Sample, b: Sample) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Direction change between the chords left-mid and mid-right, in
+/// radians from 0 (straight) to pi (full reversal). A zero-length chord
+/// has no direction, so it reports no turn.
+priv fn turn_angle(left: Sample, mid: Sample, right: Sample) -> f64 {
+    let ax = mid.x - left.x
+    let ay = mid.y - left.y
+    let bx = right.x - mid.x
+    let by = right.y - mid.y
+    if (ax == 0.0 && ay == 0.0) || (bx == 0.0 && by == 0.0) { return 0.0 }
+    (ax * by - ay * bx).atan2(ax * bx + ay * by).abs()
+}
+
+priv struct Chord {
+    /// Distance from the midpoint to the chord line, over the chord length.
+    deviation: f64,
+    /// Position of the midpoint's projection along the chord, 0 at left
+    /// and 1 at right.
+    fraction: f64,
+}
+
+priv fn chord_offset(left: Sample, mid: Sample, right: Sample) -> Chord {
+    let dx = right.x - left.x
+    let dy = right.y - left.y
+    let length = (dx * dx + dy * dy).sqrt()
+    if !(length > 0.0) || !length.is_finite() {
+        let away = distance(left, mid)
+        return Chord { deviation: if away > 0.0 { std.f64.INFINITY } else { 0.0 }, fraction: 0.5 }
+    }
+    let fraction = ((mid.x - left.x) * dx + (mid.y - left.y) * dy) / (length * length)
+    let cross = ((mid.x - left.x) * dy - (mid.y - left.y) * dx).abs() / length
+    Chord { deviation: cross / length, fraction: fraction }
+}
+
+test "parametric turn angle measures direction change" {
+    let a = Sample { t: 0.0, x: 0.0, y: 0.0 }
+    let b = Sample { t: 1.0, x: 1.0, y: 0.0 }
+    let straight = Sample { t: 2.0, x: 2.0, y: 0.0 }
+    let corner = Sample { t: 2.0, x: 1.0, y: 1.0 }
+    let back = Sample { t: 2.0, x: 0.0, y: 0.0 }
+    assert turn_angle(a, b, straight) == 0.0
+    assert (turn_angle(a, b, corner) - std.f64.PI / 2.0).abs() < 1e-12
+    assert (turn_angle(a, b, back) - std.f64.PI).abs() < 1e-12
+    assert turn_angle(a, a, corner) == 0.0
+}
+
+test "parametric chord offset measures midpoint deviation" {
+    let a = Sample { t: 0.0, x: 0.0, y: 0.0 }
+    let c = Sample { t: 2.0, x: 2.0, y: 0.0 }
+    let on = chord_offset(a, Sample { t: 1.0, x: 1.0, y: 0.0 }, c)
+    assert on.deviation == 0.0 && on.fraction == 0.5
+    let off = chord_offset(a, Sample { t: 1.0, x: 1.0, y: 1.0 }, c)
+    assert (off.deviation - 0.5).abs() < 1e-12
+    let beyond = chord_offset(a, Sample { t: 1.0, x: 3.0, y: 0.0 }, c)
+    assert beyond.fraction == 1.5
+}
