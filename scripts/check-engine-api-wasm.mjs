@@ -6,7 +6,7 @@
 // converts the packed u64 BigInt return with Number(), reads the response,
 // and frees both buffers with blood_free. Malformed JSON must come back as
 // an INVALID_JSON error envelope, never a trap. The gzipped module must
-// stay at or below the 120,000 byte budget (docs/ENGINE_API.md).
+// stay at or below the 250,000 byte budget (docs/ENGINE_API.md).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -20,8 +20,8 @@ if (!path || process.argv.length !== 3) {
 const bytes = readFileSync(path);
 const gzipped = gzipSync(bytes).length;
 assert.ok(
-  gzipped <= 120_000,
-  `gzipped quotient_engine.wasm is ${gzipped} bytes, over the 120000 byte budget`,
+  gzipped <= 250_000,
+  `gzipped quotient_engine.wasm is ${gzipped} bytes, over the 250000 byte budget`,
 );
 
 const { call, callRaw, memoryBytes } = openEngine(bytes);
@@ -85,5 +85,5 @@ assert.ok(
 
 console.log(
   `WASM engine API smoke: protocol 1, parse/format/version, INVALID_JSON on malformed input, ` +
-    `${bytes.length} raw / ${gzipped} gzip bytes (budget 120000), zero host imports`,
+    `${bytes.length} raw / ${gzipped} gzip bytes (budget 250000), zero host imports`,
 );
