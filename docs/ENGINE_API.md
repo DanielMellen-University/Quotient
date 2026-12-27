@@ -821,6 +821,32 @@ explanation, and the text and LaTeX before and after. `log` holds the same
 sequence as a `StepLog`. `original_restrictions` keeps the domain restrictions
 written on the input statement.
 
+A term that the table does not match is tried as a rational function of the
+variable before expansion. When the numerator and denominator are polynomials
+with rational coefficients and the denominator has degree at least one, the
+integrator reduces the fraction and uses these rules:
+
+- if the numerator has degree at least as large as the denominator, polynomial
+  long division writes the fraction as a quotient plus a remainder over the
+  denominator, and the step `long_division` records the quotient and remainder
+- the denominator is factored into rational linear factors `(x - r)^k` and
+  irreducible quadratic factors `(x^2 + b x + c)^m`, and a proper fraction with
+  more than one term is split into partial fractions, recorded as
+  `partial_fractions`
+- `A / (x - r)` integrates to `A ln(abs(x - r))`, and `A / (x - r)^k` for
+  `k > 1` integrates to `A / ((1 - k) (x - r)^(k - 1))`
+- `(A x + B) / (x^2 + b x + c)` is split into a multiple of the derivative of
+  the quadratic, which gives a logarithm, plus a constant over the quadratic,
+  which gives an arctangent after completing the square
+- higher powers of an irreducible quadratic use the reduction formula
+
+The step `rational_terms` records the integrated terms. For example,
+`1/(x^2 - 1)` integrates to `(1/2) ln(abs(x - 1)) - (1/2) ln(abs(x + 1)) + C`,
+`(x^2 + 1)/(x - 1)` integrates to `x^2/2 + x + 2 ln(abs(x - 1)) + C`, and
+`1/(x^2 + 4)` integrates to `(1/2) atan(x/2) + C`. A rational function whose
+denominator has an irreducible factor of degree three or more, or a quadratic
+factor with irrational real roots, is not handled this way.
+
 An integrand outside this table, such as `e^(x^2)`, `tan(x)`, or a product of
 two functions of the variable, fails with `Unsupported { integrand }`. A bad
 variable name, or an empty name with more than one free variable, fails with
@@ -928,3 +954,106 @@ Malformed input fails with `Parse`, input that is not one equation fails with
 `Statement` or `NotEquation`, a logarithm whose base or constant argument is
 invalid fails with `Undefined`, and equations outside these forms fail with
 `Unsupported`.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
+
+### Numeric equation solving (typed engine)
+
+`quotient_engine.api.solve_numeric(source)` and
+`quotient_engine.api.solve_numeric_source(source)` approximate the real
+roots of one equation numerically, for equations such as `cos(x) = x` or
+`e^x = 3x` where no closed form is used. `LHS = RHS` is rewritten as
+`f(x) = LHS - RHS`, and a bare expression is read as that expression equal
+to zero. The unknown is `x` when it appears, otherwise the one free name.
+
+`quotient_engine.api.solve_numeric_with(source, options)` and
+`quotient_engine.api.solve_numeric_source_with(source, options)` take an
+`Options` value with `min`, `max`, `variable`, and `tolerance`.
+`Options.defaults()` uses the interval `[-100, 100]` and tolerance `1e-10`,
+and an empty `variable` picks the unknown automatically.
+
+The solver scans the interval, using smaller steps between `-10` and `10`,
+and brackets every sign change. Each bracket is refined with safeguarded
+Newton-Raphson, which falls back to bisection when a Newton step would
+leave the bracket, until the bracket is smaller than the tolerance. Local
+minima of `|f|` are checked for tangent touches such as `(x - 1)^2 = 0`,
+where the curve meets zero without changing sign. Sign changes caused by a
+pole or a jump, such as `1/x = 0`, are rejected. Roots closer together than
+the deduplication gap are reported once, in increasing order.
+
+The result is a `NumericSolution`:
+
+- `outcome` is `Roots`, `NoRootInInterval`, or `AllReal` when the equation
+  holds at every sampled point, as in `x = x` or
+  `sin(x)^2 + cos(x)^2 = 1`. Then `roots_text` reads `All real numbers`.
+- `roots` lists each root with its `value`, the `residual` of `LHS - RHS`
+  there, display `text`, and `tangent` when it is a touch.
+- `roots_text` joins the roots for display, for example
+  `x = 0.6190612867, x = 1.5121345517` for `e^x = 3x`, or reads
+  `No real root found in the interval`.
+- `brackets`, `rejected_poles`, and `samples` describe the scan.
+- `steps` records four stages: moving every term to one side, the note that
+  no closed-form algebraic solution was found and a numeric approximation
+  was used, the brackets found, and the refined residuals. `log` holds the
+  same stages as a `StepLog`, with the plain-English text in each snapshot.
+
+Malformed input fails with `Parse`, several statements fail with
+`Statement`, a relation other than equality fails with `NotEquation`,
+several free names without `x` fail with `AmbiguousVariable`, a bad
+interval, tolerance, or variable fails with `InvalidOptions`, and an
+expression with another free name that has no value fails with `Undefined`.
+
+### Nonlinear 2x2 systems (typed engine)
+
+`quotient_engine.api.solve_nonlinear_system(source)` and
+`quotient_engine.api.solve_nonlinear_system_source(source)` solve two
+equations in two variables, separated by a comma or semicolon, for example
+`y = x + 1, x^2 + y^2 = 25`. The equations must together use exactly two
+variables. When both `x` and `y` appear, points are reported as `(x, y)`.
+
+The solver first tries symbolic substitution:
+
+- When both equations give the same variable explicitly, as in
+  `y = x^2, y = 2x + 3`, it sets the two expressions equal.
+- Otherwise it isolates a variable that one equation gives explicitly, or a
+  variable that appears linearly, and substitutes it into the other equation.
+
+The resulting one-variable equation is solved with the polynomial solver,
+clearing denominators first when it is a rational equation. Each root is
+substituted back to find the other variable. The result is
+`(x, y) = (-4, -3), (3, 4)` for the example above, `(x, y) = (-1, 1), (3, 9)`
+for `y = x^2, y = 2x + 3`, one point for a tangent line, and
+`No real solution` when the curves do not meet.
+
+When substitution does not lead to a polynomial equation, for example
+`y = exp(x) - 1, x^2 + y^2 = 4` or `sin(x) - y = 0, x^2 + y^2 = 1`, the
+solver falls back to damped 2D Newton-Raphson. The Jacobian is estimated by
+central finite differences, the step is halved while the largest residual
+does not shrink, and the iteration starts from every point of a grid from -4
+to 4 in steps of 1. Roots are deduplicated and kept only when the largest
+residual of the two equations is below 1e-8. These results are numeric:
+`approximate` is true on the solution and on every point, and the steps say
+that the values are numeric approximations.
+
+The result is a `NonlinearSolution`:
+
+- `outcome` is `Solutions`, `NoSolution`, or `Infinite` (both equations
+  describe the same curve). `method` is `Substitution`, `ExplicitPair`, or
+  `Newton`.
+- `points` lists each solution with numeric `first` and `second` values,
+  exact or decimal text in `first_text` and `second_text`, the largest
+  residual, and `approximate`.
+- `solution_text` is a readable list such as `(x, y) = (-4, -3), (3, 4)`,
+  using `≈` for numeric results.
+- `steps` lists plain-English steps, and `log` holds the same steps as a
+  `StepLog`.
+
+Errors: `Empty` for blank input, `Malformed` for an empty equation between
+separators, a trailing separator, or unbalanced brackets, `Parse` for
+expressions the parser rejects, `NotEquation` for a piece that is not an
+equation, `EquationCount` when the input does not have exactly two equations,
+and `NotTwoVariables` when the equations do not use exactly two variables.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
