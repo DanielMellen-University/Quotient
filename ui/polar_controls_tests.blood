@@ -246,3 +246,76 @@ test "scene snapshot reflects Cartesian, Polar and Off grid modes" {
     let snap_off = quotient_ui.viewport_controls.scene_snapshot(c, false)
     assert snap_off.contains("mode=off") && !snap_off.contains("ring_major ") && !snap_off.contains("major ") && snap_off.contains("ui_rect ")
 }
+
+test "parse_bound accepts finite decimals, scientific notation and whitespace" {
+    let (ok1, v1) = quotient_ui.viewport_controls.parse_bound("  -5.25 ")
+    assert ok1 && near(v1, -5.25)
+    let (ok2, v2) = quotient_ui.viewport_controls.parse_bound("1.5e2")
+    assert ok2 && near(v2, 150.0)
+    let (ok3, v3) = quotient_ui.viewport_controls.parse_bound("-0")
+    assert ok3 && v3 == 0.0 && !(1.0 / v3 < 0.0)
+    let (bad1, _) = quotient_ui.viewport_controls.parse_bound("")
+    let (bad2, _) = quotient_ui.viewport_controls.parse_bound("   ")
+    let (bad3, _) = quotient_ui.viewport_controls.parse_bound("abc")
+    let (bad4, _) = quotient_ui.viewport_controls.parse_bound("NaN")
+    let (bad5, _) = quotient_ui.viewport_controls.parse_bound("inf")
+    assert !bad1 && !bad2 && !bad3 && !bad4 && !bad5
+}
+
+test "invalid bounds text leaves viewport unchanged and records error" {
+    let c = fresh_controls()
+    let before = quotient_ui.viewport_controls.view(c)
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "nope")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert quotient_ui.viewport_controls.view(c) == before
+    assert c.error == "Invalid xMin"
+
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert quotient_ui.viewport_controls.view(c) == before
+    assert c.error == "Invalid yMax"
+}
+
+test "reversed and degenerate bounds are rejected and recover cleanly on valid apply" {
+    let c = fresh_controls()
+    let before = quotient_ui.viewport_controls.view(c)
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "-5")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert quotient_ui.viewport_controls.view(c) == before
+    assert c.error == "xMin must be less than xMax"
+
+    // Error banner appears in overlay commands when error is set.
+    let overlay = quotient_ui.viewport_controls.overlay_commands(c, false)
+    let saw_err = false
+    for cmd in overlay {
+        if cmd.text == "xMin must be less than xMax" { saw_err = true }
+    }
+    assert saw_err
+
+    // Reversed y bounds
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "4")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "4")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert quotient_ui.viewport_controls.view(c) == before
+    assert c.error == "yMin must be less than yMax"
+
+    // Direct numeric setter rejects NaN and huge spans
+    let c = quotient_ui.viewport_controls.set_bounds_values(move c, std.f64.NAN, 5.0, -5.0, 5.0)
+    assert !c.error.is_empty() && quotient_ui.viewport_controls.view(c) == before
+    let c = quotient_ui.viewport_controls.set_bounds_values(move c, -1.0e12, 1.0e12, -5.0, 5.0)
+    assert !c.error.is_empty() && quotient_ui.viewport_controls.view(c) == before
+
+    // Valid bounds clear the error and update the view
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert c.error.is_empty()
+    assert near(quotient_ui.viewport_controls.view(c).y_min, -5.0)
+    assert near(quotient_ui.viewport_controls.view(c).y_max, 5.0)
+}
