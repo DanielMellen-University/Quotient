@@ -31,3 +31,57 @@ test "stroke_width uses 2.2 px default and 3.0 px when hovered or selected" {
     sel.selected = true
     assert quotient_ui.implicit_renderer.stroke_width(sel) == 3.0
 }
+
+test "motion state starts settled at 128x128 and drops to 64x64 on pan or zoom" {
+    let m0 = quotient_ui.implicit_renderer.new_motion_state()
+    assert m0.tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+    assert quotient_ui.implicit_renderer.resolution_for_tier(m0.tier) == 128u64
+    assert quotient_ui.implicit_renderer.settle_remaining_ms(m0) == 0.0
+
+    let m1 = quotient_ui.implicit_renderer.on_motion(m0)
+    assert m1.active_motion
+    assert m1.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert quotient_ui.implicit_renderer.resolution_for_tier(m1.tier) == 64u64
+    assert quotient_ui.implicit_renderer.settle_remaining_ms(m1) == 120.0
+}
+
+test "motion settle timer stays at 64x64 until 120 ms and upgrades to 128x128 at 120 ms" {
+    let m = quotient_ui.implicit_renderer.on_motion(quotient_ui.implicit_renderer.new_motion_state())
+    // Advancing while motion is still active does not start settling.
+    m = quotient_ui.implicit_renderer.advance_motion(m, 500.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+
+    m = quotient_ui.implicit_renderer.on_motion_stop(m)
+    assert quotient_ui.implicit_renderer.needs_settle_upgrade(m)
+
+    m = quotient_ui.implicit_renderer.advance_motion(m, 60.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert (quotient_ui.implicit_renderer.settle_remaining_ms(m) - 60.0).abs() < 1.0e-6
+
+    m = quotient_ui.implicit_renderer.advance_motion(m, 59.5)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert quotient_ui.implicit_renderer.needs_settle_upgrade(m)
+
+    m = quotient_ui.implicit_renderer.advance_motion(m, 0.5)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+    assert quotient_ui.implicit_renderer.resolution_for_tier(m.tier) == 128u64
+    assert !quotient_ui.implicit_renderer.needs_settle_upgrade(m)
+    assert quotient_ui.implicit_renderer.settle_remaining_ms(m) == 0.0
+}
+
+test "resuming motion before 120 ms resets the settle timer and stays coarse" {
+    let m = quotient_ui.implicit_renderer.on_motion(quotient_ui.implicit_renderer.new_motion_state())
+    m = quotient_ui.implicit_renderer.on_motion_stop(m)
+    m = quotient_ui.implicit_renderer.advance_motion(m, 100.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+
+    // Motion resumes before 120 ms.
+    m = quotient_ui.implicit_renderer.on_motion(m)
+    m = quotient_ui.implicit_renderer.on_motion_stop(m)
+    m = quotient_ui.implicit_renderer.advance_motion(m, 50.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert (quotient_ui.implicit_renderer.settle_remaining_ms(m) - 70.0).abs() < 1.0e-6
+
+    m = quotient_ui.implicit_renderer.advance_motion(m, 70.0)
+    assert m.tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+}
