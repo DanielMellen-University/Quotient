@@ -938,6 +938,69 @@ division by zero, and `Limit` for more than 16 equations or 12 variables.
 This is a typed engine API only. It is not exposed through the JSON wire
 contract.
 
+### Exponential and logarithmic equations (typed engine)
+
+`quotient_engine.api.solve_explog(source)` and
+`quotient_engine.api.solve_explog_source(source)` solve one exponential or
+logarithmic equation. The unknown is `x` when it appears, otherwise the one
+free name in the equation.
+
+Exponential equations have a constant multiple of one exponential on each
+side, or one exponential and a constant, after constant terms are moved.
+Exponents must be linear in the unknown. Examples:
+
+- `2^x = 8` gives `x = 3`, because 8 is `2^3`.
+- `e^(2x - 1) = 5` gives `x = (ln(5) + 1) / 2`.
+- `3^(x + 1) = 7` gives `x = ln(7) / ln(3) + -1`.
+- `2^(x+1) = 4^(x-1)` is rewritten with base 2 and gives `x = 3`.
+- `e^x = -1` and `2^x = 0` give `No real solution`, because a positive base
+  raised to a real power is always positive.
+- `e^x = e` gives `x = 1`, and `2^x = e` gives `x = 1 / ln(2)`.
+- When the bases differ and neither is a rational power of the other, both
+  sides are rewritten with natural logarithms. `2^x = 3^(x+1)` gives
+  `x = ln(3) / (ln(2) + -ln(3))`, and `e^x = 2^x` gives `x = 0`.
+
+Logarithmic equations are sums and differences of logarithms with the same
+base, each multiplied by an integer, equal to a rational constant or to
+logarithms of the same base. Logarithms are written `ln(u)`, `log10(u)`,
+`log2(u)`, `log3(u)` and similar, `log(u)` for base 10, or `log(u, b)`.
+The logarithms are combined into one, the equation is rewritten in
+exponential form, and the resulting linear or quadratic equation is solved.
+Every candidate is then checked against the original equation: each
+logarithm argument must be positive. Examples:
+
+- `ln(2x - 3) = 0` gives `x = 2`.
+- `log10(x) + log10(x - 3) = 1` gives candidates `x = -2` and `x = 5`.
+  The domain is `x > 0` and `x > 3`, so `x = -2` is rejected as extraneous
+  and the solution is `x = 5`.
+- `ln(x + 1) - ln(x - 1) = ln(2)` gives `x = 3`.
+- `log2(x + 1) = 3` gives `x = 7`.
+- A logarithm may carry an integer coefficient. `2*log10(x) = 2` gives
+  candidates `x = 10` and `x = -10`, and `x = -10` is rejected because
+  `x > 0`.
+
+The result is an `ExpLogSolution`:
+
+- `kind` is `Exponential` or `Logarithmic`, and `outcome` is `Solutions`,
+  `NoRealSolution`, or `AllReal`.
+- `solutions` lists the accepted solutions in increasing numeric order, each
+  with `text`, `latex`, and a `numeric` value. `solution_text` joins them
+  for display, or reads `No real solution` or `All real numbers`.
+- `rejected` lists candidates that solve the rewritten equation but fail a
+  domain check, each with a plain-English `reason`.
+- `domain` lists the conditions from the original logarithms, such as
+  `x > 3`.
+- `steps` records each stage with a title, a plain-English explanation, and
+  the text before and after, and `log` holds the same stages as a `StepLog`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, a logarithm whose base or constant argument is
+invalid fails with `Undefined`, and equations outside these forms fail with
+`Unsupported`.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
+
 ### Numeric equation solving (typed engine)
 
 `quotient_engine.api.solve_numeric(source)` and
