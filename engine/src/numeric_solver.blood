@@ -372,6 +372,19 @@ priv fn accepts_tangent(mut problem: Problem, r: Refined, scale: f64, tolerance:
     r.fx == 0.0 || (left.abs() > r.fx.abs() && right.abs() > r.fx.abs())
 }
 
+/// True when every finite sample on the interval is zero, so the equation
+/// holds for every value in the interval.
+priv fn identically_zero(mut problem: Problem, options: Options) -> bool fails { NumericSolveError } {
+    let finite = 0u64
+    for x in scan_grid(options.min, options.max) {
+        let y = at(mut problem, x)?
+        if !usable(y) { continue }
+        if y.abs() > 1e-12 { return false }
+        finite += 1u64
+    }
+    finite > 0u64
+}
+
 // ---------- assembly ----------
 
 priv fn check_options(options: Options) fails { NumericSolveError } {
@@ -520,7 +533,8 @@ priv fn solve_with(source: str, options: Options) -> NumericSolution fails { Num
     let original = sides.source_text.clone()
     let f_text = if sides.equation { "${text(clone(sides.left)?)?} - (${text(clone(sides.right)?)?})" } else { text(clone(sides.left)?)? }
     let problem = Problem { left: sides.left, right: sides.right, variable: variable.clone(), count: 0u64 }
-    let found = search(mut problem, options)?
+    let identity = identically_zero(mut problem, options)?
+    let found = if identity { Found { roots: [], brackets: 0u64, rejected: 0u64, samples: scan_grid(options.min, options.max).len() } } else { search(mut problem, options)? }
     let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new() }
     let zero_form = "f(${variable}) = ${f_text} = 0"
     if sides.equation {
@@ -543,7 +557,8 @@ priv fn solve_with(source: str, options: Options) -> NumericSolution fails { Num
     let tol = std.text.show(options.tolerance)
     let refine_note = "Each bracket is refined with safeguarded Newton-Raphson, falling back to bisection, until the bracket is smaller than ${tol}. Refined residuals: ${residual_text(found.roots, variable)}."
     note(mut rec, .Evaluate, "Refine each bracket", refine_note, "${brackets} brackets", roots_text.clone())?
-    let outcome = if found.roots.is_empty() { Outcome.NoRootInInterval } else { Outcome.Roots }
+    let outcome = if identity { Outcome.AllReal } else if found.roots.is_empty() { Outcome.NoRootInInterval } else { Outcome.Roots }
+    let roots_text = if identity { "All real numbers" } else { roots_text.clone() }
     NumericSolution {
         variable: variable.clone(),
         outcome: outcome,
