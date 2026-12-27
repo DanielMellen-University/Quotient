@@ -1,0 +1,129 @@
+namespace quotient_engine.nonlinear_system
+
+/// Structured failures from the nonlinear 2x2 system solver.
+pub enum NonlinearError {
+    Parse(quotient_engine.parser.ParseError),
+    Empty,
+    Malformed,
+    NotEquation,
+    /// The input does not contain exactly two equations.
+    EquationCount,
+    /// The two equations together do not use exactly two variables.
+    NotTwoVariables,
+    Undefined,
+    Limit,
+    Internal,
+}
+
+/// How the solutions were found.
+@derive(Copy, Eq)
+pub enum Method { Substitution, ExplicitPair, Newton }
+
+/// What kind of solution set the system has.
+@derive(Copy, Eq)
+pub enum Outcome { Solutions, NoSolution, Infinite }
+
+pub fn method_key(method: Method) -> str {
+    match method {
+        .Substitution => "substitution",
+        .ExplicitPair => "explicit_pair",
+        .Newton => "newton_2d",
+    }
+}
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Solutions => "solutions",
+        .NoSolution => "no_solution",
+        .Infinite => "infinite",
+    }
+}
+
+/// One solution pair. Numeric approximations are marked with `approximate`.
+pub struct Point {
+    pub first: f64,
+    pub second: f64,
+    pub first_text: str,
+    pub second_text: str,
+    /// Largest absolute residual of the two original equations at this point.
+    pub residual: f64,
+    pub approximate: bool,
+}
+
+pub struct NonlinearSolution {
+    /// Variable names in order of first appearance.
+    pub variables: Vec<str>,
+    pub equations: Vec<str>,
+    pub outcome: Outcome,
+    pub method: Method,
+    /// True when the solutions came from the numeric 2D Newton fallback.
+    pub approximate: bool,
+    pub points: Vec<Point>,
+    /// "(x, y) = (-4, -3), (3, 4)", "No real solution", or a numeric list.
+    pub solution_text: str,
+    /// Plain-English steps in solving order.
+    pub steps: Vec<str>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv fn clone_expr(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn boxed(move child_value: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child_value)
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { NonlinearError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+/// Show a subtracted term with a minus sign instead of a plus and a negative.
+priv fn pretty(value: str) -> str {
+    value.replace(" + -(", " - (").replace(" + -", " - ")
+}
+
+priv fn is_space(byte: u8) -> bool {
+    byte == 32u8 || byte == 9u8 || byte == 10u8 || byte == 13u8
+}
+
+priv fn trim(piece: str) -> str {
+    let start = 0u64
+    while start < piece.len() && is_space(piece.byte(start)) { start += 1u64 }
+    let end = piece.len()
+    while end > start && is_space(piece.byte(end - 1u64)) { end -= 1u64 }
+    piece[start..end].clone()
+}
+
+/// Split on commas and semicolons that no bracket pair encloses.
+priv fn split_equations(source: str) -> Vec<str> fails { NonlinearError } {
+    let pieces: Vec<str> = []
+    let depth = 0u64
+    let start = 0u64
+    for i in 0u64..source.len() {
+        let byte = source.byte(i)
+        if byte == 40u8 || byte == 91u8 || byte == 123u8 { depth += 1u64 }
+        if byte == 41u8 || byte == 93u8 || byte == 125u8 {
+            if depth == 0u64 { fail .Malformed }
+            depth -= 1u64
+        }
+        if (byte == 44u8 || byte == 59u8) && depth == 0u64 {
+            let piece = trim(source[start..i])
+            if piece.is_empty() { fail .Malformed }
+            pieces.push(piece)
+            start = i + 1u64
+        }
+    }
+    if depth != 0u64 { fail .Malformed }
+    let last = trim(source[start..source.len()])
+    if last.is_empty() {
+        if pieces.is_empty() { fail .Empty }
+        fail .Malformed
+    }
+    pieces.push(last)
+    pieces
+}
