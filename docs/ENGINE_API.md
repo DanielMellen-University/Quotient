@@ -21,6 +21,8 @@ quotient_engine.api.format(expr: quotient_engine.ast.Expr, style: FormatStyle)
     -> Result<str, quotient_engine.ast.ExprError>
 quotient_engine.api.classify(source: str)
     -> Result<quotient_engine.classifier.Classification, quotient_engine.classifier.ClassifyError>
+quotient_engine.api.plot_parametric(source: str, bindings: Map<str, f64>, options: parametric.Options)
+    -> ParametricPlot fails { ParametricError }
 quotient_engine.api.simplify_source(source: str)
     -> SimplifiedInput fails { SimplifyInputError }
 quotient_engine.simplifier.simplify(tree: quotient_engine.ast.Expr)
@@ -58,6 +60,25 @@ typed failure, not a partially simplified answer.
 This is a typed engine API, not a new `quotient_call` operation. The temporary
 compiled WASM fixture exercises the same implementation on that target without
 changing the production export or request envelope.
+
+### Parametric curves
+
+`plot_parametric(source, bindings, options)` parses one ordered pair
+`(x(t), y(t))` and samples it over the parameter range in `options`.
+`parametric.Options.default()` covers `[0, 2*pi]`. Slider bindings supply
+values for names other than the parameter `t`; `t`, `pi`, `e` and `tau`
+cannot be slider names. The result holds `segments` of `(x, y)` points,
+`point_count`, and the range that was sampled. A pair with domain clauses,
+a single expression, or a system is a shape error.
+
+The sampler starts from an even parameter grid and splits an interval when
+the chords on either side of its midpoint turn by more than
+`angle_tolerance` radians or the midpoint strays from its chord by more
+than `deviation_tolerance` of the chord length. Samples with a NaN or
+infinite coordinate end the current segment. A finite sample that stands
+in for infinity, such as `tan(pi/2)`, is dropped and splits the segment
+when it lies more than 1e9 typical radii from the curve's median center.
+Point, evaluation and depth limits bound the work.
 
 ## JSON contract, version 1
 
