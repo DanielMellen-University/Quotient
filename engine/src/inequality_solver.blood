@@ -309,3 +309,72 @@ priv fn standard_form(statement: Statement) -> Form fails { InequalityError } {
     Form { numerator: move numerator, denominator: move denominator, holes: move holes }
 }
 
+priv struct Crit {
+    exact: quotient_engine.ast.Expr,
+    text: str,
+    latex: str,
+    value: f64,
+    approximate: bool,
+    zero_multiplicity: u64,
+    pole_multiplicity: u64,
+}
+
+/// Real roots of one polynomial with multiplicity, from the polynomial solver.
+priv fn real_roots(p: quotient_engine.polynomial.Poly, variable: str) -> Vec<Crit> fails { InequalityError } {
+    let out: Vec<Crit> = []
+    if degree(p) <= 0i64 { return out }
+    let source = "${poly_text(p, variable)?} = 0"
+    let solved = try { quotient_engine.poly_solver.solve(source)? } catch { _ => fail .Internal }
+    for root in solved.roots {
+        if root.imag.abs() > 1e-9 { continue }
+        out.push(Crit { exact: clone(root.exact)?, text: pretty(root.text.clone()), latex: root.latex.clone(), value: root.real, approximate: root.approximate, zero_multiplicity: root.multiplicity, pole_multiplicity: 0u64 })
+    }
+    out
+}
+
+priv fn insert_sorted(points: Vec<Crit>, point: Crit) -> Vec<Crit> {
+    let out: Vec<Crit> = []
+    let placed = false
+    for existing in points {
+        if !placed && point.value < existing.value - 1e-9 {
+            out.push(point.clone())
+            placed = true
+        }
+        out.push(existing.clone())
+    }
+    if !placed { out.push(point.clone()) }
+    out
+}
+
+/// Numerator zeros and denominator poles, merged and sorted left to right.
+/// A point that is both is kept as a pole.
+priv fn critical_points(form: Form, variable: str) -> Vec<Crit> fails { InequalityError } {
+    let points: Vec<Crit> = []
+    for zero in real_roots(form.numerator, variable)? {
+        points = insert_sorted(points, zero)
+    }
+    let poles = real_roots(form.denominator, variable)?
+    for hole in real_roots(form.holes, variable)? {
+        let known = false
+        for pole in poles { if (pole.value - hole.value).abs() < 1e-7 { known = true } }
+        if !known { poles.push(hole.clone()) }
+    }
+    for pole in poles {
+        let merged = false
+        let next: Vec<Crit> = []
+        for existing in points {
+            if !merged && (existing.value - pole.value).abs() < 1e-7 {
+                next.push(Crit { exact: existing.exact.clone(), text: existing.text.clone(), latex: existing.latex.clone(), value: existing.value, approximate: existing.approximate, zero_multiplicity: existing.zero_multiplicity, pole_multiplicity: pole.zero_multiplicity })
+                merged = true
+            } else {
+                next.push(existing.clone())
+            }
+        }
+        if !merged {
+            next = insert_sorted(next, Crit { exact: pole.exact.clone(), text: pole.text.clone(), latex: pole.latex.clone(), value: pole.value, approximate: pole.approximate, zero_multiplicity: 0u64, pole_multiplicity: pole.zero_multiplicity })
+        }
+        points = next
+    }
+    points
+}
+
