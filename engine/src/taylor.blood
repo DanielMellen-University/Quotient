@@ -204,3 +204,47 @@ priv fn is_constant(value: quotient_engine.ast.Expr, c: quotient_engine.ast.Math
     if value is .Const(k) { return k == c }
     false
 }
+
+/// Fold exact values of logarithms, exponentials, and inverse trigonometric
+/// functions at simple points that the algebraic simplifier leaves alone.
+priv fn fold_constants(move expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    match expr {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(fold_constants(term.clone())?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(fold_constants(factor.clone())?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(fold_constants(child_of(a)?)?), boxed(fold_constants(child_of(b)?)?)),
+        .Pow(a, b) => {
+            let base = fold_constants(child_of(a)?)?
+            let exponent = fold_constants(child_of(b)?)?
+            if is_constant(base, .E) && is_number(exponent, 0) { return integer(1) }
+            .Pow(boxed(base), boxed(exponent))
+        },
+        .Neg(a) => .Neg(boxed(fold_constants(child_of(a)?)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(fold_constants(arg.clone())?) }
+            if out.len() == 1u64 {
+                let arg = out[0u64]
+                if name == "ln" || name == "log" {
+                    if is_number(arg, 1) { return integer(0) }
+                    if is_constant(arg, .E) { return integer(1) }
+                }
+                if name == "log10" || name == "log2" {
+                    if is_number(arg, 1) { return integer(0) }
+                }
+                if name == "exp" && is_number(arg, 0) { return integer(1) }
+                if (name == "atan" || name == "asin") && is_number(arg, 0) { return integer(0) }
+                if name == "acos" && is_number(arg, 1) { return integer(0) }
+            }
+            .Call(name.clone(), move out)
+        },
+        leaf => leaf,
+    }
+}
