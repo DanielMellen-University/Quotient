@@ -92,7 +92,7 @@ def pinned_in_tests():
     text = (ROOT / "ui" / "polar_controls_tests.blood").read_text()
     found = {}
     pattern = re.compile(
-        r'test "golden polar (S+) view in (S+) mode[^{]*\{[^{]*?'
+        r'test "golden polar (\S+) view in (\S+) mode[^{]*\{[^{]*?'
         r'let golden = r##"(.*?)"##',
         re.S,
     )
