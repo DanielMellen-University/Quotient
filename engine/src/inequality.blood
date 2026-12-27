@@ -234,93 +234,54 @@ priv fn fill_of(parsed: Parsed) -> Fill {
     }
 }
 
-/// Copy an expression, replacing bound slider names with their values and,
-/// when `rename_y` is set, the coordinate `y` with `x` so the explicit
-/// sampler can walk it as a function of one variable.
-priv fn prepare(expr: quotient_engine.ast.Expr, rename_y: bool, variables: Map<str, f64>) -> quotient_engine.ast.Expr fails { InequalityError } {
-    let copy = clone_expr(expr)?
-    match copy {
-        .Var(name) => {
-            if rename_y && name == "y" { return .Var("x") }
-            if name != "x" && !(rename_y && name == "y") {
-                if variables.lookup_str(name) is .Some(value) { return .Float(value) }
-            }
-            .Var(name.clone())
-        },
-        .Add(parts) => {
-            let out: Vec<quotient_engine.ast.Expr> = []
-            for part in parts { out.push(prepare(part, rename_y, variables)?) }
-            .Add(move out)
-        },
-        .Mul(parts) => {
-            let out: Vec<quotient_engine.ast.Expr> = []
-            for part in parts { out.push(prepare(part, rename_y, variables)?) }
-            .Mul(move out)
-        },
-        .Div(left, right) => .Div(quotient_engine.ast.boxed(prepare(std.Box.view(left), rename_y, variables)?), quotient_engine.ast.boxed(prepare(std.Box.view(right), rename_y, variables)?)),
-        .Pow(left, right) => .Pow(quotient_engine.ast.boxed(prepare(std.Box.view(left), rename_y, variables)?), quotient_engine.ast.boxed(prepare(std.Box.view(right), rename_y, variables)?)),
-        .Neg(child) => .Neg(quotient_engine.ast.boxed(prepare(std.Box.view(child), rename_y, variables)?)),
-        .Call(name, args) => {
-            let out: Vec<quotient_engine.ast.Expr> = []
-            for arg in args { out.push(prepare(arg, rename_y, variables)?) }
-            .Call(name.clone(), move out)
-        },
-        .Rel(op, left, right) => .Rel(op, quotient_engine.ast.boxed(prepare(std.Box.view(left), rename_y, variables)?), quotient_engine.ast.boxed(prepare(std.Box.view(right), rename_y, variables)?)),
-        _ => copy,
-    }
-}
-
-priv fn sampler_options(options: Options, along_y: bool) -> quotient_engine.sampler.Options {
-    let sample = if along_y {
-        quotient_engine.sampler.Options.new(options.y_min, options.y_max)
-    } else {
-        quotient_engine.sampler.Options.new(options.x_min, options.x_max)
-    }
+/// Evaluate an explicit boundary expression at one independent value.
+/// `along_y` means the boundary is `x = g(y)`, so the independent value is y.
+priv fn boundary_value(expr: quotient_engine.ast.Expr, t: f64, along_y: bool, options: Options) -> f64 fails { InequalityError } {
+    let variables = options.variables.clone()
     if along_y {
-        sample.y_min = options.x_min
-        sample.y_max = options.x_max
+        variables.insert("y", t)
     } else {
-        sample.y_min = options.y_min
-        sample.y_max = options.y_max
+        variables.insert("x", t)
     }
-    sample.base_intervals = options.base_intervals
-    sample.mode = options.mode
-    sample
-}
-
-priv fn sample_error(error: quotient_engine.sampler.SampleError) -> InequalityError {
-    match error {
-        .InvalidViewport | .InvalidOptions => .InvalidOptions,
-        .Evaluation(reason) => .Evaluation(reason),
+    try {
+        quotient_engine.numeric.evaluate(expr, variables, options.mode)?
+    } catch {
+        error => fail .Evaluation(error),
     }
 }
 
-/// Sample the boundary of an explicit inequality with the adaptive sampler.
+/// Sample an explicit boundary on a uniform grid over the independent axis.
+/// Non-finite values break the polyline, so poles and domain gaps split it.
 priv fn explicit_boundary(parsed: Parsed, options: Options) -> Vec<Vec<Point>> fails { InequalityError } {
     let along_y = parsed.form is .ExplicitX
     let boundary = if parsed.axis_on_left { parsed.right } else { parsed.left }
-    let prepared = prepare(boundary, along_y, options.variables)?
-    let curve = try {
-        quotient_engine.sampler.sample(prepared, sampler_options(options, along_y))?
-    } catch {
-        error => fail sample_error(error),
-    }
+    let lo = if along_y { options.y_min } else { options.x_min }
+    let hi = if along_y { options.y_max } else { options.x_max }
+    let span = hi - lo
     let segments: Vec<Vec<Point>> = []
-    for segment in curve.segments {
-        let line: Vec<Point> = []
-        for p in segment {
-            if along_y {
-                line.push(Point { x: p.y, y: p.x })
-            } else {
-                line.push(Point { x: p.x, y: p.y })
+    let active: Vec<Point> = []
+    let previous = std.f64.NEG_INFINITY
+    let at = 0u64
+    while at <= options.base_intervals {
+        let t = if at == 0u64 { lo }
+            else if at == options.base_intervals { hi }
+            else { (lo + span * (at.to_f64() / options.base_intervals.to_f64())).min(hi) }
+        if t > previous {
+            previous = t
+            let v = boundary_value(boundary, t, along_y, options)?
+            if v.is_finite() {
+                if along_y { active.push(Point { x: v, y: t }) }
+                else { active.push(Point { x: t, y: v }) }
+            } else if !active.is_empty() {
+                segments.push(std.mem.take(mut active))
             }
         }
-        if !line.is_empty() { segments.push(move line) }
+        at += 1u64
     }
+    if !active.is_empty() { segments.push(move active) }
     segments
 }
 
-/// Evaluate one side at a point, with slider bindings applied.
 priv fn value_at(expr: quotient_engine.ast.Expr, x: f64, y: f64, options: Options) -> f64 fails { InequalityError } {
     let variables = options.variables.clone()
     variables.insert("x", x)
@@ -620,22 +581,6 @@ pub enum RequestError {
 
 priv fn ascii_space(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }
 
-priv const REQUEST_KEYS: [str; 11] = ["expr", "mode", "vars", "xMin", "xMax", "yMin", "yMax", "columns", "rows", "baseIntervals", "query"]
-
-priv fn number_field(doc: std.json.Value, key: str) -> Option<f64> fails { RequestError } {
-    let .Some(value) = doc.get_view(key) else { return .None }
-    let .Some(number) = value.as_f64() else { fail .InvalidRequest("${key} must be a number") }
-    if !number.is_finite() { fail .InvalidRequest("${key} must be finite") }
-    .Some(number)
-}
-
-priv fn count_field(doc: std.json.Value, key: str) -> Option<u64> fails { RequestError } {
-    let .Some(value) = doc.get_view(key) else { return .None }
-    let .Some(count) = value.as_u64() else { fail .InvalidRequest("${key} must be a nonnegative integer") }
-    .Some(count)
-}
-
-/// Optional membership query point, `[x, y]`.
 pub struct Query {
     pub x: f64,
     pub y: f64,
@@ -646,6 +591,195 @@ pub struct WireRequest {
     pub options: Options,
     pub query: Option<Query>,
 }
+
+priv struct Cursor {
+    src: str,
+    at: u64,
+}
+
+priv fn skip_ws(mut cursor: Cursor) {
+    while cursor.at < cursor.src.len() && ascii_space(cursor.src.byte(cursor.at)) { cursor.at += 1u64 }
+}
+
+priv fn peek(cursor: Cursor) -> u8 {
+    if cursor.at >= cursor.src.len() { 0u8 } else { cursor.src.byte(cursor.at) }
+}
+
+priv fn slice(src: str, from: u64, to: u64) -> str fails { RequestError } {
+    src[from..to].clone()
+}
+
+/// Read a JSON string, handling the common escapes and `\uXXXX`.
+priv fn read_string(mut cursor: Cursor) -> str fails { RequestError } {
+    if peek(cursor) != 34u8 { fail .InvalidJson }
+    cursor.at += 1u64
+    let out = std.bytes.Bytes.new()
+    while true {
+        if cursor.at >= cursor.src.len() { fail .InvalidJson }
+        let byte = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        if byte == 34u8 { break }
+        if byte < 32u8 { fail .InvalidJson }
+        if byte != 92u8 {
+            out.push_byte(byte)
+            continue
+        }
+        if cursor.at >= cursor.src.len() { fail .InvalidJson }
+        let esc = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        match esc {
+            34u8 => out.push_byte(34u8),
+            92u8 => out.push_byte(92u8),
+            47u8 => out.push_byte(47u8),
+            98u8 => out.push_byte(8u8),
+            102u8 => out.push_byte(12u8),
+            110u8 => out.push_byte(10u8),
+            114u8 => out.push_byte(13u8),
+            116u8 => out.push_byte(9u8),
+            117u8 => {
+                let code = 0u32
+                let k = 0u64
+                while k < 4u64 {
+                    if cursor.at >= cursor.src.len() { fail .InvalidJson }
+                    let h = cursor.src.byte(cursor.at)
+                    cursor.at += 1u64
+                    let digit = if h >= 48u8 && h <= 57u8 { (h - 48u8).to_u32() }
+                        else if h >= 97u8 && h <= 102u8 { (h - 87u8).to_u32() }
+                        else if h >= 65u8 && h <= 70u8 { (h - 55u8).to_u32() }
+                        else { fail .InvalidJson }
+                    code = code * 16u32 + digit
+                    k += 1u64
+                }
+                if code >= 0xD800u32 && code <= 0xDFFFu32 { fail .InvalidRequest("Unsupported unicode escape in plot_inequality input") }
+                out.push_scalar(code)
+            },
+            _ => fail .InvalidJson,
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? fail .InvalidJson
+}
+
+/// Read a JSON number and return it as f64.
+priv fn read_number(mut cursor: Cursor) -> f64 fails { RequestError } {
+    let start = cursor.at
+    if peek(cursor) == 45u8 { cursor.at += 1u64 }
+    let digits = 0u64
+    while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; digits += 1u64 }
+    if digits == 0u64 { fail .InvalidJson }
+    if peek(cursor) == 46u8 {
+        cursor.at += 1u64
+        let fraction = 0u64
+        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; fraction += 1u64 }
+        if fraction == 0u64 { fail .InvalidJson }
+    }
+    if peek(cursor) == 101u8 || peek(cursor) == 69u8 {
+        cursor.at += 1u64
+        if peek(cursor) == 43u8 || peek(cursor) == 45u8 { cursor.at += 1u64 }
+        let exponent = 0u64
+        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; exponent += 1u64 }
+        if exponent == 0u64 { fail .InvalidJson }
+    }
+    // Plain decimal conversion. Request numbers are viewport and slider
+    // settings, so a double rounding on long mantissas is acceptable.
+    let i = start
+    let negative = false
+    if cursor.src.byte(i) == 45u8 { negative = true; i += 1u64 }
+    let value: f64 = 0.0
+    while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+        value = value * 10.0 + (cursor.src.byte(i) - 48u8).to_f64()
+        i += 1u64
+    }
+    if i < cursor.at && cursor.src.byte(i) == 46u8 {
+        i += 1u64
+        let scale: f64 = 0.1
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            value += (cursor.src.byte(i) - 48u8).to_f64() * scale
+            scale *= 0.1
+            i += 1u64
+        }
+    }
+    if i < cursor.at && (cursor.src.byte(i) == 101u8 || cursor.src.byte(i) == 69u8) {
+        i += 1u64
+        let negative_exponent = false
+        if cursor.src.byte(i) == 43u8 { i += 1u64 }
+        else if cursor.src.byte(i) == 45u8 { negative_exponent = true; i += 1u64 }
+        let exponent: f64 = 0.0
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            if exponent < 400.0 { exponent = exponent * 10.0 + (cursor.src.byte(i) - 48u8).to_f64() }
+            i += 1u64
+        }
+        let factor: f64 = 1.0
+        let step = 0.0
+        while step < exponent {
+            factor *= 10.0
+            step += 1.0
+        }
+        value = if negative_exponent { value / factor } else { value * factor }
+    }
+    if negative { -value } else { value }
+}
+
+priv fn skip_literal(mut cursor: Cursor, word: str) -> bool {
+    let i = 0u64
+    while i < word.len() {
+        if cursor.at + i >= cursor.src.len() || cursor.src.byte(cursor.at + i) != word.byte(i) { return false }
+        i += 1u64
+    }
+    cursor.at += word.len()
+    true
+}
+
+/// Skip one JSON value that this request does not interpret, checking syntax.
+priv fn skip_value(mut cursor: Cursor, depth: u64) -> () fails { RequestError } {
+    if depth > 16u64 { fail .InvalidJson }
+    skip_ws(mut cursor)
+    let byte = peek(cursor)
+    if byte == 34u8 {
+        let _ = read_string(mut cursor)?
+    } else if byte == 123u8 || byte == 91u8 {
+        let close = if byte == 123u8 { 125u8 } else { 93u8 }
+        cursor.at += 1u64
+        skip_ws(mut cursor)
+        if peek(cursor) == close { cursor.at += 1u64; return }
+        while true {
+            if byte == 123u8 {
+                skip_ws(mut cursor)
+                let _ = read_string(mut cursor)?
+                skip_ws(mut cursor)
+                if peek(cursor) != 58u8 { fail .InvalidJson }
+                cursor.at += 1u64
+            }
+            skip_value(mut cursor, depth + 1u64)?
+            skip_ws(mut cursor)
+            if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+            if peek(cursor) == close { cursor.at += 1u64; return }
+            fail .InvalidJson
+        }
+    } else if byte == 116u8 {
+        if !skip_literal(mut cursor, "true") { fail .InvalidJson }
+    } else if byte == 102u8 {
+        if !skip_literal(mut cursor, "false") { fail .InvalidJson }
+    } else if byte == 110u8 {
+        if !skip_literal(mut cursor, "null") { fail .InvalidJson }
+    } else {
+        let _ = read_number(mut cursor)?
+    }
+}
+
+priv fn read_finite(mut cursor: Cursor, key: str) -> f64 fails { RequestError } {
+    skip_ws(mut cursor)
+    let byte = peek(cursor)
+    if !(byte == 45u8 || (byte >= 48u8 && byte <= 57u8)) {
+        if byte == 0u8 || byte == 44u8 || byte == 125u8 { fail .InvalidJson }
+        skip_value(mut cursor, 0u64)?
+        fail .InvalidRequest("${key} must be a number")
+    }
+    let value = read_number(mut cursor)?
+    if !value.is_finite() { fail .InvalidRequest("${key} must be finite") }
+    value
+}
+
+priv fn seen(keys: Vec<str>, key: str) -> bool { keys.contains(key) }
 
 /// Decode a `plot_inequality` input: a bare inequality row, or a JSON
 /// object with an `expr` field and optional viewport, grid, angle mode,
@@ -658,61 +792,116 @@ pub fn parse_request(input: str) -> WireRequest fails { RequestError } {
         if trimmed.starts_with("[") { fail .InvalidRequest("plot_inequality input must be an inequality row or a JSON object") }
         return WireRequest { source: input.clone(), options: options, query: .None }
     }
-    let doc = std.json.Value.parse(trimmed) ?? fail .InvalidJson
-    if !doc.is_object() { fail .InvalidRequest("plot_inequality input must be a JSON object") }
-    let known = 0u64
-    for key in REQUEST_KEYS {
-        if doc.get_view(key) is .Some(_) { known += 1u64 }
-    }
-    if doc.len() != known { fail .InvalidRequest("Unknown or duplicate plot_inequality key") }
-    let .Some(expr) = doc.get_view("expr") else { fail .InvalidRequest("plot_inequality object needs an expr string") }
-    let .Some(source) = expr.as_str() else { fail .InvalidRequest("expr must be a string") }
-    if source.is_empty() { fail .InvalidRequest("plot_inequality needs an inequality row") }
-    if doc.get_view("mode") is .Some(mode) {
-        let .Some(name) = mode.as_str() else { fail .InvalidRequest("mode must be a string") }
-        if name == "deg" { options.mode = .Deg }
-        else if name != "rad" { fail .InvalidRequest("mode must be rad or deg") }
-    }
-    if number_field(doc, "xMin")? is .Some(value) { options.x_min = value }
-    if number_field(doc, "xMax")? is .Some(value) { options.x_max = value }
-    if number_field(doc, "yMin")? is .Some(value) { options.y_min = value }
-    if number_field(doc, "yMax")? is .Some(value) { options.y_max = value }
-    if count_field(doc, "columns")? is .Some(value) { options.columns = value }
-    if count_field(doc, "rows")? is .Some(value) { options.rows = value }
-    if count_field(doc, "baseIntervals")? is .Some(value) { options.base_intervals = value }
-    if doc.get_view("vars") is .Some(vars) {
-        match vars {
-            .Object { keys, values } => {
-                let i = 0u64
-                while i < keys.len() {
-                    let .Some(number) = values[i].as_f64() else { fail .InvalidRequest("vars values must be numbers") }
-                    if !number.is_finite() { fail .InvalidRequest("vars values must be finite") }
-                    let j = 0u64
-                    while j < i {
-                        if keys[j] == keys[i] { fail .InvalidRequest("Duplicate slider name") }
-                        j += 1u64
-                    }
-                    options.variables.insert(keys[i].clone(), number)
-                    i += 1u64
-                }
-            },
-            _ => fail .InvalidRequest("vars must be an object of numbers"),
-        }
-    }
+    let cursor = Cursor { src: trimmed, at: 1u64 }
+    let keys: Vec<str> = []
+    let source: Option<str> = .None
     let query: Option<Query> = .None
-    if doc.get_view("query") is .Some(point) {
-        if !point.is_array() || point.len() != 2u64 { fail .InvalidRequest("query must be [x, y]") }
-        let .Some(first) = point.at_view(0u64) else { fail .InvalidRequest("query must be [x, y]") }
-        let .Some(second) = point.at_view(1u64) else { fail .InvalidRequest("query must be [x, y]") }
-        let .Some(x) = first.as_f64() else { fail .InvalidRequest("query must be [x, y]") }
-        let .Some(y) = second.as_f64() else { fail .InvalidRequest("query must be [x, y]") }
-        query = .Some(Query { x: x, y: y })
+    skip_ws(mut cursor)
+    if peek(cursor) != 125u8 {
+        while true {
+            skip_ws(mut cursor)
+            if peek(cursor) != 34u8 { fail .InvalidJson }
+            let key = read_string(mut cursor)?
+            skip_ws(mut cursor)
+            if peek(cursor) != 58u8 { fail .InvalidJson }
+            cursor.at += 1u64
+            skip_ws(mut cursor)
+            if seen(keys, key) { fail .InvalidRequest("Unknown or duplicate plot_inequality key") }
+            keys.push(key.clone())
+            if key == "expr" {
+                if peek(cursor) != 34u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("expr must be a string")
+                }
+                source = .Some(read_string(mut cursor)?)
+            } else if key == "mode" {
+                if peek(cursor) != 34u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("mode must be a string")
+                }
+                let name = read_string(mut cursor)?
+                if name == "deg" { options.mode = .Deg }
+                else if name != "rad" { fail .InvalidRequest("mode must be rad or deg") }
+            } else if key == "xMin" || key == "xMax" || key == "yMin" || key == "yMax" {
+                let value = read_finite(mut cursor, key)?
+                if key == "xMin" { options.x_min = value }
+                else if key == "xMax" { options.x_max = value }
+                else if key == "yMin" { options.y_min = value }
+                else { options.y_max = value }
+            } else if key == "columns" || key == "rows" || key == "baseIntervals" {
+                let start = cursor.at
+                let value = read_finite(mut cursor, key)?
+                let text = slice(cursor.src, start, cursor.at)?
+                if text.contains(".") || text.contains("e") || text.contains("E") || text.contains("-") || value > 1000000.0 {
+                    fail .InvalidRequest("${key} must be a nonnegative integer")
+                }
+                let count = value.to_u64()
+                if key == "columns" { options.columns = count }
+                else if key == "rows" { options.rows = count }
+                else { options.base_intervals = count }
+            } else if key == "vars" {
+                if peek(cursor) != 123u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("vars must be an object of numbers")
+                }
+                cursor.at += 1u64
+                let names: Vec<str> = []
+                skip_ws(mut cursor)
+                if peek(cursor) == 125u8 { cursor.at += 1u64 }
+                else {
+                    while true {
+                        skip_ws(mut cursor)
+                        if peek(cursor) != 34u8 { fail .InvalidJson }
+                        let name = read_string(mut cursor)?
+                        if names.contains(name) { fail .InvalidRequest("Duplicate slider name") }
+                        names.push(name.clone())
+                        skip_ws(mut cursor)
+                        if peek(cursor) != 58u8 { fail .InvalidJson }
+                        cursor.at += 1u64
+                        let value = read_finite(mut cursor, "vars")?
+                        options.variables.insert(name, value)
+                        skip_ws(mut cursor)
+                        if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+                        if peek(cursor) == 125u8 { cursor.at += 1u64; break }
+                        fail .InvalidJson
+                    }
+                }
+            } else if key == "query" {
+                if peek(cursor) != 91u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("query must be [x, y]")
+                }
+                cursor.at += 1u64
+                let x = read_finite(mut cursor, "query")?
+                skip_ws(mut cursor)
+                if peek(cursor) != 44u8 { fail .InvalidRequest("query must be [x, y]") }
+                cursor.at += 1u64
+                let y = read_finite(mut cursor, "query")?
+                skip_ws(mut cursor)
+                if peek(cursor) != 93u8 { fail .InvalidRequest("query must be [x, y]") }
+                cursor.at += 1u64
+                query = .Some(Query { x: x, y: y })
+            } else {
+                skip_value(mut cursor, 0u64)?
+                fail .InvalidRequest("Unknown or duplicate plot_inequality key")
+            }
+            skip_ws(mut cursor)
+            if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+            if peek(cursor) == 125u8 { cursor.at += 1u64; break }
+            fail .InvalidJson
+        }
+    } else {
+        cursor.at += 1u64
     }
-    WireRequest { source: source.clone(), options: options, query: query }
+    skip_ws(mut cursor)
+    if cursor.at != cursor.src.len() { fail .InvalidJson }
+    let .Some(expr) = source else { fail .InvalidRequest("plot_inequality object needs an expr string") }
+    if expr.is_empty() { fail .InvalidRequest("plot_inequality needs an inequality row") }
+    WireRequest { source: expr, options: options, query: query }
 }
 
 priv fn push_number(mut out: std.bytes.Bytes, value: f64) {
-    if value.is_finite() { out.push_str(std.json.encode(value)) } else { out.push_str("null") }
+    if value.is_finite() { out.push_str("${value}") } else { out.push_str("null") }
 }
 
 priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
