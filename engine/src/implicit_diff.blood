@@ -174,3 +174,135 @@ priv fn partial(value: quotient_engine.ast.Expr, variable: str) -> quotient_engi
 }
 
 // ---------- polynomial cancellation in x and y ----------
+
+priv struct Term {
+    px: u64,
+    py: u64,
+    c: quotient_engine.rational.Rational,
+}
+
+priv struct Poly2 {
+    terms: Vec<Term>,
+}
+
+priv fn rat(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+
+priv fn radd(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ImplicitDiffError } {
+    try { quotient_engine.rational.Rational.add(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn rmul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ImplicitDiffError } {
+    try { quotient_engine.rational.Rational.mul(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn rdiv(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ImplicitDiffError } {
+    try { quotient_engine.rational.Rational.div(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn constant_poly(move value: quotient_engine.rational.Rational) -> Poly2 {
+    if quotient_engine.rational.Rational.is_zero(value) { return Poly2 { terms: [] } }
+    Poly2 { terms: [Term { px: 0u64, py: 0u64, c: value }] }
+}
+
+priv fn add_term(poly: Poly2, term: Term) -> Poly2 fails { ImplicitDiffError } {
+    let out: Vec<Term> = []
+    let placed = false
+    for existing in poly.terms {
+        if existing.px == term.px && existing.py == term.py {
+            let c = radd(existing.c.clone(), term.c.clone())?
+            if !quotient_engine.rational.Rational.is_zero(c) { out.push(Term { px: existing.px, py: existing.py, c: c }) }
+            placed = true
+        } else {
+            out.push(existing.clone())
+        }
+    }
+    if !placed && !quotient_engine.rational.Rational.is_zero(term.c) { out.push(term.clone()) }
+    Poly2 { terms: move out }
+}
+
+priv fn poly_add2(a: Poly2, b: Poly2) -> Poly2 fails { ImplicitDiffError } {
+    let out = a.clone()
+    for term in b.terms { out = add_term(out, term)? }
+    out
+}
+
+priv fn poly_neg2(a: Poly2) -> Poly2 {
+    let out: Vec<Term> = []
+    for term in a.terms { out.push(Term { px: term.px, py: term.py, c: quotient_engine.rational.Rational.neg(term.c.clone()) }) }
+    Poly2 { terms: move out }
+}
+
+priv fn poly_mul2(a: Poly2, b: Poly2) -> Poly2 fails { ImplicitDiffError } {
+    let out = Poly2 { terms: [] }
+    for left in a.terms {
+        for right in b.terms {
+            if left.px + right.px > 64u64 || left.py + right.py > 64u64 { fail .Limit }
+            out = add_term(out, Term { px: left.px + right.px, py: left.py + right.py, c: rmul(left.c.clone(), right.c.clone())? })?
+        }
+    }
+    out
+}
+
+priv fn poly_scale2(a: Poly2, factor: quotient_engine.rational.Rational) -> Poly2 fails { ImplicitDiffError } {
+    poly_mul2(a, constant_poly(factor.clone()))?
+}
+
+priv fn poly_pow2(a: Poly2, exponent: u64) -> Poly2 fails { ImplicitDiffError } {
+    let out = constant_poly(rat(1))
+    for _ in 0u64..exponent { out = poly_mul2(out, a.clone())? }
+    out
+}
+
+priv fn exponent_of(value: quotient_engine.ast.Expr) -> Option<u64> fails { ImplicitDiffError } {
+    if value is .Num(n) {
+        if n.denominator() != std.bigint.BigInt.one() { return .None }
+        if quotient_engine.rational.Rational.is_negative(n) { return .None }
+        let v = try { n.numerator().to_i64_checked()? } catch { _ => fail .Limit }
+        if v > 64 { return .None }
+        return .Some(v.to_u64())
+    }
+    .None
+}
+
+/// Read an expression as a polynomial in x and y, or none.
+priv fn poly_of(value: quotient_engine.ast.Expr) -> Option<Poly2> fails { ImplicitDiffError } {
+    match value {
+        .Num(n) => .Some(constant_poly(n.clone())),
+        .Var(name) => {
+            if name == "x" { .Some(Poly2 { terms: [Term { px: 1u64, py: 0u64, c: rat(1) }] }) }
+            else if name == "y" { .Some(Poly2 { terms: [Term { px: 0u64, py: 1u64, c: rat(1) }] }) }
+            else { .None }
+        },
+        .Neg(inner) => {
+            if poly_of(child(inner)?)? is .Some(p) { .Some(poly_neg2(p)) } else { .None }
+        },
+        .Add(terms) => {
+            let out = Poly2 { terms: [] }
+            for term in terms {
+                if poly_of(term)? is .Some(p) { out = poly_add2(out, p)? } else { return .None }
+            }
+            .Some(out)
+        },
+        .Mul(factors) => {
+            let out = constant_poly(rat(1))
+            for factor in factors {
+                if poly_of(factor)? is .Some(p) { out = poly_mul2(out, p)? } else { return .None }
+            }
+            .Some(out)
+        },
+        .Div(top, bottom) => {
+            let divisor = child(bottom)?
+            if divisor is .Num(n) {
+                if quotient_engine.rational.Rational.is_zero(n) { return .None }
+                if poly_of(child(top)?)? is .Some(p) { .Some(poly_scale2(p, rdiv(rat(1), n)?)?) } else { .None }
+            } else { .None }
+        },
+        .Pow(base, exponent) => {
+            let power = exponent_of(child(exponent)?)?
+            if power is .Some(k) {
+                if poly_of(child(base)?)? is .Some(p) { .Some(poly_pow2(p, k)?) } else { .None }
+            } else { .None }
+        },
+        _ => .None,
+    }
+}
