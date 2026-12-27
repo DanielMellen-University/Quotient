@@ -154,3 +154,91 @@ test "wire classify maps parser spans and nonscalar shape errors" {
     let matrix = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"classify\",\"input\":\"[[x]]\"}")
     assert matrix.contains("\"code\":\"CLASSIFY_ERROR\"") && matrix.contains("\"kind\":\"\"")
 }
+
+priv fn parametric_points(response: str) -> Vec<Vec<f64>> {
+    let points: Vec<Vec<f64>> = []
+    let start = response.find("\"segments\":") ?? return points
+    let at = start + 11u64
+    let depth = 0u64
+    let current: Vec<f64> = []
+    let token = ""
+    while at < response.len() {
+        let b = response.byte(at)
+        if b == 91 {
+            depth += 1u64
+        } else if b == 93 {
+            if token.len() > 0u64 {
+                try { current.push(std.num.parse_f64(token)?) } catch { _ => return [] }
+                token = ""
+            }
+            if depth == 3u64 && current.len() == 2u64 { points.push(current.clone()) }
+            if depth == 3u64 { current = [] }
+            if depth <= 1u64 { return points }
+            depth -= 1u64
+        } else if b == 44 {
+            if token.len() > 0u64 {
+                try { current.push(std.num.parse_f64(token)?) } catch { _ => return [] }
+                token = ""
+            }
+        } else if depth == 3u64 {
+            std.text.push_byte(mut token, b)
+        }
+        at += 1u64
+    }
+    points
+}
+test "wire plot_parametric samples the unit circle with default bounds" {
+    let response = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"plot_parametric\",\"input\":\"(cos(t), sin(t))\"}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"tMin\":0")
+    assert response.contains("\"tMax\":6.283185307179586")
+    let points = parametric_points(response)
+    assert points.len() >= 65u64
+    for p in points { assert ((p[0u64] * p[0u64] + p[1u64] * p[1u64]).sqrt() - 1.0).abs() < 1e-6 }
+    let first = points[0u64]
+    let last = points[points.len() - 1u64]
+    assert ((first[0u64] - last[0u64]) * (first[0u64] - last[0u64]) + (first[1u64] - last[1u64]) * (first[1u64] - last[1u64])).sqrt() < 1e-6
+}
+
+test "wire plot_parametric accepts object input with bounds and sliders" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(a*cos(t), b*sin(t))\",\"bindings\":{\"a\":3,\"b\":2},\"tMin\":0,\"tMax\":6.283185307179586}}")
+    assert response.contains("\"ok\":true")
+    let points = parametric_points(response)
+    assert points.len() >= 65u64
+    for p in points {
+        let e = (p[0u64] / 3.0) * (p[0u64] / 3.0) + (p[1u64] / 2.0) * (p[1u64] / 2.0)
+        assert (e - 1.0).abs() < 1e-6
+    }
+}
+
+test "wire plot_parametric splits segments at asymptotes" {
+    let response = quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(tan(t), t)\",\"tMin\":0,\"tMax\":3.141592653589793}}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("]],[[")
+}
+
+test "wire plot_parametric reports malformed input with structured errors" {
+    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"plot_parametric\",\"input\":\"sin(t)\"}")
+        .contains("\"code\":\"PLOT_EXPRESSION_SHAPE\"")
+    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"plot_parametric\",\"input\":\"(cos(t),\"}")
+        .contains("\"code\":\"PARSE_ERROR\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(t, t)\",\"tMin\":2,\"tMax\":1}}")
+        .contains("\"code\":\"PLOT_RANGE_ERROR\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(a*t, t)\"}}")
+        .contains("\"code\":\"PLOT_EVALUATION_ERROR\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(t, t)\",\"bindings\":{\"t\":1}}}")
+        .contains("\"code\":\"PLOT_BINDING_ERROR\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"tMin\":0}}")
+        .contains("\"code\":\"INVALID_REQUEST\"")
+    assert quotient_engine.wire.handle_request(
+        "{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(t, t)\",\"tMax\":\"x\"}}")
+        .contains("\"ok\":false")
+    assert quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"parse\",\"input\":{\"expression\":\"x\"}}")
+        .contains("Envelope input must be a string")
+}
