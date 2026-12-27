@@ -610,3 +610,34 @@ tree, `result.steps` lists one entry per rewrite with a rule name, a title, a
 plain-English explanation, and the text and LaTeX before and after, and
 `result.log` is the same sequence as a `StepLog`. `original_restrictions`
 holds the domain restrictions written on the input statement.
+
+### Symbolic differentiation (typed engine)
+
+`quotient_engine.api.differentiate_source(source, variable)` parses one
+expression and returns its first derivative with respect to `variable`.
+`quotient_engine.api.differentiate(expr, variable)` does the same for an
+expression that is already parsed. Any symbol other than `variable` is
+treated as a constant, so `a*x^3 + b` differentiated with respect to `x`
+gives `3 * a * x^2`, and `x^2 + t^2` differentiated with respect to `t`
+gives `2 * t`.
+
+The engine applies the constant, variable, constant multiple, power, sum,
+product, and quotient rules. The power rule accepts integer, negative, and
+rational exponents, and a symbolic exponent that does not depend on the
+variable. A power whose base is not the variable itself, such as
+`(x + 1)^3`, multiplies by the derivative of the base. Functions such as
+`sin(x)` and powers whose exponent depends on the variable, such as `2^x`,
+are refused with `Unsupported`.
+
+The result holds the simplified derivative as `expression`, `text`, and
+`latex`, the derivative before simplification as `raw`, the conditions
+attached to the input as `original_restrictions`, and a `StepLog`. Each
+rule application is one step. Sum, product, and quotient steps are groups
+whose sub-steps differentiate the terms, factors, top, and bottom. A final
+`simplify` step leads to the simplified derivative. For example,
+`d/dx(3x^4 - 2x + 7)` is `12 * x^3 + -2`, `d/dx(x^2 * (x + 1))` is
+`3 * x^2 + 2 * x`, and `d/dx((x + 1)/(x - 1))` is `-2 / (x + -1)^2`.
+
+The step rules are `diff_constant`, `diff_variable`,
+`diff_constant_multiple`, `diff_power`, `diff_sum`, `diff_product`, and
+`diff_quotient`. Differentiation is available through the typed API only.
