@@ -900,3 +900,78 @@ pub fn route_system(source: str) -> RouteResult fails { RouterError } {
     }
     fail .Unsupported("System of equations could not be solved")
 }
+
+priv fn endpoint_text(ep: quotient_engine.inequality_solver.Endpoint) -> str {
+    match ep.kind {
+        .NegativeInfinity => "-inf",
+        .PositiveInfinity => "inf",
+        .Finite => ep.text.clone(),
+    }
+}
+
+priv fn interval_latex(sol: quotient_engine.inequality_solver.InequalitySolution) -> str {
+    match sol.outcome {
+        .Empty => "\\emptyset",
+        .AllReals => "(-\\infty, \\infty)",
+        .Intervals => {
+            let parts: Vec<str> = []
+            for iv in sol.intervals {
+                let lb = if iv.lower_closed { "[" } else { "(" }
+                let rb = if iv.upper_closed { "]" } else { ")" }
+                let lo = match iv.lower.kind {
+                    .NegativeInfinity => "-\\infty",
+                    .PositiveInfinity => "\\infty",
+                    .Finite => iv.lower.latex.clone(),
+                }
+                let hi = match iv.upper.kind {
+                    .NegativeInfinity => "-\\infty",
+                    .PositiveInfinity => "\\infty",
+                    .Finite => iv.upper.latex.clone(),
+                }
+                parts.push("lblo, hirb")
+            }
+            join_str(parts, " \\cup ")
+        },
+    }
+}
+
+/// Route a single-variable inequality through the inequality solver with interval verification.
+pub fn route_inequality(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    let solved = match (try quotient_engine.api.solve_inequality(source)) {
+        .Ok(val) => val,
+        .Err(err) => match err {
+            .Parse(pe) => fail .Parse(pe),
+            .Statement => fail .InvalidRequest("inequality takes exactly one inequality"),
+            .NotInequality => fail .InvalidRequest("inequality requires <, <=, >, or >="),
+            .AmbiguousVariable => fail .InvalidRequest("inequality takes a single variable"),
+            .NotRational => fail .Unsupported("Inequality is not supported"),
+            .Limit => fail .Limit("Inequality exceeds solver limits"),
+            .Internal => fail .Internal("Inequality could not be solved"),
+        },
+    }
+    let intervals: Vec<IntervalResult> = []
+    let numeric: Vec<f64> = []
+    for iv in solved.intervals {
+        intervals.push(IntervalResult {
+            lower: endpoint_text(iv.lower),
+            lower_closed: iv.lower_closed,
+            upper: endpoint_text(iv.upper),
+            upper_closed: iv.upper_closed,
+            text: iv.text.clone(),
+        })
+        if iv.lower.kind == .Finite && iv.lower.value.is_finite() { numeric.push(iv.lower.value) }
+        if iv.upper.kind == .Finite && iv.upper.value.is_finite() { numeric.push(iv.upper.value) }
+    }
+    let verified = verify_inequality_solution(source, solved)
+    let latex = interval_latex(solved)
+    RouteResult {
+        op: .Inequality,
+        text: solved.interval_notation,
+        latex: latex,
+        numeric: numeric,
+        intervals: intervals,
+        verified: verified,
+        steps: solved.log,
+    }
+}
