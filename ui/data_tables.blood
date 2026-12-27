@@ -1,0 +1,919 @@
+/// Function data tables in the Graph rail (QT-089): generate (x, f(x))
+/// rows from an explicit expression, edit x values inline, and plot the
+/// table points on the graph canvas.
+namespace quotient_ui.data_tables
+
+/// Default generated range for a table built from an expression.
+pub const DEFAULT_X_MIN: f64 = -2.0
+pub const DEFAULT_X_MAX: f64 = 2.0
+pub const DEFAULT_STEP: f64 = 1.0
+
+/// Upper bound on generated or appended rows in one table.
+pub const MAX_ROWS: u64 = 1000u64
+
+/// Where a table's y column comes from.
+@derive(Copy, Eq)
+pub enum TableKind {
+    /// y is computed as f(x) from the table's source expression.
+    Function
+    /// y is typed by the user, like a plain (x1, y1) data table.
+    Blank
+}
+
+/// Marker drawn for a table's points on the canvas.
+@derive(Copy, Eq)
+pub enum MarkerStyle {
+    Hollow
+    Filled
+}
+
+/// One row of a data table. Text holds what the user sees or typed;
+/// the numeric fields are only meaningful when the matching ok flag is set.
+pub struct TableRow {
+    pub x_text: str = ""
+    pub y_text: str = ""
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub x_ok: bool = false
+    pub y_ok: bool = false
+}
+
+/// One data table attached to the Graph rail.
+pub struct DataTable {
+    pub id: u64 = 0u64
+    pub kind: TableKind = TableKind.Blank
+    pub source: str = ""
+    pub x_min: f64 = DEFAULT_X_MIN
+    pub x_max: f64 = DEFAULT_X_MAX
+    pub step: f64 = DEFAULT_STEP
+    pub rows: Vec<TableRow> = []
+    pub marker: MarkerStyle = MarkerStyle.Filled
+    pub color_index: u64 = 0u64
+    pub visible: bool = true
+}
+
+/// All tables in the Graph rail plus the active table id.
+pub struct TablesState {
+    pub tables: Vec<DataTable> = []
+    pub next_id: u64 = 1u64
+    pub active_id: u64 = 0u64
+}
+
+/// Empty rail with no tables.
+pub fn empty_state() -> TablesState {
+    TablesState {}
+}
+
+/// Creates an empty blank (x1, y1) table with one empty row and returns its id.
+pub fn add_blank_table(mut s: TablesState) -> u64 {
+    let id = s.next_id
+    s.next_id += 1u64
+    let rows: Vec<TableRow> = [TableRow {}]
+    s.tables.push(DataTable {
+        id: id
+        kind: TableKind.Blank
+        marker: MarkerStyle.Hollow
+        color_index: (id - 1u64) % quotient_ui.design.CURVE_COUNT
+        rows: rows
+    })
+    s.active_id = id
+    id
+}
+
+/// Index of the table with the given id, if it exists.
+pub fn find_table(s: TablesState, id: u64) -> Option<u64> {
+    for i in 0u64..s.tables.len() {
+        if s.tables[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+/// Parses a plain decimal cell value such as "-2", "4", "0.25" or "1e3".
+/// Returns none for blank or malformed text. Expressions are handled separately.
+pub fn parse_decimal(text: str) -> Option<f64> {
+    let t = text.trim()
+    if t.len() == 0u64 { return .None }
+    let i = 0u64
+    let neg = false
+    if t.byte(0u64) == 45u8 || t.byte(0u64) == 43u8 {
+        neg = t.byte(0u64) == 45u8
+        i = 1u64
+    }
+    let value: f64 = 0.0
+    let digits = 0u64
+    while i < t.len() && is_digit(t.byte(i)) {
+        value = value * 10.0 + (t.byte(i).to_f64() - 48.0)
+        digits += 1u64
+        i += 1u64
+    }
+    if i < t.len() && t.byte(i) == 46u8 {
+        i += 1u64
+        let scale: f64 = 0.1
+        while i < t.len() && is_digit(t.byte(i)) {
+            value += (t.byte(i).to_f64() - 48.0) * scale
+            scale *= 0.1
+            digits += 1u64
+            i += 1u64
+        }
+    }
+    if digits == 0u64 { return .None }
+    if i < t.len() && (t.byte(i) == 101u8 || t.byte(i) == 69u8) {
+        i += 1u64
+        let eneg = false
+        if i < t.len() && (t.byte(i) == 45u8 || t.byte(i) == 43u8) {
+            eneg = t.byte(i) == 45u8
+            i += 1u64
+        }
+        let exp: f64 = 0.0
+        let edigits = 0u64
+        while i < t.len() && is_digit(t.byte(i)) {
+            exp = exp * 10.0 + (t.byte(i).to_f64() - 48.0)
+            edigits += 1u64
+            i += 1u64
+        }
+        if edigits == 0u64 || exp > 308.0 { return .None }
+        value *= std.f64.pow(10.0, if eneg { 0.0 - exp } else { exp })
+    }
+    if i != t.len() { return .None }
+    if !value.is_finite() { return .None }
+    .Some(if neg { 0.0 - value } else { value })
+}
+
+/// Parses a cell value: a plain decimal first, otherwise a constant
+/// expression such as "1/2", "pi" or "sqrt(2)" evaluated through engine::api.
+pub fn parse_cell_value(text: str) -> Option<f64> {
+    let t = text.trim()
+    if t.len() == 0u64 { return .None }
+    match parse_decimal(t) {
+        .Some(v) => return .Some(v)
+        .None => {}
+    }
+    let constant = try {
+        let expr = quotient_engine.api.parse_explicit_curve(t)?
+        let vars = quotient_engine.ast.free_vars(expr)?
+        vars.len() == 0u64
+    } catch {
+        _ => false
+    }
+    if !constant { return .None }
+    let xs: Vec<f64> = [0.0]
+    let out: Vec<f64> = [0.0]
+    let ok = try {
+        let _ = quotient_engine.api.eval_explicit_batch_into(t, std.Vec.view_of<f64>(xs), mut std.Vec.view_of_mut<f64>(mut out), Map.new<str, f64>(), .Rad)?
+        true
+    } catch {
+        _ => false
+    }
+    if !ok || !out[0u64].is_finite() { return .None }
+    .Some(out[0u64])
+}
+
+/// Evaluates an explicit expression f(x) at each x through engine::api.
+/// Returns none when the source is not an explicit curve. Undefined
+/// results (division by zero, sqrt of a negative) come back non-finite.
+pub fn eval_function(source: str, xs: Vec<f64>) -> Option<Vec<f64>> {
+    if xs.len() == 0u64 { return .Some([]) }
+    let out: Vec<f64> = []
+    for _ in 0u64..xs.len() {
+        out.push(0.0)
+    }
+    let ok = try {
+        let _ = quotient_engine.api.eval_explicit_batch_into(source, std.Vec.view_of<f64>(xs), mut std.Vec.view_of_mut<f64>(mut out), Map.new<str, f64>(), .Rad)?
+        true
+    } catch {
+        _ => false
+    }
+    if !ok { return .None }
+    .Some(move out)
+}
+
+/// True when the source parses as an explicit curve f(x) or y = f(x).
+pub fn is_explicit(source: str) -> bool {
+    try {
+        let _ = quotient_engine.api.parse_explicit_curve(source)?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Formats a numeric cell value without trailing fraction zeros.
+pub fn format_value(v: f64) -> str {
+    quotient_ui.poi_overlay.format_number(v, 6u8)
+}
+
+/// True when a range and step can generate at least one row within MAX_ROWS.
+pub fn valid_range(x_min: f64, x_max: f64, step: f64) -> bool {
+    if !x_min.is_finite() || !x_max.is_finite() || !step.is_finite() { return false }
+    if step <= 0.0 || x_max < x_min { return false }
+    let count = std.f64.floor((x_max - x_min) / step + 1.0e-9) + 1.0
+    count.is_finite() && count >= 1.0 && count <= MAX_ROWS.to_f64()
+}
+
+/// x values from x_min to x_max inclusive in steps of `step`.
+pub fn range_values(x_min: f64, x_max: f64, step: f64) -> Vec<f64> {
+    let xs: Vec<f64> = []
+    if !valid_range(x_min, x_max, step) { return move xs }
+    let count = (std.f64.floor((x_max - x_min) / step + 1.0e-9) + 1.0).to_u64()
+    for i in 0u64..count {
+        let x = x_min + step * i.to_f64()
+        xs.push(if x.abs() < step * 1.0e-12 { 0.0 } else { x })
+    }
+    move xs
+}
+
+fn computed_row(x: f64, y: f64) -> TableRow {
+    let y_ok = y.is_finite()
+    TableRow {
+        x_text: format_value(x)
+        y_text: if y_ok { format_value(y) } else { "undefined" }
+        x: x
+        y: y
+        x_ok: true
+        y_ok: y_ok
+    }
+}
+
+/// Builds rows for the given x values, computing y = f(x) for function tables.
+fn rows_for(kind: TableKind, source: str, xs: Vec<f64>) -> Option<Vec<TableRow>> {
+    let rows: Vec<TableRow> = []
+    if kind is TableKind.Blank {
+        for x in xs {
+            rows.push(TableRow { x_text: format_value(x), x: x, x_ok: true })
+        }
+        return .Some(move rows)
+    }
+    match eval_function(source, xs.clone()) {
+        .None => .None
+        .Some(ys) => {
+            for i in 0u64..xs.len() {
+                rows.push(computed_row(xs[i], ys[i]))
+            }
+            .Some(move rows)
+        }
+    }
+}
+
+/// Converts an explicit expression into a function table over x_min..x_max
+/// in steps of `step`. Returns 0 when the source is not explicit or the
+/// range is invalid.
+pub fn add_function_table_range(mut s: TablesState, source: str, x_min: f64, x_max: f64, step: f64) -> u64 {
+    if !is_explicit(source) || !valid_range(x_min, x_max, step) { return 0u64 }
+    let xs = range_values(x_min, x_max, step)
+    match rows_for(TableKind.Function, source, xs) {
+        .None => 0u64
+        .Some(rows) => {
+            let id = s.next_id
+            s.next_id += 1u64
+            s.tables.push(DataTable {
+                id: id
+                kind: TableKind.Function
+                source: source.clone()
+                x_min: x_min
+                x_max: x_max
+                step: step
+                rows: rows
+                marker: MarkerStyle.Filled
+                color_index: (id - 1u64) % quotient_ui.design.CURVE_COUNT
+            })
+            s.active_id = id
+            id
+        }
+    }
+}
+
+/// Converts an explicit expression into a function table over the default
+/// range x = -2..2 with step 1.
+pub fn add_function_table(mut s: TablesState, source: str) -> u64 {
+    add_function_table_range(mut s, source, DEFAULT_X_MIN, DEFAULT_X_MAX, DEFAULT_STEP)
+}
+
+/// Sets the x cell of one row. In a function table the dependent y cell is
+/// recomputed as f(x) right away. Blank or invalid x clears the computed y.
+/// Returns false when the table or row does not exist.
+pub fn set_x(mut s: TablesState, id: u64, row: u64, text: str) -> bool {
+    match find_table(s, id) {
+        .None => false
+        .Some(ti) => {
+            if row >= s.tables[ti].rows.len() { return false }
+            s.tables[ti].rows[row].x_text = text.clone()
+            let parsed = parse_cell_value(text)
+            match parsed {
+                .Some(x) => {
+                    s.tables[ti].rows[row].x = x
+                    s.tables[ti].rows[row].x_ok = true
+                }
+                .None => {
+                    s.tables[ti].rows[row].x = 0.0
+                    s.tables[ti].rows[row].x_ok = false
+                }
+            }
+            if s.tables[ti].kind is TableKind.Function {
+                recompute_row(mut s.tables[ti], row)
+            }
+            true
+        }
+    }
+}
+
+fn recompute_row(mut t: DataTable, row: u64) {
+    if !t.rows[row].x_ok {
+        t.rows[row].y_text = if t.rows[row].x_text.trim().len() == 0u64 { "" } else { "undefined" }
+        t.rows[row].y_ok = false
+        t.rows[row].y = 0.0
+        return
+    }
+    match eval_function(t.source, [t.rows[row].x]) {
+        .Some(ys) => {
+            let y = ys[0u64]
+            t.rows[row].y = y
+            t.rows[row].y_ok = y.is_finite()
+            t.rows[row].y_text = if y.is_finite() { format_value(y) } else { "undefined" }
+        }
+        .None => {
+            t.rows[row].y_ok = false
+            t.rows[row].y_text = "undefined"
+        }
+    }
+}
+
+/// Sets the y cell of a blank table row. Function tables own their y
+/// column, so edits there are refused. Returns false when refused.
+pub fn set_y(mut s: TablesState, id: u64, row: u64, text: str) -> bool {
+    match find_table(s, id) {
+        .None => false
+        .Some(ti) => {
+            if row >= s.tables[ti].rows.len() { return false }
+            if s.tables[ti].kind is TableKind.Function { return false }
+            s.tables[ti].rows[row].y_text = text.clone()
+            match parse_cell_value(text) {
+                .Some(y) => {
+                    s.tables[ti].rows[row].y = y
+                    s.tables[ti].rows[row].y_ok = true
+                }
+                .None => {
+                    s.tables[ti].rows[row].y = 0.0
+                    s.tables[ti].rows[row].y_ok = false
+                }
+            }
+            true
+        }
+    }
+}
+
+/// Inserts an empty row directly below `row` and returns its index, or
+/// none when the table is missing or already holds MAX_ROWS rows.
+pub fn insert_row_below(mut s: TablesState, id: u64, row: u64) -> Option<u64> {
+    match find_table(s, id) {
+        .None => .None
+        .Some(ti) => {
+            if row >= s.tables[ti].rows.len() || s.tables[ti].rows.len() >= MAX_ROWS { return .None }
+            let next: Vec<TableRow> = []
+            for i in 0u64..s.tables[ti].rows.len() {
+                next.push(s.tables[ti].rows[i].clone())
+                if i == row { next.push(TableRow {}) }
+            }
+            s.tables[ti].rows = move next
+            .Some(row + 1u64)
+        }
+    }
+}
+
+/// True when a field edit represents pressing Enter.
+pub fn is_enter(change: ui.FieldChange) -> bool {
+    if !(change.operation is ui.FieldOperation.Type) { return false }
+    change.text == "\n" || change.text == "\r" || change.text == "\r\n"
+}
+
+/// Applies a keyboard edit to the x cell. Typing updates x and the
+/// dependent y; pressing Enter adds a new row below and returns its index.
+pub fn edit_x(mut s: TablesState, id: u64, row: u64, change: ui.FieldChange) -> Option<u64> {
+    if is_enter(change) {
+        return insert_row_below(mut s, id, row)
+    }
+    match find_table(s, id) {
+        .None => .None
+        .Some(ti) => {
+            if row >= s.tables[ti].rows.len() { return .None }
+            let text = s.tables[ti].rows[row].x_text.clone()
+            let field = ui.TextField {}
+            field.set(text)
+            let _ = field.apply_change(change)
+            let _ = set_x(mut s, id, row, field.value)
+            .Some(row)
+        }
+    }
+}
+
+/// Regenerates a table's rows from an edited range and step. Function
+/// tables recompute f(x); blank tables get the x column filled and keep
+/// y empty. Returns false and leaves the table unchanged when the range
+/// or step is invalid.
+pub fn set_range(mut s: TablesState, id: u64, x_min: f64, x_max: f64, step: f64) -> bool {
+    match find_table(s, id) {
+        .None => false
+        .Some(ti) => {
+            if !valid_range(x_min, x_max, step) { return false }
+            let xs = range_values(x_min, x_max, step)
+            match rows_for(s.tables[ti].kind, s.tables[ti].source, xs) {
+                .None => false
+                .Some(rows) => {
+                    s.tables[ti].rows = rows
+                    s.tables[ti].x_min = x_min
+                    s.tables[ti].x_max = x_max
+                    s.tables[ti].step = step
+                    true
+                }
+            }
+        }
+    }
+}
+
+/// Sets a table's range from text fields, so the rail can bind editable
+/// start, end, and step inputs. Returns false for unparsable input.
+pub fn set_range_text(mut s: TablesState, id: u64, x_min: str, x_max: str, step: str) -> bool {
+    match parse_cell_value(x_min) {
+        .None => false
+        .Some(lo) => match parse_cell_value(x_max) {
+            .None => false
+            .Some(hi) => match parse_cell_value(step) {
+                .None => false
+                .Some(st) => set_range(mut s, id, lo, hi, st)
+            }
+        }
+    }
+}
+
+/// A table point ready to plot, with the row it came from.
+pub struct TablePoint {
+    pub table_id: u64 = 0u64
+    pub row: u64 = 0u64
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub color_index: u64 = 0u64
+    pub marker: MarkerStyle = MarkerStyle.Filled
+}
+
+/// Points of one table whose x and y are both defined. Hidden tables
+/// contribute nothing.
+pub fn table_points(t: DataTable) -> Vec<TablePoint> {
+    let pts: Vec<TablePoint> = []
+    if !t.visible { return move pts }
+    for i in 0u64..t.rows.len() {
+        let r = t.rows[i]
+        if r.x_ok && r.y_ok && r.x.is_finite() && r.y.is_finite() {
+            pts.push(TablePoint {
+                table_id: t.id
+                row: i
+                x: r.x
+                y: r.y
+                color_index: t.color_index
+                marker: t.marker
+            })
+        }
+    }
+    move pts
+}
+
+/// Plottable points across every table in the rail.
+pub fn all_points(s: TablesState) -> Vec<TablePoint> {
+    let pts: Vec<TablePoint> = []
+    for t in s.tables {
+        for p in table_points(t) {
+            pts.push(p.clone())
+        }
+    }
+    move pts
+}
+
+/// Changes the marker style of one table.
+pub fn set_marker(mut s: TablesState, id: u64, marker: MarkerStyle) -> bool {
+    match find_table(s, id) {
+        .None => false
+        .Some(ti) => {
+            s.tables[ti].marker = marker
+            true
+        }
+    }
+}
+
+/// Shows or hides a table's points.
+pub fn toggle_visible(mut s: TablesState, id: u64) -> bool {
+    match find_table(s, id) {
+        .None => false
+        .Some(ti) => {
+            s.tables[ti].visible = !s.tables[ti].visible
+            true
+        }
+    }
+}
+
+/// Radius of a plotted table marker in canvas pixels.
+pub const MARKER_RADIUS: f32 = 4.5
+/// Pointer distance in pixels within which a marker counts as hovered.
+pub const HOVER_RADIUS_PX: f64 = 9.0
+
+/// A table point projected onto the canvas.
+pub struct ScreenPoint {
+    pub table_id: u64 = 0u64
+    pub row: u64 = 0u64
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub sx: f64 = 0.0
+    pub sy: f64 = 0.0
+    pub color_index: u64 = 0u64
+    pub marker: MarkerStyle = MarkerStyle.Filled
+    pub in_view: bool = false
+}
+
+/// Projects table points into canvas pixels. Points outside the viewport
+/// stay in the list with in_view false so callers can skip drawing them.
+pub fn project_points(points: Vec<TablePoint>, view: quotient_ui.viewport_state.ViewportState) -> Vec<ScreenPoint> {
+    let out: Vec<ScreenPoint> = []
+    for p in points {
+        let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, p.x, p.y)
+        let in_view = sx >= 0.0 && sy >= 0.0 && sx <= view.width && sy <= view.height
+        out.push(ScreenPoint {
+            table_id: p.table_id
+            row: p.row
+            x: p.x
+            y: p.y
+            sx: sx
+            sy: sy
+            color_index: p.color_index
+            marker: p.marker
+            in_view: in_view
+        })
+    }
+    move out
+}
+
+/// Screen points for every visible table in the current viewport.
+pub fn screen_points(s: TablesState, view: quotient_ui.viewport_state.ViewportState) -> Vec<ScreenPoint> {
+    project_points(all_points(s), view)
+}
+
+/// Hover state for plotted table points.
+pub struct HoverState {
+    pub active: bool = false
+    pub table_id: u64 = 0u64
+    pub row: u64 = 0u64
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub sx: f64 = 0.0
+    pub sy: f64 = 0.0
+    pub text: str = ""
+}
+
+/// Tooltip text for a table point, for example "(4, 16)".
+pub fn tooltip_text(x: f64, y: f64) -> str {
+    quotient_ui.poi_overlay.format_coord(x, y, 4u8)
+}
+
+/// Finds the nearest in-view marker within HOVER_RADIUS_PX of the pointer.
+pub fn hover_at(points: Vec<ScreenPoint>, px: f64, py: f64) -> HoverState {
+    let best = HoverState {}
+    let best_d = HOVER_RADIUS_PX
+    for p in points {
+        if !p.in_view { continue }
+        let dx = p.sx - px
+        let dy = p.sy - py
+        let d = std.f64.sqrt(dx * dx + dy * dy)
+        if d <= best_d {
+            best_d = d
+            best = HoverState {
+                active: true
+                table_id: p.table_id
+                row: p.row
+                x: p.x
+                y: p.y
+                sx: p.sx
+                sy: p.sy
+                text: tooltip_text(p.x, p.y)
+            }
+        }
+    }
+    move best
+}
+
+/// Updates hover from a canvas pointer position.
+pub fn pointer_move(s: TablesState, view: quotient_ui.viewport_state.ViewportState, px: f64, py: f64) -> HoverState {
+    hover_at(screen_points(s, view), px, py)
+}
+
+/// Golden scene layout: table panel on the left, graph canvas on the right.
+pub const SCENE_W: f32 = 980.0
+pub const SCENE_H: f32 = 460.0
+pub const PANEL_X: f32 = 12.0
+pub const PANEL_W: f32 = 320.0
+pub const CANVAS_X: f32 = 348.0
+pub const CANVAS_Y: f32 = 12.0
+pub const CANVAS_W: f64 = 620.0
+pub const CANVAS_H: f64 = 436.0
+pub const TABLE_ROW_H: f32 = 28.0
+
+priv fn hex_digit(v: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let i = (v & 15u32).to_u64()
+    (digits[i..i + 1u64]).clone()
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+/// Viewport used by the golden scene so x = 4 and y = 16 are both visible.
+pub fn golden_view() -> quotient_ui.viewport_state.ViewportState {
+    let base = quotient_ui.viewport_state.new(CANVAS_W, CANVAS_H)
+    quotient_ui.viewport_state.fit_bounds(base, -6.0, 6.0, -2.0, 18.0)
+}
+
+/// Golden state: a function table for y = x^2 whose last x was edited to 4.
+pub fn golden_state() -> TablesState {
+    let s = empty_state()
+    let id = add_function_table(mut s, "y = x^2")
+    let _ = set_x(mut s, id, 4u64, "4")
+    move s
+}
+
+priv fn kind_label(t: DataTable) -> str {
+    if t.kind is TableKind.Function {
+        let src = t.source.trim()
+        if src.len() > 2u64 && src[0u64..2u64] == "y=" {
+            src = src[2u64..src.len()].trim()
+        } else if src.len() > 3u64 && src[0u64..3u64] == "y =" {
+            src = src[3u64..src.len()].trim()
+        }
+        let out: str = "y = "
+        out.push(src)
+        move out
+    } else {
+        "blank (x1, y1)"
+    }
+}
+
+priv fn push_field(mut out: str, x: f32, y: f32, label: str, value: str, t: quotient_ui.design.ThemeTokens) {
+    push_text(mut out, x, y + 15.0, 11.0, hex_color(t.muted), "ui", label)
+    push_rect(mut out, x + 34.0, y, 52.0, 22.0, 6.0, hex_color(t.canvas), hex_color(t.hairline))
+    push_text(mut out, x + 40.0, y + 15.0, 12.0, hex_color(t.ink), "mono", value)
+}
+
+/// Draws the active table panel: title, source, range and step fields,
+/// column headers, and every row.
+priv fn push_panel(mut out: str, s: TablesState, t: quotient_ui.design.ThemeTokens) {
+    push_rect(mut out, PANEL_X, 12.0, PANEL_W, SCENE_H - 24.0, 12.0, hex_color(t.surface), hex_color(t.hairline))
+    push_text(mut out, 24.0, 38.0, 14.0, hex_color(t.ink), "ui", "Data tables")
+    match find_table(s, s.active_id) {
+        .None => {
+            push_text(mut out, 24.0, 70.0, 12.0, hex_color(t.muted), "ui", "No table")
+        }
+        .Some(ti) => {
+            let table = s.tables[ti]
+            push_text(mut out, 24.0, 64.0, 12.0, hex_color(t.ink), "mono", kind_label(table))
+            push_field(mut out, 24.0, 76.0, "x0", format_value(table.x_min), t)
+            push_field(mut out, 124.0, 76.0, "x1", format_value(table.x_max), t)
+            push_field(mut out, 224.0, 76.0, "dx", format_value(table.step), t)
+
+            let head_y: f32 = 112.0
+            push_rect(mut out, 24.0, head_y, 296.0, 26.0, 6.0, hex_color(t.canvas), hex_color(t.hairline))
+            push_text(mut out, 36.0, head_y + 18.0, 12.0, hex_color(t.muted), "ui", "x")
+            push_text(mut out, 184.0, head_y + 18.0, 12.0, hex_color(t.muted), "ui", if table.kind is TableKind.Function { "f(x)" } else { "y" })
+
+            for i in 0u64..table.rows.len() {
+                let row = table.rows[i]
+                let y = head_y + 30.0 + (i.to_f32()) * TABLE_ROW_H
+                let edited = row.x_ok && (row.x < table.x_min || row.x > table.x_max)
+                push_rect(mut out, 24.0, y, 144.0, 26.0, 4.0, hex_color(t.surface), hex_color(if edited { t.accent } else { t.hairline }))
+                push_rect(mut out, 172.0, y, 148.0, 26.0, 4.0, hex_color(t.canvas), hex_color(t.hairline))
+                push_text(mut out, 36.0, y + 18.0, 12.0, hex_color(t.ink), "mono", row.x_text)
+                let y_ink = if row.y_ok || row.y_text.len() == 0u64 { t.ink } else { t.danger }
+                push_text(mut out, 184.0, y + 18.0, 12.0, hex_color(y_ink), "mono", row.y_text)
+            }
+        }
+    }
+}
+
+/// Draws plotted table markers and the active hover tooltip in scene
+/// coordinates (canvas origin plus projected pixel).
+priv fn push_markers(mut out: str, s: TablesState, view: quotient_ui.viewport_state.ViewportState, hover: HoverState, t: quotient_ui.design.ThemeTokens) {
+    for p in screen_points(s, view) {
+        if !p.in_view { continue }
+        let color = hex_color(quotient_ui.design.curve_color(p.color_index))
+        let hovered = hover.active && hover.table_id == p.table_id && hover.row == p.row
+        out.push(if p.marker is MarkerStyle.Hollow { "table_hollow " } else { "table_filled " })
+        push_px(mut out, CANVAS_X + p.sx.to_f32()); out.push(" ")
+        push_px(mut out, CANVAS_Y + p.sy.to_f32()); out.push(" ")
+        push_px(mut out, if hovered { MARKER_RADIUS + 1.5 } else { MARKER_RADIUS }); out.push(" ")
+        out.push(color); out.push(" ")
+        out.push(hex_color(t.surface)); out.push("\n")
+    }
+    if hover.active {
+        let tx = CANVAS_X + hover.sx.to_f32() + 10.0
+        let ty = CANVAS_Y + hover.sy.to_f32() - 30.0
+        let tw = 16.0 + (hover.text.len().to_f32()) * 7.2
+        push_rect(mut out, tx, ty, tw, 22.0, 6.0, hex_color(t.raised), hex_color(t.hairline))
+        push_text(mut out, tx + 8.0, ty + 15.0, 12.0, hex_color(t.ink), "mono", hover.text)
+    }
+}
+
+/// Deterministic draw-command snapshot of the table panel, the graph
+/// canvas with its curve, plotted table points, and the hover tooltip.
+pub fn scene_snapshot(s: TablesState, view: quotient_ui.viewport_state.ViewportState, hover: HoverState, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push(" canvas=")
+    push_px(mut out, CANVAS_X)
+    out.push(",")
+    push_px(mut out, CANVAS_Y)
+    out.push(" tables=")
+    out.push_u64(s.tables.len())
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, hex_color(t.canvas), "none")
+    push_panel(mut out, s, t)
+
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = []
+    match find_table(s, s.active_id) {
+        .Some(ti) => {
+            if s.tables[ti].kind is TableKind.Function {
+                specs.push(quotient_ui.curve_renderer.explicit_spec(s.tables[ti].id, s.tables[ti].source.clone(), s.tables[ti].color_index))
+            }
+        }
+        .None => {}
+    }
+    let canvas = quotient_ui.curve_renderer.scene_snapshot(view, specs, Map.new<str, f64>(), .Rad, dark)
+    let lines = canvas.split("\n")
+    for i in 1u64..lines.len() {
+        if lines[i].len() == 0u64 { continue }
+        out.push(lines[i])
+        out.push("\n")
+    }
+    push_markers(mut out, s, view, hover, t)
+    move out
+}
+
+/// Golden snapshot with the pointer hovering the edited (4, 16) point.
+pub fn golden_snapshot(dark: bool) -> str {
+    let s = golden_state()
+    let view = golden_view()
+    let pts = screen_points(s, view)
+    let hover = if pts.len() == 0u64 {
+        HoverState {}
+    } else {
+        hover_at(pts.clone(), pts[pts.len() - 1u64].sx, pts[pts.len() - 1u64].sy)
+    }
+    scene_snapshot(s, view, hover, dark)
+}
+
+/// Removes one row. A table always keeps at least one row, so deleting the
+/// last remaining row clears it instead. Returns false when missing.
+pub fn delete_row(mut s: TablesState, id: u64, row: u64) -> bool {
+    match find_table(s, id) {
+        .None => false
+        .Some(ti) => {
+            if row >= s.tables[ti].rows.len() { return false }
+            if s.tables[ti].rows.len() == 1u64 {
+                s.tables[ti].rows[0u64] = TableRow {}
+                return true
+            }
+            let next: Vec<TableRow> = []
+            for i in 0u64..s.tables[ti].rows.len() {
+                if i != row { next.push(s.tables[ti].rows[i].clone()) }
+            }
+            s.tables[ti].rows = move next
+            true
+        }
+    }
+}
+
+/// Removes a table from the rail and moves the active id to the last
+/// remaining table, or 0 when none remain.
+pub fn delete_table(mut s: TablesState, id: u64) -> bool {
+    match find_table(s, id) {
+        .None => false
+        .Some(ti) => {
+            let next: Vec<DataTable> = []
+            for i in 0u64..s.tables.len() {
+                if i != ti { next.push(s.tables[i].clone()) }
+            }
+            s.tables = move next
+            if s.active_id == id {
+                s.active_id = if s.tables.len() == 0u64 { 0u64 } else { s.tables[s.tables.len() - 1u64].id }
+            }
+            true
+        }
+    }
+}
+
+/// Applies a keyboard edit to the y cell of a blank table. Typing updates
+/// y; pressing Enter adds a new row below and returns its index. Function
+/// tables refuse y edits.
+pub fn edit_y(mut s: TablesState, id: u64, row: u64, change: ui.FieldChange) -> Option<u64> {
+    if is_enter(change) {
+        return insert_row_below(mut s, id, row)
+    }
+    match find_table(s, id) {
+        .None => .None
+        .Some(ti) => {
+            if row >= s.tables[ti].rows.len() { return .None }
+            if s.tables[ti].kind is TableKind.Function { return .None }
+            let field = ui.TextField {}
+            field.set(s.tables[ti].rows[row].y_text.clone())
+            let _ = field.apply_change(change)
+            let _ = set_y(mut s, id, row, field.value)
+            .Some(row)
+        }
+    }
+}
+
+/// Messages a Graph rail can send to the data tables.
+pub enum TableMsg {
+    AddBlank
+    AddFunction { source: str }
+    SetX { id: u64, row: u64, text: str }
+    SetY { id: u64, row: u64, text: str }
+    EditX { id: u64, row: u64, change: ui.FieldChange }
+    EditY { id: u64, row: u64, change: ui.FieldChange }
+    SetRangeText { id: u64, x_min: str, x_max: str, step: str }
+    SetMarker { id: u64, marker: MarkerStyle }
+    ToggleVisible { id: u64 }
+    DeleteRow { id: u64, row: u64 }
+    DeleteTable { id: u64 }
+}
+
+/// Applies one table message to the rail state.
+pub fn update(mut s: TablesState, msg: TableMsg) {
+    match msg {
+        TableMsg.AddBlank => {
+            let _ = add_blank_table(mut s)
+        }
+        TableMsg.AddFunction { source } => {
+            let _ = add_function_table(mut s, source)
+        }
+        TableMsg.SetX { id, row, text } => {
+            let _ = set_x(mut s, id, row, text)
+        }
+        TableMsg.SetY { id, row, text } => {
+            let _ = set_y(mut s, id, row, text)
+        }
+        TableMsg.EditX { id, row, change } => {
+            let _ = edit_x(mut s, id, row, change)
+        }
+        TableMsg.EditY { id, row, change } => {
+            let _ = edit_y(mut s, id, row, change)
+        }
+        TableMsg.SetRangeText { id, x_min, x_max, step } => {
+            let _ = set_range_text(mut s, id, x_min, x_max, step)
+        }
+        TableMsg.SetMarker { id, marker } => {
+            let _ = set_marker(mut s, id, marker)
+        }
+        TableMsg.ToggleVisible { id } => {
+            let _ = toggle_visible(mut s, id)
+        }
+        TableMsg.DeleteRow { id, row } => {
+            let _ = delete_row(mut s, id, row)
+        }
+        TableMsg.DeleteTable { id } => {
+            let _ = delete_table(mut s, id)
+        }
+    }
+}
