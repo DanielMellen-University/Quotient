@@ -327,6 +327,25 @@ for spec in linear_system_tests:23; do
   done
   printf 'Linear system native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
+# QT-054: run the nonlinear system tests by path and require every declared
+# nonlinear system test to execute and pass (I015).
+for spec in nonlinear_system_tests:22; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Nonlinear system native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
 # QT-057: run the trigonometric simplification tests by path and require
 # every declared trig simplification test to execute and pass (I015).
 for spec in trig_simplify_tests:29; do
@@ -403,9 +422,9 @@ for spec in implicit_diff_tests:22; do
   done
   printf 'Implicit differentiation native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
-# QT-070: run the indefinite integration tests by path and require every
-# declared integration test to execute and pass (I015).
-for spec in integrate_tests:20; do
+# QT-070 and QT-073: run the indefinite integration tests and the rational
+# integration tests by path and require every declared test to execute and pass (I015).
+for spec in integrate_tests:20 integrate_rational_tests:20; do
   file=src/${spec%:*}.blood
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
