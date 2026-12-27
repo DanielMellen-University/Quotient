@@ -180,3 +180,50 @@ priv fn poly_text(p: quotient_engine.polynomial.Poly, variable: str) -> str fail
 priv fn equation_text(p: quotient_engine.polynomial.Poly, variable: str) -> str fails { PolySolveError } {
     "${poly_text(p, variable)?} = 0"
 }
+
+priv struct Recorder {
+    steps: Vec<str>,
+    log: quotient_engine.steps.StepLog,
+    previous: str,
+}
+
+/// Record one plain-English step and the equation state it leads to.
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, sentence: str, after: str) fails { PolySolveError } {
+    let before = if rec.previous.is_empty() { "start" } else { rec.previous.clone() }
+    let shown = if after == before { "${after} " } else { after.clone() }
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(before, before.clone()), quotient_engine.steps.snapshot(shown, after.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(sentence.clone())
+    rec.previous = after.clone()
+}
+
+priv fn poly_clone(p: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { PolySolveError } {
+    let values: Vec<quotient_engine.rational.Rational> = []
+    let degree = p.degree() ?? 0u64
+    if p.is_zero() { return quotient_engine.polynomial.Poly.zero() }
+    for k in 0u64..(degree + 1u64) { values.push(p.coefficient(k)) }
+    try { quotient_engine.polynomial.Poly.new(move values)? } catch { _ => fail .Limit }
+}
+
+/// Divide by x - root with synthetic division, returning the quotient and remainder.
+priv fn synthetic(p: quotient_engine.polynomial.Poly, root: quotient_engine.rational.Rational) -> (quotient_engine.polynomial.Poly, quotient_engine.rational.Rational) fails { PolySolveError } {
+    let degree = p.degree() ?? 0u64
+    if degree == 0u64 { return (quotient_engine.polynomial.Poly.zero(), p.coefficient(0u64)) }
+    let reversed: Vec<quotient_engine.rational.Rational> = []
+    let carry = p.coefficient(degree)
+    for index in 0u64..degree {
+        let k = degree - index - 1u64
+        reversed.push(carry.clone())
+        carry = try { carry.mul(root)?.add(p.coefficient(k))? } catch { _ => fail .Limit }
+    }
+    let terms: Vec<quotient_engine.rational.Rational> = []
+    for index in 0u64..degree { terms.push(reversed[degree - index - 1u64].clone()) }
+    let quotient = try { quotient_engine.polynomial.Poly.new(move terms)? } catch { _ => fail .Limit }
+    (move quotient, move carry)
+}
+
+priv fn evaluate_exact(p: quotient_engine.polynomial.Poly, value: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { PolySolveError } {
+    synthetic(p, value)?.1
+}
+
