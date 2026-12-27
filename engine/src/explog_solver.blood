@@ -187,3 +187,163 @@ priv fn choose_variable(left: quotient_engine.ast.Expr, right: quotient_engine.a
     if found.is_empty() { return "x" }
     fail .AmbiguousVariable
 }
+
+// ---------- exact polynomials in the unknown ----------
+
+/// Coefficients from the constant term upward, with trailing zeros removed.
+priv struct Poly {
+    coeffs: Vec<quotient_engine.rational.Rational>,
+}
+
+priv fn poly_trim(move coeffs: Vec<quotient_engine.rational.Rational>) -> Poly {
+    while coeffs.len() > 0u64 && coeffs[coeffs.len() - 1u64].is_zero() { let _ = coeffs.pop() ?? rzero() }
+    Poly { coeffs: move coeffs }
+}
+
+priv fn poly_const(value: quotient_engine.rational.Rational) -> Poly {
+    poly_trim(move [value.clone()])
+}
+
+priv fn poly_var() -> Poly { poly_trim(move [rzero(), rone()]) }
+
+priv fn poly_degree(p: Poly) -> i64 {
+    if p.coeffs.is_empty() { return -1i64 }
+    (p.coeffs.len() - 1u64).to_i64()
+}
+
+priv fn poly_coeff(p: Poly, i: u64) -> quotient_engine.rational.Rational {
+    if i < p.coeffs.len() { return p.coeffs[i].clone() }
+    rzero()
+}
+
+priv fn poly_add(a: Poly, b: Poly) -> Poly fails { ExpLogError } {
+    let n = if a.coeffs.len() > b.coeffs.len() { a.coeffs.len() } else { b.coeffs.len() }
+    let out: Vec<quotient_engine.rational.Rational> = []
+    for i in 0u64..n { out.push(radd(poly_coeff(a, i), poly_coeff(b, i))?) }
+    poly_trim(move out)
+}
+
+priv fn poly_neg(a: Poly) -> Poly {
+    let out: Vec<quotient_engine.rational.Rational> = []
+    for c in a.coeffs { out.push(rneg(c)) }
+    poly_trim(move out)
+}
+
+priv fn poly_sub(a: Poly, b: Poly) -> Poly fails { ExpLogError } { poly_add(a, poly_neg(b))? }
+
+priv fn poly_scale(a: Poly, k: quotient_engine.rational.Rational) -> Poly fails { ExpLogError } {
+    let out: Vec<quotient_engine.rational.Rational> = []
+    for c in a.coeffs { out.push(rmul(c, k)?) }
+    poly_trim(move out)
+}
+
+priv fn poly_mul(a: Poly, b: Poly) -> Poly fails { ExpLogError } {
+    if a.coeffs.is_empty() || b.coeffs.is_empty() { return poly_const(rzero()) }
+    if a.coeffs.len() + b.coeffs.len() > 12u64 { fail .Limit }
+    let out: Vec<quotient_engine.rational.Rational> = []
+    for _ in 0u64..(a.coeffs.len() + b.coeffs.len() - 1u64) { out.push(rzero()) }
+    for i in 0u64..a.coeffs.len() {
+        for j in 0u64..b.coeffs.len() {
+            let term = rmul(a.coeffs[i], b.coeffs[j])?
+            try { let _ = out.set(i + j, radd(out[i + j], term)?)? } catch { _ => () }
+        }
+    }
+    poly_trim(move out)
+}
+
+priv fn poly_pow(a: Poly, k: i64) -> Poly fails { ExpLogError } {
+    if k < 0i64 || k > 8i64 { fail .Unsupported }
+    let out = poly_const(rone())
+    for _ in 0i64..k { out = poly_mul(out, a)? }
+    out
+}
+
+/// Exact rational value of a constant expression, or none when it is not rational.
+priv fn rational_value(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { ExpLogError } {
+    match expr {
+        .Num(value) => .Some(value.clone()),
+        .Neg(inner) => {
+            match rational_value(child(inner)?)? {
+                .Some(value) => .Some(rneg(value)),
+                .None => .None,
+            }
+        },
+        .Add(terms) => {
+            let total = rzero()
+            for term in terms {
+                match rational_value(term)? {
+                    .Some(value) => total = radd(total, value)?,
+                    .None => return .None,
+                }
+            }
+            .Some(total)
+        },
+        .Mul(factors) => {
+            let total = rone()
+            for factor in factors {
+                match rational_value(factor)? {
+                    .Some(value) => total = rmul(total, value)?,
+                    .None => return .None,
+                }
+            }
+            .Some(total)
+        },
+        .Div(a, b) => {
+            let .Some(top) = rational_value(child(a)?)? else { return .None }
+            let .Some(bottom) = rational_value(child(b)?)? else { return .None }
+            if bottom.is_zero() { fail .Undefined }
+            .Some(rdiv(top, bottom)?)
+        },
+        .Pow(base, exponent) => {
+            let .Some(b) = rational_value(child(base)?)? else { return .None }
+            let .Some(e) = rational_value(child(exponent)?)? else { return .None }
+            if e.denominator() != std.bigint.BigInt.one() { return .None }
+            let k = e.numerator().to_i64_checked() ?? 1000i64
+            if k < -32i64 || k > 32i64 { return .None }
+            if b.is_zero() && k <= 0i64 { fail .Undefined }
+            .Some(try { b.pow_i64(k)? } catch { _ => fail .Limit })
+        },
+        _ => .None,
+    }
+}
+
+/// Convert a polynomial expression in the unknown into exact coefficients.
+priv fn to_poly(expr: quotient_engine.ast.Expr, variable: str) -> Poly fails { ExpLogError } {
+    match expr {
+        .Var(name) => {
+            if name == variable { return poly_var() }
+            fail .Unsupported
+        },
+        .Neg(inner) => poly_neg(to_poly(child(inner)?, variable)?),
+        .Add(terms) => {
+            let total = poly_const(rzero())
+            for term in terms { total = poly_add(total, to_poly(term, variable)?)? }
+            total
+        },
+        .Mul(factors) => {
+            let total = poly_const(rone())
+            for factor in factors { total = poly_mul(total, to_poly(factor, variable)?)? }
+            total
+        },
+        .Div(a, b) => {
+            let top = to_poly(child(a)?, variable)?
+            let bottom = to_poly(child(b)?, variable)?
+            if poly_degree(bottom) != 0i64 { fail .Unsupported }
+            let d = poly_coeff(bottom, 0u64)
+            if d.is_zero() { fail .Undefined }
+            poly_scale(top, rdiv(rone(), d)?)?
+        },
+        .Pow(base, exponent) => {
+            let b = to_poly(child(base)?, variable)?
+            let .Some(e) = rational_value(child(exponent)?)? else { fail .Unsupported }
+            if e.denominator() != std.bigint.BigInt.one() { fail .Unsupported }
+            let k = e.numerator().to_i64_checked() ?? 1000i64
+            if k < 0i64 { fail .Unsupported }
+            poly_pow(b, k)?
+        },
+        other => {
+            let .Some(value) = rational_value(other)? else { fail .Unsupported }
+            poly_const(value)
+        },
+    }
+}
