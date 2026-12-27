@@ -1,0 +1,106 @@
+namespace quotient_engine.calculus_router
+
+/// Supported Phase 4 calculus router operations.
+@derive(Copy, Eq)
+pub enum CalculusOp {
+    Diff,
+    Integrate,
+    DefiniteIntegral,
+    Limit,
+    Series,
+    Tangent,
+    CriticalPoints,
+    Ode,
+}
+
+/// Canonical wire name for a calculus router operation.
+pub fn op_key(op: CalculusOp) -> str {
+    match op {
+        .Diff => "diff",
+        .Integrate => "integrate",
+        .DefiniteIntegral => "definite_integral",
+        .Limit => "limit",
+        .Series => "series",
+        .Tangent => "tangent",
+        .CriticalPoints => "critical_points",
+        .Ode => "ode",
+    }
+}
+
+/// Parse a wire operation name into a typed CalculusOp.
+pub fn parse_op(name: str) -> Option<CalculusOp> {
+    if name == "diff" { return .Some(.Diff) }
+    if name == "integrate" { return .Some(.Integrate) }
+    if name == "definite_integral" { return .Some(.DefiniteIntegral) }
+    if name == "limit" { return .Some(.Limit) }
+    if name == "series" { return .Some(.Series) }
+    if name == "tangent" { return .Some(.Tangent) }
+    if name == "critical_points" { return .Some(.CriticalPoints) }
+    if name == "ode" { return .Some(.Ode) }
+    .None
+}
+
+/// Errors produced by the unified calculus router.
+pub enum CalculusError {
+    Parse(quotient_engine.parser.ParseError),
+    EmptyInput,
+    InvalidRequest(str),
+    Unsupported(str),
+    Limit(str),
+    Internal(str),
+}
+
+/// Unified result returned by every calculus router operation.
+pub struct CalculusResult {
+    pub op: CalculusOp,
+    pub text: str,
+    pub latex: str,
+    pub numeric: Vec<f64>,
+    pub verified: bool,
+    pub steps: quotient_engine.steps.StepLog,
+}
+
+priv fn trim_ws(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+priv fn is_blank(source: str) -> bool { trim_ws(source).is_empty() }
+priv fn is_letter(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 }
+priv fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+priv fn is_ident_char(b: u8) -> bool { is_letter(b) || is_digit(b) }
+
+priv fn is_valid_var(name: str) -> bool {
+    if name.is_empty() || !is_letter(name.byte(0u64)) { return false }
+    for i in 1u64..name.len() { if !is_ident_char(name.byte(i)) { return false } }
+    true
+}
+
+priv fn req_var(name: str) -> str fails { CalculusError } {
+    let v = trim_ws(name)
+    if !is_valid_var(v) { fail .InvalidRequest("Invalid variable") }
+    v
+}
+
+priv fn starts_with(s: str, prefix: str) -> bool {
+    s.len() >= prefix.len() && s[0u64..prefix.len()] == prefix
+}
+
+/// Serialize a CalculusResult as a compact JSON object for quotient_call.
+pub fn result_json(res: CalculusResult) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"op\":")
+    quotient_engine.json.write_string(mut out, op_key(res.op))
+    out.push_str(",\"text\":")
+    quotient_engine.json.write_string(mut out, res.text)
+    out.push_str(",\"latex\":")
+    quotient_engine.json.write_string(mut out, res.latex)
+    out.push_str(",\"numeric\":[")
+    for i in 0u64..res.numeric.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let v = res.numeric[i]
+        if v.is_finite() { out.push_str("${v}") } else { out.push_str("null") }
+    }
+    out.push_str(if res.verified { "],\"verified\":true}" } else { "],\"verified\":false}" })
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
+
