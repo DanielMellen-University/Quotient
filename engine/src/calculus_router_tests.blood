@@ -148,3 +148,60 @@ test "route_ode solves general and IVP first-order ODEs" {
     assert r2.verified
     assert !r2.text.is_empty()
 }
+
+test "calculus_auto routes natural d/dx, int, lim, taylor, and y' inputs" {
+    let d = try { quotient_engine.api.calculus_auto("d/dx(x^3)")? } catch { _ => { assert false; return } }
+    assert d.op == .Diff
+    let i = try { quotient_engine.api.calculus_auto("int(x^2, x)")? } catch { _ => { assert false; return } }
+    assert i.op == .Integrate
+    let di = try { quotient_engine.api.calculus_auto("int(x^2, x, 0, 3)")? } catch { _ => { assert false; return } }
+    assert di.op == .DefiniteIntegral
+    let l = try { quotient_engine.api.calculus_auto("lim(sin(x)/x, x -> 0)")? } catch { _ => { assert false; return } }
+    assert l.op == .Limit
+    let s = try { quotient_engine.api.calculus_auto("taylor(exp(x), x, 0, 3)")? } catch { _ => { assert false; return } }
+    assert s.op == .Series
+    let o = try { quotient_engine.api.calculus_auto("y' = 2*x")? } catch { _ => { assert false; return } }
+    assert o.op == .Ode
+}
+
+test "route_wasm compact dispatcher executes all eight calculus ops" {
+    let d = try { quotient_engine.calculus_router.route_wasm(.Diff, "d/dx(x^3 + 2*x)")? } catch { _ => { assert false; return } }
+    assert d.text == "3 * x^2 + 2"
+    let i = try { quotient_engine.calculus_router.route_wasm(.Integrate, "int(sin(x) dx)")? } catch { _ => { assert false; return } }
+    assert i.text == "-cos(x) + C"
+    let di = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x^2, x, 0, 3)")? } catch { _ => { assert false; return } }
+    assert di.numeric.len() == 1u64 && near(di.numeric[0u64], 9.0, 1e-6)
+    let l = try { quotient_engine.calculus_router.route_wasm(.Limit, "lim(sin(x)/x, x -> 0)")? } catch { _ => { assert false; return } }
+    assert l.numeric.len() == 1u64 && near(l.numeric[0u64], 1.0, 1e-6)
+    let s = try { quotient_engine.calculus_router.route_wasm(.Series, "taylor(exp(x), x, 0, 3)")? } catch { _ => { assert false; return } }
+    assert !s.text.is_empty()
+    let t = try { quotient_engine.calculus_router.route_wasm(.Tangent, "tangent(x^2, x = 2)")? } catch { _ => { assert false; return } }
+    assert t.numeric.len() == 3u64 && near(t.numeric[2u64], 4.0, 1e-6)
+    let c = try { quotient_engine.calculus_router.route_wasm(.CriticalPoints, "critical_points(x^3 - 3*x, x)")? } catch { _ => { assert false; return } }
+    assert c.numeric.len() == 2u64 && near(c.numeric[0u64], -1.0, 1e-5) && near(c.numeric[1u64], 1.0, 1e-5)
+    let o = try { quotient_engine.calculus_router.route_wasm(.Ode, "y' = y, y(0) = 1")? } catch { _ => { assert false; return } }
+    assert o.text == "y = e^x"
+}
+
+test "calculus_auto rejects blank and non-calculus inputs" {
+    let blank_err = match (try quotient_engine.api.calculus_auto("   ")) {
+        .Ok(_) => false,
+        .Err(err) => err is .EmptyInput,
+    }
+    assert blank_err
+    let alg_err = match (try quotient_engine.api.calculus_auto("3x - 9 = 0")) {
+        .Ok(_) => false,
+        .Err(err) => err is .InvalidRequest(_),
+    }
+    assert alg_err
+}
+
+test "wire handle_request routes calculus ops and preserves QT-059 auto" {
+    let calc_resp = quotient_engine.wire.handle_request(std.bytes.of_str("{\"v\":1,\"op\":\"auto\",\"input\":\"d/dx(x^3)\"}"))
+    assert calc_resp.contains("\"ok\":true")
+    assert calc_resp.contains("\"op\":\"diff\"")
+    assert calc_resp.contains("3 * x^2")
+    let solve_resp = quotient_engine.wire.handle_request(std.bytes.of_str("{\"v\":1,\"op\":\"auto\",\"input\":\"3x - 9 = 0\"}"))
+    assert solve_resp.contains("\"ok\":true")
+    assert solve_resp.contains("\"op\":\"solve\"")
+}
