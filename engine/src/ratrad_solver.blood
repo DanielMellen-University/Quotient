@@ -137,3 +137,64 @@ priv fn read_equation(source: str) -> Equation fails { RatRadError } {
     let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
     Equation { left: move left, right: move right, variable: variable }
 }
+
+priv fn uses_variable(value: quotient_engine.ast.Expr, variable: str) -> bool fails { RatRadError } {
+    let names = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Internal }
+    names.contains(variable)
+}
+
+priv fn negative_exponent(exponent: quotient_engine.ast.Expr) -> bool {
+    match exponent {
+        .Neg(_) => true,
+        .Num(value) => value.is_negative(),
+        _ => false,
+    }
+}
+
+/// Collect every denominator (and negative-power base) that contains the variable.
+priv fn collect_denominators(value: quotient_engine.ast.Expr, variable: str, mut out: Vec<quotient_engine.ast.Expr>) fails { RatRadError } {
+    match value {
+        .Div(top, bottom) => {
+            let denominator = child(bottom)?
+            if uses_variable(clone(denominator)?, variable)? { out.push(clone(denominator)?) }
+            collect_denominators(child(top)?, variable, mut out)?
+            collect_denominators(denominator, variable, mut out)?
+        },
+        .Pow(base, exponent) => {
+            let b = child(base)?
+            let e = child(exponent)?
+            if negative_exponent(clone(e)?) && uses_variable(clone(b)?, variable)? { out.push(clone(b)?) }
+            collect_denominators(b, variable, mut out)?
+            collect_denominators(e, variable, mut out)?
+        },
+        .Neg(inner) => collect_denominators(child(inner)?, variable, mut out)?,
+        .Add(terms) => { for term in terms { collect_denominators(term, variable, mut out)? } },
+        .Mul(factors) => { for factor in factors { collect_denominators(factor, variable, mut out)? } },
+        .Call(_, args) => { for arg in args { collect_denominators(arg, variable, mut out)? } },
+        _ => (),
+    }
+}
+
+/// True when the expression contains a square root call anywhere.
+priv fn has_sqrt(value: quotient_engine.ast.Expr) -> bool fails { RatRadError } {
+    match value {
+        .Call(name, args) => {
+            if name == "sqrt" { return true }
+            for arg in args { if has_sqrt(arg)? { return true } }
+            false
+        },
+        .Div(a, b) => has_sqrt(child(a)?)? || has_sqrt(child(b)?)?,
+        .Pow(a, b) => has_sqrt(child(a)?)? || has_sqrt(child(b)?)?,
+        .Neg(inner) => has_sqrt(child(inner)?)?,
+        .Add(terms) => {
+            for term in terms { if has_sqrt(term)? { return true } }
+            false
+        },
+        .Mul(factors) => {
+            for factor in factors { if has_sqrt(factor)? { return true } }
+            false
+        },
+        .Rel(_, a, b) => has_sqrt(child(a)?)? || has_sqrt(child(b)?)?,
+        _ => false,
+    }
+}
