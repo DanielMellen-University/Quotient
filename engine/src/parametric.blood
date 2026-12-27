@@ -428,8 +428,10 @@ pub fn sample(x_expr: quotient_engine.ast.Expr, y_expr: quotient_engine.ast.Expr
         right += 1u64
     }
     close_segment(mut work)
+    let segments = split_outliers(move work.segments)
+    let point_count = count_points(segments)
     Curve {
-        segments: move work.segments, point_count: work.point_count,
+        segments: move segments, point_count: point_count,
         point_limit_reached: work.point_limit_reached, evaluation_count: work.evaluation_count,
         evaluation_limit_reached: work.evaluation_limit_reached, depth_limit_reached: work.depth_limit_reached,
     }
@@ -472,5 +474,101 @@ test "adaptive parametric sampling refines a sharp corner" {
         let closest = std.f64.INFINITY
         for p in line { closest = (p.t - 0.1).abs().min(closest) }
         assert closest < 0.001
+    } catch { _ => assert false }
+}
+
+priv fn median(mut values: Vec<f64>) -> f64 {
+    if values.is_empty() { return 0.0 }
+    std.perf.stats.sort_f64(mut values)
+    values[values.len() / 2u64]
+}
+
+/// Finite samples can still stand in for infinity: tan(pi/2) evaluates to
+/// about 1.6e16 rather than NaN. A point farther from the curve's median
+/// center than 1e9 typical radii is treated as off to infinity, so the
+/// segments on either side of an asymptote are not joined through it.
+priv fn split_outliers(move segments: Vec<Vec<Sample>>) -> Vec<Vec<Sample>> {
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for line in segments {
+        for p in line {
+            xs.push(p.x)
+            ys.push(p.y)
+        }
+    }
+    if xs.len() < 3u64 { return segments }
+    let cx = median(mut xs)
+    let cy = median(mut ys)
+    let radii: Vec<f64> = []
+    for line in segments {
+        for p in line {
+            let dx = p.x - cx
+            let dy = p.y - cy
+            radii.push((dx * dx + dy * dy).sqrt())
+        }
+    }
+    let scale = median(mut radii)
+    if !(scale > 0.0) || !scale.is_finite() { return segments }
+    let limit = scale * 1e9
+    let out: Vec<Vec<Sample>> = []
+    for line in segments {
+        let active: Vec<Sample> = []
+        for p in line {
+            let dx = p.x - cx
+            let dy = p.y - cy
+            if (dx * dx + dy * dy).sqrt() > limit {
+                if !active.is_empty() { out.push(std.mem.take(mut active)) }
+            } else {
+                active.push(p)
+            }
+        }
+        if !active.is_empty() { out.push(move active) }
+    }
+    out
+}
+
+priv fn count_points(segments: Vec<Vec<Sample>>) -> u64 {
+    let total = 0u64
+    for line in segments { total += line.len() }
+    total
+}
+
+test "parametric sampling splits tan at its asymptote" {
+    let c = pair("(tan(t), t)")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.new(0.0, std.f64.PI))?
+        assert curve.segments.len() == 2u64
+        for p in curve.segments[0u64] { assert p.t < std.f64.PI / 2.0 && p.x.is_finite() && p.x < 1e9 }
+        for p in curve.segments[1u64] { assert p.t > std.f64.PI / 2.0 && p.x.is_finite() && p.x > -1e9 }
+    } catch { _ => assert false }
+}
+
+test "parametric sampling splits a reciprocal at its NaN gap" {
+    let c = pair("(1/t, t)")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.new(-1.0, 1.0))?
+        assert curve.segments.len() == 2u64
+        for p in curve.segments[0u64] { assert p.t < 0.0 && p.x.is_finite() }
+        for p in curve.segments[1u64] { assert p.t > 0.0 && p.x.is_finite() }
+    } catch { _ => assert false }
+}
+
+test "parametric sampling starts sqrt at the edge of its domain" {
+    let c = pair("(sqrt(t), t)")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.new(-1.0, 1.0))?
+        assert curve.segments.len() == 1u64
+        let line = curve.segments[0u64]
+        assert line[0u64].t >= 0.0 && line[0u64].t < 1e-3
+        for p in line { assert p.x.is_finite() && p.y.is_finite() }
+        assert (line[line.len() - 1u64].t - 1.0).abs() < 1e-12
+    } catch { _ => assert false }
+}
+
+test "parametric sampling keeps a smooth circle in one segment" {
+    let c = pair("(cos(t), sin(t))")
+    try {
+        let curve = sample(c.first, c.second, Map.new<str, f64>(), Options.default())?
+        assert curve.segments.len() == 1u64
     } catch { _ => assert false }
 }
