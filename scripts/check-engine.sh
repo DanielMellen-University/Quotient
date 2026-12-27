@@ -632,6 +632,25 @@ for spec in matrix_algebra_tests:24; do
   done
   printf 'Matrix algebra native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
+# QT-090: run the statistics and regression tests by path and require every
+# declared stats test to execute and pass (I015).
+for spec in stats_regression_tests:24; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Stats and regression native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
 # QT-099: run the user-defined function tests by path and require
 # every declared user function test to execute and pass (I015).
 for spec in user_fn_tests:17; do
