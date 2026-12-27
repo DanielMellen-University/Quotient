@@ -532,3 +532,132 @@ pub fn tick(mut s: SliderState, dt_ms: f64) -> bool {
     s.frames = s.frames + 1u64
     changed
 }
+
+/// True when the bound parameter map changed since the last redraw.
+pub fn needs_redraw(s: SliderState) -> bool {
+    s.revision != s.drawn_revision
+}
+
+/// True when a curve's expression uses the parameter `name`.
+pub fn curve_uses(source: str, name: str) -> bool {
+    free_parameters(source).contains(name)
+}
+
+/// Bound values restricted to the free parameters of one curve, so a curve
+/// is only re-sampled when a parameter it actually uses changes.
+pub fn curve_bindings(source: str, bindings: Map<str, f64>) -> Map<str, f64> {
+    let out = Map.new<str, f64>()
+    for name in free_parameters(source) {
+        match bindings.lookup_str(name) {
+            .Some(v) => out.insert(name.clone(), v)
+            .None => {}
+        }
+    }
+    move out
+}
+
+/// One curve kept from the last slider redraw.
+pub struct DrawnCurve {
+    pub id: u64
+    pub key: str
+    pub sampled: quotient_ui.curve_renderer.SampledCurve
+}
+
+/// Redraw state: per-curve samples keyed by expression and the bindings
+/// that curve uses, plus the stroke commands of the last frame.
+pub struct RedrawCache {
+    pub curves: Vec<DrawnCurve> = []
+    pub strokes: Vec<quotient_ui.curve_renderer.StrokeCmd> = []
+}
+
+pub fn new_redraw_cache() -> RedrawCache {
+    RedrawCache {}
+}
+
+/// Redraws the scene with the current bound parameter map. A curve is
+/// re-sampled only when its expression or one of its own bound parameters
+/// changed since the last redraw; other curves reuse their samples and are
+/// projected again. Returns the number of curves re-sampled.
+pub fn redraw(
+    mut s: SliderState,
+    mut cache: RedrawCache,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> u64 {
+    let start = std.perf.now_ns()
+    let next: Vec<DrawnCurve> = []
+    let sampled: Vec<quotient_ui.curve_renderer.SampledCurve> = []
+    let resamples = 0u64
+    for spec in specs {
+        let own = curve_bindings(spec.source, s.bindings)
+        let key = quotient_ui.geometry_cache.sample_key(spec, own, mode)
+        let reused = false
+        for old in cache.curves {
+            if old.id == spec.id && old.key == key {
+                sampled.push(old.sampled.clone())
+                reused = true
+            }
+        }
+        if !reused {
+            sampled.push(quotient_ui.curve_renderer.sample_curve(spec, view, s.bindings, mode))
+            resamples = resamples + 1u64
+        }
+        next.push(DrawnCurve { id: spec.id, key: move key, sampled: sampled[sampled.len() - 1u64].clone() })
+    }
+    let polys = quotient_ui.curve_renderer.project_scene(sampled, view)
+    cache.strokes = quotient_ui.curve_renderer.stroke_commands_for_polylines(polys)
+    cache.curves = move next
+    s.last_redraw_ms = (std.perf.now_ns() - start).to_f64() / 1.0e6
+    s.last_resamples = resamples
+    s.drawn_revision = s.revision
+    s.redraws = s.redraws + 1u64
+    resamples
+}
+
+/// One animation frame: advance playing sliders by dt_ms, then redraw the
+/// affected curves when the bound map changed. Returns curves re-sampled.
+pub fn frame(
+    mut s: SliderState,
+    dt_ms: f64,
+    mut cache: RedrawCache,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> u64 {
+    let _ = tick(mut s, dt_ms)
+    if needs_redraw(s) {
+        return redraw(mut s, mut cache, view, specs, mode)
+    }
+    0u64
+}
+
+/// Applies one slider message to the state.
+pub fn update(mut s: SliderState, move msg: SliderMsg) {
+    match msg {
+        .SyncRow { row_id, source } => sync_row(mut s, row_id, source)
+        .DropRow { row_id } => drop_row(mut s, row_id)
+        .AddOffered { row_id } => { let _ = add_offered(mut s, row_id) }
+        .AddNamed { name } => { let _ = add_slider(mut s, name) }
+        .Remove { name } => { let _ = remove_slider(mut s, name) }
+        .SetValue { name, value } => { let _ = set_value(mut s, name, value) }
+        .ScrubRatio { name, ratio } => { let _ = scrub_ratio(mut s, name, ratio) }
+        .ScrubStart { name, ratio } => {
+            let _ = drag_start(mut s, name)
+            let _ = scrub_ratio(mut s, name, ratio)
+        }
+        .DragStart { name } => { let _ = drag_start(mut s, name) }
+        .DragEnd { name } => { let _ = drag_end(mut s, name) }
+        .SetValueText { name, text } => { let _ = set_value_text(mut s, name, text) }
+        .EditValue { name, change } => { let _ = edit_value(mut s, name, change) }
+        .SetBoundText { name, which, text } => { let _ = set_bound_text(mut s, name, which, text) }
+        .EditBound { name, which, change } => { let _ = edit_bound(mut s, name, which, change) }
+        .TogglePlay { name } => { let _ = toggle_play(mut s, name) }
+        .SetMode { name, mode } => { let _ = set_mode(mut s, name, mode) }
+        .ToggleMode { name } => { let _ = toggle_mode(mut s, name) }
+        .SetSpeed { name, speed } => { let _ = set_speed(mut s, name, speed) }
+        .Faster { name } => { let _ = scale_speed(mut s, name, 2.0) }
+        .Slower { name } => { let _ = scale_speed(mut s, name, 0.5) }
+        .Tick { dt_ms } => { let _ = tick(mut s, dt_ms) }
+    }
+}
