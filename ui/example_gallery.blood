@@ -298,3 +298,80 @@ pub fn examples_in(category: Category) -> Vec<Example> {
     }
     move out
 }
+
+/// Formats a pinned point as a persistence pin: its label and "(x, y)".
+pub fn pinned_solution(p: PinnedPoint) -> quotient_ui.workspace_persistence.PinnedSolution {
+    let coords: str = "("
+    coords.push_f64(p.x, 6u8)
+    coords.push(", ")
+    coords.push_f64(p.y, 6u8)
+    coords.push(")")
+    quotient_ui.workspace_persistence.PinnedSolution { input: p.label.clone(), result: move coords }
+}
+
+/// Replaces the shared workspace document with `e`: its expressions,
+/// sliders, Solve input, active tab, framed viewport, and pinned
+/// points. The load is one undo step, so Ctrl/Cmd+Z brings back the
+/// previous document. Returns the pinned solutions to keep with the
+/// workspace.
+pub fn apply_example(mut s: quotient_ui.workspace_state.WorkspaceState, e: Example) -> Vec<quotient_ui.workspace_persistence.PinnedSolution> {
+    let before = quotient_ui.workspace_state.snapshot(s)
+    s.expressions = []
+    s.next_expression_id = 1u64
+    s.sliders = []
+    s.highlights = []
+    s.solve_history = []
+    for src in e.expressions {
+        let _ = quotient_ui.workspace_state.add_expression(mut s, src.clone())
+    }
+    for sl in e.sliders {
+        let _ = quotient_ui.workspace_state.set_slider(mut s, sl.name.clone(), sl.value)
+    }
+    if !e.solve_input.is_empty() {
+        quotient_ui.workspace_state.record_solve(mut s, e.solve_input.clone(), "example", "", true)
+    }
+    let pins: Vec<quotient_ui.workspace_persistence.PinnedSolution> = []
+    for p in e.pinned {
+        if s.expressions.len() > 0u64 {
+            let _ = quotient_ui.workspace_state.add_highlight(mut s, s.expressions[0].id, p.label.clone(), p.x)
+        }
+        pins.push(pinned_solution(p))
+    }
+    let v = s.viewport
+    v.x_min = e.frame.x_min
+    v.x_max = e.frame.x_max
+    v.y_min = e.frame.y_min
+    v.y_max = e.frame.y_max
+    quotient_ui.workspace_state.set_viewport(mut s, v)
+    let _ = quotient_ui.workspace_state.switch_tab(mut s, e.tab)
+    quotient_ui.workspace_state.clear_focus(mut s)
+    quotient_ui.workspace_state.set_solve_scroll(mut s, 0.0)
+    quotient_ui.workspace_state.set_rail_scroll(mut s, 0.0)
+    if s.expressions.len() > 0u64 {
+        let _ = quotient_ui.workspace_state.focus_expression(mut s, s.expressions[0].id)
+    }
+    quotient_ui.workspace_state.record_edit(mut s, before)
+    move pins
+}
+
+/// Loads example `id` into the shared workspace. Returns the pinned
+/// solutions for the workspace, or None when no example has that id.
+pub fn load_example(mut s: quotient_ui.workspace_state.WorkspaceState, id: str) -> Option<Vec<quotient_ui.workspace_persistence.PinnedSolution>> {
+    if find_example(id) is .Some(i) {
+        return .Some(apply_example(mut s, examples()[i].clone()))
+    }
+    .None
+}
+
+/// Saves the loaded workspace and its pins through the persistence
+/// format and restores them, which is what a refresh does. Returns
+/// the restored workspace and pins.
+pub fn persistence_round_trip(s: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<quotient_ui.workspace_persistence.PinnedSolution>) -> Option<(quotient_ui.workspace_state.WorkspaceState, Vec<quotient_ui.workspace_persistence.PinnedSolution>)> {
+    let text = quotient_ui.workspace_persistence.encode(quotient_ui.workspace_persistence.capture(s, pinned))
+    if quotient_ui.workspace_persistence.decode(text) is .Some(doc) {
+        let pins: Vec<quotient_ui.workspace_persistence.PinnedSolution> = []
+        for p in doc.pinned { pins.push(p.clone()) }
+        return .Some((quotient_ui.workspace_persistence.restore(doc), move pins))
+    }
+    .None
+}
