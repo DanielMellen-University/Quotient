@@ -68,6 +68,8 @@ pub fn handle_request(request: [u8]) -> str {
         plot_inequality_operation(envelope.input)
     } else if envelope.op == "plot_implicit" {
         implicit_operation(envelope.input, envelope.object_input)
+    } else if envelope.op == "find_extrema" {
+        find_extrema_operation(envelope.input)
     } else if envelope.op == "record_steps" {
         record_steps_operation(envelope.input)
     } else if envelope.op == "version" {
@@ -325,4 +327,39 @@ priv fn implicit_operation(input: str, object_input: Option<str>) -> str {
         return failure(quotient_engine.json.request_error("OUTPUT_LIMIT", "Plot exceeds the response byte limit"))
     }
     success(rendered)
+}
+
+priv fn extrema_failure(error: quotient_engine.extrema.ExtremaError) -> str {
+    match error {
+        .Parse(parsed) => failure(parse_failure(parsed)),
+        .Shape => failure(quotient_engine.json.request_error(
+            "EXTREMA_SHAPE", "find_extrema takes one explicit curve such as x^2 or y = f(x)")),
+        .InvalidOptions => failure(quotient_engine.json.request_error(
+            "INVALID_OPTIONS", "Viewport must have increasing finite axes and 16 to 4096 samples")),
+        .Evaluation(reason) => failure(quotient_engine.json.request_error(
+            "EVALUATION_ERROR", extrema_eval_message(reason))),
+    }
+}
+
+priv fn extrema_eval_message(reason: quotient_engine.numeric.EvalError) -> str {
+    match reason {
+        .UnknownVariable => "The curve uses a variable with no slider value",
+        .UnknownFunction => "The curve calls an unknown function",
+        .WrongArity => "A function call has the wrong number of arguments",
+        .UnsupportedExpression => "The curve uses an expression that cannot be evaluated",
+        .InvalidExpression(_) => "The curve expression is not valid",
+        .BindingLimit => "Too many slider bindings",
+    }
+}
+
+priv fn find_extrema_operation(input: str) -> str {
+    try {
+        let request = quotient_engine.extrema.parse_request(input)?
+        let points = quotient_engine.api.find_extrema(request.source, request.options)?
+        success(quotient_engine.extrema.extrema_json(points))
+    } catch {
+        quotient_engine.extrema.RequestError.InvalidJson => failure(quotient_engine.json.syntax_error("find_extrema input is not valid JSON")),
+        quotient_engine.extrema.RequestError.InvalidRequest(message) => failure(quotient_engine.json.request_error("INVALID_REQUEST", message)),
+        error => extrema_failure(error),
+    }
 }
