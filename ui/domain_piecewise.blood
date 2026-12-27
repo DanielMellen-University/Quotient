@@ -366,3 +366,170 @@ fn parse_piecewise(source: str, bindings: Map<str, f64>) -> Vec<Piece> fails { D
     if pieces.is_empty() { fail .Shape }
     move pieces
 }
+
+/// One endpoint of a plotted piece.
+@derive(Copy)
+pub struct Endpoint {
+    pub x: f64
+    pub y: f64
+    pub kind: EndpointKind
+    pub piece: u64
+    /// False when the endpoint lies outside the viewport or has no finite y.
+    pub visible: bool
+}
+
+/// Sampled polylines and boundary endpoints for one piece.
+pub struct SampledPiece {
+    pub index: u64
+    pub segments: Vec<Vec<quotient_engine.sampler.Point>>
+    pub endpoints: Vec<Endpoint>
+    pub point_count: u64
+}
+
+/// All pieces sampled for one source.
+pub struct SampledPlot {
+    pub pieces: Vec<SampledPiece>
+    pub ok: bool
+}
+
+priv fn eval_at(e: quotient_engine.ast.Expr, x: f64, bindings: Map<str, f64>) -> f64 {
+    let vars = bindings.clone()
+    vars.insert("x", x)
+    try {
+        quotient_engine.numeric.evaluate(e, vars, .Rad)?
+    } catch {
+        _ => std.f64.NAN
+    }
+}
+
+/// Truth of one relation at x. Relations the evaluator cannot read are false.
+pub fn relation_at(rel: quotient_engine.ast.Expr, x: f64, bindings: Map<str, f64>) -> bool {
+    if rel is .Rel(op, lhs, rhs) {
+        let left = try { clone_box(lhs)? } catch { _ => return false }
+        let right = try { clone_box(rhs)? } catch { _ => return false }
+        return relation_holds(op, eval_at(left, x, bindings), eval_at(right, x, bindings))
+    }
+    false
+}
+
+fn excluded_at(piece: Piece, x: f64, bindings: Map<str, f64>) -> bool {
+    for group in piece.excluded {
+        let all = !group.is_empty()
+        for rel in group {
+            if !relation_at(rel, x, bindings) { all = false }
+        }
+        if all { return true }
+    }
+    false
+}
+
+/// True when the piece is drawn at x.
+pub fn piece_contains(piece: Piece, x: f64, bindings: Map<str, f64>) -> bool {
+    let inside = false
+    for iv in piece.intervals {
+        if interval_contains(iv, x) { inside = true }
+    }
+    inside && !excluded_at(piece, x, bindings)
+}
+
+priv fn value_at(piece: Piece, x: f64, bindings: Map<str, f64>) -> f64 {
+    if !piece_contains(piece, x, bindings) { return std.f64.NAN }
+    eval_at(piece.expr, x, bindings)
+}
+
+
+priv fn sampler_options(view: quotient_ui.viewport_state.ViewportState, lo: f64, hi: f64) -> quotient_engine.sampler.Options {
+    let opts = quotient_engine.sampler.Options.new(lo, hi)
+    opts.y_min = view.y_min
+    opts.y_max = view.y_max
+    opts.base_intervals = 192u64
+    opts.max_points = 4096u64
+    opts
+}
+
+/// Keeps only points where the piece is defined, splitting runs at removed points.
+fn keep_defined(piece: Piece, segments: Vec<Vec<quotient_engine.sampler.Point>>, bindings: Map<str, f64>) -> Vec<Vec<quotient_engine.sampler.Point>> {
+    let out: Vec<Vec<quotient_engine.sampler.Point>> = []
+    for seg in segments {
+        let run: Vec<quotient_engine.sampler.Point> = []
+        for p in seg {
+            if piece_contains(piece, p.x, bindings) && p.y.is_finite() {
+                run.push(p)
+            } else if !run.is_empty() {
+                out.push(std.mem.take(mut run))
+            }
+        }
+        if !run.is_empty() { out.push(std.mem.take(mut run)) }
+    }
+    move out
+}
+
+priv fn endpoint_y(piece: Piece, x: f64, bindings: Map<str, f64>) -> f64 {
+    eval_at(piece.expr, x, bindings)
+}
+
+fn boundary_endpoint(piece: Piece, index: u64, x: f64, kind: EndpointKind, view: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>) -> Endpoint {
+    let y = endpoint_y(piece, x, bindings)
+    // An open end is not part of the piece, so only earlier branches can hide it.
+    let hidden = excluded_at(piece, x, bindings)
+    let inside_view = x >= view.x_min && x <= view.x_max && y >= view.y_min && y <= view.y_max
+    Endpoint { x: x, y: y, kind: kind, piece: index, visible: !hidden && inside_view && y.is_finite() }
+}
+
+/// Samples every piece of a source over the viewport, clipped to its guards.
+pub fn sample_plot(source: str, view: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>) -> SampledPlot {
+    let pieces = try {
+        parse_pieces(source, bindings)?
+    } catch {
+        _ => return SampledPlot { pieces: [], ok: false }
+    }
+    let out: Vec<SampledPiece> = []
+    let index = 0u64
+    for piece in pieces {
+        let segments: Vec<Vec<quotient_engine.sampler.Point>> = []
+        let endpoints: Vec<Endpoint> = []
+        for iv in piece.intervals {
+            let lo = if iv.has_lo { iv.lo.max(view.x_min) } else { view.x_min }
+            let hi = if iv.has_hi { iv.hi.min(view.x_max) } else { view.x_max }
+            if hi > lo {
+                try {
+                    let curve = quotient_engine.sampler.sample_with_bindings(piece.expr, bindings, sampler_options(view, lo, hi))?
+                    for seg in keep_defined(piece, curve.segments, bindings) { segments.push(seg.clone()) }
+                } catch {
+                    _ => {}
+                }
+            } else if hi == lo && piece_contains(piece, lo, bindings) {
+                let y = eval_at(piece.expr, lo, bindings)
+                if y.is_finite() { segments.push([quotient_engine.sampler.Point { x: lo, y: y }]) }
+            }
+            if iv.has_lo && iv.lo >= lo - 0.0 {
+                endpoints.push(boundary_endpoint(piece, index, iv.lo, iv.lo_kind, view, bindings))
+            }
+            if iv.has_hi && !(iv.has_lo && iv.lo == iv.hi) {
+                endpoints.push(boundary_endpoint(piece, index, iv.hi, iv.hi_kind, view, bindings))
+            }
+        }
+        let count = 0u64
+        for seg in segments { count += seg.len() }
+        out.push(SampledPiece { index: index, segments: move segments, endpoints: move endpoints, point_count: count })
+        index += 1u64
+    }
+    SampledPlot { pieces: move out, ok: true }
+}
+
+/// Smallest and largest sampled x across every piece, or None when nothing was sampled.
+pub fn sampled_x_range(plot: SampledPlot) -> Option<(f64, f64)> {
+    let found = false
+    let lo = 0.0
+    let hi = 0.0
+    for piece in plot.pieces {
+        for seg in piece.segments {
+            for p in seg {
+                if !found { lo = p.x; hi = p.x; found = true }
+                lo = lo.min(p.x)
+                hi = hi.max(p.x)
+            }
+        }
+    }
+    if found { .Some((lo, hi)) } else { .None }
+}
