@@ -392,3 +392,101 @@ priv fn factor_denominator(denominator: quotient_engine.polynomial.Poly) -> Fact
     Factors { linears: move linears, quads: move quads }
 }
 
+priv struct Piece {
+    /// 0 for a linear factor, 1 for a quadratic factor.
+    kind: u64,
+    root: quotient_engine.rational.Rational,
+    b: quotient_engine.rational.Rational,
+    c: quotient_engine.rational.Rational,
+    power: u64,
+    /// For linear pieces the coefficient; for quadratic pieces the coefficient of x.
+    first: quotient_engine.rational.Rational,
+    /// For quadratic pieces the constant numerator coefficient.
+    second: quotient_engine.rational.Rational,
+}
+
+/// Solve a square linear system over the rationals by Gauss-Jordan elimination.
+priv fn solve(move matrix: Vec<Vec<quotient_engine.rational.Rational>>, move rhs: Vec<quotient_engine.rational.Rational>) -> Vec<quotient_engine.rational.Rational> fails { Fail } {
+    let size = rhs.len()
+    let a = matrix
+    let b = rhs
+    for col in 0u64..size {
+        let pivot = col
+        while pivot < size && a[pivot][col].is_zero() { pivot += 1u64 }
+        if pivot == size { fail .No }
+        if pivot != col {
+            let row = a[col].clone()
+            a[col] = a[pivot].clone()
+            a[pivot] = row
+            let v = b[col].clone()
+            b[col] = b[pivot].clone()
+            b[pivot] = v
+        }
+        let scale_value = a[col][col].clone()
+        for j in col..size { a[col][j] = div(a[col][j], scale_value)? }
+        b[col] = div(b[col], scale_value)?
+        for row in 0u64..size {
+            if row == col || a[row][col].is_zero() { continue }
+            let factor = a[row][col].clone()
+            for j in col..size { a[row][j] = sub(a[row][j], mul(factor, a[col][j])?)? }
+            b[row] = sub(b[row], mul(factor, b[col])?)?
+        }
+    }
+    b
+}
+
+priv fn quad_poly(b: quotient_engine.rational.Rational, c: quotient_engine.rational.Rational) -> quotient_engine.polynomial.Poly fails { Fail } {
+    try { quotient_engine.polynomial.Poly.new([c.clone(), b.clone(), n(1)])? } catch { _ => fail .No }
+}
+
+/// Decompose a proper fraction numerator / denominator over the factored monic denominator.
+priv fn decompose(numerator: quotient_engine.polynomial.Poly, denominator: quotient_engine.polynomial.Poly, factors: Factors) -> Vec<Piece> fails { Fail } {
+    let size = degree(denominator).to_u64()
+    let columns: Vec<quotient_engine.polynomial.Poly> = []
+    let slots: Vec<Piece> = []
+    for f in factors.linears {
+        let base = linear(f.root)?
+        for k in 1u64..(f.multiplicity + 1u64) {
+            let .Some(col) = exact_div(denominator, ppow(base, k)?)? else { fail .No }
+            columns.push(col)
+            slots.push(Piece { kind: 0u64, root: f.root.clone(), b: n(0), c: n(0), power: k, first: n(0), second: n(0) })
+        }
+    }
+    let x = try { quotient_engine.polynomial.Poly.new([n(0), n(1)])? } catch { _ => fail .No }
+    for q in factors.quads {
+        let base = quad_poly(q.b, q.c)?
+        for k in 1u64..(q.multiplicity + 1u64) {
+            let .Some(col) = exact_div(denominator, ppow(base, k)?)? else { fail .No }
+            columns.push(pmul(x, col)?)
+            slots.push(Piece { kind: 1u64, root: n(0), b: q.b.clone(), c: q.c.clone(), power: k, first: n(0), second: n(0) })
+            columns.push(col)
+            slots.push(Piece { kind: 2u64, root: n(0), b: q.b.clone(), c: q.c.clone(), power: k, first: n(0), second: n(0) })
+        }
+    }
+    if columns.len() != size { fail .No }
+    let matrix: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for row in 0u64..size {
+        let line: Vec<quotient_engine.rational.Rational> = []
+        for col in 0u64..size { line.push(columns[col].coefficient(row)) }
+        matrix.push(move line)
+    }
+    let rhs: Vec<quotient_engine.rational.Rational> = []
+    for i in 0u64..size { rhs.push(numerator.coefficient(i)) }
+    let solution = solve(move matrix, move rhs)?
+    let pieces: Vec<Piece> = []
+    for i in 0u64..size {
+        let slot = slots[i].clone()
+        if slot.kind == 2u64 { continue }
+        if slot.kind == 0u64 {
+            if solution[i].is_zero() { continue }
+            pieces.push(Piece { kind: 0u64, root: slot.root, b: slot.b, c: slot.c, power: slot.power, first: solution[i].clone(), second: n(0) })
+            continue
+        }
+        let ax = solution[i].clone()
+        let bb = solution[i + 1u64].clone()
+        if ax.is_zero() && bb.is_zero() { continue }
+        pieces.push(Piece { kind: 1u64, root: slot.root, b: slot.b, c: slot.c, power: slot.power, first: ax, second: bb })
+    }
+    pieces
+}
+
