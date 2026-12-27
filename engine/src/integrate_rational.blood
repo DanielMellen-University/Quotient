@@ -232,3 +232,105 @@ priv fn rational_roots(p: quotient_engine.polynomial.Poly) -> Vec<quotient_engin
     roots
 }
 
+priv fn big_rat(value: std.bigint.BigInt) -> quotient_engine.rational.Rational fails { Fail } {
+    try { quotient_engine.rational.Rational.new(value, std.bigint.BigInt.one())? } catch { _ => fail .No }
+}
+
+priv fn big_small(value: std.bigint.BigInt) -> Option<u64> {
+    let converted = try { value.abs().to_i64_checked()? } catch { _ => return .None }
+    if converted > 100000i64 { return .None }
+    .Some(converted.to_u64())
+}
+
+priv fn signed_divisors(value: std.bigint.BigInt) -> Option<Vec<std.bigint.BigInt>> {
+    if value.is_zero() { return .None }
+    let .Some(size) = big_small(value) else { return .None }
+    if size == 0u64 { return .None }
+    let out: Vec<std.bigint.BigInt> = []
+    for d in divisors(size) {
+        let positive = std.bigint.BigInt.from_i64(d.to_i64())
+        out.push(positive.clone())
+        out.push(positive.neg())
+    }
+    .Some(move out)
+}
+
+/// Integer coefficients in ascending order, or none when a coefficient is not an integer.
+priv fn integer_coeffs(p: quotient_engine.polynomial.Poly) -> Option<Vec<std.bigint.BigInt>> {
+    let d = degree(p)
+    if d < 0i64 { return .None }
+    let out: Vec<std.bigint.BigInt> = []
+    for i in 0u64..(d.to_u64() + 1u64) {
+        let value = p.coefficient(i)
+        if value.denominator() != std.bigint.BigInt.one() { return .None }
+        out.push(value.numerator())
+    }
+    .Some(move out)
+}
+
+priv fn horner(coeffs: Vec<std.bigint.BigInt>, at: std.bigint.BigInt) -> std.bigint.BigInt {
+    let result = std.bigint.BigInt.zero()
+    let i = coeffs.len()
+    while i > 0u64 {
+        i -= 1u64
+        result = result.mul(at).add(coeffs[i])
+    }
+    result
+}
+
+priv fn big_poly(coeffs: Vec<std.bigint.BigInt>) -> quotient_engine.polynomial.Poly fails { Fail } {
+    let values: Vec<quotient_engine.rational.Rational> = []
+    for c in coeffs { values.push(big_rat(c)?) }
+    try { quotient_engine.polynomial.Poly.new(move values)? } catch { _ => fail .No }
+}
+
+/// Find a quadratic factor with integer coefficients by Kronecker's method, or none.
+priv fn quadratic_factor(p: quotient_engine.polynomial.Poly) -> Option<quotient_engine.polynomial.Poly> fails { Fail } {
+    let prim = primitive(p)?
+    let .Some(coeffs) = integer_coeffs(prim) else { return .None }
+    if coeffs.len() < 5u64 { return .None }
+    // Pick three sample points where the polynomial is nonzero.
+    let points: Vec<i64> = []
+    let candidates: Vec<i64> = [0i64, 1i64, -1i64, 2i64, -2i64, 3i64, -3i64, 4i64, -4i64]
+    for t in candidates {
+        if points.len() == 3u64 { break }
+        if !horner(coeffs, std.bigint.BigInt.from_i64(t)).is_zero() { points.push(t) }
+    }
+    if points.len() < 3u64 { return .None }
+    let d0 = signed_divisors(horner(coeffs, std.bigint.BigInt.from_i64(points[0u64])))
+    let d1 = signed_divisors(horner(coeffs, std.bigint.BigInt.from_i64(points[1u64])))
+    let d2 = signed_divisors(horner(coeffs, std.bigint.BigInt.from_i64(points[2u64])))
+    let .Some(list0) = d0 else { return .None }
+    let .Some(list1) = d1 else { return .None }
+    let .Some(list2) = d2 else { return .None }
+    if list0.len() * list1.len() * list2.len() > 200000u64 { return .None }
+    let t0 = big_rat(std.bigint.BigInt.from_i64(points[0u64]))?
+    let t1 = big_rat(std.bigint.BigInt.from_i64(points[1u64]))?
+    let t2 = big_rat(std.bigint.BigInt.from_i64(points[2u64]))?
+    for v0 in list0 {
+        for v1 in list1 {
+            for v2 in list2 {
+                // Lagrange interpolation through the three values.
+                let y0 = big_rat(v0)?
+                let y1 = big_rat(v1)?
+                let y2 = big_rat(v2)?
+                let denom0 = mul(sub(t0, t1)?, sub(t0, t2)?)?
+                let denom1 = mul(sub(t1, t0)?, sub(t1, t2)?)?
+                let denom2 = mul(sub(t2, t0)?, sub(t2, t1)?)?
+                let s0 = div(y0, denom0)?
+                let s1 = div(y1, denom1)?
+                let s2 = div(y2, denom2)?
+                let p0 = pmul(linear(t1)?, linear(t2)?)?
+                let p1 = pmul(linear(t0)?, linear(t2)?)?
+                let p2 = pmul(linear(t0)?, linear(t1)?)?
+                let g = padd(padd(pscale(p0, s0)?, pscale(p1, s1)?)?, pscale(p2, s2)?)?
+                if degree(g) != 2i64 { continue }
+                let .Some(ints) = integer_coeffs(g) else { continue }
+                if ints.len() != 3u64 { continue }
+                if exact_div(prim, g)? is .Some(_) { return .Some(g) }
+            }
+        }
+    }
+    .None
+}
+
