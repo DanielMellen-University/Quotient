@@ -326,3 +326,92 @@ test "every share error has a friendly banner" {
     assert quotient_ui.url_json_share.error_banner(quotient_ui.url_json_share.ShareError.Corrupt).contains("damaged")
     assert quotient_ui.url_json_share.error_banner(quotient_ui.url_json_share.ShareError.UnsupportedVersion).contains("newer version")
 }
+
+fn names_of(mut surf: ui.web.Surface<quotient_ui.url_json_share.ShareMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn frame_names(mut surf: ui.web.Surface<quotient_ui.url_json_share.ShareMsg>, mut model: quotient_ui.url_json_share.ShareState, now: u64) -> str {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, quotient_ui.url_json_share.draw_share, quotient_ui.url_json_share.update_cmds)
+    names_of(mut surf, hdr)
+}
+
+fn center_of(mut surf: ui.web.Surface<quotient_ui.url_json_share.ShareMsg>, hdr: ui.web.FrameHeader, label: str) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            return (c.x + c.w * 0.5, c.y + c.h * 0.5)
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn click_label(mut surf: ui.web.Surface<quotient_ui.url_json_share.ShareMsg>, mut model: quotient_ui.url_json_share.ShareState, label: str, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, quotient_ui.url_json_share.draw_share, quotient_ui.url_json_share.update_cmds)
+    let (cx, cy) = center_of(mut surf, hdr, label)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.url_json_share.draw_share, quotient_ui.url_json_share.update_cmds)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.url_json_share.draw_share, quotient_ui.url_json_share.update_cmds)
+}
+
+test "the share panel is closed until the Share button is clicked" {
+    let s = panel()
+    let surf = ui.web.Surface.open<quotient_ui.url_json_share.ShareMsg>(1100.0, 760.0, true)
+    let names = frame_names(mut surf, mut s, 1000u64)
+    assert names.contains("Share")
+    assert !names.contains("Share workspace")
+    click_label(mut surf, mut s, "Share", 2000u64)
+    assert s.open
+    let opened = frame_names(mut surf, mut s, 3000u64)
+    assert opened.contains("Share workspace")
+    assert opened.contains("Copy link")
+    assert opened.contains("Download .quotient.json")
+}
+
+test "clicking Copy link prepares the link and shows it in the panel" {
+    let s = panel()
+    let surf = ui.web.Surface.open<quotient_ui.url_json_share.ShareMsg>(1100.0, 760.0, true)
+    click_label(mut surf, mut s, "Share", 1000u64)
+    click_label(mut surf, mut s, "Copy link", 2000u64)
+    assert s.link.starts_with("https://quotient.example/app#q=")
+    assert s.copied == s.link
+    let names = frame_names(mut surf, mut s, 3000u64)
+    assert names.contains("#q=")
+    assert names.contains("Share link copied")
+}
+
+test "clicking Download prepares the download and shows the file name" {
+    let s = panel()
+    let surf = ui.web.Surface.open<quotient_ui.url_json_share.ShareMsg>(1100.0, 760.0, true)
+    click_label(mut surf, mut s, "Share", 1000u64)
+    click_label(mut surf, mut s, "Download .quotient.json", 2000u64)
+    assert s.download_name == "workspace.quotient.json"
+    let names = frame_names(mut surf, mut s, 3000u64)
+    assert names.contains("workspace.quotient.json")
+}
+
+test "error banners are drawn and can be dismissed" {
+    let s = panel()
+    quotient_ui.url_json_share.update(mut s, quotient_ui.url_json_share.ShareMsg.ImportText { text: "{\"version\": 9}" })
+    let surf = ui.web.Surface.open<quotient_ui.url_json_share.ShareMsg>(1100.0, 760.0, true)
+    click_label(mut surf, mut s, "Share", 1000u64)
+    let names = frame_names(mut surf, mut s, 2000u64)
+    assert names.contains("newer version of Quotient")
+    click_label(mut surf, mut s, "Dismiss", 3000u64)
+    assert s.banner_kind == quotient_ui.url_json_share.BannerKind.None
+    let after = frame_names(mut surf, mut s, 4000u64)
+    assert !after.contains("newer version of Quotient")
+    click_label(mut surf, mut s, "Close", 5000u64)
+    assert !s.open
+}
