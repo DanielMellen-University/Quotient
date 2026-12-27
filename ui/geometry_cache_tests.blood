@@ -1,0 +1,149 @@
+namespace quotient_ui.geometry_cache_tests
+
+priv fn same_strokes(a: Vec<quotient_ui.curve_renderer.StrokeCmd>, b: Vec<quotient_ui.curve_renderer.StrokeCmd>) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i].curve_id != b[i].curve_id { return false }
+        if a[i].x0 != b[i].x0 || a[i].y0 != b[i].y0 || a[i].x1 != b[i].x1 || a[i].y1 != b[i].y1 { return false }
+        if a[i].width != b[i].width { return false }
+        if quotient_ui.design.rgb_u32(a[i].color) != quotient_ui.design.rgb_u32(b[i].color) { return false }
+        i += 1u64
+    }
+    true
+}
+
+test "sample key ignores hover and selection but tracks expression edits" {
+    let b = Map.new<str, f64>()
+    let base = quotient_ui.curve_renderer.explicit_spec(1u64, "sin(x)", 0u64)
+    let hov = quotient_ui.curve_renderer.explicit_spec(1u64, "sin(x)", 0u64)
+    hov.hovered = true
+    assert quotient_ui.geometry_cache.sample_key(base, b, .Rad) == quotient_ui.geometry_cache.sample_key(hov, b, .Rad)
+    assert quotient_ui.geometry_cache.style_key(base) != quotient_ui.geometry_cache.style_key(hov)
+    let edited = quotient_ui.curve_renderer.explicit_spec(1u64, "cos(x)", 0u64)
+    assert quotient_ui.geometry_cache.sample_key(base, b, .Rad) != quotient_ui.geometry_cache.sample_key(edited, b, .Rad)
+}
+
+test "unchanged frame reuses every curve and matches uncached strokes" {
+    let c = quotient_ui.geometry_cache.new_cache()
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = quotient_ui.curve_renderer.golden_specs()
+    let b = Map.new<str, f64>()
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    assert c.frame_hits == 0u64
+    let hits = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    assert hits == 4u64
+    assert quotient_ui.geometry_cache.frame_hit_ratio(c) == 1.0
+    let fresh = quotient_ui.curve_renderer.stroke_commands(specs, s, b, .Rad)
+    assert same_strokes(c.strokes, fresh)
+}
+
+test "hover highlight restyles one curve without rebuilding geometry" {
+    let c = quotient_ui.geometry_cache.new_cache()
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = quotient_ui.curve_renderer.golden_specs()
+    let b = Map.new<str, f64>()
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    specs[0u64].hovered = true
+    let hits = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    assert hits == 4u64
+    assert c.frame_restyles == 1u64
+    let fresh = quotient_ui.curve_renderer.stroke_commands(specs, s, b, .Rad)
+    assert same_strokes(c.strokes, fresh)
+}
+
+test "editing one curve rebuilds only that curve" {
+    let c = quotient_ui.geometry_cache.new_cache()
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = quotient_ui.curve_renderer.golden_specs()
+    let b = Map.new<str, f64>()
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    specs[1u64] = quotient_ui.curve_renderer.explicit_spec(2u64, "x^2", 1u64)
+    let hits = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    assert hits == 3u64
+    let fresh = quotient_ui.curve_renderer.stroke_commands(specs, s, b, .Rad)
+    assert same_strokes(c.strokes, fresh)
+}
+
+test "pan and zoom re-project or re-sample and match uncached strokes" {
+    let c = quotient_ui.geometry_cache.new_cache()
+    let g = quotient_ui.graph_interaction.new(800.0, 600.0, true)
+    let specs = quotient_ui.curve_renderer.golden_specs()
+    let b = Map.new<str, f64>()
+    let _ = quotient_ui.geometry_cache.sync(mut c, g.view, specs, b, .Rad)
+    let panned = quotient_ui.viewport_state.pan_pixels(g.view, 40.0, -15.0)
+    let _ = quotient_ui.geometry_cache.sync(mut c, panned, specs, b, .Rad)
+    assert c.frame_hits == 0u64
+    assert same_strokes(c.strokes, quotient_ui.curve_renderer.stroke_commands(specs, panned, b, .Rad))
+    let zoomed = quotient_ui.graph_interaction.wheel(g, 400.0, 300.0, -120.0).view
+    let _ = quotient_ui.geometry_cache.sync(mut c, zoomed, specs, b, .Rad)
+    assert same_strokes(c.strokes, quotient_ui.curve_renderer.stroke_commands(specs, zoomed, b, .Rad))
+}
+
+test "stroke pattern change rebuilds strokes from cached polylines" {
+    let c = quotient_ui.geometry_cache.new_cache()
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = quotient_ui.curve_renderer.golden_specs()
+    let b = Map.new<str, f64>()
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    specs[0u64].style = quotient_ui.curve_renderer.StrokeKind.Dotted
+    let hits = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    assert hits == 4u64
+    assert c.frame_resamples == 0u64
+    assert same_strokes(c.strokes, quotient_ui.curve_renderer.stroke_commands(specs, s, b, .Rad))
+    let panned = quotient_ui.viewport_state.pan_pixels(s, 25.0, 0.0)
+    let _ = quotient_ui.geometry_cache.sync(mut c, panned, specs, b, .Rad)
+    assert same_strokes(c.strokes, quotient_ui.curve_renderer.stroke_commands(specs, panned, b, .Rad))
+}
+
+test "parametric curves re-project on pan without re-sampling" {
+    let c = quotient_ui.geometry_cache.new_cache()
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [
+        quotient_ui.curve_renderer.parametric_spec(1u64, "(2*cos(t), 2*sin(t))", 0u64),
+        quotient_ui.curve_renderer.parametric_spec(2u64, "(t - 3, sin(t))", 1u64),
+    ]
+    let b = Map.new<str, f64>()
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    let panned = quotient_ui.viewport_state.pan_pixels(s, 30.0, 10.0)
+    let _ = quotient_ui.geometry_cache.sync(mut c, panned, specs, b, .Rad)
+    assert c.frame_resamples == 0u64
+    assert c.frame_reprojects == 2u64
+    assert same_strokes(c.strokes, quotient_ui.curve_renderer.stroke_commands(specs, panned, b, .Rad))
+}
+
+test "hidden curves are not counted as active and removed curves leave the cache" {
+    let c = quotient_ui.geometry_cache.new_cache()
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = quotient_ui.curve_renderer.golden_specs()
+    let b = Map.new<str, f64>()
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    specs[3u64].visible = false
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    assert c.active_curves == 3u64
+    assert c.frame_lookups == 3u64
+    assert same_strokes(c.strokes, quotient_ui.curve_renderer.stroke_commands(specs, s, b, .Rad))
+    let fewer: Vec<quotient_ui.curve_renderer.CurveSpec> = [specs[0u64].clone(), specs[1u64].clone()]
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, fewer, b, .Rad)
+    assert c.entries.len() == 2u64
+    assert c.active_curves == 2u64
+}
+
+test "slider binding and angle mode changes re-sample the affected curves" {
+    let c = quotient_ui.geometry_cache.new_cache()
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [
+        quotient_ui.curve_renderer.explicit_spec(1u64, "a*sin(x)", 0u64),
+        quotient_ui.curve_renderer.explicit_spec(2u64, "cos(x)", 1u64),
+    ]
+    let b = Map.new<str, f64>()
+    b.insert("a", 1.0)
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    b.insert("a", 2.0)
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Rad)
+    assert c.frame_resamples == 2u64
+    assert same_strokes(c.strokes, quotient_ui.curve_renderer.stroke_commands(specs, s, b, .Rad))
+    let _ = quotient_ui.geometry_cache.sync(mut c, s, specs, b, .Deg)
+    assert c.frame_resamples == 2u64
+    assert same_strokes(c.strokes, quotient_ui.curve_renderer.stroke_commands(specs, s, b, .Deg))
+}
