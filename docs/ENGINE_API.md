@@ -343,6 +343,47 @@ exercises the allocation, call, and free cycle end to end. CI runs it through
 The [engine test harness](../engine/tests/README.md) describes how to add
 versioned goldens and run the shared native and WASM parser corpus locally.
 
+### Viewport roots
+
+`find_roots` locates the x-intercepts of an explicit curve and its
+y-intercept inside the viewport x range. The input is the curve text, read
+over `[-10, 10]`, or an object with the same keys as `plot_implicit`:
+`expression`, `xMin`, `xMax`, `bindings`, `angleMode`, and `columns` or
+`resolution` for the sample count (default 256, between 8 and 4096).
+
+A bare expression is read as `f(x)`. `y = f(x)` and `f(x) = y` use the
+other side, and any other equation `LHS = RHS` uses `LHS - RHS`.
+
+The curve is sampled on an even grid. Each sign change is refined with
+Brent's method, falling back to bisection, until the bracket is at most
+`1e-9` wide. A bracket whose refined value is not close to zero, such as a
+sign change across a pole of `1/x` or `tan(x)`, is dropped. Local minima of
+`|f(x)|` are refined with a golden-section search to catch tangent roots of
+even multiplicity such as `x^2 = 0`. Roots closer than the viewport epsilon,
+`(xMax - xMin) * 1e-7` but at least `1e-9`, are merged.
+
+```json
+{ "v": 1, "op": "find_roots", "input": "x^2 - 4" }
+```
+
+```json
+{ "roots": [[-2, 0], [2, 0]], "yIntercept": [0, -4] }
+```
+
+`yIntercept` is `null` when `0` lies outside `[xMin, xMax]` or `f(0)` is not
+finite. Roots are sorted left to right. Errors use `PARSE_ERROR`,
+`ROOT_EXPRESSION_SHAPE`, `ROOT_BINDING_ERROR`, `ROOT_VIEWPORT_ERROR`,
+`ROOT_OPTIONS_ERROR`, and `ROOT_EVALUATION_ERROR`.
+
+The typed API exposes the same search without JSON:
+
+```blood
+quotient_engine.api.find_roots(source: str, bindings: Map<str, f64>, options: quotient_engine.roots.Options)
+    -> quotient_engine.roots.Roots fails { quotient_engine.roots.RootError }
+quotient_engine.api.find_roots_expression(move expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: quotient_engine.roots.Options)
+    -> quotient_engine.roots.Roots fails { quotient_engine.roots.RootError }
+```
+
 ## Recorded solver explanations
 
 Typed solvers can create `quotient_engine.steps.StepLog.new()`, append a
