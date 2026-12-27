@@ -1,0 +1,87 @@
+namespace quotient_ui.perf_bench_tests
+
+priv fn same_strokes(a: Vec<quotient_ui.curve_renderer.StrokeCmd>, b: Vec<quotient_ui.curve_renderer.StrokeCmd>) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i].curve_id != b[i].curve_id { return false }
+        if a[i].x0 != b[i].x0 || a[i].y0 != b[i].y0 || a[i].x1 != b[i].x1 || a[i].y1 != b[i].y1 { return false }
+        if a[i].width != b[i].width { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ms_since(start: u64) -> f64 {
+    (std.perf.now_ns() - start).to_f64() / 1.0e6
+}
+
+/// Pans and zooms twenty active curves for 120 frames through the geometry
+/// cache, timing each frame, then runs overlay-only frames that must hit
+/// the cache for every curve.
+test "panning and zooming 20 curves stays within the 16.6 ms p95 budget" {
+    let specs = quotient_ui.perf_hud.perf_specs()
+    let b = Map.new<str, f64>()
+    let g = quotient_ui.graph_interaction.new(800.0, 600.0, true)
+    let cache = quotient_ui.geometry_cache.new_cache()
+    let hud = quotient_ui.perf_hud.new_hud("?perf=1")
+    let view = g.view
+    let _ = quotient_ui.geometry_cache.sync(mut cache, view, specs, b, .Rad)
+    let i = 0u64
+    while i < 120u64 {
+        if i % 4u64 == 3u64 {
+            let factor = if i % 8u64 == 3u64 { -40.0 } else { 40.0 }
+            view = quotient_ui.graph_interaction.wheel(quotient_ui.graph_interaction.new(800.0, 600.0, true), 400.0, 300.0, factor).view
+            view = quotient_ui.viewport_state.pan_pixels(view, (i.to_f64() - 60.0) * 0.5, 0.0)
+        } else {
+            view = quotient_ui.viewport_state.pan_pixels(view, 3.0, if i % 2u64 == 0u64 { 1.5 } else { -1.5 })
+        }
+        let t0 = std.perf.now_ns()
+        let _ = quotient_ui.geometry_cache.sync(mut cache, view, specs, b, .Rad)
+        let strokes = cache.strokes.len()
+        quotient_ui.perf_hud.record(mut hud.stats, ms_since(t0))
+        assert strokes > 0u64
+        assert cache.active_curves == 20u64
+        i += 1u64
+    }
+    assert same_strokes(cache.strokes, quotient_ui.curve_renderer.stroke_commands(specs, view, b, .Rad))
+
+    // Overlay-only frames: hover highlight on one curve, then crosshair moves.
+    let overlay = specs
+    overlay[2u64].hovered = true
+    let t1 = std.perf.now_ns()
+    let hits = quotient_ui.geometry_cache.sync(mut cache, view, overlay, b, .Rad)
+    quotient_ui.perf_hud.record(mut hud.stats, ms_since(t1))
+    assert hits == 20u64
+    assert quotient_ui.geometry_cache.frame_hit_ratio(cache) == 1.0
+    assert cache.frame_resamples == 0u64
+    let k = 0u64
+    while k < 10u64 {
+        let t2 = std.perf.now_ns()
+        let h2 = quotient_ui.geometry_cache.sync(mut cache, view, overlay, b, .Rad)
+        quotient_ui.perf_hud.record(mut hud.stats, ms_since(t2))
+        assert h2 == 20u64
+        k += 1u64
+    }
+    assert same_strokes(cache.strokes, quotient_ui.curve_renderer.stroke_commands(overlay, view, b, .Rad))
+
+    let p50 = quotient_ui.perf_hud.p50(hud.stats)
+    let p95 = quotient_ui.perf_hud.p95(hud.stats)
+    let _ = dbg(p50)
+    let _ = dbg(p95)
+    assert p95 <= quotient_ui.perf_hud.FRAME_BUDGET_MS
+    assert quotient_ui.perf_hud.within_budget(hud.stats)
+}
+
+test "editing one of 20 curves rebuilds only that curve" {
+    let specs = quotient_ui.perf_hud.perf_specs()
+    let b = Map.new<str, f64>()
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let cache = quotient_ui.geometry_cache.new_cache()
+    let _ = quotient_ui.geometry_cache.sync(mut cache, view, specs, b, .Rad)
+    specs[5u64] = quotient_ui.curve_renderer.explicit_spec(6u64, "sin(3*x)", 5u64)
+    let hits = quotient_ui.geometry_cache.sync(mut cache, view, specs, b, .Rad)
+    assert hits == 19u64
+    assert cache.frame_resamples == 1u64
+    assert same_strokes(cache.strokes, quotient_ui.curve_renderer.stroke_commands(specs, view, b, .Rad))
+}
