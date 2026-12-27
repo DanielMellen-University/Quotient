@@ -539,3 +539,62 @@ priv fn derivative_of(expr: quotient_engine.ast.Expr, variable: str) -> Option<q
 priv fn record_lh(mut trace: Trace, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { LimitError } {
     record(mut trace.log, .DiffQuotient, before, after)?
 }
+
+/// Solve a limit toward `t`, using structural rules, dominant terms at
+/// infinity, and L'Hopital's rule up to depth 6.
+priv fn solve(expr: quotient_engine.ast.Expr, variable: str, t: Target, depth: u64, mut trace: Trace) -> Beh fails { LimitError } {
+    let direct = structural(expr, variable, t)?
+    if !(direct is .Unknown) { return direct }
+    let dir: i64 = match t {
+        .PosInf => 1,
+        .NegInf => -1,
+        .Finite(_) => 0,
+    }
+    if dir != 0 {
+        if growth(expr, variable, dir)? is .Some(g) {
+            let b = growth_beh(g, dir)?
+            if !(b is .Unknown) {
+                if expr is .Div(nb, db) {
+                    let top = child(nb)?
+                    let bottom = child(db)?
+                    let gt = growth(top, variable, dir)?
+                    let gb = growth(bottom, variable, dir)?
+                    if gt is .Some(a) && gb is .Some(c) {
+                        let where_text = if dir > 0 { "+inf" } else { "-inf" }
+                        trace.notes.push("As ${variable} approaches ${where_text}, the dominant term of the numerator is ${text(a.lead)?} and the dominant term of the denominator is ${text(c.lead)?}.")
+                        trace.notes.push("Dividing the dominant terms gives ${text(g.lead)?}, so the limit is ${beh_text(b)?}.")
+                        record(mut trace.log, .Simplify, target_limit(clone(expr)?, variable, t)?, target_limit(clone(g.lead)?, variable, t)?)?
+                    }
+                } else {
+                    let where_text = if dir > 0 { "+inf" } else { "-inf" }
+                    trace.notes.push("As ${variable} approaches ${where_text}, the dominant term is ${text(g.lead)?}, so the limit is ${beh_text(b)?}.")
+                }
+                record_outcome(mut trace.log, .Evaluate, target_limit(clone(expr)?, variable, t)?, beh_outcome(b))?
+                return b
+            }
+        }
+    }
+    if expr is .Div(nb, db) {
+        let top = child(nb)?
+        let bottom = child(db)?
+        let tb = structural(top, variable, t)?
+        let bb = structural(bottom, variable, t)?
+        let form = form_name(tb, bb)?
+        if form != "" {
+            if depth >= LHOPITAL_MAX_DEPTH {
+                trace.notes.push("The quotient is still ${form} after ${LHOPITAL_MAX_DEPTH} rounds of L'Hopital's rule, so the engine stops and reports the limit as unsupported.")
+                return .Unknown
+            }
+            let .Some(dt) = derivative_of(top, variable) else { return .Unknown }
+            let .Some(dbt) = derivative_of(bottom, variable) else { return .Unknown }
+            let next = simplified(.Div(boxed(clone(dt)?), boxed(clone(dbt)?)))?
+            let round = depth + 1u64
+            trace.rounds = round
+            trace.notes.push("The quotient is the indeterminate form ${form}. Apply L'Hopital's rule (round ${round}): differentiate the top and the bottom separately, giving ${factor_text(dt)?} / ${factor_text(dbt)?}.")
+            record_lh(mut trace, target_limit(clone(expr)?, variable, t)?, target_limit(clone(next)?, variable, t)?)?
+            let result = solve(next, variable, t, round, mut trace)?
+            return result
+        }
+    }
+    .Unknown
+}
