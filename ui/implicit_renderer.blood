@@ -951,3 +951,156 @@ pub fn paint_scene(
     let _ = sync(mut r, view, specs, bindings, mode)
     paint(r, mut v)
 }
+
+/// The three reference expressions for the QT-032 golden test:
+/// x^2 + y^2 = 16 (implicit circle), y < x^2 - 2 (strict dashed below),
+/// and y >= -x (non-strict solid above).
+pub fn golden_specs() -> Vec<RegionSpec> {
+    [
+        implicit_spec(1u64, "x^2 + y^2 = 16", 0u64),
+        inequality_spec(2u64, "y < x^2 - 2", 1u64),
+        inequality_spec(3u64, "y >= -x", 2u64),
+    ]
+}
+
+priv fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+/// Deterministic text snapshot combining the Cartesian grid, 18% opacity
+/// inequality fills (painted underneath), and crisp implicit/boundary strokes.
+pub fn scene_snapshot(
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<RegionSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+    dark: bool,
+) -> str {
+    let out = quotient_ui.graph_grid.snapshot(view, dark)
+    let imps: Vec<SampledImplicit> = []
+    let ineqs: Vec<SampledInequality> = []
+    for sp in specs {
+        match sp.kind {
+            RegionKind.Implicit => imps.push(sample_implicit(sp, view, bindings, mode, tier))
+            RegionKind.Inequality => ineqs.push(sample_inequality(sp, view, bindings, mode, tier))
+        }
+    }
+    // Emit all translucent inequality fills first so overlapping regions blend
+    // underneath crisp implicit curves and inequality boundary strokes.
+    for q in ineqs {
+        if !q.visible || !q.ok { continue }
+        match q.fill {
+            quotient_engine.inequality.Fill.Mask => {
+                for r in mask_fill_rects(q, view) {
+                    out.push("fill_rect ")
+                    out.push_u64(r.region_id)
+                    out.push(" ")
+                    push_px(mut out, r.color.a)
+                    out.push(" #")
+                    out.push_hex_u64(quotient_ui.design.rgb_u32(r.color).to_u64(), 6u64)
+                    out.push(" ")
+                    push_px(mut out, r.x)
+                    out.push(" ")
+                    push_px(mut out, r.y)
+                    out.push(" ")
+                    push_px(mut out, r.w)
+                    out.push(" ")
+                    push_px(mut out, r.h)
+                    out.push("\n")
+                }
+            }
+            _ => {
+                for strip in explicit_fill_strips(q, view) {
+                    if strip.boundary.len() < 2u64 { continue }
+                    out.push("fill_poly ")
+                    out.push_u64(strip.region_id)
+                    out.push(" ")
+                    push_px(mut out, strip.color.a)
+                    out.push(" #")
+                    out.push_hex_u64(quotient_ui.design.rgb_u32(strip.color).to_u64(), 6u64)
+                    for p in strip.boundary {
+                        out.push(" ")
+                        push_px(mut out, p.x)
+                        out.push(",")
+                        push_px(mut out, p.y)
+                    }
+                    let first = strip.boundary[0u64]
+                    let last = strip.boundary[strip.boundary.len() - 1u64]
+                    if strip.vertical {
+                        out.push(" ")
+                        push_px(mut out, last.x)
+                        out.push(",")
+                        push_px(mut out, strip.edge_coord)
+                        out.push(" ")
+                        push_px(mut out, first.x)
+                        out.push(",")
+                        push_px(mut out, strip.edge_coord)
+                    } else {
+                        out.push(" ")
+                        push_px(mut out, strip.edge_coord)
+                        out.push(",")
+                        push_px(mut out, last.y)
+                        out.push(" ")
+                        push_px(mut out, strip.edge_coord)
+                        out.push(",")
+                        push_px(mut out, first.y)
+                    }
+                    out.push("\n")
+                }
+            }
+        }
+    }
+    // Emit implicit curves.
+    let res_lbl = resolution_label(tier)
+    for imp in imps {
+        if !imp.visible || !imp.ok { continue }
+        let polys = project_segments(
+            imp.id, imp.color, imp.width,
+            quotient_ui.curve_renderer.StrokeKind.Solid, imp.segments, view
+        )
+        for poly in polys {
+            out.push("implicit_path ")
+            out.push_u64(poly.curve_id)
+            out.push(" ")
+            out.push(res_lbl)
+            out.push(" solid ")
+            push_px(mut out, poly.width)
+            out.push(" #")
+            out.push_hex_u64(quotient_ui.design.rgb_u32(poly.color).to_u64(), 6u64)
+            for p in poly.points {
+                out.push(" ")
+                push_px(mut out, p.x)
+                out.push(",")
+                push_px(mut out, p.y)
+            }
+            out.push("\n")
+        }
+    }
+    // Emit inequality boundary strokes (solid for <=/>=, dashed for </>)
+    for q in ineqs {
+        if !q.visible || !q.ok { continue }
+        let rel_name = quotient_engine.inequality.relation_name(q.relation)
+        let polys = project_segments(q.id, q.stroke_color, q.width, q.style, q.segments, view)
+        for poly in polys {
+            out.push("ineq_boundary ")
+            out.push_u64(poly.curve_id)
+            out.push(" ")
+            out.push(rel_name)
+            out.push(" ")
+            out.push(quotient_ui.curve_renderer.style_name(poly.style))
+            out.push(" ")
+            push_px(mut out, poly.width)
+            out.push(" #")
+            out.push_hex_u64(quotient_ui.design.rgb_u32(poly.color).to_u64(), 6u64)
+            for p in poly.points {
+                out.push(" ")
+                push_px(mut out, p.x)
+                out.push(",")
+                push_px(mut out, p.y)
+            }
+            out.push("\n")
+        }
+    }
+    move out
+}
