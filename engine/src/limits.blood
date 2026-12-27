@@ -281,3 +281,83 @@ priv fn expr_side_sign(expr: quotient_engine.ast.Expr, variable: str, at: quotie
     if value is .Value(v) { return sign_of(v) }
     0
 }
+
+priv struct Rewritten {
+    expression: quotient_engine.ast.Expr,
+    changed: bool,
+    unknown: bool,
+}
+
+/// Replace each abs(u) by u or -u according to the sign of u on the chosen side.
+priv fn rewrite_abs(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: i64) -> Rewritten fails { LimitError } {
+    match expr {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            let changed = false
+            let unknown = false
+            for term in terms {
+                let r = rewrite_abs(term, variable, at, side)?
+                out.push(move r.expression)
+                if r.changed { changed = true }
+                if r.unknown { unknown = true }
+            }
+            Rewritten { expression: .Add(move out), changed: changed, unknown: unknown }
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            let changed = false
+            let unknown = false
+            for factor in factors {
+                let r = rewrite_abs(factor, variable, at, side)?
+                out.push(move r.expression)
+                if r.changed { changed = true }
+                if r.unknown { unknown = true }
+            }
+            Rewritten { expression: .Mul(move out), changed: changed, unknown: unknown }
+        },
+        .Div(a, b) => {
+            let top = rewrite_abs(child(a)?, variable, at, side)?
+            let bottom = rewrite_abs(child(b)?, variable, at, side)?
+            Rewritten { expression: .Div(boxed(move top.expression), boxed(move bottom.expression)), changed: top.changed || bottom.changed, unknown: top.unknown || bottom.unknown }
+        },
+        .Pow(a, b) => {
+            let base = rewrite_abs(child(a)?, variable, at, side)?
+            let exponent = rewrite_abs(child(b)?, variable, at, side)?
+            Rewritten { expression: .Pow(boxed(move base.expression), boxed(move exponent.expression)), changed: base.changed || exponent.changed, unknown: base.unknown || exponent.unknown }
+        },
+        .Neg(a) => {
+            let inner = rewrite_abs(child(a)?, variable, at, side)?
+            Rewritten { expression: .Neg(boxed(move inner.expression)), changed: inner.changed, unknown: inner.unknown }
+        },
+        .Call(name, args) => {
+            if name == "abs" && args.len() == 1u64 {
+                let inner = rewrite_abs(args[0u64], variable, at, side)?
+                let s = expr_side_sign(inner.expression, variable, at, side)?
+                if s > 0 {
+                    return Rewritten { expression: move inner.expression, changed: true, unknown: inner.unknown }
+                }
+                if s < 0 {
+                    return Rewritten { expression: .Neg(boxed(move inner.expression)), changed: true, unknown: inner.unknown }
+                }
+                // u is zero at the point and on this side, so abs(u) is zero there.
+                let placed = substitute(inner.expression, variable, .Num(at.clone()))?
+                let value = exact(placed)?
+                if value is .Value(v) {
+                    if v.is_zero() { return Rewritten { expression: integer(0), changed: true, unknown: inner.unknown } }
+                }
+                return Rewritten { expression: .Call("abs", [move inner.expression]), changed: inner.changed, unknown: true }
+            }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            let changed = false
+            let unknown = false
+            for arg in args {
+                let r = rewrite_abs(arg, variable, at, side)?
+                out.push(move r.expression)
+                if r.changed { changed = true }
+                if r.unknown { unknown = true }
+            }
+            Rewritten { expression: .Call(name.clone(), move out), changed: changed, unknown: unknown }
+        },
+        _ => Rewritten { expression: clone(expr)?, changed: false, unknown: false },
+    }
+}
