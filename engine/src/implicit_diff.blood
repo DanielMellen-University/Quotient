@@ -548,6 +548,80 @@ priv fn quotient_derivative(fx: quotient_engine.ast.Expr, fy: quotient_engine.as
     raw
 }
 
+// ---------- steps ----------
+
+priv struct Recorder {
+    steps: Vec<WorkStep>,
+    log: quotient_engine.steps.StepLog,
+}
+
+priv fn Recorder.new() -> Recorder {
+    Recorder { steps: [], log: quotient_engine.steps.StepLog.new() }
+}
+
+priv fn clip(value: str) -> str {
+    if value.len() <= 1800u64 { return value.clone() }
+    "The step text is too long to show here."
+}
+
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, title: str, explanation: str, before: str, after: str) fails { ImplicitDiffError } {
+    let shown_before = clip("${title}: ${before}")
+    let shown_after = clip("${explanation} Result: ${after}")
+    try {
+        let _ = rec.log.push(rule, quotient_engine.steps.snapshot(shown_before.clone(), shown_before.clone()), quotient_engine.steps.snapshot(shown_after.clone(), shown_after.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(WorkStep { title: title.clone(), explanation: explanation.clone(), before_text: before.clone(), after_text: after.clone() })
+}
+
+// ---------- implicit differentiation ----------
+
+priv fn implicit_from_sides(sides: Sides) -> ImplicitDerivative fails { ImplicitDiffError } {
+    let shown = equation_text(sides.clone())?
+    let f = difference(sides.clone())?
+    let fx = partial(f.clone(), "x")?
+    let fy = partial(f.clone(), "y")?
+    if is_zero(fy.clone())? || !depends(f.clone(), "y")? { fail .IndependentOfY }
+    let result = quotient_derivative(fx.clone(), fy.clone())?
+    let f_text = text(f.clone())?
+    let fx_text = text(fx.clone())?
+    let fy_text = text(fy.clone())?
+    let result_text = text(result.clone())?
+    let left_text = text(sides.left.clone())?
+    let right_text = text(sides.right.clone())?
+    let rec = Recorder.new()
+    if sides.equation && !is_zero(sides.right.clone())? {
+        note(mut rec, .Balance, "Move every term to one side", "Subtract the right side from both sides so the equation reads F(x, y) = 0.", shown.clone(), "${f_text} = 0")?
+    } else {
+        note(mut rec, .Balance, "Write the equation as F(x, y) = 0", "Treat y as a function of x and call the left side minus the right side F(x, y).", shown.clone(), "${f_text} = 0")?
+    }
+    note(mut rec, .DiffChain, "Differentiate both sides with respect to x", "Differentiate each term with respect to x. Where a term contains y, the chain rule multiplies its derivative with respect to y by dy/dx, because y depends on x.", "${left_text} = ${right_text}", "(${fx_text}) + (${fy_text}) * dy/dx = 0")?
+    note(mut rec, .Balance, "Group the dy/dx terms", "Move the terms without dy/dx to the other side.", "(${fx_text}) + (${fy_text}) * dy/dx = 0", "(${fy_text}) * dy/dx = -(${fx_text})")?
+    note(mut rec, .Evaluate, "Solve for dy/dx", "Divide both sides by the coefficient of dy/dx, which is the partial derivative of F with respect to y.", "(${fy_text}) * dy/dx = -(${fx_text})", "dy/dx = -(${fx_text}) / (${fy_text})")?
+    note(mut rec, .Simplify, "Simplify dy/dx", "Cancel common factors and collect like terms.", "dy/dx = -(${fx_text}) / (${fy_text})", "dy/dx = ${result_text}")?
+    ImplicitDerivative {
+        equation_text: shown,
+        f_text: f_text,
+        fx_text: fx_text,
+        fy_text: fy_text,
+        latex: latex(result.clone())?,
+        text: result_text,
+        expression: result,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Differentiate y with respect to x for an equation in x and y, or a bare
+/// expression read as F(x, y) = 0.
+pub fn implicit_differentiate(expr: quotient_engine.ast.Expr) -> ImplicitDerivative fails { ImplicitDiffError } {
+    implicit_from_sides(sides_of_expression(expr.clone())?)?
+}
+
+/// Parse one equation in x and y and find dy/dx.
+pub fn implicit_differentiate_source(source: str) -> ImplicitDerivative fails { ImplicitDiffError } {
+    implicit_from_sides(sides_of_source(source)?)?
+}
+
 
 // ---------- bivariate gcd, as polynomials in x with coefficients in y ----------
 
