@@ -890,7 +890,32 @@ The step `rational_terms` records the integrated terms. For example,
 denominator has an irreducible factor of degree three or more, or a quadratic
 factor with irrational real roots, is not handled this way.
 
-When the table, rational integration, and expansion do not integrate a term,
+When the table and rational integration do not match a term, and before a
+product is expanded, the integrator tries integration by parts, the integral of
+`u dv` equals `u v` minus the integral of `v du`. It handles a polynomial in
+the variable times `e^(a v)`, `sin(b v)`, or `cos(b v)`, a polynomial times
+`ln(c v)`, the standalone functions `ln(c v)`, `atan(c v)`, and `asin(c v)`
+with `dv = 1 d(variable)`, and `e^(a v)` times `sin(b v)` or `cos(b v)`. The polynomial
+may have rational coefficients and degree up to 8.
+
+The factor `u` is chosen by the LIATE order: logarithms, inverse trigonometric
+functions, algebraic factors, trigonometric functions, then exponentials. Each
+`integration_by_parts` step records the choice in the step fields `u_text`,
+`du_text`, `dv_text`, and `v_text`, where `du_text` and `dv_text` end with
+`d` and the variable. Other steps leave these fields empty. A polynomial of
+degree two or more is reduced by the tabular method, which repeats integration
+by parts until the polynomial differentiates to zero. An exponential times a
+sine or cosine is integrated by parts twice, and the `cyclic_solve` step moves
+the copy of the original integral to the left side and divides by its
+coefficient.
+
+For example, `x * e^x` integrates to `(x - 1) e^x + C`, `ln(x)` integrates to
+`x ln(x) - x + C`, `x^2 * sin(x)` integrates to
+`-x^2 cos(x) + 2 x sin(x) + 2 cos(x) + C`, and `e^x * cos(x)` integrates to
+`(1/2) e^x (sin(x) + cos(x)) + C`.
+
+
+When the table, rational integration, integration by parts, and expansion do not integrate a term,
 the integrator tries u-substitution in `quotient_engine.integrate_usub`.
 It collects candidate inner expressions `u = g(x)`: arguments of functions
 such as `sin`, `cos`, `exp`, and `sqrt` that are not just the variable,
@@ -1311,9 +1336,46 @@ sentence or two for each step.
 A statement that is not in the `limit(...)` form fails with `Malformed`, a bad
 variable name fails with `InvalidVariable`, a point that is not a finite
 rational fails with `InvalidPoint`, and a form this engine does not handle,
-such as `sin(x)/x` at `0`, fails with `Unsupported`. Limits at infinity and
-L'Hopital's rule are not part of this API. This is a typed engine API and does
-not add a `quotient_call` operation.
+that none of these methods and not L'Hopital's rule can settle fails with
+`Unsupported`. This is a typed engine API and does not add a `quotient_call`
+operation.
+
+### Limits at infinity and L'Hopital's rule (typed engine)
+
+The same two functions also accept an infinite approach point. The point may
+be written `inf`, `+inf`, `-inf`, `infinity`, `+infinity`, or `-infinity`, as
+in `limit(1/x, x -> inf)` or `limit(x, x -> -infinity)`. The typed
+`limit(expr, variable, point, side)` call accepts `inf` and `-inf` as the
+point expression. `LimitResult.point` is a rational, so for an infinite point
+it holds `0`; read the direction from the notes, which say whether the
+variable approaches `+inf` or `-inf`.
+
+At infinity, rational and algebraic expressions are compared by dominant
+terms. Each top and bottom is replaced by its leading term, including the
+sign that a square root takes on the negative side, and the quotient of those
+terms gives the limit. For example, `limit((3x^2 + 1)/(2x^2 - 5), x -> inf)`
+and the same limit as `x -> -inf` are both `3/2`,
+`limit((x + 1)/(x^2 + 1), x -> inf)` is `0`,
+`limit((x^3 + 1)/(2x^2 - 1), x -> inf)` is `+inf` while the limit as
+`x -> -inf` is `-inf`, and `limit(sqrt(4x^2 + 1)/(x + 1), x -> inf)` is `2`
+while the limit as `x -> -inf` is `-2`. Simple limits follow directly:
+`limit(1/x, x -> inf)` is `0`, `limit(e^(-x), x -> inf)` is `0`, and
+`limit(atan(x), x -> inf)` is `pi / 2`, or `-(pi / 2)` as `x -> -inf`.
+
+When a quotient is the indeterminate form `0/0` or `inf/inf` and the earlier
+methods do not apply, the engine applies L'Hopital's rule: it differentiates
+the top and the bottom separately and takes the limit of the new quotient.
+Each round adds a note naming the form, the round number, and the new
+quotient `f'(x) / g'(x)`. At most 6 rounds are tried. If the form is still
+indeterminate after 6 rounds, as with a quotient whose derivatives cycle, the
+call fails with `Unsupported`.
+
+For example, `limit(sin(x)/x, x -> 0)` is `1` after one round,
+`limit((1 - cos(x))/x^2, x -> 0)` is `1/2` after two rounds,
+`limit((e^x - 1)/x, x -> 0)` is `1`, `limit((e^x - 1 - x)/x^2, x -> 0)` is
+`1/2` after two rounds, and `limit(x/e^x, x -> inf)`,
+`limit(x^2/e^x, x -> inf)`, and `limit(ln(x)/x, x -> inf)` are all `0`.
+
 
 ## Inequality solver (typed engine)
 
@@ -1360,6 +1422,109 @@ An input that is not an inequality fails with `NotInequality`. Two or more
 unknowns fail with `AmbiguousVariable`. Sides that are not rational, such as
 `sin(x) < 1`, fail with `NotRational`. This is a typed engine API and does
 not add a `quotient_call` operation.
+
+### Matrix algebra (typed engine)
+
+The matrix algebra engine works with exact rational matrices. A
+`quotient_engine.matrix_algebra.Matrix` has `rows`, `cols`, and `entries`,
+a list of rows of `Rational` values.
+`quotient_engine.api.parse_matrix(source)` reads a matrix literal such as
+`[[1, 2], [3/2, -4]]`. Entries may be integers, fractions, decimals, or
+constant arithmetic such as `1+2` or `2^3`.
+
+These entry points are typed and do not add a `quotient_call` operation:
+
+- `quotient_engine.api.matrix_add(a, b)` and `quotient_engine.api.matrix_sub(a, b)` add or subtract two matrices of the same size.
+- `quotient_engine.api.matrix_scale(k, a)` multiplies every entry by the exact scalar `k`.
+- `quotient_engine.api.matrix_mul(a, b)` multiplies an m by n matrix by an n by p matrix.
+- `quotient_engine.api.matrix_transpose(a)` swaps rows and columns.
+- `quotient_engine.api.matrix_det(a)` returns a `DetResult` with the exact `value`, the `method` (`cofactor` or `row reduction`), and `steps`. Matrices up to 3 by 3 use cofactor expansion along row 1. Larger matrices are reduced to upper triangular form, and the steps track row swaps.
+- `quotient_engine.api.matrix_rref(a)` returns an `RrefResult` with the reduced row echelon form in `matrix`, the `rank`, and `steps`.
+- `quotient_engine.api.matrix_inv(a)` returns an `InvResult` with the inverse in `matrix` and the Gauss-Jordan steps on the augmented matrix `[A | I]`.
+
+Each step in `steps` has a `kind` (`start`, `swap`, `scale`, `eliminate`,
+`expand`, `cofactor`, or `result`), a plain-English `description`, and the
+matrix `before` and `after` the step. For example, the determinant of
+`[[1, 2], [3, 4]]` is `-2`, and its inverse is `[[-2, 1], [3/2, -1/2]]`.
+
+`quotient_engine.matrix_algebra.matrix_to_text(m)` formats a matrix with one
+bracketed row per line, `matrix_to_inline(m)` puts it on one line in literal
+form, and `matrix_to_latex(m)` writes a LaTeX `bmatrix` with fractions as
+`\frac`. `matrix_from_rows`, `matrix_from_ints`, `matrix_identity`,
+`matrix_eq`, `matrix_get`, and `matrix_clone` build and compare matrices.
+
+Failures are returned as `MatrixError` values instead of panics.
+`DimensionMismatch` means the sizes do not fit the operation.
+`NotSquare` means a determinant or inverse was asked for a non-square matrix.
+`SingularMatrix` means the matrix has no inverse. `EmptyMatrix` and
+`RaggedRows` mean the input has no entries or rows of different lengths.
+`InvalidEntry` means an entry is not a constant rational value, `NotMatrix`
+means the source is not one matrix literal, `Parse` carries a parser error,
+and `Limit` means an exact value grew past the rational size limit.
+
+## Statistics and regression (typed engine)
+
+```blood
+quotient_engine.api.summary_stats(values: Vec<f64>)
+    -> stats_regression.SummaryStats fails { stats_regression.StatsError }
+quotient_engine.api.correlation(xs: Vec<f64>, ys: Vec<f64>)
+    -> f64 fails { stats_regression.StatsError }
+quotient_engine.api.fit_linear(xs: Vec<f64>, ys: Vec<f64>)
+    -> stats_regression.FitResult fails { stats_regression.StatsError }
+quotient_engine.api.fit_polynomial(xs: Vec<f64>, ys: Vec<f64>, degree: u64)
+    -> stats_regression.FitResult fails { stats_regression.StatsError }
+quotient_engine.api.fit_exponential(xs: Vec<f64>, ys: Vec<f64>)
+    -> stats_regression.FitResult fails { stats_regression.StatsError }
+```
+
+`summary_stats(values)` describes one numeric column. The result holds
+`count`, `mean`, `median`, `min`, `max`, `variance_population`,
+`variance_sample`, `std_dev_population`, and `std_dev_sample`. The median
+sorts a copy of the column, so the caller's order is kept; an odd length
+returns the middle value and an even length returns the average of the two
+middle values. Population variance divides the sum of squared deviations by
+`n`, and sample variance divides by `n - 1`. Each standard deviation is the
+square root of the matching variance. For a single value the sample variance
+and sample standard deviation are `.None`. The same numbers are available one
+at a time from `stats_regression.mean`, `median`, `min`, `max`, `count`,
+`variance_population`, `variance_sample`, `std_dev_population`, and
+`std_dev_sample`.
+
+`correlation(xs, ys)` returns the Pearson correlation coefficient `r` of two
+paired columns, between `-1` and `1`.
+
+Each fit returns a `FitResult` with `kind` (`Linear`, `Polynomial`, or
+`Exponential`), `degree`, `coefficients`, an `equation` string,
+`residuals`, `sse`, `sst`, and `r_squared`. Residuals are
+`y_i - y_hat_i` in input order. `sse` is the sum of squared residuals,
+`sst` is the sum of squared deviations of `y` from its mean, and
+`r_squared` is `1 - sse/sst`. When `y` is constant, `r_squared` is `1`
+if the fit is exact and `0` otherwise.
+
+Coefficient order depends on the kind:
+
+- Linear `y = m*x + b`: `[m, b]`.
+- Polynomial: ascending powers `[c0, c1, ..., cd]`, so `x^2 + 1` is
+  `[1, 0, 1]`. The degree must be 2, 3, or 4.
+- Exponential `y = a*e^(b*x)`: `[a, b]`. The fit is the least-squares line
+  through `(x, ln(y))`, and every `y` must be positive. Residuals, `sse`,
+  `sst`, and `r_squared` are measured on the original `y` scale, not on
+  the log scale.
+
+Polynomial fits solve the normal equations with Gaussian elimination and
+partial pivoting. A fit needs at least `degree + 1` points and at least
+`degree + 1` distinct `x` values; a line and an exponential need at least
+two of each.
+
+Failures are `StatsError` values: `Empty` for an empty column,
+`LengthMismatch` when paired columns differ in length, `NotFinite` for a
+NaN or infinite value or result, `TooFewPoints` when there are too few
+points or distinct `x` values, `ZeroVariance` when a correlation column is
+constant, `NonPositiveY` when an exponential fit sees a `y` of zero or
+less, `InvalidDegree` when the polynomial degree is outside 2 to 4, and
+`Singular` when elimination finds a zero pivot.
+
+This is a typed engine API and does not add a `quotient_call` operation.
 
 ## First-order ODE solver
 

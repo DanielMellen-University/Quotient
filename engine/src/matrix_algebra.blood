@@ -1,0 +1,706 @@
+namespace quotient_engine.matrix_algebra
+
+/// Structured failures from the matrix algebra engine.
+pub enum MatrixError {
+    DimensionMismatch,
+    NotSquare,
+    SingularMatrix,
+    EmptyMatrix,
+    RaggedRows,
+    InvalidEntry,
+    Parse(quotient_engine.parser.ParseError),
+    NotMatrix,
+    Limit,
+}
+
+/// A rectangular matrix with exact rational entries, stored row by row.
+pub struct Matrix {
+    pub rows: u64,
+    pub cols: u64,
+    pub entries: Vec<Vec<quotient_engine.rational.Rational>>,
+}
+
+/// One recorded step, described in plain English, with the matrix before and after.
+pub struct MatrixStep {
+    pub kind: str,
+    pub description: str,
+    pub before: str,
+    pub after: str,
+}
+
+/// A determinant together with the steps used to compute it.
+pub struct DetResult {
+    pub value: quotient_engine.rational.Rational,
+    pub method: str,
+    pub steps: Vec<MatrixStep>,
+}
+
+/// A reduced row echelon form together with its rank and row-operation steps.
+pub struct RrefResult {
+    pub matrix: Matrix,
+    pub rank: u64,
+    pub steps: Vec<MatrixStep>,
+}
+
+/// An inverse matrix together with the Gauss-Jordan steps on [A | I].
+pub struct InvResult {
+    pub matrix: Matrix,
+    pub steps: Vec<MatrixStep>,
+}
+
+priv fn rational_error(error: quotient_engine.rational.RationalError) -> MatrixError {
+    match error {
+        .DivisionByZero => .InvalidEntry,
+        .ZeroDenominator => .InvalidEntry,
+        .SizeLimit => .Limit,
+    }
+}
+
+priv fn clone_row(row: Vec<quotient_engine.rational.Rational>) -> Vec<quotient_engine.rational.Rational> {
+    let out: Vec<quotient_engine.rational.Rational> = []
+    for value in row { out.push(value.clone()) }
+    out
+}
+
+priv fn clone_rows(rows: Vec<Vec<quotient_engine.rational.Rational>>) -> Vec<Vec<quotient_engine.rational.Rational>> {
+    let out: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for row in rows { out.push(clone_row(row)) }
+    out
+}
+
+/// Copy a matrix.
+pub fn matrix_clone(m: Matrix) -> Matrix {
+    Matrix { rows: m.rows, cols: m.cols, entries: clone_rows(m.entries) }
+}
+
+/// Check that a matrix is nonempty, rectangular, and consistent with its stored size.
+priv fn validate(m: Matrix) fails { MatrixError } {
+    if m.entries.is_empty() { fail .EmptyMatrix }
+    if m.entries.len() != m.rows { fail .RaggedRows }
+    let width = m.entries[0u64].len()
+    if width == 0u64 { fail .EmptyMatrix }
+    if width != m.cols { fail .RaggedRows }
+    for row in m.entries {
+        if row.len() != width { fail .RaggedRows }
+    }
+}
+
+/// Build a matrix from rows of exact entries.
+pub fn matrix_from_rows(rows: Vec<Vec<quotient_engine.rational.Rational>>) -> Matrix fails { MatrixError } {
+    if rows.is_empty() { fail .EmptyMatrix }
+    let width = rows[0u64].len()
+    if width == 0u64 { fail .EmptyMatrix }
+    for row in rows {
+        if row.len() != width { fail .RaggedRows }
+    }
+    Matrix { rows: rows.len(), cols: width, entries: clone_rows(rows) }
+}
+
+/// Build a matrix from rows of integer entries.
+pub fn matrix_from_ints(rows: Vec<Vec<i64>>) -> Matrix fails { MatrixError } {
+    let out: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for row in rows {
+        let converted: Vec<quotient_engine.rational.Rational> = []
+        for value in row { converted.push(quotient_engine.rational.Rational.from_i64(value)) }
+        out.push(converted)
+    }
+    matrix_from_rows(out)?
+}
+
+/// The n by n identity matrix.
+pub fn matrix_identity(n: u64) -> Matrix fails { MatrixError } {
+    if n == 0u64 { fail .EmptyMatrix }
+    let rows: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for i in 0u64..n {
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for j in 0u64..n {
+            row.push(if i == j { quotient_engine.rational.Rational.one() } else { quotient_engine.rational.Rational.zero() })
+        }
+        rows.push(row)
+    }
+    Matrix { rows: n, cols: n, entries: rows }
+}
+
+/// True when two matrices have the same size and the same exact entries.
+pub fn matrix_eq(a: Matrix, b: Matrix) -> bool {
+    if a.rows != b.rows || a.cols != b.cols { return false }
+    if a.entries.len() != b.entries.len() { return false }
+    for i in 0u64..a.entries.len() {
+        if a.entries[i].len() != b.entries[i].len() { return false }
+        for j in 0u64..a.entries[i].len() {
+            if a.entries[i][j] != b.entries[i][j] { return false }
+        }
+    }
+    true
+}
+
+/// Read the entry in row i, column j, counting from zero.
+pub fn matrix_get(m: Matrix, i: u64, j: u64) -> quotient_engine.rational.Rational fails { MatrixError } {
+    validate(m)?
+    if i >= m.rows || j >= m.cols { fail .DimensionMismatch }
+    m.entries[i][j].clone()
+}
+
+/// Plain text form, one bracketed row per line, for example "[1 2]\n[3 4]".
+pub fn matrix_to_text(m: Matrix) -> str fails { MatrixError } {
+    validate(m)?
+    let out = ""
+    for i in 0u64..m.rows {
+        if i > 0u64 { out.push("\n") }
+        out.push("[")
+        for j in 0u64..m.cols {
+            if j > 0u64 { out.push(" ") }
+            out.push(m.entries[i][j].to_str())
+        }
+        out.push("]")
+    }
+    out
+}
+
+/// Plain text form on one line, rows separated by semicolons, for step logs.
+pub fn matrix_to_inline(m: Matrix) -> str fails { MatrixError } {
+    validate(m)?
+    let out = "["
+    for i in 0u64..m.rows {
+        if i > 0u64 { out.push(", ") }
+        out.push("[")
+        for j in 0u64..m.cols {
+            if j > 0u64 { out.push(", ") }
+            out.push(m.entries[i][j].to_str())
+        }
+        out.push("]")
+    }
+    out.push("]")
+    out
+}
+
+priv fn latex_entry(value: quotient_engine.rational.Rational) -> str {
+    if value.denominator() == std.bigint.BigInt.one() { return value.to_str() }
+    let out = ""
+    if value.is_negative() { out.push("-") }
+    out.push("\\frac{")
+    out.push(value.numerator().abs().to_str())
+    out.push("}{")
+    out.push(value.denominator().to_str())
+    out.push("}")
+    out
+}
+
+/// LaTeX form using the bmatrix environment, with fractions as \\frac.
+pub fn matrix_to_latex(m: Matrix) -> str fails { MatrixError } {
+    validate(m)?
+    let out = "\\begin{bmatrix} "
+    for i in 0u64..m.rows {
+        if i > 0u64 { out.push(" \\\\ ") }
+        for j in 0u64..m.cols {
+            if j > 0u64 { out.push(" & ") }
+            out.push(latex_entry(m.entries[i][j].clone()))
+        }
+    }
+    out.push(" \\end{bmatrix}")
+    out
+}
+
+priv fn same_shape(a: Matrix, b: Matrix) -> bool {
+    a.rows == b.rows && a.cols == b.cols
+}
+
+priv fn add_or_sub(a: Matrix, b: Matrix, subtract: bool) -> Matrix fails { MatrixError } {
+    validate(a)?
+    validate(b)?
+    if !same_shape(a, b) { fail .DimensionMismatch }
+    let rows: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for i in 0u64..a.rows {
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for j in 0u64..a.cols {
+            let value = if subtract {
+                try { a.entries[i][j].sub(b.entries[i][j])? } catch { e => fail rational_error(e) }
+            } else {
+                try { a.entries[i][j].add(b.entries[i][j])? } catch { e => fail rational_error(e) }
+            }
+            row.push(value)
+        }
+        rows.push(row)
+    }
+    Matrix { rows: a.rows, cols: a.cols, entries: rows }
+}
+
+/// Add two matrices of the same size entry by entry.
+pub fn matrix_add(a: Matrix, b: Matrix) -> Matrix fails { MatrixError } {
+    add_or_sub(a, b, false)?
+}
+
+/// Subtract two matrices of the same size entry by entry.
+pub fn matrix_sub(a: Matrix, b: Matrix) -> Matrix fails { MatrixError } {
+    add_or_sub(a, b, true)?
+}
+
+/// Multiply every entry by an exact scalar.
+pub fn matrix_scale(k: quotient_engine.rational.Rational, a: Matrix) -> Matrix fails { MatrixError } {
+    validate(a)?
+    let rows: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for i in 0u64..a.rows {
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for j in 0u64..a.cols {
+            row.push(try { k.mul(a.entries[i][j])? } catch { e => fail rational_error(e) })
+        }
+        rows.push(row)
+    }
+    Matrix { rows: a.rows, cols: a.cols, entries: rows }
+}
+
+/// Multiply an m by n matrix by an n by p matrix.
+pub fn matrix_mul(a: Matrix, b: Matrix) -> Matrix fails { MatrixError } {
+    validate(a)?
+    validate(b)?
+    if a.cols != b.rows { fail .DimensionMismatch }
+    let rows: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for i in 0u64..a.rows {
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for j in 0u64..b.cols {
+            let total = quotient_engine.rational.Rational.zero()
+            for k in 0u64..a.cols {
+                let product = try { a.entries[i][k].mul(b.entries[k][j])? } catch { e => fail rational_error(e) }
+                total = try { total.add(product)? } catch { e => fail rational_error(e) }
+            }
+            row.push(total)
+        }
+        rows.push(row)
+    }
+    Matrix { rows: a.rows, cols: b.cols, entries: rows }
+}
+
+/// Swap rows and columns.
+pub fn matrix_transpose(a: Matrix) -> Matrix fails { MatrixError } {
+    validate(a)?
+    let rows: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for j in 0u64..a.cols {
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for i in 0u64..a.rows {
+            row.push(a.entries[i][j].clone())
+        }
+        rows.push(row)
+    }
+    Matrix { rows: a.cols, cols: a.rows, entries: rows }
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { MatrixError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .InvalidEntry }
+}
+
+/// Evaluate an entry expression that contains no variables to an exact rational.
+priv fn constant_value(value: quotient_engine.ast.Expr) -> quotient_engine.rational.Rational fails { MatrixError } {
+    match value {
+        .Num(n) => n.clone(),
+        .Neg(a) => constant_value(child(a)?)?.neg(),
+        .Add(terms) => {
+            let total = quotient_engine.rational.Rational.zero()
+            for term in terms {
+                let v = constant_value(term)?
+                total = try { total.add(v)? } catch { e => fail rational_error(e) }
+            }
+            total
+        },
+        .Mul(factors) => {
+            let total = quotient_engine.rational.Rational.one()
+            for factor in factors {
+                let v = constant_value(factor)?
+                total = try { total.mul(v)? } catch { e => fail rational_error(e) }
+            }
+            total
+        },
+        .Div(a, b) => {
+            let top = constant_value(child(a)?)?
+            let bottom = constant_value(child(b)?)?
+            if bottom.is_zero() { fail .InvalidEntry }
+            try { top.div(bottom)? } catch { e => fail rational_error(e) }
+        },
+        .Pow(a, b) => {
+            let base = constant_value(child(a)?)?
+            let exponent = constant_value(child(b)?)?
+            if exponent.denominator() != std.bigint.BigInt.one() { fail .InvalidEntry }
+            let k = try { exponent.numerator().to_i64_checked()? } catch { _ => fail .Limit }
+            if base.is_zero() && k < 0 { fail .InvalidEntry }
+            try { base.pow_i64(k)? } catch { e => fail rational_error(e) }
+        },
+        _ => fail .InvalidEntry,
+    }
+}
+
+/// Parse a matrix literal such as "[[1, 2], [3/2, -4]]" into exact entries.
+pub fn parse_matrix(source: str) -> Matrix fails { MatrixError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => document,
+        .Err(error) => {
+            if error.kind is .EmptyMatrix || error.kind is .EmptyRow { fail .EmptyMatrix }
+            if error.kind is .RaggedMatrix { fail .RaggedRows }
+            fail .Parse(error)
+        },
+    }
+    if parsed.statements.len() != 1u64 { fail .NotMatrix }
+    if !parsed.statements[0u64].restrictions.is_empty() { fail .NotMatrix }
+    let .Matrix(rows) = parsed.statements[0u64].expression else { fail .NotMatrix }
+    let out: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for row in rows {
+        let converted: Vec<quotient_engine.rational.Rational> = []
+        for cell in row { converted.push(constant_value(cell)?) }
+        out.push(converted)
+    }
+    matrix_from_rows(out)?
+}
+
+priv fn label(index: u64) -> str {
+    std.bigint.BigInt.from_u64(index + 1u64).to_str()
+}
+
+/// Render rows inline, with a bar before column `split` when split is not zero.
+priv fn rows_inline(rows: Vec<Vec<quotient_engine.rational.Rational>>, split: u64) -> str {
+    let out = "["
+    for i in 0u64..rows.len() {
+        if i > 0u64 { out.push("; ") }
+        out.push("[")
+        for j in 0u64..rows[i].len() {
+            if j > 0u64 {
+                if split != 0u64 && j == split { out.push(" | ") } else { out.push(", ") }
+            }
+            out.push(rows[i][j].to_str())
+        }
+        out.push("]")
+    }
+    out.push("]")
+    out
+}
+
+priv struct Work {
+    rows: Vec<Vec<quotient_engine.rational.Rational>>,
+    split: u64,
+    steps: Vec<MatrixStep>,
+}
+
+priv fn record(mut work: Work, kind: str, description: str, before: str) {
+    let after = rows_inline(work.rows, work.split)
+    work.steps.push(MatrixStep { kind: kind.clone(), description: description.clone(), before: before.clone(), after: after })
+}
+
+priv fn swap_rows(mut work: Work, a: u64, b: u64, reason: str) {
+    let before = rows_inline(work.rows, work.split)
+    let row = work.rows[a].clone()
+    work.rows[a] = work.rows[b].clone()
+    work.rows[b] = row
+    let description = "Swap row "
+    description.push(label(a))
+    description.push(" and row ")
+    description.push(label(b))
+    description.push(reason)
+    record(mut work, "swap", description, before)
+}
+
+/// Divide row `row` by `factor`, so the entry that held `factor` becomes 1.
+priv fn scale_row(mut work: Work, row: u64, factor: quotient_engine.rational.Rational) fails { MatrixError } {
+    let before = rows_inline(work.rows, work.split)
+    for j in 0u64..work.rows[row].len() {
+        let v = work.rows[row][j].clone()
+        work.rows[row][j] = try { v.div(factor)? } catch { e => fail rational_error(e) }
+    }
+    let description = ""
+    if factor == quotient_engine.rational.Rational.from_i64(-1) {
+        description.push("Multiply row ")
+        description.push(label(row))
+        description.push(" by -1 so the pivot becomes 1.")
+    } else {
+        description.push("Divide row ")
+        description.push(label(row))
+        description.push(" by ")
+        description.push(factor.to_str())
+        description.push(" so the pivot becomes 1.")
+    }
+    record(mut work, "scale", description, before)
+}
+
+/// Replace row `target` by row `target` minus `factor` times row `pivot`.
+priv fn eliminate_row(mut work: Work, target: u64, pivot: u64, factor: quotient_engine.rational.Rational, col: u64) fails { MatrixError } {
+    let before = rows_inline(work.rows, work.split)
+    for j in 0u64..work.rows[target].len() {
+        let product = try { factor.mul(work.rows[pivot][j])? } catch { e => fail rational_error(e) }
+        let v = work.rows[target][j].clone()
+        work.rows[target][j] = try { v.sub(product)? } catch { e => fail rational_error(e) }
+    }
+    let one = quotient_engine.rational.Rational.one()
+    let description = ""
+    if factor.is_negative() {
+        description.push("Add ")
+        if factor.abs() != one {
+            description.push(factor.abs().to_str())
+            description.push(" times ")
+        }
+        description.push("row ")
+        description.push(label(pivot))
+        description.push(" to row ")
+    } else {
+        description.push("Subtract ")
+        if factor != one {
+            description.push(factor.to_str())
+            description.push(" times ")
+        }
+        description.push("row ")
+        description.push(label(pivot))
+        description.push(" from row ")
+    }
+    description.push(label(target))
+    description.push(" to clear the column ")
+    description.push(label(col))
+    description.push(" entry in row ")
+    description.push(label(target))
+    description.push(".")
+    record(mut work, "eliminate", description, before)
+}
+
+/// Exact Gauss-Jordan elimination to reduced row echelon form over the first
+/// `width` columns. Returns the pivot column of each pivot row.
+priv fn gauss_jordan(mut work: Work, width: u64) -> Vec<u64> fails { MatrixError } {
+    let rows = work.rows.len()
+    let pivots: Vec<u64> = []
+    let pivot_row = 0u64
+    for col in 0u64..width {
+        if pivot_row >= rows { break }
+        let found = pivot_row
+        while found < rows && work.rows[found][col].is_zero() { found += 1u64 }
+        if found == rows { continue }
+        if found != pivot_row { swap_rows(mut work, pivot_row, found, " so the next pivot is not zero.") }
+        let pivot = work.rows[pivot_row][col].clone()
+        if pivot != quotient_engine.rational.Rational.one() { scale_row(mut work, pivot_row, pivot)? }
+        for row in 0u64..rows {
+            if row == pivot_row { continue }
+            let factor = work.rows[row][col].clone()
+            if factor.is_zero() { continue }
+            eliminate_row(mut work, row, pivot_row, factor, col)?
+        }
+        pivots.push(col)
+        pivot_row += 1u64
+    }
+    pivots
+}
+
+priv fn note(mut steps: Vec<MatrixStep>, kind: str, description: str, state: str) {
+    steps.push(MatrixStep { kind: kind.clone(), description: description.clone(), before: state.clone(), after: state.clone() })
+}
+
+/// Reduce a matrix to reduced row echelon form with plain-English row-operation steps.
+pub fn matrix_rref(a: Matrix) -> RrefResult fails { MatrixError } {
+    validate(a)?
+    let start = rows_inline(a.entries, 0u64)
+    let steps: Vec<MatrixStep> = []
+    let intro = "Reduce the matrix to reduced row echelon form using row swaps, row scaling, and adding a multiple of one row to another."
+    note(mut steps, "start", intro, start)
+    let work = Work { rows: clone_rows(a.entries), split: 0u64, steps: steps }
+    let pivots = gauss_jordan(mut work, a.cols)?
+    let rank = pivots.len()
+    let result = Matrix { rows: a.rows, cols: a.cols, entries: work.rows }
+    let done = work.steps
+    let summary = "The matrix is in reduced row echelon form with "
+    summary.push(std.bigint.BigInt.from_u64(rank).to_str())
+    summary.push(if rank == 1u64 { " pivot." } else { " pivots." })
+    note(mut done, "result", summary, rows_inline(result.entries, 0u64))
+    RrefResult { matrix: result, rank: rank, steps: done }
+}
+
+priv fn paren(value: quotient_engine.rational.Rational) -> str {
+    if value.is_negative() || value.denominator() != std.bigint.BigInt.one() {
+        let out = "("
+        out.push(value.to_str())
+        out.push(")")
+        return out
+    }
+    value.to_str()
+}
+
+priv fn minor(a: Matrix, skip_row: u64, skip_col: u64) -> Matrix {
+    let rows: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for i in 0u64..a.rows {
+        if i == skip_row { continue }
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for j in 0u64..a.cols {
+            if j == skip_col { continue }
+            row.push(a.entries[i][j].clone())
+        }
+        rows.push(row)
+    }
+    Matrix { rows: a.rows - 1u64, cols: a.cols - 1u64, entries: rows }
+}
+
+/// Determinant of a square matrix of size at most 3 by cofactor expansion.
+priv fn cofactor_det(a: Matrix, mut steps: Vec<MatrixStep>) -> quotient_engine.rational.Rational fails { MatrixError } {
+    let here = rows_inline(a.entries, 0u64)
+    if a.rows == 1u64 {
+        let v = a.entries[0u64][0u64].clone()
+        let d = "The determinant of a 1 by 1 matrix is its only entry, "
+        d.push(v.to_str())
+        d.push(".")
+        note(mut steps, "cofactor", d, here)
+        return v
+    }
+    if a.rows == 2u64 {
+        let p = try { a.entries[0u64][0u64].mul(a.entries[1u64][1u64])? } catch { e => fail rational_error(e) }
+        let q = try { a.entries[0u64][1u64].mul(a.entries[1u64][0u64])? } catch { e => fail rational_error(e) }
+        let v = try { p.sub(q)? } catch { e => fail rational_error(e) }
+        let d = "For a 2 by 2 matrix the determinant is a d minus b c: "
+        d.push(paren(a.entries[0u64][0u64].clone()))
+        d.push(" times ")
+        d.push(paren(a.entries[1u64][1u64].clone()))
+        d.push(" minus ")
+        d.push(paren(a.entries[0u64][1u64].clone()))
+        d.push(" times ")
+        d.push(paren(a.entries[1u64][0u64].clone()))
+        d.push(" gives ")
+        d.push(p.to_str())
+        d.push(" minus ")
+        d.push(paren(q.clone()))
+        d.push(", which is ")
+        d.push(v.to_str())
+        d.push(".")
+        note(mut steps, "cofactor", d, here)
+        return v
+    }
+    let intro = "Expand the determinant along row 1 using cofactors. Each cofactor is the determinant of the minor left after deleting row 1 and that column, with a plus or minus sign."
+    note(mut steps, "expand", intro, here)
+    let total = quotient_engine.rational.Rational.zero()
+    for j in 0u64..3u64 {
+        let entry = a.entries[0u64][j].clone()
+        let sub = minor(a, 0u64, j)
+        let minor_text = rows_inline(sub.entries, 0u64)
+        let m = cofactor_det(sub, mut steps)?
+        let negative = j == 1u64
+        let cofactor = if negative { m.neg() } else { m.clone() }
+        let product = try { entry.mul(cofactor)? } catch { e => fail rational_error(e) }
+        let d = "The minor for row 1, column "
+        d.push(label(j))
+        d.push(" is ")
+        d.push(minor_text)
+        d.push(" with determinant ")
+        d.push(m.to_str())
+        d.push(", so the cofactor is ")
+        d.push(cofactor.to_str())
+        d.push(". Multiplying by the entry ")
+        d.push(entry.to_str())
+        d.push(" gives ")
+        d.push(product.to_str())
+        d.push(".")
+        note(mut steps, "cofactor", d, here)
+        total = try { total.add(product)? } catch { e => fail rational_error(e) }
+    }
+    total
+}
+
+priv fn triangular_det(a: Matrix) -> DetResult fails { MatrixError } {
+    let n = a.rows
+    let intro = "Reduce the matrix to upper triangular form by row swaps and by subtracting multiples of the pivot row from the rows below. A row swap changes the sign of the determinant, and the other operations leave it unchanged."
+    let work = Work { rows: clone_rows(a.entries), split: 0u64, steps: [] }
+    note(mut work.steps, "start", intro, rows_inline(work.rows, 0u64))
+    let swaps = 0u64
+    let det = quotient_engine.rational.Rational.one()
+    for col in 0u64..n {
+        let found = col
+        while found < n && work.rows[found][col].is_zero() { found += 1u64 }
+        if found == n {
+            let d = "Column "
+            d.push(label(col))
+            d.push(" has no nonzero pivot at or below row ")
+            d.push(label(col))
+            d.push(", so the matrix is singular and the determinant is 0.")
+            note(mut work.steps, "result", d, rows_inline(work.rows, 0u64))
+            return DetResult { value: quotient_engine.rational.Rational.zero(), method: "row reduction", steps: work.steps }
+        }
+        if found != col {
+            swap_rows(mut work, col, found, " to bring a nonzero pivot into place, which changes the sign of the determinant.")
+            swaps += 1u64
+        }
+        let pivot = work.rows[col][col].clone()
+        for row in (col + 1u64)..n {
+            let below = work.rows[row][col].clone()
+            if below.is_zero() { continue }
+            let factor = try { below.div(pivot)? } catch { e => fail rational_error(e) }
+            eliminate_row(mut work, row, col, factor, col)?
+        }
+        det = try { det.mul(pivot)? } catch { e => fail rational_error(e) }
+    }
+    if swaps % 2u64 == 1u64 { det = det.neg() }
+    let d = "The determinant is the product of the diagonal entries "
+    for i in 0u64..n {
+        if i > 0u64 { d.push(" times ") }
+        d.push(paren(work.rows[i][i].clone()))
+    }
+    d.push(", which is ")
+    let magnitude = if swaps % 2u64 == 1u64 { det.neg() } else { det.clone() }
+    d.push(magnitude.to_str())
+    d.push(". There ")
+    d.push(if swaps == 1u64 { "was 1 row swap" } else { "were " })
+    if swaps != 1u64 {
+        d.push(std.bigint.BigInt.from_u64(swaps).to_str())
+        d.push(" row swaps")
+    }
+    if swaps % 2u64 == 1u64 {
+        d.push(", an odd count, so the sign flips and the determinant is ")
+    } else {
+        d.push(", an even count, so the sign stays and the determinant is ")
+    }
+    d.push(det.to_str())
+    d.push(".")
+    note(mut work.steps, "result", d, rows_inline(work.rows, 0u64))
+    DetResult { value: det, method: "row reduction", steps: work.steps }
+}
+
+/// Exact determinant with step-by-step cofactor expansion up to 3 by 3,
+/// or row reduction with swap tracking for larger matrices.
+pub fn matrix_det(a: Matrix) -> DetResult fails { MatrixError } {
+    validate(a)?
+    if a.rows != a.cols { fail .NotSquare }
+    let steps: Vec<MatrixStep> = []
+    if a.rows <= 3u64 {
+        let value = cofactor_det(matrix_clone(a), mut steps)?
+        let d = "The determinant is "
+        d.push(value.to_str())
+        d.push(".")
+        note(mut steps, "result", d, rows_inline(a.entries, 0u64))
+        return DetResult { value: value, method: "cofactor", steps: steps }
+    }
+    triangular_det(matrix_clone(a))?
+
+}
+
+/// Exact inverse by Gauss-Jordan elimination on the augmented matrix [A | I].
+pub fn matrix_inv(a: Matrix) -> InvResult fails { MatrixError } {
+    validate(a)?
+    if a.rows != a.cols { fail .NotSquare }
+    let n = a.rows
+    let rows: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for i in 0u64..n {
+        let row = clone_row(a.entries[i])
+        for j in 0u64..n {
+            row.push(if i == j { quotient_engine.rational.Rational.one() } else { quotient_engine.rational.Rational.zero() })
+        }
+        rows.push(row)
+    }
+    let work = Work { rows: rows, split: n, steps: [] }
+    let intro = "Augment the matrix with the identity matrix and reduce the left block to the identity. The right block then holds the inverse."
+    note(mut work.steps, "start", intro, rows_inline(work.rows, n))
+    let pivots = gauss_jordan(mut work, n)?
+    if pivots.len() != n { fail .SingularMatrix }
+    for i in 0u64..n {
+        for j in 0u64..n {
+            let expected = if i == j { quotient_engine.rational.Rational.one() } else { quotient_engine.rational.Rational.zero() }
+            if work.rows[i][j] != expected { fail .SingularMatrix }
+        }
+    }
+    let inverse_rows: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for i in 0u64..n {
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for j in n..(2u64 * n) { row.push(work.rows[i][j].clone()) }
+        inverse_rows.push(row)
+    }
+    let inverse = Matrix { rows: n, cols: n, entries: inverse_rows }
+    let done = "The left block is the identity, so the right block is the inverse "
+    done.push(rows_inline(inverse.entries, 0u64))
+    done.push(".")
+    note(mut work.steps, "result", done, rows_inline(work.rows, n))
+    InvResult { matrix: inverse, steps: work.steps }
+}

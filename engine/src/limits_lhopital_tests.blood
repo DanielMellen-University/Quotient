@@ -1,0 +1,294 @@
+namespace quotient_engine.limits_lhopital_tests
+
+priv fn run(source: str) -> quotient_engine.limits.LimitResult fails { quotient_engine.limits.LimitError } {
+    quotient_engine.limits.limit_source(source)?
+}
+
+priv fn value(source: str) -> str {
+    try {
+        let r = run(source)?
+        r.value_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = run(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Malformed => "malformed",
+            .InvalidVariable => "invalid variable",
+            .InvalidPoint => "invalid point",
+            .Unsupported => "unsupported",
+            .Undefined => "undefined",
+            .Shape(_) => "shape",
+            .Arithmetic(_) => "arithmetic",
+            .Steps(_) => "steps",
+        },
+    }
+}
+
+priv fn notes_of(r: quotient_engine.limits.LimitResult) -> str {
+    let out = ""
+    for n in r.notes { out = "${out} ${n}" }
+    out
+}
+
+priv fn has_note(r: quotient_engine.limits.LimitResult, needle: str) -> bool {
+    notes_of(r).contains(needle)
+}
+
+priv fn count_notes(r: quotient_engine.limits.LimitResult, needle: str) -> u64 {
+    let count = 0u64
+    for n in r.notes { if n.contains(needle) { count += 1u64 } }
+    count
+}
+
+priv fn step_count(r: quotient_engine.limits.LimitResult) -> u64 {
+    let steps = try { r.steps.finish()? } catch { _ => return 0u64 }
+    steps.len()
+}
+
+priv fn plain_english(r: quotient_engine.limits.LimitResult) -> bool {
+    if r.notes.is_empty() { return false }
+    for n in r.notes {
+        if n.len() == 0u64 { return false }
+        if n.byte(n.len() - 1u64) != 46u8 { return false }
+        if n.contains("\u{2014}") || n.contains("\u{2013}") { return false }
+    }
+    let steps = try { r.steps.finish()? } catch { _ => return false }
+    if steps.is_empty() { return false }
+    for step in steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.before_text.len() == 0u64 || step.after_text.len() == 0u64 { return false }
+    }
+    true
+}
+
+test "limit source accepts x -> inf as positive infinity" {
+    assert value("limit(1/x, x -> inf)") == "0"
+    let r = run("limit(x, x -> inf)")?
+    assert r.value_text == "+inf"
+    assert r.kind == .PositiveInfinity
+}
+
+test "limit source accepts x -> +inf as positive infinity" {
+    assert value("limit(x, x -> +inf)") == "+inf"
+    assert value("limit(1/x, x -> +inf)") == "0"
+}
+
+test "limit source accepts x -> -inf as negative infinity" {
+    assert value("limit(x, x -> -inf)") == "-inf"
+    let r = run("limit(x, x -> -inf)")?
+    assert r.kind == .NegativeInfinity
+}
+
+test "limit source accepts the word infinity with an optional sign" {
+    assert value("limit(x, x -> infinity)") == "+inf"
+    assert value("limit(x, x -> +infinity)") == "+inf"
+    assert value("limit(x, x -> -infinity)") == "-inf"
+    assert value("limit(1/x, x -> infinity)") == "0"
+}
+
+test "infinity points work with other variable names and spacing" {
+    assert value("limit(1/t, t -> inf)") == "0"
+    assert value("  limit( 1/t , t -> -infinity ) ") == "0"
+    let r = run("limit(1/t, t -> inf)")?
+    assert r.variable == "t"
+}
+
+test "L'Hopital's rule gives sin(x)/x -> 1 at zero" {
+    assert value("limit(sin(x)/x, x -> 0)") == "1"
+    let r = run("limit(sin(x)/x, x -> 0)")?
+    assert r.kind == .Finite
+    assert has_note(r, "0/0")
+    assert has_note(r, "L'Hopital's rule (round 1)")
+    assert has_note(r, "cos(x) / 1")
+    assert count_notes(r, "L'Hopital") == 1u64
+    assert plain_english(r)
+}
+
+test "L'Hopital's rule works from each side of sin(x)/x at zero" {
+    assert value("limit(sin(x)/x, x -> 0+)") == "1"
+    assert value("limit(sin(x)/x, x -> 0-)") == "1"
+    let r = run("limit(sin(x)/x, x -> 0)")?
+    assert r.left_text == "1"
+    assert r.right_text == "1"
+}
+
+test "(1 - cos(x))/x^2 at zero needs two rounds of L'Hopital" {
+    assert value("limit((1 - cos(x))/x^2, x -> 0)") == "1/2"
+    let r = run("limit((1 - cos(x))/x^2, x -> 0)")?
+    assert count_notes(r, "L'Hopital") == 2u64
+    assert has_note(r, "round 1")
+    assert has_note(r, "round 2")
+    assert has_note(r, "sin(x) / (2 * x)")
+    assert has_note(r, "cos(x) / 2")
+    assert plain_english(r)
+}
+
+test "(e^x - 1)/x at zero is 1 by L'Hopital" {
+    assert value("limit((e^x - 1)/x, x -> 0)") == "1"
+    let r = run("limit((e^x - 1)/x, x -> 0)")?
+    assert has_note(r, "0/0")
+    assert has_note(r, "e^x / 1")
+    assert count_notes(r, "L'Hopital") == 1u64
+}
+
+test "(e^x - 1 - x)/x^2 at zero is 1/2 after two rounds" {
+    assert value("limit((e^x - 1 - x)/x^2, x -> 0)") == "1/2"
+    let r = run("limit((e^x - 1 - x)/x^2, x -> 0)")?
+    assert count_notes(r, "L'Hopital") == 2u64
+    assert has_note(r, "(e^x + -1) / (2 * x)")
+    assert has_note(r, "e^x / 2")
+    assert plain_english(r)
+}
+
+test "x/e^x tends to 0 at positive infinity by L'Hopital" {
+    assert value("limit(x/e^x, x -> inf)") == "0"
+    let r = run("limit(x/e^x, x -> inf)")?
+    assert has_note(r, "inf/inf")
+    assert has_note(r, "L'Hopital's rule (round 1)")
+    assert has_note(r, "1 / e^x")
+    assert plain_english(r)
+}
+
+test "x^2/e^x tends to 0 at positive infinity after two rounds" {
+    assert value("limit(x^2/e^x, x -> inf)") == "0"
+    let r = run("limit(x^2/e^x, x -> inf)")?
+    assert count_notes(r, "L'Hopital") == 2u64
+    assert has_note(r, "(2 * x) / e^x")
+    assert has_note(r, "2 / e^x")
+}
+
+test "ln(x)/x tends to 0 at positive infinity by L'Hopital" {
+    assert value("limit(ln(x)/x, x -> inf)") == "0"
+    let r = run("limit(ln(x)/x, x -> inf)")?
+    assert has_note(r, "inf/inf")
+    assert has_note(r, "(1 / x) / 1")
+    assert count_notes(r, "L'Hopital") == 1u64
+}
+
+test "the depth-6 guard stops L'Hopital on a cycling quotient" {
+    assert quotient_engine.limits.LHOPITAL_MAX_DEPTH == 6u64
+    assert error_kind("limit((e^x + e^(-x))/(e^x - e^(-x)), x -> inf)") == "unsupported"
+    assert error_kind("limit((e^x + e^(-x))/(e^x - e^(-x)), x -> -inf)") == "unsupported"
+}
+
+test "equal degree rational limits at positive infinity use dominant terms" {
+    assert value("limit((3x^2 + 1)/(2x^2 - 5), x -> inf)") == "3/2"
+    let r = run("limit((3x^2 + 1)/(2x^2 - 5), x -> inf)")?
+    assert has_note(r, "dominant term of the numerator is 3 * x^2")
+    assert has_note(r, "dominant term of the denominator is 2 * x^2")
+    assert has_note(r, "the limit is 3/2")
+    assert plain_english(r)
+}
+
+test "equal degree rational limits at negative infinity use dominant terms" {
+    assert value("limit((3x^2 + 1)/(2x^2 - 5), x -> -inf)") == "3/2"
+    let r = run("limit((3x^2 + 1)/(2x^2 - 5), x -> -inf)")?
+    assert has_note(r, "approaches -inf")
+    assert has_note(r, "dominant term")
+    assert plain_english(r)
+}
+
+test "a higher denominator degree gives 0 at infinity" {
+    assert value("limit((x + 1)/(x^2 + 1), x -> inf)") == "0"
+    assert value("limit((x + 1)/(x^2 + 1), x -> -inf)") == "0"
+    let r = run("limit((x + 1)/(x^2 + 1), x -> inf)")?
+    assert has_note(r, "dominant term of the denominator is x^2")
+    assert has_note(r, "the limit is 0")
+}
+
+test "a higher numerator degree gives signed infinity" {
+    assert value("limit((x^3 + 1)/(2x^2 - 1), x -> inf)") == "+inf"
+    assert value("limit((x^3 + 1)/(2x^2 - 1), x -> -inf)") == "-inf"
+    let p = run("limit((x^3 + 1)/(2x^2 - 1), x -> inf)")?
+    assert p.kind == .PositiveInfinity
+    assert has_note(p, "dominant term of the numerator is x^3")
+    let n = run("limit((x^3 + 1)/(2x^2 - 1), x -> -inf)")?
+    assert n.kind == .NegativeInfinity
+    assert has_note(n, "the limit is -inf")
+}
+
+test "the square root quotient tends to 2 at positive infinity" {
+    assert value("limit(sqrt(4x^2 + 1)/(x + 1), x -> inf)") == "2"
+    let r = run("limit(sqrt(4x^2 + 1)/(x + 1), x -> inf)")?
+    assert has_note(r, "dominant term of the numerator is 2 * x")
+    assert has_note(r, "the limit is 2")
+    assert plain_english(r)
+}
+
+test "the square root quotient tends to -2 at negative infinity" {
+    assert value("limit(sqrt(4x^2 + 1)/(x + 1), x -> -inf)") == "-2"
+    let r = run("limit(sqrt(4x^2 + 1)/(x + 1), x -> -inf)")?
+    assert has_note(r, "dominant term of the numerator is -2 * x")
+    assert has_note(r, "the limit is -2")
+    assert plain_english(r)
+}
+
+test "1/x tends to 0 at both infinities" {
+    assert value("limit(1/x, x -> inf)") == "0"
+    assert value("limit(1/x, x -> -inf)") == "0"
+    assert value("limit(5/x^3, x -> -inf)") == "0"
+}
+
+test "e^(-x) tends to 0 at positive infinity and grows at negative infinity" {
+    assert value("limit(e^(-x), x -> inf)") == "0"
+    assert value("limit(e^x, x -> -inf)") == "0"
+    assert value("limit(e^x, x -> inf)") == "+inf"
+}
+
+test "atan(x) tends to pi/2 and -pi/2 at the two infinities" {
+    assert value("limit(atan(x), x -> inf)") == "pi / 2"
+    assert value("limit(atan(x), x -> -inf)") == "-(pi / 2)"
+    let r = run("limit(atan(x), x -> inf)")?
+    assert r.kind == .Finite
+    assert has_note(r, "atan(x) approaches pi / 2")
+}
+
+test "polynomials at infinity follow their leading term" {
+    assert value("limit(x^2, x -> inf)") == "+inf"
+    assert value("limit(x^3, x -> -inf)") == "-inf"
+    assert value("limit(-x^2, x -> -inf)") == "-inf"
+    assert value("limit(x^2 + 3x, x -> -inf)") == "+inf"
+    assert value("limit(7, x -> inf)") == "7"
+}
+
+test "rational limits at infinity with odd degree differences keep signs" {
+    assert value("limit((2x + 1)/(x - 3), x -> -inf)") == "2"
+    assert value("limit((x^2 + 1)/(x - 1), x -> -inf)") == "-inf"
+    assert value("limit((1 - x)/(x + 2), x -> inf)") == "-1"
+    assert value("limit(x/(x^2 + 1), x -> -inf)") == "0"
+}
+
+test "L'Hopital steps are recorded in the step log" {
+    let r = run("limit((1 - cos(x))/x^2, x -> 0)")?
+    assert step_count(r) >= 2u64
+    let d = run("limit((3x^2 + 1)/(2x^2 - 5), x -> inf)")?
+    assert step_count(d) >= 1u64
+}
+
+test "the typed API evaluates limits at infinity and by L'Hopital" {
+    let a = quotient_engine.api.limit_source("limit((3x^2 + 1)/(2x^2 - 5), x -> -infinity)")?
+    assert a.value_text == "3/2"
+    let b = quotient_engine.api.limit_source("limit(sin(x)/x, x -> 0)")?
+    assert b.value_text == "1"
+}
+
+test "oscillating limits at infinity do not exist" {
+    let r = run("limit(sin(x), x -> inf)")?
+    assert r.kind == .DoesNotExist
+    assert r.value_text == "Does not exist"
+    assert error_kind("limit(x, x -> sqrt(2))") == "invalid point"
+}
+
+test "every new limit explanation is plain English" {
+    let sources = ["limit(sin(x)/x, x -> 0)", "limit((1 - cos(x))/x^2, x -> 0)", "limit((e^x - 1)/x, x -> 0)", "limit(x/e^x, x -> inf)", "limit(ln(x)/x, x -> inf)", "limit((3x^2 + 1)/(2x^2 - 5), x -> -inf)", "limit(sqrt(4x^2 + 1)/(x + 1), x -> -inf)", "limit(atan(x), x -> -inf)", "limit(1/x, x -> inf)"]
+    for source in sources {
+        let r = run(source)?
+        assert plain_english(r)
+    }
+}

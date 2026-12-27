@@ -1,0 +1,430 @@
+namespace quotient_engine.stats_regression
+
+/// Structured failures from the statistics and regression engine.
+pub enum StatsError {
+    Empty,
+    LengthMismatch,
+    NotFinite,
+    TooFewPoints,
+    ZeroVariance,
+    NonPositiveY,
+    InvalidDegree,
+    Singular,
+}
+
+@derive(Copy, Eq)
+pub enum FitKind { Linear, Polynomial, Exponential }
+
+/// Summary statistics of one numeric column.
+/// Sample variance and sample standard deviation use n - 1 and are
+/// `.None` when the column has a single value.
+pub struct SummaryStats {
+    pub count: u64,
+    pub mean: f64,
+    pub median: f64,
+    pub min: f64,
+    pub max: f64,
+    pub variance_population: f64,
+    pub variance_sample: Option<f64>,
+    pub std_dev_population: f64,
+    pub std_dev_sample: Option<f64>,
+}
+
+/// A least-squares fit.
+/// Coefficient order: linear `[m, b]` for `y = m*x + b`; polynomial in
+/// ascending powers `[c0, c1, ..., cd]`; exponential `[a, b]` for
+/// `y = a*e^(b*x)`. Residuals are `y_i - y_hat_i` on the original scale,
+/// and `sse`, `sst`, and `r_squared` are measured on that same scale.
+pub struct FitResult {
+    pub kind: FitKind,
+    pub degree: u64,
+    pub coefficients: Vec<f64>,
+    pub equation: str,
+    pub residuals: Vec<f64>,
+    pub sse: f64,
+    pub sst: f64,
+    pub r_squared: f64,
+}
+
+pub const MIN_POLYNOMIAL_DEGREE: u64 = 2u64
+pub const MAX_POLYNOMIAL_DEGREE: u64 = 4u64
+
+priv const PIVOT_EPSILON: f64 = 1e-12
+
+priv fn finite(x: f64) -> bool { x.is_finite() }
+
+priv fn check_column(values: Vec<f64>) fails { StatsError } {
+    if values.is_empty() { fail .Empty }
+    for v in values {
+        if !finite(v) { fail .NotFinite }
+    }
+}
+
+priv fn check_pairs(xs: Vec<f64>, ys: Vec<f64>) fails { StatsError } {
+    check_column(xs)?
+    check_column(ys)?
+    if xs.len() != ys.len() { fail .LengthMismatch }
+}
+
+priv fn sorted_copy(values: Vec<f64>) -> Vec<f64> {
+    let sorted = values.clone()
+    std.perf.stats.sort_f64(mut sorted)
+    sorted
+}
+
+/// Number of values in the column.
+pub fn count(values: Vec<f64>) -> u64 fails { StatsError } {
+    check_column(values)?
+    values.len()
+}
+
+/// Arithmetic mean.
+pub fn mean(values: Vec<f64>) -> f64 fails { StatsError } {
+    check_column(values)?
+    let total = 0.0
+    for v in values { total += v }
+    let result = total / values.len().to_f64()
+    if !finite(result) { fail .NotFinite }
+    result
+}
+
+/// Median of a sorted copy: the middle value for odd lengths, the average
+/// of the two middle values for even lengths.
+pub fn median(values: Vec<f64>) -> f64 fails { StatsError } {
+    check_column(values)?
+    let sorted = sorted_copy(values)
+    let n = sorted.len()
+    let half = n / 2u64
+    if n % 2u64 == 1u64 { return sorted[half] }
+    (sorted[half - 1u64] + sorted[half]) / 2.0
+}
+
+priv fn minimum_of(values: Vec<f64>) -> f64 {
+    let best = values[0u64]
+    for v in values { if v < best { best = v } }
+    best
+}
+
+priv fn maximum_of(values: Vec<f64>) -> f64 {
+    let best = values[0u64]
+    for v in values { if v > best { best = v } }
+    best
+}
+
+/// Smallest value.
+pub fn min(values: Vec<f64>) -> f64 fails { StatsError } {
+    check_column(values)?
+    minimum_of(values)
+}
+
+/// Largest value.
+pub fn max(values: Vec<f64>) -> f64 fails { StatsError } {
+    check_column(values)?
+    maximum_of(values)
+}
+
+priv fn sum_squared_deviations(values: Vec<f64>, center: f64) -> f64 {
+    let total = 0.0
+    for v in values { total += (v - center) * (v - center) }
+    total
+}
+
+/// Population variance, dividing by n.
+pub fn variance_population(values: Vec<f64>) -> f64 fails { StatsError } {
+    let m = mean(values)?
+    sum_squared_deviations(values, m) / values.len().to_f64()
+}
+
+/// Sample variance, dividing by n - 1. Needs at least two values.
+pub fn variance_sample(values: Vec<f64>) -> f64 fails { StatsError } {
+    let m = mean(values)?
+    if values.len() < 2u64 { fail .TooFewPoints }
+    sum_squared_deviations(values, m) / (values.len() - 1u64).to_f64()
+}
+
+/// Population standard deviation.
+pub fn std_dev_population(values: Vec<f64>) -> f64 fails { StatsError } {
+    variance_population(values)?.sqrt()
+}
+
+/// Sample standard deviation. Needs at least two values.
+pub fn std_dev_sample(values: Vec<f64>) -> f64 fails { StatsError } {
+    variance_sample(values)?.sqrt()
+}
+
+/// All summary statistics of one column in a single pass over the checks.
+pub fn summary_stats(values: Vec<f64>) -> SummaryStats fails { StatsError } {
+    check_column(values)?
+    let n = values.len()
+    let m = mean(values)?
+    let ss = sum_squared_deviations(values, m)
+    let vp = ss / n.to_f64()
+    let vs: Option<f64> = .None
+    let ss_sample: Option<f64> = .None
+    if n >= 2u64 {
+        let sample = ss / (n - 1u64).to_f64()
+        vs = .Some(sample)
+        ss_sample = .Some(sample.sqrt())
+    }
+    SummaryStats {
+        count: n,
+        mean: m,
+        median: median(values)?,
+        min: minimum_of(values),
+        max: maximum_of(values),
+        variance_population: vp,
+        variance_sample: vs,
+        std_dev_population: vp.sqrt(),
+        std_dev_sample: ss_sample,
+    }
+}
+
+/// Pearson correlation coefficient r of paired columns.
+pub fn correlation(xs: Vec<f64>, ys: Vec<f64>) -> f64 fails { StatsError } {
+    check_pairs(xs, ys)?
+    if xs.len() < 2u64 { fail .TooFewPoints }
+    let mx = mean(xs)?
+    let my = mean(ys)?
+    let sxy = 0.0
+    let sxx = 0.0
+    let syy = 0.0
+    for i in 0u64..xs.len() {
+        let dx = xs[i] - mx
+        let dy = ys[i] - my
+        sxy += dx * dy
+        sxx += dx * dx
+        syy += dy * dy
+    }
+    if sxx <= 0.0 || syy <= 0.0 { fail .ZeroVariance }
+    let r = sxy / (sxx.sqrt() * syy.sqrt())
+    if !finite(r) { fail .NotFinite }
+    std.f64.clamp(r, -1.0, 1.0)
+}
+
+priv fn distinct_count(xs: Vec<f64>) -> u64 {
+    let sorted = sorted_copy(xs)
+    let total = 1u64
+    for i in 1u64..sorted.len() {
+        if sorted[i] != sorted[i - 1u64] { total += 1u64 }
+    }
+    total
+}
+
+/// Solve `a * x = b` by Gaussian elimination with partial pivoting.
+/// `a` is a square matrix stored row by row.
+priv fn solve_linear_system(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> Vec<f64> fails { StatsError } {
+    let scale = 0.0
+    for v in a { if v.abs() > scale { scale = v.abs() } }
+    if scale == 0.0 { fail .Singular }
+    for col in 0u64..n {
+        let pivot = col
+        let best = a[col * n + col].abs()
+        for row in (col + 1u64)..n {
+            let candidate = a[row * n + col].abs()
+            if candidate > best {
+                best = candidate
+                pivot = row
+            }
+        }
+        if best <= PIVOT_EPSILON * scale { fail .Singular }
+        if pivot != col {
+            for k in 0u64..n {
+                let t = a[col * n + k]
+                a.set(col * n + k, a[pivot * n + k]) ?? ()
+                a.set(pivot * n + k, t) ?? ()
+            }
+            let t = b[col]
+            b.set(col, b[pivot]) ?? ()
+            b.set(pivot, t) ?? ()
+        }
+        for row in (col + 1u64)..n {
+            let factor = a[row * n + col] / a[col * n + col]
+            if factor == 0.0 { continue }
+            for k in col..n {
+                let updated = a[row * n + k] - factor * a[col * n + k]
+                a.set(row * n + k, updated) ?? ()
+            }
+            let updated_b = b[row] - factor * b[col]
+            b.set(row, updated_b) ?? ()
+        }
+    }
+    let x: Vec<f64> = []
+    for _ in 0u64..n { x.push(0.0) }
+    let i = n
+    while i > 0u64 {
+        i -= 1u64
+        let sum = b[i]
+        for k in (i + 1u64)..n { sum -= a[i * n + k] * x[k] }
+        let value = sum / a[i * n + i]
+        if !finite(value) { fail .NotFinite }
+        x.set(i, value) ?? ()
+    }
+    x
+}
+
+/// Least-squares polynomial coefficients in ascending powers, degree 1 to 4,
+/// from the normal equations.
+priv fn polynomial_coefficients(xs: Vec<f64>, ys: Vec<f64>, degree: u64) -> Vec<f64> fails { StatsError } {
+    let n = degree + 1u64
+    let normal: Vec<f64> = []
+    let rhs: Vec<f64> = []
+    for _ in 0u64..(n * n) { normal.push(0.0) }
+    for _ in 0u64..n { rhs.push(0.0) }
+    // Power sums of x up to x^(2*degree), and sums of y * x^k.
+    let sums: Vec<f64> = []
+    for _ in 0u64..(2u64 * degree + 1u64) { sums.push(0.0) }
+    for i in 0u64..xs.len() {
+        let power = 1.0
+        for k in 0u64..(2u64 * degree + 1u64) {
+            sums.set(k, sums[k] + power) ?? ()
+            if k < n { rhs.set(k, rhs[k] + ys[i] * power) ?? () }
+            power *= xs[i]
+        }
+    }
+    for r in 0u64..n {
+        for c in 0u64..n {
+            normal.set(r * n + c, sums[r + c]) ?? ()
+        }
+    }
+    for v in normal { if !finite(v) { fail .NotFinite } }
+    for v in rhs { if !finite(v) { fail .NotFinite } }
+    solve_linear_system(mut normal, mut rhs, n)?
+}
+
+priv fn evaluate_polynomial(coefficients: Vec<f64>, x: f64) -> f64 {
+    let result = 0.0
+    let i = coefficients.len()
+    while i > 0u64 {
+        i -= 1u64
+        result = result * x + coefficients[i]
+    }
+    result
+}
+
+priv fn snap(value: f64) -> f64 {
+    if value.abs() < 1e-10 { return 0.0 }
+    let rounded = value.round()
+    if (value - rounded).abs() <= 1e-10 * (1.0 + value.abs()) { return rounded }
+    value
+}
+
+priv fn number_text(value: f64) -> str {
+    let out = ""
+    std.text.push_f64_shortest_compact(mut out, snap(value))
+    out
+}
+
+priv fn power_text(power: u64) -> str {
+    if power == 0u64 { return "" }
+    if power == 1u64 { return "x" }
+    "x^${power}"
+}
+
+/// Equation text for a polynomial in ascending coefficient order.
+priv fn polynomial_equation(coefficients: Vec<f64>) -> str {
+    let out = "y = "
+    let wrote = false
+    let i = coefficients.len()
+    while i > 0u64 {
+        i -= 1u64
+        let c = snap(coefficients[i])
+        if c == 0.0 { continue }
+        let magnitude = c.abs()
+        if wrote {
+            if c < 0.0 { std.text.push(mut out, " - ") } else { std.text.push(mut out, " + ") }
+        } else if c < 0.0 {
+            std.text.push(mut out, "-")
+        }
+        let omit_one = i > 0u64 && magnitude == 1.0
+        if !omit_one { std.text.push(mut out, number_text(magnitude)) }
+        if i > 0u64 {
+            if !omit_one { std.text.push(mut out, "*") }
+            std.text.push(mut out, power_text(i))
+        }
+        wrote = true
+    }
+    if !wrote { std.text.push(mut out, "0") }
+    out
+}
+
+priv fn finish_fit(kind: FitKind, degree: u64, coefficients: Vec<f64>, equation: str, ys: Vec<f64>, fitted: Vec<f64>) -> FitResult fails { StatsError } {
+    let residuals: Vec<f64> = []
+    let sse = 0.0
+    for i in 0u64..ys.len() {
+        let residual = ys[i] - fitted[i]
+        if !finite(residual) { fail .NotFinite }
+        residuals.push(residual)
+        sse += residual * residual
+    }
+    let my = mean(ys)?
+    let sst = sum_squared_deviations(ys, my)
+    let r2: f64 = 0.0
+    if sst <= 0.0 {
+        r2 = if sse <= 1e-18 { 1.0 } else { 0.0 }
+    } else {
+        r2 = 1.0 - sse / sst
+    }
+    if !finite(sse) || !finite(sst) || !finite(r2) { fail .NotFinite }
+    FitResult {
+        kind: kind,
+        degree: degree,
+        coefficients: coefficients.clone(),
+        equation: equation.clone(),
+        residuals: residuals,
+        sse: sse,
+        sst: sst,
+        r_squared: r2,
+    }
+}
+
+priv fn check_fit_points(xs: Vec<f64>, ys: Vec<f64>, needed: u64) fails { StatsError } {
+    check_pairs(xs, ys)?
+    if xs.len() < needed || distinct_count(xs) < needed { fail .TooFewPoints }
+}
+
+/// Least-squares line `y = m*x + b`. Coefficients are `[m, b]`.
+pub fn fit_linear(xs: Vec<f64>, ys: Vec<f64>) -> FitResult fails { StatsError } {
+    check_fit_points(xs, ys, 2u64)?
+    let ascending = polynomial_coefficients(xs, ys, 1u64)?
+    let b = ascending[0u64]
+    let m = ascending[1u64]
+    let fitted: Vec<f64> = []
+    for x in xs { fitted.push(m * x + b) }
+    let coefficients: Vec<f64> = [m, b]
+    finish_fit(.Linear, 1u64, coefficients, polynomial_equation(ascending), ys, fitted)?
+}
+
+/// Least-squares polynomial of degree 2, 3, or 4. Coefficients are in
+/// ascending powers.
+pub fn fit_polynomial(xs: Vec<f64>, ys: Vec<f64>, degree: u64) -> FitResult fails { StatsError } {
+    if degree < MIN_POLYNOMIAL_DEGREE || degree > MAX_POLYNOMIAL_DEGREE { fail .InvalidDegree }
+    check_fit_points(xs, ys, degree + 1u64)?
+    let coefficients = polynomial_coefficients(xs, ys, degree)?
+    let fitted: Vec<f64> = []
+    for x in xs { fitted.push(evaluate_polynomial(coefficients, x)) }
+    finish_fit(.Polynomial, degree, coefficients.clone(), polynomial_equation(coefficients), ys, fitted)?
+}
+
+/// Least-squares exponential `y = a*e^(b*x)` by fitting a line to
+/// `(x, ln(y))`. Every y must be positive. Coefficients are `[a, b]`.
+pub fn fit_exponential(xs: Vec<f64>, ys: Vec<f64>) -> FitResult fails { StatsError } {
+    check_fit_points(xs, ys, 2u64)?
+    let logs: Vec<f64> = []
+    for y in ys {
+        if y <= 0.0 { fail .NonPositiveY }
+        logs.push(std.f64.ln(y))
+    }
+    let ascending = polynomial_coefficients(xs, logs, 1u64)?
+    let a = std.f64.exp(ascending[0u64])
+    let b = ascending[1u64]
+    if !finite(a) || a <= 0.0 { fail .NotFinite }
+    let fitted: Vec<f64> = []
+    for x in xs {
+        let value = a * std.f64.exp(b * x)
+        if !finite(value) { fail .NotFinite }
+        fitted.push(value)
+    }
+    let equation = "y = ${number_text(a)}*e^(${number_text(b)}*x)"
+    let coefficients: Vec<f64> = [a, b]
+    finish_fit(.Exponential, 1u64, coefficients, equation, ys, fitted)?
+}
