@@ -686,3 +686,41 @@ test "cancelling a rename keeps the notebook name" {
         assert names.contains("Save") && !names.contains("Cancel")
     }
 }
+
+test "saving with a blank name asks for a notebook name" {
+    provide { std.sys.MemFs } {
+        let s = open_drawer_session(false)
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.SaveNotebook)
+        assert s.notebooks.is_empty()
+        assert s.status == "Enter a notebook name"
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.EditName { change: typed("Draft") })
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.SaveNotebook)
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.StartRename { index: 0u64 })
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.EditName { change: typed("Draft") })
+        s.name_field.set("")
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.ConfirmRename)
+        assert s.status == "That name is blank or already used"
+        assert s.notebooks[0].name == "Draft"
+        assert s.renaming is .Some(_)
+    }
+}
+
+test "restore falls back to defaults for unknown names and bad viewport bounds" {
+    let doc = quotient_ui.workspace_persistence.capture(sample(), pins())
+    doc.active_tab = "other"
+    doc.angle_mode = "turns"
+    doc.focus_target = "elsewhere"
+    doc.precision = 99u64
+    doc.view_x_min = 5.0
+    doc.view_x_max = -5.0
+    doc.scroll_solve = -3.0
+    let s = quotient_ui.workspace_persistence.restore(doc)
+    assert s.active_tab == quotient_ui.workspace_state.WorkspaceTab.Graph
+    assert s.angle_mode == quotient_ui.workspace_state.AngleMode.Radians
+    assert s.focus.target == quotient_ui.workspace_state.FocusTarget.None
+    assert s.precision == 15u64
+    assert s.viewport.x_min == -10.0 && s.viewport.x_max == 10.0
+    assert s.scroll.solve == 0.0
+    let long = "a long notebook name that goes past the sixty byte limit for notebook names"
+    assert quotient_ui.workspace_persistence.clean_name(long).len() <= 60u64
+}
