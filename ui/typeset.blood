@@ -1145,6 +1145,49 @@ priv fn expr_order_u32(expr: quotient_engine.ast.Expr) -> u32 {
     }
 }
 
+/// Lays out a display limit with upright 'lim' on the main baseline and
+/// 'var -> target' (with optional +/- side superscript) centered underneath.
+priv fn layout_limit(
+    body: quotient_engine.ast.Expr,
+    var_name: str,
+    target: quotient_engine.ast.Expr,
+    side: quotient_engine.ast.LimitSide,
+    font_pt: f32,
+    depth: u32,
+    scale: f32,
+    color: ui.Color
+) -> LayoutBox {
+    let lim_box = layout_text_atom("lim", font_pt, GlyphStyle.Function, color)
+    let sub_pt = script_font_pt(font_pt, depth + 1u32)
+    let raw_target = layout_expr(target, sub_pt, depth + 1u32, scale, color)
+    let target_box = match side {
+        .Both => move raw_target
+        .Left => {
+            let s_pt = script_font_pt(sub_pt, depth + 2u32)
+            let minus_box = layout_text_atom("\u{2212}", s_pt, GlyphStyle.Operator, color)
+            layout_superscript_box(raw_target, minus_box, sub_pt)
+        }
+        .Right => {
+            let s_pt = script_font_pt(sub_pt, depth + 2u32)
+            let plus_box = layout_text_atom("+", s_pt, GlyphStyle.Operator, color)
+            layout_superscript_box(raw_target, plus_box, sub_pt)
+        }
+    }
+    let sub_items = Vec<LayoutBox>.new()
+    sub_items.push(layout_var_atom(var_name, sub_pt, depth + 1u32, color))
+    sub_items.push(layout_kern(sub_pt * 0.14))
+    sub_items.push(layout_text_atom("\u{2192}", sub_pt, GlyphStyle.Operator, color))
+    sub_items.push(layout_kern(sub_pt * 0.14))
+    sub_items.push(move target_box)
+    let under_box = layout_hbox(sub_items)
+    let head = layout_under_over_box(lim_box, .Some(move under_box), .None, font_pt)
+    let items = Vec<LayoutBox>.new()
+    items.push(move head)
+    items.push(layout_kern(thin_space(font_pt)))
+    items.push(layout_expr(body, font_pt, depth, scale, color))
+    layout_hbox(items)
+}
+
 priv fn layout_matrix(rows: Vec<Vec<quotient_engine.ast.Expr>>, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
     if rows.len() == 0u64 {
         return layout_brackets(box_empty(), font_pt, scale, color)
@@ -1239,20 +1282,7 @@ priv fn layout_expr(expr: quotient_engine.ast.Expr, font_pt: f32, depth: u32, sc
         }
         .Deriv(body, var_name, order) => layout_leibniz_deriv(std.Box.view(body), var_name, order, false, font_pt, depth, scale, color)
         .Integral(body, var_name, bounds) => layout_integral(std.Box.view(body), var_name, bounds, font_pt, depth, scale, color)
-        .Limit(body, var_name, target, _) => {
-            let lim_box = layout_text_atom("lim", font_pt, GlyphStyle.Function, color)
-            let sub_pt = script_font_pt(font_pt, depth + 1u32)
-            let sub_items = Vec<LayoutBox>.new()
-            sub_items.push(layout_var_atom(var_name, sub_pt, depth + 1u32, color))
-            sub_items.push(layout_text_atom("\u{2192}", sub_pt, GlyphStyle.Operator, color))
-            sub_items.push(layout_expr(std.Box.view(target), sub_pt, depth + 1u32, scale, color))
-            let head = layout_subscript_box(lim_box, layout_hbox(sub_items), font_pt)
-            let items = Vec<LayoutBox>.new()
-            items.push(move head)
-            items.push(layout_kern(thin_space(font_pt)))
-            items.push(layout_expr(std.Box.view(body), font_pt, depth, scale, color))
-            layout_hbox(items)
-        }
+        .Limit(body, var_name, target, side) => layout_limit(std.Box.view(body), var_name, std.Box.view(target), side, font_pt, depth, scale, color)
         .Matrix(rows) => layout_matrix(rows, font_pt, depth, scale, color)
         .Piecewise(cases, _) => {
             let items = Vec<LayoutBox>.new()
