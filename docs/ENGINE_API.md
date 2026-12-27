@@ -672,3 +672,40 @@ The result is a `TrigSolution`:
 Malformed input fails with `Parse`, input that is not one equation fails with
 `Statement` or `NotEquation`, and equations outside this form, such as
 `sin(x)^2 = 1` or `sin(x) + cos(x) = 1`, fail with `Unsupported`.
+
+### Rational and radical equations (typed engine)
+
+`quotient_engine.api.solve_rational_or_radical(source)` and
+`quotient_engine.api.solve_rational_or_radical_source(source)` solve one
+equation in a single unknown that is rational (it has the unknown in a
+denominator) or that contains square roots. The unknown is the one free name
+in the equation, or `x` when there is none.
+
+The result is a `RatRadSolution`:
+
+- `kind` is `Rational` or `Radical`.
+- `outcome` is `Solutions`, `NoSolution`, or `AllExceptExcluded`.
+- `excluded` lists the values where a denominator is zero.
+- `candidates` lists every candidate found after clearing denominators or
+  squaring, each with `text`, `value`, `accepted`, and a `reason` when it was
+  rejected.
+- `solution_text` joins the accepted solutions, or reads `No solution`.
+- `steps` records each stage with a title, a plain-English explanation, and
+  the text before and after, and `log` holds the same stages as a `StepLog`.
+
+For a rational equation the solver records the excluded values, clears the
+denominators, and solves the resulting linear or quadratic equation. For a
+square-root equation it isolates a square root and squares both sides,
+repeating when a square root remains. Every candidate is then substituted
+back into the original equation, checking that no denominator is zero, that
+every expression under a square root is zero or positive, and that both sides
+are equal. A candidate that fails is rejected with a step that says it is
+extraneous. For example, `1/(x - 1) = x/(x - 1)` gives the candidate `x = 1`,
+which is rejected, so the result is `No solution`. `sqrt(x + 3) = x - 3`
+gives `x = 6` and rejects `x = 1`, and `sqrt(x + 5) - sqrt(x) = 1` gives
+`x = 4`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, an equation with two unknowns fails with
+`AmbiguousVariable`, and equations outside these forms fail with
+`Unsupported`.
