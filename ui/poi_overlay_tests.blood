@@ -102,3 +102,44 @@ test "extract_focused_pois ignores hidden curves and invalid sibling expressions
     assert find_dot(dots, quotient_ui.poi_overlay.PoiKind.Root, 2.0, 0.0) >= 0i64
     assert find_dot(dots, quotient_ui.poi_overlay.PoiKind.Intersection, 3.0, 5.0) == -1i64
 }
+
+test "PoiOverlay sync caches POIs until viewport, focus, or bindings change" {
+    let s = default_view()
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2 - a", 0u64)
+    let c2 = quotient_ui.curve_renderer.explicit_spec(2u64, "y = 2*x - 1", 1u64)
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [c1, c2]
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 4.0)
+
+    let o = quotient_ui.poi_overlay.new_overlay()
+    quotient_ui.poi_overlay.focus_curve(mut o, 1u64)
+    assert quotient_ui.poi_overlay.sync(mut o, s, specs, bindings, .Rad)
+    assert o.recompute_count == 1u64
+    assert !quotient_ui.poi_overlay.sync(mut o, s, specs, bindings, .Rad)
+    assert o.recompute_count == 1u64
+
+    // Switching focus recomputes for curve 2.
+    quotient_ui.poi_overlay.focus_curve(mut o, 2u64)
+    assert quotient_ui.poi_overlay.sync(mut o, s, specs, bindings, .Rad)
+    assert o.recompute_count == 2u64
+    assert find_dot(o.dots, quotient_ui.poi_overlay.PoiKind.Root, 0.5, 0.0) >= 0i64
+    assert find_dot(o.dots, quotient_ui.poi_overlay.PoiKind.YIntercept, 0.0, -1.0) >= 0i64
+
+    // Updating slider binding recomputes.
+    bindings.insert("a", 9.0)
+    quotient_ui.poi_overlay.focus_curve(mut o, 1u64)
+    assert quotient_ui.poi_overlay.sync(mut o, s, specs, bindings, .Rad)
+    assert find_dot(o.dots, quotient_ui.poi_overlay.PoiKind.Root, 3.0, 0.0) >= 0i64
+
+    // Clearing focus hides unpinned dots.
+    quotient_ui.poi_overlay.clear_focus(mut o)
+    assert o.dots.is_empty()
+}
+
+test "unfocused overlay emits zero POI dots" {
+    let s = default_view()
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2 - 4", 0u64)
+    let o = quotient_ui.poi_overlay.new_overlay()
+    assert quotient_ui.poi_overlay.sync(mut o, s, [c1], Map.new<str, f64>(), .Rad)
+    assert o.dots.is_empty()
+}
