@@ -533,3 +533,115 @@ pub fn sampled_x_range(plot: SampledPlot) -> Option<(f64, f64)> {
     }
     if found { .Some((lo, hi)) } else { .None }
 }
+
+/// Radius of endpoint markers in points.
+pub const MARKER_RADIUS: f32 = 5.5
+/// Ring thickness of open endpoint markers in points.
+pub const MARKER_RING_W: f32 = 2.0
+
+/// One endpoint marker in screen coordinates.
+@derive(Copy)
+pub struct Marker {
+    pub x: f32
+    pub y: f32
+    pub radius: f32
+    pub kind: EndpointKind
+    pub piece: u64
+    pub color: ui.Color
+    pub background: ui.Color
+}
+
+/// A source placed on the graph with a palette color.
+pub struct PlotSpec {
+    pub id: u64
+    pub source: str
+    pub color_index: u64
+}
+
+pub fn plot_spec(id: u64, source: str, color_index: u64) -> PlotSpec {
+    PlotSpec { id: id, source: source.clone(), color_index: color_index }
+}
+
+/// Screen-space polylines for one sampled piece, clipped like ordinary curves.
+pub fn piece_polylines(piece: SampledPiece, id: u64, color: ui.Color, view: quotient_ui.viewport_state.ViewportState) -> Vec<quotient_ui.curve_renderer.ScreenPolyline> {
+    let curve = quotient_ui.curve_renderer.SampledCurve {
+        id: id, kind: quotient_ui.curve_renderer.CurveKind.Explicit, color: color,
+        width: quotient_ui.curve_renderer.DEFAULT_STROKE_W,
+        style: quotient_ui.curve_renderer.StrokeKind.Solid,
+        visible: true, ok: true, point_count: piece.point_count, segments: piece.segments.clone()
+    }
+    quotient_ui.curve_renderer.project_curve(curve, view)
+}
+
+/// Visible endpoint markers for one sampled piece.
+pub fn piece_markers(piece: SampledPiece, color: ui.Color, dark: bool, view: quotient_ui.viewport_state.ViewportState) -> Vec<Marker> {
+    let out: Vec<Marker> = []
+    let background = quotient_ui.design.tokens(dark).canvas
+    for e in piece.endpoints {
+        if !e.visible { continue }
+        let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, e.x, e.y)
+        out.push(Marker { x: sx.to_f32(), y: sy.to_f32(), radius: MARKER_RADIUS, kind: e.kind, piece: piece.index, color: color, background: background })
+    }
+    move out
+}
+
+priv fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_hex(mut s: str, c: ui.Color) {
+    s.push(" #")
+    s.push_hex_u64(quotient_ui.design.rgb_u32(c).to_u64(), 6u64)
+}
+
+/// Deterministic draw-command snapshot: grid, piece polylines, then endpoint
+/// markers as `endpoint closed|open cx cy r fill stroke piece`.
+pub fn scene_snapshot(view: quotient_ui.viewport_state.ViewportState, specs: Vec<PlotSpec>, bindings: Map<str, f64>, dark: bool) -> str {
+    let out = quotient_ui.graph_grid.snapshot(view, dark)
+    let markers: Vec<Marker> = []
+    for spec in specs {
+        let plot = sample_plot(spec.source, view, bindings)
+        let color = quotient_ui.design.curve_color(spec.color_index)
+        for piece in plot.pieces {
+            for poly in piece_polylines(piece, spec.id, color, view) {
+                if poly.points.len() < 2u64 { continue }
+                out.push("piece_path ")
+                out.push_u64(spec.id)
+                out.push(" ")
+                out.push_u64(piece.index)
+                out.push(" ")
+                push_px(mut out, poly.width)
+                push_hex(mut out, poly.color)
+                for p in poly.points {
+                    out.push(" ")
+                    push_px(mut out, p.x)
+                    out.push(",")
+                    push_px(mut out, p.y)
+                }
+                out.push("\n")
+            }
+            for m in piece_markers(piece, color, dark, view) { markers.push(m) }
+        }
+    }
+    for m in markers {
+        out.push("endpoint ")
+        out.push(endpoint_name(m.kind))
+        out.push(" ")
+        push_px(mut out, m.x)
+        out.push(" ")
+        push_px(mut out, m.y)
+        out.push(" ")
+        push_px(mut out, m.radius)
+        if m.kind is EndpointKind.Closed {
+            push_hex(mut out, m.color)
+            push_hex(mut out, m.color)
+        } else {
+            push_hex(mut out, m.background)
+            push_hex(mut out, m.color)
+        }
+        out.push(" ")
+        out.push_u64(m.piece)
+        out.push("\n")
+    }
+    move out
+}
