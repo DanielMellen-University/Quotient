@@ -1,0 +1,78 @@
+namespace quotient_engine.diff_tests
+
+priv fn diff(source: str, variable: str) -> quotient_engine.diff.Derivative fails { quotient_engine.diff.DiffError } {
+    quotient_engine.diff.differentiate_source(source, variable)?
+}
+
+priv fn text_of(source: str, variable: str) -> str fails { quotient_engine.diff.DiffError } {
+    diff(source, variable)?.text.clone()
+}
+
+priv fn parsed(source: str) -> quotient_engine.ast.Expr fails { quotient_engine.diff.DiffError } {
+    match quotient_engine.parser.parse_expansion(source) {
+        .Ok(doc) => doc.statements[0u64].expression.clone(),
+        .Err(_) => fail .Statement,
+    }
+}
+
+priv fn steps_of(result: quotient_engine.diff.Derivative) -> Vec<quotient_engine.steps.Step> {
+    result.steps.finish() ?? []
+}
+
+priv fn keys(steps: Vec<quotient_engine.steps.Step>) -> Vec<str> {
+    let out: Vec<str> = []
+    for step in steps { out.push(quotient_engine.steps.rule_key(step.rule)) }
+    out
+}
+
+priv fn has_key(steps: Vec<quotient_engine.steps.Step>, key: str) -> bool {
+    for step in steps {
+        if quotient_engine.steps.rule_key(step.rule) == key { return true }
+        if has_key(step.substeps.clone(), key) { return true }
+    }
+    false
+}
+
+priv fn plain(steps: Vec<quotient_engine.steps.Step>) -> bool {
+    for step in steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.title.contains("\u{2014}") || step.explanation.contains("\u{2014}") { return false }
+        if !plain(step.substeps.clone()) { return false }
+    }
+    true
+}
+
+priv fn error_kind(source: str, variable: str) -> str {
+    try {
+        let _ = diff(source, variable)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .InvalidVariable => "variable",
+            .Unsupported => "unsupported",
+            .Undefined => "undefined",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+test "ticket polynomial differentiates term by term" {
+    assert text_of("3x^4 - 2x + 7", "x")? == "12 * x^3 + -2"
+}
+
+test "a numeric constant has derivative zero" {
+    assert text_of("7", "x")? == "0"
+    assert text_of("-3/4", "x")? == "0"
+}
+
+test "the variable itself has derivative one" {
+    assert text_of("x", "x")? == "1"
+}
+
+test "a difference differentiates term by term" {
+    assert text_of("x^3 - x^2 - x", "x")? == "3 * x^2 + -(2 * x) + -1"
+}
+
