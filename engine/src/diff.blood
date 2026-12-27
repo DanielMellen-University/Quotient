@@ -193,6 +193,47 @@ priv fn flatten_add(value: quotient_engine.ast.Expr, mut out: Vec<quotient_engin
     }
 }
 
+priv fn call1(move name: str, move arg: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Call(name, [arg])
+}
+
+/// Derivative of a supported one-argument function with respect to its input.
+priv fn outer_derivative(name: str, move u: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> {
+    match name {
+        "sin" => .Some(call1("cos", move u)),
+        _ => .None,
+    }
+}
+
+priv fn function_rule(name: str) -> quotient_engine.steps.Rule {
+    match name {
+        "sqrt" => .DiffSqrt,
+        _ => .DiffTrig,
+    }
+}
+
+/// Differentiate a function call, applying the chain rule when the input is composite.
+priv fn derive_call(name: str, args: Vec<quotient_engine.ast.Expr>, variable: str, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { DiffError } {
+    if args.len() != 1u64 { fail .Unsupported }
+    let u = clone(args[0u64])?
+    let outer = match outer_derivative(name.clone(), clone(u)?) {
+        .Some(value) => value,
+        .None => fail .Unsupported,
+    }
+    let whole: quotient_engine.ast.Expr = .Call(name.clone(), [clone(u)?])
+    let rule = function_rule(name)
+    if same(u.clone(), .Var(variable.clone()))? {
+        record(mut log, rule, whole, clone(outer)?)?
+        return outer
+    }
+    open(mut log, .DiffChain, whole)?
+    record(mut log, rule, .Call(name.clone(), [clone(u)?]), clone(outer)?)?
+    let du = derive(u, variable, mut log)?
+    let raw = product([outer, du])
+    close(mut log, clone(raw)?)?
+    raw
+}
+
 /// Differentiate one expression, recording each rule application.
 priv fn derive(expr: quotient_engine.ast.Expr, variable: str, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { DiffError } {
     if !depends(expr.clone(), variable)? {
@@ -267,6 +308,7 @@ priv fn derive(expr: quotient_engine.ast.Expr, variable: str, mut log: quotient_
             if composite { close(mut log, clone(raw)?)? } else { record(mut log, .DiffPower, clone(expr)?, clone(raw)?)? }
             raw
         },
+        .Call(name, args) => derive_call(name, args, variable, mut log)?,
         _ => fail .Unsupported,
     }
 }

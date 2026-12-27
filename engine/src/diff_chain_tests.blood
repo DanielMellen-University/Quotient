@@ -1,0 +1,68 @@
+namespace quotient_engine.diff_chain_tests
+
+priv fn diff(source: str, variable: str) -> quotient_engine.diff.Derivative fails { quotient_engine.diff.DiffError } {
+    quotient_engine.api.differentiate_source(source, variable)?
+}
+
+priv fn text_of(source: str, variable: str) -> str fails { quotient_engine.diff.DiffError } {
+    diff(source, variable)?.text.clone()
+}
+
+priv fn steps_of(result: quotient_engine.diff.Derivative) -> Vec<quotient_engine.steps.Step> {
+    result.steps.finish() ?? []
+}
+
+priv fn has_key(steps: Vec<quotient_engine.steps.Step>, key: str) -> bool {
+    for step in steps {
+        if quotient_engine.steps.rule_key(step.rule) == key { return true }
+        if has_key(step.substeps.clone(), key) { return true }
+    }
+    false
+}
+
+priv fn plain(steps: Vec<quotient_engine.steps.Step>) -> bool {
+    for step in steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.title.contains("\u{2014}") || step.explanation.contains("\u{2014}") { return false }
+        if !plain(step.substeps.clone()) { return false }
+    }
+    true
+}
+
+test "the sine of the variable differentiates to cosine" {
+    assert text_of("sin(x)", "x")? == "cos(x)"
+    assert text_of("sin(t)", "t")? == "cos(t)"
+    assert text_of("sin(a)", "x")? == "0"
+}
+
+test "the sine of a composite input uses the chain rule" {
+    assert text_of("sin(x^2)", "x")? == "cos(x^2) * 2 * x"
+    assert text_of("sin(3*x)", "x")? == "cos(3 * x) * 3"
+    assert text_of("sin(x + 1)", "x")? == "cos(x + 1)"
+}
+
+test "a power of a sine combines the power rule and the chain rule" {
+    assert text_of("sin(x)^2", "x")? == "2 * sin(x) * cos(x)"
+}
+
+test "the chain rule records the outer and inner derivatives as sub-steps" {
+    let result = diff("sin(x^2)", "x")?
+    let steps = steps_of(result)
+    assert steps.len() == 2u64
+    assert quotient_engine.steps.rule_key(steps[0u64].rule) == "diff_chain"
+    assert steps[0u64].before_text == "sin(x^2)"
+    assert steps[0u64].substeps.len() >= 2u64
+    assert quotient_engine.steps.rule_key(steps[0u64].substeps[0u64].rule) == "diff_trig"
+    assert steps[0u64].substeps[0u64].after_text == "cos(x^2)"
+    assert has_key(steps[0u64].substeps.clone(), "diff_power")
+    assert quotient_engine.steps.rule_key(steps[1u64].rule) == "simplify"
+    assert steps[1u64].after_text == "cos(x^2) * 2 * x"
+}
+
+test "chain rule step titles and explanations are plain English without em dashes" {
+    for source in ["sin(x)", "sin(x^2)", "sin(3*x)", "sin(x)^2"] {
+        let steps = steps_of(diff(source, "x")?)
+        assert steps.len() > 0u64
+        assert plain(steps)
+    }
+}
