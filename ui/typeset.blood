@@ -1771,6 +1771,97 @@ priv fn try_layout_limit_source(source: str, font_pt: f32, depth: u32, scale: f3
     .Some(layout_hbox(items))
 }
 
+priv fn layout_leibniz_deriv_ready(
+    move body_box: LayoutBox,
+    var_name: str,
+    order: u32,
+    is_partial: bool,
+    font_pt: f32,
+    depth: u32,
+    scale: f32,
+    color: ui.Color
+) -> LayoutBox {
+    let frac_pt = if depth == 0u32 { font_pt * 0.88 } else { script_font_pt(font_pt, depth + 1u32) }
+    let sym = if is_partial { "\u{2202}" } else { "d" }
+    let sym_style = if is_partial { GlyphStyle.Operator } else { GlyphStyle.Function }
+    let d_num = if order <= 1u32 {
+        layout_text_atom(sym, frac_pt, sym_style, color)
+    } else {
+        let d_base = layout_text_atom(sym, frac_pt, sym_style, color)
+        let ord_pt = script_font_pt(frac_pt, depth + 2u32)
+        let ord_box = layout_text_atom(std.text.show(order), ord_pt, GlyphStyle.Number, color)
+        layout_superscript_box(d_base, ord_box, frac_pt)
+    }
+    let d_den_items = Vec<LayoutBox>.new()
+    d_den_items.push(layout_text_atom(sym, frac_pt, sym_style, color))
+    let v_box = layout_var_atom(var_name, frac_pt, depth + 1u32, color)
+    if order <= 1u32 {
+        d_den_items.push(move v_box)
+    } else {
+        let ord_pt = script_font_pt(frac_pt, depth + 2u32)
+        let ord_box = layout_text_atom(std.text.show(order), ord_pt, GlyphStyle.Number, color)
+        d_den_items.push(layout_superscript_box(v_box, ord_box, frac_pt))
+    }
+    let op_box = layout_fraction_box(d_num, layout_hbox(d_den_items), font_pt, scale, color)
+    let items = Vec<LayoutBox>.new()
+    items.push(move op_box)
+    items.push(layout_kern(thin_space(font_pt)))
+    items.push(layout_parens(move body_box, font_pt, scale, color))
+    layout_hbox(items)
+}
+
+/// Parses and lays out Leibniz derivative notation like "d/dx(e^(x^2))",
+/// "d^2/dx^2(sin(x))", and partial "∂/∂x(x^2 + y)".
+priv fn try_layout_deriv_source(source: str, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> Option<LayoutBox> {
+    let t = trim_ascii(source)
+    let is_partial = false
+    let pos = 0u64
+    if starts_with_at(t, 0u64, "\u{2202}") {
+        is_partial = true
+        pos = 3u64
+    } else if starts_with_at(t, 0u64, "d") {
+        pos = 1u64
+    } else {
+        return .None
+    }
+    let order = 1u32
+    pos = skip_spaces(t, pos)
+    if pos < t.len() && t.byte(pos) == 94u8 {
+        let (ord_str, next_p) = scan_script_arg(t, pos + 1u64)
+        if ord_str.len() == 0u64 { return .None }
+        order = parse_small_u32(ord_str)
+        pos = skip_spaces(t, next_p)
+    }
+    if pos >= t.len() || t.byte(pos) != 47u8 { return .None }
+    pos = skip_spaces(t, pos + 1u64)
+    if is_partial {
+        if !starts_with_at(t, pos, "\u{2202}") { return .None }
+        pos += 3u64
+    } else {
+        if !starts_with_at(t, pos, "d") { return .None }
+        pos += 1u64
+    }
+    pos = skip_spaces(t, pos)
+    let v_start = pos
+    while pos < t.len() && is_ident_byte(t.byte(pos)) {
+        pos += 1u64
+    }
+    if pos == v_start { return .None }
+    let var_name = slice_owned(t, v_start, pos)
+    if order > 1u32 {
+        pos = skip_spaces(t, pos)
+        if pos < t.len() && t.byte(pos) == 94u8 {
+            let (_, next_p) = scan_script_arg(t, pos + 1u64)
+            pos = next_p
+        }
+    }
+    let raw_body = trim_ascii(slice_owned(t, pos, t.len()))
+    if raw_body.len() == 0u64 { return .None }
+    let body_str = strip_outer_parens(raw_body)
+    let .Some(body_box) = layout_engine_source(body_str, font_pt, depth, scale, color) else { return .None }
+    .Some(layout_leibniz_deriv_ready(move body_box, var_name, order, is_partial, font_pt, depth, scale, color))
+}
+
 /// Parses a Quotient math expression string and typesets its first statement.
 pub fn typeset_source(source: str, cfg: TypesetConfig) -> Option<TypesetResult> {
     let normalized = preprocess_plus_minus(source)
