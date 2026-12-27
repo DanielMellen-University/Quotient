@@ -452,3 +452,123 @@ pub fn update_cmds(mut g: Gallery, move msg: GalleryMsg, move cmds: ui.Cmds<Gall
     update(mut g, move msg)
     move cmds
 }
+
+/// Label of the button that opens the gallery.
+pub const GALLERY_TOGGLE: str = "Examples"
+
+/// Modal size in points.
+pub const MODAL_W: f32 = 860.0
+pub const MODAL_H: f32 = 600.0
+
+fn ui_font(pt: f32) -> ui.Font { quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt) }
+
+fn row_id(prefix: str, i: u64) -> str {
+    let key: str = prefix.clone()
+    key.push_u64(i)
+    move key
+}
+
+fn gallery_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, primary: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { tokens.accent } else { tokens.canvas })
+        color: .Some(if primary { tokens.accent_ink } else { tokens.ink })
+        border: .Some(if primary { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 6.0)
+        font: ui_font(13.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, active: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { tokens.accent } else { tokens.surface })
+        color: .Some(if active { tokens.accent_ink } else { tokens.muted })
+        border: .Some(if active { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_PILL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_3, 6.0)
+        font: ui_font(13.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// Draws one example card with its category, title, summary, and Load button.
+fn draw_card(g: Gallery, mut v: ui.View<GalleryMsg>, index: u64, tokens: quotient_ui.design.ThemeTokens) {
+    let e = examples()[index].clone()
+    let current = e.id == g.loaded_id
+    let card = v.style(ui.Style {
+        bg: .Some(tokens.canvas)
+        border: .Some(if current { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_3)
+    })
+    v.col(row_id("gallery-card-", index), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, style: card }) { mut v =>
+        v.text(row_id("gallery-card-category-", index), category_name(e.category), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        v.text(row_id("gallery-card-title-", index), e.title.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(16.0) }))
+        v.text(row_id("gallery-card-expr-", index), e.expressions[0].clone(), v.style(ui.Style { color: .Some(tokens.ink), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY) }))
+        v.text(row_id("gallery-card-summary-", index), e.summary.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        gallery_button(mut v, row_id("gallery-load-", index), "Load ${e.title}", tokens, true, GalleryMsg.Load { index })
+    }
+}
+
+/// Draws the example gallery modal.
+pub fn draw_modal(g: Gallery, mut v: ui.View<GalleryMsg>) {
+    let tokens = quotient_ui.design.tokens(g.dark)
+    let panel = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_5)
+    })
+    v.col("example-gallery-modal", ui.Box { w: .Fixed { pt: MODAL_W }, gap: quotient_ui.design.SPACE_3, style: panel }) { mut v =>
+        v.row("gallery-header", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("gallery-title", "Example gallery", v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+            gallery_button(mut v, "gallery-close", "Close", tokens, false, GalleryMsg.Close)
+        }
+        v.row("gallery-chips", ui.Box { gap: quotient_ui.design.SPACE_2 }) { mut v =>
+            chip(mut v, "gallery-chip-all", "All", tokens, g.filter is .None, GalleryMsg.ShowAll)
+            for c in categories() {
+                let active = if g.filter is .Some(f) { f == c } else { false }
+                chip(mut v, "gallery-chip-${category_name(c)}", category_name(c), tokens, active, GalleryMsg.ShowCategory { category: c })
+            }
+        }
+        let shown = visible_indexes(g)
+        let all = examples()
+        for row in 0u64..((shown.len() + 1u64) / 2u64) {
+            v.row(row_id("gallery-row-", row), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_3 }) { mut v =>
+                for col in 0u64..2u64 {
+                    let k = row * 2u64 + col
+                    if k < shown.len() && shown[k] < all.len() {
+                        draw_card(g, mut v, shown[k], tokens)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws the workspace area with the Examples button, and the gallery
+/// modal over it when it is open.
+pub fn draw(g: Gallery, mut v: ui.View<GalleryMsg>) {
+    let tokens = quotient_ui.design.tokens(g.dark)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_4) })
+    v.col("gallery-root", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: root }) { mut v =>
+        v.row("gallery-toolbar", ui.Box { w: .Fill, align: .Center, gap: quotient_ui.design.SPACE_2 }) { mut v =>
+            gallery_button(mut v, "gallery-toggle", GALLERY_TOGGLE, tokens, g.open, GalleryMsg.Toggle)
+            if !g.status.is_empty() {
+                v.text("gallery-status", g.status.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            }
+        }
+        let tab = if g.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve { "Solve" } else { "Graph" }
+        v.text("gallery-tab", "Active tab: $tab", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        for i in 0u64..g.workspace.expressions.len() {
+            let e = g.workspace.expressions[i].clone()
+            v.text(row_id("gallery-expression-", i), e.source.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+        }
+        if g.open { draw_modal(g, mut v) }
+    }
+}
