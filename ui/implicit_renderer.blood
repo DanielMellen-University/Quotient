@@ -874,3 +874,80 @@ pub fn sync(
     r.strokes = move cmds
     true
 }
+
+/// Number of 128-triangle GPU canvas batches required for a fill command list.
+pub fn tri_batch_count(tri_count: u64) -> u64 {
+    if tri_count == 0u64 { return 0u64 }
+    (tri_count + MAX_TRIS_PER_BATCH - 1u64) / MAX_TRIS_PER_BATCH
+}
+
+/// Paints fill triangles [start, end) into a Blood pkg/ui GPU canvas context
+/// using translucent 18% opacity solid triangles (Ctx.tri_solid).
+pub fn paint_tris_range_to_ctx(tris: Vec<TriCmd>, start: u64, end: u64, mut c: ui.canvas.Ctx) {
+    let limit = if end < tris.len() { end } else { tris.len() }
+    let i = start
+    while i < limit {
+        let t = tris[i]
+        ui.canvas.Ctx.tri_solid(
+            mut c,
+            ui.canvas.Pt.new(t.x0, t.y0),
+            ui.canvas.Pt.new(t.x1, t.y1),
+            ui.canvas.Pt.new(t.x2, t.y2),
+            t.color,
+            0u32,
+        )
+        i += 1u64
+    }
+}
+
+/// Paints all translucent inequality fill triangles onto the Blood pkg/ui GPU canvas,
+/// splitting across z-stacked canvas_static batches of 128 triangles so zero are dropped.
+pub fn paint_fill_triangles<Msg>(width: f32, height: f32, tris: Vec<TriCmd>, mut v: ui.View<Msg>) {
+    if !(width > 0.0) || !(height > 0.0) || tris.is_empty() { return }
+    let batches = tri_batch_count(tris.len())
+    let size = ui.Size { w: width, h: height }
+    v.zstack(|mut v| {
+        let b = 0u64
+        while b < batches {
+            let start = b * MAX_TRIS_PER_BATCH
+            let end = start + MAX_TRIS_PER_BATCH
+            let key = "quotient:ineq_fills:"
+            key.push_u64(b)
+            v.canvas_static(key, size, |mut c| {
+                c.set_clip(ui.Rect.new(0.0, 0.0, width, height))
+                paint_tris_range_to_ctx(tris, start, end, mut c)
+            })
+            b += 1u64
+        }
+    })
+}
+
+/// Paints cached inequality fills beneath implicit curves and inequality boundaries.
+pub fn paint<Msg>(r: ImplicitRenderer, mut v: ui.View<Msg>) {
+    let w = r.last_view.width.to_f32()
+    let h = r.last_view.height.to_f32()
+    paint_fill_triangles(w, h, r.fill_tris, mut v)
+    quotient_ui.curve_renderer.paint_commands(w, h, r.strokes, mut v)
+}
+
+/// Paints the Cartesian grid, translucent 18% inequality fills, and crisp
+/// implicit curves / inequality boundary strokes in one graph scene.
+pub fn paint_scene(
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<RegionSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    quotient_ui.graph_grid.paint(view, dark, mut v)
+    let r = new_renderer()
+    r.motion = MotionState {
+        active_motion: tier == ResolutionTier.Coarse
+        idle_elapsed_ms: if tier == ResolutionTier.Fine { SETTLE_DELAY_MS } else { 0.0 }
+        tier: tier
+    }
+    let _ = sync(mut r, view, specs, bindings, mode)
+    paint(r, mut v)
+}
