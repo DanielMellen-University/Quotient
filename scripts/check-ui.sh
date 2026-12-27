@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-013 typesetter, QT-028 viewport): type check, unit tests, ui.web bundle build with the
+# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-013 typesetter, QT-028 viewport, QT-029 graph grid): type check, unit tests, ui.web bundle build with the
 # 4 MB gzipped budget, and a Linux desktop build that is run headless.
 # Desktop exit 2 (no window could open) is expected without wgpu-native
 # and a display; exit 0 is a clean close. Anything else fails.
@@ -24,8 +24,8 @@ export BLOOD_CC="$root/scripts/clang-ui.py"
 cd -- "$root"
 python3 scripts/design_golden.py --check
 python3 scripts/shell_golden.py --check
-python3 scripts/graph_grid_golden.py --check
 python3 scripts/typeset_golden.py --check
+python3 scripts/graph_grid_golden.py --check
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
 # QT-013: run the math typesetter tests by path and require every declared
@@ -47,10 +47,10 @@ for spec in typeset_tests:27; do
   done
   printf 'Typeset native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
-# QT-028: run the viewport state tests by path and require every
+# QT-028 and QT-029: run the viewport state and graph grid tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in viewport_state_tests:20; do
+for spec in viewport_state_tests:20 graph_grid_tests:25; do
   file="${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -65,7 +65,9 @@ for spec in viewport_state_tests:20; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
     grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
   done
-  printf 'Viewport state native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+  label='Viewport state'
+  if [[ "$file" == graph_grid_tests.blood ]]; then label='Graph grid'; fi
+  printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
 done
 cd -- "$root"
 bash scripts/build-ui-web.sh "$out/web"
