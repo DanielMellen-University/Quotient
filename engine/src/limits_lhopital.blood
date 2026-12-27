@@ -399,3 +399,107 @@ priv fn poly_growth(p: quotient_engine.polynomial.Poly, variable: str) -> Growth
     let half = 2 * d.to_i64()
     Growth { zero: false, half: half, coeff: .Num(c.clone()), lead: lead_expr(.Num(c), variable, half)? }
 }
+
+priv fn growth_sign_power(g: Growth, dir: i64) -> i64 {
+    let s = numeric_sign(g.coeff)
+    if dir > 0 { return s }
+    if g.half % 2 != 0 { return 0 }
+    let k = g.half / 2
+    if k % 2 == 0 { s } else { -s }
+}
+
+/// Dominant growth of polynomials, quotients, products, powers, and square roots.
+priv fn growth(expr: quotient_engine.ast.Expr, variable: str, dir: i64) -> Option<Growth> fails { LimitError } {
+    if poly_of(expr, variable) is .Some(p) { return .Some(poly_growth(p, variable)?) }
+    match expr {
+        .Neg(a) => {
+            let .Some(g) = growth(child(a)?, variable, dir)? else { return .None }
+            if g.zero { return .Some(g) }
+            let c = simplified(.Neg(boxed(clone(g.coeff)?)))?
+            .Some(Growth { zero: false, half: g.half, coeff: clone(c)?, lead: lead_expr(c, variable, g.half)? })
+        },
+        .Add(terms) => {
+            let best = growth_zero()
+            let found = false
+            for term in terms {
+                let .Some(g) = growth(term, variable, dir)? else { return .None }
+                if g.zero { continue }
+                if !found || g.half > best.half {
+                    best = g
+                    found = true
+                } else if g.half == best.half {
+                    let c = simplified(.Add([clone(best.coeff)?, clone(g.coeff)?]))?
+                    if is_zero_value(c)? { return .None }
+                    best = Growth { zero: false, half: best.half, coeff: clone(c)?, lead: lead_expr(c, variable, best.half)? }
+                }
+            }
+            .Some(best)
+        },
+        .Mul(factors) => {
+            let total = Growth { zero: false, half: 0, coeff: integer(1), lead: integer(1) }
+            for factor in factors {
+                let .Some(g) = growth(factor, variable, dir)? else { return .None }
+                if g.zero { return .Some(growth_zero()) }
+                let c = simplified(.Mul([clone(total.coeff)?, clone(g.coeff)?]))?
+                let half = total.half + g.half
+                total = Growth { zero: false, half: half, coeff: clone(c)?, lead: lead_expr(c, variable, half)? }
+            }
+            .Some(total)
+        },
+        .Div(a, b) => {
+            let .Some(top) = growth(child(a)?, variable, dir)? else { return .None }
+            let .Some(bottom) = growth(child(b)?, variable, dir)? else { return .None }
+            if bottom.zero { return .None }
+            if top.zero { return .Some(growth_zero()) }
+            let c = simplified(.Div(boxed(clone(top.coeff)?), boxed(clone(bottom.coeff)?)))?
+            let half = top.half - bottom.half
+            .Some(Growth { zero: false, half: half, coeff: clone(c)?, lead: lead_expr(c, variable, half)? })
+        },
+        .Pow(a, b) => {
+            let exponent = child(b)?
+            let .Some(k) = as_integer(exponent) else { return .None }
+            let .Some(g) = growth(child(a)?, variable, dir)? else { return .None }
+            if g.zero { if k > 0 { return .Some(growth_zero()) } else { return .None } }
+            let c = simplified(.Pow(boxed(clone(g.coeff)?), boxed(integer(k))))?
+            if numeric_sign(c) == 0 && k < 0 { return .None }
+            let half = g.half * k
+            .Some(Growth { zero: false, half: half, coeff: clone(c)?, lead: lead_expr(c, variable, half)? })
+        },
+        .Call(name, args) => {
+            if args.len() != 1u64 { return .None }
+            if name == "sqrt" {
+                let .Some(g) = growth(args[0u64], variable, dir)? else { return .None }
+                if g.zero { return .Some(growth_zero()) }
+                if growth_sign_power(g, dir) < 0 { return .None }
+                if g.half % 2 != 0 { return .None }
+                let c0 = simplified(.Call("sqrt", [clone(g.coeff)?]))?
+                let half = g.half / 2
+                // sqrt gives a nonnegative value, so on the negative side an odd power of x flips the sign.
+                let exponent_part = half / 2
+                let flip_sign = dir < 0 && (exponent_part % 2 == 1 || exponent_part % 2 == -1)
+                let c = if flip_sign { simplified(.Neg(boxed(clone(c0)?)))? } else { c0 }
+                return .Some(Growth { zero: false, half: half, coeff: clone(c)?, lead: lead_expr(c, variable, half)? })
+            }
+            if name == "abs" {
+                let .Some(g) = growth(args[0u64], variable, dir)? else { return .None }
+                if g.zero { return .Some(growth_zero()) }
+                let s = growth_sign_power(g, dir)
+                if s == 0 { return .None }
+                let c = if s < 0 { simplified(.Neg(boxed(clone(g.coeff)?)))? } else { clone(g.coeff)? }
+                return .Some(Growth { zero: false, half: g.half, coeff: clone(c)?, lead: lead_expr(c, variable, g.half)? })
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn growth_beh(g: Growth, dir: i64) -> Beh fails { LimitError } {
+    if g.zero { return .Fin(integer(0)) }
+    if g.half < 0 { return .Fin(integer(0)) }
+    if g.half == 0 { return beh_of_constant(g.coeff)? }
+    let s = growth_sign_power(g, dir)
+    if s > 0 { return .Pos }
+    if s < 0 { return .Neg }
+    .Unknown
+}
