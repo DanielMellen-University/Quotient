@@ -852,3 +852,142 @@ pub fn draw_row_sliders<Msg>(
         }
     }
 }
+
+priv fn hex_digit(v: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let i = (v & 15u32).to_u64()
+    (digits[i..i + 1u64]).clone()
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn rect_cmd(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: ui.Color, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(hex_color(fill)); out.push(" ")
+    out.push(stroke); out.push("\n")
+}
+
+priv fn text_cmd(mut out: str, x: f32, y: f32, size: f32, fill: ui.Color, role: str, label: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(hex_color(fill)); out.push(" ")
+    out.push(role); out.push(" \"")
+    out.push(label); out.push("\"\n")
+}
+
+priv fn circle_cmd(mut out: str, cx: f32, cy: f32, r: f32, fill: ui.Color, stroke: ui.Color) {
+    out.push("ui_circle ")
+    push_px(mut out, cx); out.push(" ")
+    push_px(mut out, cy); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(hex_color(fill)); out.push(" ")
+    out.push(hex_color(stroke)); out.push("\n")
+}
+
+/// Snapshot scene: two expression rows with their slider blocks.
+pub struct SnapshotRow {
+    pub row_id: u64
+    pub source: str
+}
+
+/// Deterministic draw-command snapshot of expression rows with the
+/// add-slider chip and slider rows directly beneath each row, for golden
+/// SVG verification in light and dark themes.
+pub fn scene_snapshot(s: SliderState, rows: Vec<SnapshotRow>, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let left = 20.0
+    let width = BLOCK_WIDTH
+    let row_h = 44.0
+    let gap = 8.0
+    let y = 16.0
+    let body: str = ""
+    for row in rows {
+        rect_cmd(mut body, left, y, width, row_h, 8.0, t.surface, hex_color(t.hairline))
+        circle_cmd(mut body, left + 16.0, y + 22.0, 7.0, quotient_ui.design.curve_color(row.row_id - 1u64), quotient_ui.design.curve_color(row.row_id - 1u64))
+        text_cmd(mut body, left + 32.0, y + 27.0, 13.0, t.ink, "mono", row.source)
+        y = y + row_h + 4.0
+        let pending = pending_parameters(s, row.row_id)
+        if pending.len() > 0u64 {
+            let label = chip_label(pending)
+            let chip_w = 24.0 + (label.len().to_f32()) * 6.4
+            rect_cmd(mut body, left + 8.0, y, chip_w, CHIP_HEIGHT, CHIP_HEIGHT * 0.5, t.raised, hex_color(t.accent))
+            text_cmd(mut body, left + 20.0, y + 16.0, 11.0, t.accent, "ui", label)
+            y = y + CHIP_HEIGHT + 4.0
+        }
+        for i in 0u64..s.sliders.len() {
+            let sl = s.sliders[i].clone()
+            if !curve_uses(row.source, sl.name) { continue }
+            rect_cmd(mut body, left + 8.0, y, width - 16.0, SLIDER_ROW_HEIGHT, 8.0, t.surface, hex_color(if sl.dragging { t.accent } else { t.hairline }))
+            // Play/pause, name, value field, track and thumb.
+            rect_cmd(mut body, left + 16.0, y + 6.0, 44.0, 20.0, 6.0, t.canvas, hex_color(t.hairline))
+            text_cmd(mut body, left + 24.0, y + 20.0, 11.0, t.ink, "ui", if sl.playing { "Pause" } else { "Play" })
+            text_cmd(mut body, left + 68.0, y + 21.0, 14.0, t.ink, "math", sl.name)
+            text_cmd(mut body, left + 80.0, y + 20.0, 11.0, t.muted, "ui", "=")
+            rect_cmd(mut body, left + 90.0, y + 5.0, 52.0, 22.0, 4.0, t.canvas, hex_color(t.hairline))
+            text_cmd(mut body, left + 96.0, y + 20.0, 11.0, t.ink, "mono", sl.value_field.value)
+            let track_x = left + 150.0
+            let track_y = y + 16.0
+            rect_cmd(mut body, track_x, track_y - 2.0, TRACK_WIDTH, 4.0, 2.0, t.hairline, "none")
+            let ratio = ratio_of(sl).to_f32()
+            let thumb_cx = track_x + THUMB_SIZE * 0.5 + (TRACK_WIDTH - THUMB_SIZE) * ratio
+            rect_cmd(mut body, track_x, track_y - 2.0, thumb_cx - track_x, 4.0, 2.0, t.accent, "none")
+            circle_cmd(mut body, thumb_cx, track_y, THUMB_SIZE * 0.5, if dark { t.ink } else { t.surface }, t.accent)
+            // Bounds [min, max, step], loop/bounce, speed, remove.
+            let by = y + 34.0
+            text_cmd(mut body, left + 16.0, by + 15.0, 12.0, t.muted, "ui", "[")
+            let bounds_stroke = hex_color(if sl.bounds_error.is_empty() { t.hairline } else { t.danger })
+            rect_cmd(mut body, left + 24.0, by, 44.0, 20.0, 4.0, t.canvas, bounds_stroke)
+            text_cmd(mut body, left + 30.0, by + 14.0, 11.0, t.ink, "mono", sl.min_field.value)
+            rect_cmd(mut body, left + 72.0, by, 44.0, 20.0, 4.0, t.canvas, bounds_stroke)
+            text_cmd(mut body, left + 78.0, by + 14.0, 11.0, t.ink, "mono", sl.max_field.value)
+            rect_cmd(mut body, left + 120.0, by, 40.0, 20.0, 4.0, t.canvas, bounds_stroke)
+            text_cmd(mut body, left + 126.0, by + 14.0, 11.0, t.ink, "mono", sl.step_field.value)
+            text_cmd(mut body, left + 164.0, by + 15.0, 12.0, t.muted, "ui", "]")
+            let bounce = sl.mode is AnimMode.Bounce
+            rect_cmd(mut body, left + 176.0, by, 52.0, 20.0, 10.0, if bounce { t.accent } else { t.canvas }, hex_color(if bounce { t.accent } else { t.hairline }))
+            text_cmd(mut body, left + 184.0, by + 14.0, 11.0, if bounce { t.accent_ink } else { t.ink }, "ui", mode_name(sl.mode))
+            rect_cmd(mut body, left + 232.0, by, 18.0, 20.0, 6.0, t.canvas, hex_color(t.hairline))
+            text_cmd(mut body, left + 238.0, by + 14.0, 11.0, t.ink, "ui", "-")
+            let speed_label: str = format_number(sl.speed)
+            speed_label.push("x")
+            text_cmd(mut body, left + 253.0, by + 14.0, 11.0, t.muted, "ui", speed_label)
+            rect_cmd(mut body, left + 276.0, by, 18.0, 20.0, 6.0, t.canvas, hex_color(t.hairline))
+            text_cmd(mut body, left + 281.0, by + 14.0, 11.0, t.ink, "ui", "+")
+            y = y + SLIDER_ROW_HEIGHT + 4.0
+        }
+        y = y + gap
+    }
+    let height = y + 8.0
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" sliders=")
+    push_px(mut out, 344.0)
+    out.push("x")
+    push_px(mut out, height)
+    out.push(" count=")
+    out.push_u64(s.sliders.len())
+    out.push("\n")
+    rect_cmd(mut out, 12.0, 8.0, 320.0, height - 16.0, 12.0, t.surface, hex_color(t.hairline))
+    out.push(body)
+    move out
+}
