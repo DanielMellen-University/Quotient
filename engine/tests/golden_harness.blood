@@ -1,0 +1,122 @@
+namespace quotient_engine.tests.golden_harness
+
+pub enum GoldenError {
+    Parse,
+    NotEquation,
+    Eval,
+    Diff,
+    Simplify,
+    Ast,
+}
+
+pub fn abs_f64(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+pub fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
+    if a.is_nan() || b.is_nan() { return false }
+    let diff = abs_f64(a - b)
+    let scale = 1.0 + abs_f64(a) + abs_f64(b)
+    diff <= tol * scale
+}
+
+pub fn parse_expr(source: str) -> quotient_engine.ast.Expr fails { GoldenError } {
+    let doc = match quotient_engine.parser.parse(source) {
+        .Ok(d) => move d,
+        .Err(_) => fail .Parse,
+    }
+    if doc.statements.len() != 1u64 { fail .Parse }
+    try { quotient_engine.ast.expr_clone(doc.statements[0u64].expression)? } catch { _ => fail .Ast }
+}
+
+pub fn parse_equation(source: str) -> (quotient_engine.ast.Expr, quotient_engine.ast.Expr) fails { GoldenError } {
+    let expr = parse_expr(source)?
+    match expr {
+        .Rel(.Eq, left, right) => {
+            let l = try { quotient_engine.ast.boxed_child(left)? } catch { _ => fail .Ast }
+            let r = try { quotient_engine.ast.boxed_child(right)? } catch { _ => fail .Ast }
+            (move l, move r)
+        },
+        _ => fail .NotEquation,
+    }
+}
+
+pub fn expr_text(expr: quotient_engine.ast.Expr) -> str fails { GoldenError } {
+    try { quotient_engine.ast.to_text(expr)? } catch { _ => fail .Ast }
+}
+
+pub fn substitute_var(expr: quotient_engine.ast.Expr, variable: str, replacement: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { GoldenError } {
+    match expr {
+        .Var(name) => {
+            if name == variable {
+                try { quotient_engine.ast.expr_clone(replacement)? } catch { _ => fail .Ast }
+            } else {
+                .Var(name.clone())
+            }
+        },
+        .Neg(child) => {
+            let inner = try { quotient_engine.ast.boxed_child(child)? } catch { _ => fail .Ast }
+            .Neg(quotient_engine.ast.boxed(substitute_var(inner, variable, replacement)?))
+        },
+        .Div(left, right) => {
+            let l = try { quotient_engine.ast.boxed_child(left)? } catch { _ => fail .Ast }
+            let r = try { quotient_engine.ast.boxed_child(right)? } catch { _ => fail .Ast }
+            .Div(
+                quotient_engine.ast.boxed(substitute_var(l, variable, replacement)?),
+                quotient_engine.ast.boxed(substitute_var(r, variable, replacement)?),
+            )
+        },
+        .Pow(left, right) => {
+            let l = try { quotient_engine.ast.boxed_child(left)? } catch { _ => fail .Ast }
+            let r = try { quotient_engine.ast.boxed_child(right)? } catch { _ => fail .Ast }
+            .Pow(
+                quotient_engine.ast.boxed(substitute_var(l, variable, replacement)?),
+                quotient_engine.ast.boxed(substitute_var(r, variable, replacement)?),
+            )
+        },
+        .Add(items) => {
+            let out: Vec<quotient_engine.ast.Expr> = Vec.with_capacity(items.len())
+            for item in items {
+                out.push(substitute_var(item, variable, replacement)?)
+            }
+            .Add(move out)
+        },
+        .Mul(items) => {
+            let out: Vec<quotient_engine.ast.Expr> = Vec.with_capacity(items.len())
+            for item in items {
+                out.push(substitute_var(item, variable, replacement)?)
+            }
+            .Mul(move out)
+        },
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = Vec.with_capacity(args.len())
+            for arg in args {
+                out.push(substitute_var(arg, variable, replacement)?)
+            }
+            .Call(name.clone(), move out)
+        },
+        _ => try { quotient_engine.ast.expr_clone(expr)? } catch { _ => fail .Ast },
+    }
+}
+
+pub fn eval_map(expr: quotient_engine.ast.Expr, vars: Map<str, f64>) -> f64 fails { GoldenError } {
+    try {
+        quotient_engine.numeric.evaluate(expr, vars, .Rad)?
+    } catch { _ => fail .Eval }
+}
+
+pub fn eval_at(expr: quotient_engine.ast.Expr, variable: str, x: f64) -> f64 fails { GoldenError } {
+    let vars: Map<str, f64> = Map.new()
+    vars.insert(variable.clone(), x)
+    eval_map(expr, vars)?
+}
+
+pub fn exprs_equiv_on(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr, variable: str, points: Vec<f64>, tol: f64) -> bool fails { GoldenError } {
+    if points.is_empty() { return false }
+    for x in points {
+        let va = eval_at(a, variable, x)?
+        let vb = eval_at(b, variable, x)?
+        if !approx_eq(va, vb, tol) { return false }
+    }
+    true
+}
