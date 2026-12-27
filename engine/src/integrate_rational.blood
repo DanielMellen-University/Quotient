@@ -490,3 +490,74 @@ priv fn decompose(numerator: quotient_engine.polynomial.Poly, denominator: quoti
     pieces
 }
 
+priv fn integer_square_root(value: std.bigint.BigInt) -> Option<std.bigint.BigInt> {
+    if value.is_neg() { return .None }
+    let one = std.bigint.BigInt.one()
+    let low = std.bigint.BigInt.zero()
+    let high = one.shl((value.bit_len() + 1u64) / 2u64)
+    while low.add(one) != high {
+        let mid = low.add(high).shr(1u64)
+        match mid.mul(mid).cmp(value) {
+            .Equal => return .Some(move mid),
+            .Less => low = move mid,
+            .Greater => high = move mid,
+        }
+    }
+    if low.mul(low) == value { .Some(move low) } else { .None }
+}
+
+/// Exact square root of a nonnegative rational, or none.
+priv fn rational_sqrt(value: quotient_engine.rational.Rational) -> Option<quotient_engine.rational.Rational> {
+    let .Some(top) = integer_square_root(value.numerator()) else { return .None }
+    let .Some(bottom) = integer_square_root(value.denominator()) else { return .None }
+    try { .Some(quotient_engine.rational.Rational.new(top, bottom)?) } catch { _ => .None }
+}
+
+/// Square root of a positive rational as an expression, exact when it is rational.
+priv fn sqrt_ast(value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    match rational_sqrt(value) {
+        .Some(root) => rat_ast(root),
+        .None => .Call("sqrt", [rat_ast(value)]),
+    }
+}
+
+/// Divide an expression by a positive rational square root, keeping exact values exact.
+priv fn divide_by_sqrt(body: quotient_engine.ast.Expr, value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr fails { Fail } {
+    match rational_sqrt(value) {
+        .Some(root) => scaled(div(n(1), root)?, body)?,
+        .None => .Div(boxed(clone(body)?), boxed(.Call("sqrt", [rat_ast(value)]))),
+    }
+}
+
+priv fn power_ast(move base: quotient_engine.ast.Expr, exponent: i64) -> quotient_engine.ast.Expr {
+    if exponent == 1i64 { return base }
+    .Pow(boxed(move base), boxed(.Num(n(exponent))))
+}
+
+priv fn ln_abs(move body: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Call("ln", [.Call("abs", [move body])])
+}
+
+/// Antiderivative of a polynomial, without the constant.
+priv fn integrate_poly(p: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { Fail } {
+    let d = degree(p)
+    if d < 0i64 { return quotient_engine.polynomial.Poly.zero() }
+    let values: Vec<quotient_engine.rational.Rational> = [n(0)]
+    for k in 0u64..(d.to_u64() + 1u64) {
+        values.push(div(p.coefficient(k), n(k.to_i64() + 1i64))?)
+    }
+    try { quotient_engine.polynomial.Poly.new(move values)? } catch { _ => fail .No }
+}
+
+/// Antiderivative of coefficient / (x - root)^power.
+priv fn integrate_linear_piece(piece: Piece, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    let base = to_ast(linear(piece.root)?, variable)?
+    if piece.power == 1u64 {
+        return scaled(piece.first, ln_abs(base))?
+    }
+    let k = piece.power.to_i64()
+    let coeff = div(piece.first, n(1i64 - k))?
+    let body: quotient_engine.ast.Expr = .Div(boxed(.Num(n(1))), boxed(power_ast(base, k - 1i64)))
+    scaled(coeff, body)?
+}
+
