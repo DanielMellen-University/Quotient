@@ -464,3 +464,79 @@ test "the drawer is closed until the Notebooks and History button is clicked" {
         assert !s.drawer_open
     }
 }
+
+fn open_drawer_session(dark: bool) -> quotient_ui.workspace_persistence.Session needs { std.sys.Fs } {
+    let s = quotient_ui.workspace_persistence.start_session(move quotient_ui.workspace_persistence.memory_backend(), dark)
+    s.workspace = sample()
+    s.pinned = pins()
+    s.drawer_open = true
+    move s
+}
+
+test "clicking Save stores the typed notebook name in the drawer" {
+    provide { std.sys.MemFs } {
+        let s = open_drawer_session(false)
+        send(mut s, quotient_ui.workspace_persistence.DrawerMsg.EditName { change: typed("Quadratics") })
+        let surf = ui.web.Surface.open<quotient_ui.workspace_persistence.DrawerMsg>(1100.0, 760.0, true)
+        click_label(mut surf, mut s, "Save", 2000u64)
+        assert s.notebooks.len() == 1u64 && s.notebooks[0].name == "Quadratics"
+        let names = frame_names(mut surf, mut s)
+        assert names.contains("Open Quadratics")
+        assert names.contains("Rename Quadratics")
+        assert names.contains("Delete Quadratics")
+        assert !names.contains("No saved notebooks yet")
+        assert names.contains("Unpin x^2 - 5x + 6 = 0")
+    }
+}
+
+test "clicking Rename, Delete, and Open on notebook rows works" {
+    provide { std.sys.MemFs } {
+        let s = open_drawer_session(true)
+        let _ = quotient_ui.workspace_persistence.save_notebook(mut s.backend, "Draft", s.workspace, s.pinned.clone(), 1u64)
+        let _ = quotient_ui.workspace_persistence.save_notebook(mut s.backend, "Polar", quotient_ui.workspace_state.new_workspace(), [], 2u64)
+        s.notebooks = quotient_ui.workspace_persistence.list_notebooks(s.backend)
+        let surf = ui.web.Surface.open<quotient_ui.workspace_persistence.DrawerMsg>(1100.0, 760.0, true)
+        click_label(mut surf, mut s, "Rename Draft", 2000u64)
+        assert s.renaming is .Some(_)
+        let names = frame_names(mut surf, mut s)
+        assert names.contains("Rename") && names.contains("Cancel")
+        s.name_field.set("Algebra")
+        click_label(mut surf, mut s, "Rename", 3000u64)
+        assert s.notebooks[0].name == "Algebra"
+
+        let _ = quotient_ui.workspace_state.add_expression(mut s.workspace, "y = tan(x)")
+        click_label(mut surf, mut s, "Open Algebra", 4000u64)
+        assert s.workspace.expressions.len() == 2u64
+        assert same_workspace(s.workspace, sample())
+
+        click_label(mut surf, mut s, "Delete Polar", 5000u64)
+        assert s.notebooks.len() == 1u64 && s.notebooks[0].name == "Algebra"
+        let after = frame_names(mut surf, mut s)
+        assert !after.contains("Open Polar")
+    }
+}
+
+test "clicking Re-run on a history row submits that Solve query again" {
+    provide { std.sys.MemFs } {
+        let s = open_drawer_session(false)
+        let surf = ui.web.Surface.open<quotient_ui.workspace_persistence.DrawerMsg>(1100.0, 760.0, true)
+        click_label(mut surf, mut s, "History", 2000u64)
+        assert s.section == quotient_ui.workspace_persistence.DrawerSection.History
+        let names = frame_names(mut surf, mut s)
+        assert names.contains("Re-run factor(x^2 - 1)")
+        assert names.contains("Re-run x^2 - 5x + 6 = 0")
+        click_label(mut surf, mut s, "Re-run x^2 - 5x + 6 = 0", 3000u64)
+        assert s.reruns == 1u64
+        assert s.workspace.solve_history.len() == 3u64
+        let last = quotient_ui.workspace_state.last_solve(s.workspace)
+        assert last is .Some(_)
+        if last is .Some(entry) {
+            assert entry.input == "x^2 - 5x + 6 = 0"
+            assert entry.ok
+        }
+        assert s.status == "Re-ran x^2 - 5x + 6 = 0"
+        click_label(mut surf, mut s, "Pin factor(x^2 - 1)", 4000u64)
+        assert s.pinned.len() == 3u64
+        assert s.pinned[2].input == "factor(x^2 - 1)"
+    }
+}
