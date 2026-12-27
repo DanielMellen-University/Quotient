@@ -191,3 +191,49 @@ test "a saddle with a negative center joins through the negative diagonal" {
     assert !has_segment(plotted, -1.0, -0.5, 0.5, 1.0)
     assert !has_segment(plotted, -0.5, -1.0, 1.0, 0.5)
 }
+
+test "implicit sliders resize the shaded region" {
+    let options = quotient_engine.inequality.Options.new()
+    options.variables.insert("r", 1.0)
+    let small = quotient_engine.inequality.plot("x^2 + y^2 <= r^2", options)?
+    assert quotient_engine.inequality.contains(small, 0.5, 0.0)? is .Inside
+    assert quotient_engine.inequality.contains(small, 1.5, 0.0)? is .Outside
+    options.variables.insert("r", 3.0)
+    let large = quotient_engine.inequality.plot("x^2 + y^2 <= r^2", options)?
+    assert quotient_engine.inequality.contains(large, 1.5, 0.0)? is .Inside
+    assert quotient_engine.inequality.contains(large, 3.5, 0.0)? is .Outside
+    let small_points = 0u64
+    for line in small.segments { for p in line { assert (radius_of(p) - 1.0).abs() < 0.08; small_points += 1u64 } }
+    assert small_points > 8u64
+}
+
+test "non-finite implicit cells are undefined and leave no boundary" {
+    let plotted = plot("sqrt(x) + y^2 <= 4")?
+    assert plotted.form is .Implicit
+    // Cells left of x = 0 are outside the real domain.
+    assert plotted.undefined_cells > 0u64
+    assert plotted.mask[16u64 * 32u64 + 2u64] == quotient_engine.inequality.MASK_UNDEFINED
+    assert plotted.mask[16u64 * 32u64 + 16u64] == quotient_engine.inequality.MASK_INSIDE
+    for line in plotted.segments { for p in line { assert p.x.is_finite() && p.y.is_finite() && p.x >= -0.7 } }
+    assert quotient_engine.inequality.contains(plotted, -1.0, 0.0)? is .Undefined
+    let pole = plot("1/(x*y) <= 1")?
+    for line in pole.segments { for p in line { assert p.x.is_finite() && p.y.is_finite() } }
+    let options = quotient_engine.inequality.Options.new()
+    options.variables.insert("a", std.f64.INFINITY)
+    let infinite = quotient_engine.inequality.plot("x^2 + y^2 <= a", options)?
+    assert infinite.undefined_cells == 1024u64 && infinite.segments.is_empty()
+}
+
+test "degree mode applies to inequality boundaries" {
+    let options = quotient_engine.inequality.Options.new()
+    options.mode = .Deg
+    let plotted = quotient_engine.inequality.plot("y >= sin(x)", options)?
+    assert plotted.segments.len() == 1u64
+    for p in plotted.segments[0u64] { assert (p.y - (p.x * std.f64.PI / 180.0).sin()).abs() < 1e-12 }
+    let radians = plot("y >= sin(x)")?
+    let differs = false
+    for p in radians.segments[0u64] {
+        if p.x == 10.0 && (p.y - (10.0 * std.f64.PI / 180.0).sin()).abs() > 0.1 { differs = true }
+    }
+    assert differs
+}
