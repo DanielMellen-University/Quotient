@@ -426,3 +426,133 @@ priv fn decimal(value: f64) -> str {
     let shown = if rounded == 0.0 { 0.0 } else { rounded }
     "${shown}"
 }
+
+priv fn analyze_with_restrictions(expr: quotient_engine.ast.Expr, variable: str) -> CriticalAnalysis fails { HigherError } {
+    if !valid_variable(variable) { fail .InvalidVariable }
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let f = simplified(clone(expr)?)?
+    if polynomial_of(clone(f)?, variable)? is .None { fail .NotPolynomial }
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    let f_text = text(clone(f)?)?
+    note(mut rec, .Simplify, "Analyze f(${variable}) = ${f_text} for critical points and inflection points.", f_text.clone())?
+
+    let first = differentiate_once(clone(f)?, variable)?
+    let d1 = clone(first.expression)?
+    let d1_text = text(clone(d1)?)?
+    note(mut rec, .Evaluate, "The first derivative is d1(${variable}) = ${d1_text}.", "d1(${variable}) = ${d1_text}")?
+    let second = differentiate_once(clone(d1)?, variable)?
+    let d2 = clone(second.expression)?
+    let d2_text = text(clone(d2)?)?
+    note(mut rec, .Evaluate, "The second derivative is d2(${variable}) = ${d2_text}.", "d2(${variable}) = ${d2_text}")?
+
+    let p1 = match polynomial_of(clone(d1)?, variable)? { .Some(p) => p, .None => fail .NotPolynomial }
+    let p2 = match polynomial_of(clone(d2)?, variable)? { .Some(p) => p, .None => fail .NotPolynomial }
+
+    let every_point_critical = p1.is_zero()
+    let critical: Vec<CriticalPoint> = []
+    if every_point_critical {
+        note(mut rec, .Evaluate, "The first derivative is 0 everywhere, so the function is constant and every point is stationary.", "d1(${variable}) = 0")?
+    } else {
+        note(mut rec, .Evaluate, "Critical points are the real solutions of d1(${variable}) = 0.", "d1(${variable}) = 0")?
+        let candidates = solve_real(p1, variable, mut rec, "d1(${variable})")?
+        let spots = values_of(candidates)
+        for index in 0u64..candidates.len() {
+            let root = candidates[index].clone()
+            let c = root.value
+            let second_value = eval_at(clone(d2)?, variable, c)? ?? 0.0
+            let gap = sample_gap(spots, index)
+            let kind: CriticalKind = .Neither
+            let test_name = "second derivative"
+            let second_sign = sign_of(.Some(second_value))
+            if second_sign < 0i64 {
+                kind = .LocalMax
+                note(mut rec, .Evaluate, "At ${variable} = ${root.text}, d2(${root.text}) = ${decimal(second_value)} is negative, so the second derivative test gives a local maximum.", "${variable} = ${root.text}")?
+            } else if second_sign > 0i64 {
+                kind = .LocalMin
+                note(mut rec, .Evaluate, "At ${variable} = ${root.text}, d2(${root.text}) = ${decimal(second_value)} is positive, so the second derivative test gives a local minimum.", "${variable} = ${root.text}")?
+            } else {
+                test_name = "first derivative sign change"
+                let left = c - gap
+                let right = c + gap
+                let left_sign = sign_of(eval_at(clone(d1)?, variable, left)?)
+                let right_sign = sign_of(eval_at(clone(d1)?, variable, right)?)
+                if left_sign > 0i64 && right_sign < 0i64 {
+                    kind = .LocalMax
+                } else if left_sign < 0i64 && right_sign > 0i64 {
+                    kind = .LocalMin
+                } else if left_sign != 0i64 && left_sign == right_sign {
+                    kind = .StationaryInflection
+                } else {
+                    kind = .Neither
+                }
+                note(mut rec, .Evaluate, "At ${variable} = ${root.text}, d2(${root.text}) = 0, so the second derivative test is inconclusive. Check the sign of the first derivative on each side.", "${variable} = ${root.text}")?
+                note(mut rec, .Evaluate, "The first derivative is ${sign_word(left_sign)} at ${variable} = ${decimal(left)} and ${sign_word(right_sign)} at ${variable} = ${decimal(right)}, so ${variable} = ${root.text} is ${kind_words(kind)}.", "${variable} = ${root.text}")?
+            }
+            let y_value = eval_at(clone(f)?, variable, c)? ?? 0.0
+            critical.push(CriticalPoint {
+                x: clone(root.exact)?,
+                x_text: root.text.clone(),
+                x_value: c,
+                y_text: value_text_at(clone(f)?, variable, root.clone())?,
+                y_value: y_value,
+                kind: kind,
+                second_value: second_value,
+                test_name: test_name.clone(),
+            })
+        }
+    }
+
+    let inflection: Vec<InflectionPoint> = []
+    note(mut rec, .Evaluate, "Inflection candidates are the real solutions of d2(${variable}) = 0.", "d2(${variable}) = 0")?
+    if p2.is_zero() {
+        note(mut rec, .Evaluate, "The second derivative is 0 everywhere, so the graph has no concavity change and no inflection point.", "d2(${variable}) = 0")?
+    } else {
+        let candidates = solve_real(p2, variable, mut rec, "d2(${variable})")?
+        let spots = values_of(candidates)
+        for index in 0u64..candidates.len() {
+            let root = candidates[index].clone()
+            let c = root.value
+            let gap = sample_gap(spots, index)
+            let left = c - gap
+            let right = c + gap
+            let left_sign = sign_of(eval_at(clone(d2)?, variable, left)?)
+            let right_sign = sign_of(eval_at(clone(d2)?, variable, right)?)
+            if left_sign != 0i64 && right_sign != 0i64 && left_sign != right_sign {
+                let y_value = eval_at(clone(f)?, variable, c)? ?? 0.0
+                inflection.push(InflectionPoint {
+                    x: clone(root.exact)?,
+                    x_text: root.text.clone(),
+                    x_value: c,
+                    y_text: value_text_at(clone(f)?, variable, root.clone())?,
+                    y_value: y_value,
+                })
+                note(mut rec, .Evaluate, "The second derivative changes sign, so ${variable} = ${root.text} is an inflection point.", "${variable} = ${root.text}")?
+            } else {
+                note(mut rec, .Evaluate, "The second derivative is ${sign_word(left_sign)} on the left and ${sign_word(right_sign)} on the right, so ${variable} = ${root.text} is not an inflection point.", "${variable} = ${root.text}")?
+            }
+        }
+    }
+
+    CriticalAnalysis {
+        variable: variable.clone(),
+        function_text: f_text,
+        first_derivative_text: d1_text,
+        second_derivative_text: d2_text,
+        critical_points: critical,
+        inflection_points: inflection,
+        every_point_critical: every_point_critical,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Find and classify the real critical points of a typed polynomial and find its inflection points.
+pub fn analyze_critical_points(expr: quotient_engine.ast.Expr, variable: str) -> CriticalAnalysis fails { HigherError } {
+    analyze_with_restrictions(expr, variable)?
+}
+
+/// Parse one polynomial expression, then find and classify its real critical points and inflection points.
+pub fn analyze_critical_points_source(source: str, variable: str) -> CriticalAnalysis fails { HigherError } {
+    let input = read_source(source)?
+    analyze_with_restrictions(input.expression, variable)?
+}
