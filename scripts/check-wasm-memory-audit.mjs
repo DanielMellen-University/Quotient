@@ -34,6 +34,18 @@ const { call, callRaw, memoryBytes } = openEngine(bytes);
 const encoder = new TextEncoder();
 
 const workload = [
+  {
+    v: 1,
+    op: "plot_explicit",
+    input: {
+      expressions: ["a*x^2 + b", "sin(x)"],
+      bindings: { a: 1, b: 0 },
+      xMin: -4,
+      xMax: 4,
+      yMin: -10,
+      yMax: 10,
+    },
+  },
   { v: 1, op: "parse", input: "2x^2 + 3x - 5" },
   { v: 1, op: "solve", input: "x^2 - 5x + 6 = 0" },
   { v: 1, op: "diff", input: "d/dx(x^3 * sin(x))" },

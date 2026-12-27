@@ -1628,3 +1628,51 @@ the center, such as `ln(x)`, `1/x`, or `sqrt(x)` around 0 for order 1 or
 higher, the call fails with `Undefined`. A center that depends on the
 variable fails with `InvalidCenter`. This is a typed engine API and does not
 add a `quotient_call` operation.
+
+### Explicit Curve Batch Evaluation
+
+`plot_explicit` samples one or more explicit curves (`f(x)`, `y = f(x)`, or `f(x) = y`)
+with shared slider bindings. The typed Blood API is
+`quotient_engine.api.plot_explicit(expressions: [str], bindings: Map<str, f64>, options: sampler.Options)`
+plus `quotient_engine.api.eval_explicit_batch_into(source, xs, mut out, bindings, mode)`.
+
+JSON `quotient_call` accepts either a single expression string or an object:
+
+```json
+{
+  "v": 1,
+  "op": "plot_explicit",
+  "input": {
+    "expressions": ["a*x^2 + b", "y = sin(x)"],
+    "bindings": { "a": 1, "b": 0 },
+    "xMin": -10,
+    "xMax": 10,
+    "yMin": -10,
+    "yMax": 10,
+    "angleMode": "rad"
+  }
+}
+```
+
+Result shape:
+
+```json
+{ "segments": [ [ [x, y], ... ], ... ], "pointCount": 130 }
+```
+
+### Flat `f64` WASM Batch Export
+
+`quotient_eval_batch(expr_ptr, expr_len, xs_ptr, count, out_ptr) -> i32` evaluates a UTF-8
+explicit expression across `count` little-endian `f64` values at `xs_ptr` and writes `count`
+`f64` y-values directly into WASM linear memory at `out_ptr`. The host owns all buffers
+via `blood_alloc` / `blood_free`; repeated calls hold zero retained memory (`delta=0 B`).
+
+Return codes:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success (`count` `f64` values written to `out_ptr`; domain gaps write IEEE 754 `NaN`/`Infinity`). |
+| `-1` | Invalid pointer, length, count, or UTF-8 input. |
+| `-2` | Expression parse error. |
+| `-3` | Expression is not a single explicit curve `f(x)` or `y = f(x)`. |
+| `-4` | Evaluation error (unbound variable, unknown function, wrong arity, or unsupported AST node). |

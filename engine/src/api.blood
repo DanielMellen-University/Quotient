@@ -135,6 +135,124 @@ pub fn plot_polar(source: str, options: quotient_engine.polar.Options) -> quotie
     quotient_engine.polar.sample(source, options)?
 }
 
+pub const MAX_EXPLICIT_CURVES: u64 = 32u64
+
+pub struct ExplicitPlot {
+    pub segments: Vec<Vec<quotient_engine.sampler.Point>>,
+    pub point_count: u64,
+    pub curve_count: u64,
+}
+
+pub enum ExplicitError {
+    Parse(quotient_engine.parser.ParseError),
+    Shape,
+    EmptyCurves,
+    TooManyCurves,
+    InvalidBinding,
+    Sample(quotient_engine.sampler.SampleError),
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+priv fn validate_explicit_bindings(bindings: Map<str, f64>) fails { ExplicitError } {
+    if bindings.len() > MAX_PLOT_BINDINGS || bindings.capacity() > quotient_engine.numeric.MAX_BINDING_CAPACITY {
+        fail .InvalidBinding
+    }
+    for (name, value) in bindings.entries() {
+        if name.len() == 0u64 || name == "x" || name == "y" || !value.is_finite() {
+            fail .InvalidBinding
+        }
+    }
+}
+
+/// Parse one explicit curve `f(x)`, `y = f(x)`, or `f(x) = y`.
+pub fn parse_explicit_curve(source: str) -> quotient_engine.ast.Expr fails { ExplicitError } {
+    try {
+        quotient_engine.extrema.curve_of(source)?
+    } catch {
+        error => match error {
+            .Parse(parsed) => fail .Parse(parsed),
+            .Evaluation(eval_err) => fail .Evaluation(eval_err),
+            _ => fail .Shape,
+        },
+    }
+}
+
+priv fn sample_compiled_curve(program: quotient_engine.numeric.CompiledExpr, options: quotient_engine.sampler.Options, mut segments: Vec<Vec<quotient_engine.sampler.Point>>) -> u64 {
+    let y_span = options.y_max - options.y_min
+    let y_lo = options.y_min - y_span * 4.0
+    let y_hi = options.y_max + y_span * 4.0
+    let steps = if options.base_intervals < 64u64 { 64u64 } else { options.base_intervals }
+    let span = options.x_max - options.x_min
+    let stack: Vec<f64> = []
+    let active: Vec<quotient_engine.sampler.Point> = []
+    let count = 0u64
+    let prev_y = std.f64.NAN
+    let at = 0u64
+    while at <= steps && count < options.max_points {
+        let x = if at == steps { options.x_max } else { options.x_min + span * (at.to_f64() / steps.to_f64()) }
+        let y = quotient_engine.numeric.eval_compiled_one(program, x, mut stack)
+        let ok = y.is_finite() && y >= y_lo && y <= y_hi
+        if !ok || (prev_y.is_finite() && (y - prev_y).abs() > y_span * 2.0) {
+            if !active.is_empty() { segments.push(move active); active = [] }
+            prev_y = std.f64.NAN
+        }
+        if ok {
+            active.push(quotient_engine.sampler.Point { x: x, y: y })
+            count += 1u64
+            prev_y = y
+        }
+        at += 1u64
+    }
+    if !active.is_empty() { segments.push(move active) }
+    count
+}
+
+/// Sample one or more explicit curves `f(x)` or `y = f(x)` with shared slider bindings.
+/// Returns all polyline segments across the plotted curves and the total point count.
+pub fn plot_explicit(expressions: [str], bindings: Map<str, f64>, options: quotient_engine.sampler.Options) -> ExplicitPlot fails { ExplicitError } {
+    if expressions.len() == 0u64 { fail .EmptyCurves }
+    if expressions.len() > MAX_EXPLICIT_CURVES { fail .TooManyCurves }
+    let x_span = options.x_max - options.x_min
+    let y_span = options.y_max - options.y_min
+    if !options.x_min.is_finite() || !options.x_max.is_finite() || !x_span.is_finite() || x_span <= 0.0 ||
+        !options.y_min.is_finite() || !options.y_max.is_finite() || !y_span.is_finite() || y_span <= 0.0 {
+        fail .Sample(.InvalidViewport)
+    }
+    if options.base_intervals == 0u64 || options.base_intervals > quotient_engine.sampler.MAX_BASE_INTERVALS ||
+        options.max_points == 0u64 || options.max_points > quotient_engine.sampler.MAX_POINTS {
+        fail .Sample(.InvalidOptions)
+    }
+    validate_explicit_bindings(bindings)?
+    let segments: Vec<Vec<quotient_engine.sampler.Point>> = []
+    let point_count = 0u64
+    let i = 0u64
+    while i < expressions.len() {
+        let expr = parse_explicit_curve(expressions[i])?
+        let program = try {
+            quotient_engine.numeric.compile_x(expr, bindings, options.mode)?
+        } catch {
+            error => fail .Evaluation(error),
+        }
+        point_count += sample_compiled_curve(program, options, mut segments)
+        i += 1u64
+    }
+    ExplicitPlot { segments: move segments, point_count: point_count, curve_count: expressions.len() }
+}
+
+/// Evaluate one explicit curve across a slice of x values directly into a caller-supplied output slice.
+pub fn eval_explicit_batch_into(source: str, xs: [f64], mut out: [f64], bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> u64 fails { ExplicitError } {
+    validate_explicit_bindings(bindings)?
+    let expr = parse_explicit_curve(source)?
+    let program = try {
+        quotient_engine.numeric.compile_x(expr, bindings, mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+    quotient_engine.numeric.eval_compiled_into(program, xs, mut out)
+}
+
+
+
 pub enum RationalInputError {
     Parse(quotient_engine.parser.ParseError),
     Statement,
