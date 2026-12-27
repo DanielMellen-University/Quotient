@@ -672,3 +672,47 @@ The result is a `TrigSolution`:
 Malformed input fails with `Parse`, input that is not one equation fails with
 `Statement` or `NotEquation`, and equations outside this form, such as
 `sin(x)^2 = 1` or `sin(x) + cos(x) = 1`, fail with `Unsupported`.
+
+### Numeric equation solving (typed engine)
+
+`quotient_engine.api.solve_numeric(source)` and
+`quotient_engine.api.solve_numeric_source(source)` approximate the real
+roots of one equation numerically, for equations such as `cos(x) = x` or
+`e^x = 3x` where no closed form is used. `LHS = RHS` is rewritten as
+`f(x) = LHS - RHS`, and a bare expression is read as that expression equal
+to zero. The unknown is `x` when it appears, otherwise the one free name.
+
+`quotient_engine.api.solve_numeric_with(source, options)` and
+`quotient_engine.api.solve_numeric_source_with(source, options)` take an
+`Options` value with `min`, `max`, `variable`, and `tolerance`.
+`Options.defaults()` uses the interval `[-100, 100]` and tolerance `1e-10`,
+and an empty `variable` picks the unknown automatically.
+
+The solver scans the interval, using smaller steps between `-10` and `10`,
+and brackets every sign change. Each bracket is refined with safeguarded
+Newton-Raphson, which falls back to bisection when a Newton step would
+leave the bracket, until the bracket is smaller than the tolerance. Local
+minima of `|f|` are checked for tangent touches such as `(x - 1)^2 = 0`,
+where the curve meets zero without changing sign. Sign changes caused by a
+pole or a jump, such as `1/x = 0`, are rejected. Roots closer together than
+the deduplication gap are reported once, in increasing order.
+
+The result is a `NumericSolution`:
+
+- `outcome` is `Roots` or `NoRootInInterval`.
+- `roots` lists each root with its `value`, the `residual` of `LHS - RHS`
+  there, display `text`, and `tangent` when it is a touch.
+- `roots_text` joins the roots for display, for example
+  `x = 0.6190612867, x = 1.5121345517` for `e^x = 3x`, or reads
+  `No real root found in the interval`.
+- `brackets`, `rejected_poles`, and `samples` describe the scan.
+- `steps` records four stages: moving every term to one side, the note that
+  no closed-form algebraic solution was found and a numeric approximation
+  was used, the brackets found, and the refined residuals. `log` holds the
+  same stages as a `StepLog`, with the plain-English text in each snapshot.
+
+Malformed input fails with `Parse`, several statements fail with
+`Statement`, a relation other than equality fails with `NotEquation`,
+several free names without `x` fail with `AmbiguousVariable`, a bad
+interval, tolerance, or variable fails with `InvalidOptions`, and an
+expression with another free name that has no value fails with `Undefined`.
