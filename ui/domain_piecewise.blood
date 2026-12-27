@@ -47,7 +47,8 @@ pub struct Piece {
     pub expr: quotient_engine.ast.Expr
     pub intervals: Vec<Interval>
     /// Conditions of earlier piecewise branches, which hide this branch where they hold.
-    pub excluded: Vec<quotient_engine.ast.Expr>
+    /// Each entry is one earlier branch's conjunctive list of relations.
+    pub excluded: Vec<Vec<quotient_engine.ast.Expr>>
     pub source: str
 }
 
@@ -248,5 +249,120 @@ fn trim(s: str) -> str {
 /// Parses a graph source into pieces. Each comma-separated statement is a
 /// piece, and its trailing `{ ... }` guard limits where it is drawn.
 pub fn parse_pieces(source: str, bindings: Map<str, f64>) -> Vec<Piece> fails { DomainError } {
-    parse_statement_pieces(trim(source), bindings)?
+    let text = trim(source)
+    if starts_with(text, PIECEWISE_PREFIX) { return parse_piecewise(text, bindings)? }
+    parse_statement_pieces(text, bindings)?
+}
+
+priv const PIECEWISE_PREFIX: str = "piecewise("
+
+fn starts_with(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    for i in 0u64..prefix.len() {
+        if s.byte(i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+fn ends_with(s: str, suffix: str) -> bool {
+    if s.len() < suffix.len() { return false }
+    let offset = s.len() - suffix.len()
+    for i in 0u64..suffix.len() {
+        if s.byte(offset + i) != suffix.byte(i) { return false }
+    }
+    true
+}
+
+fn substring(s: str, start: u64, end: u64) -> str {
+    let out = ""
+    let i = start
+    while i < end && i < s.len() {
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+/// Splits the body of piecewise(...) on top-level semicolons.
+fn split_branches(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth = 0u64
+    let start = 0u64
+    for i in 0u64..body.len() {
+        let b = body.byte(i)
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1u64 }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0u64 { depth -= 1u64 } }
+        else if b == 59u8 && depth == 0u64 {
+            out.push(trim(substring(body, start, i)))
+            start = i + 1u64
+        }
+    }
+    out.push(trim(substring(body, start, body.len())))
+    move out
+}
+
+/// Finds " if " at bracket depth zero, or None.
+fn find_if(branch: str) -> Option<u64> {
+    let depth = 0u64
+    for i in 0u64..branch.len() {
+        let b = branch.byte(i)
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1u64 }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0u64 { depth -= 1u64 } }
+        else if depth == 0u64 && i + 4u64 <= branch.len() && substring(branch, i, i + 4u64) == " if " { return .Some(i) }
+    }
+    .None
+}
+
+fn parse_value(source: str) -> quotient_engine.ast.Expr fails { DomainError } {
+    let pieces = parse_statement_pieces(source, Map.new<str, f64>())?
+    if pieces.len() != 1u64 { fail .Shape }
+    let first = pieces[0u64]
+    if !first.intervals.is_empty() && (first.intervals[0u64].has_lo || first.intervals[0u64].has_hi) { fail .Shape }
+    try { quotient_engine.ast.expr_clone(first.expr)? } catch { _ => fail .Shape }
+}
+
+/// Parses a condition such as `x > 0`, `0 <= x`, or a brace guard body
+/// `0 <= x < 2` into the intervals of x where it holds.
+fn condition_intervals(condition: str, bindings: Map<str, f64>) -> (Vec<Interval>, Vec<quotient_engine.ast.Expr>) fails { DomainError } {
+    let wrapped = "0 {"
+    wrapped.push(condition)
+    wrapped.push("}")
+    let doc = try {
+        quotient_engine.parser.parse(wrapped)?
+    } catch {
+        _ => fail .Parse
+    }
+    if doc.statements.len() != 1u64 || doc.statements[0u64].restrictions.is_empty() { fail .BadRestriction }
+    let restrictions: Vec<quotient_engine.ast.Expr> = []
+    for r in doc.statements[0u64].restrictions {
+        restrictions.push(try { quotient_engine.ast.expr_clone(r)? } catch { _ => fail .BadRestriction })
+    }
+    let intervals = apply_restrictions([unbounded()], restrictions, bindings)?
+    (move intervals, move restrictions)
+}
+
+fn parse_piecewise(source: str, bindings: Map<str, f64>) -> Vec<Piece> fails { DomainError } {
+    if !ends_with(source, ")") { fail .Parse }
+    let body = substring(source, PIECEWISE_PREFIX.len(), source.len() - 1u64)
+    let branches = split_branches(body)
+    let pieces: Vec<Piece> = []
+    let earlier: Vec<Vec<quotient_engine.ast.Expr>> = []
+    let seen_otherwise = false
+    for branch in branches {
+        if branch.len() == 0u64 { fail .Parse }
+        if seen_otherwise { fail .Shape }
+        if ends_with(branch, " otherwise") {
+            seen_otherwise = true
+            let value = parse_value(trim(substring(branch, 0u64, branch.len() - 10u64)))?
+            pieces.push(Piece { expr: move value, intervals: [unbounded()], excluded: earlier.clone(), source: branch.clone() })
+        } else {
+            let .Some(at) = find_if(branch) else { fail .Shape }
+            let value = parse_value(trim(substring(branch, 0u64, at)))?
+            let (intervals, condition) = condition_intervals(trim(substring(branch, at + 4u64, branch.len())), bindings)?
+            pieces.push(Piece { expr: move value, intervals: move intervals, excluded: earlier.clone(), source: branch.clone() })
+            earlier.push(move condition)
+        }
+    }
+    if pieces.is_empty() { fail .Shape }
+    move pieces
 }
