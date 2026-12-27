@@ -915,3 +915,100 @@ pub fn limit(expression: quotient_engine.ast.Expr, variable: str, point: quotien
         notes: move notes,
     }
 }
+
+priv fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+priv fn slice(source: str, start: u64, end: u64) -> str fails { LimitError } {
+    let out = std.bytes.Bytes.new()
+    for i in start..end { out.push_byte(source.byte(i)) }
+    std.bytes.Bytes.into_str(move out) ?? fail .Malformed
+}
+
+priv fn trimmed(source: str, start: u64, end: u64) -> (u64, u64) {
+    let a = start
+    let b = end
+    while a < b && is_space(source.byte(a)) { a += 1u64 }
+    while b > a && is_space(source.byte(b - 1u64)) { b -= 1u64 }
+    (a, b)
+}
+
+priv struct LimitSource {
+    expression: str,
+    variable: str,
+    point: str,
+    side: quotient_engine.ast.LimitSide,
+}
+
+/// Split `limit(expression, variable -> point)` with an optional `+` or `-`
+/// after the point for a one-sided limit.
+priv fn split_limit_source(source: str) -> LimitSource fails { LimitError } {
+    let (start, end) = trimmed(source, 0u64, source.len())
+    if end - start < 7u64 { fail .Malformed }
+    let head = slice(source, start, start + 6u64)?
+    if head != "limit(" { fail .Malformed }
+    if source.byte(end - 1u64) != 41 { fail .Malformed }
+    let inner_start = start + 6u64
+    let inner_end = end - 1u64
+    // Find the top-level comma and the arrow.
+    let depth = 0u64
+    let comma: Option<u64> = .None
+    let arrow: Option<u64> = .None
+    let i = inner_start
+    while i < inner_end {
+        let b = source.byte(i)
+        if b == 40 || b == 91 || b == 123 { depth += 1u64 }
+        if b == 41 || b == 93 || b == 125 {
+            if depth == 0u64 { fail .Malformed }
+            depth -= 1u64
+        }
+        if depth == 0u64 && b == 44 {
+            if comma is .Some(_) { fail .Malformed }
+            comma = .Some(i)
+        }
+        if depth == 0u64 && b == 45 && i + 1u64 < inner_end && source.byte(i + 1u64) == 62 {
+            if arrow is .Some(_) { fail .Malformed }
+            arrow = .Some(i)
+        }
+        i += 1u64
+    }
+    if depth != 0u64 { fail .Malformed }
+    let .Some(comma_at) = comma else { fail .Malformed }
+    let .Some(arrow_at) = arrow else { fail .Malformed }
+    if arrow_at < comma_at { fail .Malformed }
+    let (es, ee) = trimmed(source, inner_start, comma_at)
+    if es == ee { fail .Malformed }
+    let (vs, ve) = trimmed(source, comma_at + 1u64, arrow_at)
+    if vs == ve { fail .Malformed }
+    let variable = slice(source, vs, ve)?
+    if !valid_variable(variable) { fail .InvalidVariable }
+    let (ps, pe) = trimmed(source, arrow_at + 2u64, inner_end)
+    if ps == pe { fail .Malformed }
+    let side: quotient_engine.ast.LimitSide = .Both
+    let last = source.byte(pe - 1u64)
+    let point_end = pe
+    if pe - ps > 1u64 && (last == 43 || last == 45) {
+        side = if last == 43 { .Right } else { .Left }
+        point_end = pe - 1u64
+    }
+    let (qs, qe) = trimmed(source, ps, point_end)
+    if qs == qe { fail .Malformed }
+    LimitSource { expression: slice(source, es, ee)?, variable: variable, point: slice(source, qs, qe)?, side: side }
+}
+
+priv fn parse_one(source: str) -> quotient_engine.ast.Expr fails { LimitError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Malformed }
+    clone(parsed.statements[0u64].expression)?
+}
+
+/// Parse and evaluate `limit(expression, variable -> point)`, where the point
+/// may end with `+` or `-` to ask for a right-hand or left-hand limit.
+pub fn limit_source(source: str) -> LimitResult fails { LimitError } {
+    let parts = split_limit_source(source)?
+    let expression = parse_one(parts.expression)?
+    let point = parse_one(parts.point)?
+    limit(expression, parts.variable, point, parts.side)?
+}
