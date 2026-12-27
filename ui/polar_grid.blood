@@ -68,3 +68,79 @@ pub struct PolarCmd {
     pub color: ui.Color
     pub text: str = ""
 }
+
+fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Adaptive 1-2-5 major radius step in world units for the viewport.
+/// Uses the smaller axis scale so rings stay readable when non-square.
+pub fn radius_step(s: quotient_ui.viewport_state.ViewportState) -> f64 {
+    let sx = quotient_ui.viewport_state.scale_x(s)
+    let sy = quotient_ui.viewport_state.scale_y(s)
+    let ppu = sx.min(sy)
+    quotient_ui.graph_grid.major_step(ppu)
+}
+
+/// Minimum and maximum distance from the origin (0, 0) visible inside the
+/// viewport rectangle [x_min, x_max] x [y_min, y_max].
+pub fn visible_radius_range(s: quotient_ui.viewport_state.ViewportState) -> (f64, f64) {
+    let cx = clamp_f64(0.0, s.x_min, s.x_max)
+    let cy = clamp_f64(0.0, s.y_min, s.y_max)
+    let r_min = std.f64.sqrt(cx * cx + cy * cy)
+
+    let ax = s.x_min.abs().max(s.x_max.abs())
+    let ay = s.y_min.abs().max(s.y_max.abs())
+    let r_max = std.f64.sqrt(ax * ax + ay * ay)
+    (r_min, r_max)
+}
+
+/// Positive major ring radii inside the visible radius range, ascending.
+pub fn major_radii(s: quotient_ui.viewport_state.ViewportState) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let step = radius_step(s)
+    let (r_min, r_max) = visible_radius_range(s)
+    if !(step > 0.0) || !step.is_finite() || !r_max.is_finite() || !(r_max > 0.0) {
+        return move out
+    }
+    let first = std.f64.ceil(r_min / step - 1.0e-9)
+    if first < 1.0 { first = 1.0 }
+    let last = std.f64.floor(r_max / step + 1.0e-9)
+    if !first.is_finite() || !last.is_finite() || last < first { return move out }
+    if last - first > MAX_RINGS.to_f64() {
+        last = first + MAX_RINGS.to_f64()
+    }
+    let i = first
+    while i <= last {
+        out.push(i * step)
+        i += 1.0
+    }
+    move out
+}
+
+/// Positive minor ring radii inside the visible range, skipping major rings.
+pub fn minor_radii(s: quotient_ui.viewport_state.ViewportState) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let step = radius_step(s)
+    let mstep = quotient_ui.graph_grid.minor_step(step)
+    let (r_min, r_max) = visible_radius_range(s)
+    if !(mstep > 0.0) || !mstep.is_finite() || !r_max.is_finite() || !(r_max > 0.0) {
+        return move out
+    }
+    let first = std.f64.ceil(r_min / mstep - 1.0e-9)
+    if first < 1.0 { first = 1.0 }
+    let last = std.f64.floor(r_max / mstep + 1.0e-9)
+    if !first.is_finite() || !last.is_finite() || last < first { return move out }
+    if last - first > (MAX_RINGS * 5u64).to_f64() {
+        last = first + (MAX_RINGS * 5u64).to_f64()
+    }
+    let i = first
+    while i <= last {
+        let r = i * mstep
+        if !quotient_ui.graph_grid.on_step(r, step) {
+            out.push(r)
+        }
+        i += 1.0
+    }
+    move out
+}
