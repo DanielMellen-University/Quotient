@@ -22,11 +22,11 @@ pub const MAX_TRIS_PER_BATCH: u64 = 128u64
 /// Maximum GPU strokes emitted per Blood ui.canvas.Ctx batch.
 pub const MAX_STROKES_PER_BATCH: u64 = 256u64
 
-/// Whether a plotted entry is an implicit curve or a shaded inequality region.
+/// Whether a plotted entry is an implicit curve or a shaded inequality reg.
 @derive(Copy, Eq)
 pub enum RegionKind { Implicit, Inequality }
 
-/// Expression specification for one implicit curve or inequality region.
+/// Expression specification for one implicit curve or inequality reg.
 pub struct RegionSpec {
     pub id: u64
     pub source: str
@@ -238,6 +238,103 @@ pub fn sample_implicit(
         .Err(_) => SampledImplicit {
             id: spec.id, color: color, width: width, visible: true, ok: false,
             tier: tier, columns: res, rows: res, point_count: 0u64, segments: []
+        }
+    }
+}
+
+/// Sampled boundary polylines and shading data for one inequality reg.
+pub struct SampledInequality {
+    pub id: u64
+    pub stroke_color: ui.Color
+    pub shade_color: ui.Color
+    pub width: f32
+    pub style: quotient_ui.curve_renderer.StrokeKind
+    pub visible: bool
+    pub ok: bool
+    pub form: quotient_engine.inequality.Form
+    pub relation: quotient_engine.inequality.Relation
+    pub strict: bool
+    pub fill: quotient_engine.inequality.Fill
+    pub segments: Vec<Vec<WorldPt>>
+    pub columns: u64
+    pub rows: u64
+    pub mask: Vec<u8>
+}
+
+/// Builds inequality sampler options sized to the active viewport and resolution tier.
+pub fn inequality_options(
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+) -> quotient_engine.inequality.Options {
+    let res = resolution_for_tier(tier)
+    let opts = quotient_engine.inequality.Options.new()
+    opts.x_min = view.x_min
+    opts.x_max = view.x_max
+    opts.y_min = view.y_min
+    opts.y_max = view.y_max
+    opts.columns = res
+    opts.rows = res
+    opts.base_intervals = if tier == ResolutionTier.Fine { 128u64 } else { 64u64 }
+    opts.mode = mode
+    opts.variables = bindings.clone()
+    opts
+}
+
+/// Samples an inequality region in-process via quotient_engine.api.plot_inequality.
+pub fn sample_inequality(
+    spec: RegionSpec,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    tier: ResolutionTier,
+) -> SampledInequality {
+    let stroke_c = resolved_color(spec)
+    let shade_c = fill_color(stroke_c)
+    let width = stroke_width(spec)
+    if !spec.visible {
+        return SampledInequality {
+            id: spec.id, stroke_color: stroke_c, shade_color: shade_c, width: width,
+            style: quotient_ui.curve_renderer.StrokeKind.Solid, visible: false, ok: true,
+            form: .ExplicitY, relation: .Le, strict: false, fill: .Below,
+            segments: [], columns: 0u64, rows: 0u64, mask: []
+        }
+    }
+    let opts = inequality_options(view, bindings, mode, tier)
+    match try quotient_engine.api.plot_inequality(spec.source, opts) {
+        .Ok(reg) => {
+            let segs: Vec<Vec<WorldPt>> = []
+            for seg in reg.segments {
+                let pts: Vec<WorldPt> = []
+                for p in seg {
+                    pts.push(WorldPt { x: p.x, y: p.y })
+                }
+                segs.push(move pts)
+            }
+            SampledInequality {
+                id: spec.id,
+                stroke_color: stroke_c,
+                shade_color: shade_c,
+                width: width,
+                style: boundary_style_for_strict(reg.strict),
+                visible: true,
+                ok: true,
+                form: reg.form,
+                relation: reg.relation,
+                strict: reg.strict,
+                fill: reg.fill,
+                segments: move segs,
+                columns: reg.columns,
+                rows: reg.rows,
+                mask: reg.mask,
+            }
+        }
+        .Err(_) => SampledInequality {
+            id: spec.id, stroke_color: stroke_c, shade_color: shade_c, width: width,
+            style: quotient_ui.curve_renderer.StrokeKind.Solid, visible: true, ok: false,
+            form: .ExplicitY, relation: .Le, strict: false, fill: .Below,
+            segments: [], columns: 0u64, rows: 0u64, mask: []
         }
     }
 }
