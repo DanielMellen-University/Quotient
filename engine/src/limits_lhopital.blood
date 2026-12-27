@@ -1,0 +1,658 @@
+namespace quotient_engine.limits
+
+/// Largest number of L'Hopital rounds before the engine gives up.
+pub const LHOPITAL_MAX_DEPTH: u64 = 6u64
+
+/// Where the variable goes: a finite point, +inf, or -inf.
+priv enum Target {
+    Finite(quotient_engine.rational.Rational),
+    PosInf,
+    NegInf,
+}
+
+/// Behaviour of an expression as the variable approaches the target.
+priv enum Beh {
+    Fin(quotient_engine.ast.Expr),
+    Pos,
+    Neg,
+    /// Bounded but oscillating, such as sin(x) at infinity.
+    Osc,
+    Unknown,
+}
+
+priv struct Trace {
+    notes: Vec<str>,
+    log: quotient_engine.steps.StepLog,
+    rounds: u64,
+}
+
+priv fn beh_text(b: Beh) -> str fails { LimitError } {
+    match b {
+        .Fin(v) => text(v)?,
+        .Pos => "+inf",
+        .Neg => "-inf",
+        .Osc => "Does not exist",
+        .Unknown => "Does not exist",
+    }
+}
+
+priv fn target_limit(body: quotient_engine.ast.Expr, variable: str, t: Target) -> quotient_engine.ast.Expr fails { LimitError } {
+    let point: quotient_engine.ast.Expr = match t {
+        .Finite(v) => .Num(v.clone()),
+        .PosInf => .Const(.Inf),
+        .NegInf => .Neg(boxed(.Const(.Inf))),
+    }
+    .Limit(boxed(clone(body)?), variable.clone(), boxed(point), .Both)
+}
+
+priv fn is_inf_const(e: quotient_engine.ast.Expr) -> bool {
+    e is .Const(.Inf)
+}
+
+/// Direction of an infinite approach point: 1 for +inf, -1 for -inf.
+priv fn infinity_direction(point: quotient_engine.ast.Expr) -> Option<i64> fails { LimitError } {
+    if is_inf_const(point) { return .Some(1) }
+    if point is .Var(name) { if name == "infinity" { return .Some(1) } }
+    if point is .Neg(inner) {
+        let c = child(inner)?
+        if is_inf_const(c) { return .Some(-1) }
+        if c is .Var(name) { if name == "infinity" { return .Some(-1) } }
+    }
+    .None
+}
+
+priv fn numeric_sign(e: quotient_engine.ast.Expr) -> i64 {
+    let vars: Map<str, f64> = Map.new()
+    let v = try { quotient_engine.numeric.evaluate(e, vars, .Rad)? } catch { _ => return 0 }
+    if v > 0.0 { return 1 }
+    if v < 0.0 { return -1 }
+    0
+}
+
+/// Fold constant powers such as e^0 and products with a zero factor.
+priv fn fold_constant(e: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LimitError } {
+    match e {
+        .Neg(a) => simplified(.Neg(boxed(fold_constant(child(a)?)?)))?,
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for t in terms { out.push(fold_constant(t)?) }
+            simplified(.Add(move out))?
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for f in factors { out.push(fold_constant(f)?) }
+            simplified(.Mul(move out))?
+        },
+        .Div(a, b) => simplified(.Div(boxed(fold_constant(child(a)?)?), boxed(fold_constant(child(b)?)?)))?,
+        .Pow(a, b) => {
+            let base = fold_constant(child(a)?)?
+            let exponent = fold_constant(child(b)?)?
+            if is_zero_value(exponent)? { return integer(1) }
+            if is_zero_value(base)? { return integer(0) }
+            simplified(.Pow(boxed(base), boxed(exponent)))?
+        },
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for a in args { out.push(fold_constant(a)?) }
+            if (name == "ln" || name == "log") && out.len() == 1u64 {
+                if same(out[0u64], .Const(.E))? { return integer(1) }
+            }
+            simplified(.Call(name.clone(), move out))?
+        },
+        _ => simplified(clone(e)?)?,
+    }
+}
+
+priv fn beh_of_constant(e: quotient_engine.ast.Expr) -> Beh fails { LimitError } {
+    let s = fold_constant(e)?
+    let x = exact(clone(s)?)?
+    if x is .Value(v) { return .Fin(.Num(v.clone())) }
+    if x is .Undefined { return .Unknown }
+    .Fin(s)
+}
+
+priv fn is_zero_beh(b: Beh) -> bool fails { LimitError } {
+    if b is .Fin(v) { return is_zero_value(v)? }
+    false
+}
+
+priv fn flip(b: Beh) -> Beh fails { LimitError } {
+    match b {
+        .Fin(v) => .Fin(simplified(.Neg(boxed(clone(v)?)))?),
+        .Pos => .Neg,
+        .Neg => .Pos,
+        .Osc => .Osc,
+        .Unknown => .Unknown,
+    }
+}
+
+priv fn combine_sum(a: Beh, b: Beh) -> Beh fails { LimitError } {
+    match a {
+        .Unknown => .Unknown,
+        .Osc => if b is .Fin(_) { .Osc } else { .Unknown },
+        .Fin(x) => match b {
+            .Fin(y) => beh_of_constant(.Add([clone(x)?, clone(y)?]))?,
+            .Pos => .Pos,
+            .Neg => .Neg,
+            .Osc => .Osc,
+            .Unknown => .Unknown,
+        },
+        .Pos => match b {
+            .Neg | .Unknown => .Unknown,
+            .Osc => .Unknown,
+            _ => .Pos,
+        },
+        .Neg => match b {
+            .Pos | .Unknown => .Unknown,
+            .Osc => .Unknown,
+            _ => .Neg,
+        },
+    }
+}
+
+priv fn combine_product(a: Beh, b: Beh) -> Beh fails { LimitError } {
+    match a {
+        .Unknown => .Unknown,
+        .Osc => {
+            if is_zero_beh(b)? { return .Fin(integer(0)) }
+            .Unknown
+        },
+        .Fin(x) => match b {
+            .Fin(y) => beh_of_constant(.Mul([clone(x)?, clone(y)?]))?,
+            .Osc => if is_zero_value(x)? { .Fin(integer(0)) } else { .Unknown },
+            .Unknown => .Unknown,
+            .Pos => {
+                let s = numeric_sign(x)
+                if s > 0 { .Pos } else if s < 0 { .Neg } else { .Unknown }
+            },
+            .Neg => {
+                let s = numeric_sign(x)
+                if s > 0 { .Neg } else if s < 0 { .Pos } else { .Unknown }
+            },
+        },
+        .Pos => match b {
+            .Unknown | .Osc => .Unknown,
+            .Pos => .Pos,
+            .Neg => .Neg,
+            .Fin(y) => {
+                let s = numeric_sign(y)
+                if s > 0 { .Pos } else if s < 0 { .Neg } else { .Unknown }
+            },
+        },
+        .Neg => match b {
+            .Unknown | .Osc => .Unknown,
+            .Pos => .Neg,
+            .Neg => .Pos,
+            .Fin(y) => {
+                let s = numeric_sign(y)
+                if s > 0 { .Neg } else if s < 0 { .Pos } else { .Unknown }
+            },
+        },
+    }
+}
+
+priv fn combine_quotient(a: Beh, b: Beh) -> Beh fails { LimitError } {
+    match b {
+        .Unknown => .Unknown,
+        .Osc => .Unknown,
+        .Pos | .Neg => match a {
+            .Fin(_) | .Osc => .Fin(integer(0)),
+            _ => .Unknown,
+        },
+        .Fin(d) => {
+            if is_zero_value(d)? { return .Unknown }
+            match a {
+                .Fin(n) => beh_of_constant(.Div(boxed(clone(n)?), boxed(clone(d)?)))?,
+                .Unknown | .Osc => .Unknown,
+                .Pos => if numeric_sign(d) > 0 { .Pos } else { .Neg },
+                .Neg => if numeric_sign(d) > 0 { .Neg } else { .Pos },
+            }
+        },
+    }
+}
+
+priv fn beh_pow(base: Beh, k: i64) -> Beh fails { LimitError } {
+    if k == 0 { return .Fin(integer(1)) }
+    if k < 0 {
+        let positive = beh_pow(base, -k)?
+        return combine_quotient(.Fin(integer(1)), positive)?
+    }
+    match base {
+        .Fin(v) => beh_of_constant(.Pow(boxed(clone(v)?), boxed(integer(k))))?,
+        .Unknown | .Osc => .Unknown,
+        .Pos => .Pos,
+        .Neg => if k % 2 == 0 { .Pos } else { .Neg },
+    }
+}
+
+/// Limit of e^u from the limit of u.
+priv fn exp_beh(u: Beh) -> Beh fails { LimitError } {
+    match u {
+        .Pos => .Pos,
+        .Neg => .Fin(integer(0)),
+        .Fin(v) => {
+            if is_zero_value(v)? { return .Fin(integer(1)) }
+            beh_of_constant(.Pow(boxed(.Const(.E)), boxed(clone(v)?)))?
+        },
+        .Osc | .Unknown => .Unknown,
+    }
+}
+
+priv fn ln_beh(u: Beh) -> Beh fails { LimitError } {
+    match u {
+        .Pos => .Pos,
+        .Fin(v) => {
+            let s = numeric_sign(v)
+            if s < 0 { return .Unknown }
+            if s == 0 { return .Neg }
+            let one = quotient_engine.rational.Rational.one()
+            if v is .Num(n) { if n == one { return .Fin(integer(0)) } }
+            .Fin(.Call("ln", [clone(v)?]))
+        },
+        _ => .Unknown,
+    }
+}
+
+priv fn atan_beh(u: Beh) -> Beh fails { LimitError } {
+    match u {
+        .Pos => .Fin(.Div(boxed(.Const(.Pi)), boxed(integer(2)))),
+        .Neg => .Fin(.Neg(boxed(.Div(boxed(.Const(.Pi)), boxed(integer(2)))))),
+        .Fin(v) => {
+            if is_zero_value(v)? { return .Fin(integer(0)) }
+            .Fin(.Call("atan", [clone(v)?]))
+        },
+        _ => .Unknown,
+    }
+}
+
+priv fn sqrt_beh(u: Beh) -> Beh fails { LimitError } {
+    match u {
+        .Pos => .Pos,
+        .Fin(v) => {
+            if numeric_sign(v) < 0 { return .Unknown }
+            beh_of_constant(.Call("sqrt", [clone(v)?]))?
+        },
+        _ => .Unknown,
+    }
+}
+
+priv fn abs_beh(u: Beh) -> Beh fails { LimitError } {
+    match u {
+        .Pos | .Neg => .Pos,
+        .Fin(v) => beh_of_constant(.Call("abs", [clone(v)?]))?,
+        .Osc => .Unknown,
+        .Unknown => .Unknown,
+    }
+}
+
+priv fn is_exp_base(e: quotient_engine.ast.Expr) -> bool {
+    if e is .Const(.E) { return true }
+    if e is .Call(name, args) { return name == "exp" && args.len() == 0u64 }
+    false
+}
+
+/// Structural limit, combining the limits of the parts. Quotients that stay
+/// indeterminate are left Unknown for dominant terms or L'Hopital.
+priv fn structural(expr: quotient_engine.ast.Expr, variable: str, t: Target) -> Beh fails { LimitError } {
+    if !depends_on(expr, variable)? { return beh_of_constant(expr)? }
+    match expr {
+        .Var(name) => {
+            if name != variable { return beh_of_constant(expr)? }
+            match t {
+                .PosInf => .Pos,
+                .NegInf => .Neg,
+                .Finite(v) => .Fin(.Num(v.clone())),
+            }
+        },
+        .Neg(a) => flip(structural(child(a)?, variable, t)?)?,
+        .Add(terms) => {
+            let total: Beh = .Fin(integer(0))
+            for term in terms { total = combine_sum(total, structural(term, variable, t)?)? }
+            total
+        },
+        .Mul(factors) => {
+            let total: Beh = .Fin(integer(1))
+            for factor in factors { total = combine_product(total, structural(factor, variable, t)?)? }
+            total
+        },
+        .Div(a, b) => combine_quotient(structural(child(a)?, variable, t)?, structural(child(b)?, variable, t)?)?,
+        .Pow(a, b) => {
+            let base = child(a)?
+            let exponent = child(b)?
+            if !depends_on(exponent, variable)? {
+                if is_exp_base(base) { return exp_beh(structural(exponent, variable, t)?)? }
+                let .Some(k) = as_integer(simplified(clone(exponent)?)?) else {
+                    return .Unknown
+                }
+                return beh_pow(structural(base, variable, t)?, k)?
+            }
+            if !depends_on(base, variable)? {
+                let c = beh_of_constant(base)?
+                if c is .Fin(v) {
+                    if numeric_sign(v) > 0 {
+                        let l = ln_beh(c)?
+                        if l is .Fin(lv) {
+                            let u = structural(exponent, variable, t)?
+                            return exp_beh(combine_product(u, l)?)?
+                        }
+                    }
+                }
+            }
+            .Unknown
+        },
+        .Call(name, args) => {
+            if name == "exp" && args.len() == 1u64 { return exp_beh(structural(args[0u64], variable, t)?)? }
+            if args.len() != 1u64 { return .Unknown }
+            let u = structural(args[0u64], variable, t)?
+            if name == "ln" || name == "log" { return ln_beh(u)? }
+            if name == "atan" { return atan_beh(u)? }
+            if name == "sqrt" { return sqrt_beh(u)? }
+            if name == "abs" { return abs_beh(u)? }
+            if name == "sin" || name == "cos" {
+                if u is .Fin(v) {
+                    if is_zero_value(v)? { return if name == "sin" { .Fin(integer(0)) } else { .Fin(integer(1)) } }
+                    return .Fin(.Call(name.clone(), [clone(v)?]))
+                }
+                if u is .Pos || u is .Neg { return .Osc }
+                return .Unknown
+            }
+            .Unknown
+        },
+        _ => .Unknown,
+    }
+}
+
+/// Growth of an algebraic expression: it behaves like `coeff * x^(half / 2)`.
+priv struct Growth {
+    zero: bool,
+    half: i64,
+    coeff: quotient_engine.ast.Expr,
+    /// Leading term written out, for the dominant-term explanation.
+    lead: quotient_engine.ast.Expr,
+}
+
+priv fn growth_zero() -> Growth {
+    Growth { zero: true, half: 0, coeff: integer(0), lead: integer(0) }
+}
+
+priv fn power_expr(variable: str, half: i64) -> quotient_engine.ast.Expr {
+    if half == 0 { return integer(1) }
+    let base: quotient_engine.ast.Expr = if half % 2 == 0 { .Var(variable.clone()) } else { .Call("sqrt", [.Var(variable.clone())]) }
+    let k = if half < 0 { -half } else { half }
+    let whole = if half % 2 == 0 { k / 2 } else { k }
+    let p: quotient_engine.ast.Expr = if whole == 1 { base } else { .Pow(boxed(base), boxed(integer(whole))) }
+    if half < 0 { .Div(boxed(integer(1)), boxed(p)) } else { p }
+}
+
+priv fn lead_expr(coeff: quotient_engine.ast.Expr, variable: str, half: i64) -> quotient_engine.ast.Expr fails { LimitError } {
+    if half == 0 { return clone(coeff)? }
+    if is_zero_value(coeff)? { return integer(0) }
+    let p = power_expr(variable, half)
+    if same(coeff, integer(1))? { return p }
+    if same(coeff, integer(-1))? { return .Neg(boxed(p)) }
+    simplified(.Mul([clone(coeff)?, p]))?
+}
+
+priv fn poly_growth(p: quotient_engine.polynomial.Poly, variable: str) -> Growth fails { LimitError } {
+    let .Some(d) = p.degree() else { return growth_zero() }
+    let c = p.coefficient(d)
+    let half = 2 * d.to_i64()
+    Growth { zero: false, half: half, coeff: .Num(c.clone()), lead: lead_expr(.Num(c), variable, half)? }
+}
+
+priv fn growth_sign_power(g: Growth, dir: i64) -> i64 {
+    let s = numeric_sign(g.coeff)
+    if dir > 0 { return s }
+    if g.half % 2 != 0 { return 0 }
+    let k = g.half / 2
+    if k % 2 == 0 { s } else { -s }
+}
+
+/// Dominant growth of polynomials, quotients, products, powers, and square roots.
+priv fn growth(expr: quotient_engine.ast.Expr, variable: str, dir: i64) -> Option<Growth> fails { LimitError } {
+    if poly_of(expr, variable) is .Some(p) { return .Some(poly_growth(p, variable)?) }
+    match expr {
+        .Neg(a) => {
+            let .Some(g) = growth(child(a)?, variable, dir)? else { return .None }
+            if g.zero { return .Some(g) }
+            let c = simplified(.Neg(boxed(clone(g.coeff)?)))?
+            .Some(Growth { zero: false, half: g.half, coeff: clone(c)?, lead: lead_expr(c, variable, g.half)? })
+        },
+        .Add(terms) => {
+            let best = growth_zero()
+            let found = false
+            for term in terms {
+                let .Some(g) = growth(term, variable, dir)? else { return .None }
+                if g.zero { continue }
+                if !found || g.half > best.half {
+                    best = g
+                    found = true
+                } else if g.half == best.half {
+                    let c = simplified(.Add([clone(best.coeff)?, clone(g.coeff)?]))?
+                    if is_zero_value(c)? { return .None }
+                    best = Growth { zero: false, half: best.half, coeff: clone(c)?, lead: lead_expr(c, variable, best.half)? }
+                }
+            }
+            .Some(best)
+        },
+        .Mul(factors) => {
+            let total = Growth { zero: false, half: 0, coeff: integer(1), lead: integer(1) }
+            for factor in factors {
+                let .Some(g) = growth(factor, variable, dir)? else { return .None }
+                if g.zero { return .Some(growth_zero()) }
+                let c = simplified(.Mul([clone(total.coeff)?, clone(g.coeff)?]))?
+                let half = total.half + g.half
+                total = Growth { zero: false, half: half, coeff: clone(c)?, lead: lead_expr(c, variable, half)? }
+            }
+            .Some(total)
+        },
+        .Div(a, b) => {
+            let .Some(top) = growth(child(a)?, variable, dir)? else { return .None }
+            let .Some(bottom) = growth(child(b)?, variable, dir)? else { return .None }
+            if bottom.zero { return .None }
+            if top.zero { return .Some(growth_zero()) }
+            let c = simplified(.Div(boxed(clone(top.coeff)?), boxed(clone(bottom.coeff)?)))?
+            let half = top.half - bottom.half
+            .Some(Growth { zero: false, half: half, coeff: clone(c)?, lead: lead_expr(c, variable, half)? })
+        },
+        .Pow(a, b) => {
+            let exponent = child(b)?
+            let .Some(k) = as_integer(exponent) else { return .None }
+            let .Some(g) = growth(child(a)?, variable, dir)? else { return .None }
+            if g.zero { if k > 0 { return .Some(growth_zero()) } else { return .None } }
+            let c = simplified(.Pow(boxed(clone(g.coeff)?), boxed(integer(k))))?
+            if numeric_sign(c) == 0 && k < 0 { return .None }
+            let half = g.half * k
+            .Some(Growth { zero: false, half: half, coeff: clone(c)?, lead: lead_expr(c, variable, half)? })
+        },
+        .Call(name, args) => {
+            if args.len() != 1u64 { return .None }
+            if name == "sqrt" {
+                let .Some(g) = growth(args[0u64], variable, dir)? else { return .None }
+                if g.zero { return .Some(growth_zero()) }
+                if growth_sign_power(g, dir) < 0 { return .None }
+                if g.half % 2 != 0 { return .None }
+                let c0 = simplified(.Call("sqrt", [clone(g.coeff)?]))?
+                let half = g.half / 2
+                // sqrt gives a nonnegative value, so on the negative side an odd power of x flips the sign.
+                let exponent_part = half / 2
+                let flip_sign = dir < 0 && (exponent_part % 2 == 1 || exponent_part % 2 == -1)
+                let c = if flip_sign { simplified(.Neg(boxed(clone(c0)?)))? } else { c0 }
+                return .Some(Growth { zero: false, half: half, coeff: clone(c)?, lead: lead_expr(c, variable, half)? })
+            }
+            if name == "abs" {
+                let .Some(g) = growth(args[0u64], variable, dir)? else { return .None }
+                if g.zero { return .Some(growth_zero()) }
+                let s = growth_sign_power(g, dir)
+                if s == 0 { return .None }
+                let c = if s < 0 { simplified(.Neg(boxed(clone(g.coeff)?)))? } else { clone(g.coeff)? }
+                return .Some(Growth { zero: false, half: g.half, coeff: clone(c)?, lead: lead_expr(c, variable, g.half)? })
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn growth_beh(g: Growth, dir: i64) -> Beh fails { LimitError } {
+    if g.zero { return .Fin(integer(0)) }
+    if g.half < 0 { return .Fin(integer(0)) }
+    if g.half == 0 { return beh_of_constant(g.coeff)? }
+    let s = growth_sign_power(g, dir)
+    if s > 0 { return .Pos }
+    if s < 0 { return .Neg }
+    .Unknown
+}
+
+priv fn beh_outcome(b: Beh) -> One {
+    match b {
+        .Fin(v) => .Finite(v.clone()),
+        .Pos => .PosInf,
+        .Neg => .NegInf,
+        .Osc | .Unknown => .Indeterminate,
+    }
+}
+
+priv fn is_infinite_beh(b: Beh) -> bool {
+    b is .Pos || b is .Neg
+}
+
+priv fn form_name(top: Beh, bottom: Beh) -> str fails { LimitError } {
+    if is_zero_beh(top)? && is_zero_beh(bottom)? { return "0/0" }
+    if is_infinite_beh(top) && is_infinite_beh(bottom) { return "inf/inf" }
+    ""
+}
+
+/// Text of a derivative, parenthesized when it is a sum, quotient, or product.
+priv fn factor_text(e: quotient_engine.ast.Expr) -> str fails { LimitError } {
+    let t = text(e)?
+    if e is .Add(_) || e is .Div(_, _) || e is .Mul(_) || e is .Neg(_) { return "(${t})" }
+    t
+}
+
+priv fn derivative_of(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.ast.Expr> {
+    let d: Option<quotient_engine.diff.Derivative> = try { .Some(quotient_engine.diff.differentiate(clone(expr)?, variable)?) } catch { _ => .None }
+    let .Some(result) = d else { return .None }
+    .Some(result.expression)
+}
+
+priv fn record_lh(mut trace: Trace, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { LimitError } {
+    record(mut trace.log, .DiffQuotient, before, after)?
+}
+
+/// Solve a limit toward `t`, using structural rules, dominant terms at
+/// infinity, and L'Hopital's rule up to depth 6.
+priv fn solve(expr: quotient_engine.ast.Expr, variable: str, t: Target, depth: u64, mut trace: Trace) -> Beh fails { LimitError } {
+    let direct = structural(expr, variable, t)?
+    if !(direct is .Unknown) { return direct }
+    let dir: i64 = match t {
+        .PosInf => 1,
+        .NegInf => -1,
+        .Finite(_) => 0,
+    }
+    if dir != 0 {
+        if growth(expr, variable, dir)? is .Some(g) {
+            let b = growth_beh(g, dir)?
+            if !(b is .Unknown) {
+                if expr is .Div(nb, db) {
+                    let top = child(nb)?
+                    let bottom = child(db)?
+                    let gt = growth(top, variable, dir)?
+                    let gb = growth(bottom, variable, dir)?
+                    if gt is .Some(a) && gb is .Some(c) {
+                        let where_text = if dir > 0 { "+inf" } else { "-inf" }
+                        trace.notes.push("As ${variable} approaches ${where_text}, the dominant term of the numerator is ${text(a.lead)?} and the dominant term of the denominator is ${text(c.lead)?}.")
+                        trace.notes.push("Dividing the dominant terms gives ${text(g.lead)?}, so the limit is ${beh_text(b)?}.")
+                        record(mut trace.log, .Simplify, target_limit(clone(expr)?, variable, t)?, target_limit(clone(g.lead)?, variable, t)?)?
+                    }
+                } else {
+                    let where_text = if dir > 0 { "+inf" } else { "-inf" }
+                    trace.notes.push("As ${variable} approaches ${where_text}, the dominant term is ${text(g.lead)?}, so the limit is ${beh_text(b)?}.")
+                }
+                record_outcome(mut trace.log, .Evaluate, target_limit(clone(expr)?, variable, t)?, beh_outcome(b))?
+                return b
+            }
+        }
+    }
+    if expr is .Div(nb, db) {
+        let top = child(nb)?
+        let bottom = child(db)?
+        let tb = structural(top, variable, t)?
+        let bb = structural(bottom, variable, t)?
+        let form = form_name(tb, bb)?
+        if form != "" {
+            if depth >= LHOPITAL_MAX_DEPTH {
+                trace.notes.push("The quotient is still ${form} after ${LHOPITAL_MAX_DEPTH} rounds of L'Hopital's rule, so the engine stops and reports the limit as unsupported.")
+                return .Unknown
+            }
+            let .Some(dt) = derivative_of(top, variable) else { return .Unknown }
+            let .Some(dbt) = derivative_of(bottom, variable) else { return .Unknown }
+            let next = simplified(.Div(boxed(clone(dt)?), boxed(clone(dbt)?)))?
+            let round = depth + 1u64
+            trace.rounds = round
+            trace.notes.push("The quotient is the indeterminate form ${form}. Apply L'Hopital's rule (round ${round}): differentiate the top and the bottom separately, giving ${factor_text(dt)?} / ${factor_text(dbt)?}.")
+            record_lh(mut trace, target_limit(clone(expr)?, variable, t)?, target_limit(clone(next)?, variable, t)?)?
+            let result = solve(next, variable, t, round, mut trace)?
+            return result
+        }
+    }
+    .Unknown
+}
+
+priv fn infinity_result(expression: quotient_engine.ast.Expr, variable: str, dir: i64, side: quotient_engine.ast.LimitSide) -> LimitResult fails { LimitError } {
+    let t: Target = if dir > 0 { .PosInf } else { .NegInf }
+    let trace = Trace { notes: [], log: quotient_engine.steps.StepLog.new(), rounds: 0u64 }
+    let where_text = if dir > 0 { "+inf" } else { "-inf" }
+    trace.notes.push("Take the limit as ${variable} approaches ${where_text}.")
+    let b = solve(expression, variable, t, 0u64, mut trace)?
+    if b is .Unknown { fail .Unsupported }
+    let outcome = beh_outcome(b)
+    if trace.rounds == 0u64 && trace.notes.len() == 1u64 {
+        trace.notes.push("As ${variable} approaches ${where_text}, ${text(expression)?} approaches ${beh_text(b)?}.")
+        record_outcome(mut trace.log, .Evaluate, target_limit(clone(expression)?, variable, t)?, outcome)?
+    }
+    LimitResult {
+        expression: clone(expression)?,
+        variable: variable.clone(),
+        point: quotient_engine.rational.Rational.zero(),
+        side: side,
+        kind: outcome_kind(outcome),
+        value: outcome_expr(outcome),
+        value_text: outcome_text(outcome)?,
+        left: .None,
+        left_text: "",
+        right: .None,
+        right_text: "",
+        steps: trace.log,
+        notes: move trace.notes,
+    }
+}
+
+/// L'Hopital fallback for a finite point when the core methods do not apply.
+priv fn lhopital_finite(expression: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: quotient_engine.ast.LimitSide) -> Option<LimitResult> fails { LimitError } {
+    let t: Target = .Finite(at.clone())
+    let trace = Trace { notes: [], log: quotient_engine.steps.StepLog.new(), rounds: 0u64 }
+    let b = solve(expression, variable, t, 0u64, mut trace)?
+    if b is .Unknown || trace.rounds == 0u64 { return .None }
+    let outcome = beh_outcome(b)
+    if b is .Osc { return .None }
+    trace.notes.push("The limit is ${beh_text(b)?}.")
+    let left_kind: Option<LimitKind> = if side == .Both { .Some(outcome_kind(outcome)) } else { .None }
+    let right_kind: Option<LimitKind> = if side == .Both { .Some(outcome_kind(outcome)) } else { .None }
+    let side_text = if side == .Both { outcome_text(outcome)? } else { "" }
+    .Some(LimitResult {
+        expression: clone(expression)?,
+        variable: variable.clone(),
+        point: at.clone(),
+        side: side,
+        kind: outcome_kind(outcome),
+        value: outcome_expr(outcome),
+        value_text: outcome_text(outcome)?,
+        left: left_kind,
+        left_text: side_text.clone(),
+        right: right_kind,
+        right_text: side_text,
+        steps: trace.log,
+        notes: move trace.notes,
+    })
+}

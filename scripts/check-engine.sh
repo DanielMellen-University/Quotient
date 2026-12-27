@@ -250,6 +250,25 @@ for spec in poly_solver_tests:20; do
   done
   printf 'Polynomial solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
+# QT-056: run the inequality solver tests by path and require every declared
+# inequality solver test to execute and pass (I015).
+for spec in inequality_solver_tests:22; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Inequality solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood'
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood
 # Require every direct parametric sampler test to run and pass (I015).
@@ -479,9 +498,10 @@ for spec in implicit_diff_tests:22; do
   done
   printf 'Implicit differentiation native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
-# QT-070 and QT-073: run the indefinite integration tests and the rational
-# integration tests by path and require every declared test to execute and pass (I015).
-for spec in integrate_tests:20 integrate_rational_tests:20; do
+# QT-070, QT-073, QT-071, and QT-074: run the indefinite integration tests, the rational
+# integration tests, and the u-substitution tests by path and require every
+# declared test to execute and pass (I015).
+for spec in integrate_tests:20 integrate_rational_tests:20 integrate_usub_tests:22 definite_integral_tests:20; do
   file=src/${spec%:*}.blood
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -497,6 +517,25 @@ for spec in integrate_tests:20 integrate_rational_tests:20; do
     grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
   done
   printf 'Integration native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
+# QT-072: run the integration by parts tests by path and require every declared
+# test to execute and pass (I015).
+for spec in integrate_parts_tests:22; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Integration by parts native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
 # QT-055: run the numeric equation solver tests by path and require
 # every declared numeric solver test to execute and pass (I015).
@@ -535,6 +574,63 @@ for spec in limits_tests:20; do
     grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
   done
   printf 'Limits native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
+# QT-069: run the partial derivative and gradient tests by path and require
+# every declared partial derivative test to execute and pass (I015).
+for spec in partial_diff_tests:25; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Partial derivative native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
+# QT-076: run the L'Hopital and infinity limits tests by path and require
+# every declared test to execute and pass (I015).
+for spec in limits_lhopital_tests:24; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'LHopital limits native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
+# QT-092: run the matrix algebra tests by path and require every
+# declared matrix algebra test to execute and pass (I015).
+for spec in matrix_algebra_tests:24; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Matrix algebra native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
 # QT-077: run the Taylor series tests by path and require every
 # declared Taylor test to execute and pass (I015).

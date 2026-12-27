@@ -890,8 +890,56 @@ The step `rational_terms` records the integrated terms. For example,
 denominator has an irreducible factor of degree three or more, or a quadratic
 factor with irrational real roots, is not handled this way.
 
-An integrand outside this table, such as `e^(x^2)`, `tan(x)`, or a product of
-two functions of the variable, fails with `Unsupported { integrand }`. A bad
+When the table and rational integration do not match a term, and before a
+product is expanded, the integrator tries integration by parts, the integral of
+`u dv` equals `u v` minus the integral of `v du`. It handles a polynomial in
+the variable times `e^(a v)`, `sin(b v)`, or `cos(b v)`, a polynomial times
+`ln(c v)`, the standalone functions `ln(c v)`, `atan(c v)`, and `asin(c v)`
+with `dv = 1 d(variable)`, and `e^(a v)` times `sin(b v)` or `cos(b v)`. The polynomial
+may have rational coefficients and degree up to 8.
+
+The factor `u` is chosen by the LIATE order: logarithms, inverse trigonometric
+functions, algebraic factors, trigonometric functions, then exponentials. Each
+`integration_by_parts` step records the choice in the step fields `u_text`,
+`du_text`, `dv_text`, and `v_text`, where `du_text` and `dv_text` end with
+`d` and the variable. Other steps leave these fields empty. A polynomial of
+degree two or more is reduced by the tabular method, which repeats integration
+by parts until the polynomial differentiates to zero. An exponential times a
+sine or cosine is integrated by parts twice, and the `cyclic_solve` step moves
+the copy of the original integral to the left side and divides by its
+coefficient.
+
+For example, `x * e^x` integrates to `(x - 1) e^x + C`, `ln(x)` integrates to
+`x ln(x) - x + C`, `x^2 * sin(x)` integrates to
+`-x^2 cos(x) + 2 x sin(x) + 2 cos(x) + C`, and `e^x * cos(x)` integrates to
+`(1/2) e^x (sin(x) + cos(x)) + C`.
+
+
+When the table, rational integration, integration by parts, and expansion do not integrate a term,
+the integrator tries u-substitution in `quotient_engine.integrate_usub`.
+It collects candidate inner expressions `u = g(x)`: arguments of functions
+such as `sin`, `cos`, `exp`, and `sqrt` that are not just the variable,
+exponents of constant bases such as `e^(3x)`, bases of powers such as
+`(3x + 2)^4` or `sin(x)^3`, denominators, and logarithms such as `ln(x)`.
+For each candidate it divides the integrand by `g'(x)` and cancels common
+factors. If the result can be rewritten with every occurrence of `g(x)`
+replaced by `u`, and no `x` remains, the substitution works. The rewritten
+expression is integrated with respect to `u` by the same rules, and `u` is
+replaced by `g(x)`.
+
+The substitution records three steps. `u_substitution` shows the rewritten
+integral in `u`, and its `substitution_u` and `substitution_du` fields hold
+`u = g(x)` and `du = g'(x) dx` for a substitution callout. The other steps
+leave those fields empty. `integrate_substituted` integrates in `u`, and
+`back_substitute` writes the result in the original variable. For example,
+`2x*cos(x^2)` integrates to `sin(x^2) + C` with `u = x^2` and
+`du = 2 * x dx`, `e^(3x)` integrates to `(1/3) e^(3x) + C`, `ln(x)/x`
+integrates to `(1/2) ln(x)^2 + C`, and `cos(x)*sin(x)^3` integrates to
+`(1/4) sin(x)^4 + C`. A reciprocal square root of a linear expression, such
+as `1/sqrt(x + 1)`, is left unsupported.
+
+An integrand outside these rules, such as `e^(x^2)`, `tan(x)`, or
+`sin(x)*cos(x)`, fails with `Unsupported { integrand }`. A bad
 variable name, or an empty name with more than one free variable, fails with
 `InvalidVariable`. This is a typed engine API and does not add a
 `quotient_call` operation.
@@ -1158,6 +1206,64 @@ and `NotTwoVariables` when the equations do not use exactly two variables.
 This is a typed engine API only. It is not exposed through the JSON wire
 contract.
 
+### Partial derivatives and gradients (typed engine)
+
+`quotient_engine.api.partial_differentiate_source(source, variable)` parses
+one expression and returns its partial derivative with respect to
+`variable`. `quotient_engine.api.partial_differentiate(expr, variable)`
+does the same for an expression that is already parsed. Every variable
+other than `variable` is treated as a constant, so the partial derivative
+of `x^2*y + sin(x*y)` with respect to `x` is
+`2 * x * y + cos(x * y) * y`, and the partial derivative with respect to
+`y` is `x^2 + cos(x * y) * x`. A partial derivative with respect to a
+variable that does not appear is `0`.
+
+`quotient_engine.api.mixed_partial_differentiate_source(source, variables)`
+and `quotient_engine.api.mixed_partial_differentiate(expr, variables)` take
+the partial derivatives in the given order, left to right. The list
+`["x", "y"]` means `d/dy(d/dx(f))`, and `["x", "y", "x"]` takes three
+partial derivatives in that order. For `x^3*y^2`, `["x", "y"]` gives
+`6 * x^2 * y` and `["x", "y", "x"]` gives `12 * x * y`. An empty list is
+refused with `EmptyOrder`, and a list longer than 8 is refused with
+`Limit`.
+
+`quotient_engine.api.gradient_source(source)` and
+`quotient_engine.api.gradient(expr)` return the gradient vector over all
+free variables. The variables are listed in sorted order, and the
+mathematical constants `e` and `pi` are not variables. The gradient of
+`x^2 + y^3` is `[2 * x, 3 * y^2]` over `x, y`, and the gradient of
+`x*y*z` is `[y * z, x * z, x * y]` over `x, y, z`. An expression with no
+free variables has the empty gradient `[]`.
+
+`quotient_engine.api.gradient_source_in(source, variables)` and
+`quotient_engine.api.gradient_in(expr, variables)` use an explicit variable
+list and keep its order. A listed variable that does not appear gives a
+component of `0`, so `x^2 + y^3` with the list `["y", "x", "z"]` gives
+`[3 * y^2, 2 * x, 0]`.
+
+The module `quotient_engine.partial_diff` also has
+`directional_derivative_source`, which returns the gradient dotted with a
+direction, `jacobian_source`, which returns the matrix of partial
+derivatives of several expressions, and `hessian_source`, which returns
+the matrix of second partial derivatives.
+
+A partial derivative result holds the simplified expression as
+`expression`, `text`, and `latex`, the variables in the order they were
+used as `variables`, the differentiation steps of every stage as `steps`,
+conditions attached to the input as `original_restrictions`, and
+plain-English notes as `notes`. Each note names the stage and says that
+the other variables are treated as constants, or says that the expression
+does not depend on the variable. A gradient result holds `variables`,
+`components`, `texts`, `latex`, `notes`, and `original_restrictions`.
+
+Errors are `Diff`, which wraps a parse, statement, unsupported, or
+undefined failure from differentiation, `InvalidVariable` for a bad
+variable name, `EmptyOrder`, `Shape` when a direction has the wrong
+length, `Limit`, and `Internal`.
+
+These functions are available through the typed API only. They are not
+exposed through the JSON wire contract.
+
 ### Rational and radical equations (typed engine)
 
 `quotient_engine.api.solve_rational_or_radical(source)` and
@@ -1230,9 +1336,131 @@ sentence or two for each step.
 A statement that is not in the `limit(...)` form fails with `Malformed`, a bad
 variable name fails with `InvalidVariable`, a point that is not a finite
 rational fails with `InvalidPoint`, and a form this engine does not handle,
-such as `sin(x)/x` at `0`, fails with `Unsupported`. Limits at infinity and
-L'Hopital's rule are not part of this API. This is a typed engine API and does
+that none of these methods and not L'Hopital's rule can settle fails with
+`Unsupported`. This is a typed engine API and does not add a `quotient_call`
+operation.
+
+### Limits at infinity and L'Hopital's rule (typed engine)
+
+The same two functions also accept an infinite approach point. The point may
+be written `inf`, `+inf`, `-inf`, `infinity`, `+infinity`, or `-infinity`, as
+in `limit(1/x, x -> inf)` or `limit(x, x -> -infinity)`. The typed
+`limit(expr, variable, point, side)` call accepts `inf` and `-inf` as the
+point expression. `LimitResult.point` is a rational, so for an infinite point
+it holds `0`; read the direction from the notes, which say whether the
+variable approaches `+inf` or `-inf`.
+
+At infinity, rational and algebraic expressions are compared by dominant
+terms. Each top and bottom is replaced by its leading term, including the
+sign that a square root takes on the negative side, and the quotient of those
+terms gives the limit. For example, `limit((3x^2 + 1)/(2x^2 - 5), x -> inf)`
+and the same limit as `x -> -inf` are both `3/2`,
+`limit((x + 1)/(x^2 + 1), x -> inf)` is `0`,
+`limit((x^3 + 1)/(2x^2 - 1), x -> inf)` is `+inf` while the limit as
+`x -> -inf` is `-inf`, and `limit(sqrt(4x^2 + 1)/(x + 1), x -> inf)` is `2`
+while the limit as `x -> -inf` is `-2`. Simple limits follow directly:
+`limit(1/x, x -> inf)` is `0`, `limit(e^(-x), x -> inf)` is `0`, and
+`limit(atan(x), x -> inf)` is `pi / 2`, or `-(pi / 2)` as `x -> -inf`.
+
+When a quotient is the indeterminate form `0/0` or `inf/inf` and the earlier
+methods do not apply, the engine applies L'Hopital's rule: it differentiates
+the top and the bottom separately and takes the limit of the new quotient.
+Each round adds a note naming the form, the round number, and the new
+quotient `f'(x) / g'(x)`. At most 6 rounds are tried. If the form is still
+indeterminate after 6 rounds, as with a quotient whose derivatives cycle, the
+call fails with `Unsupported`.
+
+For example, `limit(sin(x)/x, x -> 0)` is `1` after one round,
+`limit((1 - cos(x))/x^2, x -> 0)` is `1/2` after two rounds,
+`limit((e^x - 1)/x, x -> 0)` is `1`, `limit((e^x - 1 - x)/x^2, x -> 0)` is
+`1/2` after two rounds, and `limit(x/e^x, x -> inf)`,
+`limit(x^2/e^x, x -> inf)`, and `limit(ln(x)/x, x -> inf)` are all `0`.
+
+
+## Inequality solver (typed engine)
+
+`quotient_engine.api.solve_inequality(source)` and
+`quotient_engine.api.solve_inequality_source(source)` solve one
+single-variable inequality with `<`, `<=`, `>`, or `>=`. Both sides must be
+rational expressions in one unknown. The unknown is the one free name, or
+`x` when there is none.
+
+The solver moves every term to the left side and writes the difference as one
+fraction compared with zero.
+
+- When the denominator is constant and the numerator has degree one or less,
+  the inequality is linear. The solver isolates the variable and records the
+  division step. Dividing or multiplying by a negative number reverses the
+  inequality sign. For example, `-2x + 4 <= 10` gives `x >= -3`, written
+  `[-3, inf)` in interval notation.
+- Otherwise the solver uses a sign chart. The critical points are the real
+  zeros of the numerator and the real poles of the denominator, including
+  factors that cancel, since those points are still undefined. Each open
+  subinterval is tested at a rational point. A numerator zero is included
+  for `<=` and `>=` and left out for `<` and `>`. A pole is never included.
+  For example, `x^2 - 4 < 0` gives `(-2, 2)`, and `(x - 1)/(x + 2) >= 0`
+  gives `(-inf, -2) U [1, inf)`.
+- A repeated root can give a single point or a gap. `(x - 1)^2 <= 0` gives
+  `[1, 1]`, and `(x - 1)^2 > 0` gives `(-inf, 1) U (1, inf)`.
+- An empty solution set is reported as `empty`, as for `x^2 + 1 < 0`. A
+  solution set of every real number is reported as `(-inf, inf)`, as for
+  `x^2 >= 0`.
+
+The result is an `InequalitySolution`. `intervals` lists the solution pieces
+in order. Each `Interval` has `lower`, `lower_closed`, `upper`, and
+`upper_closed`. Each `Endpoint` has a `kind` of `NegativeInfinity`,
+`Finite`, or `PositiveInfinity`, plus `text`, `latex`, a numeric `value`,
+and `approximate`. `inequality_text` is the solution as an inequality, such
+as `x < -2 or x >= 1`, and `interval_notation` is the same set in interval
+notation. `critical_points` lists the zeros and poles, and `sign_chart`
+lists each tested subinterval with its test point, sign, and whether it
+satisfies the inequality. `steps` holds the plain-English steps, and `log`
+holds the same steps as a `StepLog`. `outcome` is `Intervals`, `Empty`, or
+`AllReals`, and `method` is `Linear` or `SignChart`.
+
+An input that is not an inequality fails with `NotInequality`. Two or more
+unknowns fail with `AmbiguousVariable`. Sides that are not rational, such as
+`sin(x) < 1`, fail with `NotRational`. This is a typed engine API and does
 not add a `quotient_call` operation.
+
+### Matrix algebra (typed engine)
+
+The matrix algebra engine works with exact rational matrices. A
+`quotient_engine.matrix_algebra.Matrix` has `rows`, `cols`, and `entries`,
+a list of rows of `Rational` values.
+`quotient_engine.api.parse_matrix(source)` reads a matrix literal such as
+`[[1, 2], [3/2, -4]]`. Entries may be integers, fractions, decimals, or
+constant arithmetic such as `1+2` or `2^3`.
+
+These entry points are typed and do not add a `quotient_call` operation:
+
+- `quotient_engine.api.matrix_add(a, b)` and `quotient_engine.api.matrix_sub(a, b)` add or subtract two matrices of the same size.
+- `quotient_engine.api.matrix_scale(k, a)` multiplies every entry by the exact scalar `k`.
+- `quotient_engine.api.matrix_mul(a, b)` multiplies an m by n matrix by an n by p matrix.
+- `quotient_engine.api.matrix_transpose(a)` swaps rows and columns.
+- `quotient_engine.api.matrix_det(a)` returns a `DetResult` with the exact `value`, the `method` (`cofactor` or `row reduction`), and `steps`. Matrices up to 3 by 3 use cofactor expansion along row 1. Larger matrices are reduced to upper triangular form, and the steps track row swaps.
+- `quotient_engine.api.matrix_rref(a)` returns an `RrefResult` with the reduced row echelon form in `matrix`, the `rank`, and `steps`.
+- `quotient_engine.api.matrix_inv(a)` returns an `InvResult` with the inverse in `matrix` and the Gauss-Jordan steps on the augmented matrix `[A | I]`.
+
+Each step in `steps` has a `kind` (`start`, `swap`, `scale`, `eliminate`,
+`expand`, `cofactor`, or `result`), a plain-English `description`, and the
+matrix `before` and `after` the step. For example, the determinant of
+`[[1, 2], [3, 4]]` is `-2`, and its inverse is `[[-2, 1], [3/2, -1/2]]`.
+
+`quotient_engine.matrix_algebra.matrix_to_text(m)` formats a matrix with one
+bracketed row per line, `matrix_to_inline(m)` puts it on one line in literal
+form, and `matrix_to_latex(m)` writes a LaTeX `bmatrix` with fractions as
+`\frac`. `matrix_from_rows`, `matrix_from_ints`, `matrix_identity`,
+`matrix_eq`, `matrix_get`, and `matrix_clone` build and compare matrices.
+
+Failures are returned as `MatrixError` values instead of panics.
+`DimensionMismatch` means the sizes do not fit the operation.
+`NotSquare` means a determinant or inverse was asked for a non-square matrix.
+`SingularMatrix` means the matrix has no inverse. `EmptyMatrix` and
+`RaggedRows` mean the input has no entries or rows of different lengths.
+`InvalidEntry` means an entry is not a constant rational value, `NotMatrix`
+means the source is not one matrix literal, `Parse` carries a parser error,
+and `Limit` means an exact value grew past the rational size limit.
 
 ## Taylor and Maclaurin series
 
