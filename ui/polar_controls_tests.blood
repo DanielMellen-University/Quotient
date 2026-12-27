@@ -1,0 +1,102 @@
+/// Polar grid and floating viewport controls tests (QT-037).
+namespace quotient_ui.polar_controls_tests
+
+fn near(a: f64, b: f64) -> bool {
+    let d = a - b
+    d < 1.0e-9 && d > -1.0e-9
+}
+
+fn rel_near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1.0e-9 * b.abs().max(1.0e-300)
+}
+
+test "polar radius step follows 1-2-5 adaptive spacing across zoom scales" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    assert rel_near(quotient_ui.polar_grid.radius_step(s), 2.0)
+    let zoomed = quotient_ui.viewport_state.fit_bounds(s, -5.0, 5.0, -5.0, 5.0)
+    assert rel_near(quotient_ui.polar_grid.radius_step(zoomed), 1.0)
+    let far = quotient_ui.viewport_state.fit_bounds(s, -100.0, 100.0, -100.0, 100.0)
+    let far_step = quotient_ui.polar_grid.radius_step(far)
+    let m = quotient_ui.graph_grid.mantissa(far_step)
+    assert m == 1.0 || m == 2.0 || m == 5.0
+}
+
+test "polar visible radius range handles origin inside and outside viewport" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let (rmin, rmax) = quotient_ui.polar_grid.visible_radius_range(s)
+    assert near(rmin, 0.0) && rmax > 16.0
+    let off = quotient_ui.viewport_state.fit_bounds(s, 6.0, 14.0, 8.0, 16.0)
+    let (omin, omax) = quotient_ui.polar_grid.visible_radius_range(off)
+    assert omin > 8.0 && omax > omin
+}
+
+test "polar major and minor radii are positive, ascending and disjoint" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let majors = quotient_ui.polar_grid.major_radii(s)
+    let minors = quotient_ui.polar_grid.minor_radii(s)
+    assert majors.len() >= 6u64 && majors[0] == 2.0 && majors[1] == 4.0
+    assert minors.len() >= 18u64 && minors[0] == 0.5
+    for i in 1u64..majors.len() {
+        assert majors[i] > majors[i - 1u64]
+    }
+    let step = quotient_ui.polar_grid.radius_step(s)
+    for r in minors {
+        assert !quotient_ui.graph_grid.on_step(r, step)
+    }
+}
+
+test "polar spokes cover 12 pi/6 increments with radian and degree labels" {
+    assert quotient_ui.polar_grid.SPOKE_COUNT == 12u64
+    assert near(quotient_ui.polar_grid.spoke_angle(0u64), 0.0)
+    assert near(quotient_ui.polar_grid.spoke_angle(1u64), std.f64.PI / 6.0)
+    assert near(quotient_ui.polar_grid.spoke_angle(3u64), std.f64.PI / 2.0)
+    assert quotient_ui.polar_grid.is_cardinal_spoke(0u64)
+    assert !quotient_ui.polar_grid.is_cardinal_spoke(1u64)
+    assert quotient_ui.polar_grid.is_cardinal_spoke(9u64)
+    assert quotient_ui.polar_grid.format_angle(1u64, quotient_ui.polar_grid.AngleUnit.Radians) == "pi/6"
+    assert quotient_ui.polar_grid.format_angle(6u64, quotient_ui.polar_grid.AngleUnit.Radians) == "pi"
+    assert quotient_ui.polar_grid.format_angle(11u64, quotient_ui.polar_grid.AngleUnit.Radians) == "11pi/6"
+    assert quotient_ui.polar_grid.format_angle(1u64, quotient_ui.polar_grid.AngleUnit.Degrees) == "30°"
+    assert quotient_ui.polar_grid.format_angle(9u64, quotient_ui.polar_grid.AngleUnit.Degrees) == "270°"
+}
+
+test "polar ray clipping stays inside canvas bounds" {
+    let (vis, x0, y0, x1, y1) = quotient_ui.polar_grid.clip_ray(400.0, 300.0, 1.0, 0.0, 800.0, 600.0)
+    assert vis && near(x0, 400.0) && near(y0, 300.0) && near(x1, 800.0) && near(y1, 300.0)
+    let (miss, _, _, _, _) = quotient_ui.polar_grid.clip_ray(-50.0, -50.0, -1.0, -1.0, 800.0, 600.0)
+    assert !miss
+}
+
+test "polar commands emit rings, 8 spokes, 4 cardinal axes and labels in paint order" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let cmds = quotient_ui.polar_grid.commands(s, quotient_ui.polar_grid.AngleUnit.Radians, false)
+    let ring_minor = 0u64
+    let ring_major = 0u64
+    let spokes = 0u64
+    let axes = 0u64
+    let labels = 0u64
+    let max_stage = 0u64
+    for c in cmds {
+        let stage = match c.kind {
+            quotient_ui.polar_grid.PolarCmdKind.RingMinor => { ring_minor += 1u64; 0u64 }
+            quotient_ui.polar_grid.PolarCmdKind.RingMajor => { ring_major += 1u64; 1u64 }
+            quotient_ui.polar_grid.PolarCmdKind.Spoke => { spokes += 1u64; 2u64 }
+            quotient_ui.polar_grid.PolarCmdKind.Axis => { axes += 1u64; 3u64 }
+            quotient_ui.polar_grid.PolarCmdKind.Label => { labels += 1u64; 4u64 }
+        }
+        assert stage >= max_stage
+        max_stage = stage
+    }
+    assert ring_minor >= 16u64 && ring_major >= 6u64
+    assert spokes == 8u64 && axes == 4u64 && labels >= 10u64
+}
+
+test "polar snapshot is deterministic in light and dark mode" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let a = quotient_ui.polar_grid.snapshot(s, quotient_ui.polar_grid.AngleUnit.Radians, false)
+    let b = quotient_ui.polar_grid.snapshot(s, quotient_ui.polar_grid.AngleUnit.Radians, false)
+    let d = quotient_ui.polar_grid.snapshot(s, quotient_ui.polar_grid.AngleUnit.Radians, true)
+    assert a == b && a != d
+    assert a.starts_with("light canvas=800.00x600.00 mode=polar\n")
+    assert d.starts_with("dark canvas=800.00x600.00 mode=polar\n")
+}
