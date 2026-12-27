@@ -720,3 +720,112 @@ pub fn golden_gallery(dark: bool) -> Gallery {
 pub fn golden_modal(dark: bool) -> str {
     scene_snapshot(golden_gallery(dark))
 }
+
+/// Result of running one example through engine::api.
+pub struct EngineCheck {
+    pub ok: bool = true
+    pub errors: Vec<str> = []
+    pub answer: str = ""
+    pub curve_points: u64 = 0u64
+}
+
+fn fail_check(mut c: EngineCheck, what: str) {
+    c.ok = false
+    c.errors.push(what.clone())
+}
+
+/// Slider bindings for an example, passed to the engine samplers.
+fn bindings_of(e: Example) -> Map<str, f64> {
+    let m = Map.new<str, f64>()
+    for sl in e.sliders { m.insert(sl.name.clone(), sl.value) }
+    move m
+}
+
+/// Evaluates one plotted expression with the engine sampler for its kind.
+fn plot_points(e: Example, source: str) -> Option<u64> {
+    let f = e.frame
+    match e.kind {
+        CurveKind.Explicit => {
+            let opts = quotient_engine.sampler.Options.new(f.x_min, f.x_max)
+            opts.y_min = f.y_min
+            opts.y_max = f.y_max
+            try {
+                let plot = quotient_engine.api.plot_explicit([source.clone()], bindings_of(e), opts)?
+                .Some(plot.point_count)
+            } catch { _ => .None }
+        }
+        CurveKind.Polar => {
+            let opts = quotient_engine.polar.Options.new()
+            opts.x_min = f.x_min
+            opts.x_max = f.x_max
+            opts.y_min = f.y_min
+            opts.y_max = f.y_max
+            opts.variables = bindings_of(e)
+            try {
+                let curve = quotient_engine.api.plot_polar(source, opts)?
+                .Some(curve.point_count)
+            } catch { _ => .None }
+        }
+        CurveKind.Implicit => {
+            let opts = quotient_engine.implicit.Options.new(f.x_min, f.x_max, f.y_min, f.y_max)
+            try {
+                let plot = quotient_engine.api.plot_implicit(source, bindings_of(e), opts)?
+                .Some(plot.point_count)
+            } catch { _ => .None }
+        }
+        CurveKind.Inequality => {
+            let opts = quotient_engine.inequality.Options.new()
+            opts.x_min = f.x_min
+            opts.x_max = f.x_max
+            opts.y_min = f.y_min
+            opts.y_max = f.y_max
+            opts.variables = bindings_of(e)
+            try {
+                let shade = quotient_engine.api.plot_inequality(source, opts)?
+                .Some(shade.segments.len() + shade.mask.len())
+            } catch { _ => .None }
+        }
+    }
+}
+
+/// Runs an example's Solve input through the engine router it uses.
+fn solve_example(e: Example) -> Option<str> {
+    match e.route {
+        SolveRoute.Solve => {
+            try { .Some(quotient_engine.api.solve_auto(e.solve_input)?.text.clone()) } catch { _ => .None }
+        }
+        SolveRoute.Calculus => {
+            try { .Some(quotient_engine.api.calculus_auto(e.solve_input)?.text.clone()) } catch { _ => .None }
+        }
+        SolveRoute.Series => {
+            try { .Some(quotient_engine.api.route_series(e.solve_input)?.text.clone()) } catch { _ => .None }
+        }
+    }
+}
+
+/// Evaluates and solves one example through engine::api and collects
+/// every engine error. Also parses each expression.
+pub fn check_with_engine(e: Example) -> EngineCheck {
+    let c = EngineCheck {}
+    for src in e.expressions {
+        if plot_points(e, src) is .Some(n) {
+            c.curve_points = c.curve_points + n
+            if n == 0u64 { fail_check(mut c, "no plotted points for $src") }
+        } else {
+            fail_check(mut c, "plot failed for $src")
+        }
+    }
+    if solve_example(e) is .Some(text) {
+        c.answer = text.clone()
+        if text.is_empty() { fail_check(mut c, "empty answer for ${e.solve_input}") }
+    } else {
+        fail_check(mut c, "solve failed for ${e.solve_input}")
+    }
+    if e.route == SolveRoute.Series {
+        try {
+            let series = quotient_engine.api.taylor_source("sin(x)", "x", "0", 5i64)?
+            if series.text.is_empty() { fail_check(mut c, "empty Taylor series") }
+        } catch { _ => fail_check(mut c, "Taylor series failed") }
+    }
+    move c
+}
