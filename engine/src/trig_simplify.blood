@@ -1,0 +1,295 @@
+namespace quotient_engine.trig_simplify
+
+/// Structured failures from trigonometric simplification and expansion.
+pub enum TrigError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    /// A trigonometric function evaluated at one of its poles, such as tan(pi / 2).
+    Undefined { function: str, angle: str },
+    Shape(quotient_engine.ast.ExprError),
+    Arithmetic(quotient_engine.rational.RationalError),
+    Steps(quotient_engine.steps.StepError),
+    RewriteLimit,
+}
+
+/// One recorded rewrite with a plain-English title and explanation.
+pub struct TrigStep {
+    pub rule: str,
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub before_latex: str,
+    pub after_text: str,
+    pub after_latex: str,
+}
+
+pub struct TrigResult {
+    pub expression: quotient_engine.ast.Expr,
+    pub steps: Vec<TrigStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+pub struct TrigSourceResult {
+    pub result: TrigResult,
+    /// Domain restrictions written on the input statement, kept for the caller.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+pub const MAX_REWRITES: u64 = 128u64
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { TrigError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { e => fail .Shape(e) }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { TrigError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { e => fail .Shape(e) }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { TrigError } {
+    try { quotient_engine.ast.to_text(value)? } catch { e => fail .Shape(e) }
+}
+
+priv fn snapshot(value: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { TrigError } {
+    try { quotient_engine.steps.snapshot_expr(value)? } catch { e => fail .Steps(e) }
+}
+
+priv fn call(name: str, move arg: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr { .Call(name.clone(), [arg]) }
+
+priv fn square(move base: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr { .Pow(boxed(move base), boxed(integer(2))) }
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(factors)
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(terms)
+}
+
+priv fn is_trig(name: str) -> bool {
+    name == "sin" || name == "cos" || name == "tan" || name == "csc" || name == "sec" || name == "cot"
+}
+
+priv fn is_even_trig(name: str) -> bool { name == "cos" || name == "sec" }
+
+priv fn small(value: std.bigint.BigInt) -> i64 {
+    try { value.to_i64_checked()? } catch { _ => 0i64 }
+}
+
+// Exact values of the form coefficient * sqrt(rad), with rad 1, 2, or 3.
+priv struct Exact {
+    value: quotient_engine.rational.Rational,
+    rad: i64,
+}
+
+priv fn exact(num: i64, den: i64, rad: i64) -> Exact fails { TrigError } {
+    let value = try { quotient_engine.rational.Rational.new(std.bigint.BigInt.from_i64(num), std.bigint.BigInt.from_i64(den))? } catch { e => fail .Arithmetic(e) }
+    Exact { value: value, rad: rad }
+}
+
+priv fn rat_div(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigError } {
+    try { a.div(b)? } catch { e => fail .Arithmetic(e) }
+}
+
+priv fn rat_mul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigError } {
+    try { a.mul(b)? } catch { e => fail .Arithmetic(e) }
+}
+
+/// Build the expression for an exact value, using positive magnitudes under a leading minus.
+priv fn exact_ast(v: Exact) -> quotient_engine.ast.Expr {
+    let magnitude = v.value.abs()
+    let one = quotient_engine.rational.Rational.one()
+    let whole = magnitude.denominator() == std.bigint.BigInt.one()
+    let body = if v.rad == 1i64 {
+        quotient_engine.ast.Expr.Num(magnitude)
+    } else {
+        let root: quotient_engine.ast.Expr = .Call("sqrt", [integer(v.rad)])
+        if magnitude == one {
+            root
+        } else if whole {
+            product([.Num(magnitude), root])
+        } else {
+            let top = if magnitude.numerator() == std.bigint.BigInt.one() {
+                root
+            } else {
+                product([integer(small(magnitude.numerator())), root])
+            }
+            quotient_engine.ast.Expr.Div(boxed(top), boxed(integer(small(magnitude.denominator()))))
+        }
+    }
+    if !v.value.is_negative() { return body }
+    // Keep the minus sign on the leading factor so the text reads -sqrt(2) / 2.
+    match body {
+        .Div(top, bottom) => .Div(boxed(.Neg(top)), bottom),
+        .Num(value) => .Num(value.neg()),
+        other => .Neg(boxed(other)),
+    }
+}
+
+/// Divide two exact values and rationalize a square root in the denominator.
+priv fn exact_div(a: Exact, b: Exact) -> Exact fails { TrigError } {
+    if b.value.is_zero() { fail .Arithmetic(.DivisionByZero) }
+    let ratio = rat_div(a.value, b.value)?
+    if a.rad == b.rad { return Exact { value: ratio, rad: 1i64 } }
+    if b.rad == 1i64 { return Exact { value: ratio, rad: a.rad } }
+    if a.rad == 1i64 {
+        let scaled = rat_div(ratio, quotient_engine.rational.Rational.from_i64(b.rad))?
+        return Exact { value: scaled, rad: b.rad }
+    }
+    fail .Arithmetic(.DivisionByZero)
+}
+
+/// Read an exact rational number, including negated and divided numbers.
+priv fn as_rational(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { TrigError } {
+    match expr {
+        .Num(value) => .Some(value.clone()),
+        .Neg(inner) => {
+            let .Some(value) = as_rational(child(inner)?)? else { return .None }
+            .Some(value.neg())
+        },
+        .Div(a, b) => {
+            let .Some(top) = as_rational(child(a)?)? else { return .None }
+            let .Some(bottom) = as_rational(child(b)?)? else { return .None }
+            if bottom.is_zero() { return .None }
+            .Some(rat_div(top, bottom)?)
+        },
+        .Mul(factors) => {
+            let total = quotient_engine.rational.Rational.one()
+            for factor in factors {
+                let .Some(value) = as_rational(factor)? else { return .None }
+                total = rat_mul(total, value)?
+            }
+            .Some(total)
+        },
+        _ => .None,
+    }
+}
+
+/// Read an angle as a rational multiple of pi. Zero is the multiple 0.
+priv fn pi_multiple(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { TrigError } {
+    match expr {
+        .Const(.Pi) => .Some(quotient_engine.rational.Rational.one()),
+        .Num(value) => if value.is_zero() { .Some(value.clone()) } else { .None },
+        .Neg(inner) => {
+            let .Some(value) = pi_multiple(child(inner)?)? else { return .None }
+            .Some(value.neg())
+        },
+        .Div(a, b) => {
+            let .Some(top) = pi_multiple(child(a)?)? else { return .None }
+            let .Some(bottom) = as_rational(child(b)?)? else { return .None }
+            if bottom.is_zero() { return .None }
+            .Some(rat_div(top, bottom)?)
+        },
+        .Mul(factors) => {
+            let scale = quotient_engine.rational.Rational.one()
+            let pis = 0u64
+            for factor in factors {
+                if pi_multiple(factor)? is .Some(value) {
+                    // A factor that is the number zero is not a pi multiple marker.
+                    if as_rational(factor)? is .Some(_) {
+                        scale = rat_mul(scale, value)?
+                    } else {
+                        pis += 1u64
+                        scale = rat_mul(scale, value)?
+                    }
+                } else if as_rational(factor)? is .Some(number) {
+                    scale = rat_mul(scale, number)?
+                } else {
+                    return .None
+                }
+            }
+            if pis == 1u64 { return .Some(scale) }
+            if pis == 0u64 && scale.is_zero() { return .Some(scale) }
+            .None
+        },
+        .Add(terms) => {
+            let total = quotient_engine.rational.Rational.zero()
+            for term in terms {
+                let .Some(value) = pi_multiple(term)? else { return .None }
+                total = try { total.add(value)? } catch { e => fail .Arithmetic(e) }
+            }
+            .Some(total)
+        },
+        _ => .None,
+    }
+}
+
+/// Reduce a multiple of pi into [0, 2) by whole turns.
+priv fn reduce_turn(k: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigError } {
+    let n = k.numerator()
+    let d = k.denominator()
+    let two_d = d.mul(std.bigint.BigInt.from_i64(2))
+    let parts = try { n.div_rem(two_d)? } catch { _ => fail .Arithmetic(.DivisionByZero) }
+    let rem = if parts.1.is_neg() { parts.1.add(two_d) } else { parts.1 }
+    try { quotient_engine.rational.Rational.new(rem, d)? } catch { e => fail .Arithmetic(e) }
+}
+
+/// Position of a reduced angle in twelfths of pi, when it is a multiple of pi/6 or pi/4.
+priv fn special_index(k: quotient_engine.rational.Rational) -> Option<i64> fails { TrigError } {
+    let reduced = reduce_turn(k)?
+    let den = small(reduced.denominator())
+    if den == 0i64 { return .None }
+    let sixths = 6i64 % den == 0i64
+    let quarters = 4i64 % den == 0i64
+    if !sixths && !quarters { return .None }
+    let scaled = reduced.numerator().mul(std.bigint.BigInt.from_i64(12))
+    let index = try { scaled.div(reduced.denominator())? } catch { _ => fail .Arithmetic(.DivisionByZero) }
+    .Some(small(index))
+}
+
+priv fn sin_exact(index: i64) -> Exact fails { TrigError } {
+    match index {
+        0i64 | 12i64 => exact(0, 1, 1)?,
+        2i64 | 10i64 => exact(1, 2, 1)?,
+        3i64 | 9i64 => exact(1, 2, 2)?,
+        4i64 | 8i64 => exact(1, 2, 3)?,
+        6i64 => exact(1, 1, 1)?,
+        14i64 | 22i64 => exact(-1, 2, 1)?,
+        15i64 | 21i64 => exact(-1, 2, 2)?,
+        16i64 | 20i64 => exact(-1, 2, 3)?,
+        18i64 => exact(-1, 1, 1)?,
+        _ => exact(0, 1, 1)?,
+    }
+}
+
+priv fn cos_exact(index: i64) -> Exact fails { TrigError } {
+    sin_exact((index + 6i64) % 24i64)?
+}
+
+/// Exact value of one trig function at a special index, or none at a pole.
+priv fn special_value(name: str, index: i64) -> Option<Exact> fails { TrigError } {
+    let s = sin_exact(index)?
+    let c = cos_exact(index)?
+    let value = match name {
+        "sin" => s,
+        "cos" => c,
+        "tan" => {
+            if c.value.is_zero() { return .None }
+            exact_div(s, c)?
+        },
+        "cot" => {
+            if s.value.is_zero() { return .None }
+            exact_div(c, s)?
+        },
+        "sec" => {
+            if c.value.is_zero() { return .None }
+            exact_div(exact(1, 1, 1)?, c)?
+        },
+        "csc" => {
+            if s.value.is_zero() { return .None }
+            exact_div(exact(1, 1, 1)?, s)?
+        },
+        _ => return .None,
+    }
+    .Some(value)
+}
+
