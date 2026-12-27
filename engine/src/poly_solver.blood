@@ -227,3 +227,101 @@ priv fn evaluate_exact(p: quotient_engine.polynomial.Poly, value: quotient_engin
     synthetic(p, value)?.1
 }
 
+priv const MAX_ENDPOINT: i64 = 1000000
+
+priv fn divisors(value: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let d = 1i64
+    while d <= value / d {
+        if value % d == 0i64 {
+            out.push(d)
+            if value / d != d { out.push(value / d) }
+        }
+        d += 1i64
+    }
+    out
+}
+
+priv fn gcd_i64(a: i64, b: i64) -> i64 {
+    let x = a
+    let y = b
+    while y != 0i64 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+/// Integer coefficients with the same roots, or none when they are too large.
+priv fn integer_coefficients(p: quotient_engine.polynomial.Poly) -> Option<Vec<i64>> fails { PolySolveError } {
+    let degree = p.degree() ?? 0u64
+    let common = std.bigint.BigInt.one()
+    for k in 0u64..(degree + 1u64) {
+        let d = p.coefficient(k).denominator()
+        common = quotient_engine.rational.bigint_lcm(common, d)
+    }
+    let ints: Vec<std.bigint.BigInt> = []
+    let content = std.bigint.BigInt.zero()
+    for k in 0u64..(degree + 1u64) {
+        let c = p.coefficient(k)
+        let scaled = try { c.mul(try { quotient_engine.rational.Rational.new(common.clone(), std.bigint.BigInt.one())? } catch { _ => fail .Limit })? } catch { _ => fail .Limit }
+        let value = scaled.numerator()
+        content = quotient_engine.rational.bigint_gcd(content, value)
+        ints.push(value)
+    }
+    let out: Vec<i64> = []
+    for value in ints {
+        let reduced = value.clone()
+        if !content.is_zero() {
+            let q = try { quotient_engine.rational.Rational.new(value.clone(), content.clone())? } catch { _ => fail .Limit }
+            reduced = q.numerator()
+        }
+        let .Some(small) = (try { .Some(reduced.to_i64_checked()?) } catch { _ => return .None }) else { return .None }
+        if small > MAX_ENDPOINT || small < -MAX_ENDPOINT { return .None }
+        out.push(small)
+    }
+    .Some(move out)
+}
+
+/// Candidate rational roots p/q from the rational root theorem.
+priv fn candidates(p: quotient_engine.polynomial.Poly) -> Vec<quotient_engine.rational.Rational> fails { PolySolveError } {
+    let out: Vec<quotient_engine.rational.Rational> = []
+    if p.coefficient(0u64).is_zero() {
+        out.push(n(0))
+        return out
+    }
+    let .Some(ints) = integer_coefficients(p)? else { return out }
+    let constant = ints[0u64].abs()
+    let leading = ints[ints.len() - 1u64].abs()
+    if constant == 0i64 || leading == 0i64 { return out }
+    let tops = divisors(constant)
+    let bottoms = divisors(leading)
+    // Small magnitudes first keeps the trial list readable.
+    let values: Vec<quotient_engine.rational.Rational> = []
+    for top in tops {
+        for bottom in bottoms {
+            if gcd_i64(top, bottom) != 1i64 { continue }
+            let v = try { n(top).div(n(bottom))? } catch { _ => fail .Limit }
+            values.push(v)
+        }
+    }
+    // Order by size, then positive before negative.
+    let used: Vec<bool> = []
+    for _ in 0u64..values.len() { used.push(false) }
+    for _ in 0u64..values.len() {
+        let best = values.len()
+        for i in 0u64..values.len() {
+            if used[i] { continue }
+            if best == values.len() { best = i; continue }
+            let a = values[i].to_f64()
+            let b = values[best].to_f64()
+            if a < b { best = i }
+        }
+        used[best] = true
+        out.push(values[best].clone())
+        out.push(values[best].neg())
+    }
+    out
+}
+
