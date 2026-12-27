@@ -1,0 +1,206 @@
+namespace quotient_engine.diff_tests
+
+priv fn diff(source: str, variable: str) -> quotient_engine.diff.Derivative fails { quotient_engine.diff.DiffError } {
+    quotient_engine.api.differentiate_source(source, variable)?
+}
+
+priv fn text_of(source: str, variable: str) -> str fails { quotient_engine.diff.DiffError } {
+    diff(source, variable)?.text.clone()
+}
+
+priv fn parsed(source: str) -> quotient_engine.ast.Expr fails { quotient_engine.diff.DiffError } {
+    match quotient_engine.parser.parse_expansion(source) {
+        .Ok(doc) => doc.statements[0u64].expression.clone(),
+        .Err(_) => fail .Statement,
+    }
+}
+
+priv fn steps_of(result: quotient_engine.diff.Derivative) -> Vec<quotient_engine.steps.Step> {
+    result.steps.finish() ?? []
+}
+
+priv fn keys(steps: Vec<quotient_engine.steps.Step>) -> Vec<str> {
+    let out: Vec<str> = []
+    for step in steps { out.push(quotient_engine.steps.rule_key(step.rule)) }
+    out
+}
+
+priv fn has_key(steps: Vec<quotient_engine.steps.Step>, key: str) -> bool {
+    for step in steps {
+        if quotient_engine.steps.rule_key(step.rule) == key { return true }
+        if has_key(step.substeps.clone(), key) { return true }
+    }
+    false
+}
+
+priv fn plain(steps: Vec<quotient_engine.steps.Step>) -> bool {
+    for step in steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.title.contains("\u{2014}") || step.explanation.contains("\u{2014}") { return false }
+        if !plain(step.substeps.clone()) { return false }
+    }
+    true
+}
+
+priv fn error_kind(source: str, variable: str) -> str {
+    try {
+        let _ = diff(source, variable)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .InvalidVariable => "variable",
+            .Unsupported => "unsupported",
+            .Undefined => "undefined",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+test "ticket polynomial differentiates term by term" {
+    assert text_of("3x^4 - 2x + 7", "x")? == "12 * x^3 + -2"
+}
+
+test "ticket product differentiates to three x squared plus two x" {
+    assert text_of("x^2 * (x + 1)", "x")? == "3 * x^2 + 2 * x"
+}
+
+test "ticket quotient differentiates to minus two over the squared bottom" {
+    assert text_of("(x + 1)/(x - 1)", "x")? == "-2 / (x + -1)^2"
+}
+
+test "a numeric constant has derivative zero" {
+    assert text_of("7", "x")? == "0"
+    assert text_of("-3/4", "x")? == "0"
+}
+
+test "the variable itself has derivative one" {
+    assert text_of("x", "x")? == "1"
+}
+
+test "negative powers follow the power rule" {
+    assert text_of("x^(-2)", "x")? == "-2 * x^(-3)"
+    assert text_of("x^-3", "x")? == "-3 * x^(-4)"
+}
+
+test "rational powers follow the power rule" {
+    assert text_of("x^(1/2)", "x")? == "(1/2) * x^(-1/2)"
+    assert text_of("x^(2/3)", "x")? == "(2/3) * x^(-1/3)"
+    assert text_of("x^(-1/2)", "x")? == "(-1/2) * x^(-3/2)"
+}
+
+test "symbolic constants are kept as coefficients" {
+    assert text_of("a*x^3 + b", "x")? == "3 * a * x^2"
+}
+
+test "a constant multiple keeps its constant factor" {
+    assert text_of("5*x^2", "x")? == "10 * x"
+    assert text_of("-x^2", "x")? == "-(2 * x)"
+    assert text_of("x/2", "x")? == "1/2"
+}
+
+test "a difference differentiates term by term" {
+    assert text_of("x^3 - x^2 - x", "x")? == "3 * x^2 + -(2 * x) + -1"
+}
+
+test "three factors use the general product rule" {
+    assert text_of("x^2*(x+1)*(x+2)", "x")? == "4 * x^3 + 9 * x^2 + 4 * x"
+}
+
+test "a nested quotient differentiates with the quotient rule" {
+    assert text_of("1/(x^2+1)", "x")? == "-(2 * x) / (x^2 + 1)^2"
+    assert text_of("x/(x+1)", "x")? == "1 / (x + 1)^2"
+}
+
+test "a nested product inside a quotient is handled" {
+    assert text_of("(x*(x+1))/(x-1)", "x")? == "(x^2 + -(2 * x) + -1) / (x + -1)^2"
+}
+
+test "another variable can be the differentiation variable" {
+    assert text_of("t^3 + 2t", "t")? == "3 * t^2 + 2"
+    assert text_of("x^2 + t^2", "t")? == "2 * t"
+    assert text_of("x^2*t", "t")? == "x^2"
+}
+
+test "a power of a sum uses the power rule on the inner derivative" {
+    assert text_of("(x+1)^3", "x")? == "3 * x^2 + 6 * x + 3"
+    assert text_of("(x^2)^3", "x")? == "6 * x^5"
+}
+
+test "a symbolic constant exponent uses the power rule" {
+    assert text_of("x^n", "x")? == "n * x^(n + -1)"
+}
+
+test "zero and first powers simplify" {
+    assert text_of("x^0", "x")? == "0"
+    assert text_of("x^1", "x")? == "1"
+}
+
+test "reciprocal quotients give negative powers" {
+    assert text_of("1/x", "x")? == "-1 / x^2"
+}
+
+test "the sum rule records each term as a sub-step" {
+    let result = diff("3x^4 - 2x + 7", "x")?
+    let steps = steps_of(result)
+    assert steps.len() == 2u64
+    assert quotient_engine.steps.rule_key(steps[0u64].rule) == "diff_sum"
+    assert steps[0u64].substeps.len() == 3u64
+    assert quotient_engine.steps.rule_key(steps[1u64].rule) == "simplify"
+    assert steps[1u64].after_text == "12 * x^3 + -2"
+}
+
+test "the product rule records a sub-step for each factor" {
+    let result = diff("x^2 * (x + 1)", "x")?
+    let steps = steps_of(result)
+    assert quotient_engine.steps.rule_key(steps[0u64].rule) == "diff_product"
+    assert steps[0u64].substeps.len() >= 2u64
+    assert has_key(steps, "diff_power")
+    assert has_key(steps, "diff_sum")
+}
+
+test "the quotient rule records sub-steps for the top and bottom" {
+    let result = diff("(x + 1)/(x - 1)", "x")?
+    let steps = steps_of(result)
+    assert quotient_engine.steps.rule_key(steps[0u64].rule) == "diff_quotient"
+    assert steps[0u64].substeps.len() == 2u64
+    assert steps[steps.len() - 1u64].after_text == "-2 / (x + -1)^2"
+}
+
+test "step titles and explanations are plain English without em dashes" {
+    for source in ["3x^4 - 2x + 7", "x^2 * (x + 1)", "(x + 1)/(x - 1)", "a*x^3 + b", "-x^2"] {
+        let result = diff(source, "x")?
+        let steps = steps_of(result)
+        assert steps.len() > 0u64
+        assert plain(steps)
+    }
+}
+
+test "typed expressions differentiate through the api" {
+    let result = quotient_engine.api.differentiate(parsed("x^3 + x")?, "x")?
+    assert result.text == "3 * x^2 + 1"
+    assert result.variable == "x"
+    assert result.latex.len() > 0u64
+    assert quotient_engine.ast.to_text(result.raw)? == "3 * x^2 + 1"
+}
+
+test "source restrictions are kept with the derivative" {
+    let result = diff("x^2 {x > 0}", "x")?
+    assert result.text == "2 * x"
+    assert result.original_restrictions.len() == 1u64
+}
+
+test "unsupported functions and variable exponents are refused" {
+    assert error_kind("sin(x)", "x") == "unsupported"
+    assert error_kind("2^x", "x") == "unsupported"
+}
+
+test "bad sources and variable names are refused" {
+    assert error_kind("x +", "x") == "parse"
+    assert error_kind("x = 2", "x") == "statement"
+    assert error_kind("x, y", "x") == "statement"
+    assert error_kind("x^2", "") == "variable"
+    assert error_kind("x^2", "2x") == "variable"
+}

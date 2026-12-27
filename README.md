@@ -46,7 +46,7 @@ envelope over the WASM exports `blood_alloc`, `blood_free`,
 ```
 
 Malformed JSON returns an `INVALID_JSON` error envelope instead of trapping,
-and the gzipped module is held to a 250,000 byte budget. The full contract,
+and the gzipped module is held to a 350,000 byte budget. The full contract,
 error codes, and buffer ownership rules are in the
 [engine API notes](docs/ENGINE_API.md).
 
