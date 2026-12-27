@@ -68,3 +68,277 @@ pub struct TrigSolution {
     pub steps: Vec<SolveStep>,
     pub log: quotient_engine.steps.StepLog,
 }
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { TrigSolveError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TrigSolveError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { TrigSolveError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { TrigSolveError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .Internal }
+}
+
+priv fn rat(num: i64, den: i64) -> quotient_engine.rational.Rational fails { TrigSolveError } {
+    try { quotient_engine.rational.Rational.new(std.bigint.BigInt.from_i64(num), std.bigint.BigInt.from_i64(den))? } catch { _ => fail .Internal }
+}
+
+priv fn radd(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigSolveError } {
+    try { a.add(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rsub(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigSolveError } {
+    try { a.sub(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rmul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigSolveError } {
+    try { a.mul(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rdiv(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TrigSolveError } {
+    if b.is_zero() { fail .Undefined }
+    try { a.div(b)? } catch { _ => fail .Limit }
+}
+
+/// An exact constant: rational * sqrt(rad), with rad 1, 2, or 3, or a plain number.
+priv struct Surd {
+    coeff: quotient_engine.rational.Rational,
+    rad: i64,
+    value: f64,
+    exact: bool,
+}
+
+priv fn surd_num(value: f64) -> Surd {
+    Surd { coeff: quotient_engine.rational.Rational.zero(), rad: 1i64, value: value, exact: false }
+}
+
+priv fn surd_exact(coeff: quotient_engine.rational.Rational, rad: i64) -> Surd {
+    let value = coeff.to_f64() * (rad.to_f64()).sqrt()
+    Surd { coeff: coeff.clone(), rad: rad, value: value, exact: true }
+}
+
+priv fn surd_rat(value: quotient_engine.rational.Rational) -> Surd { surd_exact(value, 1i64) }
+
+priv fn surd_int(value: i64) -> Surd { surd_rat(quotient_engine.rational.Rational.from_i64(value)) }
+
+priv fn surd_neg(a: Surd) -> Surd {
+    Surd { coeff: a.coeff.neg(), rad: a.rad, value: -a.value, exact: a.exact }
+}
+
+priv fn surd_add(a: Surd, b: Surd) -> Surd fails { TrigSolveError } {
+    if a.exact && b.exact {
+        if a.coeff.is_zero() { return b.clone() }
+        if b.coeff.is_zero() { return a.clone() }
+        if a.rad == b.rad { return surd_exact(radd(a.coeff, b.coeff)?, a.rad) }
+    }
+    surd_num(a.value + b.value)
+}
+
+priv fn surd_mul(a: Surd, b: Surd) -> Surd fails { TrigSolveError } {
+    if a.exact && b.exact {
+        let coeff = rmul(a.coeff, b.coeff)?
+        if a.rad == b.rad { return surd_exact(rmul(coeff, quotient_engine.rational.Rational.from_i64(a.rad))?, 1i64) }
+        if a.rad == 1i64 { return surd_exact(coeff, b.rad) }
+        if b.rad == 1i64 { return surd_exact(coeff, a.rad) }
+        return surd_num(a.value * b.value)
+    }
+    surd_num(a.value * b.value)
+}
+
+priv fn surd_div(a: Surd, b: Surd) -> Surd fails { TrigSolveError } {
+    if b.value == 0.0 { fail .Undefined }
+    if a.exact && b.exact && !b.coeff.is_zero() {
+        let ratio = rdiv(a.coeff, b.coeff)?
+        if a.rad == b.rad { return surd_exact(ratio, 1i64) }
+        if b.rad == 1i64 { return surd_exact(ratio, a.rad) }
+        if a.rad == 1i64 { return surd_exact(rdiv(ratio, quotient_engine.rational.Rational.from_i64(b.rad))?, b.rad) }
+        return surd_num(a.value / b.value)
+    }
+    surd_num(a.value / b.value)
+}
+
+priv fn close(a: f64, b: f64) -> bool { (a - b).abs() <= 1e-9 * (1.0 + b.abs()) }
+
+/// Read a constant expression as a surd when possible, otherwise numerically.
+priv fn constant(expr: quotient_engine.ast.Expr) -> Surd fails { TrigSolveError } {
+    match expr {
+        .Num(value) => surd_rat(value.clone()),
+        .Float(value) => surd_num(value),
+        .Neg(inner) => surd_neg(constant(child(inner)?)?),
+        .Add(terms) => {
+            let total = surd_int(0)
+            for term in terms { total = surd_add(total, constant(term)?)? }
+            total
+        },
+        .Mul(factors) => {
+            let total = surd_int(1)
+            for factor in factors { total = surd_mul(total, constant(factor)?)? }
+            total
+        },
+        .Div(a, b) => surd_div(constant(child(a)?)?, constant(child(b)?)?)?,
+        .Pow(base, exponent) => {
+            let b = constant(child(base)?)?
+            let e = constant(child(exponent)?)?
+            if e.exact && e.rad == 1i64 {
+                if e.coeff == rat(1, 2)? {
+                    if b.value < 0.0 { fail .Undefined }
+                    if b.exact && b.rad == 1i64 && !b.coeff.is_negative() {
+                        // sqrt of a perfect square stays rational.
+                        let root = b.value.sqrt()
+                        if close(root, root.round()) { return surd_rat(quotient_engine.rational.Rational.from_i64(root.round().to_i64())) }
+                        let n = small(b.coeff.numerator())
+                        let d = small(b.coeff.denominator())
+                        if d == 1i64 && (n == 2i64 || n == 3i64) { return surd_exact(quotient_engine.rational.Rational.one(), n) }
+                    }
+                    return surd_num(b.value.sqrt())
+                }
+                if e.coeff.denominator() == std.bigint.BigInt.one() {
+                    let k = small(e.coeff.numerator())
+                    if k >= -8i64 && k <= 8i64 {
+                        if k < 0i64 {
+                            let p = surd_pow(b, -k)?
+                            return surd_div(surd_int(1), p)?
+                        }
+                        return surd_pow(b, k)?
+                    }
+                }
+            }
+            surd_num(evaluate(expr)?)
+        },
+        .Call(name, args) => {
+            if name == "sqrt" && args.len() == 1u64 {
+                let inner = constant(args[0u64].clone())?
+                if inner.value < 0.0 { fail .Undefined }
+                if inner.exact && inner.rad == 1i64 && !inner.coeff.is_negative() {
+                    let n = small(inner.coeff.numerator())
+                    let d = small(inner.coeff.denominator())
+                    if d == 1i64 && (n == 2i64 || n == 3i64) { return surd_exact(quotient_engine.rational.Rational.one(), n) }
+                    let root = inner.value.sqrt()
+                    if close(root, root.round()) { return surd_int(root.round().to_i64()) }
+                                    }
+                return surd_num(inner.value.sqrt())
+            }
+            surd_num(evaluate(expr)?)
+        },
+        other => surd_num(evaluate(other)?),
+    }
+}
+
+priv fn surd_pow(base: Surd, k: i64) -> Surd fails { TrigSolveError } {
+    let total = surd_int(1)
+    for _ in 0i64..k { total = surd_mul(total, base)? }
+    total
+}
+
+priv fn whole(value: std.bigint.BigInt) -> quotient_engine.rational.Rational {
+    quotient_engine.rational.Rational.new(value, std.bigint.BigInt.one()) ?? quotient_engine.rational.Rational.one()
+}
+
+priv fn small(value: std.bigint.BigInt) -> i64 {
+    try { value.to_i64_checked()? } catch { _ => 0i64 }
+}
+
+priv fn evaluate(expr: quotient_engine.ast.Expr) -> f64 fails { TrigSolveError } {
+    let value = try { quotient_engine.numeric.evaluate(expr, Map.new<str, f64>(), .Rad)? } catch { _ => fail .Unsupported }
+    if value.is_nan() || !value.is_finite() { fail .Undefined }
+    value
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { TrigSolveError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Internal }
+}
+
+/// An exact value rational_part + pi_part * pi.
+priv struct Aff {
+    q: quotient_engine.rational.Rational,
+    p: quotient_engine.rational.Rational,
+}
+
+priv fn aff(q: quotient_engine.rational.Rational, p: quotient_engine.rational.Rational) -> Aff { Aff { q: q.clone(), p: p.clone() } }
+priv fn aff_int(n: i64) -> Aff { Aff { q: quotient_engine.rational.Rational.from_i64(n), p: quotient_engine.rational.Rational.zero() } }
+priv fn aff_rat(q: quotient_engine.rational.Rational) -> Aff { Aff { q: q.clone(), p: quotient_engine.rational.Rational.zero() } }
+priv fn aff_pi(p: quotient_engine.rational.Rational) -> Aff { Aff { q: quotient_engine.rational.Rational.zero(), p: p.clone() } }
+
+priv fn aff_add(a: Aff, b: Aff) -> Aff fails { TrigSolveError } { Aff { q: radd(a.q, b.q)?, p: radd(a.p, b.p)? } }
+priv fn aff_sub(a: Aff, b: Aff) -> Aff fails { TrigSolveError } { Aff { q: rsub(a.q, b.q)?, p: rsub(a.p, b.p)? } }
+priv fn aff_neg(a: Aff) -> Aff { Aff { q: a.q.neg(), p: a.p.neg() } }
+priv fn aff_scale(a: Aff, s: quotient_engine.rational.Rational) -> Aff fails { TrigSolveError } { Aff { q: rmul(a.q, s)?, p: rmul(a.p, s)? } }
+priv fn aff_div(a: Aff, s: quotient_engine.rational.Rational) -> Aff fails { TrigSolveError } { Aff { q: rdiv(a.q, s)?, p: rdiv(a.p, s)? } }
+priv fn aff_zero(a: Aff) -> bool { a.q.is_zero() && a.p.is_zero() }
+priv fn aff_value(a: Aff) -> f64 { a.q.to_f64() + a.p.to_f64() * std.f64.PI }
+priv fn aff_eq(a: Aff, b: Aff) -> bool { a.q == b.q && a.p == b.p }
+
+/// A displayed angle: exact affine, symbolic with an inverse trig call, or numeric only.
+priv struct AngleForm {
+    kind: i64,
+    base: Aff,
+    sym_q: quotient_engine.rational.Rational,
+    sym_p: quotient_engine.rational.Rational,
+    sym_s: quotient_engine.rational.Rational,
+    fname: str,
+    farg: quotient_engine.ast.Expr,
+    value: f64,
+}
+
+priv fn angle_exact(base: Aff) -> AngleForm {
+    AngleForm {
+        kind: 0i64, base: base.clone(),
+        sym_q: quotient_engine.rational.Rational.zero(), sym_p: quotient_engine.rational.Rational.zero(), sym_s: quotient_engine.rational.Rational.zero(),
+        fname: "", farg: integer(0), value: aff_value(base),
+    }
+}
+
+priv fn angle_symbolic(q: quotient_engine.rational.Rational, p: quotient_engine.rational.Rational, s: quotient_engine.rational.Rational, fname: str, farg: quotient_engine.ast.Expr, fvalue: f64) -> AngleForm {
+    let base = aff(q, p)
+    let value = aff_value(base) + s.to_f64() * fvalue
+    AngleForm { kind: 1i64, base: base, sym_q: q.clone(), sym_p: p.clone(), sym_s: s.clone(), fname: fname.clone(), farg: farg.clone(), value: value }
+}
+
+priv fn angle_numeric(value: f64) -> AngleForm {
+    AngleForm {
+        kind: 2i64, base: aff_int(0),
+        sym_q: quotient_engine.rational.Rational.zero(), sym_p: quotient_engine.rational.Rational.zero(), sym_s: quotient_engine.rational.Rational.zero(),
+        fname: "", farg: integer(0), value: value,
+    }
+}
+
+priv fn inverse_value(a: AngleForm) -> f64 fails { TrigSolveError } {
+    if a.sym_s.is_zero() { return 0.0 }
+    (a.value - aff_value(aff(a.sym_q, a.sym_p))) / a.sym_s.to_f64()
+}
+
+priv fn angle_shift(a: AngleForm, delta: Aff) -> AngleForm fails { TrigSolveError } {
+    if a.kind == 0i64 { return angle_exact(aff_add(a.base, delta)?) }
+    if a.kind == 1i64 {
+        let q = radd(a.sym_q, delta.q)?
+        let p = radd(a.sym_p, delta.p)?
+        return angle_symbolic(q, p, a.sym_s, a.fname, clone(a.farg)?, inverse_value(a)?)
+    }
+    angle_numeric(a.value + aff_value(delta))
+}
+
+priv fn angle_scale(a: AngleForm, s: quotient_engine.rational.Rational) -> AngleForm fails { TrigSolveError } {
+    if a.kind == 0i64 { return angle_exact(aff_scale(a.base, s)?) }
+    if a.kind == 1i64 { return angle_symbolic(rmul(a.sym_q, s)?, rmul(a.sym_p, s)?, rmul(a.sym_s, s)?, a.fname, clone(a.farg)?, inverse_value(a)?) }
+    angle_numeric(a.value * s.to_f64())
+}
+
+priv fn angle_divide_num(a: AngleForm, d: f64) -> AngleForm fails { TrigSolveError } {
+    if d == 0.0 { fail .Undefined }
+    angle_numeric(a.value / d)
+}
+
