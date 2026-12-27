@@ -130,6 +130,9 @@ run_direct_spec() {
 
 running=0
 for spec in $direct_specs; do
+  # The pan/zoom p95 budget is wall-clock time, so perf_bench_tests runs
+  # alone after the pool instead of competing with other specs for CPU.
+  if [[ "$spec" == perf_bench_tests:* ]]; then continue; fi
   rm -f "$out/test-${spec%%:*}.status"
   run_direct_spec "$spec" &
   running=$((running + 1))
@@ -151,6 +154,13 @@ for spec in $direct_specs; do
     printf 'Rerunning %s alone after a superseded test selection (attempt %s)\n' "${spec%%:*}.blood" "$tries"
     run_direct_spec "$spec"
   done
+done
+
+for spec in $direct_specs; do
+  if [[ "$spec" == perf_bench_tests:* ]]; then
+    rm -f "$out/test-${spec%%:*}.status"
+    run_direct_spec "$spec"
+  fi
 done
 
 failed=0
