@@ -436,3 +436,83 @@ priv fn make_interval(lower: Endpoint, lower_closed: bool, upper: Endpoint, uppe
     Interval { lower: lower.clone(), lower_closed: lower_closed, upper: upper.clone(), upper_closed: upper_closed, text: shown }
 }
 
+priv struct Piece {
+    low: Option<Crit>,
+    high: Option<Crit>,
+    sign: i64,
+    holds: bool,
+    test_point: str,
+}
+
+priv fn rational_text(value: quotient_engine.rational.Rational) -> str { value.to_str() }
+
+/// Test each open subinterval between consecutive critical points.
+priv fn pieces(form: Form, points: Vec<Crit>, relation: Relation) -> Vec<Piece> fails { InequalityError } {
+    let out: Vec<Piece> = []
+    for index in 0u64..(points.len() + 1u64) {
+        let low: Option<Crit> = if index == 0u64 { .None } else { .Some(points[index - 1u64].clone()) }
+        let high: Option<Crit> = if index == points.len() { .None } else { .Some(points[index].clone()) }
+        let low_value = match low { .Some(p) => p.value, .None => -1.0e18 }
+        let high_value = match high { .Some(p) => p.value, .None => 1.0e18 }
+        let probe: Option<quotient_engine.rational.Rational> = if low is .None && high is .None {
+            .Some(n(0))
+        } else if low is .None {
+            .Some(n((high_value - 1.0).floor().to_i64()))
+        } else if high is .None {
+            .Some(n((low_value + 1.0).ceil().to_i64()))
+        } else {
+            rational_between(low_value, high_value)
+        }
+        let .Some(probe_value) = probe else { fail .Limit }
+        // Keep the probe strictly inside the open subinterval.
+        if low is .Some(_) && !(probe_value.to_f64() > low_value) { fail .Limit }
+        if high is .Some(_) && !(probe_value.to_f64() < high_value) { fail .Limit }
+        let sign = sign_at(form, probe_value.clone())?
+        out.push(Piece { low: low, high: high, sign: sign, holds: satisfies(sign, relation), test_point: rational_text(probe_value) })
+    }
+    out
+}
+
+priv fn point_holds(point: Crit, relation: Relation) -> bool {
+    point.pole_multiplicity == 0u64 && !strict(relation)
+}
+
+/// Build the solution intervals from the sign chart, merging neighbours that
+/// meet at an included zero and keeping isolated point solutions.
+priv fn assemble(points: Vec<Crit>, rows: Vec<Piece>, relation: Relation) -> Vec<Interval> {
+    let out: Vec<Interval> = []
+    let open = false
+    let start: Endpoint = neg_inf()
+    let start_closed = false
+    for index in 0u64..rows.len() {
+        let row = rows[index].clone()
+        if row.holds && !open {
+            open = true
+            start = match row.low { .Some(p) => finite(p), .None => neg_inf() }
+            start_closed = match row.low { .Some(p) => point_holds(p, relation), .None => false }
+        }
+        if index + 1u64 < rows.len() {
+            let joint = points[index].clone()
+            let included = point_holds(joint, relation)
+            let next_holds = rows[index + 1u64].holds
+            if open {
+                if included && next_holds { continue }
+                if row.holds || included {
+                    out.push(make_interval(start.clone(), start_closed, finite(joint), included))
+                }
+                open = false
+            } else if included && next_holds {
+                open = true
+                start = finite(joint)
+                start_closed = true
+            } else if included {
+                out.push(make_interval(finite(joint.clone()), true, finite(joint), true))
+            }
+        } else if open {
+            out.push(make_interval(start.clone(), start_closed, pos_inf(), false))
+            open = false
+        }
+    }
+    out
+}
+
