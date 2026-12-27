@@ -1,0 +1,118 @@
+/// Interaction and unit tests for the QT-086 Solve-to-Graph handoff.
+/// The linked card is hosted on its own ui.web surface, so clicks on
+/// Graph this run through the real Blood UI event path, and every solve
+/// goes through the real engine.
+namespace quotient_ui.solve_to_graph_tests
+
+enum HostMsg {
+    Link { msg: quotient_ui.solve_to_graph.LinkMsg }
+}
+
+pub struct Host {
+    pub link: quotient_ui.solve_to_graph.LinkState
+}
+
+fn draw(s: Host, mut v: ui.View<HostMsg>) {
+    quotient_ui.solve_to_graph.draw(s.link, mut v, |m| HostMsg.Link { msg: m.clone() })
+}
+
+fn on(mut s: Host, move msg: HostMsg, move c: ui.Cmds<HostMsg>) -> ui.Cmds<HostMsg> {
+    match move msg {
+        HostMsg.Link { msg } => quotient_ui.solve_to_graph.update(mut s.link, move msg)
+    }
+    move c
+}
+
+fn names_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn center_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader, label: str, nth: u64) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    let seen = 0u64
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            if seen == nth { return (c.x + c.w * 0.5, c.y + c.h * 0.5) }
+            seen += 1u64
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn click_nth(mut surf: ui.web.Surface<HostMsg>, mut model: Host, label: str, nth: u64, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, draw, on)
+    let (cx, cy) = center_of(mut surf, hdr, label, nth)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, draw, on)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, draw, on)
+}
+
+fn frame_names(mut surf: ui.web.Surface<HostMsg>, mut model: Host, now: u64) -> str {
+    let hdr = surf.step_with(mut model, now, ui.engine.EV_MOVE, 0u32, 2, 2, draw, on)
+    names_of(mut surf, hdr)
+}
+
+/// Host with the input solved through the real engine.
+fn solved_host(input: str, dark: bool) -> Host {
+    let h = Host { link: quotient_ui.solve_to_graph.new_link(dark) }
+    quotient_ui.solve_to_graph.solve_input(mut h.link, input)
+    move h
+}
+
+fn kind_of(input: str) -> str {
+    quotient_ui.solve_to_graph.kind_name(quotient_ui.solve_to_graph.classify(input).kind)
+}
+
+fn pin_labels(plan: quotient_ui.solve_to_graph.GraphPlan) -> str {
+    let out: str = ""
+    for p in plan.pins {
+        if !out.is_empty() { out.push(" ") }
+        out.push(p.label)
+    }
+    move out
+}
+
+fn curve_labels(plan: quotient_ui.solve_to_graph.GraphPlan) -> str {
+    let out: str = ""
+    for c in plan.curves {
+        if !out.is_empty() { out.push(" | ") }
+        out.push(c.label)
+    }
+    move out
+}
+
+test "classifies plottable inputs" {
+    assert kind_of("x^2 - 5x + 6 = 0") == "equation"
+    assert kind_of("y = x^2") == "equation"
+    assert kind_of("x^2 - 5x + 6 < 0") == "inequality"
+    assert kind_of("y > x + 1") == "inequality"
+    assert kind_of("y = x + 1; y = 3 - x") == "system"
+    assert kind_of("x + y = 4, x - y = 2") == "system"
+    assert kind_of("x^2 + 1") == "expression"
+    assert kind_of("diff(x^3, x)") == "derivative"
+    assert kind_of("d/dx x^3") == "derivative"
+    assert kind_of("integrate(x^2, x)") == "integral"
+    assert kind_of("definite_integral(x^2, x, 0, 3)") == "integral"
+}
+
+test "classifies non-plottable inputs" {
+    assert kind_of("[[1,2],[3,4]]") == "none"
+    assert kind_of("limit(sin(x)/x, x, 0)") == "none"
+    assert kind_of("series(sin(x), x, 0, 4)") == "none"
+    assert kind_of("a*x = 1") == "none"
+    assert kind_of("") == "none"
+    assert kind_of("x +") == "none"
+    assert !quotient_ui.solve_to_graph.shows_button("x^2 - 5x + 6 = 0", false)
+    assert quotient_ui.solve_to_graph.shows_button("x^2 - 5x + 6 = 0", true)
+}
