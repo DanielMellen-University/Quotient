@@ -280,6 +280,12 @@ priv fn bi_zero() -> BiPoly { BiPoly { coeffs: [] } }
 
 priv fn bi_const(move value: quotient_engine.ast.Expr) -> BiPoly { BiPoly { coeffs: [value] } }
 
+priv fn bi_copy(p: BiPoly) -> BiPoly {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for c in p.coeffs { out.push(c.clone()) }
+    BiPoly { coeffs: move out }
+}
+
 priv fn bi_degree(p: BiPoly) -> i64 {
     if p.coeffs.is_empty() { -1 } else { (p.coeffs.len() - 1u64).to_i64() }
 }
@@ -313,4 +319,61 @@ priv fn bi_mul(a: BiPoly, b: BiPoly) -> BiPoly {
         }
     }
     BiPoly { coeffs: move out }
+}
+
+/// View an expression as a polynomial in the chosen variable, or None when it is not.
+priv fn to_bi(value: quotient_engine.ast.Expr, name: str) -> Option<BiPoly> fails { NonlinearError } {
+    match value {
+        .Var(v) => {
+            if v == name { .Some(BiPoly { coeffs: [constant_expr(0), constant_expr(1)] }) } else { .Some(bi_const(.Var(v.clone()))) }
+        },
+        .Num(n) => .Some(bi_const(.Num(n.clone()))),
+        .Float(f) => .Some(bi_const(.Float(f))),
+        .Const(c) => .Some(bi_const(.Const(c))),
+        .Add(terms) => {
+            let total = bi_zero()
+            for term in terms {
+                let .Some(part) = to_bi(term, name)? else { return .None }
+                total = bi_add(total, part)
+            }
+            .Some(total)
+        },
+        .Mul(factors) => {
+            let total = bi_const(constant_expr(1))
+            for factor in factors {
+                let .Some(part) = to_bi(factor, name)? else { return .None }
+                total = bi_mul(total, part)
+            }
+            .Some(total)
+        },
+        .Neg(a) => {
+            let .Some(part) = to_bi(child(a)?, name)? else { return .None }
+            .Some(bi_neg(part))
+        },
+        .Div(a, b) => {
+            let bottom = child(b)?
+            if contains_var(clone_expr(bottom)?, name)? { return .None }
+            let .Some(part) = to_bi(child(a)?, name)? else { return .None }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for c in part.coeffs { let bottom_copy = boxed(clone_expr(bottom)?)
+            out.push(.Div(boxed(c.clone()), bottom_copy)) }
+            .Some(BiPoly { coeffs: move out })
+        },
+        .Pow(a, b) => {
+            let exponent = child(b)?
+            let .Num(power) = exponent else { return .None }
+            if power.denominator() != std.bigint.BigInt.one() || power.is_negative() { return .None }
+            let k = try { power.numerator().to_i64_checked()? } catch { _ => return .None }
+            if k > 64 { return .None }
+            let .Some(base) = to_bi(child(a)?, name)? else { return .None }
+            let total = bi_const(constant_expr(1))
+            for _ in 0..k { total = bi_mul(total, bi_copy(base)) }
+            .Some(total)
+        },
+        .Call(_, args) => {
+            for arg in args { if contains_var(arg, name)? { return .None } }
+            .Some(bi_const(clone_expr(value)?))
+        },
+        _ => .None,
+    }
 }
