@@ -451,3 +451,103 @@ priv fn search(mut problem: Problem, options: Options) -> Found fails { NumericS
     }
     Found { roots: move unique, brackets: brackets, rejected: rejected, samples: xs.len() }
 }
+
+// ---------- steps ----------
+
+priv struct Recorder {
+    steps: Vec<SolveStep>,
+    log: quotient_engine.steps.StepLog,
+}
+
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, title: str, explanation: str, before: str, after: str) fails { NumericSolveError } {
+    let shown_after = if before == after { "${after} " } else { after.clone() }
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(before.clone(), before.clone()), quotient_engine.steps.snapshot(shown_after.clone(), shown_after.clone()))?
+    } catch { _ => fail .Internal }
+    rec.steps.push(SolveStep { title: title.clone(), explanation: explanation.clone(), before_text: before.clone(), after_text: after.clone() })
+}
+
+priv fn join_roots(roots: Vec<NumericRoot>, variable: str) -> str {
+    let out = ""
+    for root in roots {
+        let piece = "${variable} = ${root.text}"
+        out = if out.len() == 0u64 { piece } else { "${out}, ${piece}" }
+    }
+    out
+}
+
+priv fn residual_text(roots: Vec<NumericRoot>, variable: str) -> str {
+    let out = ""
+    for root in roots {
+        let piece = "${variable} = ${root.text} has residual ${std.text.show(root.residual)}"
+        out = if out.len() == 0u64 { piece } else { "${out}; ${piece}" }
+    }
+    if out.len() == 0u64 { return "no roots" }
+    out
+}
+
+/// Solve one equation numerically with the default interval and tolerance.
+pub fn solve_numeric(source: str) -> NumericSolution fails { NumericSolveError } {
+    solve_with(source, Options.defaults())?
+}
+
+/// Solve one equation given as source text, numerically.
+pub fn solve_numeric_source(source: str) -> NumericSolution fails { NumericSolveError } {
+    solve_with(source, Options.defaults())?
+}
+
+/// Solve one equation numerically on a chosen interval, for a chosen
+/// unknown, to a chosen tolerance.
+pub fn solve_numeric_with(source: str, options: Options) -> NumericSolution fails { NumericSolveError } {
+    solve_with(source, options)?
+}
+
+pub fn solve_numeric_source_with(source: str, options: Options) -> NumericSolution fails { NumericSolveError } {
+    solve_with(source, options)?
+}
+
+priv fn solve_with(source: str, options: Options) -> NumericSolution fails { NumericSolveError } {
+    check_options(options)?
+    let sides = read_sides(source)?
+    let variable = choose_variable(sides, options.variable)?
+    let original = sides.source_text.clone()
+    let f_text = if sides.equation { "${text(clone(sides.left)?)?} - (${text(clone(sides.right)?)?})" } else { text(clone(sides.left)?)? }
+    let problem = Problem { left: sides.left, right: sides.right, variable: variable.clone(), count: 0u64 }
+    let found = search(mut problem, options)?
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new() }
+    let zero_form = "f(${variable}) = ${f_text} = 0"
+    if sides.equation {
+        note(mut rec, .Balance, "Move every term to one side", "Subtract the right-hand side from both sides so the equation reads as a function equal to zero.", original.clone(), zero_form.clone())?
+    } else {
+        note(mut rec, .Balance, "Read the expression as an equation", "A bare expression is treated as that expression equal to zero.", original.clone(), zero_form.clone())?
+    }
+    let lo = decimal(options.min)
+    let hi = decimal(options.max)
+    note(mut rec, .Evaluate, "Use a numeric approximation", "No closed-form algebraic solution was found, so a numeric approximation was used. The function is scanned on the interval [${lo}, ${hi}], with smaller steps between -10 and 10.", zero_form.clone(), "scan [${lo}, ${hi}]")?
+    let brackets = found.brackets
+    let rejected = found.rejected
+    let bracket_note = if rejected == 0u64 {
+        "The scan found ${brackets} candidate brackets where the function changes sign or touches zero."
+    } else {
+        "The scan found ${brackets} candidate brackets where the function changes sign or touches zero, and rejected ${rejected} sign changes caused by a pole or a jump."
+    }
+    note(mut rec, .Evaluate, "Find the brackets", bracket_note, "scan [${lo}, ${hi}]", "${brackets} brackets")?
+    let roots_text = if found.roots.is_empty() { "No real root found in the interval" } else { join_roots(found.roots, variable) }
+    let tol = std.text.show(options.tolerance)
+    let refine_note = "Each bracket is refined with safeguarded Newton-Raphson, falling back to bisection, until the bracket is smaller than ${tol}. Refined residuals: ${residual_text(found.roots, variable)}."
+    note(mut rec, .Evaluate, "Refine each bracket", refine_note, "${brackets} brackets", roots_text.clone())?
+    let outcome = if found.roots.is_empty() { Outcome.NoRootInInterval } else { Outcome.Roots }
+    NumericSolution {
+        variable: variable.clone(),
+        outcome: outcome,
+        roots: found.roots,
+        roots_text: roots_text.clone(),
+        interval_min: options.min,
+        interval_max: options.max,
+        brackets: brackets,
+        rejected_poles: rejected,
+        samples: found.samples,
+        steps: rec.steps,
+        log: rec.log,
+    }
+}
