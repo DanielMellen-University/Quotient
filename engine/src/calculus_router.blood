@@ -733,3 +733,228 @@ priv fn implicit_res(source: str) -> quotient_engine.ast.Expr fails { CalculusEr
 priv fn fmt_signed(c: f64) -> str {
     if abs_f64(c) < 1e-9 { "" } else if c > 0.0 { " + ${fmt_num(c)}" } else { " - ${fmt_num(-c)}" }
 }
+priv fn wasm_strip_fn(source: str) -> str {
+    match split_fn_call(source) { .Some((_, body)) => body, .None => trim_ws(source) }
+}
+
+/// Compact WASM calculus router entry point used by wire.blood (quotient_call).
+pub fn route_wasm(op: CalculusOp, source: str) -> CalculusResult fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    match op {
+        .Diff => {
+            let expr_str = ""; let v = "x"; let order: i64 = 1
+            if is_leibniz_diff_prefix(s) {
+                let vs = 3u64
+                if starts_with(s, "d^") {
+                    let i = 2u64
+                    while i < s.len() && is_digit(s.byte(i)) { i += 1u64 }
+                    order = parse_i64_str(s[2u64..i].clone()) ?? 1
+                    vs = i + 2u64
+                }
+                let j = vs
+                while j < s.len() && is_ident_char(s.byte(j)) { j += 1u64 }
+                v = req_var(s[vs..j].clone())?
+                if j < s.len() && s.byte(j) == 94u8 { j += 1u64; while j < s.len() && is_digit(s.byte(j)) { j += 1u64 } }
+                expr_str = strip_outer_parens(trim_ws(s[j..s.len()].clone()))
+            } else {
+                let args = split_top_level(wasm_strip_fn(s), 44u8)
+                if args.is_empty() { fail .InvalidRequest("diff") }
+                expr_str = args[0u64].clone()
+                v = if args.len() >= 2u64 { req_var(args[1u64].clone())? } else { infer_var(expr_str) }
+                if args.len() >= 3u64 { order = parse_i64_str(args[2u64].clone()) ?? fail .InvalidRequest("order") }
+            }
+            if has_top_level_byte(expr_str, 61u8) {
+                let f = implicit_res(expr_str)?
+                return mk_expr(.Diff, simplify_expr(.Div(bx(.Neg(bx(wasm_diff(f.clone(), "x")?))), bx(wasm_diff(f, "y")?))), expr_str)
+            }
+            if order < 1 || order > 12 { fail .Limit("order") }
+            let cur = parse_one_expr(expr_str)?
+            for _ in 0..order { cur = simplify_expr(wasm_diff(cur, v)?) }
+            mk_expr(.Diff, cur, expr_str)
+        },
+        .Integrate => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            if args.is_empty() { fail .InvalidRequest("int") }
+            let (e_str, dx_v) = strip_trailing_dx(args[0u64].clone())
+            let v = if args.len() >= 2u64 { req_var(args[1u64].clone())? } else { dx_v ?? infer_var(e_str) }
+            let .Some(anti_raw) = compact_antideriv(simplify_expr(parse_one_expr(e_str)?), v) else { fail .Unsupported("integrand") }; let anti = simplify_expr(anti_raw)
+            let bt = try { quotient_engine.ast.to_text(anti.clone())? } catch { _ => "" }
+            let bl = try { quotient_engine.ast.to_latex(anti)? } catch { _ => bt.clone() }
+            mk_res(.Integrate, "${bt} + C", "${bl} + C", [], e_str)
+        },
+        .DefiniteIntegral => {
+            let e_str = ""; let v = "x"; let lo_s = ""; let hi_s = ""
+            if starts_with(s, "int_") {
+                let p1 = split_top_level(s[4u64..s.len()].clone(), 94u8)
+                if p1.len() != 2u64 { fail .InvalidRequest("int_a^b") }
+                lo_s = p1[0u64].clone()
+                let rhs_i = p1[1u64].clone()
+                let o_at = 0u64
+                for i in 0u64..rhs_i.len() { if rhs_i.byte(i) == 40u8 { o_at = i; break } }
+                if o_at == 0u64 { fail .InvalidRequest("int_a^b") }
+                hi_s = trim_ws(rhs_i[0u64..o_at].clone())
+                let (es, dx_v) = strip_trailing_dx(rhs_i[o_at + 1u64..rhs_i.len() - 1u64].clone())
+                e_str = es; v = dx_v ?? infer_var(e_str)
+            } else {
+                let args = split_top_level(wasm_strip_fn(s), 44u8)
+                if args.len() == 4u64 { e_str = args[0u64].clone(); v = req_var(args[1u64].clone())?; lo_s = args[2u64].clone(); hi_s = args[3u64].clone() }
+                else if args.len() == 3u64 { let (es, dx_v) = strip_trailing_dx(args[0u64].clone()); e_str = es; v = dx_v ?? infer_var(e_str); lo_s = args[1u64].clone(); hi_s = args[2u64].clone() }
+                else { fail .InvalidRequest("definite_integral") }
+            }
+            let expr = simplify_expr(parse_one_expr(e_str)?)
+            let a = eval_constant_f64(lo_s)?; let b = eval_constant_f64(hi_s)?
+            if abs_f64(a - b) < 1e-12 { return mk_num(.DefiniteIntegral, 0.0, e_str) }
+            let h = (b - a) / 200.0
+            let sum = (eval_at(expr.clone(), v, a) ?? 0.0) + (eval_at(expr.clone(), v, b) ?? 0.0)
+            for i in 1..200 { sum = sum + (if i % 2 == 0 { 2.0 } else { 4.0 }) * (eval_at(expr.clone(), v, a + i.to_f64() * h) ?? 0.0) }
+            mk_num(.DefiniteIntegral, sum * h / 3.0, e_str)
+        },
+        .Limit => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            let v = ""; let raw_pt = ""
+            if args.len() == 2u64 {
+                let sp = args[1u64].clone()
+                for i in 0u64..(if sp.len() > 1u64 { sp.len() - 1u64 } else { 0u64 }) {
+                    if sp.byte(i) == 45u8 && sp.byte(i + 1u64) == 62u8 { v = req_var(sp[0u64..i].clone())?; raw_pt = trim_ws(sp[i + 2u64..sp.len()].clone()); break }
+                }
+            } else if args.len() == 3u64 { v = req_var(args[1u64].clone())?; raw_pt = args[2u64].clone() }
+            if v.is_empty() || raw_pt.is_empty() { fail .InvalidRequest("limit") }
+            let side: i64 = 0; let pt_s = raw_pt.clone()
+            if raw_pt.len() > 1u64 {
+                let lb = raw_pt.byte(raw_pt.len() - 1u64)
+                if lb == 43u8 { side = 1; pt_s = trim_ws(raw_pt[0u64..raw_pt.len() - 1u64].clone()) }
+                else if lb == 45u8 { side = -1; pt_s = trim_ws(raw_pt[0u64..raw_pt.len() - 1u64].clone()) }
+            }
+            let e_str = args[0u64].clone(); let expr = parse_one_expr(e_str)?; let pt = eval_constant_f64(pt_s)?
+            if eval_at(expr.clone(), v, pt) is .Some(dv) { return mk_num(.Limit, dv, e_str) }
+            if expr is .Div(nb, db) {
+                let num = unbx(nb)?; let den = unbx(db)?
+                for _ in 0..3 {
+                    if eval_at(num.clone(), v, pt) is .Some(n0) && eval_at(den.clone(), v, pt) is .Some(d0) && abs_f64(n0) < 1e-9 && abs_f64(d0) < 1e-9 {
+                        num = wasm_diff(num, v)?; den = wasm_diff(den, v)?
+                        if eval_at(.Div(bx(num.clone()), bx(den.clone())), v, pt) is .Some(lv) { return mk_num(.Limit, lv, e_str) }
+                    } else { break }
+                }
+            }
+            let rv = eval_at(expr.clone(), v, pt + 1e-7); let lv = eval_at(expr, v, pt - 1e-7)
+            let chosen: Option<f64> = if side > 0 { rv } else if side < 0 { lv } else if rv is .Some(r) && lv is .Some(l) && abs_f64(r - l) < 1e-2 * (1.0 + abs_f64(r)) { .Some(0.5 * (r + l)) } else { .None }
+            if chosen is .Some(val) {
+                if abs_f64(val) > 1e5 { return mk_txt(.Limit, if val > 0.0 { "+inf" } else { "-inf" }, [], e_str) }
+                return mk_num(.Limit, val, e_str)
+            }
+            mk_txt(.Limit, "Does not exist", [], e_str)
+        },
+        .Series => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            if args.is_empty() { fail .InvalidRequest("series") }
+            let e_str = args[0u64].clone(); let v = infer_var(e_str); let c_s = "0"; let order: i64 = 5
+            if args.len() == 2u64 { order = parse_i64_str(args[1u64].clone()) ?? 5 }
+            else if args.len() == 3u64 {
+                if starts_with(s, "maclaurin(") { v = req_var(args[1u64].clone())?; order = parse_i64_str(args[2u64].clone()) ?? 5 }
+                else { c_s = args[1u64].clone(); order = parse_i64_str(args[2u64].clone()) ?? 5 }
+            } else if args.len() >= 4u64 {
+                v = req_var(args[1u64].clone())?; c_s = args[2u64].clone(); order = parse_i64_str(args[3u64].clone()) ?? 5
+            }
+            if order < 0 || order > 10 { fail .Limit("order") }
+            let cur = parse_one_expr(e_str)?; let c_val = eval_constant_f64(c_s)?
+            let dx: quotient_engine.ast.Expr = if abs_f64(c_val) < 1e-12 { .Var(v.clone()) } else { .Add([.Var(v.clone()), .Neg(bx(parse_one_expr(c_s)?))]) }
+            let terms: Vec<quotient_engine.ast.Expr> = []; let fact: i64 = 1
+            for k in 0..(order + 1) {
+                if k > 1 { fact = fact * k }
+                let at_c = eval_at(cur.clone(), v, c_val) ?? 0.0
+                if abs_f64(at_c) >= 1e-12 {
+                    let ri = if at_c >= 0.0 { (at_c + 0.5).to_i64() } else { (at_c - 0.5).to_i64() }
+                    let coeff: quotient_engine.ast.Expr = if abs_f64(at_c - ri.to_f64()) < 1e-9 { simplify_expr(.Div(bx(num_i64(ri)), bx(num_i64(fact)))) } else { .Float(at_c / fact.to_f64()) }
+                    terms.push(simplify_expr(.Mul([coeff, .Pow(bx(dx.clone()), bx(num_i64(k)))])))
+                }
+                if k < order { cur = simplify_expr(wasm_diff(cur, v)?) }
+            }
+            let poly: quotient_engine.ast.Expr = if terms.is_empty() { num_i64(0) } else if terms.len() == 1u64 { terms[0u64].clone() } else { simplify_expr(.Add(move terms)) }
+            mk_expr(.Series, poly, e_str)
+        },
+        .Tangent => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            if args.len() < 2u64 { fail .InvalidRequest("tangent") }
+            let e_str = args[0u64].clone(); let x0 = 0.0; let y0 = 0.0; let m = 0.0
+            if has_top_level_byte(e_str, 61u8) {
+                if args.len() >= 3u64 { x0 = eval_constant_f64(strip_var_eq(args[1u64].clone()))?; y0 = eval_constant_f64(strip_var_eq(args[2u64].clone()))? }
+                else { let cs = split_top_level(strip_outer_parens(args[1u64].clone()), 44u8); if cs.len() != 2u64 { fail .InvalidRequest("point") }; x0 = eval_constant_f64(cs[0u64].clone())?; y0 = eval_constant_f64(cs[1u64].clone())? }
+                let f = implicit_res(e_str)?
+                let vars: Map<str, f64> = Map.new(); vars.insert("x", x0); vars.insert("y", y0)
+                let fx = try { quotient_engine.numeric.evaluate(wasm_diff(f.clone(), "x")?, vars.clone(), .Rad)? } catch { _ => fail .InvalidRequest("undef") }
+                let fy = try { quotient_engine.numeric.evaluate(wasm_diff(f, "y")?, vars, .Rad)? } catch { _ => fail .InvalidRequest("undef") }
+                if abs_f64(fy) < 1e-9 { return mk_txt(.Tangent, "x = ${fmt_num(x0)}", [x0, y0], e_str) }
+                m = -fx / fy
+            } else {
+                x0 = eval_constant_f64(strip_var_eq(args[args.len() - 1u64].clone()))?
+                let expr = parse_one_expr(e_str)?
+                y0 = eval_at(expr.clone(), "x", x0) ?? fail .InvalidRequest("undef")
+                m = eval_at(wasm_diff(expr, "x")?, "x", x0) ?? fail .InvalidRequest("undef")
+            }
+            let b = y0 - m * x0
+            let t = if abs_f64(m) < 1e-9 { "y = ${fmt_num(b)}" } else { "y = ${fmt_num(m)}*x${fmt_signed(b)}" }
+            mk_txt(.Tangent, t, [x0, y0, m], e_str)
+        },
+        .CriticalPoints => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            if args.is_empty() { fail .InvalidRequest("critical_points") }
+            let e_str = args[0u64].clone()
+            let v = if args.len() >= 2u64 { req_var(args[1u64].clone())? } else { infer_var(e_str) }
+            let df = simplify_expr(wasm_diff(parse_one_expr(e_str)?, v)?)
+            let d2f = simplify_expr(wasm_diff(df.clone(), v)?)
+            let xs: Vec<f64> = []
+            if (try quotient_engine.roots.find_expression(df, Map.new(), quotient_engine.roots.Options { x_min: -50.0, x_max: 50.0, samples: 400u64, mode: .Rad })) is .Ok(fd) {
+                for r in fd.roots { if r.x.is_finite() && (xs.is_empty() || abs_f64(r.x - xs[xs.len() - 1u64]) > 1e-5) { xs.push(r.x) } }
+            }
+            if xs.is_empty() { return mk_txt(.CriticalPoints, "none", [], e_str) }
+            let text = ""
+            for i in 0u64..xs.len() {
+                let x0 = xs[i]; let v2 = eval_at(d2f.clone(), v, x0) ?? 0.0
+                let kind = if v2 > 1e-7 { "local minimum" } else if v2 < -1e-7 { "local maximum" } else { "stationary inflection" }
+                let item = "${v} = ${fmt_num(x0)} (${kind})"
+                text = if i == 0u64 { item } else { "${text}, ${item}" }
+            }
+            mk_txt(.CriticalPoints, text, xs, e_str)
+        },
+        .Ode => {
+            let inner = wasm_strip_fn(s)
+            let semi = split_top_level(inner, 59u8)
+            let parts = if semi.len() >= 2u64 { semi } else { split_top_level(inner, 44u8) }
+            let eq_parts = split_top_level(parts[0u64].clone(), 61u8)
+            if eq_parts.len() != 2u64 { fail .InvalidRequest("ODE") }
+            let has_ivp = false; let x0 = 0.0; let y0 = 0.0
+            if parts.len() >= 2u64 {
+                let ieq = split_top_level(parts[1u64].clone(), 61u8)
+                if ieq.len() == 2u64 {
+                    let lhs = ieq[0u64].clone(); let o = 0u64
+                    for i in 0u64..lhs.len() { if lhs.byte(i) == 40u8 { o = i; break } }
+                    if o > 0u64 { x0 = eval_constant_f64(lhs[o + 1u64..lhs.len() - 1u64].clone())?; y0 = eval_constant_f64(ieq[1u64].clone())?; has_ivp = true }
+                }
+            }
+            let rhs = simplify_expr(parse_one_expr(eq_parts[1u64].clone())?)
+            if !expr_has_var(rhs.clone(), "y") {
+                let .Some(anti_raw) = compact_antideriv(rhs, "x") else { fail .Unsupported("ODE") }; let anti = simplify_expr(anti_raw)
+                let bt = try { quotient_engine.ast.to_text(anti.clone())? } catch { _ => "" }
+                if has_ivp {
+                    let c = y0 - (eval_at(anti, "x", x0) ?? 0.0)
+                    return mk_txt(.Ode, "y = ${bt}${fmt_signed(c)}", [c], parts[0u64].clone())
+                }
+                return mk_txt(.Ode, "y = ${bt} + C", [], parts[0u64].clone())
+            }
+            if !expr_has_var(rhs.clone(), "x") {
+                let kv = eval_constant_opt(simplify_expr(.Div(bx(rhs), bx(.Var("y")))))
+                if !kv.is_empty() {
+                    let k = kv[0u64]
+                    let ep = if abs_f64(k - 1.0) < 1e-9 { "e^x" } else { "e^(${fmt_num(k)}*x)" }
+                    if has_ivp {
+                        let c = if abs_f64(x0) < 1e-9 { y0 } else { y0 * (eval_at(.Pow(bx(.Const(.E)), bx(.Float(-k * x0))), "x", 0.0) ?? 1.0) }
+                        return mk_txt(.Ode, if abs_f64(c - 1.0) < 1e-9 { "y = ${ep}" } else { "y = ${fmt_num(c)}*${ep}" }, [c], parts[0u64].clone())
+                    }
+                    return mk_txt(.Ode, "y = C*${ep}", [], parts[0u64].clone())
+                }
+            }
+            fail .Unsupported("ODE")
+        },
+    }
+}
