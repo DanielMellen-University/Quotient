@@ -243,3 +243,174 @@ test "run_export reports SVG at 1x and PNG at 2x with matching payloads" {
     assert p.file_name == "quotient-graph-light.png"
     assert p.payload == s.payload || contains_substr(p.payload, "<g id=\"curves\">")
 }
+
+priv fn open_at_trigger(move p: quotient_ui.graph_export.ExportPopover) -> quotient_ui.graph_export.ExportPopover {
+    let l = quotient_ui.graph_export.layout(p)
+    let (x, y) = center(l.trigger)
+    let (next, used) = quotient_ui.graph_export.click(move p, x, y)
+    assert used
+    next
+}
+
+priv fn click_box(move p: quotient_ui.graph_export.ExportPopover, b: quotient_ui.graph_export.RectBox) -> quotient_ui.graph_export.ExportPopover {
+    let (x, y) = center(b)
+    let (next, used) = quotient_ui.graph_export.click(move p, x, y)
+    assert used
+    next
+}
+
+test "export popover starts closed and the Export trigger opens and closes it" {
+    let p0 = quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene())
+    assert !p0.open
+    assert !p0.has_result
+    assert p0.export_count == 0u64
+    let p1 = open_at_trigger(p0.clone())
+    assert p1.open
+    let p2 = open_at_trigger(p1.clone())
+    assert !p2.open
+    let cmds_closed = quotient_ui.graph_export.overlay_commands(p0, false)
+    let cmds_open = quotient_ui.graph_export.overlay_commands(p1, false)
+    assert cmds_open.len() > cmds_closed.len()
+}
+
+test "clicks outside the export controls are not consumed and closed popover buttons are inert" {
+    let p0 = quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene())
+    let (p1, used) = quotient_ui.graph_export.click(p0.clone(), 400.0, 300.0)
+    assert !used
+    assert !p1.open
+    let l = quotient_ui.graph_export.layout(p0)
+    let (x, y) = center(l.btn_export)
+    assert quotient_ui.graph_export.hit_test(p0, x, y) is quotient_ui.graph_export.ExportTarget.None
+    assert quotient_ui.graph_export.hit_test(p0, 0.0 / 0.0, 4.0) is quotient_ui.graph_export.ExportTarget.None
+}
+
+test "popover layout keeps the trigger and popover inside the canvas" {
+    let p = open_at_trigger(quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene()))
+    let l = quotient_ui.graph_export.layout(p)
+    assert l.trigger.x >= 0.0 && l.trigger.y >= 0.0
+    assert l.trigger.x + l.trigger.w <= 800.0 && l.trigger.y + l.trigger.h <= 600.0
+    assert l.popover.x >= 0.0 && l.popover.y >= 0.0
+    assert l.popover.x + l.popover.w <= 800.0 && l.popover.y + l.popover.h <= l.trigger.y
+    for b in [l.btn_png, l.btn_svg, l.btn_light, l.btn_dark, l.btn_solid, l.btn_transparent, l.btn_legend, l.btn_export, l.btn_close] {
+        assert b.x >= l.popover.x && b.y >= l.popover.y
+        assert b.x + b.w <= l.popover.x + l.popover.w && b.y + b.h <= l.popover.y + l.popover.h
+    }
+    assert quotient_ui.graph_export.hit_test(p, (l.popover.x + 2.0).to_f64(), (l.popover.y + 2.0).to_f64()) is quotient_ui.graph_export.ExportTarget.PopoverSurface
+}
+
+test "interaction picks SVG, dark theme, transparent background, and legend, then exports" {
+    let p = open_at_trigger(quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene()))
+    let l = quotient_ui.graph_export.layout(p)
+    let p = click_box(p, l.btn_svg)
+    assert p.options.format is quotient_ui.graph_export.ExportFormat.Svg
+    let p = click_box(p, l.btn_dark)
+    assert p.options.dark
+    let p = click_box(p, l.btn_transparent)
+    assert p.options.background is quotient_ui.graph_export.Background.Transparent
+    let p = click_box(p, l.btn_legend)
+    assert p.options.legend
+    let p = click_box(p, l.btn_export)
+    assert p.has_result
+    assert p.export_count == 1u64
+    assert p.open
+    match p.last {
+        .Some(r) => {
+            assert r.format is quotient_ui.graph_export.ExportFormat.Svg
+            assert r.file_name == "quotient-graph-dark-transparent.svg"
+            assert r.mime == "image/svg+xml"
+            assert r.scale == 1.0
+            assert r.dark && r.transparent && r.legend
+            assert r.payload.starts_with("<?xml ")
+            assert contains_substr(r.payload, "data-theme=\"dark\"")
+            assert !contains_substr(r.payload, "id=\"background\"")
+            assert contains_substr(r.payload, "<g id=\"legend\">")
+            assert contains_substr(r.payload, "viewBox=\"0 0 800.00 600.00\"")
+        }
+        .None => { assert false }
+    }
+    assert quotient_ui.graph_export.status_text(p) == "Exported quotient-graph-dark-transparent.svg (800x600)"
+    let p = click_box(p, l.btn_close)
+    assert !p.open
+    assert p.has_result
+}
+
+test "interaction exports PNG 2x with the default light solid options" {
+    let p = open_at_trigger(quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene()))
+    let l = quotient_ui.graph_export.layout(p)
+    let p = click_box(p, l.btn_png)
+    let p = click_box(p, l.btn_light)
+    let p = click_box(p, l.btn_solid)
+    let p = click_box(p, l.btn_export)
+    match p.last {
+        .Some(r) => {
+            assert r.format is quotient_ui.graph_export.ExportFormat.Png2x
+            assert r.file_name == "quotient-graph-light.png"
+            assert r.mime == "image/png"
+            assert r.scale == 2.0
+            assert r.pixel_width == 1600u64 && r.pixel_height == 1200u64
+            assert !r.dark && !r.transparent && !r.legend
+            assert contains_substr(r.payload, "<rect id=\"background\"")
+            assert contains_substr(r.payload, "data-theme=\"light\"")
+            assert !contains_substr(r.payload, "id=\"legend\"")
+        }
+        .None => { assert false }
+    }
+    assert quotient_ui.graph_export.status_text(p) == "Exported quotient-graph-light.png (1600x1200)"
+}
+
+test "changing options after an export does not rewrite the recorded result until the next export" {
+    let p = open_at_trigger(quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene()))
+    let l = quotient_ui.graph_export.layout(p)
+    let p = click_box(p, l.btn_export)
+    let p = click_box(p, l.btn_svg)
+    match p.last {
+        .Some(r) => { assert r.file_name == "quotient-graph-light.png" }
+        .None => { assert false }
+    }
+    let p = click_box(p, l.btn_export)
+    assert p.export_count == 2u64
+    match p.last {
+        .Some(r) => { assert r.file_name == "quotient-graph-light.svg" }
+        .None => { assert false }
+    }
+}
+
+test "legend toggle flips twice back to off and theme toggle keeps format" {
+    let p = quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene())
+    let p = quotient_ui.graph_export.toggle_legend(p)
+    assert p.options.legend
+    let p = quotient_ui.graph_export.toggle_legend(p)
+    assert !p.options.legend
+    let p = quotient_ui.graph_export.set_format(p, quotient_ui.graph_export.ExportFormat.Svg)
+    let p = quotient_ui.graph_export.set_theme(p, true)
+    assert p.options.format is quotient_ui.graph_export.ExportFormat.Svg
+    assert p.options.dark
+    let p = quotient_ui.graph_export.toggle_popover(p)
+    assert p.open
+    let p = quotient_ui.graph_export.close_popover(p)
+    assert !p.open
+    assert p.options.dark
+}
+
+test "popover draw commands show every choice label and mark the active options" {
+    let p = open_at_trigger(quotient_ui.graph_export.new_popover(quotient_ui.graph_export.golden_scene()))
+    let texts: Vec<str> = []
+    for c in quotient_ui.graph_export.overlay_commands(p, false) {
+        if c.kind is quotient_ui.graph_export.OverlayCmdKind.Text { texts.push(c.text.clone()) }
+    }
+    let joined = ""
+    for t in texts {
+        joined.push(t)
+        joined.push("|")
+    }
+    for want in ["Export", "Format", "PNG (2x)", "SVG", "Theme", "Light", "Dark", "Background", "Solid", "Transparent", "[ ] Expression legend", "Close"] {
+        assert contains_substr(joined, want)
+    }
+    let p = quotient_ui.graph_export.set_legend(p, true)
+    let found = false
+    for c in quotient_ui.graph_export.overlay_commands(p, true) {
+        if c.text == "[x] Expression legend" { found = true }
+    }
+    assert found
+    assert quotient_ui.graph_export.overlay_commands(p, true)[0].fill != quotient_ui.graph_export.overlay_commands(p, false)[0].fill
+}
