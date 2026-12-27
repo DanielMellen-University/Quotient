@@ -701,3 +701,140 @@ priv fn factor_text(root: quotient_engine.rational.Rational, variable: str) -> s
     if root.is_negative() { "(${variable} + ${root.neg().to_str()})" } else { "(${variable} - ${root.to_str()})" }
 }
 
+/// Solve one polynomial equation of any degree given as text.
+pub fn solve(source: str) -> PolySolution fails { PolySolveError } {
+    let equation = read_equation(source)?
+    let variable = equation.variable.clone()
+    let original_text = pretty(text(clone(equation.original)?)?)
+    let form = standard_form(equation)?
+    let degree = form.degree() ?? 0u64
+    let standard_text = equation_text(form, variable)?
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    if original_text != standard_text {
+        note(mut rec, .Distribute, "Expand and move every term to the left side to get the standard form ${standard_text}.", standard_text.clone())?
+    } else {
+        note(mut rec, .Simplify, "The equation is already in standard form: ${standard_text}.", standard_text.clone())?
+    }
+
+    let roots: Vec<Root> = []
+    let rational_roots: Vec<quotient_engine.rational.Rational> = []
+    let method: Method = .Deflation
+    let outcome: Outcome = .Roots
+
+    if form.is_zero() {
+        method = .Identity
+        outcome = .AllValues
+        note(mut rec, .Simplify, "Both sides are identical, so the equation is true for every value of ${variable}.", "0 = 0")?
+    } else if degree == 0u64 {
+        method = .Contradiction
+        outcome = .NoSolution
+        note(mut rec, .Evaluate, "The equation simplifies to ${form.coefficient(0u64).to_str()} = 0, which is never true, so there is no solution.", standard_text.clone())?
+    } else if degree <= 2u64 {
+        method = .Direct
+        note(mut rec, .Evaluate, "The equation has degree ${degree}, so solve it directly.", standard_text.clone())?
+        roots = solve_low_degree(form, variable.clone(), roots, mut rec)?
+    } else if is_biquadratic(form) {
+        method = .Biquadratic
+        let a = form.coefficient(4u64)
+        let b = form.coefficient(2u64)
+        let c = form.coefficient(0u64)
+        let in_u = try { quotient_engine.polynomial.Poly.new([c.clone(), b.clone(), a.clone()])? } catch { _ => fail .Limit }
+        let u_equation = equation_text(in_u, "u")?
+        note(mut rec, .Substitute, "Only even powers appear, so this is a biquadratic equation. Substitute u = ${variable}^2 to get ${u_equation}.", u_equation.clone())?
+        let solved = try { quotient_engine.quadratic_solver.solve(u_equation.clone())? } catch { _ => fail .Internal }
+        for step in solved.steps {
+            if step.starts_with("Rewrite the equation") || step.starts_with("The equation is already") { continue }
+            note(mut rec, .Evaluate, step.clone(), "${u_equation} [${rec.steps.len()}]")?
+        }
+        note(mut rec, .Substitute, "Now substitute back ${variable}^2 = u and take square roots of each value of u.", "${variable}^2 = u")?
+        for u in solved.roots {
+            let times = if solved.outcome is .Repeated { 2u64 } else { 1u64 }
+            roots = biquadratic_roots(u, times, variable.clone(), roots, mut rec)?
+        }
+    } else {
+        let current = poly_clone(form)?
+        note(mut rec, .Factor, "Look for rational roots with the rational root theorem, then divide them out by synthetic division.", standard_text.clone())?
+        let removed_zero = false
+        while (current.degree() ?? 0u64) > 0u64 && current.coefficient(0u64).is_zero() {
+            let (quotient, _) = synthetic(current, n(0))?
+            note(mut rec, .FactorGcf, "The constant term is zero, so ${variable} is a common factor and ${variable} = 0 is a root. Dividing by ${variable} leaves ${equation_text(quotient, variable)?}.", equation_text(quotient, variable)?)?
+            roots = add_root(roots, rational_root(n(0), 1u64)?)
+            rational_roots.push(n(0))
+            current = quotient
+            removed_zero = true
+        }
+        let _ = removed_zero
+        while (current.degree() ?? 0u64) > 2u64 {
+            let list = candidates(current)?
+            let before = equation_text(current, variable)?
+            if !list.is_empty() {
+                note(mut rec, .Evaluate, "For ${before} the possible rational roots are ${candidate_list_text(list)}.", before.clone())?
+            }
+            let found = false
+            for value in list {
+                let (quotient, remainder) = synthetic(current, value)?
+                if remainder.is_zero() {
+                    note(mut rec, .FactorRootDeflate, "Synthetic division by ${variable} = ${value.to_str()} gives remainder 0, so ${variable} = ${value.to_str()} is a root. The quotient is ${poly_text(quotient, variable)?}, so ${factor_text(value, variable)} * (${poly_text(quotient, variable)?}) = 0.", equation_text(quotient, variable)?)?
+                    roots = add_root(roots, rational_root(value, 1u64)?)
+                    rational_roots.push(value.clone())
+                    current = quotient
+                    found = true
+                    break
+                }
+            }
+            if !found { break }
+        }
+        let left = current.degree() ?? 0u64
+        if left <= 2u64 {
+            if !rational_roots.is_empty() && left > 0u64 {
+                note(mut rec, .Factor, "The remaining factor has degree ${left}: ${equation_text(current, variable)?}.", equation_text(current, variable)?)?
+            }
+            roots = solve_low_degree(current, variable.clone(), roots, mut rec)?
+        } else {
+            method = .Numeric
+            note(mut rec, .Evaluate, "No rational root was found for ${equation_text(current, variable)?}, so find the real roots numerically by bracketing sign changes.", equation_text(current, variable)?)?
+            let bound = root_bound(current)
+            note(mut rec, .Evaluate, "Every real root lies between ${fixed8(-bound)} and ${fixed8(bound)}. Scan that interval for sign changes.", equation_text(current, variable)?)?
+            let numeric = bracket_real(poly_clone(current)?, 0u64)?
+            for value in numeric {
+                let refined = value
+                note(mut rec, .Evaluate, "A sign change brackets a real root. Safeguarded bisection refines it to ${variable} ≈ ${fixed8(refined)}, which is a numeric approximation.", "${variable} ≈ ${fixed8(refined)}")?
+                roots = add_root(roots, numeric_root(refined))
+            }
+            if numeric.is_empty() {
+                note(mut rec, .Evaluate, "No sign change and no touching point was found, so the equation has no real roots. Any complex roots are not reported numerically.", "no real roots")?
+            }
+        }
+    }
+
+    let roots = sort_roots(roots)
+    if outcome is .Roots && roots.is_empty() { outcome = .NoSolution }
+    let solution_text = if outcome is .AllValues {
+        "Every value of ${variable}"
+    } else if roots.is_empty() {
+        if method is .Numeric { "No real solution" } else { "No solution" }
+    } else {
+        join_solutions(variable.clone(), roots)
+    }
+    let numeric = any_approximate(roots)
+    note(mut rec, .Evaluate, "The solution is ${solution_text}.", solution_text.clone())?
+    PolySolution {
+        variable: variable.clone(),
+        degree: degree,
+        outcome: outcome,
+        method: method,
+        numeric: numeric,
+        original_text: original_text,
+        standard_text: standard_text,
+        rational_roots: rational_roots,
+        roots: roots,
+        solution_text: solution_text,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Solve one polynomial equation given as source text.
+pub fn solve_source(source: str) -> PolySolution fails { PolySolveError } {
+    solve(source)?
+}
