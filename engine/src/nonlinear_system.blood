@@ -215,3 +215,45 @@ priv fn read_system(source: str) -> (Vec<Equation>, Vec<str>) fails { NonlinearE
     if names.len() != 2u64 { fail .NotTwoVariables }
     (move equations, move names)
 }
+
+priv fn contains_var(value: quotient_engine.ast.Expr, name: str) -> bool fails { NonlinearError } {
+    let found = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Internal }
+    found.contains(name)
+}
+
+/// Replace every occurrence of the named variable by the replacement.
+priv fn substitute(value: quotient_engine.ast.Expr, name: str, replacement: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    match value {
+        .Var(v) => {
+            if v == name { clone_expr(replacement)? } else { .Var(v.clone()) }
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term, name, clone_expr(replacement)?)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor, name, clone_expr(replacement)?)?) }
+            .Mul(move out)
+        },
+        .Call(fname, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg, name, clone_expr(replacement)?)?) }
+            .Call(fname.clone(), move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child(a)?, name, clone_expr(replacement)?)?), boxed(substitute(child(b)?, name, clone_expr(replacement)?)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child(a)?, name, clone_expr(replacement)?)?), boxed(substitute(child(b)?, name, clone_expr(replacement)?)?)),
+        .Neg(a) => .Neg(boxed(substitute(child(a)?, name, clone_expr(replacement)?)?)),
+        other => clone_expr(other)?,
+    }
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch {
+        _ => fail .Internal,
+    }
+}
