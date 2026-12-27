@@ -1,0 +1,189 @@
+namespace quotient_engine.explog_solver
+
+/// Structured failures from the exponential and logarithmic equation solver.
+pub enum ExpLogError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    NotEquation,
+    AmbiguousVariable,
+    InvalidVariable,
+    /// The equation is not an exponential or logarithmic equation of a
+    /// supported form.
+    Unsupported,
+    /// A logarithm base or argument makes the equation undefined as written.
+    Undefined,
+    Limit,
+    Internal,
+}
+
+@derive(Copy, Eq)
+pub enum Outcome { Solutions, NoRealSolution, AllReal }
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Solutions => "solutions",
+        .NoRealSolution => "no_real_solution",
+        .AllReal => "all_real",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Exponential, Logarithmic }
+
+pub fn kind_key(kind: Kind) -> str {
+    match kind {
+        .Exponential => "exponential",
+        .Logarithmic => "logarithmic",
+    }
+}
+
+/// One candidate value with exact text, LaTeX, and a numeric value.
+pub struct Value {
+    pub text: str,
+    pub latex: str,
+    pub numeric: f64,
+}
+
+/// A candidate rejected by the domain check, with the reason.
+pub struct Rejection {
+    pub value: Value,
+    pub reason: str,
+}
+
+/// One recorded step with a plain-English title and explanation.
+pub struct SolveStep {
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub after_text: str,
+}
+
+pub struct ExpLogSolution {
+    pub variable: str,
+    pub kind: Kind,
+    pub outcome: Outcome,
+    /// Accepted solutions in increasing numeric order.
+    pub solutions: Vec<Value>,
+    /// Candidates that solve the transformed equation but fail a domain check.
+    pub rejected: Vec<Rejection>,
+    /// "x = 5", "x = 1, x = 4", "No real solution", or "All real numbers".
+    pub solution_text: str,
+    /// Domain conditions from the original logarithms, such as "x > 3".
+    pub domain: Vec<str>,
+    pub steps: Vec<SolveStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { ExpLogError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExpLogError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { ExpLogError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { ExpLogError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Internal }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { ExpLogError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .Internal }
+}
+
+priv fn rat(num: i64, den: i64) -> quotient_engine.rational.Rational fails { ExpLogError } {
+    try { quotient_engine.rational.Rational.new(std.bigint.BigInt.from_i64(num), std.bigint.BigInt.from_i64(den))? } catch { _ => fail .Internal }
+}
+
+priv fn radd(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ExpLogError } {
+    try { a.add(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rsub(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ExpLogError } {
+    try { a.sub(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rmul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ExpLogError } {
+    try { a.mul(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rdiv(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ExpLogError } {
+    if b.is_zero() { fail .Undefined }
+    try { a.div(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rneg(a: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational { a.neg() }
+
+priv fn rzero() -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.zero() }
+
+priv fn rone() -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.one() }
+
+priv fn rint(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+
+priv fn rpositive(a: quotient_engine.rational.Rational) -> bool { !a.is_zero() && !a.is_negative() }
+
+priv fn rnum(move value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if value.is_negative() { return .Neg(boxed(.Num(value.abs()))) }
+    .Num(value)
+}
+
+/// Solve one exponential or logarithmic equation for the inferred unknown.
+pub fn solve_explog(source: str) -> ExpLogSolution fails { ExpLogError } {
+    solve_explog_for(source, "")?
+}
+
+/// Solve one exponential or logarithmic equation given as source text.
+pub fn solve_explog_source(source: str) -> ExpLogSolution fails { ExpLogError } {
+    solve_explog_for(source, "")?
+}
+
+/// Solve one equation for the named unknown. An empty name infers it.
+pub fn solve_explog_for(source: str, requested: str) -> ExpLogSolution fails { ExpLogError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let .Rel(op, left_box, right_box) = entry.expression else { fail .NotEquation }
+    if op != .Eq { fail .NotEquation }
+    let left = child(left_box)?
+    let right = child(right_box)?
+    let variable = choose_variable(left, right, requested)?
+    let _ = variable
+    fail .Unsupported
+}
+
+priv fn names(expr: quotient_engine.ast.Expr) -> Vec<str> fails { ExpLogError } {
+    try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Internal }
+}
+
+priv fn choose_variable(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, requested: str) -> str fails { ExpLogError } {
+    let found: Vec<str> = []
+    for name in names(left)? {
+        if !found.contains(name) { found.push(name.clone()) }
+    }
+    for name in names(right)? {
+        if !found.contains(name) { found.push(name.clone()) }
+    }
+    if requested.len() > 0u64 {
+        if !found.contains(requested) { fail .InvalidVariable }
+        return requested.clone()
+    }
+    if found.contains("x") { return "x" }
+    if found.len() == 1u64 { return found[0u64].clone() }
+    if found.is_empty() { return "x" }
+    fail .AmbiguousVariable
+}
