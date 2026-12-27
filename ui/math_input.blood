@@ -163,6 +163,7 @@ pub fn apply_edit(mut f: ui.TextField, change: ui.FieldChange) {
 }
 
 fn typed(mut f: ui.TextField, text: str, ns: u64) -> bool {
+    if symbol_replacement(mut f, text, ns) { return true }
     let close = closing_for(text)
     if close.len() > 0u64 {
         let selected = f.selected()
@@ -197,4 +198,56 @@ fn pair_delete(mut f: ui.TextField) -> bool {
     f.select(caret - 1u64, caret + 1u64)
     let _ = f.cut()
     true
+}
+
+/// Quick symbol replacements while typing: pi becomes its glyph, sqrt
+/// becomes the radical glyph, and <= / >= become relation glyphs. Word
+/// forms only fire at a word boundary, so pine or asqrt stay literal.
+/// The engine lexer reads every glyph back, so parsing is unchanged.
+fn symbol_replacement(mut f: ui.TextField, text: str, ns: u64) -> bool {
+    if !f.selection.empty() { return false }
+    let caret = f.selection.caret
+    // A glyph typed over by more identifier letters turns back into its
+    // word, so pine and asqrt stay literal names.
+    if text.len() == 1u64 && is_ident_byte(text.byte(0u64)) && caret > 0u64 {
+        let prev = std.text.decode_char(f.value, prev_boundary(f.value, caret))
+        let word = if prev.c == 'π' { "pi" } else if prev.c == '√' { "sqrt" } else { "" }
+        if word.len() > 0u64 {
+            let start = prev_boundary(f.value, caret)
+            f.select(start, caret)
+            let restored: str = ""
+            restored.push(word)
+            restored.push(text)
+            let _ = f.commit(restored, ns)
+            return true
+        }
+    }
+    if text == "i" && caret >= 1u64 && f.value[caret - 1u64..caret] == "p" {
+        if caret >= 2u64 && is_ident_byte(f.value.byte(caret - 2u64)) { return false }
+        return replace_before(mut f, 1u64, "π", ns)
+    }
+    if text == "t" && caret >= 3u64 && f.value[caret - 3u64..caret] == "sqr" {
+        if caret >= 4u64 && is_ident_byte(f.value.byte(caret - 4u64)) { return false }
+        return replace_before(mut f, 3u64, "√", ns)
+    }
+    if text == "=" && caret >= 1u64 {
+        let before = f.value[caret - 1u64..caret]
+        if before == "<" { return replace_before(mut f, 1u64, "≤", ns) }
+        if before == ">" { return replace_before(mut f, 1u64, "≥", ns) }
+    }
+    false
+}
+
+fn replace_before(mut f: ui.TextField, count: u64, glyph: str, ns: u64) -> bool {
+    let caret = f.selection.caret
+    f.select(caret - count, caret)
+    let _ = f.commit(glyph, ns)
+    true
+}
+
+/// Byte offset of the grapheme boundary just before `at`.
+fn prev_boundary(text: str, at: u64) -> u64 {
+    let start = at - 1u64
+    while start > 0u64 && (text.byte(start) & 192u8) == 128u8 { start -= 1u64 }
+    start
 }
