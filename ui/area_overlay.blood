@@ -211,3 +211,94 @@ pub fn snap_bound(world_x: f64, tolerance: f64) -> BoundValue {
         bound_numeric(world_x)
     }
 }
+
+/// Live definite integral evaluation result displayed in the overlay readout pill.
+pub struct IntegralReadout {
+    pub kind: EvalKind = EvalKind.Idle
+    pub value_text: str = ""
+    pub value_latex: str = ""
+    pub numeric_value: f64 = 0.0
+    pub method: str = ""
+    pub reversed: bool = false
+    pub antiderivative_text: str = ""
+    pub error_text: str = ""
+}
+
+pub fn idle_readout() -> IntegralReadout {
+    IntegralReadout {}
+}
+
+priv fn format_definite_error(e: quotient_engine.definite_integral.DefiniteError) -> str {
+    match e {
+        .Parse(_) => "parse error"
+        .Statement => "invalid expression"
+        .InvalidVariable => "invalid variable"
+        .InvalidBound { bound } => {
+            let s = "invalid bound: "
+            s.push(bound)
+            move s
+        }
+        .Divergent { location, reason } => {
+            let s = "divergent at "
+            s.push(location)
+            if !reason.is_empty() {
+                s.push(" (")
+                s.push(reason)
+                s.push(")")
+            }
+            move s
+        }
+        .Undefined { location } => {
+            let s = "undefined at "
+            s.push(location)
+            move s
+        }
+        .NotConverged => "not converged"
+        .Limit => "limit exceeded"
+        .Internal => "internal error"
+    }
+}
+
+/// Evaluates the definite integral of source over [lower_expr, upper_expr]
+/// in-process using quotient_engine.api.definite_integral_source.
+pub fn evaluate_integral(
+    source: str,
+    variable: str,
+    lower_expr: str,
+    upper_expr: str,
+) -> IntegralReadout {
+    if source.is_empty() {
+        return IntegralReadout {
+            kind: EvalKind.Error
+            error_text: "empty expression"
+        }
+    }
+    try {
+        let res = quotient_engine.api.definite_integral_source(source, variable, lower_expr, upper_expr)?
+        let kind = match res.status {
+            .Exact => EvalKind.Exact
+            .Numeric => EvalKind.Numeric
+        }
+        let val_text = if kind is EvalKind.Numeric {
+            format_bound_float(res.numeric_value)
+        } else {
+            res.value_text.clone()
+        }
+        IntegralReadout {
+            kind: kind
+            value_text: move val_text
+            value_latex: res.value_latex.clone()
+            numeric_value: res.numeric_value
+            method: res.method.clone()
+            reversed: res.reversed
+            antiderivative_text: res.antiderivative_text.clone()
+            error_text: ""
+        }
+    } catch {
+        err => IntegralReadout {
+            kind: EvalKind.Error
+            value_text: "undefined"
+            error_text: format_definite_error(err)
+        }
+    }
+}
