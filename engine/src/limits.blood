@@ -827,3 +827,91 @@ priv fn explain_side(mut log: quotient_engine.steps.StepLog, mut notes: Vec<str>
     }
     notes.push("This limit is not handled by direct substitution, cancellation, or rationalization.")
 }
+
+priv fn point_rational(point: quotient_engine.ast.Expr) -> quotient_engine.rational.Rational fails { LimitError } {
+    if point is .Const(.Inf) { fail .InvalidPoint }
+    let value = exact(point)?
+    if value is .Value(v) { return v }
+    fail .InvalidPoint
+}
+
+priv fn valid_variable(variable: str) -> bool {
+    if variable.len() == 0u64 || variable.len() > 32u64 { return false }
+    for i in 0u64..variable.len() {
+        let b = variable.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        let digit = b >= 48 && b <= 57
+        if !letter && !(digit && i > 0u64) { return false }
+    }
+    true
+}
+
+priv fn clone_outcome(outcome: One) -> One {
+    match outcome {
+        .Finite(value) => .Finite(value.clone()),
+        .PosInf => .PosInf,
+        .NegInf => .NegInf,
+        .Indeterminate => .Indeterminate,
+        .Unsupported => .Unsupported,
+    }
+}
+
+/// Compute the limit of an expression as the variable approaches a finite point.
+pub fn limit(expression: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr, side: quotient_engine.ast.LimitSide) -> LimitResult fails { LimitError } {
+    try { quotient_engine.ast.validate(expression)? } catch { e => fail .Shape(e) }
+    if !valid_variable(variable) { fail .InvalidVariable }
+    let at = point_rational(point)?
+    let log = quotient_engine.steps.StepLog.new()
+    let notes: Vec<str> = []
+    let left_kind: Option<LimitKind> = .None
+    let right_kind: Option<LimitKind> = .None
+    let left_text = ""
+    let right_text = ""
+    let outcome: One = .Unsupported
+    if side == .Both {
+        let left = one_side(expression, variable, at, -1)?
+        let right = one_side(expression, variable, at, 1)?
+        if left.outcome is .Unsupported || right.outcome is .Unsupported { fail .Unsupported }
+        left_kind = .Some(outcome_kind(left.outcome))
+        right_kind = .Some(outcome_kind(right.outcome))
+        left_text = outcome_text(left.outcome)?
+        right_text = outcome_text(right.outcome)?
+        if same_outcome(left.outcome, right.outcome)? {
+            outcome = clone_outcome(left.outcome)
+            if left.method == right.method && !left.rewritten_abs && !right.rewritten_abs {
+                explain_side(mut log, mut notes, expression, variable, at, .Both, left)?
+            } else {
+                explain_side(mut log, mut notes, expression, variable, at, .Left, left)?
+                explain_side(mut log, mut notes, expression, variable, at, .Right, right)?
+                notes.push("The left-hand and right-hand limits are both ${left_text}, so the two-sided limit is ${left_text}.")
+            }
+        } else {
+            outcome = .Indeterminate
+            explain_side(mut log, mut notes, expression, variable, at, .Left, left)?
+            explain_side(mut log, mut notes, expression, variable, at, .Right, right)?
+            notes.push("The left-hand limit is ${left_text} and the right-hand limit is ${right_text}. They disagree, so the two-sided limit does not exist.")
+            record_text(mut log, .Evaluate, limit_expr(clone(expression)?, variable, at, .Both), "Does not exist")?
+        }
+    } else {
+        let work = one_side(expression, variable, at, side_code(side))?
+        if work.outcome is .Unsupported { fail .Unsupported }
+        outcome = clone_outcome(work.outcome)
+        explain_side(mut log, mut notes, expression, variable, at, side, work)?
+    }
+    let value = outcome_expr(outcome)
+    LimitResult {
+        expression: clone(expression)?,
+        variable: variable.clone(),
+        point: at,
+        side: side,
+        kind: outcome_kind(outcome),
+        value: value,
+        value_text: outcome_text(outcome)?,
+        left: left_kind,
+        left_text: left_text.clone(),
+        right: right_kind,
+        right_text: right_text.clone(),
+        steps: log,
+        notes: move notes,
+    }
+}
