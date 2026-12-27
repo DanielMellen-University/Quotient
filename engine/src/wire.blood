@@ -70,6 +70,8 @@ pub fn handle_request(request: [u8]) -> str {
         plot_inequality_operation(envelope.input)
     } else if envelope.op == "plot_implicit" {
         implicit_operation(envelope.input, envelope.object_input)
+    } else if envelope.op == "find_roots" {
+        roots_operation(envelope.input, envelope.object_input)
     } else if envelope.op == "plot_polar" {
         plot_polar_operation(envelope.input)
     } else if envelope.op == "solve_linear" {
@@ -528,6 +530,50 @@ priv fn poi_operation(object_input: Option<str>) -> str {
     }
     std.text.push(mut out, "]}")
     success(out)
+}
+
+priv fn roots_failure(error: quotient_engine.roots.RootError) -> quotient_engine.json.RequestError {
+    match error {
+        .Parse(parsed) => parse_failure(parsed),
+        .Shape => quotient_engine.json.request_error(
+            "ROOT_EXPRESSION_SHAPE", "Find roots of one explicit expression or equation without restrictions"),
+        .InvalidBinding => quotient_engine.json.request_error(
+            "ROOT_BINDING_ERROR", "Root slider name or value is invalid"),
+        .InvalidViewport => quotient_engine.json.request_error(
+            "ROOT_VIEWPORT_ERROR", "Root viewport must have an increasing finite x range"),
+        .InvalidOptions => quotient_engine.json.request_error(
+            "ROOT_OPTIONS_ERROR", "Root samples must be between 8 and 4096"),
+        .Expression(_) => quotient_engine.json.request_error(
+            "ROOT_EXPRESSION_SHAPE", "Root expression could not be read within limits"),
+        .Evaluation(_) => quotient_engine.json.request_error(
+            "ROOT_EVALUATION_ERROR", "Root expression cannot be evaluated; bind every slider it uses"),
+    }
+}
+
+/// find_roots takes the curve text as a string input over [-10, 10], or an
+/// object with the expression, x range, sample count, angle mode and
+/// slider bindings, using the plot_implicit object keys.
+priv fn roots_operation(input: str, object_input: Option<str>) -> str {
+    let expression = input.clone()
+    let bindings = Map.new<str, f64>()
+    let options = quotient_engine.roots.Options.new(-10.0, 10.0)
+    if object_input is .Some(text) {
+        let request = match quotient_engine.json.parse_request(text) {
+            .Ok(value) => value,
+            .Err(error) => return failure(error),
+        }
+        expression = request.expression.clone()
+        bindings = request.bindings.clone()
+        options.x_min = request.options.x_min
+        options.x_max = request.options.x_max
+        options.mode = request.options.mode
+        if request.options.columns != 128u64 { options.samples = request.options.columns }
+    }
+    let found = match (try quotient_engine.api.find_roots(expression, bindings, options)) {
+        .Ok(found) => found.clone(),
+        .Err(error) => return failure(roots_failure(error)),
+    }
+    success(quotient_engine.roots_wire.render(found))
 }
 
 priv fn linear_failure(error: quotient_engine.linear_solver.LinearError) -> quotient_engine.json.RequestError {
