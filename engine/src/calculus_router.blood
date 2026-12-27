@@ -235,3 +235,77 @@ pub fn detect_calculus_intent(source: str) -> Option<CalculusOp> {
     .None
 }
 
+priv fn parse_one_expr(source: str) -> quotient_engine.ast.Expr fails { CalculusError } {
+    let parsed = match quotient_engine.parser.parse(source) { .Ok(doc) => doc, .Err(err) => fail .Parse(err) }
+    if parsed.statements.len() != 1u64 { fail .InvalidRequest("Expected a single expression") }
+    parsed.statements[0u64].expression.clone()
+}
+
+priv fn infer_var(source: str) -> str {
+    let parsed = match quotient_engine.parser.parse(source) { .Ok(doc) => doc, .Err(_) => return "x" }
+    if parsed.statements.is_empty() { return "x" }
+    let names = try { quotient_engine.ast.free_vars(parsed.statements[0u64].expression)? } catch { _ => return "x" }
+    for n in names { if n == "x" { return "x" } }
+    if names.is_empty() { "x" } else { names[0u64].clone() }
+}
+
+priv fn strip_trailing_dx(source: str) -> (str, Option<str>) {
+    let s = trim_ws(source)
+    let end = s.len()
+    let i = end
+    while i > 0u64 && is_ident_char(s.byte(i - 1u64)) { i -= 1u64 }
+    if i >= 1u64 && end - i >= 2u64 && s.byte(i) == 100u8 && is_letter(s.byte(i + 1u64)) && s.byte(i - 1u64) == 32u8 {
+        let before = trim_ws(s[0u64..i].clone())
+        let v = s[i + 1u64..end].clone()
+        if !before.is_empty() && is_valid_var(v) { return (before, .Some(v)) }
+    }
+    (s, .None)
+}
+
+pub struct DiffInput { pub expression: str, pub variable: str, pub order: i64, pub implicit: bool }
+
+pub fn parse_diff_input(source: str) -> DiffInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    if is_leibniz_diff_prefix(s) {
+        let order: i64 = 1
+        let v_start = 3u64
+        if starts_with(s, "d^") {
+            let i = 2u64
+            while i < s.len() && is_digit(s.byte(i)) { i += 1u64 }
+            let .Some(ord) = parse_i64_str(s[2u64..i].clone()) else { fail .InvalidRequest("Invalid order") }
+            order = ord
+            v_start = i + 2u64
+        }
+        let j = v_start
+        while j < s.len() && is_ident_char(s.byte(j)) { j += 1u64 }
+        let v = req_var(s[v_start..j].clone())?
+        if j < s.len() && s.byte(j) == 94u8 { j += 1u64; while j < s.len() && is_digit(s.byte(j)) { j += 1u64 } }
+        let expr_str = strip_outer_parens(trim_ws(s[j..s.len()].clone()))
+        if expr_str.is_empty() { fail .InvalidRequest("Missing expression") }
+        return DiffInput { expression: expr_str.clone(), variable: v, order: order, implicit: has_top_level_byte(expr_str, 61u8) }
+    }
+    let args = split_top_level(unwrap1(s, "diff"), 44u8)
+    if args.is_empty() || args.len() > 3u64 { fail .InvalidRequest("Invalid diff arguments") }
+    let expr_str = args[0u64].clone()
+    let v = if args.len() >= 2u64 { req_var(args[1u64].clone())? } else { infer_var(expr_str) }
+    let order: i64 = if args.len() == 3u64 {
+        let .Some(n) = parse_i64_str(args[2u64].clone()) else { fail .InvalidRequest("Invalid order") }
+        n
+    } else { 1 }
+    if order < 1 { fail .InvalidRequest("Order must be positive") }
+    DiffInput { expression: expr_str.clone(), variable: v, order: order, implicit: has_top_level_byte(expr_str, 61u8) }
+}
+
+pub struct IntegrateInput { pub expression: str, pub variable: str }
+
+pub fn parse_integrate_input(source: str) -> IntegrateInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    let args = split_top_level(unwrap2(s, "int", "integrate"), 44u8)
+    if args.len() == 2u64 { return IntegrateInput { expression: args[0u64].clone(), variable: req_var(args[1u64].clone())? } }
+    if args.len() != 1u64 { fail .InvalidRequest("Invalid integrate arguments") }
+    let (expr_str, dx_v) = strip_trailing_dx(args[0u64].clone())
+    IntegrateInput { expression: expr_str.clone(), variable: match dx_v { .Some(v) => v, .None => infer_var(expr_str) } }
+}
+
