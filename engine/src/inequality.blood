@@ -319,3 +319,52 @@ priv fn explicit_boundary(parsed: Parsed, options: Options) -> Vec<Vec<Point>> f
     }
     segments
 }
+
+/// Evaluate one side at a point, with slider bindings applied.
+priv fn value_at(expr: quotient_engine.ast.Expr, x: f64, y: f64, options: Options) -> f64 fails { InequalityError } {
+    let variables = options.variables.clone()
+    variables.insert("x", x)
+    variables.insert("y", y)
+    try {
+        quotient_engine.numeric.evaluate(expr, variables, options.mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+}
+
+/// Test whether `(x, y)` satisfies the relation. A non-finite value on
+/// either side, or a non-finite coordinate, is undefined.
+priv fn membership_of(relation: Relation, left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, x: f64, y: f64, options: Options) -> Membership fails { InequalityError } {
+    if !x.is_finite() || !y.is_finite() { return .Undefined }
+    let a = value_at(left, x, y, options)?
+    let b = value_at(right, x, y, options)?
+    if !a.is_finite() || !b.is_finite() { return .Undefined }
+    if holds(relation, a, b) { .Inside } else { .Outside }
+}
+
+/// Point membership for a plotted region, using its slider bindings.
+pub fn contains(plotted: Region, x: f64, y: f64) -> Membership fails { InequalityError } {
+    membership_of(plotted.relation, plotted.left, plotted.right, x, y, plotted.options)?
+}
+
+/// Point membership for an inequality row without building its boundary.
+pub fn contains_source(source: str, x: f64, y: f64, options: Options) -> Membership fails { InequalityError } {
+    if !valid_options(options) { fail .InvalidOptions }
+    let parsed = parse_inequality(source)?
+    membership_of(parsed.relation, parsed.left, parsed.right, x, y, options)?
+}
+
+/// Plot one inequality row: boundary polylines, strictness, and fill
+/// direction for explicit rows.
+pub fn plot(source: str, options: Options) -> Region fails { InequalityError } {
+    if !valid_options(options) { fail .InvalidOptions }
+    let parsed = parse_inequality(source)?
+    let segments: Vec<Vec<Point>> = if parsed.form is .Implicit { [] } else { explicit_boundary(parsed, options)? }
+    Region {
+        form: parsed.form, relation: parsed.relation, strict: is_strict(parsed.relation),
+        fill: fill_of(parsed), segments: move segments,
+        columns: options.columns, rows: options.rows, mask: [], undefined_cells: 0u64,
+        left: parsed.left, right: parsed.right, axis_on_left: parsed.axis_on_left,
+        options: options.clone(),
+    }
+}
