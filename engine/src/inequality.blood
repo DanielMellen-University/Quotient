@@ -233,3 +233,89 @@ priv fn fill_of(parsed: Parsed) -> Fill {
         if low { .Left } else { .Right }
     }
 }
+
+/// Copy an expression, replacing bound slider names with their values and,
+/// when `rename_y` is set, the coordinate `y` with `x` so the explicit
+/// sampler can walk it as a function of one variable.
+priv fn prepare(expr: quotient_engine.ast.Expr, rename_y: bool, variables: Map<str, f64>) -> quotient_engine.ast.Expr fails { InequalityError } {
+    let copy = clone_expr(expr)?
+    match copy {
+        .Var(name) => {
+            if rename_y && name == "y" { return .Var("x") }
+            if name != "x" && !(rename_y && name == "y") {
+                if variables.lookup_str(name) is .Some(value) { return .Float(value) }
+            }
+            .Var(name.clone())
+        },
+        .Add(parts) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for part in parts { out.push(prepare(part, rename_y, variables)?) }
+            .Add(move out)
+        },
+        .Mul(parts) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for part in parts { out.push(prepare(part, rename_y, variables)?) }
+            .Mul(move out)
+        },
+        .Div(left, right) => .Div(quotient_engine.ast.boxed(prepare(std.Box.view(left), rename_y, variables)?), quotient_engine.ast.boxed(prepare(std.Box.view(right), rename_y, variables)?)),
+        .Pow(left, right) => .Pow(quotient_engine.ast.boxed(prepare(std.Box.view(left), rename_y, variables)?), quotient_engine.ast.boxed(prepare(std.Box.view(right), rename_y, variables)?)),
+        .Neg(child) => .Neg(quotient_engine.ast.boxed(prepare(std.Box.view(child), rename_y, variables)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(prepare(arg, rename_y, variables)?) }
+            .Call(name.clone(), move out)
+        },
+        .Rel(op, left, right) => .Rel(op, quotient_engine.ast.boxed(prepare(std.Box.view(left), rename_y, variables)?), quotient_engine.ast.boxed(prepare(std.Box.view(right), rename_y, variables)?)),
+        _ => copy,
+    }
+}
+
+priv fn sampler_options(options: Options, along_y: bool) -> quotient_engine.sampler.Options {
+    let sample = if along_y {
+        quotient_engine.sampler.Options.new(options.y_min, options.y_max)
+    } else {
+        quotient_engine.sampler.Options.new(options.x_min, options.x_max)
+    }
+    if along_y {
+        sample.y_min = options.x_min
+        sample.y_max = options.x_max
+    } else {
+        sample.y_min = options.y_min
+        sample.y_max = options.y_max
+    }
+    sample.base_intervals = options.base_intervals
+    sample.mode = options.mode
+    sample
+}
+
+priv fn sample_error(error: quotient_engine.sampler.SampleError) -> InequalityError {
+    match error {
+        .InvalidViewport | .InvalidOptions => .InvalidOptions,
+        .Evaluation(reason) => .Evaluation(reason),
+    }
+}
+
+/// Sample the boundary of an explicit inequality with the adaptive sampler.
+priv fn explicit_boundary(parsed: Parsed, options: Options) -> Vec<Vec<Point>> fails { InequalityError } {
+    let along_y = parsed.form is .ExplicitX
+    let boundary = if parsed.axis_on_left { parsed.right } else { parsed.left }
+    let prepared = prepare(boundary, along_y, options.variables)?
+    let curve = try {
+        quotient_engine.sampler.sample(prepared, sampler_options(options, along_y))?
+    } catch {
+        error => fail sample_error(error),
+    }
+    let segments: Vec<Vec<Point>> = []
+    for segment in curve.segments {
+        let line: Vec<Point> = []
+        for p in segment {
+            if along_y {
+                line.push(Point { x: p.y, y: p.x })
+            } else {
+                line.push(Point { x: p.x, y: p.y })
+            }
+        }
+        if !line.is_empty() { segments.push(move line) }
+    }
+    segments
+}
