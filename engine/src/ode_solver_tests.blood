@@ -1,0 +1,233 @@
+namespace quotient_engine.ode_solver_tests
+
+priv fn solve(source: str) -> quotient_engine.ode_solver.OdeSolution fails { quotient_engine.ode_solver.OdeError } {
+    quotient_engine.api.solve_ode(source)?
+}
+
+priv fn solution(source: str) -> str {
+    try { solve(source)?.solution_text.clone() } catch { _ => "error" }
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = solve(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .NotEquation => "not equation",
+            .NotFirstOrder => "not first order",
+            .Unsupported => "unsupported",
+            .InvalidInitial => "invalid initial",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn parse_expr(source: str) -> quotient_engine.ast.Expr fails { quotient_engine.ode_solver.OdeError } {
+    let .Ok(parsed) = quotient_engine.parser.parse(source) else { fail quotient_engine.ode_solver.OdeError.Unsupported }
+    try { quotient_engine.ast.expr_clone(parsed.statements[0u64].expression)? } catch { _ => fail quotient_engine.ode_solver.OdeError.Internal }
+}
+
+priv fn eval_at(value: quotient_engine.ast.Expr, x: f64, y: f64) -> Option<f64> {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", x)
+    vars.insert("y", y)
+    vars.insert("t", x)
+    vars.insert("v", y)
+    vars.insert("k", 3.0)
+    vars.insert("C", 1.5)
+    let attempt = try quotient_engine.numeric.evaluate(value, vars, .Rad)
+    if attempt is .Ok(v) {
+        if v.is_nan() || v.is_infinite() { return .None }
+        return .Some(v)
+    }
+    .None
+}
+
+priv fn rhs_of(r: quotient_engine.ode_solver.OdeSolution) -> quotient_engine.ast.Expr fails { quotient_engine.ode_solver.OdeError } {
+    let parts = r.normalized_text.split(" = ")
+    if parts.len() < 2u64 { fail quotient_engine.ode_solver.OdeError.Unsupported }
+    let rhs = parts[1u64].clone()
+    let joined = rhs
+    parse_expr(joined)?
+}
+
+/// Check the solution satisfies the ODE at sample points by differentiation.
+priv fn satisfies(source: str) -> bool {
+    try {
+        let r = solve(source)?
+        let rhs = rhs_of(r)?
+        let indep = r.independent.clone()
+        let dep = r.dependent.clone()
+        let points: Vec<f64> = [0.4, 0.9, 1.6]
+        let checked = 0u64
+        for x in points {
+            if r.explicit {
+                let y_expr = quotient_engine.ast.expr_clone(r.solution_expr)?
+                let dy = quotient_engine.diff.differentiate(quotient_engine.ast.expr_clone(y_expr)?, indep.clone())?
+                let .Some(yv) = eval_at(y_expr, x, 0.0) else { continue }
+                let .Some(dv) = eval_at(quotient_engine.ast.expr_clone(dy.expression)?, x, 0.0) else { continue }
+                let f = quotient_engine.ast.expr_clone(rhs)?
+                let vars = Map.new<str, f64>()
+                vars.insert(indep.clone(), x)
+                vars.insert(dep.clone(), yv)
+                vars.insert("k", 3.0)
+                vars.insert("C", 1.5)
+                let attempt = try quotient_engine.numeric.evaluate(f, vars, .Rad)
+                if attempt is .Ok(fv) {
+                    if fv.is_nan() { continue }
+                    checked += 1u64
+                    if (dv - fv).abs() > 1e-6 * (1.0 + fv.abs()) { return false }
+                }
+            } else {
+                let f_expr = quotient_engine.ast.expr_clone(r.solution_expr)?
+                let fx = quotient_engine.diff.differentiate(quotient_engine.ast.expr_clone(f_expr)?, indep.clone())?
+                let fy = quotient_engine.diff.differentiate(quotient_engine.ast.expr_clone(f_expr)?, dep.clone())?
+                let ys: Vec<f64> = [0.6, 1.4, -0.8]
+                for y in ys {
+                    let vars = Map.new<str, f64>()
+                    vars.insert(indep.clone(), x)
+                    vars.insert(dep.clone(), y)
+                    vars.insert("k", 3.0)
+                    let a = try quotient_engine.numeric.evaluate(quotient_engine.ast.expr_clone(fx.expression)?, vars, .Rad)
+                    let b = try quotient_engine.numeric.evaluate(quotient_engine.ast.expr_clone(fy.expression)?, vars, .Rad)
+                    let c = try quotient_engine.numeric.evaluate(quotient_engine.ast.expr_clone(rhs)?, vars, .Rad)
+                    if a is .Ok(fxv) && b is .Ok(fyv) && c is .Ok(fv) {
+                        if fxv.is_nan() || fyv.is_nan() || fv.is_nan() { continue }
+                        checked += 1u64
+                        if (fxv + fyv * fv).abs() > 1e-6 * (1.0 + fxv.abs()) { return false }
+                    }
+                }
+
+            }
+        }
+        checked > 0u64
+    } catch { _ => false }
+}
+
+test "separable equation y' = x*y" {
+    assert solution("y' = x*y") == "y = C * e^((1/2) * x^2)"
+    assert solve("y' = x*y")?.method == .Separable
+}
+
+test "separable equation y' = -x/y is implicit" {
+    let r = solve("y' = -x/y")?
+    assert !r.explicit
+    assert r.solution_text == "(1/2) * y^2 + (1/2) * x^2 = C"
+}
+
+test "linear equation y' + y = e^x" {
+    let r = solve("y' + y = e^x")?
+    assert r.method == .Linear
+    assert r.solution_text == "y = (1/2) * e^x + C * e^(-1 * x)"
+}
+
+test "separable equation y' = k*y" {
+    assert solution("y' = k*y") == "y = C * e^(k * x)"
+}
+
+test "linear equation y' + (1/x)*y = x" {
+    let r = solve("y' + (1/x)*y = x")?
+    assert r.method == .Linear
+    assert r.solution_text.contains("x^(-1)")
+}
+
+test "equation y' = f(x)" {
+    assert solution("y' = x^2") == "y = (1/3) * x^3 + C"
+    assert solution("y' = sin(x)") == "y = -cos(x) + C"
+}
+
+test "initial condition fixes the constant" {
+    let r = solve("y' = x*y, y(0) = 1")?
+    assert r.particular
+    assert r.constant_text == "1"
+    assert r.solution_text == "y = e^((1/2) * x^2)"
+    let s = quotient_engine.api.solve_ode_ivp("y' + y = e^x", "0", "2")?
+    assert s.constant_text == "3/2"
+    assert s.solution_text == "y = (1/2) * e^x + (3/2) * e^(-1 * x)"
+}
+
+test "implicit initial condition fixes the constant" {
+    let r = solve("y' = -x/y, y(0) = 3")?
+    assert r.particular
+    assert r.constant_text == "9/2"
+    assert r.solution_text == "(1/2) * y^2 + (1/2) * x^2 = 9/2"
+}
+
+test "other notations for the derivative" {
+    assert solution("dy/dx = x*y") == "y = C * e^((1/2) * x^2)"
+    assert solution("diff(y, x, 1) = x*y") == "y = C * e^((1/2) * x^2)"
+    assert solution("dy/dx + y = e^x") == "y = (1/2) * e^x + C * e^(-1 * x)"
+}
+
+test "additional separable cases" {
+    assert solution("y' = 2*x*y") == "y = C * e^x^2"
+    assert solution("y' = -y") == "y = C * e^(-x)"
+    let r = solve("y' = y^2")?
+    assert !r.explicit
+}
+
+test "unsupported and non-first-order equations are reported" {
+    assert error_kind("y'' = x") == "not first order"
+    assert error_kind("diff(y, x, 2) = x") == "not first order"
+    assert error_kind("y' = x + y^2") == "unsupported"
+    assert error_kind("x + y = 1") == "unsupported"
+    assert error_kind("y' = ") == "parse"
+    assert error_kind("(y')^2 = x") == "unsupported"
+}
+
+test "steps describe the derivation" {
+    let r = solve("y' = x*y")?
+    assert r.steps.len() >= 4u64
+    let titles = ""
+    for st in r.steps { titles = "${titles}|${st.title}" }
+    assert titles.contains("separable")
+    assert titles.contains("Separate")
+    assert titles.contains("Integrate")
+    let l = solve("y' + y = e^x, y(0) = 2")?
+    let lt = ""
+    for st in l.steps { lt = "${lt}|${st.title}|${st.explanation}" }
+    assert lt.contains("linear")
+    assert lt.contains("integrating factor")
+    assert lt.contains("initial condition")
+    for st in l.steps {
+        assert st.before_text != st.after_text
+        assert !st.explanation.contains("\u{2014}")
+    }
+}
+
+test "implicit solutions satisfy the ODE" {
+    assert satisfies("y' = -x/y")
+    assert satisfies("y' = -x/y, y(0) = 3")
+    assert satisfies("y' = y^2")
+}
+
+test "explicit solutions satisfy the ODE" {
+    assert satisfies("y' = x*y")
+    assert satisfies("y' + y = e^x")
+    assert satisfies("y' = k*y")
+    assert satisfies("y' + (1/x)*y = x")
+    assert satisfies("y' = x^2")
+    assert satisfies("y' = x*y, y(0) = 1")
+    assert satisfies("y' + y = e^x, y(0) = 2")
+    assert satisfies("y' = 2*x*y")
+}
+
+test "source alias agrees with solve_ode" {
+    let a = quotient_engine.api.solve_ode_source("y' = x*y")?
+    assert a.solution_text == "y = C * e^((1/2) * x^2)"
+    assert quotient_engine.ode_solver.method_key(.Linear) == "linear"
+    assert quotient_engine.ode_solver.method_key(.Separable) == "separable"
+}
+
+test "initial condition passed as arguments" {
+    let r = quotient_engine.api.solve_ode_ivp("y' + (1/x)*y = x", "1", "2")?
+    assert r.particular
+    assert r.constant_text == "5/3"
+    assert r.method == .Linear
+    let s = quotient_engine.api.solve_ode_ivp("y' = k*y", "0", "2")?
+    assert s.solution_text == "y = 2 * e^(k * x)"
+}

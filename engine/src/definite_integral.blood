@@ -1,0 +1,785 @@
+namespace quotient_engine.definite_integral
+
+/// Structured failures and divergence reports from definite integration.
+pub enum DefiniteError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    InvalidVariable,
+    /// A bound is not a finite constant, or is infinite.
+    InvalidBound { bound: str },
+    /// The integrand has a non-integrable singularity in the closed interval.
+    Divergent { location: str, reason: str },
+    /// The integrand is not real-valued on part of the interval.
+    Undefined { location: str },
+    /// Numeric integration could not reach the tolerance.
+    NotConverged,
+    Limit,
+    Internal,
+}
+
+@derive(Copy, Eq)
+pub enum DefiniteStatus { Exact, Numeric }
+
+pub fn status_key(status: DefiniteStatus) -> str {
+    match status {
+        .Exact => "exact",
+        .Numeric => "numeric",
+    }
+}
+
+/// One recorded step of a definite integral evaluation.
+pub struct DefiniteStep {
+    pub rule: str,
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub after_text: str,
+}
+
+pub struct DefiniteIntegral {
+    pub variable: str,
+    pub integrand: quotient_engine.ast.Expr,
+    pub lower: quotient_engine.ast.Expr,
+    pub upper: quotient_engine.ast.Expr,
+    pub status: DefiniteStatus,
+    /// The exact symbolic value for an exact result, or the numeric value as a float leaf.
+    pub value: quotient_engine.ast.Expr,
+    pub value_text: str,
+    pub value_latex: str,
+    pub numeric_value: f64,
+    /// "ftc" for the Fundamental Theorem of Calculus, "adaptive_simpson" for numeric fallback, "zero" for equal bounds.
+    pub method: str,
+    /// Tolerance used by numeric integration, 0 for an exact result.
+    pub tolerance: f64,
+    /// True when the lower bound is greater than the upper bound.
+    pub reversed: bool,
+    pub antiderivative_text: str,
+    pub steps: Vec<DefiniteStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+pub const SIMPSON_TOLERANCE: f64 = 0.000000001
+priv const MAX_DEPTH: u64 = 50u64
+priv const SAMPLES: u64 = 1024u64
+
+priv struct Trace {
+    steps: Vec<DefiniteStep>,
+    log: quotient_engine.steps.StepLog,
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move child) }
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { DefiniteError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn copy_expr(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DefiniteError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { DefiniteError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { DefiniteError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { DefiniteError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Internal }
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr { .Num(quotient_engine.rational.Rational.from_i64(value)) }
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { DefiniteError } {
+    let names = try { quotient_engine.ast.free_vars(copy_expr(value)?)? } catch { _ => fail .Internal }
+    for name in names {
+        if name == variable { return true }
+    }
+    false
+}
+
+priv fn record(mut trace: Trace, rule: str, title: str, explanation: str, before: str, after: str) fails { DefiniteError } {
+    let log_rule: quotient_engine.steps.Rule = if rule == "numeric_simpson" || rule == "evaluate_bounds" { .Evaluate } else { .Simplify }
+    let _ = try { trace.log.push(log_rule, quotient_engine.steps.snapshot(before, before.clone()), quotient_engine.steps.snapshot(after, after.clone()))? } catch { _ => fail .Limit }
+    trace.steps.push(DefiniteStep {
+        rule: rule.clone(),
+        title: title.clone(),
+        explanation: explanation.clone(),
+        before_text: before.clone(),
+        after_text: after.clone(),
+    })
+}
+
+priv fn valid_variable(name: str) -> bool {
+    if name.is_empty() || name.len() > 32u64 { return false }
+    for i in 0u64..name.len() {
+        let c = name.byte(i)
+        let letter = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8
+        let digit = c >= 48u8 && c <= 57u8
+        if i == 0u64 && !letter { return false }
+        if !letter && !digit { return false }
+    }
+    true
+}
+
+priv fn infer_variable(expr: quotient_engine.ast.Expr) -> str fails { DefiniteError } {
+    let names = try { quotient_engine.ast.free_vars(copy_expr(expr)?)? } catch { _ => fail .Internal }
+    let free: Vec<str> = []
+    for name in names {
+        if name != "pi" && name != "e" && name != "tau" { free.push(name.clone()) }
+    }
+    if free.len() == 0u64 { return "x" }
+    if free.len() == 1u64 { return free[0u64].clone() }
+    fail .InvalidVariable
+}
+
+priv fn parse_one(source: str) -> quotient_engine.ast.Expr fails { DefiniteError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    copy_expr(parsed.statements[0u64].expression)?
+}
+
+/// Numeric value of a constant expression.
+priv fn numeric(value: quotient_engine.ast.Expr) -> Option<f64> {
+    let bindings: Map<str, f64> = Map.new()
+    try {
+        let v = quotient_engine.numeric.evaluate(copy_expr(value)?, bindings, .Rad)?
+        if v.is_finite() { .Some(v) } else { .None }
+    } catch { _ => .None }
+}
+
+/// Evaluate constant powers, logarithms, and exponentials that the simplifier leaves alone.
+priv fn fold_constants(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DefiniteError } {
+    match value {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for t in terms { out.push(fold_constants(t)?) }
+            simplified_or(.Add(move out))?
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for f in factors { out.push(fold_constants(f)?) }
+            simplified_or(.Mul(move out))?
+        },
+        .Div(a, b) => simplified_or(.Div(boxed(fold_constants(child(a)?)?), boxed(fold_constants(child(b)?)?)))?,
+        .Neg(a) => simplified_or(.Neg(boxed(fold_constants(child(a)?)?)))?,
+        .Pow(a, b) => {
+            let base = fold_constants(child(a)?)?
+            let exponent = fold_constants(child(b)?)?
+            if is_number(base, 1) || is_number(exponent, 0) && !is_number(base, 0) { return integer(1) }
+            if is_number(base, 0) {
+                if numeric(copy_expr(exponent)?) is .Some(v) { if v > 0.0 { return integer(0) } }
+            }
+            if base is .Const(c) {
+                if c == .E && is_number(exponent, 1) { return .Const(.E) }
+            }
+            if let_exact_power(copy_expr(base)?, copy_expr(exponent)?)? is .Some(v) { return v }
+            simplified_or(.Pow(boxed(base), boxed(exponent)))?
+        },
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for a in args { out.push(fold_constants(a)?) }
+            if out.len() == 1u64 {
+                let arg = copy_expr(out[0u64])?
+                if name == "sqrt" {
+                    if is_number(arg, 0) { return integer(0) }
+                    if is_number(arg, 1) { return integer(1) }
+                }
+                if name == "abs" {
+                    if numeric(copy_expr(arg)?) is .Some(v) {
+                        if v >= 0.0 && !has_symbol(arg)? { return arg }
+                        if v < 0.0 && !has_symbol(arg)? { return simplified_or(.Neg(boxed(arg)))? }
+                    }
+                }
+                if name == "atan" {
+                    if is_number(arg, 0) { return integer(0) }
+                    if is_number(arg, 1) { return .Div(boxed(.Const(.Pi)), boxed(integer(4))) }
+                    if is_number(arg, -1) { return .Neg(boxed(.Div(boxed(.Const(.Pi)), boxed(integer(4))))) }
+                }
+                if name == "asin" || name == "acos" {
+                    if is_number(arg, 0) { return if name == "asin" { integer(0) } else { .Div(boxed(.Const(.Pi)), boxed(integer(2))) } }
+                    if is_number(arg, 1) { return if name == "asin" { .Div(boxed(.Const(.Pi)), boxed(integer(2))) } else { integer(0) } }
+                }
+                if name == "ln" || name == "log" {
+                    if is_number(arg, 1) { return integer(0) }
+                    if arg is .Const(c) { if c == .E { return integer(1) } }
+                }
+                if name == "exp" && is_number(arg, 0) { return integer(1) }
+            }
+            simplified_or(.Call(name.clone(), move out))?
+        },
+        _ => copy_expr(value)?,
+    }
+}
+
+/// Evaluate a rational power of a positive rational when the result is rational.
+priv fn let_exact_power(base: quotient_engine.ast.Expr, exponent: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { DefiniteError } {
+    let .Some(b) = rational_of(base)? else { return .None }
+    let .Some(e) = rational_of(exponent)? else { return .None }
+    if b.is_negative() || b.is_zero() { return .None }
+    let .Some(p) = small_int(e.numerator()) else { return .None }
+    let .Some(q) = small_int(e.denominator()) else { return .None }
+    if q < 1i64 || q > 6i64 || p.abs() > 24i64 { return .None }
+    // Find an integer root: b = m^q / n^q.
+    let root_num = integer_root(b.numerator(), q)
+    let root_den = integer_root(b.denominator(), q)
+    let .Some(rn) = root_num else { return .None }
+    let .Some(rd) = root_den else { return .None }
+    let root = try { quotient_engine.rational.Rational.new(rn, rd)? } catch { _ => return .None }
+    let magnitude = p.abs()
+    let powered = try { root.pow_i64(magnitude)? } catch { _ => return .None }
+    if p < 0i64 {
+        if powered.is_zero() { return .None }
+        let inverse = try { quotient_engine.rational.Rational.one().div(powered)? } catch { _ => return .None }
+        return .Some(rat_expr(inverse))
+    }
+    .Some(rat_expr(powered))
+}
+
+priv fn small_int(value: std.bigint.BigInt) -> Option<i64> {
+    try { .Some(value.to_i64_checked()?) } catch { _ => .None }
+}
+
+/// Exact q-th root of a non-negative integer, or none.
+priv fn integer_root(value: std.bigint.BigInt, q: i64) -> Option<std.bigint.BigInt> {
+    if q == 1i64 { return .Some(value.clone()) }
+    let n = try { value.to_i64_checked()? } catch { _ => return .None }
+    if n < 0i64 { return .None }
+    let guess = 0i64
+    while true {
+        let powered = 1i64
+        for _ in 0i64..q { powered = powered * guess }
+        if powered == n { return .Some(std.bigint.BigInt.from_i64(guess)) }
+        if powered > n || guess > 1000000i64 { return .None }
+        guess += 1i64
+    }
+    .None
+}
+
+priv fn rational_of(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { DefiniteError } {
+    match value {
+        .Num(n) => .Some(n.clone()),
+        .Neg(inner) => {
+            match rational_of(child(inner)?)? {
+                .Some(n) => .Some(n.neg()),
+                .None => .None,
+            }
+        },
+        .Div(top, bottom) => {
+            let .Some(a) = rational_of(child(top)?)? else { return .None }
+            let .Some(b) = rational_of(child(bottom)?)? else { return .None }
+            if b.is_zero() { return .None }
+            .Some(try { a.div(b)? } catch { _ => fail .Limit })
+        },
+        _ => .None,
+    }
+}
+
+priv fn rat_expr(value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if value.denominator() == std.bigint.BigInt.one() { return .Num(value.clone()) }
+    let top = quotient_engine.rational.Rational.new(value.numerator(), std.bigint.BigInt.one()) ?? value.clone()
+    let bottom = quotient_engine.rational.Rational.new(value.denominator(), std.bigint.BigInt.one()) ?? quotient_engine.rational.Rational.one()
+    .Div(boxed(.Num(top)), boxed(.Num(bottom)))
+}
+
+priv fn simplified_or(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DefiniteError } {
+    try { (quotient_engine.simplifier.simplify(copy_expr(value)?)?).expression } catch { _ => copy_expr(value)? }
+}
+
+priv fn is_number(value: quotient_engine.ast.Expr, n: i64) -> bool {
+    if value is .Num(r) { return r == quotient_engine.rational.Rational.from_i64(n) }
+    if value is .Neg(inner) {
+        if n < 0i64 {
+            if std.Box.view(inner) is .Num(r) { return r == quotient_engine.rational.Rational.from_i64(-n) }
+        }
+    }
+    false
+}
+
+priv fn has_symbol(value: quotient_engine.ast.Expr) -> bool fails { DefiniteError } {
+    let names = try { quotient_engine.ast.free_vars(copy_expr(value)?)? } catch { _ => fail .Internal }
+    if !names.is_empty() { return true }
+    contains_const(value)?
+}
+
+priv fn contains_const(value: quotient_engine.ast.Expr) -> bool fails { DefiniteError } {
+    match value {
+        .Const(_) => true,
+        .Add(terms) | .Mul(terms) => {
+            for t in terms { if contains_const(t)? { return true } }
+            false
+        },
+        .Div(a, b) | .Pow(a, b) => contains_const(child(a)?)? || contains_const(child(b)?)?,
+        .Neg(a) => contains_const(child(a)?)?,
+        .Call(_, args) => {
+            for a in args { if contains_const(a)? { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+priv fn simplify(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DefiniteError } {
+    let folded = fold_constants(value)?
+    let first = try { (quotient_engine.simplifier.simplify(copy_expr(folded)?)?).expression } catch { _ => copy_expr(folded)? }
+    let trig = try { (quotient_engine.trig_simplify.simplify_trig(copy_expr(first)?)?).expression } catch { _ => first }
+    fold_constants(trig)?
+}
+
+priv fn has_float(value: quotient_engine.ast.Expr) -> bool fails { DefiniteError } {
+    match value {
+        .Float(_) => true,
+        .Add(terms) | .Mul(terms) => {
+            for t in terms { if has_float(copy_expr(t)?)? { return true } }
+            false
+        },
+        .Div(a, b) | .Pow(a, b) => has_float(child(a)?)? || has_float(child(b)?)?,
+        .Neg(a) => has_float(child(a)?)?,
+        .Call(_, args) => {
+            for a in args { if has_float(copy_expr(a)?)? { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// Replace every occurrence of the variable with the given value.
+priv fn substitute(expr: quotient_engine.ast.Expr, variable: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DefiniteError } {
+    match expr {
+        .Var(name) => if name == variable { copy_expr(value)? } else { .Var(name.clone()) },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term, variable, copy_expr(value)?)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor, variable, copy_expr(value)?)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child(a)?, variable, copy_expr(value)?)?), boxed(substitute(child(b)?, variable, copy_expr(value)?)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child(a)?, variable, copy_expr(value)?)?), boxed(substitute(child(b)?, variable, copy_expr(value)?)?)),
+        .Neg(a) => .Neg(boxed(substitute(child(a)?, variable, copy_expr(value)?)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg, variable, copy_expr(value)?)?) }
+            .Call(name.clone(), move out)
+        },
+        _ => copy_expr(expr)?,
+    }
+}
+
+priv fn eval_at(expr: quotient_engine.ast.Expr, variable: str, x: f64) -> f64 {
+    let bindings: Map<str, f64> = Map.new()
+    bindings.insert(variable.clone(), x)
+    try { quotient_engine.numeric.evaluate(expr, bindings, .Rad)? } catch { _ => std.f64.NAN }
+}
+
+/// Collect expressions whose zeros are candidate singularities of the integrand.
+priv fn singular_loci(expr: quotient_engine.ast.Expr, variable: str, mut loci: Vec<quotient_engine.ast.Expr>) fails { DefiniteError } {
+    match expr {
+        .Div(a, b) => {
+            let denominator = child(b)?
+            if depends(denominator, variable)? { loci.push(copy_expr(denominator)?) }
+            singular_loci(child(a)?, variable, mut loci)?
+            singular_loci(denominator, variable, mut loci)?
+        },
+        .Pow(a, b) => {
+            let base = child(a)?
+            let exponent = child(b)?
+            if depends(base, variable)? && !depends(exponent, variable)? {
+                if numeric(copy_expr(exponent)?) is .Some(v) {
+                    if v < 0.0 { loci.push(copy_expr(base)?) }
+                }
+            }
+            singular_loci(base, variable, mut loci)?
+            singular_loci(exponent, variable, mut loci)?
+        },
+        .Call(name, args) => {
+            if args.len() == 1u64 {
+                let arg = copy_expr(args[0u64])?
+                if depends(arg, variable)? {
+                    if name == "ln" || name == "log" || name == "log10" || name == "log2" {
+                        loci.push(copy_expr(arg)?)
+                    } else if name == "tan" || name == "sec" {
+                        loci.push(.Call("cos", [copy_expr(arg)?]))
+                    } else if name == "cot" || name == "csc" {
+                        loci.push(.Call("sin", [copy_expr(arg)?]))
+                    }
+                }
+            }
+            for arg in args { singular_loci(arg, variable, mut loci)? }
+        },
+        .Add(terms) | .Mul(terms) => {
+            for t in terms { singular_loci(t, variable, mut loci)? }
+        },
+        .Neg(a) => singular_loci(child(a)?, variable, mut loci)?,
+        _ => (),
+    }
+}
+
+priv fn bisect_zero(g: quotient_engine.ast.Expr, variable: str, left: f64, right: f64) -> f64 {
+    let a = left
+    let b = right
+    let fa = eval_at(copy_expr(g) ?? g.clone(), variable, a)
+    for _ in 0u64..200u64 {
+        let m = (a + b) / 2.0
+        let fm = eval_at(g, variable, m)
+        if fm == 0.0 || (b - a).abs() <= 1.0e-15 * (1.0 + m.abs()) { return m }
+        if (fa < 0.0) != (fm < 0.0) { b = m } else { a = m; fa = fm }
+    }
+    (a + b) / 2.0
+}
+
+priv fn push_unique(mut points: Vec<f64>, x: f64, scale: f64) {
+    for p in points {
+        if (p - x).abs() <= 1.0e-9 * scale { return }
+    }
+    points.push(x)
+}
+
+/// Find zeros of g inside the closed interval [lo, hi] by sampling and bisection.
+priv fn zeros_in(g: quotient_engine.ast.Expr, variable: str, lo: f64, hi: f64) -> Vec<f64> {
+    let found: Vec<f64> = []
+    let span = hi - lo
+    let scale = 1.0 + span
+    let xs: Vec<f64> = []
+    let gs: Vec<f64> = []
+    for i in 0u64..SAMPLES + 1u64 {
+        let x = lo + span * (i.to_f64() / SAMPLES.to_f64())
+        xs.push(x)
+        gs.push(eval_at(g, variable, x))
+    }
+    for i in 0u64..xs.len() {
+        let gv = gs[i]
+        if gv == 0.0 { push_unique(mut found, xs[i], scale) }
+        if i + 1u64 < xs.len() {
+            let gn = gs[i + 1u64]
+            if gv.is_finite() && gn.is_finite() && gv != 0.0 && gn != 0.0 && (gv < 0.0) != (gn < 0.0) {
+                // A sign change through a pole of g is not a zero; check the midpoint stays small.
+                let root = bisect_zero(g, variable, xs[i], xs[i + 1u64])
+                let mid = eval_at(g, variable, root)
+                if mid.is_finite() && mid.abs() <= gv.abs() + gn.abs() { push_unique(mut found, root, scale) }
+            }
+        }
+        if i > 0u64 && i + 1u64 < xs.len() {
+            let gp = gs[i - 1u64].abs()
+            let gn = gs[i + 1u64].abs()
+            let ga = gv.abs()
+            if ga.is_finite() && gp.is_finite() && gn.is_finite() && ga < gp && ga < gn {
+                // Local minimum of |g|: refine with a golden-free ternary search.
+                let a = xs[i - 1u64]
+                let b = xs[i + 1u64]
+                for _ in 0u64..200u64 {
+                    let m1 = a + (b - a) / 3.0
+                    let m2 = b - (b - a) / 3.0
+                    if eval_at(g, variable, m1).abs() < eval_at(g, variable, m2).abs() { b = m2 } else { a = m1 }
+                }
+                let m = (a + b) / 2.0
+                let gm = eval_at(g, variable, m).abs()
+                let edge = eval_at(g, variable, xs[i - 1u64]).abs().minimum(eval_at(g, variable, xs[i + 1u64]).abs())
+                if gm.is_finite() && gm <= 1.0e-9 * (1.0 + edge) { push_unique(mut found, m, scale) }
+            }
+        }
+    }
+    found
+}
+
+priv enum Side { Bounded, Integrable, Divergent, NotReal }
+
+/// Classify the integrand on one side of a candidate point c, at distance d from it.
+priv fn classify_side(f: quotient_engine.ast.Expr, variable: str, c: f64, d: f64, direction: f64) -> Side {
+    let h1 = d * 1.0e-3
+    let h2 = d * 1.0e-6
+    let h3 = d * 1.0e-9
+    let f1 = eval_at(f, variable, c + direction * h1).abs()
+    let f2 = eval_at(f, variable, c + direction * h2).abs()
+    let f3 = eval_at(f, variable, c + direction * h3).abs()
+    if f1.is_nan() && f2.is_nan() && f3.is_nan() { return .NotReal }
+    if !f3.is_finite() {
+        if f3.is_nan() { return .NotReal }
+        return .Divergent
+    }
+    if !f2.is_finite() || !f1.is_finite() { return .Divergent }
+    // Bounded near the point, allowing for a finite jump.
+    if f3 <= 1.0e3 * (1.0 + f1) && f3 <= 1.0e6 { return .Bounded }
+    if f2 <= 0.0 || f3 <= 0.0 { return .Bounded }
+    let p_near = (f3 / f2).ln() / 1000.0f64.ln()
+    let p_far = (f2 / f1).ln() / 1000.0f64.ln()
+    // Logarithmic growth slows down as the point is approached.
+    if p_near < 0.5 * p_far && p_near < 0.98 { return .Integrable }
+    if p_near >= 0.98 { return .Divergent }
+    if p_near <= 0.02 && f3 <= 1.0e3 * (1.0 + f1) { return .Bounded }
+    .Integrable
+}
+
+priv struct Scan {
+    divergent: bool,
+    not_real: bool,
+    location: f64,
+}
+
+priv fn merge_side(mut scan: Scan, side: Side, at: f64) {
+    match side {
+        .Divergent => {
+            if !scan.divergent { scan.location = at }
+            scan.divergent = true
+        },
+        .NotReal => {
+            if !scan.divergent && !scan.not_real { scan.location = at }
+            scan.not_real = true
+        },
+        .Integrable => (),
+        .Bounded => (),
+    }
+}
+
+/// Scan the closed interval for singularities of the integrand.
+priv fn scan_interval(f: quotient_engine.ast.Expr, variable: str, lo: f64, hi: f64) -> Scan fails { DefiniteError } {
+    let scan = Scan { divergent: false, not_real: false, location: lo }
+    let span = hi - lo
+    let loci: Vec<quotient_engine.ast.Expr> = []
+    singular_loci(f, variable, mut loci)?
+    let points: Vec<f64> = []
+    for g in loci {
+        for z in zeros_in(g, variable, lo, hi) { push_unique(mut points, z, 1.0 + span) }
+    }
+    let tol = 1.0e-9 * (1.0 + span)
+    for c in points {
+        if c < lo - tol || c > hi + tol { continue }
+        let left_room = c - lo
+        let right_room = hi - c
+        if left_room > tol {
+            let d = left_room.minimum(span)
+            merge_side(mut scan, classify_side(f, variable, c, d, -1.0), c)
+        }
+        if right_room > tol {
+            let d = right_room.minimum(span)
+            merge_side(mut scan, classify_side(f, variable, c, d, 1.0), c)
+        }
+    }
+    // Catch singularities that the symbolic loci missed, such as domain gaps.
+    let bad = 0u64
+    let finite = 0u64
+    for i in 0u64..SAMPLES + 1u64 {
+        let x = lo + span * ((i.to_f64() + 0.5) / (SAMPLES.to_f64() + 1.0))
+        let v = eval_at(f, variable, x)
+        if v.is_finite() { finite += 1u64 } else { bad += 1u64 }
+    }
+    if bad > 2u64 && bad * 8u64 >= finite + bad {
+        scan.not_real = true
+        scan.location = (lo + hi) / 2.0
+    }
+    scan
+}
+
+priv fn simpson(f: quotient_engine.ast.Expr, variable: str, a: f64, b: f64, fa: f64, fm: f64, fb: f64) -> f64 {
+    (b - a) / 6.0 * (fa + 4.0 * fm + fb)
+}
+
+priv fn sample(f: quotient_engine.ast.Expr, variable: str, x: f64, lo: f64, hi: f64) -> f64 {
+    let v = eval_at(f, variable, x)
+    if v.is_finite() { return v }
+    // A removable point or an integrable endpoint: step slightly inside the interval.
+    let eps = (hi - lo).abs() * 1.0e-12
+    let inward = if x <= lo { x + eps } else if x >= hi { x - eps } else { x + eps }
+    let w = eval_at(f, variable, inward)
+    if w.is_finite() { return w }
+    let other = eval_at(f, variable, x - eps)
+    if other.is_finite() { return other }
+    v
+}
+
+priv fn adaptive(f: quotient_engine.ast.Expr, variable: str, a: f64, b: f64, fa: f64, fm: f64, fb: f64, whole: f64, tol: f64, depth: u64, lo: f64, hi: f64) -> f64 fails { DefiniteError } {
+    let m = (a + b) / 2.0
+    let lm = (a + m) / 2.0
+    let rm = (m + b) / 2.0
+    let flm = sample(f, variable, lm, lo, hi)
+    let frm = sample(f, variable, rm, lo, hi)
+    let left = simpson(f, variable, a, m, fa, flm, fm)
+    let right = simpson(f, variable, m, b, fm, frm, fb)
+    let delta = left + right - whole
+    if delta.abs() <= 15.0 * tol { return left + right + delta / 15.0 }
+    if depth >= MAX_DEPTH { fail .NotConverged }
+    let l = adaptive(f, variable, a, m, fa, flm, fm, left, tol / 2.0, depth + 1u64, lo, hi)?
+    let r = adaptive(f, variable, m, b, fm, frm, fb, right, tol / 2.0, depth + 1u64, lo, hi)?
+    l + r
+}
+
+/// Integrate numerically with adaptive Simpson's rule over [lo, hi].
+priv fn adaptive_simpson(f: quotient_engine.ast.Expr, variable: str, lo: f64, hi: f64, tol: f64) -> f64 fails { DefiniteError } {
+    let fa = sample(f, variable, lo, lo, hi)
+    let fb = sample(f, variable, hi, lo, hi)
+    let m = (lo + hi) / 2.0
+    let fm = sample(f, variable, m, lo, hi)
+    if !fa.is_finite() || !fb.is_finite() || !fm.is_finite() { fail .NotConverged }
+    let whole = simpson(f, variable, lo, hi, fa, fm, fb)
+    let value = adaptive(f, variable, lo, hi, fa, fm, fb, whole, tol, 0u64, lo, hi)?
+    if !value.is_finite() { fail .NotConverged }
+    value
+}
+
+priv fn show(x: f64) -> str { std.text.show(x) }
+
+priv fn finish(variable: str, integrand: quotient_engine.ast.Expr, lower: quotient_engine.ast.Expr, upper: quotient_engine.ast.Expr, status: DefiniteStatus, value: quotient_engine.ast.Expr, numeric_value: f64, method: str, tolerance: f64, reversed: bool, antiderivative_text: str, move trace: Trace) -> DefiniteIntegral fails { DefiniteError } {
+    DefiniteIntegral {
+        variable: variable.clone(),
+        integrand: copy_expr(integrand)?,
+        lower: copy_expr(lower)?,
+        upper: copy_expr(upper)?,
+        status: status,
+        value_text: text(value)?,
+        value_latex: latex(value)?,
+        value: copy_expr(value)?,
+        numeric_value: numeric_value,
+        method: method.clone(),
+        tolerance: tolerance,
+        reversed: reversed,
+        antiderivative_text: antiderivative_text.clone(),
+        steps: trace.steps,
+        log: trace.log,
+    }
+}
+
+priv fn statement(integrand: quotient_engine.ast.Expr, variable: str, lower: quotient_engine.ast.Expr, upper: quotient_engine.ast.Expr) -> str fails { DefiniteError } {
+    "integral from ${text(lower)?} to ${text(upper)?} of ${text(integrand)?} d${variable}"
+}
+
+priv fn run(integrand: quotient_engine.ast.Expr, requested: str, lower: quotient_engine.ast.Expr, upper: quotient_engine.ast.Expr) -> DefiniteIntegral fails { DefiniteError } {
+    try { quotient_engine.ast.validate(integrand)? } catch { _ => fail .Limit }
+    let variable = if requested.is_empty() { infer_variable(copy_expr(integrand)?)? } else { requested.clone() }
+    if !valid_variable(variable) { fail .InvalidVariable }
+    let .Some(a) = numeric(copy_expr(lower)?) else { fail .InvalidBound { bound: text(lower)? } }
+    let .Some(b) = numeric(copy_expr(upper)?) else { fail .InvalidBound { bound: text(upper)? } }
+    let trace = Trace { steps: [], log: quotient_engine.steps.StepLog.new() }
+    let start = statement(integrand, variable, lower, upper)?
+
+    if a == b || same(simplify(copy_expr(lower)?)?, simplify(copy_expr(upper)?)?)? {
+        record(mut trace, "equal_bounds", "Use equal bounds", "The bounds are equal, so the definite integral is zero.", start, "0")?
+        return finish(variable, integrand, lower, upper, .Exact, integer(0), 0.0, "zero", 0.0, false, "", move trace)?
+    }
+    let reversed = a > b
+    let lo = if reversed { b } else { a }
+    let hi = if reversed { a } else { b }
+    if reversed {
+        record(mut trace, "reverse_bounds", "Reverse the bounds", "The lower bound is greater than the upper bound, so swap them and negate the result.", start.clone(), start.clone())?
+    }
+
+    let scan = scan_interval(integrand, variable, lo, hi)?
+    if scan.divergent {
+        fail .Divergent { location: show(scan.location), reason: "the integrand has a non-integrable singularity in the interval" }
+    }
+    if scan.not_real {
+        fail .Undefined { location: show(scan.location) }
+    }
+
+    // Try the Fundamental Theorem of Calculus with a symbolic antiderivative.
+    let symbolic: Option<quotient_engine.integrate.Integral> = try { .Some(quotient_engine.integrate.integrate(copy_expr(integrand)?, variable)?) } catch { _ => .None }
+    if symbolic is .Some(found) {
+        let anti = copy_expr(found.antiderivative)?
+        let at_upper = simplify(substitute(copy_expr(anti)?, variable, copy_expr(upper)?)?)?
+        let at_lower = simplify(substitute(copy_expr(anti)?, variable, copy_expr(lower)?)?)?
+        let difference = simplify(.Add([copy_expr(at_upper)?, .Neg(boxed(copy_expr(at_lower)?))]))?
+        if let_finite(copy_expr(difference)?) {
+            let use_float = has_float(lower)? || has_float(upper)? || has_float(difference)?
+            record(mut trace, "antiderivative", "Find an antiderivative", "Find an antiderivative of the integrand with the indefinite integration rules.", text(integrand)?,
+                found.antiderivative_text.clone())?
+            let evaluated = "F(${text(upper)?}) - F(${text(lower)?}) = ${text(at_upper)?} - (${text(at_lower)?})"
+            record(mut trace, "evaluate_bounds", "Apply the Fundamental Theorem of Calculus", "Evaluate the antiderivative at the upper bound and subtract its value at the lower bound.", "F(${text(upper)?}) - F(${text(lower)?})", evaluated)?
+            if use_float {
+                if numeric(copy_expr(difference)?) is .Some(v) {
+                    record(mut trace, "simplify_result", "Simplify the difference", "A bound is numeric, so write the difference as a decimal value.", evaluated, show(v))?
+                    return finish(variable, integrand, lower, upper, .Numeric, .Float(v), v, "ftc", 0.0, reversed, found.antiderivative_text.clone(), move trace)?
+                }
+            }
+            let .Some(v) = numeric(copy_expr(difference)?) else {
+                return numeric_fallback(variable, integrand, lower, upper, lo, hi, reversed, start, move trace)?
+            }
+            record(mut trace, "simplify_result", "Simplify the difference", "Simplify the difference exactly.", evaluated, text(difference)?)?
+            return finish(variable, integrand, lower, upper, .Exact, difference, v, "ftc", 0.0, reversed, found.antiderivative_text.clone(), move trace)?
+        }
+    }
+    numeric_fallback(variable, integrand, lower, upper, lo, hi, reversed, start, move trace)?
+}
+
+priv fn let_finite(value: quotient_engine.ast.Expr) -> bool {
+    match numeric(value) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+priv fn numeric_fallback(variable: str, integrand: quotient_engine.ast.Expr, lower: quotient_engine.ast.Expr, upper: quotient_engine.ast.Expr, lo: f64, hi: f64, reversed: bool, start: str, move trace: Trace) -> DefiniteIntegral fails { DefiniteError } {
+    let simpson_ok = true
+    let magnitude = try { adaptive_simpson(integrand, variable, lo, hi, SIMPSON_TOLERANCE)? } catch { _ => {
+        simpson_ok = false
+        tanh_sinh(integrand, variable, lo, hi, SIMPSON_TOLERANCE)?
+    } }
+    let value = if reversed { -magnitude } else { magnitude }
+    if simpson_ok {
+        let note = "No elementary antiderivative was found, so numeric integration by adaptive Simpson's rule with tolerance 1e-9 gives ${show(value)}."
+        record(mut trace, "numeric_simpson", "Integrate numerically with adaptive Simpson's rule", note, start, show(value))?
+        return finish(variable, integrand, lower, upper, .Numeric, .Float(value), value, "adaptive_simpson", SIMPSON_TOLERANCE, reversed, "", move trace)?
+    }
+    let note = "No elementary antiderivative was found and adaptive Simpson's rule did not settle, so numeric integration by tanh-sinh quadrature with tolerance 1e-9 gives ${show(value)}."
+    record(mut trace, "numeric_simpson", "Integrate numerically with tanh-sinh quadrature", note, start, show(value))?
+    finish(variable, integrand, lower, upper, .Numeric, .Float(value), value, "tanh_sinh", SIMPSON_TOLERANCE, reversed, "", move trace)?
+}
+
+/// Evaluate the definite integral of a typed integrand between typed bounds.
+/// An empty variable name picks the only free variable, or x when there is none.
+pub fn definite_integral(integrand: quotient_engine.ast.Expr, variable: str, lower: quotient_engine.ast.Expr, upper: quotient_engine.ast.Expr) -> DefiniteIntegral fails { DefiniteError } {
+    run(integrand, variable, lower, upper)?
+}
+
+/// Parse the integrand and both bounds, then evaluate the definite integral.
+pub fn definite_integral_source(integrand: str, variable: str, lower: str, upper: str) -> DefiniteIntegral fails { DefiniteError } {
+    let f = parse_one(integrand)?
+    let a = parse_one(lower)?
+    let b = parse_one(upper)?
+    run(f, variable, a, b)?
+}
+
+/// Tanh-sinh (double exponential) quadrature, which handles integrable endpoint singularities.
+priv fn tanh_sinh(f: quotient_engine.ast.Expr, variable: str, lo: f64, hi: f64, tol: f64) -> f64 fails { DefiniteError } {
+    let center = (lo + hi) / 2.0
+    let half = (hi - lo) / 2.0
+    let h = 0.5
+    let previous = std.f64.NAN
+    for level in 0u64..12u64 {
+        let total = weighted(f, variable, center, half, 0.0)
+        let j = 1u64
+        let more = true
+        while more {
+            let t = h * j.to_f64()
+            let wp = weighted(f, variable, center, half, t)
+            let wn = weighted(f, variable, center, half, -t)
+            if wp == 0.0 && wn == 0.0 { more = false } else {
+                total += wp + wn
+                j += 1u64
+                if j > 4000u64 { more = false }
+            }
+        }
+        total = total * h * half
+        if level > 0u64 && (total - previous).abs() <= tol * (1.0 + total.abs()) { return total }
+        previous = total
+        h = h / 2.0
+    }
+    if previous.is_finite() { return previous }
+    fail .NotConverged
+}
+
+priv fn weighted(f: quotient_engine.ast.Expr, variable: str, center: f64, half: f64, t: f64) -> f64 {
+    let u = (std.f64.PI / 2.0) * t.sinh()
+    let c = u.cosh()
+    let x = center + half * u.tanh()
+    let w = (std.f64.PI / 2.0) * t.cosh() / (c * c)
+    if w == 0.0 || !w.is_finite() { return 0.0 }
+    let v = eval_at(f, variable, x)
+    if !v.is_finite() { return 0.0 }
+    w * v
+}

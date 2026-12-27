@@ -1461,3 +1461,104 @@ Failures are returned as `MatrixError` values instead of panics.
 `InvalidEntry` means an entry is not a constant rational value, `NotMatrix`
 means the source is not one matrix literal, `Parse` carries a parser error,
 and `Limit` means an exact value grew past the rational size limit.
+
+## Statistics and regression (typed engine)
+
+```blood
+quotient_engine.api.summary_stats(values: Vec<f64>)
+    -> stats_regression.SummaryStats fails { stats_regression.StatsError }
+quotient_engine.api.correlation(xs: Vec<f64>, ys: Vec<f64>)
+    -> f64 fails { stats_regression.StatsError }
+quotient_engine.api.fit_linear(xs: Vec<f64>, ys: Vec<f64>)
+    -> stats_regression.FitResult fails { stats_regression.StatsError }
+quotient_engine.api.fit_polynomial(xs: Vec<f64>, ys: Vec<f64>, degree: u64)
+    -> stats_regression.FitResult fails { stats_regression.StatsError }
+quotient_engine.api.fit_exponential(xs: Vec<f64>, ys: Vec<f64>)
+    -> stats_regression.FitResult fails { stats_regression.StatsError }
+```
+
+`summary_stats(values)` describes one numeric column. The result holds
+`count`, `mean`, `median`, `min`, `max`, `variance_population`,
+`variance_sample`, `std_dev_population`, and `std_dev_sample`. The median
+sorts a copy of the column, so the caller's order is kept; an odd length
+returns the middle value and an even length returns the average of the two
+middle values. Population variance divides the sum of squared deviations by
+`n`, and sample variance divides by `n - 1`. Each standard deviation is the
+square root of the matching variance. For a single value the sample variance
+and sample standard deviation are `.None`. The same numbers are available one
+at a time from `stats_regression.mean`, `median`, `min`, `max`, `count`,
+`variance_population`, `variance_sample`, `std_dev_population`, and
+`std_dev_sample`.
+
+`correlation(xs, ys)` returns the Pearson correlation coefficient `r` of two
+paired columns, between `-1` and `1`.
+
+Each fit returns a `FitResult` with `kind` (`Linear`, `Polynomial`, or
+`Exponential`), `degree`, `coefficients`, an `equation` string,
+`residuals`, `sse`, `sst`, and `r_squared`. Residuals are
+`y_i - y_hat_i` in input order. `sse` is the sum of squared residuals,
+`sst` is the sum of squared deviations of `y` from its mean, and
+`r_squared` is `1 - sse/sst`. When `y` is constant, `r_squared` is `1`
+if the fit is exact and `0` otherwise.
+
+Coefficient order depends on the kind:
+
+- Linear `y = m*x + b`: `[m, b]`.
+- Polynomial: ascending powers `[c0, c1, ..., cd]`, so `x^2 + 1` is
+  `[1, 0, 1]`. The degree must be 2, 3, or 4.
+- Exponential `y = a*e^(b*x)`: `[a, b]`. The fit is the least-squares line
+  through `(x, ln(y))`, and every `y` must be positive. Residuals, `sse`,
+  `sst`, and `r_squared` are measured on the original `y` scale, not on
+  the log scale.
+
+Polynomial fits solve the normal equations with Gaussian elimination and
+partial pivoting. A fit needs at least `degree + 1` points and at least
+`degree + 1` distinct `x` values; a line and an exponential need at least
+two of each.
+
+Failures are `StatsError` values: `Empty` for an empty column,
+`LengthMismatch` when paired columns differ in length, `NotFinite` for a
+NaN or infinite value or result, `TooFewPoints` when there are too few
+points or distinct `x` values, `ZeroVariance` when a correlation column is
+constant, `NonPositiveY` when an exponential fit sees a `y` of zero or
+less, `InvalidDegree` when the polynomial degree is outside 2 to 4, and
+`Singular` when elimination finds a zero pivot.
+
+This is a typed engine API and does not add a `quotient_call` operation.
+
+## First-order ODE solver
+
+`quotient_engine.api.solve_ode(source)` and
+`quotient_engine.api.solve_ode_source(source)` solve one first-order
+equation for `y` as a function of `x`. The derivative can be written
+`y'`, `dy/dx`, or `diff(y, x, 1)`. An initial condition can follow as a
+second statement, as in `y' = x*y, y(0) = 1`, or be passed separately to
+`quotient_engine.api.solve_ode_ivp(source, x0, y0)`.
+
+- A separable equation `y' = g(x) h(y)` is solved by separating variables
+  and integrating both sides. When the left side integrates to a multiple
+  of `ln(abs(y))`, the result is explicit. For example, `y' = x*y` gives
+  `y = C * e^((1/2) * x^2)`, and `y' = k*y` gives `y = C * e^(k * x)`.
+  Otherwise the result is implicit. For example, `y' = -x/y` gives
+  `(1/2) * y^2 + (1/2) * x^2 = C`. When the right side depends only on
+  `x`, the solution is the antiderivative plus `C`.
+- A first-order linear equation `y' + P(x) y = Q(x)` is solved with the
+  integrating factor `mu(x) = exp(integral of P dx)`. For example,
+  `y' + y = e^x` gives `y = (1/2) * e^x + C * e^(-1 * x)`, and
+  `y' + (1/x)*y = x` gives `y = (1/3) * x^3 * x^(-1) + C * x^(-1)`.
+- With an initial condition, the constant is found by substitution. For
+  example, `y' + y = e^x, y(0) = 2` gives
+  `y = (1/2) * e^x + (3/2) * e^(-1 * x)`.
+
+The result is an `OdeSolution`. `method` is `Separable` or `Linear`.
+`solution_text` and `solution_latex` hold the solution equation, and
+`explicit` says whether it is written as `y = ...`. `particular` is true
+when an initial condition was applied, and `constant_text` then holds the
+value of `C`. `steps` holds the plain-English derivation, and `log` holds
+the same steps as a `StepLog`.
+
+A derivative of order two or higher fails with `NotFirstOrder`. An equation
+that is neither separable nor first-order linear, or that is not linear in
+`y'`, fails with `Unsupported`. An input without `=` fails with
+`NotEquation`. This is a typed engine API and does not add a
+`quotient_call` operation.

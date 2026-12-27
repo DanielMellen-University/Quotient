@@ -20,6 +20,11 @@ all-Blood.
   height-scaling delimiters, STIX Two Math styling metadata, Blood
   `pkg/ui` GPU draw emission, and deterministic SVG snapshots. See
   [docs/TYPESETTER.md](../docs/TYPESETTER.md).
+- `viewport_state.blood`: QT-028 `ViewportState` with world bounds,
+  canvas size, a square aspect lock (on by default, optional unlocked
+  aspect), world and screen transforms, anchor zoom, pixel and world
+  pan, home reset, fit bounds, resize, and span clamps from `1e-9` to
+  `1e9`, with unit tests.
 - `design.blood`, `components.blood`, `showcase.blood`: the QT-010
   minimalist design system. Theme tokens for light and dark, spacing,
   typography and motion tokens, QButton, QChip, QSurfaceCard, QDivider
