@@ -1,0 +1,123 @@
+namespace quotient_engine.integrate_parts_tests
+
+priv fn run(source: str, variable: str) -> quotient_engine.integrate.Integral fails { quotient_engine.integrate.IntegrateError } {
+    quotient_engine.api.integrate_source(source, variable)?
+}
+
+priv fn result(source: str) -> str {
+    try {
+        let r = run(source, "x")?
+        r.result_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn result_in(source: str, variable: str) -> str {
+    try {
+        let r = run(source, variable)?
+        r.result_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = run(source, "x")?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .InvalidVariable => "invalid variable",
+            .Unsupported { integrand } => "unsupported ${integrand}",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn has_rule(r: quotient_engine.integrate.Integral, rule: str) -> bool {
+    for step in r.steps { if step.rule == rule { return true } }
+    false
+}
+
+priv fn count_rule(r: quotient_engine.integrate.Integral, rule: str) -> u64 {
+    let count = 0u64
+    for step in r.steps { if step.rule == rule { count += 1u64 } }
+    count
+}
+
+priv fn plain_steps(r: quotient_engine.integrate.Integral) -> bool {
+    if r.steps.is_empty() { return false }
+    for step in r.steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.explanation.byte(step.explanation.len() - 1u64) != 46u8 { return false }
+        if step.title.contains("\u{2014}") || step.explanation.contains("\u{2014}") { return false }
+        if step.before_text.len() == 0u64 || step.after_text.len() == 0u64 { return false }
+    }
+    true
+}
+
+/// The LIATE choice recorded on the first integration by parts step, as "u | du | dv | v".
+priv fn choice(source: str) -> str {
+    try {
+        let r = run(source, "x")?
+        for step in r.steps {
+            if step.rule == "integration_by_parts" {
+                return "${step.u_text} | ${step.du_text} | ${step.dv_text} | ${step.v_text}"
+            }
+        }
+        "no parts step"
+    } catch { _ => "error" }
+}
+
+priv fn value_at(expr: quotient_engine.ast.Expr, variable: str, x: f64) -> f64 {
+    let vars = Map.new<str, f64>()
+    vars.insert(variable.clone(), x)
+    try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => std.f64.NAN }
+}
+
+priv fn parse_one(source: str) -> Option<quotient_engine.ast.Expr> {
+    if quotient_engine.parser.parse(source) is .Ok(document) {
+        if document.statements.len() == 1u64 { return .Some(document.statements[0u64].expression.clone()) }
+    }
+    .None
+}
+
+priv fn close(a: f64, b: f64, tolerance: f64) -> bool {
+    if !(a == a) || !(b == b) { return false }
+    (a - b).abs() <= tolerance * (1.0 + b.abs())
+}
+
+/// The symbolic derivative of the antiderivative must match the integrand at each point.
+priv fn check_symbolic(source: str, variable: str, points: Vec<f64>) -> bool fails { quotient_engine.integrate.IntegrateError } {
+    let r = run(source, variable)?
+    let d = try { quotient_engine.diff.differentiate(r.antiderivative, variable)? } catch { _ => return false }
+    let .Some(integrand) = parse_one(source) else { return false }
+    for x in points {
+        if !close(value_at(d.expression, variable, x), value_at(integrand, variable, x), 0.000000001) { return false }
+    }
+    true
+}
+
+/// The central finite difference of the antiderivative must match the integrand at each point.
+priv fn check_numeric(source: str, variable: str, points: Vec<f64>) -> bool fails { quotient_engine.integrate.IntegrateError } {
+    let r = run(source, variable)?
+    let .Some(integrand) = parse_one(source) else { return false }
+    let h = 0.00001
+    for x in points {
+        let slope = (value_at(r.antiderivative, variable, x + h) - value_at(r.antiderivative, variable, x - h)) / (2.0 * h)
+        if !close(slope, value_at(integrand, variable, x), 0.00001) { return false }
+    }
+    true
+}
+
+priv fn verified(source: str, points: Vec<f64>) -> bool {
+    let symbolic = try { check_symbolic(source, "x", points)? } catch { _ => false }
+    let numeric = try { check_numeric(source, "x", points)? } catch { _ => false }
+    symbolic && numeric
+}
+
+priv fn verified_in(source: str, variable: str, points: Vec<f64>) -> bool {
+    let symbolic = try { check_symbolic(source, variable, points)? } catch { _ => false }
+    let numeric = try { check_numeric(source, variable, points)? } catch { _ => false }
+    symbolic && numeric
+}
