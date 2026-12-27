@@ -143,3 +143,55 @@ test "undefined gaps do not create extrema" {
     outside.y_max = 2.0
     assert quotient_engine.extrema.find("-x^2 + 4", outside)?.is_empty()
 }
+
+priv fn extrema_response(input: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"v\":1,\"op\":\"find_extrema\",\"input\":")
+    quotient_engine.json.write_string(mut bytes, input)
+    bytes.push_byte(125)
+    quotient_engine.wire.handle_request(std.bytes.Bytes.into_str(move bytes) ?? "")
+}
+
+test "typed api find_extrema matches the finder" {
+    let points = quotient_engine.api.find_extrema("x^3 - 3x", quotient_engine.extrema.Options.new(-3.0, 3.0))?
+    assert points.len() == 2u64
+    assert near(points[0u64].x, -1.0) && near(points[1u64].x, 1.0)
+}
+
+test "quotient_call wire round trip returns the cubic extrema" {
+    let response = extrema_response("{\"expr\":\"x^3 - 3x\",\"xMin\":-3,\"xMax\":3}")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"kind\":\"maximum\"") && response.contains("\"kind\":\"minimum\"")
+    assert response.contains("\"count\":2")
+    let doc = std.json.Value.parse(response) ?? std.json.Value.Null
+    let .Some(result) = doc.get_view("result") else { assert false; return }
+    let .Some(list) = result.get_view("extrema") else { assert false; return }
+    assert list.len() == 2u64
+    let .Some(first) = list.at_view(0u64) else { assert false; return }
+    let .Some(x) = first.get_view("x") else { assert false; return }
+    assert near(x.as_f64() ?? 99.0, -1.0)
+    let bare = extrema_response("x^2")
+    assert bare.contains("\"kind\":\"minimum\"") && bare.contains("\"count\":1")
+    assert extrema_response("x^3").contains("\"extrema\":[],\"count\":0")
+}
+
+test "wire find_extrema applies sliders and degree mode" {
+    let slider = extrema_response("{\"expr\":\"(x - a)^2\",\"vars\":{\"a\":2},\"xMin\":-5,\"xMax\":5}")
+    assert slider.contains("\"x\":2.0") || slider.contains("\"x\":1.99999")
+    let degrees = extrema_response("{\"expr\":\"sin(x)\",\"mode\":\"deg\",\"xMin\":0,\"xMax\":360}")
+    assert degrees.contains("\"count\":2") && degrees.contains("\"kind\":\"maximum\"")
+}
+
+test "wire find_extrema reports malformed inputs with stable error codes" {
+    assert extrema_response("").contains("\"code\":\"INVALID_REQUEST\"")
+    assert extrema_response("{\"expr\": ").contains("\"code\":\"INVALID_JSON\"")
+    assert extrema_response("{\"expr\":\"x\",\"mode\":\"grad\"}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert extrema_response("{\"expr\":\"x\",\"depth\":2}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert extrema_response("{\"xMin\":-1}").contains("\"code\":\"INVALID_REQUEST\"")
+    assert extrema_response("x^2 +").contains("\"code\":\"PARSE_ERROR\"")
+    assert extrema_response("x^2 + y^2 = 1").contains("\"code\":\"EXTREMA_SHAPE\"")
+    assert extrema_response("{\"expr\":\"x^2\",\"xMin\":3,\"xMax\":3}").contains("\"code\":\"INVALID_OPTIONS\"")
+    assert extrema_response("{\"expr\":\"x^2\",\"samples\":2}").contains("\"code\":\"INVALID_OPTIONS\"")
+    assert extrema_response("a*x^2").contains("\"code\":\"EVALUATION_ERROR\"")
+    assert extrema_response("1/x").contains("\"count\":0")
+}
