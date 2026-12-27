@@ -198,3 +198,29 @@ test "oversized .quotient.json text is rejected" {
     let outcome = quotient_ui.url_json_share.import_json(big)
     assert !outcome.ok && outcome.error == quotient_ui.url_json_share.ShareError.Oversized
 }
+
+test "temp directory .quotient.json export and import round trip" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let home = std.sys.Env.var("HOME") ?? ""
+        let dir = std.path.join(quotient_ui.workspace_persistence.desktop_data_dir(home, ""), "qt095-temp")
+        let written = quotient_ui.url_json_share.export_file(dir, "Shared graph", sample_doc())
+        assert written is .Some(_)
+        let path = written ?? ""
+        assert path == "/home/tester/.local/share/quotient/qt095-temp/Shared-graph.quotient.json"
+        assert std.sys.Fs.exists(path.clone())?
+        let text = std.sys.Fs.read_text(path.clone())?
+        assert text == quotient_ui.url_json_share.export_json(sample_doc())
+        assert restores_sample(quotient_ui.url_json_share.import_file(path.clone()))
+        std.sys.Fs.write(std.path.join(dir, "broken.quotient.json"), std.bytes.of_str("{not json"))?
+        let broken = quotient_ui.url_json_share.import_file(std.path.join(dir, "broken.quotient.json"))
+        assert !broken.ok && broken.error == quotient_ui.url_json_share.ShareError.Malformed
+        std.sys.Fs.write(std.path.join(dir, "future.quotient.json"), std.bytes.of_str("{\"version\": 7}"))?
+        let future = quotient_ui.url_json_share.import_file(std.path.join(dir, "future.quotient.json"))
+        assert !future.ok && future.error == quotient_ui.url_json_share.ShareError.UnsupportedVersion
+        let missing = quotient_ui.url_json_share.import_file(std.path.join(dir, "missing.quotient.json"))
+        assert !missing.ok && missing.error == quotient_ui.url_json_share.ShareError.Malformed
+        let wrong_ext = quotient_ui.url_json_share.import_file(std.path.join(dir, "notes.txt"))
+        assert !wrong_ext.ok && wrong_ext.error == quotient_ui.url_json_share.ShareError.Malformed
+    }
+}
