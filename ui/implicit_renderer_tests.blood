@@ -278,3 +278,53 @@ test "strict inequality emits dashed strokes and non-strict inequality emits sol
         assert c.style == quotient_ui.curve_renderer.StrokeKind.Solid
     }
 }
+
+test "paint_tris_range_to_ctx emits up to 128 GPU triangles per batch with zero drops" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let spec = quotient_ui.implicit_renderer.inequality_spec(2u64, "y < x^2 - 2", 1u64)
+    let sampled = quotient_ui.implicit_renderer.sample_inequality(
+        spec, view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    let tris: Vec<quotient_ui.implicit_renderer.TriCmd> = []
+    quotient_ui.implicit_renderer.fill_triangles_for_inequality(sampled, view, mut tris)
+    assert tris.len() > 128u64
+    let batches = quotient_ui.implicit_renderer.tri_batch_count(tris.len())
+    assert batches >= 2u64
+
+    let total_emitted = 0u64
+    let b = 0u64
+    while b < batches {
+        let start = b * quotient_ui.implicit_renderer.MAX_TRIS_PER_BATCH
+        let end = start + quotient_ui.implicit_renderer.MAX_TRIS_PER_BATCH
+        let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 800.0, 600.0), 0u64)
+        quotient_ui.implicit_renderer.paint_tris_range_to_ctx(tris, start, end, mut ctx)
+        let expected = if end < tris.len() { end - start } else { tris.len() - start }
+        assert ui.canvas.Ctx.tri_len(ctx) == expected
+        total_emitted += ui.canvas.Ctx.tri_len(ctx)
+        b += 1u64
+    }
+    assert total_emitted == tris.len()
+}
+
+test "explicit_fill_strips handles ExplicitX left and right inequality regions" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let left_s = quotient_ui.implicit_renderer.sample_inequality(
+        quotient_ui.implicit_renderer.inequality_spec(5u64, "x < y^2", 4u64),
+        view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    assert left_s.ok && left_s.strict && left_s.form == quotient_engine.inequality.Form.ExplicitX
+    assert left_s.fill == quotient_engine.inequality.Fill.Left
+    let left_strips = quotient_ui.implicit_renderer.explicit_fill_strips(left_s, view)
+    assert !left_strips.is_empty()
+    assert !left_strips[0u64].vertical && left_strips[0u64].edge_coord == 0.0
+
+    let right_s = quotient_ui.implicit_renderer.sample_inequality(
+        quotient_ui.implicit_renderer.inequality_spec(6u64, "x >= 1", 5u64),
+        view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    assert right_s.ok && !right_s.strict && right_s.form == quotient_engine.inequality.Form.ExplicitX
+    assert right_s.fill == quotient_engine.inequality.Fill.Right
+    let right_strips = quotient_ui.implicit_renderer.explicit_fill_strips(right_s, view)
+    assert !right_strips.is_empty()
+    assert !right_strips[0u64].vertical && right_strips[0u64].edge_coord == 800.0
+}
