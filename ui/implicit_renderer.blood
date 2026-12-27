@@ -400,3 +400,152 @@ pub fn project_segments(
     }
     move out
 }
+
+/// A closed screen-space fill strip for an explicit inequality region.
+/// boundary holds the clamped boundary polyline and edge_coord is the
+/// opposite viewport edge (height for Below, 0 for Above, 0 for Left, width for Right).
+pub struct FillStrip {
+    pub region_id: u64
+    pub color: ui.Color
+    pub vertical: bool
+    pub edge_coord: f32
+    pub boundary: Vec<quotient_ui.curve_renderer.ScreenPt>
+}
+
+priv fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn append_clamped_y_segment(
+    mut out: Vec<quotient_ui.curve_renderer.ScreenPt>,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    h: f64,
+) {
+    let cy0 = clamp_f64(y0, 0.0, h)
+    let cy1 = clamp_f64(y1, 0.0, h)
+    if out.is_empty() {
+        out.push(quotient_ui.curve_renderer.ScreenPt { x: x0.to_f32(), y: cy0.to_f32() })
+    }
+    // Insert exact top/bottom edge crossings so shaded polygons stay crisp at borders.
+    let dy = y1 - y0
+    if dy.abs() > 1.0e-9 {
+        let t_top = (0.0 - y0) / dy
+        let t_bot = (h - y0) / dy
+        let has_top = t_top > 1.0e-6 && t_top < 1.0 - 1.0e-6
+        let has_bot = t_bot > 1.0e-6 && t_bot < 1.0 - 1.0e-6
+        if has_top && has_bot {
+            if t_top < t_bot {
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_top).to_f32(), y: 0.0 })
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_bot).to_f32(), y: h.to_f32() })
+            } else {
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_bot).to_f32(), y: h.to_f32() })
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_top).to_f32(), y: 0.0 })
+            }
+        } else if has_top {
+            out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_top).to_f32(), y: 0.0 })
+        } else if has_bot {
+            out.push(quotient_ui.curve_renderer.ScreenPt { x: (x0 + (x1 - x0) * t_bot).to_f32(), y: h.to_f32() })
+        }
+    }
+    out.push(quotient_ui.curve_renderer.ScreenPt { x: x1.to_f32(), y: cy1.to_f32() })
+}
+
+priv fn append_clamped_x_segment(
+    mut out: Vec<quotient_ui.curve_renderer.ScreenPt>,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    w: f64,
+) {
+    let cx0 = clamp_f64(x0, 0.0, w)
+    let cx1 = clamp_f64(x1, 0.0, w)
+    if out.is_empty() {
+        out.push(quotient_ui.curve_renderer.ScreenPt { x: cx0.to_f32(), y: y0.to_f32() })
+    }
+    let dx = x1 - x0
+    if dx.abs() > 1.0e-9 {
+        let t_left = (0.0 - x0) / dx
+        let t_right = (w - x0) / dx
+        let has_left = t_left > 1.0e-6 && t_left < 1.0 - 1.0e-6
+        let has_right = t_right > 1.0e-6 && t_right < 1.0 - 1.0e-6
+        if has_left && has_right {
+            if t_left < t_right {
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: 0.0, y: (y0 + (y1 - y0) * t_left).to_f32() })
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: w.to_f32(), y: (y0 + (y1 - y0) * t_right).to_f32() })
+            } else {
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: w.to_f32(), y: (y0 + (y1 - y0) * t_right).to_f32() })
+                out.push(quotient_ui.curve_renderer.ScreenPt { x: 0.0, y: (y0 + (y1 - y0) * t_left).to_f32() })
+            }
+        } else if has_left {
+            out.push(quotient_ui.curve_renderer.ScreenPt { x: 0.0, y: (y0 + (y1 - y0) * t_left).to_f32() })
+        } else if has_right {
+            out.push(quotient_ui.curve_renderer.ScreenPt { x: w.to_f32(), y: (y0 + (y1 - y0) * t_right).to_f32() })
+        }
+    }
+    out.push(quotient_ui.curve_renderer.ScreenPt { x: cx1.to_f32(), y: y1.to_f32() })
+}
+
+/// Builds clipped screen-space fill strips for an explicit inequality region.
+pub fn explicit_fill_strips(
+    sampled: SampledInequality,
+    view: quotient_ui.viewport_state.ViewportState,
+) -> Vec<FillStrip> {
+    let out: Vec<FillStrip> = []
+    if !sampled.visible || !sampled.ok || !(view.width > 0.0) || !(view.height > 0.0) {
+        return move out
+    }
+    let w = view.width
+    let h = view.height
+    match sampled.fill {
+        quotient_engine.inequality.Fill.Below | quotient_engine.inequality.Fill.Above => {
+            let edge = if sampled.fill == quotient_engine.inequality.Fill.Below { h.to_f32() } else { 0.0 }
+            for seg in sampled.segments {
+                if seg.len() < 2u64 { continue }
+                let boundary: Vec<quotient_ui.curve_renderer.ScreenPt> = []
+                let i = 0u64
+                while i + 1u64 < seg.len() {
+                    let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(view, seg[i].x, seg[i].y)
+                    let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(view, seg[i + 1u64].x, seg[i + 1u64].y)
+                    if sx0.is_finite() && sy0.is_finite() && sx1.is_finite() && sy1.is_finite() {
+                        append_clamped_y_segment(mut boundary, clamp_f64(sx0, 0.0, w), sy0, clamp_f64(sx1, 0.0, w), sy1, h)
+                    }
+                    i += 1u64
+                }
+                if boundary.len() >= 2u64 {
+                    out.push(FillStrip {
+                        region_id: sampled.id, color: sampled.shade_color,
+                        vertical: true, edge_coord: edge, boundary: move boundary
+                    })
+                }
+            }
+        }
+        quotient_engine.inequality.Fill.Left | quotient_engine.inequality.Fill.Right => {
+            let edge = if sampled.fill == quotient_engine.inequality.Fill.Left { 0.0 } else { w.to_f32() }
+            for seg in sampled.segments {
+                if seg.len() < 2u64 { continue }
+                let boundary: Vec<quotient_ui.curve_renderer.ScreenPt> = []
+                let i = 0u64
+                while i + 1u64 < seg.len() {
+                    let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(view, seg[i].x, seg[i].y)
+                    let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(view, seg[i + 1u64].x, seg[i + 1u64].y)
+                    if sx0.is_finite() && sy0.is_finite() && sx1.is_finite() && sy1.is_finite() {
+                        append_clamped_x_segment(mut boundary, sx0, clamp_f64(sy0, 0.0, h), sx1, clamp_f64(sy1, 0.0, h), w)
+                    }
+                    i += 1u64
+                }
+                if boundary.len() >= 2u64 {
+                    out.push(FillStrip {
+                        region_id: sampled.id, color: sampled.shade_color,
+                        vertical: false, edge_coord: edge, boundary: move boundary
+                    })
+                }
+            }
+        }
+        quotient_engine.inequality.Fill.Mask => {}
+    }
+    move out
+}
