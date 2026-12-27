@@ -1,0 +1,235 @@
+namespace quotient_engine.inequality
+
+/// A Cartesian point on a boundary polyline.
+@derive(Copy)
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Which inequality relation the row uses.
+@derive(Copy, Eq)
+pub enum Relation { Lt, Le, Gt, Ge }
+
+/// Shape of the inequality after looking for an isolated axis.
+/// `ExplicitY` is `y < f(x)` or `f(x) < y` and its non-strict forms.
+/// `ExplicitX` is `x < g(y)` or `g(y) < x` and its non-strict forms.
+/// `Implicit` covers every other relation, shaded from a sign grid.
+@derive(Copy, Eq)
+pub enum Form { ExplicitY, ExplicitX, Implicit }
+
+/// Side of the boundary that is shaded for an explicit inequality.
+/// Implicit regions report `Mask` because their shading is the cell mask.
+@derive(Copy, Eq)
+pub enum Fill { Below, Above, Left, Right, Mask }
+
+/// Result of a point membership query.
+@derive(Copy, Eq)
+pub enum Membership { Inside, Outside, Undefined }
+
+pub enum InequalityError {
+    Parse(quotient_engine.parser.ParseError),
+    NotInequality,
+    InvalidOptions,
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+/// Cell mask values.
+pub const MASK_OUTSIDE: u8 = 0u8
+pub const MASK_INSIDE: u8 = 1u8
+pub const MASK_UNDEFINED: u8 = 2u8
+
+pub const MAX_CELLS_PER_AXIS: u64 = 128u64
+pub const MAX_BASE_INTERVALS: u64 = 512u64
+
+pub struct Options {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    /// Cells along x for the implicit sign grid and cell mask.
+    pub columns: u64,
+    /// Cells along y for the implicit sign grid and cell mask.
+    pub rows: u64,
+    /// Base intervals for explicit boundary sampling.
+    pub base_intervals: u64,
+    pub mode: quotient_engine.numeric.AngleMode,
+    pub variables: Map<str, f64>,
+}
+
+pub fn Options.new() -> Options {
+    Options {
+        x_min: -10.0, x_max: 10.0, y_min: -10.0, y_max: 10.0,
+        columns: 32u64, rows: 32u64, base_intervals: 48u64,
+        mode: .Rad, variables: Map.new<str, f64>(),
+    }
+}
+
+/// Boundary and shading data for one inequality row.
+///
+/// `segments` are boundary polylines. `strict` is true for `<` and `>`,
+/// whose boundary is drawn dashed, and false for `<=` and `>=`, drawn solid.
+/// Explicit rows carry a `fill` direction. Implicit rows carry a cell mask
+/// with `columns * rows` entries in row-major order, row 0 at `y_min`.
+pub struct Region {
+    pub form: Form,
+    pub relation: Relation,
+    pub strict: bool,
+    pub fill: Fill,
+    pub segments: Vec<Vec<Point>>,
+    pub columns: u64,
+    pub rows: u64,
+    pub mask: Vec<u8>,
+    pub undefined_cells: u64,
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    axis_on_left: bool,
+    options: Options,
+}
+
+pub fn relation_name(relation: Relation) -> str {
+    match relation {
+        .Lt => "<",
+        .Le => "<=",
+        .Gt => ">",
+        .Ge => ">=",
+    }
+}
+
+pub fn form_name(form: Form) -> str {
+    match form {
+        .ExplicitY => "explicitY",
+        .ExplicitX => "explicitX",
+        .Implicit => "implicit",
+    }
+}
+
+pub fn fill_name(fill: Fill) -> str {
+    match fill {
+        .Below => "below",
+        .Above => "above",
+        .Left => "left",
+        .Right => "right",
+        .Mask => "mask",
+    }
+}
+
+priv fn valid_axis(lo: f64, hi: f64) -> bool {
+    let span = hi - lo
+    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
+}
+
+priv fn valid_options(options: Options) -> bool {
+    valid_axis(options.x_min, options.x_max) && valid_axis(options.y_min, options.y_max) &&
+    options.columns > 0u64 && options.columns <= MAX_CELLS_PER_AXIS &&
+    options.rows > 0u64 && options.rows <= MAX_CELLS_PER_AXIS &&
+    options.base_intervals > 0u64 && options.base_intervals <= MAX_BASE_INTERVALS &&
+    options.variables.len() <= quotient_engine.numeric.MAX_BINDINGS
+}
+
+priv fn relation_of(op: quotient_engine.ast.RelOp) -> Option<Relation> {
+    match op {
+        .Lt => .Some(.Lt),
+        .Le => .Some(.Le),
+        .Gt => .Some(.Gt),
+        .Ge => .Some(.Ge),
+        .Eq | .Ne => .None,
+    }
+}
+
+priv fn is_strict(relation: Relation) -> bool {
+    relation is .Lt || relation is .Gt
+}
+
+/// Flip a relation when the two sides swap places.
+priv fn flipped(relation: Relation) -> Relation {
+    match relation {
+        .Lt => .Gt,
+        .Le => .Ge,
+        .Gt => .Lt,
+        .Ge => .Le,
+    }
+}
+
+priv fn holds(relation: Relation, a: f64, b: f64) -> bool {
+    match relation {
+        .Lt => a < b,
+        .Le => a <= b,
+        .Gt => a > b,
+        .Ge => a >= b,
+    }
+}
+
+priv fn bare_axis(expr: quotient_engine.ast.Expr, name: str) -> bool {
+    expr is .Var(found) && found == name
+}
+
+priv fn mentions(expr: quotient_engine.ast.Expr, name: str) -> bool fails { InequalityError } {
+    try {
+        quotient_engine.ast.free_vars(expr)?.contains(name)
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+priv fn clone_expr(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { InequalityError } {
+    try {
+        quotient_engine.ast.expr_clone(expr)?
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+/// A parsed inequality row split into its sides.
+pub struct Parsed {
+    pub relation: Relation,
+    pub form: Form,
+    pub axis_on_left: bool,
+    pub left: quotient_engine.ast.Expr,
+    pub right: quotient_engine.ast.Expr,
+}
+
+/// Parse one inequality row and decide whether it is explicit in y,
+/// explicit in x, or implicit.
+pub fn parse_inequality(source: str) -> Parsed fails { InequalityError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    let .Single(row) = graph else { fail .NotInequality }
+    if !row.restrictions.is_empty() { fail .NotInequality }
+    let expr = row.expression
+    let .Rel(op, left_box, right_box) = expr else { fail .NotInequality }
+    let .Some(relation) = relation_of(op) else { fail .NotInequality }
+    let left = clone_expr(std.Box.view(left_box))?
+    let right = clone_expr(std.Box.view(right_box))?
+    if bare_axis(left, "y") && !mentions(right, "y")? {
+        return Parsed { relation: relation, form: .ExplicitY, axis_on_left: true, left: left, right: right }
+    }
+    if bare_axis(right, "y") && !mentions(left, "y")? {
+        return Parsed { relation: relation, form: .ExplicitY, axis_on_left: false, left: left, right: right }
+    }
+    if bare_axis(left, "x") && !mentions(right, "x")? {
+        return Parsed { relation: relation, form: .ExplicitX, axis_on_left: true, left: left, right: right }
+    }
+    if bare_axis(right, "x") && !mentions(left, "x")? {
+        return Parsed { relation: relation, form: .ExplicitX, axis_on_left: false, left: left, right: right }
+    }
+    Parsed { relation: relation, form: .Implicit, axis_on_left: true, left: left, right: right }
+}
+
+/// Relation as seen from the isolated axis, so `2x + 1 > y` reads as `y < 2x + 1`.
+priv fn axis_relation(parsed: Parsed) -> Relation {
+    if parsed.axis_on_left { parsed.relation } else { flipped(parsed.relation) }
+}
+
+priv fn fill_of(parsed: Parsed) -> Fill {
+    if parsed.form is .Implicit { return .Mask }
+    let relation = axis_relation(parsed)
+    let low = relation is .Lt || relation is .Le
+    if parsed.form is .ExplicitY {
+        if low { .Below } else { .Above }
+    } else {
+        if low { .Left } else { .Right }
+    }
+}
