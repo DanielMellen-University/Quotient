@@ -146,6 +146,153 @@ priv fn collect(value: quotient_engine.ast.Expr, variable: str, mut found: Vec<q
 }
 
 
+priv struct Factor {
+    base: quotient_engine.ast.Expr,
+    exp: quotient_engine.rational.Rational,
+}
+
+priv fn rat_of(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { Fail } {
+    match value {
+        .Num(n) => .Some(n.clone()),
+        .Neg(inner) => {
+            match rat_of(child(inner)?)? {
+                .Some(n) => .Some(n.neg()),
+                .None => .None,
+            }
+        },
+        .Div(top, bottom) => {
+            let .Some(a) = rat_of(child(top)?)? else { return .None }
+            let .Some(b) = rat_of(child(bottom)?)? else { return .None }
+            if b.is_zero() { return .None }
+            .Some(try { a.div(b)? } catch { _ => fail .No })
+        },
+        _ => .None,
+    }
+}
+
+priv fn rat_ast(value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if value.denominator() == std.bigint.BigInt.one() { return .Num(value.clone()) }
+    let top = quotient_engine.rational.Rational.new(value.numerator(), std.bigint.BigInt.one()) ?? value.clone()
+    let bottom = quotient_engine.rational.Rational.new(value.denominator(), std.bigint.BigInt.one()) ?? quotient_engine.rational.Rational.one()
+    .Div(boxed(.Num(top)), boxed(.Num(bottom)))
+}
+
+priv fn rmul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } {
+    try { a.mul(b)? } catch { _ => fail .No }
+}
+
+priv fn rdiv(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } {
+    try { a.div(b)? } catch { _ => fail .No }
+}
+
+priv fn radd(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } {
+    try { a.add(b)? } catch { _ => fail .No }
+}
+
+priv fn small_int(value: quotient_engine.rational.Rational) -> Option<i64> {
+    if value.denominator() != std.bigint.BigInt.one() { return .None }
+    try { .Some(value.numerator().to_i64_checked()?) } catch { _ => .None }
+}
+
+/// Split a product or quotient into a numeric coefficient and base^exponent factors.
+/// `scale` is the exponent applied to this subtree: 1 in a numerator, -1 in a denominator.
+priv fn flatten(value: quotient_engine.ast.Expr, scale: quotient_engine.rational.Rational, mut coeff: Vec<quotient_engine.rational.Rational>, mut factors: Vec<Factor>) fails { Fail } {
+    if value is .Neg(inner) {
+        coeff[0u64] = coeff[0u64].neg()
+        flatten(child(inner)?, scale, mut coeff, mut factors)?
+        return
+    }
+    match rat_of(clone(value)?)? {
+        .Some(n) => {
+            if n.is_zero() { fail .No }
+            let .Some(k) = small_int(scale) else { fail .No }
+            let powered = try { n.pow_i64(k)? } catch { _ => fail .No }
+            coeff[0u64] = rmul(coeff[0u64], powered)?
+            return
+        },
+        .None => (),
+    }
+    if value is .Mul(items) {
+        for item in items { flatten(clone(item)?, scale, mut coeff, mut factors)? }
+        return
+    }
+    if value is .Div(top, bottom) {
+        flatten(child(top)?, scale, mut coeff, mut factors)?
+        flatten(child(bottom)?, scale.neg(), mut coeff, mut factors)?
+        return
+    }
+    let mut_base = clone(value)?
+    let mut_exp = scale.clone()
+    if value is .Pow(base_box, exp_box) {
+        let exponent = child(exp_box)?
+        match rat_of(exponent)? {
+            .Some(e) => {
+                mut_base = child(base_box)?
+                mut_exp = rmul(e, scale)?
+                match rat_of(clone(mut_base)?)? {
+                    .Some(n) => {
+                        match small_int(mut_exp) {
+                            .Some(k) => {
+                                if !n.is_zero() {
+                                    let powered = try { n.pow_i64(k)? } catch { _ => fail .No }
+                                    coeff[0u64] = rmul(coeff[0u64], powered)?
+                                    return
+                                }
+                            },
+                            .None => (),
+                        }
+                    },
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+    }
+    for i in 0u64..factors.len() {
+        if alike(clone(factors[i].base)?, clone(mut_base)?)? {
+            let sum = radd(factors[i].exp, mut_exp)?
+            factors[i] = Factor { base: clone(factors[i].base)?, exp: sum }
+            return
+        }
+    }
+    factors.push(Factor { base: clone(mut_base)?, exp: mut_exp.clone() })
+}
+
+priv fn power_ast(move base: quotient_engine.ast.Expr, exp: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if exp == quotient_engine.rational.Rational.one() { return base }
+    .Pow(boxed(move base), boxed(rat_ast(exp)))
+}
+
+/// Cancel common factors in a product or quotient.
+priv fn cancel(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    let coeff: Vec<quotient_engine.rational.Rational> = [quotient_engine.rational.Rational.one()]
+    let factors: Vec<Factor> = []
+    flatten(clone(value)?, quotient_engine.rational.Rational.one(), mut coeff, mut factors)?
+    let top: Vec<quotient_engine.ast.Expr> = []
+    let bottom: Vec<quotient_engine.ast.Expr> = []
+    let c = coeff[0u64]
+    if c.is_negative() {
+        if c.neg() != quotient_engine.rational.Rational.one() { top.push(rat_ast(c.neg())) }
+    } else if c != quotient_engine.rational.Rational.one() {
+        top.push(rat_ast(c))
+    }
+    for f in factors {
+        if f.exp.is_zero() { continue }
+        if f.exp.is_negative() {
+            bottom.push(power_ast(clone(f.base)?, f.exp.neg()))
+        } else {
+            top.push(power_ast(clone(f.base)?, f.exp))
+        }
+    }
+    let numerator = if top.len() == 0u64 { quotient_engine.ast.Expr.Num(quotient_engine.rational.Rational.one()) } else if top.len() == 1u64 { clone(top[0u64])? } else { quotient_engine.ast.Expr.Mul(move top) }
+    let built = if bottom.len() == 0u64 { numerator } else {
+        let denominator = if bottom.len() == 1u64 { clone(bottom[0u64])? } else { quotient_engine.ast.Expr.Mul(move bottom) }
+        quotient_engine.ast.Expr.Div(boxed(numerator), boxed(denominator))
+    }
+    if c.is_negative() { return simplified(.Neg(boxed(built)))? }
+    simplified(built)?
+}
+
 /// Replace every subexpression equal to g(x) with the new variable.
 priv fn rewrite(value: quotient_engine.ast.Expr, g: quotient_engine.ast.Expr, u_name: str) -> quotient_engine.ast.Expr fails { Fail } {
     if alike(clone(value)?, clone(g)?)? { return .Var(u_name.clone()) }
