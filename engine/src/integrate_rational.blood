@@ -1,0 +1,121 @@
+namespace quotient_engine.integrate_rational
+
+/// One recorded stage of a rational integration, before it becomes an integration step.
+pub struct Note {
+    pub rule: str,
+    pub title: str,
+    pub explanation: str,
+    pub before: quotient_engine.ast.Expr,
+    pub after: quotient_engine.ast.Expr,
+}
+
+pub struct RationalResult {
+    pub value: quotient_engine.ast.Expr,
+    pub notes: Vec<Note>,
+}
+
+priv enum Fail { No }
+
+priv fn n(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move child) }
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { Fail } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .No }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .No }
+}
+
+priv fn add(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } { try { a.add(b)? } catch { _ => fail .No } }
+priv fn sub(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } { try { a.sub(b)? } catch { _ => fail .No } }
+priv fn mul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } { try { a.mul(b)? } catch { _ => fail .No } }
+priv fn div(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } { try { a.div(b)? } catch { _ => fail .No } }
+
+priv fn padd(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { Fail } { try { quotient_engine.polynomial.poly_add(a, b)? } catch { _ => fail .No } }
+priv fn psub(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { Fail } { try { quotient_engine.polynomial.poly_sub(a, b)? } catch { _ => fail .No } }
+priv fn pmul(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { Fail } { try { quotient_engine.polynomial.poly_mul(a, b)? } catch { _ => fail .No } }
+
+priv fn pconst(value: quotient_engine.rational.Rational) -> quotient_engine.polynomial.Poly fails { Fail } {
+    try { quotient_engine.polynomial.Poly.constant(value)? } catch { _ => fail .No }
+}
+
+priv fn pscale(p: quotient_engine.polynomial.Poly, factor: quotient_engine.rational.Rational) -> quotient_engine.polynomial.Poly fails { Fail } {
+    pmul(p, pconst(factor)?)?
+}
+
+priv fn degree(p: quotient_engine.polynomial.Poly) -> i64 {
+    match p.degree() { .Some(d) => d.to_i64(), .None => -1i64 }
+}
+
+priv fn div_rem(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> (quotient_engine.polynomial.Poly, quotient_engine.polynomial.Poly) fails { Fail } {
+    try { quotient_engine.polynomial.poly_div_rem(a, b)? } catch { _ => fail .No }
+}
+
+priv fn exact_div(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> Option<quotient_engine.polynomial.Poly> fails { Fail } {
+    let (q, r) = div_rem(a, b)?
+    if r.is_zero() { .Some(q) } else { .None }
+}
+
+priv fn ppow(p: quotient_engine.polynomial.Poly, count: u64) -> quotient_engine.polynomial.Poly fails { Fail } {
+    let result = pconst(n(1))?
+    for _ in 0u64..count { result = pmul(result, p)? }
+    result
+}
+
+priv fn linear(root: quotient_engine.rational.Rational) -> quotient_engine.polynomial.Poly fails { Fail } {
+    try { quotient_engine.polynomial.Poly.new([root.neg(), n(1)])? } catch { _ => fail .No }
+}
+
+priv fn to_ast(p: quotient_engine.polynomial.Poly, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    try { quotient_engine.polynomial.poly_to_ast(p, variable)? } catch { _ => fail .No }
+}
+
+/// Render a rational as a literal, or as a ratio of integers.
+priv fn rat_ast(value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if value.denominator() == std.bigint.BigInt.one() { return .Num(value.clone()) }
+    let top = quotient_engine.rational.Rational.new(value.numerator(), std.bigint.BigInt.one()) ?? value.clone()
+    let bottom = quotient_engine.rational.Rational.new(value.denominator(), std.bigint.BigInt.one()) ?? n(1)
+    .Div(boxed(.Num(top)), boxed(.Num(bottom)))
+}
+
+/// Multiply by a rational coefficient, dropping a factor of one and folding signs.
+priv fn scaled(coeff: quotient_engine.rational.Rational, body: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    if coeff == n(1) { return clone(body)? }
+    if coeff == n(-1) {
+        if body is .Neg(inner) { return child(inner)? }
+        return .Neg(boxed(clone(body)?))
+    }
+    if body is .Num(v) { return .Num(mul(coeff, v)?) }
+    if body is .Div(top, bottom) {
+        return .Div(boxed(scaled(coeff, child(top)?)?), boxed(child(bottom)?))
+    }
+    if body is .Mul(factors) {
+        if factors.len() > 0u64 {
+            if factors[0u64] is .Num(first) {
+                let lead = mul(coeff, first)?
+                let out: Vec<quotient_engine.ast.Expr> = []
+                if lead != n(1) { out.push(.Num(lead)) }
+                for i in 1u64..factors.len() { out.push(clone(factors[i])?) }
+                if out.len() == 1u64 { return clone(out[0u64])? }
+                return .Mul(move out)
+            }
+        }
+    }
+    .Mul([rat_ast(coeff), clone(body)?])
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.len() == 0u64 { return .Num(n(0)) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(terms)
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch { _ => clone(value)? }
+}
+
