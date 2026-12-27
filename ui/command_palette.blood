@@ -299,3 +299,92 @@ pub fn set_query(mut p: Palette, text: str) {
     p.query.set(text)
     p.selected = 0u64
 }
+
+/// The expression actions operate on: the palette input when set,
+/// otherwise the latest Solve query, otherwise the first expression.
+pub fn action_source(p: Palette) -> str {
+    if !p.input.trim().is_empty() { return p.input.clone() }
+    if quotient_ui.workspace_state.last_solve(p.workspace) is .Some(entry) {
+        if !entry.input.trim().is_empty() { return entry.input.clone() }
+    }
+    if !p.workspace.expressions.is_empty() { return p.workspace.expressions[0].source.clone() }
+    ""
+}
+
+fn finish_action(mut p: Palette, action: str, source: str, ok: bool, text: str, error: str) {
+    p.last_action = action.clone()
+    p.result_ok = ok
+    p.result = if ok { text.clone() } else { error.clone() }
+    p.status = if ok { "$action: $text" } else { "$action failed: $error" }
+    quotient_ui.workspace_state.record_solve(mut p.workspace, source, action, p.result.clone(), ok)
+}
+
+fn run_solve_action(mut p: Palette, action: quotient_ui.solve_tab.SolveAction, label: str) {
+    let source = action_source(p)
+    let out = quotient_ui.solve_tab.run_solve(action, source.clone())
+    finish_action(mut p, label, source, out.ok, out.text.clone(), out.error.clone())
+    let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+}
+
+fn run_calc_action(mut p: Palette, action: quotient_ui.solve_calculus.CalcAction, label: str) {
+    let source = action_source(p)
+    let state = quotient_ui.solve_calculus.CalcState { action: .Some(action) }
+    let out = quotient_ui.solve_calculus.run_calculus(state, source.clone())
+    finish_action(mut p, label, source, out.ok, out.text.clone(), out.error.clone())
+    let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+}
+
+/// Runs one command and records what happened in `status`.
+pub fn run_command(mut p: Palette, command: Command) needs { std.sys.Fs } {
+    p.runs = p.runs + 1u64
+    match command {
+        Command.SwitchSolve => {
+            let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+            p.status = "Switched to Solve"
+        }
+        Command.SwitchGraph => {
+            let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Graph)
+            p.status = "Switched to Graph"
+        }
+        Command.Simplify => { run_solve_action(mut p, quotient_ui.solve_tab.SolveAction.Simplify, "Simplify") }
+        Command.Factor => { run_solve_action(mut p, quotient_ui.solve_tab.SolveAction.Factor, "Factor") }
+        Command.Derivative => { run_calc_action(mut p, quotient_ui.solve_calculus.CalcAction.Derivative, "Derivative") }
+        Command.Integral => { run_calc_action(mut p, quotient_ui.solve_calculus.CalcAction.Integral, "Integral") }
+        Command.ResetHome => {
+            quotient_ui.workspace_state.set_viewport(mut p.workspace, quotient_ui.viewport_state.reset(p.workspace.viewport))
+            p.status = "Reset the graph to Home"
+        }
+        Command.ToggleDark => {
+            p.dark = !p.dark
+            p.status = if p.dark { "Dark mode on" } else { "Light mode on" }
+        }
+        Command.ExportPng => {
+            let scene = quotient_ui.graph_export.ExportScene { view: p.workspace.viewport }
+            let options = quotient_ui.graph_export.ExportOptions { format: quotient_ui.graph_export.ExportFormat.Png2x, dark: p.dark }
+            let out = quotient_ui.graph_export.run_export(scene, options)
+            p.exports = p.exports + 1u64
+            p.export_name = out.file_name.clone()
+            p.status = "Exported ${out.file_name}"
+        }
+        Command.LoadExample => {
+            p.input = quotient_ui.solve_tab.example(0u64)
+            p.status = "Loaded example ${p.input}"
+            let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+        }
+        Command.OpenNotebook { index } => {
+            if index < p.notebooks.len() {
+                let n = p.notebooks[index].clone()
+                if quotient_ui.workspace_persistence.open_notebook(p.backend, n.id.clone()) is .Some(doc) {
+                    p.workspace = quotient_ui.workspace_persistence.restore(doc)
+                    p.status = "Opened notebook ${n.name}"
+                } else {
+                    p.status = "Could not open notebook ${n.name}"
+                }
+            }
+        }
+        Command.ShowShortcuts => {
+            p.shortcuts_open = true
+            p.status = "Keyboard shortcuts"
+        }
+    }
+}
