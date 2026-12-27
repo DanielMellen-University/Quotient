@@ -250,3 +250,55 @@ test "invalid variables and non-rational points are rejected" {
 test "unsupported forms report an error instead of a wrong value" {
     assert error_kind("limit(sin(x)/x, x -> 0)") == "unsupported"
 }
+
+priv fn parsed(source: str) -> quotient_engine.ast.Expr {
+    match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc.statements[0u64].expression.clone(),
+        .Err(_) => .Num(quotient_engine.rational.Rational.zero()),
+    }
+}
+
+test "the typed API agrees with the limits engine for source statements" {
+    let a = quotient_engine.api.limit_source("limit((x^2 - 4)/(x - 2), x -> 2)")?
+    let b = quotient_engine.limits.limit_source("limit((x^2 - 4)/(x - 2), x -> 2)")?
+    assert a.value_text == b.value_text
+    assert a.value_text == "4"
+    let c = quotient_engine.api.limit_source("limit(abs(x)/x, x -> 0)")?
+    assert c.value_text == "Does not exist"
+    assert c.left_text == "-1"
+    assert c.right_text == "1"
+}
+
+test "the typed API evaluates parsed expressions with an explicit side" {
+    let r = quotient_engine.api.limit(parsed("(sqrt(x + 1) - 1)/x"), "x", parsed("0"), .Both)?
+    assert r.value_text == "1/2"
+    assert quotient_engine.ast.to_text(r.expression)? == "(sqrt(x + 1) + -1) / x"
+    let right = quotient_engine.api.limit(parsed("1/x"), "x", parsed("0"), .Right)?
+    assert right.value_text == "+inf"
+    assert right.side == .Right
+    let left = quotient_engine.api.limit(parsed("1/x"), "x", parsed("0"), .Left)?
+    assert left.value_text == "-inf"
+    let bad = try { let _ = quotient_engine.api.limit(parsed("x"), "1x", parsed("0"), .Both)?; false } catch { e => match e { .InvalidVariable => true, _ => false } }
+    assert bad
+}
+
+test "finite results carry the value expression and kind key" {
+    let r = run("limit((x^2 - 4)/(x - 2), x -> 2)")?
+    let .Some(v) = r.value else { assert false; return }
+    assert quotient_engine.ast.to_text(v)? == "4"
+    assert quotient_engine.limits.kind_key(r.kind) == "finite"
+    let d = run("limit(1/x, x -> 0)")?
+    assert d.value is .None
+    assert quotient_engine.limits.kind_key(d.kind) == "does_not_exist"
+    assert quotient_engine.limits.kind_key(.PositiveInfinity) == "positive_infinity"
+    assert quotient_engine.limits.kind_key(.NegativeInfinity) == "negative_infinity"
+    assert step_count(r) == 2u64
+}
+
+test "every recorded limit explanation is plain English" {
+    let sources = ["limit(x^2 + 1, x -> 3)", "limit((x^2 - 4)/(x - 2), x -> 2)", "limit((sqrt(x + 1) - 1)/x, x -> 0)", "limit(1/x, x -> 0+)", "limit(1/x, x -> 0-)", "limit(1/x, x -> 0)", "limit(abs(x)/x, x -> 0)", "limit(1/x^2, x -> 0)"]
+    for source in sources {
+        let r = run(source)?
+        assert plain_english(r)
+    }
+}
