@@ -408,3 +408,106 @@ pub fn commands(s: quotient_ui.viewport_state.ViewportState, unit: AngleUnit, da
 
     move out
 }
+
+fn kind_name(k: PolarCmdKind) -> str {
+    match k {
+        PolarCmdKind.RingMinor => "ring_minor"
+        PolarCmdKind.RingMajor => "ring_major"
+        PolarCmdKind.Spoke => "spoke"
+        PolarCmdKind.Axis => "axis"
+        PolarCmdKind.Label => "label"
+    }
+}
+
+fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+/// Appends polar draw command lines to out in deterministic text format.
+pub fn append_snapshot_lines(mut out: str, s: quotient_ui.viewport_state.ViewportState, unit: AngleUnit, dark: bool) {
+    for c in commands(s, unit, dark) {
+        out.push(kind_name(c.kind))
+        out.push(" ")
+        push_px(mut out, c.x0)
+        out.push(" ")
+        push_px(mut out, c.y0)
+        out.push(" ")
+        push_px(mut out, c.x1)
+        out.push(" ")
+        push_px(mut out, c.y1)
+        out.push(" ")
+        push_px(mut out, c.stroke_w)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(c.color).to_u64(), 6u64)
+        if c.kind is PolarCmdKind.Label {
+            out.push(" \"")
+            out.push(c.text)
+            out.push("\" mono")
+        }
+        out.push("\n")
+    }
+}
+
+/// Deterministic text snapshot of polar draw commands.
+pub fn snapshot(s: quotient_ui.viewport_state.ViewportState, unit: AngleUnit, dark: bool) -> str {
+    let out = if dark { "dark" } else { "light" }
+    out.push(" canvas=")
+    push_px(mut out, s.width.to_f32())
+    out.push("x")
+    push_px(mut out, s.height.to_f32())
+    out.push(" mode=polar\n")
+    append_snapshot_lines(mut out, s, unit, dark)
+    move out
+}
+
+fn paint_segment(mut v: ui.View<quotient_ui.Msg>, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: ui.Color) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let dist = std.f32.sqrt(dx * dx + dy * dy)
+    let t = if w < 1.0 { 1.0 } else { w }
+    if dist <= 0.5 {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - t * 0.5, y0 - t * 0.5, t, t), fill: color })
+        return
+    }
+    let steps_raw = (dist / 2.0).to_u64()
+    let steps = if steps_raw < 1u64 { 1u64 } else if steps_raw > 96u64 { 96u64 } else { steps_raw }
+    for i in 0u64..steps + 1u64 {
+        let frac = i.to_f32() / steps.to_f32()
+        let px = x0 + dx * frac
+        let py = y0 + dy * frac
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(px - t * 0.5, py - t * 0.5, t, t), fill: color })
+    }
+}
+
+fn paint_ring(mut v: ui.View<quotient_ui.Msg>, cx: f32, cy: f32, rx: f32, ry: f32, w: f32, color: ui.Color, cw: f32, ch: f32) {
+    let samples = 72u64
+    let t = if w < 1.0 { 1.0 } else { w }
+    for i in 0u64..samples {
+        let a = i.to_f64() * (2.0 * std.f64.PI / samples.to_f64())
+        let px = cx + rx * a.cos().to_f32()
+        let py = cy + ry * a.sin().to_f32()
+        if px + t >= 0.0 && px - t <= cw && py + t >= 0.0 && py - t <= ch {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(px - t * 0.5, py - t * 0.5, t, t), fill: color })
+        }
+    }
+}
+
+/// Paints the polar grid commands inside the open graph container.
+pub fn paint(s: quotient_ui.viewport_state.ViewportState, unit: AngleUnit, dark: bool, mut v: ui.View<quotient_ui.Msg>) {
+    let font = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, LABEL_PT)
+    let cw = s.width.to_f32()
+    let ch = s.height.to_f32()
+    for c in commands(s, unit, dark) {
+        match c.kind {
+            PolarCmdKind.RingMinor | PolarCmdKind.RingMajor => {
+                paint_ring(mut v, c.x0, c.y0, c.x1, c.y1, c.stroke_w, c.color, cw, ch)
+            }
+            PolarCmdKind.Spoke | PolarCmdKind.Axis => {
+                paint_segment(mut v, c.x0, c.y0, c.x1, c.y1, c.stroke_w, c.color)
+            }
+            PolarCmdKind.Label => {
+                let _ = v.paint_text(c.text, ui.PaintText { at: ui.Rect.new(c.x0, c.y0, c.x1, c.y1), color: c.color, font: font })
+            }
+        }
+    }
+}
