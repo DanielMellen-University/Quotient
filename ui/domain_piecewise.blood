@@ -645,3 +645,57 @@ pub fn scene_snapshot(view: quotient_ui.viewport_state.ViewportState, specs: Vec
     }
     move out
 }
+
+/// Collects visible markers for every piece of every spec.
+pub fn scene_markers(view: quotient_ui.viewport_state.ViewportState, specs: Vec<PlotSpec>, bindings: Map<str, f64>, dark: bool) -> Vec<Marker> {
+    let markers: Vec<Marker> = []
+    for spec in specs {
+        let plot = sample_plot(spec.source, view, bindings)
+        let color = quotient_ui.design.curve_color(spec.color_index)
+        for piece in plot.pieces {
+            for m in piece_markers(piece, color, dark, view) { markers.push(m) }
+        }
+    }
+    move markers
+}
+
+/// Draws endpoint markers onto the GPU canvas: a filled disc for closed
+/// ends and a hollow ring over the canvas color for open ends.
+pub fn paint_markers_to_ctx(markers: Vec<Marker>, mut c: ui.canvas.Ctx) {
+    let tau = (2.0 * std.f64.PI).to_f32()
+    for m in markers {
+        let center = ui.canvas.Pt.new(m.x, m.y)
+        if m.kind is EndpointKind.Closed {
+            // A stroke as wide as the radius, centered at half the radius, fills the disc.
+            let style = ui.canvas.StrokeStyle { width: m.radius, ink: m.color, caps: ui.CAP_ROUND }
+            ui.canvas.Ctx.arc(mut c, center, m.radius * 0.5, 0.0, tau, style)
+        } else {
+            let fill = ui.canvas.StrokeStyle { width: m.radius, ink: m.background, caps: ui.CAP_ROUND }
+            ui.canvas.Ctx.arc(mut c, center, m.radius * 0.5, 0.0, tau, fill)
+            let ring = ui.canvas.StrokeStyle { width: MARKER_RING_W, ink: m.color, caps: ui.CAP_ROUND }
+            ui.canvas.Ctx.arc(mut c, center, m.radius - MARKER_RING_W * 0.5, 0.0, tau, ring)
+        }
+    }
+}
+
+/// Paints the grid, every piece polyline, and the endpoint markers.
+pub fn paint_scene(view: quotient_ui.viewport_state.ViewportState, specs: Vec<PlotSpec>, bindings: Map<str, f64>, dark: bool, mut v: ui.View<quotient_ui.Msg>) {
+    quotient_ui.graph_grid.paint(view, dark, mut v)
+    let strokes: Vec<quotient_ui.curve_renderer.StrokeCmd> = []
+    for spec in specs {
+        let plot = sample_plot(spec.source, view, bindings)
+        let color = quotient_ui.design.curve_color(spec.color_index)
+        for piece in plot.pieces {
+            let polys = piece_polylines(piece, spec.id, color, view)
+            for cmd in quotient_ui.curve_renderer.stroke_commands_for_polylines(polys) { strokes.push(cmd) }
+        }
+    }
+    quotient_ui.curve_renderer.paint_commands(view.width.to_f32(), view.height.to_f32(), strokes, mut v)
+    let markers = scene_markers(view, specs, bindings, dark)
+    if markers.is_empty() || !(view.width > 0.0) || !(view.height > 0.0) { return }
+    let size = ui.Size { w: view.width.to_f32(), h: view.height.to_f32() }
+    v.canvas_static("quotient:domain-endpoints", size, |mut c| {
+        c.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+        paint_markers_to_ctx(markers, mut c)
+    })
+}
