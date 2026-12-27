@@ -119,3 +119,46 @@ test "invalid options are rejected" {
     let tol = try { quotient_engine.api.solve_numeric_source_with("cos(x) = x", quotient_engine.numeric_solver.Options { min: -1.0, max: 1.0, variable: "", tolerance: 0.0 })? }
     assert tol is .Err(.InvalidOptions)
 }
+
+test "steps explain the numeric fallback in plain English" {
+    let r = quotient_engine.api.solve_numeric("cos(x) = x")?
+    assert r.steps.len() == 4u64
+    assert r.steps[0u64].title == "Move every term to one side"
+    assert r.steps[0u64].after_text == "f(x) = cos(x) - (x) = 0"
+    assert r.steps[1u64].explanation.contains("No closed-form algebraic solution was found, so a numeric approximation was used")
+    assert r.steps[1u64].explanation.contains("[-100.0, 100.0]")
+    assert r.steps[2u64].explanation.contains("candidate brackets: 1")
+    assert r.steps[3u64].explanation.contains("residual")
+    for step in r.steps {
+        assert step.title.len() > 0u64 && step.explanation.len() > 0u64
+        assert !step.explanation.contains("\u{2014}") && !step.title.contains("\u{2014}")
+    }
+}
+
+test "the StepLog carries the same plain-English fallback steps" {
+    let r = quotient_engine.api.solve_numeric("e^x = 3x")?
+    let logged = r.log.finish() ?? []
+    assert logged.len() == r.steps.len()
+    assert logged.len() == 4u64
+    assert logged[1u64].after_text.contains("No closed-form algebraic solution was found, so a numeric approximation was used")
+    assert logged[3u64].after_text.contains("0.6190612867") && logged[3u64].after_text.contains("1.5121345517")
+    for step in logged { assert !step.after_text.contains("\u{2014}") }
+    assert r.log.step_count() == 4u64
+}
+
+test "steps for a pole mention the rejected sign change" {
+    let r = quotient_engine.api.solve_numeric("1/x = 0")?
+    assert r.steps[2u64].explanation.contains("rejected as a pole or a jump: 1")
+    assert r.steps[3u64].after_text == "No real root found in the interval"
+}
+
+test "API entry points agree on the same equation" {
+    let a = quotient_engine.api.solve_numeric("cos(x) = x")?
+    let b = quotient_engine.api.solve_numeric_source("cos(x) = x")?
+    let c = quotient_engine.api.solve_numeric_with("cos(x) = x", quotient_engine.numeric_solver.Options.defaults())?
+    let d = quotient_engine.api.solve_numeric_source_with("cos(x) = x", quotient_engine.numeric_solver.Options.defaults())?
+    assert a.roots_text == b.roots_text && b.roots_text == c.roots_text && c.roots_text == d.roots_text
+    assert a.roots_text == "x = 0.7390851332"
+    assert quotient_engine.numeric_solver.outcome_key(a.outcome) == "roots"
+    assert quotient_engine.numeric_solver.outcome_key(.NoRootInInterval) == "no_root_in_interval"
+}
