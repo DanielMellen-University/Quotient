@@ -741,6 +741,32 @@ explanation, and the text and LaTeX before and after. `log` holds the same
 sequence as a `StepLog`. `original_restrictions` keeps the domain restrictions
 written on the input statement.
 
+A term that the table does not match is tried as a rational function of the
+variable before expansion. When the numerator and denominator are polynomials
+with rational coefficients and the denominator has degree at least one, the
+integrator reduces the fraction and uses these rules:
+
+- if the numerator has degree at least as large as the denominator, polynomial
+  long division writes the fraction as a quotient plus a remainder over the
+  denominator, and the step `long_division` records the quotient and remainder
+- the denominator is factored into rational linear factors `(x - r)^k` and
+  irreducible quadratic factors `(x^2 + b x + c)^m`, and a proper fraction with
+  more than one term is split into partial fractions, recorded as
+  `partial_fractions`
+- `A / (x - r)` integrates to `A ln(abs(x - r))`, and `A / (x - r)^k` for
+  `k > 1` integrates to `A / ((1 - k) (x - r)^(k - 1))`
+- `(A x + B) / (x^2 + b x + c)` is split into a multiple of the derivative of
+  the quadratic, which gives a logarithm, plus a constant over the quadratic,
+  which gives an arctangent after completing the square
+- higher powers of an irreducible quadratic use the reduction formula
+
+The step `rational_terms` records the integrated terms. For example,
+`1/(x^2 - 1)` integrates to `(1/2) ln(abs(x - 1)) - (1/2) ln(abs(x + 1)) + C`,
+`(x^2 + 1)/(x - 1)` integrates to `x^2/2 + x + 2 ln(abs(x - 1)) + C`, and
+`1/(x^2 + 4)` integrates to `(1/2) atan(x/2) + C`. A rational function whose
+denominator has an irreducible factor of degree three or more, or a quadratic
+factor with irrational real roots, is not handled this way.
+
 An integrand outside this table, such as `e^(x^2)`, `tan(x)`, or a product of
 two functions of the variable, fails with `Unsupported { integrand }`. A bad
 variable name, or an empty name with more than one free variable, fails with
