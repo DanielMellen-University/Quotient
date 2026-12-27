@@ -555,3 +555,82 @@ priv fn solve_rational(equation: Equation, original: str, denominators: Vec<quot
     let candidates = verify_candidates(clone(equation.left)?, clone(equation.right)?, variable, roots, denominators, mut rec)?
     finish(variable, .Rational, original, excluded, move candidates, mut rec, "")?
 }
+
+priv struct Term {
+    negative: bool,
+    value: quotient_engine.ast.Expr,
+}
+
+/// Split a sum into signed terms, pushing signs through nested sums and negations.
+priv fn flatten(move value: quotient_engine.ast.Expr, negative: bool, mut out: Vec<Term>) fails { RatRadError } {
+    match value {
+        .Add(terms) => { for term in terms { flatten(clone(term)?, negative, mut out)? } },
+        .Neg(inner) => flatten(child(inner)?, !negative, mut out)?,
+        other => out.push(Term { negative: negative, value: other }),
+    }
+}
+
+priv fn rebuild(move terms: Vec<Term>) -> quotient_engine.ast.Expr fails { RatRadError } {
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    for term in terms {
+        if term.negative { parts.push(.Neg(boxed(clone(term.value)?))) } else { parts.push(clone(term.value)?) }
+    }
+    if parts.is_empty() { return integer(0) }
+    if parts.len() == 1u64 { return clone(parts[0u64])? }
+    .Add(move parts)
+}
+
+/// Move every term to the left side and split it into radical and non-radical terms.
+priv fn split_sides(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> (Vec<Term>, Vec<Term>) fails { RatRadError } {
+    let all: Vec<Term> = []
+    flatten(move left, false, mut all)?
+    flatten(move right, true, mut all)?
+    let radicals: Vec<Term> = []
+    let plain: Vec<Term> = []
+    for term in all {
+        if has_sqrt(clone(term.value)?)? {
+            radicals.push(Term { negative: term.negative, value: clone(term.value)? })
+        } else {
+            plain.push(Term { negative: term.negative, value: clone(term.value)? })
+        }
+    }
+    (move radicals, move plain)
+}
+
+priv fn negate_terms(move terms: Vec<Term>) -> Vec<Term> fails { RatRadError } {
+    let out: Vec<Term> = []
+    for term in terms { out.push(Term { negative: !term.negative, value: clone(term.value)? }) }
+    out
+}
+
+priv fn squared(move value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Pow(boxed(value), boxed(integer(2)))
+}
+
+/// Isolate the radical terms on the left and square both sides.
+priv fn square_once(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> (quotient_engine.ast.Expr, quotient_engine.ast.Expr, str, str) fails { RatRadError } {
+    let (radicals, plain) = split_sides(move left, move right)?
+    if radicals.is_empty() { fail .Unsupported }
+    if radicals.len() > 2u64 { fail .Unsupported }
+    let (iso_left, iso_right) = if radicals.len() == 1u64 {
+        (rebuild(radicals)?, rebuild(negate_terms(plain)?)?)
+    } else {
+        // Keep one radical on the left and move the other radical and the plain terms right.
+        let first: Vec<Term> = []
+        let rest: Vec<Term> = []
+        let index = 0u64
+        for term in radicals {
+            if index == 0u64 { first.push(Term { negative: term.negative, value: clone(term.value)? }) } else { rest.push(Term { negative: !term.negative, value: clone(term.value)? }) }
+            index += 1u64
+        }
+        for term in plain { rest.push(Term { negative: !term.negative, value: clone(term.value)? }) }
+        (rebuild(first)?, rebuild(rest)?)
+    }
+    let shown_left = simplified(clone(iso_left)?)?
+    let shown_right = simplified(clone(iso_right)?)?
+    let before = equation_text(shown_left, shown_right)?
+    let next_left = simplified(expanded(squared(iso_left))?)?
+    let next_right = simplified(expanded(squared(iso_right))?)?
+    let after = equation_text(clone(next_left)?, clone(next_right)?)?
+    (move next_left, move next_right, before, after)
+}
