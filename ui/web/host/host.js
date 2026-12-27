@@ -1206,7 +1206,7 @@ export async function start(opts = {}) {
         && !(access.contains(e.target) || accessOverlay.contains(e.target))) {
         // Quotient patch: Alt+1 / Alt+2 tab shortcuts while focus is on the page.
         e.preventDefault()
-        send(ev.key, 4, (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') ? 49 : 50)
+        if (!e.repeat) send(ev.key, 4, (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') ? 49 : 50)
         return
       }
       if (e.defaultPrevented || !noMod || e.isComposing) return
