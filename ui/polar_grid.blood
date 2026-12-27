@@ -1,0 +1,513 @@
+/// Polar coordinate grid (QT-037): adaptive 1-2-5 concentric radius
+/// rings, radial angle spokes at pi/6 (30 deg) increments, and clean
+/// radius and angle labels over QT-028 ViewportState.
+namespace quotient_ui.polar_grid
+
+/// Active coordinate grid mode for the graph canvas.
+@derive(Copy, Eq)
+pub enum GridMode { Cartesian, Polar, Off }
+
+/// Angle labeling unit for radial polar spokes.
+@derive(Copy, Eq)
+pub enum AngleUnit { Radians, Degrees }
+
+/// Polar grid colors for one appearance, sourced from QT-010 tokens.
+pub struct PolarPalette {
+    pub dark: bool
+    pub background: ui.Color
+    pub ring_minor: ui.Color
+    pub ring_major: ui.Color
+    pub spoke: ui.Color
+    pub axis: ui.Color
+    pub label: ui.Color
+}
+
+pub fn palette(dark: bool) -> PolarPalette {
+    let t = quotient_ui.design.tokens(dark)
+    PolarPalette {
+        dark: dark
+        background: t.surface
+        ring_minor: t.hairline
+        ring_major: t.subtle
+        spoke: t.subtle
+        axis: t.muted
+        label: t.muted
+    }
+}
+
+/// Stroke weights in points, matching QT-029 Cartesian grid hierarchy.
+pub const RING_MINOR_W: f32 = 1.0
+pub const RING_MAJOR_W: f32 = 1.0
+pub const SPOKE_W: f32 = 1.0
+pub const AXIS_W: f32 = 2.0
+
+/// Label typography and spacing constants.
+pub const LABEL_PT: f32 = 12.0
+pub const LABEL_ADVANCE: f32 = 7.2
+pub const LABEL_H: f32 = 16.0
+pub const LABEL_GAP: f32 = 4.0
+pub const EDGE_MARGIN: f32 = 8.0
+
+/// Upper bound on concentric rings generated per frame.
+pub const MAX_RINGS: u64 = 512u64
+
+@derive(Copy, Eq)
+pub enum PolarCmdKind { RingMinor, RingMajor, Spoke, Axis, Label }
+
+/// One polar draw command.
+/// - RingMinor / RingMajor: (x0, y0) is center, (x1, y1) is (rx, ry).
+/// - Spoke / Axis: segment from (x0, y0) to (x1, y1).
+/// - Label: text box at (x0, y0) with size (x1, y1) = (w, h).
+pub struct PolarCmd {
+    pub kind: PolarCmdKind
+    pub x0: f32
+    pub y0: f32
+    pub x1: f32
+    pub y1: f32
+    pub stroke_w: f32
+    pub color: ui.Color
+    pub text: str = ""
+}
+
+fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Adaptive 1-2-5 major radius step in world units for the viewport.
+/// Uses the smaller axis scale so rings stay readable when non-square.
+pub fn radius_step(s: quotient_ui.viewport_state.ViewportState) -> f64 {
+    let sx = quotient_ui.viewport_state.scale_x(s)
+    let sy = quotient_ui.viewport_state.scale_y(s)
+    let ppu = sx.min(sy)
+    quotient_ui.graph_grid.major_step(ppu)
+}
+
+/// Minimum and maximum distance from the origin (0, 0) visible inside the
+/// viewport rectangle [x_min, x_max] x [y_min, y_max].
+pub fn visible_radius_range(s: quotient_ui.viewport_state.ViewportState) -> (f64, f64) {
+    let cx = clamp_f64(0.0, s.x_min, s.x_max)
+    let cy = clamp_f64(0.0, s.y_min, s.y_max)
+    let r_min = std.f64.sqrt(cx * cx + cy * cy)
+
+    let ax = s.x_min.abs().max(s.x_max.abs())
+    let ay = s.y_min.abs().max(s.y_max.abs())
+    let r_max = std.f64.sqrt(ax * ax + ay * ay)
+    (r_min, r_max)
+}
+
+/// Positive major ring radii inside the visible radius range, ascending.
+pub fn major_radii(s: quotient_ui.viewport_state.ViewportState) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let step = radius_step(s)
+    let (r_min, r_max) = visible_radius_range(s)
+    if !(step > 0.0) || !step.is_finite() || !r_max.is_finite() || !(r_max > 0.0) {
+        return move out
+    }
+    let first = std.f64.ceil(r_min / step - 1.0e-9)
+    if first < 1.0 { first = 1.0 }
+    let last = std.f64.floor(r_max / step + 1.0e-9)
+    if !first.is_finite() || !last.is_finite() || last < first { return move out }
+    if last - first > MAX_RINGS.to_f64() {
+        last = first + MAX_RINGS.to_f64()
+    }
+    let i = first
+    while i <= last {
+        out.push(i * step)
+        i += 1.0
+    }
+    move out
+}
+
+/// Positive minor ring radii inside the visible range, skipping major rings.
+pub fn minor_radii(s: quotient_ui.viewport_state.ViewportState) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let step = radius_step(s)
+    let mstep = quotient_ui.graph_grid.minor_step(step)
+    let (r_min, r_max) = visible_radius_range(s)
+    if !(mstep > 0.0) || !mstep.is_finite() || !r_max.is_finite() || !(r_max > 0.0) {
+        return move out
+    }
+    let first = std.f64.ceil(r_min / mstep - 1.0e-9)
+    if first < 1.0 { first = 1.0 }
+    let last = std.f64.floor(r_max / mstep + 1.0e-9)
+    if !first.is_finite() || !last.is_finite() || last < first { return move out }
+    if last - first > (MAX_RINGS * 5u64).to_f64() {
+        last = first + (MAX_RINGS * 5u64).to_f64()
+    }
+    let i = first
+    while i <= last {
+        let r = i * mstep
+        if !quotient_ui.graph_grid.on_step(r, step) {
+            out.push(r)
+        }
+        i += 1.0
+    }
+    move out
+}
+
+/// Number of radial spokes: 12 spokes at pi/6 (30 degree) increments.
+pub const SPOKE_COUNT: u64 = 12u64
+
+/// Angle in radians for spoke index k in 0..12.
+pub fn spoke_angle(index: u64) -> f64 {
+    let k = index % SPOKE_COUNT
+    k.to_f64() * (std.f64.PI / 6.0)
+}
+
+/// True for the four cardinal axes: 0, pi/2, pi, 3pi/2.
+pub fn is_cardinal_spoke(index: u64) -> bool {
+    (index % 3u64) == 0u64
+}
+
+/// Clean angle label for spoke index k in 0..12 in radians or degrees.
+pub fn format_angle(index: u64, unit: AngleUnit) -> str {
+    let k = index % SPOKE_COUNT
+    match unit {
+        AngleUnit.Radians => match k {
+            0u64 => "0"
+            1u64 => "pi/6"
+            2u64 => "pi/3"
+            3u64 => "pi/2"
+            4u64 => "2pi/3"
+            5u64 => "5pi/6"
+            6u64 => "pi"
+            7u64 => "7pi/6"
+            8u64 => "4pi/3"
+            9u64 => "3pi/2"
+            10u64 => "5pi/3"
+            _ => "11pi/6"
+        }
+        AngleUnit.Degrees => match k {
+            0u64 => "0°"
+            1u64 => "30°"
+            2u64 => "60°"
+            3u64 => "90°"
+            4u64 => "120°"
+            5u64 => "150°"
+            6u64 => "180°"
+            7u64 => "210°"
+            8u64 => "240°"
+            9u64 => "270°"
+            10u64 => "300°"
+            _ => "330°"
+        }
+    }
+}
+
+/// Display width of a label in points. Degree signs take two UTF-8 bytes
+/// but render as one monospace glyph.
+pub fn label_width(text: str) -> f32 {
+    let glyphs = if text.contains("°") { text.len() - 1u64 } else { text.len() }
+    glyphs.to_f32() * LABEL_ADVANCE
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if hi < lo { lo } else if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Clips the ray (ox, oy) + t * (dx, dy) for t >= 0 against [0, w] x [0, h].
+/// Returns (visible, x0, y0, x1, y1).
+pub fn clip_ray(ox: f64, oy: f64, dx: f64, dy: f64, w: f64, h: f64) -> (bool, f64, f64, f64, f64) {
+    if !(w > 0.0) || !(h > 0.0) || !ox.is_finite() || !oy.is_finite() || !dx.is_finite() || !dy.is_finite() {
+        return (false, 0.0, 0.0, 0.0, 0.0)
+    }
+    let t_min = 0.0
+    let t_max = 1.0e30
+    if dx.abs() < 1.0e-12 {
+        if ox < 0.0 || ox > w { return (false, 0.0, 0.0, 0.0, 0.0) }
+    } else {
+        let a = (0.0 - ox) / dx
+        let b = (w - ox) / dx
+        let lo = if a < b { a } else { b }
+        let hi = if a < b { b } else { a }
+        if lo > t_min { t_min = lo }
+        if hi < t_max { t_max = hi }
+    }
+    if dy.abs() < 1.0e-12 {
+        if oy < 0.0 || oy > h { return (false, 0.0, 0.0, 0.0, 0.0) }
+    } else {
+        let a = (0.0 - oy) / dy
+        let b = (h - oy) / dy
+        let lo = if a < b { a } else { b }
+        let hi = if a < b { b } else { a }
+        if lo > t_min { t_min = lo }
+        if hi < t_max { t_max = hi }
+    }
+    if t_max <= t_min + 1.0e-6 {
+        return (false, 0.0, 0.0, 0.0, 0.0)
+    }
+    (true, ox + t_min * dx, oy + t_min * dy, ox + t_max * dx, oy + t_max * dy)
+}
+
+/// True when the ellipse centered at (cx, cy) with radii (rx, ry) overlaps [0, w] x [0, h].
+pub fn ring_visible(cx: f64, cy: f64, rx: f64, ry: f64, w: f64, h: f64) -> bool {
+    if !(rx > 0.0) || !(ry > 0.0) || !(w > 0.0) || !(h > 0.0) { return false }
+    cx + rx >= 0.0 && cx - rx <= w && cy + ry >= 0.0 && cy - ry <= h
+}
+
+@derive(Copy, Eq)
+struct LabelBox {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+fn overlaps_any(placed: Vec<LabelBox>, x: f32, y: f32, w: f32, h: f32, pad: f32) -> bool {
+    for b in placed {
+        if x < b.x + b.w + pad && x + w + pad > b.x && y < b.y + b.h + pad && y + h + pad > b.y {
+            return true
+        }
+    }
+    false
+}
+
+/// Draw commands for the polar grid of viewport s in the given theme,
+/// in paint order: minor rings, major rings, spokes, cardinal axes, labels.
+pub fn commands(s: quotient_ui.viewport_state.ViewportState, unit: AngleUnit, dark: bool) -> Vec<PolarCmd> {
+    let out: Vec<PolarCmd> = []
+    let p = palette(dark)
+    let w = s.width.to_f32()
+    let h = s.height.to_f32()
+    if !(w > 0.0) || !(h > 0.0) { return move out }
+
+    let sx = quotient_ui.viewport_state.scale_x(s)
+    let sy = quotient_ui.viewport_state.scale_y(s)
+    let (ox, oy) = quotient_ui.viewport_state.world_to_screen(s, 0.0, 0.0)
+    let r_step = radius_step(s)
+
+    for r in minor_radii(s) {
+        let rx = r * sx
+        let ry = r * sy
+        if ring_visible(ox, oy, rx, ry, s.width, s.height) {
+            out.push(PolarCmd {
+                kind: PolarCmdKind.RingMinor
+                x0: ox.to_f32()
+                y0: oy.to_f32()
+                x1: rx.to_f32()
+                y1: ry.to_f32()
+                stroke_w: RING_MINOR_W
+                color: p.ring_minor
+            })
+        }
+    }
+
+    let majors = major_radii(s)
+    for r in majors {
+        let rx = r * sx
+        let ry = r * sy
+        if ring_visible(ox, oy, rx, ry, s.width, s.height) {
+            out.push(PolarCmd {
+                kind: PolarCmdKind.RingMajor
+                x0: ox.to_f32()
+                y0: oy.to_f32()
+                x1: rx.to_f32()
+                y1: ry.to_f32()
+                stroke_w: RING_MAJOR_W
+                color: p.ring_major
+            })
+        }
+    }
+
+    for k in 0u64..SPOKE_COUNT {
+        if is_cardinal_spoke(k) { continue }
+        let theta = spoke_angle(k)
+        let dx = theta.cos() * sx
+        let dy = -theta.sin() * sy
+        let (vis, x0, y0, x1, y1) = clip_ray(ox, oy, dx, dy, s.width, s.height)
+        if vis {
+            out.push(PolarCmd {
+                kind: PolarCmdKind.Spoke
+                x0: x0.to_f32()
+                y0: y0.to_f32()
+                x1: x1.to_f32()
+                y1: y1.to_f32()
+                stroke_w: SPOKE_W
+                color: p.spoke
+            })
+        }
+    }
+
+    for k in 0u64..SPOKE_COUNT {
+        if !is_cardinal_spoke(k) { continue }
+        let theta = spoke_angle(k)
+        let dx = theta.cos() * sx
+        let dy = -theta.sin() * sy
+        let (vis, x0, y0, x1, y1) = clip_ray(ox, oy, dx, dy, s.width, s.height)
+        if vis {
+            out.push(PolarCmd {
+                kind: PolarCmdKind.Axis
+                x0: x0.to_f32()
+                y0: y0.to_f32()
+                x1: x1.to_f32()
+                y1: y1.to_f32()
+                stroke_w: AXIS_W
+                color: p.axis
+            })
+        }
+    }
+
+    let placed: Vec<LabelBox> = []
+    for r in majors {
+        let text = quotient_ui.graph_grid.format_tick(r, r_step)
+        let lw = label_width(text)
+        let candidates: Vec<(f64, f64)> = [(r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)]
+        for pt in candidates {
+            let (px, py) = quotient_ui.viewport_state.world_to_screen(s, pt.0, pt.1)
+            if px >= EDGE_MARGIN.to_f64() && px <= s.width - EDGE_MARGIN.to_f64() && py >= EDGE_MARGIN.to_f64() && py <= s.height - EDGE_MARGIN.to_f64() {
+                let lx = clamp_f32(px.to_f32() - lw * 0.5, EDGE_MARGIN, w - EDGE_MARGIN - lw)
+                let ly = clamp_f32(py.to_f32() + LABEL_GAP, EDGE_MARGIN, h - EDGE_MARGIN - LABEL_H)
+                if !overlaps_any(placed, lx, ly, lw, LABEL_H, LABEL_GAP) {
+                    out.push(PolarCmd {
+                        kind: PolarCmdKind.Label
+                        x0: lx
+                        y0: ly
+                        x1: lw
+                        y1: LABEL_H
+                        stroke_w: 0.0
+                        color: p.label
+                        text: text
+                    })
+                    placed.push(LabelBox { x: lx, y: ly, w: lw, h: LABEL_H })
+                }
+                break
+            }
+        }
+    }
+
+    for k in 0u64..SPOKE_COUNT {
+        let theta = spoke_angle(k)
+        let dx = theta.cos() * sx
+        let dy = -theta.sin() * sy
+        let (vis, _, _, x1, y1) = clip_ray(ox, oy, dx, dy, s.width, s.height)
+        if !vis { continue }
+        let text = format_angle(k, unit)
+        let lw = label_width(text)
+        let len = std.f64.sqrt(dx * dx + dy * dy)
+        let inset = 18.0
+        let ux = if len > 1.0e-9 { dx / len } else { 0.0 }
+        let uy = if len > 1.0e-9 { dy / len } else { 0.0 }
+        let ax = x1 - ux * inset
+        let ay = y1 - uy * inset
+        let lx = clamp_f32(ax.to_f32() - lw * 0.5, EDGE_MARGIN, w - EDGE_MARGIN - lw)
+        let ly = clamp_f32(ay.to_f32() - LABEL_H * 0.5, EDGE_MARGIN, h - EDGE_MARGIN - LABEL_H)
+        if !overlaps_any(placed, lx, ly, lw, LABEL_H, LABEL_GAP) {
+            out.push(PolarCmd {
+                kind: PolarCmdKind.Label
+                x0: lx
+                y0: ly
+                x1: lw
+                y1: LABEL_H
+                stroke_w: 0.0
+                color: p.label
+                text: text
+            })
+            placed.push(LabelBox { x: lx, y: ly, w: lw, h: LABEL_H })
+        }
+    }
+
+    move out
+}
+
+fn kind_name(k: PolarCmdKind) -> str {
+    match k {
+        PolarCmdKind.RingMinor => "ring_minor"
+        PolarCmdKind.RingMajor => "ring_major"
+        PolarCmdKind.Spoke => "spoke"
+        PolarCmdKind.Axis => "axis"
+        PolarCmdKind.Label => "label"
+    }
+}
+
+fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+/// Appends polar draw command lines to out in deterministic text format.
+pub fn append_snapshot_lines(mut out: str, s: quotient_ui.viewport_state.ViewportState, unit: AngleUnit, dark: bool) {
+    for c in commands(s, unit, dark) {
+        out.push(kind_name(c.kind))
+        out.push(" ")
+        push_px(mut out, c.x0)
+        out.push(" ")
+        push_px(mut out, c.y0)
+        out.push(" ")
+        push_px(mut out, c.x1)
+        out.push(" ")
+        push_px(mut out, c.y1)
+        out.push(" ")
+        push_px(mut out, c.stroke_w)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(c.color).to_u64(), 6u64)
+        if c.kind is PolarCmdKind.Label {
+            out.push(" \"")
+            out.push(c.text)
+            out.push("\" mono")
+        }
+        out.push("\n")
+    }
+}
+
+/// Deterministic text snapshot of polar draw commands.
+pub fn snapshot(s: quotient_ui.viewport_state.ViewportState, unit: AngleUnit, dark: bool) -> str {
+    let out = if dark { "dark" } else { "light" }
+    out.push(" canvas=")
+    push_px(mut out, s.width.to_f32())
+    out.push("x")
+    push_px(mut out, s.height.to_f32())
+    out.push(" mode=polar\n")
+    append_snapshot_lines(mut out, s, unit, dark)
+    move out
+}
+
+fn paint_segment(mut v: ui.View<quotient_ui.Msg>, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: ui.Color) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let dist = std.f32.sqrt(dx * dx + dy * dy)
+    let t = if w < 1.0 { 1.0 } else { w }
+    if dist <= 0.5 {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - t * 0.5, y0 - t * 0.5, t, t), fill: color })
+        return
+    }
+    let steps_raw = (dist / 2.0).to_u64()
+    let steps = if steps_raw < 1u64 { 1u64 } else if steps_raw > 96u64 { 96u64 } else { steps_raw }
+    for i in 0u64..steps + 1u64 {
+        let frac = i.to_f32() / steps.to_f32()
+        let px = x0 + dx * frac
+        let py = y0 + dy * frac
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(px - t * 0.5, py - t * 0.5, t, t), fill: color })
+    }
+}
+
+fn paint_ring(mut v: ui.View<quotient_ui.Msg>, cx: f32, cy: f32, rx: f32, ry: f32, w: f32, color: ui.Color, cw: f32, ch: f32) {
+    let samples = 72u64
+    let t = if w < 1.0 { 1.0 } else { w }
+    for i in 0u64..samples {
+        let a = i.to_f64() * (2.0 * std.f64.PI / samples.to_f64())
+        let px = cx + rx * a.cos().to_f32()
+        let py = cy + ry * a.sin().to_f32()
+        if px + t >= 0.0 && px - t <= cw && py + t >= 0.0 && py - t <= ch {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(px - t * 0.5, py - t * 0.5, t, t), fill: color })
+        }
+    }
+}
+
+/// Paints the polar grid commands inside the open graph container.
+pub fn paint(s: quotient_ui.viewport_state.ViewportState, unit: AngleUnit, dark: bool, mut v: ui.View<quotient_ui.Msg>) {
+    let font = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, LABEL_PT)
+    let cw = s.width.to_f32()
+    let ch = s.height.to_f32()
+    for c in commands(s, unit, dark) {
+        match c.kind {
+            PolarCmdKind.RingMinor | PolarCmdKind.RingMajor => {
+                paint_ring(mut v, c.x0, c.y0, c.x1, c.y1, c.stroke_w, c.color, cw, ch)
+            }
+            PolarCmdKind.Spoke | PolarCmdKind.Axis => {
+                paint_segment(mut v, c.x0, c.y0, c.x1, c.y1, c.stroke_w, c.color)
+            }
+            PolarCmdKind.Label => {
+                let _ = v.paint_text(c.text, ui.PaintText { at: ui.Rect.new(c.x0, c.y0, c.x1, c.y1), color: c.color, font: font })
+            }
+        }
+    }
+}
