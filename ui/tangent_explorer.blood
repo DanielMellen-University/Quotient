@@ -271,3 +271,63 @@ pub fn evaluate_tangent(source: str, x0: f64, mode: quotient_engine.numeric.Angl
         _ => TangentReadout { kind: EvalKind.Error, x0: x0, error_text: "undefined" }
     }
 }
+
+/// Secant readout between (x0, f(x0)) and the draggable handle (x1, f(x1)).
+pub struct SecantReadout {
+    pub kind: EvalKind = EvalKind.Idle
+    pub x1: f64 = 0.0
+    pub y1: f64 = 0.0
+    /// Average rate of change. When x1 == x0 this holds the limit f'(x0).
+    pub slope: f64 = 0.0
+    pub slope_text: str = ""
+    pub equation: str = ""
+    /// True when x1 coincides with x0, so the secant equals the tangent.
+    pub coincident: bool = false
+}
+
+/// Average rate of change (f(x1) - f(x0)) / (x1 - x0). When x1 == x0 the
+/// quotient is the limit f'(x0), passed in as tangent_slope, so no division
+/// by zero or NaN is produced.
+pub fn secant_slope(y0: f64, y1: f64, x0: f64, x1: f64, tangent_slope: f64) -> f64 {
+    let dx = x1 - x0
+    if !dx.is_finite() || dx.abs() <= COINCIDENT_EPS { return tangent_slope }
+    let m = (y1 - y0) / dx
+    if m.is_finite() { m } else { std.f64.NAN }
+}
+
+/// Computes the secant readout for handles x0 and x1 on the explicit curve.
+pub fn evaluate_secant(
+    source: str,
+    tangent: TangentReadout,
+    x1: f64,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> SecantReadout {
+    if tangent.kind is EvalKind.Idle { return SecantReadout { x1: x1 } }
+    if !(tangent.kind is EvalKind.Ok) {
+        return SecantReadout { kind: tangent.kind, x1: x1 }
+    }
+    let y1 = curve_value(source, x1, bindings, mode)
+    if !x1.is_finite() || !y1.is_finite() {
+        return SecantReadout { kind: EvalKind.Undefined, x1: x1, y1: y1 }
+    }
+    let coincident = (x1 - tangent.x0).abs() <= COINCIDENT_EPS
+    let m = secant_slope(tangent.y0, y1, tangent.x0, x1, tangent.slope)
+    if !m.is_finite() {
+        return SecantReadout { kind: EvalKind.Undefined, x1: x1, y1: y1 }
+    }
+    let equation = if coincident {
+        tangent.equation.clone()
+    } else {
+        point_slope_equation(tangent.x0, tangent.y0, m)
+    }
+    SecantReadout {
+        kind: EvalKind.Ok
+        x1: x1
+        y1: y1
+        slope: m
+        slope_text: format_number(m)
+        equation: move equation
+        coincident: coincident
+    }
+}
