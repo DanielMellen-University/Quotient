@@ -318,3 +318,54 @@ test "the inverse steps show the augmented matrix and end with the inverse" {
     assert last.contains("the right block is the inverse [[1, -1]; [-1, 2]]")
     assert inv.steps[0u64].after == "[[2, 1 | 1, 0]; [1, 1 | 0, 1]]"
 }
+
+test "typed API round-trips parse, operate, and format a matrix" {
+    let a = quotient_engine.api.parse_matrix("[[1, 2], [3, 4]]")?
+    let t = quotient_engine.api.matrix_transpose(quotient_engine.matrix_algebra.matrix_clone(a))?
+    let again = parse(text(t)?)?
+    assert quotient_engine.matrix_algebra.matrix_eq(again, t)
+    let sum = quotient_engine.api.matrix_add(quotient_engine.matrix_algebra.matrix_clone(a), quotient_engine.matrix_algebra.matrix_clone(t))?
+    let reparsed = parse(text(sum)?)?
+    assert text(reparsed)? == "[[2, 5], [5, 8]]"
+    let scaled = quotient_engine.api.matrix_scale(quotient_engine.rational.Rational.from_i64(2), quotient_engine.matrix_algebra.matrix_clone(a))?
+    assert text(scaled)? == "[[2, 4], [6, 8]]"
+    let det = quotient_engine.api.matrix_det(quotient_engine.matrix_algebra.matrix_clone(a))?
+    let inv = quotient_engine.api.matrix_inv(a)?
+    let product = try { det.value.mul(quotient_engine.api.matrix_det(inv.matrix)?.value)? } catch { _ => quotient_engine.rational.Rational.zero() }
+    assert product == quotient_engine.rational.Rational.one()
+}
+
+test "the identity matrix multiplies without changing a matrix" {
+    let a = parse("[[1,2,3],[4,5,6]]")?
+    let i2 = quotient_engine.matrix_algebra.matrix_identity(2u64)?
+    let i3 = quotient_engine.matrix_algebra.matrix_identity(3u64)?
+    assert text(quotient_engine.matrix_algebra.matrix_clone(i3))? == "[[1, 0, 0], [0, 1, 0], [0, 0, 1]]"
+    let left = quotient_engine.api.matrix_mul(i2, quotient_engine.matrix_algebra.matrix_clone(a))?
+    let right = quotient_engine.api.matrix_mul(quotient_engine.matrix_algebra.matrix_clone(a), i3)?
+    assert quotient_engine.matrix_algebra.matrix_eq(left, quotient_engine.matrix_algebra.matrix_clone(a))
+    assert quotient_engine.matrix_algebra.matrix_eq(right, a)
+    assert quotient_engine.matrix_algebra.matrix_get(i3, 1u64, 1u64)?.to_str() == "1"
+}
+
+test "integer constructors build the same matrix as the parser" {
+    let rows: Vec<Vec<i64>> = [[1, 2], [3, 4]]
+    let a = quotient_engine.matrix_algebra.matrix_from_ints(rows)?
+    let b = parse("[[1,2],[3,4]]")?
+    assert quotient_engine.matrix_algebra.matrix_eq(a, b)
+    assert a.rows == 2u64 && a.cols == 2u64
+}
+
+test "RREF of a wide matrix and a tall matrix keeps exact fractions" {
+    let a = parse("[[1,2,3,4],[2,4,6,9]]")?
+    let r = quotient_engine.api.matrix_rref(a)?
+    assert r.rank == 2u64
+    assert text(r.matrix)? == "[[1, 2, 3, 0], [0, 0, 0, 1]]"
+    let b = parse("[[1,2],[3,4],[5,6]]")?
+    let s = quotient_engine.api.matrix_rref(b)?
+    assert s.rank == 2u64
+    assert text(s.matrix)? == "[[1, 0], [0, 1], [0, 0]]"
+    let c = parse("[[1/2,1/3],[1/4,1/6]]")?
+    let q = quotient_engine.api.matrix_rref(c)?
+    assert q.rank == 1u64
+    assert text(q.matrix)? == "[[1, 2/3], [0, 0]]"
+}
