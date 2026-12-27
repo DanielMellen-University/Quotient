@@ -472,21 +472,21 @@ priv fn explicit_isolation(equation: Equation, index: u64, names: Vec<str>) -> O
     .None
 }
 
-/// If the equation is a * v + b = 0 with a a nonzero constant, isolate v = -b / a.
+/// If the equation is a * v + b = 0 with a nonzero and free of v, isolate v = -b / a.
 priv fn linear_isolation(equation: Equation, index: u64, names: Vec<str>, variable: str) -> Option<Isolation> fails { NonlinearError } {
     let r = residual(equation)?
     let .Some(form) = expanded(r)? else { return .None }
     let .Some(view) = to_bi(form, variable)? else { return .None }
     let view = bi_trim(view)?
     if bi_degree(view) != 1 { return .None }
-    let .Some(a) = constant_rational(view.coeffs[1u64].clone())? else { return .None }
-    if a.is_zero() { return .None }
+    let a_expr = view.coeffs[1u64].clone()
     let b = view.coeffs[0u64].clone()
     let negative_b: quotient_engine.ast.Expr = .Neg(boxed(b))
-    let value: quotient_engine.ast.Expr = if a == quotient_engine.rational.Rational.one() {
-        negative_b
+    let value: quotient_engine.ast.Expr = if constant_rational(a_expr.clone())? is .Some(a) {
+        if a.is_zero() { return .None }
+        if a == quotient_engine.rational.Rational.one() { negative_b } else { .Div(boxed(negative_b), boxed(.Num(a.clone()))) }
     } else {
-        .Div(boxed(negative_b), boxed(.Num(a.clone())))
+        .Div(boxed(negative_b), boxed(a_expr))
     }
     let value = simplified(value)?
     let other = if names[0u64] == variable { names[1u64].clone() } else { names[0u64].clone() }
@@ -502,7 +502,19 @@ priv struct OneD {
 }
 
 /// Solve a one-variable equation with the polynomial solver when it is a polynomial.
-priv fn solve_one_d(equation: quotient_engine.ast.Expr, variable: str) -> OneD fails { NonlinearError } {
+/// When the expression is a rational function, keep only its numerator.
+priv fn numerator_of(equation: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { NonlinearError } {
+    try {
+        let fraction = quotient_engine.rational_expr.fraction_from_ast(clone_expr(equation)?, variable)?
+        let top = quotient_engine.polynomial.poly_to_ast(fraction.numerator, variable)?
+        top
+    } catch {
+        _ => clone_expr(equation)?,
+    }
+}
+
+priv fn solve_one_d(original: quotient_engine.ast.Expr, variable: str) -> OneD fails { NonlinearError } {
+    let equation = numerator_of(original, variable)?
     let shown = pretty(text(equation)?)
     let source = "${shown} = 0"
     let solved = try {
