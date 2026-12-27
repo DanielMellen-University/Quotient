@@ -1,0 +1,612 @@
+namespace quotient_engine.rational_expr
+
+@derive(Copy, Eq)
+pub enum RationalExprError {
+    Polynomial(quotient_engine.polynomial.PolyError),
+    Arithmetic(quotient_engine.rational.RationalError),
+    ZeroDenominator,
+    NotRational,
+    Variable,
+    UnsupportedFactor,
+    Singular,
+    Steps(quotient_engine.steps.StepError),
+    Shape(quotient_engine.ast.ExprError),
+}
+
+/// One exact rational function as a numerator and denominator polynomial.
+pub struct Fraction {
+    pub numerator: quotient_engine.polynomial.Poly,
+    pub denominator: quotient_engine.polynomial.Poly,
+}
+
+priv fn n(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+
+priv fn poly_error(error: quotient_engine.polynomial.PolyError) -> RationalExprError {
+    match error {
+        .DivisionByZero => .ZeroDenominator,
+        other => .Polynomial(other),
+    }
+}
+
+priv fn one() -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    try { quotient_engine.polynomial.Poly.constant(n(1))? } catch { e => fail poly_error(e) }
+}
+
+priv fn mul(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    try { quotient_engine.polynomial.poly_mul(a, b)? } catch { e => fail poly_error(e) }
+}
+
+priv fn add(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    try { quotient_engine.polynomial.poly_add(a, b)? } catch { e => fail poly_error(e) }
+}
+
+priv fn degree(p: quotient_engine.polynomial.Poly) -> i64 {
+    match p.degree() { .Some(d) => d.to_i64(), .None => -1i64 }
+}
+
+priv struct Converted {
+    value: Fraction,
+    holes: quotient_engine.polynomial.Poly,
+}
+
+priv fn polynomial_part(expression: quotient_engine.ast.Expr, variable: str) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    try { quotient_engine.polynomial.poly_from_ast(expression, variable)? } catch {
+        e => match e {
+            .DivisionByZero => fail .ZeroDenominator,
+            .NotPolynomial | .UndefinedPower => fail .NotRational,
+            other => fail .Polynomial(other),
+        },
+    }
+}
+
+priv fn exponent_value(exponent: quotient_engine.ast.Expr) -> i64 fails { RationalExprError } {
+    if exponent is .Neg(child) { return -exponent_value(std.Box.view(child))? }
+    let .Num(value) = exponent else { fail .NotRational }
+    if value.denominator() != std.bigint.BigInt.one() { fail .NotRational }
+    let converted = try { value.numerator().to_i64_checked()? } catch { _ => fail .NotRational }
+    if converted > 64i64 || converted < -64i64 { fail .NotRational }
+    converted
+}
+
+priv fn power(base: Fraction, exponent: i64) -> Fraction fails { RationalExprError } {
+    if exponent < 0i64 && base.numerator.is_zero() { fail .ZeroDenominator }
+    let (top, bottom, count) = if exponent < 0i64 {
+        (base.denominator.clone(), base.numerator.clone(), (-(exponent + 1i64)).to_u64() + 1u64)
+    } else {
+        (base.numerator.clone(), base.denominator.clone(), exponent.to_u64())
+    }
+    let numerator = one()?
+    let denominator = one()?
+    for _ in 0u64..count {
+        numerator = mul(numerator, top)?
+        denominator = mul(denominator, bottom)?
+    }
+    Fraction { numerator: move numerator, denominator: move denominator }
+}
+
+/// Convert an exact rational expression tree into one fraction, collecting
+/// every denominator that must stay nonzero.
+priv fn convert(expression: quotient_engine.ast.Expr, variable: str) -> Converted fails { RationalExprError } {
+    match expression {
+        .Num(_) | .Var(_) => {
+            let p = polynomial_part(expression, variable)?
+            Converted { value: Fraction { numerator: p, denominator: one()? }, holes: one()? }
+        },
+        .Neg(child) => {
+            let inner = convert(std.Box.view(child), variable)?
+            let negated = mul(inner.value.numerator, try { quotient_engine.polynomial.Poly.constant(n(-1))? } catch { e => fail poly_error(e) })?
+            Converted { value: Fraction { numerator: negated, denominator: inner.value.denominator }, holes: inner.holes }
+        },
+        .Add(terms) => {
+            let numerator = quotient_engine.polynomial.Poly.zero()
+            let denominator = one()?
+            let holes = one()?
+            let parts: Vec<Fraction> = []
+            for term in terms {
+                let piece = convert(term, variable)?
+                parts.push(piece.value)
+                holes = mul(holes, piece.holes)?
+            }
+            for part in parts { denominator = mul(denominator, part.denominator)? }
+            for part in parts {
+                let (scale, rest) = try { quotient_engine.polynomial.poly_div_rem(denominator, part.denominator)? } catch { e => fail poly_error(e) }
+                if !rest.is_zero() { fail .Singular }
+                numerator = add(numerator, mul(part.numerator, scale)?)?
+            }
+            Converted { value: Fraction { numerator: move numerator, denominator: move denominator }, holes: move holes }
+        },
+        .Mul(factors) => {
+            let numerator = one()?
+            let denominator = one()?
+            let holes = one()?
+            for factor in factors {
+                let piece = convert(factor, variable)?
+                numerator = mul(numerator, piece.value.numerator)?
+                denominator = mul(denominator, piece.value.denominator)?
+                holes = mul(holes, piece.holes)?
+            }
+            Converted { value: Fraction { numerator: move numerator, denominator: move denominator }, holes: move holes }
+        },
+        .Div(top, bottom) => {
+            let a = convert(std.Box.view(top), variable)?
+            let b = convert(std.Box.view(bottom), variable)?
+            if b.value.numerator.is_zero() { fail .ZeroDenominator }
+            let numerator = mul(a.value.numerator, b.value.denominator)?
+            let denominator = mul(a.value.denominator, b.value.numerator)?
+            let holes = mul(mul(a.holes, b.holes)?, b.value.numerator)?
+            Converted { value: Fraction { numerator: move numerator, denominator: move denominator }, holes: move holes }
+        },
+        .Pow(base, exponent) => {
+            let e = exponent_value(std.Box.view(exponent))?
+            let inner = convert(std.Box.view(base), variable)?
+            if e == 0i64 && inner.value.numerator.is_zero() { fail .ZeroDenominator }
+            let holes = if e < 0i64 { mul(inner.holes, inner.value.numerator)? } else { inner.holes }
+            Converted { value: power(inner.value, e)?, holes: move holes }
+        },
+        _ => fail .NotRational,
+    }
+}
+
+/// Read one expression as a single fraction over the chosen variable.
+pub fn fraction_from_ast(expression: quotient_engine.ast.Expr, variable: str) -> Fraction fails { RationalExprError } {
+    try { quotient_engine.ast.validate(expression)? } catch { e => fail .Shape(e) }
+    let names = try { quotient_engine.ast.free_vars(expression)? } catch { e => fail .Shape(e) }
+    for name in names { if name != variable { fail .Variable } }
+    let converted = convert(expression, variable)?
+    if converted.value.denominator.is_zero() { fail .ZeroDenominator }
+    converted.value
+}
+
+/// Divide a polynomial exactly, failing when the division leaves a remainder.
+priv fn exact_div(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    let (q, r) = try { quotient_engine.polynomial.poly_div_rem(a, b)? } catch { e => fail poly_error(e) }
+    if !r.is_zero() { fail .Singular }
+    q
+}
+
+priv fn scale(p: quotient_engine.polynomial.Poly, factor: quotient_engine.rational.Rational) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    let c = try { quotient_engine.polynomial.Poly.constant(factor)? } catch { e => fail poly_error(e) }
+    mul(p, c)?
+}
+
+/// Cancel the monic GCD and make the denominator monic. Returns the reduced
+/// fraction and the monic cancelled factor (one when nothing cancels).
+pub fn reduce_fraction(f: Fraction) -> (Fraction, quotient_engine.polynomial.Poly) fails { RationalExprError } {
+    if f.denominator.is_zero() { fail .ZeroDenominator }
+    let g = try { quotient_engine.polynomial.poly_gcd(f.numerator, f.denominator)? } catch { e => fail poly_error(e) }
+    let numerator = exact_div(f.numerator, g)?
+    let denominator = exact_div(f.denominator, g)?
+    let lead = denominator.coefficient(degree(denominator).to_u64())
+    let inverse = try { n(1).div(lead)? } catch { e => fail .Arithmetic(e) }
+    let reduced = Fraction { numerator: scale(numerator, inverse)?, denominator: scale(denominator, inverse)? }
+    (reduced, g)
+}
+
+/// Render a reduced fraction as an expression, dropping a denominator of one.
+pub fn fraction_to_ast(f: Fraction, variable: str) -> quotient_engine.ast.Expr fails { RationalExprError } {
+    let top = try { quotient_engine.polynomial.poly_to_ast(f.numerator, variable)? } catch { e => fail poly_error(e) }
+    if f.denominator == one()? { return top }
+    let bottom = try { quotient_engine.polynomial.poly_to_ast(f.denominator, variable)? } catch { e => fail poly_error(e) }
+    .Div(quotient_engine.ast.boxed(top), quotient_engine.ast.boxed(bottom))
+}
+
+priv struct Analysis {
+    reduced: Fraction,
+    cancelled: quotient_engine.polynomial.Poly,
+    holes: quotient_engine.polynomial.Poly,
+    combined: Fraction,
+}
+
+priv fn analyze(expression: quotient_engine.ast.Expr, variable: str) -> Analysis fails { RationalExprError } {
+    try { quotient_engine.ast.validate(expression)? } catch { e => fail .Shape(e) }
+    let names = try { quotient_engine.ast.free_vars(expression)? } catch { e => fail .Shape(e) }
+    for name in names { if name != variable { fail .Variable } }
+    let converted = convert(expression, variable)?
+    if converted.value.denominator.is_zero() { fail .ZeroDenominator }
+    let (reduced, cancelled) = reduce_fraction(converted.value)?
+    Analysis { reduced: reduced, cancelled: cancelled, holes: converted.holes, combined: converted.value }
+}
+
+priv fn divisors(value: u64) -> Vec<u64> {
+    let lower: Vec<u64> = []
+    let upper: Vec<u64> = []
+    let d = 1u64
+    while d <= value / d {
+        if value % d == 0u64 {
+            lower.push(d)
+            let sibling = value / d
+            if sibling != d { upper.push(sibling) }
+        }
+        d += 1u64
+    }
+    for i in 0u64..upper.len() { lower.push(upper[upper.len() - i - 1u64]) }
+    lower
+}
+
+priv fn small_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0u64 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+priv fn endpoint(value: quotient_engine.rational.Rational) -> Option<u64> {
+    if value.denominator() != std.bigint.BigInt.one() { return .None }
+    let converted = try { value.abs().numerator().to_i64_checked()? } catch { _ => return .None }
+    if converted <= 0i64 || converted > 65536i64 { return .None }
+    .Some(converted.to_u64())
+}
+
+/// Clear denominators and remove integer content, giving primitive integer coefficients.
+priv fn primitive(p: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    let d = degree(p)
+    if d < 0i64 { return p.clone() }
+    let numerator = std.bigint.BigInt.zero()
+    let denominator = std.bigint.BigInt.one()
+    for i in 0u64..(d.to_u64() + 1u64) {
+        let value = p.coefficient(i)
+        if !value.is_zero() {
+            numerator = quotient_engine.rational.bigint_gcd(numerator, value.numerator())
+            denominator = quotient_engine.rational.bigint_lcm(denominator, value.denominator())
+        }
+    }
+    let content = try { quotient_engine.rational.Rational.new(numerator, denominator)? } catch { e => fail .Arithmetic(e) }
+    let inverse = try { n(1).div(content)? } catch { e => fail .Arithmetic(e) }
+    scale(p, inverse)?
+}
+
+priv fn evaluate(p: quotient_engine.polynomial.Poly, at: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { RationalExprError } {
+    let result = quotient_engine.rational.Rational.zero()
+    let d = degree(p)
+    if d < 0i64 { return result }
+    let i = d.to_u64()
+    loop {
+        result = try { result.mul(at)?.add(p.coefficient(i))? } catch { e => fail .Arithmetic(e) }
+        if i == 0u64 { break }
+        i -= 1u64
+    }
+    result
+}
+
+priv fn linear(root: quotient_engine.rational.Rational) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    try { quotient_engine.polynomial.Poly.new([root.neg(), n(1)])? } catch { e => fail poly_error(e) }
+}
+
+/// Distinct rational roots of a polynomial, ascending. The flag is false when
+/// the search could not rule out further rational roots.
+priv fn rational_roots(p: quotient_engine.polynomial.Poly) -> (Vec<quotient_engine.rational.Rational>, bool) fails { RationalExprError } {
+    let roots: Vec<quotient_engine.rational.Rational> = []
+    let rest = p.clone()
+    while degree(rest) > 0i64 && rest.coefficient(0u64).is_zero() {
+        if roots.is_empty() { roots.push(quotient_engine.rational.Rational.zero()) }
+        rest = exact_div(rest, linear(quotient_engine.rational.Rational.zero())?)?
+    }
+    while degree(rest) > 0i64 {
+        let prim = primitive(rest)?
+        let d = degree(prim).to_u64()
+        if d > 16u64 { return (roots, false) }
+        let .Some(top) = endpoint(prim.coefficient(0u64)) else { return (roots, false) }
+        let .Some(bottom) = endpoint(prim.coefficient(d)) else { return (roots, false) }
+        let numerators = divisors(top)
+        let denominators = divisors(bottom)
+        if numerators.len() * denominators.len() > 4096u64 { return (roots, false) }
+        let found = false
+        for a in numerators {
+            for b in denominators {
+                if found || small_gcd(a, b) != 1u64 { continue }
+                let positive = try { n(a.to_i64()).div(n(b.to_i64()))? } catch { e => fail .Arithmetic(e) }
+                for candidate in [positive.clone(), positive.neg()] {
+                    if found { continue }
+                    if evaluate(rest, candidate)?.is_zero() {
+                        if !roots.contains(candidate) { roots.push(candidate.clone()) }
+                        while degree(rest) > 0i64 {
+                            let factor = linear(candidate)?
+                            let (q, r) = try { quotient_engine.polynomial.poly_div_rem(rest, factor)? } catch { e => fail poly_error(e) }
+                            if !r.is_zero() { break }
+                            rest = q
+                        }
+                        found = true
+                    }
+                }
+            }
+        }
+        if !found { break }
+    }
+    // Insertion sort keeps the reported exclusions in ascending order.
+    for i in 1u64..roots.len() {
+        let j = i
+        while j > 0u64 && roots[j] < roots[j - 1u64] {
+            let tmp = roots[j].clone()
+            roots[j] = roots[j - 1u64].clone()
+            roots[j - 1u64] = tmp
+            j -= 1u64
+        }
+    }
+    (roots, true)
+}
+
+pub struct SimplifiedRational {
+    pub expression: quotient_engine.ast.Expr,
+    /// Rational values of the variable where the original expression is undefined, ascending.
+    pub excluded: Vec<quotient_engine.rational.Rational>,
+    /// False when the rational-root search hit a size limit before finishing.
+    pub excluded_complete: bool,
+    /// Every original denominator, which must stay nonzero.
+    pub required_nonzero: quotient_engine.ast.Expr,
+    pub cancelled: quotient_engine.ast.Expr,
+    pub steps: quotient_engine.steps.StepLog,
+    pub notes: Vec<str>,
+}
+
+priv fn show(p: quotient_engine.polynomial.Poly, variable: str) -> quotient_engine.ast.Expr fails { RationalExprError } {
+    try { quotient_engine.polynomial.poly_to_ast(p, variable)? } catch { e => fail poly_error(e) }
+}
+
+priv fn text_of(e: quotient_engine.ast.Expr) -> str fails { RationalExprError } {
+    try { quotient_engine.ast.to_text(e)? } catch { err => fail .Shape(err) }
+}
+
+priv fn trace(mut steps: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { RationalExprError } {
+    try {
+        let left = quotient_engine.steps.snapshot_expr(before)?
+        let right = quotient_engine.steps.snapshot_expr(after)?
+        let _ = steps.push(rule, left, right)?
+    } catch { e => fail .Steps(e) }
+}
+
+priv fn value_text(v: quotient_engine.rational.Rational) -> str { v.to_str() }
+
+priv fn domain_note(excluded: Vec<quotient_engine.rational.Rational>, variable: str) -> str {
+    if excluded.is_empty() { return "No rational value of the variable makes an original denominator zero." }
+    let note = "The original expression is undefined where "
+    for i in 0u64..excluded.len() {
+        if i > 0u64 {
+            if i + 1u64 == excluded.len() { note.push(" and ") } else { note.push(", ") }
+        }
+        note.push(variable)
+        note.push(" = ")
+        note.push(value_text(excluded[i]))
+    }
+    note.push(", so ")
+    if excluded.len() == 1u64 { note.push("this value stays excluded") } else { note.push("these values stay excluded") }
+    note.push(" from the domain.")
+    note
+}
+
+/// Combine and reduce one rational expression, tracking excluded domain values.
+pub fn simplify_rational(expression: quotient_engine.ast.Expr, variable: str) -> SimplifiedRational fails { RationalExprError } {
+    let a = analyze(expression, variable)?
+    let result = fraction_to_ast(a.reduced, variable)?
+    let (excluded, complete) = rational_roots(a.holes)?
+    let steps = quotient_engine.steps.StepLog.new()
+    let is_sum = expression is .Add(_)
+    if is_sum {
+        let combined = Fraction { numerator: a.combined.numerator.clone(), denominator: a.combined.denominator.clone() }
+        let combined_ast = fraction_to_ast(combined, variable)?
+        trace(mut steps, .CombineLikeTerms, expression, combined_ast)?
+        trace(mut steps, .ReduceFraction, combined_ast, result)?
+    } else {
+        trace(mut steps, .ReduceFraction, expression, result)?
+    }
+    let notes: Vec<str> = []
+    if a.cancelled == one()? {
+        notes.push("No common polynomial factor cancels between the numerator and the denominator.")
+    } else {
+        let note = "The common factor "
+        note.push(text_of(show(a.cancelled, variable)?)?)
+        note.push(" cancels from the top and bottom.")
+        notes.push(note)
+    }
+    notes.push(domain_note(excluded, variable))
+    SimplifiedRational {
+        expression: result,
+        excluded: excluded,
+        excluded_complete: complete,
+        required_nonzero: show(a.holes, variable)?,
+        cancelled: show(a.cancelled, variable)?,
+        steps: steps,
+        notes: notes,
+    }
+}
+
+priv struct LinearPower {
+    root: quotient_engine.rational.Rational,
+    multiplicity: u64,
+}
+
+/// Split a polynomial into its leading coefficient and linear factors with
+/// multiplicity. Fails when a factor of degree above one remains.
+priv fn linear_factors(p: quotient_engine.polynomial.Poly) -> (quotient_engine.rational.Rational, Vec<LinearPower>) fails { RationalExprError } {
+    let d = degree(p)
+    if d < 1i64 { fail .UnsupportedFactor }
+    let lead = p.coefficient(d.to_u64())
+    let rest = p.clone()
+    let factors: Vec<LinearPower> = []
+    let candidates: Vec<quotient_engine.rational.Rational> = []
+    let (found, complete) = rational_roots(p)?
+    if !complete { fail .UnsupportedFactor }
+    candidates = found
+    // Largest root first, so x - 1 comes before x + 1.
+    for i in 0u64..candidates.len() {
+        let root = candidates[candidates.len() - 1u64 - i].clone()
+        let m = 0u64
+        while degree(rest) > 0i64 {
+            let divisor = linear(root)?
+            let (q, r) = try { quotient_engine.polynomial.poly_div_rem(rest, divisor)? } catch { e => fail poly_error(e) }
+            if !r.is_zero() { break }
+            rest = q
+            m += 1u64
+        }
+        if m > 0u64 { factors.push(LinearPower { root: root, multiplicity: m }) }
+    }
+    if degree(rest) > 0i64 { fail .UnsupportedFactor }
+    (lead, factors)
+}
+
+priv fn poly_power(p: quotient_engine.polynomial.Poly, count: u64) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    let result = one()?
+    for _ in 0u64..count { result = mul(result, p)? }
+    result
+}
+
+/// Solve a square linear system over the rationals by Gauss-Jordan elimination.
+priv fn solve(move matrix: Vec<Vec<quotient_engine.rational.Rational>>, move rhs: Vec<quotient_engine.rational.Rational>) -> Vec<quotient_engine.rational.Rational> fails { RationalExprError } {
+    let size = rhs.len()
+    let a = matrix
+    let b = rhs
+    for col in 0u64..size {
+        let pivot = col
+        while pivot < size && a[pivot][col].is_zero() { pivot += 1u64 }
+        if pivot == size { fail .Singular }
+        if pivot != col {
+            let row = a[col].clone()
+            a[col] = a[pivot].clone()
+            a[pivot] = row
+            let v = b[col].clone()
+            b[col] = b[pivot].clone()
+            b[pivot] = v
+        }
+        let scale_value = a[col][col].clone()
+        for j in col..size { a[col][j] = try { a[col][j].div(scale_value)? } catch { e => fail .Arithmetic(e) } }
+        b[col] = try { b[col].div(scale_value)? } catch { e => fail .Arithmetic(e) }
+        for row in 0u64..size {
+            if row == col || a[row][col].is_zero() { continue }
+            let factor = a[row][col].clone()
+            for j in col..size {
+                let sub = try { factor.mul(a[col][j])? } catch { e => fail .Arithmetic(e) }
+                a[row][j] = try { a[row][j].sub(sub)? } catch { e => fail .Arithmetic(e) }
+            }
+            let sub = try { factor.mul(b[col])? } catch { e => fail .Arithmetic(e) }
+            b[row] = try { b[row].sub(sub)? } catch { e => fail .Arithmetic(e) }
+        }
+    }
+    b
+}
+
+pub struct PartialTerm {
+    pub coefficient: quotient_engine.rational.Rational,
+    pub root: quotient_engine.rational.Rational,
+    pub power: u64,
+}
+
+pub struct PartialFractions {
+    /// Polynomial part, zero when the input is proper.
+    pub polynomial_part: quotient_engine.ast.Expr,
+    pub terms: Vec<PartialTerm>,
+    pub expression: quotient_engine.ast.Expr,
+    pub excluded: Vec<quotient_engine.rational.Rational>,
+    pub steps: quotient_engine.steps.StepLog,
+    pub notes: Vec<str>,
+}
+
+priv fn coefficients_of(p: quotient_engine.polynomial.Poly, size: u64) -> Vec<quotient_engine.rational.Rational> {
+    let out: Vec<quotient_engine.rational.Rational> = []
+    for i in 0u64..size { out.push(p.coefficient(i)) }
+    out
+}
+
+priv fn from_big(value: std.bigint.BigInt) -> quotient_engine.rational.Rational fails { RationalExprError } {
+    try { quotient_engine.rational.Rational.new(value, std.bigint.BigInt.one())? } catch { e => fail .Arithmetic(e) }
+}
+
+/// Render c / (x - r)^k, writing a fractional coefficient as a division by its denominator.
+priv fn term_ast(term: PartialTerm, variable: str) -> quotient_engine.ast.Expr fails { RationalExprError } {
+    let base = show(linear(term.root)?, variable)?
+    let denominator: quotient_engine.ast.Expr = if term.power == 1u64 { base } else {
+        .Pow(quotient_engine.ast.boxed(base), quotient_engine.ast.boxed(.Num(n(term.power.to_i64()))))
+    }
+    let magnitude = term.coefficient.abs()
+    let top = from_big(magnitude.numerator())?
+    let bottom = from_big(magnitude.denominator())?
+    let body: quotient_engine.ast.Expr = if bottom == n(1) {
+        if top == n(1) { .Div(quotient_engine.ast.boxed(.Num(n(1))), quotient_engine.ast.boxed(denominator)) }
+        else { .Div(quotient_engine.ast.boxed(.Num(top.clone())), quotient_engine.ast.boxed(denominator)) }
+    } else {
+        let scaled: quotient_engine.ast.Expr = .Mul([.Num(bottom.clone()), denominator])
+        .Div(quotient_engine.ast.boxed(.Num(top.clone())), quotient_engine.ast.boxed(scaled))
+    }
+    if term.coefficient.is_negative() { .Neg(quotient_engine.ast.boxed(body)) } else { body }
+}
+
+priv fn sum_ast(move parts: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if parts.is_empty() { return .Num(n(0)) }
+    if parts.len() == 1u64 { return parts[0u64].clone() }
+    .Add(parts)
+}
+
+/// Decompose one rational function into a polynomial part and partial fractions
+/// over distinct or repeated linear factors.
+pub fn partial_fractions(expression: quotient_engine.ast.Expr, variable: str) -> PartialFractions fails { RationalExprError } {
+    let a = analyze(expression, variable)?
+    let reduced = a.reduced
+    let steps = quotient_engine.steps.StepLog.new()
+    let notes: Vec<str> = []
+    let start = fraction_to_ast(reduced, variable)?
+    if a.cancelled != one()? {
+        trace(mut steps, .ReduceFraction, expression, start)?
+        let note = "The common factor "
+        note.push(text_of(show(a.cancelled, variable)?)?)
+        note.push(" cancels first, but its zeros stay excluded from the domain.")
+        notes.push(note)
+    }
+    let (quotient, remainder) = try { quotient_engine.polynomial.poly_div_rem(reduced.numerator, reduced.denominator)? } catch { e => fail poly_error(e) }
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    let polynomial_ast = show(quotient, variable)?
+    if !quotient.is_zero() {
+        parts.push(polynomial_ast.clone())
+        notes.push("The fraction is improper, so divide the numerator by the denominator and decompose the remainder.")
+    }
+    let terms: Vec<PartialTerm> = []
+    let den_degree = degree(reduced.denominator)
+    if den_degree >= 1i64 && !remainder.is_zero() {
+        let (lead, factors) = linear_factors(reduced.denominator)?
+        let size = den_degree.to_u64()
+        // Each unknown is the numerator of one term c / (x - r)^k.
+        let columns: Vec<quotient_engine.polynomial.Poly> = []
+        let slots: Vec<(quotient_engine.rational.Rational, u64)> = []
+        for f in factors {
+            for k in 1u64..(f.multiplicity + 1u64) {
+                let piece = one()?
+                for g in factors {
+                    let count = if g.root == f.root { g.multiplicity - k } else { g.multiplicity }
+                    piece = mul(piece, poly_power(linear(g.root)?, count)?)?
+                }
+                columns.push(scale(piece, lead)?)
+                slots.push((f.root.clone(), k))
+            }
+        }
+        let matrix: Vec<Vec<quotient_engine.rational.Rational>> = []
+        for row in 0u64..size {
+            let line: Vec<quotient_engine.rational.Rational> = []
+            for col in 0u64..size { line.push(columns[col].coefficient(row)) }
+            matrix.push(move line)
+        }
+        let solution = solve(move matrix, coefficients_of(remainder, size))?
+        for i in 0u64..size {
+            if solution[i].is_zero() { continue }
+            let (root, power) = slots[i].clone()
+            terms.push(PartialTerm { coefficient: solution[i].clone(), root: root, power: power })
+        }
+        notes.push("Split the fraction into one term for each linear factor and each power of a repeated factor.")
+    } else if den_degree < 1i64 {
+        if !remainder.is_zero() { parts.push(show(remainder, variable)?) }
+    }
+    for term in terms { parts.push(term_ast(term, variable)?) }
+    let result = sum_ast(move parts)
+    let before = if a.cancelled != one()? { start.clone() } else { expression.clone() }
+    trace(mut steps, .Simplify, before, result)?
+    let (excluded, _) = rational_roots(a.holes)?
+    notes.push(domain_note(excluded, variable))
+    PartialFractions {
+        polynomial_part: polynomial_ast,
+        terms: terms,
+        expression: result,
+        excluded: excluded,
+        steps: steps,
+        notes: notes,
+    }
+}
