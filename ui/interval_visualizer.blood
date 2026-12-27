@@ -572,3 +572,155 @@ pub fn layout(set: IntervalSet, width: f32, height: f32) -> LineLayout {
     sort_ticks(mut ticks)
     LineLayout { width: width, height: height, range: range, ticks: ticks, segments: segments, kind: set.kind, notation: set.notation.clone() }
 }
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+/// Colors used by one number line.
+pub struct LineColors {
+    pub background: ui.Color
+    pub axis: ui.Color
+    pub tick: ui.Color
+    pub label: ui.Color
+    pub solution: ui.Color
+    pub muted: ui.Color
+}
+
+/// Axis and label colors come from the design tokens. The solution
+/// highlight uses the accent color.
+pub fn line_colors(dark: bool, background: ui.Color) -> LineColors {
+    let t = quotient_ui.design.tokens(dark)
+    LineColors { background: background, axis: t.muted, tick: t.muted, label: t.ink, solution: t.accent, muted: t.subtle }
+}
+
+priv fn push_line(mut out: str, kind: str, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: str) {
+    out.push(kind); out.push(" ")
+    push_px(mut out, x0); out.push(" ")
+    push_px(mut out, y0); out.push(" ")
+    push_px(mut out, x1); out.push(" ")
+    push_px(mut out, y1); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    out.push(color); out.push("\n")
+}
+
+/// Appends the draw commands of one number line at offset (ox, oy):
+/// axis with arrow heads, tick marks, highlighted segments, bound
+/// circles, and labels.
+pub fn push_line_commands(mut out: str, l: LineLayout, ox: f32, oy: f32, dark: bool, background: ui.Color) {
+    let colors = line_colors(dark, background)
+    let axis = hex_color(colors.axis)
+    let tick = hex_color(colors.tick)
+    let label = hex_color(colors.label)
+    let solution = hex_color(colors.solution)
+    let bg = hex_color(colors.background)
+    let y = oy + l.range.axis_y
+    let left = ox + l.range.left
+    let right = ox + l.range.right
+    push_line(mut out, "axis", left, y, right, y, 1.5, axis)
+    // Arrow heads at both ends of the axis.
+    push_line(mut out, "arrow_head", left, y, left + 9.0, y - 5.0, 1.5, axis)
+    push_line(mut out, "arrow_head", left, y, left + 9.0, y + 5.0, 1.5, axis)
+    push_line(mut out, "arrow_head", right, y, right - 9.0, y - 5.0, 1.5, axis)
+    push_line(mut out, "arrow_head", right, y, right - 9.0, y + 5.0, 1.5, axis)
+    for s in l.segments {
+        if s.point { continue }
+        push_line(mut out, "segment", ox + s.x0, y, ox + s.x1, y, 4.0, solution)
+        if s.to_neg_inf {
+            push_line(mut out, "ray_arrow", ox + s.x0, y, ox + s.x0 + 10.0, y - 6.0, 3.0, solution)
+            push_line(mut out, "ray_arrow", ox + s.x0, y, ox + s.x0 + 10.0, y + 6.0, 3.0, solution)
+        }
+        if s.to_pos_inf {
+            push_line(mut out, "ray_arrow", ox + s.x1, y, ox + s.x1 - 10.0, y - 6.0, 3.0, solution)
+            push_line(mut out, "ray_arrow", ox + s.x1, y, ox + s.x1 - 10.0, y + 6.0, 3.0, solution)
+        }
+    }
+    for t in l.ticks {
+        let x = ox + t.x
+        if t.bound {
+            out.push(if t.closed { "endpoint closed " } else { "endpoint open " })
+            push_px(mut out, x); out.push(" ")
+            push_px(mut out, y); out.push(" ")
+            push_px(mut out, MARK_R); out.push(" ")
+            if t.closed { out.push(solution); out.push(" "); out.push(solution) }
+            else { out.push(bg); out.push(" "); out.push(solution) }
+            out.push("\n")
+        } else {
+            push_line(mut out, "tick", x, y - 5.0, x, y + 5.0, 1.5, tick)
+        }
+    }
+}
+
+/// Label shown for an endpoint or critical point. Engine labels such
+/// as "sqrt(2)" stay as written; infinities use the infinity sign.
+pub fn display_label(label: str) -> str {
+    if label == "-inf" { return "-∞" }
+    if label == "inf" { return "∞" }
+    label.clone()
+}
+
+priv fn label_width(text: str) -> f32 {
+    quotient_ui.typeset.measure_advance(text, LABEL_PT, quotient_ui.typeset.GlyphStyle.Number)
+}
+
+pub const LABEL_PT: f32 = 13.0
+
+priv fn push_label(mut out: str, cx: f32, baseline: f32, color: str, text: str) {
+    let shown = display_label(text)
+    let x = cx - label_width(shown) * 0.5
+    out.push("label ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, baseline); out.push(" ")
+    push_px(mut out, LABEL_PT); out.push(" ")
+    out.push(color)
+    out.push(" \""); out.push(shown); out.push("\"\n")
+}
+
+/// Appends tick labels under the axis and the -inf and inf labels at
+/// the arrow ends.
+pub fn push_label_commands(mut out: str, l: LineLayout, ox: f32, oy: f32, dark: bool) {
+    let colors = line_colors(dark, quotient_ui.design.tokens(dark).surface)
+    let label = hex_color(colors.label)
+    let muted = hex_color(colors.muted)
+    let y = oy + l.range.axis_y
+    let baseline = y + MARK_R + 18.0
+    push_label(mut out, ox + l.range.left + 4.0, baseline, muted, "-inf")
+    push_label(mut out, ox + l.range.right - 4.0, baseline, muted, "inf")
+    for t in l.ticks {
+        push_label(mut out, ox + t.x, baseline, label, t.label)
+    }
+}
+
+/// Draw-command snapshot of one number line on its own.
+pub fn line_snapshot(set: IntervalSet, width: f32, height: f32, dark: bool) -> str {
+    let l = layout(set, width, height)
+    let out = if dark { "dark" } else { "light" }
+    out.push(" line size=")
+    push_px(mut out, width); out.push("x"); push_px(mut out, height)
+    out.push(" notation=\""); out.push(set.notation); out.push("\"\n")
+    let bg = quotient_ui.design.tokens(dark).surface
+    push_line_commands(mut out, l, 0.0, 0.0, dark, bg)
+    push_label_commands(mut out, l, 0.0, 0.0, dark)
+    move out
+}
