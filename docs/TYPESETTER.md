@@ -18,6 +18,16 @@ text measurement and draw primitives (`paint_rect` and `paint_text`).
     with hook, downstroke, slanted upstroke, horizontal overbar, and optional index.
   - Height-scaling parentheses, square brackets (for matrices), and vertical bars
     (`abs`) that switch from single glyphs to curved strokes for tall children.
+  - Tall scaling S-curve integral signs centered on the math axis with slanted
+    lower/upper bound placement (`int_0^pi sin(x) dx`) and indefinite forms.
+  - Leibniz derivative fractions (`d/dx`, higher-order `d^n/dx^n`, and partial
+    `∂/∂x`) aligned on the math axis with height-scaling operand parentheses.
+  - Display limits (`lim_{x->0} sin(x)/x`) with centered underscripts and
+    directional `+`/`-` side superscripts.
+  - Geometric capital sigma sums (`sum_{i=1}^n i^2`) with stacked lower and
+    upper bounds centered on the math axis.
+  - Auto-aligned bracketed matrices where columns center by max cell width and
+    rows share max ascent/descent baselines.
 - **STIX Two Math styling metadata:**
   - Uses `quotient_ui.design.FONT_MATH` (`STIX Two Math`) and resolves ink
     colors from the QT-010 light and dark theme tokens.

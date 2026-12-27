@@ -28,9 +28,9 @@ python3 scripts/typeset_golden.py --check
 python3 scripts/graph_grid_golden.py --check
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
-# QT-013: run the math typesetter tests by path and require every declared
-# typesetter test to execute and pass (I015).
-for spec in typeset_tests:27; do
+# QT-013 / QT-080: run the math typesetter v1 and v2 tests by path and require
+# every declared typesetter test to execute and pass (I015).
+for spec in typeset_tests:27 typeset_v2_tests:22; do
   file="ui/${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
