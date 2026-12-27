@@ -299,3 +299,85 @@ pub fn compute_raw_pois(
     }
     move out
 }
+
+/// Builds a deterministic identity key for a POI dot so pins survive syncs.
+pub fn poi_key(curve_id: u64, kind: PoiKind, x: f64, y: f64) -> str {
+    let out = ""
+    out.push_u64(curve_id)
+    out.push(":")
+    out.push(kind_label(kind))
+    out.push(":")
+    out.push(format_number(x, 4u8))
+    out.push(",")
+    out.push(format_number(y, 4u8))
+    move out
+}
+
+priv fn dot_before(a: PoiDot, b: PoiDot) -> bool {
+    if (a.screen_x - b.screen_x).abs() > 0.25 { return a.screen_x < b.screen_x }
+    if (a.screen_y - b.screen_y).abs() > 0.25 { return a.screen_y < b.screen_y }
+    kind_priority(a.kind) > kind_priority(b.kind)
+}
+
+/// Projects raw engine POIs into visible screen-space dots, deduplicating
+/// screen-coincident dots by kind priority and sorting left-to-right.
+pub fn extract_focused_pois(
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    focused_curve_id: u64,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<PoiDot> {
+    let raw = compute_raw_pois(specs, focused_curve_id, view, bindings, mode)
+    let w = view.width.to_f32()
+    let h = view.height.to_f32()
+    let deduped: Vec<PoiDot> = []
+    for p in raw {
+        if !p.x.is_finite() || !p.y.is_finite() { continue }
+        let (sx64, sy64) = quotient_ui.viewport_state.world_to_screen(view, p.x, p.y)
+        let sx = sx64.to_f32()
+        let sy = sy64.to_f32()
+        if sx < 0.0 || sx > w || sy < 0.0 || sy > h { continue }
+        let kind = from_engine_kind(p.kind)
+        let cand = PoiDot {
+            key: poi_key(focused_curve_id, kind, p.x, p.y)
+            curve_id: focused_curve_id
+            kind: kind
+            x: p.x
+            y: p.y
+            screen_x: sx
+            screen_y: sy
+        }
+        let merged = false
+        let i = 0u64
+        while i < deduped.len() {
+            let dx = deduped[i].screen_x - sx
+            let dy = deduped[i].screen_y - sy
+            if dx * dx + dy * dy <= COINCIDENT_PX * COINCIDENT_PX {
+                if kind_priority(kind) > kind_priority(deduped[i].kind) {
+                    deduped[i] = cand.clone()
+                }
+                merged = true
+                break
+            }
+            i += 1u64
+        }
+        if !merged {
+            deduped.push(move cand)
+        }
+    }
+    // Insertion sort for deterministic left-to-right ordering.
+    let n = deduped.len()
+    let i = 1u64
+    while i < n {
+        let j = i
+        while j > 0u64 && dot_before(deduped[j], deduped[j - 1u64]) {
+            let tmp = deduped[j - 1u64].clone()
+            deduped[j - 1u64] = deduped[j].clone()
+            deduped[j] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    move deduped
+}
