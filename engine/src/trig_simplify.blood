@@ -362,3 +362,86 @@ priv fn negative_factor_rest(factors: Vec<quotient_engine.ast.Expr>) -> Option<q
     }
     .None
 }
+
+priv fn flatten_add(expr: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { TrigError } {
+    if expr is .Add(terms) {
+        for term in terms { flatten_add(term, mut out)? }
+    } else {
+        out.push(expr.clone())
+    }
+}
+
+priv fn flatten_mul(expr: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { TrigError } {
+    if expr is .Mul(factors) {
+        for factor in factors { flatten_mul(factor, mut out)? }
+    } else {
+        out.push(expr.clone())
+    }
+}
+
+/// A term written as coefficient times the square of one trig call.
+priv struct SquareTerm {
+    coefficient: quotient_engine.rational.Rational,
+    name: str,
+    arg: quotient_engine.ast.Expr,
+}
+
+priv fn square_base(expr: quotient_engine.ast.Expr) -> Option<(str, quotient_engine.ast.Expr)> fails { TrigError } {
+    if expr is .Pow(base_box, exponent_box) {
+        let exponent = child(exponent_box)?
+        let .Some(power) = as_rational(exponent)? else { return .None }
+        if power != quotient_engine.rational.Rational.from_i64(2) { return .None }
+        let base = child(base_box)?
+        if base is .Call(name, args) {
+            if args.len() == 1u64 && is_trig(name) { return .Some((name.clone(), args[0u64].clone())) }
+        }
+        return .None
+    }
+    // A product of the same trig call with itself is also a square.
+    if expr is .Mul(_) {
+        let factors: Vec<quotient_engine.ast.Expr> = []
+        flatten_mul(expr, mut factors)?
+        if factors.len() == 2u64 && same(factors[0u64].clone(), factors[1u64].clone())? {
+            if factors[0u64] is .Call(name, args) {
+                if args.len() == 1u64 && is_trig(name) { return .Some((name.clone(), args[0u64].clone())) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn square_term(term: quotient_engine.ast.Expr) -> Option<SquareTerm> fails { TrigError } {
+    let sign = quotient_engine.rational.Rational.one()
+    let body = term.clone()
+    if term is .Neg(inner) {
+        sign = quotient_engine.rational.Rational.from_i64(-1)
+        body = child(inner)?
+    }
+    if square_base(body.clone())? is .Some(found) {
+        return .Some(SquareTerm { coefficient: sign, name: found.0.clone(), arg: found.1.clone() })
+    }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(body, mut factors)?
+    if factors.len() < 2u64 { return .None }
+    let coefficient = sign
+    let rest: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        if as_rational(factor.clone())? is .Some(value) {
+            coefficient = rat_mul(coefficient, value)?
+        } else {
+            rest.push(factor.clone())
+        }
+    }
+    if rest.is_empty() { return .None }
+    let .Some(found) = square_base(product(move rest))? else { return .None }
+    .Some(SquareTerm { coefficient: coefficient, name: found.0.clone(), arg: found.1.clone() })
+}
+
+priv fn scaled(coefficient: quotient_engine.rational.Rational, move body: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if coefficient == quotient_engine.rational.Rational.one() { return move body }
+    if coefficient == quotient_engine.rational.Rational.from_i64(-1) { return .Neg(boxed(move body)) }
+    if coefficient.is_negative() {
+        return .Neg(boxed(product([.Num(coefficient.abs()), move body])))
+    }
+    product([.Num(coefficient.clone()), move body])
+}
