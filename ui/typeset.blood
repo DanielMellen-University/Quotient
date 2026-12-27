@@ -1,6 +1,7 @@
-/// Typeset fraction layout for (x^2 + 1) / 2: numerator, rule and
-/// denominator geometry in points, plus the superscript offset. Pure math
-/// so alignment is unit tested; drawing uses text runs and one canvas rule.
+/// Custom math typesetter v1 for Quotient (QT-013).
+/// Recursive box-metric layout (width, ascent, descent) over Quotient AST
+/// nodes, STIX Two Math styling metadata, deterministic draw commands, and
+/// Blood pkg/ui rendering primitives.
 namespace quotient_ui.typeset
 
 @derive(Copy, Eq)
@@ -41,4 +42,172 @@ pub fn fraction(num_w: f32, den_w: f32, font_pt: f32) -> FractionLayout {
 /// Superscript rise and scale relative to the base font size.
 pub fn superscript(font_pt: f32) -> (f32, f32) {
     (font_pt * 0.42, 0.72)
+}
+
+/// Box metrics in logical points around the horizontal math baseline (y = 0).
+/// Total height is ascent + descent.
+@derive(Copy, Eq)
+pub struct MathMetrics {
+    pub width: f32
+    pub ascent: f32
+    pub descent: f32
+}
+
+pub fn metrics_empty() -> MathMetrics {
+    MathMetrics { width: 0.0, ascent: 0.0, descent: 0.0 }
+}
+
+pub fn metrics_height(m: MathMetrics) -> f32 {
+    m.ascent + m.descent
+}
+
+/// Typographic role for a math glyph run under STIX Two Math conventions.
+@derive(Copy, Eq)
+pub enum GlyphStyle {
+    Variable
+    Function
+    Number
+    Operator
+    Delimiter
+}
+
+/// Configuration for one typeset pass.
+@derive(Copy, Eq)
+pub struct TypesetConfig {
+    pub font_pt: f32
+    pub scale: f32
+    pub dark: bool
+}
+
+pub fn config_light(font_pt: f32) -> TypesetConfig {
+    TypesetConfig { font_pt, scale: 1.0, dark: false }
+}
+
+pub fn config_dark(font_pt: f32) -> TypesetConfig {
+    TypesetConfig { font_pt, scale: 1.0, dark: true }
+}
+
+pub fn config_with_scale(cfg: TypesetConfig, scale: f32) -> TypesetConfig {
+    let s = if scale > 0.0 { scale } else { 1.0 }
+    TypesetConfig { font_pt: cfg.font_pt, scale: s, dark: cfg.dark }
+}
+
+/// One primitive draw command in layout space (origin at top-left of the
+/// bounding box, y increasing downward, baseline at y = metrics.ascent).
+pub enum DrawCmd {
+    Text {
+        x: f32
+        y: f32
+        w: f32
+        h: f32
+        text: str
+        size_pt: f32
+        style: GlyphStyle
+        italic: bool
+        color: ui.Color
+    }
+    Rule {
+        x: f32
+        y: f32
+        w: f32
+        h: f32
+        color: ui.Color
+    }
+    Stroke {
+        x0: f32
+        y0: f32
+        x1: f32
+        y1: f32
+        thickness: f32
+        color: ui.Color
+    }
+}
+
+/// Complete layout and draw list produced for one math expression.
+pub struct TypesetResult {
+    pub metrics: MathMetrics
+    pub commands: Vec<DrawCmd>
+    pub dark: bool
+    pub scale: f32
+    pub font_pt: f32
+    pub font_stack: str
+}
+
+/// Primary math ink resolved from the QT-010 theme tokens.
+pub fn math_ink(dark: bool) -> ui.Color {
+    quotient_ui.design.tokens(dark).ink
+}
+
+/// Secondary math ink for subtle annotations from the QT-010 theme tokens.
+pub fn math_muted(dark: bool) -> ui.Color {
+    quotient_ui.design.tokens(dark).muted
+}
+
+/// Whether a glyph style uses italic STIX Two Math posture.
+pub fn is_italic_style(style: GlyphStyle) -> bool {
+    match style {
+        GlyphStyle.Variable => true
+        _ => false
+    }
+}
+
+/// Standard upright named functions under STIX Two Math / TeX conventions.
+pub fn is_upright_function(name: str) -> bool {
+    name == "sin" || name == "cos" || name == "tan"
+        || name == "csc" || name == "sec" || name == "cot"
+        || name == "asin" || name == "acos" || name == "atan"
+        || name == "arcsin" || name == "arccos" || name == "arctan"
+        || name == "sinh" || name == "cosh" || name == "tanh"
+        || name == "ln" || name == "log" || name == "exp"
+        || name == "lim" || name == "max" || name == "min"
+        || name == "det" || name == "gcd" || name == "lcm"
+        || name == "mod" || name == "Re" || name == "Im"
+        || name == "abs" || name == "sqrt" || name == "cbrt"
+}
+
+/// Height of the math axis above the baseline (fraction bars, minus signs).
+pub fn math_axis(font_pt: f32) -> f32 {
+    font_pt * 0.28
+}
+
+/// Thin space (3mu = 1/6 em), used after upright function names.
+pub fn thin_space(font_pt: f32) -> f32 {
+    font_pt * 0.167
+}
+
+/// Medium space (4mu = 2/9 em), used around binary operators (+, -, pm, dot).
+pub fn med_space(font_pt: f32) -> f32 {
+    font_pt * 0.222
+}
+
+/// Thick space (5mu = 5/18 em), used around relations (=, <, >, <=, >=).
+pub fn thick_space(font_pt: f32) -> f32 {
+    font_pt * 0.278
+}
+
+/// Crisp vinculum and overbar thickness, snapped to device pixels at 1x/2x.
+pub fn rule_thickness(font_pt: f32, scale: f32) -> f32 {
+    let s = if scale > 0.0 { scale } else { 1.0 }
+    let raw = font_pt * 0.055
+    let clamped = if raw < 1.0 { 1.0 } else { raw }
+    let px = std.f32.round(clamped * s)
+    let min_px = if px < 1.0 { 1.0 } else { px }
+    min_px / s
+}
+
+/// Script font size at nesting depth (0 = display, 1 = script, 2+ = scriptscript).
+pub fn script_font_pt(base_pt: f32, depth: u32) -> f32 {
+    let factor = if depth == 0u32 {
+        1.0
+    } else if depth == 1u32 {
+        0.72
+    } else {
+        0.55
+    }
+    let pt = base_pt * factor
+    if pt < 9.0 { 9.0 } else { pt }
+}
+
+priv fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
 }
