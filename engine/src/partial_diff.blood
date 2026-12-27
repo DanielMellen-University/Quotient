@@ -311,3 +311,64 @@ pub fn gradient_source_in(source: str, variables: Vec<str>) -> Gradient fails { 
     let parsed = parse_one(source)?
     gradient_of(parsed.expression, variables, false, parsed.restrictions)?
 }
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PartialError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .DivisionByZero | .UndefinedPower => fail .Diff(.Undefined),
+            .UnsupportedExpression => fail .Diff(.Unsupported),
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+/// Directional derivative of a typed expression in the direction given by
+/// one expression per variable. An empty variable list uses the free
+/// variables in sorted order.
+pub fn directional_derivative(expr: quotient_engine.ast.Expr, variables: Vec<str>, direction: Vec<quotient_engine.ast.Expr>) -> PartialDerivative fails { PartialError } {
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    let names = if variables.is_empty() { free_variables(expr.clone())? } else { variables.clone() }
+    if names.len() != direction.len() { fail .Shape }
+    check_variables(names.clone())?
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    let steps: Vec<quotient_engine.steps.Step> = []
+    let notes: Vec<str> = []
+    let source = text(expr.clone())?
+    notes.push("The directional derivative of ${source} is the dot product of its gradient with the direction, using ${join_names(names.clone())}.")
+    for i in 0u64..names.len() {
+        let part = partial_differentiate(clone(expr)?, names[i])?
+        for step in part.steps { steps.push(step.clone()) }
+        let d = clone(direction[i])?
+        notes.push("Multiply the partial derivative with respect to ${names[i]}, ${part.text}, by the direction component ${text(d.clone())?}.")
+        terms.push(.Mul([part.expression.clone(), d]))
+    }
+    let raw = if terms.is_empty() { integer(0) } else if terms.len() == 1u64 { terms[0u64].clone() } else { quotient_engine.ast.Expr.Add(terms) }
+    let result = simplified(raw)?
+    notes.push("Add the products and simplify to get ${text(result.clone())?}.")
+    PartialDerivative {
+        variables: names,
+        text: text(result.clone())?,
+        latex: latex(result.clone())?,
+        expression: result,
+        steps: steps,
+        notes: notes,
+        original_restrictions: [],
+    }
+}
+
+/// Parse one expression and direction components, then compute the directional derivative.
+pub fn directional_derivative_source(source: str, variables: Vec<str>, direction: Vec<str>) -> PartialDerivative fails { PartialError } {
+    let parsed = parse_one(source)?
+    let components: Vec<quotient_engine.ast.Expr> = []
+    for piece in direction { components.push(parse_one(piece.clone())?.expression.clone()) }
+    let mut_result = directional_derivative(parsed.expression, variables, components)?
+    mut_result.original_restrictions = parsed.restrictions.clone()
+    mut_result
+}
