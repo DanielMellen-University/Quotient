@@ -66,6 +66,9 @@ pub fn handle_request(request: [u8]) -> str {
         classify_operation(envelope.input)
     } else if envelope.op == "plot_implicit" {
         implicit_operation(envelope.input, envelope.object_input)
+
+    } else if envelope.op == "plot_polar" {
+        plot_polar_operation(envelope.input)
     } else if envelope.op == "record_steps" {
         record_steps_operation(envelope.input)
     } else if envelope.op == "version" {
@@ -285,4 +288,41 @@ priv fn implicit_operation(input: str, object_input: Option<str>) -> str {
         return failure(quotient_engine.json.request_error("OUTPUT_LIMIT", "Plot exceeds the response byte limit"))
     }
     success(rendered)
+}
+
+priv fn polar_failure(error: quotient_engine.polar.PolarError) -> str {
+    match error {
+        .Parse(parsed) => failure(parse_failure(parsed)),
+        .NotPolar => failure(quotient_engine.json.request_error(
+            "POLAR_ERROR", "plot_polar takes a radius expression or r = f(theta)")),
+        .InvalidRange => failure(quotient_engine.json.request_error(
+            "INVALID_RANGE", "theta range must be finite with thetaMin below thetaMax")),
+        .InvalidOptions => failure(quotient_engine.json.request_error(
+            "INVALID_OPTIONS", "Viewport, budgets, or tolerances are out of range")),
+        .Evaluation(reason) => failure(quotient_engine.json.request_error(
+            "EVALUATION_ERROR", polar_eval_message(reason))),
+    }
+}
+
+priv fn polar_eval_message(reason: quotient_engine.numeric.EvalError) -> str {
+    match reason {
+        .UnknownVariable => "The radius uses a variable with no slider value",
+        .UnknownFunction => "The radius calls an unknown function",
+        .WrongArity => "A function call has the wrong number of arguments",
+        .UnsupportedExpression => "The radius uses an expression that cannot be evaluated",
+        .InvalidExpression(_) => "The radius expression is not valid",
+        .BindingLimit => "Too many slider bindings",
+    }
+}
+
+priv fn plot_polar_operation(input: str) -> str {
+    try {
+        let request = quotient_engine.polar.parse_request(input)?
+        let curve = quotient_engine.api.plot_polar(request.source, request.options)?
+        success(quotient_engine.polar.curve_json(curve))
+    } catch {
+        quotient_engine.polar.RequestError.InvalidJson => failure(quotient_engine.json.syntax_error("plot_polar input is not valid JSON")),
+        quotient_engine.polar.RequestError.InvalidRequest(message) => failure(quotient_engine.json.request_error("INVALID_REQUEST", message)),
+        error => polar_failure(error),
+    }
 }
