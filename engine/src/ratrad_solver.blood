@@ -286,3 +286,105 @@ priv fn polynomial_roots(p: quotient_engine.polynomial.Poly, variable: str) -> V
     }
     out
 }
+
+priv fn evaluate_at(value: quotient_engine.ast.Expr, variable: str, point: f64) -> Option<f64> {
+    let bindings: Map<str, f64> = Map.new<str, f64>()
+    bindings.insert(variable.clone(), point)
+    try { .Some(quotient_engine.numeric.evaluate(value, bindings, .Rad)?) } catch { _ => .None }
+}
+
+/// Substitute the candidate into an expression and simplify the result.
+priv fn substitute(value: quotient_engine.ast.Expr, variable: str, replacement: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { RatRadError } {
+    match value {
+        .Var(name) => if name == variable { clone(replacement)? } else { .Var(name.clone()) },
+        .Neg(inner) => .Neg(boxed(substitute(child(inner)?, variable, replacement)?)),
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term, variable, replacement)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor, variable, replacement)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child(a)?, variable, replacement)?), boxed(substitute(child(b)?, variable, replacement)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child(a)?, variable, replacement)?), boxed(substitute(child(b)?, variable, replacement)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg, variable, replacement)?) }
+            .Call(name.clone(), move out)
+        },
+        other => clone(other)?,
+    }
+}
+
+/// Collect every square-root argument in the expression.
+priv fn collect_radicands(value: quotient_engine.ast.Expr, mut out: Vec<quotient_engine.ast.Expr>) fails { RatRadError } {
+    match value {
+        .Call(name, args) => {
+            if name == "sqrt" && args.len() == 1u64 { out.push(clone(args[0u64])?) }
+            for arg in args { collect_radicands(arg, mut out)? }
+        },
+        .Div(a, b) => { collect_radicands(child(a)?, mut out)?; collect_radicands(child(b)?, mut out)? },
+        .Pow(a, b) => { collect_radicands(child(a)?, mut out)?; collect_radicands(child(b)?, mut out)? },
+        .Neg(inner) => collect_radicands(child(inner)?, mut out)?,
+        .Add(terms) => { for term in terms { collect_radicands(term, mut out)? } },
+        .Mul(factors) => { for factor in factors { collect_radicands(factor, mut out)? } },
+        _ => (),
+    }
+}
+
+priv struct Check {
+    accepted: bool,
+    reason: str,
+    left_text: str,
+    right_text: str,
+}
+
+priv fn shown_value(value: quotient_engine.ast.Expr, variable: str, replacement: quotient_engine.ast.Expr) -> str fails { RatRadError } {
+    let placed = substitute(value, variable, replacement)?
+    let reduced = simplified(expanded(clone(placed)?)?)?
+    let reduced_again = simplified(reduced)?
+    text(reduced_again)?
+}
+
+/// Substitute one candidate into the original equation and decide whether it holds.
+priv fn check_candidate(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, variable: str, root: Root, denominators: Vec<quotient_engine.ast.Expr>) -> Check fails { RatRadError } {
+    if !root.real { return Check { accepted: false, reason: "it is not a real number", left_text: "", right_text: "" } }
+    for denominator in denominators {
+        if evaluate_at(clone(denominator)?, variable, root.value) is .Some(v) {
+            if v.abs() < 1e-9 {
+                let shown = text(denominator)?
+                return Check { accepted: false, reason: "it makes the denominator ${shown} equal to zero", left_text: "", right_text: "" }
+            }
+        } else {
+            return Check { accepted: false, reason: "a denominator is undefined there", left_text: "", right_text: "" }
+        }
+    }
+    let radicands: Vec<quotient_engine.ast.Expr> = []
+    collect_radicands(clone(left)?, mut radicands)?
+    collect_radicands(clone(right)?, mut radicands)?
+    for radicand in radicands {
+        if evaluate_at(clone(radicand)?, variable, root.value) is .Some(v) {
+            if v < -1e-9 {
+                let shown = text(radicand)?
+                return Check { accepted: false, reason: "it makes the expression ${shown} under a square root negative", left_text: "", right_text: "" }
+            }
+        } else {
+            let shown = text(radicand)?
+            return Check { accepted: false, reason: "it makes the expression ${shown} under a square root negative", left_text: "", right_text: "" }
+        }
+    }
+    let left_text = shown_value(clone(left)?, variable, clone(root.exact)?)?
+    let right_text = shown_value(clone(right)?, variable, clone(root.exact)?)?
+    let lv = evaluate_at(clone(left)?, variable, root.value)
+    let rv = evaluate_at(clone(right)?, variable, root.value)
+    if lv is .Some(a) && rv is .Some(b) {
+        if a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-7 * (1.0 + a.abs() + b.abs()) {
+            return Check { accepted: true, reason: "", left_text: left_text.clone(), right_text: right_text.clone() }
+        }
+        return Check { accepted: false, reason: "the two sides are not equal", left_text: left_text.clone(), right_text: right_text.clone() }
+    }
+    Check { accepted: false, reason: "the original equation is undefined there", left_text: left_text.clone(), right_text: right_text.clone() }
+}
