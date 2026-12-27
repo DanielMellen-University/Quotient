@@ -83,3 +83,86 @@ pub struct NumericSolution {
     pub steps: Vec<SolveStep>,
     pub log: quotient_engine.steps.StepLog,
 }
+
+// ---------- input ----------
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { NumericSolveError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { NumericSolveError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { NumericSolveError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+/// The two sides of the equation. A bare expression is read as f = 0.
+priv struct Sides {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    equation: bool,
+    source_text: str,
+}
+
+priv fn read_sides(source: str) -> Sides fails { NumericSolveError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .Statement }
+    if entry.expression is .Rel(op, left_box, right_box) {
+        if op != .Eq { fail .NotEquation }
+        let left = child(left_box)?
+        let right = child(right_box)?
+        let shown = "${text(clone(left)?)?} = ${text(clone(right)?)?}"
+        return Sides { left: move left, right: move right, equation: true, source_text: shown }
+    }
+    let shown = text(clone(entry.expression)?)?
+    Sides { left: entry.expression, right: .Num(quotient_engine.rational.Rational.from_i64(0)), equation: false, source_text: shown }
+}
+
+priv fn collect_names(expr: quotient_engine.ast.Expr, mut out: Vec<str>) fails { NumericSolveError } {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Internal }
+    for name in names {
+        if name == "pi" || name == "e" || name == "tau" { continue }
+        if !out.contains(name) { out.push(name.clone()) }
+    }
+}
+
+priv fn choose_variable(sides: Sides, requested: str) -> str fails { NumericSolveError } {
+    if requested.len() > 0u64 { return requested.clone() }
+    let found: Vec<str> = []
+    collect_names(clone(sides.left)?, mut found)?
+    collect_names(clone(sides.right)?, mut found)?
+    if found.contains("x") { return "x" }
+    if found.is_empty() { return "x" }
+    if found.len() == 1u64 { return found[0u64].clone() }
+    fail .AmbiguousVariable
+}
+
+// ---------- evaluation ----------
+
+priv struct Problem {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    variable: str,
+    count: u64,
+}
+
+/// Value of LHS - RHS at the given point. Domain gaps and poles come back
+/// non-finite, and an unknown name fails.
+priv fn at(mut problem: Problem, x: f64) -> f64 fails { NumericSolveError } {
+    let variables = Map.new<str, f64>()
+    variables.insert(problem.variable.clone(), x)
+    problem.count += 1u64
+    let left = clone(problem.left)?
+    let right = clone(problem.right)?
+    let a = try { quotient_engine.numeric.evaluate(left, variables.clone(), .Rad)? } catch { _ => fail .Undefined }
+    let b = try { quotient_engine.numeric.evaluate(right, variables, .Rad)? } catch { _ => fail .Undefined }
+    a - b
+}
+
