@@ -646,3 +646,61 @@ priv fn note(move notes: Vec<Note>, rule: str, title: str, explanation: str, mov
     notes.push(Note { rule: rule.clone(), title: title.clone(), explanation: explanation.clone(), before: move before, after: move after })
     notes
 }
+
+/// Integrate a rational function of the variable by long division and partial fractions.
+/// Returns none when the expression is not rational or its denominator has a factor
+/// outside rational linear and irreducible quadratic factors.
+pub fn try_integrate(expression: quotient_engine.ast.Expr, variable: str) -> Option<RationalResult> {
+    try { integrate_rational(expression, variable)? } catch { _ => .None }
+}
+
+priv fn integrate_rational(expression: quotient_engine.ast.Expr, variable: str) -> Option<RationalResult> fails { Fail } {
+    let fraction = try { quotient_engine.rational_expr.fraction_from_ast(clone(expression)?, variable)? } catch { _ => return .None }
+    let (reduced, _) = try { quotient_engine.rational_expr.reduce_fraction(fraction)? } catch { _ => return .None }
+    if degree(reduced.denominator) < 1i64 { return .None }
+    let notes: Vec<Note> = []
+    let (quotient, remainder) = div_rem(reduced.numerator, reduced.denominator)?
+    let pieces_ast: Vec<quotient_engine.ast.Expr> = []
+    let integrated: Vec<quotient_engine.ast.Expr> = []
+    if !quotient.is_zero() {
+        let quotient_ast = to_ast(quotient, variable)?
+        let divided: Vec<quotient_engine.ast.Expr> = [clone(quotient_ast)?]
+        if !remainder.is_zero() {
+            divided.push(fraction_ast(to_ast(remainder, variable)?, to_ast(reduced.denominator, variable)?))
+        }
+        notes = note(move notes, "long_division", "Divide the numerator by the denominator",
+            "The numerator has degree at least as large as the denominator, so polynomial long division writes the fraction as a quotient plus a remainder over the denominator.",
+            clone(expression), sum(move divided))?
+        pieces_ast.push(clone(quotient_ast)?)
+        integrated.push(to_ast(integrate_poly(quotient)?, variable)?)
+    }
+    if !remainder.is_zero() {
+        let factors = factor_denominator(reduced.denominator)?
+        let pieces = decompose(remainder, reduced.denominator, factors)?
+        if pieces.is_empty() { fail .No }
+        let decomposed: Vec<quotient_engine.ast.Expr> = []
+        for piece in pieces { decomposed.push(piece_ast(piece, variable)?) }
+        let needs_split = pieces.len() > 1u64 || decomposed.len() != 1u64
+        let before = if quotient.is_zero() { clone(expression)? } else { fraction_ast(to_ast(remainder, variable)?, to_ast(reduced.denominator, variable)?) }
+        if pieces.len() > 1u64 {
+            notes = note(move notes, "partial_fractions", "Decompose into partial fractions",
+                "Write the proper fraction as a sum of terms, one for each power of each linear factor and one linear numerator over each power of each irreducible quadratic factor.",
+                before, sum(decomposed.clone()))
+        }
+        let _ = needs_split
+        for piece in pieces {
+            pieces_ast.push(piece_ast(piece, variable)?)
+            if piece.kind == 0u64 {
+                integrated.push(integrate_linear_piece(piece, variable)?)
+            } else {
+                integrated.push(integrate_quad_piece(piece, variable)?)
+            }
+        }
+    }
+    let value = simplified(sum(integrated))?
+    let shown = if pieces_ast.len() > 1u64 { sum(pieces_ast) } else { sum(pieces_ast) }
+    notes = note(move notes, "rational_terms", "Integrate each term",
+        "Integrate the polynomial part by the power rule, each linear term by the logarithm or power rule, and each irreducible quadratic term by splitting it into a logarithm part and an arctangent part.",
+        shown, clone(value))?
+    .Some(RationalResult { value: move value, notes: move notes })
+}
