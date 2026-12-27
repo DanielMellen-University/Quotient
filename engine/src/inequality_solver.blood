@@ -238,3 +238,74 @@ priv fn read_statement(source: str) -> Statement fails { InequalityError } {
     Statement { left: move left, right: move right, relation: relation, original: move original, variable: variable }
 }
 
+priv fn fraction_of(expression: quotient_engine.ast.Expr, variable: str) -> quotient_engine.rational_expr.Fraction fails { InequalityError } {
+    try { quotient_engine.rational_expr.fraction_from_ast(expression, variable)? } catch {
+        error => match error {
+            .NotRational | .Variable => fail .NotRational,
+            _ => fail .Limit,
+        },
+    }
+}
+
+/// Values where a subexpression divides by zero, including cancelled factors
+/// such as the (x - 1) in (x - 1)/(x - 1).
+priv fn holes_of(expression: quotient_engine.ast.Expr, variable: str) -> quotient_engine.polynomial.Poly fails { InequalityError } {
+    let one = try { quotient_engine.polynomial.Poly.constant(n(1))? } catch { _ => fail .Limit }
+    match expression {
+        .Neg(inner) => holes_of(child(inner)?, variable)?,
+        .Add(terms) => {
+            let total = one
+            for term in terms { total = poly_mul(total, holes_of(term, variable)?)? }
+            total
+        },
+        .Mul(factors) => {
+            let total = one
+            for factor in factors { total = poly_mul(total, holes_of(factor, variable)?)? }
+            total
+        },
+        .Div(top, bottom) => {
+            let divisor = fraction_of(child(bottom)?, variable)?
+            let total = poly_mul(holes_of(child(top)?, variable)?, holes_of(child(bottom)?, variable)?)?
+            poly_mul(total, divisor.numerator)?
+        },
+        .Pow(base, exponent) => {
+            let inner = child(base)?
+            let total = holes_of(clone(inner)?, variable)?
+            let e = child(exponent)?
+            let negative = match e {
+                .Neg(_) => true,
+                .Num(value) => value.is_negative(),
+                _ => false,
+            }
+            if negative {
+                let base_fraction = fraction_of(inner, variable)?
+                total = poly_mul(total, base_fraction.numerator)?
+            }
+            total
+        },
+        _ => one,
+    }
+}
+
+priv struct Form {
+    numerator: quotient_engine.polynomial.Poly,
+    denominator: quotient_engine.polynomial.Poly,
+    /// Divisors that must stay nonzero, including factors cancelled from the value.
+    holes: quotient_engine.polynomial.Poly,
+}
+
+/// Rewrite left ? right as (left - right) ? 0 and read the difference as one
+/// fraction. The denominator also carries every divisor that must stay nonzero.
+priv fn standard_form(statement: Statement) -> Form fails { InequalityError } {
+    let variable = statement.variable.clone()
+    let left = fraction_of(clone(statement.left)?, variable.clone())?
+    let right = fraction_of(clone(statement.right)?, variable.clone())?
+    let a = poly_mul(left.numerator, poly_clone(right.denominator)?)?
+    let b = poly_mul(right.numerator, poly_clone(left.denominator)?)?
+    let numerator = try { quotient_engine.polynomial.poly_sub(a, b)? } catch { _ => fail .Limit }
+    let denominator = poly_mul(left.denominator, right.denominator)?
+    if denominator.is_zero() { fail .NotRational }
+    let holes = poly_mul(holes_of(clone(statement.left)?, variable.clone())?, holes_of(clone(statement.right)?, variable)?)?
+    Form { numerator: move numerator, denominator: move denominator, holes: move holes }
+}
+
