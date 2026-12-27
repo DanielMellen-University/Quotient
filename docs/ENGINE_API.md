@@ -890,8 +890,31 @@ The step `rational_terms` records the integrated terms. For example,
 denominator has an irreducible factor of degree three or more, or a quadratic
 factor with irrational real roots, is not handled this way.
 
-An integrand outside this table, such as `e^(x^2)`, `tan(x)`, or a product of
-two functions of the variable, fails with `Unsupported { integrand }`. A bad
+When the table, rational integration, and expansion do not integrate a term,
+the integrator tries u-substitution in `quotient_engine.integrate_usub`.
+It collects candidate inner expressions `u = g(x)`: arguments of functions
+such as `sin`, `cos`, `exp`, and `sqrt` that are not just the variable,
+exponents of constant bases such as `e^(3x)`, bases of powers such as
+`(3x + 2)^4` or `sin(x)^3`, denominators, and logarithms such as `ln(x)`.
+For each candidate it divides the integrand by `g'(x)` and cancels common
+factors. If the result can be rewritten with every occurrence of `g(x)`
+replaced by `u`, and no `x` remains, the substitution works. The rewritten
+expression is integrated with respect to `u` by the same rules, and `u` is
+replaced by `g(x)`.
+
+The substitution records three steps. `u_substitution` shows the rewritten
+integral in `u`, and its `substitution_u` and `substitution_du` fields hold
+`u = g(x)` and `du = g'(x) dx` for a substitution callout. The other steps
+leave those fields empty. `integrate_substituted` integrates in `u`, and
+`back_substitute` writes the result in the original variable. For example,
+`2x*cos(x^2)` integrates to `sin(x^2) + C` with `u = x^2` and
+`du = 2 * x dx`, `e^(3x)` integrates to `(1/3) e^(3x) + C`, `ln(x)/x`
+integrates to `(1/2) ln(x)^2 + C`, and `cos(x)*sin(x)^3` integrates to
+`(1/4) sin(x)^4 + C`. A reciprocal square root of a linear expression, such
+as `1/sqrt(x + 1)`, is left unsupported.
+
+An integrand outside these rules, such as `e^(x^2)`, `tan(x)`, or
+`sin(x)*cos(x)`, fails with `Unsupported { integrand }`. A bad
 variable name, or an empty name with more than one free variable, fails with
 `InvalidVariable`. This is a typed engine API and does not add a
 `quotient_call` operation.
