@@ -542,3 +542,59 @@ priv fn pythagorean(expr: quotient_engine.ast.Expr) -> Option<Change> fails { Tr
     }
     .None
 }
+
+/// A factor written as coefficient times one trig call.
+priv struct TrigFactor {
+    coefficient: quotient_engine.rational.Rational,
+    name: str,
+    arg: quotient_engine.ast.Expr,
+}
+
+priv fn trig_factor(expr: quotient_engine.ast.Expr) -> Option<TrigFactor> fails { TrigError } {
+    let sign = quotient_engine.rational.Rational.one()
+    let body = expr.clone()
+    if expr is .Neg(inner) {
+        sign = quotient_engine.rational.Rational.from_i64(-1)
+        body = child(inner)?
+    }
+    if body is .Call(name, args) {
+        if args.len() == 1u64 && is_trig(name) {
+            return .Some(TrigFactor { coefficient: sign, name: name.clone(), arg: args[0u64].clone() })
+        }
+    }
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    flatten_mul(body, mut factors)?
+    let coefficient = sign
+    let found: Option<(str, quotient_engine.ast.Expr)> = .None
+    for factor in factors {
+        if as_rational(factor.clone())? is .Some(value) {
+            coefficient = rat_mul(coefficient, value)?
+        } else if factor is .Call(name, args) {
+            if args.len() != 1u64 || !is_trig(name) || found.is_some() { return .None }
+            found = .Some((name.clone(), args[0u64].clone()))
+        } else {
+            return .None
+        }
+    }
+    let .Some(item) = found else { return .None }
+    .Some(TrigFactor { coefficient: coefficient, name: item.0.clone(), arg: item.1.clone() })
+}
+
+/// sin(u)/cos(u) = tan(u) and cos(u)/sin(u) = cot(u), with coefficients.
+priv fn quotient_rule(top: quotient_engine.ast.Expr, bottom: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    let .Some(a) = trig_factor(top)? else { return .None }
+    let .Some(b) = trig_factor(bottom)? else { return .None }
+    if b.coefficient.is_zero() { return .None }
+    if !same(a.arg.clone(), b.arg.clone())? { return .None }
+    let target = if a.name == "sin" && b.name == "cos" { "tan" } else if a.name == "cos" && b.name == "sin" { "cot" } else { "" }
+    if target == "" { return .None }
+    let ratio = rat_div(a.coefficient, b.coefficient)?
+    let next = scaled(ratio, call(target, a.arg.clone()))
+    let u = text(a.arg)?
+    let explanation = if target == "tan" {
+        "The quotient identity says sin(${u}) / cos(${u}) = tan(${u})."
+    } else {
+        "The quotient identity says cos(${u}) / sin(${u}) = cot(${u})."
+    }
+    .Some(change(move next, "quotient", "Write the quotient as a single trig function", explanation))
+}
