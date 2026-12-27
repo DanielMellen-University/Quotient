@@ -550,3 +550,94 @@ priv fn find_extrema(shape: Shape, lo: f64, hi: f64, ctx: Context) -> Vec<Extrem
     }
     out
 }
+
+priv fn in_y(y: f64, options: Options) -> bool {
+    finite(y) && y >= options.y_min && y <= options.y_max
+}
+
+priv fn one_id(id: str) -> Vec<str> { [id.clone()] }
+
+priv fn prepare_all(curves: Vec<Curve>, bindings: Map<str, f64>, options: Options) -> Vec<Prepared> fails { PoiError } {
+    if !valid_options(options) { fail .InvalidViewport }
+    if curves.len() > MAX_CURVES { fail .TooManyCurves }
+    if bindings.len() > MAX_BINDINGS { fail .InvalidBinding }
+    for name in bindings.keys() {
+        let .Some(value) = bindings.lookup_str(name) else { fail .InvalidBinding }
+        if name.len() == 0u64 || name == "x" || name == "y" || !value.is_finite() { fail .InvalidBinding }
+    }
+    let prepared: Vec<Prepared> = []
+    for curve in curves {
+        if curve.id.len() == 0u64 { fail .DuplicateId }
+        for other in prepared {
+            if other.id == curve.id { fail .DuplicateId }
+        }
+        prepared.push(prepare(curve, bindings, options.mode)?)
+    }
+    prepared
+}
+
+/// Roots, y-intercepts, and local extrema of one prepared function curve.
+priv fn curve_points(curve: Prepared, bindings: Map<str, f64>, options: Options, ctx: Context, mut out: Vec<Point>) fails { PoiError } {
+    if !(curve.shape is .Function(_)) { return }
+    let roots = find_zeros(.Single(clone_shape(curve.shape)?), options.x_min, options.x_max, ctx)?
+    for x in roots {
+        if 0.0 >= options.y_min && 0.0 <= options.y_max {
+            out.push(Point { kind: .Root, x: x, y: 0.0, expr_ids: one_id(curve.id) })
+        }
+    }
+    if options.x_min <= 0.0 && 0.0 <= options.x_max {
+        let y = value_at(curve.shape, 0.0, bindings, options.mode)?
+        if in_y(y, options) {
+            out.push(Point { kind: .YIntercept, x: 0.0, y: y, expr_ids: one_id(curve.id) })
+        }
+    }
+    for e in find_extrema(curve.shape, options.x_min, options.x_max, ctx)? {
+        if in_y(e.y, options) && e.x >= options.x_min && e.x <= options.x_max {
+            out.push(Point { kind: e.kind, x: e.x, y: e.y, expr_ids: one_id(curve.id) })
+        }
+    }
+}
+
+/// Pairwise intersections of two prepared curves inside the viewport.
+priv fn pair_points(first: Prepared, second: Prepared, bindings: Map<str, f64>, options: Options, ctx: Context, mut out: Vec<Point>) fails { PoiError } {
+    let ids = [first.id.clone(), second.id.clone()]
+    match first.shape {
+        .Function(f_expr) => {
+            let f = clone_shape(first.shape)?
+            match second.shape {
+                .Function(g_expr) => {
+                    let g = clone_shape(second.shape)?
+                    for x in find_zeros(.Difference(clone_shape(f)?, clone_shape(g)?), options.x_min, options.x_max, ctx)? {
+                        let y = value_at(f, x, bindings, options.mode)?
+                        let y2 = value_at(g, x, bindings, options.mode)?
+                        let yy = if finite(y) { y } else { y2 }
+                        if in_y(yy, options) {
+                            out.push(Point { kind: .Intersection, x: x, y: yy, expr_ids: ids.clone().to_vec() })
+                        }
+                    }
+                },
+                .Vertical(c) => {
+                    if c >= options.x_min && c <= options.x_max {
+                        let y = value_at(f, c, bindings, options.mode)?
+                        if in_y(y, options) {
+                            out.push(Point { kind: .Intersection, x: c, y: y, expr_ids: ids.clone().to_vec() })
+                        }
+                    }
+                },
+            }
+        },
+        .Vertical(c) => {
+            match second.shape {
+                .Function(g_expr) => {
+                    if c >= options.x_min && c <= options.x_max {
+                        let y = value_at(second.shape, c, bindings, options.mode)?
+                        if in_y(y, options) {
+                            out.push(Point { kind: .Intersection, x: c, y: y, expr_ids: ids.clone().to_vec() })
+                        }
+                    }
+                },
+                .Vertical(_) => {},
+            }
+        },
+    }
+}
