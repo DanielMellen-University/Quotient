@@ -20,3 +20,401 @@ test "superscript rises and shrinks" {
     let (rise, scale) = quotient_ui.typeset.superscript(20.0)
     assert rise > 0.0 && scale < 1.0 && scale > 0.5
 }
+
+test "STIX Two Math style helpers distinguish upright functions and italic variables" {
+    assert quotient_ui.typeset.is_upright_function("sin")
+    assert quotient_ui.typeset.is_upright_function("cos")
+    assert quotient_ui.typeset.is_upright_function("ln")
+    assert quotient_ui.typeset.is_upright_function("log")
+    assert !quotient_ui.typeset.is_upright_function("f")
+    assert !quotient_ui.typeset.is_upright_function("x")
+    assert quotient_ui.typeset.is_italic_style(quotient_ui.typeset.GlyphStyle.Variable)
+    assert !quotient_ui.typeset.is_italic_style(quotient_ui.typeset.GlyphStyle.Function)
+    assert !quotient_ui.typeset.is_italic_style(quotient_ui.typeset.GlyphStyle.Number)
+    assert !quotient_ui.typeset.is_italic_style(quotient_ui.typeset.GlyphStyle.Operator)
+}
+
+test "math spacing and rule thickness follow theme and scale rules" {
+    let thin = quotient_ui.typeset.thin_space(24.0)
+    let med = quotient_ui.typeset.med_space(24.0)
+    let thick = quotient_ui.typeset.thick_space(24.0)
+    assert thin > 0.0 && thin < med && med < thick
+    let r1 = quotient_ui.typeset.rule_thickness(24.0, 1.0)
+    let r2 = quotient_ui.typeset.rule_thickness(24.0, 2.0)
+    assert r1 >= 1.0 && r2 >= 1.0
+    assert near(r2 * 2.0, std.f32.round(r2 * 2.0))
+    let light_ink = quotient_ui.typeset.math_ink(false)
+    let dark_ink = quotient_ui.typeset.math_ink(true)
+    assert light_ink.r < 0.2 && dark_ink.r > 0.8
+}
+
+test "measure_advance distinguishes narrow and wide glyphs and Greek mapping works" {
+    let w_i = quotient_ui.typeset.measure_advance("i", 24.0, quotient_ui.typeset.GlyphStyle.Variable)
+    let w_m = quotient_ui.typeset.measure_advance("m", 24.0, quotient_ui.typeset.GlyphStyle.Variable)
+    assert w_i > 0.0 && w_m > w_i * 1.8
+    assert quotient_ui.typeset.greek_symbol("theta") == "\u{03b8}"
+    assert quotient_ui.typeset.greek_symbol("Delta") == "\u{0394}"
+    assert quotient_ui.typeset.greek_symbol("x") == "x"
+}
+
+test "split_subscript separates base and subscript suffix cleanly" {
+    let (b1, s1) = quotient_ui.typeset.split_subscript("x_1")
+    assert b1 == "x" && s1 == "1"
+    let (b2, s2) = quotient_ui.typeset.split_subscript("alpha_max")
+    assert b2 == "alpha" && s2 == "max"
+    let (b3, s3) = quotient_ui.typeset.split_subscript("theta")
+    assert b3 == "theta" && s3 == ""
+    let (b4, s4) = quotient_ui.typeset.split_subscript("_x")
+    assert b4 == "_x" && s4 == ""
+}
+
+test "script_font_pt steps down at script and scriptscript depths with a floor" {
+    let d0 = quotient_ui.typeset.script_font_pt(24.0, 0u32)
+    let d1 = quotient_ui.typeset.script_font_pt(24.0, 1u32)
+    let d2 = quotient_ui.typeset.script_font_pt(24.0, 2u32)
+    let tiny = quotient_ui.typeset.script_font_pt(10.0, 3u32)
+    assert near(d0, 24.0) && d1 < d0 && d2 < d1 && tiny >= 9.0
+}
+
+test "math_axis places fraction rules cleanly above the baseline" {
+    let axis = quotient_ui.typeset.math_axis(24.0)
+    assert axis > 5.0 && axis < 9.0
+}
+
+test "rule_thickness snaps cleanly at 1x and 2x scale" {
+    let t1 = quotient_ui.typeset.rule_thickness(20.0, 1.0)
+    let t2 = quotient_ui.typeset.rule_thickness(20.0, 2.0)
+    assert t1 >= 1.0 && t2 >= 1.0
+    assert near(t1, std.f32.round(t1))
+    assert near(t2 * 2.0, std.f32.round(t2 * 2.0))
+}
+
+test "config_with_scale preserves theme and font size while updating scale" {
+    let cfg = quotient_ui.typeset.config_dark(24.0)
+    let cfg2x = quotient_ui.typeset.config_with_scale(cfg, 2.0)
+    assert cfg2x.dark && near(cfg2x.font_pt, 24.0) && near(cfg2x.scale, 2.0)
+    let cfg_bad = quotient_ui.typeset.config_with_scale(cfg, 0.0)
+    assert near(cfg_bad.scale, 1.0)
+}
+
+test "relation operator spacing exceeds binary operator spacing" {
+    let bin = quotient_ui.typeset.med_space(22.0)
+    let rel = quotient_ui.typeset.thick_space(22.0)
+    assert rel > bin && bin > 0.0
+}
+
+test "typeset_expr lays out a quadratic AST with positive metrics and draw commands" {
+    let parsed = quotient_engine.parser.parse("x^2 - 5x + 6 = 0")
+    match parsed {
+        .Ok(p) => {
+            let res = quotient_ui.typeset.typeset_expr(p.statements[0u64].expression, quotient_ui.typeset.config_light(24.0))
+            assert res.metrics.width > 100.0
+            assert res.metrics.ascent > 18.0
+            assert res.metrics.descent > 0.0
+            assert res.commands.len() >= 8u64
+            assert res.font_stack == quotient_ui.design.FONT_MATH
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "typeset_source handles plus-minus quadratic formula directly" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("(-b \u{00b1} sqrt(b^2 - 4ac)) / (2a)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.contains_text_run(res, "\u{00b1}")
+    assert quotient_ui.typeset.count_rule_cmds(res) >= 2u64
+    assert quotient_ui.typeset.count_stroke_cmds(res) >= 3u64
+}
+
+@derive(Copy, Eq)
+priv enum TypesetSurfaceMsg { Noop }
+
+priv struct TypesetSurfaceModel {
+    source: str
+    dark: bool
+}
+
+priv fn draw_typeset_surface(m: TypesetSurfaceModel, mut v: ui.View<TypesetSurfaceMsg>) {
+    let cfg = if m.dark { quotient_ui.typeset.config_dark(24.0) } else { quotient_ui.typeset.config_light(24.0) }
+    let bg = quotient_ui.design.tokens(m.dark).surface
+    let st = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(12.0) })
+    v.col("typeset-root", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+        if quotient_ui.typeset.typeset_source(m.source, cfg) is .Some(res) {
+            quotient_ui.typeset.render_view(res, mut v, "typeset-canvas", 8.0)
+        }
+    }
+}
+
+priv fn on_typeset_surface(mut _m: TypesetSurfaceModel, move _msg: TypesetSurfaceMsg, move cmds: ui.Cmds<TypesetSurfaceMsg>) -> ui.Cmds<TypesetSurfaceMsg> {
+    move cmds
+}
+
+test "paint_result emits GPU quads and text runs on ui.web.Surface" {
+    let surf = ui.web.Surface.open<TypesetSurfaceMsg>(640.0, 240.0, true)
+    let model = TypesetSurfaceModel { source: "(-b + sqrt(b^2 - 4ac)) / (2a)", dark: false }
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, draw_typeset_surface, on_typeset_surface)
+    assert hdr.quads > 10u32
+    assert hdr.runs >= 8u32
+}
+
+test "to_svg produces deterministic themed SVG with STIX Two Math metadata and 2x pixel scaling" {
+    let .Some(res1x) = quotient_ui.typeset.typeset_source("x^2 - 5x + 6 = 0", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    let svg1x = quotient_ui.typeset.to_svg(res1x, 12.0)
+    assert svg1x.contains("STIX Two Math")
+    assert svg1x.contains("font-style=\"italic\"")
+    assert svg1x.contains("font-style=\"normal\"")
+    assert svg1x.contains("#FFFFFF")
+    assert svg1x.contains("#141416")
+
+    let cfg2x = quotient_ui.typeset.config_with_scale(quotient_ui.typeset.config_dark(24.0), 2.0)
+    let .Some(res2x) = quotient_ui.typeset.typeset_source("x^2 - 5x + 6 = 0", cfg2x) else {
+        assert false
+        return
+    }
+    let svg2x = quotient_ui.typeset.to_svg(res2x, 12.0)
+    assert svg2x.contains("#17181C")
+    assert svg2x.contains("#EAECEF")
+    assert svg2x != svg1x
+}
+
+test "quadratic x^2 - 5x + 6 = 0 places raised exponent and proper operator styles" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("x^2 - 5x + 6 = 0", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.has_styled_run(res, "x", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(res, "2", quotient_ui.typeset.GlyphStyle.Number, false)
+    assert quotient_ui.typeset.has_styled_run(res, "5", quotient_ui.typeset.GlyphStyle.Number, false)
+    assert quotient_ui.typeset.has_styled_run(res, "6", quotient_ui.typeset.GlyphStyle.Number, false)
+    assert quotient_ui.typeset.has_styled_run(res, "0", quotient_ui.typeset.GlyphStyle.Number, false)
+    assert quotient_ui.typeset.has_styled_run(res, "\u{2212}", quotient_ui.typeset.GlyphStyle.Operator, false)
+    assert quotient_ui.typeset.has_styled_run(res, "+", quotient_ui.typeset.GlyphStyle.Operator, false)
+    assert quotient_ui.typeset.has_styled_run(res, "=", quotient_ui.typeset.GlyphStyle.Operator, false)
+    // Verify exponent "2" is raised above base "x" and smaller than 24pt
+    let x_y: f32 = 999.0
+    let exp_y: f32 = 999.0
+    let exp_pt: f32 = 999.0
+    for cmd in res.commands {
+        match cmd {
+            quotient_ui.typeset.DrawCmd.Text { y, text, size_pt, .. } => {
+                if text == "x" && x_y > 900.0 { x_y = y }
+                if text == "2" && exp_y > 900.0 { exp_y = y; exp_pt = size_pt }
+            }
+            _ => ()
+        }
+    }
+    assert exp_y < x_y
+    assert exp_pt < 24.0 && exp_pt > 12.0
+}
+
+test "quadratic formula (-b + sqrt(b^2 - 4ac)) / (2a) builds fraction, radical, and superscript" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("(-b + sqrt(b^2 - 4ac)) / (2a)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.count_rule_cmds(res) == 2u64
+    assert quotient_ui.typeset.count_stroke_cmds(res) == 3u64
+    assert quotient_ui.typeset.has_styled_run(res, "b", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(res, "a", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(res, "ac", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(res, "4", quotient_ui.typeset.GlyphStyle.Number, false)
+    // The main fraction vinculum must be wider than the radical overbar
+    let max_rule_w: f32 = 0.0
+    let min_rule_w: f32 = 9999.0
+    let main_rule_y: f32 = 0.0
+    for cmd in res.commands {
+        match cmd {
+            quotient_ui.typeset.DrawCmd.Rule { y, w, .. } => {
+                if w > max_rule_w { max_rule_w = w; main_rule_y = y }
+                if w < min_rule_w { min_rule_w = w }
+            }
+            _ => ()
+        }
+    }
+    assert max_rule_w > min_rule_w
+    assert main_rule_y > 10.0 && main_rule_y < quotient_ui.typeset.metrics_height(res.metrics) - 10.0
+}
+
+test "nested fraction (1 + 1/x) / (1 - 1/(x + 1)) emits three vinculum rules with scaled sub-expressions" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("(1 + 1/x) / (1 - 1/(x + 1))", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.count_rule_cmds(res) == 3u64
+    let widest: f32 = 0.0
+    let narrowest: f32 = 9999.0
+    for cmd in res.commands {
+        match cmd {
+            quotient_ui.typeset.DrawCmd.Rule { w, .. } => {
+                if w > widest { widest = w }
+                if w < narrowest { narrowest = w }
+            }
+            _ => ()
+        }
+    }
+    assert widest > narrowest * 2.0
+    assert quotient_ui.typeset.metrics_height(res.metrics) > 60.0
+}
+
+test "subscripts and combined sub-superscripts position scripts cleanly relative to baseline" {
+    let .Some(sub_res) = quotient_ui.typeset.typeset_source("x_1 + a_n", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.has_styled_run(sub_res, "x", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(sub_res, "1", quotient_ui.typeset.GlyphStyle.Number, false)
+    assert quotient_ui.typeset.has_styled_run(sub_res, "a", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(sub_res, "n", quotient_ui.typeset.GlyphStyle.Variable, true)
+    let x_y: f32 = 0.0
+    let sub1_y: f32 = 0.0
+    for cmd in sub_res.commands {
+        match cmd {
+            quotient_ui.typeset.DrawCmd.Text { y, text, .. } => {
+                if text == "x" { x_y = y }
+                if text == "1" { sub1_y = y }
+            }
+            _ => ()
+        }
+    }
+    assert sub1_y > x_y
+
+    let .Some(both_res) = quotient_ui.typeset.typeset_source("x_1^2", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    let b_sub_y: f32 = 0.0
+    let b_sup_y: f32 = 999.0
+    for cmd in both_res.commands {
+        match cmd {
+            quotient_ui.typeset.DrawCmd.Text { y, text, .. } => {
+                if text == "1" { b_sub_y = y }
+                if text == "2" { b_sup_y = y }
+            }
+            _ => ()
+        }
+    }
+    assert b_sup_y < b_sub_y
+}
+
+test "cbrt and root(n, x) render nth root index, three radical strokes, and overbar" {
+    let .Some(c_res) = quotient_ui.typeset.typeset_source("cbrt(x)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.contains_text_run(c_res, "3")
+    assert quotient_ui.typeset.count_stroke_cmds(c_res) == 3u64
+    assert quotient_ui.typeset.count_rule_cmds(c_res) == 1u64
+
+    let .Some(n_res) = quotient_ui.typeset.typeset_source("root(3, x^2 + 1)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.contains_text_run(n_res, "3")
+    assert quotient_ui.typeset.count_stroke_cmds(n_res) == 3u64
+    assert quotient_ui.typeset.count_rule_cmds(n_res) == 1u64
+    assert n_res.metrics.width > c_res.metrics.width
+}
+
+test "upright functions sin, cos, ln contrast with italic user functions and variables" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("sin(x) + cos(y) + ln(z) + f(x)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.has_styled_run(res, "sin", quotient_ui.typeset.GlyphStyle.Function, false)
+    assert quotient_ui.typeset.has_styled_run(res, "cos", quotient_ui.typeset.GlyphStyle.Function, false)
+    assert quotient_ui.typeset.has_styled_run(res, "ln", quotient_ui.typeset.GlyphStyle.Function, false)
+    assert quotient_ui.typeset.has_styled_run(res, "f", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(res, "x", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(res, "y", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(res, "z", quotient_ui.typeset.GlyphStyle.Variable, true)
+}
+
+test "parentheses scale to tall fraction arguments with curved strokes" {
+    let .Some(short_res) = quotient_ui.typeset.typeset_source("sin(x)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    let .Some(tall_res) = quotient_ui.typeset.typeset_source("sin(x / 2)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.count_stroke_cmds(short_res) == 0u64
+    assert quotient_ui.typeset.count_stroke_cmds(tall_res) == 6u64
+    assert quotient_ui.typeset.metrics_height(tall_res.metrics) > quotient_ui.typeset.metrics_height(short_res.metrics) * 1.5
+}
+
+test "abs(x / 2) draws vertical scaling bars around the fraction" {
+    let .Some(res) = quotient_ui.typeset.typeset_source("abs(x / 2)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    // 1 fraction rule + 2 vertical absolute-value bars
+    assert quotient_ui.typeset.count_rule_cmds(res) == 3u64
+}
+
+test "light and dark themes keep identical layout metrics while switching ink tokens" {
+    let expr = "(-b \u{00b1} sqrt(b^2 - 4ac)) / (2a)"
+    let .Some(light_res) = quotient_ui.typeset.typeset_source(expr, quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    let .Some(dark_res) = quotient_ui.typeset.typeset_source(expr, quotient_ui.typeset.config_dark(24.0)) else {
+        assert false
+        return
+    }
+    assert near(light_res.metrics.width, dark_res.metrics.width)
+    assert near(light_res.metrics.ascent, dark_res.metrics.ascent)
+    assert near(light_res.metrics.descent, dark_res.metrics.descent)
+    assert light_res.commands.len() == dark_res.commands.len()
+
+    let surf_l = ui.web.Surface.open<TypesetSurfaceMsg>(640.0, 240.0, true)
+    let ml = TypesetSurfaceModel { source: expr.clone(), dark: false }
+    let hl = surf_l.step_with(mut ml, 1000u64, 0u32, 0u32, 0, 0, draw_typeset_surface, on_typeset_surface)
+
+    let surf_d = ui.web.Surface.open<TypesetSurfaceMsg>(640.0, 240.0, true)
+    let md = TypesetSurfaceModel { source: expr, dark: true }
+    let hd = surf_d.step_with(mut md, 1000u64, 0u32, 0u32, 0, 0, draw_typeset_surface, on_typeset_surface)
+    assert hl.quads == hd.quads && hl.runs == hd.runs
+}
+
+test "1x and 2x scale preserve logical layout while doubling SVG output pixel dimensions" {
+    let expr = "(1 + 1/x) / (1 - 1/(x + 1))"
+    let .Some(r1) = quotient_ui.typeset.typeset_source(expr, quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    let cfg2 = quotient_ui.typeset.config_with_scale(quotient_ui.typeset.config_light(24.0), 2.0)
+    let .Some(r2) = quotient_ui.typeset.typeset_source(expr, cfg2) else {
+        assert false
+        return
+    }
+    assert near(r1.metrics.width, r2.metrics.width)
+    assert r1.scale == 1.0 && r2.scale == 2.0
+    let s1 = quotient_ui.typeset.to_svg(r1, 12.0)
+    let s2 = quotient_ui.typeset.to_svg(r2, 12.0)
+    assert s1 != s2
+}
+
+test "matrix and compound sub(a, n + 1) expressions typeset cleanly" {
+    let .Some(m_res) = quotient_ui.typeset.typeset_source("[[1, 2], [3, 4]]", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    // Left and right brackets each contribute 3 rules
+    assert quotient_ui.typeset.count_rule_cmds(m_res) == 6u64
+    assert quotient_ui.typeset.count_text_cmds(m_res) == 4u64
+
+    let .Some(s_res) = quotient_ui.typeset.typeset_source("sub(a, n + 1)", quotient_ui.typeset.config_light(24.0)) else {
+        assert false
+        return
+    }
+    assert quotient_ui.typeset.has_styled_run(s_res, "a", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(s_res, "n", quotient_ui.typeset.GlyphStyle.Variable, true)
+    assert quotient_ui.typeset.has_styled_run(s_res, "+", quotient_ui.typeset.GlyphStyle.Operator, false)
+    assert quotient_ui.typeset.has_styled_run(s_res, "1", quotient_ui.typeset.GlyphStyle.Number, false)
+}

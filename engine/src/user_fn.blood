@@ -1,0 +1,659 @@
+namespace quotient_engine.user_fn
+
+/// Structured failures from user-defined functions.
+pub enum UserFnError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    InvalidDefinition,
+    InvalidName,
+    BuiltinCollision,
+    DuplicateParameter,
+    ArityMismatch,
+    UnknownFunction,
+    RecursiveDefinition,
+    ExpansionDepth,
+    InvalidExpression(quotient_engine.ast.ExprError),
+    Eval(quotient_engine.numeric.EvalError),
+    Simplify(quotient_engine.simplifier.SimplifyError),
+    Expand(quotient_engine.expansion.ExpandError),
+    Diff(quotient_engine.diff.DiffError),
+}
+
+/// Stable public spellings for callers and error envelopes.
+pub fn error_code(error: UserFnError) -> str {
+    match error {
+        .Parse(_) => "PARSE_ERROR",
+        .Statement => "STATEMENT",
+        .InvalidDefinition => "INVALID_DEFINITION",
+        .InvalidName => "INVALID_NAME",
+        .BuiltinCollision => "BUILTIN_COLLISION",
+        .DuplicateParameter => "DUPLICATE_PARAMETER",
+        .ArityMismatch => "ARITY_MISMATCH",
+        .UnknownFunction => "UNKNOWN_FUNCTION",
+        .RecursiveDefinition => "RECURSIVE_DEFINITION",
+        .ExpansionDepth => "EXPANSION_DEPTH",
+        .InvalidExpression(_) => "INVALID_EXPRESSION",
+        .Eval(_) => "EVAL_ERROR",
+        .Simplify(_) => "SIMPLIFY_ERROR",
+        .Expand(_) => "EXPAND_ERROR",
+        .Diff(_) => "DIFF_ERROR",
+    }
+}
+
+/// One named function: its parameter names and its unevaluated body.
+pub struct UserFunction {
+    pub name: str,
+    pub params: Vec<str>,
+    pub body: quotient_engine.ast.Expr,
+}
+
+/// Workspace scope holding user-defined functions in definition order.
+pub struct FunctionScope {
+    pub functions: Vec<UserFunction>,
+}
+
+/// Deepest chain of user function expansions allowed before giving up.
+pub const MAX_EXPANSION_DEPTH: u64 = 32u64
+/// Most user functions one scope may hold.
+pub const MAX_FUNCTIONS: u64 = 256u64
+/// Most parameters one user function may declare.
+pub const MAX_PARAMETERS: u64 = 16u64
+
+pub fn new_scope() -> FunctionScope {
+    FunctionScope { functions: [] }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { UserFnError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { error => fail .InvalidExpression(error) }
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { UserFnError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { error => fail .InvalidExpression(error) }
+}
+
+priv fn boxed(move value: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move value)
+}
+
+priv fn letter(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn identifier(name: str) -> bool {
+    if name.is_empty() || name.len() > 64u64 { return false }
+    if !letter(name.byte(0u64)) { return false }
+    for i in 1u64..name.len() {
+        let b = name.byte(i)
+        if !letter(b) && !(b >= 48 && b <= 57) { return false }
+    }
+    true
+}
+
+/// Names the engine already gives a meaning, which a user function may not take.
+pub fn reserved_name(name: str) -> bool {
+    if quotient_engine.numeric.is_function_name(name) { return true }
+    name == "pi" || name == "e" || name == "i" || name == "inf" || name == "tau" ||
+        name == "factorial" || name == "log" || name == "log2" || name == "nthroot" ||
+        name == "diff" || name == "integral"
+}
+
+priv fn check_name(name: str) fails { UserFnError } {
+    if !identifier(name) { fail .InvalidName }
+    if reserved_name(name) { fail .BuiltinCollision }
+}
+
+priv fn find(scope: FunctionScope, name: str) -> Option<u64> {
+    for i in 0u64..scope.functions.len() {
+        if scope.functions[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// True when the scope defines a function with this name.
+pub fn contains(scope: FunctionScope, name: str) -> bool {
+    find(scope, name) is .Some(_)
+}
+
+/// Names of all defined functions, in definition order.
+pub fn names(scope: FunctionScope) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in scope.functions { out.push(f.name.clone()) }
+    out
+}
+
+/// Look up one definition by name.
+pub fn lookup(scope: FunctionScope, name: str) -> Option<UserFunction> {
+    let .Some(i) = find(scope, name) else { return .None }
+    let f = scope.functions[i]
+    .Some(UserFunction { name: f.name.clone(), params: f.params.clone(), body: f.body.clone() })
+}
+
+priv fn checked_params(params: Vec<str>) fails { UserFnError } {
+    if params.is_empty() || params.len() > MAX_PARAMETERS { fail .InvalidDefinition }
+    for i in 0u64..params.len() {
+        if !identifier(params[i]) { fail .InvalidName }
+        for j in 0u64..i {
+            if params[j] == params[i] { fail .DuplicateParameter }
+        }
+    }
+}
+
+/// Define or redefine a function from its parts, without the cycle check.
+priv fn store(mut scope: FunctionScope, name: str, params: Vec<str>, body: quotient_engine.ast.Expr) fails { UserFnError } {
+    check_name(name)?
+    checked_params(params.clone())?
+    try { quotient_engine.ast.validate(body)? } catch { error => fail .InvalidExpression(error) }
+    let entry = UserFunction { name: name.clone(), params: params.clone(), body: clone(body)? }
+    if find(scope, name) is .Some(i) {
+        scope.functions[i] = move entry
+        return
+    }
+    if scope.functions.len() >= MAX_FUNCTIONS { fail .InvalidDefinition }
+    scope.functions.push(move entry)
+}
+
+priv fn collect_calls(expr: quotient_engine.ast.Expr, mut names: Vec<str>) {
+    match expr {
+        .Call(name, args) => {
+            if !names.contains(name) { names.push(name.clone()) }
+            for arg in args { collect_calls(arg, mut names) }
+        },
+        .Add(parts) | .Mul(parts) => {
+            for part in parts { collect_calls(part, mut names) }
+        },
+        .Div(a, b) | .Pow(a, b) | .Rel(_, a, b) => {
+            collect_calls(std.Box.view(a), mut names)
+            collect_calls(std.Box.view(b), mut names)
+        },
+        .Neg(a) | .Deriv(a, _, _) => collect_calls(std.Box.view(a), mut names),
+        .Integral(body, _, bounds) => {
+            collect_calls(std.Box.view(body), mut names)
+            if bounds is .Some(interval) {
+                collect_calls(std.Box.view(interval.lower), mut names)
+                collect_calls(std.Box.view(interval.upper), mut names)
+            }
+        },
+        .Limit(body, _, target, _) => {
+            collect_calls(std.Box.view(body), mut names)
+            collect_calls(std.Box.view(target), mut names)
+        },
+        .Matrix(rows) => {
+            for row in rows {
+                for entry in row { collect_calls(entry, mut names) }
+            }
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                collect_calls(std.Box.view(piece.value), mut names)
+                collect_calls(std.Box.view(piece.condition), mut names)
+            }
+            if otherwise is .Some(default_value) { collect_calls(std.Box.view(default_value), mut names) }
+        },
+        _ => (),
+    }
+}
+
+/// User functions called by a body, ignoring built-ins and unknown names.
+pub fn dependencies(scope: FunctionScope, body: quotient_engine.ast.Expr) -> Vec<str> {
+    let calls: Vec<str> = []
+    collect_calls(body, mut calls)
+    let out: Vec<str> = []
+    for name in calls {
+        if contains(scope, name) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// Walk the call graph from `name` and report whether `target` is reachable.
+priv fn reaches(scope: FunctionScope, name: str, target: str, mut seen: Vec<str>) -> bool {
+    if name == target { return true }
+    if seen.contains(name) { return false }
+    seen.push(name.clone())
+    let .Some(i) = find(scope, name) else { return false }
+    let calls: Vec<str> = []
+    collect_calls(scope.functions[i].body.clone(), mut calls)
+    for callee in calls {
+        if reaches(scope, callee, target, mut seen) { return true }
+    }
+    false
+}
+
+/// Reject a body that reaches `name` through the definitions in the scope.
+priv fn check_cycles(scope: FunctionScope, name: str, body: quotient_engine.ast.Expr) fails { UserFnError } {
+    let calls: Vec<str> = []
+    collect_calls(body, mut calls)
+    let seen: Vec<str> = []
+    for callee in calls {
+        if callee == name { fail .RecursiveDefinition }
+        if reaches(scope, callee, name, mut seen) { fail .RecursiveDefinition }
+    }
+}
+
+/// Define or redefine `name(params) = body`. A definition that would make
+/// `name` depend on itself, directly or through other functions, is rejected
+/// and leaves the scope unchanged. Redefinition replaces the old body in place.
+pub fn define(mut scope: FunctionScope, name: str, params: Vec<str>, body: quotient_engine.ast.Expr) fails { UserFnError } {
+    check_name(name)?
+    checked_params(params.clone())?
+    try { quotient_engine.ast.validate(body)? } catch { error => fail .InvalidExpression(error) }
+    check_cycles(scope, name, body.clone())?
+    store(mut scope, name, params, body)?
+}
+
+/// Remove a definition. Returns false when the name was not defined.
+pub fn remove(mut scope: FunctionScope, name: str) -> bool {
+    let .Some(index) = find(scope, name) else { return false }
+    let kept: Vec<UserFunction> = []
+    for i in 0u64..scope.functions.len() {
+        if i != index {
+            let f = scope.functions[i]
+            kept.push(UserFunction { name: f.name.clone(), params: f.params.clone(), body: f.body.clone() })
+        }
+    }
+    scope.functions = move kept
+    true
+}
+
+/// One parsed definition `name(params) = body`.
+pub struct Definition {
+    pub name: str,
+    pub params: Vec<str>,
+    pub body: quotient_engine.ast.Expr,
+}
+
+priv fn parameter_names(args: Vec<quotient_engine.ast.Expr>) -> Vec<str> fails { UserFnError } {
+    let out: Vec<str> = []
+    for arg in args {
+        let .Var(name) = arg else { fail .InvalidDefinition }
+        out.push(name.clone())
+    }
+    out
+}
+
+/// Parse `name(arg1, ...) = body` without registering it.
+pub fn parse_definition(source: str) -> Definition fails { UserFnError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .InvalidDefinition }
+    let .Rel(op, left, right) = entry.expression else { fail .InvalidDefinition }
+    if !(op is .Eq) { fail .InvalidDefinition }
+    let .Call(name, args) = child(left)? else { fail .InvalidDefinition }
+    let params = parameter_names(args)?
+    Definition { name: name.clone(), params: move params, body: child(right)? }
+}
+
+/// Parse and register `name(arg1, ...) = body` in the scope.
+pub fn define_source(mut scope: FunctionScope, source: str) fails { UserFnError } {
+    let definition = parse_definition(source)?
+    define(mut scope, definition.name, definition.params, definition.body)?
+}
+
+priv fn occurs_free(expr: quotient_engine.ast.Expr, name: str) -> bool {
+    let free = try { quotient_engine.ast.free_vars(expr)? } catch { _ => return true }
+    free.contains(name)
+}
+
+priv fn collect_names(expr: quotient_engine.ast.Expr, mut names: Vec<str>) {
+    match expr {
+        .Var(n) => { if !names.contains(n) { names.push(n.clone()) } },
+        .Call(n, args) => {
+            if !names.contains(n) { names.push(n.clone()) }
+            for arg in args { collect_names(arg, mut names) }
+        },
+        .Add(parts) | .Mul(parts) => {
+            for part in parts { collect_names(part, mut names) }
+        },
+        .Div(a, b) | .Pow(a, b) | .Rel(_, a, b) => {
+            collect_names(std.Box.view(a), mut names)
+            collect_names(std.Box.view(b), mut names)
+        },
+        .Neg(a) => collect_names(std.Box.view(a), mut names),
+        .Deriv(a, v, _) => {
+            if !names.contains(v) { names.push(v.clone()) }
+            collect_names(std.Box.view(a), mut names)
+        },
+        .Integral(body, v, bounds) => {
+            if !names.contains(v) { names.push(v.clone()) }
+            collect_names(std.Box.view(body), mut names)
+            if bounds is .Some(interval) {
+                collect_names(std.Box.view(interval.lower), mut names)
+                collect_names(std.Box.view(interval.upper), mut names)
+            }
+        },
+        .Limit(body, v, target, _) => {
+            if !names.contains(v) { names.push(v.clone()) }
+            collect_names(std.Box.view(body), mut names)
+            collect_names(std.Box.view(target), mut names)
+        },
+        .Matrix(rows) => {
+            for row in rows {
+                for entry in row { collect_names(entry, mut names) }
+            }
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                collect_names(std.Box.view(piece.value), mut names)
+                collect_names(std.Box.view(piece.condition), mut names)
+            }
+            if otherwise is .Some(default_value) { collect_names(std.Box.view(default_value), mut names) }
+        },
+        _ => (),
+    }
+}
+
+/// Choose the binder name to use under an integral or limit. The original
+/// name stays unless it is not a parameter and some substituted argument
+/// contains it free, which would capture it. A binder that is a parameter
+/// shadows that parameter, so nothing is substituted under it.
+priv fn safe_binder(variable: str, body: quotient_engine.ast.Expr, params: Vec<str>, args: Vec<quotient_engine.ast.Expr>) -> str {
+    if params.contains(variable) { return variable.clone() }
+    let captured = false
+    for arg in args {
+        if occurs_free(arg, variable.clone()) { captured = true }
+    }
+    if !captured { return variable.clone() }
+    let used: Vec<str> = []
+    collect_names(body, mut used)
+    for arg in args { collect_names(arg, mut used) }
+    for p in params { used.push(p.clone()) }
+    for n in 0u64..1000u64 {
+        let candidate = "_b$n"
+        if !used.contains(candidate) { return candidate }
+    }
+    variable.clone()
+}
+
+/// Rename free occurrences of `from` to `to` inside a bound body.
+priv fn rename_bound(expr: quotient_engine.ast.Expr, from: str, to: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    if from == to { return clone(expr)? }
+    substitute(expr, [from.clone()], [.Var(to.clone())], [])?
+}
+
+priv fn replacement(name: str, params: Vec<str>, args: Vec<quotient_engine.ast.Expr>) -> Option<u64> {
+    for i in 0u64..params.len() {
+        if params[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn substitute_list(items: Vec<quotient_engine.ast.Expr>, params: Vec<str>, args: Vec<quotient_engine.ast.Expr>, bound: Vec<str>) -> Vec<quotient_engine.ast.Expr> fails { UserFnError } {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for item in items { out.push(substitute(item, params.clone(), args.clone(), bound.clone())?) }
+    out
+}
+
+/// Replace each parameter by its argument. Names bound by an enclosing
+/// integral or limit are left alone.
+priv fn substitute(expr: quotient_engine.ast.Expr, params: Vec<str>, args: Vec<quotient_engine.ast.Expr>, bound: Vec<str>) -> quotient_engine.ast.Expr fails { UserFnError } {
+    match expr {
+        .Var(name) => {
+            if !bound.contains(name) {
+                if replacement(name, params, args.clone()) is .Some(i) { return clone(args[i])? }
+            }
+            .Var(name.clone())
+        },
+        .Add(parts) => .Add(substitute_list(parts, params, args, bound)?),
+        .Mul(parts) => .Mul(substitute_list(parts, params, args, bound)?),
+        .Call(name, parts) => .Call(name.clone(), substitute_list(parts, params, args, bound)?),
+        .Div(a, b) => .Div(
+            boxed(substitute(child(a)?, params.clone(), args.clone(), bound.clone())?),
+            boxed(substitute(child(b)?, params.clone(), args.clone(), bound.clone())?),
+        ),
+        .Pow(a, b) => .Pow(
+            boxed(substitute(child(a)?, params.clone(), args.clone(), bound.clone())?),
+            boxed(substitute(child(b)?, params.clone(), args.clone(), bound.clone())?),
+        ),
+        .Rel(op, a, b) => .Rel(op, 
+            boxed(substitute(child(a)?, params.clone(), args.clone(), bound.clone())?),
+            boxed(substitute(child(b)?, params.clone(), args.clone(), bound.clone())?),
+        ),
+        .Neg(a) => .Neg(boxed(substitute(child(a)?, params, args, bound)?)),
+        .Deriv(a, variable, order) => .Deriv(boxed(substitute(child(a)?, params, args, bound)?), variable.clone(), order),
+        .Integral(body, variable, bounds) => {
+            let inner = bound.clone()
+            let binder = if bounds is .Some(_) { safe_binder(variable.clone(), child(body)?, params.clone(), args.clone()) } else { variable.clone() }
+            let body_expr = rename_bound(child(body)?, variable.clone(), binder.clone())?
+            if bounds is .Some(_) { inner.push(binder.clone()) }
+            let new_body = substitute(body_expr, params.clone(), args.clone(), inner)?
+            let new_bounds: Option<quotient_engine.ast.IntegralBounds> = match bounds {
+                .Some(interval) => .Some(quotient_engine.ast.IntegralBounds {
+                    lower: boxed(substitute(child(interval.lower)?, params.clone(), args.clone(), bound.clone())?),
+                    upper: boxed(substitute(child(interval.upper)?, params, args, bound)?),
+                }),
+                .None => .None,
+            }
+            .Integral(boxed(new_body), binder.clone(), move new_bounds)
+        },
+        .Limit(body, variable, target, side) => {
+            let inner = bound.clone()
+            let binder = safe_binder(variable.clone(), child(body)?, params.clone(), args.clone())
+            let body_expr = rename_bound(child(body)?, variable.clone(), binder.clone())?
+            inner.push(binder.clone())
+            .Limit(
+                boxed(substitute(body_expr, params.clone(), args.clone(), inner)?),
+                binder.clone(),
+                boxed(substitute(child(target)?, params, args, bound)?),
+                side,
+            )
+        },
+        .Matrix(rows) => {
+            let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+            for row in rows { out.push(substitute_list(row, params.clone(), args.clone(), bound.clone())?) }
+            .Matrix(move out)
+        },
+        .Piecewise(cases, otherwise) => {
+            let out: Vec<quotient_engine.ast.Piece> = []
+            for piece in cases {
+                out.push(quotient_engine.ast.Piece {
+                    value: boxed(substitute(child(piece.value)?, params.clone(), args.clone(), bound.clone())?),
+                    condition: boxed(substitute(child(piece.condition)?, params.clone(), args.clone(), bound.clone())?),
+                })
+            }
+            let fallback: Option<Box<quotient_engine.ast.Expr>> = match otherwise {
+                .Some(default_value) => .Some(boxed(substitute(child(default_value)?, params, args, bound)?)),
+                .None => .None,
+            }
+            .Piecewise(move out, move fallback)
+        },
+        leaf => clone(leaf)?,
+    }
+}
+
+priv fn expand_list(items: Vec<quotient_engine.ast.Expr>, scope: FunctionScope, depth: u64, mut active: Vec<str>) -> Vec<quotient_engine.ast.Expr> fails { UserFnError } {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for item in items { out.push(expand_node(item, scope, depth, mut active)?) }
+    out
+}
+
+priv fn expand_call(name: str, args: Vec<quotient_engine.ast.Expr>, scope: FunctionScope, depth: u64, mut active: Vec<str>) -> quotient_engine.ast.Expr fails { UserFnError } {
+    let expanded_args = expand_list(args, scope, depth, mut active)?
+    let .Some(i) = find(scope, name) else { return .Call(name.clone(), move expanded_args) }
+    if expanded_args.len() != scope.functions[i].params.len() { fail .ArityMismatch }
+    if active.contains(name) { fail .RecursiveDefinition }
+    if depth >= MAX_EXPANSION_DEPTH { fail .ExpansionDepth }
+    let f = scope.functions[i]
+    let placed = substitute(f.body.clone(), f.params.clone(), expanded_args, [])?
+    active.push(name.clone())
+    let result = expand_node(placed, scope, depth + 1u64, mut active)?
+    let _ = active.pop() ?? ""
+    result
+}
+
+priv fn expand_node(expr: quotient_engine.ast.Expr, scope: FunctionScope, depth: u64, mut active: Vec<str>) -> quotient_engine.ast.Expr fails { UserFnError } {
+    match expr {
+        .Call(name, args) => expand_call(name, args, scope, depth, mut active)?,
+        .Add(parts) => .Add(expand_list(parts, scope, depth, mut active)?),
+        .Mul(parts) => .Mul(expand_list(parts, scope, depth, mut active)?),
+        .Div(a, b) => .Div(
+            boxed(expand_node(child(a)?, scope, depth, mut active)?),
+            boxed(expand_node(child(b)?, scope, depth, mut active)?),
+        ),
+        .Pow(a, b) => .Pow(
+            boxed(expand_node(child(a)?, scope, depth, mut active)?),
+            boxed(expand_node(child(b)?, scope, depth, mut active)?),
+        ),
+        .Rel(op, a, b) => .Rel(op,
+            boxed(expand_node(child(a)?, scope, depth, mut active)?),
+            boxed(expand_node(child(b)?, scope, depth, mut active)?),
+        ),
+        .Neg(a) => .Neg(boxed(expand_node(child(a)?, scope, depth, mut active)?)),
+        .Deriv(a, variable, order) => .Deriv(boxed(expand_node(child(a)?, scope, depth, mut active)?), variable.clone(), order),
+        .Integral(body, variable, bounds) => {
+            let new_body = expand_node(child(body)?, scope, depth, mut active)?
+            let new_bounds: Option<quotient_engine.ast.IntegralBounds> = match bounds {
+                .Some(interval) => .Some(quotient_engine.ast.IntegralBounds {
+                    lower: boxed(expand_node(child(interval.lower)?, scope, depth, mut active)?),
+                    upper: boxed(expand_node(child(interval.upper)?, scope, depth, mut active)?),
+                }),
+                .None => .None,
+            }
+            .Integral(boxed(new_body), variable.clone(), move new_bounds)
+        },
+        .Limit(body, variable, target, side) => .Limit(
+            boxed(expand_node(child(body)?, scope, depth, mut active)?),
+            variable.clone(),
+            boxed(expand_node(child(target)?, scope, depth, mut active)?),
+            side,
+        ),
+        .Matrix(rows) => {
+            let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+            for row in rows { out.push(expand_list(row, scope, depth, mut active)?) }
+            .Matrix(move out)
+        },
+        .Piecewise(cases, otherwise) => {
+            let out: Vec<quotient_engine.ast.Piece> = []
+            for piece in cases {
+                out.push(quotient_engine.ast.Piece {
+                    value: boxed(expand_node(child(piece.value)?, scope, depth, mut active)?),
+                    condition: boxed(expand_node(child(piece.condition)?, scope, depth, mut active)?),
+                })
+            }
+            let fallback: Option<Box<quotient_engine.ast.Expr>> = match otherwise {
+                .Some(default_value) => .Some(boxed(expand_node(child(default_value)?, scope, depth, mut active)?)),
+                .None => .None,
+            }
+            .Piecewise(move out, move fallback)
+        },
+        leaf => clone(leaf)?,
+    }
+}
+
+/// Replace every user function call in `expr` by its body with the
+/// arguments substituted, recursively. Built-in calls are kept.
+pub fn expand(scope: FunctionScope, expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { UserFnError } {
+    try { quotient_engine.ast.validate(expr)? } catch { error => fail .InvalidExpression(error) }
+    let active: Vec<str> = []
+    let result = expand_node(expr, scope, 0u64, mut active)?
+    try { quotient_engine.ast.validate(result)? } catch { error => fail .InvalidExpression(error) }
+    result
+}
+
+priv fn parse_one(source: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .Statement }
+    clone(entry.expression)?
+}
+
+/// Parse one expression and expand its user function calls.
+pub fn expand_source(scope: FunctionScope, source: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    expand(scope, parse_one(source)?)?
+}
+
+/// Expand user calls, distribute products and powers, then simplify.
+/// When distribution does not apply, the expanded tree is simplified directly.
+pub fn simplify(scope: FunctionScope, expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { UserFnError } {
+    let expanded = expand(scope, expr)?
+    let spread = try {
+        let distributed = quotient_engine.expansion.expand(expanded.clone())?
+        distributed.expression.clone()
+    } catch { _ => expanded.clone() }
+    let simple = try {
+        quotient_engine.simplifier.simplify(spread.clone())?
+    } catch {
+        error => {
+            let fallback = try { quotient_engine.simplifier.simplify(expanded.clone())? } catch { _ => fail .Simplify(error) }
+            return clone(fallback.expression)?
+        },
+    }
+    clone(simple.expression)?
+}
+
+/// Parse one expression, expand its user calls, and simplify it.
+pub fn simplify_source(scope: FunctionScope, source: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    simplify(scope, parse_one(source)?)?
+}
+
+/// Graph path: expand user calls, then evaluate numerically with bindings.
+pub fn eval(scope: FunctionScope, expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, angle_mode: quotient_engine.numeric.AngleMode) -> f64 fails { UserFnError } {
+    let expanded = expand(scope, expr)?
+    try { quotient_engine.numeric.evaluate(expanded, bindings, angle_mode)? } catch { error => fail .Eval(error) }
+}
+
+/// Graph path from source text.
+pub fn eval_source(scope: FunctionScope, source: str, bindings: Map<str, f64>, angle_mode: quotient_engine.numeric.AngleMode) -> f64 fails { UserFnError } {
+    eval(scope, parse_one(source)?, bindings, angle_mode)?
+}
+
+/// Evaluate a call `name(values...)` by binding the parameters to numbers.
+pub fn eval_call(scope: FunctionScope, name: str, values: Vec<f64>, angle_mode: quotient_engine.numeric.AngleMode) -> f64 fails { UserFnError } {
+    let .Some(f) = lookup(scope, name) else { fail .UnknownFunction }
+    if values.len() != f.params.len() { fail .ArityMismatch }
+    let bindings = Map.new<str, f64>()
+    for i in 0u64..values.len() { bindings.insert(f.params[i].clone(), values[i]) }
+    eval(scope, f.body.clone(), bindings, angle_mode)?
+}
+
+/// Solve path: expand user calls first, then differentiate. This also covers
+/// `f'(x)`, which the parser does not accept as syntax.
+pub fn differentiate(scope: FunctionScope, expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    let expanded = expand(scope, expr)?
+    let derivative = try { quotient_engine.diff.differentiate(expanded, variable)? } catch { error => fail .Diff(error) }
+    clone(derivative.expression)?
+}
+
+/// Differentiate one source expression with respect to `variable`.
+pub fn differentiate_source(scope: FunctionScope, source: str, variable: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    differentiate(scope, parse_one(source)?, variable)?
+}
+
+/// Derivative of a defined function with respect to one of its parameters,
+/// returned as an expression in the parameter names.
+pub fn derivative_of(scope: FunctionScope, name: str, variable: str) -> quotient_engine.ast.Expr fails { UserFnError } {
+    let .Some(f) = lookup(scope, name) else { fail .UnknownFunction }
+    differentiate(scope, f.body.clone(), variable)?
+}
+
+/// Plain text of an expression, for callers that only need the rendered form.
+pub fn text(expr: quotient_engine.ast.Expr) -> str fails { UserFnError } {
+    try { quotient_engine.ast.to_text(expr)? } catch { error => fail .InvalidExpression(error) }
+}
+
+/// Evaluate `name(values...)` while keeping outside bindings, such as sliders,
+/// available to the body. Parameters take precedence over outside bindings.
+pub fn eval_call_with(scope: FunctionScope, name: str, values: Vec<f64>, bindings: Map<str, f64>, angle_mode: quotient_engine.numeric.AngleMode) -> f64 fails { UserFnError } {
+    let .Some(f) = lookup(scope, name) else { fail .UnknownFunction }
+    if values.len() != f.params.len() { fail .ArityMismatch }
+    if bindings.len() > quotient_engine.numeric.MAX_BINDINGS { fail .Eval(.BindingLimit) }
+    let merged = Map.new<str, f64>()
+    for key in bindings.keys() {
+        let .Some(value) = bindings.lookup_str(key) else { continue }
+        merged.insert(key.clone(), value)
+    }
+    for i in 0u64..values.len() { merged.insert(f.params[i].clone(), values[i]) }
+    eval(scope, f.body.clone(), merged, angle_mode)?
+}
+
+/// Register several definitions in order, as a workspace replays its rows.
+/// On the first failure the scope keeps the definitions that succeeded.
+pub fn define_all(mut scope: FunctionScope, sources: Vec<str>) fails { UserFnError } {
+    for source in sources { define_source(mut scope, source.clone())? }
+}
