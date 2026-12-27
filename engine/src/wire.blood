@@ -72,6 +72,8 @@ pub fn handle_request(request: [u8]) -> str {
         implicit_operation(envelope.input, envelope.object_input)
     } else if envelope.op == "plot_polar" {
         plot_polar_operation(envelope.input)
+    } else if envelope.op == "solve_linear" {
+        linear_operation(envelope.input)
     } else if envelope.op == "poi" {
         poi_operation(envelope.object_input)
     } else if envelope.op == "find_extrema" {
@@ -524,4 +526,56 @@ priv fn poi_operation(object_input: Option<str>) -> str {
     }
     std.text.push(mut out, "]}")
     success(out)
+}
+
+priv fn linear_failure(error: quotient_engine.linear_solver.LinearError) -> quotient_engine.json.RequestError {
+    match error {
+        .Parse(parse_error) => parse_failure(parse_error),
+        .Statement => quotient_engine.json.request_error("INVALID_EQUATION", "Use one equation per request"),
+        .NotEquation => quotient_engine.json.request_error("INVALID_EQUATION", "Use one equation with a single equals sign"),
+        .AmbiguousVariable => quotient_engine.json.request_error("AMBIGUOUS_VARIABLE", "Name the unknown, because the equation has more than one symbol and none is x"),
+        .InvalidVariable => quotient_engine.json.request_error("INVALID_REQUEST", "The unknown must be a letter name"),
+        .NotLinear => quotient_engine.json.request_error("NOT_LINEAR", "The equation is not linear in the unknown"),
+        .Undefined => quotient_engine.json.request_error("UNDEFINED", "The equation divides by zero"),
+        .Limit => quotient_engine.json.request_error("LIMIT", "The equation exceeds the solver limits"),
+        .Internal => quotient_engine.json.request_error("LIMIT", "The equation could not be solved within limits"),
+    }
+}
+
+priv fn quoted_text(value: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    quotient_engine.json.write_string(mut bytes, value)
+    std.bytes.Bytes.into_str(move bytes) ?? "\"\""
+}
+
+/// solve_linear takes one equation as text and returns the outcome, the
+/// solution, any conditions, and a substitution check, with the steps.
+priv fn linear_operation(input: str) -> str {
+    let solved = match (try quotient_engine.api.solve_linear(input)) {
+        .Ok(value) => value,
+        .Err(error) => return failure(linear_failure(error)),
+    }
+    let steps = try { solved.steps.to_json()? } catch { _ => return failure(quotient_engine.json.request_error("LIMIT", "The steps exceed the display limits")) }
+    let out = ""
+    std.text.push(mut out, "{\"variable\":")
+    std.text.push(mut out, quoted_text(solved.variable))
+    std.text.push(mut out, ",\"outcome\":")
+    std.text.push(mut out, quoted_text(quotient_engine.linear_solver.outcome_key(solved.outcome)))
+    std.text.push(mut out, ",\"solution\":")
+    std.text.push(mut out, quoted_text(solved.solution_text))
+    std.text.push(mut out, ",\"conditions\":[")
+    let index = 0u64
+    for condition in solved.conditions {
+        if index > 0u64 { std.text.push_byte(mut out, 44) }
+        index += 1u64
+        std.text.push(mut out, quoted_text(condition))
+    }
+    std.text.push(mut out, "],\"verification\":{\"left\":")
+    std.text.push(mut out, quoted_text(solved.verification.left_text))
+    std.text.push(mut out, ",\"right\":")
+    std.text.push(mut out, quoted_text(solved.verification.right_text))
+    std.text.push(mut out, ",\"equal\":")
+    std.text.push(mut out, if solved.verification.equal { "true" } else { "false" })
+    std.text.push(mut out, "}}")
+    success_with_steps(out, steps)
 }
