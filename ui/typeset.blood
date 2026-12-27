@@ -1700,6 +1700,77 @@ priv fn try_layout_integral_source(source: str, font_pt: f32, depth: u32, scale:
     .Some(layout_integral_ready(move body_box, var_name, .None, .None, font_pt, depth, scale, color))
 }
 
+priv fn find_arrow(s: str) -> Option<u64> {
+    if s.len() < 2u64 { return .None }
+    let i = 0u64
+    while i + 1u64 < s.len() {
+        if s.byte(i) == 45u8 && s.byte(i + 1u64) == 62u8 {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Parses and lays out limit notation like "lim_{x->0} sin(x)/x" or "lim_{x->0+} 1/x".
+priv fn try_layout_limit_source(source: str, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> Option<LayoutBox> {
+    let t = trim_ascii(source)
+    if !starts_with_at(t, 0u64, "lim") { return .None }
+    let pos = skip_spaces(t, 3u64)
+    if pos >= t.len() || t.byte(pos) != 95u8 { return .None }
+    let (spec, next_pos) = scan_script_arg(t, pos + 1u64)
+    let .Some(arrow_at) = find_arrow(spec) else { return .None }
+    let var_name = trim_ascii(slice_owned(spec, 0u64, arrow_at))
+    let raw_target = trim_ascii(slice_owned(spec, arrow_at + 2u64, spec.len()))
+    if var_name.len() == 0u64 || raw_target.len() == 0u64 { return .None }
+
+    let side = quotient_engine.ast.LimitSide.Both
+    let target_str = raw_target.clone()
+    if raw_target.len() > 1u64 {
+        let last = raw_target.byte(raw_target.len() - 1u64)
+        if last == 43u8 {
+            side = quotient_engine.ast.LimitSide.Right
+            target_str = trim_ascii(slice_owned(raw_target, 0u64, raw_target.len() - 1u64))
+        } else if last == 45u8 {
+            side = quotient_engine.ast.LimitSide.Left
+            target_str = trim_ascii(slice_owned(raw_target, 0u64, raw_target.len() - 1u64))
+        }
+    }
+    let body_str = trim_ascii(slice_owned(t, next_pos, t.len()))
+    if body_str.len() == 0u64 || target_str.len() == 0u64 { return .None }
+    let sub_pt = script_font_pt(font_pt, depth + 1u32)
+    let .Some(raw_target_box) = layout_engine_source(target_str, sub_pt, depth + 1u32, scale, color) else { return .None }
+    let .Some(body_box) = layout_engine_source(body_str, font_pt, depth, scale, color) else { return .None }
+
+    let target_box = match side {
+        .Both => move raw_target_box
+        .Left => {
+            let s_pt = script_font_pt(sub_pt, depth + 2u32)
+            let minus_box = layout_text_atom("\u{2212}", s_pt, GlyphStyle.Operator, color)
+            layout_superscript_box(raw_target_box, minus_box, sub_pt)
+        }
+        .Right => {
+            let s_pt = script_font_pt(sub_pt, depth + 2u32)
+            let plus_box = layout_text_atom("+", s_pt, GlyphStyle.Operator, color)
+            layout_superscript_box(raw_target_box, plus_box, sub_pt)
+        }
+    }
+    let lim_box = layout_text_atom("lim", font_pt, GlyphStyle.Function, color)
+    let sub_items = Vec<LayoutBox>.new()
+    sub_items.push(layout_var_atom(var_name, sub_pt, depth + 1u32, color))
+    sub_items.push(layout_kern(sub_pt * 0.14))
+    sub_items.push(layout_text_atom("\u{2192}", sub_pt, GlyphStyle.Operator, color))
+    sub_items.push(layout_kern(sub_pt * 0.14))
+    sub_items.push(move target_box)
+    let under_box = layout_hbox(sub_items)
+    let head = layout_under_over_box(lim_box, .Some(move under_box), .None, font_pt)
+    let items = Vec<LayoutBox>.new()
+    items.push(move head)
+    items.push(layout_kern(thin_space(font_pt)))
+    items.push(move body_box)
+    .Some(layout_hbox(items))
+}
+
 /// Parses a Quotient math expression string and typesets its first statement.
 pub fn typeset_source(source: str, cfg: TypesetConfig) -> Option<TypesetResult> {
     let normalized = preprocess_plus_minus(source)
