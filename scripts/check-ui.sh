@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-013 typesetter, QT-028 viewport, QT-029 graph grid, QT-030 interaction, QT-031 curve renderer, QT-032 implicit renderer, QT-037 polar grid & viewport controls): type check, unit tests, ui.web bundle build with the
+# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-013 typesetter, QT-028 viewport, QT-029 graph grid, QT-030 interaction, QT-031 curve renderer, QT-032 implicit renderer, QT-037 polar grid & viewport controls, QT-036 hover crosshair): type check, unit tests, ui.web bundle build with the
 # 4 MB gzipped budget, and a Linux desktop build that is run headless.
 # Desktop exit 2 (no window could open) is expected without wgpu-native
 # and a display; exit 0 is a clean close. Anything else fails.
@@ -31,6 +31,7 @@ python3 scripts/graph_grid_golden.py --check
 python3 scripts/polar_controls_golden.py --check
 python3 scripts/curve_renderer_golden.py --check
 python3 scripts/poi_overlay_golden.py --check
+python3 scripts/hover_crosshair_golden.py --check
 python3 scripts/implicit_renderer_golden.py --check
 python3 scripts/area_overlay_golden.py --check
 blood check ui/
@@ -57,7 +58,7 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 implicit_renderer_tests:20 area_overlay_tests:26; do
+for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26; do
   file="${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -83,6 +84,7 @@ for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 compon
   if [[ "$file" == polar_controls_tests.blood ]]; then label='Polar controls'; fi
   if [[ "$file" == curve_renderer_tests.blood ]]; then label='Curve renderer'; fi
   if [[ "$file" == poi_overlay_tests.blood ]]; then label='POI overlay'; fi
+  if [[ "$file" == hover_crosshair_tests.blood ]]; then label='Hover crosshair'; fi
   if [[ "$file" == implicit_renderer_tests.blood ]]; then label='Implicit renderer'; fi
   if [[ "$file" == area_overlay_tests.blood ]]; then label='Area overlay'; fi
   printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"

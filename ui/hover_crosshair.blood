@@ -1,0 +1,793 @@
+/// Curve hover crosshair, live coordinate trace, and snap-to-POI (QT-036).
+/// Hovering or dragging within 14 px of any visible curve highlights that
+/// curve and shows a trace dot on the curve, crisp crosshair guide lines,
+/// and a compact "(x, y)" readout. Within 10 px of a point of interest
+/// (root, y-intercept, extremum, or intersection) the trace dot snaps
+/// magnetically onto the exact POI coordinates and labels the POI kind.
+namespace quotient_ui.hover_crosshair
+
+/// Pointer distance in px within which a visible curve is traced.
+pub const HOVER_RADIUS_PX: f32 = 14.0
+
+/// Pointer distance in px within which the trace snaps onto a POI.
+pub const SNAP_RADIUS_PX: f32 = 10.0
+
+/// Trace dot radius, and the outer ring radius drawn around a snapped POI.
+pub const TRACE_RADIUS: f32 = 4.5
+pub const SNAP_RING_RADIUS: f32 = 8.0
+
+/// Crosshair guide line thickness in px.
+pub const CROSSHAIR_W: f32 = 1.0
+
+/// Compact readout pill geometry in px.
+pub const READOUT_H: f32 = 22.0
+pub const READOUT_RADIUS: f32 = 6.0
+pub const READOUT_PAD_X: f32 = 8.0
+pub const READOUT_GAP: f32 = 12.0
+pub const READOUT_MARGIN: f32 = 6.0
+pub const READOUT_INNER_GAP: f32 = 8.0
+
+/// Closest point on one drawn curve segment to the pointer.
+pub struct SegmentHit {
+    pub found: bool = false
+    pub dist: f32 = 0.0
+    pub t: f32 = 0.0
+    pub screen_x: f32 = 0.0
+    pub screen_y: f32 = 0.0
+}
+
+/// Closest point on any visible curve to the pointer, in screen and world space.
+pub struct CurveHit {
+    pub found: bool = false
+    pub curve_id: u64 = 0u64
+    pub dist: f32 = 0.0
+    pub screen_x: f32 = 0.0
+    pub screen_y: f32 = 0.0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}
+
+/// Projects the pointer onto the segment (ax, ay)-(bx, by), clamped to the
+/// segment ends. A degenerate segment resolves to its start point.
+pub fn closest_on_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> SegmentHit {
+    let dx = bx - ax
+    let dy = by - ay
+    let len2 = dx * dx + dy * dy
+    let t = 0.0f32
+    if len2 > 1.0e-12 {
+        t = ((px - ax) * dx + (py - ay) * dy) / len2
+        if t < 0.0 { t = 0.0 }
+        if t > 1.0 { t = 1.0 }
+    }
+    let qx = ax + dx * t
+    let qy = ay + dy * t
+    let ex = px - qx
+    let ey = py - qy
+    SegmentHit {
+        found: true
+        dist: std.f32.sqrt(ex * ex + ey * ey)
+        t: t
+        screen_x: qx
+        screen_y: qy
+    }
+}
+
+/// Finds the closest point on any visible curve to the pointer (px, py).
+/// Uses the same in-process engine sampling, projection, canvas clipping,
+/// and asymptote-jump rejection as the curve renderer, so the hit lies on
+/// the drawn stroke. World coordinates are interpolated along the segment.
+/// Ties prefer the earlier curve in spec order.
+pub fn nearest_curve_point(
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    px: f32,
+    py: f32,
+) -> CurveHit {
+    let best = CurveHit {}
+    if !px.is_finite() || !py.is_finite() { return best }
+    if !(view.width > 0.0) || !(view.height > 0.0) { return best }
+    let sampled = quotient_ui.curve_renderer.sample_scene(specs, view, bindings, mode)
+    for curve in sampled {
+        if !curve.visible || !curve.ok { continue }
+        for seg in curve.segments {
+            if seg.len() < 2u64 { continue }
+            let i = 0u64
+            while i + 1u64 < seg.len() {
+                let w0 = seg[i]
+                let w1 = seg[i + 1u64]
+                i += 1u64
+                if !w0.x.is_finite() || !w0.y.is_finite() || !w1.x.is_finite() || !w1.y.is_finite() { continue }
+                if quotient_ui.curve_renderer.is_asymptote_jump(curve.kind, w0, w1, view) { continue }
+                let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(view, w0.x, w0.y)
+                let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(view, w1.x, w1.y)
+                let (vis, cx0, cy0, cx1, cy1) = quotient_ui.curve_renderer.clip_segment(sx0, sy0, sx1, sy1, view.width, view.height)
+                if !vis { continue }
+                let hit = closest_on_segment(px, py, cx0.to_f32(), cy0.to_f32(), cx1.to_f32(), cy1.to_f32())
+                if best.found && hit.dist >= best.dist { continue }
+                // Recover the parameter along the unclipped segment so the
+                // world point interpolates between the original samples.
+                let ddx = sx1 - sx0
+                let ddy = sy1 - sy0
+                let len2 = ddx * ddx + ddy * ddy
+                let u = 0.0
+                if len2 > 1.0e-18 {
+                    u = ((hit.screen_x.to_f64() - sx0) * ddx + (hit.screen_y.to_f64() - sy0) * ddy) / len2
+                    if u < 0.0 { u = 0.0 }
+                    if u > 1.0 { u = 1.0 }
+                }
+                best.found = true
+                best.curve_id = curve.id
+                best.dist = hit.dist
+                best.screen_x = hit.screen_x
+                best.screen_y = hit.screen_y
+                best.x = w0.x + (w1.x - w0.x) * u
+                best.y = w0.y + (w1.y - w0.y) * u
+            }
+        }
+    }
+    move best
+}
+
+/// True when the pointer is within HOVER_RADIUS_PX of a visible curve.
+pub fn within_hover_radius(hit: CurveHit) -> bool {
+    hit.found && hit.dist <= HOVER_RADIUS_PX
+}
+
+/// A point of interest that the trace can snap onto.
+pub struct SnapPoi {
+    pub curve_id: u64
+    pub kind: quotient_ui.poi_overlay.PoiKind
+    pub x: f64
+    pub y: f64
+    pub screen_x: f32
+    pub screen_y: f32
+}
+
+/// Collects snap targets on one visible explicit curve: roots, y-intercepts,
+/// extrema, and intersections with other visible curves, computed in-process
+/// through ui/poi_overlay.blood and quotient_engine.api.poi.
+pub fn snap_pois_for_curve(
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    curve_id: u64,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<SnapPoi> {
+    let out: Vec<SnapPoi> = []
+    let dots = quotient_ui.poi_overlay.extract_focused_pois(specs, curve_id, view, bindings, mode)
+    for d in dots {
+        out.push(SnapPoi {
+            curve_id: d.curve_id
+            kind: d.kind
+            x: d.x
+            y: d.y
+            screen_x: d.screen_x
+            screen_y: d.screen_y
+        })
+    }
+    move out
+}
+
+/// Index of the closest POI within SNAP_RADIUS_PX of the pointer, or -1.
+/// Ties prefer the higher POI kind priority.
+pub fn nearest_snap_poi(pois: Vec<SnapPoi>, px: f32, py: f32) -> i64 {
+    let best = -1i64
+    let best_d2 = SNAP_RADIUS_PX * SNAP_RADIUS_PX
+    let i = 0u64
+    while i < pois.len() {
+        let dx = pois[i].screen_x - px
+        let dy = pois[i].screen_y - py
+        let d2 = dx * dx + dy * dy
+        if d2 <= best_d2 && (best < 0i64 || d2 < best_d2 || (d2 == best_d2 && best >= 0i64 &&
+            quotient_ui.poi_overlay.kind_priority(pois[i].kind) > quotient_ui.poi_overlay.kind_priority(pois[best.to_u64()].kind))) {
+            best_d2 = d2
+            best = i.to_i64()
+        }
+        i += 1u64
+    }
+    best
+}
+
+/// Live hover trace state: whether a curve is traced, which curve, the
+/// traced world and screen coordinates, snap state, and readout text.
+pub struct HoverTrace {
+    pub active: bool = false
+    pub curve_id: u64 = 0u64
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub screen_x: f32 = 0.0
+    pub screen_y: f32 = 0.0
+    pub pointer_x: f32 = 0.0
+    pub pointer_y: f32 = 0.0
+    pub snapped: bool = false
+    pub snap_kind: quotient_ui.poi_overlay.PoiKind = quotient_ui.poi_overlay.PoiKind.Root
+    pub coord_text: str = ""
+    pub kind_text: str = ""
+    pub precision: u8 = quotient_ui.poi_overlay.DEFAULT_PRECISION
+    pub dragging: bool = false
+    pub initialized: bool = false
+    pub last_view: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    pub last_mode: quotient_engine.numeric.AngleMode = .Rad
+    pub pois_curve_id: u64 = 0u64
+    pub last_inputs_key: str = ""
+    pub pois: Vec<SnapPoi> = []
+    pub poi_compute_count: u64 = 0u64
+}
+
+/// Creates an inactive hover trace with default 4-decimal precision.
+pub fn new_trace() -> HoverTrace {
+    HoverTrace {}
+}
+
+/// Updates the readout decimal precision (clamped to 0..=8).
+pub fn set_precision(mut t: HoverTrace, precision: u8) {
+    t.precision = quotient_ui.poi_overlay.clamp_precision(precision)
+    if t.active {
+        t.coord_text = quotient_ui.poi_overlay.format_coord(t.x, t.y, t.precision)
+    }
+}
+
+/// Clears the trace so the dot, crosshair, and readout disappear.
+pub fn clear(mut t: HoverTrace) -> bool {
+    let was_active = t.active
+    t.active = false
+    t.curve_id = 0u64
+    t.snapped = false
+    t.coord_text = ""
+    t.kind_text = ""
+    t.dragging = false
+    was_active
+}
+
+/// Pointer left the canvas: hides the trace cleanly.
+pub fn pointer_leave(mut t: HoverTrace) -> bool {
+    clear(mut t)
+}
+
+/// Fingerprint of curve specs and slider bindings for the POI cache.
+priv fn inputs_key(specs: Vec<quotient_ui.curve_renderer.CurveSpec>, bindings: Map<str, f64>) -> str {
+    let out = ""
+    for sp in specs {
+        out.push_u64(sp.id)
+        out.push("|")
+        out.push(sp.source)
+        out.push(if sp.visible { "|1;" } else { "|0;" })
+    }
+    for (k, v) in bindings.entries() {
+        out.push(k)
+        out.push("=")
+        out.push_f64(v, 9u8)
+        out.push(";")
+    }
+    move out
+}
+
+priv fn refresh_pois(
+    mut t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    curve_id: u64,
+) {
+    let ik = inputs_key(specs, bindings)
+    if t.initialized && t.pois_curve_id == curve_id && t.last_view == view && t.last_mode == mode && t.last_inputs_key == ik {
+        return
+    }
+    t.last_inputs_key = ik
+    t.pois = snap_pois_for_curve(specs, curve_id, view, bindings, mode)
+    t.pois_curve_id = curve_id
+    t.last_view = view
+    t.last_mode = mode
+    t.initialized = true
+    t.poi_compute_count += 1u64
+}
+
+/// Pointer moved (hovering) or dragged to (px, py) in canvas coordinates.
+/// Activates the trace when within 14 px of a visible curve, snaps onto a
+/// POI of the traced curve when the pointer is within 10 px of it, and
+/// hides the trace otherwise. Returns true when the trace is active.
+pub fn pointer_move(
+    mut t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    px: f32,
+    py: f32,
+) -> bool {
+    t.pointer_x = px
+    t.pointer_y = py
+    let outside = !px.is_finite() || !py.is_finite() || px < 0.0 || py < 0.0 ||
+        px.to_f64() > view.width || py.to_f64() > view.height
+    if outside {
+        let _ = clear(mut t)
+        return false
+    }
+    let hit = nearest_curve_point(specs, view, bindings, mode, px, py)
+    if !within_hover_radius(hit) {
+        let dragging = t.dragging
+        let _ = clear(mut t)
+        t.dragging = dragging
+        return false
+    }
+    t.active = true
+    t.curve_id = hit.curve_id
+    t.x = hit.x
+    t.y = hit.y
+    t.screen_x = hit.screen_x
+    t.screen_y = hit.screen_y
+    t.snapped = false
+    t.kind_text = ""
+    refresh_pois(mut t, view, specs, bindings, mode, hit.curve_id)
+    let idx = nearest_snap_poi(t.pois, px, py)
+    if idx >= 0i64 {
+        let p = t.pois[idx.to_u64()]
+        t.snapped = true
+        t.snap_kind = p.kind
+        t.x = p.x
+        t.y = p.y
+        t.screen_x = p.screen_x
+        t.screen_y = p.screen_y
+        t.kind_text = quotient_ui.poi_overlay.kind_label(p.kind)
+    }
+    t.coord_text = quotient_ui.poi_overlay.format_coord(t.x, t.y, t.precision)
+    true
+}
+
+/// Pointer pressed on the canvas while tracing: starts a drag trace.
+pub fn pointer_down(
+    mut t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    px: f32,
+    py: f32,
+) -> bool {
+    let active = pointer_move(mut t, view, specs, bindings, mode, px, py)
+    t.dragging = active
+    active
+}
+
+/// Pointer released: ends the drag but keeps the hover trace under the pointer.
+pub fn pointer_up(mut t: HoverTrace) {
+    t.dragging = false
+}
+
+/// Returns copies of the specs with the traced curve marked hovered so the
+/// curve renderer draws it with the highlighted 3.0 px stroke.
+pub fn highlighted_specs(
+    t: HoverTrace,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+) -> Vec<quotient_ui.curve_renderer.CurveSpec> {
+    let out: Vec<quotient_ui.curve_renderer.CurveSpec> = []
+    for sp in specs {
+        let copy = sp.clone()
+        if t.active && copy.id == t.curve_id && copy.visible {
+            copy.hovered = true
+        }
+        out.push(move copy)
+    }
+    move out
+}
+
+/// Theme-aware colors for crosshair guides, trace dot, snap ring, and readout.
+pub struct TracePalette {
+    pub crosshair: ui.Color
+    pub dot_ring: ui.Color
+    pub snap_ring: ui.Color
+    pub pill_bg: ui.Color
+    pub pill_border: ui.Color
+    pub coord_ink: ui.Color
+    pub kind_ink: ui.Color
+}
+
+/// Returns the light or dark hover trace palette from Quotient design tokens.
+pub fn palette(dark: bool) -> TracePalette {
+    let t = quotient_ui.design.tokens(dark)
+    TracePalette {
+        crosshair: ui.Color.from_rgb(quotient_ui.design.rgb_u32(t.muted), 0.55)
+        dot_ring: t.surface
+        snap_ring: t.accent
+        pill_bg: t.raised
+        pill_border: t.hairline
+        coord_ink: t.ink
+        kind_ink: t.muted
+    }
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if hi < lo { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn mono_text_width(text: str) -> f32 {
+    text.len().to_f32() * 7.2
+}
+
+priv fn sans_text_width(text: str) -> f32 {
+    text.len().to_f32() * 6.4
+}
+
+/// Positioned compact coordinate readout pill next to the trace dot.
+pub struct ReadoutPill {
+    pub visible: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub coord_x: f32 = 0.0
+    pub coord_y: f32 = 0.0
+    pub coord_w: f32 = 0.0
+    pub kind_x: f32 = 0.0
+    pub kind_y: f32 = 0.0
+    pub kind_w: f32 = 0.0
+}
+
+/// Lays out the readout pill up and to the right of the trace dot, flipping
+/// to the left or below when it would cross a canvas edge, then clamping.
+pub fn layout_readout(t: HoverTrace, view: quotient_ui.viewport_state.ViewportState) -> ReadoutPill {
+    if !t.active { return ReadoutPill {} }
+    let cw = view.width.to_f32()
+    let ch = view.height.to_f32()
+    let coord_w = mono_text_width(t.coord_text)
+    let kind_w = if t.snapped { sans_text_width(t.kind_text) } else { 0.0 }
+    let w = READOUT_PAD_X * 2.0 + coord_w + (if t.snapped { READOUT_INNER_GAP + kind_w } else { 0.0 })
+    let h = READOUT_H
+    let x = t.screen_x + READOUT_GAP
+    if x + w > cw - READOUT_MARGIN {
+        x = t.screen_x - READOUT_GAP - w
+    }
+    x = clamp_f32(x, READOUT_MARGIN, cw - w - READOUT_MARGIN)
+    let y = t.screen_y - READOUT_GAP - h
+    if y < READOUT_MARGIN {
+        y = t.screen_y + READOUT_GAP
+    }
+    y = clamp_f32(y, READOUT_MARGIN, ch - h - READOUT_MARGIN)
+    ReadoutPill {
+        visible: true
+        x: x
+        y: y
+        w: w
+        h: h
+        coord_x: x + READOUT_PAD_X
+        coord_y: y + 4.0
+        coord_w: coord_w
+        kind_x: x + READOUT_PAD_X + coord_w + READOUT_INNER_GAP
+        kind_y: y + 4.5
+        kind_w: kind_w
+    }
+}
+
+/// Draw command category emitted by trace_commands.
+@derive(Copy, Eq)
+pub enum TraceCmdKind {
+    CrosshairV
+    CrosshairH
+    SnapRing
+    TraceDot
+    PillRect
+    CoordText
+    KindText
+}
+
+/// One deterministic draw command for the hover crosshair overlay.
+pub struct TraceCmd {
+    pub kind: TraceCmdKind
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub radius: f32
+    pub fill: ui.Color
+    pub stroke: ui.Color
+    pub text: str
+}
+
+priv fn curve_color_for(specs: Vec<quotient_ui.curve_renderer.CurveSpec>, curve_id: u64) -> ui.Color {
+    for sp in specs {
+        if sp.id == curve_id { return quotient_ui.curve_renderer.resolved_color(sp) }
+    }
+    quotient_ui.design.curve_color(0u64)
+}
+
+/// Builds deterministic draw commands for the active trace: vertical and
+/// horizontal crosshair guides through the trace point, the trace dot in
+/// the curve color, a snap ring and POI kind label when snapped, and the
+/// compact coordinate readout. Returns no commands when the trace is hidden.
+pub fn trace_commands(
+    t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    dark: bool,
+) -> Vec<TraceCmd> {
+    let out: Vec<TraceCmd> = []
+    if !t.active { return out }
+    let p = palette(dark)
+    let cw = view.width.to_f32()
+    let ch = view.height.to_f32()
+    let half = CROSSHAIR_W * 0.5
+    out.push(TraceCmd {
+        kind: TraceCmdKind.CrosshairV
+        x: t.screen_x - half
+        y: 0.0
+        w: CROSSHAIR_W
+        h: ch
+        radius: 0.0
+        fill: p.crosshair
+        stroke: p.crosshair
+        text: ""
+    })
+    out.push(TraceCmd {
+        kind: TraceCmdKind.CrosshairH
+        x: 0.0
+        y: t.screen_y - half
+        w: cw
+        h: CROSSHAIR_W
+        radius: 0.0
+        fill: p.crosshair
+        stroke: p.crosshair
+        text: ""
+    })
+    if t.snapped {
+        out.push(TraceCmd {
+            kind: TraceCmdKind.SnapRing
+            x: t.screen_x - SNAP_RING_RADIUS
+            y: t.screen_y - SNAP_RING_RADIUS
+            w: SNAP_RING_RADIUS * 2.0
+            h: SNAP_RING_RADIUS * 2.0
+            radius: SNAP_RING_RADIUS
+            fill: p.snap_ring
+            stroke: p.snap_ring
+            text: ""
+        })
+    }
+    let dot_color = curve_color_for(specs, t.curve_id)
+    out.push(TraceCmd {
+        kind: TraceCmdKind.TraceDot
+        x: t.screen_x - TRACE_RADIUS
+        y: t.screen_y - TRACE_RADIUS
+        w: TRACE_RADIUS * 2.0
+        h: TRACE_RADIUS * 2.0
+        radius: TRACE_RADIUS
+        fill: dot_color
+        stroke: p.dot_ring
+        text: ""
+    })
+    let pill = layout_readout(t, view)
+    if pill.visible {
+        out.push(TraceCmd {
+            kind: TraceCmdKind.PillRect
+            x: pill.x
+            y: pill.y
+            w: pill.w
+            h: pill.h
+            radius: READOUT_RADIUS
+            fill: p.pill_bg
+            stroke: p.pill_border
+            text: ""
+        })
+        out.push(TraceCmd {
+            kind: TraceCmdKind.CoordText
+            x: pill.coord_x
+            y: pill.coord_y
+            w: pill.coord_w
+            h: 14.0
+            radius: 0.0
+            fill: p.coord_ink
+            stroke: p.coord_ink
+            text: t.coord_text.clone()
+        })
+        if t.snapped {
+            out.push(TraceCmd {
+                kind: TraceCmdKind.KindText
+                x: pill.kind_x
+                y: pill.kind_y
+                w: pill.kind_w
+                h: 13.0
+                radius: 0.0
+                fill: p.kind_ink
+                stroke: p.kind_ink
+                text: t.kind_text.clone()
+            })
+        }
+    }
+    move out
+}
+
+/// Paints the hover crosshair overlay into an open Blood ui.View.
+pub fn paint_trace(
+    t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    let mono = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    let sans = quotient_ui.design.font(quotient_ui.design.FontRole.Ui, 11.0)
+    for cmd in trace_commands(t, view, specs, dark) {
+        match cmd.kind {
+            TraceCmdKind.CrosshairV => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h), fill: cmd.fill })
+            }
+            TraceCmdKind.CrosshairH => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h), fill: cmd.fill })
+            }
+            TraceCmdKind.SnapRing => {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    fill: cmd.fill
+                    radius: cmd.radius
+                })
+                let inset = 1.75
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x + inset, cmd.y + inset, cmd.w - inset * 2.0, cmd.h - inset * 2.0)
+                    fill: palette(dark).dot_ring
+                    radius: cmd.radius - inset
+                })
+            }
+            TraceCmdKind.TraceDot => {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x - 1.5, cmd.y - 1.5, cmd.w + 3.0, cmd.h + 3.0)
+                    fill: cmd.stroke
+                    radius: cmd.radius + 1.5
+                })
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    fill: cmd.fill
+                    radius: cmd.radius
+                })
+            }
+            TraceCmdKind.PillRect => {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    fill: cmd.stroke
+                    radius: cmd.radius
+                })
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cmd.x + 1.0, cmd.y + 1.0, cmd.w - 2.0, cmd.h - 2.0)
+                    fill: cmd.fill
+                    radius: cmd.radius - 1.0
+                })
+            }
+            TraceCmdKind.CoordText => {
+                let _ = v.paint_text(cmd.text, ui.PaintText {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    color: cmd.fill
+                    font: mono
+                })
+            }
+            TraceCmdKind.KindText => {
+                let _ = v.paint_text(cmd.text, ui.PaintText {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h)
+                    color: cmd.fill
+                    font: sans
+                })
+            }
+        }
+    }
+}
+
+/// Paints the full graph scene: Cartesian grid, visible curves with the
+/// traced curve highlighted, and the hover crosshair overlay on top.
+pub fn paint_scene(
+    t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    let lit = highlighted_specs(t, specs)
+    quotient_ui.curve_renderer.paint_scene(view, lit, bindings, mode, dark, mut v)
+    paint_trace(t, view, specs, dark, mut v)
+}
+
+/// Reference curve for QT-036 golden snapshots: the parabola y = x^2.
+pub fn golden_specs() -> Vec<quotient_ui.curve_renderer.CurveSpec> {
+    [quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2", 0u64)]
+}
+
+/// Reference hover trace for QT-036 golden snapshots: pointer near the
+/// origin on y = x^2, snapped magnetically onto the root at (0, 0).
+pub fn golden_trace(view: quotient_ui.viewport_state.ViewportState) -> HoverTrace {
+    let t = new_trace()
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, 0.0, 0.0)
+    let _ = pointer_move(mut t, view, golden_specs(), Map.new<str, f64>(), .Rad, sx.to_f32() + 5.0, sy.to_f32() - 4.0)
+    move t
+}
+
+priv fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_color(mut s: str, c: ui.Color) {
+    s.push(" #")
+    s.push_hex_u64(quotient_ui.design.rgb_u32(c).to_u64(), 6u64)
+}
+
+priv fn kind_name(kind: TraceCmdKind) -> str {
+    match kind {
+        TraceCmdKind.CrosshairV => "crosshair_v"
+        TraceCmdKind.CrosshairH => "crosshair_h"
+        TraceCmdKind.SnapRing => "snap_ring"
+        TraceCmdKind.TraceDot => "trace_dot"
+        TraceCmdKind.PillRect => "trace_pill"
+        TraceCmdKind.CoordText => "trace_coord"
+        TraceCmdKind.KindText => "trace_kind"
+    }
+}
+
+/// Deterministic text snapshot combining grid, highlighted curves, and the
+/// hover crosshair overlay, one draw command per line, for SVG goldens.
+pub fn scene_snapshot(
+    t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+) -> str {
+    let lit = highlighted_specs(t, specs)
+    let out = quotient_ui.curve_renderer.scene_snapshot(view, lit, bindings, mode, dark)
+    for cmd in trace_commands(t, view, specs, dark) {
+        out.push(kind_name(cmd.kind))
+        out.push(" ")
+        push_px(mut out, cmd.x)
+        out.push(" ")
+        push_px(mut out, cmd.y)
+        push_px_pair(mut out, cmd)
+        push_color(mut out, cmd.fill)
+        match cmd.kind {
+            TraceCmdKind.SnapRing => push_color(mut out, palette(dark).dot_ring)
+            TraceCmdKind.TraceDot => push_color(mut out, cmd.stroke)
+            TraceCmdKind.PillRect => push_color(mut out, cmd.stroke)
+            _ => {}
+        }
+        if cmd.kind is TraceCmdKind.CoordText || cmd.kind is TraceCmdKind.KindText {
+            out.push(" \"")
+            out.push(cmd.text)
+            out.push("\"")
+        }
+        out.push("\n")
+    }
+    move out
+}
+
+priv fn push_px_pair(mut out: str, cmd: TraceCmd) {
+    match cmd.kind {
+        TraceCmdKind.CrosshairV => {
+            out.push(" ")
+            push_px(mut out, cmd.w)
+            out.push(" ")
+            push_px(mut out, cmd.h)
+        }
+        TraceCmdKind.CrosshairH => {
+            out.push(" ")
+            push_px(mut out, cmd.w)
+            out.push(" ")
+            push_px(mut out, cmd.h)
+        }
+        TraceCmdKind.SnapRing => {
+            out.push(" ")
+            push_px(mut out, cmd.radius)
+        }
+        TraceCmdKind.TraceDot => {
+            out.push(" ")
+            push_px(mut out, cmd.radius)
+        }
+        TraceCmdKind.PillRect => {
+            out.push(" ")
+            push_px(mut out, cmd.w)
+            out.push(" ")
+            push_px(mut out, cmd.h)
+            out.push(" ")
+            push_px(mut out, cmd.radius)
+        }
+        _ => {}
+    }
+}
