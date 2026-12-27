@@ -1,0 +1,931 @@
+namespace quotient_engine.taylor
+
+/// Largest Taylor order accepted by the Taylor series functions.
+pub const MAX_ORDER: i64 = 12i64
+
+/// Structured failures from Taylor and Maclaurin expansion.
+pub enum TaylorError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    InvalidVariable,
+    /// The center depends on the expansion variable or is not a finite value.
+    InvalidCenter,
+    NegativeOrder,
+    OrderTooLarge,
+    Unsupported,
+    /// A derivative of the function is undefined at the center.
+    Undefined,
+    Limit,
+    Internal,
+}
+
+/// One term of the expansion with the derivation that produced it.
+pub struct TaylorTerm {
+    pub order: i64,
+    /// The simplified derivative of this order, f^(k)(x).
+    pub derivative: quotient_engine.ast.Expr,
+    pub derivative_text: str,
+    /// The derivative evaluated at the center, f^(k)(a).
+    pub value: quotient_engine.ast.Expr,
+    pub value_text: str,
+    /// k!, the divisor that turns the value into the coefficient.
+    pub factorial: i64,
+    /// f^(k)(a) / k!.
+    pub coefficient: quotient_engine.ast.Expr,
+    pub coefficient_text: str,
+    /// The coefficient times (x - a)^k, or 0 when the coefficient is zero.
+    pub term: quotient_engine.ast.Expr,
+    pub term_text: str,
+    pub is_zero: bool,
+}
+
+/// A Taylor polynomial around a center, with the derivation of every term.
+pub struct TaylorSeries {
+    pub variable: str,
+    pub center: quotient_engine.ast.Expr,
+    pub center_text: str,
+    pub order: i64,
+    /// True when the center is zero, so the expansion is a Maclaurin series.
+    pub maclaurin: bool,
+    pub function_text: str,
+    /// The Taylor polynomial as a sum of terms in (x - a), lowest order first.
+    pub polynomial: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    /// Highest order whose term is not zero, or 0 when every term is zero.
+    pub degree: i64,
+    pub terms: Vec<TaylorTerm>,
+    /// Plain-English steps describing every derivative, evaluation, coefficient, and term.
+    pub steps: Vec<str>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv struct Recorder {
+    steps: Vec<str>,
+    log: quotient_engine.steps.StepLog,
+    previous: str,
+}
+
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, sentence: str, after: str) fails { TaylorError } {
+    // Log snapshots stay short so long derivatives cannot exhaust the step log limits.
+    let index = rec.steps.len() + 1u64
+    let before = if rec.steps.is_empty() { "start" } else { "step ${rec.steps.len()}" }
+    let shown = "step ${index}"
+    let _ = after
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(before, before.clone()), quotient_engine.steps.snapshot(shown, shown.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(sentence.clone())
+    rec.previous = after.clone()
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Limit }
+}
+
+priv fn child_of(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { TaylorError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { TaylorError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Limit }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { TaylorError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Limit }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { TaylorError } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn simplify_error(error: quotient_engine.simplifier.SimplifyError) -> TaylorError {
+    match error {
+        .DivisionByZero | .UndefinedPower => .Undefined,
+        .UnsupportedExpression => .Unsupported,
+        _ => .Limit,
+    }
+}
+
+priv fn simplify_whole(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let result = try {
+        quotient_engine.simplifier.simplify(value)?
+    } catch {
+        error => fail simplify_error(error)
+    }
+    move result.expression
+}
+
+/// Simplify an expression. When a large sum or product exhausts the
+/// simplifier rewrite budget, simplify each part separately instead.
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let whole: Option<quotient_engine.ast.Expr> = try { .Some(simplify_whole(clone(value)?)?) } catch {
+        error => match error {
+            .Limit => .None,
+            other => fail other,
+        },
+    }
+    if whole is .Some(result) { return result }
+    match value {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(simplified(term.clone())?) }
+            if out.len() == 1u64 { return out[0u64].clone() }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(simplified(factor.clone())?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(simplified(child_of(a)?)?), boxed(simplified(child_of(b)?)?)),
+        .Pow(a, b) => .Pow(boxed(simplified(child_of(a)?)?), boxed(simplified(child_of(b)?)?)),
+        .Neg(a) => .Neg(boxed(simplified(child_of(a)?)?)),
+        _ => fail .Limit,
+    }
+}
+
+priv fn valid_variable(variable: str) -> bool {
+    if variable.len() == 0u64 || variable.len() > 64u64 { return false }
+    for i in 0u64..variable.len() {
+        let b = variable.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        let digit = b >= 48 && b <= 57
+        if !letter && !(digit && i > 0u64) { return false }
+    }
+    true
+}
+
+priv fn check_order(order: i64) fails { TaylorError } {
+    if order < 0i64 { fail .NegativeOrder }
+    if order > MAX_ORDER { fail .OrderTooLarge }
+}
+
+/// Replace every occurrence of the variable with the given value.
+priv fn substitute(move expr: quotient_engine.ast.Expr, variable: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    match expr {
+        .Var(name) => if name == variable { clone(value)? } else { .Var(name.clone()) },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute(term.clone(), variable.clone(), clone(value)?)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(substitute(factor.clone(), variable.clone(), clone(value)?)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute(child_of(a)?, variable.clone(), clone(value)?)?), boxed(substitute(child_of(b)?, variable.clone(), clone(value)?)?)),
+        .Pow(a, b) => .Pow(boxed(substitute(child_of(a)?, variable.clone(), clone(value)?)?), boxed(substitute(child_of(b)?, variable.clone(), clone(value)?)?)),
+        .Neg(a) => .Neg(boxed(substitute(child_of(a)?, variable.clone(), clone(value)?)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute(arg.clone(), variable.clone(), clone(value)?)?) }
+            .Call(name.clone(), move out)
+        },
+        leaf => leaf,
+    }
+}
+
+priv fn is_number(value: quotient_engine.ast.Expr, n: i64) -> bool {
+    if value is .Num(r) { return r == quotient_engine.rational.Rational.from_i64(n) }
+    false
+}
+
+priv fn is_constant(value: quotient_engine.ast.Expr, c: quotient_engine.ast.MathConst) -> bool {
+    if value is .Const(k) { return k == c }
+    false
+}
+
+/// Fold exact values of logarithms, exponentials, and inverse trigonometric
+/// functions at simple points that the algebraic simplifier leaves alone.
+priv fn fold_constants(move expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    match expr {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(fold_constants(term.clone())?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(fold_constants(factor.clone())?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(fold_constants(child_of(a)?)?), boxed(fold_constants(child_of(b)?)?)),
+        .Pow(a, b) => {
+            let base = fold_constants(child_of(a)?)?
+            let exponent = fold_constants(child_of(b)?)?
+            if is_constant(base, .E) && is_number(exponent, 0) { return integer(1) }
+            .Pow(boxed(base), boxed(exponent))
+        },
+        .Neg(a) => .Neg(boxed(fold_constants(child_of(a)?)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(fold_constants(arg.clone())?) }
+            if out.len() == 1u64 {
+                let arg = out[0u64]
+                if name == "ln" || name == "log" {
+                    if is_number(arg, 1) { return integer(0) }
+                    if is_constant(arg, .E) { return integer(1) }
+                }
+                if name == "log10" || name == "log2" {
+                    if is_number(arg, 1) { return integer(0) }
+                }
+                if name == "exp" && is_number(arg, 0) { return integer(1) }
+                if (name == "atan" || name == "asin") && is_number(arg, 0) { return integer(0) }
+                if name == "acos" && is_number(arg, 1) { return integer(0) }
+            }
+            .Call(name.clone(), move out)
+        },
+        leaf => leaf,
+    }
+}
+
+/// True when a closed expression evaluates to a non-finite or undefined number.
+priv fn numerically_undefined(expr: quotient_engine.ast.Expr) -> bool {
+    let vars = Map.new<str, f64>()
+    try {
+        let value = quotient_engine.numeric.evaluate(expr, vars, .Rad)?
+        !value.is_finite()
+    } catch { _ => false }
+}
+
+/// True when the tree still holds a division by zero or a logarithm of zero.
+/// True when an angle is an odd multiple of pi / 2, a pole of tan and sec.
+priv fn odd_half_pi(angle: quotient_engine.ast.Expr) -> bool {
+    let vars = Map.new<str, f64>()
+    try {
+        let v = quotient_engine.numeric.evaluate(angle, vars, .Rad)?
+        if !v.is_finite() { return false }
+        let k = v / (std.f64.PI / 2.0)
+        let nearest = k.round()
+        (k - nearest).abs() < 1e-9 && (nearest.rem_euclid(2.0) - 1.0).abs() < 1e-9
+    } catch { _ => false }
+}
+
+/// True when an angle is a multiple of pi, a pole of cot and csc.
+priv fn multiple_of_pi(angle: quotient_engine.ast.Expr) -> bool {
+    let vars = Map.new<str, f64>()
+    try {
+        let v = quotient_engine.numeric.evaluate(angle, vars, .Rad)?
+        if !v.is_finite() { return false }
+        let k = v / std.f64.PI
+        (k - k.round()).abs() < 1e-9
+    } catch { _ => false }
+}
+
+priv fn has_undefined_part(expr: quotient_engine.ast.Expr) -> bool fails { TaylorError } {
+    match expr {
+        .Add(terms) | .Mul(terms) => {
+            for term in terms { if has_undefined_part(term.clone())? { return true } }
+            false
+        },
+        .Div(a, b) => {
+            let denominator = child_of(b)?
+            if is_number(denominator, 0) { return true }
+            has_undefined_part(child_of(a)?)? || has_undefined_part(denominator)?
+        },
+        .Pow(a, b) => has_undefined_part(child_of(a)?)? || has_undefined_part(child_of(b)?)?,
+        .Neg(a) => has_undefined_part(child_of(a)?)?,
+        .Call(name, args) => {
+            if args.len() == 1u64 && (name == "ln" || name == "log" || name == "log10" || name == "log2") {
+                if is_number(args[0u64], 0) { return true }
+            }
+            if args.len() == 1u64 && (name == "tan" || name == "sec") && odd_half_pi(args[0u64].clone()) { return true }
+            if args.len() == 1u64 && (name == "cot" || name == "csc") && multiple_of_pi(args[0u64].clone()) { return true }
+            for arg in args { if has_undefined_part(arg.clone())? { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// Evaluate an expression at the center and reduce it to an exact value when possible.
+priv fn evaluate_at(expr: quotient_engine.ast.Expr, variable: str, center: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let placed = substitute(clone(expr)?, variable, clone(center)?)?
+    let first = simplified(placed)?
+    let trig = try {
+        quotient_engine.trig_simplify.simplify_trig(clone(first)?)?.expression
+    } catch { _ => clone(first)? }
+    let folded = fold_constants(simplify_arguments(trig)?)?
+    let reduced = simplified(normal(folded)?)?
+    if has_undefined_part(clone(reduced)?)? || numerically_undefined(clone(reduced)?) { fail .Undefined }
+    reduced
+}
+
+priv fn factorial(k: i64) -> i64 {
+    let result = 1i64
+    let i = 2i64
+    while i <= k {
+        result *= i
+        i += 1i64
+    }
+    result
+}
+
+
+/// Simplify the arguments of every function call, which the algebraic
+/// simplifier leaves alone, so ln(1 + 0) becomes ln(1).
+priv fn simplify_arguments(move expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    match expr {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(simplify_arguments(term.clone())?) }
+            simplified(.Add(move out))?
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(simplify_arguments(factor.clone())?) }
+            simplified(.Mul(move out))?
+        },
+        .Div(a, b) => simplified(.Div(boxed(simplify_arguments(child_of(a)?)?), boxed(simplify_arguments(child_of(b)?)?)))?,
+        .Pow(a, b) => simplified(.Pow(boxed(simplify_arguments(child_of(a)?)?), boxed(simplify_arguments(child_of(b)?)?)))?,
+        .Neg(a) => simplified(.Neg(boxed(simplify_arguments(child_of(a)?)?)))?,
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(simplify_arguments(arg.clone())?) }
+            simplified(.Call(name.clone(), move out))?
+        },
+        leaf => leaf,
+    }
+}
+
+/// Rewrite sqrt(u) as u^(1/2) so repeated differentiation uses the power rule
+/// and stays compact.
+priv fn roots_to_powers(move expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    match expr {
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(roots_to_powers(term.clone())?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(roots_to_powers(factor.clone())?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(roots_to_powers(child_of(a)?)?), boxed(roots_to_powers(child_of(b)?)?)),
+        .Pow(a, b) => .Pow(boxed(roots_to_powers(child_of(a)?)?), boxed(roots_to_powers(child_of(b)?)?)),
+        .Neg(a) => .Neg(boxed(roots_to_powers(child_of(a)?)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(roots_to_powers(arg.clone())?) }
+            if name == "sqrt" && out.len() == 1u64 {
+                let half: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.new(std.bigint.BigInt.one(), std.bigint.BigInt.from_i64(2)) ?? quotient_engine.rational.Rational.one())
+                return .Pow(boxed(out[0u64].clone()), boxed(half))
+            }
+            .Call(name.clone(), move out)
+        },
+        leaf => leaf,
+    }
+}
+
+/// Reduce a derivative before differentiating it again: cancel common factors
+/// of rational quotients when possible, otherwise keep the simplified form.
+/// Normal form helpers: collect rational coefficients, merge equal bases in
+/// products and quotients, and combine like terms in sums.
+priv struct Factor {
+    base: quotient_engine.ast.Expr,
+    exponent: quotient_engine.rational.Rational,
+}
+
+priv struct Mono {
+    coefficient: quotient_engine.rational.Rational,
+    factors: Vec<Factor>,
+}
+
+priv fn rat_add(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TaylorError } {
+    try { a.add(b)? } catch { _ => fail .Limit }
+}
+
+priv fn rat_mul(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { TaylorError } {
+    try { a.mul(b)? } catch { _ => fail .Limit }
+}
+
+priv fn before(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool {
+    try { quotient_engine.ast.canonical_order(a, b)? is .Less } catch { _ => false }
+}
+
+priv fn sort_factors(factors: Vec<Factor>) -> Vec<Factor> fails { TaylorError } {
+    let out = factors.clone()
+    let i = 1u64
+    while i < out.len() {
+        let j = i
+        while j > 0u64 && before(clone(out[j].base)?, clone(out[j - 1u64].base)?) {
+            let tmp = out[j].clone()
+            out[j] = out[j - 1u64].clone()
+            out[j - 1u64] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn merge_factor(mut factors: Vec<Factor>, f: Factor) fails { TaylorError } {
+    for i in 0u64..factors.len() {
+        if same(clone(factors[i].base)?, clone(f.base)?)? {
+            let sum = rat_add(factors[i].exponent, f.exponent)?
+            factors[i] = Factor { base: f.base.clone(), exponent: sum }
+            return
+        }
+    }
+    factors.push(f.clone())
+}
+
+/// Integer value of a rational, when it is an integer that fits in i64.
+priv fn integer_value(r: quotient_engine.rational.Rational) -> Option<i64> {
+    if r.denominator() != std.bigint.BigInt.one() { return .None }
+    try { .Some(r.numerator().to_i64_checked()?) } catch { _ => .None }
+}
+
+/// base^exponent as a rational, when the base is rational and the exponent is an integer.
+priv fn rational_power(base: quotient_engine.rational.Rational, exponent: quotient_engine.rational.Rational) -> Option<quotient_engine.rational.Rational> {
+    let e = integer_value(exponent) ?? return .None
+    if base.is_zero() && e <= 0i64 { return .None }
+    try { .Some(base.pow_i64(e)?) } catch { _ => .None }
+}
+
+/// Exact rational root of a nonnegative integer, when it is an integer.
+priv fn integer_root(value: i64, degree: i64) -> Option<i64> {
+    if value < 0i64 || degree <= 0i64 { return .None }
+    let i = 0i64
+    while i <= value || i <= 1i64 {
+        let power = 1i64
+        let overflow = false
+        for _ in 0i64..degree {
+            if i != 0i64 && power > 9223372036854775807i64 / i { overflow = true }
+            if !overflow { power *= i }
+        }
+        if overflow || power > value { return .None }
+        if power == value { return .Some(i) }
+        i += 1i64
+    }
+    .None
+}
+
+/// base^exponent as a rational when the base is a nonnegative rational and the
+/// result is rational, including roots such as 4^(1/2) = 2 and 4^(-1/2) = 1/2.
+priv fn rational_root_power(base: quotient_engine.rational.Rational, exponent: quotient_engine.rational.Rational) -> Option<quotient_engine.rational.Rational> {
+    if rational_power(base, exponent) is .Some(v) { return .Some(v) }
+    if base.is_negative() { return .None }
+    let den = exponent.denominator().to_i64_checked() ?? return .None
+    let num = exponent.numerator().to_i64_checked() ?? return .None
+    if den > 6i64 { return .None }
+    let top = integer_root(base.numerator().to_i64_checked() ?? return .None, den) ?? return .None
+    let bottom = integer_root(base.denominator().to_i64_checked() ?? return .None, den) ?? return .None
+    let root = try { quotient_engine.rational.Rational.new(std.bigint.BigInt.from_i64(top), std.bigint.BigInt.from_i64(bottom))? } catch { _ => return .None }
+    try { .Some(root.pow_i64(num)?) } catch { _ => .None }
+}
+
+priv fn mono_of(expr: quotient_engine.ast.Expr) -> Mono fails { TaylorError } {
+    let one = quotient_engine.rational.Rational.one()
+    match expr {
+        .Num(r) => Mono { coefficient: r.clone(), factors: [] },
+        .Neg(a) => {
+            let inner = mono_of(child_of(a)?)?
+            Mono { coefficient: inner.coefficient.neg(), factors: inner.factors.clone() }
+        },
+        .Mul(parts) => {
+            let coefficient = one.clone()
+            let factors: Vec<Factor> = []
+            for part in parts {
+                let m = mono_of(part.clone())?
+                coefficient = rat_mul(coefficient, m.coefficient)?
+                for f in m.factors { merge_factor(mut factors, f.clone())? }
+            }
+            Mono { coefficient: coefficient, factors: sort_factors(factors)? }
+        },
+        .Div(a, b) => {
+            let top = mono_of(child_of(a)?)?
+            let bottom = mono_of(child_of(b)?)?
+            if bottom.coefficient.is_zero() { fail .Undefined }
+            let coefficient = try { top.coefficient.div(bottom.coefficient)? } catch { _ => fail .Limit }
+            let factors = top.factors.clone()
+            for f in bottom.factors {
+                merge_factor(mut factors, Factor { base: f.base.clone(), exponent: f.exponent.neg() })?
+            }
+            Mono { coefficient: coefficient, factors: sort_factors(factors)? }
+        },
+        .Pow(a, b) => {
+            let base = child_of(a)?
+            let exponent = child_of(b)?
+            if exponent is .Num(e) {
+                if is_number(base, 1) { return Mono { coefficient: one.clone(), factors: [] } }
+                if is_number(base, 0) && !e.is_negative() && !e.is_zero() { return Mono { coefficient: quotient_engine.rational.Rational.zero(), factors: [] } }
+                let inner = mono_of(clone(base)?)?
+                if integer_value(e.clone()) is .Some(_) {
+                    if rational_power(inner.coefficient, e.clone()) is .Some(coefficient) {
+                        let factors: Vec<Factor> = []
+                        for f in inner.factors {
+                            let raised = rat_mul(f.exponent, e.clone())?
+                            if !raised.is_zero() { merge_factor(mut factors, Factor { base: f.base.clone(), exponent: raised })? }
+                        }
+                        return Mono { coefficient: coefficient, factors: sort_factors(factors)? }
+                    }
+                } else if inner.factors.is_empty() {
+                    if rational_root_power(inner.coefficient, e.clone()) is .Some(v) {
+                        return Mono { coefficient: v, factors: [] }
+                    }
+                }
+                if inner.factors.is_empty() && inner.coefficient == one {
+                    return Mono { coefficient: one.clone(), factors: [] }
+                }
+                return Mono { coefficient: one.clone(), factors: [Factor { base: base, exponent: e.clone() }] }
+            }
+            Mono { coefficient: one.clone(), factors: [Factor { base: .Pow(boxed(base), boxed(exponent)), exponent: one.clone() }] }
+        },
+        other => Mono { coefficient: one.clone(), factors: [Factor { base: other.clone(), exponent: one.clone() }] },
+    }
+}
+
+priv fn factor_expr(f: Factor) -> quotient_engine.ast.Expr fails { TaylorError } {
+    if f.exponent == quotient_engine.rational.Rational.one() { return clone(f.base)? }
+    .Pow(boxed(clone(f.base)?), boxed(.Num(f.exponent.clone())))
+}
+
+/// Product of the factors, without the coefficient.
+priv fn rest_expr(factors: Vec<Factor>) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    for f in factors {
+        if !f.exponent.is_zero() { parts.push(factor_expr(f.clone())?) }
+    }
+    if parts.is_empty() { return integer(1) }
+    if parts.len() == 1u64 { return parts[0u64].clone() }
+    .Mul(move parts)
+}
+
+priv fn mono_expr(m: Mono) -> quotient_engine.ast.Expr fails { TaylorError } {
+    if m.coefficient.is_zero() { return integer(0) }
+    let rest = rest_expr(m.factors.clone())?
+    if is_number(clone(rest)?, 1) { return .Num(m.coefficient.clone()) }
+    if m.coefficient == quotient_engine.rational.Rational.one() { return rest }
+    if m.coefficient == quotient_engine.rational.Rational.one().neg() { return .Neg(boxed(rest)) }
+    // Keep a denominator under the product, as in x^3 / 6 or 1 / (2 * e).
+    if m.coefficient.denominator() != std.bigint.BigInt.one() {
+        let top_coefficient = quotient_engine.rational.Rational.new(m.coefficient.numerator(), std.bigint.BigInt.one()) ?? quotient_engine.rational.Rational.one()
+        let bottom: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.new(m.coefficient.denominator(), std.bigint.BigInt.one()) ?? quotient_engine.rational.Rational.one())
+        let top: quotient_engine.ast.Expr = if top_coefficient == quotient_engine.rational.Rational.one() {
+            rest
+        } else if top_coefficient == quotient_engine.rational.Rational.one().neg() {
+            .Neg(boxed(rest))
+        } else {
+            .Mul([.Num(top_coefficient), rest])
+        }
+        return .Div(boxed(top), boxed(bottom))
+    }
+    .Mul([.Num(m.coefficient.clone()), rest])
+}
+
+priv struct LikeTerm {
+    rest: quotient_engine.ast.Expr,
+    coefficient: quotient_engine.rational.Rational,
+}
+
+/// Normalize an expression: merge powers, collect coefficients, combine like terms.
+priv fn normal(move expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { TaylorError } {
+    match expr {
+        .Add(terms) => {
+            let likes: Vec<LikeTerm> = []
+            for term in terms {
+                let t = normal(term.clone())?
+                let m = mono_of(t)?
+                if m.coefficient.is_zero() { continue }
+                let rest = rest_expr(m.factors.clone())?
+                let found = false
+                for i in 0u64..likes.len() {
+                    if same(clone(likes[i].rest)?, clone(rest)?)? {
+                        likes[i] = LikeTerm { rest: rest.clone(), coefficient: rat_add(likes[i].coefficient, m.coefficient)? }
+                        found = true
+                        break
+                    }
+                }
+                if !found { likes.push(LikeTerm { rest: rest, coefficient: m.coefficient.clone() }) }
+            }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for like in likes {
+                if like.coefficient.is_zero() { continue }
+                out.push(mono_expr(Mono { coefficient: like.coefficient.clone(), factors: mono_of(clone(like.rest)?)?.factors.clone() })?)
+            }
+            if out.is_empty() { return integer(0) }
+            if out.len() == 1u64 { return out[0u64].clone() }
+            .Add(move out)
+        },
+        .Mul(parts) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for part in parts { out.push(normal(part.clone())?) }
+            // Distribute over the first sum factor, then normalize the result.
+            let sum_at: Option<u64> = .None
+            for i in 0u64..out.len() {
+                if out[i] is .Add(_) {
+                    if sum_at.is_none() { sum_at = .Some(i) }
+                }
+            }
+            if sum_at is .Some(index) {
+                let terms: Vec<quotient_engine.ast.Expr> = []
+                if out[index] is .Add(addends) { terms = addends.clone() }
+                let expanded: Vec<quotient_engine.ast.Expr> = []
+                for term in terms {
+                    let product: Vec<quotient_engine.ast.Expr> = []
+                    for i in 0u64..out.len() {
+                        if i == index { product.push(term.clone()) } else { product.push(out[i].clone()) }
+                    }
+                    expanded.push(if product.len() == 1u64 { product[0u64].clone() } else { .Mul(move product) })
+                }
+                return normal(.Add(move expanded))?
+            }
+            mono_expr(mono_of(.Mul(move out))?)?
+        },
+        .Div(a, b) => {
+            let top = normal(child_of(a)?)?
+            let bottom = normal(child_of(b)?)?
+            mono_expr(mono_of(.Div(boxed(top), boxed(bottom)))?)?
+        },
+        .Pow(a, b) => {
+            let base = normal(child_of(a)?)?
+            let exponent = normal(child_of(b)?)?
+            mono_expr(mono_of(.Pow(boxed(base), boxed(exponent)))?)?
+        },
+        .Neg(a) => {
+            let inner = normal(child_of(a)?)?
+            mono_expr(mono_of(.Neg(boxed(inner)))?)?
+        },
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(normal(arg.clone())?) }
+            .Call(name.clone(), move out)
+        },
+        leaf => leaf,
+    }
+}
+
+priv fn reduced(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let _ = variable
+    let base = simplified(clone(expr)?)?
+    let n = normal(base)?
+    simplified(n)?
+}
+
+priv fn coefficient_of(value: quotient_engine.ast.Expr, k: i64) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let f = factorial(k)
+    if f == 1i64 { return simplified(clone(value)?)? }
+    if value is .Num(r) {
+        let divided = try { r.div(quotient_engine.rational.Rational.from_i64(f))? } catch { _ => fail .Limit }
+        return .Num(divided)
+    }
+    simplified(.Div(boxed(clone(value)?), boxed(integer(f))))?
+}
+
+priv fn is_zero(value: quotient_engine.ast.Expr) -> bool {
+    is_number(value, 0)
+}
+
+/// The rational coefficient of a term, when the coefficient is an exact number
+/// or the negative of one.
+priv fn rational_coefficient(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { TaylorError } {
+    match value {
+        .Num(r) => .Some(r.clone()),
+        .Neg(inner) => {
+            let c = child_of(inner)?
+            if c is .Num(r) { .Some(r.neg()) } else { .None }
+        },
+        .Div(a, b) => {
+            let top = child_of(a)?
+            let bottom = child_of(b)?
+            if top is .Num(p) {
+                if bottom is .Num(q) {
+                    let divided = try { p.div(q)? } catch { _ => fail .Undefined }
+                    return .Some(divided)
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+/// (x - a)^k, written as x^k when the center is zero.
+priv fn power_of(base: quotient_engine.ast.Expr, k: i64) -> quotient_engine.ast.Expr fails { TaylorError } {
+    if k == 1i64 { return clone(base)? }
+    .Pow(boxed(clone(base)?), boxed(integer(k)))
+}
+
+/// Multiply (x - a)^k by an exact rational coefficient, keeping the
+/// denominator under the power as in x^3 / 6.
+priv fn rational_term(move c: quotient_engine.rational.Rational, base: quotient_engine.ast.Expr, k: i64) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let power = power_of(base, k)?
+    let one = quotient_engine.rational.Rational.one()
+    if c == one { return power }
+    if c == one.neg() { return .Neg(boxed(power)) }
+    let denominator = c.denominator()
+    if denominator == std.bigint.BigInt.one() { return .Mul([.Num(c), power]) }
+    let numerator = c.numerator()
+    let bottom: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.new(denominator, std.bigint.BigInt.one()) ?? one)
+    if numerator == std.bigint.BigInt.one() { return .Div(boxed(power), boxed(bottom)) }
+    if numerator == std.bigint.BigInt.from_i64(-1) { return .Neg(boxed(.Div(boxed(power), boxed(bottom)))) }
+    let top: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.new(numerator, std.bigint.BigInt.one()) ?? one)
+    .Div(boxed(.Mul([top, power])), boxed(bottom))
+}
+
+priv fn term_of(coefficient: quotient_engine.ast.Expr, base: quotient_engine.ast.Expr, k: i64) -> quotient_engine.ast.Expr fails { TaylorError } {
+    if k == 0i64 { return clone(coefficient)? }
+    if rational_coefficient(clone(coefficient)?)? is .Some(c) {
+        return rational_term(c, base, k)?
+    }
+    simplified(.Mul([clone(coefficient)?, power_of(base, k)?]))?
+}
+
+priv fn derivative_label(k: i64, variable: str) -> str {
+    if k == 0i64 { return "f(${variable})" }
+    if k == 1i64 { return "f'(${variable})" }
+    if k == 2i64 { return "f''(${variable})" }
+    if k == 3i64 { return "f'''(${variable})" }
+    "f^(${k})(${variable})"
+}
+
+priv fn diff_error(error: quotient_engine.diff.DiffError) -> TaylorError {
+    match error {
+        .InvalidVariable => .InvalidVariable,
+        .Unsupported => .Unsupported,
+        .Undefined => .Undefined,
+        .Statement => .Statement,
+        .Limit => .Limit,
+        _ => .Internal,
+    }
+}
+
+priv fn differentiate_whole(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let d = try {
+        quotient_engine.diff.differentiate(expr, variable)?
+    } catch {
+        error => fail diff_error(error)
+    }
+    clone(d.expression)?
+}
+
+/// Differentiate once. Sums are differentiated term by term when the whole
+/// sum makes the derivative step log too large.
+priv fn differentiate_once(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let whole: Option<quotient_engine.ast.Expr> = try { .Some(differentiate_whole(clone(expr)?, variable)?) } catch {
+        error => match error {
+            .Limit => .None,
+            other => fail other,
+        },
+    }
+    if whole is .Some(result) { return result }
+    if expr is .Add(terms) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for term in terms { out.push(differentiate_once(term.clone(), variable)?) }
+        return .Add(move out)
+    }
+    if expr is .Mul(factors) {
+        // Product rule, one factor at a time, keeps each derivative small.
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for i in 0u64..factors.len() {
+            let parts: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..factors.len() {
+                if i == j { parts.push(differentiate_once(factors[j].clone(), variable)?) } else { parts.push(clone(factors[j])?) }
+            }
+            out.push(.Mul(move parts))
+        }
+        return .Add(move out)
+    }
+    fail .Limit
+}
+
+priv fn depends_on(expr: quotient_engine.ast.Expr, variable: str) -> bool fails { TaylorError } {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Limit }
+    for name in names { if name == variable { return true } }
+    false
+}
+
+priv fn taylor_core(expr: quotient_engine.ast.Expr, variable: str, center: quotient_engine.ast.Expr, order: i64) -> TaylorSeries fails { TaylorError } {
+    if !valid_variable(variable) { fail .InvalidVariable }
+    check_order(order)?
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    try { quotient_engine.ast.validate(center)? } catch { _ => fail .Limit }
+    if center is .Rel(_, _, _) { fail .InvalidCenter }
+    if depends_on(clone(center)?, variable)? { fail .InvalidCenter }
+    let a = simplified(clone(center)?)?
+    if numerically_undefined(clone(a)?) { fail .InvalidCenter }
+    let maclaurin = is_zero(clone(a)?)
+    let center_text = text(clone(a)?)?
+    let f = reduced(roots_to_powers(simplified(clone(expr)?)?)?, variable)?
+    let function_text = text(clone(f)?)?
+    let base: quotient_engine.ast.Expr = if maclaurin { .Var(variable.clone()) } else { simplified(.Add([.Var(variable.clone()), .Neg(boxed(clone(a)?))]))? }
+    let base_text = text(clone(base)?)?
+
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    let kind = if maclaurin { "Maclaurin" } else { "Taylor" }
+    note(mut rec, .Simplify, "Expand ${function_text} as a ${kind} polynomial around ${variable} = ${center_text} up to order ${order}.", function_text.clone())?
+
+    let terms: Vec<TaylorTerm> = []
+    let kept: Vec<quotient_engine.ast.Expr> = []
+    let current = clone(f)?
+    let degree = 0i64
+    let k = 0i64
+    while k <= order {
+        if k > 0i64 { current = reduced(differentiate_once(clone(current)?, variable)?, variable)? }
+        let derivative_text = text(clone(current)?)?
+        let label = derivative_label(k, variable)
+        if k > 0i64 {
+            note(mut rec, .Evaluate, "Differentiate to get ${label} = ${derivative_text}.", "${label} = ${derivative_text}")?
+        }
+        let value = evaluate_at(clone(current)?, variable, clone(a)?)?
+        let value_text = text(clone(value)?)?
+        note(mut rec, .Substitute, "Evaluate ${label} at ${variable} = ${center_text} to get ${value_text}.", "${label} at ${center_text} = ${value_text}")?
+        let fact = factorial(k)
+        let coefficient = normal(coefficient_of(clone(value)?, k)?)?
+        let coefficient_text = text(clone(coefficient)?)?
+        if k >= 2i64 {
+            note(mut rec, .ReduceFraction, "Divide by ${k}! = ${fact} to get the coefficient ${coefficient_text}.", "${value_text} / ${fact} = ${coefficient_text}")?
+        } else {
+            note(mut rec, .ReduceFraction, "Divide by ${k}! = 1, so the coefficient is ${coefficient_text}.", "${coefficient_text}")?
+        }
+        let zero = is_zero(clone(coefficient)?)
+        let term = if zero { integer(0) } else { term_of(clone(coefficient)?, clone(base)?, k)? }
+        let term_text = text(clone(term)?)?
+        if zero {
+            note(mut rec, .Simplify, "The coefficient is 0, so the term of order ${k} drops out.", "0")?
+        } else {
+            kept.push(clone(term)?)
+            degree = k
+            if k == 0i64 {
+                note(mut rec, .Simplify, "The constant term is ${term_text}.", term_text.clone())?
+            } else {
+                note(mut rec, .Distribute, "Multiply the coefficient by (${base_text})^${k} to get the term ${term_text}.", term_text.clone())?
+            }
+        }
+        terms.push(TaylorTerm {
+            order: k,
+            derivative: clone(current)?,
+            derivative_text: derivative_text,
+            value: value,
+            value_text: value_text,
+            factorial: fact,
+            coefficient: coefficient,
+            coefficient_text: coefficient_text,
+            term: term,
+            term_text: term_text,
+            is_zero: zero,
+        })
+        k += 1i64
+    }
+
+    let polynomial: quotient_engine.ast.Expr = if kept.is_empty() {
+        integer(0)
+    } else if kept.len() == 1u64 {
+        kept[0u64].clone()
+    } else {
+        .Add(kept.clone())
+    }
+    let polynomial_text = text(clone(polynomial)?)?
+    note(mut rec, .CombineLikeTerms, "Add the nonzero terms to get the ${kind} polynomial ${polynomial_text}.", polynomial_text.clone())?
+
+    TaylorSeries {
+        variable: variable.clone(),
+        center: a,
+        center_text: center_text,
+        order: order,
+        maclaurin: maclaurin,
+        function_text: function_text,
+        text: polynomial_text,
+        latex: latex(clone(polynomial)?)?,
+        polynomial: polynomial,
+        degree: degree,
+        terms: terms,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Compute the Taylor polynomial of a typed expression around a typed center up to the given order.
+pub fn taylor(expr: quotient_engine.ast.Expr, variable: str, center: quotient_engine.ast.Expr, order: i64) -> TaylorSeries fails { TaylorError } {
+    taylor_core(expr, variable, center, order)?
+}
+
+priv fn parse_one(source: str) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if entry.expression is .Rel(_, _, _) { fail .Statement }
+    entry.expression.clone()
+}
+
+/// Parse the function and the center from source text, then compute the Taylor polynomial.
+pub fn taylor_source(source: str, variable: str, center: str, order: i64) -> TaylorSeries fails { TaylorError } {
+    let f = parse_one(source)?
+    let a = parse_one(center)?
+    taylor_core(f, variable, a, order)?
+}

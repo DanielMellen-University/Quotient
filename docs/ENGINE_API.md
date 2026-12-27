@@ -1596,3 +1596,33 @@ a cycle with the same error, and a chain deeper than 32 expansions fails with
 with `BuiltinCollision`, and repeated parameter names fail with
 `DuplicateParameter`. `quotient_engine.api.user_function_error_code(error)`
 returns the stable spelling, such as `RECURSIVE_DEFINITION`.
+
+## Taylor and Maclaurin series
+
+`quotient_engine.api.taylor(expr, variable, center, order)` computes the
+Taylor polynomial of a typed expression around a typed center up to the given
+order by repeated symbolic differentiation.
+`quotient_engine.api.taylor_source(source, variable, center, order)` parses
+the function and the center from source text first. A center of zero gives
+the Maclaurin polynomial.
+
+For each order k from 0 to n, the engine differentiates the function k times,
+evaluates the derivative at the center, and divides by k! to get the
+coefficient of (x - a)^k. Terms with coefficient zero are left out of the
+polynomial. For example, the Maclaurin polynomial of `sin(x)` to order 5 is
+`x - x^3/6 + x^5/120`, and the Taylor polynomial of `ln(x)` around 1 to order
+3 is `(x - 1) - (x - 1)^2/2 + (x - 1)^3/3`.
+
+The result is a `TaylorSeries`. `polynomial` is the polynomial AST, which the
+Graph tab can plot next to the function, and `text` and `latex` are its
+rendered forms. `terms` lists every order with the derivative, its value at
+the center, k!, the coefficient, and the term. `steps` lists one
+plain-English sentence for each of those parts, and `log` is the matching
+`StepLog`.
+
+Orders above 12 fail with `OrderTooLarge`, and negative orders fail with
+`NegativeOrder`. When the function or one of its derivatives is undefined at
+the center, such as `ln(x)`, `1/x`, or `sqrt(x)` around 0 for order 1 or
+higher, the call fails with `Undefined`. A center that depends on the
+variable fails with `InvalidCenter`. This is a typed engine API and does not
+add a `quotient_call` operation.
