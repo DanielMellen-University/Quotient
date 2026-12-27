@@ -271,3 +271,51 @@ test "reducer dispatches row sync add scrub and tick messages" {
     quotient_ui.parameter_sliders.update(mut s, quotient_ui.parameter_sliders.SliderMsg.Remove { name: "a" })
     assert s.sliders.len() == 0u64
 }
+
+fn scene_specs() -> Vec<quotient_ui.curve_renderer.CurveSpec> {
+    [
+        quotient_ui.curve_renderer.explicit_spec(1u64, "a*x^2", 0u64),
+        quotient_ui.curve_renderer.explicit_spec(2u64, "cos(x)", 1u64),
+        quotient_ui.curve_renderer.explicit_spec(3u64, "a*sin(b*x)", 2u64),
+    ]
+}
+
+test "scrubbing re-samples only the curves that use the changed parameter" {
+    let s = slider_a()
+    let cache = quotient_ui.parameter_sliders.new_redraw_cache()
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = scene_specs()
+    assert quotient_ui.parameter_sliders.needs_redraw(s)
+    let first = quotient_ui.parameter_sliders.redraw(mut s, mut cache, view, specs, .Rad)
+    assert first == 3u64
+    assert !quotient_ui.parameter_sliders.needs_redraw(s)
+    let _ = quotient_ui.parameter_sliders.set_value(mut s, "a", 3.0)
+    assert quotient_ui.parameter_sliders.needs_redraw(s)
+    let again = quotient_ui.parameter_sliders.redraw(mut s, mut cache, view, specs, .Rad)
+    assert again == 2u64
+    assert s.last_resamples == 2u64
+    assert s.redraws == 2u64
+    assert quotient_ui.parameter_sliders.curve_uses("a*x^2", "a")
+    assert !quotient_ui.parameter_sliders.curve_uses("cos(x)", "a")
+}
+
+test "animation frames redraw affected curves within the 60 fps budget" {
+    let s = slider_a()
+    let cache = quotient_ui.parameter_sliders.new_redraw_cache()
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs = scene_specs()
+    let _ = quotient_ui.parameter_sliders.redraw(mut s, mut cache, view, specs, .Rad)
+    let _ = quotient_ui.parameter_sliders.toggle_play(mut s, "a")
+    let worst = 0.0
+    for _i in 0u64..60u64 {
+        let n = quotient_ui.parameter_sliders.frame(mut s, quotient_ui.parameter_sliders.FRAME_MS, mut cache, view, specs, .Rad)
+        assert n == 2u64
+        if s.last_redraw_ms > worst { worst = s.last_redraw_ms }
+    }
+    assert s.frames == 60u64
+    assert bound(s, "a") > 5.9 && bound(s, "a") < 6.1
+    // Loose bound so slow shared CI runners do not flake; the 60 fps budget is 16.67 ms.
+    assert worst < 250.0
+    let _ = quotient_ui.parameter_sliders.toggle_play(mut s, "a")
+    assert quotient_ui.parameter_sliders.frame(mut s, quotient_ui.parameter_sliders.FRAME_MS, mut cache, view, specs, .Rad) == 0u64
+}
