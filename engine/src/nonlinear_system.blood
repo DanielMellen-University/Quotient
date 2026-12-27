@@ -641,3 +641,100 @@ priv fn sort_points(points: Vec<Point>) -> Vec<Point> {
     }
     out
 }
+
+/// Solve by substitution. Returns None when the substituted equation is not polynomial.
+priv fn solve_by_substitution(equations: Vec<Equation>, names: Vec<str>) -> Option<NonlinearSolution> fails { NonlinearError } {
+    let method: Method = .Substitution
+    let one_d_expr: quotient_engine.ast.Expr = constant_expr(0)
+    let isolation: Isolation = Isolation { equation: 0u64, variable: names[1u64].clone(), other: names[0u64].clone(), value: constant_expr(0), explicit: false }
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    let first_text = equations[0u64].text.clone()
+    let second_text = equations[1u64].text.clone()
+    note(mut rec, .Simplify, "Write the system as equation 1: ${first_text} and equation 2: ${second_text}.", "${first_text}; ${second_text}")?
+
+    if explicit_pair(copy_equations(equations)?, names)? is .Some((a, b)) {
+        method = .ExplicitPair
+        isolation = copy_isolation(a)?
+        let fa = pretty(text(clone_expr(a.value)?)?)
+        let fb = pretty(text(clone_expr(b.value)?)?)
+        note(mut rec, .Evaluate, "Both equations give ${a.variable} explicitly: ${a.variable} = ${fa} and ${a.variable} = ${fb}.", "${a.variable} = ${fa}; ${a.variable} = ${fb}")?
+        one_d_expr = simplified(.Add([clone_expr(a.value)?, .Neg(boxed(clone_expr(b.value)?))]))?
+        let shown = pretty(text(clone_expr(one_d_expr)?)?)
+        note(mut rec, .Substitute, "Set the two expressions for ${a.variable} equal, which gives ${shown} = 0 in ${a.other} only.", "${shown} = 0")?
+    } else {
+        let .Some(found) = choose_isolation(copy_equations(equations)?, names)? else { return .None }
+        isolation = found
+        let value_text = pretty(text(clone_expr(isolation.value)?)?)
+        let number = isolation.equation + 1u64
+        if isolation.explicit {
+            note(mut rec, .Evaluate, "Equation ${number} gives ${isolation.variable} explicitly: ${isolation.variable} = ${value_text}.", "${isolation.variable} = ${value_text}")?
+        } else {
+            note(mut rec, .Balance, "Equation ${number} is linear in ${isolation.variable}, so isolate it: ${isolation.variable} = ${value_text}.", "${isolation.variable} = ${value_text}")?
+        }
+        one_d_expr = substituted_equation(copy_equations(equations)?, copy_isolation(isolation)?)?
+        let other_number = if isolation.equation == 0u64 { 2u64 } else { 1u64 }
+        let shown = pretty(text(clone_expr(one_d_expr)?)?)
+        note(mut rec, .Substitute, "Substitute ${isolation.variable} = ${value_text} into equation ${other_number} to get ${shown} = 0, which has only ${isolation.other}.", "${shown} = 0")?
+    }
+
+    let solved = solve_one_d(clone_expr(one_d_expr)?, isolation.other)?
+    if !solved.ok { return .None }
+    for step in solved.steps {
+        note(mut rec, .Evaluate, step.clone(), "${pretty(text(clone_expr(one_d_expr)?)?)} = 0 [${rec.steps.len()}]")?
+    }
+
+    let outcome: Outcome = .Solutions
+    let points: Vec<Point> = []
+    if solved.all_values {
+        outcome = .Infinite
+        note(mut rec, .Evaluate, "The substituted equation is true for every ${isolation.other}, so the two equations describe the same curve.", "every ${isolation.other}")?
+    } else {
+        for root in solved.roots {
+            let (maybe_value, isolated_text, approx) = back_text(copy_isolation(isolation)?, root)?
+            let .Some(isolated_value) = maybe_value else { continue }
+            let other_text = if root.approximate { decimal(root.real) } else { pretty(root.text.clone()) }
+            let point = make_point(names, copy_isolation(isolation)?, isolated_value, isolated_text.clone(), root.real, other_text.clone(), approx || root.approximate, 0.0)
+            let check = residual_at(copy_equations(equations)?, names, point.first, point.second)?
+            if check > 1e-6 { continue }
+            let mut_point = Point { first: point.first, second: point.second, first_text: point.first_text.clone(), second_text: point.second_text.clone(), residual: check, approximate: point.approximate }
+            note(mut rec, .Substitute, "Substitute ${isolation.other} = ${other_text} into ${isolation.variable} = ${pretty(text(clone_expr(isolation.value)?)?)} to get ${isolation.variable} = ${isolated_text}.", "${isolation.variable} = ${isolated_text}")?
+            points.push(mut_point)
+        }
+    }
+    let points = dedup_points(sort_points(points))
+    if outcome is .Solutions && points.is_empty() {
+        outcome = .NoSolution
+        note(mut rec, .Evaluate, "The substituted equation has no real solution, so the curves do not meet at a real point.", "no real solution")?
+    }
+    let approximate = any_approximate(points)
+    let solution_text = if outcome is .Infinite { "Infinitely many solutions" } else { pair_text(names, points, approximate) }
+    note(mut rec, .Evaluate, "The solution is ${solution_text}.", solution_text.clone())?
+    .Some(NonlinearSolution {
+        variables: names.clone(),
+        equations: [first_text, second_text],
+        outcome: outcome,
+        method: method,
+        approximate: approximate,
+        points: points,
+        solution_text: solution_text,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    })
+}
+
+priv fn any_approximate(points: Vec<Point>) -> bool {
+    for p in points { if p.approximate { return true } }
+    false
+}
+
+priv fn dedup_points(points: Vec<Point>) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for p in points {
+        let seen = false
+        for q in out {
+            if (p.first - q.first).abs() < 1e-7 && (p.second - q.second).abs() < 1e-7 { seen = true }
+        }
+        if !seen { out.push(copy_point(p)) }
+    }
+    out
+}
