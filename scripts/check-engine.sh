@@ -141,7 +141,7 @@ for spec in inequality_tests:18 api_tests:10 wire_tests:23; do
   printf 'Inequality native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
 # QT-025: run the extrema tests by path and require every declared test to execute.
-for spec in extrema_tests:17; do
+for spec in extrema_tests:20; do
   file=src/${spec%:*}.blood
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
