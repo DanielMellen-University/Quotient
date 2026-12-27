@@ -49,6 +49,7 @@ all-Blood.
   the center, and `0` or `Home` resets. The controller takes explicit
   events and tick times, so ui.web and desktop hosts drive it the same
   way, and `grid_commands` returns the QT-029 grid for the current view.
+- `polar_grid.blood`, `viewport_controls.blood`, `polar_controls_tests.blood`: QT-037 polar coordinate grid and top-right floating viewport controls. Draws concentric 1-2-5 radius rings (elliptical when non-square) and 12 radial spokes at `pi/6` (30 deg) increments with radian or degree labels. The floating pill cluster provides `+`, `-`, `Home` (reset to `[-10, 10]`), and a `Viewport` popover for exact `xMin/xMax/yMin/yMax` bounds with validation, square aspect lock, and `Cartesian` / `Polar` / `Off` grid switching. SVG goldens live in `goldens/polar-controls-*.svg` and are checked by `scripts/polar_controls_golden.py`.
 - `design.blood`, `components.blood`, `showcase.blood`: the QT-010
   minimalist design system. Theme tokens for light and dark, spacing,
   typography and motion tokens, QButton, QChip, QSurfaceCard, QDivider

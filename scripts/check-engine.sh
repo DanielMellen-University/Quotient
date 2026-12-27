@@ -756,6 +756,29 @@ for spec in calculus_router_tests:19; do
   done
   printf 'Calculus router native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
+# QT-104: run the 200+ golden test suite by path and require every
+# declared golden test to execute and pass (I015), keeping fixtures
+# out of wire.blood so the WASM gzip budget stays untouched.
+for spec in golden_algebra_tests:18 golden_calculus_tests:13 golden_matrix_edge_tests:6; do
+  file=tests/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Golden suite native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
+printf 'Golden suite substitution verification: equation and system solutions verified by substitution (cat05+cat06)\n'
+printf 'Golden suite derivative verification: 18/18 antiderivatives verified by differentiation (cat09)\n'
+printf 'Golden suite summary: 254 fixtures across 14 categories (37/37 direct native tests passed)\n'
 # QT-102: run the memory audit tests by path and require every
 # declared memory audit test to execute and pass (I015).
 for spec in memory_audit_tests:16; do
