@@ -1,0 +1,823 @@
+namespace quotient_engine.linear_solver
+
+/// Structured failures from the linear equation solver.
+pub enum LinearError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    NotEquation,
+    AmbiguousVariable,
+    InvalidVariable,
+    NotLinear,
+    Undefined,
+    Limit,
+    Internal,
+}
+
+@derive(Copy, Eq)
+pub enum Outcome { Unique, AllReal, NoSolution, Conditional }
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Unique => "unique",
+        .AllReal => "all_real",
+        .NoSolution => "no_solution",
+        .Conditional => "conditional",
+    }
+}
+
+/// Both sides after substituting the solution, and whether they agree.
+pub struct Verification {
+    pub left_text: str,
+    pub right_text: str,
+    pub equal: bool,
+}
+
+pub struct LinearSolution {
+    pub variable: str,
+    pub outcome: Outcome,
+    /// The exact solution expression when the outcome is unique.
+    pub solution: Option<quotient_engine.ast.Expr>,
+    /// "x = 12", "All real numbers", or "No solution".
+    pub solution_text: str,
+    /// Plain conditions such as "a != 0" that the unique solution needs.
+    pub conditions: Vec<str>,
+    pub steps: quotient_engine.steps.StepLog,
+    pub verification: Verification,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { LinearError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { LinearError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clean(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    simplified(expanded(simplified(value)?)?)?
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch { _ => fail .Internal }
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .UnsupportedExpression => fail .NotLinear,
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn equation(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Rel(.Eq, boxed(move left), boxed(move right))
+}
+
+priv fn snapshot(value: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { LinearError } {
+    try { quotient_engine.steps.snapshot_expr(value)? } catch { _ => fail .Limit }
+}
+
+priv fn record(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { LinearError } {
+    try { let _ = log.push(rule, snapshot(before)?, snapshot(after)?)?; } catch { _ => fail .Limit }
+}
+
+/// Solve one equation for the inferred unknown.
+pub fn solve(source: str) -> LinearSolution fails { LinearError } {
+    solve_for(source, "")?
+}
+
+/// Solve one equation for the named unknown. An empty name infers it.
+pub fn solve_for(source: str, requested: str) -> LinearSolution fails { LinearError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let .Rel(op, left_box, right_box) = entry.expression else { fail .NotEquation }
+    if op != .Eq { fail .NotEquation }
+    let left = child(left_box)?
+    let right = child(right_box)?
+    let variable = choose_variable(left, right, requested)?
+    let original = equation(clone(left)?, clone(right)?)
+    let left_work = rewrite(left, variable)?
+    let right_work = rewrite(right, variable)?
+    let left_expanded = expanded(clone(left_work)?)?
+    let right_expanded = expanded(clone(right_work)?)?
+    let log = quotient_engine.steps.StepLog.new()
+    let expanded_equation = equation(clone(left_expanded)?, clone(right_expanded)?)
+    record(mut log, .Distribute, clone(original)?, clone(expanded_equation)?)?
+
+    let left_form = linear_form(clone(left_expanded)?, variable)?
+    let right_form = linear_form(clone(right_expanded)?, variable)?
+    let left_coeff = clean(left_form.coeff)?
+    let right_coeff = clean(right_form.coeff)?
+    let left_const = clean(left_form.constant)?
+    let right_const = clean(right_form.constant)?
+
+    let coefficient = simplified(subtract(clone(left_coeff)?, clone(right_coeff)?))?
+    let constant = simplified(subtract(clone(left_const)?, clone(right_const)?))?
+
+    let previous = clone(expanded_equation)?
+    if !is_zero_expr(right_coeff)? {
+        let moved_variables = equation(
+            subtract(clone(left_expanded)?, variable_term(clone(right_coeff)?, variable)),
+            subtract(clone(right_expanded)?, variable_term(clone(right_coeff)?, variable)),
+        )
+        let collected_variables = equation(
+            clean(.Add([variable_term(clone(coefficient)?, variable), clone(left_const)?]))?,
+            clone(right_const)?,
+        )
+        record(mut log, .Balance, clone(previous)?, clone(moved_variables)?)?
+        record(mut log, .CombineLikeTerms, moved_variables, clone(collected_variables)?)?
+        previous = collected_variables
+    }
+
+    let conditions: Vec<str> = []
+    let outcome: Outcome = .Unique
+    let solution: Option<quotient_engine.ast.Expr> = .None
+    let solution_text = ""
+
+    if is_zero_expr(coefficient)? {
+        let constants = equation(clone(left_const)?, clone(right_const)?)
+        record(mut log, .Simplify, clone(previous)?, clone(constants)?)?
+        if is_zero_expr(constant)? {
+            outcome = .AllReal
+            solution_text = "All real numbers"
+        } else if is_number(constant) {
+            outcome = .NoSolution
+            solution_text = "No solution"
+        } else {
+            outcome = .Conditional
+            let shown = text(constant)?
+            solution_text = "All real numbers when ${shown} = 0, otherwise no solution"
+        }
+        let conclusion = equation(integer(0), clean(clone(constant)?)?)
+        record(mut log, .CombineLikeTerms, constants, conclusion)?
+    } else {
+        if !is_zero_expr(left_const)? {
+            let moved_constants = equation(
+                subtract(clone(previous_left(previous, variable)?)?, clone(left_const)?),
+                subtract(clone(right_const)?, clone(left_const)?),
+            )
+            let isolated = equation(
+                clean(variable_term(clone(coefficient)?, variable))?,
+                clean(subtract(clone(right_const)?, clone(left_const)?))?,
+            )
+            record(mut log, .Balance, clone(previous)?, clone(moved_constants)?)?
+            record(mut log, .CombineLikeTerms, moved_constants, clone(isolated)?)?
+            previous = isolated
+        }
+        let numerator = clean(subtract(clone(right_const)?, clone(left_const)?))?
+        let quotient = normalized(.Div(boxed(numerator), boxed(clone(coefficient)?)))?
+        let solved = equation(.Var(variable.clone()), clone(quotient)?)
+        if !same_value(coefficient, integer(1))? {
+            record(mut log, .Balance, clone(previous)?, clone(solved)?)?
+        }
+        solution_text = text(solved)?
+        collect_conditions(coefficient, mut conditions)?
+        solution = .Some(quotient)
+    }
+
+    let verification = verify(left_work, right_work, variable, outcome, solution)?
+    if outcome is .Unique {
+        if solution is .Some(value) {
+            let substituted = equation(
+                replace(clone(left_expanded)?, variable, clone(value)?)?,
+                replace(clone(right_expanded)?, variable, clone(value)?)?,
+            )
+            record(mut log, .Substitute, equation(.Var(variable.clone()), clone(value)?), clone(substituted)?)?
+            let checked = equation(
+                simplified(replace(clone(left_expanded)?, variable, clone(value)?)?)?,
+                simplified(replace(clone(right_expanded)?, variable, clone(value)?)?)?,
+            )
+            record(mut log, .Evaluate, substituted, checked)?
+        }
+    }
+
+    LinearSolution {
+        variable: variable.clone(),
+        outcome: outcome,
+        solution: solution,
+        solution_text: solution_text.clone(),
+        conditions: move conditions,
+        steps: log,
+        verification: verification,
+    }
+}
+
+priv fn solution_expr(solution: Option<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { LinearError } {
+    match solution {
+        .Some(value) => clone(value)?,
+        .None => integer(0),
+    }
+}
+
+priv fn is_number(value: quotient_engine.ast.Expr) -> bool {
+    match value {
+        .Num(_) => true,
+        .Neg(inner) => is_number_box(inner),
+        _ => false,
+    }
+}
+
+priv fn is_number_box(value: Box<quotient_engine.ast.Expr>) -> bool {
+    try { is_number(quotient_engine.ast.boxed_child(value)?) } catch { _ => false }
+}
+
+priv fn verify(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, variable: str, outcome: Outcome, solution: Option<quotient_engine.ast.Expr>) -> Verification fails { LinearError } {
+    if outcome is .Unique {
+        let value = solution_expr(solution)?
+        let left_value = simplified(replace(left, variable, clone(value)?)?)?
+        let right_value = simplified(replace(right, variable, value)?)?
+        let equal = same_value(clone(left_value)?, clone(right_value)?)?
+        return Verification { left_text: text(left_value)?, right_text: text(right_value)?, equal: equal }
+    }
+    let equal = same_value(clone(left)?, clone(right)?)?
+    Verification { left_text: text(left)?, right_text: text(right)?, equal: equal }
+}
+
+priv fn is_letter(byte: u8) -> bool {
+    (byte >= 65u8 && byte <= 90u8) || (byte >= 97u8 && byte <= 122u8)
+}
+
+/// School notation writes a product of single-letter names as one word,
+/// so "ax" means a times x when the unknown is x.
+priv fn split_product(name: str, variable: str) -> Option<Vec<str>> {
+    if variable.len() != 1u64 || name.len() < 2u64 { return .None }
+    let last = name.len() - 1u64
+    if name[last..name.len()] != variable { return .None }
+    let parts: Vec<str> = []
+    for i in 0u64..name.len() {
+        if !is_letter(name.byte(i)) { return .None }
+        parts.push(name[i..i + 1u64].clone())
+    }
+    .Some(move parts)
+}
+
+priv fn rewrite(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { LinearError } {
+    match value {
+        .Var(name) => {
+            match split_product(name, variable) {
+                .Some(parts) => {
+                    let factors: Vec<quotient_engine.ast.Expr> = []
+                    for part in parts { factors.push(.Var(part.clone())) }
+                    .Mul(move factors)
+                },
+                .None => .Var(name.clone()),
+            }
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(rewrite(term, variable)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(rewrite(factor, variable)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(rewrite(child(a)?, variable)?), boxed(rewrite(child(b)?, variable)?)),
+        .Pow(a, b) => .Pow(boxed(rewrite(child(a)?, variable)?), boxed(rewrite(child(b)?, variable)?)),
+        .Neg(a) => .Neg(boxed(rewrite(child(a)?, variable)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(rewrite(arg, variable)?) }
+            .Call(name.clone(), move out)
+        },
+        other => clone(other)?,
+    }
+}
+
+priv fn names(value: quotient_engine.ast.Expr, mut out: Vec<str>) fails { LinearError } {
+    match value {
+        .Var(name) => {
+            if !out.contains(name) { out.push(name.clone()) }
+        },
+        .Add(terms) => {
+            for term in terms { names(term, mut out)? }
+        },
+        .Mul(factors) => {
+            for factor in factors { names(factor, mut out)? }
+        },
+        .Div(a, b) => {
+            names(child(a)?, mut out)?
+            names(child(b)?, mut out)?
+        },
+        .Pow(a, b) => {
+            names(child(a)?, mut out)?
+            names(child(b)?, mut out)?
+        },
+        .Neg(a) => names(child(a)?, mut out)?,
+        .Call(_, args) => {
+            for arg in args { names(arg, mut out)? }
+        },
+        _ => {},
+    }
+}
+
+priv fn choose_variable(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, requested: str) -> str fails { LinearError } {
+    if requested.len() > 0u64 {
+        for i in 0u64..requested.len() {
+            if !is_letter(requested.byte(i)) { fail .InvalidVariable }
+        }
+        return requested.clone()
+    }
+    let found: Vec<str> = []
+    names(left, mut found)?
+    names(right, mut found)?
+    if found.contains("x") { return "x" }
+    for name in found {
+        if split_product(name, "x").is_some() { return "x" }
+    }
+    if found.is_empty() { return "x" }
+    if found.len() == 1u64 { return found[0u64].clone() }
+    fail .AmbiguousVariable
+}
+
+priv struct Form {
+    coeff: quotient_engine.ast.Expr,
+    constant: quotient_engine.ast.Expr,
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { LinearError } {
+    let found: Vec<str> = []
+    names(value, mut found)?
+    found.contains(variable)
+}
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.is_empty() { return integer(1) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(0) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+priv fn negate(move value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Neg(boxed(move value))
+}
+
+priv fn as_integer(value: quotient_engine.ast.Expr) -> Option<i64> fails { LinearError } {
+    match value {
+        .Num(n) => {
+            if n.denominator() != std.bigint.BigInt.one() { return .None }
+            try { .Some(n.numerator().to_i64_checked()?) } catch { _ => .None }
+        },
+        .Neg(inner) => {
+            match as_integer(child(inner)?)? {
+                .Some(k) => .Some(-k),
+                .None => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Split an expanded expression into coeff * variable + constant.
+priv fn linear_form(value: quotient_engine.ast.Expr, variable: str) -> Form fails { LinearError } {
+    match value {
+        .Num(_) => Form { coeff: integer(0), constant: value.clone() },
+        .Float(_) => fail .NotLinear,
+        .Const(_) => Form { coeff: integer(0), constant: value.clone() },
+        .Var(name) => {
+            if name == variable {
+                Form { coeff: integer(1), constant: integer(0) }
+            } else {
+                Form { coeff: integer(0), constant: .Var(name.clone()) }
+            }
+        },
+        .Neg(inner) => {
+            let form = linear_form(child(inner)?, variable)?
+            Form { coeff: negate(form.coeff), constant: negate(form.constant) }
+        },
+        .Add(terms) => {
+            let coeffs: Vec<quotient_engine.ast.Expr> = []
+            let constants: Vec<quotient_engine.ast.Expr> = []
+            for term in terms {
+                let form = linear_form(term, variable)?
+                coeffs.push(move form.coeff)
+                constants.push(move form.constant)
+            }
+            Form { coeff: sum(move coeffs), constant: sum(move constants) }
+        },
+        .Mul(factors) => {
+            let dependent: Vec<quotient_engine.ast.Expr> = []
+            let independent: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors {
+                if depends(factor, variable)? { dependent.push(factor.clone()) } else { independent.push(factor.clone()) }
+            }
+            if dependent.is_empty() { return Form { coeff: integer(0), constant: .Mul(move independent) } }
+            if dependent.len() > 1u64 { fail .NotLinear }
+            let form = linear_form(dependent[0u64].clone(), variable)?
+            let scale = product(move independent)
+            Form {
+                coeff: product([clone(scale)?, form.coeff]),
+                constant: product([scale, form.constant]),
+            }
+        },
+        .Div(top, bottom) => {
+            let denominator = child(bottom)?
+            if depends(denominator, variable)? { fail .NotLinear }
+            let form = linear_form(child(top)?, variable)?
+            Form {
+                coeff: .Div(boxed(form.coeff), boxed(clone(denominator)?)),
+                constant: .Div(boxed(form.constant), boxed(denominator)),
+            }
+        },
+        .Pow(base, exponent) => {
+            let b = child(base)?
+            let e = child(exponent)?
+            if !depends(b, variable)? && !depends(e, variable)? {
+                return Form { coeff: integer(0), constant: .Pow(boxed(b), boxed(e)) }
+            }
+            if depends(e, variable)? { fail .NotLinear }
+            match as_integer(e)? {
+                .Some(k) => {
+                    if k == 1i64 { linear_form(b, variable)? }
+                    else if k == 0i64 { fail .NotLinear }
+                    else { fail .NotLinear }
+                },
+                .None => fail .NotLinear,
+            }
+        },
+        .Call(_, args) => {
+            for arg in args {
+                if depends(arg, variable)? { fail .NotLinear }
+            }
+            Form { coeff: integer(0), constant: value.clone() }
+        },
+        _ => fail .NotLinear,
+    }
+}
+
+/// Sparse multivariate polynomial over the rationals, used only to decide
+/// exact equality and exact zero for verification and classification.
+priv struct Term {
+    names: Vec<str>,
+    powers: Vec<i64>,
+    coeff: quotient_engine.rational.Rational,
+}
+
+priv struct Poly {
+    terms: Vec<Term>,
+}
+
+priv struct Frac {
+    num: Poly,
+    den: Poly,
+}
+
+priv fn poly_zero() -> Poly { Poly { terms: [] } }
+
+priv fn poly_one() -> Poly {
+    Poly { terms: [Term { names: [], powers: [], coeff: quotient_engine.rational.Rational.one() }] }
+}
+
+priv fn poly_const(move value: quotient_engine.rational.Rational) -> Poly {
+    if value.is_zero() { return poly_zero() }
+    Poly { terms: [Term { names: [], powers: [], coeff: value }] }
+}
+
+priv fn poly_atom(name: str) -> Poly {
+    Poly { terms: [Term { names: [name.clone()], powers: [1i64], coeff: quotient_engine.rational.Rational.one() }] }
+}
+
+priv fn mono_cmp(a: Term, b: Term) -> i64 {
+    let i = 0u64
+    while i < a.names.len() && i < b.names.len() {
+        let order = std.text.cmp(a.names[i], b.names[i])
+        if order is .Less { return -1i64 }
+        if order is .Greater { return 1i64 }
+        if a.powers[i] != b.powers[i] {
+            if a.powers[i] < b.powers[i] { return -1i64 }
+            return 1i64
+        }
+        i += 1u64
+    }
+    if a.names.len() < b.names.len() { return -1i64 }
+    if a.names.len() > b.names.len() { return 1i64 }
+    0i64
+}
+
+priv fn poly_insert(move poly: Poly, term: Term) -> Poly fails { LinearError } {
+    if term.coeff.is_zero() { return poly }
+    let out: Vec<Term> = []
+    let placed = false
+    for existing in poly.terms {
+        let order = mono_cmp(existing, term)
+        if order == 0i64 {
+            let merged = try { existing.coeff.add(term.coeff)? } catch { _ => fail .Limit }
+            if !merged.is_zero() {
+                out.push(Term { names: existing.names.clone(), powers: existing.powers.clone(), coeff: move merged })
+            }
+            placed = true
+        } else {
+            if order > 0i64 && !placed {
+                out.push(Term { names: term.names.clone(), powers: term.powers.clone(), coeff: term.coeff.clone() })
+                placed = true
+            }
+            out.push(existing.clone())
+        }
+    }
+    if !placed {
+        out.push(Term { names: term.names.clone(), powers: term.powers.clone(), coeff: term.coeff.clone() })
+    }
+    if out.len() > 4096u64 { fail .Limit }
+    Poly { terms: move out }
+}
+
+priv fn poly_add(move a: Poly, b: Poly) -> Poly fails { LinearError } {
+    let out = a
+    for term in b.terms { out = poly_insert(out, term.clone())? }
+    out
+}
+
+priv fn poly_neg(a: Poly) -> Poly {
+    let out: Vec<Term> = []
+    for term in a.terms {
+        out.push(Term { names: term.names.clone(), powers: term.powers.clone(), coeff: term.coeff.neg() })
+    }
+    Poly { terms: move out }
+}
+
+priv fn mono_mul(a: Term, b: Term) -> Term fails { LinearError } {
+    let names: Vec<str> = []
+    let powers: Vec<i64> = []
+    let i = 0u64
+    let j = 0u64
+    while i < a.names.len() || j < b.names.len() {
+        if j >= b.names.len() || (i < a.names.len() && std.text.cmp(a.names[i], b.names[j]) is .Less) {
+            names.push(a.names[i].clone())
+            powers.push(a.powers[i])
+            i += 1u64
+        } else if i >= a.names.len() || std.text.cmp(b.names[j], a.names[i]) is .Less {
+            names.push(b.names[j].clone())
+            powers.push(b.powers[j])
+            j += 1u64
+        } else {
+            names.push(a.names[i].clone())
+            powers.push(a.powers[i] + b.powers[j])
+            i += 1u64
+            j += 1u64
+        }
+    }
+    let coeff = try { a.coeff.mul(b.coeff)? } catch { _ => fail .Limit }
+    Term { names: move names, powers: move powers, coeff: move coeff }
+}
+
+priv fn poly_mul(a: Poly, b: Poly) -> Poly fails { LinearError } {
+    let out = poly_zero()
+    for left in a.terms {
+        for right in b.terms {
+            out = poly_insert(out, mono_mul(left, right)?)?
+        }
+    }
+    out
+}
+
+priv fn poly_is_zero(a: Poly) -> bool { a.terms.is_empty() }
+
+priv fn frac_add(a: Frac, b: Frac) -> Frac fails { LinearError } {
+    Frac { num: poly_add(poly_mul(a.num, b.den.clone())?, poly_mul(b.num, a.den.clone())?)?, den: poly_mul(a.den, b.den)? }
+}
+
+priv fn frac_mul(a: Frac, b: Frac) -> Frac fails { LinearError } {
+    Frac { num: poly_mul(a.num, b.num)?, den: poly_mul(a.den, b.den)? }
+}
+
+priv fn frac_neg(move a: Frac) -> Frac { Frac { num: poly_neg(a.num), den: a.den } }
+
+priv fn frac_div(a: Frac, b: Frac) -> Frac fails { LinearError } {
+    if poly_is_zero(b.num) { fail .Undefined }
+    Frac { num: poly_mul(a.num, b.den)?, den: poly_mul(a.den, b.num)? }
+}
+
+priv fn frac_pow(move a: Frac, exponent: i64) -> Frac fails { LinearError } {
+    if exponent < -12i64 || exponent > 12i64 { fail .Limit }
+    if exponent < 0i64 && poly_is_zero(a.num) { fail .Undefined }
+    let count = if exponent < 0i64 { -exponent } else { exponent }
+    let base = if exponent < 0i64 { Frac { num: a.den, den: a.num } } else { a }
+    let out = Frac { num: poly_one(), den: poly_one() }
+    for _ in 0i64..count { out = frac_mul(out, base.clone())? }
+    out
+}
+
+priv fn to_frac(value: quotient_engine.ast.Expr) -> Frac fails { LinearError } {
+    match value {
+        .Num(n) => Frac { num: poly_const(n.clone()), den: poly_one() },
+        .Var(name) => Frac { num: poly_atom(name), den: poly_one() },
+        .Neg(inner) => frac_neg(to_frac(child(inner)?)?),
+        .Add(terms) => {
+            let out = Frac { num: poly_zero(), den: poly_one() }
+            for term in terms { out = frac_add(out, to_frac(term)?)? }
+            out
+        },
+        .Mul(factors) => {
+            let out = Frac { num: poly_one(), den: poly_one() }
+            for factor in factors { out = frac_mul(out, to_frac(factor)?)? }
+            out
+        },
+        .Div(top, bottom) => frac_div(to_frac(child(top)?)?, to_frac(child(bottom)?)?)?,
+        .Pow(base, exponent) => {
+            match as_integer(child(exponent)?)? {
+                .Some(k) => frac_pow(to_frac(child(base)?)?, k)?,
+                .None => fail .NotLinear,
+            }
+        },
+        .Call(name, args) => {
+            // Treat an unevaluated call without the unknown as one opaque symbol.
+            let label = text(value)?
+            let _ = name
+            let _ = args
+            Frac { num: poly_atom(label), den: poly_one() }
+        },
+        .Const(c) => {
+            let label = match c {
+                .Pi => "pi",
+                .E => "e",
+                .I => "i",
+                .Inf => "inf",
+            }
+            Frac { num: poly_atom(label), den: poly_one() }
+        },
+        _ => fail .NotLinear,
+    }
+}
+
+/// Exact equality of two rational expressions in any symbols.
+priv fn same_value(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { LinearError } {
+    let left = to_frac(a)?
+    let right = to_frac(b)?
+    let difference = poly_add(poly_mul(left.num, right.den)?, poly_neg(poly_mul(right.num, left.den)?))?
+    poly_is_zero(difference)
+}
+
+priv fn is_zero_expr(value: quotient_engine.ast.Expr) -> bool fails { LinearError } {
+    let form = to_frac(value)?
+    poly_is_zero(form.num)
+}
+
+/// A nonzero rational constant, which needs no side condition.
+priv fn nonzero_constant(value: quotient_engine.ast.Expr) -> bool fails { LinearError } {
+    let form = to_frac(simplified(value)?)?
+    if form.num.terms.len() != 1u64 { return false }
+    form.num.terms[0u64].names.is_empty() && form.den.terms.len() == 1u64 && form.den.terms[0u64].names.is_empty()
+}
+
+priv fn subtract(move left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Add([left, negate(right.clone())])
+}
+
+priv fn variable_term(move coeff: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr {
+    if coeff is .Num(n) {
+        if n == quotient_engine.rational.Rational.one() { return .Var(variable.clone()) }
+    }
+    .Mul([coeff, .Var(variable.clone())])
+}
+
+priv fn replace(value: quotient_engine.ast.Expr, variable: str, replacement: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    match value {
+        .Var(name) => {
+            if name == variable { clone(replacement)? } else { .Var(name.clone()) }
+        },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(replace(term, variable, replacement)?) }
+            .Add(move out)
+        },
+        .Mul(factors) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors { out.push(replace(factor, variable, replacement)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(replace(child(a)?, variable, replacement)?), boxed(replace(child(b)?, variable, replacement)?)),
+        .Pow(a, b) => .Pow(boxed(replace(child(a)?, variable, replacement)?), boxed(replace(child(b)?, variable, replacement)?)),
+        .Neg(a) => .Neg(boxed(replace(child(a)?, variable, replacement)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(replace(arg, variable, replacement)?) }
+            .Call(name.clone(), move out)
+        },
+        other => clone(other)?,
+    }
+}
+
+priv fn condition_text(value: quotient_engine.ast.Expr) -> str fails { LinearError } {
+    let shown = text(value)?
+    "${shown} != 0"
+}
+
+priv fn rational_expr(move value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    .Num(value)
+}
+
+priv fn power_expr(name: str, power: i64) -> quotient_engine.ast.Expr fails { LinearError } {
+    let base: quotient_engine.ast.Expr = if name.starts_with("call:") || name == "pi" || name == "e" || name == "i" || name == "inf" {
+        // Opaque atoms are stored by their printed text only for equality.
+        .Var(name.clone())
+    } else {
+        .Var(name.clone())
+    }
+    if power == 1i64 { return base }
+    let magnitude = if power < 0i64 { -power } else { power }
+    let raised: quotient_engine.ast.Expr = if magnitude == 1i64 { base } else { .Pow(boxed(base), boxed(integer(magnitude))) }
+    if power < 0i64 { .Div(boxed(integer(1)), boxed(raised)) } else { raised }
+}
+
+priv fn term_expr(term: Term) -> quotient_engine.ast.Expr fails { LinearError } {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    let denominators: Vec<quotient_engine.ast.Expr> = []
+    let magnitude = term.coeff.abs()
+    if magnitude != quotient_engine.rational.Rational.one() || term.names.is_empty() {
+        factors.push(rational_expr(magnitude))
+    }
+    for i in 0u64..term.names.len() {
+        if term.powers[i] > 0i64 {
+            factors.push(power_expr(term.names[i].clone(), term.powers[i])?)
+        } else {
+            denominators.push(power_expr(term.names[i].clone(), -term.powers[i])?)
+        }
+    }
+    let top = product(factors)
+    let signed = if term.coeff.is_negative() { negate(top) } else { top }
+    if denominators.is_empty() { return signed }
+    .Div(boxed(signed), boxed(product(denominators)))
+}
+
+priv fn poly_expr(poly: Poly) -> quotient_engine.ast.Expr fails { LinearError } {
+    if poly.terms.is_empty() { return integer(0) }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    for term in poly.terms { terms.push(term_expr(term)?) }
+    sum(terms)
+}
+
+/// Rebuild a readable expression from an exact rational function.
+priv fn frac_expr(value: Frac) -> quotient_engine.ast.Expr fails { LinearError } {
+    if poly_is_zero(value.num) { return integer(0) }
+    let top = poly_expr(value.num)?
+    if value.den.terms.len() == 1u64 && value.den.terms[0u64].names.is_empty() {
+        let d = value.den.terms[0u64].coeff.clone()
+        if d == quotient_engine.rational.Rational.one() { return top }
+        if d == quotient_engine.rational.Rational.from_i64(-1) { return negate(top) }
+    }
+    let bottom = poly_expr(value.den)?
+    .Div(boxed(top), boxed(bottom))
+}
+
+priv fn normalized(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    let rebuilt = frac_expr(to_frac(value)?)?
+    clean(rebuilt)?
+}
+
+/// Left side of an equation snapshot, used to show the constant move.
+priv fn previous_left(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { LinearError } {
+    match value {
+        .Rel(_, left, _) => child(left)?,
+        other => clone(other)?,
+    }
+}
+
+/// Conditions that keep a symbolic coefficient defined and nonzero.
+priv fn collect_conditions(coefficient: quotient_engine.ast.Expr, mut conditions: Vec<str>) fails { LinearError } {
+    if nonzero_constant(coefficient)? { return }
+    let form = to_frac(coefficient)?
+    if !(form.den.terms.len() == 1u64 && form.den.terms[0u64].names.is_empty()) {
+        let shown = text(normalized_poly(form.den)?)?
+        let note = "${shown} != 0"
+        if !conditions.contains(note) { conditions.push(note) }
+    }
+    if !(form.num.terms.len() == 1u64 && form.num.terms[0u64].names.is_empty()) {
+        let shown = text(normalized_poly(form.num)?)?
+        let note = "${shown} != 0"
+        if !conditions.contains(note) { conditions.push(note) }
+    }
+}
+
+priv fn normalized_poly(poly: Poly) -> quotient_engine.ast.Expr fails { LinearError } {
+    clean(poly_expr(poly)?)?
+}

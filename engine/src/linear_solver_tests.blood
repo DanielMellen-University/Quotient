@@ -1,0 +1,232 @@
+namespace quotient_engine.linear_solver_tests
+
+priv fn solve(source: str) -> quotient_engine.linear_solver.LinearSolution fails { quotient_engine.linear_solver.LinearError } {
+    quotient_engine.api.solve_linear(source)?
+}
+
+priv fn step_texts(result: quotient_engine.linear_solver.LinearSolution) -> Vec<str> {
+    let out: Vec<str> = []
+    let steps = result.steps.finish() ?? []
+    for step in steps {
+        out.push("${step.before_text} -> ${step.after_text}")
+    }
+    out
+}
+
+priv fn rules(result: quotient_engine.linear_solver.LinearSolution) -> Vec<str> {
+    let out: Vec<str> = []
+    let steps = result.steps.finish() ?? []
+    for step in steps { out.push(quotient_engine.steps.rule_key(step.rule)) }
+    out
+}
+
+priv fn continuous(result: quotient_engine.linear_solver.LinearSolution) -> bool {
+    let steps = result.steps.finish() ?? []
+    if steps.is_empty() { return false }
+    for i in 1u64..steps.len() {
+        if steps[i - 1u64].after_text != steps[i].before_text { return false }
+    }
+    for step in steps {
+        if step.explanation.len() == 0u64 || step.explanation.contains("\u{2014}") { return false }
+    }
+    true
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = solve(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .NotEquation => "not equation",
+            .AmbiguousVariable => "ambiguous",
+            .InvalidVariable => "invalid variable",
+            .NotLinear => "not linear",
+            .Undefined => "undefined",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn wire(source: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    quotient_engine.json.write_string(mut bytes, source)
+    let quoted = std.bytes.Bytes.into_str(move bytes) ?? "\"\""
+    let request = "{\"v\":1,\"op\":\"solve_linear\",\"input\":${quoted}}"
+    quotient_engine.wire.handle_request(request)
+}
+
+test "integer coefficients give x = 12 with every move shown" {
+    let r = solve("3x - 7 = 2x + 5")?
+    assert r.solution_text == "x = 12"
+    assert r.outcome == .Unique
+    assert r.variable == "x"
+    assert r.conditions.is_empty()
+    let shown = step_texts(r)
+    assert shown.len() == 6u64
+    assert shown[0u64] == "3 * x + -7 = 2 * x + 5 -> 3 * x + -7 + -(2 * x) = 2 * x + 5 + -(2 * x)"
+    assert shown[1u64] == "3 * x + -7 + -(2 * x) = 2 * x + 5 + -(2 * x) -> x + -7 = 5"
+    assert shown[2u64] == "x + -7 = 5 -> x + -7 + -(-7) = 5 + -(-7)"
+    assert shown[3u64] == "x + -7 + -(-7) = 5 + -(-7) -> x = 12"
+    assert shown[4u64] == "x = 12 -> 3 * 12 + -7 = 2 * 12 + 5"
+    assert shown[5u64] == "3 * 12 + -7 = 2 * 12 + 5 -> 29 = 29"
+    let keys = rules(r)
+    assert keys[0u64] == "balance" && keys[1u64] == "combine_like_terms"
+    assert keys[4u64] == "substitute" && keys[5u64] == "evaluate"
+    assert continuous(r)
+    assert r.verification.equal && r.verification.left_text == "29" && r.verification.right_text == "29"
+}
+
+test "a fractional coefficient gives x = 6 after dividing" {
+    let r = solve("(2/3)x + 1 = 5")?
+    assert r.solution_text == "x = 6"
+    assert rules(r).contains("distribute")
+    assert rules(r).contains("balance")
+    assert continuous(r)
+    assert r.verification.equal && r.verification.left_text == "5"
+}
+
+test "symbolic parameters give x = (c - b) / a with the condition a != 0" {
+    let r = solve("ax + b = c")?
+    assert r.solution_text == "x = (-b + c) / a"
+    assert r.conditions.len() == 1u64 && r.conditions[0u64] == "a != 0"
+    assert r.verification.equal
+    assert continuous(r)
+    let explicit = solve("a*x + b = c")?
+    assert explicit.solution_text == r.solution_text
+    assert explicit.conditions == r.conditions
+}
+
+test "an identity reports all real numbers" {
+    let r = solve("2(x + 1) = 2x + 2")?
+    assert r.outcome == .AllReal
+    assert r.solution_text == "All real numbers"
+    assert r.solution.is_none()
+    assert r.verification.equal
+    assert continuous(r)
+    let shown = step_texts(r)
+    assert shown[shown.len() - 1u64].ends_with("-> 0 = 0")
+}
+
+test "a contradiction reports no solution" {
+    let r = solve("x + 1 = x + 3")?
+    assert r.outcome == .NoSolution
+    assert r.solution_text == "No solution"
+    assert !r.verification.equal
+    assert continuous(r)
+    let shown = step_texts(r)
+    assert shown.contains("x + 1 + -x = x + 3 + -x -> 1 = 3")
+}
+
+test "nested parentheses expand before collecting terms" {
+    let r = solve("2*(3*(x+1)) = 4")?
+    assert r.solution_text == "x = -1/3"
+    let shown = step_texts(r)
+    assert shown[0u64] == "2 * (3 * (x + 1)) = 4 -> 6 * x + 6 = 4"
+    assert r.verification.equal
+    assert continuous(r)
+}
+
+test "negative coefficients and a zero solution stay exact" {
+    let negative = solve("-2x = 6")?
+    assert negative.solution_text == "x = -3"
+    assert negative.verification.equal
+    let zero = solve("2x = 0")?
+    assert zero.solution_text == "x = 0"
+    assert zero.verification.equal && zero.verification.left_text == "0"
+    let both = solve("5 - 3x = 2x - 10")?
+    assert both.solution_text == "x = 3"
+    assert both.verification.equal
+}
+
+test "fractions on both sides and decimal coefficients stay exact" {
+    let halves = solve("x/2 + 1/3 = 5/6")?
+    assert halves.solution_text == "x = 1"
+    assert halves.verification.equal
+    let decimal = solve("0.5x = 1")?
+    assert decimal.solution_text == "x = 2"
+    let divided = solve("(x+1)/2 = 3")?
+    assert divided.solution_text == "x = 5"
+    assert divided.verification.equal
+}
+
+test "the unknown can be another letter and a parameter can divide" {
+    let other = solve("y = 2y - 1")?
+    assert other.variable == "y"
+    assert other.solution_text == "y = 1"
+    assert other.verification.equal
+    let parameter = solve("x/a = b")?
+    assert parameter.solution_text == "x = a * b"
+    assert parameter.conditions.len() == 1u64 && parameter.conditions[0u64] == "a != 0"
+    assert parameter.verification.equal
+    let named = quotient_engine.api.solve_linear_for("ay + b = c", "y")?
+    assert named.variable == "y"
+    assert named.solution_text == "y = (-b + c) / a"
+}
+
+test "symbolic constants without the unknown depend on the parameters" {
+    let r = quotient_engine.api.solve_linear_for("b = c", "x")?
+    assert r.outcome == .Conditional
+    assert r.solution_text == "All real numbers when b + -c = 0, otherwise no solution"
+    let same = quotient_engine.api.solve_linear_for("b = b", "x")?
+    assert same.outcome == .AllReal
+}
+
+test "non-linear equations are rejected with a structured error" {
+    assert error_kind("x^2 = 4") == "not linear"
+    assert error_kind("1/x = 2") == "not linear"
+    assert error_kind("x*(x + 1) = 2") == "not linear"
+    assert error_kind("sin(x) = 1") == "not linear"
+    assert error_kind("(x+1)/(x-1) = 2") == "not linear"
+}
+
+test "malformed input and non-equations are rejected" {
+    assert error_kind("3x - 7 = ") == "parse"
+    assert error_kind("x + 1") == "not equation"
+    assert error_kind("x < 3") == "not equation"
+    assert error_kind("x = 1, y = 2") == "statement"
+    assert error_kind("b = c") == "ambiguous"
+    assert error_kind("x + ☃ = 2") == "parse"
+}
+
+test "the wire operation returns the solution, conditions, steps, and check" {
+    let response = wire("3x - 7 = 2x + 5")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"solution\":\"x = 12\"")
+    assert response.contains("\"outcome\":\"unique\"")
+    assert response.contains("\"equal\":true")
+    assert response.contains("\"rule\":\"substitute\"")
+    let symbolic = wire("ax + b = c")
+    assert symbolic.contains("\"conditions\":[\"a != 0\"]")
+    assert symbolic.contains("\"solution\":\"x = (-b + c) / a\"")
+}
+
+test "wire errors distinguish non-linear and malformed equations" {
+    let nonlinear = wire("x^2 = 4")
+    assert nonlinear.contains("\"ok\":false")
+    assert nonlinear.contains("\"code\":\"NOT_LINEAR\"")
+    let malformed = wire("3x - 7 = ")
+    assert malformed.contains("\"code\":\"PARSE_ERROR\"")
+    let plain = wire("x + 1")
+    assert plain.contains("\"code\":\"INVALID_EQUATION\"")
+    let identity = wire("2(x + 1) = 2x + 2")
+    assert identity.contains("\"solution\":\"All real numbers\"")
+    let contradiction = wire("x + 1 = x + 3")
+    assert contradiction.contains("\"solution\":\"No solution\"")
+}
+
+test "step explanations stay plain English without em dashes" {
+    for source in ["3x - 7 = 2x + 5", "(2/3)x + 1 = 5", "ax + b = c", "2(x + 1) = 2x + 2", "x + 1 = x + 3"] {
+        let r = solve(source)?
+        let steps = r.steps.finish()?
+        assert steps.len() > 0u64
+        for step in steps {
+            assert step.title.len() > 0u64
+            assert !step.title.contains("\u{2014}") && !step.explanation.contains("\u{2014}")
+            assert step.before_latex.len() > 0u64 && step.after_latex.len() > 0u64
+        }
+    }
+}
