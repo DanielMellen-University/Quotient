@@ -1,0 +1,101 @@
+namespace quotient_engine.linear_solver
+
+/// Structured failures from the linear equation solver.
+pub enum LinearError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    NotEquation,
+    AmbiguousVariable,
+    InvalidVariable,
+    NotLinear,
+    Undefined,
+    Limit,
+    Internal,
+}
+
+@derive(Copy, Eq)
+pub enum Outcome { Unique, AllReal, NoSolution, Conditional }
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Unique => "unique",
+        .AllReal => "all_real",
+        .NoSolution => "no_solution",
+        .Conditional => "conditional",
+    }
+}
+
+/// Both sides after substituting the solution, and whether they agree.
+pub struct Verification {
+    pub left_text: str,
+    pub right_text: str,
+    pub equal: bool,
+}
+
+pub struct LinearSolution {
+    pub variable: str,
+    pub outcome: Outcome,
+    /// The exact solution expression when the outcome is unique.
+    pub solution: Option<quotient_engine.ast.Expr>,
+    /// "x = 12", "All real numbers", or "No solution".
+    pub solution_text: str,
+    /// Plain conditions such as "a != 0" that the unique solution needs.
+    pub conditions: Vec<str>,
+    pub steps: quotient_engine.steps.StepLog,
+    pub verification: Verification,
+}
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { LinearError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { LinearError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clean(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    simplified(expanded(simplified(value)?)?)?
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch { _ => fail .Internal }
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { LinearError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .UnsupportedExpression => fail .NotLinear,
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn equation(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Rel(.Eq, boxed(move left), boxed(move right))
+}
+
+priv fn snapshot(value: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { LinearError } {
+    try { quotient_engine.steps.snapshot_expr(value)? } catch { _ => fail .Limit }
+}
+
+priv fn record(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { LinearError } {
+    try { let _ = log.push(rule, snapshot(before)?, snapshot(after)?)?; } catch { _ => fail .Limit }
+}
+
