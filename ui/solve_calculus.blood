@@ -445,3 +445,60 @@ pub fn problem_source(s: CalcState, action: CalcAction, input: str) -> str {
     }
     move out
 }
+
+/// Plain guidance for a calculus router failure.
+pub fn error_text(err: quotient_engine.calculus_router.CalculusError) -> str {
+    match err {
+        quotient_engine.calculus_router.CalculusError.EmptyInput => "Type an expression first."
+        quotient_engine.calculus_router.CalculusError.Parse(e) => e.message.clone()
+        quotient_engine.calculus_router.CalculusError.InvalidRequest(msg) => msg.clone()
+        quotient_engine.calculus_router.CalculusError.Unsupported(msg) => msg.clone()
+        quotient_engine.calculus_router.CalculusError.Limit(msg) => msg.clone()
+        quotient_engine.calculus_router.CalculusError.Internal(_) => "Something went wrong with that. Try a simpler expression."
+    }
+}
+
+fn failure(move problem: str, move request: str, move error: str) -> CalcOutcome {
+    CalcOutcome { ok: false, problem, request, error }
+}
+
+/// Run one calculus submission through the QT-079 router.
+pub fn run_calculus(s: CalcState, input: str) -> CalcOutcome {
+    let .Some(action) = s.action else {
+        return failure("", "", "Pick Derivative, Integral, Limit, or Series first.")
+    }
+    let expr = trim_space(input)
+    if expr.is_empty() {
+        return failure("", "", "Type an expression first.")
+    }
+    if !valid_variable(s.variable) {
+        return failure("", "", "The variable must be a name such as x.")
+    }
+    if action is CalcAction.Integral && s.bounds_on && (trim_space(s.lower).is_empty() || trim_space(s.upper).is_empty()) {
+        return failure("", "", "Fill in both bounds, or turn [a, b] off.")
+    }
+    if action is CalcAction.Limit && trim_space(s.point).is_empty() {
+        return failure("", "", "Set where the limit goes, such as 0.")
+    }
+    if action is CalcAction.Series && trim_space(s.center).is_empty() {
+        return failure("", "", "Set the series center, such as 0.")
+    }
+    let request = router_request(s, action, expr)
+    let problem = problem_source(s, action, expr)
+    try {
+        let res = quotient_engine.api.route_calculus_op(router_op(s, action), request)?
+        let steps = try { res.steps.finish()?.len() } catch { _ => 0u64 }
+        CalcOutcome {
+            ok: true
+            problem
+            request: request.clone()
+            text: res.text.clone()
+            latex: res.latex.clone()
+            op_label: quotient_engine.calculus_router.op_key(res.op)
+            step_count: steps
+            error: ""
+        }
+    } catch {
+        err => failure(problem, request.clone(), error_text(err))
+    }
+}
