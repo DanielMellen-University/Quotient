@@ -172,9 +172,56 @@ pub fn verify_system_numeric(equations: Vec<str>, vars: Map<str, f64>, tol: f64)
 
 /// Verify that d/d(variable) [antiderivative] == integrand symbolically or
 /// at every point in `sample_points`.
+priv fn rewrite_ln_abs(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { GoldenError } {
+    match expr {
+        .Call(name, args) => {
+            if name == "ln" && args.len() == 1u64 {
+                match args[0u64] {
+                    .Call(inner_name, inner_args) => {
+                        if inner_name == "abs" && inner_args.len() == 1u64 {
+                            let inner = rewrite_ln_abs(inner_args[0u64])?
+                            return .Call("ln", [move inner])
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            let out: Vec<quotient_engine.ast.Expr> = Vec.with_capacity(args.len())
+            for arg in args { out.push(rewrite_ln_abs(arg)?) }
+            .Call(name.clone(), move out)
+        },
+        .Neg(child) => {
+            let inner = try { quotient_engine.ast.boxed_child(child)? } catch { _ => fail .Ast }
+            .Neg(quotient_engine.ast.boxed(rewrite_ln_abs(inner)?))
+        },
+        .Div(left, right) => {
+            let l = try { quotient_engine.ast.boxed_child(left)? } catch { _ => fail .Ast }
+            let r = try { quotient_engine.ast.boxed_child(right)? } catch { _ => fail .Ast }
+            .Div(quotient_engine.ast.boxed(rewrite_ln_abs(l)?), quotient_engine.ast.boxed(rewrite_ln_abs(r)?))
+        },
+        .Pow(left, right) => {
+            let l = try { quotient_engine.ast.boxed_child(left)? } catch { _ => fail .Ast }
+            let r = try { quotient_engine.ast.boxed_child(right)? } catch { _ => fail .Ast }
+            .Pow(quotient_engine.ast.boxed(rewrite_ln_abs(l)?), quotient_engine.ast.boxed(rewrite_ln_abs(r)?))
+        },
+        .Add(items) => {
+            let out: Vec<quotient_engine.ast.Expr> = Vec.with_capacity(items.len())
+            for item in items { out.push(rewrite_ln_abs(item)?) }
+            .Add(move out)
+        },
+        .Mul(items) => {
+            let out: Vec<quotient_engine.ast.Expr> = Vec.with_capacity(items.len())
+            for item in items { out.push(rewrite_ln_abs(item)?) }
+            .Mul(move out)
+        },
+        _ => try { quotient_engine.ast.expr_clone(expr)? } catch { _ => fail .Ast },
+    }
+}
+
 pub fn verify_antiderivative(integrand_source: str, variable: str, antiderivative: quotient_engine.ast.Expr, sample_points: Vec<f64>) -> bool fails { GoldenError } {
+    let diffable = rewrite_ln_abs(antiderivative)?
     let deriv = try {
-        quotient_engine.diff.differentiate(antiderivative, variable)?
+        quotient_engine.diff.differentiate(diffable, variable)?
     } catch { _ => fail .Diff }
     let target = parse_expr(integrand_source)?
     let diff_args: Vec<quotient_engine.ast.Expr> = Vec.with_capacity(2u64)
