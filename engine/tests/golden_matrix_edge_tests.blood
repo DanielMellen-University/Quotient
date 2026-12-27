@@ -127,3 +127,81 @@ test "golden cat13 matrix linear solve Ax=b and eigenvalues via characteristic p
     assert quotient_engine.tests.golden_harness.approx_eq(trace20, 6.0, 1e-7)
     assert det20.value.to_str() == "-10"
 }
+
+test "golden cat14 error handling and boundary edge cases (8 fixtures)" {
+    // 1. Singular matrix inverse rejected with SingularMatrix
+    let sing = try { let _ = quotient_engine.matrix_algebra.matrix_inv(mat("[[1, 2], [2, 4]]")?)?; false }
+        catch { quotient_engine.matrix_algebra.MatrixError.SingularMatrix => true, _ => false }
+    assert sing
+
+    // 2. Non-square matrix determinant rejected with NotSquare
+    let non_sq = try { let _ = quotient_engine.matrix_algebra.matrix_det(mat("[[1, 2, 3], [4, 5, 6]]")?)?; false }
+        catch { quotient_engine.matrix_algebra.MatrixError.NotSquare => true, _ => false }
+    assert non_sq
+
+    // 3. Matrix dimension mismatch on multiply rejected with DimensionMismatch
+    let dim_err = try { let _ = quotient_engine.matrix_algebra.matrix_mul(mat("[[1, 2]]")?, mat("[[1, 2]]")?)?; false }
+        catch { quotient_engine.matrix_algebra.MatrixError.DimensionMismatch => true, _ => false }
+    assert dim_err
+
+    // 4. Ragged matrix rejected with RaggedRows
+    let ragged = try { let _ = mat("[[1, 2], [3]]")?; false }
+        catch { quotient_engine.matrix_algebra.MatrixError.RaggedRows => true, _ => false }
+    assert ragged
+
+    // 5. Malformed syntax rejected cleanly by parser
+    let bad_parse = match quotient_engine.parser.parse("2 + * 3") { .Ok(_) => false, .Err(_) => true }
+    assert bad_parse
+
+    // 6. Divergent definite integral int_-1^1 (1/x^2) dx rejected as Divergent
+    let div_int = try { let _ = quotient_engine.definite_integral.definite_integral_source("1/x^2", "x", "-1", "1")?; false }
+        catch { quotient_engine.definite_integral.DefiniteError.Divergent { location: _, reason: _ } => true, _ => false }
+    assert div_int
+
+    // 7. Taylor series exceeding MAX_ORDER rejected with OrderTooLarge
+    let too_big = try { let _ = quotient_engine.taylor.taylor_source("e^x", "x", "0", 13i64)?; false }
+        catch { quotient_engine.taylor.TaylorError.OrderTooLarge => true, _ => false }
+    assert too_big
+
+    // 8. Negative Taylor order rejected with NegativeOrder
+    let neg_ord = try { let _ = quotient_engine.taylor.taylor_source("e^x", "x", "0", -1i64)?; false }
+        catch { quotient_engine.taylor.TaylorError.NegativeOrder => true, _ => false }
+    assert neg_ord
+}
+
+test "golden cat14 regressions, large rationals, and router auto-dispatch (8 fixtures)" {
+    // 9. Exact large BigInt rational arithmetic (no 64-bit overflow): 10^18 / 3 + 2*10^18 / 3 = 10^18
+    let big = std.bigint.BigInt.from_i64(1_000_000_000_000_000_000i64)
+    let three = std.bigint.BigInt.from_i64(3i64)
+    let r_a = quotient_engine.rational.Rational.new(big.clone(), three.clone())?
+    let r_b = quotient_engine.rational.Rational.new(big.add(big.clone()), three)?
+    assert r_a.add(r_b)?.to_str() == "1000000000000000000"
+
+    // 10. Solve router auto-dispatch detects linear equation
+    let rt1 = quotient_engine.solve_router.route_auto("5*x - 10 = 0")?
+    assert rt1.op == .Solve
+
+    // 11. Solve router auto-dispatch detects system of equations
+    let rt2 = quotient_engine.solve_router.route_auto("x + y = 3, x - y = 1")?
+    assert rt2.op == .System
+
+    // 12. Solve router auto-dispatch detects inequality
+    let rt3 = quotient_engine.solve_router.route_auto("x^2 - 9 < 0")?
+    assert rt3.op == .Inequality
+
+    // 13. Calculus router auto-dispatch detects derivative
+    let ct1 = quotient_engine.calculus_router.route_auto("d/dx (x^3 + 2*x)")?
+    assert ct1.op == .Diff
+
+    // 14. Calculus router auto-dispatch detects integral
+    let ct2 = quotient_engine.calculus_router.route_auto("integrate(3*x^2, x)")?
+    assert ct2.op == .Integrate
+
+    // 15. Calculus router auto-dispatch detects limit
+    let ct3 = quotient_engine.calculus_router.route_auto("limit(sin(x)/x, x -> 0)")?
+    assert ct3.op == .Limit
+
+    // 16. Calculus router auto-dispatch detects ODE
+    let ct4 = quotient_engine.calculus_router.route_auto("y' = y")?
+    assert ct4.op == .Ode
+}
