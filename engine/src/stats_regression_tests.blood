@@ -1,0 +1,312 @@
+namespace quotient_engine.stats_regression_tests
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() <= 1e-9 }
+
+priv fn near_all(actual: Vec<f64>, expected: Vec<f64>) -> bool {
+    if actual.len() != expected.len() { return false }
+    for i in 0u64..actual.len() {
+        if !near(actual[i], expected[i]) { return false }
+    }
+    true
+}
+
+priv fn error_kind(result: Result<f64, quotient_engine.stats_regression.StatsError>) -> str {
+    match result {
+        .Ok(_) => "none",
+        .Err(e) => kind_name(e),
+    }
+}
+
+priv fn kind_name(e: quotient_engine.stats_regression.StatsError) -> str {
+    match e {
+        .Empty => "empty",
+        .LengthMismatch => "mismatch",
+        .NotFinite => "not finite",
+        .TooFewPoints => "too few",
+        .ZeroVariance => "zero variance",
+        .NonPositiveY => "non positive",
+        .InvalidDegree => "degree",
+        .Singular => "singular",
+    }
+}
+
+priv fn stats_error(values: Vec<f64>) -> str {
+    try {
+        let _ = quotient_engine.api.summary_stats(values)?
+        "none"
+    } catch { e => kind_name(e) }
+}
+
+priv fn corr_error(xs: Vec<f64>, ys: Vec<f64>) -> str {
+    try {
+        let _ = quotient_engine.api.correlation(xs, ys)?
+        "none"
+    } catch { e => kind_name(e) }
+}
+
+priv fn linear_error(xs: Vec<f64>, ys: Vec<f64>) -> str {
+    try {
+        let _ = quotient_engine.api.fit_linear(xs, ys)?
+        "none"
+    } catch { e => kind_name(e) }
+}
+
+priv fn poly_error(xs: Vec<f64>, ys: Vec<f64>, degree: u64) -> str {
+    try {
+        let _ = quotient_engine.api.fit_polynomial(xs, ys, degree)?
+        "none"
+    } catch { e => kind_name(e) }
+}
+
+priv fn exp_error(xs: Vec<f64>, ys: Vec<f64>) -> str {
+    try {
+        let _ = quotient_engine.api.fit_exponential(xs, ys)?
+        "none"
+    } catch { e => kind_name(e) }
+}
+
+priv fn residual_sum(fit: quotient_engine.stats_regression.FitResult) -> f64 {
+    let total = 0.0
+    for r in fit.residuals { total += r }
+    total
+}
+
+test "mean averages a numeric column" {
+    assert near(quotient_engine.stats_regression.mean([1.0, 2.0, 3.0, 4.0])?, 2.5)
+    assert near(quotient_engine.stats_regression.mean([-2.0, 2.0])?, 0.0)
+}
+
+test "median of an odd length is the middle value of a sorted copy" {
+    let data: Vec<f64> = [9.0, 1.0, 5.0]
+    assert near(quotient_engine.stats_regression.median(data)?, 5.0)
+    assert data[0u64] == 9.0
+}
+
+test "median of an even length averages the two middle values" {
+    assert near(quotient_engine.stats_regression.median([4.0, 1.0, 3.0, 2.0])?, 2.5)
+    assert near(quotient_engine.stats_regression.median([7.0])?, 7.0)
+}
+
+test "variance separates population and sample divisors" {
+    let data: Vec<f64> = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+    assert near(quotient_engine.stats_regression.variance_population(data)?, 4.0)
+    assert near(quotient_engine.stats_regression.variance_sample(data)?, 32.0 / 7.0)
+}
+
+test "standard deviation is the square root of the variance" {
+    let data: Vec<f64> = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+    assert near(quotient_engine.stats_regression.std_dev_population(data)?, 2.0)
+    assert near(quotient_engine.stats_regression.std_dev_sample(data)?, (32.0f64 / 7.0).sqrt())
+}
+
+test "min max and count describe the column" {
+    let data: Vec<f64> = [3.0, -1.5, 8.0, 0.0]
+    assert near(quotient_engine.stats_regression.min(data)?, -1.5)
+    assert near(quotient_engine.stats_regression.max(data)?, 8.0)
+    assert quotient_engine.stats_regression.count(data)? == 4u64
+}
+
+test "summary stats bundle every statistic" {
+    let s = quotient_engine.api.summary_stats([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0])?
+    assert s.count == 8u64
+    assert near(s.mean, 5.0)
+    assert near(s.median, 4.5)
+    assert near(s.min, 2.0)
+    assert near(s.max, 9.0)
+    assert near(s.variance_population, 4.0)
+    assert s.variance_sample is .Some(v) && near(v, 32.0 / 7.0)
+    assert near(s.std_dev_population, 2.0)
+    assert s.std_dev_sample is .Some(d) && near(d, (32.0f64 / 7.0).sqrt())
+}
+
+test "summary stats of one value leave sample spread undefined" {
+    let s = quotient_engine.api.summary_stats([3.0])?
+    assert s.count == 1u64 && near(s.mean, 3.0) && near(s.median, 3.0)
+    assert near(s.variance_population, 0.0)
+    assert s.variance_sample is .None && s.std_dev_sample is .None
+}
+
+test "correlation is positive negative or zero" {
+    assert near(quotient_engine.api.correlation([1.0, 2.0, 3.0], [2.0, 4.0, 6.0])?, 1.0)
+    assert near(quotient_engine.api.correlation([1.0, 2.0, 3.0], [6.0, 4.0, 2.0])?, -1.0)
+    assert near(quotient_engine.api.correlation([1.0, 2.0, 3.0, 4.0], [1.0, -1.0, -1.0, 1.0])?, 0.0)
+}
+
+test "correlation of a partial linear trend stays between zero and one" {
+    let r = quotient_engine.api.correlation([1.0, 2.0, 3.0, 4.0, 5.0], [2.0, 1.0, 4.0, 3.0, 5.0])?
+    assert r > 0.0 && r < 1.0
+}
+
+test "linear fit recovers y = 2*x + 1 exactly" {
+    let fit = quotient_engine.api.fit_linear([1.0, 2.0, 3.0], [3.0, 5.0, 7.0])?
+    assert fit.kind == .Linear && fit.degree == 1u64
+    assert near_all(fit.coefficients, [2.0, 1.0])
+    assert near(fit.r_squared, 1.0)
+    assert near(fit.sse, 0.0)
+    assert near(fit.sst, 8.0)
+    assert fit.equation == "y = 2*x + 1"
+    assert fit.residuals.len() == 3u64
+    for r in fit.residuals { assert near(r, 0.0) }
+}
+
+test "quadratic fit recovers x^2 + 1 in ascending coefficients" {
+    let fit = quotient_engine.api.fit_polynomial([0.0, 1.0, 2.0, 3.0], [1.0, 2.0, 5.0, 10.0], 2u64)?
+    assert fit.kind == .Polynomial && fit.degree == 2u64
+    assert near_all(fit.coefficients, [1.0, 0.0, 1.0])
+    assert near(fit.r_squared, 1.0)
+    assert fit.equation == "y = x^2 + 1"
+}
+
+test "cubic fit recovers an exact cubic" {
+    // y = 2*x^3 - 3*x^2 + x - 5
+    let xs: Vec<f64> = [-2.0, -1.0, 0.0, 1.0, 2.0, 3.0]
+    let ys: Vec<f64> = []
+    for x in xs { ys.push(2.0 * x * x * x - 3.0 * x * x + x - 5.0) }
+    let fit = quotient_engine.api.fit_polynomial(xs, ys, 3u64)?
+    assert near_all(fit.coefficients, [-5.0, 1.0, -3.0, 2.0])
+    assert near(fit.r_squared, 1.0)
+    assert fit.equation == "y = 2*x^3 - 3*x^2 + x - 5"
+}
+
+test "quartic fit recovers an exact quartic" {
+    // y = x^4 - 2*x^2 + 0.5*x + 3
+    let xs: Vec<f64> = [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0]
+    let ys: Vec<f64> = []
+    for x in xs { ys.push(x * x * x * x - 2.0 * x * x + 0.5 * x + 3.0) }
+    let fit = quotient_engine.api.fit_polynomial(xs, ys, 4u64)?
+    assert near_all(fit.coefficients, [3.0, 0.5, -2.0, 0.0, 1.0])
+    assert near(fit.r_squared, 1.0)
+    assert near(fit.sse, 0.0)
+    assert fit.equation == "y = x^4 - 2*x^2 + 0.5*x + 3"
+}
+
+test "exponential fit recovers y = 2*e^(0.5*x)" {
+    let xs: Vec<f64> = [0.0, 1.0, 2.0, 3.0, 4.0]
+    let ys: Vec<f64> = []
+    for x in xs { ys.push(2.0 * std.f64.exp(0.5 * x)) }
+    let fit = quotient_engine.api.fit_exponential(xs, ys)?
+    assert fit.kind == .Exponential
+    assert near_all(fit.coefficients, [2.0, 0.5])
+    assert near(fit.r_squared, 1.0)
+    assert fit.equation == "y = 2*e^(0.5*x)"
+    for r in fit.residuals { assert near(r, 0.0) }
+}
+
+test "noisy linear fit has R^2 between zero and one and residuals summing to zero" {
+    let fit = quotient_engine.api.fit_linear([1.0, 2.0, 3.0, 4.0, 5.0], [2.1, 3.9, 6.2, 7.8, 10.4])?
+    assert fit.r_squared > 0.0 && fit.r_squared < 1.0
+    assert near(residual_sum(fit), 0.0)
+    assert fit.sse > 0.0
+    assert near(fit.r_squared, 1.0 - fit.sse / fit.sst)
+    let total = 0.0
+    for r in fit.residuals { total += r * r }
+    assert near(total, fit.sse)
+}
+
+test "noisy quadratic and exponential fits have R^2 between zero and one" {
+    let q = quotient_engine.api.fit_polynomial([0.0, 1.0, 2.0, 3.0, 4.0], [1.0, 2.3, 4.8, 10.4, 16.9], 2u64)?
+    assert q.r_squared > 0.0 && q.r_squared < 1.0
+    let e = quotient_engine.api.fit_exponential([0.0, 1.0, 2.0, 3.0], [1.0, 2.2, 3.1, 7.5])?
+    assert e.r_squared > 0.0 && e.r_squared < 1.0
+    assert e.residuals.len() == 4u64
+}
+
+test "exponential residuals are measured on the original scale" {
+    let xs: Vec<f64> = [0.0, 1.0, 2.0, 3.0]
+    let ys: Vec<f64> = [1.0, 2.2, 3.1, 7.5]
+    let fit = quotient_engine.api.fit_exponential(xs, ys)?
+    let a = fit.coefficients[0u64]
+    let b = fit.coefficients[1u64]
+    for i in 0u64..xs.len() {
+        assert near(fit.residuals[i], ys[i] - a * std.f64.exp(b * xs[i]))
+    }
+}
+
+test "negative slopes and intercepts format with minus signs" {
+    let fit = quotient_engine.api.fit_linear([0.0, 1.0, 2.0], [1.0, -1.0, -3.0])?
+    assert near_all(fit.coefficients, [-2.0, 1.0])
+    assert fit.equation == "y = -2*x + 1"
+    let down = quotient_engine.api.fit_linear([0.0, 1.0, 2.0], [-1.0, -3.0, -5.0])?
+    assert down.equation == "y = -2*x - 1"
+}
+
+test "empty inputs are rejected" {
+    let empty: Vec<f64> = []
+    assert stats_error(empty) == "empty"
+    assert corr_error(empty, empty) == "empty"
+    assert linear_error(empty, empty) == "empty"
+    assert poly_error(empty, empty, 2u64) == "empty"
+    assert exp_error(empty, empty) == "empty"
+    assert corr_error([1.0], empty) == "empty"
+}
+
+test "mismatched column lengths are rejected" {
+    assert corr_error([1.0, 2.0], [1.0]) == "mismatch"
+    assert linear_error([1.0, 2.0, 3.0], [1.0, 2.0]) == "mismatch"
+    assert poly_error([1.0, 2.0, 3.0], [1.0, 2.0], 2u64) == "mismatch"
+    assert exp_error([1.0, 2.0], [1.0, 2.0, 3.0]) == "mismatch"
+}
+
+test "NaN and infinite values are rejected" {
+    assert stats_error([1.0, std.f64.NAN]) == "not finite"
+    assert stats_error([1.0, std.f64.INFINITY]) == "not finite"
+    assert corr_error([1.0, 2.0], [1.0, std.f64.NEG_INFINITY]) == "not finite"
+    assert linear_error([1.0, std.f64.NAN, 3.0], [1.0, 2.0, 3.0]) == "not finite"
+    assert exp_error([1.0, 2.0], [std.f64.INFINITY, 2.0]) == "not finite"
+}
+
+test "zero variance correlation is rejected" {
+    assert corr_error([2.0, 2.0, 2.0], [1.0, 2.0, 3.0]) == "zero variance"
+    assert corr_error([1.0, 2.0, 3.0], [4.0, 4.0, 4.0]) == "zero variance"
+}
+
+test "non-positive y values are rejected by the exponential fit" {
+    assert exp_error([0.0, 1.0, 2.0], [1.0, 0.0, 3.0]) == "non positive"
+    assert exp_error([0.0, 1.0, 2.0], [1.0, -2.0, 3.0]) == "non positive"
+}
+
+test "singular x and insufficient points are rejected" {
+    assert linear_error([2.0, 2.0, 2.0], [1.0, 2.0, 3.0]) == "too few"
+    assert linear_error([1.0], [1.0]) == "too few"
+    assert poly_error([0.0, 1.0], [1.0, 2.0], 2u64) == "too few"
+    assert poly_error([0.0, 1.0, 1.0, 1.0], [1.0, 2.0, 3.0, 4.0], 2u64) == "too few"
+    assert poly_error([0.0, 1.0, 2.0, 3.0], [1.0, 2.0, 3.0, 4.0], 4u64) == "too few"
+    assert exp_error([5.0, 5.0], [1.0, 2.0]) == "too few"
+    let single: Vec<f64> = [1.0]
+    try {
+        let _ = quotient_engine.stats_regression.variance_sample(single)?
+        assert false
+    } catch { e => assert kind_name(e) == "too few" }
+}
+
+test "polynomial degree outside 2 to 4 is rejected" {
+    let xs: Vec<f64> = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    let ys: Vec<f64> = [1.0, 2.0, 5.0, 10.0, 17.0, 26.0]
+    assert poly_error(xs, ys, 0u64) == "degree"
+    assert poly_error(xs, ys, 1u64) == "degree"
+    assert poly_error(xs, ys, 5u64) == "degree"
+}
+
+test "typed API round trips agree with the module functions" {
+    let data: Vec<f64> = [5.0, 1.0, 3.0]
+    let s = quotient_engine.api.summary_stats(data)?
+    assert near(s.mean, quotient_engine.stats_regression.mean(data)?)
+    assert near(s.median, quotient_engine.stats_regression.median(data)?)
+    let xs: Vec<f64> = [1.0, 2.0, 3.0]
+    let ys: Vec<f64> = [3.0, 5.0, 7.0]
+    assert near(quotient_engine.api.correlation(xs, ys)?, quotient_engine.stats_regression.correlation(xs, ys)?)
+    let line = quotient_engine.api.fit_linear(xs, ys)?
+    assert near_all(line.coefficients, quotient_engine.stats_regression.fit_linear(xs, ys)?.coefficients)
+    let quad = quotient_engine.api.fit_polynomial([0.0, 1.0, 2.0, 3.0], [1.0, 2.0, 5.0, 10.0], 2u64)?
+    assert near_all(quad.coefficients, [1.0, 0.0, 1.0])
+    let ex = quotient_engine.api.fit_exponential([0.0, 2.0], [2.0, 2.0 * std.f64.E])?
+    assert near_all(ex.coefficients, [2.0, 0.5])
+}
+
+test "constant data fits a flat line with R^2 of one" {
+    let fit = quotient_engine.api.fit_linear([1.0, 2.0, 3.0], [4.0, 4.0, 4.0])?
+    assert near_all(fit.coefficients, [0.0, 4.0])
+    assert near(fit.sst, 0.0)
+    assert near(fit.r_squared, 1.0)
+    assert fit.equation == "y = 4"
+}

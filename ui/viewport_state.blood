@@ -1,0 +1,223 @@
+/// Graph viewport state (QT-028): world bounds, canvas size, square
+/// aspect lock and zoom clamping for the graph canvas, with world and
+/// screen coordinate transforms. Pure value math in f64, so round trips
+/// hold to 1e-9 and the behavior is unit tested without a window.
+/// Screen y grows downward, world y grows upward.
+namespace quotient_ui.viewport_state
+
+/// Smallest and largest allowed visible world span on either axis.
+pub const MIN_SPAN: f64 = 1e-9
+pub const MAX_SPAN: f64 = 1e9
+
+/// Default home window: x and y both run from -10 to 10.
+pub const HOME_MIN: f64 = -10.0
+pub const HOME_MAX: f64 = 10.0
+
+@derive(Copy, Eq)
+pub struct ViewportState {
+    pub x_min: f64 = -10.0
+    pub x_max: f64 = 10.0
+    pub y_min: f64 = -10.0
+    pub y_max: f64 = 10.0
+    pub width: f64 = 800.0
+    pub height: f64 = 600.0
+    /// When true, one world unit is the same number of pixels on both axes.
+    pub square: bool = true
+    pub home_x_min: f64 = -10.0
+    pub home_x_max: f64 = 10.0
+    pub home_y_min: f64 = -10.0
+    pub home_y_max: f64 = 10.0
+}
+
+fn finite(v: f64) -> bool {
+    v.is_finite()
+}
+
+fn valid_size(v: f64) -> bool {
+    v.is_finite() && v > 0.0
+}
+
+fn valid_bounds(x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> bool {
+    if !finite(x_min) || !finite(x_max) || !finite(y_min) || !finite(y_max) { return false }
+    let sx = x_max - x_min
+    let sy = y_max - y_min
+    sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0
+}
+
+pub fn x_span(s: ViewportState) -> f64 {
+    s.x_max - s.x_min
+}
+
+pub fn y_span(s: ViewportState) -> f64 {
+    s.y_max - s.y_min
+}
+
+pub fn center_x(s: ViewportState) -> f64 {
+    (s.x_min + s.x_max) * 0.5
+}
+
+pub fn center_y(s: ViewportState) -> f64 {
+    (s.y_min + s.y_max) * 0.5
+}
+
+/// Pixels per world unit along x, and along y.
+pub fn scale_x(s: ViewportState) -> f64 {
+    s.width / x_span(s)
+}
+
+pub fn scale_y(s: ViewportState) -> f64 {
+    s.height / y_span(s)
+}
+
+/// Rebuilds the bounds around (cx, cy) from an x span, applying the
+/// square aspect lock and the span clamps.
+fn place(s: ViewportState, cx: f64, cy: f64, span_x: f64, span_y: f64) -> ViewportState {
+    let out = s
+    let sx = span_x
+    let sy = span_y
+    if s.square {
+        // Pick the scale that keeps both requested ranges visible.
+        let ppu = (s.width / sx).min(s.height / sy)
+        sx = s.width / ppu
+        sy = s.height / ppu
+        // Both spans must stay inside [MIN_SPAN, MAX_SPAN].
+        let ppu_hi = s.width.min(s.height) / MIN_SPAN
+        let ppu_lo = s.width.max(s.height) / MAX_SPAN
+        let p = s.width / sx
+        if ppu_lo <= ppu_hi {
+            p = p.max(ppu_lo).min(ppu_hi)
+        } else {
+            // Canvas aspect beyond 1e18: keep the smaller span at MIN_SPAN.
+            p = ppu_hi
+        }
+        sx = s.width / p
+        sy = s.height / p
+    } else {
+        sx = sx.max(MIN_SPAN).min(MAX_SPAN)
+        sy = sy.max(MIN_SPAN).min(MAX_SPAN)
+    }
+    out.x_min = cx - sx * 0.5
+    out.x_max = cx + sx * 0.5
+    out.y_min = cy - sy * 0.5
+    out.y_max = cy + sy * 0.5
+    out
+}
+
+fn normalize(s: ViewportState) -> ViewportState {
+    place(s, center_x(s), center_y(s), x_span(s), y_span(s))
+}
+
+/// Home view on a canvas of the given size, square aspect locked.
+/// Invalid sizes fall back to 800 by 600.
+pub fn new(width: f64, height: f64) -> ViewportState {
+    let s = ViewportState {}
+    if valid_size(width) && valid_size(height) {
+        s.width = width
+        s.height = height
+    }
+    normalize(s)
+}
+
+pub fn world_to_screen(s: ViewportState, x: f64, y: f64) -> (f64, f64) {
+    ((x - s.x_min) * scale_x(s), (s.y_max - y) * scale_y(s))
+}
+
+pub fn screen_to_world(s: ViewportState, px: f64, py: f64) -> (f64, f64) {
+    (s.x_min + px / scale_x(s), s.y_max - py / scale_y(s))
+}
+
+/// Zooms by factor around the screen point (px, py). A factor above 1
+/// zooms in. The world point under the anchor stays under the anchor.
+/// Non-finite or non-positive factors and anchors leave the state unchanged.
+pub fn zoom_at(s: ViewportState, px: f64, py: f64, factor: f64) -> ViewportState {
+    if !finite(factor) || factor <= 0.0 || !finite(px) || !finite(py) { return s }
+    let (wx, wy) = screen_to_world(s, px, py)
+    let sx = x_span(s) / factor
+    let sy = y_span(s) / factor
+    if !sx.is_finite() || sx <= 0.0 { sx = if factor > 1.0 { MIN_SPAN } else { MAX_SPAN } }
+    if !sy.is_finite() || sy <= 0.0 { sy = if factor > 1.0 { MIN_SPAN } else { MAX_SPAN } }
+    // Clamp first so the anchor math uses the spans that are kept.
+    let probe = place(s, center_x(s), center_y(s), sx, sy)
+    sx = x_span(probe)
+    sy = y_span(probe)
+    let out = s
+    out.x_min = wx - (px / s.width) * sx
+    out.x_max = out.x_min + sx
+    out.y_max = wy + (py / s.height) * sy
+    out.y_min = out.y_max - sy
+    if !valid_bounds(out.x_min, out.x_max, out.y_min, out.y_max) { return s }
+    out
+}
+
+/// Moves the content by (dx, dy) screen pixels, so a drag follows the pointer.
+pub fn pan_pixels(s: ViewportState, dx: f64, dy: f64) -> ViewportState {
+    if !finite(dx) || !finite(dy) { return s }
+    let wx = dx / scale_x(s)
+    let wy = dy / scale_y(s)
+    let out = s
+    out.x_min -= wx
+    out.x_max -= wx
+    out.y_min += wy
+    out.y_max += wy
+    if !valid_bounds(out.x_min, out.x_max, out.y_min, out.y_max) { return s }
+    out
+}
+
+/// Shifts the visible window by (dx, dy) world units.
+pub fn pan_world(s: ViewportState, dx: f64, dy: f64) -> ViewportState {
+    if !finite(dx) || !finite(dy) { return s }
+    let out = s
+    out.x_min += dx
+    out.x_max += dx
+    out.y_min += dy
+    out.y_max += dy
+    if !valid_bounds(out.x_min, out.x_max, out.y_min, out.y_max) { return s }
+    out
+}
+
+/// Fits the bounds [x_min, x_max, y_min, y_max]. With the square lock the
+/// view expands on one axis so the requested range stays fully visible.
+/// Invalid bounds leave the state unchanged.
+pub fn fit_bounds(s: ViewportState, x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> ViewportState {
+    if !valid_bounds(x_min, x_max, y_min, y_max) { return s }
+    place(s, (x_min + x_max) * 0.5, (y_min + y_max) * 0.5, x_max - x_min, y_max - y_min)
+}
+
+/// Sets the home window used by reset. Invalid bounds are ignored.
+pub fn set_home(s: ViewportState, x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> ViewportState {
+    if !valid_bounds(x_min, x_max, y_min, y_max) { return s }
+    let out = s
+    out.home_x_min = x_min
+    out.home_x_max = x_max
+    out.home_y_min = y_min
+    out.home_y_max = y_max
+    out
+}
+
+/// Returns to the home window, keeping canvas size and aspect setting.
+pub fn reset(s: ViewportState) -> ViewportState {
+    fit_bounds(s, s.home_x_min, s.home_x_max, s.home_y_min, s.home_y_max)
+}
+
+/// Changes the canvas size, keeping the world center and the pixels per
+/// world unit, so the aspect lock and zoom level are preserved.
+/// Zero, negative or non-finite sizes are ignored.
+pub fn resize(s: ViewportState, width: f64, height: f64) -> ViewportState {
+    if !valid_size(width) || !valid_size(height) { return s }
+    let kx = scale_x(s)
+    let ky = scale_y(s)
+    let cx = center_x(s)
+    let cy = center_y(s)
+    let out = s
+    out.width = width
+    out.height = height
+    place(out, cx, cy, width / kx, height / ky)
+}
+
+/// Turns the square aspect lock on or off. Turning it on re-fits the
+/// current bounds so one world unit is the same size on both axes.
+pub fn set_square(s: ViewportState, square: bool) -> ViewportState {
+    let out = s
+    out.square = square
+    if square { normalize(out) } else { out }
+}
