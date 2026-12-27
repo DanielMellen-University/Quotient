@@ -165,3 +165,84 @@ test "clicking Viewport pill toggles the bounds popover open and closed" {
     let (c, hit2) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_viewport), mid_y(l.btn_viewport))
     assert hit2 && !c.popover_open
 }
+
+test "popover applies exact custom bounds [-5, 5] with square aspect lock" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let l = quotient_ui.viewport_controls.layout(c)
+    let (c, hit) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_apply), mid_y(l.btn_apply))
+    assert hit && c.error.is_empty()
+    let v = quotient_ui.viewport_controls.view(c)
+    // With 800x600 square aspect lock, y stays [-5, 5] and x expands proportionally to keep [-5, 5] visible.
+    assert near(v.y_min, -5.0) && near(v.y_max, 5.0)
+    assert v.x_min <= -5.0 && v.x_max >= 5.0
+    assert near(quotient_ui.viewport_state.scale_x(v), quotient_ui.viewport_state.scale_y(v))
+}
+
+test "popover applies exact non-square bounds [-5, 5] when square lock is off" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let l = quotient_ui.viewport_controls.layout(c)
+    let (c, hit_sq) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_square), mid_y(l.btn_square))
+    assert hit_sq && !quotient_ui.viewport_controls.view(c).square
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMin, "-5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.YMax, "5")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert c.error.is_empty()
+    let v = quotient_ui.viewport_controls.view(c)
+    assert near(v.x_min, -5.0) && near(v.x_max, 5.0)
+    assert near(v.y_min, -5.0) && near(v.y_max, 5.0)
+    assert !near(quotient_ui.viewport_state.scale_x(v), quotient_ui.viewport_state.scale_y(v))
+    // Re-enabling square lock restores equal axis scales.
+    let c = quotient_ui.viewport_controls.toggle_square(move c)
+    let v2 = quotient_ui.viewport_controls.view(c)
+    assert v2.square && near(quotient_ui.viewport_state.scale_x(v2), quotient_ui.viewport_state.scale_y(v2))
+}
+
+test "popover clicks switch between Cartesian, Polar and Off grids and angle units" {
+    let c = fresh_controls()
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Cartesian
+    let c = quotient_ui.viewport_controls.open_popover(move c)
+    let l = quotient_ui.viewport_controls.layout(c)
+
+    let (c, h1) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_grid_polar), mid_y(l.btn_grid_polar))
+    assert h1 && (c.grid_mode is quotient_ui.polar_grid.GridMode.Polar)
+    let (c, h2) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_angle_deg), mid_y(l.btn_angle_deg))
+    assert h2 && (c.angle_unit is quotient_ui.polar_grid.AngleUnit.Degrees)
+    let (c, h3) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_angle_rad), mid_y(l.btn_angle_rad))
+    assert h3 && (c.angle_unit is quotient_ui.polar_grid.AngleUnit.Radians)
+    let (c, h4) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_grid_off), mid_y(l.btn_grid_off))
+    assert h4 && (c.grid_mode is quotient_ui.polar_grid.GridMode.Off)
+    let (c, h5) = quotient_ui.viewport_controls.click(move c, mid_x(l.btn_grid_cartesian), mid_y(l.btn_grid_cartesian))
+    assert h5 && (c.grid_mode is quotient_ui.polar_grid.GridMode.Cartesian)
+}
+
+test "cycle_grid_mode rotates Cartesian, Polar and Off cleanly" {
+    let c = fresh_controls()
+    let c = quotient_ui.viewport_controls.cycle_grid_mode(move c)
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Polar
+    let c = quotient_ui.viewport_controls.cycle_grid_mode(move c)
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Off
+    let c = quotient_ui.viewport_controls.cycle_grid_mode(move c)
+    assert c.grid_mode is quotient_ui.polar_grid.GridMode.Cartesian
+}
+
+test "scene snapshot reflects Cartesian, Polar and Off grid modes" {
+    let c = fresh_controls()
+    let snap_cart = quotient_ui.viewport_controls.scene_snapshot(c, false)
+    assert snap_cart.contains("mode=cartesian") && snap_cart.contains("major ") && snap_cart.contains("ui_rect ")
+
+    let c = quotient_ui.viewport_controls.set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Polar)
+    let snap_pol = quotient_ui.viewport_controls.scene_snapshot(c, false)
+    assert snap_pol.contains("mode=polar") && snap_pol.contains("ring_major ") && snap_pol.contains("spoke ")
+
+    let c = quotient_ui.viewport_controls.set_grid_mode(move c, quotient_ui.polar_grid.GridMode.Off)
+    let snap_off = quotient_ui.viewport_controls.scene_snapshot(c, false)
+    assert snap_off.contains("mode=off") && !snap_off.contains("ring_major ") && !snap_off.contains("major ") && snap_off.contains("ui_rect ")
+}
