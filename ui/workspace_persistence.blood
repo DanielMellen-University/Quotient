@@ -580,3 +580,177 @@ pub fn unpin_solution(mut pinned: Vec<PinnedSolution>, index: u64) -> bool {
     pinned = move kept
     true
 }
+
+/// Which list the drawer shows.
+@derive(Copy, Eq)
+pub enum DrawerSection { Notebooks, History }
+
+/// Messages the Notebooks & History drawer handles.
+pub enum DrawerMsg {
+    Toggle
+    Close
+    ShowSection { section: DrawerSection }
+    EditName { change: ui.FieldChange }
+    SaveNotebook
+    OpenNotebook { index: u64 }
+    StartRename { index: u64 }
+    ConfirmRename
+    CancelRename
+    DeleteNotebook { index: u64 }
+    RerunSolve { row: u64 }
+    PinSolution { row: u64 }
+    UnpinSolution { index: u64 }
+    Tick { now: u64 }
+}
+
+/// The persisted session: the live workspace, pinned solutions, the
+/// storage backend, the auto-save timer, and the drawer state.
+pub struct Session {
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.WorkspaceState {}
+    pub pinned: Vec<PinnedSolution> = []
+    pub backend: StorageBackend = StorageBackend {}
+    pub autosave: Autosave = Autosave {}
+    pub drawer_open: bool = false
+    pub section: DrawerSection = DrawerSection.Notebooks
+    pub name_field: ui.TextField = ui.TextField {}
+    pub renaming: Option<str> = .None
+    pub notebooks: Vec<NotebookMeta> = []
+    pub open_notebook: str = ""
+    pub status: str = ""
+    pub clock: u64 = 0u64
+    pub reruns: u64 = 0u64
+    pub dark: bool = false
+}
+
+/// A new session on `backend`. When an auto-saved workspace exists it
+/// is restored, which is what happens after a browser refresh.
+pub fn start_session(move backend: StorageBackend, dark: bool) -> Session needs { std.sys.Fs } {
+    let s = Session { dark: dark }
+    s.backend = move backend
+    if load_autosave(s.backend) is .Some(doc) {
+        s.workspace = restore(doc)
+        for p in doc.pinned { s.pinned.push(p.clone()) }
+        s.status = "Restored your last workspace"
+    }
+    s.notebooks = list_notebooks(s.backend)
+    move s
+}
+
+/// Records a workspace change at tick `now` so the auto-save runs
+/// after the debounce delay.
+pub fn note_change(mut s: Session, now: u64) {
+    s.clock = now
+    mark_changed(mut s.autosave, now)
+}
+
+fn refresh_notebooks(mut s: Session) needs { std.sys.Fs } {
+    s.notebooks = list_notebooks(s.backend)
+}
+
+fn notebook_id_at(s: Session, index: u64) -> Option<str> {
+    if index >= s.notebooks.len() { return .None }
+    .Some(s.notebooks[index].id.clone())
+}
+
+/// Applies one drawer message.
+pub fn update(mut s: Session, move msg: DrawerMsg) needs { std.sys.Fs } {
+    match msg {
+        DrawerMsg.Toggle => { s.drawer_open = !s.drawer_open }
+        DrawerMsg.Close => { s.drawer_open = false }
+        DrawerMsg.ShowSection { section } => { s.section = section }
+        DrawerMsg.EditName { change } => {
+            let _ = s.name_field.apply_change(change)
+        }
+        DrawerMsg.SaveNotebook => {
+            let name = clean_name(s.name_field.value)
+            if save_notebook(mut s.backend, name.clone(), s.workspace, s.pinned.clone(), s.clock) is .Some(id) {
+                s.open_notebook = id
+                s.status = "Saved notebook $name"
+                s.name_field.set("")
+                refresh_notebooks(mut s)
+            } else {
+                s.status = "Enter a notebook name"
+            }
+        }
+        DrawerMsg.OpenNotebook { index } => {
+            if notebook_id_at(s, index) is .Some(id) {
+                if open_notebook(s.backend, id.clone()) is .Some(doc) {
+                    s.workspace = restore(doc)
+                    s.pinned = []
+                    for p in doc.pinned { s.pinned.push(p.clone()) }
+                    s.open_notebook = id
+                    s.status = "Opened ${s.notebooks[index].name}"
+                    note_change(mut s, s.clock)
+                } else {
+                    s.status = "Could not open that notebook"
+                }
+            }
+        }
+        DrawerMsg.StartRename { index } => {
+            if notebook_id_at(s, index) is .Some(id) {
+                s.renaming = .Some(id)
+                s.name_field.set(s.notebooks[index].name.clone())
+            }
+        }
+        DrawerMsg.ConfirmRename => {
+            if s.renaming is .Some(id) {
+                let name = clean_name(s.name_field.value)
+                if rename_notebook(mut s.backend, id, name.clone()) {
+                    s.status = "Renamed notebook to $name"
+                    s.renaming = .None
+                    s.name_field.set("")
+                    refresh_notebooks(mut s)
+                } else {
+                    s.status = "That name is blank or already used"
+                }
+            }
+        }
+        DrawerMsg.CancelRename => {
+            s.renaming = .None
+            s.name_field.set("")
+        }
+        DrawerMsg.DeleteNotebook { index } => {
+            if notebook_id_at(s, index) is .Some(id) {
+                let name = s.notebooks[index].name.clone()
+                if delete_notebook(mut s.backend, id.clone()) {
+                    if s.open_notebook == id { s.open_notebook = "" }
+                    if s.renaming is .Some(r) { if r == id { s.renaming = .None } }
+                    s.status = "Deleted notebook $name"
+                    refresh_notebooks(mut s)
+                }
+            }
+        }
+        DrawerMsg.RerunSolve { row } => {
+            if rerun_solve(mut s.workspace, row) is .Some(entry) {
+                s.reruns = s.reruns + 1u64
+                s.status = "Re-ran ${entry.input}"
+                note_change(mut s, s.clock)
+            }
+        }
+        DrawerMsg.PinSolution { row } => {
+            let recent = recent_solves(s.workspace)
+            if row < recent.len() {
+                if pin_solution(mut s.pinned, recent[row].input.clone(), recent[row].result.clone()) {
+                    s.status = "Pinned ${recent[row].input}"
+                    note_change(mut s, s.clock)
+                }
+            }
+        }
+        DrawerMsg.UnpinSolution { index } => {
+            if unpin_solution(mut s.pinned, index) {
+                s.status = "Removed pinned solution"
+                note_change(mut s, s.clock)
+            }
+        }
+        DrawerMsg.Tick { now } => {
+            s.clock = now
+            let _ = autosave_tick(mut s.autosave, mut s.backend, s.workspace, s.pinned.clone(), now)
+        }
+    }
+}
+
+/// Surface update handler: applies the message and returns the commands.
+pub fn update_cmds(mut s: Session, move msg: DrawerMsg, move cmds: ui.Cmds<DrawerMsg>) -> ui.Cmds<DrawerMsg> needs { std.sys.Fs } {
+    update(mut s, move msg)
+    move cmds
+}
