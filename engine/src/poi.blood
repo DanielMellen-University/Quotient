@@ -439,3 +439,114 @@ priv fn find_zeros(target: Target, lo: f64, hi: f64, ctx: Context) -> Vec<f64> f
     }
     zeros
 }
+
+priv fn derivative(shape: Shape, x: f64, ctx: Context) -> f64 fails { PoiError } {
+    let h = ctx.span / 1e5
+    let left = value_at(shape, x - h, ctx.bindings, ctx.mode)?
+    let right = value_at(shape, x + h, ctx.bindings, ctx.mode)?
+    if !(finite(left) && finite(right)) { return std.f64.NAN }
+    (right - left) / (2.0 * h)
+}
+
+/// Golden-section search for a minimum (or maximum) of the curve on [a, b].
+priv fn golden(shape: Shape, a_in: f64, b_in: f64, find_min: bool, ctx: Context) -> f64 fails { PoiError } {
+    let a = a_in
+    let b = b_in
+    let ratio = 0.6180339887498949
+    let c = b - ratio * (b - a)
+    let d = a + ratio * (b - a)
+    let fc = value_at(shape, c, ctx.bindings, ctx.mode)?
+    let fd = value_at(shape, d, ctx.bindings, ctx.mode)?
+    let tolerance = 1e-11 * ctx.span
+    let steps = 0u64
+    while (b - a).abs() > tolerance && steps < 300u64 {
+        if !(finite(fc) && finite(fd)) { break }
+        let c_better = if find_min { fc < fd } else { fc > fd }
+        if c_better {
+            b = d
+            d = c
+            fd = fc
+            c = b - ratio * (b - a)
+            fc = value_at(shape, c, ctx.bindings, ctx.mode)?
+        } else {
+            a = c
+            c = d
+            fc = fd
+            d = a + ratio * (b - a)
+            fd = value_at(shape, d, ctx.bindings, ctx.mode)?
+        }
+        steps += 1u64
+    }
+    0.5 * (a + b)
+}
+
+priv struct Extremum {
+    kind: Kind,
+    x: f64,
+    y: f64,
+}
+
+/// Local extrema from sign changes of the central-difference derivative.
+/// A derivative that touches zero without changing sign (an inflection
+/// such as x^3 at 0) is not an extremum.
+priv fn find_extrema(shape: Shape, lo: f64, hi: f64, ctx: Context) -> Vec<Extremum> fails { PoiError } {
+    let n = GRID
+    let xs: Vec<f64> = []
+    let ds: Vec<f64> = []
+    let i = 0u64
+    while i <= n {
+        let x = lo + (hi - lo) * (i.to_f64() / n.to_f64())
+        xs.push(x)
+        ds.push(derivative(shape, x, ctx)?)
+        i += 1u64
+    }
+    let out: Vec<Extremum> = []
+    let epsilon = 1e-7 * ctx.span
+    let k = 0u64
+    while k < n {
+        let d0 = ds[k]
+        let d1 = ds[k + 1u64]
+        if finite(d0) && finite(d1) {
+            let is_max = d0 > 0.0 && d1 < 0.0
+            let is_min = d0 < 0.0 && d1 > 0.0
+            // Flat stretches: derivative zero at a sample, compare the
+            // nearest nonzero derivative on each side.
+            let flat_max = false
+            let flat_min = false
+            if !is_max && !is_min && (d1 == 0.0 || d0 == 0.0) {
+                let before = d0
+                let p = k
+                while p > 0u64 && before == 0.0 { p -= 1u64
+                    before = ds[p] }
+                let after = d1
+                let q = k + 1u64
+                while q < n && after == 0.0 { q += 1u64
+                    after = ds[q] }
+                if finite(before) && finite(after) {
+                    flat_max = before > 0.0 && after < 0.0
+                    flat_min = before < 0.0 && after > 0.0
+                }
+            }
+            if is_max || is_min || flat_max || flat_min {
+                let find_min = is_min || flat_min
+                let x = golden(shape, xs[k], xs[k + 1u64], find_min, ctx)?
+                let y = value_at(shape, x, ctx.bindings, ctx.mode)?
+                let yl = value_at(shape, xs[k], ctx.bindings, ctx.mode)?
+                let yr = value_at(shape, xs[k + 1u64], ctx.bindings, ctx.mode)?
+                if finite(y) && finite(yl) && finite(yr) {
+                    let genuine = if find_min { y <= yl && y <= yr } else { y >= yl && y >= yr }
+                    let strict = if find_min { y < yl || y < yr } else { y > yl || y > yr }
+                    let duplicate = false
+                    for e in out {
+                        if (e.x - x).abs() <= epsilon { duplicate = true }
+                    }
+                    if genuine && strict && !duplicate {
+                        out.push(Extremum { kind: if find_min { .Minimum } else { .Maximum }, x: x, y: y })
+                    }
+                }
+            }
+        }
+        k += 1u64
+    }
+    out
+}
