@@ -329,3 +329,109 @@ priv fn verify_system_point(equations: Vec<ParsedEquation>, names: Vec<str>, val
     }
     true
 }
+
+priv fn check_relation(op: quotient_engine.ast.RelOp, lhs: f64, rhs: f64) -> bool {
+    if !lhs.is_finite() || !rhs.is_finite() { return false }
+    let eps = 1.0e-7 * max_f64(1.0, max_f64(abs_f64(lhs), abs_f64(rhs)))
+    match op {
+        .Lt => lhs < rhs + eps,
+        .Le => lhs <= rhs + eps,
+        .Gt => lhs > rhs - eps,
+        .Ge => lhs >= rhs - eps,
+        _ => false,
+    }
+}
+
+priv fn interval_sample_point(interval: quotient_engine.inequality_solver.Interval) -> Option<f64> {
+    match (interval.lower.kind, interval.upper.kind) {
+        (.NegativeInfinity, .PositiveInfinity) => .Some(0.37),
+        (.NegativeInfinity, .Finite) => .Some(interval.upper.value - 1.37),
+        (.Finite, .PositiveInfinity) => .Some(interval.lower.value + 1.37),
+        (.Finite, .Finite) => {
+            if close_enough(interval.lower.value, interval.upper.value, 1.0e-9) {
+                .Some(interval.lower.value)
+            } else {
+                .Some(0.5 * (interval.lower.value + interval.upper.value))
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Verify an inequality solution by testing interior sample points of each interval.
+priv fn verify_inequality_solution(source: str, sol: quotient_engine.inequality_solver.InequalitySolution) -> bool {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc,
+        .Err(_) => return false,
+    }
+    if parsed.statements.len() != 1u64 { return false }
+    let (op, left, right) = match parsed.statements[0u64].expression {
+        .Rel(rel_op, left_box, right_box) => {
+            let l = try { quotient_engine.ast.boxed_child(left_box)? } catch { _ => return false }
+            let r = try { quotient_engine.ast.boxed_child(right_box)? } catch { _ => return false }
+            (rel_op, l, r)
+        },
+        _ => return false,
+    }
+    match sol.outcome {
+        .AllReals => {
+            let samples: Vec<f64> = [-3.1, -0.5, 0.7, 2.9]
+            let checked: u64 = 0
+            for s in samples {
+                let vars = Map.new<str, f64>()
+                vars.insert(sol.variable.clone(), s)
+                let lv = eval_expr(left, vars.clone())
+                let rv = eval_expr(right, vars)
+                match (lv, rv) {
+                    (.Some(a), .Some(b)) => {
+                        if !check_relation(op, a, b) { return false }
+                        checked += 1u64
+                    },
+                    (.None, .None) => {},
+                    _ => return false,
+                }
+            }
+            checked > 0u64
+        },
+        .Empty => {
+            let samples: Vec<f64> = [-3.1, -0.5, 0.0, 0.7, 2.9]
+            for s in samples {
+                let vars = Map.new<str, f64>()
+                vars.insert(sol.variable.clone(), s)
+                let lv = eval_expr(left, vars.clone())
+                let rv = eval_expr(right, vars)
+                match (lv, rv) {
+                    (.Some(a), .Some(b)) => {
+                        let strictly_sat = match op {
+                            .Lt => a < b - 1.0e-7,
+                            .Le => a <= b - 1.0e-7,
+                            .Gt => a > b + 1.0e-7,
+                            .Ge => a >= b + 1.0e-7,
+                            _ => false,
+                        }
+                        if strictly_sat { return false }
+                    },
+                    _ => {},
+                }
+            }
+            true
+        },
+        .Intervals => {
+            if sol.intervals.is_empty() { return false }
+            for interval in sol.intervals {
+                let .Some(pt) = interval_sample_point(interval) else { return false }
+                let vars = Map.new<str, f64>()
+                vars.insert(sol.variable.clone(), pt)
+                let lv = eval_expr(left, vars.clone())
+                let rv = eval_expr(right, vars)
+                match (lv, rv) {
+                    (.Some(a), .Some(b)) => {
+                        if !check_relation(op, a, b) { return false }
+                    },
+                    _ => return false,
+                }
+            }
+            true
+        },
+    }
+}
