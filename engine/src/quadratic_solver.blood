@@ -170,3 +170,69 @@ priv fn standard_form(equation: Equation) -> quotient_engine.polynomial.Poly fai
     difference
 }
 
+
+priv fn rat(value: std.bigint.BigInt) -> quotient_engine.rational.Rational fails { QuadraticError } {
+    try { quotient_engine.rational.Rational.new(value, std.bigint.BigInt.one())? } catch { _ => fail .Limit }
+}
+
+priv fn divide(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    a.div(b) ?? std.bigint.BigInt.zero()
+}
+
+/// Integer coefficients a, b, c with the same roots as the rational ones.
+priv struct Integers {
+    a: std.bigint.BigInt,
+    b: std.bigint.BigInt,
+    c: std.bigint.BigInt,
+}
+
+priv fn clear_denominators(p: quotient_engine.polynomial.Poly) -> Integers {
+    let a = p.coefficient(2u64)
+    let b = p.coefficient(1u64)
+    let c = p.coefficient(0u64)
+    let common = quotient_engine.rational.bigint_lcm(
+        quotient_engine.rational.bigint_lcm(a.denominator(), b.denominator()), c.denominator())
+    let scale = if common.is_zero() { std.bigint.BigInt.one() } else { common }
+    Integers {
+        a: a.numerator().mul(divide(scale.clone(), a.denominator())),
+        b: b.numerator().mul(divide(scale.clone(), b.denominator())),
+        c: c.numerator().mul(divide(scale, c.denominator())),
+    }
+}
+
+/// Nonnegative square root when the value is a perfect square.
+priv fn integer_square_root(value: std.bigint.BigInt) -> Option<std.bigint.BigInt> fails { QuadraticError } {
+    if value.is_neg() { return .None }
+    let bits = value.bit_len()
+    if bits > 16384u64 { fail .Limit }
+    let one = std.bigint.BigInt.one()
+    let low = std.bigint.BigInt.zero()
+    let high = one.shl((bits + 1u64) / 2u64)
+    while low.add(one) != high {
+        let mid = low.add(high).shr(1u64)
+        match mid.mul(mid).cmp(value) {
+            .Equal => return .Some(move mid),
+            .Less => low = move mid,
+            .Greater => high = move mid,
+        }
+    }
+    if low.mul(low) == value { .Some(move low) } else { .None }
+}
+
+/// Split a positive integer into outside^2 * inside with inside square free.
+priv fn square_free(value: std.bigint.BigInt) -> (std.bigint.BigInt, std.bigint.BigInt) fails { QuadraticError } {
+    if value.bit_len() > 4096u64 { fail .Limit }
+    let outside = std.bigint.BigInt.one()
+    let inside = value.clone()
+    let d = std.bigint.BigInt.one().add(std.bigint.BigInt.one())
+    while d.mul(d).cmp(inside) is .Less || d.mul(d) == inside {
+        let square = d.mul(d)
+        while (inside.rem(square) ?? std.bigint.BigInt.one()).is_zero() {
+            inside = divide(inside, square.clone())
+            outside = outside.mul(d)
+        }
+        d = d.add(std.bigint.BigInt.one())
+    }
+    (outside.clone(), inside.clone())
+}
+
