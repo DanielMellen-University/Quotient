@@ -250,3 +250,67 @@ test "divergent integral 1/x across 0 reports structured error state" {
     assert s.readout.kind is quotient_ui.area_overlay.EvalKind.Error
     assert !s.readout.error_text.is_empty()
 }
+
+test "odd function x on [-2, 2] splits at x=0 into negative and positive polygons" {
+    let view = quotient_ui.viewport_state.fit_bounds(
+        quotient_ui.viewport_state.new(800.0, 600.0),
+        -4.0, 4.0, -3.0, 3.0,
+    )
+    let s = quotient_ui.area_overlay.new_state(4u64, "x", 0u64)
+    quotient_ui.area_overlay.set_bounds_source(mut s, "-2", -2.0, "2", 2.0)
+    quotient_ui.area_overlay.set_enabled(mut s, true)
+    assert s.readout.value_text == "0"
+
+    let bindings: Map<str, f64> = Map.new()
+    let runs = quotient_ui.area_overlay.sample_interval(s, view, bindings, .Rad)
+    let polys = quotient_ui.area_overlay.build_polygons(runs, view, false)
+    assert count_sign(polys, quotient_ui.area_overlay.RegionSign.Negative) == 1u64
+    assert count_sign(polys, quotient_ui.area_overlay.RegionSign.Positive) == 1u64
+    // Both polygons must start and end on the x-axis (y = 300.0)
+    for poly in polys {
+        let first = poly.points[0u64]
+        let last = poly.points[poly.points.len() - 1u64]
+        assert (first.y - 300.0).abs() < 0.5
+        assert (last.y - 300.0).abs() < 0.5
+    }
+}
+
+test "zero-crossing interpolation places shared vertex at x=0 for sin(x) on [-pi/2, pi]" {
+    let view = quotient_ui.area_overlay.golden_view()
+    let s = quotient_ui.area_overlay.golden_state()
+    let bindings: Map<str, f64> = Map.new()
+    let runs = quotient_ui.area_overlay.sample_interval(s, view, bindings, .Rad)
+    let polys = quotient_ui.area_overlay.build_polygons(runs, view, false)
+    assert count_sign(polys, quotient_ui.area_overlay.RegionSign.Negative) == 1u64
+    assert count_sign(polys, quotient_ui.area_overlay.RegionSign.Positive) == 1u64
+    let (zero_x, zero_y) = quotient_ui.viewport_state.world_to_screen(view, 0.0, 0.0)
+    let neg_last = polys[0u64].points[polys[0u64].points.len() - 1u64]
+    let pos_first = polys[1u64].points[0u64]
+    assert (neg_last.x.to_f64() - zero_x).abs() < 1.5
+    assert (pos_first.x.to_f64() - zero_x).abs() < 1.5
+    assert (neg_last.y.to_f64() - zero_y).abs() < 1.0
+}
+
+test "off-screen interval produces zero clipped runs and polygons" {
+    let view = quotient_ui.viewport_state.fit_bounds(
+        quotient_ui.viewport_state.new(800.0, 600.0),
+        -4.0, 4.0, -3.0, 3.0,
+    )
+    let s = quotient_ui.area_overlay.new_state(1u64, "sin(x)", 0u64)
+    quotient_ui.area_overlay.set_bounds_source(mut s, "10", 10.0, "12", 12.0)
+    quotient_ui.area_overlay.set_enabled(mut s, true)
+    let bindings: Map<str, f64> = Map.new()
+    let runs = quotient_ui.area_overlay.sample_interval(s, view, bindings, .Rad)
+    assert runs.is_empty()
+}
+
+test "disabled overlay emits zero shaded polygons, strips, and handles" {
+    let view = quotient_ui.area_overlay.golden_view()
+    let s = quotient_ui.area_overlay.new_state(1u64, "sin(x)", 0u64)
+    let bindings: Map<str, f64> = Map.new()
+    let runs = quotient_ui.area_overlay.sample_interval(s, view, bindings, .Rad)
+    let polys = quotient_ui.area_overlay.build_polygons(runs, view, false)
+    let strips = quotient_ui.area_overlay.build_strips(polys, view)
+    let handles = quotient_ui.area_overlay.build_handles(s, view, false)
+    assert runs.is_empty() && polys.is_empty() && strips.is_empty() && handles.is_empty()
+}
