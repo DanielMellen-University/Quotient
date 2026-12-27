@@ -1,0 +1,176 @@
+namespace quotient_engine.implicit_diff
+
+/// Structured failures from implicit differentiation and tangent lines.
+pub enum ImplicitDiffError {
+    Parse(quotient_engine.parser.ParseError),
+    /// More than one statement, or a statement with restrictions.
+    Statement,
+    /// A relation other than equality, such as an inequality.
+    NotEquation,
+    /// The equation does not involve y, so it does not define y as a function of x.
+    IndependentOfY,
+    /// An explicit tangent was asked for a curve that is not y = f(x).
+    NotExplicit,
+    /// The given point does not lie on the curve.
+    OffCurve,
+    /// Both partial derivatives vanish at the point, so there is no tangent line.
+    Singular,
+    /// The point is not a finite number, or the curve is undefined there.
+    InvalidPoint,
+    Unsupported,
+    Limit,
+    Internal,
+}
+
+/// One plain-English step of the working.
+pub struct WorkStep {
+    pub title: str,
+    pub explanation: str,
+    pub before_text: str,
+    pub after_text: str,
+}
+
+/// The derivative dy/dx of y defined implicitly by an equation in x and y.
+pub struct ImplicitDerivative {
+    /// The input written as an equation.
+    pub equation_text: str,
+    /// F = LHS - RHS, simplified.
+    pub f_text: str,
+    /// The partial derivative of F with respect to x.
+    pub fx_text: str,
+    /// The partial derivative of F with respect to y.
+    pub fy_text: str,
+    /// The simplified dy/dx.
+    pub expression: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    pub steps: Vec<WorkStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+@derive(Copy, Eq)
+pub enum TangentKind { Sloped, Horizontal, Vertical }
+
+/// The tangent line to a curve at one point.
+pub struct TangentLine {
+    pub kind: TangentKind,
+    pub x0: f64,
+    pub y0: f64,
+    /// The slope as an exact expression, or none for a vertical tangent.
+    pub slope: Option<quotient_engine.ast.Expr>,
+    pub slope_text: str,
+    /// The y-intercept as an exact expression, or none for a vertical tangent.
+    pub intercept: Option<quotient_engine.ast.Expr>,
+    pub intercept_text: str,
+    /// The tangent line as an equation.
+    pub equation: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    pub steps: Vec<WorkStep>,
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Limit }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { ImplicitDiffError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Limit }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { ImplicitDiffError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Limit }
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { ImplicitDiffError } {
+    let names = try { quotient_engine.ast.free_vars(value)? } catch { _ => fail .Limit }
+    for name in names {
+        if name == variable { return true }
+    }
+    false
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .DivisionByZero | .UndefinedPower => fail .InvalidPoint,
+            .UnsupportedExpression => fail .Unsupported,
+            _ => fail .Limit,
+        },
+    }
+}
+
+/// The two sides of the input. A bare expression is read as F = 0.
+priv struct Sides {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    equation: bool,
+}
+
+priv fn sides_of_expression(move expr: quotient_engine.ast.Expr) -> Sides fails { ImplicitDiffError } {
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail .Limit }
+    if expr is .Rel(op, left_box, right_box) {
+        if op != .Eq { fail .NotEquation }
+        return Sides { left: child(left_box)?, right: child(right_box)?, equation: true }
+    }
+    Sides { left: expr, right: integer(0), equation: false }
+}
+
+priv fn sides_of_source(source: str) -> Sides fails { ImplicitDiffError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .Statement }
+    sides_of_expression(entry.expression.clone())?
+}
+
+priv fn equation_text(sides: Sides) -> str fails { ImplicitDiffError } {
+    if sides.equation {
+        "${text(sides.left.clone())?} = ${text(sides.right.clone())?}"
+    } else {
+        "${text(sides.left.clone())?} = 0"
+    }
+}
+
+priv fn is_zero(value: quotient_engine.ast.Expr) -> bool fails { ImplicitDiffError } {
+    match value {
+        .Num(n) => quotient_engine.rational.Rational.is_zero(n),
+        .Float(v) => v == 0.0,
+        _ => false,
+    }
+}
+
+/// F = LHS - RHS.
+priv fn difference(sides: Sides) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    if is_zero(sides.right.clone())? { return clone(sides.left)? }
+    simplified(.Add([clone(sides.left)?, .Neg(boxed(clone(sides.right)?))]))?
+}
+
+priv fn partial(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { ImplicitDiffError } {
+    try {
+        let result = quotient_engine.diff.differentiate(clone(value)?, variable)?
+        move result.expression
+    } catch {
+        _ => fail .Limit,
+    }
+}
+
+// ---------- polynomial cancellation in x and y ----------
