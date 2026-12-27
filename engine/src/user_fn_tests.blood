@@ -62,3 +62,30 @@ test "multi-argument definitions expand and evaluate" {
     assert quotient_engine.api.evaluate_user_functions(scope, "h(x, y) + h(y, x)", vars, .Rad)? == 10.0
 }
 
+test "redefinition replaces the body and keeps other functions working" {
+    let scope = scope_of(["f(x) = x + 1", "g(x) = f(x) * 2"])?
+    quotient_engine.api.define_user_function(mut scope, "f(x) = x^2")?
+    assert quotient_engine.user_fn.names(scope).len() == 2u64
+    assert quotient_engine.user_fn.eval_call(scope, "g", [3.0], .Rad)? == 18.0
+    quotient_engine.api.define_user_function(mut scope, "f(t) = t - 1")?
+    let .Some(f) = quotient_engine.user_fn.lookup(scope, "f") else { assert false; return }
+    assert f.params.len() == 1u64 && f.params[0u64] == "t"
+    assert quotient_engine.user_fn.eval_call(scope, "g", [3.0], .Rad)? == 4.0
+}
+
+test "redefinition that would create a cycle is rejected and keeps the old body" {
+    let scope = scope_of(["f(x) = x + 1", "g(x) = f(x)"])?
+    let code = try {
+        quotient_engine.api.define_user_function(mut scope, "f(x) = g(x)")?
+        "OK"
+    } catch { error => quotient_engine.api.user_function_error_code(error) }
+    assert code == "RECURSIVE_DEFINITION"
+    assert quotient_engine.user_fn.eval_call(scope, "f", [3.0], .Rad)? == 4.0
+}
+
+test "shadowing a parameter name inside a nested call substitutes correctly" {
+    let scope = scope_of(["f(x) = x^2", "p(x) = f(x + 1) + x"])?
+    assert shown(quotient_engine.api.simplify_user_functions(scope, "p(x)")?)? == "x^2 + 3 * x + 1"
+    assert quotient_engine.user_fn.eval_call(scope, "p", [2.0], .Rad)? == 11.0
+}
+
