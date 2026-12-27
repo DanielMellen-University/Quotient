@@ -313,3 +313,104 @@ test "inline sigma sum and 3x3 matrix mixed with regular fractions preserve math
     assert near(y_z, mat_res.metrics.ascent)
     assert near(y_rule, mat_res.metrics.ascent - quotient_ui.typeset.math_axis(24.0))
 }
+
+priv struct V2SurfaceModel {
+    source: str
+    dark: bool
+}
+
+priv enum V2SurfaceMsg { Noop }
+
+priv fn draw_v2_surface(m: V2SurfaceModel, mut v: ui.View<V2SurfaceMsg>) {
+    let cfg = if m.dark { quotient_ui.typeset.config_dark(24.0) } else { quotient_ui.typeset.config_light(24.0) }
+    let tokens = quotient_ui.design.tokens(m.dark)
+    let st = v.style(ui.Style { bg: .Some(tokens.canvas) })
+    v.col("v2-root", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+        if quotient_ui.typeset.typeset_source(m.source, cfg) is .Some(res) {
+            quotient_ui.typeset.render_view(res, mut v, "v2-canvas", 8.0)
+        }
+    }
+}
+
+priv fn on_v2_surface(mut _m: V2SurfaceModel, move _msg: V2SurfaceMsg, move cmds: ui.Cmds<V2SurfaceMsg>) -> ui.Cmds<V2SurfaceMsg> {
+    cmds
+}
+
+test "int_0^pi sin(x) dx renders identically across light and dark themes with themed ink" {
+    let .Some(l) = quotient_ui.typeset.typeset_source("int_0^pi sin(x) dx", quotient_ui.typeset.config_light(24.0)) else { assert false; return }
+    let .Some(d) = quotient_ui.typeset.typeset_source("int_0^pi sin(x) dx", quotient_ui.typeset.config_dark(24.0)) else { assert false; return }
+    assert near(l.metrics.width, d.metrics.width)
+    assert near(l.metrics.ascent, d.metrics.ascent)
+    assert near(l.metrics.descent, d.metrics.descent)
+    assert l.commands.len() == d.commands.len()
+    assert quotient_ui.typeset.to_svg(l, 12.0) != quotient_ui.typeset.to_svg(d, 12.0)
+}
+
+test "lim_{x->0} sin(x)/x renders cleanly in light and dark themes with 2x DPR SVG" {
+    let cfg_l = quotient_ui.typeset.config_light(24.0)
+    let cfg_d2 = quotient_ui.typeset.config_with_scale(quotient_ui.typeset.config_dark(24.0), 2.0)
+    let .Some(l) = quotient_ui.typeset.typeset_source("lim_{x->0} sin(x)/x", cfg_l) else { assert false; return }
+    let .Some(d2) = quotient_ui.typeset.typeset_source("lim_{x->0} sin(x)/x", cfg_d2) else { assert false; return }
+    assert near(l.metrics.width, d2.metrics.width)
+    let svg_l = quotient_ui.typeset.to_svg(l, 12.0)
+    let svg_d2 = quotient_ui.typeset.to_svg(d2, 12.0)
+    assert svg_l != svg_d2
+    assert svg_l.len() > 200u64 && svg_d2.len() > 200u64
+}
+
+test "d/dx(e^(x^2)) renders cleanly in light and dark themes on GPU surface" {
+    let surf_l = ui.web.Surface.open<V2SurfaceMsg>(640.0, 240.0, true)
+    let ml = V2SurfaceModel { source: "d/dx(e^(x^2))", dark: false }
+    let hl = surf_l.step_with(mut ml, 1000u64, 0u32, 0u32, 0, 0, draw_v2_surface, on_v2_surface)
+
+    let surf_d = ui.web.Surface.open<V2SurfaceMsg>(640.0, 240.0, true)
+    let md = V2SurfaceModel { source: "d/dx(e^(x^2))", dark: true }
+    let hd = surf_d.step_with(mut md, 1000u64, 0u32, 0u32, 0, 0, draw_v2_surface, on_v2_surface)
+    assert hl.quads > 0u32 && hl.runs > 0u32
+    assert hl.quads == hd.quads && hl.runs == hd.runs
+}
+
+test "3x3 matrix renders cleanly in light and dark themes on GPU surface and SVG" {
+    let expr = "[[1, 2, 3], [4, 5, 6], [7, 8, 9]]"
+    let surf_l = ui.web.Surface.open<V2SurfaceMsg>(640.0, 240.0, true)
+    let ml = V2SurfaceModel { source: expr.clone(), dark: false }
+    let hl = surf_l.step_with(mut ml, 1000u64, 0u32, 0u32, 0, 0, draw_v2_surface, on_v2_surface)
+
+    let surf_d = ui.web.Surface.open<V2SurfaceMsg>(640.0, 240.0, true)
+    let md = V2SurfaceModel { source: expr.clone(), dark: true }
+    let hd = surf_d.step_with(mut md, 1000u64, 0u32, 0u32, 0, 0, draw_v2_surface, on_v2_surface)
+    assert hl.quads >= 6u32 && hl.runs >= 9u32
+    assert hl.quads == hd.quads && hl.runs == hd.runs
+}
+
+test "v2 calculus expressions emit valid STIX Two Math SVG snapshots" {
+    let exprs = ["int_0^pi sin(x) dx", "lim_{x->0} sin(x)/x", "d/dx(e^(x^2))", "[[1, 2, 3], [4, 5, 6], [7, 8, 9]]"]
+    for src in exprs {
+        let .Some(res) = quotient_ui.typeset.typeset_source(src, quotient_ui.typeset.config_light(24.0)) else {
+            assert false
+            return
+        }
+        let svg = quotient_ui.typeset.to_svg(res, 12.0)
+        assert svg.len() > 200u64
+        assert svg[0u64..4u64] == "<svg"
+    }
+}
+
+test "calculus function call forms diff, partial, lim, int, and sum all typeset cleanly" {
+    let calls = [
+        "diff(x^3, x)",
+        "diff(sin(x), x, 2)",
+        "partial(x^2 + y^2, x)",
+        "lim(sin(x)/x, x, 0)",
+        "int(sin(x), x, 0, pi)",
+        "sum(i^2, i, 1, n)"
+    ]
+    for src in calls {
+        let .Some(res) = quotient_ui.typeset.typeset_source(src, quotient_ui.typeset.config_light(24.0)) else {
+            assert false
+            return
+        }
+        assert res.metrics.width > 10.0
+        assert quotient_ui.typeset.metrics_height(res.metrics) > 20.0
+    }
+}
