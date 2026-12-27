@@ -1,0 +1,172 @@
+namespace quotient_engine.nonlinear_system_tests
+
+priv fn solve(source: str) -> quotient_engine.nonlinear_system.NonlinearSolution fails { quotient_engine.nonlinear_system.NonlinearError } {
+    quotient_engine.api.solve_nonlinear_system(source)?
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = solve(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Empty => "empty",
+            .Malformed => "malformed",
+            .NotEquation => "not equation",
+            .EquationCount => "equation count",
+            .NotTwoVariables => "not two variables",
+            .Undefined => "undefined",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn plain(text: str) -> bool {
+    if text.contains("\u{2014}") { return false }
+    let lower = text.clone()
+    for word in ["delve", "robust", "leverage", "seamless", "as an ai"] {
+        if lower.contains(word) { return false }
+    }
+    true
+}
+
+priv fn steps_plain(result: quotient_engine.nonlinear_system.NonlinearSolution) -> bool {
+    if result.steps.is_empty() { return false }
+    for step in result.steps { if !plain(step) { return false } }
+    plain(result.solution_text)
+}
+
+priv fn steps_contain(result: quotient_engine.nonlinear_system.NonlinearSolution, needle: str) -> bool {
+    for step in result.steps { if step.contains(needle) { return true } }
+    false
+}
+
+priv fn close(a: f64, b: f64) -> bool { (a - b).abs() < 1e-7 }
+
+test "a line and a circle meet at (-4, -3) and (3, 4)" {
+    let r = solve("y = x + 1, x^2 + y^2 = 25")?
+    assert r.outcome == .Solutions
+    assert r.method == .Substitution
+    assert !r.approximate
+    assert r.points.len() == 2u64
+    assert r.solution_text == "(x, y) = (-4, -3), (3, 4)"
+    assert close(r.points[0u64].first, -4.0) && close(r.points[0u64].second, -3.0)
+    assert close(r.points[1u64].first, 3.0) && close(r.points[1u64].second, 4.0)
+    assert !r.points[0u64].approximate && !r.points[1u64].approximate
+    assert r.variables[0u64] == "x" && r.variables[1u64] == "y"
+}
+
+test "the substitution steps isolate, substitute, solve, and back-substitute" {
+    let r = solve("y = x + 1, x^2 + y^2 = 25")?
+    assert steps_contain(r, "gives y explicitly: y = x + 1")
+    assert steps_contain(r, "Substitute y = x + 1 into equation 2")
+    assert steps_contain(r, "Substitute x = -4 into y = x + 1 to get y = -3")
+    assert steps_contain(r, "Substitute x = 3 into y = x + 1 to get y = 4")
+    assert steps_plain(r)
+}
+
+test "a general line 2x + y = 4 meets a circle at irrational points" {
+    let r = solve("2x + y = 4, x^2 + y^2 = 8")?
+    assert r.method == .Substitution
+    assert r.points.len() == 2u64
+    assert steps_contain(r, "is linear in x, so isolate it")
+    assert close(r.points[0u64].first, 0.6202041028867289)
+    assert close(r.points[0u64].second, 2.7595917942265427)
+    assert close(r.points[1u64].first, 2.579795897113271)
+    assert close(r.points[1u64].second, -1.1595917942265423)
+    assert r.points[0u64].first_text.contains("sqrt(6)")
+}
+
+test "a line and an ellipse meet at two irrational points" {
+    let r = solve("x + 2y = 5, x^2/4 + y^2 = 5")?
+    assert r.outcome == .Solutions
+    assert r.points.len() == 2u64
+    assert close(r.points[0u64].first, 0.5635083268962919)
+    assert close(r.points[0u64].second, 2.218245836551854)
+    assert close(r.points[1u64].first, 4.436491673103708)
+    assert close(r.points[1u64].second, 0.28175416344814574)
+}
+
+test "a line and a hyperbola can miss each other" {
+    let r = solve("y = 2x, x^2 - y^2 = 3")?
+    assert r.outcome == .NoSolution
+    assert r.points.is_empty()
+    assert r.solution_text == "No real solution"
+}
+
+test "a line through a parabola gives two intersections" {
+    let r = solve("x + y = 1, y = x^2")?
+    assert r.points.len() == 2u64
+    assert close(r.points[0u64].first, -1.618033988749895)
+    assert close(r.points[0u64].second, 2.618033988749895)
+    assert close(r.points[1u64].first, 0.6180339887498949)
+    assert close(r.points[1u64].second, 0.3819660112501052)
+}
+
+test "a tangent line meets the circle at one point" {
+    let r = solve("3x + 4y = 25, x^2 + y^2 = 25")?
+    assert r.outcome == .Solutions
+    assert r.points.len() == 1u64
+    assert r.solution_text == "(x, y) = (3, 4)"
+}
+
+test "a line that misses the circle has no real solution" {
+    let r = solve("y = x + 9, x^2 + y^2 = 25")?
+    assert r.outcome == .NoSolution
+    assert r.points.is_empty()
+    assert !r.approximate
+    assert steps_contain(r, "do not meet at a real point")
+}
+
+test "two explicit equations y = x^2 and y = 2x + 3 meet at (-1, 1) and (3, 9)" {
+    let r = solve("y = x^2, y = 2x + 3")?
+    assert r.method == .ExplicitPair
+    assert r.solution_text == "(x, y) = (-1, 1), (3, 9)"
+    assert steps_contain(r, "Both equations give y explicitly")
+    assert steps_contain(r, "Set the two expressions for y equal")
+}
+
+test "two explicit quadratics y = x^2 and y = 2 - x^2 meet at (-1, 1) and (1, 1)" {
+    let r = solve("y = x^2, y = 2 - x^2")?
+    assert r.method == .ExplicitPair
+    assert r.points.len() == 2u64
+    assert r.solution_text == "(x, y) = (-1, 1), (1, 1)"
+}
+
+test "two explicit curves can touch at a single point" {
+    let r = solve("y = x^2 + 1, y = 1 - x^2")?
+    assert r.method == .ExplicitPair
+    assert r.points.len() == 1u64
+    assert r.solution_text == "(x, y) = (0, 1)"
+}
+
+test "a cubic curve and a line give three intersections" {
+    let r = solve("y = x^3, y = x")?
+    assert r.points.len() == 3u64
+    assert r.solution_text == "(x, y) = (-1, -1), (0, 0), (1, 1)"
+}
+
+test "a product equation is solved by isolating a variable with a variable coefficient" {
+    let r = solve("x^2 + y^2 = 2, x*y = 1")?
+    assert r.method == .Substitution
+    assert r.solution_text == "(x, y) = (-1, -1), (1, 1)"
+}
+
+test "reciprocal equations with cleared denominators solve exactly" {
+    let r = solve("y = 1/x, y = x")?
+    assert r.method == .ExplicitPair
+    assert r.solution_text == "(x, y) = (-1, -1), (1, 1)"
+}
+
+test "semicolons separate the equations too" {
+    let r = solve("y = x + 1; x^2 + y^2 = 25")?
+    assert r.solution_text == "(x, y) = (-4, -3), (3, 4)"
+}
+
+test "identical equations have infinitely many solutions" {
+    let r = solve("x^2 + y^2 = 4, x^2 + y^2 = 4")?
+    assert r.outcome == .Infinite
+    assert r.solution_text == "Infinitely many solutions"
+}
