@@ -703,3 +703,150 @@ priv fn sum_difference(name: str, arg: quotient_engine.ast.Expr) -> Option<Chang
     let explanation = "The sum and difference formula says tan(${sa} ${op} ${sb}) = (tan(${sa}) ${top_sign} tan(${sb})) / (1 ${bottom_sign} tan(${sa}) * tan(${sb}))."
     .Some(change(move next, "sum_difference", "Expand the tangent of a sum or difference", explanation))
 }
+
+priv fn local(expr: quotient_engine.ast.Expr, expand: bool) -> Option<Change> fails { TrigError } {
+    match expr {
+        .Call(name, args) => {
+            if args.len() != 1u64 || !is_trig(name) { return .None }
+            let found = special_angle(name, args[0u64].clone())?
+            if found.is_some() { return move found }
+            let found = parity(name, args[0u64].clone())?
+            if found.is_some() { return move found }
+            if expand {
+                let found = double_angle(name, args[0u64].clone())?
+                if found.is_some() { return move found }
+                return sum_difference(name, args[0u64].clone())?
+            }
+            .None
+        },
+        .Add(_) => pythagorean(expr)?,
+        .Div(top, bottom) => quotient_rule(child(top)?, child(bottom)?)?,
+        _ => .None,
+    }
+}
+
+priv fn rebuild_list(items: Vec<quotient_engine.ast.Expr>, index: u64, next: quotient_engine.ast.Expr, is_product: bool) -> quotient_engine.ast.Expr {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..items.len() {
+        out.push(if i == index { next.clone() } else { items[i].clone() })
+    }
+    if is_product { .Mul(move out) } else { .Add(move out) }
+}
+
+/// Find the first rewrite in expression order: children before the node itself.
+priv fn rewrite_once(expr: quotient_engine.ast.Expr, expand: bool) -> Option<Change> fails { TrigError } {
+    match expr {
+        .Add(items) | .Mul(items) => {
+            let is_product = expr is .Mul(_)
+            for i in 0u64..items.len() {
+                if rewrite_once(items[i].clone(), expand)? is .Some(found) {
+                    return .Some(change(rebuild_list(items.clone(), i, found.next.clone(), is_product), found.rule, found.title, found.explanation))
+                }
+            }
+        },
+        .Call(name, args) => {
+            for i in 0u64..args.len() {
+                if rewrite_once(args[i].clone(), expand)? is .Some(found) {
+                    let out: Vec<quotient_engine.ast.Expr> = []
+                    for j in 0u64..args.len() {
+                        out.push(if j == i { found.next.clone() } else { args[j].clone() })
+                    }
+                    return .Some(change(.Call(name.clone(), move out), found.rule, found.title, found.explanation))
+                }
+            }
+        },
+        .Div(a, b) | .Pow(a, b) => {
+            let is_div = expr is .Div(_, _)
+            if rewrite_once(child(a.clone())?, expand)? is .Some(found) {
+                let right = child(b)?
+                let next: quotient_engine.ast.Expr = if is_div { .Div(boxed(found.next.clone()), boxed(right)) } else { .Pow(boxed(found.next.clone()), boxed(right)) }
+                return .Some(change(move next, found.rule, found.title, found.explanation))
+            }
+            if rewrite_once(child(b.clone())?, expand)? is .Some(found) {
+                let left = child(a)?
+                let next: quotient_engine.ast.Expr = if is_div { .Div(boxed(left), boxed(found.next.clone())) } else { .Pow(boxed(left), boxed(found.next.clone())) }
+                return .Some(change(move next, found.rule, found.title, found.explanation))
+            }
+        },
+        .Neg(inner) => {
+            if rewrite_once(child(inner)?, expand)? is .Some(found) {
+                return .Some(change(.Neg(boxed(found.next.clone())), found.rule, found.title, found.explanation))
+            }
+        },
+        _ => (),
+    }
+    local(expr, expand)?
+}
+
+/// Fold exact arithmetic with the scalar simplifier, keeping the input when it cannot.
+priv fn cleaned(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    try {
+        let result = quotient_engine.simplifier.simplify(expr)?
+        move result.expression
+    } catch { _ => expr.clone() }
+}
+
+priv fn checked(expr: quotient_engine.ast.Expr) fails { TrigError } {
+    try { quotient_engine.ast.validate(expr)? } catch { e => fail .Shape(e) }
+}
+
+priv fn run(tree: quotient_engine.ast.Expr, expand: bool) -> TrigResult fails { TrigError } {
+    checked(tree)?
+    let current = tree.clone()
+    let steps: Vec<TrigStep> = []
+    let log = quotient_engine.steps.StepLog.new()
+    for count in 0u64..MAX_REWRITES + 1u64 {
+        let .Some(found) = rewrite_once(current.clone(), expand)? else {
+            return TrigResult { expression: move current, steps: move steps, log: move log }
+        }
+        if count == MAX_REWRITES { fail .RewriteLimit }
+        let next = cleaned(found.next)
+        checked(next)?
+        let before = snapshot(current.clone())?
+        let after = snapshot(next.clone())?
+        let rule: quotient_engine.steps.Rule = if found.rule == "sum_difference" || found.rule == "double_angle" { .Distribute } else if found.rule == "special_angle" { .Evaluate } else { .Simplify }
+        let _ = try { log.push(rule, before.clone(), after.clone())? } catch { e => fail .Steps(e) }
+        steps.push(TrigStep {
+            rule: found.rule.clone(),
+            title: found.title.clone(),
+            explanation: found.explanation.clone(),
+            before_text: before.text.clone(),
+            before_latex: before.latex.clone(),
+            after_text: after.text.clone(),
+            after_latex: after.latex.clone(),
+        })
+        current = move next
+    }
+    fail .RewriteLimit
+}
+
+/// Simplify a trigonometric expression with special angles, parity, Pythagorean, and quotient rules.
+pub fn simplify_trig(tree: quotient_engine.ast.Expr) -> TrigResult fails { TrigError } {
+    run(tree, false)?
+}
+
+/// Expand double angles and sums or differences, then simplify the result.
+pub fn expand_trig(tree: quotient_engine.ast.Expr) -> TrigResult fails { TrigError } {
+    run(tree, true)?
+}
+
+priv fn source_result(source: str, expand: bool) -> TrigSourceResult fails { TrigError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => move document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let result = run(entry.expression.clone(), expand)?
+    TrigSourceResult { result: move result, original_restrictions: entry.restrictions.clone() }
+}
+
+/// Parse and simplify one trigonometric expression.
+pub fn simplify_trig_source(source: str) -> TrigSourceResult fails { TrigError } {
+    source_result(source, false)?
+}
+
+/// Parse and expand one trigonometric expression.
+pub fn expand_trig_source(source: str) -> TrigSourceResult fails { TrigError } {
+    source_result(source, true)?
+}
