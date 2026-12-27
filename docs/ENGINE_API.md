@@ -751,6 +751,49 @@ The step rules are `diff_constant`, `diff_variable`,
 `diff_log`, and `diff_sqrt`. Differentiation is available through the typed
 API only.
 
+### Higher-order derivatives and critical points (typed engine)
+
+`quotient_engine.api.differentiate_nth_source(source, variable, order)` parses
+one expression and differentiates it `order` times with respect to
+`variable`. `quotient_engine.api.differentiate_nth(expr, variable, order)`
+does the same for an expression that is already parsed. The order is a
+signed integer. Order 0 returns the simplified expression, a negative order
+is refused with `NegativeOrder`, and an order above 20 is refused with
+`OrderTooLarge`.
+
+The result holds the simplified derivative as `expression`, `text`, and
+`latex`, the text of the expression at every order from 0 up to the
+requested order in `order_texts`, plain-English `steps` with one step for
+each derivative taken, the same steps as a `StepLog` in `log`, and the
+conditions attached to the input as `original_restrictions`. For example,
+the third derivative of `x^4 + sin(x)` is `24 * x + -cos(x)`, and its steps
+name `d/dx`, `d^2/dx^2`, and `d^3/dx^3` in turn.
+
+`quotient_engine.api.analyze_critical_points_source(source, variable)` and
+`quotient_engine.api.analyze_critical_points(expr, variable)` analyze a
+polynomial. The analysis computes the first and second derivatives, solves
+the first derivative equal to zero with the linear, quadratic, or
+polynomial solver depending on its degree, and keeps the real roots as
+critical points. Each critical point is classified with the second
+derivative test: a negative second derivative means `LocalMax` and a
+positive one means `LocalMin`. When the second derivative is zero, the sign
+of the first derivative on each side decides between `LocalMax`,
+`LocalMin`, and `StationaryInflection`, the flat point of a curve such as
+`x^3` at `x = 0`. The analysis then solves the second derivative equal to
+zero and keeps a root as an inflection point only when the second
+derivative changes sign across it.
+
+For example, `x^3 - 3*x` has a local maximum at `x = -1`, a local minimum
+at `x = 1`, and an inflection point at `x = 0`. `x^4` has a local minimum
+at `x = 0` and no inflection point, because its second derivative
+`12 * x^2` does not change sign there. Each critical point records `x_text`,
+`x_value`, `y_text`, `y_value`, `kind`, `second_value`, and `test_name`.
+Each inflection point records `x_text`, `x_value`, `y_text`, and `y_value`.
+The result also holds the derivative texts, `every_point_critical` for a
+constant function, and plain-English `steps` with the matching `log`.
+Non-polynomial inputs are refused with `NotPolynomial`. Both features are
+available through the typed API only.
+
 ### Trigonometric equations (typed engine)
 
 `quotient_engine.api.solve_trig(source)` and
