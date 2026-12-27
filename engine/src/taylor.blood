@@ -673,3 +673,80 @@ priv fn reduced(expr: quotient_engine.ast.Expr, variable: str) -> quotient_engin
     let n = normal(base)?
     simplified(n)?
 }
+
+priv fn coefficient_of(value: quotient_engine.ast.Expr, k: i64) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let f = factorial(k)
+    if f == 1i64 { return simplified(clone(value)?)? }
+    if value is .Num(r) {
+        let divided = try { r.div(quotient_engine.rational.Rational.from_i64(f))? } catch { _ => fail .Limit }
+        return .Num(divided)
+    }
+    simplified(.Div(boxed(clone(value)?), boxed(integer(f))))?
+}
+
+priv fn is_zero(value: quotient_engine.ast.Expr) -> bool {
+    is_number(value, 0)
+}
+
+/// The rational coefficient of a term, when the coefficient is an exact number
+/// or the negative of one.
+priv fn rational_coefficient(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { TaylorError } {
+    match value {
+        .Num(r) => .Some(r.clone()),
+        .Neg(inner) => {
+            let c = child_of(inner)?
+            if c is .Num(r) { .Some(r.neg()) } else { .None }
+        },
+        .Div(a, b) => {
+            let top = child_of(a)?
+            let bottom = child_of(b)?
+            if top is .Num(p) {
+                if bottom is .Num(q) {
+                    let divided = try { p.div(q)? } catch { _ => fail .Undefined }
+                    return .Some(divided)
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+/// (x - a)^k, written as x^k when the center is zero.
+priv fn power_of(base: quotient_engine.ast.Expr, k: i64) -> quotient_engine.ast.Expr fails { TaylorError } {
+    if k == 1i64 { return clone(base)? }
+    .Pow(boxed(clone(base)?), boxed(integer(k)))
+}
+
+/// Multiply (x - a)^k by an exact rational coefficient, keeping the
+/// denominator under the power as in x^3 / 6.
+priv fn rational_term(move c: quotient_engine.rational.Rational, base: quotient_engine.ast.Expr, k: i64) -> quotient_engine.ast.Expr fails { TaylorError } {
+    let power = power_of(base, k)?
+    let one = quotient_engine.rational.Rational.one()
+    if c == one { return power }
+    if c == one.neg() { return .Neg(boxed(power)) }
+    let denominator = c.denominator()
+    if denominator == std.bigint.BigInt.one() { return .Mul([.Num(c), power]) }
+    let numerator = c.numerator()
+    let bottom: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.new(denominator, std.bigint.BigInt.one()) ?? one)
+    if numerator == std.bigint.BigInt.one() { return .Div(boxed(power), boxed(bottom)) }
+    if numerator == std.bigint.BigInt.from_i64(-1) { return .Neg(boxed(.Div(boxed(power), boxed(bottom)))) }
+    let top: quotient_engine.ast.Expr = .Num(quotient_engine.rational.Rational.new(numerator, std.bigint.BigInt.one()) ?? one)
+    .Div(boxed(.Mul([top, power])), boxed(bottom))
+}
+
+priv fn term_of(coefficient: quotient_engine.ast.Expr, base: quotient_engine.ast.Expr, k: i64) -> quotient_engine.ast.Expr fails { TaylorError } {
+    if k == 0i64 { return clone(coefficient)? }
+    if rational_coefficient(clone(coefficient)?)? is .Some(c) {
+        return rational_term(c, base, k)?
+    }
+    simplified(.Mul([clone(coefficient)?, power_of(base, k)?]))?
+}
+
+priv fn derivative_label(k: i64, variable: str) -> str {
+    if k == 0i64 { return "f(${variable})" }
+    if k == 1i64 { return "f'(${variable})" }
+    if k == 2i64 { return "f''(${variable})" }
+    if k == 3i64 { return "f'''(${variable})" }
+    "f^(${k})(${variable})"
+}
