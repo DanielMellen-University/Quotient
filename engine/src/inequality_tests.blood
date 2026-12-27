@@ -1,0 +1,282 @@
+namespace quotient_engine.inequality_tests
+
+priv fn plot(source: str) -> quotient_engine.inequality.Region fails { quotient_engine.inequality.InequalityError } {
+    quotient_engine.inequality.plot(source, quotient_engine.inequality.Options.new())?
+}
+
+test "y < 2x + 1 shades below a dashed boundary" {
+    let plotted = plot("y < 2x + 1")?
+    assert plotted.form is .ExplicitY
+    assert plotted.strict
+    assert plotted.fill is .Below
+    assert plotted.segments.len() == 1u64
+    for p in plotted.segments[0u64] { assert (p.y - (2.0 * p.x + 1.0)).abs() < 1e-9 }
+    assert quotient_engine.inequality.contains(plotted, 0.0, 0.0)? is .Inside
+    assert quotient_engine.inequality.contains(plotted, 0.0, 5.0)? is .Outside
+    assert quotient_engine.inequality.contains(plotted, 0.0, 1.0)? is .Outside
+}
+
+test "explicit inequalities report strict and non-strict boundaries" {
+    let below = plot("y <= 2x + 1")?
+    assert !below.strict && below.fill is .Below
+    assert quotient_engine.inequality.contains(below, 0.0, 1.0)? is .Inside
+    let above = plot("y > 2x + 1")?
+    assert above.strict && above.fill is .Above
+    assert quotient_engine.inequality.contains(above, 0.0, 5.0)? is .Inside
+    assert quotient_engine.inequality.contains(above, 0.0, 0.0)? is .Outside
+    let closed_above = plot("y >= sin(x)")?
+    assert closed_above.form is .ExplicitY && !closed_above.strict && closed_above.fill is .Above
+    assert quotient_engine.inequality.contains(closed_above, 0.0, 0.0)? is .Inside
+    assert quotient_engine.inequality.contains(closed_above, 0.0, -0.5)? is .Outside
+}
+
+test "an isolated axis on the right flips the fill direction" {
+    let plotted = plot("2x + 1 < y")?
+    assert plotted.form is .ExplicitY && plotted.strict && plotted.fill is .Above
+    assert quotient_engine.inequality.contains(plotted, 0.0, 5.0)? is .Inside
+    assert quotient_engine.inequality.contains(plotted, 0.0, 0.0)? is .Outside
+    let closed = plot("2x + 1 >= y")?
+    assert !closed.strict && closed.fill is .Below
+}
+
+test "x >= g(y) shades right of a solid boundary sampled along y" {
+    let plotted = plot("x >= y^2")?
+    assert plotted.form is .ExplicitX && !plotted.strict && plotted.fill is .Right
+    assert plotted.segments.len() == 1u64
+    let line = plotted.segments[0u64]
+    assert line[0u64].y == -10.0 && line[line.len() - 1u64].y == 10.0
+    for p in line { assert (p.x - p.y * p.y).abs() < 1e-9 }
+    assert quotient_engine.inequality.contains(plotted, 5.0, 2.0)? is .Inside
+    assert quotient_engine.inequality.contains(plotted, 4.0, 2.0)? is .Inside
+    assert quotient_engine.inequality.contains(plotted, 3.0, 2.0)? is .Outside
+}
+
+test "x inequalities cover left fills and reversed sides" {
+    let left = plot("x < y + 1")?
+    assert left.form is .ExplicitX && left.strict && left.fill is .Left
+    assert quotient_engine.inequality.contains(left, -2.0, 0.0)? is .Inside
+    assert quotient_engine.inequality.contains(left, 3.0, 0.0)? is .Outside
+    let closed_left = plot("x <= y + 1")?
+    assert !closed_left.strict && closed_left.fill is .Left
+    assert quotient_engine.inequality.contains(closed_left, 1.0, 0.0)? is .Inside
+    let reversed = plot("y^2 > x")?
+    assert reversed.form is .ExplicitX && reversed.strict && reversed.fill is .Left
+    let reversed_closed = plot("y^2 <= x")?
+    assert !reversed_closed.strict && reversed_closed.fill is .Right
+    let strict_right = plot("x > 2")?
+    assert strict_right.strict && strict_right.fill is .Right
+}
+
+test "slider bindings move explicit boundaries and membership" {
+    let options = quotient_engine.inequality.Options.new()
+    options.variables.insert("a", 3.0)
+    let plotted = quotient_engine.inequality.plot("y < a*x + 1", options)?
+    for p in plotted.segments[0u64] { assert (p.y - (3.0 * p.x + 1.0)).abs() < 1e-9 }
+    assert quotient_engine.inequality.contains(plotted, 1.0, 3.5)? is .Inside
+    assert quotient_engine.inequality.contains(plotted, 1.0, 4.5)? is .Outside
+    options.variables.insert("a", -1.0)
+    let flipped = quotient_engine.inequality.plot("y < a*x + 1", options)?
+    for p in flipped.segments[0u64] { assert (p.y - (1.0 - p.x)).abs() < 1e-9 }
+    options.variables.insert("b", 2.0)
+    let along_y = quotient_engine.inequality.plot("x >= b*y", options)?
+    assert along_y.form is .ExplicitX && along_y.segments.len() == 1u64
+    for p in along_y.segments[0u64] { assert (p.x - 2.0 * p.y).abs() < 1e-9 }
+}
+
+test "an unbound slider is an evaluation error, not a trap" {
+    let result = try plot("y < a*x")
+    assert result is .Err(.Evaluation(.UnknownVariable))
+    let member = try quotient_engine.inequality.contains_source("x^2 + y^2 <= a", 0.0, 0.0, quotient_engine.inequality.Options.new())
+    assert member is .Err(.Evaluation(.UnknownVariable))
+}
+
+test "non-finite explicit boundaries split into gaps and undefined points" {
+    let plotted = plot("y < 1/x")?
+    assert plotted.segments.len() == 2u64
+    for p in plotted.segments[0u64] { assert p.x < 0.0 && p.y.is_finite() }
+    for p in plotted.segments[1u64] { assert p.x > 0.0 && p.y.is_finite() }
+    let root = plot("y >= sqrt(x)")?
+    assert root.segments.len() == 1u64 && root.segments[0u64][0u64].x == 0.0
+    assert quotient_engine.inequality.contains(root, -1.0, 0.0)? is .Undefined
+    let options = quotient_engine.inequality.Options.new()
+    options.variables.insert("a", std.f64.NAN)
+    let nan_slider = quotient_engine.inequality.plot("y < a", options)?
+    assert nan_slider.segments.is_empty()
+    assert quotient_engine.inequality.contains(nan_slider, 0.0, 0.0)? is .Undefined
+    assert quotient_engine.inequality.contains(plotted, std.f64.NAN, 0.0)? is .Undefined
+    assert quotient_engine.inequality.contains(plotted, 0.0, std.f64.INFINITY)? is .Undefined
+}
+
+priv fn radius_of(p: quotient_engine.inequality.Point) -> f64 { (p.x * p.x + p.y * p.y).sqrt() }
+
+test "x^2 + y^2 <= 4 shades the disk inside a solid boundary" {
+    let plotted = plot("x^2 + y^2 <= 4")?
+    assert plotted.form is .Implicit && !plotted.strict && plotted.fill is .Mask
+    assert plotted.columns == 32u64 && plotted.rows == 32u64
+    assert plotted.mask.len() == 1024u64 && plotted.undefined_cells == 0u64
+    assert quotient_engine.inequality.contains(plotted, 0.0, 0.0)? is .Inside
+    assert quotient_engine.inequality.contains(plotted, 3.0, 0.0)? is .Outside
+    assert plotted.mask[16u64 * 32u64 + 16u64] == quotient_engine.inequality.MASK_INSIDE
+    assert plotted.mask[16u64 * 32u64 + 31u64] == quotient_engine.inequality.MASK_OUTSIDE
+    assert plotted.segments.len() == 1u64
+    let circle = plotted.segments[0u64]
+    assert circle.len() > 16u64
+    for p in circle { assert (radius_of(p) - 2.0).abs() < 0.05 }
+    let first = circle[0u64]
+    let last = circle[circle.len() - 1u64]
+    assert first.x == last.x && first.y == last.y
+}
+
+test "strict implicit inequalities keep the same boundary and dashed flag" {
+    let plotted = plot("x^2 + y^2 < 4")?
+    assert plotted.strict && plotted.form is .Implicit
+    assert quotient_engine.inequality.contains(plotted, 2.0, 0.0)? is .Outside
+    let outside = plot("x^2 + y^2 > 4")?
+    assert outside.strict
+    assert quotient_engine.inequality.contains(outside, 0.0, 0.0)? is .Outside
+    assert quotient_engine.inequality.contains(outside, 3.0, 0.0)? is .Inside
+    assert outside.mask[16u64 * 32u64 + 16u64] == quotient_engine.inequality.MASK_OUTSIDE
+    let closed = plot("4 >= x^2 + y^2")?
+    assert !closed.strict
+    assert quotient_engine.inequality.contains(closed, 0.0, 0.0)? is .Inside
+    let two_sides = plot("x^2 + y^2 <= 2x + 3")?
+    assert two_sides.form is .Implicit
+    assert quotient_engine.inequality.contains(two_sides, 0.0, 0.0)? is .Inside
+}
+
+priv fn has_segment(plotted: quotient_engine.inequality.Region, ax: f64, ay: f64, bx: f64, by: f64) -> bool {
+    for line in plotted.segments {
+        let k = 1u64
+        while k < line.len() {
+            let p = line[k - 1u64]
+            let q = line[k]
+            let forward = (p.x - ax).abs() < 1e-12 && (p.y - ay).abs() < 1e-12 && (q.x - bx).abs() < 1e-12 && (q.y - by).abs() < 1e-12
+            let backward = (p.x - bx).abs() < 1e-12 && (p.y - by).abs() < 1e-12 && (q.x - ax).abs() < 1e-12 && (q.y - ay).abs() < 1e-12
+            if forward || backward { return true }
+            k += 1u64
+        }
+    }
+    false
+}
+
+priv fn saddle_options() -> quotient_engine.inequality.Options {
+    let options = quotient_engine.inequality.Options.new()
+    options.x_min = -1.0
+    options.x_max = 1.0
+    options.y_min = -1.0
+    options.y_max = 1.0
+    options.columns = 1u64
+    options.rows = 1u64
+    options
+}
+
+test "a saddle with a nonnegative center joins through the positive diagonal" {
+    // One cell over [-1, 1]^2. x*y has BL and TR positive, and center 0.
+    let plotted = quotient_engine.inequality.plot("x*y >= 0", saddle_options())?
+    assert plotted.form is .Implicit
+    assert has_segment(plotted, -1.0, 0.0, 0.0, 1.0)
+    assert has_segment(plotted, 0.0, -1.0, 1.0, 0.0)
+    assert !has_segment(plotted, -1.0, 0.0, 0.0, -1.0)
+    assert !has_segment(plotted, 0.0, 1.0, 1.0, 0.0)
+}
+
+test "a saddle with a negative center joins through the negative diagonal" {
+    // The field x*y - 0.5 has BL and TR positive and center -0.5.
+    let plotted = quotient_engine.inequality.plot("x*y >= 0.5", saddle_options())?
+    assert plotted.form is .Implicit
+    // Corners: BL 1, BR -1, TR 1, TL -1. Center -0.5 < 0.
+    // Edge crossings sit a quarter of the way from the positive corners.
+    assert has_segment(plotted, -1.0, -0.5, -0.5, -1.0)
+    assert has_segment(plotted, 1.0, 0.5, 0.5, 1.0)
+    assert !has_segment(plotted, -1.0, -0.5, 0.5, 1.0)
+    assert !has_segment(plotted, -0.5, -1.0, 1.0, 0.5)
+}
+
+test "implicit sliders resize the shaded region" {
+    let options = quotient_engine.inequality.Options.new()
+    options.variables.insert("r", 1.0)
+    let small = quotient_engine.inequality.plot("x^2 + y^2 <= r^2", options)?
+    assert quotient_engine.inequality.contains(small, 0.5, 0.0)? is .Inside
+    assert quotient_engine.inequality.contains(small, 1.5, 0.0)? is .Outside
+    options.variables.insert("r", 3.0)
+    let large = quotient_engine.inequality.plot("x^2 + y^2 <= r^2", options)?
+    assert quotient_engine.inequality.contains(large, 1.5, 0.0)? is .Inside
+    assert quotient_engine.inequality.contains(large, 3.5, 0.0)? is .Outside
+    let small_points = 0u64
+    for line in small.segments { for p in line { assert (radius_of(p) - 1.0).abs() < 0.08; small_points += 1u64 } }
+    assert small_points > 8u64
+}
+
+test "non-finite implicit cells are undefined and leave no boundary" {
+    let plotted = plot("sqrt(x) + y^2 <= 4")?
+    assert plotted.form is .Implicit
+    // Cells left of x = 0 are outside the real domain.
+    assert plotted.undefined_cells > 0u64
+    assert plotted.mask[16u64 * 32u64 + 2u64] == quotient_engine.inequality.MASK_UNDEFINED
+    assert plotted.mask[16u64 * 32u64 + 16u64] == quotient_engine.inequality.MASK_INSIDE
+    for line in plotted.segments { for p in line { assert p.x.is_finite() && p.y.is_finite() && p.x >= -0.7 } }
+    assert quotient_engine.inequality.contains(plotted, -1.0, 0.0)? is .Undefined
+    let pole = plot("1/(x*y) <= 1")?
+    for line in pole.segments { for p in line { assert p.x.is_finite() && p.y.is_finite() } }
+    let options = quotient_engine.inequality.Options.new()
+    options.variables.insert("a", std.f64.INFINITY)
+    let infinite = quotient_engine.inequality.plot("x^2 + y^2 <= a", options)?
+    assert infinite.undefined_cells == 1024u64 && infinite.segments.is_empty()
+}
+
+test "degree mode applies to inequality boundaries" {
+    let options = quotient_engine.inequality.Options.new()
+    options.mode = .Deg
+    let plotted = quotient_engine.inequality.plot("y >= sin(x)", options)?
+    assert plotted.segments.len() == 1u64
+    for p in plotted.segments[0u64] { assert (p.y - (p.x * std.f64.PI / 180.0).sin()).abs() < 1e-12 }
+    let radians = plot("y >= sin(x)")?
+    let differs = false
+    for p in radians.segments[0u64] {
+        if p.x == 10.0 && (p.y - (10.0 * std.f64.PI / 180.0).sin()).abs() > 0.1 { differs = true }
+    }
+    assert differs
+}
+
+test "rows that are not inequalities are rejected" {
+    assert (try plot("y = 2x + 1")) is .Err(.NotInequality)
+    assert (try plot("y != 2x")) is .Err(.Parse(_))
+    assert (try plot("x^2 + y^2")) is .Err(.NotInequality)
+    assert (try plot("(cos(t), sin(t))")) is .Err(.NotInequality)
+    assert (try plot("y < x {x > 0}")) is .Err(.NotInequality)
+    let broken = try plot("y < 2x +")
+    assert broken is .Err(.Parse(_)) 
+}
+
+test "invalid viewports and grid sizes are rejected" {
+    let options = quotient_engine.inequality.Options.new()
+    options.x_min = 5.0
+    options.x_max = -5.0
+    assert (try quotient_engine.inequality.plot("y < x", options)) is .Err(.InvalidOptions)
+    options = quotient_engine.inequality.Options.new()
+    options.y_max = std.f64.NAN
+    assert (try quotient_engine.inequality.plot("y < x", options)) is .Err(.InvalidOptions)
+    options = quotient_engine.inequality.Options.new()
+    options.columns = 0u64
+    assert (try quotient_engine.inequality.plot("x^2 + y^2 < 1", options)) is .Err(.InvalidOptions)
+    options.columns = 129u64
+    assert (try quotient_engine.inequality.plot("x^2 + y^2 < 1", options)) is .Err(.InvalidOptions)
+    options = quotient_engine.inequality.Options.new()
+    options.rows = 1000u64
+    assert (try quotient_engine.inequality.plot("x^2 + y^2 < 1", options)) is .Err(.InvalidOptions)
+    options = quotient_engine.inequality.Options.new()
+    options.base_intervals = 0u64
+    assert (try quotient_engine.inequality.plot("y < x", options)) is .Err(.InvalidOptions)
+}
+
+test "the sign grid follows the configured viewport resolution" {
+    let options = quotient_engine.inequality.Options.new()
+    options.columns = 4u64
+    options.rows = 2u64
+    let grid = quotient_engine.inequality.implicit_sign_grid("x^2 + y^2 <= 4", options)?
+    assert grid.values.len() == 15u64
+    assert grid.values[0u64] == 196.0
+    assert grid.values[7u64] == -4.0
+    let plotted = quotient_engine.inequality.plot("x^2 + y^2 <= 4", options)?
+    assert plotted.mask.len() == 8u64 && plotted.columns == 4u64 && plotted.rows == 2u64
+}

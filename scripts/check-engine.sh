@@ -122,6 +122,25 @@ for spec in implicit_tests:14; do
   printf 'Implicit native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
 
+# QT-023: run the inequality tests and the typed API and wire tests by
+# path, and require every declared inequality test to execute.
+for spec in inequality_tests:18 api_tests:10 wire_tests:23; do
+  file=src/${spec%:*}.blood
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+  done
+  printf 'Inequality native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
+
 # Run the viewport root finder tests by path and require every declared test to execute.
 for spec in roots_tests:20; do
   file=src/${spec%:*}.blood
@@ -139,9 +158,26 @@ for spec in roots_tests:20; do
   done
   printf 'Roots native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
-
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood'
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood
+# Require every direct parametric sampler test to run and pass (I015).
+for spec in parametric:18; do
+  file="src/${spec%:*}.blood"
+  minimum=${spec#*:}
+  count=$(grep -c '^test "' "$file")
+  test "$count" -ge "$minimum"
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  log="$out/test-${spec%:*}.log"
+  printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
+  for name in "${names[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+  done
+  printf 'Parametric native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
+done
 # Pin minimum focused coverage, and require every declared test to execute.
 for spec in classifier_tests:10 graph_parser_tests:5; do
   file=src/${spec%:*}.blood
