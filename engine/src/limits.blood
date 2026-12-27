@@ -106,7 +106,8 @@ priv fn substitute(expr: quotient_engine.ast.Expr, variable: str, value: quotien
         .Pow(a, b) => .Pow(boxed(substitute(child(a)?, variable, clone(value)?)?), boxed(substitute(child(b)?, variable, clone(value)?)?)),
         .Neg(a) => .Neg(boxed(substitute(child(a)?, variable, clone(value)?)?)),
         .Call(name, args) => {
-            if (name != "sqrt" && name != "abs") || args.len() != 1u64 { fail .Unsupported }
+            let elementary = name == "sin" || name == "cos" || name == "tan" || name == "exp" || name == "ln" || name == "log" || name == "atan"
+            if (name != "sqrt" && name != "abs" && !elementary) || args.len() != 1u64 { fail .Unsupported }
             let out: Vec<quotient_engine.ast.Expr> = []
             for arg in args { out.push(substitute(arg, variable, clone(value)?)?) }
             .Call(name.clone(), move out)
@@ -860,6 +861,7 @@ priv fn clone_outcome(outcome: One) -> One {
 pub fn limit(expression: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr, side: quotient_engine.ast.LimitSide) -> LimitResult fails { LimitError } {
     try { quotient_engine.ast.validate(expression)? } catch { e => fail .Shape(e) }
     if !valid_variable(variable) { fail .InvalidVariable }
+    if infinity_direction(point)? is .Some(dir) { return infinity_result(expression, variable, dir, side)? }
     let at = point_rational(point)?
     let log = quotient_engine.steps.StepLog.new()
     let notes: Vec<str> = []
@@ -869,9 +871,28 @@ pub fn limit(expression: quotient_engine.ast.Expr, variable: str, point: quotien
     let right_text = ""
     let outcome: One = .Unsupported
     if side == .Both {
-        let left = one_side(expression, variable, at, -1)?
-        let right = one_side(expression, variable, at, 1)?
-        if left.outcome is .Unsupported || right.outcome is .Unsupported { fail .Unsupported }
+        let left = try { one_side(expression, variable, at, -1)? } catch {
+            e => match e {
+                .Unsupported => {
+                    if lhopital_finite(expression, variable, at, side)? is .Some(done) { return done }
+                    fail .Unsupported
+                },
+                other => fail other,
+            },
+        }
+        let right = try { one_side(expression, variable, at, 1)? } catch {
+            e => match e {
+                .Unsupported => {
+                    if lhopital_finite(expression, variable, at, side)? is .Some(done) { return done }
+                    fail .Unsupported
+                },
+                other => fail other,
+            },
+        }
+        if left.outcome is .Unsupported || right.outcome is .Unsupported {
+            if lhopital_finite(expression, variable, at, side)? is .Some(done) { return done }
+            fail .Unsupported
+        }
         left_kind = .Some(outcome_kind(left.outcome))
         right_kind = .Some(outcome_kind(right.outcome))
         left_text = outcome_text(left.outcome)?
@@ -893,8 +914,19 @@ pub fn limit(expression: quotient_engine.ast.Expr, variable: str, point: quotien
             record_text(mut log, .Evaluate, limit_expr(clone(expression)?, variable, at, .Both), "Does not exist")?
         }
     } else {
-        let work = one_side(expression, variable, at, side_code(side))?
-        if work.outcome is .Unsupported { fail .Unsupported }
+        let work = try { one_side(expression, variable, at, side_code(side))? } catch {
+            e => match e {
+                .Unsupported => {
+                    if lhopital_finite(expression, variable, at, side)? is .Some(done) { return done }
+                    fail .Unsupported
+                },
+                other => fail other,
+            },
+        }
+        if work.outcome is .Unsupported {
+            if lhopital_finite(expression, variable, at, side)? is .Some(done) { return done }
+            fail .Unsupported
+        }
         outcome = clone_outcome(work.outcome)
         explain_side(mut log, mut notes, expression, variable, at, side, work)?
     }
