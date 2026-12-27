@@ -1,0 +1,219 @@
+/// Direct native interaction tests for the math keypad drawer (QT-063).
+namespace quotient_ui.math_keypad_tests
+
+fn names_of(mut surf: ui.web.Surface<quotient_ui.math_keypad.KeypadMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn frame_names(mut surf: ui.web.Surface<quotient_ui.math_keypad.KeypadMsg>, mut model: quotient_ui.math_keypad.KeypadState) -> str {
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, quotient_ui.math_keypad.draw, quotient_ui.math_keypad.update_cmds)
+    names_of(mut surf, hdr)
+}
+
+fn center_of(mut surf: ui.web.Surface<quotient_ui.math_keypad.KeypadMsg>, hdr: ui.web.FrameHeader, label: str) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            return (c.x + c.w * 0.5, c.y + c.h * 0.5)
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn click_label(mut surf: ui.web.Surface<quotient_ui.math_keypad.KeypadMsg>, mut model: quotient_ui.math_keypad.KeypadState, label: str, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, quotient_ui.math_keypad.draw, quotient_ui.math_keypad.update_cmds)
+    let (cx, cy) = center_of(mut surf, hdr, label)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.math_keypad.draw, quotient_ui.math_keypad.update_cmds)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.math_keypad.draw, quotient_ui.math_keypad.update_cmds)
+}
+
+fn has_label(mut surf: ui.web.Surface<quotient_ui.math_keypad.KeypadMsg>, mut model: quotient_ui.math_keypad.KeypadState, label: str) -> bool {
+    let hdr = surf.step_with(mut model, 900u64, 0u32, 0u32, 0, 0, quotient_ui.math_keypad.draw, quotient_ui.math_keypad.update_cmds)
+    let (cx, cy) = center_of(mut surf, hdr, label)
+    cx >= 0.0 && cy >= 0.0
+}
+
+test "keypad is closed by default and the keyboard toggle sits in the bar" {
+    let model = quotient_ui.math_keypad.state_with("", false)
+    assert !model.open
+    assert model.tab is quotient_ui.math_keypad.KeypadTab.Basic
+    let surf = ui.web.Surface.open<quotient_ui.math_keypad.KeypadMsg>(960.0, 640.0, true)
+    let names = frame_names(mut surf, mut model)
+    assert names.contains("Math input")
+    assert names.contains(quotient_ui.math_keypad.TOGGLE_LABEL)
+    assert !names.contains("Basic")
+    assert !names.contains("sqrt")
+}
+
+test "clicking the keyboard toggle opens and closes the drawer" {
+    let surf = ui.web.Surface.open<quotient_ui.math_keypad.KeypadMsg>(960.0, 640.0, true)
+    let model = quotient_ui.math_keypad.state_with("", false)
+    click_label(mut surf, mut model, quotient_ui.math_keypad.TOGGLE_LABEL, 1000u64)
+    assert model.open
+    let opened = frame_names(mut surf, mut model)
+    assert opened.contains("Basic") && opened.contains("Trig") && opened.contains("Calculus") && opened.contains("Greek")
+    assert opened.contains("sqrt")
+    click_label(mut surf, mut model, quotient_ui.math_keypad.TOGGLE_LABEL, 2000u64)
+    assert !model.open
+    let closed = frame_names(mut surf, mut model)
+    assert !closed.contains("sqrt")
+    assert !closed.contains("Greek")
+}
+
+test "clicking each tab shows that tab's keys" {
+    let surf = ui.web.Surface.open<quotient_ui.math_keypad.KeypadMsg>(960.0, 640.0, false)
+    let model = quotient_ui.math_keypad.state_with("", false)
+    click_label(mut surf, mut model, quotient_ui.math_keypad.TOGGLE_LABEL, 1000u64)
+    click_label(mut surf, mut model, "Trig", 2000u64)
+    assert model.tab is quotient_ui.math_keypad.KeypadTab.Trig
+    assert has_label(mut surf, mut model, "sin")
+    assert !has_label(mut surf, mut model, "sqrt")
+    click_label(mut surf, mut model, "Calculus", 3000u64)
+    assert model.tab is quotient_ui.math_keypad.KeypadTab.Calculus
+    assert has_label(mut surf, mut model, "int")
+    assert !has_label(mut surf, mut model, "sin")
+    click_label(mut surf, mut model, "Greek", 4000u64)
+    assert model.tab is quotient_ui.math_keypad.KeypadTab.Greek
+    assert has_label(mut surf, mut model, "pi")
+    assert !has_label(mut surf, mut model, "int")
+    click_label(mut surf, mut model, "Basic", 5000u64)
+    assert model.tab is quotient_ui.math_keypad.KeypadTab.Basic
+    assert has_label(mut surf, mut model, "sqrt")
+    assert !has_label(mut surf, mut model, "pi")
+}
+
+test "clicking sqrt, pi, and x^2 inserts snippets with the caret in the slot" {
+    let surf = ui.web.Surface.open<quotient_ui.math_keypad.KeypadMsg>(960.0, 640.0, true)
+    let model = quotient_ui.math_keypad.state_with("", true)
+    click_label(mut surf, mut model, quotient_ui.math_keypad.TOGGLE_LABEL, 1000u64)
+    assert model.open
+    click_label(mut surf, mut model, "sqrt", 2000u64)
+    assert quotient_ui.math_keypad.text(model) == "sqrt()"
+    assert quotient_ui.math_keypad.caret(model) == 5u64
+    click_label(mut surf, mut model, "Greek", 3000u64)
+    click_label(mut surf, mut model, "pi", 4000u64)
+    assert quotient_ui.math_keypad.text(model) == "sqrt(pi)"
+    assert quotient_ui.math_keypad.caret(model) == 7u64
+    click_label(mut surf, mut model, "Basic", 5000u64)
+    click_label(mut surf, mut model, "x^2", 6000u64)
+    assert quotient_ui.math_keypad.text(model) == "sqrt(pi()^2)"
+    assert quotient_ui.math_keypad.caret(model) == 8u64
+}
+
+test "trig keys insert the function with the caret inside the parens" {
+    let surf = ui.web.Surface.open<quotient_ui.math_keypad.KeypadMsg>(960.0, 640.0, false)
+    let model = quotient_ui.math_keypad.state_with("", false)
+    click_label(mut surf, mut model, quotient_ui.math_keypad.TOGGLE_LABEL, 1000u64)
+    click_label(mut surf, mut model, "Trig", 2000u64)
+    click_label(mut surf, mut model, "sin", 3000u64)
+    assert quotient_ui.math_keypad.text(model) == "sin()"
+    assert quotient_ui.math_keypad.caret(model) == 4u64
+    click_label(mut surf, mut model, "atan", 4000u64)
+    assert quotient_ui.math_keypad.text(model) == "sin(atan())"
+    assert quotient_ui.math_keypad.caret(model) == 9u64
+}
+
+test "calculus keys insert structured calls with fixed arguments" {
+    let surf = ui.web.Surface.open<quotient_ui.math_keypad.KeypadMsg>(960.0, 640.0, true)
+    let model = quotient_ui.math_keypad.state_with("", true)
+    click_label(mut surf, mut model, quotient_ui.math_keypad.TOGGLE_LABEL, 1000u64)
+    click_label(mut surf, mut model, "Calculus", 2000u64)
+    click_label(mut surf, mut model, "int", 3000u64)
+    assert quotient_ui.math_keypad.text(model) == "int(, x)"
+    assert quotient_ui.math_keypad.caret(model) == 4u64
+    let lim = quotient_ui.math_keypad.state_with("", true)
+    quotient_ui.math_keypad.update(mut lim, quotient_ui.math_keypad.KeypadMsg.Press { tab: 2u64, index: 3u64 })
+    assert quotient_ui.math_keypad.text(lim) == "lim(, x, 0)"
+    assert quotient_ui.math_keypad.caret(lim) == 4u64
+    let ddx = quotient_ui.math_keypad.state_with("", true)
+    quotient_ui.math_keypad.update(mut ddx, quotient_ui.math_keypad.KeypadMsg.Press { tab: 2u64, index: 2u64 })
+    assert quotient_ui.math_keypad.text(ddx) == "diff(, x)"
+    assert quotient_ui.math_keypad.caret(ddx) == 5u64
+}
+
+test "a selected expression is wrapped into the argument slot" {
+    let model = quotient_ui.math_keypad.state_with("x + 1", false)
+    model.field.select(0u64, 5u64)
+    quotient_ui.math_keypad.update(mut model, quotient_ui.math_keypad.KeypadMsg.Press { tab: 0u64, index: 0u64 })
+    assert quotient_ui.math_keypad.text(model) == "sqrt(x + 1)"
+    assert quotient_ui.math_keypad.caret(model) == 10u64
+    let sq = quotient_ui.math_keypad.state_with("a + b", false)
+    sq.field.select(0u64, 5u64)
+    quotient_ui.math_keypad.update(mut sq, quotient_ui.math_keypad.KeypadMsg.Press { tab: 0u64, index: 1u64 })
+    assert quotient_ui.math_keypad.text(sq) == "(a + b)^2"
+    assert quotient_ui.math_keypad.caret(sq) == 6u64
+}
+
+test "typing in the math field still goes through the math input editor" {
+    let model = quotient_ui.math_keypad.state_with("", false)
+    let change = ui.FieldChange { operation: ui.FieldOperation.Type, selection: model.field.selection, text: "(", time_ns: 1000u64 }
+    quotient_ui.math_keypad.update(mut model, quotient_ui.math_keypad.KeypadMsg.Edit { change })
+    assert quotient_ui.math_keypad.text(model) == "()"
+    assert quotient_ui.math_keypad.caret(model) == 1u64
+}
+
+test "every key on every tab has a label, a snippet, and a caret inside it" {
+    for t in 0u64..quotient_ui.math_keypad.TAB_COUNT {
+        let tab = quotient_ui.math_keypad.tab_for_index(t)
+        assert quotient_ui.math_keypad.tab_index(tab) == t
+        assert quotient_ui.math_keypad.tab_label(tab).len() > 0u64
+        for i in 0u64..quotient_ui.math_keypad.key_count(tab) {
+            assert quotient_ui.math_keypad.key_label(tab, i).len() > 0u64
+            let snippet = quotient_ui.math_keypad.key_snippet(tab, i)
+            assert snippet.len() > 0u64
+            assert quotient_ui.math_keypad.key_caret(tab, i) <= snippet.len()
+        }
+    }
+    assert quotient_ui.math_keypad.tab_label(quotient_ui.math_keypad.KeypadTab.Basic) == "Basic"
+    assert quotient_ui.math_keypad.tab_label(quotient_ui.math_keypad.KeypadTab.Greek) == "Greek"
+}
+
+test "inserting at the caret keeps the text around it" {
+    let model = quotient_ui.math_keypad.state_with("2x", false)
+    model.field.select(1u64, 1u64)
+    quotient_ui.math_keypad.update(mut model, quotient_ui.math_keypad.KeypadMsg.Press { tab: 0u64, index: 8u64 })
+    assert quotient_ui.math_keypad.text(model) == "2*x"
+    assert quotient_ui.math_keypad.caret(model) == 2u64
+    quotient_ui.math_keypad.update(mut model, quotient_ui.math_keypad.KeypadMsg.Press { tab: 3u64, index: 1u64 })
+    assert quotient_ui.math_keypad.text(model) == "2*thetax"
+    assert quotient_ui.math_keypad.caret(model) == 7u64
+}
+
+test "open keypad renders in light and dark themes" {
+    for dark in [false, true] {
+        let surf = ui.web.Surface.open<quotient_ui.math_keypad.KeypadMsg>(960.0, 640.0, dark)
+        let model = quotient_ui.math_keypad.state_with("sin(x)", dark)
+        model.open = true
+        let names = frame_names(mut surf, mut model)
+        assert names.contains("sin(x)")
+        assert names.contains("sqrt") && names.contains("x^2") && names.contains("Calculus")
+        let hdr = surf.step_with(mut model, 2000u64, 0u32, 0u32, 0, 0, quotient_ui.math_keypad.draw, quotient_ui.math_keypad.update_cmds)
+        assert hdr.quads > 0u32
+    }
+}
+
+test "closing the drawer keeps the typed text and the active tab" {
+    let surf = ui.web.Surface.open<quotient_ui.math_keypad.KeypadMsg>(960.0, 640.0, false)
+    let model = quotient_ui.math_keypad.state_with("", false)
+    click_label(mut surf, mut model, quotient_ui.math_keypad.TOGGLE_LABEL, 1000u64)
+    click_label(mut surf, mut model, "Greek", 2000u64)
+    click_label(mut surf, mut model, "theta", 3000u64)
+    click_label(mut surf, mut model, quotient_ui.math_keypad.TOGGLE_LABEL, 4000u64)
+    assert !model.open
+    assert quotient_ui.math_keypad.text(model) == "theta"
+    click_label(mut surf, mut model, quotient_ui.math_keypad.TOGGLE_LABEL, 5000u64)
+    assert model.open
+    assert model.tab is quotient_ui.math_keypad.KeypadTab.Greek
+}

@@ -1,0 +1,417 @@
+/// Interaction and unit tests for the QT-061 step viewer. The viewer is
+/// hosted on its own ui.web surface here, so clicks on Show details,
+/// Expand all, and Collapse all run through the real Blood UI event path.
+namespace quotient_ui.step_viewer_tests
+
+enum HostMsg {
+    Viewer { msg: quotient_ui.step_viewer.ViewerMsg }
+}
+
+pub struct Host {
+    pub viewer: quotient_ui.step_viewer.ViewerState
+    pub dark: bool
+}
+
+fn draw(s: Host, mut v: ui.View<HostMsg>) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(24.0) })
+    v.col("host", ui.Box { h: .Fill, align: .Center, style: root }) { mut v =>
+        quotient_ui.step_viewer.draw(s.viewer, mut v, s.dark, |m| HostMsg.Viewer { msg: m.clone() })
+    }
+}
+
+fn on(mut s: Host, move msg: HostMsg, move c: ui.Cmds<HostMsg>) -> ui.Cmds<HostMsg> {
+    match move msg {
+        HostMsg.Viewer { msg } => quotient_ui.step_viewer.update(mut s.viewer, move msg)
+    }
+    move c
+}
+
+fn names_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn center_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader, label: str, nth: u64) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    let seen = 0u64
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            if seen == nth { return (c.x + c.w * 0.5, c.y + c.h * 0.5) }
+            seen += 1u64
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn click_nth(mut surf: ui.web.Surface<HostMsg>, mut model: Host, label: str, nth: u64, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, draw, on)
+    let (cx, cy) = center_of(mut surf, hdr, label, nth)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, draw, on)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, draw, on)
+}
+
+/// Names of the frame drawn by the last pointer event.
+fn frame_names(mut surf: ui.web.Surface<HostMsg>, mut model: Host, now: u64) -> str {
+    let hdr = surf.step_with(mut model, now, ui.engine.EV_MOVE, 0u32, 2, 2, draw, on)
+    names_of(mut surf, hdr)
+}
+
+fn tick(mut model: Host, dt_ms: f32) {
+    quotient_ui.step_viewer.update(mut model.viewer, quotient_ui.step_viewer.ViewerMsg.Tick { dt_ms })
+}
+
+fn near(a: f32, b: f32) -> bool {
+    let d = if a > b { a - b } else { b - a }
+    d < 0.001
+}
+
+test "quadratic solution steps come from the engine" {
+    let s = quotient_ui.step_viewer.quadratic_state(false)
+    assert s.problem == "x^2 - 5x + 6 = 0"
+    assert s.answer == "x = 2, x = 3"
+    assert s.steps.len() == 7u64
+    assert s.steps[0].before_text == "x^2 - (5 * x) + 6 = 0"
+    assert s.steps[6].after_text == "Solving each equation gives x = 2 and x = 3."
+    assert s.steps[4].after_text.contains("(x - 2) * (x - 3) = 0")
+    for step in s.steps {
+        assert step.title == "Calculate the result"
+        assert step.explanation == "Carry out the arithmetic to find the value."
+    }
+    assert s.folds.is_empty()
+}
+
+test "derivative steps carry nested sub-steps" {
+    let s = quotient_ui.step_viewer.nested_state(true)
+    assert s.steps.len() == 2u64
+    assert s.steps[0].title == "Use the product rule"
+    assert s.steps[0].substeps.len() == 2u64
+    assert s.steps[0].substeps[1].title == "Use the sum rule"
+    assert s.steps[0].substeps[1].substeps.len() == 2u64
+    assert s.folds.len() == 2u64
+    assert s.folds[0].path == "0"
+    assert s.folds[1].path == "0.1"
+    assert quotient_ui.step_viewer.has_substeps(s.steps.clone())
+    assert !quotient_ui.step_viewer.any_open(s)
+}
+
+test "step paths and numbers" {
+    assert quotient_ui.step_viewer.child_path("", 0u64) == "0"
+    assert quotient_ui.step_viewer.child_path("0", 1u64) == "0.1"
+    assert quotient_ui.step_viewer.child_path("0.1", 1u64) == "0.1.1"
+    assert quotient_ui.step_viewer.step_number("0") == "1"
+    assert quotient_ui.step_viewer.step_number("0.1") == "1.2"
+    assert quotient_ui.step_viewer.step_number("0.1.1") == "1.2.2"
+    assert quotient_ui.step_viewer.step_number("6") == "7"
+}
+
+test "toggle opens and closes one step's details" {
+    let s = quotient_ui.step_viewer.nested_state(false)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Toggle { path: "0" })
+    assert quotient_ui.step_viewer.is_open(s, "0")
+    assert !quotient_ui.step_viewer.is_open(s, "0.1")
+    assert quotient_ui.step_viewer.any_open(s)
+    assert !quotient_ui.step_viewer.all_open(s)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Toggle { path: "0.1" })
+    assert quotient_ui.step_viewer.all_open(s)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Toggle { path: "0" })
+    assert !quotient_ui.step_viewer.is_open(s, "0")
+    assert quotient_ui.step_viewer.is_open(s, "0.1")
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Toggle { path: "9" })
+    assert quotient_ui.step_viewer.is_open(s, "0.1")
+}
+
+test "expand all and collapse all" {
+    let s = quotient_ui.step_viewer.nested_state(false)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.ExpandAll {})
+    assert quotient_ui.step_viewer.all_open(s)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Tick { dt_ms: 180.0 })
+    assert near(quotient_ui.step_viewer.progress_at(s, "0.1"), 1.0)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.CollapseAll {})
+    assert !quotient_ui.step_viewer.any_open(s)
+    assert quotient_ui.step_viewer.animating(s)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Tick { dt_ms: 180.0 })
+    assert !quotient_ui.step_viewer.animating(s)
+    assert near(quotient_ui.step_viewer.progress_at(s, "0"), 0.0)
+}
+
+test "animation easing at 0, 90, and 180 ms" {
+    assert near(quotient_ui.design.ease_out(0.0, false), 0.0)
+    assert near(quotient_ui.design.ease_out(90.0, false), 0.875)
+    assert near(quotient_ui.design.ease_out(180.0, false), 1.0)
+    assert near(quotient_ui.design.MOTION_MS, 180.0)
+    let s = quotient_ui.step_viewer.nested_state(false)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Toggle { path: "0" })
+    assert near(quotient_ui.step_viewer.progress_at(s, "0"), 0.0)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Tick { dt_ms: 90.0 })
+    assert near(quotient_ui.step_viewer.progress_at(s, "0"), 0.875)
+    assert quotient_ui.step_viewer.animating_fold(s, "0")
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Tick { dt_ms: 90.0 })
+    assert near(quotient_ui.step_viewer.progress_at(s, "0"), 1.0)
+    assert !quotient_ui.step_viewer.animating_fold(s, "0")
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Tick { dt_ms: 500.0 })
+    assert near(quotient_ui.step_viewer.progress_at(s, "0"), 1.0)
+}
+
+test "closing eases back from the current progress" {
+    let s = quotient_ui.step_viewer.nested_state(false)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Toggle { path: "0" })
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Tick { dt_ms: 90.0 })
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Toggle { path: "0" })
+    assert !quotient_ui.step_viewer.is_open(s, "0")
+    assert near(quotient_ui.step_viewer.progress_at(s, "0"), 0.875)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Tick { dt_ms: 90.0 })
+    assert near(quotient_ui.step_viewer.progress_at(s, "0"), 0.875 * 0.125)
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Tick { dt_ms: 90.0 })
+    assert near(quotient_ui.step_viewer.progress_at(s, "0"), 0.0)
+}
+
+test "reduced motion jumps straight to the end" {
+    let s = quotient_ui.step_viewer.nested_state(false)
+    s.reduced_motion = true
+    quotient_ui.step_viewer.update(mut s, quotient_ui.step_viewer.ViewerMsg.Toggle { path: "0" })
+    assert near(quotient_ui.step_viewer.progress_at(s, "0"), 1.0)
+    assert !quotient_ui.step_viewer.animating(s)
+}
+
+test "toggle labels" {
+    assert quotient_ui.step_viewer.details_label(false) == "Show details"
+    assert quotient_ui.step_viewer.details_label(true) == "Hide details"
+    assert quotient_ui.step_viewer.EXPAND_ALL == "Expand all"
+    assert quotient_ui.step_viewer.COLLAPSE_ALL == "Collapse all"
+}
+
+test "math sides typeset and sentences stay plain text" {
+    assert quotient_ui.step_viewer.side_typesets("x^2 - (5 * x) + 6 = 0", false)
+    assert quotient_ui.step_viewer.side_typesets("(2 * x^1) * (x + 1) + x^2 * (1 + 0)", true)
+    assert !quotient_ui.step_viewer.side_typesets("Read the coefficients: a = 1, b = -5, c = 6.", false)
+    assert !quotient_ui.step_viewer.side_typesets("Solving each equation gives x = 2 and x = 3.", false)
+    assert quotient_ui.step_viewer.is_prose("Compute the discriminant b^2 - 4 * a * c = 1.")
+    assert !quotient_ui.step_viewer.is_prose("x = 2.")
+    let lines = quotient_ui.step_viewer.wrap_text("Rewrite the equation in standard form by expanding and moving every term to the left side: 6 + x^2 - 5 * x = 0.", 88u64)
+    assert lines.len() == 2u64
+    assert lines[1] == "side: 6 + x^2 - 5 * x = 0."
+}
+
+test "failed solves give an empty viewer" {
+    let steps = quotient_ui.step_viewer.solve_steps("")
+    assert steps.is_empty()
+    let s = quotient_ui.step_viewer.state_for(steps, "", "", false)
+    let snap = quotient_ui.step_viewer.scene_snapshot(s, false)
+    assert snap.contains("No steps") || snap.contains("Steps, 0 steps")
+}
+
+test "clicking Show details expands a nested sub-step" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 1600.0, false)
+    let model = Host { viewer: quotient_ui.step_viewer.nested_state(false), dark: false }
+    let before = frame_names(mut surf, mut model, 1000u64)
+    assert before.contains("Show details")
+    assert !before.contains("Use the sum rule")
+    click_nth(mut surf, mut model, "Show details", 0u64, 2000u64)
+    assert quotient_ui.step_viewer.is_open(model.viewer, "0")
+    assert !quotient_ui.step_viewer.is_open(model.viewer, "0.1")
+    tick(mut model, 180.0)
+    click_nth(mut surf, mut model, "Show details", 0u64, 4000u64)
+    assert quotient_ui.step_viewer.is_open(model.viewer, "0.1")
+    tick(mut model, 180.0)
+    click_nth(mut surf, mut model, "Expand all", 0u64, 6000u64)
+    assert quotient_ui.step_viewer.all_open(model.viewer)
+    let nested = frame_names(mut surf, mut model, 7000u64)
+    assert nested.contains("Use the power rule")
+    assert nested.contains("Use the sum rule")
+    assert nested.contains("Differentiate the variable")
+    assert nested.contains("Differentiate a constant")
+}
+
+test "clicking Collapse all and Expand all toggles every detail" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 1600.0, true)
+    let model = Host { viewer: quotient_ui.step_viewer.nested_state(true), dark: true }
+    click_nth(mut surf, mut model, "Expand all", 0u64, 1000u64)
+    assert quotient_ui.step_viewer.all_open(model.viewer)
+    tick(mut model, 180.0)
+    click_nth(mut surf, mut model, "Collapse all", 0u64, 3000u64)
+    assert !quotient_ui.step_viewer.any_open(model.viewer)
+    tick(mut model, 180.0)
+    click_nth(mut surf, mut model, "Expand all", 0u64, 5000u64)
+    tick(mut model, 90.0)
+    assert near(quotient_ui.step_viewer.progress_at(model.viewer, "0"), 0.875)
+    tick(mut model, 90.0)
+    let expanded = frame_names(mut surf, mut model, 7000u64)
+    assert expanded.contains("Expand all")
+    assert expanded.contains("Collapse all")
+    click_nth(mut surf, mut model, "Collapse all", 0u64, 8000u64)
+    assert !quotient_ui.step_viewer.any_open(model.viewer)
+    tick(mut model, 180.0)
+    click_nth(mut surf, mut model, "Collapse all", 0u64, 10000u64)
+    assert !quotient_ui.step_viewer.any_open(model.viewer)
+    tick(mut model, 180.0)
+    click_nth(mut surf, mut model, "Collapse all", 0u64, 12000u64)
+    let collapsed = frame_names(mut surf, mut model, 13000u64)
+    assert !collapsed.contains("Differentiate the variable")
+    assert collapsed.contains("Show details")
+}
+
+test "quadratic viewer renders on the surface in light and dark modes" {
+    for i in 0u64..2u64 {
+        let dark = i == 1u64
+        let surf = ui.web.Surface.open<HostMsg>(1280.0, 1600.0, dark)
+        let model = Host { viewer: quotient_ui.step_viewer.quadratic_state(dark), dark }
+        let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, draw, on)
+        let names = names_of(mut surf, hdr)
+        assert names.contains("Steps, 7 steps")
+        assert names.contains("Expand all")
+        assert names.contains("Collapse all")
+        assert names.contains("Calculate the result")
+        assert names.contains("Read the coefficients: a = 1, b = -5, c = 6.")
+        assert hdr.quads > 0u32
+    }
+}
+
+test "golden quadratic light snapshot matches" {
+    let golden = r##"light steps=7 scene=1280.00x1254.00
+ui_rect 0.00 0.00 1280.00 1254.00 0.00 #FAFAFA none
+ui_text 260.00 48.00 12.00 #5A5A60 ui "Solution steps"
+ui_text 260.00 76.00 18.00 #141416 math "x^2 - 5x + 6 = 0"
+ui_text 442.40 76.00 18.00 #5A5A60 ui "->"
+ui_text 470.40 76.00 18.00 #141416 math "x = 2, x = 3"
+ui_text 260.00 116.00 12.00 #5A5A60 ui "Steps, 7 steps"
+ui_rect 910.20 98.00 109.80 30.00 8.00 #FAFAFA #E3E3E6
+ui_text 922.20 118.00 13.00 #141416 ui "Collapse all"
+ui_rect 806.70 98.00 95.50 30.00 8.00 #FAFAFA #E3E3E6
+ui_text 818.70 118.00 13.00 #141416 ui "Expand all"
+ui_rect 260.00 140.00 760.00 158.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 170.00 12.00 #8A8A92 ui "1"
+ui_text 292.60 171.00 16.00 #141416 ui "Calculate the result"
+ui_text 276.00 198.00 14.00 #5A5A60 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 230.00 18.00 #141416 math "x^2 - (5 * x) + 6 = 0"
+ui_text 276.00 256.00 14.00 #5A5A60 ui "->"
+ui_text 302.00 256.00 14.00 #141416 ui "Rewrite the equation in standard form by expanding and moving every term to the left"
+ui_text 302.00 276.00 14.00 #141416 ui "side: 6 + x^2 - 5 * x = 0."
+ui_rect 260.00 310.00 760.00 152.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 340.00 12.00 #8A8A92 ui "2"
+ui_text 292.60 341.00 16.00 #141416 ui "Calculate the result"
+ui_text 276.00 368.00 14.00 #5A5A60 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 396.00 14.00 #141416 ui "Rewrite the equation in standard form by expanding and moving every term to the left"
+ui_text 276.00 416.00 14.00 #141416 ui "side: 6 + x^2 - 5 * x = 0."
+ui_text 276.00 440.00 14.00 #5A5A60 ui "->"
+ui_text 302.00 440.00 14.00 #141416 ui "Read the coefficients: a = 1, b = -5, c = 6."
+ui_rect 260.00 474.00 760.00 132.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 504.00 12.00 #8A8A92 ui "3"
+ui_text 292.60 505.00 16.00 #141416 ui "Calculate the result"
+ui_text 276.00 532.00 14.00 #5A5A60 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 560.00 14.00 #141416 ui "Read the coefficients: a = 1, b = -5, c = 6."
+ui_text 276.00 584.00 14.00 #5A5A60 ui "->"
+ui_text 302.00 584.00 14.00 #141416 ui "Compute the discriminant b^2 - 4 * a * c = 1."
+ui_rect 260.00 618.00 760.00 152.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 648.00 12.00 #8A8A92 ui "4"
+ui_text 292.60 649.00 16.00 #141416 ui "Calculate the result"
+ui_text 276.00 676.00 14.00 #5A5A60 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 704.00 14.00 #141416 ui "Compute the discriminant b^2 - 4 * a * c = 1."
+ui_text 276.00 728.00 14.00 #5A5A60 ui "->"
+ui_text 302.00 728.00 14.00 #141416 ui "The discriminant is a positive perfect square, so both roots are rational and the"
+ui_text 302.00 748.00 14.00 #141416 ui "quadratic factors over the rationals."
+ui_rect 260.00 782.00 760.00 152.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 812.00 12.00 #8A8A92 ui "5"
+ui_text 292.60 813.00 16.00 #141416 ui "Calculate the result"
+ui_text 276.00 840.00 14.00 #5A5A60 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 868.00 14.00 #141416 ui "The discriminant is a positive perfect square, so both roots are rational and the"
+ui_text 276.00 888.00 14.00 #141416 ui "quadratic factors over the rationals."
+ui_text 276.00 912.00 14.00 #5A5A60 ui "->"
+ui_text 302.00 912.00 14.00 #141416 ui "Write the equation in factored form: (x - 2) * (x - 3) = 0."
+ui_rect 260.00 946.00 760.00 132.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 976.00 12.00 #8A8A92 ui "6"
+ui_text 292.60 977.00 16.00 #141416 ui "Calculate the result"
+ui_text 276.00 1004.00 14.00 #5A5A60 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 1032.00 14.00 #141416 ui "Write the equation in factored form: (x - 2) * (x - 3) = 0."
+ui_text 276.00 1056.00 14.00 #5A5A60 ui "->"
+ui_text 302.00 1056.00 14.00 #141416 ui "A product is zero only when one of its factors is zero, so x - 2 = 0 or x - 3 = 0."
+ui_rect 260.00 1090.00 760.00 132.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 1120.00 12.00 #8A8A92 ui "7"
+ui_text 292.60 1121.00 16.00 #141416 ui "Calculate the result"
+ui_text 276.00 1148.00 14.00 #5A5A60 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 1176.00 14.00 #141416 ui "A product is zero only when one of its factors is zero, so x - 2 = 0 or x - 3 = 0."
+ui_text 276.00 1200.00 14.00 #5A5A60 ui "->"
+ui_text 302.00 1200.00 14.00 #141416 ui "Solving each equation gives x = 2 and x = 3."
+"##
+    assert quotient_ui.step_viewer.golden_quadratic(false) == golden
+}
+
+test "golden quadratic dark snapshot matches" {
+    let golden = r##"dark steps=7 scene=1280.00x1254.00
+ui_rect 0.00 0.00 1280.00 1254.00 0.00 #111214 none
+ui_text 260.00 48.00 12.00 #A7ABB3 ui "Solution steps"
+ui_text 260.00 76.00 18.00 #EAECEF math "x^2 - 5x + 6 = 0"
+ui_text 442.40 76.00 18.00 #A7ABB3 ui "->"
+ui_text 470.40 76.00 18.00 #EAECEF math "x = 2, x = 3"
+ui_text 260.00 116.00 12.00 #A7ABB3 ui "Steps, 7 steps"
+ui_rect 910.20 98.00 109.80 30.00 8.00 #111214 #2A2C31
+ui_text 922.20 118.00 13.00 #EAECEF ui "Collapse all"
+ui_rect 806.70 98.00 95.50 30.00 8.00 #111214 #2A2C31
+ui_text 818.70 118.00 13.00 #EAECEF ui "Expand all"
+ui_rect 260.00 140.00 760.00 158.00 12.00 #17181C #2A2C31
+ui_text 276.00 170.00 12.00 #7C818A ui "1"
+ui_text 292.60 171.00 16.00 #EAECEF ui "Calculate the result"
+ui_text 276.00 198.00 14.00 #A7ABB3 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 230.00 18.00 #EAECEF math "x^2 - (5 * x) + 6 = 0"
+ui_text 276.00 256.00 14.00 #A7ABB3 ui "->"
+ui_text 302.00 256.00 14.00 #EAECEF ui "Rewrite the equation in standard form by expanding and moving every term to the left"
+ui_text 302.00 276.00 14.00 #EAECEF ui "side: 6 + x^2 - 5 * x = 0."
+ui_rect 260.00 310.00 760.00 152.00 12.00 #17181C #2A2C31
+ui_text 276.00 340.00 12.00 #7C818A ui "2"
+ui_text 292.60 341.00 16.00 #EAECEF ui "Calculate the result"
+ui_text 276.00 368.00 14.00 #A7ABB3 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 396.00 14.00 #EAECEF ui "Rewrite the equation in standard form by expanding and moving every term to the left"
+ui_text 276.00 416.00 14.00 #EAECEF ui "side: 6 + x^2 - 5 * x = 0."
+ui_text 276.00 440.00 14.00 #A7ABB3 ui "->"
+ui_text 302.00 440.00 14.00 #EAECEF ui "Read the coefficients: a = 1, b = -5, c = 6."
+ui_rect 260.00 474.00 760.00 132.00 12.00 #17181C #2A2C31
+ui_text 276.00 504.00 12.00 #7C818A ui "3"
+ui_text 292.60 505.00 16.00 #EAECEF ui "Calculate the result"
+ui_text 276.00 532.00 14.00 #A7ABB3 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 560.00 14.00 #EAECEF ui "Read the coefficients: a = 1, b = -5, c = 6."
+ui_text 276.00 584.00 14.00 #A7ABB3 ui "->"
+ui_text 302.00 584.00 14.00 #EAECEF ui "Compute the discriminant b^2 - 4 * a * c = 1."
+ui_rect 260.00 618.00 760.00 152.00 12.00 #17181C #2A2C31
+ui_text 276.00 648.00 12.00 #7C818A ui "4"
+ui_text 292.60 649.00 16.00 #EAECEF ui "Calculate the result"
+ui_text 276.00 676.00 14.00 #A7ABB3 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 704.00 14.00 #EAECEF ui "Compute the discriminant b^2 - 4 * a * c = 1."
+ui_text 276.00 728.00 14.00 #A7ABB3 ui "->"
+ui_text 302.00 728.00 14.00 #EAECEF ui "The discriminant is a positive perfect square, so both roots are rational and the"
+ui_text 302.00 748.00 14.00 #EAECEF ui "quadratic factors over the rationals."
+ui_rect 260.00 782.00 760.00 152.00 12.00 #17181C #2A2C31
+ui_text 276.00 812.00 12.00 #7C818A ui "5"
+ui_text 292.60 813.00 16.00 #EAECEF ui "Calculate the result"
+ui_text 276.00 840.00 14.00 #A7ABB3 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 868.00 14.00 #EAECEF ui "The discriminant is a positive perfect square, so both roots are rational and the"
+ui_text 276.00 888.00 14.00 #EAECEF ui "quadratic factors over the rationals."
+ui_text 276.00 912.00 14.00 #A7ABB3 ui "->"
+ui_text 302.00 912.00 14.00 #EAECEF ui "Write the equation in factored form: (x - 2) * (x - 3) = 0."
+ui_rect 260.00 946.00 760.00 132.00 12.00 #17181C #2A2C31
+ui_text 276.00 976.00 12.00 #7C818A ui "6"
+ui_text 292.60 977.00 16.00 #EAECEF ui "Calculate the result"
+ui_text 276.00 1004.00 14.00 #A7ABB3 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 1032.00 14.00 #EAECEF ui "Write the equation in factored form: (x - 2) * (x - 3) = 0."
+ui_text 276.00 1056.00 14.00 #A7ABB3 ui "->"
+ui_text 302.00 1056.00 14.00 #EAECEF ui "A product is zero only when one of its factors is zero, so x - 2 = 0 or x - 3 = 0."
+ui_rect 260.00 1090.00 760.00 132.00 12.00 #17181C #2A2C31
+ui_text 276.00 1120.00 12.00 #7C818A ui "7"
+ui_text 292.60 1121.00 16.00 #EAECEF ui "Calculate the result"
+ui_text 276.00 1148.00 14.00 #A7ABB3 ui "Carry out the arithmetic to find the value."
+ui_text 276.00 1176.00 14.00 #EAECEF ui "A product is zero only when one of its factors is zero, so x - 2 = 0 or x - 3 = 0."
+ui_text 276.00 1200.00 14.00 #A7ABB3 ui "->"
+ui_text 302.00 1200.00 14.00 #EAECEF ui "Solving each equation gives x = 2 and x = 3."
+"##
+    assert quotient_ui.step_viewer.golden_quadratic(true) == golden
+}
