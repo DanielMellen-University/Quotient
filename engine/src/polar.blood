@@ -346,3 +346,146 @@ priv fn split(expr: quotient_engine.ast.Expr, left: PolarPoint, mid: PolarPoint,
         interval(expr, mid, right, depth + 1u64, reserved, options, mut work)?
     }
 }
+
+/// A decoded `plot_polar` request.
+pub struct Request {
+    pub source: str,
+    pub options: Options,
+}
+
+pub enum RequestError {
+    InvalidJson,
+    InvalidRequest(str),
+}
+
+priv fn ascii_space(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }
+
+priv const REQUEST_KEYS: [str; 15] = ["expr", "thetaMin", "thetaMax", "mode", "vars", "xMin", "xMax", "yMin", "yMax", "baseIntervals", "maxPoints", "maxEvaluations", "maxDepth", "chordTolerance", "turnTolerance"]
+
+priv fn number_field(doc: std.json.Value, key: str) -> Option<f64> fails { RequestError } {
+    let .Some(value) = doc.get_view(key) else { return .None }
+    let .Some(number) = value.as_f64() else { fail .InvalidRequest("${key} must be a number") }
+    if !number.is_finite() { fail .InvalidRequest("${key} must be finite") }
+    .Some(number)
+}
+
+priv fn count_field(doc: std.json.Value, key: str) -> Option<u64> fails { RequestError } {
+    let .Some(value) = doc.get_view(key) else { return .None }
+    let .Some(count) = value.as_u64() else { fail .InvalidRequest("${key} must be a nonnegative integer") }
+    .Some(count)
+}
+
+/// Decode a `plot_polar` input: either a bare polar row, or a JSON object
+/// with an `expr` field and optional range, angle mode, sliders and budgets.
+pub fn parse_request(input: str) -> Request fails { RequestError } {
+    let trimmed = std.text.trim_bytes(input, ascii_space)
+    let options = Options.new()
+    if !trimmed.starts_with("{") {
+        if trimmed.is_empty() { fail .InvalidRequest("plot_polar needs a polar expression") }
+        if trimmed.starts_with("[") { fail .InvalidRequest("plot_polar input must be a polar row or a JSON object") }
+        return Request { source: input.clone(), options: options }
+    }
+    let doc = std.json.Value.parse(trimmed) ?? fail .InvalidJson
+    if !doc.is_object() { fail .InvalidRequest("plot_polar input must be a JSON object") }
+    // Duplicate keys stay in the decoded object, so a key count above the
+    // number of distinct known keys means an unknown or repeated key.
+    let known = 0u64
+    for key in REQUEST_KEYS {
+        if doc.get_view(key) is .Some(_) { known += 1u64 }
+    }
+    if doc.len() != known { fail .InvalidRequest("Unknown or duplicate plot_polar key") }
+    let .Some(expr) = doc.get_view("expr") else { fail .InvalidRequest("plot_polar object needs an expr string") }
+    let .Some(source) = expr.as_str() else { fail .InvalidRequest("expr must be a string") }
+    if source.is_empty() { fail .InvalidRequest("plot_polar needs a polar expression") }
+    if doc.get_view("mode") is .Some(mode) {
+        let .Some(name) = mode.as_str() else { fail .InvalidRequest("mode must be a string") }
+        if name == "deg" { options.mode = .Deg }
+        else if name != "rad" { fail .InvalidRequest("mode must be rad or deg") }
+    }
+    if number_field(doc, "thetaMin")? is .Some(value) { options.theta_min = .Some(value) }
+    if number_field(doc, "thetaMax")? is .Some(value) { options.theta_max = .Some(value) }
+    if number_field(doc, "xMin")? is .Some(value) { options.x_min = value }
+    if number_field(doc, "xMax")? is .Some(value) { options.x_max = value }
+    if number_field(doc, "yMin")? is .Some(value) { options.y_min = value }
+    if number_field(doc, "yMax")? is .Some(value) { options.y_max = value }
+    if number_field(doc, "chordTolerance")? is .Some(value) { options.chord_tolerance = value }
+    if number_field(doc, "turnTolerance")? is .Some(value) { options.turn_tolerance = value }
+    if count_field(doc, "baseIntervals")? is .Some(value) { options.base_intervals = value }
+    if count_field(doc, "maxPoints")? is .Some(value) { options.max_points = value }
+    if count_field(doc, "maxEvaluations")? is .Some(value) { options.max_evaluations = value }
+    if count_field(doc, "maxDepth")? is .Some(value) { options.max_depth = value }
+    if doc.get_view("vars") is .Some(vars) {
+        match vars {
+            .Object { keys, values } => {
+                let i = 0u64
+                while i < keys.len() {
+                    let .Some(number) = values[i].as_f64() else { fail .InvalidRequest("vars values must be numbers") }
+                    if !number.is_finite() { fail .InvalidRequest("vars values must be finite") }
+                    let j = 0u64
+                    while j < i {
+                        if keys[j] == keys[i] { fail .InvalidRequest("Duplicate slider name") }
+                        j += 1u64
+                    }
+                    options.variables.insert(keys[i].clone(), number)
+                    i += 1u64
+                }
+            },
+            _ => fail .InvalidRequest("vars must be an object of numbers"),
+        }
+    }
+    Request { source: source.clone(), options: options }
+}
+
+priv fn push_number(mut out: std.bytes.Bytes, value: f64) {
+    // Sampled points are finite; guard anyway so the JSON stays valid.
+    if value.is_finite() { out.push_str(std.json.encode(value)) } else { out.push_str("null") }
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value { out.push_str("true") } else { out.push_str("false") }
+}
+
+/// Render a polar curve as the `plot_polar` result object.
+pub fn curve_json(curve: PolarCurve) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"segments\":[")
+    let s = 0u64
+    while s < curve.segments.len() {
+        if s > 0u64 { out.push_byte(44) }
+        out.push_byte(91)
+        let segment = curve.segments[s]
+        let i = 0u64
+        while i < segment.len() {
+            if i > 0u64 { out.push_byte(44) }
+            let p = segment[i]
+            out.push_str("{\"x\":")
+            push_number(mut out, p.x)
+            out.push_str(",\"y\":")
+            push_number(mut out, p.y)
+            out.push_str(",\"theta\":")
+            push_number(mut out, p.theta)
+            out.push_str(",\"r\":")
+            push_number(mut out, p.r)
+            out.push_byte(125)
+            i += 1u64
+        }
+        out.push_byte(93)
+        s += 1u64
+    }
+    out.push_str("],\"thetaMin\":")
+    push_number(mut out, curve.theta_min)
+    out.push_str(",\"thetaMax\":")
+    push_number(mut out, curve.theta_max)
+    out.push_str(",\"pointCount\":")
+    out.push_u64(curve.point_count)
+    out.push_str(",\"evaluationCount\":")
+    out.push_u64(curve.evaluation_count)
+    out.push_str(",\"pointLimitReached\":")
+    push_bool(mut out, curve.point_limit_reached)
+    out.push_str(",\"evaluationLimitReached\":")
+    push_bool(mut out, curve.evaluation_limit_reached)
+    out.push_str(",\"depthLimitReached\":")
+    push_bool(mut out, curve.depth_limit_reached)
+    out.push_byte(125)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
