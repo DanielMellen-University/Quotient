@@ -70,6 +70,7 @@ for spec in design_tests:13 shell_tests:11 model_tests:4 viewport_state_tests:20
   label='Viewport state'
   if [[ "$file" == design_tests.blood ]]; then label='Design'; fi
   if [[ "$file" == shell_tests.blood ]]; then label='Shell'; fi
+  if [[ "$file" == components_tests.blood ]]; then label='Components'; fi
   if [[ "$file" == showcase_tests.blood ]]; then label='Showcase'; fi
   if [[ "$file" == model_tests.blood ]]; then label='Model'; fi
   if [[ "$file" == graph_grid_tests.blood ]]; then label='Graph grid'; fi
