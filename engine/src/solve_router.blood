@@ -814,3 +814,89 @@ pub fn route_solve(source: str) -> RouteResult fails { RouterError } {
     if try_solve_numeric(source) is .Some(res) { return res }
     fail .Unsupported("Equation could not be solved by the available solvers")
 }
+
+priv fn try_solve_linear_system(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_linear_system(source)) {
+        .Ok(val) => val,
+        .Err(_) => return .None,
+    }
+    let numeric: Vec<f64> = []
+    let names: Vec<str> = []
+    for item in solved.values {
+        names.push(item.variable.clone())
+        if item.value is .Some(rat) {
+            let v = rat.to_f64()
+            if v.is_finite() { numeric.push(v) }
+        }
+    }
+    let verified = match solved.outcome {
+        .Unique => {
+            if numeric.len() == names.len() && !names.is_empty() {
+                let eqs = parse_system_equations(source)
+                solved.verified && verify_system_point(eqs, names, numeric.clone(), 1.0e-6)
+            } else {
+                solved.verified
+            }
+        },
+        .NoSolution | .Infinite => true,
+    }
+    .Some(RouteResult {
+        op: .System,
+        text: solved.solution_text.clone(),
+        latex: solved.solution_text,
+        numeric: numeric,
+        intervals: [],
+        verified: verified,
+        steps: solved.steps,
+    })
+}
+
+priv fn try_solve_nonlinear_system(source: str) -> Option<RouteResult> {
+    let solved = match (try quotient_engine.api.solve_nonlinear_system(source)) {
+        .Ok(val) => val,
+        .Err(_) => return .None,
+    }
+    let numeric: Vec<f64> = []
+    let eqs = parse_system_equations(source)
+    let all_ok = true
+    for pt in solved.points {
+        if pt.first.is_finite() && pt.second.is_finite() {
+            numeric.push(pt.first)
+            numeric.push(pt.second)
+            if !verify_system_point(eqs.clone(), solved.variables.clone(), [pt.first, pt.second], 1.0e-4) {
+                all_ok = false
+            }
+        } else {
+            all_ok = false
+        }
+    }
+    let verified = match solved.outcome {
+        .Solutions => !solved.points.is_empty() && all_ok,
+        .NoSolution | .Infinite => true,
+    }
+    .Some(RouteResult {
+        op: .System,
+        text: solved.solution_text.clone(),
+        latex: solved.solution_text,
+        numeric: numeric,
+        intervals: [],
+        verified: verified,
+        steps: solved.log,
+    })
+}
+
+/// Route a system of equations through linear then nonlinear system solvers.
+pub fn route_system(source: str) -> RouteResult fails { RouterError } {
+    if is_blank(source) { fail .EmptyInput }
+    if try_solve_linear_system(source) is .Some(res) { return res }
+    if try_solve_nonlinear_system(source) is .Some(res) { return res }
+    // Surface parse errors if any piece fails to parse.
+    let semi = split_semicolons(source)
+    for piece in semi {
+        match quotient_engine.parser.parse(piece) {
+            .Ok(_) => {},
+            .Err(err) => fail .Parse(err),
+        }
+    }
+    fail .Unsupported("System of equations could not be solved")
+}
