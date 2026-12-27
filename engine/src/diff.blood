@@ -193,6 +193,128 @@ priv fn flatten_add(value: quotient_engine.ast.Expr, mut out: Vec<quotient_engin
     }
 }
 
+priv fn call1(move name: str, move arg: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Call(name, [arg])
+}
+
+priv fn square(move u: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Pow(boxed(u), boxed(integer(2)))
+}
+
+priv fn one_minus(move v: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Add([integer(1), .Neg(boxed(v))])
+}
+
+priv fn reciprocal(move v: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Div(boxed(integer(1)), boxed(v))
+}
+
+/// Derivative of a supported one-argument function with respect to its input.
+priv fn outer_derivative(name: str, move u: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> fails { DiffError } {
+    match name {
+        "sin" => .Some(call1("cos", move u)),
+        "cos" => .Some(.Neg(boxed(call1("sin", move u)))),
+        "tan" => .Some(.Pow(boxed(call1("sec", move u)), boxed(integer(2)))),
+        "csc" => .Some(.Neg(boxed(.Mul([call1("csc", clone(u)?), call1("cot", move u)])))),
+        "sec" => .Some(.Mul([call1("sec", clone(u)?), call1("tan", move u)])),
+        "cot" => .Some(.Neg(boxed(.Pow(boxed(call1("csc", move u)), boxed(integer(2)))))),
+        "asin" => .Some(reciprocal(call1("sqrt", one_minus(square(move u))))),
+        "acos" => .Some(.Neg(boxed(reciprocal(call1("sqrt", one_minus(square(move u))))))),
+        "atan" => .Some(reciprocal(.Add([integer(1), square(move u)]))),
+        "acsc" => .Some(.Neg(boxed(reciprocal(.Mul([call1("abs", clone(u)?), call1("sqrt", .Add([square(move u), integer(-1)]))]))))),
+        "asec" => .Some(reciprocal(.Mul([call1("abs", clone(u)?), call1("sqrt", .Add([square(move u), integer(-1)]))]))),
+        "acot" => .Some(.Neg(boxed(reciprocal(.Add([integer(1), square(move u)]))))),
+        "exp" => .Some(call1("exp", move u)),
+        "ln" => .Some(reciprocal(move u)),
+        "log" => .Some(reciprocal(move u)),
+        "log10" => .Some(reciprocal(.Mul([move u, call1("ln", integer(10))]))),
+        "sqrt" => .Some(reciprocal(.Mul([integer(2), call1("sqrt", move u)]))),
+        _ => .None,
+    }
+}
+
+priv fn function_rule(name: str) -> quotient_engine.steps.Rule {
+    match name {
+        "sqrt" => .DiffSqrt,
+        "exp" => .DiffExp,
+        "ln" | "log" | "log10" => .DiffLog,
+        "asin" | "acos" | "atan" | "acsc" | "asec" | "acot" => .DiffInverseTrig,
+        _ => .DiffTrig,
+    }
+}
+
+/// Differentiate a function call, applying the chain rule when the input is composite.
+priv fn derive_call(name: str, args: Vec<quotient_engine.ast.Expr>, variable: str, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { DiffError } {
+    if args.len() != 1u64 { fail .Unsupported }
+    let u = clone(args[0u64])?
+    let outer = match outer_derivative(name.clone(), clone(u)?)? {
+        .Some(value) => value,
+        .None => fail .Unsupported,
+    }
+    let whole: quotient_engine.ast.Expr = .Call(name.clone(), [clone(u)?])
+    let rule = function_rule(name)
+    if same(u.clone(), .Var(variable.clone()))? {
+        record(mut log, rule, whole, clone(outer)?)?
+        return outer
+    }
+    open(mut log, .DiffChain, whole)?
+    record(mut log, rule, .Call(name.clone(), [clone(u)?]), clone(outer)?)?
+    let du = derive(u, variable, mut log)?
+    let raw = product([outer, du])
+    close(mut log, clone(raw)?)?
+    raw
+}
+
+/// True when the base is the constant e.
+priv fn is_e(value: quotient_engine.ast.Expr) -> bool {
+    if value is .Const(.E) { return true }
+    value is .Var(name) && name == "e"
+}
+
+/// True when a numeric base is zero or negative, where a real logarithm is not defined.
+priv fn nonpositive_constant(value: quotient_engine.ast.Expr) -> bool fails { DiffError } {
+    if rational_value(value)? is .Some(v) {
+        return quotient_engine.rational.Rational.is_zero(v) || quotient_engine.rational.Rational.is_negative(v)
+    }
+    false
+}
+
+/// Differentiate a power whose exponent depends on the variable.
+priv fn derive_exponential(move base: quotient_engine.ast.Expr, move exponent: quotient_engine.ast.Expr, variable: str, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { DiffError } {
+    let whole: quotient_engine.ast.Expr = .Pow(boxed(clone(base)?), boxed(clone(exponent)?))
+    if !depends(base.clone(), variable)? {
+        if is_rational(base.clone(), 1)? {
+            let zero = integer(0)
+            record(mut log, .DiffConstant, whole, zero.clone())?
+            return zero
+        }
+        if nonpositive_constant(base.clone())? { fail .Undefined }
+        let log_base = if is_e(base.clone()) { integer(1) } else { call1("ln", clone(base)?) }
+        let outer = product([clone(whole)?, log_base])
+        if same(exponent.clone(), .Var(variable.clone()))? {
+            record(mut log, .DiffExp, whole, clone(outer)?)?
+            return outer
+        }
+        open(mut log, .DiffChain, whole)?
+        record(mut log, .DiffExp, clone(whole)?, clone(outer)?)?
+        let dn = derive(exponent, variable, mut log)?
+        let raw = product([outer, dn])
+        close(mut log, clone(raw)?)?
+        return raw
+    }
+    // A variable base with a variable exponent: f^g = exp(g ln f).
+    open(mut log, .DiffExp, clone(whole)?)?
+    let dn = derive(clone(exponent)?, variable, mut log)?
+    let db = derive(clone(base)?, variable, mut log)?
+    let inside: quotient_engine.ast.Expr = .Add([
+        .Mul([dn, call1("ln", clone(base)?)]),
+        .Div(boxed(.Mul([move exponent, db])), boxed(move base)),
+    ])
+    let raw = product([whole, inside])
+    close(mut log, clone(raw)?)?
+    raw
+}
+
 /// Differentiate one expression, recording each rule application.
 priv fn derive(expr: quotient_engine.ast.Expr, variable: str, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { DiffError } {
     if !depends(expr.clone(), variable)? {
@@ -250,7 +372,7 @@ priv fn derive(expr: quotient_engine.ast.Expr, variable: str, mut log: quotient_
         .Pow(base, exponent) => {
             let b = child(base)?
             let n = child(exponent)?
-            if depends(n.clone(), variable)? { fail .Unsupported }
+            if depends(n.clone(), variable)? { return derive_exponential(b, n, variable, mut log)? }
             if is_rational(n.clone(), 0)? {
                 let zero = integer(0)
                 record(mut log, .DiffConstant, clone(expr)?, zero.clone())?
@@ -267,6 +389,7 @@ priv fn derive(expr: quotient_engine.ast.Expr, variable: str, mut log: quotient_
             if composite { close(mut log, clone(raw)?)? } else { record(mut log, .DiffPower, clone(expr)?, clone(raw)?)? }
             raw
         },
+        .Call(name, args) => derive_call(name, args, variable, mut log)?,
         _ => fail .Unsupported,
     }
 }

@@ -1,0 +1,223 @@
+namespace quotient_engine.numeric_solver_tests
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
+
+test "cos(x) = x returns the Dottie number" {
+    let r = quotient_engine.numeric_solver.solve_numeric("cos(x) = x")?
+    assert r.outcome == .Roots
+    assert r.roots.len() == 1u64
+    assert near(r.roots[0u64].value, 0.7390851332)
+    assert r.variable == "x"
+}
+
+test "e^x = 3x returns both real roots" {
+    let r = quotient_engine.api.solve_numeric_source("e^x = 3x")?
+    assert r.roots.len() == 2u64
+    assert near(r.roots[0u64].value, 0.6190612867)
+    assert near(r.roots[1u64].value, 1.5121345517)
+}
+
+test "equations with no real root in the interval" {
+    let a = quotient_engine.api.solve_numeric("e^x + 1 = 0")?
+    assert a.outcome == .NoRootInInterval
+    assert a.roots.is_empty()
+    assert a.roots_text == "No real root found in the interval"
+    let b = quotient_engine.api.solve_numeric("sin(x) = 2")?
+    assert b.outcome == .NoRootInInterval && b.roots.is_empty()
+}
+
+test "a pole is not reported as a root" {
+    let r = quotient_engine.api.solve_numeric("1/x = 0")?
+    assert r.roots.is_empty()
+    assert r.rejected_poles >= 1u64
+    let t = quotient_engine.api.solve_numeric("1/(x - 2) = 0")?
+    assert t.roots.is_empty()
+}
+
+test "a tangent touch is found as an even-multiplicity root" {
+    let r = quotient_engine.api.solve_numeric("(x - 1)^2 = 0")?
+    assert r.roots.len() == 1u64
+    assert near(r.roots[0u64].value, 1.0)
+    assert r.roots[0u64].tangent
+    let s = quotient_engine.api.solve_numeric("(x + 2)^2 * (x - 3) = 0")?
+    assert s.roots.len() == 2u64
+    assert near(s.roots[0u64].value, -2.0)
+    assert near(s.roots[1u64].value, 3.0)
+}
+
+test "a bare expression is read as equal to zero" {
+    let r = quotient_engine.api.solve_numeric("x^2 - 2")?
+    assert r.roots.len() == 2u64
+    assert near(r.roots[0u64].value, -1.4142135624)
+    assert near(r.roots[1u64].value, 1.4142135624)
+    assert r.steps[0u64].title == "Read the expression as an equation"
+}
+
+test "another variable is solved and reported" {
+    let r = quotient_engine.api.solve_numeric("cos(t) = t")?
+    assert r.variable == "t"
+    assert r.roots.len() == 1u64
+    assert near(r.roots[0u64].value, 0.7390851332)
+    assert r.roots_text == "t = 0.7390851332"
+}
+
+priv fn with(source: str, min: f64, max: f64, variable: str) -> quotient_engine.numeric_solver.NumericSolution fails { quotient_engine.numeric_solver.NumericSolveError } {
+    let options = quotient_engine.numeric_solver.Options { min: min, max: max, variable: variable.clone(), tolerance: 1e-10 }
+    quotient_engine.api.solve_numeric_with(source, options)?
+}
+
+test "a custom interval limits which roots are returned" {
+    let r = with("sin(x) = 0", 1.0, 10.0, "")?
+    assert r.roots.len() == 3u64
+    assert near(r.roots[0u64].value, std.f64.PI)
+    assert near(r.roots[2u64].value, 3.0 * std.f64.PI)
+    assert r.interval_min == 1.0 && r.interval_max == 10.0
+    let d = quotient_engine.api.solve_numeric("sin(x) = 0")?
+    assert d.roots.len() == 63u64
+}
+
+test "a chosen unknown is used when several names appear" {
+    let r = with("cos(t) = t", -5.0, 5.0, "t")?
+    assert r.variable == "t" && r.roots.len() == 1u64
+    let d = quotient_engine.numeric_solver.Options.interval(0.0, 2.0)
+    assert d.min == 0.0 && d.tolerance == 1e-10
+    let e = quotient_engine.numeric_solver.Options.defaults()
+    assert e.min == -100.0 && e.max == 100.0
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = quotient_engine.api.solve_numeric(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .NotEquation => "not equation",
+            .AmbiguousVariable => "ambiguous",
+            .InvalidOptions => "options",
+            .Undefined => "undefined",
+            .Internal => "internal",
+        },
+    }
+}
+
+test "malformed and unsupported inputs fail with a clear error" {
+    assert error_kind("x +") == "parse"
+    assert error_kind("x < 1") == "not equation"
+    assert error_kind("x = 1, x = 2") == "statement"
+    assert error_kind("") == "parse"
+    assert error_kind("a = b") == "ambiguous"
+    assert error_kind("x + y = 1") == "undefined"
+}
+
+test "invalid options are rejected" {
+    let bad = try { with("cos(x) = x", 5.0, -5.0, "")? }
+    assert bad is .Err(.InvalidOptions)
+    let nan = try { with("cos(x) = x", 0.0 / 0.0, 1.0, "")? }
+    assert nan is .Err(.InvalidOptions)
+    let tol = try { quotient_engine.api.solve_numeric_source_with("cos(x) = x", quotient_engine.numeric_solver.Options { min: -1.0, max: 1.0, variable: "", tolerance: 0.0 })? }
+    assert tol is .Err(.InvalidOptions)
+}
+
+test "steps explain the numeric fallback in plain English" {
+    let r = quotient_engine.api.solve_numeric("cos(x) = x")?
+    assert r.steps.len() == 4u64
+    assert r.steps[0u64].title == "Move every term to one side"
+    assert r.steps[0u64].after_text == "f(x) = cos(x) - (x) = 0"
+    assert r.steps[1u64].explanation.contains("No closed-form algebraic solution was found, so a numeric approximation was used")
+    assert r.steps[1u64].explanation.contains("[-100.0, 100.0]")
+    assert r.steps[2u64].explanation.contains("candidate brackets: 1")
+    assert r.steps[3u64].explanation.contains("residual")
+    for step in r.steps {
+        assert step.title.len() > 0u64 && step.explanation.len() > 0u64
+        assert !step.explanation.contains("\u{2014}") && !step.title.contains("\u{2014}")
+    }
+}
+
+test "the StepLog carries the same plain-English fallback steps" {
+    let r = quotient_engine.api.solve_numeric("e^x = 3x")?
+    let logged = r.log.finish() ?? []
+    assert logged.len() == r.steps.len()
+    assert logged.len() == 4u64
+    assert logged[1u64].after_text.contains("No closed-form algebraic solution was found, so a numeric approximation was used")
+    assert logged[3u64].after_text.contains("0.6190612867") && logged[3u64].after_text.contains("1.5121345517")
+    for step in logged { assert !step.after_text.contains("\u{2014}") }
+    assert r.log.step_count() == 4u64
+}
+
+test "steps for a pole mention the rejected sign change" {
+    let r = quotient_engine.api.solve_numeric("1/x = 0")?
+    assert r.steps[2u64].explanation.contains("rejected as a pole or a jump: 1")
+    assert r.steps[3u64].after_text == "No real root found in the interval"
+}
+
+test "API entry points agree on the same equation" {
+    let a = quotient_engine.api.solve_numeric("cos(x) = x")?
+    let b = quotient_engine.api.solve_numeric_source("cos(x) = x")?
+    let c = quotient_engine.api.solve_numeric_with("cos(x) = x", quotient_engine.numeric_solver.Options.defaults())?
+    let d = quotient_engine.api.solve_numeric_source_with("cos(x) = x", quotient_engine.numeric_solver.Options.defaults())?
+    assert a.roots_text == b.roots_text && b.roots_text == c.roots_text && c.roots_text == d.roots_text
+    assert a.roots_text == "x = 0.7390851332"
+    assert quotient_engine.numeric_solver.outcome_key(a.outcome) == "roots"
+    assert quotient_engine.numeric_solver.outcome_key(.NoRootInInterval) == "no_root_in_interval"
+}
+
+test "logarithmic and exponential equations" {
+    let r = quotient_engine.api.solve_numeric("ln(x) = 1")?
+    assert r.roots.len() == 1u64 && near(r.roots[0u64].value, 2.7182818285)
+    let s = quotient_engine.api.solve_numeric("e^(-x) = x")?
+    assert s.roots.len() == 1u64 && near(s.roots[0u64].value, 0.5671432904)
+    let l = quotient_engine.api.solve_numeric("ln(x) = -x + 2")?
+    assert l.roots.len() == 1u64 && near(l.roots[0u64].value, 1.5571455989)
+}
+
+test "a cubic with three real roots" {
+    let r = quotient_engine.api.solve_numeric("x^3 - x = 0")?
+    assert r.roots.len() == 3u64
+    assert near(r.roots[0u64].value, -1.0)
+    assert near(r.roots[1u64].value, 0.0)
+    assert near(r.roots[2u64].value, 1.0)
+}
+
+test "roots at the ends of the interval and exact samples" {
+    let r = with("x^2 - 4 = 0", -2.0, 2.0, "")?
+    assert r.roots.len() == 2u64
+    assert near(r.roots[0u64].value, -2.0) && near(r.roots[1u64].value, 2.0)
+    let z = quotient_engine.api.solve_numeric("x^2 = 0")?
+    assert z.roots.len() == 1u64 && near(z.roots[0u64].value, 0.0)
+}
+
+test "a root outside the default interval is not returned" {
+    let r = quotient_engine.api.solve_numeric("x - 250 = 0")?
+    assert r.roots.is_empty()
+    let w = with("x - 250 = 0", 200.0, 300.0, "")?
+    assert w.roots.len() == 1u64 && near(w.roots[0u64].value, 250.0)
+}
+
+test "tangent poles of tangent are rejected while its zeros are kept" {
+    let r = with("tan(x) = 0", -4.0, 4.0, "")?
+    assert r.roots.len() == 3u64
+    assert near(r.roots[0u64].value, -std.f64.PI)
+    assert near(r.roots[1u64].value, 0.0)
+    assert near(r.roots[2u64].value, std.f64.PI)
+    assert r.rejected_poles == 2u64
+}
+
+test "residuals of returned roots are small" {
+    let r = quotient_engine.api.solve_numeric("e^x = 3x")?
+    for root in r.roots { assert root.residual.abs() < 1e-9 }
+    assert r.samples > 1000u64
+    assert r.brackets == 2u64
+}
+
+test "an identity holds for all real numbers" {
+    for s in ["x = x", "0 = 0", "sin(x)^2 + cos(x)^2 = 1"] {
+        let r = quotient_engine.api.solve_numeric(s)?
+        assert r.outcome == .AllReal
+        assert r.roots.is_empty()
+        assert r.roots_text == "All real numbers"
+    }
+    let n = quotient_engine.api.solve_numeric("sin(x) = 0")?
+    assert n.outcome == .Roots && n.roots.len() == 63u64
+}
