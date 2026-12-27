@@ -219,3 +219,106 @@ pub fn decode(text: str) -> Option<SavedWorkspace> {
     }
     .None
 }
+
+/// Where saved JSON lives. Memory stands in for browser localStorage
+/// (and for tests), Files writes one JSON file per key in a directory,
+/// which is how the Linux desktop stores data under
+/// ~/.local/share/quotient/.
+@derive(Copy, Eq)
+pub enum BackendKind { Memory, Files }
+
+/// A key-value store for saved JSON text.
+pub struct StorageBackend {
+    pub kind: BackendKind = BackendKind.Memory
+    pub dir: str = ""
+    pub memory: Map<str, str> = Map.new()
+    pub writes: u64 = 0u64
+    pub fail_writes: bool = false
+}
+
+/// An in-memory backend that behaves like browser localStorage.
+pub fn memory_backend() -> StorageBackend {
+    StorageBackend {}
+}
+
+/// A ui.web backend: localStorage, modeled as a key-value store.
+pub fn web_backend() -> StorageBackend {
+    StorageBackend { kind: BackendKind.Memory }
+}
+
+/// A filesystem backend rooted at `dir`.
+pub fn file_backend(dir: str) -> StorageBackend {
+    StorageBackend { kind: BackendKind.Files, dir: dir.clone() }
+}
+
+/// Linux desktop data directory: $XDG_DATA_HOME/quotient when set,
+/// otherwise $HOME/.local/share/quotient.
+pub fn desktop_data_dir(home: str, xdg_data_home: str) -> str {
+    if !xdg_data_home.is_empty() { return std.path.join(xdg_data_home, "quotient") }
+    std.path.join(std.path.join(home, ".local"), "share/quotient")
+}
+
+/// True when `key` is a safe storage key: letters, digits, dot, dash,
+/// and underscore only, so a key can never escape the data directory.
+pub fn valid_key(key: str) -> bool {
+    if key.is_empty() || key == "." || key == ".." { return false }
+    for i in 0u64..key.len() {
+        let b = key.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 46u8 || b == 45u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+fn file_path(b: StorageBackend, key: str) -> str {
+    let name: str = key.clone()
+    name.push(".json")
+    std.path.join(b.dir, name)
+}
+
+/// Reads the text stored under `key`, or None when missing.
+pub fn storage_get(b: StorageBackend, key: str) -> Option<str> needs { std.sys.Fs } {
+    if !valid_key(key) { return .None }
+    match b.kind {
+        BackendKind.Memory => b.memory.lookup(key)
+        BackendKind.Files => {
+            let path = file_path(b, key)
+            let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
+            .Some(text)
+        }
+    }
+}
+
+/// Stores `value` under `key`. Returns false when the key is invalid
+/// or the write fails.
+pub fn storage_set(mut b: StorageBackend, key: str, value: str) -> bool needs { std.sys.Fs } {
+    if !valid_key(key) || b.fail_writes { return false }
+    match b.kind {
+        BackendKind.Memory => {
+            b.memory.insert(key.clone(), value.clone())
+        }
+        BackendKind.Files => {
+            let made = try { std.sys.Fs.make_dir_all(b.dir)? } catch { std.sys.IoError { .. } => return false }
+            let _ = made
+            let wrote = try { std.sys.Fs.write_atomic(file_path(b, key), std.bytes.of_str(value))? } catch { std.sys.IoError { .. } => return false }
+            let _ = wrote
+        }
+    }
+    b.writes = b.writes + 1u64
+    true
+}
+
+/// Removes `key`. Returns true when something was removed.
+pub fn storage_remove(mut b: StorageBackend, key: str) -> bool needs { std.sys.Fs } {
+    if !valid_key(key) { return false }
+    match b.kind {
+        BackendKind.Memory => b.memory.remove(key).is_some()
+        BackendKind.Files => {
+            let path = file_path(b, key)
+            if !(std.sys.Fs.exists(path) ?? false) { return false }
+            let removed = try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => return false }
+            let _ = removed
+            true
+        }
+    }
+}

@@ -78,3 +78,46 @@ test "malformed or newer JSON is rejected" {
     let ok = quotient_ui.workspace_persistence.decode("{}")
     assert ok is .Some(_)
 }
+
+test "mock localStorage stores, replaces, and removes keys" {
+    provide { std.sys.MemFs } {
+        let b = quotient_ui.workspace_persistence.memory_backend()
+        assert quotient_ui.workspace_persistence.storage_get(b, "quotient.workspace") is .None
+        assert quotient_ui.workspace_persistence.storage_set(mut b, "quotient.workspace", "one")
+        assert quotient_ui.workspace_persistence.storage_set(mut b, "quotient.workspace", "two")
+        assert (quotient_ui.workspace_persistence.storage_get(b, "quotient.workspace") ?? "") == "two"
+        assert b.writes == 2u64
+        assert quotient_ui.workspace_persistence.storage_remove(mut b, "quotient.workspace")
+        assert !quotient_ui.workspace_persistence.storage_remove(mut b, "quotient.workspace")
+        assert quotient_ui.workspace_persistence.storage_get(b, "quotient.workspace") is .None
+        assert !quotient_ui.workspace_persistence.storage_set(mut b, "../escape", "x")
+        assert !quotient_ui.workspace_persistence.valid_key("a/b")
+        assert quotient_ui.workspace_persistence.valid_key("notebook.nb-1")
+    }
+}
+
+test "filesystem backend round trips workspace JSON in a temp directory" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let home = std.sys.Env.var("HOME") ?? ""
+        let dir = std.path.join(quotient_ui.workspace_persistence.desktop_data_dir(home, ""), "qt094-temp")
+        assert dir == "/home/tester/.local/share/quotient/qt094-temp"
+        assert quotient_ui.workspace_persistence.desktop_data_dir(home, "/xdg/data") == "/xdg/data/quotient"
+        let b = quotient_ui.workspace_persistence.file_backend(dir)
+        let s = sample()
+        let text = quotient_ui.workspace_persistence.encode(quotient_ui.workspace_persistence.capture(s, pins()))
+        assert quotient_ui.workspace_persistence.storage_get(b, "workspace") is .None
+        assert quotient_ui.workspace_persistence.storage_set(mut b, "workspace", text)
+        assert std.sys.Fs.exists(std.path.join(dir, "workspace.json"))?
+        let back_text = quotient_ui.workspace_persistence.storage_get(b, "workspace") ?? ""
+        assert back_text == text
+        let decoded = quotient_ui.workspace_persistence.decode(back_text)
+        assert decoded is .Some(_)
+        if decoded is .Some(doc) {
+            assert same_workspace(s, quotient_ui.workspace_persistence.restore(doc))
+            assert same_pins(doc.pinned, pins())
+        }
+        assert quotient_ui.workspace_persistence.storage_remove(mut b, "workspace")
+        assert !std.sys.Fs.exists(std.path.join(dir, "workspace.json"))?
+    }
+}
