@@ -1,0 +1,289 @@
+namespace quotient_engine.integrate_usub_tests
+
+priv fn run(source: str, variable: str) -> quotient_engine.integrate.Integral fails { quotient_engine.integrate.IntegrateError } {
+    quotient_engine.api.integrate_source(source, variable)?
+}
+
+priv fn result(source: str) -> str {
+    try {
+        let r = run(source, "x")?
+        r.result_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn result_in(source: str, variable: str) -> str {
+    try {
+        let r = run(source, variable)?
+        r.result_text.clone()
+    } catch { _ => "error" }
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = run(source, "x")?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .InvalidVariable => "invalid variable",
+            .Unsupported { integrand } => "unsupported ${integrand}",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn has_rule(r: quotient_engine.integrate.Integral, rule: str) -> bool {
+    for step in r.steps { if step.rule == rule { return true } }
+    false
+}
+
+priv fn substitution_u(r: quotient_engine.integrate.Integral) -> str {
+    for step in r.steps {
+        if step.rule == "u_substitution" { return step.substitution_u.clone() }
+    }
+    ""
+}
+
+priv fn substitution_du(r: quotient_engine.integrate.Integral) -> str {
+    for step in r.steps {
+        if step.rule == "u_substitution" { return step.substitution_du.clone() }
+    }
+    ""
+}
+
+priv fn plain_steps(r: quotient_engine.integrate.Integral) -> bool {
+    if r.steps.is_empty() { return false }
+    for step in r.steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.explanation.byte(step.explanation.len() - 1u64) != 46u8 { return false }
+        if step.title.contains("\u{2014}") || step.explanation.contains("\u{2014}") { return false }
+        if step.before_text.len() == 0u64 || step.after_text.len() == 0u64 { return false }
+    }
+    true
+}
+
+priv fn value_at(expr: quotient_engine.ast.Expr, variable: str, x: f64) -> f64 {
+    let vars = Map.new<str, f64>()
+    vars.insert(variable.clone(), x)
+    try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => std.f64.NAN }
+}
+
+priv fn source_at(source: str, variable: str, x: f64) -> f64 {
+    let parsed = quotient_engine.parser.parse(source)
+    if parsed is .Ok(document) {
+        return value_at(document.statements[0u64].expression, variable, x)
+    }
+    std.f64.NAN
+}
+
+/// Central finite difference of the antiderivative must match the integrand at each point.
+priv fn check_derivative(source: str, variable: str, points: Vec<f64>) -> bool fails { quotient_engine.integrate.IntegrateError } {
+    let r = run(source, variable)?
+    let h = 0.00001
+    for x in points {
+        let slope = (value_at(r.antiderivative, variable, x + h) - value_at(r.antiderivative, variable, x - h)) / (2.0 * h)
+        let expected = source_at(source, variable, x)
+        if !(slope == slope) || !(expected == expected) { return false }
+        if (slope - expected).abs() > 0.00001 { return false }
+    }
+    true
+}
+
+priv fn verified(source: str, points: Vec<f64>) -> bool {
+    try { check_derivative(source, "x", points)? } catch { _ => false }
+}
+
+priv fn verified_in(source: str, variable: str, points: Vec<f64>) -> bool {
+    try { check_derivative(source, variable, points)? } catch { _ => false }
+}
+
+/// The symbolic derivative of the antiderivative agrees with the integrand at sample points.
+priv fn symbolic_verified(source: str, points: Vec<f64>) -> bool {
+    try {
+        let r = run(source, "x")?
+        let d = quotient_engine.diff.differentiate(r.antiderivative, "x")?
+        for x in points {
+            let got = value_at(d.expression, "x", x)
+            let expected = source_at(source, "x", x)
+            if !(got == got) || !(expected == expected) { return false }
+            if (got - expected).abs() > 0.000000001 { return false }
+        }
+        true
+    } catch { _ => false }
+}
+
+test "two x times cosine of x squared integrates to sine of x squared" {
+    assert result("2x*cos(x^2)") == "sin(x^2) + C"
+    assert verified("2x*cos(x^2)", [-1.5, -0.4, 0.3, 1.1, 2.0])
+    assert symbolic_verified("2x*cos(x^2)", [-1.2, 0.5, 1.7])
+}
+
+test "the exponential of three x divides by three" {
+    assert result("e^(3x)") == "(1/3) * e^(3 * x) + C"
+    assert verified("e^(3x)", [-1.0, 0.0, 0.5, 1.5])
+}
+
+test "x over x squared plus one keeps the rational logarithm" {
+    assert result("x/(x^2 + 1)") == "(1/2) * ln(abs(1 + x^2)) + C"
+    assert verified("x/(x^2 + 1)", [-2.0, 0.0, 1.0, 3.0])
+}
+
+test "sine of a linear argument divides by the slope" {
+    assert result("sin(2x + 1)") == "(-1/2) * cos(2 * x + 1) + C"
+    assert verified("sin(2x + 1)", [-2.0, -0.5, 0.4, 1.8])
+}
+
+test "x squared times the exponential of x cubed uses the inner cube" {
+    assert result("x^2*exp(x^3)") == "(1/3) * e^x^3 + C"
+    assert verified("x^2*exp(x^3)", [-1.2, -0.3, 0.4, 1.1])
+}
+
+test "cosine times sine cubed integrates to a quarter of sine to the fourth" {
+    assert result("cos(x)*sin(x)^3") == "(1/4) * sin(x)^4 + C"
+    assert result("sin(x)^3*cos(x)") == "(1/4) * sin(x)^4 + C"
+    assert verified("cos(x)*sin(x)^3", [0.2, 0.8, 1.4, 2.2])
+}
+
+test "a power of a linear expression expands to a polynomial" {
+    assert result("(3x + 2)^4") == "(81/5) * x^5 + 54 * x^4 + 72 * x^3 + 48 * x^2 + 16 * x + C"
+    assert verified("(3x + 2)^4", [-2.0, -0.5, 0.0, 1.0, 2.5])
+}
+
+test "the logarithm divided by x integrates to half the logarithm squared" {
+    assert result("ln(x)/x") == "(1/2) * ln(x)^2 + C"
+    assert verified("ln(x)/x", [0.3, 0.8, 1.5, 3.0])
+}
+
+test "x times the square root of x squared plus one integrates to a cube root power" {
+    assert result("x*sqrt(x^2 + 1)") == "(1/3) * sqrt(x^2 + 1)^3 + C"
+    assert verified("x*sqrt(x^2 + 1)", [-2.0, -0.5, 0.4, 1.6])
+}
+
+test "a constant factor is adjusted by the inner derivative" {
+    assert result("5*x^2*exp(x^3)") == "(5/3) * e^x^3 + C"
+    assert result("3*sin(3x)") == "-cos(3 * x) + C"
+    assert result("cos(3x)") == "(1/3) * sin(3 * x) + C"
+    assert verified("5*x^2*exp(x^3)", [-1.0, 0.2, 0.9])
+}
+
+test "non-matching integrands return unsupported" {
+    assert error_kind("e^(x^2)") == "unsupported e^x^2"
+    assert error_kind("sin(x^2)") == "unsupported sin(x^2)"
+    assert error_kind("ln(x)") == "unsupported ln(x)"
+    assert error_kind("tan(x)") == "unsupported tan(x)"
+    assert error_kind("sin(x)*cos(x)") == "unsupported sin(x) * cos(x)"
+}
+
+test "substitution metadata records u and du" {
+    let r = run("2x*cos(x^2)", "x")?
+    assert has_rule(r, "u_substitution")
+    assert substitution_u(r) == "u = x^2"
+    assert substitution_du(r) == "du = 2 * x dx"
+    assert has_rule(r, "back_substitute")
+    assert r.log.step_count() == r.steps.len()
+}
+
+test "exponential substitution metadata records the linear inner expression" {
+    let r = run("e^(3x)", "x")?
+    assert substitution_u(r) == "u = 3 * x"
+    assert substitution_du(r) == "du = 3 dx"
+    let logged = r.log.finish()?
+    assert logged.len() == r.steps.len()
+}
+
+test "trig power substitution records sine as u" {
+    let r = run("cos(x)*sin(x)^3", "x")?
+    assert substitution_u(r) == "u = sin(x)"
+    assert substitution_du(r) == "du = cos(x) dx"
+}
+
+test "logarithm substitution records ln of x as u" {
+    let r = run("ln(x)/x", "x")?
+    assert substitution_u(r) == "u = ln(x)"
+    assert substitution_du(r) == "du = 1 / x dx"
+}
+
+test "substitution steps are plain English without em dashes" {
+    let sources: Vec<str> = ["2x*cos(x^2)", "e^(3x)", "sin(2x + 1)", "ln(x)/x", "cos(x)*sin(x)^3", "x*sqrt(x^2 + 1)"]
+    for s in sources {
+        let r = run(s, "x")?
+        assert plain_steps(r)
+        assert has_rule(r, "u_substitution")
+        assert r.steps[r.steps.len() - 1u64].rule == "add_constant"
+        for step in r.steps {
+            if step.rule != "u_substitution" {
+                assert step.substitution_u == ""
+                assert step.substitution_du == ""
+            }
+        }
+    }
+}
+
+test "substitution works with another variable" {
+    assert result_in("t^2*exp(t^3)", "t") == "(1/3) * e^t^3 + C"
+    let r = run("t^2*exp(t^3)", "t")?
+    assert substitution_u(r) == "u = t^3"
+    assert substitution_du(r) == "du = 3 * t^2 dt"
+    assert verified_in("t^2*exp(t^3)", "t", [-1.0, 0.3, 1.2])
+}
+
+test "two x times the exponential of x squared integrates to the exponential" {
+    assert result("2x*e^(x^2)") == "e^x^2 + C"
+    assert verified("2x*e^(x^2)", [-1.3, -0.2, 0.6, 1.4])
+}
+
+test "x over the square of x squared plus one uses the power rule in u" {
+    assert result("x/(x^2 + 1)^2") == "-1/2 / (1 + x^2) + C"
+    assert verified("x/(x^2 + 1)^2", [-2.0, -0.4, 0.5, 1.7])
+}
+
+test "the exponential over one plus the exponential is a logarithm" {
+    assert result("exp(x)/(1 + exp(x))") == "ln(abs(1 + exp(x))) + C"
+    assert verified("exp(x)/(1 + exp(x))", [-2.0, 0.0, 1.0, 2.5])
+}
+
+test "cotangent written as cosine over sine integrates to a logarithm" {
+    assert result("cos(x)/sin(x)") == "ln(abs(sin(x))) + C"
+    assert verified("cos(x)/sin(x)", [0.4, 1.0, 2.0])
+}
+
+test "x times cosine of x squared plus one integrates to half a sine" {
+    assert result("x*cos(x^2 + 1)") == "(1/2) * sin(x^2 + 1) + C"
+    assert verified("x*cos(x^2 + 1)", [-1.5, 0.2, 1.3])
+}
+
+test "a sum can mix a substitution term with a power" {
+    assert result("2x*cos(x^2) + x^2") == "sin(x^2) + (1/3) * x^3 + C"
+    assert verified("2x*cos(x^2) + x^2", [-1.2, 0.3, 1.5])
+}
+
+test "the detector reports the inner square for two x cosine of x squared" {
+    let parsed = quotient_engine.parser.parse("2x*cos(x^2)")
+    if parsed is .Ok(doc) {
+        let plan = quotient_engine.integrate_usub.detect(doc.statements[0u64].expression, "x")
+        if plan is .Some(p) {
+            assert p.u_name == "u"
+            assert quotient_engine.ast.to_text(p.u)? == "x^2"
+            assert quotient_engine.ast.to_text(p.du)? == "2 * x"
+            assert quotient_engine.ast.to_text(p.reduced)? == "cos(u)"
+        } else { assert false }
+    } else { assert false }
+}
+
+test "the detector finds no substitution for the exponential of x squared" {
+    let parsed = quotient_engine.parser.parse("e^(x^2)")
+    if parsed is .Ok(doc) {
+        let plan = quotient_engine.integrate_usub.detect(doc.statements[0u64].expression, "x")
+        assert plan is .None
+    } else { assert false }
+}
+
+test "symbolic differentiation checks the substituted antiderivatives" {
+    assert symbolic_verified("e^(3x)", [-1.0, 0.0, 1.0])
+    assert symbolic_verified("sin(2x + 1)", [-1.0, 0.5, 2.0])
+    assert symbolic_verified("ln(x)/x", [0.5, 1.5, 2.5])
+    assert symbolic_verified("cos(x)*sin(x)^3", [0.3, 1.1, 2.0])
+    assert symbolic_verified("x*sqrt(x^2 + 1)", [-1.0, 0.5, 1.5])
+}

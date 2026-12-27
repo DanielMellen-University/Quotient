@@ -1,0 +1,178 @@
+namespace quotient_engine.inequality_solver_tests
+
+priv fn has_step(result: quotient_engine.inequality_solver.InequalitySolution, fragment: str) -> bool {
+    for step in result.steps {
+        if step.contains(fragment) { return true }
+    }
+    false
+}
+
+priv fn fails_as(source: str, kind: str) -> bool {
+    try {
+        let _ = quotient_engine.api.solve_inequality(source)?
+        false
+    } catch {
+        error => match error {
+            .NotInequality => kind == "not_inequality",
+            .AmbiguousVariable => kind == "ambiguous",
+            .NotRational => kind == "not_rational",
+            .Statement => kind == "statement",
+            .Parse(_) => kind == "parse",
+            _ => false,
+        },
+    }
+}
+
+test "-2x + 4 <= 10 flips the sign and gives [-3, inf)" {
+    let r = quotient_engine.api.solve_inequality("-2x + 4 <= 10")?
+    assert r.interval_notation == "[-3, inf)"
+    assert r.inequality_text == "x >= -3"
+    assert r.method is .Linear && r.outcome is .Intervals
+    assert has_step(r, "Dividing by a negative number reverses the inequality sign")
+    assert r.intervals.len() == 1u64
+    assert r.intervals[0u64].lower.text == "-3" && r.intervals[0u64].lower_closed
+    assert r.intervals[0u64].upper.kind is .PositiveInfinity && !r.intervals[0u64].upper_closed
+}
+
+test "x^2 - 4 < 0 gives the open interval (-2, 2)" {
+    let r = quotient_engine.api.solve_inequality("x^2 - 4 < 0")?
+    assert r.interval_notation == "(-2, 2)"
+    assert r.inequality_text == "-2 < x < 2"
+    assert r.method is .SignChart
+    assert !r.intervals[0u64].lower_closed && !r.intervals[0u64].upper_closed
+    assert r.intervals[0u64].lower.kind is .Finite && r.intervals[0u64].upper.text == "2"
+}
+
+test "(x - 1)/(x + 2) >= 0 excludes the pole and gives (-inf, -2) U [1, inf)" {
+    let r = quotient_engine.api.solve_inequality("(x - 1)/(x + 2) >= 0")?
+    assert r.interval_notation == "(-inf, -2) U [1, inf)"
+    assert r.inequality_text == "x < -2 or x >= 1"
+    assert r.intervals.len() == 2u64
+    assert r.intervals[0u64].lower.kind is .NegativeInfinity && !r.intervals[0u64].upper_closed
+    assert r.intervals[1u64].lower.text == "1" && r.intervals[1u64].lower_closed
+    assert r.critical_points.len() == 2u64
+    assert r.critical_points[0u64].pole && r.critical_points[0u64].text == "-2"
+    assert !r.critical_points[1u64].pole
+}
+
+test "x^2 + 1 < 0 has no solution" {
+    let r = quotient_engine.api.solve_inequality("x^2 + 1 < 0")?
+    assert r.interval_notation == "empty" && r.outcome is .Empty
+    assert r.intervals.is_empty()
+}
+
+test "x^2 >= 0 holds for all real x" {
+    let r = quotient_engine.api.solve_inequality("x^2 >= 0")?
+    assert r.interval_notation == "(-inf, inf)" && r.outcome is .AllReals
+    assert r.inequality_text == "all real x"
+}
+
+test "(x - 1)^2 <= 0 is the single point [1, 1]" {
+    let r = quotient_engine.api.solve_inequality("(x - 1)^2 <= 0")?
+    assert r.interval_notation == "[1, 1]"
+    assert r.inequality_text == "x = 1"
+    assert r.intervals[0u64].lower_closed && r.intervals[0u64].upper_closed
+}
+
+test "(x - 1)^2 > 0 excludes the repeated root" {
+    let r = quotient_engine.api.solve_inequality("(x - 1)^2 > 0")?
+    assert r.interval_notation == "(-inf, 1) U (1, inf)"
+}
+
+test "a cubic sign chart splits the line at 1, 2, and 3" {
+    let r = quotient_engine.api.solve_inequality("x^3 - 6x^2 + 11x - 6 > 0")?
+    assert r.interval_notation == "(1, 2) U (3, inf)"
+    assert r.sign_chart.len() == 4u64
+    assert r.critical_points.len() == 3u64
+    assert has_step(r, "test x = 3/2")
+}
+
+test "a cancelled factor stays a hole" {
+    let r = quotient_engine.api.solve_inequality("(x - 1)/(x - 1) >= 0")?
+    assert r.interval_notation == "(-inf, 1) U (1, inf)"
+}
+
+test "a simple pole splits a strict inequality" {
+    let r = quotient_engine.api.solve_inequality("1/(x - 1) > 0")?
+    assert r.interval_notation == "(1, inf)"
+}
+
+test "irrational endpoints stay exact" {
+    let r = quotient_engine.api.solve_inequality("x^2 - 2 < 0")?
+    assert r.interval_notation == "(-sqrt(2), sqrt(2))"
+}
+
+test "a positive coefficient keeps the inequality sign" {
+    let r = quotient_engine.api.solve_inequality("3x + 1 < x + 5")?
+    assert r.interval_notation == "(-inf, 2)"
+    assert has_step(r, "the inequality sign stays the same")
+}
+
+test "a linear inequality with a fractional coefficient" {
+    let r = quotient_engine.api.solve_inequality("x/2 < 3")?
+    assert r.interval_notation == "(-inf, 6)"
+}
+
+test "2 - x >= 5 reverses to x <= -3" {
+    let r = quotient_engine.api.solve_inequality("2 - x >= 5")?
+    assert r.interval_notation == "(-inf, -3]"
+    assert r.inequality_text == "x <= -3"
+    assert has_step(r, "Add 3 on both sides")
+}
+
+test "a false constant inequality is empty" {
+    let r = quotient_engine.api.solve_inequality("1 < 0")?
+    assert r.outcome is .Empty && r.interval_notation == "empty"
+}
+
+test "a true constant inequality is all reals" {
+    let r = quotient_engine.api.solve_inequality("1 > 0")?
+    assert r.outcome is .AllReals && r.interval_notation == "(-inf, inf)"
+}
+
+test "linear steps name the sign flip in plain English" {
+    let r = quotient_engine.api.solve_inequality("-2x + 4 <= 10")?
+    assert has_step(r, "Start with")
+    assert has_step(r, "Move every term to the left side")
+    assert has_step(r, "Union the parts that satisfy the inequality: [-3, inf)")
+    for step in r.steps {
+        assert !step.contains("\u{2014}")
+    }
+}
+
+test "sign chart steps list each subinterval" {
+    let r = quotient_engine.api.solve_inequality("(x - 1)/(x + 2) >= 0")?
+    assert has_step(r, "Numerator zeros: 1. Denominator poles: -2")
+    assert has_step(r, "On (-inf, -2)")
+    assert has_step(r, "excluded")
+    assert r.sign_chart[0u64].satisfies && !r.sign_chart[1u64].satisfies && r.sign_chart[2u64].satisfies
+}
+
+test "solve_inequality_source matches solve_inequality" {
+    let a = quotient_engine.api.solve_inequality("x^2 - 4 < 0")?
+    let b = quotient_engine.api.solve_inequality_source("x^2 - 4 < 0")?
+    assert a.interval_notation == b.interval_notation && a.inequality_text == b.inequality_text
+    let c = quotient_engine.inequality_solver.solve_source("-2x + 4 <= 10")?
+    assert c.interval_notation == "[-3, inf)"
+}
+
+test "another variable name is kept" {
+    let r = quotient_engine.api.solve_inequality("2t - 1 > 5")?
+    assert r.variable == "t" && r.inequality_text == "t > 3"
+}
+
+test "an equation is not an inequality" {
+    assert fails_as("x + 1 = 2", "not_inequality")
+}
+
+test "two variables are ambiguous" {
+    assert fails_as("x + y < 1", "ambiguous")
+}
+
+test "a non-rational inequality is rejected" {
+    assert fails_as("sin(x) < 1", "not_rational")
+}
+
+test "two statements are rejected" {
+    assert fails_as("x < 1, x > 0", "statement")
+}
