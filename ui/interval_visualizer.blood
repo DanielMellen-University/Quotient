@@ -229,3 +229,149 @@ pub fn from_route(res: quotient_engine.solve_router.RouteResult) -> IntervalSet 
     }
     make_set("x", spans, [])
 }
+
+/// Removes one pair of parentheses that wraps the whole label.
+fn strip_parens(label: str) -> str {
+    let s = trim_space(label)
+    if s.len() >= 2u64 && s.byte(0u64) == 40u8 && s.byte(s.len() - 1u64) == 41u8 {
+        let depth: i64 = 0
+        let wraps = true
+        let i = 0u64
+        while i < s.len() {
+            let b = s.byte(i)
+            if b == 40u8 { depth += 1 }
+            else if b == 41u8 {
+                depth -= 1
+                if depth == 0 && i + 1u64 < s.len() { wraps = false }
+            }
+            i += 1u64
+        }
+        if wraps { return strip_parens(s[1u64..s.len() - 1u64]) }
+    }
+    move s
+}
+
+/// Numeric position of an endpoint label: decimals, fractions,
+/// "sqrt(n)", "-sqrt(n)", "sqrt(n)/d", and parenthesized forms.
+/// Returns none when the label cannot be placed.
+pub fn label_value(label: str) -> Option<f64> {
+    let s = strip_parens(label)
+    match parse_decimal(s) {
+        .Some(v) => return .Some(v)
+        .None => ()
+    }
+    let neg = s.starts_with("-")
+    let body = if neg { trim_space(s[1u64..s.len()]) } else { s.clone() }
+    if body.starts_with("sqrt(") {
+        let close: Option<u64> = .None
+        let k = 5u64
+        while k < body.len() {
+            if body.byte(k) == 41u8 && close.is_none() { close = .Some(k) }
+            k += 1u64
+        }
+        match close {
+            .Some(at) => {
+                match parse_decimal(body[5u64..at]) {
+                    .Some(n) => {
+                        if n < 0.0 { return .None }
+                        let rest = trim_space(body[at + 1u64..body.len()])
+                        let scale = 1.0
+                        if !rest.is_empty() {
+                            if rest.byte(0u64) != 47u8 { return .None }
+                            match parse_decimal(rest[1u64..rest.len()]) {
+                                .Some(d) => { if d == 0.0 { return .None }; scale = 1.0 / d }
+                                .None => return .None
+                            }
+                        }
+                        let v = std.f64.sqrt(n) * scale
+                        return .Some(if neg { -v } else { v })
+                    }
+                    .None => return .None
+                }
+            }
+            .None => return .None
+        }
+    }
+    .None
+}
+
+/// Split on a separator that sits outside brackets and parentheses.
+fn split_top(text: str, sep: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let depth: i64 = 0
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1 }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0 { depth -= 1 } }
+        if depth == 0 && i + sep.len() <= text.len() && text[i..i + sep.len()] == sep {
+            parts.push(trim_space(text[start..i]))
+            i += sep.len()
+            start = i
+            continue
+        }
+        i += 1u64
+    }
+    parts.push(trim_space(text[start..text.len()]))
+    move parts
+}
+
+fn notation_bound(label: str, closed: bool) -> Option<Bound> {
+    let s = trim_space(label)
+    if s == "-inf" || s == "-infinity" { return .Some(neg_inf_bound()) }
+    if s == "inf" || s == "+inf" || s == "infinity" { return .Some(pos_inf_bound()) }
+    match label_value(s) {
+        .Some(v) => .Some(finite_bound(v, s, closed))
+        .None => .None
+    }
+}
+
+/// Parses one interval such as "(-2, 2)", "[1, inf)", or a single
+/// point written "{2}".
+fn parse_span(part: str) -> Option<Span> {
+    let s = trim_space(part)
+    if s.len() < 3u64 { return .None }
+    let open = s.byte(0u64)
+    let close = s.byte(s.len() - 1u64)
+    if open == 123u8 && close == 125u8 {
+        let inner = trim_space(s[1u64..s.len() - 1u64])
+        match notation_bound(inner, true) {
+            .Some(b) => {
+                if !(b.kind is .Finite) { return .None }
+                return .Some(span(b, finite_bound(b.value, b.label, true)))
+            }
+            .None => return .None
+        }
+    }
+    if !((open == 40u8 || open == 91u8) && (close == 41u8 || close == 93u8)) { return .None }
+    let bounds = split_top(s[1u64..s.len() - 1u64], ",")
+    if bounds.len() != 2u64 { return .None }
+    let lo = notation_bound(bounds[0u64], open == 91u8)
+    let hi = notation_bound(bounds[1u64], close == 93u8)
+    match (lo, hi) {
+        (.Some(a), .Some(b)) => {
+            if a.kind is .PositiveInfinity || b.kind is .NegativeInfinity { return .None }
+            .Some(span(a, b))
+        }
+        _ => .None
+    }
+}
+
+/// Reads interval notation such as "(-inf, -2) U [1, inf)", "empty",
+/// "(-inf, inf)", or "{2}". Returns none when the text is not
+/// interval notation.
+pub fn parse_notation(text: str) -> Option<IntervalSet> {
+    let s = trim_space(text)
+    if s == "empty" || s == "empty set" || s == "{}" {
+        return .Some(make_set("x", [], []))
+    }
+    let spans: Vec<Span> = []
+    for part in split_top(s, " U ") {
+        match parse_span(part) {
+            .Some(sp) => spans.push(sp)
+            .None => return .None
+        }
+    }
+    .Some(make_set("x", spans, []))
+}
