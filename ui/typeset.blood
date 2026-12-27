@@ -1295,47 +1295,95 @@ priv fn layout_sum_boxes(
     layout_hbox(items)
 }
 
+/// Lays out a bracketed matrix with per-column width alignment (centered in each
+/// column), per-row shared baseline alignment (max ascent/descent), and
+/// height-scaling square brackets centered on the math axis.
 priv fn layout_matrix(rows: Vec<Vec<quotient_engine.ast.Expr>>, font_pt: f32, depth: u32, scale: f32, color: ui.Color) -> LayoutBox {
     if rows.len() == 0u64 {
         return layout_brackets(box_empty(), font_pt, scale, color)
     }
-    let cell_pt = script_font_pt(font_pt, depth + 1u32)
-    let row_gap = cell_pt * 0.35
-    let col_gap = cell_pt * 0.65
-    let cmds = Vec<DrawCmd>.new()
-    let total_h: f32 = 0.0
-    let max_w: f32 = 0.0
-    let row_boxes = Vec<LayoutBox>.new()
+    let cell_pt = if depth == 0u32 { font_pt * 0.85 } else { script_font_pt(font_pt, depth + 1u32) }
+    let row_gap = cell_pt * 0.36
+    let col_gap = cell_pt * 0.72
+    let num_rows = rows.len()
+    let num_cols = 0u64
     for row in rows {
-        let r_items = Vec<LayoutBox>.new()
+        if row.len() > num_cols { num_cols = row.len() }
+    }
+    if num_cols == 0u64 {
+        return layout_brackets(box_empty(), font_pt, scale, color)
+    }
+
+    let col_widths = Vec<f32>.new()
+    let c0 = 0u64
+    while c0 < num_cols {
+        col_widths.push(0.0)
+        c0 += 1u64
+    }
+
+    let grid_cells = Vec<Vec<LayoutBox>>.new()
+    let row_ascents = Vec<f32>.new()
+    let row_descents = Vec<f32>.new()
+    let r = 0u64
+    while r < num_rows {
+        let row_vec = Vec<LayoutBox>.new()
+        let max_asc: f32 = cell_pt * 0.78
+        let max_desc: f32 = cell_pt * 0.22
         let c = 0u64
-        while c < row.len() {
-            if c > 0u64 { r_items.push(layout_kern(col_gap)) }
-            r_items.push(layout_expr(row[c], cell_pt, depth + 1u32, scale, color))
+        while c < rows[r].len() {
+            let cell = layout_expr(rows[r][c], cell_pt, depth + 1u32, scale, color)
+            if cell.metrics.width > col_widths[c] {
+                col_widths[c] = cell.metrics.width
+            }
+            max_asc = max_f32(max_asc, cell.metrics.ascent)
+            max_desc = max_f32(max_desc, cell.metrics.descent)
+            row_vec.push(move cell)
             c += 1u64
         }
-        let rb = layout_hbox(r_items)
-        max_w = max_f32(max_w, rb.metrics.width)
-        total_h = total_h + metrics_height(rb.metrics)
-        row_boxes.push(move rb)
-    }
-    if row_boxes.len() > 1u64 {
-        total_h = total_h + row_gap * (row_boxes.len() - 1u64).to_f32()
-    }
-    let axis = math_axis(font_pt)
-    let y_cur = -axis - total_h * 0.5
-    let r = 0u64
-    while r < row_boxes.len() {
-        let rb = row_boxes[r]
-        let x_off = (max_w - rb.metrics.width) * 0.5
-        let base_y = y_cur + rb.metrics.ascent
-        append_shifted(mut cmds, rb.cmds, x_off, base_y)
-        y_cur = y_cur + metrics_height(rb.metrics) + row_gap
+        row_ascents.push(max_asc)
+        row_descents.push(max_desc)
+        grid_cells.push(move row_vec)
         r += 1u64
     }
+
+    let col_x = Vec<f32>.new()
+    let total_w: f32 = 0.0
+    let ci = 0u64
+    while ci < num_cols {
+        if ci > 0u64 { total_w = total_w + col_gap }
+        col_x.push(total_w)
+        total_w = total_w + col_widths[ci]
+        ci += 1u64
+    }
+
+    let total_h: f32 = 0.0
+    let ri = 0u64
+    while ri < num_rows {
+        if ri > 0u64 { total_h = total_h + row_gap }
+        total_h = total_h + row_ascents[ri] + row_descents[ri]
+        ri += 1u64
+    }
+
+    let axis = math_axis(font_pt)
+    let y_cur = -axis - total_h * 0.5
+    let cmds = Vec<DrawCmd>.new()
+    let r2 = 0u64
+    while r2 < num_rows {
+        let base_y = y_cur + row_ascents[r2]
+        let c2 = 0u64
+        while c2 < grid_cells[r2].len() {
+            let cell = grid_cells[r2][c2]
+            let x_off = col_x[c2] + (col_widths[c2] - cell.metrics.width) * 0.5
+            append_shifted(mut cmds, cell.cmds, x_off, base_y)
+            c2 += 1u64
+        }
+        y_cur = y_cur + row_ascents[r2] + row_descents[r2] + row_gap
+        r2 += 1u64
+    }
+
     let asc = axis + total_h * 0.5
     let desc = max_f32(0.0, total_h * 0.5 - axis)
-    let grid = LayoutBox { metrics: MathMetrics { width: max_w, ascent: asc, descent: desc }, cmds }
+    let grid = LayoutBox { metrics: MathMetrics { width: total_w, ascent: asc, descent: desc }, cmds }
     layout_brackets(move grid, font_pt, scale, color)
 }
 
