@@ -517,7 +517,22 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     }
     if (emitClear) action(focus, 0n)
   }
+  // Quotient patch: Alt+1 and Alt+2 are the shell tab shortcuts (QT-011).
+  // Blood reads Alt from modifier bit 4. Only these two chords are
+  // forwarded; every other Alt, Ctrl, or Meta chord stays with the browser.
+  const altTabDigit = e => {
+    if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing) return 0
+    if (e.key === '1') return 49
+    if (e.key === '2') return 50
+    return 0
+  }
   const onKeyDown = e => {
+    const altDigit = e.defaultPrevented ? 0 : altTabDigit(e)
+    if (altDigit) {
+      e.preventDefault()
+      send(ev.key, 4, altDigit)
+      return
+    }
     if (e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey || e.isComposing) return
     const wasPointer = !!(getPointerMode && getPointerMode())
     if (isTextTarget(e.target)) {
