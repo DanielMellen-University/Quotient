@@ -283,3 +283,68 @@ pub fn matrix_transpose(a: Matrix) -> Matrix fails { MatrixError } {
     }
     Matrix { rows: a.cols, cols: a.rows, entries: rows }
 }
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { MatrixError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .InvalidEntry }
+}
+
+/// Evaluate an entry expression that contains no variables to an exact rational.
+priv fn constant_value(value: quotient_engine.ast.Expr) -> quotient_engine.rational.Rational fails { MatrixError } {
+    match value {
+        .Num(n) => n.clone(),
+        .Neg(a) => constant_value(child(a)?)?.neg(),
+        .Add(terms) => {
+            let total = quotient_engine.rational.Rational.zero()
+            for term in terms {
+                let v = constant_value(term)?
+                total = try { total.add(v)? } catch { e => fail rational_error(e) }
+            }
+            total
+        },
+        .Mul(factors) => {
+            let total = quotient_engine.rational.Rational.one()
+            for factor in factors {
+                let v = constant_value(factor)?
+                total = try { total.mul(v)? } catch { e => fail rational_error(e) }
+            }
+            total
+        },
+        .Div(a, b) => {
+            let top = constant_value(child(a)?)?
+            let bottom = constant_value(child(b)?)?
+            if bottom.is_zero() { fail .InvalidEntry }
+            try { top.div(bottom)? } catch { e => fail rational_error(e) }
+        },
+        .Pow(a, b) => {
+            let base = constant_value(child(a)?)?
+            let exponent = constant_value(child(b)?)?
+            if exponent.denominator() != std.bigint.BigInt.one() { fail .InvalidEntry }
+            let k = try { exponent.numerator().to_i64_checked()? } catch { _ => fail .Limit }
+            if base.is_zero() && k < 0 { fail .InvalidEntry }
+            try { base.pow_i64(k)? } catch { e => fail rational_error(e) }
+        },
+        _ => fail .InvalidEntry,
+    }
+}
+
+/// Parse a matrix literal such as "[[1, 2], [3/2, -4]]" into exact entries.
+pub fn parse_matrix(source: str) -> Matrix fails { MatrixError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => document,
+        .Err(error) => {
+            if error.kind is .EmptyMatrix || error.kind is .EmptyRow { fail .EmptyMatrix }
+            if error.kind is .RaggedMatrix { fail .RaggedRows }
+            fail .Parse(error)
+        },
+    }
+    if parsed.statements.len() != 1u64 { fail .NotMatrix }
+    if !parsed.statements[0u64].restrictions.is_empty() { fail .NotMatrix }
+    let .Matrix(rows) = parsed.statements[0u64].expression else { fail .NotMatrix }
+    let out: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for row in rows {
+        let converted: Vec<quotient_engine.rational.Rational> = []
+        for cell in row { converted.push(constant_value(cell)?) }
+        out.push(converted)
+    }
+    matrix_from_rows(out)?
+}
