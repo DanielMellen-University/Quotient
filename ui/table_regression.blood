@@ -553,3 +553,87 @@ priv fn push_fit_curve(mut out: str, s: RegressionState, view: quotient_ui.viewp
         out.push("\n")
     }
 }
+
+/// Appends vertical residual lines when the residual toggle is on.
+priv fn push_residuals(mut out: str, s: RegressionState, view: quotient_ui.viewport_state.ViewportState, t: quotient_ui.design.ThemeTokens) {
+    if !s.show_residuals || !s.fit.ok { return }
+    let color = hex_color(t.muted)
+    for seg in residual_segments(s.fit) {
+        let (x0, y0) = quotient_ui.viewport_state.world_to_screen(view, seg.x, seg.y)
+        let (x1, y1) = quotient_ui.viewport_state.world_to_screen(view, seg.x, seg.y_hat)
+        if !x0.is_finite() || !y0.is_finite() || !y1.is_finite() { continue }
+        out.push("residual ")
+        push_px(mut out, x0.to_f32()); out.push(" ")
+        push_px(mut out, y0.to_f32()); out.push(" ")
+        push_px(mut out, x1.to_f32()); out.push(" ")
+        push_px(mut out, y1.to_f32()); out.push(" ")
+        out.push(color); out.push("\n")
+    }
+}
+
+/// Scene snapshot of the data table panel, fit controls, plotted points,
+/// fitted curve, and optional residual overlay.
+pub fn scene_snapshot(s: RegressionState, view: quotient_ui.viewport_state.ViewportState, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let base = quotient_ui.data_tables.scene_snapshot(s.tables, view, quotient_ui.data_tables.HoverState {}, dark)
+    let out: str = ""
+    let lines = base.split("\n")
+    for i in 0u64..lines.len() {
+        if lines[i].len() == 0u64 { continue }
+        if i == 0u64 {
+            out.push(lines[i])
+            out.push(" fit=")
+            match s.choice {
+                .Some(choice) => out.push(choice_label(choice))
+                .None => out.push("none")
+            }
+            out.push(if s.show_residuals { " residuals=on" } else { " residuals=off" })
+            out.push("\n")
+        } else {
+            out.push(lines[i])
+            out.push("\n")
+        }
+    }
+    push_residuals(mut out, s, view, t)
+    push_fit_curve(mut out, s, view)
+    push_selector(mut out, s, t)
+    push_result(mut out, s, dark, t)
+    move out
+}
+
+/// Viewport for the regression golden scene.
+pub fn golden_view() -> quotient_ui.viewport_state.ViewportState {
+    let base = quotient_ui.viewport_state.new(quotient_ui.data_tables.CANVAS_W, quotient_ui.data_tables.CANVAS_H)
+    quotient_ui.viewport_state.fit_bounds(base, -1.0, 6.0, -1.0, 9.0)
+}
+
+/// Golden state: four blank-table points, a linear fit, and residuals shown.
+pub fn golden_state() -> RegressionState {
+    let tables = quotient_ui.data_tables.empty_state()
+    let id = quotient_ui.data_tables.add_blank_table(mut tables)
+    let xs = ["1", "2", "3", "4"]
+    let ys = ["2", "3", "5", "6"]
+    for i in 0u64..4u64 {
+        if i > 0u64 {
+            let _ = quotient_ui.data_tables.insert_row_below(mut tables, id, i - 1u64)
+        }
+        let _ = quotient_ui.data_tables.set_x(mut tables, id, i, xs[i].clone())
+        let _ = quotient_ui.data_tables.set_y(mut tables, id, i, ys[i].clone())
+    }
+    match quotient_ui.data_tables.find_table(tables, id) {
+        .Some(ti) => {
+            tables.tables[ti].x_min = 1.0
+            tables.tables[ti].x_max = 4.0
+        }
+        .None => {}
+    }
+    let s = new_state(tables)
+    choose(mut s, FitChoice.Linear)
+    s.show_residuals = true
+    move s
+}
+
+/// Golden snapshot of the regression scene.
+pub fn golden_snapshot(dark: bool) -> str {
+    scene_snapshot(golden_state(), golden_view(), dark)
+}
