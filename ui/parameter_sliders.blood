@@ -1,0 +1,1014 @@
+/// Parameter sliders (QT-034): auto-detected free parameters, one-click
+/// add-slider chips, slider rows with editable value and [min, max, step]
+/// bounds, play/pause animation with loop or bounce and speed, and a bound
+/// parameter map that re-samples only the curves that use a changed slider.
+namespace quotient_ui.parameter_sliders
+
+/// Layout sizes for the slider block drawn under an expression row.
+pub const BLOCK_WIDTH: f32 = 304.0
+pub const CHIP_HEIGHT: f32 = 24.0
+pub const SLIDER_ROW_HEIGHT: f32 = 60.0
+pub const TRACK_WIDTH: f32 = 150.0
+pub const THUMB_SIZE: f32 = 14.0
+pub const MAX_SLIDERS: u64 = 64u64
+
+/// Default slider range, step, and value for a newly added parameter.
+pub const DEFAULT_MIN: f64 = -10.0
+pub const DEFAULT_MAX: f64 = 10.0
+pub const DEFAULT_STEP: f64 = 0.1
+pub const DEFAULT_VALUE: f64 = 1.0
+
+/// Animation timing: one 60 fps frame, and the default sweep speed in
+/// full ranges per second (a default -10..10 sweep takes 4 seconds).
+pub const FRAME_MS: f64 = 1000.0 / 60.0
+pub const DEFAULT_SPEED: f64 = 0.25
+pub const MIN_SPEED: f64 = 0.0625
+pub const MAX_SPEED: f64 = 8.0
+
+/// How a playing slider behaves when it reaches a bound.
+@derive(Copy, Eq)
+pub enum AnimMode { Loop, Bounce }
+
+/// Short lowercase name of an animation mode.
+pub fn mode_name(mode: AnimMode) -> str {
+    match mode {
+        AnimMode.Loop => "loop"
+        AnimMode.Bounce => "bounce"
+    }
+}
+
+/// One parameter slider bound to a free parameter name.
+pub struct Slider {
+    pub name: str
+    pub value: f64 = 1.0
+    pub min: f64 = -10.0
+    pub max: f64 = 10.0
+    pub step: f64 = 0.1
+    pub playing: bool = false
+    pub mode: AnimMode = AnimMode.Loop
+    pub speed: f64 = 0.25
+    pub direction: f64 = 1.0
+    pub dragging: bool = false
+    pub value_field: ui.TextField = ui.TextField {}
+    pub min_field: ui.TextField = ui.TextField {}
+    pub max_field: ui.TextField = ui.TextField {}
+    pub step_field: ui.TextField = ui.TextField {}
+    pub bounds_error: str = ""
+}
+
+/// Free parameters offered for one expression row.
+pub struct ParamOffer {
+    pub row_id: u64
+    pub source: str = ""
+    pub params: Vec<str> = []
+}
+
+/// All slider state: offers per row, sliders, and the bound parameter map.
+pub struct SliderState {
+    pub offers: Vec<ParamOffer> = []
+    pub sliders: Vec<Slider> = []
+    pub bindings: Map<str, f64> = Map.new<str, f64>()
+    pub revision: u64 = 0u64
+    pub drawn_revision: u64 = 0u64
+    pub redraws: u64 = 0u64
+    pub last_redraw_ms: f64 = 0.0
+    pub last_resamples: u64 = 0u64
+    pub frames: u64 = 0u64
+}
+
+/// Messages handled by the parameter slider reducer.
+pub enum SliderMsg {
+    SyncRow { row_id: u64, source: str }
+    DropRow { row_id: u64 }
+    AddOffered { row_id: u64 }
+    AddNamed { name: str }
+    Remove { name: str }
+    SetValue { name: str, value: f64 }
+    ScrubRatio { name: str, ratio: f64 }
+    ScrubStart { name: str, ratio: f64 }
+    DragStart { name: str }
+    DragEnd { name: str }
+    SetValueText { name: str, text: str }
+    EditValue { name: str, change: ui.FieldChange }
+    SetBoundText { name: str, which: BoundField, text: str }
+    EditBound { name: str, which: BoundField, change: ui.FieldChange }
+    TogglePlay { name: str }
+    SetMode { name: str, mode: AnimMode }
+    ToggleMode { name: str }
+    SetSpeed { name: str, speed: f64 }
+    Faster { name: str }
+    Slower { name: str }
+    Tick { dt_ms: f64 }
+}
+
+/// Which bound a bounds edit targets.
+@derive(Copy, Eq)
+pub enum BoundField { Min, Max, Step }
+
+pub fn empty_state() -> SliderState {
+    SliderState {}
+}
+
+/// Free parameters reported by classify for one graph row, in first-use
+/// order. Blank, malformed, and unsupported rows offer nothing.
+pub fn free_parameters(source: str) -> Vec<str> {
+    match quotient_engine.classifier.classify_source(source) {
+        .Ok(shape) => {
+            if shape.kind is quotient_engine.classifier.Kind.SliderDef { return [] }
+            move shape.free_params
+        }
+        .Err(_) => []
+    }
+}
+
+/// True when a slider with this parameter name already exists.
+pub fn has_slider(s: SliderState, name: str) -> bool {
+    find_slider(s, name) is .Some(_)
+}
+
+/// Index of the slider bound to `name`, if any.
+pub fn find_slider(s: SliderState, name: str) -> Option<u64> {
+    for i in 0u64..s.sliders.len() {
+        if s.sliders[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Offered parameters for a row that do not already have a slider.
+pub fn pending_parameters(s: SliderState, row_id: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for offer in s.offers {
+        if offer.row_id == row_id {
+            for p in offer.params {
+                if !has_slider(s, p) && !out.contains(p) { out.push(p.clone()) }
+            }
+        }
+    }
+    move out
+}
+
+/// Chip text such as "Add slider: a, b", or "" when nothing is offered.
+pub fn chip_label(params: Vec<str>) -> str {
+    if params.len() == 0u64 { return "" }
+    let out: str = "Add slider: "
+    for i in 0u64..params.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(params[i])
+    }
+    move out
+}
+
+/// Records the free parameters of a row after its text changes.
+pub fn sync_row(mut s: SliderState, row_id: u64, source: str) {
+    let params = free_parameters(source)
+    for i in 0u64..s.offers.len() {
+        if s.offers[i].row_id == row_id {
+            s.offers[i].source = source.clone()
+            s.offers[i].params = move params
+            return
+        }
+    }
+    s.offers.push(ParamOffer { row_id: row_id, source: source.clone(), params: move params })
+}
+
+/// Forgets a removed row's offer.
+pub fn drop_row(mut s: SliderState, row_id: u64) {
+    let kept: Vec<ParamOffer> = []
+    for offer in s.offers {
+        if offer.row_id != row_id { kept.push(offer.clone()) }
+    }
+    s.offers = move kept
+}
+
+/// Formats a slider number with up to 4 decimals and no trailing zeros.
+pub fn format_number(v: f64) -> str {
+    quotient_ui.viewport_controls.format_bound(v)
+}
+
+/// Parses a finite slider number from user text.
+pub fn parse_number(text: str) -> (bool, f64) {
+    quotient_ui.viewport_controls.parse_bound(text)
+}
+
+/// Writes the slider value into its editable value field.
+fn sync_value_field(mut sl: Slider) {
+    let text = format_number(sl.value)
+    if sl.value_field.value != text { sl.value_field.set(text) }
+}
+
+/// Clamps a value into [min, max] and snaps it to the step grid from min.
+pub fn clamp_snap(value: f64, min: f64, max: f64, step: f64) -> f64 {
+    if !value.is_finite() { return min }
+    let v = value
+    if step > 0.0 && step.is_finite() {
+        let ticks = ((v - min) / step).round()
+        v = min + ticks * step
+    }
+    if v < min { v = min }
+    if v > max { v = max }
+    if v.abs() < 1.0e-12 { 0.0 } else { v }
+}
+
+/// Creates a slider for `name` with default bounds and value 1 (or the
+/// nearest in-range value when 1 falls outside the default range).
+pub fn make_slider(name: str) -> Slider {
+    let sl = Slider {
+        name: name.clone()
+        value: clamp_snap(DEFAULT_VALUE, DEFAULT_MIN, DEFAULT_MAX, DEFAULT_STEP)
+    }
+    sl.value_field.set(format_number(sl.value))
+    sl.min_field.set(format_number(sl.min))
+    sl.max_field.set(format_number(sl.max))
+    sl.step_field.set(format_number(sl.step))
+    move sl
+}
+
+fn write_binding(mut s: SliderState, name: str, value: f64) {
+    s.bindings.insert(name.clone(), value)
+    s.revision = s.revision + 1u64
+}
+
+/// Adds a slider for `name` unless it exists or the slider limit is reached.
+pub fn add_slider(mut s: SliderState, name: str) -> bool {
+    if name.is_empty() || has_slider(s, name) || s.sliders.len() >= MAX_SLIDERS { return false }
+    let sl = make_slider(name)
+    let v = sl.value
+    s.sliders.push(move sl)
+    write_binding(mut s, name, v)
+    true
+}
+
+/// Adds sliders for every pending parameter offered by a row. Returns the
+/// number of sliders added.
+pub fn add_offered(mut s: SliderState, row_id: u64) -> u64 {
+    let pending = pending_parameters(s, row_id)
+    let added = 0u64
+    for p in pending {
+        if add_slider(mut s, p) { added = added + 1u64 }
+    }
+    added
+}
+
+/// Removes a slider and its binding.
+pub fn remove_slider(mut s: SliderState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        let kept: Vec<Slider> = []
+        for i in 0u64..s.sliders.len() {
+            if i != idx { kept.push(s.sliders[i].clone()) }
+        }
+        s.sliders = move kept
+        let kept_bindings = Map.new<str, f64>()
+        for (k, v) in s.bindings.entries() {
+            if k != name { kept_bindings.insert(k.clone(), v) }
+        }
+        s.bindings = move kept_bindings
+        s.revision = s.revision + 1u64
+        return true
+    }
+    false
+}
+
+/// Current bound value of a parameter, if a slider owns it.
+pub fn bound_value(s: SliderState, name: str) -> Option<f64> {
+    match s.bindings.lookup_str(name) {
+        .Some(v) => .Some(v)
+        .None => .None
+    }
+}
+
+/// Sets a slider value, clamped and snapped, and updates the bound map.
+pub fn set_value(mut s: SliderState, name: str, value: f64) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        let sl = s.sliders[idx].clone()
+        let next = clamp_snap(value, sl.min, sl.max, sl.step)
+        if next == sl.value { return false }
+        s.sliders[idx].value = next
+        sync_value_field(mut s.sliders[idx])
+        write_binding(mut s, name, next)
+        return true
+    }
+    false
+}
+
+/// Thumb position as a fraction of the track, in [0, 1].
+pub fn ratio_of(sl: Slider) -> f64 {
+    let span = sl.max - sl.min
+    if !(span > 0.0) { return 0.0 }
+    let r = (sl.value - sl.min) / span
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
+/// Scrubs a slider to a track fraction, the way a pointer drag does.
+pub fn scrub_ratio(mut s: SliderState, name: str, ratio: f64) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        let sl = s.sliders[idx].clone()
+        let r = if !ratio.is_finite() { 0.0 } else if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+        return set_value(mut s, name, sl.min + (sl.max - sl.min) * r)
+    }
+    false
+}
+
+/// Track fraction for a pointer x inside a track starting at `left`.
+pub fn ratio_for_x(x: f32, left: f32, width: f32) -> f64 {
+    let travel = width - THUMB_SIZE
+    if !(travel > 0.0) { return 0.0 }
+    let r = ((x - left - THUMB_SIZE * 0.5) / travel).to_f64()
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
+pub fn drag_start(mut s: SliderState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        s.sliders[idx].dragging = true
+        return true
+    }
+    false
+}
+
+pub fn drag_end(mut s: SliderState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        s.sliders[idx].dragging = false
+        return true
+    }
+    false
+}
+
+fn apply_field_edit(mut f: ui.TextField, change: ui.FieldChange) {
+    let _ = f.apply_change(change)
+}
+
+/// Replaces the editable value text and applies it when it parses.
+pub fn set_value_text(mut s: SliderState, name: str, text: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        s.sliders[idx].value_field.set(text)
+        let (ok, v) = parse_number(text)
+        if !ok { return false }
+        let sl = s.sliders[idx].clone()
+        let next = clamp_snap(v, sl.min, sl.max, 0.0)
+        if next != sl.value {
+            s.sliders[idx].value = next
+            write_binding(mut s, name, next)
+        }
+        return true
+    }
+    false
+}
+
+/// Applies a keyboard edit to the value field.
+pub fn edit_value(mut s: SliderState, name: str, change: ui.FieldChange) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        apply_field_edit(mut s.sliders[idx].value_field, change)
+        let text = s.sliders[idx].value_field.value.clone()
+        let ok = set_value_text(mut s, name, text)
+        if s.sliders[idx].value_field.value != text { s.sliders[idx].value_field.set(text) }
+        return ok
+    }
+    false
+}
+
+/// Validates the three bound fields and applies them when min < max and
+/// step >= 0. Invalid input keeps the previous bounds and records an error.
+pub fn commit_bounds(mut s: SliderState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        let sl = s.sliders[idx].clone()
+        let (ok_min, lo) = parse_number(sl.min_field.value)
+        let (ok_max, hi) = parse_number(sl.max_field.value)
+        let (ok_step, st) = parse_number(sl.step_field.value)
+        if !ok_min || !ok_max || !ok_step {
+            s.sliders[idx].bounds_error = "Bounds must be numbers"
+            return false
+        }
+        if !(lo < hi) {
+            s.sliders[idx].bounds_error = "Min must be below max"
+            return false
+        }
+        if st < 0.0 {
+            s.sliders[idx].bounds_error = "Step must not be negative"
+            return false
+        }
+        s.sliders[idx].bounds_error = ""
+        s.sliders[idx].min = lo
+        s.sliders[idx].max = hi
+        s.sliders[idx].step = st
+        let next = clamp_snap(sl.value, lo, hi, st)
+        if next != sl.value {
+            s.sliders[idx].value = next
+            sync_value_field(mut s.sliders[idx])
+            write_binding(mut s, name, next)
+        }
+        return true
+    }
+    false
+}
+
+/// Replaces one bound field's text and revalidates the bounds.
+pub fn set_bound_text(mut s: SliderState, name: str, which: BoundField, text: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        match which {
+            BoundField.Min => s.sliders[idx].min_field.set(text)
+            BoundField.Max => s.sliders[idx].max_field.set(text)
+            BoundField.Step => s.sliders[idx].step_field.set(text)
+        }
+        return commit_bounds(mut s, name)
+    }
+    false
+}
+
+/// Applies a keyboard edit to one bound field.
+pub fn edit_bound(mut s: SliderState, name: str, which: BoundField, change: ui.FieldChange) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        match which {
+            BoundField.Min => apply_field_edit(mut s.sliders[idx].min_field, change)
+            BoundField.Max => apply_field_edit(mut s.sliders[idx].max_field, change)
+            BoundField.Step => apply_field_edit(mut s.sliders[idx].step_field, change)
+        }
+        return commit_bounds(mut s, name)
+    }
+    false
+}
+
+/// Starts or pauses a slider's animation. Returns the new playing state.
+pub fn toggle_play(mut s: SliderState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        s.sliders[idx].playing = !s.sliders[idx].playing
+        return s.sliders[idx].playing
+    }
+    false
+}
+
+pub fn set_mode(mut s: SliderState, name: str, mode: AnimMode) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        s.sliders[idx].mode = mode
+        return true
+    }
+    false
+}
+
+pub fn toggle_mode(mut s: SliderState, name: str) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        s.sliders[idx].mode = if s.sliders[idx].mode is AnimMode.Loop { AnimMode.Bounce } else { AnimMode.Loop }
+        return true
+    }
+    false
+}
+
+/// Sets animation speed in ranges per second, clamped to the speed limits.
+pub fn set_speed(mut s: SliderState, name: str, speed: f64) -> bool {
+    if !speed.is_finite() || speed <= 0.0 { return false }
+    if find_slider(s, name) is .Some(idx) {
+        let v = if speed < MIN_SPEED { MIN_SPEED } else if speed > MAX_SPEED { MAX_SPEED } else { speed }
+        s.sliders[idx].speed = v
+        return true
+    }
+    false
+}
+
+/// Doubles or halves the animation speed.
+pub fn scale_speed(mut s: SliderState, name: str, factor: f64) -> bool {
+    if find_slider(s, name) is .Some(idx) {
+        return set_speed(mut s, name, s.sliders[idx].speed * factor)
+    }
+    false
+}
+
+/// True while any slider is playing, so the host keeps sending frame ticks.
+pub fn any_playing(s: SliderState) -> bool {
+    for sl in s.sliders {
+        if sl.playing { return true }
+    }
+    false
+}
+
+/// Advances one playing slider by dt_ms. Loop wraps from max back to min
+/// (or min to max when moving backward); bounce reflects at each bound.
+fn advance(mut sl: Slider, dt_ms: f64) {
+    let span = sl.max - sl.min
+    if !(span > 0.0) || !(dt_ms > 0.0) { return }
+    let dist = sl.speed * span * dt_ms / 1000.0
+    let dir = if sl.direction < 0.0 { -1.0 } else { 1.0 }
+    if sl.mode is AnimMode.Loop {
+        let pos = (sl.value - sl.min) + dir * dist
+        pos = pos % span
+        if pos < 0.0 { pos = pos + span }
+        if pos >= span { pos = 0.0 }
+        sl.value = sl.min + pos
+        sl.direction = dir
+    } else {
+        let pos = sl.value + dir * dist
+        let d = dir
+        let guard = 0u64
+        while (pos > sl.max || pos < sl.min) && guard < 64u64 {
+            if pos > sl.max { pos = sl.max - (pos - sl.max) }
+            if pos < sl.min { pos = sl.min + (sl.min - pos) }
+            d = 0.0 - d
+            guard = guard + 1u64
+        }
+        if pos > sl.max { pos = sl.max }
+        if pos < sl.min { pos = sl.min }
+        sl.value = pos
+        sl.direction = d
+    }
+    if sl.value.abs() < 1.0e-12 { sl.value = 0.0 }
+}
+
+/// Advances every playing slider by one frame interval and updates the
+/// bound parameter map. Returns true when any bound value changed.
+pub fn tick(mut s: SliderState, dt_ms: f64) -> bool {
+    if !dt_ms.is_finite() || dt_ms <= 0.0 { return false }
+    let dt = if dt_ms > 250.0 { 250.0 } else { dt_ms }
+    let changed = false
+    for i in 0u64..s.sliders.len() {
+        if s.sliders[i].playing && !s.sliders[i].dragging {
+            let before = s.sliders[i].value
+            advance(mut s.sliders[i], dt)
+            if s.sliders[i].value != before {
+                let name = s.sliders[i].name.clone()
+                let v = s.sliders[i].value
+                sync_value_field(mut s.sliders[i])
+                write_binding(mut s, name, v)
+                changed = true
+            }
+        }
+    }
+    s.frames = s.frames + 1u64
+    changed
+}
+
+/// True when the bound parameter map changed since the last redraw.
+pub fn needs_redraw(s: SliderState) -> bool {
+    s.revision != s.drawn_revision
+}
+
+/// True when a curve's expression uses the parameter `name`.
+pub fn curve_uses(source: str, name: str) -> bool {
+    free_parameters(source).contains(name)
+}
+
+/// Bound values restricted to the free parameters of one curve, so a curve
+/// is only re-sampled when a parameter it actually uses changes.
+pub fn curve_bindings(source: str, bindings: Map<str, f64>) -> Map<str, f64> {
+    let out = Map.new<str, f64>()
+    for name in free_parameters(source) {
+        match bindings.lookup_str(name) {
+            .Some(v) => out.insert(name.clone(), v)
+            .None => {}
+        }
+    }
+    move out
+}
+
+/// One curve kept from the last slider redraw.
+pub struct DrawnCurve {
+    pub id: u64
+    pub key: str
+    pub sampled: quotient_ui.curve_renderer.SampledCurve
+}
+
+/// Redraw state: per-curve samples keyed by expression and the bindings
+/// that curve uses, plus the stroke commands of the last frame.
+pub struct RedrawCache {
+    pub curves: Vec<DrawnCurve> = []
+    pub strokes: Vec<quotient_ui.curve_renderer.StrokeCmd> = []
+}
+
+pub fn new_redraw_cache() -> RedrawCache {
+    RedrawCache {}
+}
+
+/// Redraws the scene with the current bound parameter map. A curve is
+/// re-sampled only when its expression or one of its own bound parameters
+/// changed since the last redraw; other curves reuse their samples and are
+/// projected again. Returns the number of curves re-sampled.
+pub fn redraw(
+    mut s: SliderState,
+    mut cache: RedrawCache,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> u64 {
+    let start = std.perf.now_ns()
+    let next: Vec<DrawnCurve> = []
+    let sampled: Vec<quotient_ui.curve_renderer.SampledCurve> = []
+    let resamples = 0u64
+    for spec in specs {
+        let own = curve_bindings(spec.source, s.bindings)
+        let key = quotient_ui.geometry_cache.sample_key(spec, own, mode)
+        let reused = false
+        for old in cache.curves {
+            if old.id == spec.id && old.key == key {
+                sampled.push(old.sampled.clone())
+                reused = true
+            }
+        }
+        if !reused {
+            sampled.push(quotient_ui.curve_renderer.sample_curve(spec, view, s.bindings, mode))
+            resamples = resamples + 1u64
+        }
+        next.push(DrawnCurve { id: spec.id, key: move key, sampled: sampled[sampled.len() - 1u64].clone() })
+    }
+    let polys = quotient_ui.curve_renderer.project_scene(sampled, view)
+    cache.strokes = quotient_ui.curve_renderer.stroke_commands_for_polylines(polys)
+    cache.curves = move next
+    s.last_redraw_ms = (std.perf.now_ns() - start).to_f64() / 1.0e6
+    s.last_resamples = resamples
+    s.drawn_revision = s.revision
+    s.redraws = s.redraws + 1u64
+    resamples
+}
+
+/// One animation frame: advance playing sliders by dt_ms, then redraw the
+/// affected curves when the bound map changed. Returns curves re-sampled.
+pub fn frame(
+    mut s: SliderState,
+    dt_ms: f64,
+    mut cache: RedrawCache,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> u64 {
+    let _ = tick(mut s, dt_ms)
+    if needs_redraw(s) {
+        return redraw(mut s, mut cache, view, specs, mode)
+    }
+    0u64
+}
+
+/// Applies one slider message to the state.
+pub fn update(mut s: SliderState, move msg: SliderMsg) {
+    match msg {
+        .SyncRow { row_id, source } => sync_row(mut s, row_id, source)
+        .DropRow { row_id } => drop_row(mut s, row_id)
+        .AddOffered { row_id } => { let _ = add_offered(mut s, row_id) }
+        .AddNamed { name } => { let _ = add_slider(mut s, name) }
+        .Remove { name } => { let _ = remove_slider(mut s, name) }
+        .SetValue { name, value } => { let _ = set_value(mut s, name, value) }
+        .ScrubRatio { name, ratio } => { let _ = scrub_ratio(mut s, name, ratio) }
+        .ScrubStart { name, ratio } => {
+            let _ = drag_start(mut s, name)
+            let _ = scrub_ratio(mut s, name, ratio)
+        }
+        .DragStart { name } => { let _ = drag_start(mut s, name) }
+        .DragEnd { name } => { let _ = drag_end(mut s, name) }
+        .SetValueText { name, text } => { let _ = set_value_text(mut s, name, text) }
+        .EditValue { name, change } => { let _ = edit_value(mut s, name, change) }
+        .SetBoundText { name, which, text } => { let _ = set_bound_text(mut s, name, which, text) }
+        .EditBound { name, which, change } => { let _ = edit_bound(mut s, name, which, change) }
+        .TogglePlay { name } => { let _ = toggle_play(mut s, name) }
+        .SetMode { name, mode } => { let _ = set_mode(mut s, name, mode) }
+        .ToggleMode { name } => { let _ = toggle_mode(mut s, name) }
+        .SetSpeed { name, speed } => { let _ = set_speed(mut s, name, speed) }
+        .Faster { name } => { let _ = scale_speed(mut s, name, 2.0) }
+        .Slower { name } => { let _ = scale_speed(mut s, name, 0.5) }
+        .Tick { dt_ms } => { let _ = tick(mut s, dt_ms) }
+    }
+}
+
+fn keyed(prefix: str, name: str) -> str {
+    let out = prefix.clone()
+    out.push("-")
+    out.push(name)
+    move out
+}
+
+/// Renders the one-click "Add slider: a, b" chip for a row, if offered.
+pub fn draw_offer_chip<Msg>(
+    s: SliderState,
+    row_id: u64,
+    mut v: ui.View<Msg>,
+    tokens: quotient_ui.design.ThemeTokens,
+    map: fn(SliderMsg) -> Msg,
+) {
+    let pending = pending_parameters(s, row_id)
+    if pending.len() == 0u64 { return }
+    let label = chip_label(pending)
+    v.row(keyed("param-offer", format_id(row_id)), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+        quotient_ui.components.q_action_chip(mut v, keyed("param-add", format_id(row_id)), label, false, tokens, map(SliderMsg.AddOffered { row_id: row_id }))
+    }
+}
+
+fn format_id(n: u64) -> str {
+    let out: str = ""
+    out.push_u64(n)
+    move out
+}
+
+fn small_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.canvas)
+        color: .Some(tokens.ink)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(6.0, 2.0)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn number_field<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    f: ui.TextField,
+    width: f32,
+    tokens: quotient_ui.design.ThemeTokens,
+    invalid: bool,
+    send: |move ui.FieldChange| -> Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.canvas)
+        color: .Some(tokens.ink)
+        border: .Some(if invalid { tokens.danger } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: 4.0
+        pad: ui.Insets.xy(4.0, 1.0)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_CAPTION)
+    })
+    v.col(keyed("param-cell", key), ui.Box { w: .Fixed { pt: width } }) { mut v =>
+        v.text_field(key, label, f, ui.FieldSpec {
+            h: .Fixed { pt: 22.0 }
+            font: .Some(quotient_ui.design.font(quotient_ui.design.FontRole.Mono, quotient_ui.design.TEXT_CAPTION))
+            style: st
+        }, |move change| send(change))
+    }
+}
+
+/// Renders one slider row: play/pause, name, smooth track and thumb,
+/// editable value, editable [min, max, step] bounds, loop/bounce, and speed.
+pub fn draw_slider<Msg>(
+    sl: Slider,
+    mut v: ui.View<Msg>,
+    tokens: quotient_ui.design.ThemeTokens,
+    map: fn(SliderMsg) -> Msg,
+) {
+    let name = sl.name.clone()
+    let card_st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(if sl.dragging { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.all(quotient_ui.design.SPACE_1)
+    })
+    let label_st = v.style(ui.Style {
+        color: .Some(tokens.ink)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    let n_value = name.clone()
+    let n_min = name.clone()
+    let n_max = name.clone()
+    let n_step = name.clone()
+    let n_scrub = name.clone()
+    let invalid = !sl.bounds_error.is_empty()
+    v.col(keyed("param-slider", name), ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
+        v.row(keyed("param-main", name), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+            small_button(mut v, keyed("param-play", name), if sl.playing { "Pause" } else { "Play" }, tokens, map(SliderMsg.TogglePlay { name: name.clone() }))
+            v.text(keyed("param-name", name), name, label_st)
+            v.text(keyed("param-eq", name), "=", muted_st)
+            number_field(mut v, keyed("param-value", name), keyed("Slider value", name), sl.value_field, 52.0, tokens, false, |move change| map(SliderMsg.EditValue { name: n_value.clone(), change: change }))
+            let ratio = ratio_of(sl).to_f32()
+            let travel = TRACK_WIDTH - THUMB_SIZE
+            let thumb_x = travel * ratio
+            let fill_w = thumb_x + THUMB_SIZE * 0.5
+            let track_key = keyed("param-track", name)
+            v.stack(track_key, ui.Box { w: .Fixed { pt: TRACK_WIDTH }, h: .Fixed { pt: 24.0 } }) { mut v =>
+                v.row(keyed("param-track-line", name), ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    let line_st = v.style(ui.Style { bg: .Some(tokens.hairline), radius: 2.0, clip_children: true })
+                    v.row(keyed("param-track-bg", name), ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: line_st }) { mut v =>
+                        let fill_st = v.style(ui.Style { bg: .Some(tokens.accent), radius: 2.0 })
+                        v.col(keyed("param-track-fill", name), ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: fill_st }) { mut _v => }
+                    }
+                }
+                let thumb_row_st = v.style(ui.Style {
+                    pad: ui.Insets { left: thumb_x, top: 0.0, right: travel - thumb_x, bottom: 0.0 }
+                })
+                v.row(keyed("param-thumb-row", name), ui.Box { w: .Fill, h: .Fill, align: .Center, style: thumb_row_st }) { mut v =>
+                    let thumb_st = v.style(ui.Style {
+                        bg: .Some(if tokens.dark { tokens.ink } else { tokens.surface })
+                        border: .Some(tokens.accent)
+                        border_w: 2.0
+                        radius: THUMB_SIZE * 0.5
+                    })
+                    v.col(keyed("param-thumb", name), ui.Box { w: .Fixed { pt: THUMB_SIZE }, h: .Fixed { pt: THUMB_SIZE }, style: thumb_st }) { mut _v => }
+                }
+            }
+            let scrub_name = name.clone()
+            v.on_input(|move e| {
+                match e.kind {
+                    ui.InputKind.Down { .. } => ui.Reply.Send(map(SliderMsg.ScrubStart { name: scrub_name.clone(), ratio: ratio_for_x(e.x, 0.0, TRACK_WIDTH) }))
+                    ui.InputKind.Move => ui.Reply.Send(map(SliderMsg.ScrubRatio { name: scrub_name.clone(), ratio: ratio_for_x(e.x, 0.0, TRACK_WIDTH) }))
+                    ui.InputKind.Up { .. } => ui.Reply.Send(map(SliderMsg.DragEnd { name: scrub_name.clone() }))
+                    ui.InputKind.Cancel => ui.Reply.Send(map(SliderMsg.DragEnd { name: scrub_name.clone() }))
+                    _ => ui.Reply.Pass
+                }
+            })
+        }
+        v.row(keyed("param-bounds", name), ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            v.text(keyed("param-lb", name), "[", muted_st)
+            number_field(mut v, keyed("param-min", name), keyed("Slider min", name), sl.min_field, 44.0, tokens, invalid, |move change| map(SliderMsg.EditBound { name: n_min.clone(), which: BoundField.Min, change: change }))
+            number_field(mut v, keyed("param-max", name), keyed("Slider max", name), sl.max_field, 44.0, tokens, invalid, |move change| map(SliderMsg.EditBound { name: n_max.clone(), which: BoundField.Max, change: change }))
+            number_field(mut v, keyed("param-step", name), keyed("Slider step", name), sl.step_field, 40.0, tokens, invalid, |move change| map(SliderMsg.EditBound { name: n_step.clone(), which: BoundField.Step, change: change }))
+            v.text(keyed("param-rb", name), "]", muted_st)
+            quotient_ui.components.q_action_chip(mut v, keyed("param-mode", name), mode_name(sl.mode), sl.mode is AnimMode.Bounce, tokens, map(SliderMsg.ToggleMode { name: name.clone() }))
+            small_button(mut v, keyed("param-slower", name), "-", tokens, map(SliderMsg.Slower { name: name.clone() }))
+            let speed_text = format_number(sl.speed)
+            let speed_label: str = ""
+            speed_label.push(speed_text)
+            speed_label.push("x")
+            v.text(keyed("param-speed", name), speed_label, muted_st)
+            small_button(mut v, keyed("param-faster", name), "+", tokens, map(SliderMsg.Faster { name: name.clone() }))
+            small_button(mut v, keyed("param-remove", name), "x", tokens, map(SliderMsg.Remove { name: name.clone() }))
+        }
+        if invalid {
+            let err_st = v.style(ui.Style {
+                color: .Some(tokens.danger)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+            })
+            v.text(keyed("param-error", name), sl.bounds_error, err_st)
+        }
+    }
+}
+
+/// Renders the slider block that sits directly under an expression row:
+/// the add-slider chip for pending parameters, then one row per slider
+/// bound to a parameter this row uses.
+pub fn draw_row_sliders<Msg>(
+    s: SliderState,
+    row_id: u64,
+    source: str,
+    mut v: ui.View<Msg>,
+    tokens: quotient_ui.design.ThemeTokens,
+    map: fn(SliderMsg) -> Msg,
+) {
+    v.col(keyed("param-block", format_id(row_id)), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1 }) { mut v =>
+        draw_offer_chip(s, row_id, mut v, tokens, map)
+        for i in 0u64..s.sliders.len() {
+            let owned = s.sliders[i].clone()
+            if curve_uses(source, owned.name) {
+                draw_slider(owned, mut v, tokens, map)
+            }
+        }
+    }
+}
+
+priv fn hex_digit(v: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let i = (v & 15u32).to_u64()
+    (digits[i..i + 1u64]).clone()
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn rect_cmd(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: ui.Color, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(hex_color(fill)); out.push(" ")
+    out.push(stroke); out.push("\n")
+}
+
+priv fn text_cmd(mut out: str, x: f32, y: f32, size: f32, fill: ui.Color, role: str, label: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(hex_color(fill)); out.push(" ")
+    out.push(role); out.push(" \"")
+    out.push(label); out.push("\"\n")
+}
+
+priv fn circle_cmd(mut out: str, cx: f32, cy: f32, r: f32, fill: ui.Color, stroke: ui.Color) {
+    out.push("ui_circle ")
+    push_px(mut out, cx); out.push(" ")
+    push_px(mut out, cy); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(hex_color(fill)); out.push(" ")
+    out.push(hex_color(stroke)); out.push("\n")
+}
+
+/// Snapshot scene: two expression rows with their slider blocks.
+pub struct SnapshotRow {
+    pub row_id: u64
+    pub source: str
+}
+
+/// Deterministic draw-command snapshot of expression rows with the
+/// add-slider chip and slider rows directly beneath each row, for golden
+/// SVG verification in light and dark themes.
+pub fn scene_snapshot(s: SliderState, rows: Vec<SnapshotRow>, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let left = 20.0
+    let width = BLOCK_WIDTH
+    let row_h = 44.0
+    let gap = 8.0
+    let y = 16.0
+    let body: str = ""
+    for row in rows {
+        rect_cmd(mut body, left, y, width, row_h, 8.0, t.surface, hex_color(t.hairline))
+        circle_cmd(mut body, left + 16.0, y + 22.0, 7.0, quotient_ui.design.curve_color(row.row_id - 1u64), quotient_ui.design.curve_color(row.row_id - 1u64))
+        text_cmd(mut body, left + 32.0, y + 27.0, 13.0, t.ink, "mono", row.source)
+        y = y + row_h + 4.0
+        let pending = pending_parameters(s, row.row_id)
+        if pending.len() > 0u64 {
+            let label = chip_label(pending)
+            let chip_w = 24.0 + (label.len().to_f32()) * 6.4
+            rect_cmd(mut body, left + 8.0, y, chip_w, CHIP_HEIGHT, CHIP_HEIGHT * 0.5, t.raised, hex_color(t.accent))
+            text_cmd(mut body, left + 20.0, y + 16.0, 11.0, t.accent, "ui", label)
+            y = y + CHIP_HEIGHT + 4.0
+        }
+        for i in 0u64..s.sliders.len() {
+            let sl = s.sliders[i].clone()
+            if !curve_uses(row.source, sl.name) { continue }
+            rect_cmd(mut body, left + 8.0, y, width - 16.0, SLIDER_ROW_HEIGHT, 8.0, t.surface, hex_color(if sl.dragging { t.accent } else { t.hairline }))
+            // Play/pause, name, value field, track and thumb.
+            rect_cmd(mut body, left + 16.0, y + 6.0, 44.0, 20.0, 6.0, t.canvas, hex_color(t.hairline))
+            text_cmd(mut body, left + 24.0, y + 20.0, 11.0, t.ink, "ui", if sl.playing { "Pause" } else { "Play" })
+            text_cmd(mut body, left + 68.0, y + 21.0, 14.0, t.ink, "math", sl.name)
+            text_cmd(mut body, left + 80.0, y + 20.0, 11.0, t.muted, "ui", "=")
+            rect_cmd(mut body, left + 90.0, y + 5.0, 52.0, 22.0, 4.0, t.canvas, hex_color(t.hairline))
+            text_cmd(mut body, left + 96.0, y + 20.0, 11.0, t.ink, "mono", sl.value_field.value)
+            let track_x = left + 150.0
+            let track_y = y + 16.0
+            rect_cmd(mut body, track_x, track_y - 2.0, TRACK_WIDTH, 4.0, 2.0, t.hairline, "none")
+            let ratio = ratio_of(sl).to_f32()
+            let thumb_cx = track_x + THUMB_SIZE * 0.5 + (TRACK_WIDTH - THUMB_SIZE) * ratio
+            rect_cmd(mut body, track_x, track_y - 2.0, thumb_cx - track_x, 4.0, 2.0, t.accent, "none")
+            circle_cmd(mut body, thumb_cx, track_y, THUMB_SIZE * 0.5, if dark { t.ink } else { t.surface }, t.accent)
+            // Bounds [min, max, step], loop/bounce, speed, remove.
+            let by = y + 34.0
+            text_cmd(mut body, left + 16.0, by + 15.0, 12.0, t.muted, "ui", "[")
+            let bounds_stroke = hex_color(if sl.bounds_error.is_empty() { t.hairline } else { t.danger })
+            rect_cmd(mut body, left + 24.0, by, 44.0, 20.0, 4.0, t.canvas, bounds_stroke)
+            text_cmd(mut body, left + 30.0, by + 14.0, 11.0, t.ink, "mono", sl.min_field.value)
+            rect_cmd(mut body, left + 72.0, by, 44.0, 20.0, 4.0, t.canvas, bounds_stroke)
+            text_cmd(mut body, left + 78.0, by + 14.0, 11.0, t.ink, "mono", sl.max_field.value)
+            rect_cmd(mut body, left + 120.0, by, 40.0, 20.0, 4.0, t.canvas, bounds_stroke)
+            text_cmd(mut body, left + 126.0, by + 14.0, 11.0, t.ink, "mono", sl.step_field.value)
+            text_cmd(mut body, left + 164.0, by + 15.0, 12.0, t.muted, "ui", "]")
+            let bounce = sl.mode is AnimMode.Bounce
+            rect_cmd(mut body, left + 176.0, by, 52.0, 20.0, 10.0, if bounce { t.accent } else { t.canvas }, hex_color(if bounce { t.accent } else { t.hairline }))
+            text_cmd(mut body, left + 184.0, by + 14.0, 11.0, if bounce { t.accent_ink } else { t.ink }, "ui", mode_name(sl.mode))
+            rect_cmd(mut body, left + 232.0, by, 18.0, 20.0, 6.0, t.canvas, hex_color(t.hairline))
+            text_cmd(mut body, left + 238.0, by + 14.0, 11.0, t.ink, "ui", "-")
+            let speed_label: str = format_number(sl.speed)
+            speed_label.push("x")
+            text_cmd(mut body, left + 253.0, by + 14.0, 11.0, t.muted, "ui", speed_label)
+            rect_cmd(mut body, left + 276.0, by, 18.0, 20.0, 6.0, t.canvas, hex_color(t.hairline))
+            text_cmd(mut body, left + 281.0, by + 14.0, 11.0, t.ink, "ui", "+")
+            y = y + SLIDER_ROW_HEIGHT + 4.0
+        }
+        y = y + gap
+    }
+    let height = y + 8.0
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" sliders=")
+    push_px(mut out, 344.0)
+    out.push("x")
+    push_px(mut out, height)
+    out.push(" count=")
+    out.push_u64(s.sliders.len())
+    out.push("\n")
+    rect_cmd(mut out, 12.0, 8.0, 320.0, height - 16.0, 12.0, t.surface, hex_color(t.hairline))
+    out.push(body)
+    move out
+}
+
+/// Golden scene rows: `y = a*x^2` with slider `a` dragged to 3, and
+/// `y = a*sin(b*x)` still offering `Add slider: b` under its row.
+pub fn golden_rows() -> Vec<SnapshotRow> {
+    [
+        SnapshotRow { row_id: 1u64, source: "y = a*x^2" },
+        SnapshotRow { row_id: 2u64, source: "y = a*sin(b*x)" },
+    ]
+}
+
+/// Builds the golden slider state through the same messages the UI sends.
+pub fn golden_state() -> SliderState {
+    let s = empty_state()
+    update(mut s, SliderMsg.SyncRow { row_id: 1u64, source: "y = a*x^2" })
+    update(mut s, SliderMsg.SyncRow { row_id: 2u64, source: "y = a*sin(b*x)" })
+    update(mut s, SliderMsg.AddOffered { row_id: 1u64 })
+    update(mut s, SliderMsg.DragStart { name: "a" })
+    update(mut s, SliderMsg.ScrubRatio { name: "a", ratio: 0.65 })
+    update(mut s, SliderMsg.DragEnd { name: "a" })
+    move s
+}
