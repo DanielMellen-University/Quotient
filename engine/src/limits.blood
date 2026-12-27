@@ -604,3 +604,82 @@ priv fn quotient_form(expr: quotient_engine.ast.Expr) -> Option<(quotient_engine
     if expr is .Div(a, b) { return .Some((child(a)?, child(b)?)) }
     .None
 }
+
+priv struct SideWork {
+    outcome: One,
+    /// Expression after abs rewriting, used for the substitution step.
+    working: quotient_engine.ast.Expr,
+    rewritten_abs: bool,
+    method: str,
+    detail: str,
+    reduced: Option<quotient_engine.ast.Expr>,
+}
+
+priv fn side_code(side: quotient_engine.ast.LimitSide) -> i64 {
+    match side {
+        .Left => -1,
+        .Right => 1,
+        .Both => 1,
+    }
+}
+
+/// Evaluate the limit of `expr` from one side of the finite point `at`.
+priv fn one_side(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: i64) -> SideWork fails { LimitError } {
+    let rewritten = rewrite_abs(expr, variable, at, side)?
+    if rewritten.unknown { fail .Unsupported }
+    let working = rewritten.expression
+    let direct = substituted_value(working, variable, at)?
+    if direct is .Defined(value) {
+        return SideWork { outcome: .Finite(value), working: move working, rewritten_abs: rewritten.changed, method: "direct", detail: "", reduced: .None }
+    }
+    // Rational functions: cancel common factors, then read the pole sign.
+    if rational_fraction(working, variable) is .Some(f) {
+        let r = rational_one_side(f, variable, at, side)?
+        let method = if r.denominator_zero { "pole" } else if r.cancelled { "cancel" } else { "direct" }
+        return SideWork { outcome: move r.outcome, working: move working, rewritten_abs: rewritten.changed, method: method, detail: r.cancelled_text, reduced: .Some(move r.reduced) }
+    }
+    // Square-root differences that give 0/0: multiply by the conjugate.
+    if rationalize(working, variable)? is .Some(done) {
+        let after = substituted_value(done.expression, variable, at)?
+        if after is .Defined(value) {
+            return SideWork { outcome: .Finite(value), working: move working, rewritten_abs: rewritten.changed, method: "conjugate", detail: text(done.conjugate)?, reduced: .Some(move done.expression) }
+        }
+        if rational_fraction(done.expression, variable) is .Some(f) {
+            let r = rational_one_side(f, variable, at, side)?
+            return SideWork { outcome: move r.outcome, working: move working, rewritten_abs: rewritten.changed, method: "conjugate", detail: text(done.conjugate)?, reduced: .Some(move done.expression) }
+        }
+        // The rationalized form may still be a quotient with a square root below.
+        if quotient_form(done.expression)? is .Some((top, bottom)) {
+            let tv = substituted_value(top, variable, at)?
+            let bv = substituted_value(bottom, variable, at)?
+            if tv is .Defined(t) {
+                if bv is .Defined(b) {
+                    if !is_zero_value(b)? {
+                        let value = simplified(.Div(boxed(t), boxed(b)))?
+                        return SideWork { outcome: .Finite(value), working: move working, rewritten_abs: rewritten.changed, method: "conjugate", detail: text(done.conjugate)?, reduced: .Some(move done.expression) }
+                    }
+                }
+            }
+        }
+    }
+    // A quotient whose bottom tends to zero and whose top does not.
+    if quotient_form(working)? is .Some((top, bottom)) {
+        let tv = substituted_value(top, variable, at)?
+        let bv = substituted_value(bottom, variable, at)?
+        if bv is .Defined(b) {
+            if is_zero_value(b)? {
+                if tv is .Defined(t) {
+                    if !is_zero_value(t)? {
+                        let ns = expr_side_sign(top, variable, at, side)?
+                        let ds = expr_side_sign(bottom, variable, at, side)?
+                        if ds == 0 { fail .Undefined }
+                        if ns == 0 { fail .Unsupported }
+                        let outcome: One = if ns * ds > 0 { .PosInf } else { .NegInf }
+                        return SideWork { outcome: move outcome, working: move working, rewritten_abs: rewritten.changed, method: "pole", detail: "", reduced: .None }
+                    }
+                }
+            }
+        }
+    }
+    SideWork { outcome: .Unsupported, working: move working, rewritten_abs: rewritten.changed, method: "none", detail: "", reduced: .None }
+}
