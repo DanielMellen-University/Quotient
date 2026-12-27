@@ -15,6 +15,8 @@ cp -- "$root/workspace.blood" "$fixture/"
 cp -- "$root/engine/lib.blood" "$root/engine/package.blood" "$root/engine/lexer.blood" \
   "$root/engine/blood_alloc_shim.c" "$fixture/engine/"
 cp -R -- "$root/engine/src" "$fixture/engine/src"
+# The workspace lists the QT-103 bench member, so the fixture needs it too.
+cp -R -- "$root/bench" "$fixture/bench"
 # Stub UI package: fixtures test the engine only and must not need the
 # external pkg/ui dependencies or package.lock.
 printf 'Package {\n    name: "quotient_ui"\n    caps: []\n}\n' > "$fixture/ui/package.blood"
