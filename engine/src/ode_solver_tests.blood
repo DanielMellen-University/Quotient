@@ -1,0 +1,114 @@
+namespace quotient_engine.ode_solver_tests
+
+priv fn solve(source: str) -> quotient_engine.ode_solver.OdeSolution fails { quotient_engine.ode_solver.OdeError } {
+    quotient_engine.api.solve_ode(source)?
+}
+
+priv fn solution(source: str) -> str {
+    try { solve(source)?.solution_text.clone() } catch { _ => "error" }
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = solve(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .NotEquation => "not equation",
+            .NotFirstOrder => "not first order",
+            .Unsupported => "unsupported",
+            .InvalidInitial => "invalid initial",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn parse_expr(source: str) -> quotient_engine.ast.Expr fails { quotient_engine.ode_solver.OdeError } {
+    let .Ok(parsed) = quotient_engine.parser.parse(source) else { fail quotient_engine.ode_solver.OdeError.Unsupported }
+    try { quotient_engine.ast.expr_clone(parsed.statements[0u64].expression)? } catch { _ => fail quotient_engine.ode_solver.OdeError.Internal }
+}
+
+priv fn eval_at(value: quotient_engine.ast.Expr, x: f64, y: f64) -> Option<f64> {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", x)
+    vars.insert("y", y)
+    vars.insert("t", x)
+    vars.insert("v", y)
+    vars.insert("k", 3.0)
+    vars.insert("C", 1.5)
+    let attempt = try quotient_engine.numeric.evaluate(value, vars, .Rad)
+    if attempt is .Ok(v) {
+        if v.is_nan() || v.is_infinite() { return .None }
+        return .Some(v)
+    }
+    .None
+}
+
+priv fn rhs_of(r: quotient_engine.ode_solver.OdeSolution) -> quotient_engine.ast.Expr fails { quotient_engine.ode_solver.OdeError } {
+    let parts = r.normalized_text.split(" = ")
+    if parts.len() < 2u64 { fail quotient_engine.ode_solver.OdeError.Unsupported }
+    let rhs = parts[1u64].clone()
+    let joined = rhs
+    parse_expr(joined)?
+}
+
+/// Check the solution satisfies the ODE at sample points by differentiation.
+priv fn satisfies(source: str) -> bool {
+    try {
+        let r = solve(source)?
+        let rhs = rhs_of(r)?
+        let indep = r.independent.clone()
+        let dep = r.dependent.clone()
+        let points: Vec<f64> = [0.4, 0.9, 1.6]
+        let checked = 0u64
+        for x in points {
+            if r.explicit {
+                let y_expr = quotient_engine.ast.expr_clone(r.solution_expr)?
+                let dy = quotient_engine.diff.differentiate(quotient_engine.ast.expr_clone(y_expr)?, indep.clone())?
+                let .Some(yv) = eval_at(y_expr, x, 0.0) else { continue }
+                let .Some(dv) = eval_at(quotient_engine.ast.expr_clone(dy.expression)?, x, 0.0) else { continue }
+                let f = quotient_engine.ast.expr_clone(rhs)?
+                let vars = Map.new<str, f64>()
+                vars.insert(indep.clone(), x)
+                vars.insert(dep.clone(), yv)
+                vars.insert("k", 3.0)
+                vars.insert("C", 1.5)
+                let attempt = try quotient_engine.numeric.evaluate(f, vars, .Rad)
+                if attempt is .Ok(fv) {
+                    if fv.is_nan() { continue }
+                    checked += 1u64
+                    if (dv - fv).abs() > 1e-6 * (1.0 + fv.abs()) { return false }
+                }
+            } else {
+                let f_expr = quotient_engine.ast.expr_clone(r.solution_expr)?
+                let fx = quotient_engine.diff.differentiate(quotient_engine.ast.expr_clone(f_expr)?, indep.clone())?
+                let fy = quotient_engine.diff.differentiate(quotient_engine.ast.expr_clone(f_expr)?, dep.clone())?
+                let ys: Vec<f64> = [0.6, 1.4, -0.8]
+                for y in ys {
+                    let vars = Map.new<str, f64>()
+                    vars.insert(indep.clone(), x)
+                    vars.insert(dep.clone(), y)
+                    vars.insert("k", 3.0)
+                    let a = try quotient_engine.numeric.evaluate(quotient_engine.ast.expr_clone(fx.expression)?, vars, .Rad)
+                    let b = try quotient_engine.numeric.evaluate(quotient_engine.ast.expr_clone(fy.expression)?, vars, .Rad)
+                    let c = try quotient_engine.numeric.evaluate(quotient_engine.ast.expr_clone(rhs)?, vars, .Rad)
+                    if a is .Ok(fxv) && b is .Ok(fyv) && c is .Ok(fv) {
+                        if fxv.is_nan() || fyv.is_nan() || fv.is_nan() { continue }
+                        checked += 1u64
+                        if (fxv + fyv * fv).abs() > 1e-6 * (1.0 + fxv.abs()) { return false }
+                    }
+                }
+
+            }
+        }
+        checked > 0u64
+    } catch { _ => false }
+}
+
+test "separable equation y' = x*y" {
+    assert solution("y' = x*y") == "y = C * e^((1/2) * x^2)"
+    assert solve("y' = x*y")?.method == .Separable
+}
