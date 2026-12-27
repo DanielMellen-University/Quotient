@@ -616,3 +616,154 @@ priv fn has_variable_exp(expr: quotient_engine.ast.Expr, variable: str) -> bool 
         _ => false,
     }
 }
+
+// ---------- building readable expressions ----------
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExpLogError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch { _ => fail .Internal }
+}
+
+priv fn poly_expr(p: Poly, variable: str) -> quotient_engine.ast.Expr fails { ExpLogError } {
+    if p.coeffs.is_empty() { return integer(0) }
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    let i = p.coeffs.len()
+    while i > 0u64 {
+        i -= 1u64
+        let c = p.coeffs[i].clone()
+        if c.is_zero() { continue }
+        let magnitude = c.abs()
+        let power: quotient_engine.ast.Expr = if i == 0u64 {
+            .Num(magnitude.clone())
+        } else {
+            let v: quotient_engine.ast.Expr = if i == 1u64 { .Var(variable.clone()) } else { .Pow(boxed(.Var(variable.clone())), boxed(integer(i.to_i64()))) }
+            if magnitude == rone() { v } else { .Mul([.Num(magnitude.clone()), v]) }
+        }
+        if c.is_negative() { terms.push(.Neg(boxed(power))) } else { terms.push(power) }
+    }
+    if terms.is_empty() { return integer(0) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+/// Numeric value of a constant expression, using the scalar evaluator.
+priv fn numeric_value(expr: quotient_engine.ast.Expr) -> f64 fails { ExpLogError } {
+    let value = try { quotient_engine.numeric.evaluate(expr, Map.new<str, f64>(), .Rad)? } catch { _ => fail .Unsupported }
+    if value.is_nan() || !value.is_finite() { fail .Undefined }
+    value
+}
+
+priv fn numeric_at(expr: quotient_engine.ast.Expr, variable: str, at: f64) -> f64 fails { ExpLogError } {
+    let bindings: Map<str, f64> = Map.new<str, f64>()
+    bindings.insert(variable.clone(), at)
+    try { quotient_engine.numeric.evaluate(expr, bindings, .Rad)? } catch { _ => std.f64.NAN }
+}
+
+/// Substitute a rational value for the unknown.
+priv fn substitute_rational(expr: quotient_engine.ast.Expr, variable: str, value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr fails { ExpLogError } {
+    match expr {
+        .Var(name) => if name == variable { rnum(value.clone()) } else { .Var(name.clone()) },
+        .Add(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute_rational(term, variable, value)?) }
+            .Add(move out)
+        },
+        .Mul(terms) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for term in terms { out.push(substitute_rational(term, variable, value)?) }
+            .Mul(move out)
+        },
+        .Div(a, b) => .Div(boxed(substitute_rational(child(a)?, variable, value)?), boxed(substitute_rational(child(b)?, variable, value)?)),
+        .Pow(a, b) => .Pow(boxed(substitute_rational(child(a)?, variable, value)?), boxed(substitute_rational(child(b)?, variable, value)?)),
+        .Neg(inner) => .Neg(boxed(substitute_rational(child(inner)?, variable, value)?)),
+        .Call(name, args) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { out.push(substitute_rational(arg, variable, value)?) }
+            .Call(name.clone(), move out)
+        },
+        other => clone(other)?,
+    }
+}
+
+/// Exact rational value of a polynomial at a rational point.
+priv fn poly_eval(p: Poly, at: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ExpLogError } {
+    let total = rzero()
+    let i = p.coeffs.len()
+    while i > 0u64 {
+        i -= 1u64
+        total = radd(rmul(total, at)?, p.coeffs[i].clone())?
+    }
+    total
+}
+
+/// Divide by (x - root) when root is a rational root.
+priv fn poly_deflate(p: Poly, root: quotient_engine.rational.Rational) -> Option<Poly> fails { ExpLogError } {
+    let n = p.coeffs.len()
+    if n < 2u64 { return .None }
+    let out: Vec<quotient_engine.rational.Rational> = []
+    for _ in 0u64..(n - 1u64) { out.push(rzero()) }
+    let carry = p.coeffs[n - 1u64].clone()
+    try { let _ = out.set(n - 2u64, carry.clone())? } catch { _ => fail .Internal }
+    let i = n - 1u64
+    while i > 1u64 {
+        i -= 1u64
+        carry = radd(p.coeffs[i].clone(), rmul(carry, root)?)?
+        try { let _ = out.set(i - 1u64, carry.clone())? } catch { _ => fail .Internal }
+    }
+    let remainder = radd(p.coeffs[0u64].clone(), rmul(carry, root)?)?
+    if !remainder.is_zero() { return .None }
+    .Some(poly_trim(move out))
+}
+
+priv fn positive_divisors(value: std.bigint.BigInt) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let n = value.abs().to_i64_checked() ?? 0i64
+    if n == 0i64 { return move out }
+    for d in 1i64..(n + 1i64) {
+        if n % d == 0i64 { out.push(d) }
+        if out.len() > 512u64 { break }
+    }
+    move out
+}
+
+/// Rational roots of a polynomial with rational coefficients, by the rational root theorem.
+priv fn rational_roots(p: Poly) -> Vec<quotient_engine.rational.Rational> fails { ExpLogError } {
+    let found: Vec<quotient_engine.rational.Rational> = []
+    let work = poly_trim(move p.coeffs.clone())
+    if poly_degree(work) == 0i64 && poly_coeff(work, 0u64).is_zero() { return move found }
+    // Clear denominators.
+    let scale = std.bigint.BigInt.one()
+    for c in work.coeffs { scale = quotient_engine.rational.bigint_lcm(scale, c.denominator()) }
+    let ints: Vec<std.bigint.BigInt> = []
+    for c in work.coeffs { ints.push(rmul(c, try { quotient_engine.rational.Rational.new(scale.clone(), std.bigint.BigInt.one())? } catch { _ => fail .Internal })?.numerator()) }
+    while work.coeffs.len() > 1u64 && poly_coeff(work, 0u64).is_zero() {
+        if !found.contains(rzero()) { found.push(rzero()) }
+        let shifted: Vec<quotient_engine.rational.Rational> = []
+        for i in 1u64..work.coeffs.len() { shifted.push(work.coeffs[i].clone()) }
+        work = poly_trim(move shifted)
+        let shifted_ints: Vec<std.bigint.BigInt> = []
+        for i in 1u64..ints.len() { shifted_ints.push(ints[i].clone()) }
+        ints = move shifted_ints
+    }
+    if ints.len() < 2u64 { return move found }
+    let constant = ints[0u64].clone()
+    let leading = ints[ints.len() - 1u64].clone()
+    if constant.is_zero() { return move found }
+    for pn in positive_divisors(constant) {
+        for qn in positive_divisors(leading) {
+            for sign in 0i64..2i64 {
+                let numerator = if sign == 0i64 { pn } else { -pn }
+                let candidate = rat(numerator, qn)?
+                if found.contains(candidate) { continue }
+                if poly_eval(work, candidate)?.is_zero() {
+                    found.push(candidate.clone())
+                    let .Some(reduced) = poly_deflate(work, candidate)? else { continue }
+                    work = reduced
+                }
+            }
+        }
+    }
+    move found
+}
