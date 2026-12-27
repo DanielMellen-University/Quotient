@@ -640,6 +640,37 @@ plain-English explanation, and the text and LaTeX before and after, and
 `result.log` is the same sequence as a `StepLog`. `original_restrictions`
 holds the domain restrictions written on the input statement.
 
+### Symbolic differentiation (typed engine)
+
+`quotient_engine.api.differentiate_source(source, variable)` parses one
+expression and returns its first derivative with respect to `variable`.
+`quotient_engine.api.differentiate(expr, variable)` does the same for an
+expression that is already parsed. Any symbol other than `variable` is
+treated as a constant, so `a*x^3 + b` differentiated with respect to `x`
+gives `3 * a * x^2`, and `x^2 + t^2` differentiated with respect to `t`
+gives `2 * t`.
+
+The engine applies the constant, variable, constant multiple, power, sum,
+product, and quotient rules. The power rule accepts integer, negative, and
+rational exponents, and a symbolic exponent that does not depend on the
+variable. A power whose base is not the variable itself, such as
+`(x + 1)^3`, multiplies by the derivative of the base. Functions such as
+`sin(x)` and powers whose exponent depends on the variable, such as `2^x`,
+are refused with `Unsupported`.
+
+The result holds the simplified derivative as `expression`, `text`, and
+`latex`, the derivative before simplification as `raw`, the conditions
+attached to the input as `original_restrictions`, and a `StepLog`. Each
+rule application is one step. Sum, product, and quotient steps are groups
+whose sub-steps differentiate the terms, factors, top, and bottom. A final
+`simplify` step leads to the simplified derivative. For example,
+`d/dx(3x^4 - 2x + 7)` is `12 * x^3 + -2`, `d/dx(x^2 * (x + 1))` is
+`3 * x^2 + 2 * x`, and `d/dx((x + 1)/(x - 1))` is `-2 / (x + -1)^2`.
+
+The step rules are `diff_constant`, `diff_variable`,
+`diff_constant_multiple`, `diff_power`, `diff_sum`, `diff_product`, and
+`diff_quotient`. Differentiation is available through the typed API only.
+
 ### Trigonometric equations (typed engine)
 
 `quotient_engine.api.solve_trig(source)` and
@@ -672,6 +703,49 @@ The result is a `TrigSolution`:
 Malformed input fails with `Parse`, input that is not one equation fails with
 `Statement` or `NotEquation`, and equations outside this form, such as
 `sin(x)^2 = 1` or `sin(x) + cos(x) = 1`, fail with `Unsupported`.
+
+### Indefinite integration (typed engine)
+
+`quotient_engine.api.integrate_source(source, variable)` parses one expression
+and integrates it with respect to the named variable.
+`quotient_engine.api.integrate(expr, variable)` does the same for an already
+parsed expression. An empty variable name picks the only free variable, or `x`
+when the integrand is constant. Any other symbol is treated as a constant, so
+integrating `x^2` with respect to `t` gives `x^2 * t`.
+
+The integrator splits sums and differences into separate integrals and moves
+constant factors, including numeric coefficients and symbols that do not
+depend on the variable, in front of each integral. Each term is then matched
+against the elementary table:
+
+- constants and powers of the variable, `v^n` for a rational `n` other than
+  `-1`, including negative powers and roots such as `sqrt(v)`, become
+  `v^(n + 1) / (n + 1)`, written as a fraction when the new exponent is negative
+- `1 / v` and `v^(-1)` become `ln(abs(v))`
+- `sin(v)` becomes `-cos(v)`, `cos(v)` becomes `sin(v)`, `sec(v)^2` becomes
+  `tan(v)`, `csc(v)^2` becomes `-cot(v)`, `sec(v) * tan(v)` becomes `sec(v)`,
+  and `csc(v) * cot(v)` becomes `-csc(v)`
+- `e^v` and `exp(v)` become `e^v`, and `a^v` for a constant base `a` becomes
+  `a^v / ln(a)`
+- `1 / (1 + v^2)` becomes `atan(v)`, and `1 / sqrt(1 - v^2)` becomes `asin(v)`
+
+For example, `3x^2 - 4x + 5` integrates to `x^3 - 2x^2 + 5x + C`, and
+`cos(x) + e^x` integrates to `sin(x) + e^x + C`. A term that is a product or
+power of polynomials, such as `(x + 1)^2`, is expanded first.
+
+The result is an `Integral`. `antiderivative` is the antiderivative tree
+without the constant, `antiderivative_text` and `antiderivative_latex` are its
+two renderings, and `result_text` and `result_latex` add ` + C`.
+`steps` lists each recorded step with a rule name, a plain-English title and
+explanation, and the text and LaTeX before and after. `log` holds the same
+sequence as a `StepLog`. `original_restrictions` keeps the domain restrictions
+written on the input statement.
+
+An integrand outside this table, such as `e^(x^2)`, `tan(x)`, or a product of
+two functions of the variable, fails with `Unsupported { integrand }`. A bad
+variable name, or an empty name with more than one free variable, fails with
+`InvalidVariable`. This is a typed engine API and does not add a
+`quotient_call` operation.
 
 ### Numeric equation solving (typed engine)
 
