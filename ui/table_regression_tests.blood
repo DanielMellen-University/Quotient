@@ -1,0 +1,577 @@
+namespace quotient_ui.table_regression_tests
+
+test "fit selector lists linear quadratic cubic and exponential" {
+    let all = quotient_ui.table_regression.choices()
+    assert all.len() == 4u64
+    assert quotient_ui.table_regression.choice_label(all[0u64]) == "Linear"
+    assert quotient_ui.table_regression.choice_label(all[1u64]) == "Quadratic"
+    assert quotient_ui.table_regression.choice_label(all[2u64]) == "Cubic"
+    assert quotient_ui.table_regression.choice_label(all[3u64]) == "Exponential"
+    assert quotient_ui.table_regression.min_points(quotient_ui.table_regression.FitChoice.Linear) == 2u64
+    assert quotient_ui.table_regression.min_points(quotient_ui.table_regression.FitChoice.Quadratic) == 3u64
+    assert quotient_ui.table_regression.min_points(quotient_ui.table_regression.FitChoice.Cubic) == 4u64
+    assert quotient_ui.table_regression.min_points(quotient_ui.table_regression.FitChoice.Exponential) == 2u64
+}
+
+fn blank_with(points: Vec<(str, str)>) -> quotient_ui.data_tables.TablesState {
+    let s = quotient_ui.data_tables.empty_state()
+    let id = quotient_ui.data_tables.add_blank_table(mut s)
+    for i in 0u64..points.len() {
+        if i > 0u64 {
+            let _ = quotient_ui.data_tables.insert_row_below(mut s, id, i - 1u64)
+        }
+        let (x, y) = points[i]
+        let _ = quotient_ui.data_tables.set_x(mut s, id, i, x)
+        let _ = quotient_ui.data_tables.set_y(mut s, id, i, y)
+    }
+    move s
+}
+
+test "fit points come from defined rows of the active table" {
+    let s = blank_with([("1", "2"), ("2", "3"), ("", ""), ("3", "abc"), ("4", "1/2")])
+    let pts = quotient_ui.table_regression.active_fit_points(s)
+    assert pts.xs.len() == 3u64 && pts.ys.len() == 3u64
+    assert pts.xs[0u64] == 1.0 && pts.ys[0u64] == 2.0
+    assert pts.xs[1u64] == 2.0 && pts.ys[1u64] == 3.0
+    assert pts.xs[2u64] == 4.0 && pts.ys[2u64] == 0.5
+    let none = quotient_ui.table_regression.table_fit_points(s, 99u64)
+    assert none.xs.len() == 0u64
+}
+
+test "linear fit of four table points uses the engine" {
+    let s = blank_with([("1", "2"), ("2", "3"), ("3", "5"), ("4", "6")])
+    let fit = quotient_ui.table_regression.fit_active(s, quotient_ui.table_regression.FitChoice.Linear)
+    assert fit.ok
+    assert fit.equation == "y = 1.4*x + 0.5"
+    assert fit.coefficients.len() == 2u64
+    assert (fit.coefficients[0u64] - 1.4).abs() < 1e-9
+    assert (fit.coefficients[1u64] - 0.5).abs() < 1e-9
+    assert fit.residuals.len() == 4u64
+    assert fit.r_squared > 0.9 && fit.r_squared < 1.0
+}
+
+test "quadratic and cubic fits recover polynomial table points" {
+    let q = blank_with([("0", "1"), ("1", "2"), ("2", "5"), ("3", "10")])
+    let quad = quotient_ui.table_regression.fit_active(q, quotient_ui.table_regression.FitChoice.Quadratic)
+    assert quad.ok
+    assert quad.equation == "y = x^2 + 1"
+    assert (quad.r_squared - 1.0).abs() < 1e-9
+    assert quad.coefficients.len() == 3u64
+
+    let c = blank_with([("0", "-5"), ("1", "-5"), ("2", "1"), ("3", "25"), ("-1", "-11")])
+    let cubic = quotient_ui.table_regression.fit_active(c, quotient_ui.table_regression.FitChoice.Cubic)
+    assert cubic.ok
+    assert cubic.equation == "y = 2*x^3 - 3*x^2 + x - 5"
+    assert (cubic.r_squared - 1.0).abs() < 1e-9
+    assert cubic.degree == 3u64
+}
+
+test "exponential fit recovers y = 2*e^(0.5*x)" {
+    let ys: Vec<(str, str)> = []
+    for i in 0u64..4u64 {
+        let x = i.to_f64()
+        let y = 2.0 * std.f64.exp(0.5 * x)
+        let xt = ""
+        xt.push_u64(i)
+        let yt = ""
+        yt.push_f64(y, 12u8)
+        ys.push((xt, yt))
+    }
+    let s = blank_with(ys)
+    let fit = quotient_ui.table_regression.fit_active(s, quotient_ui.table_regression.FitChoice.Exponential)
+    assert fit.ok
+    assert fit.equation == "y = 2*e^(0.5*x)"
+    assert (fit.r_squared - 1.0).abs() < 1e-8
+    assert (fit.coefficients[0u64] - 2.0).abs() < 1e-6
+    assert (fit.coefficients[1u64] - 0.5).abs() < 1e-6
+}
+
+test "underdetermined and invalid fits report an error" {
+    let one = blank_with([("1", "2")])
+    let linear = quotient_ui.table_regression.fit_active(one, quotient_ui.table_regression.FitChoice.Linear)
+    assert !linear.ok && linear.equation == ""
+    assert linear.error == "Need at least 2 points with different x values"
+
+    let two = blank_with([("1", "2"), ("2", "3")])
+    let cubic = quotient_ui.table_regression.fit_active(two, quotient_ui.table_regression.FitChoice.Cubic)
+    assert !cubic.ok
+    assert cubic.error == "Need at least 4 points with different x values"
+    let quad = quotient_ui.table_regression.fit_active(two, quotient_ui.table_regression.FitChoice.Quadratic)
+    assert !quad.ok
+    assert quad.error == "Need at least 3 points with different x values"
+
+    let same_x = blank_with([("2", "1"), ("2", "4"), ("2", "5")])
+    let vertical = quotient_ui.table_regression.fit_active(same_x, quotient_ui.table_regression.FitChoice.Linear)
+    assert !vertical.ok
+    assert vertical.error.len() > 0u64
+
+    let negative = blank_with([("0", "1"), ("1", "-2"), ("2", "3")])
+    let expo = quotient_ui.table_regression.fit_active(negative, quotient_ui.table_regression.FitChoice.Exponential)
+    assert !expo.ok
+    assert expo.error == "Exponential fit needs positive y values"
+
+    let empty = quotient_ui.data_tables.empty_state()
+    let none = quotient_ui.table_regression.fit_active(empty, quotient_ui.table_regression.FitChoice.Linear)
+    assert !none.ok && none.error == "Add points to fit a curve"
+
+    let bad = blank_with([("1", "nope"), ("x", "2")])
+    let invalid = quotient_ui.table_regression.fit_active(bad, quotient_ui.table_regression.FitChoice.Linear)
+    assert !invalid.ok && invalid.error == "Add points to fit a curve"
+}
+
+test "choosing a model fits the active table and formats the R^2 badge" {
+    let tables = blank_with([("1", "2"), ("2", "3"), ("3", "5"), ("4", "6")])
+    let s = quotient_ui.table_regression.new_state(tables)
+    match s.choice { .Some(_) => assert false, .None => {} }
+    assert quotient_ui.table_regression.r_squared_badge(s.fit) == ""
+    quotient_ui.table_regression.choose(mut s, quotient_ui.table_regression.FitChoice.Linear)
+    assert s.fit.ok && s.fit.equation == "y = 1.4*x + 0.5"
+    let badge = quotient_ui.table_regression.r_squared_badge(s.fit)
+    assert badge == "R^2 = 0.9800"
+    quotient_ui.table_regression.clear_fit(mut s)
+    assert !s.fit.ok && s.fit.equation == ""
+}
+
+test "table edits refit the selected model and residual toggle flips" {
+    let s = quotient_ui.table_regression.new_state(quotient_ui.data_tables.empty_state())
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Table { msg: quotient_ui.data_tables.TableMsg.AddBlank })
+    let id = s.tables.active_id
+    let xs = ["1", "2", "3", "4"]
+    let ys = ["2", "3", "5", "6"]
+    for i in 0u64..4u64 {
+        if i > 0u64 {
+            let _ = quotient_ui.data_tables.insert_row_below(mut s.tables, id, i - 1u64)
+        }
+        quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Table { msg: quotient_ui.data_tables.TableMsg.SetX { id: id, row: i, text: xs[i].clone() } })
+        quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Table { msg: quotient_ui.data_tables.TableMsg.SetY { id: id, row: i, text: ys[i].clone() } })
+    }
+    assert !s.fit.ok
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Choose { choice: quotient_ui.table_regression.FitChoice.Linear })
+    assert s.fit.equation == "y = 1.4*x + 0.5"
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Table { msg: quotient_ui.data_tables.TableMsg.SetY { id: id, row: 3u64, text: "8" } })
+    assert s.fit.ok && s.fit.equation != "y = 1.4*x + 0.5"
+    assert !s.show_residuals
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.ToggleResiduals)
+    assert s.show_residuals
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.ToggleResiduals)
+    assert !s.show_residuals
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.ClearFit)
+    match s.choice { .Some(_) => assert false, .None => {} }
+}
+
+test "fitted equations typeset in light and dark modes" {
+    let s = blank_with([("1", "2"), ("2", "3"), ("3", "5"), ("4", "6")])
+    let fit = quotient_ui.table_regression.fit_active(s, quotient_ui.table_regression.FitChoice.Linear)
+    match quotient_ui.table_regression.typeset_equation(fit, false) {
+        .Some(res) => {
+            assert res.commands.len() > 0u64
+            assert res.metrics.width > 20.0
+            assert !res.dark
+        }
+        .None => assert false
+    }
+    match quotient_ui.table_regression.typeset_equation(fit, true) {
+        .Some(res) => assert res.dark && res.commands.len() > 0u64
+        .None => assert false
+    }
+    let quad = quotient_ui.table_regression.fit_active(blank_with([("0", "1"), ("1", "2"), ("2", "5"), ("3", "10")]), quotient_ui.table_regression.FitChoice.Quadratic)
+    match quotient_ui.table_regression.typeset_equation(quad, false) {
+        .Some(res) => assert res.metrics.ascent > 10.0
+        .None => assert false
+    }
+    match quotient_ui.table_regression.typeset_equation(quotient_ui.table_regression.FitOutcome {}, false) {
+        .Some(_) => assert false
+        .None => {}
+    }
+}
+
+test "predict evaluates each fitted model and samples the viewport" {
+    let lin = quotient_ui.table_regression.fit_active(blank_with([("1", "2"), ("2", "3"), ("3", "5"), ("4", "6")]), quotient_ui.table_regression.FitChoice.Linear)
+    match quotient_ui.table_regression.predict(lin, 2.0) {
+        .Some(y) => assert (y - 3.3).abs() < 1e-9
+        .None => assert false
+    }
+    let quad = quotient_ui.table_regression.fit_active(blank_with([("0", "1"), ("1", "2"), ("2", "5"), ("3", "10")]), quotient_ui.table_regression.FitChoice.Quadratic)
+    match quotient_ui.table_regression.predict(quad, 4.0) {
+        .Some(y) => assert (y - 17.0).abs() < 1e-6
+        .None => assert false
+    }
+    let view = quotient_ui.viewport_state.new(620.0, 436.0)
+    let samples = quotient_ui.table_regression.sample_curve(lin, view)
+    assert samples.len() == quotient_ui.table_regression.CURVE_SAMPLES
+    assert samples[0u64].ok && (samples[0u64].x - view.x_min).abs() < 1e-9
+    assert (samples[samples.len() - 1u64].x - view.x_max).abs() < 1e-9
+    let empty = quotient_ui.table_regression.sample_curve(quotient_ui.table_regression.FitOutcome {}, view)
+    assert empty.len() == 0u64
+}
+
+test "residual segments run from each point to the fitted value" {
+    let lin = quotient_ui.table_regression.fit_active(blank_with([("1", "2"), ("2", "3"), ("3", "5"), ("4", "6")]), quotient_ui.table_regression.FitChoice.Linear)
+    let segs = quotient_ui.table_regression.residual_segments(lin)
+    assert segs.len() == 4u64
+    assert (segs[0u64].y_hat - 1.9).abs() < 1e-9
+    assert (segs[0u64].residual - 0.1).abs() < 1e-9
+    assert (segs[1u64].residual + 0.3).abs() < 1e-9
+    assert (segs[2u64].y_hat - 4.7).abs() < 1e-9
+    assert (segs[3u64].residual + 0.1).abs() < 1e-9
+    for i in 0u64..segs.len() {
+        assert (segs[i].residual - lin.residuals[i]).abs() < 1e-9
+    }
+    let s = quotient_ui.table_regression.new_state(quotient_ui.data_tables.empty_state())
+    quotient_ui.table_regression.toggle_residuals(mut s)
+    assert s.show_residuals
+}
+
+test "fit curve selector hit testing picks each model" {
+    match quotient_ui.table_regression.selector_at(40.0, 320.0) {
+        .Some(c) => assert quotient_ui.table_regression.choice_label(c) == "Linear"
+        .None => assert false
+    }
+    match quotient_ui.table_regression.selector_at(190.0, 320.0) {
+        .Some(c) => assert quotient_ui.table_regression.choice_label(c) == "Quadratic"
+        .None => assert false
+    }
+    match quotient_ui.table_regression.selector_at(40.0, 348.0) {
+        .Some(c) => assert quotient_ui.table_regression.choice_label(c) == "Cubic"
+        .None => assert false
+    }
+    match quotient_ui.table_regression.selector_at(190.0, 348.0) {
+        .Some(c) => assert quotient_ui.table_regression.choice_label(c) == "Exponential"
+        .None => assert false
+    }
+    match quotient_ui.table_regression.selector_at(10.0, 10.0) {
+        .Some(_) => assert false
+        .None => {}
+    }
+}
+
+test "golden regression scene shows equation, R^2, curve, and residuals" {
+    let light = quotient_ui.table_regression.golden_snapshot(false)
+    assert light.contains("fit=Linear residuals=on")
+    assert light.contains("\"Fit curve\"")
+    assert light.contains("\"Linear\"")
+    assert light.contains("\"R^2 = 0.8282\"")
+    assert light.contains("fit_path ")
+    assert light.contains("residual ")
+    assert light.contains("math_text ")
+    assert light.contains("table_hollow ")
+    let dark = quotient_ui.table_regression.golden_snapshot(true)
+    assert dark.contains("fit=Linear residuals=on")
+    assert dark != light
+    let s = quotient_ui.table_regression.golden_state()
+    quotient_ui.table_regression.toggle_residuals(mut s)
+    let off = quotient_ui.table_regression.scene_snapshot(s, quotient_ui.table_regression.golden_view(), false)
+    assert !off.contains("residual ")
+    assert off.contains("fit_path ")
+}
+
+test "light table regression snapshot pins curve, residuals, equation, and R^2" {
+    let golden = "light scene=980.00x460.00 canvas=348.00,12.00 tables=1 fit=Linear residuals=on
+ui_rect 0.00 0.00 980.00 460.00 0.00 #FAFAFA none
+ui_rect 12.00 12.00 320.00 436.00 12.00 #FFFFFF #E3E3E6
+ui_text 24.00 38.00 14.00 #141416 ui \"Data tables\"
+ui_text 24.00 64.00 12.00 #141416 mono \"blank (x1, y1)\"
+ui_text 24.00 91.00 11.00 #5A5A60 ui \"x0\"
+ui_rect 58.00 76.00 52.00 22.00 6.00 #FAFAFA #E3E3E6
+ui_text 64.00 91.00 12.00 #141416 mono \"1\"
+ui_text 124.00 91.00 11.00 #5A5A60 ui \"x1\"
+ui_rect 158.00 76.00 52.00 22.00 6.00 #FAFAFA #E3E3E6
+ui_text 164.00 91.00 12.00 #141416 mono \"4\"
+ui_text 224.00 91.00 11.00 #5A5A60 ui \"dx\"
+ui_rect 258.00 76.00 52.00 22.00 6.00 #FAFAFA #E3E3E6
+ui_text 264.00 91.00 12.00 #141416 mono \"1\"
+ui_rect 24.00 112.00 296.00 26.00 6.00 #FAFAFA #E3E3E6
+ui_text 36.00 130.00 12.00 #5A5A60 ui \"x\"
+ui_text 184.00 130.00 12.00 #5A5A60 ui \"y\"
+ui_rect 24.00 142.00 144.00 26.00 4.00 #FFFFFF #E3E3E6
+ui_rect 172.00 142.00 148.00 26.00 4.00 #FAFAFA #E3E3E6
+ui_text 36.00 160.00 12.00 #141416 mono \"1\"
+ui_text 184.00 160.00 12.00 #141416 mono \"1.2\"
+ui_rect 24.00 170.00 144.00 26.00 4.00 #FFFFFF #E3E3E6
+ui_rect 172.00 170.00 148.00 26.00 4.00 #FAFAFA #E3E3E6
+ui_text 36.00 188.00 12.00 #141416 mono \"2\"
+ui_text 184.00 188.00 12.00 #141416 mono \"4.2\"
+ui_rect 24.00 198.00 144.00 26.00 4.00 #FFFFFF #E3E3E6
+ui_rect 172.00 198.00 148.00 26.00 4.00 #FAFAFA #E3E3E6
+ui_text 36.00 216.00 12.00 #141416 mono \"3\"
+ui_text 184.00 216.00 12.00 #141416 mono \"3.6\"
+ui_rect 24.00 226.00 144.00 26.00 4.00 #FFFFFF #E3E3E6
+ui_rect 172.00 226.00 148.00 26.00 4.00 #FAFAFA #E3E3E6
+ui_text 36.00 244.00 12.00 #141416 mono \"4\"
+ui_text 184.00 244.00 12.00 #141416 mono \"7.4\"
+minor 4.00 0.00 1.00 436.00 #e3e3e6
+minor 48.00 0.00 1.00 436.00 #e3e3e6
+minor 70.00 0.00 1.00 436.00 #e3e3e6
+minor 91.00 0.00 1.00 436.00 #e3e3e6
+minor 135.00 0.00 1.00 436.00 #e3e3e6
+minor 157.00 0.00 1.00 436.00 #e3e3e6
+minor 179.00 0.00 1.00 436.00 #e3e3e6
+minor 222.00 0.00 1.00 436.00 #e3e3e6
+minor 244.00 0.00 1.00 436.00 #e3e3e6
+minor 266.00 0.00 1.00 436.00 #e3e3e6
+minor 310.00 0.00 1.00 436.00 #e3e3e6
+minor 331.00 0.00 1.00 436.00 #e3e3e6
+minor 353.00 0.00 1.00 436.00 #e3e3e6
+minor 397.00 0.00 1.00 436.00 #e3e3e6
+minor 419.00 0.00 1.00 436.00 #e3e3e6
+minor 440.00 0.00 1.00 436.00 #e3e3e6
+minor 484.00 0.00 1.00 436.00 #e3e3e6
+minor 506.00 0.00 1.00 436.00 #e3e3e6
+minor 528.00 0.00 1.00 436.00 #e3e3e6
+minor 571.00 0.00 1.00 436.00 #e3e3e6
+minor 593.00 0.00 1.00 436.00 #e3e3e6
+minor 615.00 0.00 1.00 436.00 #e3e3e6
+minor 0.00 414.00 620.00 1.00 #e3e3e6
+minor 0.00 370.00 620.00 1.00 #e3e3e6
+minor 0.00 348.00 620.00 1.00 #e3e3e6
+minor 0.00 327.00 620.00 1.00 #e3e3e6
+minor 0.00 283.00 620.00 1.00 #e3e3e6
+minor 0.00 261.00 620.00 1.00 #e3e3e6
+minor 0.00 239.00 620.00 1.00 #e3e3e6
+minor 0.00 196.00 620.00 1.00 #e3e3e6
+minor 0.00 174.00 620.00 1.00 #e3e3e6
+minor 0.00 152.00 620.00 1.00 #e3e3e6
+minor 0.00 109.00 620.00 1.00 #e3e3e6
+minor 0.00 87.00 620.00 1.00 #e3e3e6
+minor 0.00 65.00 620.00 1.00 #e3e3e6
+minor 0.00 21.00 620.00 1.00 #e3e3e6
+minor 0.00 0.00 620.00 1.00 #e3e3e6
+major 26.00 0.00 1.00 436.00 #8a8a92
+major 113.00 0.00 1.00 436.00 #8a8a92
+major 288.00 0.00 1.00 436.00 #8a8a92
+major 375.00 0.00 1.00 436.00 #8a8a92
+major 462.00 0.00 1.00 436.00 #8a8a92
+major 549.00 0.00 1.00 436.00 #8a8a92
+major 0.00 305.00 620.00 1.00 #8a8a92
+major 0.00 218.00 620.00 1.00 #8a8a92
+major 0.00 130.00 620.00 1.00 #8a8a92
+major 0.00 43.00 620.00 1.00 #8a8a92
+axis 200.00 0.00 2.00 436.00 #5a5a60
+axis 0.00 391.00 620.00 2.00 #5a5a60
+label 19.40 397.40 14.40 16.00 #5a5a60 \"-4\" mono
+label 106.60 397.40 14.40 16.00 #5a5a60 \"-2\" mono
+label 197.40 397.40 7.20 16.00 #5a5a60 \"0\" mono
+label 284.60 397.40 7.20 16.00 #5a5a60 \"2\" mono
+label 371.80 397.40 7.20 16.00 #5a5a60 \"4\" mono
+label 459.00 397.40 7.20 16.00 #5a5a60 \"6\" mono
+label 546.20 397.40 7.20 16.00 #5a5a60 \"8\" mono
+label 188.80 35.60 7.20 16.00 #5a5a60 \"8\" mono
+label 188.80 122.80 7.20 16.00 #5a5a60 \"6\" mono
+label 188.80 210.00 7.20 16.00 #5a5a60 \"4\" mono
+label 188.80 297.20 7.20 16.00 #5a5a60 \"2\" mono
+table_hollow 592.60 352.08 4.50 #0072B2 #FFFFFF
+table_hollow 636.20 221.28 4.50 #0072B2 #FFFFFF
+table_hollow 679.80 247.44 4.50 #0072B2 #FFFFFF
+table_hollow 723.40 81.76 4.50 #0072B2 #FFFFFF
+residual 244.60 340.08 244.60 331.36 #5A5A60
+residual 288.20 209.28 288.20 252.88 #5A5A60
+residual 331.80 235.44 331.80 174.40 #5A5A60
+residual 375.40 69.76 375.40 95.92 #5A5A60
+fit_path solid 2.25 #E69F00 0.00,771.64 2.59,766.97 5.19,762.30 7.78,757.63 10.38,752.96 12.97,748.29 15.56,743.62 18.16,738.95 20.75,734.28 23.35,729.61 25.94,724.95 28.54,720.28 31.13,715.61 33.72,710.94 36.32,706.27 38.91,701.60 41.51,696.93 44.10,692.26 46.69,687.59 49.29,682.92 51.88,678.25 54.48,673.58 57.07,668.91 59.67,664.24 62.26,659.57 64.85,654.90 67.45,650.23 70.04,645.56 72.64,640.90 75.23,636.23 77.82,631.56 80.42,626.89 83.01,622.22 85.61,617.55 88.20,612.88 90.79,608.21 93.39,603.54 95.98,598.87 98.58,594.20 101.17,589.53 103.77,584.86 106.36,580.19 108.95,575.52 111.55,570.85 114.14,566.18 116.74,561.51 119.33,556.85 121.92,552.18 124.52,547.51 127.11,542.84 129.71,538.17 132.30,533.50 134.90,528.83 137.49,524.16 140.08,519.49 142.68,514.82 145.27,510.15 147.87,505.48 150.46,500.81 153.05,496.14 155.65,491.47 158.24,486.80 160.84,482.13 163.43,477.46 166.03,472.79 168.62,468.13 171.21,463.46 173.81,458.79 176.40,454.12 179.00,449.45 181.59,444.78 184.18,440.11 186.78,435.44 189.37,430.77 191.97,426.10 194.56,421.43 197.15,416.76 199.75,412.09 202.34,407.42 204.94,402.75 207.53,398.08 210.13,393.41 212.72,388.74 215.31,384.08 217.91,379.41 220.50,374.74 223.10,370.07 225.69,365.40 228.28,360.73 230.88,356.06 233.47,351.39 236.07,346.72 238.66,342.05 241.26,337.38 243.85,332.71 246.44,328.04 249.04,323.37 251.63,318.70 254.23,314.03 256.82,309.36 259.41,304.69 262.01,300.02 264.60,295.36 267.20,290.69 269.79,286.02 272.38,281.35 274.98,276.68 277.57,272.01 280.17,267.34 282.76,262.67 285.36,258.00 287.95,253.33 290.54,248.66 293.14,243.99 295.73,239.32 298.33,234.65 300.92,229.98 303.51,225.31 306.11,220.64 308.70,215.97 311.30,211.31 313.89,206.64 316.49,201.97 319.08,197.30 321.67,192.63 324.27,187.96 326.86,183.29 329.46,178.62 332.05,173.95 334.64,169.28 337.24,164.61 339.83,159.94 342.43,155.27 345.02,150.60 347.62,145.93 350.21,141.26 352.80,136.59 355.40,131.92 357.99,127.26 360.59,122.59 363.18,117.92 365.77,113.25 368.37,108.58 370.96,103.91 373.56,99.24 376.15,94.57 378.74,89.90 381.34,85.23 383.93,80.56 386.53,75.89 389.12,71.22 391.72,66.55 394.31,61.88 396.90,57.21 399.50,52.54 402.09,47.87 404.69,43.20 407.28,38.54 409.87,33.87 412.47,29.20 415.06,24.53 417.66,19.86 420.25,15.19 422.85,10.52 425.44,5.85 428.03,1.18 430.63,-3.49 433.22,-8.16 435.82,-12.83 438.41,-17.50 441.00,-22.17 443.60,-26.84 446.19,-31.51 448.79,-36.18 451.38,-40.85 453.97,-45.51 456.57,-50.18 459.16,-54.85 461.76,-59.52 464.35,-64.19 466.95,-68.86 469.54,-73.53 472.13,-78.20 474.73,-82.87 477.32,-87.54 479.92,-92.21 482.51,-96.88 485.10,-101.55 487.70,-106.22 490.29,-110.89 492.89,-115.56 495.48,-120.23 498.08,-124.90 500.67,-129.57 503.26,-134.23 505.86,-138.90 508.45,-143.57 511.05,-148.24 513.64,-152.91 516.23,-157.58 518.83,-162.25 521.42,-166.92 524.02,-171.59 526.61,-176.26 529.21,-180.93 531.80,-185.60 534.39,-190.27 536.99,-194.94 539.58,-199.61 542.18,-204.28 544.77,-208.95 547.36,-213.62 549.96,-218.28 552.55,-222.95 555.15,-227.62 557.74,-232.29 560.33,-236.96 562.93,-241.63 565.52,-246.30 568.12,-250.97 570.71,-255.64 573.31,-260.31 575.90,-264.98 578.49,-269.65 581.09,-274.32 583.68,-278.99 586.28,-283.66 588.87,-288.33 591.46,-293.00 594.06,-297.67 596.65,-302.33 599.25,-307.00 601.84,-311.67 604.44,-316.34 607.03,-321.01 609.62,-325.68 612.22,-330.35 614.81,-335.02 617.41,-339.69 620.00,-344.36
+ui_text 24.00 302.00 11.00 #5A5A60 ui \"Fit curve\"
+ui_rect 24.00 310.00 142.00 24.00 6.00 #0072B2 #0072B2
+ui_text 34.00 326.00 12.00 #FFFFFF ui \"Linear\"
+ui_rect 174.00 310.00 142.00 24.00 6.00 #FAFAFA #E3E3E6
+ui_text 184.00 326.00 12.00 #141416 ui \"Quadratic\"
+ui_rect 24.00 338.00 142.00 24.00 6.00 #FAFAFA #E3E3E6
+ui_text 34.00 354.00 12.00 #141416 ui \"Cubic\"
+ui_rect 174.00 338.00 142.00 24.00 6.00 #FAFAFA #E3E3E6
+ui_text 184.00 354.00 12.00 #141416 ui \"Exponential\"
+math_text 24.00 377.82 14.00 italic #141416 \"y\"
+math_text 35.87 377.82 14.00 normal #141416 \"=\"
+math_text 52.64 372.00 10.08 normal #141416 \"9\"
+math_rule 49.28 384.32 11.96 1.00 #141416
+math_text 52.64 387.56 10.08 normal #141416 \"5\"
+math_text 61.81 377.82 14.00 italic #141416 \"x\"
+math_text 72.89 377.82 14.00 normal #141416 \"−\"
+math_text 88.88 372.00 10.08 normal #141416 \"2\"
+math_rule 85.52 384.32 11.96 1.00 #141416
+math_text 88.88 387.56 10.08 normal #141416 \"5\"
+ui_rect 24.00 402.00 97.20 22.00 11.00 #FFFFFF #E3E3E6
+ui_text 33.00 417.00 12.00 #141416 mono \"R^2 = 0.8282\"
+ui_rect 196.00 402.00 112.00 22.00 6.00 #0072B2 #0072B2
+ui_text 206.00 417.00 12.00 #FFFFFF ui \"Residuals\"
+"
+    assert quotient_ui.table_regression.golden_snapshot(false) == golden
+}
+
+test "dark table regression snapshot pins curve, residuals, equation, and R^2" {
+    let golden = "dark scene=980.00x460.00 canvas=348.00,12.00 tables=1 fit=Linear residuals=on
+ui_rect 0.00 0.00 980.00 460.00 0.00 #111214 none
+ui_rect 12.00 12.00 320.00 436.00 12.00 #17181C #2A2C31
+ui_text 24.00 38.00 14.00 #EAECEF ui \"Data tables\"
+ui_text 24.00 64.00 12.00 #EAECEF mono \"blank (x1, y1)\"
+ui_text 24.00 91.00 11.00 #A7ABB3 ui \"x0\"
+ui_rect 58.00 76.00 52.00 22.00 6.00 #111214 #2A2C31
+ui_text 64.00 91.00 12.00 #EAECEF mono \"1\"
+ui_text 124.00 91.00 11.00 #A7ABB3 ui \"x1\"
+ui_rect 158.00 76.00 52.00 22.00 6.00 #111214 #2A2C31
+ui_text 164.00 91.00 12.00 #EAECEF mono \"4\"
+ui_text 224.00 91.00 11.00 #A7ABB3 ui \"dx\"
+ui_rect 258.00 76.00 52.00 22.00 6.00 #111214 #2A2C31
+ui_text 264.00 91.00 12.00 #EAECEF mono \"1\"
+ui_rect 24.00 112.00 296.00 26.00 6.00 #111214 #2A2C31
+ui_text 36.00 130.00 12.00 #A7ABB3 ui \"x\"
+ui_text 184.00 130.00 12.00 #A7ABB3 ui \"y\"
+ui_rect 24.00 142.00 144.00 26.00 4.00 #17181C #2A2C31
+ui_rect 172.00 142.00 148.00 26.00 4.00 #111214 #2A2C31
+ui_text 36.00 160.00 12.00 #EAECEF mono \"1\"
+ui_text 184.00 160.00 12.00 #EAECEF mono \"1.2\"
+ui_rect 24.00 170.00 144.00 26.00 4.00 #17181C #2A2C31
+ui_rect 172.00 170.00 148.00 26.00 4.00 #111214 #2A2C31
+ui_text 36.00 188.00 12.00 #EAECEF mono \"2\"
+ui_text 184.00 188.00 12.00 #EAECEF mono \"4.2\"
+ui_rect 24.00 198.00 144.00 26.00 4.00 #17181C #2A2C31
+ui_rect 172.00 198.00 148.00 26.00 4.00 #111214 #2A2C31
+ui_text 36.00 216.00 12.00 #EAECEF mono \"3\"
+ui_text 184.00 216.00 12.00 #EAECEF mono \"3.6\"
+ui_rect 24.00 226.00 144.00 26.00 4.00 #17181C #2A2C31
+ui_rect 172.00 226.00 148.00 26.00 4.00 #111214 #2A2C31
+ui_text 36.00 244.00 12.00 #EAECEF mono \"4\"
+ui_text 184.00 244.00 12.00 #EAECEF mono \"7.4\"
+minor 4.00 0.00 1.00 436.00 #2a2c31
+minor 48.00 0.00 1.00 436.00 #2a2c31
+minor 70.00 0.00 1.00 436.00 #2a2c31
+minor 91.00 0.00 1.00 436.00 #2a2c31
+minor 135.00 0.00 1.00 436.00 #2a2c31
+minor 157.00 0.00 1.00 436.00 #2a2c31
+minor 179.00 0.00 1.00 436.00 #2a2c31
+minor 222.00 0.00 1.00 436.00 #2a2c31
+minor 244.00 0.00 1.00 436.00 #2a2c31
+minor 266.00 0.00 1.00 436.00 #2a2c31
+minor 310.00 0.00 1.00 436.00 #2a2c31
+minor 331.00 0.00 1.00 436.00 #2a2c31
+minor 353.00 0.00 1.00 436.00 #2a2c31
+minor 397.00 0.00 1.00 436.00 #2a2c31
+minor 419.00 0.00 1.00 436.00 #2a2c31
+minor 440.00 0.00 1.00 436.00 #2a2c31
+minor 484.00 0.00 1.00 436.00 #2a2c31
+minor 506.00 0.00 1.00 436.00 #2a2c31
+minor 528.00 0.00 1.00 436.00 #2a2c31
+minor 571.00 0.00 1.00 436.00 #2a2c31
+minor 593.00 0.00 1.00 436.00 #2a2c31
+minor 615.00 0.00 1.00 436.00 #2a2c31
+minor 0.00 414.00 620.00 1.00 #2a2c31
+minor 0.00 370.00 620.00 1.00 #2a2c31
+minor 0.00 348.00 620.00 1.00 #2a2c31
+minor 0.00 327.00 620.00 1.00 #2a2c31
+minor 0.00 283.00 620.00 1.00 #2a2c31
+minor 0.00 261.00 620.00 1.00 #2a2c31
+minor 0.00 239.00 620.00 1.00 #2a2c31
+minor 0.00 196.00 620.00 1.00 #2a2c31
+minor 0.00 174.00 620.00 1.00 #2a2c31
+minor 0.00 152.00 620.00 1.00 #2a2c31
+minor 0.00 109.00 620.00 1.00 #2a2c31
+minor 0.00 87.00 620.00 1.00 #2a2c31
+minor 0.00 65.00 620.00 1.00 #2a2c31
+minor 0.00 21.00 620.00 1.00 #2a2c31
+minor 0.00 0.00 620.00 1.00 #2a2c31
+major 26.00 0.00 1.00 436.00 #7c818a
+major 113.00 0.00 1.00 436.00 #7c818a
+major 288.00 0.00 1.00 436.00 #7c818a
+major 375.00 0.00 1.00 436.00 #7c818a
+major 462.00 0.00 1.00 436.00 #7c818a
+major 549.00 0.00 1.00 436.00 #7c818a
+major 0.00 305.00 620.00 1.00 #7c818a
+major 0.00 218.00 620.00 1.00 #7c818a
+major 0.00 130.00 620.00 1.00 #7c818a
+major 0.00 43.00 620.00 1.00 #7c818a
+axis 200.00 0.00 2.00 436.00 #a7abb3
+axis 0.00 391.00 620.00 2.00 #a7abb3
+label 19.40 397.40 14.40 16.00 #a7abb3 \"-4\" mono
+label 106.60 397.40 14.40 16.00 #a7abb3 \"-2\" mono
+label 197.40 397.40 7.20 16.00 #a7abb3 \"0\" mono
+label 284.60 397.40 7.20 16.00 #a7abb3 \"2\" mono
+label 371.80 397.40 7.20 16.00 #a7abb3 \"4\" mono
+label 459.00 397.40 7.20 16.00 #a7abb3 \"6\" mono
+label 546.20 397.40 7.20 16.00 #a7abb3 \"8\" mono
+label 188.80 35.60 7.20 16.00 #a7abb3 \"8\" mono
+label 188.80 122.80 7.20 16.00 #a7abb3 \"6\" mono
+label 188.80 210.00 7.20 16.00 #a7abb3 \"4\" mono
+label 188.80 297.20 7.20 16.00 #a7abb3 \"2\" mono
+table_hollow 592.60 352.08 4.50 #0072B2 #17181C
+table_hollow 636.20 221.28 4.50 #0072B2 #17181C
+table_hollow 679.80 247.44 4.50 #0072B2 #17181C
+table_hollow 723.40 81.76 4.50 #0072B2 #17181C
+residual 244.60 340.08 244.60 331.36 #A7ABB3
+residual 288.20 209.28 288.20 252.88 #A7ABB3
+residual 331.80 235.44 331.80 174.40 #A7ABB3
+residual 375.40 69.76 375.40 95.92 #A7ABB3
+fit_path solid 2.25 #E69F00 0.00,771.64 2.59,766.97 5.19,762.30 7.78,757.63 10.38,752.96 12.97,748.29 15.56,743.62 18.16,738.95 20.75,734.28 23.35,729.61 25.94,724.95 28.54,720.28 31.13,715.61 33.72,710.94 36.32,706.27 38.91,701.60 41.51,696.93 44.10,692.26 46.69,687.59 49.29,682.92 51.88,678.25 54.48,673.58 57.07,668.91 59.67,664.24 62.26,659.57 64.85,654.90 67.45,650.23 70.04,645.56 72.64,640.90 75.23,636.23 77.82,631.56 80.42,626.89 83.01,622.22 85.61,617.55 88.20,612.88 90.79,608.21 93.39,603.54 95.98,598.87 98.58,594.20 101.17,589.53 103.77,584.86 106.36,580.19 108.95,575.52 111.55,570.85 114.14,566.18 116.74,561.51 119.33,556.85 121.92,552.18 124.52,547.51 127.11,542.84 129.71,538.17 132.30,533.50 134.90,528.83 137.49,524.16 140.08,519.49 142.68,514.82 145.27,510.15 147.87,505.48 150.46,500.81 153.05,496.14 155.65,491.47 158.24,486.80 160.84,482.13 163.43,477.46 166.03,472.79 168.62,468.13 171.21,463.46 173.81,458.79 176.40,454.12 179.00,449.45 181.59,444.78 184.18,440.11 186.78,435.44 189.37,430.77 191.97,426.10 194.56,421.43 197.15,416.76 199.75,412.09 202.34,407.42 204.94,402.75 207.53,398.08 210.13,393.41 212.72,388.74 215.31,384.08 217.91,379.41 220.50,374.74 223.10,370.07 225.69,365.40 228.28,360.73 230.88,356.06 233.47,351.39 236.07,346.72 238.66,342.05 241.26,337.38 243.85,332.71 246.44,328.04 249.04,323.37 251.63,318.70 254.23,314.03 256.82,309.36 259.41,304.69 262.01,300.02 264.60,295.36 267.20,290.69 269.79,286.02 272.38,281.35 274.98,276.68 277.57,272.01 280.17,267.34 282.76,262.67 285.36,258.00 287.95,253.33 290.54,248.66 293.14,243.99 295.73,239.32 298.33,234.65 300.92,229.98 303.51,225.31 306.11,220.64 308.70,215.97 311.30,211.31 313.89,206.64 316.49,201.97 319.08,197.30 321.67,192.63 324.27,187.96 326.86,183.29 329.46,178.62 332.05,173.95 334.64,169.28 337.24,164.61 339.83,159.94 342.43,155.27 345.02,150.60 347.62,145.93 350.21,141.26 352.80,136.59 355.40,131.92 357.99,127.26 360.59,122.59 363.18,117.92 365.77,113.25 368.37,108.58 370.96,103.91 373.56,99.24 376.15,94.57 378.74,89.90 381.34,85.23 383.93,80.56 386.53,75.89 389.12,71.22 391.72,66.55 394.31,61.88 396.90,57.21 399.50,52.54 402.09,47.87 404.69,43.20 407.28,38.54 409.87,33.87 412.47,29.20 415.06,24.53 417.66,19.86 420.25,15.19 422.85,10.52 425.44,5.85 428.03,1.18 430.63,-3.49 433.22,-8.16 435.82,-12.83 438.41,-17.50 441.00,-22.17 443.60,-26.84 446.19,-31.51 448.79,-36.18 451.38,-40.85 453.97,-45.51 456.57,-50.18 459.16,-54.85 461.76,-59.52 464.35,-64.19 466.95,-68.86 469.54,-73.53 472.13,-78.20 474.73,-82.87 477.32,-87.54 479.92,-92.21 482.51,-96.88 485.10,-101.55 487.70,-106.22 490.29,-110.89 492.89,-115.56 495.48,-120.23 498.08,-124.90 500.67,-129.57 503.26,-134.23 505.86,-138.90 508.45,-143.57 511.05,-148.24 513.64,-152.91 516.23,-157.58 518.83,-162.25 521.42,-166.92 524.02,-171.59 526.61,-176.26 529.21,-180.93 531.80,-185.60 534.39,-190.27 536.99,-194.94 539.58,-199.61 542.18,-204.28 544.77,-208.95 547.36,-213.62 549.96,-218.28 552.55,-222.95 555.15,-227.62 557.74,-232.29 560.33,-236.96 562.93,-241.63 565.52,-246.30 568.12,-250.97 570.71,-255.64 573.31,-260.31 575.90,-264.98 578.49,-269.65 581.09,-274.32 583.68,-278.99 586.28,-283.66 588.87,-288.33 591.46,-293.00 594.06,-297.67 596.65,-302.33 599.25,-307.00 601.84,-311.67 604.44,-316.34 607.03,-321.01 609.62,-325.68 612.22,-330.35 614.81,-335.02 617.41,-339.69 620.00,-344.36
+ui_text 24.00 302.00 11.00 #A7ABB3 ui \"Fit curve\"
+ui_rect 24.00 310.00 142.00 24.00 6.00 #56B4E9 #56B4E9
+ui_text 34.00 326.00 12.00 #0B141A ui \"Linear\"
+ui_rect 174.00 310.00 142.00 24.00 6.00 #111214 #2A2C31
+ui_text 184.00 326.00 12.00 #EAECEF ui \"Quadratic\"
+ui_rect 24.00 338.00 142.00 24.00 6.00 #111214 #2A2C31
+ui_text 34.00 354.00 12.00 #EAECEF ui \"Cubic\"
+ui_rect 174.00 338.00 142.00 24.00 6.00 #111214 #2A2C31
+ui_text 184.00 354.00 12.00 #EAECEF ui \"Exponential\"
+math_text 24.00 377.82 14.00 italic #EAECEF \"y\"
+math_text 35.87 377.82 14.00 normal #EAECEF \"=\"
+math_text 52.64 372.00 10.08 normal #EAECEF \"9\"
+math_rule 49.28 384.32 11.96 1.00 #EAECEF
+math_text 52.64 387.56 10.08 normal #EAECEF \"5\"
+math_text 61.81 377.82 14.00 italic #EAECEF \"x\"
+math_text 72.89 377.82 14.00 normal #EAECEF \"−\"
+math_text 88.88 372.00 10.08 normal #EAECEF \"2\"
+math_rule 85.52 384.32 11.96 1.00 #EAECEF
+math_text 88.88 387.56 10.08 normal #EAECEF \"5\"
+ui_rect 24.00 402.00 97.20 22.00 11.00 #1D1F24 #2A2C31
+ui_text 33.00 417.00 12.00 #EAECEF mono \"R^2 = 0.8282\"
+ui_rect 196.00 402.00 112.00 22.00 6.00 #56B4E9 #56B4E9
+ui_text 206.00 417.00 12.00 #0B141A ui \"Residuals\"
+"
+    assert quotient_ui.table_regression.golden_snapshot(true) == golden
+}
+
+test "switching models updates the equation and error scenes" {
+    let s = quotient_ui.table_regression.golden_state()
+    let view = quotient_ui.table_regression.golden_view()
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Choose { choice: quotient_ui.table_regression.FitChoice.Quadratic })
+    assert s.fit.ok && s.fit.equation.contains("x^2")
+    let quad = quotient_ui.table_regression.scene_snapshot(s, view, false)
+    assert quad.contains("fit=Quadratic residuals=on")
+    assert quad.contains("fit_path ")
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Choose { choice: quotient_ui.table_regression.FitChoice.Cubic })
+    assert s.fit.ok && s.fit.equation.contains("x^3")
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Choose { choice: quotient_ui.table_regression.FitChoice.Exponential })
+    assert s.fit.ok && s.fit.equation.contains("e^(")
+    let expo = quotient_ui.table_regression.scene_snapshot(s, view, true)
+    assert expo.contains("fit=Exponential")
+    assert expo.contains("math_text ")
+
+    let id = s.tables.active_id
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Table { msg: quotient_ui.data_tables.TableMsg.SetY { id: id, row: 1u64, text: "-4.2" } })
+    assert !s.fit.ok
+    assert s.fit.error == "Exponential fit needs positive y values"
+    let failed = quotient_ui.table_regression.scene_snapshot(s, view, false)
+    assert failed.contains("Exponential fit needs positive y values")
+    assert !failed.contains("fit_path ")
+    assert !failed.contains("residual ")
+
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Choose { choice: quotient_ui.table_regression.FitChoice.Cubic })
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Table { msg: quotient_ui.data_tables.TableMsg.DeleteRow { id: id, row: 3u64 } })
+    quotient_ui.table_regression.update(mut s, quotient_ui.table_regression.RegressionMsg.Table { msg: quotient_ui.data_tables.TableMsg.DeleteRow { id: id, row: 2u64 } })
+    assert !s.fit.ok
+    assert s.fit.error == "Need at least 4 points with different x values"
+}
+
+test "panel clicks choose a model and toggle residuals" {
+    let s = quotient_ui.table_regression.golden_state()
+    assert s.show_residuals
+    assert quotient_ui.table_regression.panel_click(mut s, 190.0, 320.0)
+    match s.choice {
+        .Some(c) => assert quotient_ui.table_regression.choice_label(c) == "Quadratic"
+        .None => assert false
+    }
+    assert s.fit.ok && s.fit.equation.contains("x^2")
+    assert quotient_ui.table_regression.panel_click(mut s, 220.0, 412.0)
+    assert !s.show_residuals
+    assert quotient_ui.table_regression.panel_click(mut s, 40.0, 348.0)
+    match s.choice {
+        .Some(c) => assert quotient_ui.table_regression.choice_label(c) == "Cubic"
+        .None => assert false
+    }
+    assert !quotient_ui.table_regression.panel_click(mut s, 600.0, 200.0)
+}
