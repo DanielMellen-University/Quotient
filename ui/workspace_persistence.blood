@@ -754,3 +754,189 @@ pub fn update_cmds(mut s: Session, move msg: DrawerMsg, move cmds: ui.Cmds<Drawe
     update(mut s, move msg)
     move cmds
 }
+
+/// Label of the button that opens the drawer.
+pub const DRAWER_TOGGLE: str = "Notebooks & History"
+
+/// Width of the slide-over drawer in points.
+pub const DRAWER_W: f32 = 380.0
+
+fn ui_font(pt: f32) -> ui.Font { quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt) }
+
+fn drawer_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, primary: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { tokens.accent } else { tokens.canvas })
+        color: .Some(if primary { tokens.accent_ink } else { tokens.ink })
+        border: .Some(if primary { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 6.0)
+        font: ui_font(13.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn section_tab(s: Session, mut v: ui.View<DrawerMsg>, section: DrawerSection, label: str, tokens: quotient_ui.design.ThemeTokens) {
+    let active = s.section == section
+    let st = v.style(ui.Style {
+        bg: .Some(if active { tokens.accent } else { tokens.surface })
+        color: .Some(if active { tokens.accent_ink } else { tokens.muted })
+        border: .Some(if active { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_PILL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_3, 6.0)
+        font: ui_font(13.0)
+    })
+    let key: str = "drawer-section-"
+    key.push(label.lower())
+    v.button_styled(key, label, st, DrawerMsg.ShowSection { section })
+}
+
+fn row_id(prefix: str, i: u64) -> str {
+    let key: str = prefix.clone()
+    key.push_u64(i)
+    move key
+}
+
+/// Draws the Notebooks & History slide-over drawer.
+pub fn draw_drawer(s: Session, mut v: ui.View<DrawerMsg>) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let panel = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    v.col("notebooks-history-drawer", ui.Box { w: .Fixed { pt: DRAWER_W }, h: .Fill, gap: quotient_ui.design.SPACE_3, style: panel }) { mut v =>
+        v.row("drawer-header", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("drawer-title", DRAWER_TOGGLE, v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+            drawer_button(mut v, "drawer-close", "Close", tokens, false, DrawerMsg.Close)
+        }
+        v.row("drawer-sections", ui.Box { gap: quotient_ui.design.SPACE_2 }) { mut v =>
+            section_tab(s, mut v, DrawerSection.Notebooks, "Notebooks", tokens)
+            section_tab(s, mut v, DrawerSection.History, "History", tokens)
+        }
+        if s.section == DrawerSection.Notebooks {
+            draw_notebooks(s, mut v, tokens)
+        } else {
+            draw_history(s, mut v, tokens)
+        }
+        if !s.status.is_empty() {
+            v.text("drawer-status", s.status.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        }
+    }
+}
+
+fn draw_notebooks(s: Session, mut v: ui.View<DrawerMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let renaming = s.renaming is .Some(_)
+    v.row("drawer-save-row", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        let field_st = v.style(ui.Style {
+            bg: .Some(tokens.canvas)
+            color: .Some(tokens.ink)
+            border: .Some(tokens.hairline)
+            border_w: quotient_ui.design.HAIRLINE
+            radius: quotient_ui.design.RADIUS_CONTROL
+            font: ui_font(quotient_ui.design.TEXT_BODY)
+            pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+        })
+        v.text_field(
+            "drawer-name", "Notebook name", s.name_field.clone(),
+            ui.FieldSpec {
+                w: .Fill
+                h: .Fixed { pt: 32.0 }
+                font: .Some(ui_font(quotient_ui.design.TEXT_BODY))
+                style: field_st
+            },
+            |move change| DrawerMsg.EditName { change },
+        )
+        if renaming {
+            drawer_button(mut v, "drawer-rename-confirm", "Rename", tokens, true, DrawerMsg.ConfirmRename)
+            drawer_button(mut v, "drawer-rename-cancel", "Cancel", tokens, false, DrawerMsg.CancelRename)
+        } else {
+            drawer_button(mut v, "drawer-save", "Save", tokens, true, DrawerMsg.SaveNotebook)
+        }
+    }
+    if s.notebooks.is_empty() {
+        v.text("drawer-no-notebooks", "No saved notebooks yet", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+    }
+    for i in 0u64..s.notebooks.len() {
+        let n = s.notebooks[i].clone()
+        let current = n.id == s.open_notebook
+        let card = v.style(ui.Style {
+            bg: .Some(tokens.canvas)
+            border: .Some(if current { tokens.accent } else { tokens.hairline })
+            border_w: quotient_ui.design.HAIRLINE
+            radius: quotient_ui.design.RADIUS_CARD
+            pad: ui.Insets.all(quotient_ui.design.SPACE_2)
+        })
+        v.row(row_id("drawer-notebook-", i), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center, style: card }) { mut v =>
+            v.text(row_id("drawer-notebook-name-", i), n.name.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+            drawer_button(mut v, row_id("drawer-open-", i), "Open ${n.name}", tokens, false, DrawerMsg.OpenNotebook { index: i })
+            drawer_button(mut v, row_id("drawer-rename-", i), "Rename ${n.name}", tokens, false, DrawerMsg.StartRename { index: i })
+            drawer_button(mut v, row_id("drawer-delete-", i), "Delete ${n.name}", tokens, false, DrawerMsg.DeleteNotebook { index: i })
+        }
+    }
+    draw_pinned(s, mut v, tokens)
+}
+
+fn draw_pinned(s: Session, mut v: ui.View<DrawerMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    v.text("drawer-pinned-title", "Pinned solutions", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+    if s.pinned.is_empty() {
+        v.text("drawer-no-pins", "No pinned solutions", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+    }
+    for i in 0u64..s.pinned.len() {
+        let p = s.pinned[i].clone()
+        v.row(row_id("drawer-pin-", i), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text(row_id("drawer-pin-text-", i), "${p.input} : ${p.result}", v.style(ui.Style { color: .Some(tokens.ink), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY) }))
+            drawer_button(mut v, row_id("drawer-unpin-", i), "Unpin ${p.input}", tokens, false, DrawerMsg.UnpinSolution { index: i })
+        }
+    }
+}
+
+fn draw_history(s: Session, mut v: ui.View<DrawerMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let recent = recent_solves(s.workspace)
+    if recent.is_empty() {
+        v.text("drawer-no-history", "No Solve history yet", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+    }
+    for i in 0u64..recent.len() {
+        let h = recent[i].clone()
+        let card = v.style(ui.Style {
+            bg: .Some(tokens.canvas)
+            border: .Some(tokens.hairline)
+            border_w: quotient_ui.design.HAIRLINE
+            radius: quotient_ui.design.RADIUS_CARD
+            pad: ui.Insets.all(quotient_ui.design.SPACE_2)
+        })
+        v.col(row_id("drawer-history-", i), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, style: card }) { mut v =>
+            v.text(row_id("drawer-history-input-", i), h.input.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY) }))
+            v.text(row_id("drawer-history-result-", i), h.result.clone(), v.style(ui.Style { color: .Some(if h.ok { tokens.muted } else { tokens.danger }), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 13.0) }))
+            v.row(row_id("drawer-history-actions-", i), ui.Box { gap: quotient_ui.design.SPACE_2 }) { mut v =>
+                drawer_button(mut v, row_id("drawer-rerun-", i), "Re-run ${h.input}", tokens, true, DrawerMsg.RerunSolve { row: i })
+                drawer_button(mut v, row_id("drawer-pin-", i), "Pin ${h.input}", tokens, false, DrawerMsg.PinSolution { row: i })
+            }
+        }
+    }
+}
+
+/// Draws the workspace area with the drawer toggle, and the slide-over
+/// drawer on the right when it is open.
+pub fn draw(s: Session, mut v: ui.View<DrawerMsg>) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_4) })
+    v.row("persistence-root", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: root }) { mut v =>
+        v.col("persistence-main", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3 }) { mut v =>
+            v.row("persistence-toolbar", ui.Box { w: .Fill, align: .Center, gap: quotient_ui.design.SPACE_2 }) { mut v =>
+                drawer_button(mut v, "drawer-toggle", DRAWER_TOGGLE, tokens, s.drawer_open, DrawerMsg.Toggle)
+                let saved = if s.autosave.dirty { "Unsaved changes" } else if s.autosave.saves > 0u64 { "Saved" } else { "Auto-save on" }
+                v.text("persistence-save-state", saved, v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            }
+            let tab = if s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve { "Solve" } else { "Graph" }
+            v.text("persistence-tab", "Active tab: $tab", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            for i in 0u64..s.workspace.expressions.len() {
+                let e = s.workspace.expressions[i].clone()
+                v.text(row_id("persistence-expression-", i), e.source.clone(), v.style(ui.Style { color: .Some(if e.visible { tokens.ink } else { tokens.subtle }), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+            }
+        }
+        if s.drawer_open { draw_drawer(s, mut v) }
+    }
+}
