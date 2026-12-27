@@ -503,3 +503,166 @@ pub fn matrix_rref(a: Matrix) -> RrefResult fails { MatrixError } {
     note(mut done, "result", summary, rows_inline(result.entries, 0u64))
     RrefResult { matrix: result, rank: rank, steps: done }
 }
+
+priv fn paren(value: quotient_engine.rational.Rational) -> str {
+    if value.is_negative() || value.denominator() != std.bigint.BigInt.one() {
+        let out = "("
+        out.push(value.to_str())
+        out.push(")")
+        return out
+    }
+    value.to_str()
+}
+
+priv fn minor(a: Matrix, skip_row: u64, skip_col: u64) -> Matrix {
+    let rows: Vec<Vec<quotient_engine.rational.Rational>> = []
+    for i in 0u64..a.rows {
+        if i == skip_row { continue }
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for j in 0u64..a.cols {
+            if j == skip_col { continue }
+            row.push(a.entries[i][j].clone())
+        }
+        rows.push(row)
+    }
+    Matrix { rows: a.rows - 1u64, cols: a.cols - 1u64, entries: rows }
+}
+
+/// Determinant of a square matrix of size at most 3 by cofactor expansion.
+priv fn cofactor_det(a: Matrix, mut steps: Vec<MatrixStep>) -> quotient_engine.rational.Rational fails { MatrixError } {
+    let here = rows_inline(a.entries, 0u64)
+    if a.rows == 1u64 {
+        let v = a.entries[0u64][0u64].clone()
+        let d = "The determinant of a 1 by 1 matrix is its only entry, "
+        d.push(v.to_str())
+        d.push(".")
+        note(mut steps, "cofactor", d, here)
+        return v
+    }
+    if a.rows == 2u64 {
+        let p = try { a.entries[0u64][0u64].mul(a.entries[1u64][1u64])? } catch { e => fail rational_error(e) }
+        let q = try { a.entries[0u64][1u64].mul(a.entries[1u64][0u64])? } catch { e => fail rational_error(e) }
+        let v = try { p.sub(q)? } catch { e => fail rational_error(e) }
+        let d = "For a 2 by 2 matrix the determinant is a d minus b c: "
+        d.push(paren(a.entries[0u64][0u64].clone()))
+        d.push(" times ")
+        d.push(paren(a.entries[1u64][1u64].clone()))
+        d.push(" minus ")
+        d.push(paren(a.entries[0u64][1u64].clone()))
+        d.push(" times ")
+        d.push(paren(a.entries[1u64][0u64].clone()))
+        d.push(" gives ")
+        d.push(p.to_str())
+        d.push(" minus ")
+        d.push(paren(q.clone()))
+        d.push(", which is ")
+        d.push(v.to_str())
+        d.push(".")
+        note(mut steps, "cofactor", d, here)
+        return v
+    }
+    let intro = "Expand the determinant along row 1 using cofactors. Each cofactor is the determinant of the minor left after deleting row 1 and that column, with a plus or minus sign."
+    note(mut steps, "expand", intro, here)
+    let total = quotient_engine.rational.Rational.zero()
+    for j in 0u64..3u64 {
+        let entry = a.entries[0u64][j].clone()
+        let sub = minor(a, 0u64, j)
+        let minor_text = rows_inline(sub.entries, 0u64)
+        let m = cofactor_det(sub, mut steps)?
+        let negative = j == 1u64
+        let cofactor = if negative { m.neg() } else { m.clone() }
+        let product = try { entry.mul(cofactor)? } catch { e => fail rational_error(e) }
+        let d = "The minor for row 1, column "
+        d.push(label(j))
+        d.push(" is ")
+        d.push(minor_text)
+        d.push(" with determinant ")
+        d.push(m.to_str())
+        d.push(", so the cofactor is ")
+        d.push(cofactor.to_str())
+        d.push(". Multiplying by the entry ")
+        d.push(entry.to_str())
+        d.push(" gives ")
+        d.push(product.to_str())
+        d.push(".")
+        note(mut steps, "cofactor", d, here)
+        total = try { total.add(product)? } catch { e => fail rational_error(e) }
+    }
+    total
+}
+
+priv fn triangular_det(a: Matrix) -> DetResult fails { MatrixError } {
+    let n = a.rows
+    let intro = "Reduce the matrix to upper triangular form by row swaps and by subtracting multiples of the pivot row from the rows below. A row swap changes the sign of the determinant, and the other operations leave it unchanged."
+    let work = Work { rows: clone_rows(a.entries), split: 0u64, steps: [] }
+    note(mut work.steps, "start", intro, rows_inline(work.rows, 0u64))
+    let swaps = 0u64
+    let det = quotient_engine.rational.Rational.one()
+    for col in 0u64..n {
+        let found = col
+        while found < n && work.rows[found][col].is_zero() { found += 1u64 }
+        if found == n {
+            let d = "Column "
+            d.push(label(col))
+            d.push(" has no nonzero pivot at or below row ")
+            d.push(label(col))
+            d.push(", so the matrix is singular and the determinant is 0.")
+            note(mut work.steps, "result", d, rows_inline(work.rows, 0u64))
+            return DetResult { value: quotient_engine.rational.Rational.zero(), method: "row reduction", steps: work.steps }
+        }
+        if found != col {
+            swap_rows(mut work, col, found, " to bring a nonzero pivot into place, which changes the sign of the determinant.")
+            swaps += 1u64
+        }
+        let pivot = work.rows[col][col].clone()
+        for row in (col + 1u64)..n {
+            let below = work.rows[row][col].clone()
+            if below.is_zero() { continue }
+            let factor = try { below.div(pivot)? } catch { e => fail rational_error(e) }
+            eliminate_row(mut work, row, col, factor, col)?
+        }
+        det = try { det.mul(pivot)? } catch { e => fail rational_error(e) }
+    }
+    if swaps % 2u64 == 1u64 { det = det.neg() }
+    let d = "The determinant is the product of the diagonal entries "
+    for i in 0u64..n {
+        if i > 0u64 { d.push(" times ") }
+        d.push(paren(work.rows[i][i].clone()))
+    }
+    d.push(", which is ")
+    let magnitude = if swaps % 2u64 == 1u64 { det.neg() } else { det.clone() }
+    d.push(magnitude.to_str())
+    d.push(". There ")
+    d.push(if swaps == 1u64 { "was 1 row swap" } else { "were " })
+    if swaps != 1u64 {
+        d.push(std.bigint.BigInt.from_u64(swaps).to_str())
+        d.push(" row swaps")
+    }
+    if swaps % 2u64 == 1u64 {
+        d.push(", an odd count, so the sign flips and the determinant is ")
+    } else {
+        d.push(", an even count, so the sign stays and the determinant is ")
+    }
+    d.push(det.to_str())
+    d.push(".")
+    note(mut work.steps, "result", d, rows_inline(work.rows, 0u64))
+    DetResult { value: det, method: "row reduction", steps: work.steps }
+}
+
+/// Exact determinant with step-by-step cofactor expansion up to 3 by 3,
+/// or row reduction with swap tracking for larger matrices.
+pub fn matrix_det(a: Matrix) -> DetResult fails { MatrixError } {
+    validate(a)?
+    if a.rows != a.cols { fail .NotSquare }
+    let steps: Vec<MatrixStep> = []
+    if a.rows <= 3u64 {
+        let value = cofactor_det(matrix_clone(a), mut steps)?
+        let d = "The determinant is "
+        d.push(value.to_str())
+        d.push(".")
+        note(mut steps, "result", d, rows_inline(a.entries, 0u64))
+        return DetResult { value: value, method: "cofactor", steps: steps }
+    }
+    triangular_det(matrix_clone(a))?
+
+}
