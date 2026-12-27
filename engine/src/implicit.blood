@@ -222,3 +222,119 @@ priv fn m_tanh(x: f64) -> f64 {
 }
 
 
+priv fn rad_input(value: f64, mode: quotient_engine.numeric.AngleMode) -> f64 {
+    match mode {
+        .Rad => value,
+        .Deg => value * (std.f64.PI / 180.0),
+    }
+}
+
+priv fn angle_output(radians: f64, mode: quotient_engine.numeric.AngleMode) -> f64 {
+    match mode {
+        .Rad => radians,
+        .Deg => radians * (180.0 / std.f64.PI),
+    }
+}
+
+priv fn apply_call(name: str, x: f64, mode: quotient_engine.numeric.AngleMode) -> f64 fails { ImplicitError } {
+    match name {
+        "sin" => m_sin(rad_input(x, mode)),
+        "cos" => m_cos(rad_input(x, mode)),
+        "tan" => m_tan(rad_input(x, mode)),
+        "csc" => 1.0 / m_sin(rad_input(x, mode)),
+        "sec" => 1.0 / m_cos(rad_input(x, mode)),
+        "cot" => 1.0 / m_tan(rad_input(x, mode)),
+        "asin" => if m_abs(x) > 1.0 { std.f64.NAN } else { angle_output(m_asin(x), mode) },
+        "acos" => if m_abs(x) > 1.0 { std.f64.NAN } else { angle_output(m_acos(x), mode) },
+        "atan" => angle_output(m_atan(x), mode),
+        "sinh" => (m_exp(x) - m_exp(0.0 - x)) * 0.5,
+        "cosh" => (m_exp(x) + m_exp(0.0 - x)) * 0.5,
+        "tanh" => m_tanh(x),
+        "ln" => if x < 0.0 { std.f64.NAN } else { m_ln(x) },
+        "log10" => if x < 0.0 { std.f64.NAN } else { m_ln(x) * 0.4342944819032518 },
+        "exp" => m_exp(x),
+        "sqrt" => x.sqrt(),
+        "abs" => x.abs(),
+        "floor" => x.floor(),
+        "ceil" => x.ceil(),
+        "round" => x.round(),
+        _ => fail .Evaluation(.UnknownFunction),
+    }
+}
+
+priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { ImplicitError } {
+    match expr {
+        .Num(number) => number.to_f64(),
+        .Float(value) => value,
+        .Const(constant) => match constant {
+            .Pi => std.f64.PI,
+            .E => std.f64.E,
+            .Inf => std.f64.INFINITY,
+            .I => std.f64.NAN,
+        },
+        .Var(name) => {
+            if name == "pi" { return std.f64.PI }
+            if name == "e" { return std.f64.E }
+            if name == "tau" { return std.f64.TAU }
+            let .Some(value) = variables.lookup_str(name) else { fail .Evaluation(.UnknownVariable) }
+            value
+        },
+        .Add(parts) => {
+            let .Some(first) = parts.get_view(0u64) else { return 0.0 }
+            let total = eval_node(first, variables, mode)?
+            let at = 1u64
+            while at < parts.len() {
+                total += eval_node(parts[at], variables, mode)?
+                at += 1u64
+            }
+            total
+        },
+        .Mul(parts) => {
+            let total: f64 = 1.0
+            for part in parts { total *= eval_node(part, variables, mode)? }
+            total
+        },
+        .Neg(child) => 0.0 - eval_node(std.Box.view(child), variables, mode)?,
+        .Div(left, right) => {
+            let numerator = eval_node(std.Box.view(left), variables, mode)?
+            let denominator = eval_node(std.Box.view(right), variables, mode)?
+            numerator / denominator
+        },
+        .Pow(left, right) => {
+            let base = eval_node(std.Box.view(left), variables, mode)?
+            let exponent = eval_node(std.Box.view(right), variables, mode)?
+            m_pow(base, exponent)
+        },
+        .Call(name, args) => {
+            if name == "min" || name == "max" {
+                let .Some(first) = args.get_view(0u64) else { fail .Evaluation(.WrongArity) }
+                let best = eval_node(first, variables, mode)?
+                let at = 1u64
+                while at < args.len() {
+                    let value = eval_node(args[at], variables, mode)?
+                    best = if name == "min" { best.minimum(value) } else { best.maximum(value) }
+                    at += 1u64
+                }
+                return best
+            }
+            if args.len() != 1u64 { fail .Evaluation(.WrongArity) }
+            apply_call(name, eval_node(args[0u64], variables, mode)?, mode)?
+        },
+        _ => fail .Evaluation(.UnsupportedExpression),
+    }
+}
+
+priv fn eval(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { ImplicitError } {
+    eval_node(expr, variables, mode)?
+}
+
+priv fn field_value(field: Field, variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { ImplicitError } {
+    match field {
+        .Direct(expr) => eval(expr, variables, mode)?,
+        .Difference(lhs, rhs) => {
+            let a = eval(lhs, variables, mode)?
+            let b = eval(rhs, variables, mode)?
+            a - b
+        },
+    }
+}
