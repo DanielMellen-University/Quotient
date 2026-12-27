@@ -1,0 +1,122 @@
+/// Direct native tests for shareable URL hashes and .quotient.json
+/// import/export (QT-095).
+namespace quotient_ui.url_json_share_tests
+
+fn sample() -> quotient_ui.workspace_state.WorkspaceState {
+    let s = quotient_ui.workspace_state.new_workspace()
+    let a = quotient_ui.workspace_state.add_expression(mut s, "y = a x^2 + b")
+    let _ = quotient_ui.workspace_state.add_expression(mut s, "y = sin(x) / x")
+    let _ = quotient_ui.workspace_state.add_expression(mut s, "x^2 + y^2 = 9")
+    let _ = quotient_ui.workspace_state.set_expression_visible(mut s, a + 1u64, false)
+    let _ = quotient_ui.workspace_state.set_expression_cursor(mut s, a, 4u64)
+    let _ = quotient_ui.workspace_state.set_slider(mut s, "a", 2.5)
+    let _ = quotient_ui.workspace_state.set_slider(mut s, "b", -0.125)
+    let _ = quotient_ui.workspace_state.set_slider(mut s, "k", 0.333333333333)
+    quotient_ui.workspace_state.set_angle_mode(mut s, quotient_ui.workspace_state.AngleMode.Degrees)
+    quotient_ui.workspace_state.set_precision(mut s, 4u64)
+    quotient_ui.workspace_state.record_solve(mut s, "x^2 - 5x + 6 = 0", "solve", "x = 2, x = 3", true)
+    let _ = quotient_ui.workspace_state.add_highlight(mut s, a, "x = 2", 2.0)
+    let _ = quotient_ui.workspace_state.switch_tab(mut s, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    quotient_ui.workspace_state.focus_solve_input(mut s, 5u64)
+    quotient_ui.workspace_state.set_solve_scroll(mut s, 120.0)
+    let v = s.viewport
+    v.x_min = -4.25
+    v.x_max = 6.5
+    v.y_min = -2.5
+    v.y_max = 5.125
+    quotient_ui.workspace_state.set_viewport(mut s, v)
+    move s
+}
+
+fn pins() -> Vec<quotient_ui.workspace_persistence.PinnedSolution> {
+    [
+        quotient_ui.workspace_persistence.PinnedSolution { input: "x^2 - 5x + 6 = 0", result: "x = 2, x = 3" }
+        quotient_ui.workspace_persistence.PinnedSolution { input: "d/dx x^3", result: "3x^2" }
+    ]
+}
+
+fn sample_doc() -> quotient_ui.workspace_persistence.SavedWorkspace {
+    quotient_ui.workspace_persistence.capture(sample(), pins())
+}
+
+fn same_pins(a: Vec<quotient_ui.workspace_persistence.PinnedSolution>, b: Vec<quotient_ui.workspace_persistence.PinnedSolution>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].input != b[i].input || a[i].result != b[i].result { return false }
+    }
+    true
+}
+
+fn same_workspace(a: quotient_ui.workspace_state.WorkspaceState, b: quotient_ui.workspace_state.WorkspaceState) -> bool {
+    if !quotient_ui.workspace_state.same_snapshot(quotient_ui.workspace_state.snapshot(a), quotient_ui.workspace_state.snapshot(b)) { return false }
+    if a.active_tab != b.active_tab { return false }
+    if a.scroll.solve != b.scroll.solve || a.scroll.graph_rail != b.scroll.graph_rail || a.scroll.history != b.scroll.history { return false }
+    let va = a.viewport
+    let vb = b.viewport
+    va.x_min == vb.x_min && va.x_max == vb.x_max && va.y_min == vb.y_min && va.y_max == vb.y_max && va.width == vb.width && va.height == vb.height && va.square == vb.square
+}
+
+/// Checks that a decoded document restores the sample workspace
+/// exactly: expressions, sliders, viewport bounds, and pins.
+fn restores_sample(outcome: quotient_ui.url_json_share.ShareOutcome) -> bool {
+    if !outcome.ok { return false }
+    let restored = quotient_ui.workspace_persistence.restore(outcome.doc)
+    let original = sample()
+    if !same_workspace(original, restored) { return false }
+    if restored.expressions.len() != 3u64 || restored.sliders.len() != 3u64 { return false }
+    if restored.viewport.x_min != -4.25 || restored.viewport.x_max != 6.5 { return false }
+    if restored.viewport.y_min != -2.5 || restored.viewport.y_max != 5.125 { return false }
+    same_pins(outcome.doc.pinned, pins())
+}
+
+test "URL-safe base64 round trips bytes" {
+    let bytes: Vec<u8> = [0u8, 1u8, 250u8, 251u8, 252u8, 253u8, 254u8, 255u8, 62u8, 63u8]
+    let enc = quotient_ui.url_json_share.base64url_encode(bytes.clone())
+    assert !enc.contains("+") && !enc.contains("/") && !enc.contains("=")
+    let back = quotient_ui.url_json_share.base64url_decode(enc)
+    assert back is .Some(_)
+    if back is .Some(b) { assert b == bytes }
+}
+
+test "URL-safe base64 rejects padding and foreign characters" {
+    assert quotient_ui.url_json_share.base64url_decode("") is .None
+    assert quotient_ui.url_json_share.base64url_decode("abc=") is .None
+    assert quotient_ui.url_json_share.base64url_decode("ab+c") is .None
+    assert quotient_ui.url_json_share.base64url_decode("ab/c") is .None
+    assert quotient_ui.url_json_share.base64url_decode("a b") is .None
+    assert quotient_ui.url_json_share.base64url_decode("%41") is .None
+}
+
+test "zlib compression round trips workspace JSON" {
+    let json = quotient_ui.workspace_persistence.encode(sample_doc())
+    let z = quotient_ui.url_json_share.compress_json(json.clone())
+    assert z.len() < json.len()
+    let back = quotient_ui.url_json_share.decompress_json(z.clone(), 1048576u64)
+    assert back is .Some(_)
+    if back is .Some(t) { assert t == json }
+    assert quotient_ui.url_json_share.compress_json(json.clone()) == z
+    assert quotient_ui.url_json_share.decompress_json(z, 8u64) is .None
+}
+
+test "share payload round trip preserves expressions, sliders, and viewport" {
+    let payload = quotient_ui.url_json_share.encode_payload(sample_doc())
+    assert restores_sample(quotient_ui.url_json_share.decode_payload(payload))
+}
+
+test "share link replaces the fragment and round trips through the URL" {
+    let link = quotient_ui.url_json_share.share_link("https://quotient.example/app?x=1#old", sample_doc())
+    assert link.starts_with("https://quotient.example/app?x=1#q=")
+    assert !link.contains("#old")
+    let fragment = quotient_ui.url_json_share.share_fragment(sample_doc())
+    assert fragment.starts_with("#q=")
+    assert restores_sample(quotient_ui.url_json_share.open_share_url(link))
+    assert restores_sample(quotient_ui.url_json_share.open_share_url(fragment))
+}
+
+test "empty workspace round trips through a share link" {
+    let doc = quotient_ui.workspace_persistence.capture(quotient_ui.workspace_state.new_workspace(), [])
+    let link = quotient_ui.url_json_share.share_link("", doc.clone())
+    let outcome = quotient_ui.url_json_share.open_share_url(link)
+    assert outcome.ok
+    assert quotient_ui.workspace_persistence.encode(outcome.doc) == quotient_ui.workspace_persistence.encode(doc)
+}
