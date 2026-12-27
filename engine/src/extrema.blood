@@ -1,0 +1,103 @@
+namespace quotient_engine.extrema
+
+/// Whether a located point is a local minimum or a local maximum.
+@derive(Copy, Eq)
+pub enum Kind { Minimum, Maximum }
+
+/// One local extremum of an explicit curve.
+@derive(Copy)
+pub struct Extremum {
+    pub x: f64,
+    pub y: f64,
+    pub kind: Kind,
+}
+
+pub enum ExtremaError {
+    Parse(quotient_engine.parser.ParseError),
+    Shape,
+    InvalidOptions,
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+pub const MIN_SAMPLES: u64 = 16u64
+pub const MAX_SAMPLES: u64 = 4096u64
+
+/// Viewport and evaluation settings for an extrema search.
+pub struct Options {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    /// Base intervals across the viewport x range.
+    pub samples: u64,
+    pub mode: quotient_engine.numeric.AngleMode,
+    pub variables: Map<str, f64>,
+}
+
+pub fn Options.new(x_min: f64, x_max: f64) -> Options {
+    Options {
+        x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0,
+        samples: 256u64, mode: .Rad, variables: Map.new<str, f64>(),
+    }
+}
+
+pub fn kind_name(kind: Kind) -> str {
+    match kind {
+        .Minimum => "minimum",
+        .Maximum => "maximum",
+    }
+}
+
+priv fn valid_axis(lo: f64, hi: f64) -> bool {
+    let span = hi - lo
+    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
+}
+
+pub fn check_options(options: Options) fails { ExtremaError } {
+    if !valid_axis(options.x_min, options.x_max) || !valid_axis(options.y_min, options.y_max) {
+        fail .InvalidOptions
+    }
+    if options.samples < MIN_SAMPLES || options.samples > MAX_SAMPLES { fail .InvalidOptions }
+    if options.variables.len() > quotient_engine.numeric.MAX_BINDINGS { fail .InvalidOptions }
+}
+
+priv fn clone_expr(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExtremaError } {
+    try {
+        quotient_engine.ast.expr_clone(expr)?
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+priv fn mentions_y(expr: quotient_engine.ast.Expr) -> bool fails { ExtremaError } {
+    try {
+        quotient_engine.ast.free_vars(expr)?.contains("y")
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+priv fn bare_y(expr: quotient_engine.ast.Expr) -> bool {
+    expr is .Var(name) && name == "y"
+}
+
+/// Read an explicit curve: a bare expression in x, or y = f(x) / f(x) = y.
+pub fn curve_of(source: str) -> quotient_engine.ast.Expr fails { ExtremaError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    let .Single(row) = graph else { fail .Shape }
+    if !row.restrictions.is_empty() { fail .Shape }
+    let expr = row.expression
+    if expr is .Rel(op, left_box, right_box) {
+        if !(op is .Eq) { fail .Shape }
+        let left = clone_expr(std.Box.view(left_box))?
+        let right = clone_expr(std.Box.view(right_box))?
+        if bare_y(left) && !mentions_y(right)? { return right }
+        if bare_y(right) && !mentions_y(left)? { return left }
+        fail .Shape
+    }
+    if mentions_y(expr)? { fail .Shape }
+    expr
+}
