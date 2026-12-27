@@ -115,3 +115,82 @@ priv fn flipped(relation: Relation) -> Relation {
     }
 }
 
+priv fn n(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+priv fn integer(value: i64) -> quotient_engine.ast.Expr { .Num(n(value)) }
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move child) }
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { InequalityError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { InequalityError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { InequalityError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { InequalityError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Internal }
+}
+
+/// Show a subtracted term with a minus sign instead of a plus and a negative.
+priv fn pretty(value: str) -> str {
+    value.replace(" + -(", " - (").replace(" + -", " - ")
+}
+
+priv fn poly_clone(p: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { InequalityError } {
+    if p.is_zero() { return quotient_engine.polynomial.Poly.zero() }
+    let values: Vec<quotient_engine.rational.Rational> = []
+    let degree = p.degree() ?? 0u64
+    for k in 0u64..(degree + 1u64) { values.push(p.coefficient(k)) }
+    try { quotient_engine.polynomial.Poly.new(move values)? } catch { _ => fail .Limit }
+}
+
+priv fn poly_mul(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { InequalityError } {
+    try { quotient_engine.polynomial.poly_mul(a, b)? } catch { _ => fail .Limit }
+}
+
+priv fn poly_text(p: quotient_engine.polynomial.Poly, variable: str) -> str fails { InequalityError } {
+    let ast = try { quotient_engine.polynomial.poly_to_ast(p, variable)? } catch { _ => fail .Limit }
+    pretty(text(ast)?)
+}
+
+priv fn degree(p: quotient_engine.polynomial.Poly) -> i64 {
+    match p.degree() { .Some(d) => d.to_i64(), .None => -1i64 }
+}
+
+/// Evaluate a polynomial exactly at a rational point with Horner's rule.
+priv fn evaluate(p: quotient_engine.polynomial.Poly, x: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { InequalityError } {
+    let total = n(0)
+    if p.is_zero() { return total }
+    let top = degree(p).to_u64()
+    for index in 0u64..(top + 1u64) {
+        let k = top - index
+        total = try { total.mul(x)?.add(p.coefficient(k))? } catch { _ => fail .Limit }
+    }
+    total
+}
+
+priv fn sign_of(value: quotient_engine.rational.Rational) -> i64 {
+    if value.is_zero() { 0i64 } else if value.is_negative() { -1i64 } else { 1i64 }
+}
+
+priv struct Recorder {
+    steps: Vec<str>,
+    log: quotient_engine.steps.StepLog,
+    previous: str,
+}
+
+/// Record one plain-English step and the state it leads to.
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, sentence: str, after: str) fails { InequalityError } {
+    let before = if rec.previous.is_empty() { "start" } else { rec.previous.clone() }
+    let shown = if after == before { "${after} " } else { after.clone() }
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(before, before.clone()), quotient_engine.steps.snapshot(shown, after.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(sentence.clone())
+    rec.previous = after.clone()
+}
+
