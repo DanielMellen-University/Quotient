@@ -144,3 +144,88 @@ pub fn solve_set(source: str) -> Option<IntervalSet> {
         .Err(_) => .None
     }
 }
+
+/// Reads a decimal label such as "-2", "0.5", or "3/4". Returns none
+/// for symbolic labels such as "sqrt(2)".
+pub fn parse_decimal(label: str) -> Option<f64> {
+    let s = trim_space(label)
+    if s.is_empty() { return .None }
+    let slash: Option<u64> = .None
+    let k = 0u64
+    while k < s.len() {
+        if s.byte(k) == 47u8 && slash.is_none() { slash = .Some(k) }
+        k += 1u64
+    }
+    match slash {
+        .Some(at) => {
+            let num = parse_decimal(s[0u64..at])
+            let den = parse_decimal(s[at + 1u64..s.len()])
+            match (num, den) {
+                (.Some(a), .Some(b)) => if b == 0.0 { .None } else { .Some(a / b) }
+                _ => .None
+            }
+        }
+        .None => {
+            let i = 0u64
+            let neg = false
+            if s.byte(0u64) == 45u8 { neg = true; i = 1u64 }
+            if i >= s.len() { return .None }
+            let whole: f64 = 0.0
+            let frac: f64 = 0.0
+            let scale: f64 = 1.0
+            let dot = false
+            let digits = 0u64
+            while i < s.len() {
+                let b = s.byte(i)
+                if b == 46u8 {
+                    if dot { return .None }
+                    dot = true
+                } else if b >= 48u8 && b <= 57u8 {
+                    let d = (b - 48u8).to_f64()
+                    if dot { scale = scale * 10.0; frac = frac + d / scale } else { whole = whole * 10.0 + d }
+                    digits += 1u64
+                } else {
+                    return .None
+                }
+                i += 1u64
+            }
+            if digits == 0u64 { return .None }
+            let v = whole + frac
+            .Some(if neg { -v } else { v })
+        }
+    }
+}
+
+fn route_bound(label: str, closed: bool, numeric: Vec<f64>, mut cursor: Vec<u64>) -> Bound {
+    if label == "-inf" { return neg_inf_bound() }
+    if label == "inf" { return pos_inf_bound() }
+    let at = cursor[0u64]
+    let value = 0.0
+    let known = false
+    if at < numeric.len() {
+        value = numeric[at]
+        known = true
+        cursor[0u64] = at + 1u64
+    }
+    if !known {
+        match parse_decimal(label) {
+            .Some(v) => value = v
+            .None => value = 0.0
+        }
+    }
+    finite_bound(value, label, closed)
+}
+
+/// Reads the structured intervals of a solve router result
+/// (engine::solve_router route_inequality). Finite endpoint positions
+/// come from the result's numeric list, in endpoint order.
+pub fn from_route(res: quotient_engine.solve_router.RouteResult) -> IntervalSet {
+    let spans: Vec<Span> = []
+    let cursor: Vec<u64> = [0u64]
+    for iv in res.intervals {
+        let lo = route_bound(iv.lower, iv.lower_closed, res.numeric, mut cursor)
+        let hi = route_bound(iv.upper, iv.upper_closed, res.numeric, mut cursor)
+        spans.push(Span { lower: lo, upper: hi, text: iv.text.clone() })
+    }
+    make_set("x", spans, [])
+}
