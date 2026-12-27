@@ -1,0 +1,653 @@
+namespace quotient_engine.extrema
+
+/// Whether a located point is a local minimum or a local maximum.
+@derive(Copy, Eq)
+pub enum Kind { Minimum, Maximum }
+
+/// One local extremum of an explicit curve.
+@derive(Copy)
+pub struct Extremum {
+    pub x: f64,
+    pub y: f64,
+    pub kind: Kind,
+}
+
+pub enum ExtremaError {
+    Parse(quotient_engine.parser.ParseError),
+    Shape,
+    InvalidOptions,
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+pub const MIN_SAMPLES: u64 = 16u64
+pub const MAX_SAMPLES: u64 = 4096u64
+
+/// Viewport and evaluation settings for an extrema search.
+pub struct Options {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    /// Base intervals across the viewport x range.
+    pub samples: u64,
+    pub mode: quotient_engine.numeric.AngleMode,
+    pub variables: Map<str, f64>,
+}
+
+pub fn Options.new(x_min: f64, x_max: f64) -> Options {
+    Options {
+        x_min: x_min, x_max: x_max, y_min: -10.0, y_max: 10.0,
+        samples: 256u64, mode: .Rad, variables: Map.new<str, f64>(),
+    }
+}
+
+pub fn kind_name(kind: Kind) -> str {
+    match kind {
+        .Minimum => "minimum",
+        .Maximum => "maximum",
+    }
+}
+
+priv fn valid_axis(lo: f64, hi: f64) -> bool {
+    let span = hi - lo
+    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
+}
+
+pub fn check_options(options: Options) fails { ExtremaError } {
+    if !valid_axis(options.x_min, options.x_max) || !valid_axis(options.y_min, options.y_max) {
+        fail .InvalidOptions
+    }
+    if options.samples < MIN_SAMPLES || options.samples > MAX_SAMPLES { fail .InvalidOptions }
+    if options.variables.len() > quotient_engine.numeric.MAX_BINDINGS { fail .InvalidOptions }
+}
+
+priv fn clone_expr(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExtremaError } {
+    try {
+        quotient_engine.ast.expr_clone(expr)?
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+priv fn mentions_y(expr: quotient_engine.ast.Expr) -> bool fails { ExtremaError } {
+    try {
+        quotient_engine.ast.free_vars(expr)?.contains("y")
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+priv fn bare_y(expr: quotient_engine.ast.Expr) -> bool {
+    expr is .Var(name) && name == "y"
+}
+
+/// Read an explicit curve: a bare expression in x, or y = f(x) / f(x) = y.
+pub fn curve_of(source: str) -> quotient_engine.ast.Expr fails { ExtremaError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    let .Single(row) = graph else { fail .Shape }
+    if !row.restrictions.is_empty() { fail .Shape }
+    let expr = row.expression
+    if expr is .Rel(op, left_box, right_box) {
+        if !(op is .Eq) { fail .Shape }
+        let left = clone_expr(std.Box.view(left_box))?
+        let right = clone_expr(std.Box.view(right_box))?
+        if bare_y(left) && !mentions_y(right)? { return right }
+        if bare_y(right) && !mentions_y(left)? { return left }
+        fail .Shape
+    }
+    if mentions_y(expr)? { fail .Shape }
+    expr
+}
+
+/// Evaluate the curve at one x with the active slider bindings.
+priv fn value_at(expr: quotient_engine.ast.Expr, x: f64, options: Options) -> f64 fails { ExtremaError } {
+    let variables = options.variables.clone()
+    variables.insert("x", x)
+    try {
+        quotient_engine.numeric.evaluate(expr, variables, options.mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+}
+
+priv fn grid_x(options: Options, i: u64) -> f64 {
+    if i == 0u64 { return options.x_min }
+    if i == options.samples { return options.x_max }
+    let span = options.x_max - options.x_min
+    (options.x_min + span * (i.to_f64() / options.samples.to_f64())).min(options.x_max)
+}
+
+/// Curve values on the base grid. Undefined points hold NaN.
+priv fn sample_grid(expr: quotient_engine.ast.Expr, options: Options) -> Vec<f64> fails { ExtremaError } {
+    let values: Vec<f64> = []
+    let i = 0u64
+    while i <= options.samples {
+        let y = value_at(expr, grid_x(options, i), options)?
+        values.push(if y.is_finite() { y } else { std.f64.NAN })
+        i += 1u64
+    }
+    values
+}
+
+/// True when three consecutive samples look continuous. A pole or jump
+/// inside the stencil makes the middle sample disagree with the chord.
+priv fn continuous_stencil(a: f64, b: f64, c: f64, y_span: f64) -> bool {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() { return false }
+    let chord = (c - a).abs()
+    let bend = (b - (a + c) / 2.0).abs()
+    let scale = a.abs().max(b.abs()).max(c.abs()).max(y_span)
+    if bend > 0.5 * chord + 1e-9 * scale && bend > 1e-6 * scale {
+        // Smooth curves can bend, so also compare against the y range.
+        if bend > 4.0 * y_span { return false }
+    }
+    // Opposite signs with large magnitudes on both ends indicate a pole.
+    if a * c < 0.0 && a.abs().min(c.abs()) > 4.0 * y_span { return false }
+    true
+}
+
+/// Central finite-difference slopes at interior grid points. Slopes that
+/// touch an undefined or discontinuous stencil are NaN.
+priv fn derivative_grid(values: Vec<f64>, options: Options) -> Vec<f64> {
+    let slopes: Vec<f64> = []
+    let y_span = options.y_max - options.y_min
+    let i = 0u64
+    while i <= options.samples {
+        if i == 0u64 || i == options.samples {
+            slopes.push(std.f64.NAN)
+        } else {
+            let a = values[i - 1u64]
+            let b = values[i]
+            let c = values[i + 1u64]
+            if continuous_stencil(a, b, c, y_span) {
+                let h = grid_x(options, i + 1u64) - grid_x(options, i - 1u64)
+                slopes.push((c - a) / h)
+            } else {
+                slopes.push(std.f64.NAN)
+            }
+        }
+        i += 1u64
+    }
+    slopes
+}
+
+priv struct Bracket {
+    lo: f64,
+    hi: f64,
+    kind: Kind,
+}
+
+priv fn slope_sign(slope: f64, tolerance: f64) -> i64 {
+    if !slope.is_finite() { return 0 }
+    if slope > tolerance { return 1 }
+    if slope < -tolerance { return -1 }
+    0
+}
+
+/// Bracket sign changes of the derivative. Flat runs and undefined
+/// slopes never start a bracket, and a gap resets the previous sign.
+priv fn brackets(slopes: Vec<f64>, options: Options) -> Vec<Bracket> {
+    let found: Vec<Bracket> = []
+    let tolerance = 1e-12
+    let last_sign = 0i64
+    let last_index = 0u64
+    let i = 0u64
+    while i < slopes.len() {
+        let slope = slopes[i]
+        if !slope.is_finite() {
+            last_sign = 0
+            i += 1u64
+            continue
+        }
+        let sign = slope_sign(slope, tolerance)
+        if sign != 0 {
+            if last_sign != 0 && sign != last_sign {
+                let kind: Kind = if last_sign > 0 { .Maximum } else { .Minimum }
+                found.push(Bracket { lo: grid_x(options, last_index), hi: grid_x(options, i), kind: kind })
+            }
+            last_sign = sign
+            last_index = i
+        }
+        i += 1u64
+    }
+    found
+}
+
+priv const GOLDEN: f64 = 0.6180339887498949
+
+/// Golden-section search for a minimum (or maximum) of the curve on
+/// [lo, hi]. Returns NaN when the search meets an undefined value.
+priv fn golden_search(expr: quotient_engine.ast.Expr, lo: f64, hi: f64, maximize: bool, options: Options) -> f64 fails { ExtremaError } {
+    let a = lo
+    let b = hi
+    let c = b - GOLDEN * (b - a)
+    let d = a + GOLDEN * (b - a)
+    let fc = value_at(expr, c, options)?
+    let fd = value_at(expr, d, options)?
+    let tolerance = 1e-13 * (options.x_max - options.x_min).max(1e-300)
+    let iteration = 0u64
+    while iteration < 200u64 && b - a > tolerance {
+        if !fc.is_finite() || !fd.is_finite() { return std.f64.NAN }
+        let keep_left = if maximize { fc > fd } else { fc < fd }
+        if keep_left {
+            b = d
+            d = c
+            fd = fc
+            c = b - GOLDEN * (b - a)
+            fc = value_at(expr, c, options)?
+        } else {
+            a = c
+            c = d
+            fc = fd
+            d = a + GOLDEN * (b - a)
+            fd = value_at(expr, d, options)?
+        }
+        iteration += 1u64
+    }
+    (a + b) / 2.0
+}
+
+/// Confirm a candidate by comparing it with nearby points on both sides.
+/// Inflection points, flat stretches, and poles fail this check.
+priv fn confirmed(expr: quotient_engine.ast.Expr, x: f64, y: f64, kind: Kind, delta: f64, options: Options) -> bool fails { ExtremaError } {
+    let left = value_at(expr, x - delta, options)?
+    let right = value_at(expr, x + delta, options)?
+    if !left.is_finite() || !right.is_finite() || !y.is_finite() { return false }
+    let tolerance = 1e-12 * y.abs().max(left.abs()).max(right.abs()).max(1.0)
+    match kind {
+        .Minimum => left > y + tolerance && right > y + tolerance,
+        .Maximum => left < y - tolerance && right < y - tolerance,
+    }
+}
+
+priv fn dedupe_epsilon(options: Options) -> f64 {
+    1e-6 * (options.x_max - options.x_min).max(1.0)
+}
+
+/// Drop repeats that sit within the viewport epsilon of an earlier point.
+priv fn dedupe(points: Vec<Extremum>, options: Options) -> Vec<Extremum> {
+    let kept: Vec<Extremum> = []
+    let epsilon = dedupe_epsilon(options)
+    for point in points {
+        let duplicate = false
+        for other in kept {
+            if (other.x - point.x).abs() <= epsilon { duplicate = true }
+        }
+        if !duplicate { kept.push(point) }
+    }
+    kept
+}
+
+/// Sort extrema from left to right with insertion sort.
+priv fn sort_by_x(points: Vec<Extremum>) -> Vec<Extremum> {
+    let sorted: Vec<Extremum> = []
+    for point in points {
+        let at = sorted.len()
+        while at > 0u64 && sorted[at - 1u64].x > point.x { at -= 1u64 }
+        if at == sorted.len() { sorted.push(point) }
+        else {
+            sorted.push(point)
+            let k = sorted.len() - 1u64
+            while k > at {
+                sorted[k] = sorted[k - 1u64]
+                k -= 1u64
+            }
+            sorted[at] = point
+        }
+    }
+    sorted
+}
+
+/// Locate local minima and maxima of an explicit curve in the viewport.
+pub fn find_expression(expr: quotient_engine.ast.Expr, options: Options) -> Vec<Extremum> fails { ExtremaError } {
+    check_options(options)?
+    let values = sample_grid(expr, options)?
+    let slopes = derivative_grid(values, options)
+    let found: Vec<Extremum> = []
+    let step = (options.x_max - options.x_min) / options.samples.to_f64()
+    for bracket in brackets(slopes, options) {
+        let maximize = bracket.kind is .Maximum
+        let x = golden_search(expr, bracket.lo, bracket.hi, maximize, options)?
+        if !x.is_finite() || x < options.x_min || x > options.x_max { continue }
+        let y = value_at(expr, x, options)?
+        if !y.is_finite() { continue }
+        if y < options.y_min || y > options.y_max { continue }
+        let delta = step * 0.5
+        if !confirmed(expr, x, y, bracket.kind, delta, options)? { continue }
+        found.push(Extremum { x: x, y: y, kind: bracket.kind })
+    }
+    sort_by_x(dedupe(found, options))
+}
+
+/// Locate local minima and maxima of one explicit graph row.
+pub fn find(source: str, options: Options) -> Vec<Extremum> fails { ExtremaError } {
+    check_options(options)?
+    let curve = curve_of(source)?
+    find_expression(curve, options)?
+}
+
+pub enum RequestError {
+    InvalidJson,
+    InvalidRequest(str),
+}
+
+priv fn ascii_space(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }
+
+pub struct WireRequest {
+    pub source: str,
+    pub options: Options,
+}
+
+priv struct Cursor {
+    src: str,
+    at: u64,
+}
+
+priv fn skip_ws(mut cursor: Cursor) {
+    while cursor.at < cursor.src.len() && ascii_space(cursor.src.byte(cursor.at)) { cursor.at += 1u64 }
+}
+
+priv fn peek(cursor: Cursor) -> u8 {
+    if cursor.at >= cursor.src.len() { 0u8 } else { cursor.src.byte(cursor.at) }
+}
+
+priv fn slice(src: str, from: u64, to: u64) -> str fails { RequestError } {
+    src[from..to].clone()
+}
+
+/// Read a JSON string, handling the common escapes and `\uXXXX`.
+priv fn read_string(mut cursor: Cursor) -> str fails { RequestError } {
+    if peek(cursor) != 34u8 { fail .InvalidJson }
+    cursor.at += 1u64
+    let out = std.bytes.Bytes.new()
+    while true {
+        if cursor.at >= cursor.src.len() { fail .InvalidJson }
+        let byte = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        if byte == 34u8 { break }
+        if byte < 32u8 { fail .InvalidJson }
+        if byte != 92u8 {
+            out.push_byte(byte)
+            continue
+        }
+        if cursor.at >= cursor.src.len() { fail .InvalidJson }
+        let esc = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        match esc {
+            34u8 => out.push_byte(34u8),
+            92u8 => out.push_byte(92u8),
+            47u8 => out.push_byte(47u8),
+            98u8 => out.push_byte(8u8),
+            102u8 => out.push_byte(12u8),
+            110u8 => out.push_byte(10u8),
+            114u8 => out.push_byte(13u8),
+            116u8 => out.push_byte(9u8),
+            117u8 => {
+                let code = 0u32
+                let k = 0u64
+                while k < 4u64 {
+                    if cursor.at >= cursor.src.len() { fail .InvalidJson }
+                    let h = cursor.src.byte(cursor.at)
+                    cursor.at += 1u64
+                    let digit = if h >= 48u8 && h <= 57u8 { (h - 48u8).to_u32() }
+                        else if h >= 97u8 && h <= 102u8 { (h - 87u8).to_u32() }
+                        else if h >= 65u8 && h <= 70u8 { (h - 55u8).to_u32() }
+                        else { fail .InvalidJson }
+                    code = code * 16u32 + digit
+                    k += 1u64
+                }
+                if code >= 0xD800u32 && code <= 0xDFFFu32 { fail .InvalidRequest("Unsupported unicode escape in find_extrema input") }
+                out.push_scalar(code)
+            },
+            _ => fail .InvalidJson,
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? fail .InvalidJson
+}
+
+/// Read a JSON number and return it as f64.
+priv fn read_number(mut cursor: Cursor) -> f64 fails { RequestError } {
+    let start = cursor.at
+    if peek(cursor) == 45u8 { cursor.at += 1u64 }
+    let digits = 0u64
+    while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; digits += 1u64 }
+    if digits == 0u64 { fail .InvalidJson }
+    if peek(cursor) == 46u8 {
+        cursor.at += 1u64
+        let fraction = 0u64
+        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; fraction += 1u64 }
+        if fraction == 0u64 { fail .InvalidJson }
+    }
+    if peek(cursor) == 101u8 || peek(cursor) == 69u8 {
+        cursor.at += 1u64
+        if peek(cursor) == 43u8 || peek(cursor) == 45u8 { cursor.at += 1u64 }
+        let exponent = 0u64
+        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; exponent += 1u64 }
+        if exponent == 0u64 { fail .InvalidJson }
+    }
+    // Plain decimal conversion. Request numbers are viewport and slider
+    // settings, so a double rounding on long mantissas is acceptable.
+    let i = start
+    let negative = false
+    if cursor.src.byte(i) == 45u8 { negative = true; i += 1u64 }
+    let value: f64 = 0.0
+    while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+        value = value * 10.0 + (cursor.src.byte(i) - 48u8).to_f64()
+        i += 1u64
+    }
+    if i < cursor.at && cursor.src.byte(i) == 46u8 {
+        i += 1u64
+        let scale: f64 = 0.1
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            value += (cursor.src.byte(i) - 48u8).to_f64() * scale
+            scale *= 0.1
+            i += 1u64
+        }
+    }
+    if i < cursor.at && (cursor.src.byte(i) == 101u8 || cursor.src.byte(i) == 69u8) {
+        i += 1u64
+        let negative_exponent = false
+        if cursor.src.byte(i) == 43u8 { i += 1u64 }
+        else if cursor.src.byte(i) == 45u8 { negative_exponent = true; i += 1u64 }
+        let exponent: f64 = 0.0
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            if exponent < 400.0 { exponent = exponent * 10.0 + (cursor.src.byte(i) - 48u8).to_f64() }
+            i += 1u64
+        }
+        let factor: f64 = 1.0
+        let step = 0.0
+        while step < exponent {
+            factor *= 10.0
+            step += 1.0
+        }
+        value = if negative_exponent { value / factor } else { value * factor }
+    }
+    if negative { -value } else { value }
+}
+
+priv fn skip_literal(mut cursor: Cursor, word: str) -> bool {
+    let i = 0u64
+    while i < word.len() {
+        if cursor.at + i >= cursor.src.len() || cursor.src.byte(cursor.at + i) != word.byte(i) { return false }
+        i += 1u64
+    }
+    cursor.at += word.len()
+    true
+}
+
+/// Skip one JSON value that this request does not interpret, checking syntax.
+priv fn skip_value(mut cursor: Cursor, depth: u64) -> () fails { RequestError } {
+    if depth > 16u64 { fail .InvalidJson }
+    skip_ws(mut cursor)
+    let byte = peek(cursor)
+    if byte == 34u8 {
+        let _ = read_string(mut cursor)?
+    } else if byte == 123u8 || byte == 91u8 {
+        let close = if byte == 123u8 { 125u8 } else { 93u8 }
+        cursor.at += 1u64
+        skip_ws(mut cursor)
+        if peek(cursor) == close { cursor.at += 1u64; return }
+        while true {
+            if byte == 123u8 {
+                skip_ws(mut cursor)
+                let _ = read_string(mut cursor)?
+                skip_ws(mut cursor)
+                if peek(cursor) != 58u8 { fail .InvalidJson }
+                cursor.at += 1u64
+            }
+            skip_value(mut cursor, depth + 1u64)?
+            skip_ws(mut cursor)
+            if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+            if peek(cursor) == close { cursor.at += 1u64; return }
+            fail .InvalidJson
+        }
+    } else if byte == 116u8 {
+        if !skip_literal(mut cursor, "true") { fail .InvalidJson }
+    } else if byte == 102u8 {
+        if !skip_literal(mut cursor, "false") { fail .InvalidJson }
+    } else if byte == 110u8 {
+        if !skip_literal(mut cursor, "null") { fail .InvalidJson }
+    } else {
+        let _ = read_number(mut cursor)?
+    }
+}
+
+priv fn read_finite(mut cursor: Cursor, key: str) -> f64 fails { RequestError } {
+    skip_ws(mut cursor)
+    let byte = peek(cursor)
+    if !(byte == 45u8 || (byte >= 48u8 && byte <= 57u8)) {
+        if byte == 0u8 || byte == 44u8 || byte == 125u8 { fail .InvalidJson }
+        skip_value(mut cursor, 0u64)?
+        fail .InvalidRequest("${key} must be a number")
+    }
+    let value = read_number(mut cursor)?
+    if !value.is_finite() { fail .InvalidRequest("${key} must be finite") }
+    value
+}
+
+priv fn seen(keys: Vec<str>, key: str) -> bool { keys.contains(key) }
+
+/// Decode a `find_extrema` input: a bare explicit row, or a JSON object
+/// with an `expr` field and optional viewport, sample count, angle mode,
+/// and slider values.
+pub fn parse_request(input: str) -> WireRequest fails { RequestError } {
+    let trimmed = std.text.trim_bytes(input, ascii_space)
+    let options = Options.new(-10.0, 10.0)
+    if !trimmed.starts_with("{") {
+        if trimmed.is_empty() { fail .InvalidRequest("find_extrema needs an explicit curve") }
+        if trimmed.starts_with("[") { fail .InvalidRequest("find_extrema input must be an explicit curve or a JSON object") }
+        return WireRequest { source: input.clone(), options: options }
+    }
+    let cursor = Cursor { src: trimmed, at: 1u64 }
+    let keys: Vec<str> = []
+    let source: Option<str> = .None
+    skip_ws(mut cursor)
+    if peek(cursor) != 125u8 {
+        while true {
+            skip_ws(mut cursor)
+            if peek(cursor) != 34u8 { fail .InvalidJson }
+            let key = read_string(mut cursor)?
+            skip_ws(mut cursor)
+            if peek(cursor) != 58u8 { fail .InvalidJson }
+            cursor.at += 1u64
+            skip_ws(mut cursor)
+            if seen(keys, key) { fail .InvalidRequest("Unknown or duplicate find_extrema key") }
+            keys.push(key.clone())
+            if key == "expr" {
+                if peek(cursor) != 34u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("expr must be a string")
+                }
+                source = .Some(read_string(mut cursor)?)
+            } else if key == "mode" {
+                if peek(cursor) != 34u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("mode must be a string")
+                }
+                let name = read_string(mut cursor)?
+                if name == "deg" { options.mode = .Deg }
+                else if name != "rad" { fail .InvalidRequest("mode must be rad or deg") }
+            } else if key == "xMin" || key == "xMax" || key == "yMin" || key == "yMax" {
+                let value = read_finite(mut cursor, key)?
+                if key == "xMin" { options.x_min = value }
+                else if key == "xMax" { options.x_max = value }
+                else if key == "yMin" { options.y_min = value }
+                else { options.y_max = value }
+            } else if key == "samples" {
+                let start = cursor.at
+                let value = read_finite(mut cursor, key)?
+                let text = slice(cursor.src, start, cursor.at)?
+                if text.contains(".") || text.contains("e") || text.contains("E") || text.contains("-") || value > 1000000.0 {
+                    fail .InvalidRequest("samples must be a nonnegative integer")
+                }
+                options.samples = value.to_u64()
+            } else if key == "vars" {
+                if peek(cursor) != 123u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("vars must be an object of numbers")
+                }
+                cursor.at += 1u64
+                let names: Vec<str> = []
+                skip_ws(mut cursor)
+                if peek(cursor) == 125u8 { cursor.at += 1u64 }
+                else {
+                    while true {
+                        skip_ws(mut cursor)
+                        if peek(cursor) != 34u8 { fail .InvalidJson }
+                        let name = read_string(mut cursor)?
+                        if names.contains(name) { fail .InvalidRequest("Duplicate slider name") }
+                        names.push(name.clone())
+                        skip_ws(mut cursor)
+                        if peek(cursor) != 58u8 { fail .InvalidJson }
+                        cursor.at += 1u64
+                        let value = read_finite(mut cursor, "vars")?
+                        options.variables.insert(name, value)
+                        skip_ws(mut cursor)
+                        if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+                        if peek(cursor) == 125u8 { cursor.at += 1u64; break }
+                        fail .InvalidJson
+                    }
+                }
+            } else {
+                skip_value(mut cursor, 0u64)?
+                fail .InvalidRequest("Unknown or duplicate find_extrema key")
+            }
+            skip_ws(mut cursor)
+            if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+            if peek(cursor) == 125u8 { cursor.at += 1u64; break }
+            fail .InvalidJson
+        }
+    } else {
+        cursor.at += 1u64
+    }
+    skip_ws(mut cursor)
+    if cursor.at != cursor.src.len() { fail .InvalidJson }
+    let .Some(expr) = source else { fail .InvalidRequest("find_extrema object needs an expr string") }
+    if expr.is_empty() { fail .InvalidRequest("find_extrema needs an explicit curve") }
+    WireRequest { source: expr, options: options }
+}
+
+/// Render located extrema as the `find_extrema` result object.
+pub fn extrema_json(points: Vec<Extremum>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"extrema\":[")
+    let i = 0u64
+    while i < points.len() {
+        if i > 0u64 { out.push_byte(44) }
+        let point = points[i]
+        out.push_str("{\"x\":")
+        out.push_str("${point.x}")
+        out.push_str(",\"y\":")
+        out.push_str("${point.y}")
+        out.push_str(",\"kind\":")
+        quotient_engine.json.write_string(mut out, kind_name(point.kind))
+        out.push_byte(125)
+        i += 1u64
+    }
+    out.push_str("],\"count\":")
+    out.push_u64(points.len())
+    out.push_byte(125)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}

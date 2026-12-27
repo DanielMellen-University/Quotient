@@ -63,6 +63,13 @@ pub fn plot_implicit(source: str, bindings: Map<str, f64>, options: quotient_eng
 pub fn plot_implicit_expression(move expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, options: quotient_engine.implicit.Options) -> quotient_engine.implicit.Plot fails { quotient_engine.implicit.ImplicitError } {
     quotient_engine.implicit.plot_expression(move expr, bindings, options)?
 }
+
+/// Locate local minima and maxima of one explicit graph row inside the
+/// viewport, using the active slider bindings and angle mode.
+pub fn find_extrema(source: str, options: quotient_engine.extrema.Options) -> Vec<quotient_engine.extrema.Extremum> fails { quotient_engine.extrema.ExtremaError } {
+    quotient_engine.extrema.find(source, options)?
+}
+
 pub const MAX_PLOT_BINDINGS: u64 = 64u64
 
 pub struct ParametricPlot {
@@ -126,6 +133,58 @@ pub fn plot_parametric(source: str, bindings: Map<str, f64>, options: quotient_e
 /// Sample a polar row `r = f(theta)` and project it to Cartesian polylines.
 pub fn plot_polar(source: str, options: quotient_engine.polar.Options) -> quotient_engine.polar.PolarCurve fails { quotient_engine.polar.PolarError } {
     quotient_engine.polar.sample(source, options)?
+}
+
+pub enum RationalInputError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    Rational(quotient_engine.rational_expr.RationalExprError),
+}
+
+pub struct SimplifiedRationalInput {
+    pub result: quotient_engine.rational_expr.SimplifiedRational,
+    pub variable: str,
+    /// The caller still applies these original restrictions to the answer.
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+pub struct PartialFractionsInput {
+    pub result: quotient_engine.rational_expr.PartialFractions,
+    pub variable: str,
+    pub original_restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv struct RationalSource {
+    expression: quotient_engine.ast.Expr,
+    variable: str,
+    restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn rational_source(source: str) -> RationalSource fails { RationalInputError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => move document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let names = try { quotient_engine.ast.free_vars(entry.expression)? } catch { _ => fail .Rational(.Variable) }
+    if names.len() > 1u64 { fail .Rational(.Variable) }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    RationalSource { expression: entry.expression.clone(), variable: variable, restrictions: entry.restrictions.clone() }
+}
+
+/// Combine and reduce one rational expression in a single variable.
+pub fn simplify_rational_source(source: str) -> SimplifiedRationalInput fails { RationalInputError } {
+    let input = rational_source(source)?
+    let result = try { quotient_engine.rational_expr.simplify_rational(input.expression, input.variable)? } catch { e => fail .Rational(e) }
+    SimplifiedRationalInput { result: move result, variable: input.variable.clone(), original_restrictions: input.restrictions }
+}
+
+/// Decompose one rational function into partial fractions over linear factors.
+pub fn partial_fractions_source(source: str) -> PartialFractionsInput fails { RationalInputError } {
+    let input = rational_source(source)?
+    let result = try { quotient_engine.rational_expr.partial_fractions(input.expression, input.variable)? } catch { e => fail .Rational(e) }
+    PartialFractionsInput { result: move result, variable: input.variable.clone(), original_restrictions: input.restrictions }
 }
 
 /// Points of interest for active explicit curves: roots, y-intercepts,
