@@ -195,3 +195,79 @@ pub fn display_equation(cleaned: str, xa: f64, ya: f64, m: f64) -> str {
     }
     cleaned.clone()
 }
+
+/// Evaluates the explicit curve f at x in-process. Returns NaN when undefined.
+pub fn curve_value(source: str, x: f64, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 {
+    if !x.is_finite() || source.is_empty() { return std.f64.NAN }
+    try {
+        let expr = quotient_engine.api.parse_explicit_curve(source)?
+        let vars = bindings.clone()
+        vars.insert("x", x)
+        quotient_engine.numeric.evaluate(expr, vars, mode)?
+    } catch {
+        _ => std.f64.NAN
+    }
+}
+
+/// Tangent readout at the point of tangency, from the engine's symbolic derivative.
+pub struct TangentReadout {
+    pub kind: EvalKind = EvalKind.Idle
+    pub x0: f64 = 0.0
+    pub y0: f64 = 0.0
+    pub slope: f64 = 0.0
+    pub slope_text: str = ""
+    pub equation: str = ""
+    pub engine_text: str = ""
+    pub derivative_text: str = ""
+    pub error_text: str = ""
+}
+
+priv fn slope_number(line: quotient_engine.implicit_diff.TangentLine, mode: quotient_engine.numeric.AngleMode) -> f64 {
+    match line.slope {
+        .Some(expr) => {
+            try {
+                let vars: Map<str, f64> = Map.new()
+                quotient_engine.numeric.evaluate(expr, vars, mode)?
+            } catch {
+                _ => std.f64.NAN
+            }
+        }
+        .None => std.f64.NAN
+    }
+}
+
+/// Computes the tangent line at x0 via quotient_engine.api.tangent_line_explicit_source,
+/// which differentiates the curve symbolically and evaluates the slope at x0.
+pub fn evaluate_tangent(source: str, x0: f64, mode: quotient_engine.numeric.AngleMode) -> TangentReadout {
+    if source.is_empty() {
+        return TangentReadout { kind: EvalKind.Error, x0: x0, error_text: "empty expression" }
+    }
+    if !x0.is_finite() {
+        return TangentReadout { kind: EvalKind.Error, x0: x0, error_text: "invalid point" }
+    }
+    try {
+        let line = quotient_engine.api.tangent_line_explicit_source(source, x0)?
+        let m = slope_number(line, mode)
+        if !line.y0.is_finite() || !m.is_finite() {
+            return TangentReadout {
+                kind: EvalKind.Undefined
+                x0: x0
+                y0: line.y0
+                slope_text: line.slope_text.clone()
+                engine_text: line.text.clone()
+                error_text: "undefined"
+            }
+        }
+        TangentReadout {
+            kind: EvalKind.Ok
+            x0: x0
+            y0: line.y0
+            slope: m
+            slope_text: format_number(m)
+            equation: display_equation(clean_equation(line.text), x0, line.y0, m)
+            engine_text: line.text.clone()
+        }
+    } catch {
+        _ => TangentReadout { kind: EvalKind.Error, x0: x0, error_text: "undefined" }
+    }
+}
