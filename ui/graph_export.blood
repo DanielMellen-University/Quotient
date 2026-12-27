@@ -921,3 +921,126 @@ pub fn click(move p: ExportPopover, px: f64, py: f64) -> (ExportPopover, bool) {
         ExportTarget.PopoverSurface => (p, true)
     }
 }
+
+@derive(Copy, Eq)
+pub enum OverlayCmdKind { Rect, Text }
+
+/// One draw command for the Export trigger or the export popover.
+pub struct OverlayCmd {
+    pub kind: OverlayCmdKind
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub radius: f32
+    pub fill: ui.Color
+    pub stroke: ui.Color
+    pub has_stroke: bool = false
+    pub text: str = ""
+}
+
+priv fn push_box(mut out: Vec<OverlayCmd>, b: RectBox, radius: f32, fill: ui.Color, stroke: ui.Color, has_stroke: bool) {
+    out.push(OverlayCmd {
+        kind: OverlayCmdKind.Rect, x: b.x, y: b.y, w: b.w, h: b.h, radius: radius,
+        fill: fill, stroke: stroke, has_stroke: has_stroke
+    })
+}
+
+priv fn push_label(mut out: Vec<OverlayCmd>, b: RectBox, color: ui.Color, text: str) {
+    let tw = text.len().to_f32() * 6.8
+    let lx = b.x + (b.w - tw) * 0.5
+    let ly = b.y + (b.h - 14.0) * 0.5
+    out.push(OverlayCmd {
+        kind: OverlayCmdKind.Text, x: lx, y: ly, w: tw, h: 14.0, radius: 0.0,
+        fill: color, stroke: color, text: text.clone()
+    })
+}
+
+priv fn push_choice(
+    mut out: Vec<OverlayCmd>,
+    b: RectBox,
+    label: str,
+    active: bool,
+    t: quotient_ui.design.ThemeTokens,
+) {
+    if active {
+        push_box(mut out, b, 6.0, t.accent, t.accent, false)
+        push_label(mut out, b, t.accent_ink, label)
+    } else {
+        push_box(mut out, b, 6.0, t.surface, t.hairline, true)
+        push_label(mut out, b, t.ink, label)
+    }
+}
+
+priv fn push_row_title(mut out: Vec<OverlayCmd>, x: f32, y: f32, color: ui.Color, text: str) {
+    let tw = text.len().to_f32() * 6.8
+    out.push(OverlayCmd {
+        kind: OverlayCmdKind.Text, x: x, y: y, w: tw, h: 14.0, radius: 0.0,
+        fill: color, stroke: color, text: text.clone()
+    })
+}
+
+/// Draw commands for the Export trigger and, when open, the export popover
+/// with format, theme, background and legend choices, styled with QT-010 tokens.
+pub fn overlay_commands(p: ExportPopover, dark: bool) -> Vec<OverlayCmd> {
+    let out: Vec<OverlayCmd> = []
+    let t = quotient_ui.design.tokens(dark)
+    let l = layout(p)
+    if p.open {
+        push_box(mut out, l.trigger, 8.0, t.accent, t.accent, false)
+        push_label(mut out, l.trigger, t.accent_ink, "Export")
+    } else {
+        push_box(mut out, l.trigger, 8.0, t.raised, t.hairline, true)
+        push_label(mut out, l.trigger, t.ink, "Export")
+    }
+    if !p.open { return move out }
+    let o = p.options
+    push_box(mut out, l.popover, 12.0, t.raised, t.hairline, true)
+    push_row_title(mut out, l.btn_png.x, l.popover.y + 14.0, t.muted, "Format")
+    push_choice(mut out, l.btn_png, "PNG (2x)", o.format is ExportFormat.Png2x, t)
+    push_choice(mut out, l.btn_svg, "SVG", o.format is ExportFormat.Svg, t)
+    push_row_title(mut out, l.btn_light.x, l.popover.y + 66.0, t.muted, "Theme")
+    push_choice(mut out, l.btn_light, "Light", !o.dark, t)
+    push_choice(mut out, l.btn_dark, "Dark", o.dark, t)
+    push_row_title(mut out, l.btn_solid.x, l.popover.y + 116.0, t.muted, "Background")
+    push_choice(mut out, l.btn_solid, "Solid", o.background is Background.Solid, t)
+    push_choice(mut out, l.btn_transparent, "Transparent", o.background is Background.Transparent, t)
+    let mark = if o.legend { "[x] Expression legend" } else { "[ ] Expression legend" }
+    push_box(mut out, l.btn_legend, 6.0, t.raised, t.raised, false)
+    push_row_title(mut out, l.btn_legend.x, l.btn_legend.y + 4.0, t.ink, mark)
+    push_box(mut out, l.btn_export, 8.0, t.accent, t.accent, false)
+    push_label(mut out, l.btn_export, t.accent_ink, "Export")
+    push_box(mut out, l.btn_close, 8.0, t.surface, t.hairline, true)
+    push_label(mut out, l.btn_close, t.ink, "Close")
+    move out
+}
+
+/// Paints the Export trigger and popover inside the open graph container.
+pub fn paint_overlay<Msg>(p: ExportPopover, dark: bool, mut v: ui.View<Msg>) {
+    let sans = quotient_ui.design.font(quotient_ui.design.FontRole.Ui, 12.0)
+    for cmd in overlay_commands(p, dark) {
+        match cmd.kind {
+            OverlayCmdKind.Rect => {
+                if cmd.has_stroke {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h), fill: cmd.stroke, radius: cmd.radius
+                    })
+                    let inner_r = if cmd.radius > 1.0 { cmd.radius - 1.0 } else { 0.0 }
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(cmd.x + 1.0, cmd.y + 1.0, cmd.w - 2.0, cmd.h - 2.0),
+                        fill: cmd.fill, radius: inner_r
+                    })
+                } else {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h), fill: cmd.fill, radius: cmd.radius
+                    })
+                }
+            }
+            OverlayCmdKind.Text => {
+                let _ = v.paint_text(cmd.text, ui.PaintText {
+                    at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h), color: cmd.fill, font: sans
+                })
+            }
+        }
+    }
+}
