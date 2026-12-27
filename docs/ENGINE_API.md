@@ -798,3 +798,45 @@ two functions of the variable, fails with `Unsupported { integrand }`. A bad
 variable name, or an empty name with more than one free variable, fails with
 `InvalidVariable`. This is a typed engine API and does not add a
 `quotient_call` operation.
+
+### Systems of linear equations (typed engine)
+
+`quotient_engine.api.solve_linear_system(source)` and
+`quotient_engine.api.solve_linear_system_source(source)` solve a system of
+linear equations separated by commas or semicolons, for example
+`2x + y = 5, x - y = 1` or `x + y + z = 6; 2x - y + z = 3; x + 2y - z = 2`.
+Variable names are arbitrary and are listed in order of first appearance.
+Terms on both sides are moved to the left, and coefficients, including
+fractions and decimals, are kept as exact rationals.
+
+The system is reduced to reduced row echelon form with exact rational
+Gaussian elimination, swapping rows when a pivot is zero. The result is a
+`SystemSolution`:
+
+- `outcome` is `Unique`, `NoSolution`, or `Infinite`. `outcome_key` turns it
+  into `unique`, `no_solution`, or `infinite`.
+- `solution_text` reads `x = 2, y = 1` for a unique solution, `No solution`
+  for an inconsistent system, and a parametric form such as
+  `x = 3 - y, y is free` when there are infinitely many solutions.
+- `variables`, `values`, and `free_variables` describe each variable. A
+  unique value is also available as an exact rational in `value`.
+- `contradiction` holds the reduced row that is never true, such as `0 = 3`,
+  when the system has no solution.
+- `operations` lists each row operation with its `kind` (`swap`, `scale`,
+  `eliminate`), a plain-English `description`, and the system `before` and
+  `after` it. `steps` holds the same work as a `StepLog`.
+- For a unique solution, `checks` substitutes the values into every original
+  equation, and `verified` is true when every equation holds.
+
+Overdetermined systems are accepted: consistent ones give their unique
+solution, and inconsistent ones report the contradictory row.
+
+Errors: `Empty` for blank input, `Malformed` for an empty equation between
+separators, a trailing separator, or unbalanced brackets, `Parse` for
+expressions the parser rejects, `NotEquation` for a piece that is not an
+equation or uses a relation other than `=`, `NotLinear` for products of
+variables, powers, functions, or division by a variable, `Undefined` for
+division by zero, and `Limit` for more than 16 equations or 12 variables.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
