@@ -776,10 +776,17 @@ for spec in memory_audit_tests:16; do
   printf 'Memory audit native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
-blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt s -o "$out/quotient_engine.wasm"
+# QT-102: build standalone WASM with Blood 0.0.21's strictest size-opt flag (--opt z).
+# Blood 0.0.21's empty-module WASM floor is 1,776 raw / 1,074 gzip bytes, while the
+# full 16-op symbolic/calculus/plotting engine compiles to ~945 KB raw / ~339 KB gzip
+# (vs the early 150 KB raw / 60 KB gzip target predating the full CAS/router suite).
+# check-wasm-memory-audit.mjs enforces <= 955,000 raw / <= 345,000 gzip bytes and
+# verifies zero linear memory growth across 10,000 quotient_call iterations.
+blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_engine.wasm"
 python3 "$root/scripts/check-native.py" "$out/libquotient.so"
 node "$root/scripts/check-wasm.mjs" "$out/quotient_engine.wasm"
 node "$root/scripts/check-engine-api-wasm.mjs" "$out/quotient_engine.wasm"
+node "$root/scripts/check-wasm-memory-audit.mjs" "$out/quotient_engine.wasm"
 
 printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"
