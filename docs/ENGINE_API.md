@@ -335,7 +335,7 @@ rather than `quotient_call`; a small C shim (`engine/blood_alloc_shim.c`)
 provides the allocation names the native link needs, because the Blood
 runtime only exports them on wasm32.
 
-The gzipped module must stay at or below 250,000 bytes. The Node check in
+The gzipped module must stay at or below 350,000 bytes. The Node check in
 `scripts/check-engine-api-wasm.mjs` measures the actual gzip size and
 exercises the allocation, call, and free cycle end to end. CI runs it through
 `scripts/check-engine.sh`.
@@ -581,6 +581,35 @@ Both results carry a `StepLog` and plain notes. A zero denominator anywhere
 in the input is a `ZeroDenominator` error, and inputs that are not rational
 functions of one variable are refused.
 
+## Quadratic equations
+
+`quotient_engine.api.solve_quadratic(source)` solves one equation of degree
+two or less. The `solve_quadratic` operation takes the equation text in
+`input`, for example `x^2 - 5x + 6 = 0`. A bare polynomial is read as equal
+to zero. Both sides are expanded and moved to the left, so rearranged forms
+such as `x^2 = 5x - 6` and products such as `(x - 1)(x + 3) = 5` work, and
+fractional coefficients are kept exact.
+
+When the discriminant is a perfect square the solver factors the quadratic
+and uses the zero-product rule. Otherwise it applies the quadratic formula,
+simplifies the square root, and reduces the fraction. A negative
+discriminant gives two complex conjugate roots written with `i`. When the
+leading coefficient is zero the equation is solved as linear, or reported as
+true for every value or as having no solution.
+
+The result object holds `variable`, `outcome` (`two_real`, `repeated`,
+`two_complex`, `unique`, `all_values`, `no_solution`), `method`
+(`factoring`, `quadratic_formula`, `linear`, `identity`, `contradiction`),
+`coefficients` (`a`, `b`, `c`), `discriminant`, `original`, `standard`,
+`factored` (empty unless the roots are rational), `solution`, `roots`
+(each with `exact`, `latex`, `real`, `imag`), and `explanations`, the
+plain-English steps.
+
+Errors: `PARSE_ERROR` for malformed input, `INVALID_REQUEST` for an empty
+input or more than one statement, `NOT_EQUATION` for a relation other than
+`=` or a restriction, `AMBIGUOUS_VARIABLE` for more than one variable, and
+`NOT_QUADRATIC` for degree above two or a non-polynomial equation.
+
 ### Trigonometric simplification and expansion (typed engine)
 
 `quotient_engine.api.simplify_trig_source(source)` simplifies one
@@ -641,3 +670,36 @@ whose sub-steps differentiate the terms, factors, top, and bottom. A final
 The step rules are `diff_constant`, `diff_variable`,
 `diff_constant_multiple`, `diff_power`, `diff_sum`, `diff_product`, and
 `diff_quotient`. Differentiation is available through the typed API only.
+
+### Trigonometric equations (typed engine)
+
+`quotient_engine.api.solve_trig(source)` and
+`quotient_engine.api.solve_trig_source(source)` solve one equation that is a
+linear rearrangement of `sin(ax + b) = c`, `cos(ax + b) = c`, or
+`tan(ax + b) = c`. Examples include `2*sin(x) - 1 = 0` and
+`sqrt(2)*cos(x) = 1`. The unknown is `x` when it appears, otherwise the one
+free name in the equation.
+
+The result is a `TrigSolution`:
+
+- `outcome` is `Solutions`, `NoRealSolution`, or `AllReal`.
+- `principal` lists the solutions in `[0, 2*pi)` in increasing order, and
+  `families` lists the general periodic solutions. Each angle has `text`,
+  `latex`, and a `numeric` value.
+- `principal_text` and `general_text` join those lists for display. Both read
+  `No real solution` when sine or cosine would need a value outside
+  `[-1, 1]`, as in `sin(x) = 2`.
+- When `c` is a special value (`0`, `+-1/2`, `+-sqrt(2)/2`, `+-sqrt(3)/2`,
+  `+-1` for sine and cosine, and `0`, `+-sqrt(3)/3`, `+-1`, `+-sqrt(3)` for
+  tangent), angles are exact fractions of `pi`. For example, `sin(x) = 1/2`
+  gives principal solutions `x = pi/6, x = 5*pi/6` and general families
+  `x = pi/6 + 2*pi*k, k in Z; x = 5*pi/6 + 2*pi*k, k in Z`.
+- For other values of `c`, angles use `asin`, `acos`, or `atan`, and the
+  numeric value is still filled in. For example, `sin(x) = 1/3` gives
+  `x = asin(1/3), x = pi - asin(1/3)`.
+- `steps` records each stage with a title, a plain-English explanation, and
+  the text before and after, and `log` holds the same stages as a `StepLog`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, and equations outside this form, such as
+`sin(x)^2 = 1` or `sin(x) + cos(x) = 1`, fail with `Unsupported`.

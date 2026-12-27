@@ -1,0 +1,252 @@
+namespace quotient_engine.trig_solver_tests
+
+priv fn solve(source: str) -> quotient_engine.trig_solver.TrigSolution fails { quotient_engine.trig_solver.TrigSolveError } {
+    quotient_engine.api.solve_trig(source)?
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = solve(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .NotEquation => "not equation",
+            .AmbiguousVariable => "ambiguous",
+            .Unsupported => "unsupported",
+            .Undefined => "undefined",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
+
+priv fn steps_are_plain(r: quotient_engine.trig_solver.TrigSolution) -> bool {
+    if r.steps.is_empty() { return false }
+    for step in r.steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.explanation.contains("\u{2014}") || step.title.contains("\u{2014}") { return false }
+        if step.before_text == step.after_text { return false }
+    }
+    let logged = r.log.finish() ?? []
+    if logged.len() != r.steps.len() { return false }
+    for step in logged {
+        if step.explanation.contains("\u{2014}") { return false }
+    }
+    true
+}
+
+test "sin(x) = 1/2 gives pi/6 and 5*pi/6 with two families" {
+    let r = solve("sin(x) = 1/2")?
+    assert r.outcome == .Solutions
+    assert r.function == "sin" && r.variable == "x"
+    assert r.principal_text == "x = pi/6, x = 5*pi/6"
+    assert r.general_text == "x = pi/6 + 2*pi*k, k in Z; x = 5*pi/6 + 2*pi*k, k in Z"
+    assert r.principal.len() == 2u64
+    assert near(r.principal[0u64].numeric, std.f64.PI / 6.0)
+    assert r.principal[1u64].latex == "\\frac{5\\pi}{6}"
+    assert r.families.len() == 2u64
+    assert r.families[0u64].period.text == "2*pi"
+}
+
+test "cos(2x) = 0 gives four principal solutions" {
+    let r = solve("cos(2x) = 0")?
+    assert r.principal_text == "x = pi/4, x = 3*pi/4, x = 5*pi/4, x = 7*pi/4"
+    assert r.general_text == "x = pi/4 + pi*k, k in Z; x = 3*pi/4 + pi*k, k in Z"
+}
+
+test "tan(x) = 1 repeats every pi" {
+    let r = solve("tan(x) = 1")?
+    assert r.principal_text == "x = pi/4, x = 5*pi/4"
+    assert r.general_text == "x = pi/4 + pi*k, k in Z"
+    assert r.families.len() == 1u64
+}
+
+test "sin(x) = 2 has no real solution" {
+    let r = solve("sin(x) = 2")?
+    assert r.outcome == .NoRealSolution
+    assert r.principal_text == "No real solution"
+    assert r.general_text == "No real solution"
+    assert r.principal.is_empty() && r.families.is_empty()
+    let c = solve("cos(x) = -3")?
+    assert c.principal_text == "No real solution"
+}
+
+test "negative special values of sine" {
+    let r = solve("sin(x) = -1/2")?
+    assert r.principal_text == "x = 7*pi/6, x = 11*pi/6"
+    assert r.general_text == "x = 7*pi/6 + 2*pi*k, k in Z; x = 11*pi/6 + 2*pi*k, k in Z"
+    let b = solve("sin(x) = -1")?
+    assert b.principal_text == "x = 3*pi/2"
+    assert b.general_text == "x = 3*pi/2 + 2*pi*k, k in Z"
+}
+
+test "negative special values of cosine and tangent" {
+    let r = solve("cos(x) = -sqrt(2)/2")?
+    assert r.principal_text == "x = 3*pi/4, x = 5*pi/4"
+    let c = solve("cos(x) = -1")?
+    assert c.principal_text == "x = pi"
+    let t = solve("tan(x) = -sqrt(3)")?
+    assert t.principal_text == "x = 2*pi/3, x = 5*pi/3"
+    assert t.general_text == "x = 2*pi/3 + pi*k, k in Z"
+    let u = solve("tan(x) = -sqrt(3)/3")?
+    assert u.principal_text == "x = 5*pi/6, x = 11*pi/6"
+}
+
+test "shifted argument sin(2x - pi/3) = sqrt(3)/2" {
+    let r = solve("sin(2x - pi/3) = sqrt(3)/2")?
+    assert r.principal_text == "x = pi/3, x = pi/2, x = 4*pi/3, x = 3*pi/2"
+    assert r.general_text == "x = pi/3 + pi*k, k in Z; x = pi/2 + pi*k, k in Z"
+}
+
+test "linear rearrangement 2*cos(x) + 1 = 0" {
+    let r = solve("2*cos(x) + 1 = 0")?
+    assert r.rhs_text == "-1/2"
+    assert r.principal_text == "x = 2*pi/3, x = 4*pi/3"
+    assert r.general_text == "x = 2*pi/3 + 2*pi*k, k in Z; x = 4*pi/3 + 2*pi*k, k in Z"
+    assert r.steps[0u64].after_text == "cos(x) = -1/2"
+}
+
+test "linear rearrangements 2*sin(x) - 1 = 0 and sqrt(2)*cos(x) = 1" {
+    let r = solve("2*sin(x) - 1 = 0")?
+    assert r.principal_text == "x = pi/6, x = 5*pi/6"
+    let c = solve("sqrt(2)*cos(x) = 1")?
+    assert c.rhs_text == "sqrt(2) / 2"
+    assert c.principal_text == "x = pi/4, x = 7*pi/4"
+    let s = solve("2*sin(x) = sqrt(2)")?
+    assert s.principal_text == "x = pi/4, x = 3*pi/4"
+}
+
+test "non-special right-hand sides use inverse functions" {
+    let r = solve("sin(x) = 1/3")?
+    assert r.principal_text == "x = asin(1/3), x = pi - asin(1/3)"
+    assert r.general_text == "x = asin(1/3) + 2*pi*k, k in Z; x = pi - asin(1/3) + 2*pi*k, k in Z"
+    assert near(r.principal[0u64].numeric, (1.0f64 / 3.0f64).asin())
+    let c = solve("cos(x) = -1/3")?
+    assert c.principal_text == "x = acos(-1/3), x = 2*pi - acos(-1/3)"
+    let t = solve("tan(x) = 2")?
+    assert t.principal_text == "x = atan(2), x = pi + atan(2)"
+    assert near(t.principal[1u64].numeric, std.f64.PI + 2.0f64.atan())
+}
+
+test "negative non-special right-hand sides stay inside [0, 2*pi)" {
+    let r = solve("sin(x) = -1/3")?
+    assert r.principal_text == "x = pi + asin(1/3), x = 2*pi - asin(1/3)"
+    assert r.principal[0u64].numeric > 0.0
+    let t = solve("tan(x) = -2")?
+    assert t.principal_text == "x = pi - atan(2), x = 2*pi - atan(2)"
+}
+
+test "boundary values 1, -1, and 0 collapse repeated families" {
+    let a = solve("sin(x) = 1")?
+    assert a.principal_text == "x = pi/2" && a.families.len() == 1u64
+    let b = solve("cos(x) = 1")?
+    assert b.principal_text == "x = 0" && b.general_text == "x = 2*pi*k, k in Z"
+    let c = solve("tan(x) = 0")?
+    assert c.principal_text == "x = 0, x = pi" && c.general_text == "x = pi*k, k in Z"
+    let d = solve("sin(3x) = 0")?
+    assert d.principal_text == "x = 0, x = pi/3, x = 2*pi/3, x = pi, x = 4*pi/3, x = 5*pi/3"
+}
+
+test "negative coefficients and shifted cosine arguments" {
+    let r = solve("sin(-x) = 1/2")?
+    assert r.principal_text == "x = 7*pi/6, x = 11*pi/6"
+    let c = solve("cos(x + pi) = 1/2")?
+    assert c.principal_text == "x = 2*pi/3, x = 4*pi/3"
+    let d = solve("cos(2x - pi/3) = -1/2")?
+    assert d.principal_text == "x = pi/2, x = 5*pi/6, x = 3*pi/2, x = 11*pi/6"
+}
+
+test "tangent with a multiple angle and a fractional angle" {
+    let t = solve("tan(2x) = sqrt(3)")?
+    assert t.principal_text == "x = pi/6, x = 2*pi/3, x = 7*pi/6, x = 5*pi/3"
+    assert t.general_text == "x = pi/6 + pi/2*k, k in Z"
+    let h = solve("sin(x/2) = 1/2")?
+    assert h.principal_text == "x = pi/3, x = 5*pi/3"
+    assert h.general_text == "x = pi/3 + 4*pi*k, k in Z; x = 5*pi/3 + 4*pi*k, k in Z"
+}
+
+test "constant on the left and other unknown names" {
+    let r = solve("1/2 = sin(x)")?
+    assert r.principal_text == "x = pi/6, x = 5*pi/6"
+    let t = solve("sin(t) = 1/2")?
+    assert t.variable == "t"
+    assert t.principal_text == "t = pi/6, t = 5*pi/6"
+}
+
+test "decimal right-hand sides match special values" {
+    let r = solve("cos(x) = 0.5")?
+    assert r.principal_text == "x = pi/3, x = 5*pi/3"
+    let s = solve("sin(x) = -0.5")?
+    assert s.principal_text == "x = 7*pi/6, x = 11*pi/6"
+}
+
+test "like terms combine before isolating" {
+    let r = solve("sin(x) + sin(x) = 1")?
+    assert r.principal_text == "x = pi/6, x = 5*pi/6"
+    let t = solve("3*tan(x) - 3 = 0")?
+    assert t.principal_text == "x = pi/4, x = 5*pi/4"
+}
+
+test "constant arguments give all real numbers or no real solution" {
+    let a = solve("sin(pi/6) = 1/2")?
+    assert a.outcome == .AllReal && a.principal_text == "All real numbers"
+    let b = solve("sin(pi/6) = 0")?
+    assert b.outcome == .NoRealSolution && b.general_text == "No real solution"
+}
+
+test "malformed and unsupported inputs are refused" {
+    assert error_kind("sin(x)") == "not equation"
+    assert error_kind("sin(x) < 1") == "not equation"
+    assert error_kind("sin(x) = 1/2 {x > 0}") == "not equation"
+    assert error_kind("sin(x) = 1/2, cos(x) = 1") == "statement"
+    assert error_kind("sin(x) =") == "parse"
+    assert error_kind("sin(x) + cos(x) = 1") == "unsupported"
+    assert error_kind("sin(x)^2 = 1") == "unsupported"
+    assert error_kind("x + 1 = 2") == "unsupported"
+    assert error_kind("sin(x*x) = 1") == "unsupported"
+    assert error_kind("sin(x) + cos(t) = 0") == "unsupported"
+    assert error_kind("sin(t) = cos(u)") == "ambiguous"
+}
+
+test "steps explain the solution in plain English" {
+    let r = solve("sin(x) = 1/2")?
+    assert steps_are_plain(r)
+    assert r.steps.len() == 4u64
+    assert r.steps[0u64].title == "Isolate the trigonometric function"
+    assert r.steps[1u64].title == "Find the reference angle"
+    assert r.steps[2u64].after_text == "x = pi/6 + 2*pi*k, k in Z; x = 5*pi/6 + 2*pi*k, k in Z"
+    assert r.steps[3u64].title == "List the principal solutions"
+    assert r.steps[3u64].after_text == "x = pi/6, x = 5*pi/6"
+    let n = solve("sin(x) = 2")?
+    assert steps_are_plain(n)
+    assert n.steps[0u64].explanation.contains("outside the range")
+    let g = solve("sin(x) = 1/3")?
+    assert g.steps[1u64].explanation.contains("about 0.339837")
+}
+
+test "API round trips agree between solve_trig and solve_trig_source" {
+    let a = quotient_engine.api.solve_trig("sin(x) = 1/2")?
+    let b = quotient_engine.api.solve_trig_source("sin(x) = 1/2")?
+    assert a.principal_text == b.principal_text
+    assert a.general_text == b.general_text
+    assert a.steps.len() == b.steps.len()
+    let c = quotient_engine.api.solve_trig_source("tan(x) = 1")?
+    assert c.general_text == "x = pi/4 + pi*k, k in Z"
+    let failed = false
+    try {
+        let _ = quotient_engine.api.solve_trig_source("sin(x) + cos(x) = 1")?
+    } catch {
+        e => failed = e is .Unsupported,
+    }
+    assert failed
+}
+
+test "outcome keys are stable" {
+    assert quotient_engine.trig_solver.outcome_key(.Solutions) == "solutions"
+    assert quotient_engine.trig_solver.outcome_key(.NoRealSolution) == "no_real_solution"
+    assert quotient_engine.trig_solver.outcome_key(.AllReal) == "all_real"
+}
