@@ -472,6 +472,9 @@ priv fn attempt(term: quotient_engine.ast.Expr, variable: str) -> PartsResult fa
     if inverses.len() == 1u64 && logs.is_empty() && trigs.is_empty() && exps.is_empty() && degree == 0u64 && poly.coefficient(0u64) == n(1) {
         return inverse_case(s.coeff, inverses[0u64].clone(), variable, start)?
     }
+    if exps.len() == 1u64 && trigs.len() == 1u64 && logs.is_empty() && inverses.is_empty() && degree == 0u64 && poly.coefficient(0u64) == n(1) {
+        return cyclic_case(s.coeff, exps[0u64].clone(), trigs[0u64].clone(), variable, start)?
+    }
     if exps.len() == 1u64 && trigs.is_empty() && logs.is_empty() && inverses.is_empty() && degree >= 1u64 {
         return poly_exp_case(s.coeff, poly, exps[0u64].clone(), variable, start)?
     }
@@ -581,3 +584,40 @@ priv fn poly_trig_case(coeff: quotient_engine.rational.Rational, poly: quotient_
     finish(coeff, value, scale_notes(coeff, move notes)?)?
 }
 
+/// Exponential times sine or cosine: integrate by parts twice and solve for the original integral.
+priv fn cyclic_case(coeff: quotient_engine.rational.Rational, exp: Factor, trig: Factor, variable: str, start: quotient_engine.ast.Expr) -> PartsResult fails { Fail } {
+    let a = exp.slope
+    let b = trig.slope
+    let e = e_power(a, variable)?
+    let s = trig_of("sin", b, variable)?
+    let c = trig_of("cos", b, variable)?
+    let denom = add(mul(a, a)?, mul(b, b)?)?
+    let inner = if trig.name == "cos" {
+        sum([scaled(a, clone(c)?)?, scaled(b, clone(s)?)?])
+    } else {
+        sum([scaled(a, clone(s)?)?, scaled(b.neg(), clone(c)?)?])
+    }
+    let value = simplified(.Div(boxed(product([clone(e)?, inner])), boxed(rat_expr(denom))))?
+
+    // First stage: u is the trigonometric factor by LIATE, dv is the exponential.
+    let u1 = clone(trig.expr)?
+    let dv1 = clone(exp.expr)?
+    let du1 = derivative_of(clone(u1)?, variable)?
+    let v1 = antiderivative_of(clone(dv1)?, variable)?
+    let after1: quotient_engine.ast.Expr = .Add([product([clone(u1)?, clone(v1)?]), .Neg(boxed(integral_node(product([clone(v1)?, clone(du1)?]), variable)))])
+    let notes: Vec<Note> = []
+    notes.push(choice("Choose u and dv by LIATE", "By LIATE the trigonometric factor comes before the exponential, so u is the trigonometric factor and dv is the exponential times d${variable}. Integration by parts gives u v minus the integral of v du.", clone(start)?, after1, u1, du1, dv1, v1, variable)?)
+
+    // Second stage on the remaining integral, again with u the trigonometric factor.
+    let other = if trig.name == "cos" { "sin" } else { "cos" }
+    let u2 = trig_of(other, b, variable)?
+    let dv2 = clone(exp.expr)?
+    let du2 = derivative_of(clone(u2)?, variable)?
+    let v2 = antiderivative_of(clone(dv2)?, variable)?
+    let remaining = integral_node(product([clone(v1)?, derivative_of(clone(trig.expr)?, variable)?]), variable)
+    let after2: quotient_engine.ast.Expr = .Add([product([clone(u2)?, clone(v2)?]), .Neg(boxed(integral_node(product([clone(v2)?, clone(du2)?]), variable)))])
+    notes.push(choice("Integrate by parts again", "The remaining integral has the same form, so apply integration by parts again with u the trigonometric factor and dv the exponential. The original integral appears again on the right side.", remaining, after2, u2, du2, dv2, v2, variable)?)
+
+    notes.push(plain("cyclic_solve", "Solve for the original integral", "Move the copy of the original integral to the left side, then divide by its coefficient to isolate the antiderivative.", clone(start)?, clone(value)?))
+    finish(coeff, value, scale_notes(coeff, move notes)?)?
+}
