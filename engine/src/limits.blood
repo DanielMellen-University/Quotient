@@ -743,3 +743,87 @@ priv fn side_name(side: quotient_engine.ast.LimitSide) -> str {
         .Both => "two-sided",
     }
 }
+
+priv fn record_text(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after_text: str) fails { LimitError } {
+    let b = snapshot(before)?
+    let a = quotient_engine.steps.snapshot(after_text, after_text)
+    try { let _ = log.push(rule, b, a)?; } catch { e => fail .Steps(e) }
+}
+
+priv fn outcome_expr(outcome: One) -> Option<quotient_engine.ast.Expr> {
+    if outcome is .Finite(value) { return .Some(value.clone()) }
+    .None
+}
+
+priv fn record_outcome(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, outcome: One) fails { LimitError } {
+    if outcome is .Finite(value) {
+        record(mut log, rule, before, value)?
+    } else {
+        record_text(mut log, rule, before, outcome_text(outcome)?)?
+    }
+}
+
+priv fn substituted_text(expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational) -> str fails { LimitError } {
+    text(substitute(expr, variable, .Num(at.clone()))?)?
+}
+
+/// Describe the one-sided work and append its steps.
+priv fn explain_side(mut log: quotient_engine.steps.StepLog, mut notes: Vec<str>, expr: quotient_engine.ast.Expr, variable: str, at: quotient_engine.rational.Rational, side: quotient_engine.ast.LimitSide, work: SideWork) fails { LimitError } {
+    let start = limit_expr(clone(expr)?, variable, at, side)
+    let approach = approach_text(variable, at, side)
+    if work.rewritten_abs {
+        let rewritten_limit = limit_expr(clone(work.working)?, variable, at, side)
+        record(mut log, .Simplify, clone(start)?, clone(rewritten_limit)?)?
+        notes.push("On this side, ${approach}, rewrite each absolute value using the sign of its inside: ${text(work.working)?}.")
+    }
+    let shown = if work.rewritten_abs { limit_expr(clone(work.working)?, variable, at, side) } else { clone(start)? }
+    if work.method == "direct" {
+        record_outcome(mut log, .Substitute, shown, work.outcome)?
+        notes.push("Use direct substitution: the expression approaches the value obtained by setting ${variable} = ${point_text(at)}, which is ${outcome_text(work.outcome)?}.")
+        return
+    }
+    if work.method == "cancel" {
+        notes.push("Direct substitution gives 0/0, which is indeterminate, so factor and cancel the common factor ${work.detail}.")
+        if work.reduced is .Some(reduced) {
+            let reduced_limit = limit_expr(clone(reduced)?, variable, at, side)
+            record(mut log, .ReduceFraction, clone(shown)?, clone(reduced_limit)?)?
+            record_outcome(mut log, .Substitute, reduced_limit, work.outcome)?
+            notes.push("After cancelling, substitute ${variable} = ${point_text(at)} into ${text(reduced)?} to get ${outcome_text(work.outcome)?}.")
+        }
+        return
+    }
+    if work.method == "conjugate" {
+        notes.push("Direct substitution gives 0/0, which is indeterminate, so multiply the top and bottom by the conjugate ${work.detail}.")
+        if work.reduced is .Some(reduced) {
+            let reduced_limit = limit_expr(clone(reduced)?, variable, at, side)
+            record(mut log, .RationalizeRadical, clone(shown)?, clone(reduced_limit)?)?
+            record_outcome(mut log, .Substitute, reduced_limit, work.outcome)?
+            notes.push("After rationalizing and cancelling, substitute ${variable} = ${point_text(at)} into ${text(reduced)?} to get ${outcome_text(work.outcome)?}.")
+        }
+        return
+    }
+    if work.method == "pole" {
+        let placed = substituted_text(work.working, variable, at)?
+        notes.push("Substituting ${variable} = ${point_text(at)} gives ${placed}, a nonzero value divided by zero, so the expression grows without bound.")
+        if work.reduced is .Some(reduced) {
+            if work.detail != "1" && !same(reduced, work.working)? {
+                let reduced_limit = limit_expr(clone(reduced)?, variable, at, side)
+                record(mut log, .ReduceFraction, clone(shown)?, clone(reduced_limit)?)?
+                shown = reduced_limit
+            }
+        }
+        record_outcome(mut log, .Evaluate, shown, work.outcome)?
+        let direction = match side {
+            .Left => "From the left",
+            .Right => "From the right",
+            .Both => "From both sides",
+        }
+        if work.outcome is .PosInf {
+            notes.push("${direction}, the denominator approaches zero with the same sign as the numerator, so the ${side_name(side)} limit is +inf.")
+        } else if work.outcome is .NegInf {
+            notes.push("${direction}, the denominator approaches zero with the opposite sign to the numerator, so the ${side_name(side)} limit is -inf.")
+        }
+        return
+    }
+    notes.push("This limit is not handled by direct substitution, cancellation, or rationalization.")
+}
