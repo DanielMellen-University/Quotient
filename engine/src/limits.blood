@@ -361,3 +361,52 @@ priv fn rewrite_abs(expr: quotient_engine.ast.Expr, variable: str, at: quotient_
         _ => Rewritten { expression: clone(expr)?, changed: false, unknown: false },
     }
 }
+
+priv enum One {
+    Finite(quotient_engine.ast.Expr),
+    PosInf,
+    NegInf,
+    Indeterminate,
+    Unsupported,
+}
+
+priv fn rational_fraction(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.rational_expr.Fraction> {
+    try { .Some(quotient_engine.rational_expr.fraction_from_ast(expr, variable)?) } catch { _ => .None }
+}
+
+priv fn poly_ast(p: quotient_engine.polynomial.Poly, variable: str) -> quotient_engine.ast.Expr fails { LimitError } {
+    try { quotient_engine.polynomial.poly_to_ast(p, variable)? } catch { e => fail .Unsupported }
+}
+
+priv struct RationalLimit {
+    outcome: One,
+    reduced: quotient_engine.ast.Expr,
+    cancelled: bool,
+    cancelled_text: str,
+    numerator_zero: bool,
+    denominator_zero: bool,
+}
+
+/// Limit of a rational function from one side, after cancelling common factors.
+priv fn rational_one_side(f: quotient_engine.rational_expr.Fraction, variable: str, at: quotient_engine.rational.Rational, side: i64) -> RationalLimit fails { LimitError } {
+    let (reduced, g) = try { quotient_engine.rational_expr.reduce_fraction(f)? } catch { e => fail .Unsupported }
+    let cancelled = (g.degree() ?? 0u64) > 0u64
+    let cancelled_text = text(poly_ast(g, variable)?)?
+    let reduced_ast = try { quotient_engine.rational_expr.fraction_to_ast(reduced, variable)? } catch { e => fail .Unsupported }
+    let n = poly_eval(reduced.numerator, at)?
+    let d = poly_eval(reduced.denominator, at)?
+    let numerator_zero = n.is_zero()
+    let denominator_zero = d.is_zero()
+    if !denominator_zero {
+        let value = try { n.div(d)? } catch { e => fail .Arithmetic(e) }
+        return RationalLimit { outcome: .Finite(.Num(value)), reduced: move reduced_ast, cancelled: cancelled, cancelled_text: cancelled_text, numerator_zero: numerator_zero, denominator_zero: false }
+    }
+    if numerator_zero {
+        return RationalLimit { outcome: .Unsupported, reduced: move reduced_ast, cancelled: cancelled, cancelled_text: cancelled_text, numerator_zero: true, denominator_zero: true }
+    }
+    let ds = side_sign(reduced.denominator, at, side)?
+    if ds == 0 { fail .Undefined }
+    let s = sign_of(n) * ds
+    let outcome: One = if s > 0 { .PosInf } else { .NegInf }
+    RationalLimit { outcome: move outcome, reduced: move reduced_ast, cancelled: cancelled, cancelled_text: cancelled_text, numerator_zero: false, denominator_zero: true }
+}
