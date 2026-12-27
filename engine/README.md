@@ -37,3 +37,12 @@ Verification in `scripts/check-engine.sh`:
 
 - Native direct tests (`engine/src/memory_audit_tests.blood`, enforced with I015 direct coverage): verify deterministic output and clean state reset across repeated `version`, `parse`, `format`, algebraic solver, calculus, plotting, and error-path calls.
 - WASM 10,000-iteration stress test (`scripts/check-wasm-memory-audit.mjs`): runs 10,000 `quotient_call` invocations across `parse`, `solve`, `diff`, `integrate`, `plot_parametric`, `plot_polar`, `plot_inequality`, `plot_implicit`, and malformed JSON error envelopes, asserting `memory.buffer.byteLength` stays flat (`delta = 0 bytes`) after warm-up.
+
+## Performance Benchmarks
+
+`python3 scripts/bench-engine.py` builds the separate `bench` package in
+release mode and checks the engine latency budgets from `docs/DESIGN.md`:
+100,000-point evaluation, 20-curve viewport updates, 128x128 implicit
+marching squares, and algebra and calculus solves. It writes
+`benchmarks.json` and `benchmarks.md` under `build/engine-bench`. See
+[docs/BENCHMARKS.md](../docs/BENCHMARKS.md).
