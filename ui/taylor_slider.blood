@@ -509,3 +509,64 @@ pub fn slide_center(mut s: TaylorSliderState, a: f64) {
     if !a.is_finite() { return }
     set_center(mut s, ((a / CENTER_STEP).round() * CENTER_STEP).max(CENTER_MIN).min(CENTER_MAX))
 }
+
+/// Curve id offset used for the dashed Taylor overlay.
+pub const OVERLAY_ID_OFFSET: u64 = 1000u64
+
+/// Spec of the dashed comparison curve for the current polynomial.
+pub fn overlay_spec(s: TaylorSliderState) -> quotient_ui.curve_renderer.CurveSpec {
+    let spec = quotient_ui.curve_renderer.explicit_spec(s.curve_id + OVERLAY_ID_OFFSET, s.readout.polynomial_text, 3u64)
+    spec.style = quotient_ui.curve_renderer.StrokeKind.Dashed
+    spec.visible = s.enabled && (s.readout.kind is ExpandKind.Ok)
+    move spec
+}
+
+/// Screen polylines of the dashed Taylor overlay.
+pub fn overlay_polylines(
+    s: TaylorSliderState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<quotient_ui.curve_renderer.ScreenPolyline> {
+    if !s.enabled || !(s.readout.kind is ExpandKind.Ok) { return [] }
+    let sampled = quotient_ui.curve_renderer.sample_explicit(overlay_spec(s), view, bindings, mode)
+    quotient_ui.curve_renderer.project_curve(sampled, view)
+}
+
+/// Number of sampled points on the dashed overlay.
+pub fn overlay_point_count(s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState) -> u64 {
+    let n = 0u64
+    for poly in overlay_polylines(s, view, Map.new<str, f64>(), .Rad) {
+        n += poly.points.len()
+    }
+    n
+}
+
+/// Value of the current Taylor polynomial at x, or NaN.
+pub fn overlay_value(s: TaylorSliderState, x: f64) -> f64 {
+    if !s.enabled || !(s.readout.kind is ExpandKind.Ok) || !x.is_finite() { return std.f64.NAN }
+    try {
+        let e = quotient_engine.api.parse_explicit_curve(s.readout.polynomial_text)?
+        let vars: Map<str, f64> = Map.new()
+        vars.insert("x", x)
+        quotient_engine.numeric.evaluate(e, vars, .Rad)?
+    } catch {
+        _ => std.f64.NAN
+    }
+}
+
+/// Reference viewport for the QT-088 golden: 800x600 framed around [-7, 7] x [-2.5, 2.5].
+pub fn golden_view() -> quotient_ui.viewport_state.ViewportState {
+    let v = quotient_ui.viewport_state.new(800.0, 600.0)
+    quotient_ui.viewport_state.fit_bounds(v, -7.0, 7.0, -2.5, 2.5)
+}
+
+/// Reference state for the QT-088 golden: sin(x) with T_5(x) about a = 0 overlaid.
+pub fn golden_state(dark: bool) -> TaylorSliderState {
+    let s = new_state(1u64, "sin(x)", 0u64)
+    set_dark(mut s, dark)
+    set_order(mut s, 5i64)
+    set_center(mut s, 0.0)
+    let _ = click_curve_action(mut s, "Taylor")
+    move s
+}
