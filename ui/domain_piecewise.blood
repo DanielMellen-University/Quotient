@@ -1,5 +1,5 @@
 /// Domain restrictions and piecewise plotting (QT-038): parses trailing
-/// `{ ... }` domain guards and `piecewise(...)` sources through the engine
+/// { ... } domain guards and piecewise(...) sources through the engine
 /// parser, clips each piece to its guard, samples it with the engine
 /// sampler, and marks piece boundaries with closed (filled) or open
 /// (hollow) endpoint circles.
@@ -15,4 +15,188 @@ pub fn endpoint_name(kind: EndpointKind) -> str {
         EndpointKind.Closed => "closed"
         EndpointKind.Open => "open"
     }
+}
+
+/// Why a source could not be turned into pieces.
+@derive(Copy, Eq)
+pub enum DomainError {
+    Parse
+    Shape
+    BadRestriction
+    Evaluation
+}
+
+/// One allowed interval of x for a piece. Missing bounds are unbounded.
+@derive(Copy)
+pub struct Interval {
+    pub has_lo: bool
+    pub lo: f64
+    pub lo_kind: EndpointKind
+    pub has_hi: bool
+    pub hi: f64
+    pub hi_kind: EndpointKind
+}
+
+/// A fully unbounded interval.
+pub fn unbounded() -> Interval {
+    Interval { has_lo: false, lo: std.f64.NEG_INFINITY, lo_kind: EndpointKind.Open, has_hi: false, hi: std.f64.INFINITY, hi_kind: EndpointKind.Open }
+}
+
+/// One branch of a plotted source: the expression drawn on allowed intervals.
+pub struct Piece {
+    pub expr: quotient_engine.ast.Expr
+    pub intervals: Vec<Interval>
+    /// Conditions of earlier piecewise branches, which hide this branch where they hold.
+    pub excluded: Vec<quotient_engine.ast.Expr>
+    pub source: str
+}
+
+/// True when x lies inside the interval, honoring open and closed ends.
+pub fn interval_contains(iv: Interval, x: f64) -> bool {
+    if iv.has_lo {
+        if x < iv.lo { return false }
+        if x == iv.lo && iv.lo_kind is EndpointKind.Open { return false }
+    }
+    if iv.has_hi {
+        if x > iv.hi { return false }
+        if x == iv.hi && iv.hi_kind is EndpointKind.Open { return false }
+    }
+    true
+}
+
+priv fn is_var(e: quotient_engine.ast.Expr, name: str) -> bool {
+    if e is .Var(n) { return n == name }
+    false
+}
+
+priv fn mentions(e: quotient_engine.ast.Expr, name: str) -> bool {
+    try {
+        let names = quotient_engine.ast.free_vars(e)?
+        for n in names { if n == name { return true } }
+        false
+    } catch {
+        _ => true
+    }
+}
+
+priv fn clone_box(b: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { DomainError } {
+    try {
+        quotient_engine.ast.boxed_child(b)?
+    } catch {
+        _ => fail .Shape
+    }
+}
+
+priv fn eval_const(e: quotient_engine.ast.Expr, bindings: Map<str, f64>) -> f64 fails { DomainError } {
+    if mentions(e, "x") { fail .BadRestriction }
+    try {
+        quotient_engine.numeric.evaluate(e, bindings, .Rad)?
+    } catch {
+        _ => fail .Evaluation
+    }
+}
+
+priv fn flip(op: quotient_engine.ast.RelOp) -> quotient_engine.ast.RelOp {
+    match op {
+        .Lt => .Gt
+        .Le => .Ge
+        .Gt => .Lt
+        .Ge => .Le
+        .Eq => .Eq
+        .Ne => .Ne
+    }
+}
+
+/// Applies one relation to the interval set, keeping the x values that satisfy it.
+pub fn restrict_relation(move intervals: Vec<Interval>, rel: quotient_engine.ast.Expr, bindings: Map<str, f64>) -> Vec<Interval> fails { DomainError } {
+    let .Rel(op0, lhs, rhs) = rel else { fail .BadRestriction }
+    let left = clone_box(lhs)?
+    let right = clone_box(rhs)?
+    let left_x = is_var(left, "x")
+    let right_x = is_var(right, "x")
+    if !left_x && !right_x {
+        // A restriction without x is a constant condition: all or nothing.
+        let l = eval_const(left, bindings)?
+        let r = eval_const(right, bindings)?
+        if relation_holds(op0, l, r) { return intervals }
+        return []
+    }
+    let op = if left_x { op0 } else { flip(op0) }
+    let bound_expr = if left_x { right } else { left }
+    let c = eval_const(bound_expr, bindings)?
+    if !c.is_finite() { fail .BadRestriction }
+    let out: Vec<Interval> = []
+    for iv in intervals {
+        match op {
+            .Lt => clip_hi(iv, c, EndpointKind.Open, mut out)
+            .Le => clip_hi(iv, c, EndpointKind.Closed, mut out)
+            .Gt => clip_lo(iv, c, EndpointKind.Open, mut out)
+            .Ge => clip_lo(iv, c, EndpointKind.Closed, mut out)
+            .Eq => {
+                clip_lo(iv, c, EndpointKind.Closed, mut out)
+                let kept = std.mem.take(mut out)
+                for k in kept { clip_hi(k, c, EndpointKind.Closed, mut out) }
+            }
+            .Ne => {
+                // x != c splits the interval into two open halves.
+                let left_half = iv
+                clip_hi(left_half, c, EndpointKind.Open, mut out)
+                clip_lo(iv, c, EndpointKind.Open, mut out)
+            }
+        }
+    }
+    move out
+}
+
+priv fn relation_holds(op: quotient_engine.ast.RelOp, l: f64, r: f64) -> bool {
+    if !l.is_finite() || !r.is_finite() { return false }
+    match op {
+        .Lt => l < r
+        .Le => l <= r
+        .Gt => l > r
+        .Ge => l >= r
+        .Eq => l == r
+        .Ne => l != r
+    }
+}
+
+priv fn clip_lo(iv: Interval, c: f64, kind: EndpointKind, mut out: Vec<Interval>) {
+    let next = iv
+    if !next.has_lo || c > next.lo {
+        next.has_lo = true
+        next.lo = c
+        next.lo_kind = kind
+    } else if c == next.lo && kind is EndpointKind.Open {
+        next.lo_kind = EndpointKind.Open
+    }
+    if !is_empty(next) { out.push(next) }
+}
+
+priv fn clip_hi(iv: Interval, c: f64, kind: EndpointKind, mut out: Vec<Interval>) {
+    let next = iv
+    if !next.has_hi || c < next.hi {
+        next.has_hi = true
+        next.hi = c
+        next.hi_kind = kind
+    } else if c == next.hi && kind is EndpointKind.Open {
+        next.hi_kind = EndpointKind.Open
+    }
+    if !is_empty(next) { out.push(next) }
+}
+
+/// True when no x satisfies the interval.
+pub fn is_empty(iv: Interval) -> bool {
+    if !(iv.has_lo && iv.has_hi) { return false }
+    if iv.lo > iv.hi { return true }
+    if iv.lo == iv.hi { return iv.lo_kind is EndpointKind.Open || iv.hi_kind is EndpointKind.Open }
+    false
+}
+
+/// Intersects an interval list with every restriction relation.
+pub fn apply_restrictions(move intervals: Vec<Interval>, restrictions: Vec<quotient_engine.ast.Expr>, bindings: Map<str, f64>) -> Vec<Interval> fails { DomainError } {
+    let current = intervals
+    for r in restrictions {
+        current = restrict_relation(current, r, bindings)?
+    }
+    move current
 }
