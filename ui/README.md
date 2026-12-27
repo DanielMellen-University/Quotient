@@ -25,6 +25,18 @@ all-Blood.
   aspect), world and screen transforms, anchor zoom, pixel and world
   pan, home reset, fit bounds, resize, and span clamps from `1e-9` to
   `1e9`, with unit tests.
+- `graph_grid.blood`: QT-029 coordinate plane over `ViewportState`.
+  Adaptive 1-2-5 major tick spacing that keeps major lines 60 to 120 px
+  apart whenever a 1-2-5 step fits that band (about 51 to 129 px in the
+  few gaps where none does), minor subdivisions (5 for mantissas 1 and
+  5, 4 for 2), axes drawn with heavier weight, and tabular monospace
+  labels with no negative zero, no trailing fraction zeros, and
+  scientific notation outside 1e-4 to 1e6. Labels sit beside the axes
+  and pin to the canvas edge when an axis is panned off-screen. Colors
+  come from the QT-010 tokens for light and dark, and label contrast
+  clears WCAG AA. Draw-command goldens for the default, zoomed-in and
+  off-origin views in both themes live in `goldens/graph-grid-*`, with
+  SVG renderings checked by `scripts/graph_grid_golden.py`.
 - `design.blood`, `components.blood`, `showcase.blood`: the QT-010
   minimalist design system. Theme tokens for light and dark, spacing,
   typography and motion tokens, QButton, QChip, QSurfaceCard, QDivider
