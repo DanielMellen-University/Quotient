@@ -64,6 +64,8 @@ priv struct Done {
     explanation: str,
     /// Extra stages recorded before the main step, used by rational integration.
     notes: Vec<quotient_engine.integrate_rational.Note>,
+    /// Substitution stages recorded before the main step, used by u-substitution.
+    subst: Vec<SubstNote>,
 }
 
 priv fn integer(value: i64) -> quotient_engine.ast.Expr { .Num(quotient_engine.rational.Rational.from_i64(value)) }
@@ -335,7 +337,7 @@ priv fn product_with(consts: Vec<quotient_engine.ast.Expr>, body: quotient_engin
 }
 
 priv fn done(move value: quotient_engine.ast.Expr, rule: str, title: str, explanation: str) -> Done {
-    Done { value: move value, rule: rule.clone(), title: title.clone(), explanation: explanation.clone(), notes: [] }
+    Done { value: move value, rule: rule.clone(), title: title.clone(), explanation: explanation.clone(), notes: [], subst: [] }
 }
 
 priv fn call_arg(core: quotient_engine.ast.Expr, name: str) -> Option<quotient_engine.ast.Expr> fails { IntegrateError } {
@@ -449,6 +451,7 @@ priv fn rational_or_unsupported(term: quotient_engine.ast.Expr, variable: str) -
                 title: notes[last].title.clone(),
                 explanation: notes[last].explanation.clone(),
                 notes: [],
+                subst: [],
             }
             for i in 0u64..last { mut_done.notes.push(notes[i].clone()) }
             mut_done
@@ -456,6 +459,7 @@ priv fn rational_or_unsupported(term: quotient_engine.ast.Expr, variable: str) -
         .None => fail unsupported(clone(term)?),
     }
 }
+
 
 /// Integrate one term with the table rules, then try a substitution when those rules do not apply.
 priv fn integrate_term(term: quotient_engine.ast.Expr, variable: str, depth: u64) -> Done fails { IntegrateError } {
@@ -473,6 +477,16 @@ priv fn integrate_term(term: quotient_engine.ast.Expr, variable: str, depth: u64
     }
 }
 
+priv struct SubstNote {
+    rule: str,
+    title: str,
+    explanation: str,
+    before: quotient_engine.ast.Expr,
+    after: quotient_engine.ast.Expr,
+    u_text: str,
+    du_text: str,
+}
+
 /// Try u-substitution on a term the table rules could not integrate.
 priv fn substitution(term: quotient_engine.ast.Expr, variable: str, depth: u64) -> Option<Done> fails { IntegrateError } {
     let .Some(plan) = quotient_engine.integrate_usub.detect(clone(term)?, variable) else { return .None }
@@ -485,7 +499,33 @@ priv fn substitution(term: quotient_engine.ast.Expr, variable: str, depth: u64) 
     let .Some(in_u) = reduced_integral else { return .None }
     let back = quotient_engine.integrate_usub.substitute_back(clone(in_u)?, plan.u_name, clone(plan.u)?)?
     let value = simplified(back)?
-    Option.Some(done(value, "u_substitution", "Use substitution", "Substitute an inner expression and integrate the rewritten expression."))
+    let u_text = text(plan.u)?
+    let du_text = "${text(plan.du)?} d${variable}"
+    let name = plan.u_name.clone()
+    let original = integral_node(clone(term)?, variable)
+    let in_terms_of_u = integral_node(clone(plan.reduced)?, name)
+    let subst: Vec<SubstNote> = []
+    subst.push(SubstNote {
+        rule: "u_substitution",
+        title: "Substitute ${name} = ${u_text}",
+        explanation: "Let ${name} = ${u_text}. Then d${name} = ${du_text}, so the integral can be rewritten in terms of ${name} alone.",
+        before: original,
+        after: clone(in_terms_of_u)?,
+        u_text: "${name} = ${u_text}",
+        du_text: "d${name} = ${du_text}",
+    })
+    subst.push(SubstNote {
+        rule: "integrate_substituted",
+        title: "Integrate with respect to ${name}",
+        explanation: "Integrate the rewritten expression with respect to ${name} using the usual integration rules.",
+        before: in_terms_of_u,
+        after: clone(in_u)?,
+        u_text: "",
+        du_text: "",
+    })
+    let done_value = done(clone(value)?, "back_substitute", "Substitute back", "Replace ${name} with ${u_text} to write the antiderivative in terms of ${variable}.")
+    done_value.subst = move subst
+    Option.Some(done_value)
 }
 
 /// Integrate one term that is not a sum.
@@ -688,6 +728,23 @@ priv fn record(mut trace: Trace, rule: str, title: str, explanation: str, before
     })
 }
 
+priv fn record_substitution(mut trace: Trace, note: SubstNote) fails { IntegrateError } {
+    let b = snapshot(note.before)?
+    let a = snapshot(note.after)?
+    let _ = try { trace.log.push(.Substitute, b.clone(), a.clone())? } catch { _ => fail .Limit }
+    trace.steps.push(IntegrateStep {
+        rule: note.rule.clone(),
+        title: note.title.clone(),
+        explanation: note.explanation.clone(),
+        before_text: b.text.clone(),
+        before_latex: b.latex.clone(),
+        after_text: a.text.clone(),
+        after_latex: a.latex.clone(),
+        substitution_u: note.u_text.clone(),
+        substitution_du: note.du_text.clone(),
+    })
+}
+
 priv fn valid_variable(name: str) -> bool {
     if name.is_empty() || name.len() > 32u64 { return false }
     for i in 0u64..name.len() {
@@ -740,6 +797,9 @@ priv fn run(expr: quotient_engine.ast.Expr, requested: str, move restrictions: V
         let result = integrate_term(clone(t)?, variable, 0u64)?
         for extra in result.notes {
             record(mut trace, extra.rule, extra.title, extra.explanation, extra.before, extra.after)?
+        }
+        for extra in result.subst {
+            record_substitution(mut trace, extra)?
         }
         record(mut trace, result.rule, result.title, result.explanation, integral_node(clone(t)?, variable), clone(result.value)?)?
         pieces.push(result.value)
