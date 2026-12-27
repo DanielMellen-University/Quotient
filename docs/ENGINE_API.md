@@ -335,7 +335,7 @@ rather than `quotient_call`; a small C shim (`engine/blood_alloc_shim.c`)
 provides the allocation names the native link needs, because the Blood
 runtime only exports them on wasm32.
 
-The gzipped module must stay at or below 250,000 bytes. The Node check in
+The gzipped module must stay at or below 350,000 bytes. The Node check in
 `scripts/check-engine-api-wasm.mjs` measures the actual gzip size and
 exercises the allocation, call, and free cycle end to end. CI runs it through
 `scripts/check-engine.sh`.
@@ -581,6 +581,87 @@ Both results carry a `StepLog` and plain notes. A zero denominator anywhere
 in the input is a `ZeroDenominator` error, and inputs that are not rational
 functions of one variable are refused.
 
+## Quadratic equations
+
+`quotient_engine.api.solve_quadratic(source)` solves one equation of degree
+two or less. The `solve_quadratic` operation takes the equation text in
+`input`, for example `x^2 - 5x + 6 = 0`. A bare polynomial is read as equal
+to zero. Both sides are expanded and moved to the left, so rearranged forms
+such as `x^2 = 5x - 6` and products such as `(x - 1)(x + 3) = 5` work, and
+fractional coefficients are kept exact.
+
+When the discriminant is a perfect square the solver factors the quadratic
+and uses the zero-product rule. Otherwise it applies the quadratic formula,
+simplifies the square root, and reduces the fraction. A negative
+discriminant gives two complex conjugate roots written with `i`. When the
+leading coefficient is zero the equation is solved as linear, or reported as
+true for every value or as having no solution.
+
+The result object holds `variable`, `outcome` (`two_real`, `repeated`,
+`two_complex`, `unique`, `all_values`, `no_solution`), `method`
+(`factoring`, `quadratic_formula`, `linear`, `identity`, `contradiction`),
+`coefficients` (`a`, `b`, `c`), `discriminant`, `original`, `standard`,
+`factored` (empty unless the roots are rational), `solution`, `roots`
+(each with `exact`, `latex`, `real`, `imag`), and `explanations`, the
+plain-English steps.
+
+Errors: `PARSE_ERROR` for malformed input, `INVALID_REQUEST` for an empty
+input or more than one statement, `NOT_EQUATION` for a relation other than
+`=` or a restriction, `AMBIGUOUS_VARIABLE` for more than one variable, and
+`NOT_QUADRATIC` for degree above two or a non-polynomial equation.
+
+## Higher-degree polynomial equations (typed engine)
+
+`quotient_engine.api.solve_polynomial(source)` and
+`quotient_engine.api.solve_polynomial_source(source)` solve one polynomial
+equation of any degree in one unknown. A bare polynomial is read as equal to
+zero, and both sides are expanded and moved to the left. The unknown is the
+one free name in the equation, or `x` when there is none.
+
+The solver picks a method from the standard form:
+
+- A degree four equation with only even powers, such as `x^4 - 5x^2 + 4 = 0`,
+  is biquadratic. The substitution `u = x^2` turns it into a quadratic in
+  `u`, and each value of `u` gives two square roots. Positive values of `u`
+  give real roots, negative values give imaginary roots, and zero gives a
+  repeated root at zero. For example, `x^4 - 5x^2 + 4 = 0` gives
+  `x = -2, x = -1, x = 1, x = 2`, `x^4 - 1 = 0` gives
+  `x = -1, x = 1, x = -i, x = i`, and `x^4 + 5x^2 + 4 = 0` gives four
+  imaginary roots.
+- Otherwise the rational root theorem lists candidate rational roots. Each
+  root found is divided out by synthetic division, including zero roots and
+  repeated roots, until the remaining factor has degree two or less. The
+  remaining linear or quadratic factor is solved exactly, so radical and
+  complex roots of that factor stay exact. For example,
+  `x^3 - 6x^2 + 11x - 6 = 0` gives `x = 1, x = 2, x = 3`.
+- When no rational root is found and the remaining factor has degree three or
+  more, the real roots are found numerically. The solver scans the Cauchy
+  root bound for sign changes, refines each bracket with safeguarded
+  bisection, and checks the zeros of the derivative for roots where the graph
+  touches the axis. These roots are numeric approximations: `approximate` is
+  true on the root, the solution text uses `≈`, and the steps say so. For
+  example, `x^5 - x - 1 = 0` gives `x ≈ 1.16730398`. Only real roots are
+  reported in this case.
+
+The result is a `PolySolution`:
+
+- `variable`, `degree`, `outcome` (`roots`, `all_values`, `no_solution`), and
+  `method` (`deflation`, `biquadratic`, `numeric`, `direct`, `identity`,
+  `contradiction`).
+- `numeric` is true when any reported root is a numeric approximation.
+- `original` text and `standard` text, and `rational_roots`, the rational
+  roots divided out, in the order found.
+- `roots`, sorted with real roots first, each with `exact`, `text`, `latex`,
+  `real`, `imag`, `multiplicity`, and `approximate`.
+- `solution_text`, such as `x = 1, x = 2, x = 3`, with `(multiplicity 2)`
+  after a repeated root.
+- `steps`, the plain-English steps, and `log`, the same steps as a `StepLog`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, more than one variable fails with
+`AmbiguousVariable`, and equations that are not polynomial, such as
+`sin(x) = 0`, fail with `NotPolynomial`.
+
 ### Trigonometric simplification and expansion (typed engine)
 
 `quotient_engine.api.simplify_trig_source(source)` simplifies one
@@ -610,3 +691,226 @@ tree, `result.steps` lists one entry per rewrite with a rule name, a title, a
 plain-English explanation, and the text and LaTeX before and after, and
 `result.log` is the same sequence as a `StepLog`. `original_restrictions`
 holds the domain restrictions written on the input statement.
+
+### Symbolic differentiation (typed engine)
+
+`quotient_engine.api.differentiate_source(source, variable)` parses one
+expression and returns its first derivative with respect to `variable`.
+`quotient_engine.api.differentiate(expr, variable)` does the same for an
+expression that is already parsed. Any symbol other than `variable` is
+treated as a constant, so `a*x^3 + b` differentiated with respect to `x`
+gives `3 * a * x^2`, and `x^2 + t^2` differentiated with respect to `t`
+gives `2 * t`.
+
+The engine applies the constant, variable, constant multiple, power, sum,
+product, and quotient rules. The power rule accepts integer, negative, and
+rational exponents, and a symbolic exponent that does not depend on the
+variable. A power whose base is not the variable itself, such as
+`(x + 1)^3`, multiplies by the derivative of the base.
+
+Function calls use the chain rule. When the input is the variable itself,
+the function rule is one step. Otherwise the step is a `diff_chain` group
+whose first sub-step differentiates the outer function with respect to its
+input, followed by the sub-steps that differentiate the input. For example,
+`d/dx(sin(x^2))` is `cos(x^2) * 2 * x`, and its chain rule group shows
+`cos(x^2)` as the outer derivative and `2 * x` from the power rule on the
+inner `x^2`.
+
+The supported functions are:
+
+- `sin`, `cos`, `tan`, `csc`, `sec`, and `cot`. For example,
+  `d/dx(tan(x))` is `sec(x)^2` and `d/dx(cot(x))` is `-csc(x)^2`.
+- `asin`, `acos`, `atan`, `acsc`, `asec`, and `acot`. The inverse cosecant
+  and secant derivatives use `abs`, so `d/dx(asec(x))` is
+  `1 / (abs(x) * sqrt(x^2 + -1))`.
+- `exp`, `ln`, `log10`, and `sqrt`. The name `log` is treated as the
+  natural logarithm, the same as `ln`. `d/dx(log10(x))` is
+  `1 / (x * ln(10))`.
+- A constant base raised to an exponent that depends on the variable, such
+  as `2^x`, which gives `2^x * ln(2)`. The base `e` gives `e^x`, the base
+  `1` gives `0`, and a numeric base that is zero or negative is refused
+  with `Undefined`.
+- A variable base raised to a variable exponent, such as `x^x`, which uses
+  logarithmic differentiation and gives `x^x * ln(x) + x^x`.
+
+Other functions, such as `sinh(x)` and `abs(x)`, and calls with more than
+one argument are refused with `Unsupported`.
+
+The result holds the simplified derivative as `expression`, `text`, and
+`latex`, the derivative before simplification as `raw`, the conditions
+attached to the input as `original_restrictions`, and a `StepLog`. Each
+rule application is one step. Sum, product, and quotient steps are groups
+whose sub-steps differentiate the terms, factors, top, and bottom. A final
+`simplify` step leads to the simplified derivative. For example,
+`d/dx(3x^4 - 2x + 7)` is `12 * x^3 + -2`, `d/dx(x^2 * (x + 1))` is
+`3 * x^2 + 2 * x`, and `d/dx((x + 1)/(x - 1))` is `-2 / (x + -1)^2`.
+
+The step rules are `diff_constant`, `diff_variable`,
+`diff_constant_multiple`, `diff_power`, `diff_sum`, `diff_product`, and
+`diff_quotient`, `diff_chain`, `diff_trig`, `diff_inverse_trig`, `diff_exp`,
+`diff_log`, and `diff_sqrt`. Differentiation is available through the typed
+API only.
+
+### Trigonometric equations (typed engine)
+
+`quotient_engine.api.solve_trig(source)` and
+`quotient_engine.api.solve_trig_source(source)` solve one equation that is a
+linear rearrangement of `sin(ax + b) = c`, `cos(ax + b) = c`, or
+`tan(ax + b) = c`. Examples include `2*sin(x) - 1 = 0` and
+`sqrt(2)*cos(x) = 1`. The unknown is `x` when it appears, otherwise the one
+free name in the equation.
+
+The result is a `TrigSolution`:
+
+- `outcome` is `Solutions`, `NoRealSolution`, or `AllReal`.
+- `principal` lists the solutions in `[0, 2*pi)` in increasing order, and
+  `families` lists the general periodic solutions. Each angle has `text`,
+  `latex`, and a `numeric` value.
+- `principal_text` and `general_text` join those lists for display. Both read
+  `No real solution` when sine or cosine would need a value outside
+  `[-1, 1]`, as in `sin(x) = 2`.
+- When `c` is a special value (`0`, `+-1/2`, `+-sqrt(2)/2`, `+-sqrt(3)/2`,
+  `+-1` for sine and cosine, and `0`, `+-sqrt(3)/3`, `+-1`, `+-sqrt(3)` for
+  tangent), angles are exact fractions of `pi`. For example, `sin(x) = 1/2`
+  gives principal solutions `x = pi/6, x = 5*pi/6` and general families
+  `x = pi/6 + 2*pi*k, k in Z; x = 5*pi/6 + 2*pi*k, k in Z`.
+- For other values of `c`, angles use `asin`, `acos`, or `atan`, and the
+  numeric value is still filled in. For example, `sin(x) = 1/3` gives
+  `x = asin(1/3), x = pi - asin(1/3)`.
+- `steps` records each stage with a title, a plain-English explanation, and
+  the text before and after, and `log` holds the same stages as a `StepLog`.
+
+Malformed input fails with `Parse`, input that is not one equation fails with
+`Statement` or `NotEquation`, and equations outside this form, such as
+`sin(x)^2 = 1` or `sin(x) + cos(x) = 1`, fail with `Unsupported`.
+
+### Indefinite integration (typed engine)
+
+`quotient_engine.api.integrate_source(source, variable)` parses one expression
+and integrates it with respect to the named variable.
+`quotient_engine.api.integrate(expr, variable)` does the same for an already
+parsed expression. An empty variable name picks the only free variable, or `x`
+when the integrand is constant. Any other symbol is treated as a constant, so
+integrating `x^2` with respect to `t` gives `x^2 * t`.
+
+The integrator splits sums and differences into separate integrals and moves
+constant factors, including numeric coefficients and symbols that do not
+depend on the variable, in front of each integral. Each term is then matched
+against the elementary table:
+
+- constants and powers of the variable, `v^n` for a rational `n` other than
+  `-1`, including negative powers and roots such as `sqrt(v)`, become
+  `v^(n + 1) / (n + 1)`, written as a fraction when the new exponent is negative
+- `1 / v` and `v^(-1)` become `ln(abs(v))`
+- `sin(v)` becomes `-cos(v)`, `cos(v)` becomes `sin(v)`, `sec(v)^2` becomes
+  `tan(v)`, `csc(v)^2` becomes `-cot(v)`, `sec(v) * tan(v)` becomes `sec(v)`,
+  and `csc(v) * cot(v)` becomes `-csc(v)`
+- `e^v` and `exp(v)` become `e^v`, and `a^v` for a constant base `a` becomes
+  `a^v / ln(a)`
+- `1 / (1 + v^2)` becomes `atan(v)`, and `1 / sqrt(1 - v^2)` becomes `asin(v)`
+
+For example, `3x^2 - 4x + 5` integrates to `x^3 - 2x^2 + 5x + C`, and
+`cos(x) + e^x` integrates to `sin(x) + e^x + C`. A term that is a product or
+power of polynomials, such as `(x + 1)^2`, is expanded first.
+
+The result is an `Integral`. `antiderivative` is the antiderivative tree
+without the constant, `antiderivative_text` and `antiderivative_latex` are its
+two renderings, and `result_text` and `result_latex` add ` + C`.
+`steps` lists each recorded step with a rule name, a plain-English title and
+explanation, and the text and LaTeX before and after. `log` holds the same
+sequence as a `StepLog`. `original_restrictions` keeps the domain restrictions
+written on the input statement.
+
+An integrand outside this table, such as `e^(x^2)`, `tan(x)`, or a product of
+two functions of the variable, fails with `Unsupported { integrand }`. A bad
+variable name, or an empty name with more than one free variable, fails with
+`InvalidVariable`. This is a typed engine API and does not add a
+`quotient_call` operation.
+
+### Systems of linear equations (typed engine)
+
+`quotient_engine.api.solve_linear_system(source)` and
+`quotient_engine.api.solve_linear_system_source(source)` solve a system of
+linear equations separated by commas or semicolons, for example
+`2x + y = 5, x - y = 1` or `x + y + z = 6; 2x - y + z = 3; x + 2y - z = 2`.
+Variable names are arbitrary and are listed in order of first appearance.
+Terms on both sides are moved to the left, and coefficients, including
+fractions and decimals, are kept as exact rationals.
+
+The system is reduced to reduced row echelon form with exact rational
+Gaussian elimination, swapping rows when a pivot is zero. The result is a
+`SystemSolution`:
+
+- `outcome` is `Unique`, `NoSolution`, or `Infinite`. `outcome_key` turns it
+  into `unique`, `no_solution`, or `infinite`.
+- `solution_text` reads `x = 2, y = 1` for a unique solution, `No solution`
+  for an inconsistent system, and a parametric form such as
+  `x = 3 - y, y is free` when there are infinitely many solutions.
+- `variables`, `values`, and `free_variables` describe each variable. A
+  unique value is also available as an exact rational in `value`.
+- `contradiction` holds the reduced row that is never true, such as `0 = 3`,
+  when the system has no solution.
+- `operations` lists each row operation with its `kind` (`swap`, `scale`,
+  `eliminate`), a plain-English `description`, and the system `before` and
+  `after` it. `steps` holds the same work as a `StepLog`.
+- For a unique solution, `checks` substitutes the values into every original
+  equation, and `verified` is true when every equation holds.
+
+Overdetermined systems are accepted: consistent ones give their unique
+solution, and inconsistent ones report the contradictory row.
+
+Errors: `Empty` for blank input, `Malformed` for an empty equation between
+separators, a trailing separator, or unbalanced brackets, `Parse` for
+expressions the parser rejects, `NotEquation` for a piece that is not an
+equation or uses a relation other than `=`, `NotLinear` for products of
+variables, powers, functions, or division by a variable, `Undefined` for
+division by zero, and `Limit` for more than 16 equations or 12 variables.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
+
+### Numeric equation solving (typed engine)
+
+`quotient_engine.api.solve_numeric(source)` and
+`quotient_engine.api.solve_numeric_source(source)` approximate the real
+roots of one equation numerically, for equations such as `cos(x) = x` or
+`e^x = 3x` where no closed form is used. `LHS = RHS` is rewritten as
+`f(x) = LHS - RHS`, and a bare expression is read as that expression equal
+to zero. The unknown is `x` when it appears, otherwise the one free name.
+
+`quotient_engine.api.solve_numeric_with(source, options)` and
+`quotient_engine.api.solve_numeric_source_with(source, options)` take an
+`Options` value with `min`, `max`, `variable`, and `tolerance`.
+`Options.defaults()` uses the interval `[-100, 100]` and tolerance `1e-10`,
+and an empty `variable` picks the unknown automatically.
+
+The solver scans the interval, using smaller steps between `-10` and `10`,
+and brackets every sign change. Each bracket is refined with safeguarded
+Newton-Raphson, which falls back to bisection when a Newton step would
+leave the bracket, until the bracket is smaller than the tolerance. Local
+minima of `|f|` are checked for tangent touches such as `(x - 1)^2 = 0`,
+where the curve meets zero without changing sign. Sign changes caused by a
+pole or a jump, such as `1/x = 0`, are rejected. Roots closer together than
+the deduplication gap are reported once, in increasing order.
+
+The result is a `NumericSolution`:
+
+- `outcome` is `Roots`, `NoRootInInterval`, or `AllReal` when the equation
+  holds at every sampled point, as in `x = x` or
+  `sin(x)^2 + cos(x)^2 = 1`. Then `roots_text` reads `All real numbers`.
+- `roots` lists each root with its `value`, the `residual` of `LHS - RHS`
+  there, display `text`, and `tangent` when it is a touch.
+- `roots_text` joins the roots for display, for example
+  `x = 0.6190612867, x = 1.5121345517` for `e^x = 3x`, or reads
+  `No real root found in the interval`.
+- `brackets`, `rejected_poles`, and `samples` describe the scan.
+- `steps` records four stages: moving every term to one side, the note that
+  no closed-form algebraic solution was found and a numeric approximation
+  was used, the brackets found, and the refined residuals. `log` holds the
+  same stages as a `StepLog`, with the plain-English text in each snapshot.
+
+Malformed input fails with `Parse`, several statements fail with
+`Statement`, a relation other than equality fails with `NotEquation`,
+several free names without `x` fail with `AmbiguousVariable`, a bad
+interval, tolerance, or variable fails with `InvalidOptions`, and an
+expression with another free name that has no value fails with `Undefined`.

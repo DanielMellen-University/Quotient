@@ -1,0 +1,840 @@
+namespace quotient_engine.poly_solver
+
+/// Structured failures from the higher-degree polynomial equation solver.
+pub enum PolySolveError {
+    Parse(quotient_engine.parser.ParseError),
+    Statement,
+    NotEquation,
+    AmbiguousVariable,
+    NotPolynomial,
+    Limit,
+    Internal,
+}
+
+/// How the solutions were found.
+@derive(Copy, Eq)
+pub enum Method { Deflation, Biquadratic, Numeric, Direct, Identity, Contradiction }
+
+/// What kind of solution set the equation has.
+@derive(Copy, Eq)
+pub enum Outcome { Roots, AllValues, NoSolution }
+
+pub fn method_key(method: Method) -> str {
+    match method {
+        .Deflation => "deflation",
+        .Biquadratic => "biquadratic",
+        .Numeric => "numeric",
+        .Direct => "direct",
+        .Identity => "identity",
+        .Contradiction => "contradiction",
+    }
+}
+
+pub fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Roots => "roots",
+        .AllValues => "all_values",
+        .NoSolution => "no_solution",
+    }
+}
+
+/// One solution. Numeric approximations are marked with `approximate`.
+pub struct Root {
+    pub exact: quotient_engine.ast.Expr,
+    pub text: str,
+    pub latex: str,
+    pub real: f64,
+    pub imag: f64,
+    pub multiplicity: u64,
+    pub approximate: bool,
+}
+
+pub struct PolySolution {
+    pub variable: str,
+    pub degree: u64,
+    pub outcome: Outcome,
+    pub method: Method,
+    /// True when any reported root is a numeric approximation.
+    pub numeric: bool,
+    pub original_text: str,
+    pub standard_text: str,
+    /// Rational roots found by the rational root theorem, in the order found.
+    pub rational_roots: Vec<quotient_engine.rational.Rational>,
+    pub roots: Vec<Root>,
+    /// "x = 1, x = 2, x = 3", "Every value of x", or "No solution".
+    pub solution_text: str,
+    /// Plain-English steps in solving order.
+    pub steps: Vec<str>,
+    /// The same steps recorded as a StepLog.
+    pub log: quotient_engine.steps.StepLog,
+}
+
+priv fn integer(value: i64) -> quotient_engine.ast.Expr {
+    .Num(quotient_engine.rational.Rational.from_i64(value))
+}
+
+priv fn n(value: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(value) }
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move child)
+}
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { PolySolveError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PolySolveError } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .Internal }
+}
+
+priv fn text(value: quotient_engine.ast.Expr) -> str fails { PolySolveError } {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => fail .Internal }
+}
+
+priv fn latex(value: quotient_engine.ast.Expr) -> str fails { PolySolveError } {
+    try { quotient_engine.ast.to_latex(value)? } catch { _ => fail .Internal }
+}
+
+/// Show a subtracted term with a minus sign instead of a plus and a negative.
+priv fn pretty(value: str) -> str {
+    value.replace(" + -(", " - (").replace(" + -", " - ")
+}
+
+priv struct Equation {
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    original: quotient_engine.ast.Expr,
+    variable: str,
+}
+
+priv fn names_of(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> Vec<str> fails { PolySolveError } {
+    let names = try { quotient_engine.ast.free_vars(left)? } catch { _ => fail .Internal }
+    let more = try { quotient_engine.ast.free_vars(right)? } catch { _ => fail .Internal }
+    let out: Vec<str> = []
+    for name in names { if !out.contains(name) { out.push(name.clone()) } }
+    for name in more { if !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+
+/// Read one equation, or a bare expression taken as equal to zero.
+priv fn read_equation(source: str) -> Equation fails { PolySolveError } {
+    let parsed = match quotient_engine.parser.parse_expansion(source) {
+        .Ok(document) => document,
+        .Err(error) => fail .Parse(error),
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    if !entry.restrictions.is_empty() { fail .NotEquation }
+    let expression = clone(entry.expression)?
+    let original = clone(expression)?
+    let sides: (quotient_engine.ast.Expr, quotient_engine.ast.Expr) = match expression {
+        .Rel(op, left_box, right_box) => {
+            if !(op is .Eq) { fail .NotEquation }
+            (child(left_box)?, child(right_box)?)
+        },
+        other => (other, integer(0)),
+    }
+    let (left, right) = sides
+    let names = names_of(clone(left)?, clone(right)?)?
+    if names.len() > 1u64 { fail .AmbiguousVariable }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    Equation { left: move left, right: move right, original: move original, variable: variable }
+}
+
+priv fn expanded(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PolySolveError } {
+    try {
+        let result = quotient_engine.expansion.expand(value)?
+        move result.expression
+    } catch {
+        error => match error {
+            .UnsupportedExpression => fail .NotPolynomial,
+            _ => fail .Limit,
+        },
+    }
+}
+
+priv fn polynomial(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.polynomial.Poly fails { PolySolveError } {
+    try {
+        quotient_engine.polynomial.poly_from_ast(value, variable)?
+    } catch {
+        error => match error {
+            .NotPolynomial | .UndefinedPower | .DivisionByZero => fail .NotPolynomial,
+            .InvalidVariable => fail .AmbiguousVariable,
+            _ => fail .Limit,
+        },
+    }
+}
+
+/// Standard form coefficients of left - right.
+priv fn standard_form(equation: Equation) -> quotient_engine.polynomial.Poly fails { PolySolveError } {
+    let left = polynomial(expanded(equation.left)?, equation.variable)?
+    let right = polynomial(expanded(equation.right)?, equation.variable)?
+    try { quotient_engine.polynomial.poly_sub(left, right)? } catch { _ => fail .Limit }
+}
+
+priv fn poly_text(p: quotient_engine.polynomial.Poly, variable: str) -> str fails { PolySolveError } {
+    let ast = try { quotient_engine.polynomial.poly_to_ast(p, variable)? } catch { _ => fail .Limit }
+    pretty(text(ast)?)
+}
+
+priv fn equation_text(p: quotient_engine.polynomial.Poly, variable: str) -> str fails { PolySolveError } {
+    "${poly_text(p, variable)?} = 0"
+}
+
+priv struct Recorder {
+    steps: Vec<str>,
+    log: quotient_engine.steps.StepLog,
+    previous: str,
+}
+
+/// Record one plain-English step and the equation state it leads to.
+priv fn note(mut rec: Recorder, rule: quotient_engine.steps.Rule, sentence: str, after: str) fails { PolySolveError } {
+    let before = if rec.previous.is_empty() { "start" } else { rec.previous.clone() }
+    let shown = if after == before { "${after} " } else { after.clone() }
+    let _ = try {
+        rec.log.push(rule, quotient_engine.steps.snapshot(before, before.clone()), quotient_engine.steps.snapshot(shown, after.clone()))?
+    } catch { _ => fail .Limit }
+    rec.steps.push(sentence.clone())
+    rec.previous = after.clone()
+}
+
+priv fn poly_clone(p: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { PolySolveError } {
+    let values: Vec<quotient_engine.rational.Rational> = []
+    let degree = p.degree() ?? 0u64
+    if p.is_zero() { return quotient_engine.polynomial.Poly.zero() }
+    for k in 0u64..(degree + 1u64) { values.push(p.coefficient(k)) }
+    try { quotient_engine.polynomial.Poly.new(move values)? } catch { _ => fail .Limit }
+}
+
+/// Divide by x - root with synthetic division, returning the quotient and remainder.
+priv fn synthetic(p: quotient_engine.polynomial.Poly, root: quotient_engine.rational.Rational) -> (quotient_engine.polynomial.Poly, quotient_engine.rational.Rational) fails { PolySolveError } {
+    let degree = p.degree() ?? 0u64
+    if degree == 0u64 { return (quotient_engine.polynomial.Poly.zero(), p.coefficient(0u64)) }
+    let reversed: Vec<quotient_engine.rational.Rational> = []
+    let carry = p.coefficient(degree)
+    for index in 0u64..degree {
+        let k = degree - index - 1u64
+        reversed.push(carry.clone())
+        carry = try { carry.mul(root)?.add(p.coefficient(k))? } catch { _ => fail .Limit }
+    }
+    let terms: Vec<quotient_engine.rational.Rational> = []
+    for index in 0u64..degree { terms.push(reversed[degree - index - 1u64].clone()) }
+    let quotient = try { quotient_engine.polynomial.Poly.new(move terms)? } catch { _ => fail .Limit }
+    (move quotient, move carry)
+}
+
+priv fn evaluate_exact(p: quotient_engine.polynomial.Poly, value: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { PolySolveError } {
+    synthetic(p, value)?.1
+}
+
+priv const MAX_ENDPOINT: i64 = 1000000
+
+priv fn divisors(value: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let d = 1i64
+    while d <= value / d {
+        if value % d == 0i64 {
+            out.push(d)
+            if value / d != d { out.push(value / d) }
+        }
+        d += 1i64
+    }
+    out
+}
+
+priv fn gcd_i64(a: i64, b: i64) -> i64 {
+    let x = a
+    let y = b
+    while y != 0i64 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+/// Integer coefficients with the same roots, or none when they are too large.
+priv fn integer_coefficients(p: quotient_engine.polynomial.Poly) -> Option<Vec<i64>> fails { PolySolveError } {
+    let degree = p.degree() ?? 0u64
+    let common = std.bigint.BigInt.one()
+    for k in 0u64..(degree + 1u64) {
+        let d = p.coefficient(k).denominator()
+        common = quotient_engine.rational.bigint_lcm(common, d)
+    }
+    let ints: Vec<std.bigint.BigInt> = []
+    let content = std.bigint.BigInt.zero()
+    for k in 0u64..(degree + 1u64) {
+        let c = p.coefficient(k)
+        let scaled = try { c.mul(try { quotient_engine.rational.Rational.new(common.clone(), std.bigint.BigInt.one())? } catch { _ => fail .Limit })? } catch { _ => fail .Limit }
+        let value = scaled.numerator()
+        content = quotient_engine.rational.bigint_gcd(content, value)
+        ints.push(value)
+    }
+    let out: Vec<i64> = []
+    for value in ints {
+        let reduced = value.clone()
+        if !content.is_zero() {
+            let q = try { quotient_engine.rational.Rational.new(value.clone(), content.clone())? } catch { _ => fail .Limit }
+            reduced = q.numerator()
+        }
+        let .Some(small) = (try { .Some(reduced.to_i64_checked()?) } catch { _ => return .None }) else { return .None }
+        if small > MAX_ENDPOINT || small < -MAX_ENDPOINT { return .None }
+        out.push(small)
+    }
+    .Some(move out)
+}
+
+/// Candidate rational roots p/q from the rational root theorem.
+priv fn candidates(p: quotient_engine.polynomial.Poly) -> Vec<quotient_engine.rational.Rational> fails { PolySolveError } {
+    let out: Vec<quotient_engine.rational.Rational> = []
+    if p.coefficient(0u64).is_zero() {
+        out.push(n(0))
+        return out
+    }
+    let .Some(ints) = integer_coefficients(p)? else { return out }
+    let constant = ints[0u64].abs()
+    let leading = ints[ints.len() - 1u64].abs()
+    if constant == 0i64 || leading == 0i64 { return out }
+    let tops = divisors(constant)
+    let bottoms = divisors(leading)
+    // Small magnitudes first keeps the trial list readable.
+    let values: Vec<quotient_engine.rational.Rational> = []
+    for top in tops {
+        for bottom in bottoms {
+            if gcd_i64(top, bottom) != 1i64 { continue }
+            let v = try { n(top).div(n(bottom))? } catch { _ => fail .Limit }
+            values.push(v)
+        }
+    }
+    // Order by size, then positive before negative.
+    let used: Vec<bool> = []
+    for _ in 0u64..values.len() { used.push(false) }
+    for _ in 0u64..values.len() {
+        let best = values.len()
+        for i in 0u64..values.len() {
+            if used[i] { continue }
+            if best == values.len() { best = i; continue }
+            let a = values[i].to_f64()
+            let b = values[best].to_f64()
+            if a < b { best = i }
+        }
+        used[best] = true
+        out.push(values[best].clone())
+        out.push(values[best].neg())
+    }
+    out
+}
+
+priv fn rational_root(value: quotient_engine.rational.Rational, multiplicity: u64) -> Root fails { PolySolveError } {
+    let exact: quotient_engine.ast.Expr = .Num(value.clone())
+    Root { text: pretty(text(clone(exact)?)?), latex: latex(clone(exact)?)?, exact: move exact, real: value.to_f64(), imag: 0.0, multiplicity: multiplicity, approximate: false }
+}
+
+/// Add a root, merging it with an equal root already present.
+priv fn add_root(roots: Vec<Root>, root: Root) -> Vec<Root> {
+    let out: Vec<Root> = []
+    let merged = false
+    for i in 0u64..roots.len() {
+        let current = roots[i].clone()
+        if !merged && current.approximate == root.approximate && (current.real - root.real).abs() < 1e-9 && (current.imag - root.imag).abs() < 1e-9 {
+            out.push(Root { exact: current.exact.clone(), text: current.text.clone(), latex: current.latex.clone(), real: current.real, imag: current.imag, multiplicity: current.multiplicity + root.multiplicity, approximate: current.approximate })
+            merged = true
+        } else {
+            out.push(current)
+        }
+    }
+    if !merged { out.push(root.clone()) }
+    out
+}
+
+priv fn sort_roots(roots: Vec<Root>) -> Vec<Root> {
+    let out: Vec<Root> = []
+    let used: Vec<bool> = []
+    for _ in 0u64..roots.len() { used.push(false) }
+    for _ in 0u64..roots.len() {
+        let best = roots.len()
+        for i in 0u64..roots.len() {
+            if used[i] { continue }
+            if best == roots.len() { best = i; continue }
+            let a = roots[i]
+            let b = roots[best]
+            let a_complex = a.imag.abs() > 1e-12
+            let b_complex = b.imag.abs() > 1e-12
+            if !a_complex && b_complex { best = i; continue }
+            if a_complex && !b_complex { continue }
+            if a.real < b.real - 1e-12 { best = i; continue }
+            if (a.real - b.real).abs() <= 1e-12 && a.imag < b.imag { best = i }
+        }
+        used[best] = true
+        out.push(roots[best].clone())
+    }
+    out
+}
+
+priv fn join_solutions(variable: str, roots: Vec<Root>) -> str {
+    let out = ""
+    for i in 0u64..roots.len() {
+        if i > 0u64 { out.push(", ") }
+        let root = roots[i]
+        let sign = if root.approximate { " ≈ " } else { " = " }
+        out.push("${variable}${sign}${pretty(root.text.clone())}")
+        if root.multiplicity > 1u64 { out.push(" (multiplicity ${root.multiplicity})") }
+    }
+    out
+}
+
+/// Solve a remaining linear or quadratic factor exactly with the quadratic solver.
+priv fn solve_low_degree(p: quotient_engine.polynomial.Poly, variable: str, given: Vec<Root>, mut rec: Recorder) -> Vec<Root> fails { PolySolveError } {
+    let roots = given.clone()
+    let degree = p.degree() ?? 0u64
+    if degree == 0u64 { return given.clone() }
+    if degree == 1u64 {
+        let b = p.coefficient(1u64)
+        let c = p.coefficient(0u64)
+        let value = try { c.neg().div(b)? } catch { _ => fail .Limit }
+        note(mut rec, .Evaluate, "Solve the remaining linear factor: ${equation_text(p, variable)?} gives ${variable} = ${value.to_str()}.", "${variable} = ${value.to_str()}")?
+        roots = add_root(roots, rational_root(value, 1u64)?)
+        return roots
+    }
+    let source = equation_text(p, variable)?
+    let solved = try { quotient_engine.quadratic_solver.solve(source)? } catch { _ => fail .Internal }
+    let kind = if solved.outcome is .TwoComplex { "two complex conjugate roots" } else if solved.outcome is .Repeated { "a repeated real root" } else { "two real roots" }
+    note(mut rec, .Evaluate, "Solve the remaining quadratic ${source} with the quadratic formula or factoring. It has ${kind}.", source.clone())?
+    for step in solved.steps {
+        if step.starts_with("Rewrite the equation") || step.starts_with("The equation is already") { continue }
+        note(mut rec, .Evaluate, step.clone(), "${source} [${rec.steps.len()}]")?
+    }
+    for r in solved.roots {
+        let multiplicity = if solved.outcome is .Repeated { 2u64 } else { 1u64 }
+        roots = add_root(roots, Root { exact: clone(r.exact)?, text: pretty(r.text.clone()), latex: r.latex.clone(), real: r.real, imag: r.imag, multiplicity: multiplicity, approximate: false })
+    }
+    roots
+}
+
+priv fn is_biquadratic(p: quotient_engine.polynomial.Poly) -> bool {
+    (p.degree() ?? 0u64) == 4u64 && p.coefficient(1u64).is_zero() && p.coefficient(3u64).is_zero()
+}
+
+/// Build an exact expression for the square root of a nonnegative rational, signed.
+priv fn sqrt_rational(value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr fails { PolySolveError } {
+    .Call("sqrt", [.Num(value.clone())])
+}
+
+priv fn decimal_of(value: quotient_engine.ast.Expr) -> f64 fails { PolySolveError } {
+    try { quotient_engine.numeric.evaluate(value, Map.new<str, f64>(), .Rad)? } catch { _ => fail .Internal }
+}
+
+/// Simplify a square root expression through the simplifier when possible.
+priv fn simplify_expr(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PolySolveError } {
+    try {
+        let result = quotient_engine.simplifier.simplify(clone(value)?)?
+        move result.expression
+    } catch { _ => clone(value)? }
+}
+
+priv fn exact_root(move exact: quotient_engine.ast.Expr, real: f64, imag: f64, multiplicity: u64) -> Root fails { PolySolveError } {
+    Root { text: pretty(text(clone(exact)?)?), latex: latex(clone(exact)?)?, exact: move exact, real: real, imag: imag, multiplicity: multiplicity, approximate: false }
+}
+
+/// Square roots +-sqrt(u) of one value of u = x^2 in a biquadratic.
+priv fn biquadratic_roots(u: quotient_engine.quadratic_solver.Root, times: u64, variable: str, roots: Vec<Root>, mut rec: Recorder) -> Vec<Root> fails { PolySolveError } {
+    let u_text = pretty(u.text.clone())
+    let out = roots.clone()
+    if u.imag.abs() > 1e-12 {
+        // Complex u: take numeric square roots.
+        let modulus = (u.real * u.real + u.imag * u.imag).sqrt()
+        let re = ((modulus + u.real) / 2.0).max(0.0).sqrt()
+        let im_mag = ((modulus - u.real) / 2.0).max(0.0).sqrt()
+        let im = if u.imag < 0.0 { -im_mag } else { im_mag }
+        note(mut rec, .Evaluate, "u = ${u_text} is complex, so its two square roots are found numerically.", "u = ${u_text}")?
+        let first = with_multiplicity(numeric_root_complex(re, im), times)
+        let second = with_multiplicity(numeric_root_complex(-re, -im), times)
+        return add_root(add_root(out, first), second)
+    }
+    if u.real.abs() < 1e-15 {
+        note(mut rec, .Evaluate, "u = 0, so ${variable}^2 = 0 gives the repeated root ${variable} = 0.", "${variable} = 0")?
+        return add_root(out, rational_root(n(0), 2u64 * times)?)
+    }
+    let magnitude = simplify_expr(sqrt_rational_expr(clone(u.exact)?, u.real < 0.0)?)?
+    let value = decimal_of(clone(magnitude)?)?
+    let shown = pretty(text(clone(magnitude)?)?)
+    if u.real > 0.0 {
+        note(mut rec, .Evaluate, "u = ${u_text} is positive, so ${variable} = sqrt(${u_text}) = ${shown} or ${variable} = -${shown}.", "${variable} = +-${shown}")?
+        let positive = exact_root(clone(magnitude)?, value, 0.0, times)?
+        let negative = exact_root(.Neg(boxed(clone(magnitude)?)), -value, 0.0, times)?
+        let negative = simplify_root(negative)?
+        return add_root(add_root(out, positive), negative)
+    }
+    note(mut rec, .Evaluate, "u = ${u_text} is negative, so ${variable} = ${shown} * i or ${variable} = -${shown} * i.", "${variable} = +-${shown} * i")?
+    let unit: quotient_engine.ast.Expr = .Const(.I)
+    let imag_expr: quotient_engine.ast.Expr = if shown == "1" { unit } else { .Mul([clone(magnitude)?, unit]) }
+    let imag_expr = simplify_expr(imag_expr)?
+    let positive = exact_root(clone(imag_expr)?, 0.0, value, times)?
+    let negative = simplify_root(exact_root(.Neg(boxed(imag_expr)), 0.0, -value, times)?)?
+    add_root(add_root(out, positive), negative)
+}
+
+priv fn with_multiplicity(root: Root, times: u64) -> Root {
+    Root { exact: root.exact.clone(), text: root.text.clone(), latex: root.latex.clone(), real: root.real, imag: root.imag, multiplicity: root.multiplicity * times, approximate: root.approximate }
+}
+
+priv fn sqrt_rational_expr(move u: quotient_engine.ast.Expr, negative: bool) -> quotient_engine.ast.Expr fails { PolySolveError } {
+    if negative { return .Call("sqrt", [.Neg(boxed(u))]) }
+    .Call("sqrt", [u])
+}
+
+/// Re-render a root after simplifying its exact expression.
+priv fn simplify_root(root: Root) -> Root fails { PolySolveError } {
+    let simplified = simplify_expr(clone(root.exact)?)?
+    Root { text: pretty(text(clone(simplified)?)?), latex: latex(clone(simplified)?)?, exact: simplified, real: root.real, imag: root.imag, multiplicity: root.multiplicity, approximate: root.approximate }
+}
+
+priv fn fixed8(value: f64) -> str {
+    let negative = value < 0.0
+    let magnitude = if negative { -value } else { value }
+    let scaled = (magnitude * 100000000.0).round()
+    let whole = (scaled / 100000000.0).floor()
+    let frac = scaled - whole * 100000000.0
+    let digits = ""
+    let rest = frac
+    for _ in 0u64..8u64 {
+        rest = rest / 10.0
+    }
+    let _ = digits
+    let _ = rest
+    let whole_text = whole_number(whole)
+    let frac_text = fraction_digits(frac)
+    let sign = if negative && (whole != 0.0 || frac != 0.0) { "-" } else { "" }
+    "${sign}${whole_text}.${frac_text}"
+}
+
+priv fn whole_number(value: f64) -> str {
+    if value < 1.0 { return "0" }
+    let digits = ""
+    let rest = value
+    while rest >= 1.0 {
+        let lower = (rest / 10.0).floor()
+        let digit = (rest - lower * 10.0).round()
+        digits = "${digit_char(digit)}${digits}"
+        rest = lower
+    }
+    digits
+}
+
+priv fn fraction_digits(value: f64) -> str {
+    let digits = ""
+    let rest = value
+    for _ in 0u64..8u64 {
+        let d = (rest / 10000000.0).floor()
+        // take leading digit by dividing successively
+        digits = "${digits}"
+        let _ = d
+        rest = rest
+    }
+    let out = ""
+    let scale = 10000000.0
+    let left = value
+    for _ in 0u64..8u64 {
+        let digit = (left / scale).floor()
+        out = "${out}${digit_char(digit)}"
+        left = left - digit * scale
+        scale = scale / 10.0
+    }
+    let _ = digits
+    let _ = rest
+    out
+}
+
+priv fn digit_char(digit: f64) -> str {
+    let d = digit.round()
+    if d < 0.5 { return "0" }
+    if d < 1.5 { return "1" }
+    if d < 2.5 { return "2" }
+    if d < 3.5 { return "3" }
+    if d < 4.5 { return "4" }
+    if d < 5.5 { return "5" }
+    if d < 6.5 { return "6" }
+    if d < 7.5 { return "7" }
+    if d < 8.5 { return "8" }
+    "9"
+}
+
+priv fn numeric_text(real: f64, imag: f64) -> str {
+    if imag.abs() < 1e-12 { return fixed8(real) }
+    let sign = if imag < 0.0 { " - " } else { " + " }
+    let lead = if real.abs() < 1e-12 { "" } else { fixed8(real) }
+    let mag = fixed8(imag.abs())
+    let unit = if mag == "1.00000000" { "i" } else { "${mag} * i" }
+    if lead.is_empty() {
+        if imag < 0.0 { "-${unit}" } else { unit }
+    } else {
+        "${lead}${sign}${unit}"
+    }
+}
+
+priv fn numeric_root_complex(real: f64, imag: f64) -> Root {
+    let shown = numeric_text(real, imag)
+    Root { exact: .Float(real), text: shown.clone(), latex: shown, real: real, imag: imag, multiplicity: 1u64, approximate: true }
+}
+
+priv fn numeric_root(real: f64) -> Root {
+    let shown = fixed8(real)
+    Root { exact: .Float(real), text: shown.clone(), latex: shown, real: real, imag: 0.0, multiplicity: 1u64, approximate: true }
+}
+
+priv fn eval_f64(p: quotient_engine.polynomial.Poly, x: f64) -> f64 {
+    let degree = p.degree() ?? 0u64
+    if p.is_zero() { return 0.0 }
+    let acc = 0.0
+    let k = degree
+    loop {
+        acc = acc * x + p.coefficient(k).to_f64()
+        if k == 0u64 { break }
+        k -= 1u64
+    }
+    acc
+}
+
+priv fn root_bound(p: quotient_engine.polynomial.Poly) -> f64 {
+    let degree = p.degree() ?? 0u64
+    let lead = p.coefficient(degree).to_f64().abs()
+    let largest = 0.0
+    for k in 0u64..degree {
+        let c = p.coefficient(k).to_f64().abs() / lead
+        if c > largest { largest = c }
+    }
+    1.0 + largest
+}
+
+/// Safeguarded refinement: bisection that keeps the sign-changing bracket.
+priv fn bisect(p: quotient_engine.polynomial.Poly, left: f64, right: f64) -> f64 {
+    let lo = left
+    let hi = right
+    let flo = eval_f64(p, lo)
+    for _ in 0u64..200u64 {
+        let mid = (lo + hi) / 2.0
+        if mid == lo || mid == hi { break }
+        let fm = eval_f64(p, mid)
+        if fm == 0.0 { return mid }
+        if (flo < 0.0 && fm < 0.0) || (flo > 0.0 && fm > 0.0) {
+            lo = mid
+            flo = fm
+        } else {
+            hi = mid
+        }
+        if hi - lo < 1e-15 * (1.0 + mid.abs()) { break }
+    }
+    (lo + hi) / 2.0
+}
+
+priv fn already_found(roots: Vec<f64>, x: f64) -> bool {
+    for r in roots { if (r - x).abs() < 1e-7 { return true } }
+    false
+}
+
+/// Real roots of the derivative, used to catch roots where the graph touches the axis.
+priv fn derivative_zeros(p: quotient_engine.polynomial.Poly) -> Vec<f64> fails { PolySolveError } {
+    let d = try { quotient_engine.polynomial.poly_deriv(poly_clone(p)?)? } catch { _ => fail .Limit }
+    bracket_real(d, 0u64)?
+}
+
+/// Bracket sign changes on a grid inside the root bound and refine each bracket.
+priv fn bracket_real(p: quotient_engine.polynomial.Poly, depth: u64) -> Vec<f64> fails { PolySolveError } {
+    let found: Vec<f64> = []
+    let degree = p.degree() ?? 0u64
+    if degree == 0u64 { return found }
+    if degree == 1u64 {
+        found.push(-p.coefficient(0u64).to_f64() / p.coefficient(1u64).to_f64())
+        return found
+    }
+    let bound = root_bound(p)
+    let samples = 4000u64
+    let step = 2.0 * bound / samples.to_f64()
+    let prev_x = -bound
+    let prev_y = eval_f64(p, prev_x)
+    if prev_y == 0.0 { found.push(prev_x) }
+    for i in 1u64..(samples + 1u64) {
+        let x = -bound + step * i.to_f64()
+        let y = eval_f64(p, x)
+        if y == 0.0 {
+            if !already_found(found, x) { found.push(x) }
+        } else if prev_y != 0.0 && ((prev_y < 0.0 && y > 0.0) || (prev_y > 0.0 && y < 0.0)) {
+            let root = bisect(p, prev_x, x)
+            if !already_found(found, root) { found.push(root) }
+        }
+        prev_x = x
+        prev_y = y
+    }
+    if depth == 0u64 && degree >= 3u64 {
+        for c in derivative_zeros(p)? {
+            let scale = 1.0 + eval_scale(p)
+            if eval_f64(p, c).abs() < 1e-9 * scale && c.abs() <= bound + 1e-9 && !already_found(found, c) {
+                found.push(c)
+            }
+        }
+    }
+    found
+}
+
+priv fn eval_scale(p: quotient_engine.polynomial.Poly) -> f64 {
+    let degree = p.degree() ?? 0u64
+    let total = 0.0
+    for k in 0u64..(degree + 1u64) { total += p.coefficient(k).to_f64().abs() }
+    total
+}
+
+priv fn any_approximate(roots: Vec<Root>) -> bool {
+    for root in roots { if root.approximate { return true } }
+    false
+}
+
+priv fn candidate_list_text(values: Vec<quotient_engine.rational.Rational>) -> str {
+    let out = ""
+    for i in 0u64..values.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(values[i].to_str())
+    }
+    out
+}
+
+priv fn factor_text(root: quotient_engine.rational.Rational, variable: str) -> str {
+    if root.is_negative() { "(${variable} + ${root.neg().to_str()})" } else { "(${variable} - ${root.to_str()})" }
+}
+
+/// Solve one polynomial equation of any degree given as text.
+pub fn solve(source: str) -> PolySolution fails { PolySolveError } {
+    let equation = read_equation(source)?
+    let variable = equation.variable.clone()
+    let original_text = pretty(text(clone(equation.original)?)?)
+    let form = standard_form(equation)?
+    let degree = form.degree() ?? 0u64
+    let standard_text = equation_text(form, variable)?
+    let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+    if original_text != standard_text {
+        note(mut rec, .Distribute, "Expand and move every term to the left side to get the standard form ${standard_text}.", standard_text.clone())?
+    } else {
+        note(mut rec, .Simplify, "The equation is already in standard form: ${standard_text}.", standard_text.clone())?
+    }
+
+    let roots: Vec<Root> = []
+    let rational_roots: Vec<quotient_engine.rational.Rational> = []
+    let method: Method = .Deflation
+    let outcome: Outcome = .Roots
+
+    if form.is_zero() {
+        method = .Identity
+        outcome = .AllValues
+        note(mut rec, .Simplify, "Both sides are identical, so the equation is true for every value of ${variable}.", "0 = 0")?
+    } else if degree == 0u64 {
+        method = .Contradiction
+        outcome = .NoSolution
+        note(mut rec, .Evaluate, "The equation simplifies to ${form.coefficient(0u64).to_str()} = 0, which is never true, so there is no solution.", standard_text.clone())?
+    } else if degree <= 2u64 {
+        method = .Direct
+        note(mut rec, .Evaluate, "The equation has degree ${degree}, so solve it directly.", standard_text.clone())?
+        roots = solve_low_degree(form, variable.clone(), roots, mut rec)?
+    } else if is_biquadratic(form) {
+        method = .Biquadratic
+        let a = form.coefficient(4u64)
+        let b = form.coefficient(2u64)
+        let c = form.coefficient(0u64)
+        let in_u = try { quotient_engine.polynomial.Poly.new([c.clone(), b.clone(), a.clone()])? } catch { _ => fail .Limit }
+        let u_equation = equation_text(in_u, "u")?
+        note(mut rec, .Substitute, "Only even powers appear, so this is a biquadratic equation. Substitute u = ${variable}^2 to get ${u_equation}.", u_equation.clone())?
+        let solved = try { quotient_engine.quadratic_solver.solve(u_equation.clone())? } catch { _ => fail .Internal }
+        for step in solved.steps {
+            if step.starts_with("Rewrite the equation") || step.starts_with("The equation is already") { continue }
+            note(mut rec, .Evaluate, step.clone(), "${u_equation} [${rec.steps.len()}]")?
+        }
+        note(mut rec, .Substitute, "Now substitute back ${variable}^2 = u and take square roots of each value of u.", "${variable}^2 = u")?
+        for u in solved.roots {
+            let times = if solved.outcome is .Repeated { 2u64 } else { 1u64 }
+            roots = biquadratic_roots(u, times, variable.clone(), roots, mut rec)?
+        }
+    } else {
+        let current = poly_clone(form)?
+        note(mut rec, .Factor, "Look for rational roots with the rational root theorem, then divide them out by synthetic division.", standard_text.clone())?
+        let removed_zero = false
+        while (current.degree() ?? 0u64) > 0u64 && current.coefficient(0u64).is_zero() {
+            let (quotient, _) = synthetic(current, n(0))?
+            note(mut rec, .FactorGcf, "The constant term is zero, so ${variable} is a common factor and ${variable} = 0 is a root. Dividing by ${variable} leaves ${equation_text(quotient, variable)?}.", equation_text(quotient, variable)?)?
+            roots = add_root(roots, rational_root(n(0), 1u64)?)
+            rational_roots.push(n(0))
+            current = quotient
+            removed_zero = true
+        }
+        let _ = removed_zero
+        while (current.degree() ?? 0u64) > 2u64 {
+            let list = candidates(current)?
+            let before = equation_text(current, variable)?
+            if !list.is_empty() {
+                note(mut rec, .Evaluate, "For ${before} the possible rational roots are ${candidate_list_text(list)}.", before.clone())?
+            }
+            let found = false
+            for value in list {
+                let (quotient, remainder) = synthetic(current, value)?
+                if remainder.is_zero() {
+                    note(mut rec, .FactorRootDeflate, "Synthetic division by ${variable} = ${value.to_str()} gives remainder 0, so ${variable} = ${value.to_str()} is a root. The quotient is ${poly_text(quotient, variable)?}, so ${factor_text(value, variable)} * (${poly_text(quotient, variable)?}) = 0.", equation_text(quotient, variable)?)?
+                    roots = add_root(roots, rational_root(value, 1u64)?)
+                    rational_roots.push(value.clone())
+                    current = quotient
+                    found = true
+                    break
+                }
+            }
+            if !found { break }
+        }
+        let left = current.degree() ?? 0u64
+        if left <= 2u64 {
+            if !rational_roots.is_empty() && left > 0u64 {
+                note(mut rec, .Factor, "The remaining factor has degree ${left}: ${equation_text(current, variable)?}.", equation_text(current, variable)?)?
+            }
+            roots = solve_low_degree(current, variable.clone(), roots, mut rec)?
+        } else {
+            method = .Numeric
+            note(mut rec, .Evaluate, "No rational root was found for ${equation_text(current, variable)?}, so find the real roots numerically by bracketing sign changes.", equation_text(current, variable)?)?
+            let bound = root_bound(current)
+            note(mut rec, .Evaluate, "Every real root lies between ${fixed8(-bound)} and ${fixed8(bound)}. Scan that interval for sign changes.", equation_text(current, variable)?)?
+            let numeric = bracket_real(poly_clone(current)?, 0u64)?
+            for value in numeric {
+                let refined = value
+                note(mut rec, .Evaluate, "A sign change brackets a real root. Safeguarded bisection refines it to ${variable} ≈ ${fixed8(refined)}, which is a numeric approximation.", "${variable} ≈ ${fixed8(refined)}")?
+                roots = add_root(roots, numeric_root(refined))
+            }
+            if numeric.is_empty() {
+                note(mut rec, .Evaluate, "No sign change and no touching point was found, so the equation has no real roots. Any complex roots are not reported numerically.", "no real roots")?
+            }
+        }
+    }
+
+    let roots = sort_roots(roots)
+    if outcome is .Roots && roots.is_empty() { outcome = .NoSolution }
+    let solution_text = if outcome is .AllValues {
+        "Every value of ${variable}"
+    } else if roots.is_empty() {
+        if method is .Numeric { "No real solution" } else { "No solution" }
+    } else {
+        join_solutions(variable.clone(), roots)
+    }
+    let numeric = any_approximate(roots)
+    note(mut rec, .Evaluate, "The solution is ${solution_text}.", solution_text.clone())?
+    PolySolution {
+        variable: variable.clone(),
+        degree: degree,
+        outcome: outcome,
+        method: method,
+        numeric: numeric,
+        original_text: original_text,
+        standard_text: standard_text,
+        rational_roots: rational_roots,
+        roots: roots,
+        solution_text: solution_text,
+        steps: rec.steps.clone(),
+        log: rec.log.clone(),
+    }
+}
+
+/// Solve one polynomial equation given as source text.
+pub fn solve_source(source: str) -> PolySolution fails { PolySolveError } {
+    solve(source)?
+}
