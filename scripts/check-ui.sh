@@ -49,6 +49,8 @@ python3 tests/test_domain_piecewise_golden.py
 python3 tests/test_table_regression_golden.py
 # QT-034: parameter slider row goldens in light and dark modes.
 python3 tests/test_parameter_sliders_golden.py
+# QT-060: Solve tab empty and solved goldens in light and dark modes.
+python3 tests/test_solve_tab_golden.py
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
 # QT-013 / QT-080: run the math typesetter v1 and v2 tests by path and require
@@ -73,7 +75,7 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27; do
+for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24; do
   file="${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -113,6 +115,7 @@ for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 compon
   if [[ "$file" == domain_piecewise_tests.blood ]]; then label='Domain piecewise'; fi
   if [[ "$file" == table_regression_tests.blood ]]; then label='Table regression'; fi
   if [[ "$file" == parameter_sliders_tests.blood ]]; then label='Parameter sliders'; fi
+  if [[ "$file" == solve_tab_tests.blood ]]; then label='Solve tab'; fi
   printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
 done
 cd -- "$root"

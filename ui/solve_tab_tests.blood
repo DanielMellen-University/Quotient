@@ -1,0 +1,514 @@
+namespace quotient_ui.solve_tab_tests
+
+fn send(mut model: quotient_ui.Model, move msg: quotient_ui.solve_tab.SolveMsg) {
+    let c = ui.Cmds<quotient_ui.Msg>.new()
+    let _ = quotient_ui.on(mut model, quotient_ui.Msg.Solve { msg }, move c)
+}
+
+fn names_of(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn frame_names(mut surf: ui.web.Surface<quotient_ui.Msg>, mut model: quotient_ui.Model) -> str {
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    names_of(mut surf, hdr)
+}
+
+fn center_of(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader, label: str) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            return (c.x + c.w * 0.5, c.y + c.h * 0.5)
+        }
+    }
+    (-1.0, -1.0)
+}
+
+/// Center of the lowest control with this exact label, so the Solve
+/// chip is not confused with the Solve tab in the top bar.
+fn lowest_center_of(mut surf: ui.web.Surface<quotient_ui.Msg>, hdr: ui.web.FrameHeader, label: str) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    let best = -1.0
+    let bx = -1.0
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            let cy = c.y + c.h * 0.5
+            if cy > best {
+                best = cy
+                bx = c.x + c.w * 0.5
+            }
+        }
+    }
+    (bx, best)
+}
+
+fn click_chip(mut surf: ui.web.Surface<quotient_ui.Msg>, mut model: quotient_ui.Model, label: str, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let (cx, cy) = lowest_center_of(mut surf, hdr, label)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+}
+
+fn click_label(mut surf: ui.web.Surface<quotient_ui.Msg>, mut model: quotient_ui.Model, label: str, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let (cx, cy) = center_of(mut surf, hdr, label)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+}
+
+fn type_on_surface(mut surf: ui.web.Surface<quotient_ui.Msg>, mut model: quotient_ui.Model, text: str, start_ns: u64) {
+    let at: u64 = 0u64
+    let step: u64 = 0u64
+    while at < text.len() {
+        let scalar = std.text.decode_char(text, at)
+        let _ = surf.step_with(
+            mut model, start_ns + step * 100u64, ui.engine.EV_TEXT, 0u32,
+            1, scalar.c.to_i32(), quotient_ui.draw, quotient_ui.on)
+        at += scalar.len
+        step += 1u64
+    }
+}
+
+fn pieces_text(text: str) -> str {
+    let out: str = ""
+    for p in quotient_ui.solve_tab.answer_pieces(text) {
+        if out.len() > 0u64 { out.push("|") }
+        out.push(p.text)
+    }
+    move out
+}
+
+test "action chips label and index round trip" {
+    assert quotient_ui.solve_tab.ACTION_COUNT == 5u64
+    assert quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.SolveAction.Auto) == "Auto"
+    assert quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.SolveAction.Simplify) == "Simplify"
+    assert quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.SolveAction.Factor) == "Factor"
+    assert quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.SolveAction.Expand) == "Expand"
+    assert quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.SolveAction.Solve) == "Solve"
+    for index in 0u64..quotient_ui.solve_tab.ACTION_COUNT {
+        assert quotient_ui.solve_tab.action_index(quotient_ui.solve_tab.action_for_index(index)) == index
+    }
+    assert quotient_ui.solve_tab.action_for_index(99u64) is quotient_ui.solve_tab.SolveAction.Auto
+}
+
+test "solve column caps at 760 px" {
+    assert quotient_ui.solve_tab.MAX_COLUMN_W == 760.0
+    assert quotient_ui.solve_tab.column_width(1120.0) == 760.0
+    assert quotient_ui.solve_tab.column_width(398.0) == 398.0
+    assert quotient_ui.solve_tab.column_width(0.0) == 760.0
+}
+
+test "starter examples match the ticket set" {
+    assert quotient_ui.solve_tab.EXAMPLE_COUNT == 4u64
+    assert quotient_ui.solve_tab.example(0u64) == "x^2 - 5x + 6 = 0"
+    assert quotient_ui.solve_tab.example(1u64) == "factor(x^3 - 8)"
+    assert quotient_ui.solve_tab.example(2u64) == "2x + y = 5, x - y = 1"
+    assert quotient_ui.solve_tab.example(3u64) == "x^2 - 4 < 0"
+    assert quotient_ui.solve_tab.example(4u64) == ""
+}
+
+test "function style calls unwrap to inner source and action" {
+    let (inner, action) = quotient_ui.solve_tab.unwrap_call("factor(x^3 - 8)", quotient_ui.solve_tab.SolveAction.Auto)
+    assert inner == "x^3 - 8"
+    assert action is quotient_ui.solve_tab.SolveAction.Factor
+    let (plain, kept) = quotient_ui.solve_tab.unwrap_call("  x^2 - 5x + 6 = 0  ", quotient_ui.solve_tab.SolveAction.Solve)
+    assert plain == "x^2 - 5x + 6 = 0"
+    assert kept is quotient_ui.solve_tab.SolveAction.Solve
+}
+
+test "router answers the quadratic starter with x = 2, x = 3" {
+    let out = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "x^2 - 5x + 6 = 0")
+    assert out.ok
+    assert out.text == "x = 2, x = 3"
+    assert out.op_label == "solve"
+}
+
+test "router handles the factor system and inequality starters" {
+    let factored = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "factor(x^3 - 8)")
+    assert factored.ok && factored.op_label == "factor"
+    assert factored.text.contains("x + -2")
+    let system = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "2x + y = 5, x - y = 1")
+    assert system.ok && system.op_label == "system"
+    assert system.text == "x = 2, y = 1"
+    let ineq = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "x^2 - 4 < 0")
+    assert ineq.ok && ineq.op_label == "inequality"
+    assert ineq.text == "(-2, 2)"
+}
+
+test "every starter answer renders through the typesetter" {
+    for i in 0u64..quotient_ui.solve_tab.EXAMPLE_COUNT {
+        let out = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.example_action(i), quotient_ui.solve_tab.example(i))
+        assert out.ok
+        assert quotient_ui.solve_tab.answer_typesets(out.text)
+    }
+    assert pieces_text("x = 2, x = 3") == "x = 2|,|x = 3"
+    assert pieces_text("(-inf, -1) U (1, inf)") == "(|-inf|,|-1|)|U|(|1|,|inf|)"
+}
+
+test "solve chip solves systems and inequalities too" {
+    let system = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Solve, "2x + y = 5, x - y = 1")
+    assert system.ok && system.text == "x = 2, y = 1"
+    let ineq = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Solve, "x^2 - 4 < 0")
+    assert ineq.ok && ineq.text == "(-2, 2)"
+}
+
+test "simplify factor and expand chips run their own operation" {
+    let simplified = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Simplify, "sin(x)")
+    assert simplified.ok && simplified.op_label == "simplify" && simplified.text == "sin(x)"
+    let factored = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Factor, "x^3 - 8")
+    assert factored.ok && factored.op_label == "factor"
+    let expanded = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Expand, "(x+1)^2")
+    assert expanded.ok && expanded.op_label == "expand"
+    assert expanded.text == "x^2 + 2 * x + 1"
+}
+
+test "errors read as calm guidance" {
+    let bad = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "2 + * 3")
+    assert !bad.ok && bad.error == "Expected expression"
+    let empty = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "   ")
+    assert !empty.ok && empty.error.contains("starter example")
+}
+
+test "submit message solves the model input and clear resets" {
+    let model = quotient_ui.model_with_input("x^2 - 5x + 6 = 0")
+    send(mut model, quotient_ui.solve_tab.SolveMsg.Submit {})
+    assert model.solve.has_result && model.solve.outcome.ok
+    assert model.solve.outcome.text == "x = 2, x = 3"
+    assert model.solve.submitted == "x^2 - 5x + 6 = 0"
+    send(mut model, quotient_ui.solve_tab.SolveMsg.Clear {})
+    assert !model.solve.has_result && model.input == "" && model.solve.submitted == ""
+}
+
+test "action message picks the chip" {
+    let model = quotient_ui.Model {}
+    for index in 0u64..5u64 {
+        send(mut model, quotient_ui.solve_tab.SolveMsg.PickAction { index })
+        assert quotient_ui.solve_tab.action_index(model.solve.action) == index
+        assert !model.solve.has_result
+    }
+}
+
+test "example message fills the input and solves" {
+    let model = quotient_ui.Model {}
+    send(mut model, quotient_ui.solve_tab.SolveMsg.PickExample { index: 1u64 })
+    assert model.input == "factor(x^3 - 8)"
+    assert model.math.value == "factor(x^3 - 8)"
+    assert model.solve.action is quotient_ui.solve_tab.SolveAction.Factor
+    assert model.solve.has_result && model.solve.outcome.ok
+}
+
+test "empty state shows the four starter examples" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.Model {}
+    let names = frame_names(mut surf, mut model)
+    assert names.contains("Math input")
+    assert names.contains("Try one")
+    for i in 0u64..4u64 {
+        assert names.contains(quotient_ui.solve_tab.example(i))
+    }
+    for i in 0u64..5u64 {
+        assert names.contains(quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.action_for_index(i)))
+    }
+    assert !names.contains("Answer")
+}
+
+test "typing the quadratic and pressing Enter shows x = 2, x = 3" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("")
+    focus_bar(mut surf, mut model)
+    type_on_surface(mut surf, mut model, "x^2 - 5x + 6 = 0", 2000u64)
+    assert model.input == "x^2 - 5x + 6 = 0"
+    let _ = surf.step_with(mut model, 5000u64, ui.engine.EV_KEY, 0u32, 13, 0, quotient_ui.draw, quotient_ui.on)
+    assert model.solve.has_result && model.solve.outcome.ok
+    assert model.solve.outcome.text == "x = 2, x = 3"
+    let names = frame_names(mut surf, mut model)
+    assert names.contains("Answer")
+    assert !names.contains("Try one")
+}
+
+fn focus_bar(mut surf: ui.web.Surface<quotient_ui.Msg>, mut model: quotient_ui.Model) {
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+    let (cx, cy) = center_of(mut surf, hdr, "Math input")
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, 1100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+    let _ = surf.step_with(mut model, 1200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.draw, quotient_ui.on)
+}
+
+test "clicking each starter example solves it on the surface" {
+    for i in 0u64..4u64 {
+        let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, i % 2u64 == 0u64)
+        let model = quotient_ui.Model {}
+        click_label(mut surf, mut model, quotient_ui.solve_tab.example(i), 1000u64)
+        assert model.input == quotient_ui.solve_tab.example(i)
+        assert model.solve.has_result && model.solve.outcome.ok
+        let expected = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.example_action(i), quotient_ui.solve_tab.example(i))
+        assert model.solve.outcome.text == expected.text
+        let names = frame_names(mut surf, mut model)
+        assert names.contains("Answer")
+    }
+    let quad = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, quotient_ui.solve_tab.example(0u64))
+    assert quad.text == "x = 2, x = 3"
+}
+
+test "clicking each action chip selects it and Solve now runs it" {
+    for i in 0u64..5u64 {
+        let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, false)
+        let model = quotient_ui.model_with_input("(x+1)^2")
+        click_chip(mut surf, mut model, quotient_ui.solve_tab.action_label(quotient_ui.solve_tab.action_for_index(i)), 1000u64)
+        assert quotient_ui.solve_tab.action_index(model.solve.action) == i
+        assert !model.solve.has_result
+        click_label(mut surf, mut model, "Solve now", 2000u64)
+        assert model.solve.has_result
+        let expected = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.action_for_index(i), "(x+1)^2")
+        assert model.solve.outcome.ok == expected.ok
+        assert model.solve.outcome.text == expected.text
+        assert model.solve.outcome.op_label == expected.op_label
+    }
+    let expanded = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Expand, "(x+1)^2")
+    assert expanded.text == "x^2 + 2 * x + 1"
+    let factored = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Factor, "(x+1)^2")
+    assert factored.ok && factored.op_label == "factor" && factored.text != expanded.text
+}
+
+test "Solve now on an invalid expression shows the error card" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, true)
+    let model = quotient_ui.model_with_input("2 + * 3")
+    click_label(mut surf, mut model, "Solve now", 1000u64)
+    assert model.solve.has_result && !model.solve.outcome.ok
+    assert model.solve.outcome.error == "Expected expression"
+    let names = frame_names(mut surf, mut model)
+    assert names.contains("Could not solve that")
+    click_label(mut surf, mut model, "New problem", 3000u64)
+    assert !model.solve.has_result && model.input == ""
+    let after = frame_names(mut surf, mut model)
+    assert after.contains("Try one")
+}
+
+test "empty and solved states render in light and dark themes" {
+    for dark in [false, true] {
+        let surf = ui.web.Surface.open<quotient_ui.Msg>(1280.0, 800.0, dark)
+        let model = quotient_ui.Model { dark }
+        let empty = frame_names(mut surf, mut model)
+        assert empty.contains("Try one") && empty.contains("x^2 - 4 < 0")
+        click_label(mut surf, mut model, quotient_ui.solve_tab.example(0u64), 2000u64)
+        let solved = frame_names(mut surf, mut model)
+        assert solved.contains("Answer") && !solved.contains("Try one")
+        assert model.solve.outcome.text == "x = 2, x = 3"
+        let hdr = surf.step_with(mut model, 4000u64, 0u32, 0u32, 0, 0, quotient_ui.draw, quotient_ui.on)
+        assert hdr.quads > 0u32
+    }
+}
+
+test "narrow frames keep the column inside the content width" {
+    let surf = ui.web.Surface.open<quotient_ui.Msg>(430.0, 900.0, false)
+    let model = quotient_ui.Model {}
+    let names = frame_names(mut surf, mut model)
+    assert names.contains("Try one")
+    let layout = quotient_ui.shell.layout_for(430.0, 900.0)
+    assert quotient_ui.solve_tab.column_width(layout.content_w) == layout.content_w
+}
+
+
+test "golden empty light snapshot matches" {
+    let golden = r##"light empty scene=1280.00x800.00 column=260.00,760.00
+ui_rect 0.00 0.00 1280.00 800.00 0.00 #FAFAFA none
+ui_text 24.00 48.00 20.00 #141416 ui "Quotient"
+ui_rect 552.00 24.00 176.00 36.00 18.00 #FFFFFF #E3E3E6
+ui_rect 556.00 28.00 84.00 28.00 14.00 #0072B2 none
+ui_text 578.00 47.00 14.00 #FFFFFF ui "Solve"
+ui_text 658.00 47.00 14.00 #5A5A60 ui "Graph"
+ui_rect 1020.00 26.00 132.00 32.00 8.00 #FFFFFF #E3E3E6
+ui_text 1032.00 47.00 13.00 #141416 ui "Dark mode: off"
+ui_rect 1164.00 26.00 92.00 32.00 8.00 #FFFFFF #E3E3E6
+ui_text 1180.00 47.00 13.00 #141416 ui "Settings"
+ui_rect 80.00 76.00 1120.00 1.00 0.00 #E3E3E6 none
+ui_text 260.00 116.00 14.00 #5A5A60 ui "Expression"
+ui_rect 260.00 128.00 760.00 40.00 8.00 #FFFFFF #E3E3E6
+ui_text 272.00 153.00 14.00 #141416 mono "sin(x)"
+ui_text 260.00 188.00 14.00 #5A5A60 math "sin(x)"
+ui_rect 410.00 174.00 48.00 20.00 10.00 #FFFFFF #E3E3E6
+ui_text 418.00 188.00 12.00 #146C43 ui "Valid"
+ui_rect 260.00 204.00 60.00 30.00 15.00 #0072B2 #E3E3E6
+ui_text 274.00 224.00 13.00 #FFFFFF ui "Auto"
+ui_rect 328.00 204.00 92.00 30.00 15.00 #FFFFFF #E3E3E6
+ui_text 342.00 224.00 13.00 #141416 ui "Simplify"
+ui_rect 428.00 204.00 76.00 30.00 15.00 #FFFFFF #E3E3E6
+ui_text 442.00 224.00 13.00 #141416 ui "Factor"
+ui_rect 512.00 204.00 76.00 30.00 15.00 #FFFFFF #E3E3E6
+ui_text 526.00 224.00 13.00 #141416 ui "Expand"
+ui_rect 596.00 204.00 68.00 30.00 15.00 #FFFFFF #E3E3E6
+ui_text 610.00 224.00 13.00 #141416 ui "Solve"
+ui_rect 916.00 202.00 104.00 34.00 8.00 #0072B2 none
+ui_text 936.00 224.00 14.00 #FFFFFF ui "Solve now"
+ui_rect 260.00 252.00 760.00 252.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 276.00 12.00 #5A5A60 ui "Try one"
+ui_text 276.00 298.00 14.00 #5A5A60 ui "Pick a starter example, or type your own problem above and press Enter."
+ui_rect 276.00 310.00 728.00 36.00 8.00 #FAFAFA #E3E3E6
+ui_text 288.00 333.00 14.00 #141416 mono "x^2 - 5x + 6 = 0"
+ui_rect 276.00 356.00 728.00 36.00 8.00 #FAFAFA #E3E3E6
+ui_text 288.00 379.00 14.00 #141416 mono "factor(x^3 - 8)"
+ui_rect 276.00 402.00 728.00 36.00 8.00 #FAFAFA #E3E3E6
+ui_text 288.00 425.00 14.00 #141416 mono "2x + y = 5, x - y = 1"
+ui_rect 276.00 448.00 728.00 36.00 8.00 #FAFAFA #E3E3E6
+ui_text 288.00 471.00 14.00 #141416 mono "x^2 - 4 < 0"
+"##
+    assert quotient_ui.solve_tab.golden_empty(false) == golden
+}
+
+test "golden empty dark snapshot matches" {
+    let golden = r##"dark empty scene=1280.00x800.00 column=260.00,760.00
+ui_rect 0.00 0.00 1280.00 800.00 0.00 #111214 none
+ui_text 24.00 48.00 20.00 #EAECEF ui "Quotient"
+ui_rect 552.00 24.00 176.00 36.00 18.00 #17181C #2A2C31
+ui_rect 556.00 28.00 84.00 28.00 14.00 #56B4E9 none
+ui_text 578.00 47.00 14.00 #0B141A ui "Solve"
+ui_text 658.00 47.00 14.00 #A7ABB3 ui "Graph"
+ui_rect 1020.00 26.00 132.00 32.00 8.00 #17181C #2A2C31
+ui_text 1032.00 47.00 13.00 #EAECEF ui "Dark mode: on"
+ui_rect 1164.00 26.00 92.00 32.00 8.00 #17181C #2A2C31
+ui_text 1180.00 47.00 13.00 #EAECEF ui "Settings"
+ui_rect 80.00 76.00 1120.00 1.00 0.00 #2A2C31 none
+ui_text 260.00 116.00 14.00 #A7ABB3 ui "Expression"
+ui_rect 260.00 128.00 760.00 40.00 8.00 #17181C #2A2C31
+ui_text 272.00 153.00 14.00 #EAECEF mono "sin(x)"
+ui_text 260.00 188.00 14.00 #A7ABB3 math "sin(x)"
+ui_rect 410.00 174.00 48.00 20.00 10.00 #17181C #2A2C31
+ui_text 418.00 188.00 12.00 #7FD6A8 ui "Valid"
+ui_rect 260.00 204.00 60.00 30.00 15.00 #56B4E9 #2A2C31
+ui_text 274.00 224.00 13.00 #0B141A ui "Auto"
+ui_rect 328.00 204.00 92.00 30.00 15.00 #17181C #2A2C31
+ui_text 342.00 224.00 13.00 #EAECEF ui "Simplify"
+ui_rect 428.00 204.00 76.00 30.00 15.00 #17181C #2A2C31
+ui_text 442.00 224.00 13.00 #EAECEF ui "Factor"
+ui_rect 512.00 204.00 76.00 30.00 15.00 #17181C #2A2C31
+ui_text 526.00 224.00 13.00 #EAECEF ui "Expand"
+ui_rect 596.00 204.00 68.00 30.00 15.00 #17181C #2A2C31
+ui_text 610.00 224.00 13.00 #EAECEF ui "Solve"
+ui_rect 916.00 202.00 104.00 34.00 8.00 #56B4E9 none
+ui_text 936.00 224.00 14.00 #0B141A ui "Solve now"
+ui_rect 260.00 252.00 760.00 252.00 12.00 #17181C #2A2C31
+ui_text 276.00 276.00 12.00 #A7ABB3 ui "Try one"
+ui_text 276.00 298.00 14.00 #A7ABB3 ui "Pick a starter example, or type your own problem above and press Enter."
+ui_rect 276.00 310.00 728.00 36.00 8.00 #111214 #2A2C31
+ui_text 288.00 333.00 14.00 #EAECEF mono "x^2 - 5x + 6 = 0"
+ui_rect 276.00 356.00 728.00 36.00 8.00 #111214 #2A2C31
+ui_text 288.00 379.00 14.00 #EAECEF mono "factor(x^3 - 8)"
+ui_rect 276.00 402.00 728.00 36.00 8.00 #111214 #2A2C31
+ui_text 288.00 425.00 14.00 #EAECEF mono "2x + y = 5, x - y = 1"
+ui_rect 276.00 448.00 728.00 36.00 8.00 #111214 #2A2C31
+ui_text 288.00 471.00 14.00 #EAECEF mono "x^2 - 4 < 0"
+"##
+    assert quotient_ui.solve_tab.golden_empty(true) == golden
+}
+
+test "golden solved light snapshot matches" {
+    let golden = r##"light solved scene=1280.00x800.00 column=260.00,760.00
+ui_rect 0.00 0.00 1280.00 800.00 0.00 #FAFAFA none
+ui_text 24.00 48.00 20.00 #141416 ui "Quotient"
+ui_rect 552.00 24.00 176.00 36.00 18.00 #FFFFFF #E3E3E6
+ui_rect 556.00 28.00 84.00 28.00 14.00 #0072B2 none
+ui_text 578.00 47.00 14.00 #FFFFFF ui "Solve"
+ui_text 658.00 47.00 14.00 #5A5A60 ui "Graph"
+ui_rect 1020.00 26.00 132.00 32.00 8.00 #FFFFFF #E3E3E6
+ui_text 1032.00 47.00 13.00 #141416 ui "Dark mode: off"
+ui_rect 1164.00 26.00 92.00 32.00 8.00 #FFFFFF #E3E3E6
+ui_text 1180.00 47.00 13.00 #141416 ui "Settings"
+ui_rect 80.00 76.00 1120.00 1.00 0.00 #E3E3E6 none
+ui_text 260.00 116.00 14.00 #5A5A60 ui "Expression"
+ui_rect 260.00 128.00 760.00 40.00 8.00 #FFFFFF #E3E3E6
+ui_text 272.00 153.00 14.00 #141416 mono "x^2 - 5x + 6 = 0"
+ui_text 260.00 188.00 14.00 #5A5A60 math "x^2 + -(5 * x) + 6 = 0"
+ui_rect 410.00 174.00 48.00 20.00 10.00 #FFFFFF #E3E3E6
+ui_text 418.00 188.00 12.00 #146C43 ui "Valid"
+ui_rect 260.00 204.00 60.00 30.00 15.00 #0072B2 #E3E3E6
+ui_text 274.00 224.00 13.00 #FFFFFF ui "Auto"
+ui_rect 328.00 204.00 92.00 30.00 15.00 #FFFFFF #E3E3E6
+ui_text 342.00 224.00 13.00 #141416 ui "Simplify"
+ui_rect 428.00 204.00 76.00 30.00 15.00 #FFFFFF #E3E3E6
+ui_text 442.00 224.00 13.00 #141416 ui "Factor"
+ui_rect 512.00 204.00 76.00 30.00 15.00 #FFFFFF #E3E3E6
+ui_text 526.00 224.00 13.00 #141416 ui "Expand"
+ui_rect 596.00 204.00 68.00 30.00 15.00 #FFFFFF #E3E3E6
+ui_text 610.00 224.00 13.00 #141416 ui "Solve"
+ui_rect 916.00 202.00 104.00 34.00 8.00 #0072B2 none
+ui_text 936.00 224.00 14.00 #FFFFFF ui "Solve now"
+ui_rect 794.00 202.00 114.00 34.00 8.00 #FFFFFF #E3E3E6
+ui_text 808.00 224.00 14.00 #141416 ui "New problem"
+ui_rect 260.00 252.00 760.00 150.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 276.00 12.00 #5A5A60 ui "Answer"
+ui_text 276.00 326.00 30.00 #141416 math "x = 2"
+ui_text 366.50 326.00 30.00 #141416 math ","
+ui_text 391.00 326.00 30.00 #141416 math "x = 3"
+ui_text 276.00 362.00 14.00 #5A5A60 mono "x^2 - 5x + 6 = 0"
+ui_text 276.00 386.00 14.00 #5A5A60 ui "Solved with solve, 7 steps recorded"
+"##
+    assert quotient_ui.solve_tab.golden_solved(false) == golden
+}
+
+test "golden solved dark snapshot matches" {
+    let golden = r##"dark solved scene=1280.00x800.00 column=260.00,760.00
+ui_rect 0.00 0.00 1280.00 800.00 0.00 #111214 none
+ui_text 24.00 48.00 20.00 #EAECEF ui "Quotient"
+ui_rect 552.00 24.00 176.00 36.00 18.00 #17181C #2A2C31
+ui_rect 556.00 28.00 84.00 28.00 14.00 #56B4E9 none
+ui_text 578.00 47.00 14.00 #0B141A ui "Solve"
+ui_text 658.00 47.00 14.00 #A7ABB3 ui "Graph"
+ui_rect 1020.00 26.00 132.00 32.00 8.00 #17181C #2A2C31
+ui_text 1032.00 47.00 13.00 #EAECEF ui "Dark mode: on"
+ui_rect 1164.00 26.00 92.00 32.00 8.00 #17181C #2A2C31
+ui_text 1180.00 47.00 13.00 #EAECEF ui "Settings"
+ui_rect 80.00 76.00 1120.00 1.00 0.00 #2A2C31 none
+ui_text 260.00 116.00 14.00 #A7ABB3 ui "Expression"
+ui_rect 260.00 128.00 760.00 40.00 8.00 #17181C #2A2C31
+ui_text 272.00 153.00 14.00 #EAECEF mono "x^2 - 5x + 6 = 0"
+ui_text 260.00 188.00 14.00 #A7ABB3 math "x^2 + -(5 * x) + 6 = 0"
+ui_rect 410.00 174.00 48.00 20.00 10.00 #17181C #2A2C31
+ui_text 418.00 188.00 12.00 #7FD6A8 ui "Valid"
+ui_rect 260.00 204.00 60.00 30.00 15.00 #56B4E9 #2A2C31
+ui_text 274.00 224.00 13.00 #0B141A ui "Auto"
+ui_rect 328.00 204.00 92.00 30.00 15.00 #17181C #2A2C31
+ui_text 342.00 224.00 13.00 #EAECEF ui "Simplify"
+ui_rect 428.00 204.00 76.00 30.00 15.00 #17181C #2A2C31
+ui_text 442.00 224.00 13.00 #EAECEF ui "Factor"
+ui_rect 512.00 204.00 76.00 30.00 15.00 #17181C #2A2C31
+ui_text 526.00 224.00 13.00 #EAECEF ui "Expand"
+ui_rect 596.00 204.00 68.00 30.00 15.00 #17181C #2A2C31
+ui_text 610.00 224.00 13.00 #EAECEF ui "Solve"
+ui_rect 916.00 202.00 104.00 34.00 8.00 #56B4E9 none
+ui_text 936.00 224.00 14.00 #0B141A ui "Solve now"
+ui_rect 794.00 202.00 114.00 34.00 8.00 #17181C #2A2C31
+ui_text 808.00 224.00 14.00 #EAECEF ui "New problem"
+ui_rect 260.00 252.00 760.00 150.00 12.00 #17181C #2A2C31
+ui_text 276.00 276.00 12.00 #A7ABB3 ui "Answer"
+ui_text 276.00 326.00 30.00 #EAECEF math "x = 2"
+ui_text 366.50 326.00 30.00 #EAECEF math ","
+ui_text 391.00 326.00 30.00 #EAECEF math "x = 3"
+ui_text 276.00 362.00 14.00 #A7ABB3 mono "x^2 - 5x + 6 = 0"
+ui_text 276.00 386.00 14.00 #A7ABB3 ui "Solved with solve, 7 steps recorded"
+"##
+    assert quotient_ui.solve_tab.golden_solved(true) == golden
+}
+

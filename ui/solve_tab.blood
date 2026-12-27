@@ -1,0 +1,593 @@
+/// Solve tab workspace (QT-060): centered column, action chips, calm
+/// empty state with starter examples, and the hero result card. State,
+/// messages, router calls, and layout live here so later Solve tickets
+/// (steps, exact/decimal toggle, keypad, intervals) build on one module.
+/// The shell in ui/lib.blood only mounts the column and forwards messages.
+namespace quotient_ui.solve_tab
+
+/// Actions offered as chips under the input bar. Auto lets the QT-059
+/// router detect intent; the rest pin one router operation.
+@derive(Copy, Eq)
+pub enum SolveAction { Auto, Simplify, Factor, Expand, Solve }
+
+pub const ACTION_COUNT: u64 = 5u64
+
+pub fn action_label(action: SolveAction) -> str {
+    match action {
+        SolveAction.Auto => "Auto"
+        SolveAction.Simplify => "Simplify"
+        SolveAction.Factor => "Factor"
+        SolveAction.Expand => "Expand"
+        SolveAction.Solve => "Solve"
+    }
+}
+
+pub fn action_index(action: SolveAction) -> u64 {
+    match action {
+        SolveAction.Auto => 0u64
+        SolveAction.Simplify => 1u64
+        SolveAction.Factor => 2u64
+        SolveAction.Expand => 3u64
+        SolveAction.Solve => 4u64
+    }
+}
+
+/// Chip index to action. Out-of-range picks land on Auto, so a stale
+/// index can never pin the wrong operation.
+pub fn action_for_index(index: u64) -> SolveAction {
+    if index == 1u64 { SolveAction.Simplify }
+    else if index == 2u64 { SolveAction.Factor }
+    else if index == 3u64 { SolveAction.Expand }
+    else if index == 4u64 { SolveAction.Solve }
+    else { SolveAction.Auto }
+}
+
+/// Messages the Solve tab raises. The shell wraps them in Msg.Solve.
+pub enum SolveMsg {
+    PickAction { index: u64 }
+    Submit
+    PickExample { index: u64 }
+    Clear
+}
+
+/// Widest the centered Solve column gets, per the ticket.
+pub const MAX_COLUMN_W: f32 = 760.0
+
+/// Column width for a shell content width: full width on narrow
+/// frames, capped at 760 on desktop, and 760 before the first resize.
+pub fn column_width(content_w: f32) -> f32 {
+    if !(content_w > 0.0) { MAX_COLUMN_W }
+    else if content_w > MAX_COLUMN_W { MAX_COLUMN_W }
+    else { content_w }
+}
+
+/// Starter examples for the calm empty state: a quadratic, a factor
+/// call, a linear system, and an inequality.
+pub const EXAMPLE_COUNT: u64 = 4u64
+
+pub fn example(index: u64) -> str {
+    if index == 0u64 { "x^2 - 5x + 6 = 0" }
+    else if index == 1u64 { "factor(x^3 - 8)" }
+    else if index == 2u64 { "2x + y = 5, x - y = 1" }
+    else if index == 3u64 { "x^2 - 4 < 0" }
+    else { "" }
+}
+
+/// Action a starter example runs with. The factor example pins Factor;
+/// the rest ride Auto intent detection.
+pub fn example_action(index: u64) -> SolveAction {
+    if index == 1u64 { SolveAction.Factor } else { SolveAction.Auto }
+}
+
+fn trim_space(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+/// Unwrap a function-style call such as factor(x^3 - 8) into the inner
+/// source plus the pinned action. Plain input comes back trimmed with
+/// the caller's action.
+pub fn unwrap_call(source: str, fallback: SolveAction) -> (str, SolveAction) {
+    let text = trim_space(source)
+    let wrappers = ["factor(", "simplify(", "expand(", "solve("]
+    let actions = [SolveAction.Factor, SolveAction.Simplify, SolveAction.Expand, SolveAction.Solve]
+    for i in 0u64..4u64 {
+        let prefix = wrappers[i]
+        if text.starts_with(prefix) && text.ends_with(")") && text.len() > prefix.len() {
+            let inner = trim_space(text[prefix.len()..text.len() - 1u64])
+            if !inner.is_empty() {
+                return (inner, actions[i])
+            }
+        }
+    }
+    (text, fallback)
+}
+
+/// Router operation behind an action and its source. The Solve chip
+/// solves equations, systems, and inequalities, so a system or
+/// inequality under Solve routes to that solver instead of the
+/// single-equation solver.
+pub fn router_op(action: SolveAction, source: str) -> quotient_engine.solve_router.SolveOp {
+    match action {
+        SolveAction.Auto => quotient_engine.solve_router.SolveOp.Auto
+        SolveAction.Simplify => quotient_engine.solve_router.SolveOp.Simplify
+        SolveAction.Factor => quotient_engine.solve_router.SolveOp.Factor
+        SolveAction.Expand => quotient_engine.solve_router.SolveOp.Expand
+        SolveAction.Solve => {
+            match (try quotient_engine.api.detect_solve_intent(source)) {
+                .Ok(intent) => {
+                    if intent is quotient_engine.solve_router.SolveOp.System || intent is quotient_engine.solve_router.SolveOp.Inequality {
+                        intent
+                    } else {
+                        quotient_engine.solve_router.SolveOp.Solve
+                    }
+                }
+                .Err(_) => quotient_engine.solve_router.SolveOp.Solve
+            }
+        }
+    }
+}
+
+/// Plain guidance for a router failure. Parse errors keep the engine
+/// message.
+pub fn error_text(err: quotient_engine.solve_router.RouterError) -> str {
+    match err {
+        quotient_engine.solve_router.RouterError.EmptyInput => "Type a problem first, or pick a starter example."
+        quotient_engine.solve_router.RouterError.Parse(e) => e.message.clone()
+        quotient_engine.solve_router.RouterError.InvalidRequest(msg) => msg.clone()
+        quotient_engine.solve_router.RouterError.Unsupported(msg) => msg.clone()
+        quotient_engine.solve_router.RouterError.Limit(msg) => msg.clone()
+        quotient_engine.solve_router.RouterError.Internal(_) => "Something went wrong solving that. Try a simpler form."
+    }
+}
+
+/// One submitted Solve run. text and latex are the router answer,
+/// op_label names what ran after Auto detection, and error is empty
+/// on success.
+pub struct SolveOutcome {
+    pub ok: bool = false
+    pub text: str = ""
+    pub latex: str = ""
+    pub op_label: str = ""
+    pub verified: bool = false
+    pub step_count: u64 = 0u64
+    pub error: str = ""
+}
+
+/// Run one submission through the QT-059 router.
+pub fn run_solve(action: SolveAction, source: str) -> SolveOutcome {
+    let (inner, pinned) = unwrap_call(source, action)
+    if inner.is_empty() {
+        return SolveOutcome { error: error_text(quotient_engine.solve_router.RouterError.EmptyInput) }
+    }
+    try {
+        let res = quotient_engine.api.route_solve_op(router_op(pinned, inner), inner)?
+        let steps = try { res.steps.finish()?.len() } catch { _ => 0u64 }
+        SolveOutcome {
+            ok: true
+            text: res.text.clone()
+            latex: res.latex.clone()
+            op_label: quotient_engine.solve_router.op_key(res.op)
+            verified: res.verified
+            step_count: steps
+            error: ""
+        }
+    } catch {
+        err => SolveOutcome { error: error_text(err) }
+    }
+}
+
+/// Solve tab state. input mirrors the shared math bar text that was
+/// solved, so the result card can show the problem it answered.
+pub struct SolveState {
+    pub action: SolveAction = SolveAction.Auto
+    pub outcome: SolveOutcome = SolveOutcome {}
+    pub submitted: str = ""
+    pub has_result: bool = false
+}
+
+pub fn default_state() -> SolveState { SolveState {} }
+
+/// Apply one Solve message. Returns the math bar text after the
+/// message: unchanged, replaced by a starter example, or cleared.
+pub fn update(mut s: SolveState, move msg: SolveMsg, input: str) -> str {
+    match move msg {
+        SolveMsg.PickAction { index } => {
+            s.action = action_for_index(index)
+            input.clone()
+        }
+        SolveMsg.Submit => {
+            s.outcome = run_solve(s.action, input)
+            s.submitted = input.clone()
+            s.has_result = true
+            input.clone()
+        }
+        SolveMsg.PickExample { index } => {
+            let text = example(index)
+            if text.is_empty() { return input.clone() }
+            s.action = example_action(index)
+            s.outcome = run_solve(s.action, text)
+            s.submitted = text.clone()
+            s.has_result = true
+            move text
+        }
+        SolveMsg.Clear => {
+            s.outcome = SolveOutcome {}
+            s.submitted = ""
+            s.has_result = false
+            ""
+        }
+    }
+}
+
+/// Meta line under the answer: the operation that ran and how many
+/// explanation steps the engine recorded for the step viewer (QT-061).
+pub fn meta_text(outcome: SolveOutcome) -> str {
+    if !outcome.ok { return "" }
+    let out = "Solved with "
+    out.push(outcome.op_label)
+    if outcome.step_count == 1u64 {
+        out.push(", 1 step recorded")
+    } else if outcome.step_count > 1u64 {
+        out.push(", ")
+        out.push_u64(outcome.step_count)
+        out.push(" steps recorded")
+    }
+    move out
+}
+
+/// True while the calm empty state shows: nothing submitted yet.
+pub fn shows_empty(s: SolveState) -> bool { !s.has_result }
+
+/// One drawable piece of an answer: a typeset math source, or a literal
+/// bracket, comma, or union sign drawn between pieces.
+pub struct AnswerPiece {
+    pub text: str
+    pub literal: bool
+}
+
+fn piece(move text: str, literal: bool) -> AnswerPiece { AnswerPiece { text, literal } }
+
+/// Split on a separator that sits outside brackets and parentheses.
+fn split_top(text: str, sep: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let depth: i64 = 0
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 40u8 || b == 91u8 { depth += 1 }
+        else if b == 41u8 || b == 93u8 { if depth > 0 { depth -= 1 } }
+        if depth == 0 && i + sep.len() <= text.len() && text[i..i + sep.len()] == sep {
+            parts.push(trim_space(text[start..i]))
+            i += sep.len()
+            start = i
+            continue
+        }
+        i += 1u64
+    }
+    parts.push(trim_space(text[start..text.len()]))
+    move parts
+}
+
+fn is_interval(part: str) -> bool {
+    if part.len() < 3u64 { return false }
+    let open = part.byte(0u64)
+    let close = part.byte(part.len() - 1u64)
+    (open == 40u8 || open == 91u8) && (close == 41u8 || close == 93u8) && part.contains(",")
+}
+
+fn push_interval(mut out: Vec<AnswerPiece>, part: str) {
+    out.push(piece(part[0u64..1u64].clone(), true))
+    let inner = part[1u64..part.len() - 1u64].clone()
+    let bounds = inner.split(",")
+    for i in 0u64..bounds.len() {
+        if i > 0u64 { out.push(piece(",", true)) }
+        out.push(piece(trim_space(bounds[i]), false))
+    }
+    out.push(piece(part[part.len() - 1u64..part.len()].clone(), true))
+}
+
+/// Break a router answer into pieces the typesetter can render. Comma
+/// separated solutions such as "x = 2, x = 3" become one piece per
+/// solution, and interval notation such as "(-inf, -1) U (1, inf)"
+/// keeps its brackets as literals around typeset bounds, because the
+/// engine parser reads neither solution lists nor intervals.
+pub fn answer_pieces(text: str) -> Vec<AnswerPiece> {
+    let out: Vec<AnswerPiece> = []
+    let unions = split_top(text, " U ")
+    for u in 0u64..unions.len() {
+        if u > 0u64 { out.push(piece("U", true)) }
+        let part = unions[u]
+        if is_interval(part) {
+            push_interval(mut out, part)
+        } else {
+            let sols = split_top(part, ",")
+            for i in 0u64..sols.len() {
+                if i > 0u64 { out.push(piece(",", true)) }
+                out.push(piece(sols[i].clone(), false))
+            }
+        }
+    }
+    move out
+}
+
+/// True when every math piece of the answer typesets, so the hero card
+/// renders fully through the typesetter.
+pub fn answer_typesets(text: str) -> bool {
+    let cfg = quotient_ui.typeset.config_light(28.0)
+    for p in answer_pieces(text) {
+        if p.literal || p.text.is_empty() { continue }
+        if quotient_ui.typeset.typeset_source(p.text, cfg) is .None { return false }
+    }
+    true
+}
+
+/// Hero answer size.
+pub const ANSWER_PT: f32 = 30.0
+
+/// Draw the answer pieces in a row through the custom typesetter. A
+/// piece the typesetter cannot lay out falls back to plain math text.
+pub fn draw_answer<Msg>(move text: str, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
+    let cfg = if dark { quotient_ui.typeset.config_dark(ANSWER_PT) } else { quotient_ui.typeset.config_light(ANSWER_PT) }
+    let pieces = answer_pieces(text)
+    v.row("solve-answer", ui.Box { gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        for i in 0u64..pieces.len() {
+            let p = pieces[i]
+            let id = "solve-answer-${i}"
+            if p.literal {
+                v.text(id, p.text, v.style(ui.Style {
+                    color: .Some(t.text)
+                    font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, ANSWER_PT)
+                }))
+            } else {
+                match quotient_ui.typeset.typeset_source(p.text, cfg) {
+                    .Some(res) => quotient_ui.typeset.render_view(res, mut v, id, 2.0)
+                    .None => v.text(id, p.text, v.style(ui.Style {
+                        color: .Some(t.text)
+                        font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, ANSWER_PT)
+                    }))
+                }
+            }
+        }
+    }
+}
+
+/// Action chips Auto, Simplify, Factor, Expand, Solve, plus the
+/// primary Solve button. Enter is bound as the primary trigger.
+pub fn draw_actions<Msg>(s: SolveState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(SolveMsg) -> Msg) {
+    v.row("solve-actions", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        for i in 0u64..ACTION_COUNT {
+            let action = action_for_index(i)
+            quotient_ui.components.q_action_chip(mut v, "solve-action-${i}", action_label(action), s.action == action, tokens, map(SolveMsg.PickAction { index: i }))
+        }
+        v.spacer("solve-actions-spacer", .Fill, .Fixed { pt: 1.0 })
+        quotient_ui.components.q_button(mut v, "solve-submit", "Solve now", quotient_ui.components.QButtonKind.Primary, tokens, map(SolveMsg.Submit {}))
+        if s.has_result {
+            quotient_ui.components.q_button(mut v, "solve-clear", "New problem", quotient_ui.components.QButtonKind.Ghost, tokens, map(SolveMsg.Clear {}))
+        }
+    }
+    v.key(ui.KeyIn.Enter, ui.Mods {}, map(SolveMsg.Submit {}))
+}
+
+/// Calm empty state: a short hint and the four starter examples.
+pub fn draw_empty<Msg>(mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_ui.design.ThemeTokens, dark: bool, map: fn(SolveMsg) -> Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    v.col("solve-empty", ui.Box { h: .Hug, gap: quotient_ui.design.SPACE_2, style: st }) { mut v =>
+        v.text("card-title", "Try one", v.style(ui.Style {
+            color: .Some(tokens.muted)
+            font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+        }))
+        v.text("solve-empty-hint", "Pick a starter example, or type your own problem above and press Enter.", v.style(ui.Style { color: .Some(t.muted) }))
+        for i in 0u64..EXAMPLE_COUNT {
+            quotient_ui.components.q_button(mut v, "solve-example-${i}", example(i), quotient_ui.components.QButtonKind.Secondary, tokens, map(SolveMsg.PickExample { index: i }))
+        }
+    }
+}
+
+/// Hero result card: the typeset answer, the problem it answered, and
+/// the operation that ran. Failures show a calm error card instead.
+/// The card is drawn directly rather than through q_titled_card so the
+/// typeset answer row can be built inside it.
+pub fn draw_result<Msg>(s: SolveState, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
+    let tokens = quotient_ui.design.tokens(dark)
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    if s.outcome.ok {
+        v.col("solve-result", ui.Box { h: .Hug, gap: quotient_ui.design.SPACE_2, style: st }) { mut v =>
+            v.text("card-title", "Answer", title_st)
+            draw_answer(s.outcome.text.clone(), mut v, t, dark)
+            v.text("solve-result-input", s.submitted.clone(), v.style(ui.Style { color: .Some(t.muted) }))
+            v.text("solve-result-meta", meta_text(s.outcome.clone()), v.style(ui.Style { color: .Some(t.muted) }))
+        }
+    } else {
+        v.col("solve-result", ui.Box { h: .Hug, gap: quotient_ui.design.SPACE_2, style: st }) { mut v =>
+            v.text("card-title", "Could not solve that", title_st)
+            v.text("solve-result-error", s.outcome.error.clone(), v.style(ui.Style { color: .Some(t.accent) }))
+            v.text("solve-result-input", s.submitted.clone(), v.style(ui.Style { color: .Some(t.muted) }))
+        }
+    }
+}
+
+/// Everything under the math input bar: chips, then the empty state or
+/// the result card.
+pub fn draw_below_input<Msg>(s: SolveState, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_ui.design.ThemeTokens, dark: bool, map: fn(SolveMsg) -> Msg) {
+    draw_actions(s, mut v, tokens, map)
+    if shows_empty(s) {
+        draw_empty(mut v, t, tokens, dark, map)
+    }
+    if !shows_empty(s) {
+        draw_result(s, mut v, t, dark)
+    }
+}
+
+/// Golden scene size: the desktop shell frame.
+pub const SCENE_W: f32 = 1280.0
+pub const SCENE_H: f32 = 800.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+fn chip_width(label: str) -> f32 { 28.0 + label.len().to_f32() * 8.0 }
+
+/// Deterministic draw-command snapshot of the Solve tab inside the
+/// desktop shell: top bar, centered 760 px column, math input bar,
+/// action chips, and either the empty state or the hero result card.
+/// input is the math bar text; state decides chips and result.
+pub fn scene_snapshot(state: SolveState, input: str, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let canvas = hex_color(t.canvas)
+    let surface = hex_color(t.surface)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let hairline = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let accent_ink = hex_color(t.accent_ink)
+    let success = hex_color(t.success)
+    let column = column_width(1120.0)
+    let x = (SCENE_W - column) * 0.5
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(if state.has_result { " solved" } else { " empty" })
+    out.push(" scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push(" column=")
+    push_px(mut out, x)
+    out.push(",")
+    push_px(mut out, column)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    // Top bar.
+    push_text(mut out, 24.0, 48.0, 20.0, ink, "ui", "Quotient")
+    push_rect(mut out, 552.0, 24.0, 176.0, 36.0, 18.0, surface, hairline)
+    push_rect(mut out, 556.0, 28.0, 84.0, 28.0, 14.0, accent, "none")
+    push_text(mut out, 578.0, 47.0, 14.0, accent_ink, "ui", "Solve")
+    push_text(mut out, 658.0, 47.0, 14.0, muted, "ui", "Graph")
+    push_rect(mut out, 1020.0, 26.0, 132.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1032.0, 47.0, 13.0, ink, "ui", if dark { "Dark mode: on" } else { "Dark mode: off" })
+    push_rect(mut out, 1164.0, 26.0, 92.0, 32.0, 8.0, surface, hairline)
+    push_text(mut out, 1180.0, 47.0, 13.0, ink, "ui", "Settings")
+    push_rect(mut out, 80.0, 76.0, 1120.0, 1.0, 0.0, hairline, "none")
+    // Math input bar.
+    push_text(mut out, x, 116.0, 14.0, muted, "ui", "Expression")
+    push_rect(mut out, x, 128.0, column, 40.0, 8.0, surface, hairline)
+    push_text(mut out, x + 12.0, 153.0, 14.0, ink, "mono", input)
+    let analysis = quotient_ui.math_input.analyze(input)
+    push_text(mut out, x, 188.0, 14.0, muted, "math", quotient_ui.math_input.hint(analysis))
+    if analysis.state is quotient_ui.math_input.MathState.Valid {
+        push_rect(mut out, x + 150.0, 174.0, 48.0, 20.0, 10.0, surface, hairline)
+        push_text(mut out, x + 158.0, 188.0, 12.0, success, "ui", "Valid")
+    }
+    // Action chips and Solve button.
+    let cx = x
+    for i in 0u64..ACTION_COUNT {
+        let action = action_for_index(i)
+        let label = action_label(action)
+        let w = chip_width(label)
+        let selected = state.action == action
+        push_rect(mut out, cx, 204.0, w, 30.0, 15.0, if selected { accent } else { surface }, hairline)
+        push_text(mut out, cx + 14.0, 224.0, 13.0, if selected { accent_ink } else { ink }, "ui", label)
+        cx += w + 8.0
+    }
+    push_rect(mut out, x + column - 104.0, 202.0, 104.0, 34.0, 8.0, accent, "none")
+    push_text(mut out, x + column - 84.0, 224.0, 14.0, accent_ink, "ui", "Solve now")
+    if state.has_result {
+        push_rect(mut out, x + column - 226.0, 202.0, 114.0, 34.0, 8.0, surface, hairline)
+        push_text(mut out, x + column - 212.0, 224.0, 14.0, ink, "ui", "New problem")
+    }
+    if !state.has_result {
+        push_rect(mut out, x, 252.0, column, 252.0, 12.0, surface, hairline)
+        push_text(mut out, x + 16.0, 276.0, 12.0, muted, "ui", "Try one")
+        push_text(mut out, x + 16.0, 298.0, 14.0, muted, "ui", "Pick a starter example, or type your own problem above and press Enter.")
+        for i in 0u64..EXAMPLE_COUNT {
+            let y = 310.0 + i.to_f32() * 46.0
+            push_rect(mut out, x + 16.0, y, column - 32.0, 36.0, 8.0, canvas, hairline)
+            push_text(mut out, x + 28.0, y + 23.0, 14.0, ink, "mono", example(i))
+        }
+    } else if state.outcome.ok {
+        push_rect(mut out, x, 252.0, column, 150.0, 12.0, surface, hairline)
+        push_text(mut out, x + 16.0, 276.0, 12.0, muted, "ui", "Answer")
+        let pieces = answer_pieces(state.outcome.text)
+        let ax = x + 16.0
+        for p in pieces {
+            push_text(mut out, ax, 326.0, ANSWER_PT, ink, "math", p.text)
+            ax += p.text.len().to_f32() * ANSWER_PT * 0.55 + 8.0
+        }
+        push_text(mut out, x + 16.0, 362.0, 14.0, muted, "mono", state.submitted)
+        push_text(mut out, x + 16.0, 386.0, 14.0, muted, "ui", meta_text(state.outcome))
+    } else {
+        push_rect(mut out, x, 252.0, column, 110.0, 12.0, surface, hairline)
+        push_text(mut out, x + 16.0, 276.0, 12.0, muted, "ui", "Could not solve that")
+        push_text(mut out, x + 16.0, 306.0, 14.0, accent, "ui", state.outcome.error)
+        push_text(mut out, x + 16.0, 334.0, 14.0, muted, "mono", state.submitted)
+    }
+    move out
+}
+
+/// Golden empty state: untouched Solve tab with the default input.
+pub fn golden_empty(dark: bool) -> str {
+    scene_snapshot(default_state(), "sin(x)", dark)
+}
+
+/// Golden solved state: the quadratic starter solved to x = 2, x = 3.
+pub fn golden_solved(dark: bool) -> str {
+    let state = default_state()
+    let input = update(mut state, SolveMsg.PickExample { index: 0u64 }, "sin(x)")
+    scene_snapshot(state, input, dark)
+}
