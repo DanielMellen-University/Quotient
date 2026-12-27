@@ -384,9 +384,9 @@ for spec in diff_tests:20 diff_chain_tests:22; do
   done
   printf 'Differentiation native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
-# QT-070: run the indefinite integration tests by path and require every
-# declared integration test to execute and pass (I015).
-for spec in integrate_tests:20; do
+# QT-070 and QT-073: run the indefinite integration tests and the rational
+# integration tests by path and require every declared test to execute and pass (I015).
+for spec in integrate_tests:20 integrate_rational_tests:20; do
   file=src/${spec%:*}.blood
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
