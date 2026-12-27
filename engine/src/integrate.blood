@@ -20,6 +20,11 @@ pub struct IntegrateStep {
     pub before_latex: str,
     pub after_text: str,
     pub after_latex: str,
+    /// The LIATE choice for an integration by parts step: u, du, dv, and v. Empty for other steps.
+    pub u_text: str,
+    pub du_text: str,
+    pub dv_text: str,
+    pub v_text: str,
     /// Substitution u = g(x) for a u-substitution step, otherwise empty.
     pub substitution_u: str,
     /// Differential du = g'(x) dx for a u-substitution step, otherwise empty.
@@ -64,6 +69,8 @@ priv struct Done {
     explanation: str,
     /// Extra stages recorded before the main step, used by rational integration.
     notes: Vec<quotient_engine.integrate_rational.Note>,
+    /// Stages of integration by parts, which also carry the LIATE choice.
+    parts: Vec<quotient_engine.integrate_parts.Note>,
     /// Substitution stages recorded before the main step, used by u-substitution.
     subst: Vec<SubstNote>,
 }
@@ -337,7 +344,7 @@ priv fn product_with(consts: Vec<quotient_engine.ast.Expr>, body: quotient_engin
 }
 
 priv fn done(move value: quotient_engine.ast.Expr, rule: str, title: str, explanation: str) -> Done {
-    Done { value: move value, rule: rule.clone(), title: title.clone(), explanation: explanation.clone(), notes: [], subst: [] }
+    Done { value: move value, rule: rule.clone(), title: title.clone(), explanation: explanation.clone(), notes: [], parts: [], subst: [] }
 }
 
 priv fn call_arg(core: quotient_engine.ast.Expr, name: str) -> Option<quotient_engine.ast.Expr> fails { IntegrateError } {
@@ -438,7 +445,12 @@ priv fn rational_first(term: quotient_engine.ast.Expr, variable: str) -> Option<
     .Some(rational_or_unsupported(term, variable)?)
 }
 
-/// Try rational integration by long division and partial fractions before giving up.
+/// Keep the stages of a successful integration by parts, including the LIATE choice of each stage.
+priv fn parts_done(move result: quotient_engine.integrate_parts.PartsResult) -> Done {
+    Done { value: result.value, rule: "integration_by_parts", title: "", explanation: "", notes: [], parts: result.notes, subst: [] }
+}
+
+/// Try rational integration by long division and partial fractions, then integration by parts, before giving up.
 priv fn rational_or_unsupported(term: quotient_engine.ast.Expr, variable: str) -> Done fails { IntegrateError } {
     match quotient_engine.integrate_rational.try_integrate(clone(term)?, variable) {
         .Some(result) => {
@@ -451,11 +463,19 @@ priv fn rational_or_unsupported(term: quotient_engine.ast.Expr, variable: str) -
                 title: notes[last].title.clone(),
                 explanation: notes[last].explanation.clone(),
                 notes: [],
+                parts: [],
                 subst: [],
             }
             for i in 0u64..last { mut_done.notes.push(notes[i].clone()) }
             mut_done
         },
+        .None => parts_or_unsupported(clone(term)?, variable)?,
+    }
+}
+
+priv fn parts_or_unsupported(term: quotient_engine.ast.Expr, variable: str) -> Done fails { IntegrateError } {
+    match quotient_engine.integrate_parts.try_integrate(clone(term)?, variable) {
+        .Some(result) => parts_done(move result),
         .None => fail unsupported(clone(term)?),
     }
 }
@@ -614,6 +634,8 @@ priv fn integrate_known(term: quotient_engine.ast.Expr, variable: str, depth: u6
             .None => (),
         }
         // A polynomial term such as (x + 1)^2 or x * (x + 1): expand it and integrate the sum.
+        // Integration by parts comes before expansion so the parts steps are kept.
+        if quotient_engine.integrate_parts.try_integrate(clone(term)?, variable) is .Some(result) { return parts_done(move result) }
         let expanded = try { quotient_engine.expansion.expand(clone(term)?)? } catch { _ => return rational_or_unsupported(clone(term)?, variable)? }
         if !same(expanded.expression, term)? {
             if expanded.expression is .Add(_) {
@@ -636,6 +658,8 @@ priv fn integrate_known(term: quotient_engine.ast.Expr, variable: str, depth: u6
         },
         .None => (),
     }
+    // Integration by parts comes before expansion so the parts steps are kept.
+    if quotient_engine.integrate_parts.try_integrate(clone(term)?, variable) is .Some(result) { return parts_done(move result) }
     let expanded = try { quotient_engine.expansion.expand(clone(term)?)? } catch { _ => return rational_or_unsupported(clone(term)?, variable)? }
     if !same(expanded.expression, term)? {
         if expanded.expression is .Add(_) {
@@ -731,6 +755,32 @@ priv fn record(mut trace: Trace, rule: str, title: str, explanation: str, before
         before_latex: b.latex.clone(),
         after_text: a.text.clone(),
         after_latex: a.latex.clone(),
+        u_text: "",
+        du_text: "",
+        dv_text: "",
+        v_text: "",
+        substitution_u: "",
+        substitution_du: "",
+    })
+}
+
+/// Record one integration by parts stage together with its LIATE choice.
+priv fn record_parts(mut trace: Trace, note: quotient_engine.integrate_parts.Note) fails { IntegrateError } {
+    let b = snapshot(note.before)?
+    let a = snapshot(note.after)?
+    let _ = try { trace.log.push(log_rule(note.rule), b.clone(), a.clone())? } catch { _ => fail .Limit }
+    trace.steps.push(IntegrateStep {
+        rule: note.rule.clone(),
+        title: note.title.clone(),
+        explanation: note.explanation.clone(),
+        before_text: b.text.clone(),
+        before_latex: b.latex.clone(),
+        after_text: a.text.clone(),
+        after_latex: a.latex.clone(),
+        u_text: note.u_text.clone(),
+        du_text: note.du_text.clone(),
+        dv_text: note.dv_text.clone(),
+        v_text: note.v_text.clone(),
         substitution_u: "",
         substitution_du: "",
     })
@@ -748,6 +798,10 @@ priv fn record_substitution(mut trace: Trace, note: SubstNote) fails { Integrate
         before_latex: b.latex.clone(),
         after_text: a.text.clone(),
         after_latex: a.latex.clone(),
+        u_text: "",
+        du_text: "",
+        dv_text: "",
+        v_text: "",
         substitution_u: note.u_text.clone(),
         substitution_du: note.du_text.clone(),
     })
@@ -809,7 +863,12 @@ priv fn run(expr: quotient_engine.ast.Expr, requested: str, move restrictions: V
         for extra in result.subst {
             record_substitution(mut trace, extra)?
         }
-        record(mut trace, result.rule, result.title, result.explanation, integral_node(clone(t)?, variable), clone(result.value)?)?
+        if result.parts.is_empty() {
+            record(mut trace, result.rule, result.title, result.explanation, integral_node(clone(t)?, variable), clone(result.value)?)?
+        }
+        for note in result.parts {
+            record_parts(mut trace, note.clone())?
+        }
         pieces.push(result.value)
     }
     let combined = if pieces.len() == 1u64 { clone(pieces[0u64])? } else { simplified(sum(pieces))? }
@@ -831,6 +890,10 @@ priv fn run(expr: quotient_engine.ast.Expr, requested: str, move restrictions: V
         before_latex: b.latex.clone(),
         after_text: result_text.clone(),
         after_latex: result_latex.clone(),
+        u_text: "",
+        du_text: "",
+        dv_text: "",
+        v_text: "",
         substitution_u: "",
         substitution_du: "",
     })
