@@ -189,3 +189,187 @@ pub fn nearest_snap_poi(pois: Vec<SnapPoi>, px: f32, py: f32) -> i64 {
     }
     best
 }
+
+/// Live hover trace state: whether a curve is traced, which curve, the
+/// traced world and screen coordinates, snap state, and readout text.
+pub struct HoverTrace {
+    pub active: bool = false
+    pub curve_id: u64 = 0u64
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub screen_x: f32 = 0.0
+    pub screen_y: f32 = 0.0
+    pub pointer_x: f32 = 0.0
+    pub pointer_y: f32 = 0.0
+    pub snapped: bool = false
+    pub snap_kind: quotient_ui.poi_overlay.PoiKind = quotient_ui.poi_overlay.PoiKind.Root
+    pub coord_text: str = ""
+    pub kind_text: str = ""
+    pub precision: u8 = quotient_ui.poi_overlay.DEFAULT_PRECISION
+    pub dragging: bool = false
+    pub initialized: bool = false
+    pub last_view: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    pub last_mode: quotient_engine.numeric.AngleMode = .Rad
+    pub pois_curve_id: u64 = 0u64
+    pub last_inputs_key: str = ""
+    pub pois: Vec<SnapPoi> = []
+    pub poi_compute_count: u64 = 0u64
+}
+
+/// Creates an inactive hover trace with default 4-decimal precision.
+pub fn new_trace() -> HoverTrace {
+    HoverTrace {}
+}
+
+/// Updates the readout decimal precision (clamped to 0..=8).
+pub fn set_precision(mut t: HoverTrace, precision: u8) {
+    t.precision = quotient_ui.poi_overlay.clamp_precision(precision)
+    if t.active {
+        t.coord_text = quotient_ui.poi_overlay.format_coord(t.x, t.y, t.precision)
+    }
+}
+
+/// Clears the trace so the dot, crosshair, and readout disappear.
+pub fn clear(mut t: HoverTrace) -> bool {
+    let was_active = t.active
+    t.active = false
+    t.curve_id = 0u64
+    t.snapped = false
+    t.coord_text = ""
+    t.kind_text = ""
+    t.dragging = false
+    was_active
+}
+
+/// Pointer left the canvas: hides the trace cleanly.
+pub fn pointer_leave(mut t: HoverTrace) -> bool {
+    clear(mut t)
+}
+
+/// Fingerprint of curve specs and slider bindings for the POI cache.
+priv fn inputs_key(specs: Vec<quotient_ui.curve_renderer.CurveSpec>, bindings: Map<str, f64>) -> str {
+    let out = ""
+    for sp in specs {
+        out.push_u64(sp.id)
+        out.push("|")
+        out.push(sp.source)
+        out.push(if sp.visible { "|1;" } else { "|0;" })
+    }
+    for (k, v) in bindings.entries() {
+        out.push(k)
+        out.push("=")
+        out.push_f64(v, 9u8)
+        out.push(";")
+    }
+    move out
+}
+
+priv fn refresh_pois(
+    mut t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    curve_id: u64,
+) {
+    let ik = inputs_key(specs, bindings)
+    if t.initialized && t.pois_curve_id == curve_id && t.last_view == view && t.last_mode == mode && t.last_inputs_key == ik {
+        return
+    }
+    t.last_inputs_key = ik
+    t.pois = snap_pois_for_curve(specs, curve_id, view, bindings, mode)
+    t.pois_curve_id = curve_id
+    t.last_view = view
+    t.last_mode = mode
+    t.initialized = true
+    t.poi_compute_count += 1u64
+}
+
+/// Pointer moved (hovering) or dragged to (px, py) in canvas coordinates.
+/// Activates the trace when within 14 px of a visible curve, snaps onto a
+/// POI of the traced curve when the pointer is within 10 px of it, and
+/// hides the trace otherwise. Returns true when the trace is active.
+pub fn pointer_move(
+    mut t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    px: f32,
+    py: f32,
+) -> bool {
+    t.pointer_x = px
+    t.pointer_y = py
+    let outside = !px.is_finite() || !py.is_finite() || px < 0.0 || py < 0.0 ||
+        px.to_f64() > view.width || py.to_f64() > view.height
+    if outside {
+        let _ = clear(mut t)
+        return false
+    }
+    let hit = nearest_curve_point(specs, view, bindings, mode, px, py)
+    if !within_hover_radius(hit) {
+        let dragging = t.dragging
+        let _ = clear(mut t)
+        t.dragging = dragging
+        return false
+    }
+    t.active = true
+    t.curve_id = hit.curve_id
+    t.x = hit.x
+    t.y = hit.y
+    t.screen_x = hit.screen_x
+    t.screen_y = hit.screen_y
+    t.snapped = false
+    t.kind_text = ""
+    refresh_pois(mut t, view, specs, bindings, mode, hit.curve_id)
+    let idx = nearest_snap_poi(t.pois, px, py)
+    if idx >= 0i64 {
+        let p = t.pois[idx.to_u64()]
+        t.snapped = true
+        t.snap_kind = p.kind
+        t.x = p.x
+        t.y = p.y
+        t.screen_x = p.screen_x
+        t.screen_y = p.screen_y
+        t.kind_text = quotient_ui.poi_overlay.kind_label(p.kind)
+    }
+    t.coord_text = quotient_ui.poi_overlay.format_coord(t.x, t.y, t.precision)
+    true
+}
+
+/// Pointer pressed on the canvas while tracing: starts a drag trace.
+pub fn pointer_down(
+    mut t: HoverTrace,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    px: f32,
+    py: f32,
+) -> bool {
+    let active = pointer_move(mut t, view, specs, bindings, mode, px, py)
+    t.dragging = active
+    active
+}
+
+/// Pointer released: ends the drag but keeps the hover trace under the pointer.
+pub fn pointer_up(mut t: HoverTrace) {
+    t.dragging = false
+}
+
+/// Returns copies of the specs with the traced curve marked hovered so the
+/// curve renderer draws it with the highlighted 3.0 px stroke.
+pub fn highlighted_specs(
+    t: HoverTrace,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+) -> Vec<quotient_ui.curve_renderer.CurveSpec> {
+    let out: Vec<quotient_ui.curve_renderer.CurveSpec> = []
+    for sp in specs {
+        let copy = sp.clone()
+        if t.active && copy.id == t.curve_id && copy.visible {
+            copy.hovered = true
+        }
+        out.push(move copy)
+    }
+    move out
+}
