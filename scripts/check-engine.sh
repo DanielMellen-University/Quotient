@@ -31,8 +31,59 @@ blood check
 
 cd -- "$root/engine"
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
+
+# Run the independent per-file direct native suites in a bounded pool.
+# Each suite writes the same log the checks below already read, so every
+# count, marker, and I015 assertion still runs, in the original order.
+# Concurrent blood test requests can supersede each other's K2 test
+# selection. A superseded suite ran nothing, so rerun it alone.
+engine_direct_files="tests/property_tests.blood src/steps.blood src/step_api.blood src/step_wire_tests.blood src/simplifier.blood src/simplify_api.blood src/radicals.blood src/expansion.blood src/expand_api.blood src/parser.blood src/factoring.blood src/factor_api.blood src/implicit_tests.blood src/inequality_tests.blood src/api_tests.blood src/wire_tests.blood src/polar_tests.blood src/extrema_tests.blood src/roots_tests.blood src/rational_expr_tests.blood src/quadratic_solver_tests.blood src/poly_solver_tests.blood src/inequality_solver_tests.blood src/parametric.blood src/poi_tests.blood src/linear_solver_tests.blood src/linear_system_tests.blood src/nonlinear_system_tests.blood src/trig_simplify_tests.blood src/trig_solver_tests.blood src/explog_solver_tests.blood src/ratrad_solver_tests.blood src/diff_tests.blood src/diff_chain_tests.blood src/diff_higher_tests.blood src/implicit_diff_tests.blood src/integrate_tests.blood src/integrate_rational_tests.blood src/integrate_usub_tests.blood src/definite_integral_tests.blood src/integrate_parts_tests.blood src/numeric_solver_tests.blood src/limits_tests.blood src/partial_diff_tests.blood src/limits_lhopital_tests.blood src/matrix_algebra_tests.blood src/stats_regression_tests.blood src/user_fn_tests.blood src/solve_router_tests.blood src/taylor_tests.blood src/classifier_tests.blood src/graph_parser_tests.blood src/ode_solver_tests.blood src/calculus_router_tests.blood tests/golden_algebra_tests.blood tests/golden_calculus_tests.blood tests/golden_matrix_edge_tests.blood src/memory_audit_tests.blood src/curve_batch_tests.blood"
+engine_jobs=${ENGINE_TEST_JOBS:-$(nproc)}
+if ! [[ "$engine_jobs" =~ ^[1-9][0-9]*$ ]]; then engine_jobs=1; fi
+
+engine_direct_log() {
+  local file=$1
+  local base
+  base=$(basename -- "$file" .blood)
+  if [[ "$file" == tests/property_tests.blood ]]; then
+    printf '%s\n' "$out/test-properties.log"
+  else
+    printf '%s\n' "$out/test-${base}.log"
+  fi
+}
+
+run_engine_direct() {
+  local file=$1
+  local log err
+  log=$(engine_direct_log "$file")
+  err="${log}.err"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" > "$log" 2> "$err" || true
+}
+
+engine_running=0
+for file in $engine_direct_files; do
+  run_engine_direct "$file" &
+  engine_running=$((engine_running + 1))
+  if [[ $engine_running -ge $engine_jobs ]]; then
+    wait -n || true
+    engine_running=$((engine_running - 1))
+  fi
+done
+wait
+
+for file in $engine_direct_files; do
+  log=$(engine_direct_log "$file")
+  tries=0
+  while [[ $tries -lt 3 ]] && { grep -Fq 'superseded K2 test selection' "$log" 2>/dev/null || grep -Fq 'superseded K2 test selection' "${log}.err" 2>/dev/null; }; do
+    tries=$((tries + 1))
+    printf 'Rerunning %s alone after a superseded test selection (attempt %s)\n' "$file" "$tries"
+    run_engine_direct "$file"
+  done
+done
+
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood'
-BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood | tee "$out/test-properties.log"
+cat "$out/test-properties.log"
+cat "$out/test-properties.log.err" >&2
 grep -Eq '^ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-properties.log"
 for suite in steps:16 step_api:3 step_wire_tests:4; do
   file="src/${suite%:*}.blood"
@@ -42,7 +93,8 @@ for suite in steps:16 step_api:3 step_wire_tests:4; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   test "${#names[@]}" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -58,7 +110,8 @@ for suite in simplifier:18 simplify_api:6 radicals:10; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   test "${#names[@]}" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -74,7 +127,8 @@ for suite in expansion:13 expand_api:5 parser:1; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   test "${#names[@]}" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -91,7 +145,8 @@ for suite in factoring:29 factor_api:5; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   test "${#names[@]}" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -114,7 +169,8 @@ for spec in implicit_tests:14; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -133,7 +189,8 @@ for spec in inequality_tests:18 api_tests:10 wire_tests:23; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -152,7 +209,8 @@ for spec in polar_tests:20 api_tests:10 wire_tests:22; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -169,7 +227,8 @@ for spec in extrema_tests:21; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -186,7 +245,8 @@ for spec in roots_tests:20; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -204,7 +264,8 @@ for spec in rational_expr_tests:37; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -223,7 +284,8 @@ for spec in quadratic_solver_tests:18; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -242,7 +304,8 @@ for spec in poly_solver_tests:20; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -261,7 +324,8 @@ for spec in inequality_solver_tests:22; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -281,7 +345,8 @@ for spec in parametric:18; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -300,7 +365,8 @@ for spec in poi_tests:16; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -319,7 +385,8 @@ for spec in linear_solver_tests:15; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -338,7 +405,8 @@ for spec in linear_system_tests:23; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -357,7 +425,8 @@ for spec in nonlinear_system_tests:22; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -376,7 +445,8 @@ for spec in trig_simplify_tests:29; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -395,7 +465,8 @@ for spec in trig_solver_tests:20; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -414,7 +485,8 @@ for spec in explog_solver_tests:20; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -433,7 +505,8 @@ for spec in ratrad_solver_tests:20; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -452,7 +525,8 @@ for spec in diff_tests:20 diff_chain_tests:22; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -471,7 +545,8 @@ for spec in diff_higher_tests:22; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -490,7 +565,8 @@ for spec in implicit_diff_tests:22; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -510,7 +586,8 @@ for spec in integrate_tests:20 integrate_rational_tests:20 integrate_usub_tests:
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -529,7 +606,8 @@ for spec in integrate_parts_tests:22; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -548,7 +626,8 @@ for spec in numeric_solver_tests:20; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -567,7 +646,8 @@ for spec in limits_tests:20; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -586,7 +666,8 @@ for spec in partial_diff_tests:25; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -605,7 +686,8 @@ for spec in limits_lhopital_tests:24; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -624,7 +706,8 @@ for spec in matrix_algebra_tests:24; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -643,7 +726,8 @@ for spec in stats_regression_tests:24; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -662,7 +746,8 @@ for spec in user_fn_tests:17; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -681,7 +766,8 @@ for spec in solve_router_tests:32; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -700,7 +786,8 @@ for spec in taylor_tests:20; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -715,7 +802,8 @@ for spec in classifier_tests:10 graph_parser_tests:5; do
   count=$(grep -c '^test "' "$file")
   test "$count" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$out/test-${spec%:*}.log"
+  cat "$out/test-${spec%:*}.log"
+  cat "$out/test-${spec%:*}.log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$out/test-${spec%:*}.log"
 done
 # QT-078: run the first-order ODE solver tests by path and require every
@@ -729,7 +817,8 @@ for spec in ode_solver_tests:12; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -748,7 +837,8 @@ for spec in calculus_router_tests:19; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -768,7 +858,8 @@ for spec in golden_algebra_tests:18 golden_calculus_tests:13 golden_matrix_edge_
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -790,7 +881,8 @@ for spec in memory_audit_tests:16; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
@@ -809,7 +901,8 @@ for spec in curve_batch_tests:16; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   log="$out/test-${spec%:*}.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
+  cat "$log"
+  cat "$log.err" >&2
   grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
   for name in "${names[@]}"; do
     grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
