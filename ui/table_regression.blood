@@ -68,3 +68,123 @@ pub fn table_fit_points(s: quotient_ui.data_tables.TablesState, id: u64) -> FitP
 pub fn active_fit_points(s: quotient_ui.data_tables.TablesState) -> FitPoints {
     table_fit_points(s, s.active_id)
 }
+
+
+/// Rounds a coefficient for display so solver noise such as
+/// 1.4000000000000004 prints as 1.4.
+pub fn format_coefficient(v: f64) -> str {
+    quotient_ui.poi_overlay.format_number(v, 6u8)
+}
+
+priv fn snap_coefficient(v: f64) -> f64 {
+    let scale = 1000000.0
+    let rounded = std.f64.round(v * scale) / scale
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+priv fn magnitude_text(v: f64) -> str {
+    format_coefficient(v.abs())
+}
+
+/// Display equation for a fit, built from rounded coefficients.
+pub fn display_equation(choice: FitChoice, coefficients: Vec<f64>) -> str {
+    if choice is FitChoice.Exponential {
+        if coefficients.len() < 2u64 { return "" }
+        let out = "y = "
+        out.push(format_coefficient(coefficients[0u64]))
+        out.push("*e^(")
+        out.push(format_coefficient(coefficients[1u64]))
+        out.push("*x)")
+        return move out
+    }
+    // Polynomial coefficients are ascending, except linear which is [m, b].
+    let ascending: Vec<f64> = []
+    if choice is FitChoice.Linear {
+        if coefficients.len() < 2u64 { return "" }
+        ascending.push(coefficients[1u64])
+        ascending.push(coefficients[0u64])
+    } else {
+        for c in coefficients { ascending.push(c) }
+    }
+    let out = "y = "
+    let wrote = false
+    let i = ascending.len()
+    while i > 0u64 {
+        i -= 1u64
+        let c = snap_coefficient(ascending[i])
+        if c == 0.0 { continue }
+        if wrote {
+            if c < 0.0 { out.push(" - ") } else { out.push(" + ") }
+        } else if c < 0.0 {
+            out.push("-")
+        }
+        let magnitude = c.abs()
+        let omit_one = i > 0u64 && magnitude == 1.0
+        if !omit_one { out.push(magnitude_text(magnitude)) }
+        if i > 0u64 {
+            if !omit_one { out.push("*") }
+            out.push("x")
+            if i > 1u64 {
+                out.push("^")
+                out.push_u64(i)
+            }
+        }
+        wrote = true
+    }
+    if !wrote { out.push("0") }
+    move out
+}
+
+/// Outcome of one fit request against a data table.
+pub struct FitOutcome {
+    pub ok: bool = false
+    pub choice: FitChoice = FitChoice.Linear
+    pub equation: str = ""
+    pub r_squared: f64 = 0.0
+    pub coefficients: Vec<f64> = []
+    pub degree: u64 = 0u64
+    pub residuals: Vec<f64> = []
+    pub xs: Vec<f64> = []
+    pub ys: Vec<f64> = []
+    pub error: str = ""
+}
+
+priv fn error_text(e: quotient_engine.stats_regression.StatsError, choice: FitChoice) -> str {
+    match e {
+        quotient_engine.stats_regression.StatsError.Empty => "Add points to fit a curve"
+        quotient_engine.stats_regression.StatsError.TooFewPoints => "Need at least ${min_points(choice)} points with different x values"
+        quotient_engine.stats_regression.StatsError.NonPositiveY => "Exponential fit needs positive y values"
+        quotient_engine.stats_regression.StatsError.ZeroVariance => "Points do not vary enough to fit"
+        quotient_engine.stats_regression.StatsError.Singular => "Points do not determine a unique fit"
+        quotient_engine.stats_regression.StatsError.NotFinite => "Fit produced a non-finite value"
+        quotient_engine.stats_regression.StatsError.LengthMismatch => "x and y columns have different lengths"
+        quotient_engine.stats_regression.StatsError.InvalidDegree => "Unsupported fit degree"
+    }
+}
+
+priv fn run_fit(choice: FitChoice, xs: Vec<f64>, ys: Vec<f64>) -> quotient_engine.stats_regression.FitResult fails { quotient_engine.stats_regression.StatsError } {
+    match choice {
+        FitChoice.Linear => quotient_engine.api.fit_linear(xs, ys)?
+        FitChoice.Quadratic => quotient_engine.api.fit_polynomial(xs, ys, 2u64)?
+        FitChoice.Cubic => quotient_engine.api.fit_polynomial(xs, ys, 3u64)?
+        FitChoice.Exponential => quotient_engine.api.fit_exponential(xs, ys)?
+    }
+}
+
+/// Fits the chosen model to the active table through engine::api.
+pub fn fit_active(s: quotient_ui.data_tables.TablesState, choice: FitChoice) -> FitOutcome {
+    let pts = active_fit_points(s)
+    let out = FitOutcome { choice: choice, xs: pts.xs.clone(), ys: pts.ys.clone() }
+    try {
+        let fit = run_fit(choice, pts.xs.clone(), pts.ys.clone())?
+            out.ok = true
+            out.equation = display_equation(choice, fit.coefficients)
+            out.r_squared = fit.r_squared
+            out.coefficients = fit.coefficients.clone()
+            out.degree = fit.degree
+            out.residuals = fit.residuals.clone()
+    } catch { e => {
+        out.error = error_text(e, choice)
+    } }
+    move out
+}
