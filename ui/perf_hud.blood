@@ -1,0 +1,70 @@
+/// Developer frame-time HUD (QT-106): hidden by default, toggled with
+/// Ctrl+Shift+P or enabled by the ?perf=1 URL query flag. Reports p50 and
+/// p95 frame time in ms over a rolling window, the geometry cache hit
+/// ratio, and the active curve count.
+namespace quotient_ui.perf_hud
+
+/// 60 fps frame budget in milliseconds.
+pub const FRAME_BUDGET_MS: f64 = 16.6
+
+/// Number of recent frames kept for percentile reporting.
+pub const WINDOW_FRAMES: u64 = 120u64
+
+/// Rolling frame-time samples in milliseconds.
+pub struct FrameStats {
+    pub samples: Vec<f64> = []
+    pub next: u64 = 0u64
+    pub total: u64 = 0u64
+}
+
+pub fn new_stats() -> FrameStats {
+    FrameStats {}
+}
+
+/// Records one frame duration in milliseconds, dropping the oldest sample
+/// once the rolling window is full.
+pub fn record(mut s: FrameStats, ms: f64) {
+    if !ms.is_finite() || ms < 0.0 { return }
+    if s.samples.len() < WINDOW_FRAMES {
+        s.samples.push(ms)
+    } else {
+        s.samples[s.next] = ms
+        s.next = (s.next + 1u64) % WINDOW_FRAMES
+    }
+    s.total += 1u64
+}
+
+/// Nearest-rank percentile (p in 0..100) of the recorded window.
+pub fn percentile(s: FrameStats, p: f64) -> f64 {
+    let n = s.samples.len()
+    if n == 0u64 { return 0.0 }
+    let sorted = s.samples.clone()
+    let i = 1u64
+    while i < n {
+        let j = i
+        while j > 0u64 && sorted[j - 1u64] > sorted[j] {
+            let tmp = sorted[j - 1u64]
+            sorted[j - 1u64] = sorted[j]
+            sorted[j] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    let clamped = if p < 0.0 { 0.0 } else if p > 100.0 { 100.0 } else { p }
+    let rank = std.f64.ceil(clamped / 100.0 * n.to_f64()).to_u64()
+    let idx = if rank == 0u64 { 0u64 } else { rank - 1u64 }
+    sorted[idx]
+}
+
+pub fn p50(s: FrameStats) -> f64 {
+    percentile(s, 50.0)
+}
+
+pub fn p95(s: FrameStats) -> f64 {
+    percentile(s, 95.0)
+}
+
+/// True when the recorded p95 frame time fits the 60 fps budget.
+pub fn within_budget(s: FrameStats) -> bool {
+    p95(s) <= FRAME_BUDGET_MS
+}
