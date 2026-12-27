@@ -558,3 +558,94 @@ pub fn cancel_drag(mut s: TangentExplorerState) {
     s.dragging = DragHandle.None
     s.hovered = DragHandle.None
 }
+
+/// A line segment clipped to the canvas, in screen px.
+pub struct ClippedLine {
+    pub visible: bool = false
+    pub x0: f32 = 0.0
+    pub y0: f32 = 0.0
+    pub x1: f32 = 0.0
+    pub y1: f32 = 0.0
+}
+
+priv fn clip_code(x: f64, y: f64, w: f64, h: f64) -> u64 {
+    let c = 0u64
+    if x < 0.0 { c += 1u64 }
+    if x > w { c += 2u64 }
+    if y < 0.0 { c += 4u64 }
+    if y > h { c += 8u64 }
+    c
+}
+
+/// Cohen-Sutherland clip of the segment (ax, ay)-(bx, by) to [0, w] x [0, h].
+pub fn clip_segment(ax: f64, ay: f64, bx: f64, by: f64, w: f64, h: f64) -> ClippedLine {
+    if !ax.is_finite() || !ay.is_finite() || !bx.is_finite() || !by.is_finite() { return ClippedLine {} }
+    if !(w > 0.0) || !(h > 0.0) { return ClippedLine {} }
+    let x0 = ax
+    let y0 = ay
+    let x1 = bx
+    let y1 = by
+    let guard = 0u64
+    while guard < 8u64 {
+        guard += 1u64
+        let c0 = clip_code(x0, y0, w, h)
+        let c1 = clip_code(x1, y1, w, h)
+        if c0 == 0u64 && c1 == 0u64 {
+            return ClippedLine { visible: true, x0: x0.to_f32(), y0: y0.to_f32(), x1: x1.to_f32(), y1: y1.to_f32() }
+        }
+        if (c0 == 1u64 && c1 == 1u64) || (c0 == 2u64 && c1 == 2u64) || (c0 == 4u64 && c1 == 4u64) || (c0 == 8u64 && c1 == 8u64) {
+            return ClippedLine {}
+        }
+        if c0 != 0u64 && c1 != 0u64 {
+            let left_out = x0 < 0.0 && x1 < 0.0
+            let right_out = x0 > w && x1 > w
+            let top_out = y0 < 0.0 && y1 < 0.0
+            let bottom_out = y0 > h && y1 > h
+            if left_out || right_out || top_out || bottom_out { return ClippedLine {} }
+        }
+        let c = if c0 != 0u64 { c0 } else { c1 }
+        let x = 0.0
+        let y = 0.0
+        if c >= 8u64 {
+            x = x0 + (x1 - x0) * (h - y0) / (y1 - y0)
+            y = h
+        } else if c >= 4u64 {
+            x = x0 + (x1 - x0) * (0.0 - y0) / (y1 - y0)
+            y = 0.0
+        } else if c == 2u64 || c == 3u64 || c == 6u64 || c == 7u64 {
+            y = y0 + (y1 - y0) * (w - x0) / (x1 - x0)
+            x = w
+        } else {
+            y = y0 + (y1 - y0) * (0.0 - x0) / (x1 - x0)
+            x = 0.0
+        }
+        if c == c0 {
+            x0 = x
+            y0 = y
+        } else {
+            x1 = x
+            y1 = y
+        }
+    }
+    ClippedLine {}
+}
+
+/// Screen-space line through the curve point (xa, ya) with world slope m,
+/// extended across the canvas and clipped to it.
+pub fn line_through(
+    view: quotient_ui.viewport_state.ViewportState,
+    xa: f64,
+    ya: f64,
+    m: f64,
+) -> ClippedLine {
+    if !xa.is_finite() || !ya.is_finite() || !m.is_finite() { return ClippedLine {} }
+    let span = quotient_ui.viewport_state.x_span(view)
+    if !(span > 0.0) { return ClippedLine {} }
+    let xa0 = xa - span * 4.0
+    let xa1 = xa + span * 4.0
+    let ya0 = ya + m * (xa0 - xa)
+    let ya1 = ya + m * (xa1 - xa)
+    let (sx0, sy0) = quotient_ui.viewport_state.world_to_screen(view, xa0, ya0)
+    let (sx1, sy1) = quotient_ui.viewport_state.world_to_screen(view, xa1, ya1)
+    clip_segment(sx0, sy0, sx1, sy1, view.width, view.height)
+}
