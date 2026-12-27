@@ -539,3 +539,33 @@ has no rational root are refused with `UnsupportedFactor`.
 Both results carry a `StepLog` and plain notes. A zero denominator anywhere
 in the input is a `ZeroDenominator` error, and inputs that are not rational
 functions of one variable are refused.
+
+### Trigonometric simplification and expansion (typed engine)
+
+`quotient_engine.api.simplify_trig_source(source)` simplifies one
+trigonometric expression. A call of `sin`, `cos`, `tan`, `csc`, `sec`, or
+`cot` whose angle is a rational multiple of `pi` by sixths or quarters is
+replaced by its exact value, including negative angles and angles outside
+`[0, 2*pi)` through periodicity. For example, `sin(pi/6)` becomes `1/2`,
+`cos(pi/4)` becomes `sqrt(2)/2`, and `tan(pi/3)` becomes `sqrt(3)`. At a pole
+such as `tan(pi/2)` the call fails with `Undefined { function, angle }`.
+Angles that are not special stay as written.
+
+The simplifier also applies parity (`sin(-x)` becomes `-sin(x)`, `cos(-x)`
+becomes `cos(x)`, `tan(-x)` becomes `-tan(x)`), the Pythagorean identities
+(`sin(x)^2 + cos(x)^2` becomes `1`, `1 - cos(x)^2` becomes `sin(x)^2`,
+`1 - sin(x)^2` becomes `cos(x)^2`, `1 + tan(x)^2` becomes `sec(x)^2`), and
+the quotient identities (`sin(x)/cos(x)` becomes `tan(x)`, `cos(x)/sin(x)`
+becomes `cot(x)`). Double angles and sums are left as written.
+
+`quotient_engine.api.expand_trig_source(source)` first expands double angles
+(`sin(2*x)` becomes `2*sin(x)*cos(x)`, `cos(2*x)` becomes
+`cos(x)^2 - sin(x)^2`, `tan(2*x)` becomes `2*tan(x)/(1 - tan(x)^2)`) and sums
+or differences (`sin(a + b)`, `sin(a - b)`, `cos(a + b)`, `cos(a - b)`,
+`tan(a + b)`, `tan(a - b)`), then applies the same simplification rules.
+
+Both return a `TrigSourceResult`. Its `result.expression` is the rewritten
+tree, `result.steps` lists one entry per rewrite with a rule name, a title, a
+plain-English explanation, and the text and LaTeX before and after, and
+`result.log` is the same sequence as a `StepLog`. `original_restrictions`
+holds the domain restrictions written on the input statement.
