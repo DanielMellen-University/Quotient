@@ -135,3 +135,65 @@ pub fn has_y(vars: Vec<str>) -> bool {
 pub fn calculus_intent(source: str) -> Option<quotient_engine.calculus_router.CalculusOp> {
     quotient_engine.api.detect_calculus_intent(trim_space(source))
 }
+
+/// Classification of a solved input for the handoff.
+pub struct Classification {
+    pub kind: PlotKind = PlotKind.None
+    pub statements: Vec<str> = []
+    pub reason: str = ""
+}
+
+fn classify_calculus(source: str, op: quotient_engine.calculus_router.CalculusOp) -> Classification {
+    match op {
+        .Diff => Classification { kind: PlotKind.Derivative, statements: [source.clone()] }
+        .Integrate => Classification { kind: PlotKind.Integral, statements: [source.clone()] }
+        .DefiniteIntegral => Classification { kind: PlotKind.Integral, statements: [source.clone()] }
+        _ => Classification { reason: "calculus result is not a curve" }
+    }
+}
+
+/// Classifies the solved input. Plottable kinds are equations,
+/// inequalities, systems, expressions in x, derivatives, and integrals.
+pub fn classify(source: str) -> Classification {
+    let src = trim_space(source)
+    if src.is_empty() { return Classification { reason: "empty input" } }
+    if calculus_intent(src) is .Some(op) { return classify_calculus(src, op) }
+    let parts = split_statements(src)
+    if parts.len() >= 2u64 {
+        for p in parts {
+            let sh = statement_shape(p)
+            if sh.shape != Shape.Relation || sh.op != quotient_engine.ast.RelOp.Eq { return Classification { reason: "system statements must be equations" } }
+            if !only_xy(sh.vars) { return Classification { reason: "system uses other variables" } }
+        }
+        return Classification { kind: PlotKind.System, statements: parts }
+    }
+    let sh = statement_shape(src)
+    match sh.shape {
+        Shape.Invalid => Classification { reason: "input does not parse" }
+        Shape.Matrix => Classification { reason: "matrices are not plotted" }
+        Shape.Plain => {
+            if !only_xy(sh.vars) || has_y(sh.vars) { return Classification { reason: "expression is not a function of x" } }
+            Classification { kind: PlotKind.Expression, statements: [src.clone()] }
+        }
+        Shape.Relation => {
+            if sh.op == quotient_engine.ast.RelOp.Ne { return Classification { reason: "not-equal relations are not plotted" } }
+            if !only_xy(sh.vars) { return Classification { reason: "relation uses other variables" } }
+            if sh.op == quotient_engine.ast.RelOp.Eq {
+                Classification { kind: PlotKind.Equation, statements: [src.clone()] }
+            } else {
+                Classification { kind: PlotKind.Inequality, statements: [src.clone()] }
+            }
+        }
+    }
+}
+
+/// True when the solved input can be handed off to the Graph tab.
+pub fn is_plottable(source: str) -> bool {
+    classify(source).kind != PlotKind.None
+}
+
+/// True when the result card should show the Graph this button: the
+/// solve succeeded and the input is plottable.
+pub fn shows_button(source: str, solved_ok: bool) -> bool {
+    solved_ok && is_plottable(source)
+}
