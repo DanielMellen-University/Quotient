@@ -429,3 +429,296 @@ priv fn to_angle(a: AngleForm) -> Angle fails { TrigSolveError } {
     Angle { text: angle_format(a, false)?, latex: angle_format(a, true)?, numeric: a.value }
 }
 
+// ---------- linear forms ----------
+
+/// coeff * variable + shift, where shift is exact affine when possible.
+priv struct Linear {
+    coeff: f64,
+    coeff_exact: Option<quotient_engine.rational.Rational>,
+    shift: f64,
+    shift_exact: Option<Aff>,
+}
+
+priv fn linear_const(value: f64, exact: Option<Aff>) -> Linear {
+    Linear { coeff: 0.0, coeff_exact: .Some(quotient_engine.rational.Rational.zero()), shift: value, shift_exact: exact.clone() }
+}
+
+priv fn surd_aff(s: Surd) -> Option<Aff> {
+    if s.exact && s.rad == 1i64 { return .Some(aff_rat(s.coeff)) }
+    .None
+}
+
+priv fn has_pi(expr: quotient_engine.ast.Expr) -> bool fails { TrigSolveError } {
+    match expr {
+        .Const(.Pi) => true,
+        .Var(name) => name == "pi",
+        .Add(terms) | .Mul(terms) => {
+            for t in terms { if has_pi(t)? { return true } }
+            false
+        },
+        .Div(a, b) | .Pow(a, b) => has_pi(child(a)?)? || has_pi(child(b)?)?,
+        .Neg(a) => has_pi(child(a)?)?,
+        .Call(_, args) => {
+            for t in args { if has_pi(t)? { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+priv fn depends(expr: quotient_engine.ast.Expr, variable: str) -> bool fails { TrigSolveError } {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Internal }
+    names.contains(variable)
+}
+
+/// Read a constant shift, keeping rational multiples of pi exact.
+priv fn shift_constant(expr: quotient_engine.ast.Expr) -> Linear fails { TrigSolveError } {
+    match expr {
+        .Const(.Pi) => linear_const(std.f64.PI, .Some(aff_pi(quotient_engine.rational.Rational.one()))),
+        .Var(name) => {
+            if name == "pi" { return linear_const(std.f64.PI, .Some(aff_pi(quotient_engine.rational.Rational.one()))) }
+            fail .Unsupported
+        },
+        .Neg(inner) => linear_neg(shift_constant(child(inner)?)?),
+        .Add(terms) => {
+            let total = linear_const(0.0, .Some(aff_int(0)))
+            for t in terms { total = linear_add(total, shift_constant(t)?)? }
+            total
+        },
+        .Mul(factors) => {
+            let total = linear_const(1.0, .Some(aff_int(1)))
+            for f in factors { total = linear_mul_const(total, shift_constant(f)?)? }
+            total
+        },
+        .Div(a, b) => linear_div_const(shift_constant(child(a)?)?, shift_constant(child(b)?)?)?,
+        .Num(_) | .Float(_) => {
+            let s = constant(expr)?
+            linear_const(s.value, surd_aff(s))
+        },
+        other => {
+            if has_pi(other)? { fail .Unsupported }
+            let s = constant(other)?
+            linear_const(s.value, surd_aff(s))
+        },
+    }
+}
+
+priv fn linear_neg(a: Linear) -> Linear {
+    let coeff_exact: Option<quotient_engine.rational.Rational> = .None
+    if a.coeff_exact is .Some(r) { coeff_exact = .Some(r.neg()) }
+    let shift_exact: Option<Aff> = .None
+    if a.shift_exact is .Some(v) { shift_exact = .Some(aff_neg(v)) }
+    Linear { coeff: -a.coeff, coeff_exact: coeff_exact, shift: -a.shift, shift_exact: shift_exact }
+}
+
+priv fn linear_add(a: Linear, b: Linear) -> Linear fails { TrigSolveError } {
+    let coeff_exact: Option<quotient_engine.rational.Rational> = .None
+    if a.coeff_exact is .Some(x) {
+        if b.coeff_exact is .Some(y) { coeff_exact = .Some(radd(x, y)?) }
+    }
+    let shift_exact: Option<Aff> = .None
+    if a.shift_exact is .Some(x) {
+        if b.shift_exact is .Some(y) { shift_exact = .Some(aff_add(x, y)?) }
+    }
+    Linear { coeff: a.coeff + b.coeff, coeff_exact: coeff_exact, shift: a.shift + b.shift, shift_exact: shift_exact }
+}
+
+/// Multiply a linear form by a constant form.
+priv fn is_constant_form(b: Linear) -> bool {
+    if b.coeff != 0.0 { return false }
+    if b.coeff_exact is .Some(r) {
+        if !r.is_zero() { return false }
+    }
+    true
+}
+
+priv fn linear_mul_const(a: Linear, b: Linear) -> Linear fails { TrigSolveError } {
+    if !is_constant_form(b) {
+        if is_constant_form(a) { return linear_mul_const(b, a)? }
+        fail .Unsupported
+    }
+    if b.coeff_exact is .Some(r) {
+        if !r.is_zero() { fail .Unsupported }
+    }
+    let rational_factor: Option<quotient_engine.rational.Rational> = .None
+    if b.shift_exact is .Some(y) {
+        if y.p.is_zero() { rational_factor = .Some(y.q.clone()) }
+    }
+    let coeff_exact: Option<quotient_engine.rational.Rational> = .None
+    if a.coeff_exact is .Some(x) {
+        if rational_factor is .Some(f) { coeff_exact = .Some(rmul(x, f)?) }
+    }
+    let shift_exact: Option<Aff> = .None
+    if a.shift_exact is .Some(x) {
+        if b.shift_exact is .Some(y) {
+            if y.p.is_zero() {
+                shift_exact = .Some(aff_scale(x, y.q)?)
+            } else if x.p.is_zero() {
+                shift_exact = .Some(aff_scale(y, x.q)?)
+            }
+        }
+    }
+    Linear { coeff: a.coeff * b.shift, coeff_exact: coeff_exact, shift: a.shift * b.shift, shift_exact: shift_exact }
+}
+
+priv fn linear_div_const(a: Linear, b: Linear) -> Linear fails { TrigSolveError } {
+    if b.coeff != 0.0 { fail .Unsupported }
+    if b.coeff_exact is .Some(r) {
+        if !r.is_zero() { fail .Unsupported }
+    }
+    if b.shift == 0.0 { fail .Undefined }
+    let reciprocal_exact: Option<Aff> = .None
+    if b.shift_exact is .Some(y) {
+        if y.p.is_zero() && !y.q.is_zero() { reciprocal_exact = .Some(aff_rat(rdiv(quotient_engine.rational.Rational.one(), y.q)?)) }
+    }
+    let factor = Linear { coeff: 0.0, coeff_exact: .Some(quotient_engine.rational.Rational.zero()), shift: 1.0 / b.shift, shift_exact: reciprocal_exact }
+    linear_mul_const(a, factor)?
+}
+
+priv fn is_trig_name(name: str) -> bool { name == "sin" || name == "cos" || name == "tan" }
+
+/// Linear form of an expression that may contain the variable but no trig call.
+priv fn linear_of(expr: quotient_engine.ast.Expr, variable: str) -> Linear fails { TrigSolveError } {
+    match expr {
+        .Var(name) => {
+            if name == variable { return Linear { coeff: 1.0, coeff_exact: .Some(quotient_engine.rational.Rational.one()), shift: 0.0, shift_exact: .Some(aff_int(0)) } }
+            shift_constant(expr)?
+        },
+        .Neg(inner) => linear_neg(linear_of(child(inner)?, variable)?),
+        .Add(terms) => {
+            let total = linear_const(0.0, .Some(aff_int(0)))
+            for t in terms { total = linear_add(total, linear_of(t, variable)?)? }
+            total
+        },
+        .Mul(factors) => {
+            let total = linear_const(1.0, .Some(aff_int(1)))
+            for f in factors { total = linear_mul_const(total, linear_of(f, variable)?)? }
+            total
+        },
+        .Div(a, b) => linear_div_const(linear_of(child(a)?, variable)?, linear_of(child(b)?, variable)?)?,
+        .Pow(base, exponent) => {
+            let e = child(exponent)?
+            if e is .Num(n) && n == quotient_engine.rational.Rational.one() { return linear_of(child(base)?, variable)? }
+            if depends(expr, variable)? { fail .Unsupported }
+            shift_constant(expr)?
+        },
+        .Call(_, _) => {
+            if depends(expr, variable)? { fail .Unsupported }
+            shift_constant(expr)?
+        },
+        other => {
+            if depends(other, variable)? { fail .Unsupported }
+            shift_constant(other)?
+        },
+    }
+}
+
+/// coeff * f(arg) + constant, the shape of each side after collecting terms.
+priv struct Side {
+    has: bool,
+    name: str,
+    arg: quotient_engine.ast.Expr,
+    coeff: Surd,
+    constant: Surd,
+}
+
+priv fn side_const(value: Surd) -> Side {
+    Side { has: false, name: "", arg: integer(0), coeff: surd_int(0), constant: value.clone() }
+}
+
+priv fn arg_matches(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr, variable: str) -> bool fails { TrigSolveError } {
+    if same(a, b)? { return true }
+    let la = linear_of(clone(a)?, variable)?
+    let lb = linear_of(clone(b)?, variable)?
+    close(la.coeff, lb.coeff) && close(la.shift, lb.shift)
+}
+
+priv fn side_neg(s: Side) -> Side {
+    Side { has: s.has, name: s.name.clone(), arg: s.arg.clone(), coeff: surd_neg(s.coeff), constant: surd_neg(s.constant) }
+}
+
+priv fn side_add(a: Side, b: Side, variable: str) -> Side fails { TrigSolveError } {
+    if a.has && b.has {
+        if a.name != b.name || !arg_matches(clone(a.arg)?, clone(b.arg)?, variable)? { fail .Unsupported }
+        return Side { has: true, name: a.name.clone(), arg: a.arg.clone(), coeff: surd_add(a.coeff, b.coeff)?, constant: surd_add(a.constant, b.constant)? }
+    }
+    if a.has { return Side { has: true, name: a.name.clone(), arg: a.arg.clone(), coeff: a.coeff.clone(), constant: surd_add(a.constant, b.constant)? } }
+    if b.has { return Side { has: true, name: b.name.clone(), arg: b.arg.clone(), coeff: b.coeff.clone(), constant: surd_add(a.constant, b.constant)? } }
+    side_const(surd_add(a.constant, b.constant)?)
+}
+
+priv fn side_mul(a: Side, b: Side) -> Side fails { TrigSolveError } {
+    if a.has && b.has { fail .Unsupported }
+    if a.has {
+        return Side { has: true, name: a.name.clone(), arg: a.arg.clone(), coeff: surd_mul(a.coeff, b.constant)?, constant: surd_mul(a.constant, b.constant)? }
+    }
+    if b.has {
+        return Side { has: true, name: b.name.clone(), arg: b.arg.clone(), coeff: surd_mul(b.coeff, a.constant)?, constant: surd_mul(a.constant, b.constant)? }
+    }
+    side_const(surd_mul(a.constant, b.constant)?)
+}
+
+priv fn side_of(expr: quotient_engine.ast.Expr, variable: str) -> Side fails { TrigSolveError } {
+    match expr {
+        .Call(name, args) => {
+            if is_trig_name(name) {
+                if args.len() != 1u64 { fail .Unsupported }
+                let arg = args[0u64].clone()
+                let _ = linear_of(clone(arg)?, variable)?
+                return Side { has: true, name: name.clone(), arg: arg, coeff: surd_int(1), constant: surd_int(0) }
+            }
+            if depends(expr, variable)? { fail .Unsupported }
+            side_const(constant(expr)?)
+        },
+        .Neg(inner) => side_neg(side_of(child(inner)?, variable)?),
+        .Add(terms) => {
+            let total = side_const(surd_int(0))
+            for t in terms { total = side_add(total, side_of(t, variable)?, variable)? }
+            total
+        },
+        .Mul(factors) => {
+            let total = side_const(surd_int(1))
+            for f in factors { total = side_mul(total, side_of(f, variable)?)? }
+            total
+        },
+        .Div(a, b) => {
+            let top = side_of(child(a)?, variable)?
+            let bottom = side_of(child(b)?, variable)?
+            if bottom.has { fail .Unsupported }
+            if bottom.constant.value == 0.0 { fail .Undefined }
+            Side { has: top.has, name: top.name.clone(), arg: top.arg.clone(), coeff: surd_div(top.coeff, bottom.constant)?, constant: surd_div(top.constant, bottom.constant)? }
+        },
+        .Pow(base, exponent) => {
+            let b = child(base)?
+            let e = child(exponent)?
+            if e is .Num(n) && n == quotient_engine.rational.Rational.one() { return side_of(b, variable)? }
+            let inner = side_of(clone(b)?, variable)?
+            if inner.has { fail .Unsupported }
+            if depends(expr, variable)? { fail .Unsupported }
+            side_const(constant(expr)?)
+        },
+        other => {
+            if depends(other, variable)? { fail .Unsupported }
+            side_const(constant(other)?)
+        },
+    }
+}
+
+priv fn collect_names(expr: quotient_engine.ast.Expr, mut out: Vec<str>) fails { TrigSolveError } {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Internal }
+    for name in names {
+        if name == "pi" || name == "e" || name == "tau" { continue }
+        if !out.contains(name) { out.push(name.clone()) }
+    }
+}
+
+priv fn choose_variable(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) -> str fails { TrigSolveError } {
+    let found: Vec<str> = []
+    collect_names(left, mut found)?
+    collect_names(right, mut found)?
+    if found.contains("x") { return "x" }
+    if found.is_empty() { return "x" }
+    if found.len() == 1u64 { return found[0u64].clone() }
+    fail .AmbiguousVariable
+}
+
