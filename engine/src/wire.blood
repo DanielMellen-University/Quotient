@@ -64,6 +64,8 @@ pub fn handle_request(request: [u8]) -> str {
         format_operation(envelope.input)
     } else if envelope.op == "classify" {
         classify_operation(envelope.input)
+    } else if envelope.op == "plot_implicit" {
+        implicit_operation(envelope.input, envelope.object_input)
     } else if envelope.op == "record_steps" {
         record_steps_operation(envelope.input)
     } else if envelope.op == "version" {
@@ -238,4 +240,49 @@ priv fn record_steps_operation(input: str) -> str {
         result.push_byte(125)
         success_with_steps(std.bytes.Bytes.into_str(move result) ?? "{}", recorded.json)
     } catch { error => failure(step_input_failure(error)) }
+}
+
+priv fn implicit_failure(error: quotient_engine.implicit.ImplicitError) -> quotient_engine.json.RequestError {
+    match error {
+        .Parse(parsed) => parse_failure(parsed),
+        .Shape => quotient_engine.json.request_error(
+            "PLOT_EXPRESSION_SHAPE", "Plot one equation or one scalar expression without restrictions"),
+        .InvalidBinding => quotient_engine.json.request_error(
+            "PLOT_BINDING_ERROR", "Plot slider name or value is invalid"),
+        .InvalidViewport => quotient_engine.json.request_error(
+            "PLOT_VIEWPORT_ERROR", "Plot viewport must have two increasing finite axes"),
+        .InvalidOptions => quotient_engine.json.request_error(
+            "PLOT_OPTIONS_ERROR", "Grid resolution must be between 2 and 256 cells per axis"),
+        .Expression(_) => quotient_engine.json.request_error(
+            "PLOT_EXPRESSION_SHAPE", "Plot expression could not be read within limits"),
+        .Evaluation(_) => quotient_engine.json.request_error(
+            "PLOT_EVALUATION_ERROR", "Plot expression cannot be evaluated; bind every slider it uses"),
+    }
+}
+
+/// plot_implicit takes either the equation text as a string input, plotted
+/// over the default viewport, or an object with the expression, viewport,
+/// grid resolution, angle mode and slider bindings.
+priv fn implicit_operation(input: str, object_input: Option<str>) -> str {
+    let expression = input.clone()
+    let bindings = Map.new<str, f64>()
+    let options = quotient_engine.implicit.Options.new(-10.0, 10.0, -10.0, 10.0)
+    if object_input is .Some(text) {
+        let request = match quotient_engine.json.parse_request(text) {
+            .Ok(value) => value,
+            .Err(error) => return failure(error),
+        }
+        expression = request.expression.clone()
+        bindings = request.bindings.clone()
+        options = request.options
+    }
+    let plot = match (try quotient_engine.api.plot_implicit(expression, bindings, options)) {
+        .Ok(plot) => plot.clone(),
+        .Err(error) => return failure(implicit_failure(error)),
+    }
+    let rendered = quotient_engine.implicit_wire.render(plot)
+    if rendered.len() > quotient_engine.api.MAX_RESPONSE_BYTES - 128u64 {
+        return failure(quotient_engine.json.request_error("OUTPUT_LIMIT", "Plot exceeds the response byte limit"))
+    }
+    success(rendered)
 }
