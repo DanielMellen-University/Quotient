@@ -88,3 +88,52 @@ test "parametric ranges and slider bindings are validated" {
     assert valid_binding("a", 2.0) && !valid_binding("t", 1.0) && !valid_binding("pi", 1.0)
     assert !valid_binding("", 1.0) && !valid_binding("a", std.f64.INFINITY)
 }
+
+priv fn coordinate(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { SampleError } {
+    try {
+        quotient_engine.numeric.evaluate(expr, variables, mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+}
+
+/// Evaluate (x(t), y(t)) at one parameter value with the slider bindings.
+/// The parameter `t` overrides nothing: a slider named `t` is rejected
+/// before sampling starts.
+priv fn point_at(x_expr: quotient_engine.ast.Expr, y_expr: quotient_engine.ast.Expr, t: f64, mut variables: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> Sample fails { SampleError } {
+    variables.insert("t", t)
+    let x = coordinate(x_expr, variables, mode)?
+    let y = coordinate(y_expr, variables, mode)?
+    Sample { t: t, x: x, y: y }
+}
+
+priv fn finite(point: Sample) -> bool {
+    point.x.is_finite() && point.y.is_finite()
+}
+
+priv fn pair(source: str) -> quotient_engine.parser.CoordinatePair {
+    let .Ok(.Pair(coords)) = quotient_engine.parser.parse_graph(source) else { return quotient_engine.parser.CoordinatePair { first: quotient_engine.ast.Expr.Const(.Pi), second: quotient_engine.ast.Expr.Const(.Pi), restrictions: [] } }
+    coords
+}
+
+test "parametric points evaluate both coordinates at t with sliders" {
+    let vars = Map.new<str, f64>()
+    vars.insert("a", 3.0)
+    let c = pair("(a*cos(t), a*sin(t))")
+    try {
+        let p = point_at(c.first, c.second, 0.0, mut vars, .Rad)?
+        assert p.t == 0.0 && (p.x - 3.0).abs() < 1e-12 && p.y.abs() < 1e-12
+        let q = point_at(c.first, c.second, std.f64.PI / 2.0, mut vars, .Rad)?
+        assert q.x.abs() < 1e-12 && (q.y - 3.0).abs() < 1e-12
+    } catch { _ => assert false }
+}
+
+test "parametric evaluation reports unknown variables" {
+    let vars = Map.new<str, f64>()
+    let c = pair("(b*t, t)")
+    let failed = false
+    try {
+        let _ = point_at(c.first, c.second, 1.0, mut vars, .Rad)?
+    } catch { error => failed = error is .Evaluation(.UnknownVariable) }
+    assert failed
+}
