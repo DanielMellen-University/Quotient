@@ -371,3 +371,83 @@ priv fn accepts_tangent(mut problem: Problem, r: Refined, scale: f64, tolerance:
     if !usable(left) || !usable(right) { return false }
     r.fx == 0.0 || (left.abs() > r.fx.abs() && right.abs() > r.fx.abs())
 }
+
+// ---------- assembly ----------
+
+priv fn check_options(options: Options) fails { NumericSolveError } {
+    let span = options.max - options.min
+    if !options.min.is_finite() || !options.max.is_finite() || !span.is_finite() || span <= 0.0 { fail .InvalidOptions }
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 || options.tolerance > 1e-3 { fail .InvalidOptions }
+    if options.variable.len() > 128u64 { fail .InvalidOptions }
+}
+
+priv fn sorted_order(roots: Vec<NumericRoot>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    let i = 0u64
+    while i < roots.len() {
+        let j = order.len()
+        order.push(i)
+        while j > 0u64 && roots[i].value < roots[order[j - 1u64]].value {
+            order.set(j, order[j - 1u64]) ?? ()
+            order.set(j - 1u64, i) ?? ()
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    order
+}
+
+priv fn decimal(value: f64) -> str {
+    let rounded = (value * 10000000000.0).round() / 10000000000.0
+    let shown = if rounded == 0.0 { 0.0 } else { rounded }
+    std.text.show(shown)
+}
+
+priv struct Found {
+    roots: Vec<NumericRoot>,
+    brackets: u64,
+    rejected: u64,
+    samples: u64,
+}
+
+priv fn search(mut problem: Problem, options: Options) -> Found fails { NumericSolveError } {
+    let xs = scan_grid(options.min, options.max)
+    let tolerance = options.tolerance
+    let roots: Vec<NumericRoot> = []
+    let brackets = 0u64
+    let rejected = 0u64
+    let scale: f64 = 0.0
+    for x in xs {
+        let y = at(mut problem, x)?
+        if usable(y) { scale = scale.max(y.abs()) }
+    }
+    for c in scan(mut problem, xs)? {
+        brackets += 1u64
+        if c.kind == 0i64 {
+            roots.push(NumericRoot { value: c.lo, residual: 0.0, text: decimal(c.lo), tangent: false })
+            continue
+        }
+        let r = refine_bracket(mut problem, c, tolerance)?
+        if accepts_root(mut problem, r, c.hi - c.lo, tolerance)? {
+            roots.push(NumericRoot { value: r.x, residual: r.fx, text: decimal(r.x), tangent: false })
+        } else {
+            rejected += 1u64
+        }
+    }
+    for c in tangent_candidates(mut problem, xs)? {
+        let r = minimize_abs(mut problem, c.lo, c.hi, tolerance)?
+        if accepts_tangent(mut problem, r, scale, tolerance)? {
+            brackets += 1u64
+            roots.push(NumericRoot { value: r.x, residual: r.fx, text: decimal(r.x), tangent: true })
+        }
+    }
+    let order = sorted_order(roots)
+    let unique: Vec<NumericRoot> = []
+    let gap = (tolerance * 100.0).max((options.max - options.min) * 1e-9)
+    for index in order {
+        let root = roots[index]
+        if !unique.is_empty() && (root.value - unique[unique.len() - 1u64].value).abs() <= gap { continue }
+        unique.push(NumericRoot { value: root.value, residual: root.residual, text: root.text.clone(), tangent: root.tangent })
+    }
+    Found { roots: move unique, brackets: brackets, rejected: rejected, samples: xs.len() }
+}
