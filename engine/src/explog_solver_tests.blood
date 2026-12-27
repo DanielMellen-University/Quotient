@@ -1,8 +1,12 @@
 namespace quotient_engine.explog_solver_tests
 
+priv fn solve(source: str) -> quotient_engine.explog_solver.ExpLogSolution fails { quotient_engine.explog_solver.ExpLogError } {
+    quotient_engine.api.solve_explog(source)?
+}
+
 priv fn error_kind(source: str) -> str {
     try {
-        let _ = quotient_engine.explog_solver.solve_explog(source)?
+        let _ = solve(source)?
         "none"
     } catch {
         e => match e {
@@ -19,6 +23,29 @@ priv fn error_kind(source: str) -> str {
     }
 }
 
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
+
+priv fn step_chain(r: quotient_engine.explog_solver.ExpLogSolution) -> str {
+    let out = ""
+    for step in r.steps { out = "${out}[${step.before_text} -> ${step.after_text}]" }
+    out
+}
+
+priv fn steps_are_plain(r: quotient_engine.explog_solver.ExpLogSolution) -> bool {
+    if r.steps.is_empty() { return false }
+    for step in r.steps {
+        if step.title.len() == 0u64 || step.explanation.len() == 0u64 { return false }
+        if step.explanation.contains("\u{2014}") || step.title.contains("\u{2014}") { return false }
+        if step.before_text == step.after_text { return false }
+    }
+    let logged = r.log.finish() ?? []
+    if logged.len() != r.steps.len() { return false }
+    for step in logged {
+        if step.explanation.contains("\u{2014}") { return false }
+    }
+    true
+}
+
 test "outcome and kind keys are stable" {
     assert quotient_engine.explog_solver.outcome_key(.Solutions) == "solutions"
     assert quotient_engine.explog_solver.outcome_key(.NoRealSolution) == "no_real_solution"
@@ -32,4 +59,197 @@ test "malformed input and non-equations are reported" {
     assert error_kind("2^x = 8; 3^x = 9") == "parse"
     assert error_kind("2^x + 8") == "not equation"
     assert error_kind("2^x < 8") == "not equation"
+    assert error_kind("ln(x) > 1") == "not equation"
+}
+
+test "2^x = 8 gives x = 3 exactly" {
+    let r = solve("2^x = 8")?
+    assert r.kind == .Exponential && r.outcome == .Solutions
+    assert r.variable == "x"
+    assert r.solution_text == "x = 3"
+    assert r.solutions.len() == 1u64
+    assert near(r.solutions[0u64].numeric, 3.0)
+    assert r.rejected.is_empty()
+}
+
+test "e^(2x - 1) = 5 gives x = (ln(5) + 1) / 2" {
+    let r = solve("e^(2x - 1) = 5")?
+    assert r.solution_text == "x = (ln(5) + 1) / 2"
+    assert near(r.solutions[0u64].numeric, (5.0f64.ln() + 1.0) / 2.0)
+    assert r.solutions[0u64].latex.contains("ln")
+}
+
+test "3^(x + 1) = 7 gives x = ln(7) / ln(3) - 1" {
+    let r = solve("3^(x + 1) = 7")?
+    assert r.solution_text == "x = ln(7) / ln(3) + -1"
+    assert near(r.solutions[0u64].numeric, 7.0f64.ln() / 3.0f64.ln() - 1.0)
+}
+
+test "same-base exponential 2^(x+1) = 4^(x-1) gives x = 3" {
+    let r = solve("2^(x+1) = 4^(x-1)")?
+    assert r.solution_text == "x = 3"
+    assert step_chain(r).contains("Write both sides with the same base") == false
+    assert r.steps[0u64].title == "Write both sides with the same base"
+    assert r.steps[0u64].after_text == "2^(x + 1) = 2^(2 * x + -2)"
+    assert r.steps[1u64].after_text == "x + 1 = 2 * x + -2"
+}
+
+test "other common bases 2^(x+1) = 8^(x-1) and 9^x = 27" {
+    let r = solve("2^(x+1) = 8^(x-1)")?
+    assert r.solution_text == "x = 2"
+    let s = solve("9^x = 27")?
+    assert s.solution_text == "x = 3/2"
+    let t = solve("4^x = 8")?
+    assert t.solution_text == "x = 3/2"
+}
+
+test "negative and zero right-hand sides have no real solution" {
+    let r = solve("e^x = -1")?
+    assert r.outcome == .NoRealSolution
+    assert r.solution_text == "No real solution"
+    assert r.solutions.is_empty()
+    let s = solve("2^x = 0")?
+    assert s.outcome == .NoRealSolution
+    assert s.solution_text == "No real solution"
+    let t = solve("5^(x - 2) = -25")?
+    assert t.solution_text == "No real solution"
+}
+
+test "coefficients and constant terms are moved before solving" {
+    let r = solve("3*2^x = 24")?
+    assert r.solution_text == "x = 3"
+    assert r.steps[0u64].title == "Isolate the exponential"
+    let s = solve("2^x + 1 = 9")?
+    assert s.solution_text == "x = 3"
+    assert s.steps[0u64].after_text == "2^x = 8"
+    let t = solve("2^x = 5")?
+    assert t.solution_text == "x = ln(5) / ln(2)"
+}
+
+test "fractional bases, exp calls, and identical sides" {
+    let r = solve("(1/2)^x = 8")?
+    assert r.solution_text == "x = -3"
+    let s = solve("exp(x) = 1")?
+    assert s.solution_text == "x = 0"
+    let t = solve("2^x = 2^x")?
+    assert t.outcome == .AllReal && t.solution_text == "All real numbers"
+    let u = solve("2^x = 2^(x+1)")?
+    assert u.solution_text == "No real solution"
+}
+
+test "ln(2x - 3) = 0 gives x = 2" {
+    let r = solve("ln(2x - 3) = 0")?
+    assert r.kind == .Logarithmic && r.outcome == .Solutions
+    assert r.solution_text == "x = 2"
+    assert r.domain.len() == 1u64 && r.domain[0u64] == "x > 3/2"
+    assert r.steps[0u64].after_text == "2 * x + -3 = 1"
+}
+
+test "log10(x) + log10(x - 3) = 1 rejects x = -2" {
+    let r = solve("log10(x) + log10(x - 3) = 1")?
+    assert r.solution_text == "x = 5"
+    assert r.solutions.len() == 1u64
+    assert r.rejected.len() == 1u64
+    assert r.rejected[0u64].value.text == "-2"
+    assert r.rejected[0u64].reason.contains("extraneous")
+    assert r.domain.contains("x > 3") && r.domain.contains("x > 0")
+    let last = r.steps[r.steps.len() - 1u64]
+    assert last.title == "Check the domain of each logarithm"
+    assert last.before_text == "x = -2, x = 5"
+    assert last.after_text == "x = 5"
+    assert last.explanation.contains("x = -2 is extraneous")
+}
+
+test "difference of logarithms" {
+    let r = solve("ln(x + 1) - ln(x - 1) = 0")?
+    assert r.outcome == .NoRealSolution
+    assert r.solution_text == "No real solution"
+    let s = solve("ln(x + 1) - ln(x - 1) = ln(2)")?
+    assert s.solution_text == "x = 3"
+    assert s.rejected.is_empty()
+    assert s.domain.contains("x > 1") && s.domain.contains("x > -1")
+    assert !s.domain.contains("2 > 0")
+}
+
+test "arbitrary base logarithms" {
+    let r = solve("log2(x + 1) = 3")?
+    assert r.solution_text == "x = 7"
+    let s = solve("log(x, 2) = 3")?
+    assert s.solution_text == "x = 8"
+    let t = solve("log3(x) = 2")?
+    assert t.solution_text == "x = 9"
+    let u = solve("log10(x) = 2")?
+    assert u.solution_text == "x = 100"
+}
+
+test "logarithms with natural and negative right-hand sides" {
+    let r = solve("ln(x) = 1")?
+    assert r.solution_text == "x = e"
+    let s = solve("ln(x) = 2")?
+    assert s.solution_text == "x = e^2"
+    let t = solve("log10(x - 1) = -1")?
+    assert t.solution_text == "x = 11/10"
+    let u = solve("ln(x) = ln(3)")?
+    assert u.solution_text == "x = 3"
+}
+
+test "quadratic results keep both valid roots or reject one" {
+    let r = solve("log2(x) + log2(x - 2) = 3")?
+    assert r.solution_text == "x = 4"
+    assert r.rejected.len() == 1u64 && r.rejected[0u64].value.text == "-2"
+    let s = solve("ln(x^2) = 0")?
+    assert s.solution_text == "x = -1, x = 1"
+    let t = solve("ln(x) + ln(x + 1) = 0")?
+    assert t.solution_text == "x = (-1 + sqrt(5)) / 2"
+    assert t.rejected.len() == 1u64
+}
+
+test "unsupported and undefined inputs are reported" {
+    assert error_kind("sin(x) = 1") == "unsupported"
+    assert error_kind("2^x + 3^x = 5") == "unsupported"
+    assert error_kind("x + 1 = 2") == "unsupported"
+    assert error_kind("ln(x) + log2(x) = 1") == "unsupported"
+    assert error_kind("ln(x) = ln(-3)") == "undefined"
+    assert error_kind("1^x = 1") == "undefined"
+    assert error_kind("ln(a) = b") == "ambiguous"
+    assert error_kind("ln(x + y) = 1") == "unsupported"
+}
+
+test "recorded steps are plain English" {
+    for source in ["2^x = 8", "e^(2x - 1) = 5", "3^(x + 1) = 7", "2^(x+1) = 4^(x-1)", "e^x = -1", "ln(2x - 3) = 0", "log10(x) + log10(x - 3) = 1", "ln(x + 1) - ln(x - 1) = ln(2)", "log2(x + 1) = 3"] {
+        let r = solve(source)?
+        assert steps_are_plain(r)
+        for i in 1u64..r.steps.len() {
+            assert r.steps[i - 1u64].after_text == r.steps[i].before_text
+        }
+    }
+}
+
+test "exponential steps explain the logarithm" {
+    let r = solve("e^(2x - 1) = 5")?
+    assert r.steps.len() == 2u64
+    assert r.steps[0u64].title == "Take the logarithm of both sides"
+    assert r.steps[0u64].after_text == "2 * x + -1 = ln(5)"
+    assert r.steps[1u64].after_text == "x = (ln(5) + 1) / 2"
+    let s = solve("2^x = 8")?
+    assert s.steps[0u64].explanation.contains("power of the base 2")
+}
+
+test "API round trips agree with the solver" {
+    for source in ["2^x = 8", "log2(x + 1) = 3", "log10(x) + log10(x - 3) = 1"] {
+        let a = quotient_engine.api.solve_explog(source)?
+        let b = quotient_engine.api.solve_explog_source(source)?
+        let c = quotient_engine.explog_solver.solve_explog(source)?
+        assert a.solution_text == b.solution_text && b.solution_text == c.solution_text
+        assert a.steps.len() == b.steps.len()
+        assert a.rejected.len() == c.rejected.len()
+    }
+}
+
+test "other unknown names are inferred" {
+    let r = solve("2^t = 16")?
+    assert r.variable == "t"
+    assert r.solution_text == "t = 4"
+    let s = solve("ln(y) = 0")?
+    assert s.variable == "y" && s.solution_text == "y = 1"
 }
