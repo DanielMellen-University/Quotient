@@ -78,3 +78,129 @@ test "nearest_snap_poi selects a POI within 10 px and rejects one farther away" 
     assert quotient_ui.hover_crosshair.nearest_snap_poi(pois, 412.0, 300.0) < 0i64
     assert quotient_ui.hover_crosshair.nearest_snap_poi(pois, 410.0, 300.0) >= 0i64
 }
+
+fn screen_of(s: quotient_ui.viewport_state.ViewportState, x: f64, y: f64) -> (f32, f32) {
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(s, x, y)
+    (sx.to_f32(), sy.to_f32())
+}
+
+fn hover_at(
+    mut t: quotient_ui.hover_crosshair.HoverTrace,
+    s: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<quotient_ui.curve_renderer.CurveSpec>,
+    x: f64,
+    y: f64,
+    dx: f32,
+    dy: f32,
+) -> bool {
+    let (px, py) = screen_of(s, x, y)
+    quotient_ui.hover_crosshair.pointer_move(mut t, s, specs, Map.new<str, f64>(), .Rad, px + dx, py + dy)
+}
+
+test "QT-036 interaction: hover along y = x^2 updates the readout continuously and snaps at (0, 0)" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    let prev_x = -10.0
+    let updates = 0u64
+    let wx = -3.0f64
+    while wx <= 3.0 {
+        let active = hover_at(mut t, s, specs, wx, wx * wx, 2.0, 1.0)
+        assert active && t.active
+        assert t.curve_id == 1u64
+        if wx.abs() > 0.6 {
+            assert !t.snapped
+            assert (t.x - wx).abs() < 0.08
+            assert (t.y - t.x * t.x).abs() < 0.03
+            assert t.x > prev_x
+            assert t.coord_text.starts_with("(") && t.coord_text.ends_with(")")
+            assert t.kind_text == ""
+            updates += 1u64
+        }
+        prev_x = t.x
+        wx += 0.1
+    }
+    assert updates >= 40u64
+
+    // Approaching the origin from the right within 10 px snaps onto (0, 0).
+    assert hover_at(mut t, s, specs, 0.0, 0.0, 6.0, -4.0)
+    assert t.snapped
+    assert t.x == 0.0 && t.y == 0.0
+    assert t.screen_x == 400.0 && t.screen_y == 300.0
+    assert t.coord_text == "(0, 0)"
+    assert t.kind_text == "Root" || t.kind_text == "Minimum"
+
+    // Moving along the curve past the snap radius releases the snap.
+    assert hover_at(mut t, s, specs, 0.0, 0.0, 13.0, 0.0)
+    assert !t.snapped
+    assert t.x > 0.0
+}
+
+test "moving away from all curves hides the trace cleanly" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert t.active && t.coord_text != ""
+    assert !hover_at(mut t, s, specs, -8.0, -8.0, 0.0, 0.0)
+    assert !t.active && !t.snapped
+    assert t.coord_text == "" && t.kind_text == "" && t.curve_id == 0u64
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert quotient_ui.hover_crosshair.pointer_leave(mut t)
+    assert !t.active && t.coord_text == ""
+    assert !quotient_ui.hover_crosshair.pointer_leave(mut t)
+}
+
+test "pointer outside the canvas hides the trace" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert !quotient_ui.hover_crosshair.pointer_move(mut t, s, specs, Map.new<str, f64>(), .Rad, -5.0, 300.0)
+    assert !t.active
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert !quotient_ui.hover_crosshair.pointer_move(mut t, s, specs, Map.new<str, f64>(), .Rad, 400.0, 640.0)
+    assert !t.active
+}
+
+test "dragging along a curve traces it and release keeps the hover trace" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    let (px, py) = screen_of(s, -2.0, 4.0)
+    assert quotient_ui.hover_crosshair.pointer_down(mut t, s, specs, Map.new<str, f64>(), .Rad, px, py)
+    assert t.dragging && t.active
+    assert hover_at(mut t, s, specs, -1.0, 1.0, 0.0, 0.0)
+    assert t.dragging
+    assert (t.x + 1.0).abs() < 0.08
+    quotient_ui.hover_crosshair.pointer_up(mut t)
+    assert !t.dragging && t.active
+}
+
+test "highlighted_specs marks only the traced visible curve as hovered" {
+    let s = default_view()
+    let c1 = quotient_ui.curve_renderer.explicit_spec(1u64, "y = x^2", 0u64)
+    let c2 = quotient_ui.curve_renderer.explicit_spec(2u64, "y = 2*x - 1", 1u64)
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [c1, c2]
+    let t = quotient_ui.hover_crosshair.new_trace()
+    let idle = quotient_ui.hover_crosshair.highlighted_specs(t, specs)
+    assert !idle[0u64].hovered && !idle[1u64].hovered
+    assert hover_at(mut t, s, specs, -2.0, 4.0, 0.0, -3.0)
+    assert t.curve_id == 1u64
+    let lit = quotient_ui.hover_crosshair.highlighted_specs(t, specs)
+    assert lit[0u64].hovered && !lit[1u64].hovered
+    assert quotient_ui.curve_renderer.stroke_width(lit[0u64]) == quotient_ui.curve_renderer.ACTIVE_STROKE_W
+    assert !specs[0u64].hovered
+}
+
+test "POI cache recomputes only when the traced curve, view, or inputs change" {
+    let s = default_view()
+    let specs = parabola()
+    let t = quotient_ui.hover_crosshair.new_trace()
+    assert hover_at(mut t, s, specs, 1.5, 2.25, 0.0, 0.0)
+    assert hover_at(mut t, s, specs, 1.6, 2.56, 0.0, 0.0)
+    assert t.poi_compute_count == 1u64
+    let zoomed = quotient_ui.viewport_state.new(640.0, 480.0)
+    assert hover_at(mut t, zoomed, specs, 1.6, 2.56, 0.0, 0.0)
+    assert t.poi_compute_count == 2u64
+}
