@@ -200,3 +200,53 @@ pub fn apply_restrictions(move intervals: Vec<Interval>, restrictions: Vec<quoti
     }
     move current
 }
+
+priv fn bare_y(e: quotient_engine.ast.Expr) -> bool { is_var(e, "y") }
+
+/// Reduces `f(x)`, `y = f(x)` or `f(x) = y` to the plotted expression.
+priv fn explicit_of(move expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { DomainError } {
+    if expr is .Rel(op, left_box, right_box) {
+        if !(op is .Eq) { fail .Shape }
+        let left = clone_box(left_box)?
+        let right = clone_box(right_box)?
+        if bare_y(left) && !mentions(right, "y") { return right }
+        if bare_y(right) && !mentions(left, "y") { return left }
+        fail .Shape
+    }
+    if mentions(expr, "y") { fail .Shape }
+    move expr
+}
+
+fn parse_statement_pieces(source: str, bindings: Map<str, f64>) -> Vec<Piece> fails { DomainError } {
+    let doc = try {
+        quotient_engine.parser.parse(source)?
+    } catch {
+        _ => fail .Parse
+    }
+    let pieces: Vec<Piece> = []
+    for s in doc.statements {
+        let owned = try { quotient_engine.ast.expr_clone(s.expression)? } catch { _ => fail .Shape }
+        let expr = explicit_of(move owned)?
+        let intervals = apply_restrictions([unbounded()], s.restrictions, bindings)?
+        pieces.push(Piece { expr: move expr, intervals: move intervals, excluded: [], source: source.clone() })
+    }
+    move pieces
+}
+
+fn is_space(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+fn trim(s: str) -> str {
+    let start = 0u64
+    let end = s.len()
+    while start < end && is_space(s.byte(start)) { start += 1u64 }
+    while end > start && is_space(s.byte(end - 1u64)) { end -= 1u64 }
+    let out = ""
+    for i in start..end { out.push_byte(s.byte(i)) }
+    out
+}
+
+/// Parses a graph source into pieces. Each comma-separated statement is a
+/// piece, and its trailing `{ ... }` guard limits where it is drawn.
+pub fn parse_pieces(source: str, bindings: Map<str, f64>) -> Vec<Piece> fails { DomainError } {
+    parse_statement_pieces(trim(source), bindings)?
+}
