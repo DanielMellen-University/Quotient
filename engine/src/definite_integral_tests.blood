@@ -1,0 +1,217 @@
+namespace quotient_engine.definite_integral_tests
+
+priv fn run(f: str, a: str, b: str) -> quotient_engine.definite_integral.DefiniteIntegral fails { quotient_engine.definite_integral.DefiniteError } {
+    quotient_engine.api.definite_integral_source(f, "x", a, b)?
+}
+
+priv fn value(f: str, a: str, b: str) -> str {
+    try { run(f, a, b)?.value_text.clone() } catch { _ => "error" }
+}
+
+priv fn method(f: str, a: str, b: str) -> str {
+    try { run(f, a, b)?.method.clone() } catch { _ => "error" }
+}
+
+priv fn numeric(f: str, a: str, b: str) -> f64 {
+    try { run(f, a, b)?.numeric_value } catch { _ => std.f64.NAN }
+}
+
+priv fn error_kind(f: str, a: str, b: str) -> str {
+    try {
+        let _ = run(f, a, b)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Statement => "statement",
+            .InvalidVariable => "invalid variable",
+            .InvalidBound { bound } => "invalid bound",
+            .Divergent { location, reason } => "divergent",
+            .Undefined { location } => "undefined",
+            .NotConverged => "not converged",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn error_kind_of(e: quotient_engine.definite_integral.DefiniteError) -> str {
+    match e {
+        .InvalidVariable => "invalid variable",
+        _ => "other",
+    }
+}
+
+priv fn near(a: f64, b: f64, tol: f64) -> bool { (a - b).abs() <= tol }
+
+priv fn explanations(r: quotient_engine.definite_integral.DefiniteIntegral) -> str {
+    let joined = ""
+    for step in r.steps { joined.push(step.explanation); joined.push(" ") }
+    joined
+}
+
+test "the integral of x squared from zero to one is one third" {
+    assert value("x^2", "0", "1") == "1/3"
+    assert method("x^2", "0", "1") == "ftc"
+    let r = run("x^2", "0", "1")?
+    assert r.status == .Exact
+    assert quotient_engine.definite_integral.status_key(r.status) == "exact"
+    assert near(r.numeric_value, 1.0 / 3.0, 1.0e-15)
+    assert r.antiderivative_text == "(1 / 3) * x^3"
+}
+
+test "the integral of sine from zero to pi is two" {
+    assert value("sin(x)", "0", "pi") == "2"
+    assert method("sin(x)", "0", "pi") == "ftc"
+}
+
+test "polynomial and trigonometric definite integrals simplify exactly" {
+    assert value("x^2", "0", "pi") == "(1/3) * pi^3"
+    assert value("cos(x)", "0", "pi/2") == "1"
+    assert value("cos(x)", "-pi/2", "pi/2") == "2"
+    assert value("x^3", "-1", "1") == "0"
+    assert value("1/x^2", "1", "2") == "1/2"
+    assert value("sec(x)^2", "0", "pi/4") == "1"
+}
+
+test "logarithm and arctangent values are evaluated exactly" {
+    assert value("1/x", "1", "2") == "ln(2)"
+    assert value("1/(x^2+1)", "0", "1") == "pi / 4"
+    assert value("e^x", "0", "1") == "e + -1"
+}
+
+test "roots at the bounds are evaluated exactly" {
+    assert value("sqrt(x)", "0", "4") == "16/3"
+    assert value("x", "0", "e") == "(1/2) * e^2"
+}
+
+test "the fundamental theorem steps record the antiderivative and the evaluation" {
+    let r = run("sin(x)", "0", "pi")?
+    let rules: Vec<str> = []
+    for step in r.steps { rules.push(step.rule.clone()) }
+    assert rules.contains("antiderivative")
+    assert rules.contains("evaluate_bounds")
+    assert rules.contains("simplify_result")
+    assert r.log.step_count() == r.steps.len()
+    assert r.steps.len() >= 3u64
+    for step in r.steps {
+        assert step.title.len() > 0u64
+        assert step.explanation.byte(step.explanation.len() - 1u64) == 46u8
+    }
+}
+
+test "gaussian integrand falls back to adaptive Simpson within 1e-9" {
+    let r = run("exp(-x^2)", "0", "1")?
+    assert r.method == "adaptive_simpson"
+    assert r.status == .Numeric
+    assert r.tolerance == 0.000000001
+    assert near(r.numeric_value, 0.746824132812427, 1.0e-9)
+    assert method("e^(-x^2)", "0", "1") == "adaptive_simpson"
+    assert near(numeric("e^(-x^2)", "0", "1"), 0.746824132812427, 1.0e-9)
+}
+
+test "the numeric fallback notes the method and tolerance in the step log" {
+    let r = run("exp(-x^2)", "0", "1")?
+    let text = explanations(r)
+    assert text.contains("numeric integration")
+    assert text.contains("adaptive Simpson")
+    assert text.contains("tolerance 1e-9")
+    let logged = r.log.finish()?
+    assert logged.len() == r.steps.len()
+}
+
+test "the sinc integrand is integrated numerically across its removable point" {
+    assert method("sin(x)/x", "0", "1") == "adaptive_simpson"
+    assert near(numeric("sin(x)/x", "0", "1"), 0.946083070367183, 1.0e-9)
+}
+
+test "a logarithmic endpoint singularity uses numeric quadrature" {
+    assert near(numeric("ln(x)", "0", "1"), -1.0, 1.0e-9)
+    assert near(numeric("ln(x)", "1", "e"), 1.0, 1.0e-9)
+}
+
+test "non-integrable poles inside the interval are reported as divergent" {
+    assert error_kind("1/x^2", "-1", "1") == "divergent"
+    assert error_kind("1/x", "-1", "1") == "divergent"
+    assert error_kind("1/(x - 1)^2", "0", "2") == "divergent"
+    assert error_kind("1/(x-1)", "0", "2") == "divergent"
+    assert error_kind("1/x^3", "-1", "1") == "divergent"
+    assert error_kind("tan(x)", "0", "pi") == "divergent"
+}
+
+test "non-integrable endpoint singularities are reported as divergent" {
+    assert error_kind("1/x", "0", "1") == "divergent"
+    assert error_kind("1/x", "-1", "0") == "divergent"
+    assert error_kind("1/x^2", "0", "1") == "divergent"
+}
+
+test "integrable endpoint singularities still evaluate" {
+    assert value("1/sqrt(x)", "0", "1") == "2"
+    assert value("x^(-1/2)", "0", "1") == "2"
+}
+
+test "an integrand that is not real on part of the interval is reported undefined" {
+    assert error_kind("sqrt(x)", "-1", "1") == "undefined"
+}
+
+test "equal bounds give zero" {
+    assert value("x^2", "1", "1") == "0"
+    assert method("x^2", "1", "1") == "zero"
+    assert value("x^2+1", "2", "2") == "0"
+    assert value("1/x", "0", "0") == "0"
+}
+
+test "reversed bounds negate the integral" {
+    assert value("x^2", "1", "0") == "-1/3"
+    assert value("sin(x)", "pi", "0") == "-2"
+    let r = run("x^2", "1", "0")?
+    assert r.reversed
+    assert near(numeric("exp(-x^2)", "1", "0"), -0.746824132812427, 1.0e-9)
+}
+
+test "exact symbolic bounds are accepted" {
+    assert value("1", "0", "pi") == "pi"
+    assert value("x", "0", "pi/2") == "(1/2) * (pi / 2)^2"
+    assert near(numeric("1", "0", "e"), std.f64.E, 1.0e-15)
+}
+
+test "decimal bounds are handled exactly" {
+    assert value("x^2", "0", "0.5") == "1/24"
+    assert value("x", "0.5", "1.5") == "1"
+}
+
+test "floating point bounds evaluate through the typed entry point" {
+    let f = quotient_engine.parser.parse("x^2")?.statements[0u64].expression.clone()
+    let zero: quotient_engine.ast.Expr = .Float(0.0)
+    let half: quotient_engine.ast.Expr = .Float(0.5)
+    let r = quotient_engine.definite_integral.definite_integral(f, "x", zero, half)?
+    assert near(r.numeric_value, 1.0 / 24.0, 1.0e-15)
+    let g = quotient_engine.parser.parse("exp(-x^2)")?.statements[0u64].expression.clone()
+    let one: quotient_engine.ast.Expr = .Float(1.0)
+    let s = quotient_engine.api.definite_integral(g, "x", .Float(0.0), one)?
+    assert near(s.numeric_value, 0.746824132812427, 1.0e-9)
+    let t = quotient_engine.definite_integral(g, "x", .Float(1.0), .Float(0.0))?
+    assert near(t.numeric_value, -0.746824132812427, 1.0e-9)
+}
+
+test "invalid bounds and variables are rejected" {
+    assert error_kind("x", "0", "y") == "invalid bound"
+    assert error_kind("x^2", "0", "1/0") == "invalid bound"
+    assert error_kind("x +", "0", "1") == "parse"
+    try {
+        let _ = quotient_engine.api.definite_integral_source("x", "1x", "0", "1")?
+        assert false
+    } catch { e => assert error_kind_of(e) == "invalid variable" }
+}
+
+test "the variable of integration can be inferred or named" {
+    let r = quotient_engine.api.definite_integral_source("t^2", "", "0", "1")?
+    assert r.variable == "t"
+    assert r.value_text == "1/3"
+    let s = quotient_engine.api.definite_integral_source("2", "", "0", "3")?
+    assert s.value_text == "6"
+}
+
+test "absolute values integrate numerically to the exact area" {
+    assert near(numeric("abs(x)", "-1", "1"), 1.0, 1.0e-9)
+}
