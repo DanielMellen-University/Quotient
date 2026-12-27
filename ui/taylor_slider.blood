@@ -212,3 +212,68 @@ pub fn expand(source: str, center_text: str, order: i64) -> TaylorReadout {
         }
     }
 }
+
+/// Typeset equation "T_n(x) = <polynomial>" as one draw list.
+pub struct EquationLayout {
+    pub ok: bool = false
+    pub width: f32 = 0.0
+    pub ascent: f32 = 0.0
+    pub descent: f32 = 0.0
+    pub commands: Vec<quotient_ui.typeset.DrawCmd> = []
+}
+
+priv fn shift_cmd(cmd: quotient_ui.typeset.DrawCmd, dx: f32, dy: f32) -> quotient_ui.typeset.DrawCmd {
+    match cmd {
+        .Text { x, y, w, h, text, size_pt, style, italic, color } => .Text { x: x + dx, y: y + dy, w: w, h: h, text: text.clone(), size_pt: size_pt, style: style, italic: italic, color: color }
+        .Rule { x, y, w, h, color } => .Rule { x: x + dx, y: y + dy, w: w, h: h, color: color }
+        .Stroke { x0, y0, x1, y1, thickness, color } => .Stroke { x0: x0 + dx, y0: y0 + dy, x1: x1 + dx, y1: y1 + dy, thickness: thickness, color: color }
+    }
+}
+
+/// Typesets "T_n(x) =" with a real subscript, followed by the symbolic
+/// polynomial laid out from its AST by the math typesetter.
+pub fn typeset_equation(readout: TaylorReadout, dark: bool) -> EquationLayout {
+    if !(readout.kind is ExpandKind.Ok) { return EquationLayout {} }
+    let cfg = if dark { quotient_ui.typeset.config_dark(EQ_FONT_PT) } else { quotient_ui.typeset.config_light(EQ_FONT_PT) }
+    let head_src = "sub(T, ${readout.order})(x)"
+    let head = match quotient_ui.typeset.typeset_source(head_src, cfg) {
+        .Some(t) => t
+        .None => return EquationLayout {}
+    }
+    let poly = match readout.polynomial {
+        .Some(e) => quotient_ui.typeset.typeset_expr(e, cfg)
+        .None => return EquationLayout {}
+    }
+    let out: Vec<quotient_ui.typeset.DrawCmd> = []
+    for c in head.commands { out.push(c.clone()) }
+    let eq_x = head.metrics.width + EQ_GAP
+    let eq_w = quotient_ui.typeset.measure_advance("=", EQ_FONT_PT, quotient_ui.typeset.GlyphStyle.Operator)
+    out.push(.Text {
+        x: eq_x, y: 0.0, w: eq_w, h: EQ_FONT_PT, text: "=", size_pt: EQ_FONT_PT,
+        style: quotient_ui.typeset.GlyphStyle.Operator, italic: false, color: quotient_ui.typeset.math_ink(dark)
+    })
+    let dx = eq_x + eq_w + EQ_GAP
+    // typeset_expr measures y from the top of its box while typeset_source
+    // measures from the baseline, so align the polynomial on the baseline.
+    let dy = head.metrics.ascent - poly.metrics.ascent
+    for c in poly.commands { out.push(shift_cmd(c, dx, dy)) }
+    EquationLayout {
+        ok: true
+        width: dx + poly.metrics.width
+        ascent: head.metrics.ascent.max(poly.metrics.ascent)
+        descent: head.metrics.descent.max(poly.metrics.descent)
+        commands: move out
+    }
+}
+
+/// Plain list of the glyph runs in a typeset equation, in draw order.
+pub fn equation_runs(layout: EquationLayout) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in layout.commands {
+        match c {
+            .Text { text, .. } => out.push(text.clone())
+            _ => {}
+        }
+    }
+    move out
+}
