@@ -236,3 +236,76 @@ priv fn square_free(value: std.bigint.BigInt) -> (std.bigint.BigInt, std.bigint.
     (outside.clone(), inside.clone())
 }
 
+
+priv fn sqrt_of(value: std.bigint.BigInt) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    .Call("sqrt", [.Num(rat(value)?)])
+}
+
+/// Build `coefficient * sqrt(radicand)`, dropping factors equal to one.
+priv fn radical_term(coefficient: std.bigint.BigInt, radicand: std.bigint.BigInt) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    if radicand == std.bigint.BigInt.one() { return .Num(rat(coefficient)?) }
+    let root = sqrt_of(radicand)?
+    if coefficient == std.bigint.BigInt.one() { return root }
+    .Mul([.Num(rat(coefficient)?), root])
+}
+
+/// One simplified root `(-b + sign * outside * sqrt(inside)) / denominator`.
+priv struct Parts {
+    real: std.bigint.BigInt,
+    factor: std.bigint.BigInt,
+    inside: std.bigint.BigInt,
+    denominator: std.bigint.BigInt,
+}
+
+priv fn reduce_parts(parts: Parts) -> Parts {
+    let common = quotient_engine.rational.bigint_gcd(
+        quotient_engine.rational.bigint_gcd(parts.real, parts.factor), parts.denominator)
+    if common.is_zero() || common == std.bigint.BigInt.one() {
+        return Parts {
+            real: parts.real.clone(), factor: parts.factor.clone(),
+            inside: parts.inside.clone(), denominator: parts.denominator.clone(),
+        }
+    }
+    Parts {
+        real: divide(parts.real, common.clone()),
+        factor: divide(parts.factor, common.clone()),
+        inside: parts.inside.clone(),
+        denominator: divide(parts.denominator, common),
+    }
+}
+
+/// Exact real root expression from reduced parts and a sign of +1 or -1.
+priv fn real_root_expr(parts: Parts, positive: bool) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    let radical = radical_term(parts.factor.clone(), parts.inside.clone())?
+    let signed: quotient_engine.ast.Expr = if positive { radical } else { .Neg(boxed(radical)) }
+    let numerator: quotient_engine.ast.Expr = if parts.real.is_zero() {
+        signed
+    } else {
+        .Add([.Num(rat(parts.real.clone())?), signed])
+    }
+    if parts.denominator == std.bigint.BigInt.one() { return numerator }
+    .Div(boxed(numerator), boxed(.Num(rat(parts.denominator.clone())?)))
+}
+
+/// Exact complex root expression `real + imag * i` from reduced parts.
+priv fn complex_root_expr(parts: Parts, positive: bool) -> quotient_engine.ast.Expr fails { QuadraticError } {
+    let magnitude = radical_term(parts.factor.clone(), parts.inside.clone())?
+    let imag_unit: quotient_engine.ast.Expr = if parts.factor == std.bigint.BigInt.one() && parts.inside == std.bigint.BigInt.one() {
+        .Const(.I)
+    } else {
+        .Mul([magnitude, .Const(.I)])
+    }
+    let with_den: quotient_engine.ast.Expr = if parts.denominator == std.bigint.BigInt.one() {
+        imag_unit
+    } else {
+        .Div(boxed(imag_unit), boxed(.Num(rat(parts.denominator.clone())?)))
+    }
+    let signed: quotient_engine.ast.Expr = if positive { with_den } else { .Neg(boxed(with_den)) }
+    if parts.real.is_zero() { return signed }
+    let real: quotient_engine.ast.Expr = if parts.denominator == std.bigint.BigInt.one() {
+        .Num(rat(parts.real.clone())?)
+    } else {
+        .Div(boxed(.Num(rat(parts.real.clone())?)), boxed(.Num(rat(parts.denominator.clone())?)))
+    }
+    .Add([real, signed])
+}
