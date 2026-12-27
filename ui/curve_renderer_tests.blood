@@ -132,3 +132,51 @@ test "sample_polar supports degree mode and rejects invalid polar rows" {
     let failed = quotient_ui.curve_renderer.sample_polar(bad, s, Map.new<str, f64>(), .Rad)
     assert !failed.ok && failed.segments.is_empty()
 }
+
+test "clip_segment clips crossing segments and rejects offscreen segments" {
+    let (vis, x0, y0, x1, y1) = quotient_ui.curve_renderer.clip_segment(-100.0, 300.0, 900.0, 300.0, 800.0, 600.0)
+    assert vis
+    assert (x0 - (-4.0)).abs() < 1.0e-6 && (x1 - 804.0).abs() < 1.0e-6
+    assert (y0 - 300.0).abs() < 1.0e-6 && (y1 - 300.0).abs() < 1.0e-6
+
+    let (off, _, _, _, _) = quotient_ui.curve_renderer.clip_segment(-200.0, -200.0, -50.0, -50.0, 800.0, 600.0)
+    assert !off
+}
+
+test "1/x projection has zero false asymptote lines on centered and shifted viewports" {
+    let centered = quotient_ui.viewport_state.new(800.0, 600.0)
+    let shifted = quotient_ui.viewport_state.pan_pixels(centered, 13.7, -9.3)
+    for vp in [centered, shifted] {
+        let (ox, _) = quotient_ui.viewport_state.world_to_screen(vp, 0.0, 0.0)
+        let ox32 = ox.to_f32()
+        let spec = quotient_ui.curve_renderer.explicit_spec(2u64, "1/x", 1u64)
+        let sampled = quotient_ui.curve_renderer.sample_explicit(spec, vp, Map.new<str, f64>(), .Rad)
+        let polys = quotient_ui.curve_renderer.project_curve(sampled, vp)
+        assert polys.len() == 2u64
+        for poly in polys {
+            let i = 0u64
+            while i + 1u64 < poly.points.len() {
+                let a = poly.points[i]
+                let b = poly.points[i + 1u64]
+                assert !((a.x < ox32 && b.x > ox32) || (a.x > ox32 && b.x < ox32))
+                i += 1u64
+            }
+        }
+    }
+}
+
+test "sample_scene skips hidden curves and passes slider bindings in-process" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let hidden = quotient_ui.curve_renderer.explicit_spec(1u64, "sin(x)", 0u64)
+    hidden.visible = false
+    let scaled = quotient_ui.curve_renderer.explicit_spec(2u64, "a * x", 1u64)
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 2.5)
+    let scene = quotient_ui.curve_renderer.sample_scene([hidden, scaled], s, bindings, .Rad)
+    assert scene.len() == 2u64
+    assert !scene[0u64].visible && scene[0u64].segments.is_empty()
+    assert scene[1u64].ok && scene[1u64].segments.len() == 1u64
+    for p in scene[1u64].segments[0u64] {
+        assert (p.y - 2.5 * p.x).abs() < 1.0e-6
+    }
+}
