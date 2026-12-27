@@ -748,3 +748,129 @@ pub fn strokes_for_inequality(
     )
     quotient_ui.curve_renderer.stroke_commands_for_polylines(polys)
 }
+
+/// Stateful GPU renderer for implicit curves and shaded inequality regions.
+/// Uses 64x64 marching squares during active pan/zoom motion and upgrades
+/// to 128x128 resolution 120 ms after motion stops.
+pub struct ImplicitRenderer {
+    pub initialized: bool = false
+    pub motion: MotionState = MotionState {}
+    pub last_tier: ResolutionTier = ResolutionTier.Fine
+    pub last_view: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    pub last_mode: quotient_engine.numeric.AngleMode = .Rad
+    pub last_bindings_key: str = ""
+    pub last_specs_key: str = ""
+    pub recompute_count: u64 = 0u64
+    pub upgrade_count: u64 = 0u64
+    pub implicits: Vec<SampledImplicit> = []
+    pub inequalities: Vec<SampledInequality> = []
+    pub fill_tris: Vec<TriCmd> = []
+    pub strokes: Vec<quotient_ui.curve_renderer.StrokeCmd> = []
+}
+
+pub fn new_renderer() -> ImplicitRenderer {
+    ImplicitRenderer {}
+}
+
+priv fn specs_fingerprint(specs: Vec<RegionSpec>) -> str {
+    let out = ""
+    for sp in specs {
+        out.push_u64(sp.id)
+        out.push("|")
+        out.push(sp.source)
+        out.push("|")
+        out.push(match sp.kind {
+            RegionKind.Implicit => "I"
+            RegionKind.Inequality => "Q"
+        })
+        out.push("|")
+        out.push_u64(sp.color_index)
+        out.push(if sp.visible { "|1|" } else { "|0|" })
+        out.push(if sp.hovered { "1|" } else { "0|" })
+        out.push(if sp.selected { "1;" } else { "0;" })
+    }
+    move out
+}
+
+priv fn bindings_fingerprint(bindings: Map<str, f64>) -> str {
+    let out = ""
+    for (k, v) in bindings.entries() {
+        out.push(k)
+        out.push("=")
+        out.push_f64(v, 9u8)
+        out.push(";")
+    }
+    move out
+}
+
+/// Marks active pan/zoom motion, switching target resolution to 64x64.
+pub fn begin_motion(mut r: ImplicitRenderer) {
+    r.motion = on_motion(r.motion)
+}
+
+/// Marks pan/zoom motion stopped, starting the 120 ms settle countdown.
+pub fn end_motion(mut r: ImplicitRenderer) {
+    r.motion = on_motion_stop(r.motion)
+}
+
+/// Advances the settle timer by dt_ms; returns true when tier upgrades from 64x64 to 128x128.
+pub fn tick(mut r: ImplicitRenderer, dt_ms: f64) -> bool {
+    let prev = r.motion.tier
+    r.motion = advance_motion(r.motion, dt_ms)
+    prev == ResolutionTier.Coarse && r.motion.tier == ResolutionTier.Fine
+}
+
+/// Synchronizes cached implicit curves, inequality fills, and boundary strokes
+/// with the viewport, expression specs, bindings, angle mode, and active resolution tier.
+/// Returns true when the scene was recomputed.
+pub fn sync(
+    mut r: ImplicitRenderer,
+    view: quotient_ui.viewport_state.ViewportState,
+    specs: Vec<RegionSpec>,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> bool {
+    let sk = specs_fingerprint(specs)
+    let bk = bindings_fingerprint(bindings)
+    let tier = r.motion.tier
+    if r.initialized && r.last_tier == tier && r.last_view == view && r.last_mode == mode && r.last_specs_key == sk && r.last_bindings_key == bk {
+        return false
+    }
+    let was_coarse = r.initialized && r.last_tier == ResolutionTier.Coarse && tier == ResolutionTier.Fine
+    let imps: Vec<SampledImplicit> = []
+    let ineqs: Vec<SampledInequality> = []
+    let tris: Vec<TriCmd> = []
+    let cmds: Vec<quotient_ui.curve_renderer.StrokeCmd> = []
+    for sp in specs {
+        match sp.kind {
+            RegionKind.Implicit => {
+                let s = sample_implicit(sp, view, bindings, mode, tier)
+                let st = strokes_for_implicit(s, view)
+                for c in st { cmds.push(c) }
+                imps.push(move s)
+            }
+            RegionKind.Inequality => {
+                let q = sample_inequality(sp, view, bindings, mode, tier)
+                fill_triangles_for_inequality(q, view, mut tris)
+                let st = strokes_for_inequality(q, view)
+                for c in st { cmds.push(c) }
+                ineqs.push(move q)
+            }
+        }
+    }
+    r.initialized = true
+    r.last_tier = tier
+    r.last_view = view
+    r.last_mode = mode
+    r.last_specs_key = sk
+    r.last_bindings_key = bk
+    r.recompute_count += 1u64
+    if was_coarse {
+        r.upgrade_count += 1u64
+    }
+    r.implicits = move imps
+    r.inequalities = move ineqs
+    r.fill_tris = move tris
+    r.strokes = move cmds
+    true
+}
