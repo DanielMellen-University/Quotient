@@ -138,6 +138,19 @@ for spec in $direct_specs; do
 done
 wait
 
+# Concurrent blood test requests can supersede each other's K2 test
+# selection. A superseded spec ran nothing, so rerun it alone, and keep
+# the same I015 checks on the rerun.
+for spec in $direct_specs; do
+  log="$out/test-${spec%%:*}.log"
+  tries=0
+  while [[ -f "$log" ]] && grep -Fq 'superseded K2 test selection' "$log" && [[ $tries -lt 3 ]]; do
+    tries=$((tries + 1))
+    printf 'Rerunning %s alone after a superseded test selection (attempt %s)\n' "${spec%%:*}.blood" "$tries"
+    run_direct_spec "$spec"
+  done
+done
+
 failed=0
 for spec in $direct_specs; do
   file="${spec%%:*}.blood"
