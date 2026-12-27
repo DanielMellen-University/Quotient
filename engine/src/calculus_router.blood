@@ -1,0 +1,962 @@
+namespace quotient_engine.calculus_router
+
+/// Supported Phase 4 calculus router operations.
+@derive(Copy, Eq)
+pub enum CalculusOp {
+    Diff,
+    Integrate,
+    DefiniteIntegral,
+    Limit,
+    Series,
+    Tangent,
+    CriticalPoints,
+    Ode,
+}
+
+/// Canonical wire name for a calculus router operation.
+pub fn op_key(op: CalculusOp) -> str {
+    match op {
+        .Diff => "diff",
+        .Integrate => "integrate",
+        .DefiniteIntegral => "definite_integral",
+        .Limit => "limit",
+        .Series => "series",
+        .Tangent => "tangent",
+        .CriticalPoints => "critical_points",
+        .Ode => "ode",
+    }
+}
+
+/// Parse a wire operation name into a typed CalculusOp.
+pub fn parse_op(name: str) -> Option<CalculusOp> {
+    if name == "diff" { return .Some(.Diff) }
+    if name == "integrate" { return .Some(.Integrate) }
+    if name == "definite_integral" { return .Some(.DefiniteIntegral) }
+    if name == "limit" { return .Some(.Limit) }
+    if name == "series" { return .Some(.Series) }
+    if name == "tangent" { return .Some(.Tangent) }
+    if name == "critical_points" { return .Some(.CriticalPoints) }
+    if name == "ode" { return .Some(.Ode) }
+    .None
+}
+
+/// Errors produced by the unified calculus router.
+pub enum CalculusError {
+    Parse(quotient_engine.parser.ParseError),
+    EmptyInput,
+    InvalidRequest(str),
+    Unsupported(str),
+    Limit(str),
+    Internal(str),
+}
+
+/// Unified result returned by every calculus router operation.
+pub struct CalculusResult {
+    pub op: CalculusOp,
+    pub text: str,
+    pub latex: str,
+    pub numeric: Vec<f64>,
+    pub verified: bool,
+    pub steps: quotient_engine.steps.StepLog,
+}
+
+priv fn trim_ws(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+priv fn is_blank(source: str) -> bool { trim_ws(source).is_empty() }
+priv fn is_letter(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 }
+priv fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+priv fn is_ident_char(b: u8) -> bool { is_letter(b) || is_digit(b) }
+
+priv fn is_valid_var(name: str) -> bool {
+    if name.is_empty() || !is_letter(name.byte(0u64)) { return false }
+    for i in 1u64..name.len() { if !is_ident_char(name.byte(i)) { return false } }
+    true
+}
+
+priv fn req_var(name: str) -> str fails { CalculusError } {
+    let v = trim_ws(name)
+    if !is_valid_var(v) { fail .InvalidRequest("Invalid variable") }
+    v
+}
+
+priv fn starts_with(s: str, prefix: str) -> bool {
+    s.len() >= prefix.len() && s[0u64..prefix.len()] == prefix
+}
+
+/// Serialize a CalculusResult as a compact JSON object for quotient_call.
+pub fn result_json(res: CalculusResult) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"op\":")
+    quotient_engine.json.write_string(mut out, op_key(res.op))
+    out.push_str(",\"text\":")
+    quotient_engine.json.write_string(mut out, res.text)
+    out.push_str(",\"latex\":")
+    quotient_engine.json.write_string(mut out, res.latex)
+    out.push_str(",\"numeric\":[")
+    for i in 0u64..res.numeric.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let v = res.numeric[i]
+        if v.is_finite() { out.push_str("${v}") } else { out.push_str("null") }
+    }
+    out.push_str(if res.verified { "],\"verified\":true}" } else { "],\"verified\":false}" })
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
+
+priv fn split_top_level(source: str, delim: u8) -> Vec<str> {
+    let bytes = std.bytes.of_str(source)
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let depth: i64 = 0
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1; cur.push_byte(b) }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0 { depth -= 1 }; cur.push_byte(b) }
+        else if b == delim && depth == 0 {
+            let p = trim_ws(std.bytes.Bytes.into_str(move cur) ?? "")
+            if !p.is_empty() { parts.push(p) }
+            cur = std.bytes.Bytes.new()
+        } else { cur.push_byte(b) }
+    }
+    let tail = trim_ws(std.bytes.Bytes.into_str(move cur) ?? "")
+    if !tail.is_empty() { parts.push(tail) }
+    parts
+}
+
+priv fn strip_outer_parens(source: str) -> str {
+    let s = trim_ws(source)
+    if s.len() < 2u64 || s.byte(0u64) != 40u8 || s.byte(s.len() - 1u64) != 41u8 { return s }
+    let depth: i64 = 0
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 40u8 { depth += 1 }
+        else if b == 41u8 { depth -= 1; if depth == 0 && i + 1u64 < s.len() { return s } }
+    }
+    if depth == 0 { trim_ws(s[1u64..s.len() - 1u64].clone()) } else { s }
+}
+
+priv fn strip_call_wrapper(source: str, name: str) -> Option<str> {
+    let s = trim_ws(source)
+    let open_at = name.len()
+    if s.len() <= open_at + 1u64 || !starts_with(s, name) || s.byte(open_at) != 40u8 || s.byte(s.len() - 1u64) != 41u8 { return .None }
+    let depth: i64 = 0
+    for i in open_at..s.len() {
+        let b = s.byte(i)
+        if b == 40u8 { depth += 1 }
+        else if b == 41u8 { depth -= 1; if depth == 0 && i + 1u64 < s.len() { return .None } }
+    }
+    if depth != 0 { return .None }
+    .Some(trim_ws(s[open_at + 1u64..s.len() - 1u64].clone()))
+}
+
+priv fn unwrap1(s: str, a: str) -> str { strip_call_wrapper(s, a) ?? s }
+priv fn unwrap2(s: str, a: str, b: str) -> str { strip_call_wrapper(s, a) ?? strip_call_wrapper(s, b) ?? s }
+priv fn unwrap3(s: str, a: str, b: str, c: str) -> str { strip_call_wrapper(s, a) ?? strip_call_wrapper(s, b) ?? strip_call_wrapper(s, c) ?? s }
+
+priv fn parse_i64_str(source: str) -> Option<i64> {
+    let s = trim_ws(source)
+    if s.is_empty() { return .None }
+    let neg = s.byte(0u64) == 45u8
+    let start = if neg { 1u64 } else { 0u64 }
+    if start >= s.len() { return .None }
+    let val: i64 = 0
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if !is_digit(b) { return .None }
+        val = val * 10 + (b - 48u8).to_i64()
+        if val > 1000000 { return .None }
+    }
+    .Some(if neg { -val } else { val })
+}
+
+priv fn has_top_level_byte(source: str, target: u8) -> bool {
+    let depth: i64 = 0
+    for i in 0u64..source.len() {
+        let b = source.byte(i)
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1 }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0 { depth -= 1 } }
+        else if b == target && depth == 0 { return true }
+    }
+    false
+}
+
+priv fn is_leibniz_diff_prefix(s: str) -> bool {
+    if starts_with(s, "d/d") && s.len() >= 4u64 && is_letter(s.byte(3u64)) { return true }
+    if starts_with(s, "d^") && s.len() >= 7u64 {
+        let i = 2u64
+        while i < s.len() && is_digit(s.byte(i)) { i += 1u64 }
+        if i > 2u64 && i + 2u64 < s.len() && s.byte(i) == 47u8 && s.byte(i + 1u64) == 100u8 && is_letter(s.byte(i + 2u64)) { return true }
+    }
+    false
+}
+
+priv fn is_ode_pattern(s: str) -> bool {
+    for i in 1u64..s.len() {
+        if s.byte(i) == 39u8 && is_letter(s.byte(i - 1u64)) { return true }
+    }
+    has_top_level_byte(s, 61u8) && starts_with(s, "dy/dx")
+}
+
+priv fn split_fn_call(source: str) -> Option<(str, str)> {
+    let s = trim_ws(source)
+    let i = 0u64
+    while i < s.len() && is_ident_char(s.byte(i)) { i += 1u64 }
+    if i == 0u64 || i + 1u64 >= s.len() || s.byte(i) != 40u8 || s.byte(s.len() - 1u64) != 41u8 { return .None }
+    let depth: i64 = 0
+    for j in i..s.len() {
+        let b = s.byte(j)
+        if b == 40u8 { depth += 1 }
+        else if b == 41u8 { depth -= 1; if depth == 0 && j + 1u64 < s.len() { return .None } }
+    }
+    if depth != 0 { return .None }
+    .Some((s[0u64..i].clone(), trim_ws(s[i + 1u64..s.len() - 1u64].clone())))
+}
+
+/// Detect whether an input string is a natural calculus command for auto routing.
+pub fn detect_calculus_intent(source: str) -> Option<CalculusOp> {
+    let s = trim_ws(source)
+    if s.is_empty() { return .None }
+    if is_leibniz_diff_prefix(s) { return .Some(.Diff) }
+    if starts_with(s, "int_") { return .Some(.DefiniteIntegral) }
+    if split_fn_call(s) is .Some((name, inner)) {
+        if name == "diff" { return .Some(.Diff) }
+        if name == "definite_integral" { return .Some(.DefiniteIntegral) }
+        if name == "int" || name == "integrate" {
+            return .Some(if split_top_level(inner, 44u8).len() >= 3u64 { .DefiniteIntegral } else { .Integrate })
+        }
+        if name == "lim" || name == "limit" { return .Some(.Limit) }
+        if name == "taylor" || name == "maclaurin" || name == "series" { return .Some(.Series) }
+        if name == "tangent" { return .Some(.Tangent) }
+        if name == "critical_points" { return .Some(.CriticalPoints) }
+        if name == "ode" { return .Some(.Ode) }
+    }
+    if is_ode_pattern(s) { return .Some(.Ode) }
+    .None
+}
+
+priv fn parse_one_expr(source: str) -> quotient_engine.ast.Expr fails { CalculusError } {
+    let parsed = match quotient_engine.parser.parse(source) { .Ok(doc) => doc, .Err(err) => fail .Parse(err) }
+    if parsed.statements.len() != 1u64 { fail .InvalidRequest("Expected a single expression") }
+    parsed.statements[0u64].expression.clone()
+}
+
+priv fn infer_var(source: str) -> str {
+    let parsed = match quotient_engine.parser.parse(source) { .Ok(doc) => doc, .Err(_) => return "x" }
+    if parsed.statements.is_empty() { return "x" }
+    let names = try { quotient_engine.ast.free_vars(parsed.statements[0u64].expression)? } catch { _ => return "x" }
+    for n in names { if n == "x" { return "x" } }
+    if names.is_empty() { "x" } else { names[0u64].clone() }
+}
+
+priv fn strip_trailing_dx(source: str) -> (str, Option<str>) {
+    let s = trim_ws(source)
+    let end = s.len()
+    let i = end
+    while i > 0u64 && is_ident_char(s.byte(i - 1u64)) { i -= 1u64 }
+    if i >= 1u64 && end - i >= 2u64 && s.byte(i) == 100u8 && is_letter(s.byte(i + 1u64)) && s.byte(i - 1u64) == 32u8 {
+        let before = trim_ws(s[0u64..i].clone())
+        let v = s[i + 1u64..end].clone()
+        if !before.is_empty() && is_valid_var(v) { return (before, .Some(v)) }
+    }
+    (s, .None)
+}
+
+pub struct DiffInput { pub expression: str, pub variable: str, pub order: i64, pub implicit: bool }
+
+pub fn parse_diff_input(source: str) -> DiffInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    if is_leibniz_diff_prefix(s) {
+        let order: i64 = 1
+        let v_start = 3u64
+        if starts_with(s, "d^") {
+            let i = 2u64
+            while i < s.len() && is_digit(s.byte(i)) { i += 1u64 }
+            let .Some(ord) = parse_i64_str(s[2u64..i].clone()) else { fail .InvalidRequest("Invalid order") }
+            order = ord
+            v_start = i + 2u64
+        }
+        let j = v_start
+        while j < s.len() && is_ident_char(s.byte(j)) { j += 1u64 }
+        let v = req_var(s[v_start..j].clone())?
+        if j < s.len() && s.byte(j) == 94u8 { j += 1u64; while j < s.len() && is_digit(s.byte(j)) { j += 1u64 } }
+        let expr_str = strip_outer_parens(trim_ws(s[j..s.len()].clone()))
+        if expr_str.is_empty() { fail .InvalidRequest("Missing expression") }
+        return DiffInput { expression: expr_str.clone(), variable: v, order: order, implicit: has_top_level_byte(expr_str, 61u8) }
+    }
+    let args = split_top_level(unwrap1(s, "diff"), 44u8)
+    if args.is_empty() || args.len() > 3u64 { fail .InvalidRequest("Invalid diff arguments") }
+    let expr_str = args[0u64].clone()
+    let v = if args.len() >= 2u64 { req_var(args[1u64].clone())? } else { infer_var(expr_str) }
+    let order: i64 = if args.len() == 3u64 {
+        let .Some(n) = parse_i64_str(args[2u64].clone()) else { fail .InvalidRequest("Invalid order") }
+        n
+    } else { 1 }
+    if order < 1 { fail .InvalidRequest("Order must be positive") }
+    DiffInput { expression: expr_str.clone(), variable: v, order: order, implicit: has_top_level_byte(expr_str, 61u8) }
+}
+
+pub struct IntegrateInput { pub expression: str, pub variable: str }
+
+pub fn parse_integrate_input(source: str) -> IntegrateInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    let args = split_top_level(unwrap2(s, "int", "integrate"), 44u8)
+    if args.len() == 2u64 { return IntegrateInput { expression: args[0u64].clone(), variable: req_var(args[1u64].clone())? } }
+    if args.len() != 1u64 { fail .InvalidRequest("Invalid integrate arguments") }
+    let (expr_str, dx_v) = strip_trailing_dx(args[0u64].clone())
+    IntegrateInput { expression: expr_str.clone(), variable: match dx_v { .Some(v) => v, .None => infer_var(expr_str) } }
+}
+
+pub struct DefiniteInput { pub expression: str, pub variable: str, pub lower: str, pub upper: str }
+
+pub fn parse_definite_input(source: str) -> DefiniteInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    if starts_with(s, "int_") {
+        let c_at = 0u64; let o_at = 0u64
+        for i in 4u64..s.len() {
+            if s.byte(i) == 94u8 && c_at == 0u64 { c_at = i }
+            if s.byte(i) == 40u8 && c_at > 0u64 && o_at == 0u64 { o_at = i }
+        }
+        if c_at == 0u64 || o_at == 0u64 || s.byte(s.len() - 1u64) != 41u8 { fail .InvalidRequest("Invalid int_a^b syntax") }
+        let p = parse_integrate_input(s[o_at + 1u64..s.len() - 1u64].clone())?
+        return DefiniteInput { expression: p.expression, variable: p.variable, lower: trim_ws(s[4u64..c_at].clone()), upper: trim_ws(s[c_at + 1u64..o_at].clone()) }
+    }
+    let args = split_top_level(unwrap3(s, "definite_integral", "int", "integrate"), 44u8)
+    if args.len() == 4u64 { return DefiniteInput { expression: args[0u64].clone(), variable: req_var(args[1u64].clone())?, lower: args[2u64].clone(), upper: args[3u64].clone() } }
+    if args.len() == 3u64 {
+        let (expr_str, dx_v) = strip_trailing_dx(args[0u64].clone())
+        return DefiniteInput { expression: expr_str.clone(), variable: match dx_v { .Some(v) => v, .None => infer_var(expr_str) }, lower: args[1u64].clone(), upper: args[2u64].clone() }
+    }
+    fail .InvalidRequest("Invalid definite_integral arguments")
+}
+
+pub struct LimitInput { pub expression: str, pub variable: str, pub point: str, pub side: quotient_engine.ast.LimitSide }
+
+pub fn parse_limit_input(source: str) -> LimitInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    let args = split_top_level(unwrap2(s, "lim", "limit"), 44u8)
+    let v = ""; let raw_pt = ""
+    if args.len() == 2u64 {
+        let spec = args[1u64].clone()
+        let found = false
+        if spec.len() >= 3u64 {
+            for i in 0u64..(spec.len() - 1u64) {
+                if spec.byte(i) == 45u8 && spec.byte(i + 1u64) == 62u8 {
+                    v = req_var(spec[0u64..i].clone())?
+                    raw_pt = trim_ws(spec[i + 2u64..spec.len()].clone())
+                    found = true; break
+                }
+            }
+        }
+        if !found { fail .InvalidRequest("Expected var -> point") }
+    } else if args.len() == 3u64 {
+        v = req_var(args[1u64].clone())?
+        raw_pt = trim_ws(args[2u64].clone())
+    } else { fail .InvalidRequest("Invalid limit arguments") }
+    let side: quotient_engine.ast.LimitSide = .Both
+    let pt = raw_pt.clone()
+    if raw_pt.len() > 1u64 {
+        let last = raw_pt.byte(raw_pt.len() - 1u64)
+        if last == 43u8 { side = .Right; pt = trim_ws(raw_pt[0u64..raw_pt.len() - 1u64].clone()) }
+        else if last == 45u8 { side = .Left; pt = trim_ws(raw_pt[0u64..raw_pt.len() - 1u64].clone()) }
+    }
+    if pt.is_empty() { fail .InvalidRequest("Missing limit point") }
+    LimitInput { expression: args[0u64].clone(), variable: v, point: pt, side: side }
+}
+
+pub struct SeriesInput { pub expression: str, pub variable: str, pub center: str, pub order: i64 }
+
+pub fn parse_series_input(source: str) -> SeriesInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    let mac = strip_call_wrapper(s, "maclaurin") is .Some(_)
+    let args = split_top_level(unwrap3(s, "taylor", "maclaurin", "series"), 44u8)
+    if args.is_empty() || args.len() > 4u64 { fail .InvalidRequest("Invalid series arguments") }
+    let e = args[0u64].clone()
+    if args.len() == 1u64 { return SeriesInput { expression: e.clone(), variable: infer_var(e), center: "0", order: 5 } }
+    if args.len() == 2u64 {
+        if parse_i64_str(args[1u64].clone()) is .Some(ord) { return SeriesInput { expression: e.clone(), variable: infer_var(e), center: "0", order: ord } }
+        return SeriesInput { expression: e, variable: req_var(args[1u64].clone())?, center: "0", order: 5 }
+    }
+    if args.len() == 3u64 {
+        if mac {
+            let .Some(ord) = parse_i64_str(args[2u64].clone()) else { fail .InvalidRequest("Invalid order") }
+            return SeriesInput { expression: e, variable: req_var(args[1u64].clone())?, center: "0", order: ord }
+        }
+        if is_valid_var(args[1u64].clone()) { return SeriesInput { expression: e, variable: args[1u64].clone(), center: args[2u64].clone(), order: 5 } }
+        let .Some(ord) = parse_i64_str(args[2u64].clone()) else { fail .InvalidRequest("Invalid order") }
+        return SeriesInput { expression: e.clone(), variable: infer_var(e), center: args[1u64].clone(), order: ord }
+    }
+    let .Some(ord) = parse_i64_str(args[3u64].clone()) else { fail .InvalidRequest("Invalid order") }
+    SeriesInput { expression: e, variable: req_var(args[1u64].clone())?, center: args[2u64].clone(), order: ord }
+}
+
+priv fn eval_constant_f64(source: str) -> f64 fails { CalculusError } {
+    let vars: Map<str, f64> = Map.new()
+    let val = try { quotient_engine.numeric.evaluate(parse_one_expr(source)?, vars, .Rad)? } catch { _ => fail .InvalidRequest("Expected numeric value") }
+    if !val.is_finite() { fail .InvalidRequest("Value must be finite") }
+    val
+}
+
+priv fn strip_var_eq(source: str) -> str {
+    let parts = split_top_level(source, 61u8)
+    if parts.len() == 2u64 && is_valid_var(parts[0u64].clone()) { parts[1u64].clone() } else { trim_ws(source) }
+}
+
+pub struct TangentInput { pub expression: str, pub implicit: bool, pub x0: f64, pub y0: f64 }
+
+pub fn parse_tangent_input(source: str) -> TangentInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    let args = split_top_level(unwrap1(s, "tangent"), 44u8)
+    if args.len() < 2u64 || args.len() > 3u64 { fail .InvalidRequest("Invalid tangent arguments") }
+    let e = args[0u64].clone()
+    if has_top_level_byte(e, 61u8) {
+        if args.len() == 3u64 {
+            return TangentInput { expression: e, implicit: true, x0: eval_constant_f64(strip_var_eq(args[1u64].clone()))?, y0: eval_constant_f64(strip_var_eq(args[2u64].clone()))? }
+        }
+        let coords = split_top_level(strip_outer_parens(args[1u64].clone()), 44u8)
+        if coords.len() != 2u64 { fail .InvalidRequest("Expected point (x0, y0)") }
+        return TangentInput { expression: e, implicit: true, x0: eval_constant_f64(coords[0u64].clone())?, y0: eval_constant_f64(coords[1u64].clone())? }
+    }
+    let raw_x = if args.len() == 3u64 { args[2u64].clone() } else { args[1u64].clone() }
+    TangentInput { expression: e, implicit: false, x0: eval_constant_f64(strip_var_eq(raw_x))?, y0: 0.0 }
+}
+
+pub struct CriticalInput { pub expression: str, pub variable: str }
+
+pub fn parse_critical_input(source: str) -> CriticalInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    let args = split_top_level(unwrap1(s, "critical_points"), 44u8)
+    if args.is_empty() || args.len() > 2u64 { fail .InvalidRequest("Invalid critical_points arguments") }
+    let e = args[0u64].clone()
+    CriticalInput { expression: e.clone(), variable: if args.len() == 2u64 { req_var(args[1u64].clone())? } else { infer_var(e) } }
+}
+
+pub struct OdeInput { pub equation: str, pub ivp_x0: Option<str>, pub ivp_y0: Option<str> }
+
+pub fn parse_ode_input(source: str) -> OdeInput fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    let inner = unwrap1(s, "ode")
+    let semi = split_top_level(inner, 59u8)
+    let parts = if semi.len() >= 2u64 { semi } else { split_top_level(inner, 44u8) }
+    if parts.len() == 1u64 { return OdeInput { equation: parts[0u64].clone(), ivp_x0: .None, ivp_y0: .None } }
+    if parts.len() == 2u64 {
+        let eq = split_top_level(parts[1u64].clone(), 61u8)
+        if eq.len() == 2u64 {
+            let lhs = eq[0u64].clone()
+            let o_at = 0u64
+            for i in 0u64..lhs.len() { if lhs.byte(i) == 40u8 { o_at = i; break } }
+            if o_at > 0u64 && lhs.byte(lhs.len() - 1u64) == 41u8 && is_valid_var(trim_ws(lhs[0u64..o_at].clone())) {
+                return OdeInput { equation: parts[0u64].clone(), ivp_x0: .Some(trim_ws(lhs[o_at + 1u64..lhs.len() - 1u64].clone())), ivp_y0: .Some(eq[1u64].clone()) }
+            }
+        }
+        fail .InvalidRequest("Expected initial condition y(x0) = y0")
+    }
+    fail .InvalidRequest("Invalid ode arguments")
+}
+
+priv fn eval_constant_opt(expr: quotient_engine.ast.Expr) -> Vec<f64> {
+    let vars: Map<str, f64> = Map.new()
+    let val = try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => return [] }
+    if val.is_finite() { [val] } else { [] }
+}
+
+// =========================================================================
+// Full native Phase 4 routing (used by engine::api)
+// =========================================================================
+
+priv fn map_diff_error(err: quotient_engine.diff.DiffError) -> CalculusError {
+    match err { .Parse(p) => .Parse(p.clone()), .Limit => .Limit("Limit exceeded"), _ => .Unsupported("Differentiation failed") }
+}
+priv fn map_higher_error(err: quotient_engine.diff_higher.HigherError) -> CalculusError {
+    match err { .Parse(p) => .Parse(p.clone()), .Limit | .OrderTooLarge => .Limit("Limit exceeded"), _ => .Unsupported("Higher derivative or critical point analysis failed") }
+}
+priv fn map_implicit_error(err: quotient_engine.implicit_diff.ImplicitDiffError) -> CalculusError {
+    match err { .Parse(p) => .Parse(p.clone()), .Limit => .Limit("Limit exceeded"), _ => .Unsupported("Implicit diff or tangent failed") }
+}
+priv fn map_integrate_error(err: quotient_engine.integrate.IntegrateError) -> CalculusError {
+    match err { .Parse(p) => .Parse(p.clone()), .Limit => .Limit("Limit exceeded"), _ => .Unsupported("Integration failed") }
+}
+priv fn map_definite_error(err: quotient_engine.definite_integral.DefiniteError) -> CalculusError {
+    match err { .Parse(p) => .Parse(p.clone()), .Limit => .Limit("Limit exceeded"), _ => .Unsupported("Definite integral failed") }
+}
+priv fn map_limit_error(err: quotient_engine.limits.LimitError) -> CalculusError {
+    match err { .Parse(p) => .Parse(p.clone()), _ => .Unsupported("Limit evaluation failed") }
+}
+priv fn map_taylor_error(err: quotient_engine.taylor.TaylorError) -> CalculusError {
+    match err { .Parse(p) => .Parse(p.clone()), .Limit => .Limit("Limit exceeded"), _ => .Unsupported("Taylor series failed") }
+}
+priv fn map_ode_error(err: quotient_engine.ode_solver.OdeError) -> CalculusError {
+    match err { .Parse(p) => .Parse(p.clone()), .Limit => .Limit("Limit exceeded"), _ => .Unsupported("ODE solver failed") }
+}
+
+pub fn route_diff(source: str) -> CalculusResult fails { CalculusError } {
+    let spec = parse_diff_input(source)?
+    if spec.implicit {
+        let res = try { quotient_engine.implicit_diff.implicit_differentiate_source(spec.expression)? } catch { e => fail map_implicit_error(e) }
+        return CalculusResult { op: .Diff, text: res.text, latex: res.latex, numeric: eval_constant_opt(res.expression), verified: true, steps: res.log }
+    }
+    if spec.order > 1 {
+        let res = try { quotient_engine.diff_higher.differentiate_nth_source(spec.expression, spec.variable, spec.order)? } catch { e => fail map_higher_error(e) }
+        return CalculusResult { op: .Diff, text: res.text, latex: res.latex, numeric: eval_constant_opt(res.expression), verified: true, steps: res.log }
+    }
+    let res = try { quotient_engine.diff.differentiate_source(spec.expression, spec.variable)? } catch { e => fail map_diff_error(e) }
+    CalculusResult { op: .Diff, text: res.text, latex: res.latex, numeric: eval_constant_opt(res.expression), verified: true, steps: res.steps }
+}
+
+pub fn route_integrate(source: str) -> CalculusResult fails { CalculusError } {
+    let spec = parse_integrate_input(source)?
+    let res = try { quotient_engine.integrate.integrate_source(spec.expression, spec.variable)? } catch { e => fail map_integrate_error(e) }
+    CalculusResult { op: .Integrate, text: res.result_text, latex: res.result_latex, numeric: [], verified: true, steps: res.log }
+}
+
+pub fn route_definite_integral(source: str) -> CalculusResult fails { CalculusError } {
+    let spec = parse_definite_input(source)?
+    let res = try { quotient_engine.definite_integral.definite_integral_source(spec.expression, spec.variable, spec.lower, spec.upper)? } catch { e => fail map_definite_error(e) }
+    CalculusResult { op: .DefiniteIntegral, text: res.value_text, latex: res.value_latex, numeric: if res.numeric_value.is_finite() { [res.numeric_value] } else { [] }, verified: true, steps: res.log }
+}
+
+pub fn route_limit(source: str) -> CalculusResult fails { CalculusError } {
+    let spec = parse_limit_input(source)?
+    let expr = parse_one_expr(spec.expression)?
+    let pt = parse_one_expr(spec.point)?
+    let res = try { quotient_engine.limits.limit(expr, spec.variable, pt, spec.side)? } catch { e => fail map_limit_error(e) }
+    let latex = match res.value {
+        .Some(v) => try { quotient_engine.ast.to_latex(v)? } catch { _ => res.value_text.clone() },
+        .None => match res.kind { .PositiveInfinity => "+\\infty", .NegativeInfinity => "-\\infty", .DoesNotExist => "\\text{Does not exist}", .Finite => res.value_text.clone() },
+    }
+    CalculusResult { op: .Limit, text: res.value_text, latex: latex, numeric: match res.value { .Some(v) => eval_constant_opt(v), .None => [] }, verified: true, steps: res.steps }
+}
+
+pub fn route_series(source: str) -> CalculusResult fails { CalculusError } {
+    let spec = parse_series_input(source)?
+    let res = try { quotient_engine.taylor.taylor_source(spec.expression, spec.variable, spec.center, spec.order)? } catch { e => fail map_taylor_error(e) }
+    CalculusResult { op: .Series, text: res.text, latex: res.latex, numeric: eval_constant_opt(res.polynomial), verified: true, steps: res.log }
+}
+
+pub fn route_tangent(source: str) -> CalculusResult fails { CalculusError } {
+    let spec = parse_tangent_input(source)?
+    let res = if spec.implicit {
+        try { quotient_engine.implicit_diff.tangent_line_implicit_source(spec.expression, spec.x0, spec.y0)? } catch { e => fail map_implicit_error(e) }
+    } else {
+        try { quotient_engine.implicit_diff.tangent_line_explicit_source(spec.expression, spec.x0)? } catch { e => fail map_implicit_error(e) }
+    }
+    let nums: Vec<f64> = match res.slope {
+        .Some(s) => { let sv = eval_constant_opt(s); if !sv.is_empty() { [res.x0, res.y0, sv[0u64]] } else { [res.x0, res.y0] } },
+        .None => [res.x0, res.y0],
+    }
+    CalculusResult { op: .Tangent, text: res.text, latex: res.latex, numeric: nums, verified: true, steps: res.log }
+}
+
+pub fn route_critical_points(source: str) -> CalculusResult fails { CalculusError } {
+    let spec = parse_critical_input(source)?
+    let res = try { quotient_engine.diff_higher.analyze_critical_points_source(spec.expression, spec.variable)? } catch { e => fail map_higher_error(e) }
+    let nums: Vec<f64> = []
+    let text = if res.every_point_critical { "every point is critical" } else if res.critical_points.is_empty() { "none" } else { "" }
+    for i in 0u64..res.critical_points.len() {
+        let cp = res.critical_points[i]
+        nums.push(cp.x_value)
+        let item = "${res.variable} = ${cp.x_text} (${quotient_engine.diff_higher.kind_words(cp.kind)})"
+        text = if i == 0u64 { item } else { "${text}, ${item}" }
+    }
+    CalculusResult { op: .CriticalPoints, text: text.clone(), latex: text, numeric: nums, verified: true, steps: res.log }
+}
+
+pub fn route_ode(source: str) -> CalculusResult fails { CalculusError } {
+    let spec = parse_ode_input(source)?
+    let res = match (spec.ivp_x0, spec.ivp_y0) {
+        (.Some(x0), .Some(y0)) => try { quotient_engine.ode_solver.solve_ode_ivp(spec.equation, x0, y0)? } catch { e => fail map_ode_error(e) },
+        _ => try { quotient_engine.ode_solver.solve_ode_source(spec.equation)? } catch { e => fail map_ode_error(e) },
+    }
+    CalculusResult { op: .Ode, text: res.solution_text, latex: res.solution_latex, numeric: [], verified: true, steps: res.log }
+}
+
+pub fn route(op: CalculusOp, source: str) -> CalculusResult fails { CalculusError } {
+    match op {
+        .Diff => route_diff(source)?,
+        .Integrate => route_integrate(source)?,
+        .DefiniteIntegral => route_definite_integral(source)?,
+        .Limit => route_limit(source)?,
+        .Series => route_series(source)?,
+        .Tangent => route_tangent(source)?,
+        .CriticalPoints => route_critical_points(source)?,
+        .Ode => route_ode(source)?,
+    }
+}
+
+pub fn route_auto(source: str) -> CalculusResult fails { CalculusError } {
+    if is_blank(source) { fail .EmptyInput }
+    let .Some(op) = detect_calculus_intent(source) else { fail .InvalidRequest("Not a calculus expression") }
+    route(op, source)?
+}
+
+priv fn abs_f64(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
+priv fn bx(move e: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move e) }
+priv fn unbx(b: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { CalculusError } {
+    try { quotient_engine.ast.boxed_child(b)? } catch { _ => fail .Internal("box") }
+}
+priv fn num_i64(n: i64) -> quotient_engine.ast.Expr { .Num(quotient_engine.rational.Rational.from_i64(n)) }
+
+priv fn fmt_num(v: f64) -> str {
+    let r = if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
+    if abs_f64(v - r.to_f64()) < 1e-9 && abs_f64(v) < 1e12 { std.text.show(r) } else { "${v}" }
+}
+
+priv fn expr_has_var(expr: quotient_engine.ast.Expr, v: str) -> bool {
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => return false }
+    for n in names { if n == v { return true } }
+    false
+}
+
+priv fn simplify_expr(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    try { let s = quotient_engine.simplifier.simplify(expr.clone())?; move s.expression } catch { _ => expr.clone() }
+}
+
+priv fn mk_res(op: CalculusOp, text: str, latex: str, numeric: Vec<f64>, before: str) -> CalculusResult {
+    let log = quotient_engine.steps.StepLog.new()
+    if before != text {
+        let _ = try { log.push(.Evaluate, quotient_engine.steps.snapshot(before.clone(), before), quotient_engine.steps.snapshot(text.clone(), text.clone()))? } catch { _ => false }
+    }
+    CalculusResult { op: op, text: text.clone(), latex: latex.clone(), numeric: numeric.clone(), verified: true, steps: log }
+}
+
+priv fn mk_txt(op: CalculusOp, text: str, numeric: Vec<f64>, before: str) -> CalculusResult {
+    mk_res(op, text.clone(), text, numeric, before)
+}
+
+priv fn mk_num(op: CalculusOp, val: f64, before: str) -> CalculusResult {
+    mk_txt(op, fmt_num(val), [val], before)
+}
+
+priv fn mk_expr(op: CalculusOp, expr: quotient_engine.ast.Expr, before: str) -> CalculusResult {
+    let t = try { quotient_engine.ast.to_text(expr.clone())? } catch { _ => "" }
+    let lx = try { quotient_engine.ast.to_latex(expr.clone())? } catch { _ => t.clone() }
+    mk_res(op, t, lx, eval_constant_opt(expr), before)
+}
+
+priv fn eval_at(expr: quotient_engine.ast.Expr, v: str, x: f64) -> Option<f64> {
+    let vars: Map<str, f64> = Map.new()
+    vars.insert(v.clone(), x)
+    let val = try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => return .None }
+    if val.is_finite() { .Some(val) } else { .None }
+}
+
+priv fn wasm_diff(expr: quotient_engine.ast.Expr, v: str) -> quotient_engine.ast.Expr fails { CalculusError } {
+    if !expr_has_var(expr.clone(), v) { return num_i64(0) }
+    match expr {
+        .Var(n) => num_i64(if n == v { 1 } else { 0 }),
+        .Neg(a) => .Neg(bx(wasm_diff(unbx(a)?, v)?)),
+        .Add(xs) => { let o: Vec<quotient_engine.ast.Expr> = []; for it in xs { o.push(wasm_diff(it, v)?) }; .Add(move o) },
+        .Mul(xs) => {
+            let acc: quotient_engine.ast.Expr = num_i64(1); let dacc: quotient_engine.ast.Expr = num_i64(0)
+            for it in xs {
+                let di = wasm_diff(it.clone(), v)?
+                dacc = .Add([.Mul([dacc, it.clone()]), .Mul([acc.clone(), di])])
+                acc = .Mul([acc, it.clone()])
+            }
+            dacc
+        },
+        .Div(l, r) => {
+            let u = unbx(l)?; let w = unbx(r)?
+            let num: quotient_engine.ast.Expr = .Add([.Mul([wasm_diff(u.clone(), v)?, w.clone()]), .Neg(bx(.Mul([u, wasm_diff(w.clone(), v)?])))])
+            .Div(bx(num), bx(.Pow(bx(w), bx(num_i64(2)))))
+        },
+        .Pow(b, e) => {
+            let base = unbx(b)?; let exp = unbx(e)?
+            if !expr_has_var(exp.clone(), v) {
+                return .Mul([exp.clone(), .Pow(bx(base.clone()), bx(.Add([exp, num_i64(-1)]))), wasm_diff(base, v)?])
+            }
+            if base is .Const(.E) { return .Mul([.Pow(bx(.Const(.E)), bx(exp.clone())), wasm_diff(exp, v)?]) }
+            fail .Unsupported("power")
+        },
+        .Call(name, args) => {
+            if args.len() != 1u64 { fail .Unsupported("call") }
+            let u = args[0u64].clone(); let du = wasm_diff(u.clone(), v)?
+            let outer: quotient_engine.ast.Expr = if name == "sin" { .Call("cos", [u]) }
+                else if name == "cos" { .Neg(bx(.Call("sin", [u]))) }
+                else if name == "exp" { .Call("exp", [u]) }
+                else if name == "ln" { .Div(bx(num_i64(1)), bx(u)) }
+                else { fail .Unsupported("fn") }
+            .Mul([outer, du])
+        },
+        _ => num_i64(0),
+    }
+}
+
+priv fn compact_antideriv(expr: quotient_engine.ast.Expr, v: str) -> Option<quotient_engine.ast.Expr> {
+    if !expr_has_var(expr.clone(), v) { return .Some(.Mul([expr.clone(), .Var(v.clone())])) }
+    match expr {
+        .Var(n) => if n == v { .Some(.Div(bx(.Pow(bx(.Var(v.clone())), bx(num_i64(2)))), bx(num_i64(2)))) } else { .None },
+        .Neg(a) => { let c = try { unbx(a)? } catch { _ => return .None }; let .Some(an) = compact_antideriv(c, v) else { return .None }; .Some(.Neg(bx(an.clone()))) },
+        .Add(xs) => { let o: Vec<quotient_engine.ast.Expr> = []; for it in xs { let .Some(an) = compact_antideriv(it, v) else { return .None }; o.push(an.clone()) }; .Some(.Add(move o)) },
+        .Mul(xs) => {
+            let cs: Vec<quotient_engine.ast.Expr> = []; let vs: Vec<quotient_engine.ast.Expr> = []
+            for it in xs { if expr_has_var(it.clone(), v) { vs.push(it.clone()) } else { cs.push(it.clone()) } }
+            if vs.len() != 1u64 { return .None }
+            let .Some(an) = compact_antideriv(vs[0u64].clone(), v) else { return .None }
+            cs.push(an.clone()); .Some(.Mul(move cs))
+        },
+        .Pow(b, e) => {
+            let bc = try { unbx(b)? } catch { _ => return .None }; let ec = try { unbx(e)? } catch { _ => return .None }
+            if bc is .Var(n) && n == v && !expr_has_var(ec.clone(), v) {
+                let np1: quotient_engine.ast.Expr = .Add([ec.clone(), num_i64(1)])
+                return .Some(.Div(bx(.Pow(bx(.Var(v.clone())), bx(np1.clone()))), bx(np1)))
+            }
+            if bc is .Const(.E) && ec is .Var(n) && n == v { return .Some(.Pow(bx(.Const(.E)), bx(.Var(v.clone())))) }
+            .None
+        },
+        .Call(n, xs) => {
+            if xs.len() == 1u64 && xs[0u64] is .Var(vn) && vn == v {
+                if n == "sin" { return .Some(.Neg(bx(.Call("cos", [.Var(v.clone())])))) }
+                if n == "cos" { return .Some(.Call("sin", [.Var(v.clone())])) }
+                if n == "exp" { return .Some(.Call("exp", [.Var(v.clone())])) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn implicit_res(source: str) -> quotient_engine.ast.Expr fails { CalculusError } {
+    match parse_one_expr(source)? {
+        .Rel(.Eq, l, r) => simplify_expr(.Add([unbx(l)?, .Neg(bx(unbx(r)?))])),
+        _ => fail .InvalidRequest("Expected equation"),
+    }
+}
+
+
+priv fn fmt_signed(c: f64) -> str {
+    if abs_f64(c) < 1e-9 { "" } else if c > 0.0 { " + ${fmt_num(c)}" } else { " - ${fmt_num(-c)}" }
+}
+priv fn wasm_strip_fn(source: str) -> str {
+    match split_fn_call(source) { .Some((_, body)) => body, .None => trim_ws(source) }
+}
+
+/// Compact WASM calculus router entry point used by wire.blood (quotient_call).
+pub fn route_wasm(op: CalculusOp, source: str) -> CalculusResult fails { CalculusError } {
+    let s = trim_ws(source)
+    if s.is_empty() { fail .EmptyInput }
+    match op {
+        .Diff => {
+            let expr_str = ""; let v = "x"; let order: i64 = 1
+            if is_leibniz_diff_prefix(s) {
+                let vs = 3u64
+                if starts_with(s, "d^") {
+                    let i = 2u64
+                    while i < s.len() && is_digit(s.byte(i)) { i += 1u64 }
+                    order = parse_i64_str(s[2u64..i].clone()) ?? 1
+                    vs = i + 2u64
+                }
+                let j = vs
+                while j < s.len() && is_ident_char(s.byte(j)) { j += 1u64 }
+                v = req_var(s[vs..j].clone())?
+                if j < s.len() && s.byte(j) == 94u8 { j += 1u64; while j < s.len() && is_digit(s.byte(j)) { j += 1u64 } }
+                expr_str = strip_outer_parens(trim_ws(s[j..s.len()].clone()))
+            } else {
+                let args = split_top_level(wasm_strip_fn(s), 44u8)
+                if args.is_empty() { fail .InvalidRequest("diff") }
+                expr_str = args[0u64].clone()
+                v = if args.len() >= 2u64 { req_var(args[1u64].clone())? } else { infer_var(expr_str) }
+                if args.len() >= 3u64 { order = parse_i64_str(args[2u64].clone()) ?? fail .InvalidRequest("order") }
+            }
+            if has_top_level_byte(expr_str, 61u8) {
+                let f = implicit_res(expr_str)?
+                return mk_expr(.Diff, simplify_expr(.Div(bx(.Neg(bx(wasm_diff(f.clone(), "x")?))), bx(wasm_diff(f, "y")?))), expr_str)
+            }
+            if order < 1 || order > 12 { fail .Limit("order") }
+            let cur = parse_one_expr(expr_str)?
+            for _ in 0..order { cur = simplify_expr(wasm_diff(cur, v)?) }
+            mk_expr(.Diff, cur, expr_str)
+        },
+        .Integrate => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            if args.is_empty() { fail .InvalidRequest("int") }
+            let (e_str, dx_v) = strip_trailing_dx(args[0u64].clone())
+            let v = if args.len() >= 2u64 { req_var(args[1u64].clone())? } else { dx_v ?? infer_var(e_str) }
+            let .Some(anti_raw) = compact_antideriv(simplify_expr(parse_one_expr(e_str)?), v) else { fail .Unsupported("integrand") }; let anti = simplify_expr(anti_raw)
+            let bt = try { quotient_engine.ast.to_text(anti.clone())? } catch { _ => "" }
+            let bl = try { quotient_engine.ast.to_latex(anti)? } catch { _ => bt.clone() }
+            mk_res(.Integrate, "${bt} + C", "${bl} + C", [], e_str)
+        },
+        .DefiniteIntegral => {
+            let e_str = ""; let v = "x"; let lo_s = ""; let hi_s = ""
+            if starts_with(s, "int_") {
+                let p1 = split_top_level(s[4u64..s.len()].clone(), 94u8)
+                if p1.len() != 2u64 { fail .InvalidRequest("int_a^b") }
+                lo_s = p1[0u64].clone()
+                let rhs_i = p1[1u64].clone()
+                let o_at = 0u64
+                for i in 0u64..rhs_i.len() { if rhs_i.byte(i) == 40u8 { o_at = i; break } }
+                if o_at == 0u64 { fail .InvalidRequest("int_a^b") }
+                hi_s = trim_ws(rhs_i[0u64..o_at].clone())
+                let (es, dx_v) = strip_trailing_dx(rhs_i[o_at + 1u64..rhs_i.len() - 1u64].clone())
+                e_str = es; v = dx_v ?? infer_var(e_str)
+            } else {
+                let args = split_top_level(wasm_strip_fn(s), 44u8)
+                if args.len() == 4u64 { e_str = args[0u64].clone(); v = req_var(args[1u64].clone())?; lo_s = args[2u64].clone(); hi_s = args[3u64].clone() }
+                else if args.len() == 3u64 { let (es, dx_v) = strip_trailing_dx(args[0u64].clone()); e_str = es; v = dx_v ?? infer_var(e_str); lo_s = args[1u64].clone(); hi_s = args[2u64].clone() }
+                else { fail .InvalidRequest("definite_integral") }
+            }
+            let expr = simplify_expr(parse_one_expr(e_str)?)
+            let a = eval_constant_f64(lo_s)?; let b = eval_constant_f64(hi_s)?
+            if abs_f64(a - b) < 1e-12 { return mk_num(.DefiniteIntegral, 0.0, e_str) }
+            let h = (b - a) / 200.0
+            let sum = (eval_at(expr.clone(), v, a) ?? 0.0) + (eval_at(expr.clone(), v, b) ?? 0.0)
+            for i in 1..200 { sum = sum + (if i % 2 == 0 { 2.0 } else { 4.0 }) * (eval_at(expr.clone(), v, a + i.to_f64() * h) ?? 0.0) }
+            mk_num(.DefiniteIntegral, sum * h / 3.0, e_str)
+        },
+        .Limit => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            let v = ""; let raw_pt = ""
+            if args.len() == 2u64 {
+                let sp = args[1u64].clone()
+                for i in 0u64..(if sp.len() > 1u64 { sp.len() - 1u64 } else { 0u64 }) {
+                    if sp.byte(i) == 45u8 && sp.byte(i + 1u64) == 62u8 { v = req_var(sp[0u64..i].clone())?; raw_pt = trim_ws(sp[i + 2u64..sp.len()].clone()); break }
+                }
+            } else if args.len() == 3u64 { v = req_var(args[1u64].clone())?; raw_pt = args[2u64].clone() }
+            if v.is_empty() || raw_pt.is_empty() { fail .InvalidRequest("limit") }
+            let side: i64 = 0; let pt_s = raw_pt.clone()
+            if raw_pt.len() > 1u64 {
+                let lb = raw_pt.byte(raw_pt.len() - 1u64)
+                if lb == 43u8 { side = 1; pt_s = trim_ws(raw_pt[0u64..raw_pt.len() - 1u64].clone()) }
+                else if lb == 45u8 { side = -1; pt_s = trim_ws(raw_pt[0u64..raw_pt.len() - 1u64].clone()) }
+            }
+            let e_str = args[0u64].clone(); let expr = parse_one_expr(e_str)?; let pt = eval_constant_f64(pt_s)?
+            if eval_at(expr.clone(), v, pt) is .Some(dv) { return mk_num(.Limit, dv, e_str) }
+            if expr is .Div(nb, db) {
+                let num = unbx(nb)?; let den = unbx(db)?
+                for _ in 0..3 {
+                    if eval_at(num.clone(), v, pt) is .Some(n0) && eval_at(den.clone(), v, pt) is .Some(d0) && abs_f64(n0) < 1e-9 && abs_f64(d0) < 1e-9 {
+                        num = wasm_diff(num, v)?; den = wasm_diff(den, v)?
+                        if eval_at(.Div(bx(num.clone()), bx(den.clone())), v, pt) is .Some(lv) { return mk_num(.Limit, lv, e_str) }
+                    } else { break }
+                }
+            }
+            let rv = eval_at(expr.clone(), v, pt + 1e-7); let lv = eval_at(expr, v, pt - 1e-7)
+            let chosen: Option<f64> = if side > 0 { rv } else if side < 0 { lv } else if rv is .Some(r) && lv is .Some(l) && abs_f64(r - l) < 1e-2 * (1.0 + abs_f64(r)) { .Some(0.5 * (r + l)) } else { .None }
+            if chosen is .Some(val) {
+                if abs_f64(val) > 1e5 { return mk_txt(.Limit, if val > 0.0 { "+inf" } else { "-inf" }, [], e_str) }
+                return mk_num(.Limit, val, e_str)
+            }
+            mk_txt(.Limit, "Does not exist", [], e_str)
+        },
+        .Series => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            if args.is_empty() { fail .InvalidRequest("series") }
+            let e_str = args[0u64].clone(); let v = infer_var(e_str); let c_s = "0"; let order: i64 = 5
+            if args.len() == 2u64 { order = parse_i64_str(args[1u64].clone()) ?? 5 }
+            else if args.len() == 3u64 {
+                if starts_with(s, "maclaurin(") { v = req_var(args[1u64].clone())?; order = parse_i64_str(args[2u64].clone()) ?? 5 }
+                else { c_s = args[1u64].clone(); order = parse_i64_str(args[2u64].clone()) ?? 5 }
+            } else if args.len() >= 4u64 {
+                v = req_var(args[1u64].clone())?; c_s = args[2u64].clone(); order = parse_i64_str(args[3u64].clone()) ?? 5
+            }
+            if order < 0 || order > 10 { fail .Limit("order") }
+            let cur = parse_one_expr(e_str)?; let c_val = eval_constant_f64(c_s)?
+            let dx: quotient_engine.ast.Expr = if abs_f64(c_val) < 1e-12 { .Var(v.clone()) } else { .Add([.Var(v.clone()), .Neg(bx(parse_one_expr(c_s)?))]) }
+            let terms: Vec<quotient_engine.ast.Expr> = []; let fact: i64 = 1
+            for k in 0..(order + 1) {
+                if k > 1 { fact = fact * k }
+                let at_c = eval_at(cur.clone(), v, c_val) ?? 0.0
+                if abs_f64(at_c) >= 1e-12 {
+                    let ri = if at_c >= 0.0 { (at_c + 0.5).to_i64() } else { (at_c - 0.5).to_i64() }
+                    let coeff: quotient_engine.ast.Expr = if abs_f64(at_c - ri.to_f64()) < 1e-9 { simplify_expr(.Div(bx(num_i64(ri)), bx(num_i64(fact)))) } else { .Float(at_c / fact.to_f64()) }
+                    terms.push(simplify_expr(.Mul([coeff, .Pow(bx(dx.clone()), bx(num_i64(k)))])))
+                }
+                if k < order { cur = simplify_expr(wasm_diff(cur, v)?) }
+            }
+            let poly: quotient_engine.ast.Expr = if terms.is_empty() { num_i64(0) } else if terms.len() == 1u64 { terms[0u64].clone() } else { simplify_expr(.Add(move terms)) }
+            mk_expr(.Series, poly, e_str)
+        },
+        .Tangent => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            if args.len() < 2u64 { fail .InvalidRequest("tangent") }
+            let e_str = args[0u64].clone(); let x0 = 0.0; let y0 = 0.0; let m = 0.0
+            if has_top_level_byte(e_str, 61u8) {
+                if args.len() >= 3u64 { x0 = eval_constant_f64(strip_var_eq(args[1u64].clone()))?; y0 = eval_constant_f64(strip_var_eq(args[2u64].clone()))? }
+                else { let cs = split_top_level(strip_outer_parens(args[1u64].clone()), 44u8); if cs.len() != 2u64 { fail .InvalidRequest("point") }; x0 = eval_constant_f64(cs[0u64].clone())?; y0 = eval_constant_f64(cs[1u64].clone())? }
+                let f = implicit_res(e_str)?
+                let vars: Map<str, f64> = Map.new(); vars.insert("x", x0); vars.insert("y", y0)
+                let fx = try { quotient_engine.numeric.evaluate(wasm_diff(f.clone(), "x")?, vars.clone(), .Rad)? } catch { _ => fail .InvalidRequest("undef") }
+                let fy = try { quotient_engine.numeric.evaluate(wasm_diff(f, "y")?, vars, .Rad)? } catch { _ => fail .InvalidRequest("undef") }
+                if abs_f64(fy) < 1e-9 { return mk_txt(.Tangent, "x = ${fmt_num(x0)}", [x0, y0], e_str) }
+                m = -fx / fy
+            } else {
+                x0 = eval_constant_f64(strip_var_eq(args[args.len() - 1u64].clone()))?
+                let expr = parse_one_expr(e_str)?
+                y0 = eval_at(expr.clone(), "x", x0) ?? fail .InvalidRequest("undef")
+                m = eval_at(wasm_diff(expr, "x")?, "x", x0) ?? fail .InvalidRequest("undef")
+            }
+            let b = y0 - m * x0
+            let t = if abs_f64(m) < 1e-9 { "y = ${fmt_num(b)}" } else { "y = ${fmt_num(m)}*x${fmt_signed(b)}" }
+            mk_txt(.Tangent, t, [x0, y0, m], e_str)
+        },
+        .CriticalPoints => {
+            let args = split_top_level(wasm_strip_fn(s), 44u8)
+            if args.is_empty() { fail .InvalidRequest("critical_points") }
+            let e_str = args[0u64].clone()
+            let v = if args.len() >= 2u64 { req_var(args[1u64].clone())? } else { infer_var(e_str) }
+            let df = simplify_expr(wasm_diff(parse_one_expr(e_str)?, v)?)
+            let d2f = simplify_expr(wasm_diff(df.clone(), v)?)
+            let xs: Vec<f64> = []
+            if (try quotient_engine.roots.find_expression(df, Map.new(), quotient_engine.roots.Options { x_min: -50.0, x_max: 50.0, samples: 400u64, mode: .Rad })) is .Ok(fd) {
+                for r in fd.roots { if r.x.is_finite() && (xs.is_empty() || abs_f64(r.x - xs[xs.len() - 1u64]) > 1e-5) { xs.push(r.x) } }
+            }
+            if xs.is_empty() { return mk_txt(.CriticalPoints, "none", [], e_str) }
+            let text = ""
+            for i in 0u64..xs.len() {
+                let x0 = xs[i]; let v2 = eval_at(d2f.clone(), v, x0) ?? 0.0
+                let kind = if v2 > 1e-7 { "local minimum" } else if v2 < -1e-7 { "local maximum" } else { "stationary inflection" }
+                let item = "${v} = ${fmt_num(x0)} (${kind})"
+                text = if i == 0u64 { item } else { "${text}, ${item}" }
+            }
+            mk_txt(.CriticalPoints, text, xs, e_str)
+        },
+        .Ode => {
+            let inner = wasm_strip_fn(s)
+            let semi = split_top_level(inner, 59u8)
+            let parts = if semi.len() >= 2u64 { semi } else { split_top_level(inner, 44u8) }
+            let eq_parts = split_top_level(parts[0u64].clone(), 61u8)
+            if eq_parts.len() != 2u64 { fail .InvalidRequest("ODE") }
+            let has_ivp = false; let x0 = 0.0; let y0 = 0.0
+            if parts.len() >= 2u64 {
+                let ieq = split_top_level(parts[1u64].clone(), 61u8)
+                if ieq.len() == 2u64 {
+                    let lhs = ieq[0u64].clone(); let o = 0u64
+                    for i in 0u64..lhs.len() { if lhs.byte(i) == 40u8 { o = i; break } }
+                    if o > 0u64 { x0 = eval_constant_f64(lhs[o + 1u64..lhs.len() - 1u64].clone())?; y0 = eval_constant_f64(ieq[1u64].clone())?; has_ivp = true }
+                }
+            }
+            let rhs = simplify_expr(parse_one_expr(eq_parts[1u64].clone())?)
+            if !expr_has_var(rhs.clone(), "y") {
+                let .Some(anti_raw) = compact_antideriv(rhs, "x") else { fail .Unsupported("ODE") }; let anti = simplify_expr(anti_raw)
+                let bt = try { quotient_engine.ast.to_text(anti.clone())? } catch { _ => "" }
+                if has_ivp {
+                    let c = y0 - (eval_at(anti, "x", x0) ?? 0.0)
+                    return mk_txt(.Ode, "y = ${bt}${fmt_signed(c)}", [c], parts[0u64].clone())
+                }
+                return mk_txt(.Ode, "y = ${bt} + C", [], parts[0u64].clone())
+            }
+            if !expr_has_var(rhs.clone(), "x") {
+                let kv = eval_constant_opt(simplify_expr(.Div(bx(rhs), bx(.Var("y")))))
+                if !kv.is_empty() {
+                    let k = kv[0u64]
+                    let ep = if abs_f64(k - 1.0) < 1e-9 { "e^x" } else { "e^(${fmt_num(k)}*x)" }
+                    if has_ivp {
+                        let c = if abs_f64(x0) < 1e-9 { y0 } else { y0 * (eval_at(.Pow(bx(.Const(.E)), bx(.Float(-k * x0))), "x", 0.0) ?? 1.0) }
+                        return mk_txt(.Ode, if abs_f64(c - 1.0) < 1e-9 { "y = ${ep}" } else { "y = ${fmt_num(c)}*${ep}" }, [c], parts[0u64].clone())
+                    }
+                    return mk_txt(.Ode, "y = C*${ep}", [], parts[0u64].clone())
+                }
+            }
+            fail .Unsupported("ODE")
+        },
+    }
+}
