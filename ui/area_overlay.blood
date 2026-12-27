@@ -1,0 +1,1127 @@
+/// Definite integral shaded area-under-curve overlay with draggable bounds [a, b] (QT-084).
+/// Visualizes positive (above x-axis) and negative (below x-axis) area regions with
+/// subtle translucent tints, draggable vertical handles, and a live symbolic/numeric
+/// definite integral readout evaluated in-process via quotient_engine.
+namespace quotient_ui.area_overlay
+
+pub const POSITIVE_ALPHA: f32 = 0.24
+pub const NEGATIVE_ALPHA: f32 = 0.24
+pub const HANDLE_HIT_PX: f32 = 12.0
+pub const HANDLE_LINE_W: f32 = 1.75
+pub const HANDLE_KNOB_R: f32 = 6.0
+pub const HANDLE_TAG_W: f32 = 22.0
+pub const HANDLE_TAG_H: f32 = 20.0
+pub const PILL_H: f32 = 34.0
+pub const PILL_RADIUS: f32 = 8.0
+pub const PILL_MARGIN: f32 = 12.0
+pub const STRIP_MAX_PX: f32 = 2.0
+pub const PI: f64 = 3.14159265358979323846
+
+@derive(Copy, Eq)
+pub enum DragHandle { None, Lower, Upper }
+
+@derive(Copy, Eq)
+pub enum EvalKind { Idle, Exact, Numeric, Error }
+
+@derive(Copy, Eq)
+pub enum RegionSign { Positive, Negative }
+
+/// Translucent tint for area above the x-axis (positive contribution).
+pub fn positive_fill(dark: bool) -> ui.Color {
+    if dark {
+        ui.Color.from_rgb(0x7fd6a8u32, POSITIVE_ALPHA)
+    } else {
+        ui.Color.from_rgb(0x009e73u32, POSITIVE_ALPHA)
+    }
+}
+
+/// Translucent tint for area below the x-axis (negative contribution).
+pub fn negative_fill(dark: bool) -> ui.Color {
+    if dark {
+        ui.Color.from_rgb(0xf2b8b5u32, NEGATIVE_ALPHA)
+    } else {
+        ui.Color.from_rgb(0xd55e00u32, NEGATIVE_ALPHA)
+    }
+}
+
+/// Handle accent color for vertical bound lines and draggable knobs.
+pub fn handle_color(dark: bool, active: bool) -> ui.Color {
+    let t = quotient_ui.design.tokens(dark)
+    if active { t.accent } else { t.ink }
+}
+
+/// Region sign label used in deterministic golden snapshots.
+pub fn sign_name(sign: RegionSign) -> str {
+    match sign {
+        RegionSign.Positive => "positive"
+        RegionSign.Negative => "negative"
+    }
+}
+
+/// A definite integral bound with both its numeric world coordinate and
+/// its exact symbolic expression string for quotient_engine evaluation.
+pub struct BoundValue {
+    pub value: f64 = 0.0
+    pub expr: str = "0"
+    pub snapped: bool = true
+}
+
+pub fn bound_symbolic(value: f64, expr: str) -> BoundValue {
+    BoundValue { value: value, expr: expr.clone(), snapped: true }
+}
+
+pub fn format_bound_float(v: f64) -> str {
+    if !v.is_finite() { return "0" }
+    let clean = if v.abs() < 1e-12 { 0.0 } else { v }
+    let s = ""
+    s.push_f64(clean, 4u8)
+    // Trim trailing zeros after decimal point for readable readouts.
+    let end = s.len()
+    let has_dot = false
+    for i in 0u64..s.len() {
+        if s.byte(i) == 46u8 { has_dot = true }
+    }
+    if has_dot {
+        while end > 1u64 && s.byte(end - 1u64) == 48u8 {
+            end -= 1u64
+        }
+        if end > 1u64 && s.byte(end - 1u64) == 46u8 {
+            end -= 1u64
+        }
+    }
+    let out = ""
+    for i in 0u64..end {
+        out.push_byte(s.byte(i))
+    }
+    if out == "-0" { return "0" }
+    move out
+}
+
+pub fn bound_numeric(value: f64) -> BoundValue {
+    BoundValue { value: value, expr: format_bound_float(value), snapped: false }
+}
+
+priv fn pi_quarter_expr(k: i64) -> str {
+    if k == 0i64 { return "0" }
+    let neg = k < 0i64
+    let ak = if neg { -k } else { k }
+    let out = if neg { "-" } else { "" }
+    if ak % 4i64 == 0i64 {
+        let m = ak / 4i64
+        if m == 1i64 {
+            out.push("pi")
+        } else {
+            out.push_u64(m.to_u64())
+            out.push("*pi")
+        }
+    } else if ak % 2i64 == 0i64 {
+        let m = ak / 2i64
+        if m == 1i64 {
+            out.push("pi/2")
+        } else {
+            out.push_u64(m.to_u64())
+            out.push("*pi/2")
+        }
+    } else {
+        if ak == 1i64 {
+            out.push("pi/4")
+        } else {
+            out.push_u64(ak.to_u64())
+            out.push("*pi/4")
+        }
+    }
+    move out
+}
+
+priv fn int_expr(k: i64) -> str {
+    if k == 0i64 { return "0" }
+    let out = if k < 0i64 { "-" } else { "" }
+    let ak = if k < 0i64 { -k } else { k }
+    out.push_u64(ak.to_u64())
+    move out
+}
+
+priv fn half_int_expr(k: i64) -> str {
+    let out = if k < 0i64 { "-" } else { "" }
+    let ak = if k < 0i64 { -k } else { k }
+    out.push_u64(ak.to_u64())
+    out.push("/2")
+    move out
+}
+
+/// Snaps a dragged world x coordinate to the closest symbolic landmark
+/// (integers, pi/4 multiples, or half-integers) within tolerance.
+pub fn snap_bound(world_x: f64, tolerance: f64) -> BoundValue {
+    if !world_x.is_finite() {
+        return bound_symbolic(0.0, "0")
+    }
+    let tol = if tolerance > 0.0 && tolerance.is_finite() { tolerance } else { 0.0 }
+    let best_dist = tol + 1.0
+    let best_val = world_x
+    let best_expr = ""
+    let found = false
+
+    // Check integers -12..=12
+    let ki = -12i64
+    while ki <= 12i64 {
+        let v = ki.to_f64()
+        let d = (world_x - v).abs()
+        if d <= tol && d < best_dist {
+            best_dist = d
+            best_val = v
+            best_expr = int_expr(ki)
+            found = true
+        }
+        ki += 1i64
+    }
+
+    // Check multiples of pi/4 in -16..=16 (covers -4*pi .. 4*pi)
+    let kp = -16i64
+    while kp <= 16i64 {
+        if kp != 0i64 {
+            let v = kp.to_f64() * (PI * 0.25)
+            let d = (world_x - v).abs()
+            if d <= tol && d < best_dist {
+                best_dist = d
+                best_val = v
+                best_expr = pi_quarter_expr(kp)
+                found = true
+            }
+        }
+        kp += 1i64
+    }
+
+    // Check odd half-integers -19/2 .. 19/2
+    let kh = -19i64
+    while kh <= 19i64 {
+        let v = kh.to_f64() * 0.5
+        let d = (world_x - v).abs()
+        if d <= tol && d < best_dist {
+            best_dist = d
+            best_val = v
+            best_expr = half_int_expr(kh)
+            found = true
+        }
+        kh += 2i64
+    }
+
+    if found {
+        BoundValue { value: best_val, expr: move best_expr, snapped: true }
+    } else {
+        bound_numeric(world_x)
+    }
+}
+
+/// Live definite integral evaluation result displayed in the overlay readout pill.
+pub struct IntegralReadout {
+    pub kind: EvalKind = EvalKind.Idle
+    pub value_text: str = ""
+    pub value_latex: str = ""
+    pub numeric_value: f64 = 0.0
+    pub method: str = ""
+    pub reversed: bool = false
+    pub antiderivative_text: str = ""
+    pub error_text: str = ""
+}
+
+pub fn idle_readout() -> IntegralReadout {
+    IntegralReadout {}
+}
+
+priv fn format_definite_error(e: quotient_engine.definite_integral.DefiniteError) -> str {
+    match e {
+        .Parse(_) => "parse error"
+        .Statement => "invalid expression"
+        .InvalidVariable => "invalid variable"
+        .InvalidBound { bound } => {
+            let s = "invalid bound: "
+            s.push(bound)
+            move s
+        }
+        .Divergent { location, reason } => {
+            let s = "divergent at "
+            s.push(location)
+            if !reason.is_empty() {
+                s.push(" (")
+                s.push(reason)
+                s.push(")")
+            }
+            move s
+        }
+        .Undefined { location } => {
+            let s = "undefined at "
+            s.push(location)
+            move s
+        }
+        .NotConverged => "not converged"
+        .Limit => "limit exceeded"
+        .Internal => "internal error"
+    }
+}
+
+/// Evaluates the definite integral of source over [lower_expr, upper_expr]
+/// in-process using quotient_engine.api.definite_integral_source.
+pub fn evaluate_integral(
+    source: str,
+    variable: str,
+    lower_expr: str,
+    upper_expr: str,
+) -> IntegralReadout {
+    if source.is_empty() {
+        return IntegralReadout {
+            kind: EvalKind.Error
+            error_text: "empty expression"
+        }
+    }
+    try {
+        let res = quotient_engine.api.definite_integral_source(source, variable, lower_expr, upper_expr)?
+        let kind = match res.status {
+            .Exact => EvalKind.Exact
+            .Numeric => EvalKind.Numeric
+        }
+        let val_text = if kind is EvalKind.Numeric {
+            format_bound_float(res.numeric_value)
+        } else {
+            res.value_text.clone()
+        }
+        IntegralReadout {
+            kind: kind
+            value_text: move val_text
+            value_latex: res.value_latex.clone()
+            numeric_value: res.numeric_value
+            method: res.method.clone()
+            reversed: res.reversed
+            antiderivative_text: res.antiderivative_text.clone()
+            error_text: ""
+        }
+    } catch {
+        err => IntegralReadout {
+            kind: EvalKind.Error
+            value_text: "undefined"
+            error_text: format_definite_error(err)
+        }
+    }
+}
+
+/// Interactive state for the definite integral area-under-curve overlay on one explicit curve.
+pub struct AreaOverlayState {
+    pub enabled: bool = false
+    pub curve_id: u64 = 1u64
+    pub source: str = "sin(x)"
+    pub variable: str = "x"
+    pub color_index: u64 = 0u64
+    pub bound_a: BoundValue = BoundValue { value: 0.0, expr: "0", snapped: true }
+    pub bound_b: BoundValue = BoundValue { value: 3.14159265358979323846, expr: "pi", snapped: true }
+    pub dragging: DragHandle = DragHandle.None
+    pub hovered: DragHandle = DragHandle.None
+    pub snap_enabled: bool = true
+    pub readout: IntegralReadout = IntegralReadout {}
+    pub eval_count: u64 = 0u64
+}
+
+/// Creates a new area overlay bound to an explicit curve (disabled until toggled on).
+pub fn new_state(curve_id: u64, source: str, color_index: u64) -> AreaOverlayState {
+    AreaOverlayState {
+        enabled: false
+        curve_id: curve_id
+        source: source.clone()
+        variable: "x"
+        color_index: color_index
+        bound_a: bound_symbolic(0.0, "0")
+        bound_b: bound_symbolic(PI, "pi")
+        dragging: DragHandle.None
+        hovered: DragHandle.None
+        snap_enabled: true
+        readout: idle_readout()
+        eval_count: 0u64
+    }
+}
+
+/// Re-evaluates the definite integral readout for the current curve and bounds.
+pub fn evaluate(mut s: AreaOverlayState) {
+    s.readout = evaluate_integral(s.source, s.variable, s.bound_a.expr, s.bound_b.expr)
+    s.eval_count += 1u64
+}
+
+/// Enables or disables the Area under curve overlay, refreshing the readout when enabled.
+pub fn set_enabled(mut s: AreaOverlayState, enabled: bool) {
+    s.enabled = enabled
+    if !enabled {
+        s.dragging = DragHandle.None
+        s.hovered = DragHandle.None
+        return
+    }
+    evaluate(mut s)
+}
+
+/// Toggles Area under curve on an explicit curve and returns the new enabled state.
+pub fn toggle(mut s: AreaOverlayState) -> bool {
+    set_enabled(mut s, !s.enabled)
+    s.enabled
+}
+
+/// Switches the target explicit curve and refreshes the integral when active.
+pub fn set_curve(mut s: AreaOverlayState, curve_id: u64, source: str, color_index: u64) {
+    s.curve_id = curve_id
+    s.source = source.clone()
+    s.color_index = color_index
+    if s.enabled {
+        evaluate(mut s)
+    }
+}
+
+/// Sets both bounds and updates the live integral readout when enabled.
+pub fn set_bounds(mut s: AreaOverlayState, a: BoundValue, b: BoundValue) {
+    s.bound_a = BoundValue { value: a.value, expr: a.expr.clone(), snapped: a.snapped }
+    s.bound_b = BoundValue { value: b.value, expr: b.expr.clone(), snapped: b.snapped }
+    if s.enabled {
+        evaluate(mut s)
+    }
+}
+
+/// Convenience setter for symbolic bounds with known world coordinates.
+pub fn set_bounds_source(mut s: AreaOverlayState, a_expr: str, a_val: f64, b_expr: str, b_val: f64) {
+    set_bounds(mut s, bound_symbolic(a_val, a_expr), bound_symbolic(b_val, b_expr))
+}
+
+/// Returns the ordered interval (min(a, b), max(a, b)) for area shading.
+pub fn ordered_interval(s: AreaOverlayState) -> (f64, f64) {
+    if s.bound_a.value <= s.bound_b.value {
+        (s.bound_a.value, s.bound_b.value)
+    } else {
+        (s.bound_b.value, s.bound_a.value)
+    }
+}
+
+/// Screen x coordinate of a bound in the active viewport.
+pub fn handle_screen_x(view: quotient_ui.viewport_state.ViewportState, world_x: f64) -> f64 {
+    let (sx, _) = quotient_ui.viewport_state.world_to_screen(view, world_x, 0.0)
+    sx
+}
+
+/// World snap tolerance equivalent to 6 screen pixels in the active viewport.
+pub fn snap_tolerance_world(view: quotient_ui.viewport_state.ViewportState) -> f64 {
+    let sx = quotient_ui.viewport_state.scale_x(view)
+    if sx > 0.0 && sx.is_finite() { 6.0 / sx } else { 0.05 }
+}
+
+/// Hit-tests the vertical bound handles a and b against a screen pointer coordinate.
+pub fn hit_test_handle(
+    s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> DragHandle {
+    if !s.enabled || !px.is_finite() || !py.is_finite() {
+        return DragHandle.None
+    }
+    if py < 0.0 || py > view.height {
+        return DragHandle.None
+    }
+    let ax = handle_screen_x(view, s.bound_a.value)
+    let bx = handle_screen_x(view, s.bound_b.value)
+    let da = (px - ax).abs()
+    let db = (px - bx).abs()
+    let hit = HANDLE_HIT_PX.to_f64()
+    let hit_a = da <= hit
+    let hit_b = db <= hit
+    if hit_a && hit_b {
+        if db <= da { DragHandle.Upper } else { DragHandle.Lower }
+    } else if hit_a {
+        DragHandle.Lower
+    } else if hit_b {
+        DragHandle.Upper
+    } else {
+        DragHandle.None
+    }
+}
+
+/// Starts dragging a vertical bound handle if the pointer hits a or b.
+/// Returns true when the overlay consumed the pointer-down event.
+pub fn pointer_down(
+    mut s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> bool {
+    let target = hit_test_handle(s, view, px, py)
+    if target is DragHandle.None {
+        return false
+    }
+    s.dragging = target
+    s.hovered = target
+    true
+}
+
+/// Updates hover state or drags the active vertical bound handle to px,
+/// re-evaluating the definite integral readout live on every bound change.
+pub fn pointer_move(
+    mut s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> bool {
+    if !s.enabled || !px.is_finite() || !py.is_finite() {
+        return false
+    }
+    if s.dragging is DragHandle.None {
+        s.hovered = hit_test_handle(s, view, px, py)
+        return false
+    }
+    let clamped_px = px.max(0.0).min(view.width)
+    let (wx, _) = quotient_ui.viewport_state.screen_to_world(view, clamped_px, py)
+    let next = if s.snap_enabled {
+        snap_bound(wx, snap_tolerance_world(view))
+    } else {
+        bound_numeric(wx)
+    }
+    match s.dragging {
+        DragHandle.Lower => {
+            s.bound_a = move next
+            evaluate(mut s)
+        }
+        DragHandle.Upper => {
+            s.bound_b = move next
+            evaluate(mut s)
+        }
+        DragHandle.None => {}
+    }
+    true
+}
+
+/// Releases any active bound handle drag. Returns true if a drag was active.
+pub fn pointer_up(mut s: AreaOverlayState) -> bool {
+    if s.dragging is DragHandle.None {
+        return false
+    }
+    s.dragging = DragHandle.None
+    true
+}
+
+/// Cancels any active drag and clears hover state.
+pub fn cancel_drag(mut s: AreaOverlayState) {
+    s.dragging = DragHandle.None
+    s.hovered = DragHandle.None
+}
+
+/// A contiguous world-space sampled curve run clipped to [lo, hi].
+pub struct ClippedRun {
+    pub xs: Vec<f64>
+    pub ys: Vec<f64>
+}
+
+/// Samples the explicit curve directly on the visible portion of [min(a, b), max(a, b)].
+pub fn sample_interval(
+    s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<ClippedRun> {
+    let out: Vec<ClippedRun> = []
+    if !s.enabled || s.source.is_empty() {
+        return move out
+    }
+    let (lo, hi) = ordered_interval(s)
+    if !lo.is_finite() || !hi.is_finite() || hi - lo <= 1e-12 {
+        return move out
+    }
+    let vis_lo = lo.max(view.x_min)
+    let vis_hi = hi.min(view.x_max)
+    if vis_hi - vis_lo <= 1e-12 {
+        return move out
+    }
+    let opts = quotient_engine.sampler.Options.new(vis_lo, vis_hi)
+    opts.y_min = view.y_min
+    opts.y_max = view.y_max
+    opts.base_intervals = 160u64
+    opts.max_points = 1024u64
+    opts.mode = mode
+    let exprs = [s.source.clone()]
+    try {
+        let plot = quotient_engine.api.plot_explicit(exprs, bindings, opts)?
+        for seg in plot.segments {
+            if seg.len() < 2u64 { continue }
+            let xs: Vec<f64> = []
+            let ys: Vec<f64> = []
+            for pt in seg {
+                if pt.x.is_finite() && pt.y.is_finite() && pt.x >= vis_lo - 1e-9 && pt.x <= vis_hi + 1e-9 {
+                    xs.push(pt.x.max(vis_lo).min(vis_hi))
+                    ys.push(pt.y)
+                }
+            }
+            if xs.len() >= 2u64 {
+                out.push(ClippedRun { xs: move xs, ys: move ys })
+            }
+        }
+        move out
+    } catch {
+        _ => move out
+    }
+}
+
+/// A closed screen-space polygon shading one contiguous positive or negative
+/// region between the explicit curve and the x-axis (y = 0).
+pub struct ShadedPolygon {
+    pub sign: RegionSign
+    pub color: ui.Color
+    pub points: Vec<quotient_ui.curve_renderer.ScreenPt>
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn world_pt_to_screen(
+    view: quotient_ui.viewport_state.ViewportState,
+    wx: f64,
+    wy: f64,
+) -> quotient_ui.curve_renderer.ScreenPt {
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, wx, wy)
+    let w = view.width.to_f32()
+    let h = view.height.to_f32()
+    quotient_ui.curve_renderer.ScreenPt {
+        x: clamp_f32(sx.to_f32(), 0.0, w)
+        y: clamp_f32(sy.to_f32(), 0.0, h)
+    }
+}
+
+priv fn push_closed_polygon(
+    mut out: Vec<ShadedPolygon>,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+    sign: RegionSign,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+) {
+    if xs.len() < 2u64 { return }
+    let has_area = false
+    for y in ys {
+        if y.abs() > 1e-9 { has_area = true }
+    }
+    if !has_area { return }
+    let pts: Vec<quotient_ui.curve_renderer.ScreenPt> = []
+    pts.push(world_pt_to_screen(view, xs[0u64], 0.0))
+    let i = 0u64
+    while i < xs.len() {
+        pts.push(world_pt_to_screen(view, xs[i], ys[i]))
+        i += 1u64
+    }
+    pts.push(world_pt_to_screen(view, xs[xs.len() - 1u64], 0.0))
+    let color = match sign {
+        RegionSign.Positive => positive_fill(dark)
+        RegionSign.Negative => negative_fill(dark)
+    }
+    out.push(ShadedPolygon { sign: sign, color: color, points: move pts })
+}
+
+/// Splits clipped curve runs at x-axis zero crossings (y = 0) and builds closed
+/// positive (y > 0) and negative (y < 0) shaded screen-space polygons.
+pub fn build_polygons(
+    runs: Vec<ClippedRun>,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+) -> Vec<ShadedPolygon> {
+    let out: Vec<ShadedPolygon> = []
+    let eps = 1e-12
+    for run in runs {
+        if run.xs.len() < 2u64 { continue }
+        let cur_xs: Vec<f64> = []
+        let cur_ys: Vec<f64> = []
+        let cur_sign: Option<RegionSign> = .None
+        let i = 0u64
+        while i + 1u64 < run.xs.len() {
+            let x0 = run.xs[i]
+            let y0 = run.ys[i]
+            let x1 = run.xs[i + 1u64]
+            let y1 = run.ys[i + 1u64]
+            let s0 = if y0 > eps { 1i64 } else if y0 < -eps { -1i64 } else { 0i64 }
+            let s1 = if y1 > eps { 1i64 } else if y1 < -eps { -1i64 } else { 0i64 }
+
+            if s0 == 0i64 && s1 == 0i64 {
+                match cur_sign {
+                    .Some(sg) => {
+                        push_closed_polygon(mut out, view, dark, sg, cur_xs, cur_ys)
+                        cur_xs = []
+                        cur_ys = []
+                        cur_sign = .None
+                    }
+                    .None => {}
+                }
+            } else if (s0 > 0i64 && s1 < 0i64) || (s0 < 0i64 && s1 > 0i64) {
+                let t = y0 / (y0 - y1)
+                let xz = x0 + t * (x1 - x0)
+                let sg0 = if s0 > 0i64 { RegionSign.Positive } else { RegionSign.Negative }
+                let sg1 = if s1 > 0i64 { RegionSign.Positive } else { RegionSign.Negative }
+                match cur_sign {
+                    .Some(sg) => {
+                        if sg != sg0 {
+                            push_closed_polygon(mut out, view, dark, sg, cur_xs, cur_ys)
+                            cur_xs = []
+                            cur_ys = []
+                        }
+                    }
+                    .None => {}
+                }
+                if cur_xs.is_empty() {
+                    cur_xs.push(x0)
+                    cur_ys.push(y0)
+                }
+                cur_xs.push(xz)
+                cur_ys.push(0.0)
+                push_closed_polygon(mut out, view, dark, sg0, cur_xs, cur_ys)
+                cur_xs = [xz, x1]
+                cur_ys = [0.0, y1]
+                cur_sign = .Some(sg1)
+            } else {
+                let sg = if s0 > 0i64 || s1 > 0i64 { RegionSign.Positive } else { RegionSign.Negative }
+                match cur_sign {
+                    .Some(prev) => {
+                        if prev != sg {
+                            push_closed_polygon(mut out, view, dark, prev, cur_xs, cur_ys)
+                            cur_xs = []
+                            cur_ys = []
+                        }
+                    }
+                    .None => {}
+                }
+                if cur_xs.is_empty() {
+                    cur_xs.push(x0)
+                    cur_ys.push(y0)
+                }
+                cur_xs.push(x1)
+                cur_ys.push(y1)
+                cur_sign = .Some(sg)
+            }
+            i += 1u64
+        }
+        match cur_sign {
+            .Some(sg) => {
+                push_closed_polygon(mut out, view, dark, sg, cur_xs, cur_ys)
+            }
+            .None => {}
+        }
+    }
+    move out
+}
+
+/// One vertical translucent strip between the curve and the x-axis for GPU paint_rect.
+pub struct ShadedStrip {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub sign: RegionSign
+    pub color: ui.Color
+}
+
+/// Converts shaded polygons into narrow vertical screen-space strips so the
+/// Blood pkg/ui GPU canvas paints smooth translucent positive/negative area fills.
+pub fn build_strips(
+    polys: Vec<ShadedPolygon>,
+    view: quotient_ui.viewport_state.ViewportState,
+) -> Vec<ShadedStrip> {
+    let out: Vec<ShadedStrip> = []
+    let (_, axis_y_f64) = quotient_ui.viewport_state.world_to_screen(view, 0.0, 0.0)
+    let axis_y = clamp_f32(axis_y_f64.to_f32(), 0.0, view.height.to_f32())
+    for poly in polys {
+        if poly.points.len() < 4u64 { continue }
+        let last_curve = poly.points.len() - 2u64
+        let i = 1u64
+        while i < last_curve {
+            let p0 = poly.points[i]
+            let p1 = poly.points[i + 1u64]
+            let dx = p1.x - p0.x
+            if dx <= 0.01 {
+                i += 1u64
+                continue
+            }
+            let steps_f = std.f32.ceil(dx / STRIP_MAX_PX)
+            let steps = if steps_f < 1.0 { 1u64 } else { steps_f.to_u64() }
+            let step_w = dx / steps.to_f32()
+            let k = 0u64
+            while k < steps {
+                let t = (k.to_f32() + 0.5) / steps.to_f32()
+                let cy = p0.y + (p1.y - p0.y) * t
+                let top = if cy < axis_y { cy } else { axis_y }
+                let bot = if cy > axis_y { cy } else { axis_y }
+                let h = bot - top
+                if h > 0.25 {
+                    out.push(ShadedStrip {
+                        x: p0.x + k.to_f32() * step_w
+                        y: top
+                        w: step_w + 0.35
+                        h: h
+                        sign: poly.sign
+                        color: poly.color
+                    })
+                }
+                k += 1u64
+            }
+            i += 1u64
+        }
+    }
+    move out
+}
+
+/// Screen-space geometry for one draggable vertical bound handle (a or b).
+pub struct HandleVisual {
+    pub which: DragHandle
+    pub name: str
+    pub expr: str
+    pub x: f32
+    pub y0: f32
+    pub y1: f32
+    pub knob_y: f32
+    pub tag_x: f32
+    pub tag_y: f32
+    pub tag_w: f32
+    pub tag_h: f32
+    pub line_color: ui.Color
+    pub fill_color: ui.Color
+    pub text_color: ui.Color
+    pub active: bool
+    pub visible: bool
+}
+
+priv fn build_one_handle(
+    which: DragHandle,
+    name: str,
+    bound: BoundValue,
+    active: bool,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+) -> HandleVisual {
+    let t = quotient_ui.design.tokens(dark)
+    let sx = handle_screen_x(view, bound.value)
+    let w = view.width.to_f32()
+    let h = view.height.to_f32()
+    let vis = sx >= -1.0 && sx <= view.width + 1.0
+    let x = clamp_f32(sx.to_f32(), 0.0, w)
+    let (_, axis_y_f64) = quotient_ui.viewport_state.world_to_screen(view, 0.0, 0.0)
+    let knob_y = clamp_f32(axis_y_f64.to_f32(), 28.0, h - 28.0)
+    let tag_w = HANDLE_TAG_W
+    let tag_h = HANDLE_TAG_H
+    let tag_x = clamp_f32(x - tag_w * 0.5, 4.0, w - tag_w - 4.0)
+    let tag_y = clamp_f32(knob_y + 12.0, 4.0, h - tag_h - 4.0)
+    let line_col = handle_color(dark, active)
+    let fill_col = if active { t.accent } else { t.surface }
+    let text_col = if active { t.accent_ink } else { t.ink }
+    HandleVisual {
+        which: which
+        name: name.clone()
+        expr: bound.expr.clone()
+        x: x
+        y0: 0.0
+        y1: h
+        knob_y: knob_y
+        tag_x: tag_x
+        tag_y: tag_y
+        tag_w: tag_w
+        tag_h: tag_h
+        line_color: line_col
+        fill_color: fill_col
+        text_color: text_col
+        active: active
+        visible: vis
+    }
+}
+
+/// Builds the two draggable vertical bound handles a (lower) and b (upper).
+pub fn build_handles(
+    s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+) -> Vec<HandleVisual> {
+    let out: Vec<HandleVisual> = []
+    if !s.enabled { return move out }
+    let a_active = (s.dragging is DragHandle.Lower) || (s.hovered is DragHandle.Lower)
+    let b_active = (s.dragging is DragHandle.Upper) || (s.hovered is DragHandle.Upper)
+    out.push(build_one_handle(DragHandle.Lower, "a", s.bound_a, a_active, view, dark))
+    out.push(build_one_handle(DragHandle.Upper, "b", s.bound_b, b_active, view, dark))
+    move out
+}
+
+/// Floating readout pill displaying the live definite integral value on the Graph canvas.
+pub struct ReadoutPill {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub radius: f32
+    pub fill: ui.Color
+    pub stroke: ui.Color
+    pub text_color: ui.Color
+    pub text_x: f32
+    pub text_y: f32
+    pub label: str
+    pub visible: bool
+}
+
+/// Formats the live readout pill text, e.g. "Area [0, pi] sin(x) dx = 2".
+pub fn format_readout_label(s: AreaOverlayState) -> str {
+    let out = "Area ["
+    out.push(s.bound_a.expr)
+    out.push(", ")
+    out.push(s.bound_b.expr)
+    out.push("] ")
+    out.push(s.source)
+    out.push(" d")
+    out.push(s.variable)
+    match s.readout.kind {
+        EvalKind.Exact => {
+            out.push(" = ")
+            out.push(s.readout.value_text)
+        }
+        EvalKind.Numeric => {
+            out.push(" ~= ")
+            out.push(s.readout.value_text)
+        }
+        EvalKind.Error => {
+            out.push(" : ")
+            out.push(s.readout.error_text)
+        }
+        EvalKind.Idle => {
+            out.push(" = ...")
+        }
+    }
+    move out
+}
+
+/// Builds the top-left floating live area readout pill positioned cleanly inside the canvas.
+pub fn build_readout_pill(
+    s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    dark: bool,
+) -> ReadoutPill {
+    let t = quotient_ui.design.tokens(dark)
+    let label = format_readout_label(s)
+    let char_w = 7.4f32
+    let pad_x = 12.0f32
+    let raw_w = label.len().to_f32() * char_w + pad_x * 2.0
+    let max_w = (view.width.to_f32() - PILL_MARGIN * 2.0).max(120.0)
+    let w = if raw_w < 160.0 { 160.0 } else if raw_w > max_w { max_w } else { raw_w }
+    let x = PILL_MARGIN
+    let y = PILL_MARGIN
+    let text_col = if s.readout.kind is EvalKind.Error { t.danger } else { t.ink }
+    ReadoutPill {
+        x: x
+        y: y
+        w: w
+        h: PILL_H
+        radius: PILL_RADIUS
+        fill: t.raised
+        stroke: t.hairline
+        text_color: text_col
+        text_x: x + pad_x
+        text_y: y + (PILL_H - 14.0) * 0.5
+        label: move label
+        visible: s.enabled
+    }
+}
+
+/// Paints the area-under-curve shaded strips, draggable vertical handles a and b,
+/// and live integral readout pill onto the Blood pkg/ui View.
+pub fn paint(
+    s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    if !s.enabled { return }
+    let runs = sample_interval(s, view, bindings, mode)
+    let polys = build_polygons(runs, view, dark)
+    let strips = build_strips(polys, view)
+    for st in strips {
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(st.x, st.y, st.w, st.h)
+            fill: st.color
+        })
+    }
+
+    let font = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    let handles = build_handles(s, view, dark)
+    for h in handles {
+        if !h.visible { continue }
+        let y = h.y0
+        while y < h.y1 {
+            let seg_h = if y + 8.0 < h.y1 { 8.0 } else { h.y1 - y }
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(h.x - HANDLE_LINE_W * 0.5, y, HANDLE_LINE_W, seg_h)
+                fill: h.line_color
+            })
+            y += 13.0
+        }
+        let d = HANDLE_KNOB_R * 2.0
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(h.x - HANDLE_KNOB_R, h.knob_y - HANDLE_KNOB_R, d, d)
+            fill: h.line_color
+        })
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(h.tag_x, h.tag_y, h.tag_w, h.tag_h)
+            fill: h.fill_color
+        })
+        let _ = v.paint_text(h.name, ui.PaintText {
+            at: ui.Rect.new(h.tag_x + 7.0, h.tag_y + 3.0, h.tag_w - 8.0, 14.0)
+            color: h.text_color
+            font: font
+        })
+    }
+
+    let pill = build_readout_pill(s, view, dark)
+    if pill.visible {
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(pill.x - 1.0, pill.y - 1.0, pill.w + 2.0, pill.h + 2.0)
+            fill: pill.stroke
+        })
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(pill.x, pill.y, pill.w, pill.h)
+            fill: pill.fill
+        })
+        let _ = v.paint_text(pill.label, ui.PaintText {
+            at: ui.Rect.new(pill.text_x, pill.text_y, pill.w - 16.0, 14.0)
+            color: pill.text_color
+            font: font
+        })
+    }
+}
+
+/// Paints the full graph scene: Cartesian grid, shaded area overlay, explicit curve,
+/// draggable handles, and live readout pill.
+pub fn paint_scene(
+    s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    let spec = quotient_ui.curve_renderer.explicit_spec(s.curve_id, s.source, s.color_index)
+    quotient_ui.curve_renderer.paint_scene(view, [spec], bindings, mode, dark, mut v)
+    paint(s, view, bindings, mode, dark, mut v)
+}
+
+priv fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+/// Reference viewport for the QT-084 golden SVG: 800x600 framed around [-3.5, 5.5].
+pub fn golden_view() -> quotient_ui.viewport_state.ViewportState {
+    let v = quotient_ui.viewport_state.new(800.0, 600.0)
+    quotient_ui.viewport_state.fit_bounds(v, -3.5, 5.5, -2.5, 2.5)
+}
+
+/// Reference state for the QT-084 golden SVG: sin(x) over [-pi/2, pi],
+/// showing both negative ([-pi/2, 0]) and positive ([0, pi]) shaded regions,
+/// draggable handles a and b, and live exact integral readout = 1.
+pub fn golden_state() -> AreaOverlayState {
+    let s = new_state(1u64, "sin(x)", 0u64)
+    set_bounds_source(mut s, "-pi/2", -PI * 0.5, "pi", PI)
+    set_enabled(mut s, true)
+    move s
+}
+
+/// Deterministic text snapshot combining the Cartesian grid, explicit curve,
+/// shaded positive/negative area polygons, draggable handles a and b, and
+/// live area readout pill for light and dark SVG golden verification.
+pub fn scene_snapshot(
+    s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+) -> str {
+    let spec = quotient_ui.curve_renderer.explicit_spec(s.curve_id, s.source, s.color_index)
+    let out = quotient_ui.curve_renderer.scene_snapshot(view, [spec], bindings, mode, dark)
+    if !s.enabled {
+        return move out
+    }
+    let runs = sample_interval(s, view, bindings, mode)
+    let polys = build_polygons(runs, view, dark)
+    for poly in polys {
+        out.push("area_poly ")
+        out.push(sign_name(poly.sign))
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(poly.color).to_u64(), 6u64)
+        out.push(" ")
+        push_px(mut out, poly.color.a)
+        for p in poly.points {
+            out.push(" ")
+            push_px(mut out, p.x)
+            out.push(",")
+            push_px(mut out, p.y)
+        }
+        out.push("\n")
+    }
+    let handles = build_handles(s, view, dark)
+    for h in handles {
+        if !h.visible { continue }
+        out.push("handle_line ")
+        out.push(h.name)
+        out.push(" ")
+        push_px(mut out, h.x)
+        out.push(" ")
+        push_px(mut out, h.y0)
+        out.push(" ")
+        push_px(mut out, h.y1)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(h.line_color).to_u64(), 6u64)
+        out.push("\n")
+
+        out.push("handle_knob ")
+        out.push(h.name)
+        out.push(" ")
+        push_px(mut out, h.x)
+        out.push(" ")
+        push_px(mut out, h.knob_y)
+        out.push(" ")
+        push_px(mut out, HANDLE_KNOB_R)
+        out.push(" ")
+        push_px(mut out, h.tag_x)
+        out.push(" ")
+        push_px(mut out, h.tag_y)
+        out.push(" ")
+        push_px(mut out, h.tag_w)
+        out.push(" ")
+        push_px(mut out, h.tag_h)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(h.line_color).to_u64(), 6u64)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(h.fill_color).to_u64(), 6u64)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(h.text_color).to_u64(), 6u64)
+        out.push(" \"")
+        out.push(h.name)
+        out.push("\"\n")
+    }
+    let pill = build_readout_pill(s, view, dark)
+    if pill.visible {
+        out.push("readout_pill ")
+        push_px(mut out, pill.x)
+        out.push(" ")
+        push_px(mut out, pill.y)
+        out.push(" ")
+        push_px(mut out, pill.w)
+        out.push(" ")
+        push_px(mut out, pill.h)
+        out.push(" ")
+        push_px(mut out, pill.radius)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(pill.fill).to_u64(), 6u64)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(pill.stroke).to_u64(), 6u64)
+        out.push("\n")
+
+        out.push("readout_text ")
+        push_px(mut out, pill.text_x)
+        out.push(" ")
+        push_px(mut out, pill.text_y)
+        out.push(" #")
+        out.push_hex_u64(quotient_ui.design.rgb_u32(pill.text_color).to_u64(), 6u64)
+        out.push(" \"")
+        out.push(pill.label)
+        out.push("\"\n")
+    }
+    move out
+}
