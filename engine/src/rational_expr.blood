@@ -156,3 +156,36 @@ pub fn fraction_from_ast(expression: quotient_engine.ast.Expr, variable: str) ->
     if converted.value.denominator.is_zero() { fail .ZeroDenominator }
     converted.value
 }
+
+/// Divide a polynomial exactly, failing when the division leaves a remainder.
+priv fn exact_div(a: quotient_engine.polynomial.Poly, b: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    let (q, r) = try { quotient_engine.polynomial.poly_div_rem(a, b)? } catch { e => fail poly_error(e) }
+    if !r.is_zero() { fail .Singular }
+    q
+}
+
+priv fn scale(p: quotient_engine.polynomial.Poly, factor: quotient_engine.rational.Rational) -> quotient_engine.polynomial.Poly fails { RationalExprError } {
+    let c = try { quotient_engine.polynomial.Poly.constant(factor)? } catch { e => fail poly_error(e) }
+    mul(p, c)?
+}
+
+/// Cancel the monic GCD and make the denominator monic. Returns the reduced
+/// fraction and the monic cancelled factor (one when nothing cancels).
+pub fn reduce_fraction(f: Fraction) -> (Fraction, quotient_engine.polynomial.Poly) fails { RationalExprError } {
+    if f.denominator.is_zero() { fail .ZeroDenominator }
+    let g = try { quotient_engine.polynomial.poly_gcd(f.numerator, f.denominator)? } catch { e => fail poly_error(e) }
+    let numerator = exact_div(f.numerator, g)?
+    let denominator = exact_div(f.denominator, g)?
+    let lead = denominator.coefficient(degree(denominator).to_u64())
+    let inverse = try { n(1).div(lead)? } catch { e => fail .Arithmetic(e) }
+    let reduced = Fraction { numerator: scale(numerator, inverse)?, denominator: scale(denominator, inverse)? }
+    (reduced, g)
+}
+
+/// Render a reduced fraction as an expression, dropping a denominator of one.
+pub fn fraction_to_ast(f: Fraction, variable: str) -> quotient_engine.ast.Expr fails { RationalExprError } {
+    let top = try { quotient_engine.polynomial.poly_to_ast(f.numerator, variable)? } catch { e => fail poly_error(e) }
+    if f.denominator == one()? { return top }
+    let bottom = try { quotient_engine.polynomial.poly_to_ast(f.denominator, variable)? } catch { e => fail poly_error(e) }
+    .Div(quotient_engine.ast.boxed(top), quotient_engine.ast.boxed(bottom))
+}
