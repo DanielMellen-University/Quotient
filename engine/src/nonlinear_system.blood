@@ -700,6 +700,16 @@ priv fn sort_points(points: Vec<Point>) -> Vec<Point> {
     out
 }
 
+/// True when both equations describe the same curve, up to a constant factor.
+priv fn same_curve(equations: Vec<Equation>) -> bool fails { NonlinearError } {
+    let a = simplified(residual(copy_equation(equations[0u64])?)?)?
+    let b = simplified(residual(copy_equation(equations[1u64])?)?)?
+    let same = try { quotient_engine.ast.expr_eq(clone_expr(a)?, clone_expr(b)?)? } catch { _ => false }
+    if same { return true }
+    let neg_b = simplified(.Neg(boxed(b)))?
+    try { quotient_engine.ast.expr_eq(a, neg_b)? } catch { _ => false }
+}
+
 /// Solve by substitution. Returns None when the substituted equation is not polynomial.
 priv fn solve_by_substitution(equations: Vec<Equation>, names: Vec<str>) -> Option<NonlinearSolution> fails { NonlinearError } {
     let method: Method = .Substitution
@@ -911,6 +921,24 @@ priv fn solve_by_newton(equations: Vec<Equation>, names: Vec<str>) -> NonlinearS
 /// Solve a nonlinear system of two equations in two variables.
 pub fn solve(source: str) -> NonlinearSolution fails { NonlinearError } {
     let (equations, names) = read_system(source)?
+    if same_curve(copy_equations(equations)?)? {
+        let first_text = equations[0u64].text.clone()
+        let second_text = equations[1u64].text.clone()
+        let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new(), previous: "" }
+        note(mut rec, .Simplify, "Write the system as equation 1: ${first_text} and equation 2: ${second_text}.", "${first_text}; ${second_text}")?
+        note(mut rec, .Evaluate, "Both equations describe the same curve, so every point on that curve is a solution.", "same curve")?
+        return NonlinearSolution {
+            variables: names,
+            equations: [first_text, second_text],
+            outcome: .Infinite,
+            method: .Substitution,
+            approximate: false,
+            points: [],
+            solution_text: "Infinitely many solutions",
+            steps: rec.steps.clone(),
+            log: rec.log.clone(),
+        }
+    }
     if solve_by_substitution(copy_equations(equations)?, names)? is .Some(result) { return result }
     solve_by_newton(equations, names)?
 }
