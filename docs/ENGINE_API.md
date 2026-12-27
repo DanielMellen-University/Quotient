@@ -773,7 +773,9 @@ the deduplication gap are reported once, in increasing order.
 
 The result is a `NumericSolution`:
 
-- `outcome` is `Roots` or `NoRootInInterval`.
+- `outcome` is `Roots`, `NoRootInInterval`, or `AllReal` when the equation
+  holds at every sampled point, as in `x = x` or
+  `sin(x)^2 + cos(x)^2 = 1`. Then `roots_text` reads `All real numbers`.
 - `roots` lists each root with its `value`, the `residual` of `LHS - RHS`
   there, display `text`, and `tangent` when it is a touch.
 - `roots_text` joins the roots for display, for example
