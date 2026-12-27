@@ -211,3 +211,145 @@ pub fn script_font_pt(base_pt: f32, depth: u32) -> f32 {
 priv fn max_f32(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
 }
+
+/// Internal baseline-relative layout box (x = 0 at left, y = 0 at baseline).
+priv struct LayoutBox {
+    metrics: MathMetrics
+    cmds: Vec<DrawCmd>
+}
+
+priv fn box_empty() -> LayoutBox {
+    LayoutBox { metrics: metrics_empty(), cmds: Vec<DrawCmd>.new() }
+}
+
+priv fn shift_cmd(cmd: DrawCmd, dx: f32, dy: f32) -> DrawCmd {
+    match cmd {
+        DrawCmd.Text { x, y, w, h, text, size_pt, style, italic, color } =>
+            DrawCmd.Text { x: x + dx, y: y + dy, w, h, text: text.clone(), size_pt, style, italic, color }
+        DrawCmd.Rule { x, y, w, h, color } =>
+            DrawCmd.Rule { x: x + dx, y: y + dy, w, h, color }
+        DrawCmd.Stroke { x0, y0, x1, y1, thickness, color } =>
+            DrawCmd.Stroke { x0: x0 + dx, y0: y0 + dy, x1: x1 + dx, y1: y1 + dy, thickness, color }
+    }
+}
+
+priv fn append_shifted(mut dst: Vec<DrawCmd>, src: Vec<DrawCmd>, dx: f32, dy: f32) {
+    for cmd in src {
+        dst.push(shift_cmd(cmd, dx, dy))
+    }
+}
+
+/// Converts a baseline-relative LayoutBox into a top-left TypesetResult.
+priv fn finalize_box(b: LayoutBox, cfg: TypesetConfig) -> TypesetResult {
+    let cmds = Vec<DrawCmd>.new()
+    append_shifted(mut cmds, b.cmds, 0.0, b.metrics.ascent)
+    TypesetResult {
+        metrics: b.metrics
+        commands: cmds
+        dark: cfg.dark
+        scale: if cfg.scale > 0.0 { cfg.scale } else { 1.0 }
+        font_pt: cfg.font_pt
+        font_stack: quotient_ui.design.FONT_MATH
+    }
+}
+
+/// Proportional character advance ratio in em units for STIX Two Math.
+priv fn char_advance_em(ch: std.text.Char, italic: bool) -> f32 {
+    let base = match ch {
+        32 => 0.25 // space
+        46 | 44 | 58 | 59 => 0.28 // . , : ;
+        105 | 106 | 108 | 73 | 124 => 0.30 // i j l I |
+        40 | 41 | 91 | 93 => 0.34 // ( ) [ ]
+        102 | 114 | 116 => 0.38 // f r t
+        49 => 0.50 // 1
+        48 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 => 0.52 // digits
+        109 | 119 => 0.78 // m w
+        77 | 87 => 0.86 // M W
+        43 | 45 | 61 | 60 | 62 => 0.68 // + - = < >
+        177 | 8722 | 8800 | 8804 | 8805 => 0.68 // +- minus != <= >=
+        183 => 0.32 // middle dot
+        8734 => 0.82 // infinity
+        _ => if ch >= 65 && ch <= 90 { 0.66 } else { 0.54 }
+    }
+    if italic { base + 0.03 } else { base }
+}
+
+/// Estimates horizontal advance width in logical points for a math text run.
+pub fn measure_advance(text: str, size_pt: f32, style: GlyphStyle) -> f32 {
+    let italic = is_italic_style(style)
+    let total_em: f32 = 0.0
+    let at = 0u64
+    while at < text.len() {
+        let sc = std.text.decode_char(text, at)
+        total_em = total_em + char_advance_em(sc.c, italic)
+        at = at + sc.len
+    }
+    total_em * size_pt
+}
+
+/// Maps common Greek identifier names to their STIX Two Math Unicode glyphs.
+pub fn greek_symbol(name: str) -> str {
+    if name == "alpha" { "\u{03b1}" }
+    else if name == "beta" { "\u{03b2}" }
+    else if name == "gamma" { "\u{03b3}" }
+    else if name == "delta" { "\u{03b4}" }
+    else if name == "Delta" { "\u{0394}" }
+    else if name == "epsilon" { "\u{03b5}" }
+    else if name == "theta" { "\u{03b8}" }
+    else if name == "lambda" { "\u{03bb}" }
+    else if name == "mu" { "\u{03bc}" }
+    else if name == "pi" { "\u{03c0}" }
+    else if name == "sigma" { "\u{03c3}" }
+    else if name == "phi" { "\u{03c6}" }
+    else if name == "omega" { "\u{03c9}" }
+    else if name == "Omega" { "\u{03a9}" }
+    else { name.clone() }
+}
+
+priv fn layout_text_atom(text: str, size_pt: f32, style: GlyphStyle, color: ui.Color) -> LayoutBox {
+    let w = measure_advance(text, size_pt, style)
+    let asc = size_pt * 0.78
+    let desc = size_pt * 0.22
+    let cmds = Vec<DrawCmd>.new()
+    let italic = is_italic_style(style)
+    cmds.push(DrawCmd.Text {
+        x: 0.0
+        y: -asc
+        w
+        h: asc + desc
+        text: text.clone()
+        size_pt
+        style
+        italic
+        color
+    })
+    LayoutBox {
+        metrics: MathMetrics { width: w, ascent: asc, descent: desc }
+        cmds
+    }
+}
+
+priv fn layout_const(c: quotient_engine.ast.MathConst, size_pt: f32, color: ui.Color) -> LayoutBox {
+    match c {
+        .Pi => layout_text_atom("\u{03c0}", size_pt, GlyphStyle.Variable, color)
+        .E => layout_text_atom("e", size_pt, GlyphStyle.Variable, color)
+        .I => layout_text_atom("i", size_pt, GlyphStyle.Variable, color)
+        .Inf => layout_text_atom("\u{221e}", size_pt, GlyphStyle.Operator, color)
+    }
+}
+
+priv fn format_float_str(v: f64) -> str {
+    let raw = std.text.show(v)
+    if raw.contains(".") {
+        let end = raw.len()
+        while end > 1u64 && raw.byte(end - 1u64) == 48u8 {
+            end -= 1u64
+        }
+        if end > 1u64 && raw.byte(end - 1u64) == 46u8 {
+            end -= 1u64
+        }
+        raw[0u64..end].clone()
+    } else {
+        raw
+    }
+}
