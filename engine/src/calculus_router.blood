@@ -688,3 +688,48 @@ priv fn wasm_diff(expr: quotient_engine.ast.Expr, v: str) -> quotient_engine.ast
     }
 }
 
+priv fn compact_antideriv(expr: quotient_engine.ast.Expr, v: str) -> Option<quotient_engine.ast.Expr> {
+    if !expr_has_var(expr.clone(), v) { return .Some(.Mul([expr.clone(), .Var(v.clone())])) }
+    match expr {
+        .Var(n) => if n == v { .Some(.Div(bx(.Pow(bx(.Var(v.clone())), bx(num_i64(2)))), bx(num_i64(2)))) } else { .None },
+        .Neg(a) => { let c = try { unbx(a)? } catch { _ => return .None }; let .Some(an) = compact_antideriv(c, v) else { return .None }; .Some(.Neg(bx(an.clone()))) },
+        .Add(xs) => { let o: Vec<quotient_engine.ast.Expr> = []; for it in xs { let .Some(an) = compact_antideriv(it, v) else { return .None }; o.push(an.clone()) }; .Some(.Add(move o)) },
+        .Mul(xs) => {
+            let cs: Vec<quotient_engine.ast.Expr> = []; let vs: Vec<quotient_engine.ast.Expr> = []
+            for it in xs { if expr_has_var(it.clone(), v) { vs.push(it.clone()) } else { cs.push(it.clone()) } }
+            if vs.len() != 1u64 { return .None }
+            let .Some(an) = compact_antideriv(vs[0u64].clone(), v) else { return .None }
+            cs.push(an.clone()); .Some(.Mul(move cs))
+        },
+        .Pow(b, e) => {
+            let bc = try { unbx(b)? } catch { _ => return .None }; let ec = try { unbx(e)? } catch { _ => return .None }
+            if bc is .Var(n) && n == v && !expr_has_var(ec.clone(), v) {
+                let np1: quotient_engine.ast.Expr = .Add([ec.clone(), num_i64(1)])
+                return .Some(.Div(bx(.Pow(bx(.Var(v.clone())), bx(np1.clone()))), bx(np1)))
+            }
+            if bc is .Const(.E) && ec is .Var(n) && n == v { return .Some(.Pow(bx(.Const(.E)), bx(.Var(v.clone())))) }
+            .None
+        },
+        .Call(n, xs) => {
+            if xs.len() == 1u64 && xs[0u64] is .Var(vn) && vn == v {
+                if n == "sin" { return .Some(.Neg(bx(.Call("cos", [.Var(v.clone())])))) }
+                if n == "cos" { return .Some(.Call("sin", [.Var(v.clone())])) }
+                if n == "exp" { return .Some(.Call("exp", [.Var(v.clone())])) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn implicit_res(source: str) -> quotient_engine.ast.Expr fails { CalculusError } {
+    match parse_one_expr(source)? {
+        .Rel(.Eq, l, r) => simplify_expr(.Add([unbx(l)?, .Neg(bx(unbx(r)?))])),
+        _ => fail .InvalidRequest("Expected equation"),
+    }
+}
+
+
+priv fn fmt_signed(c: f64) -> str {
+    if abs_f64(c) < 1e-9 { "" } else if c > 0.0 { " + ${fmt_num(c)}" } else { " - ${fmt_num(-c)}" }
+}
