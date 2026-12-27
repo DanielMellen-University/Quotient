@@ -174,3 +174,51 @@ priv fn as_rational(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.ra
     }
 }
 
+/// Read an angle as a rational multiple of pi. Zero is the multiple 0.
+priv fn pi_multiple(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { TrigError } {
+    match expr {
+        .Const(.Pi) => .Some(quotient_engine.rational.Rational.one()),
+        .Num(value) => if value.is_zero() { .Some(value.clone()) } else { .None },
+        .Neg(inner) => {
+            let .Some(value) = pi_multiple(child(inner)?)? else { return .None }
+            .Some(value.neg())
+        },
+        .Div(a, b) => {
+            let .Some(top) = pi_multiple(child(a)?)? else { return .None }
+            let .Some(bottom) = as_rational(child(b)?)? else { return .None }
+            if bottom.is_zero() { return .None }
+            .Some(rat_div(top, bottom)?)
+        },
+        .Mul(factors) => {
+            let scale = quotient_engine.rational.Rational.one()
+            let pis = 0u64
+            for factor in factors {
+                if pi_multiple(factor)? is .Some(value) {
+                    // A factor that is the number zero is not a pi multiple marker.
+                    if as_rational(factor)? is .Some(_) {
+                        scale = rat_mul(scale, value)?
+                    } else {
+                        pis += 1u64
+                        scale = rat_mul(scale, value)?
+                    }
+                } else if as_rational(factor)? is .Some(number) {
+                    scale = rat_mul(scale, number)?
+                } else {
+                    return .None
+                }
+            }
+            if pis == 1u64 { return .Some(scale) }
+            if pis == 0u64 && scale.is_zero() { return .Some(scale) }
+            .None
+        },
+        .Add(terms) => {
+            let total = quotient_engine.rational.Rational.zero()
+            for term in terms {
+                let .Some(value) = pi_multiple(term)? else { return .None }
+                total = try { total.add(value)? } catch { e => fail .Arithmetic(e) }
+            }
+            .Some(total)
+        },
+        _ => .None,
+    }
+}
