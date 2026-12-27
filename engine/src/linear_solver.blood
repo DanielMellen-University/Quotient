@@ -226,3 +226,124 @@ priv fn choose_variable(left: quotient_engine.ast.Expr, right: quotient_engine.a
     if found.len() == 1u64 { return found[0u64].clone() }
     fail .AmbiguousVariable
 }
+
+priv struct Form {
+    coeff: quotient_engine.ast.Expr,
+    constant: quotient_engine.ast.Expr,
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { LinearError } {
+    let found: Vec<str> = []
+    names(value, mut found)?
+    found.contains(variable)
+}
+
+priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.is_empty() { return integer(1) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
+
+priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return integer(0) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+priv fn negate(move value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    .Neg(boxed(move value))
+}
+
+priv fn as_integer(value: quotient_engine.ast.Expr) -> Option<i64> fails { LinearError } {
+    match value {
+        .Num(n) => {
+            if n.denominator() != std.bigint.BigInt.one() { return .None }
+            try { .Some(n.numerator().to_i64_checked()?) } catch { _ => .None }
+        },
+        .Neg(inner) => {
+            match as_integer(child(inner)?)? {
+                .Some(k) => .Some(-k),
+                .None => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Split an expanded expression into coeff * variable + constant.
+priv fn linear_form(value: quotient_engine.ast.Expr, variable: str) -> Form fails { LinearError } {
+    match value {
+        .Num(_) => Form { coeff: integer(0), constant: value.clone() },
+        .Float(_) => fail .NotLinear,
+        .Const(_) => Form { coeff: integer(0), constant: value.clone() },
+        .Var(name) => {
+            if name == variable {
+                Form { coeff: integer(1), constant: integer(0) }
+            } else {
+                Form { coeff: integer(0), constant: .Var(name.clone()) }
+            }
+        },
+        .Neg(inner) => {
+            let form = linear_form(child(inner)?, variable)?
+            Form { coeff: negate(form.coeff), constant: negate(form.constant) }
+        },
+        .Add(terms) => {
+            let coeffs: Vec<quotient_engine.ast.Expr> = []
+            let constants: Vec<quotient_engine.ast.Expr> = []
+            for term in terms {
+                let form = linear_form(term, variable)?
+                coeffs.push(move form.coeff)
+                constants.push(move form.constant)
+            }
+            Form { coeff: sum(move coeffs), constant: sum(move constants) }
+        },
+        .Mul(factors) => {
+            let dependent: Vec<quotient_engine.ast.Expr> = []
+            let independent: Vec<quotient_engine.ast.Expr> = []
+            for factor in factors {
+                if depends(factor, variable)? { dependent.push(factor.clone()) } else { independent.push(factor.clone()) }
+            }
+            if dependent.is_empty() { return Form { coeff: integer(0), constant: .Mul(move independent) } }
+            if dependent.len() > 1u64 { fail .NotLinear }
+            let form = linear_form(dependent[0u64].clone(), variable)?
+            let scale = product(move independent)
+            Form {
+                coeff: product([clone(scale)?, form.coeff]),
+                constant: product([scale, form.constant]),
+            }
+        },
+        .Div(top, bottom) => {
+            let denominator = child(bottom)?
+            if depends(denominator, variable)? { fail .NotLinear }
+            let form = linear_form(child(top)?, variable)?
+            Form {
+                coeff: .Div(boxed(form.coeff), boxed(clone(denominator)?)),
+                constant: .Div(boxed(form.constant), boxed(denominator)),
+            }
+        },
+        .Pow(base, exponent) => {
+            let b = child(base)?
+            let e = child(exponent)?
+            if !depends(b, variable)? && !depends(e, variable)? {
+                return Form { coeff: integer(0), constant: .Pow(boxed(b), boxed(e)) }
+            }
+            if depends(e, variable)? { fail .NotLinear }
+            match as_integer(e)? {
+                .Some(k) => {
+                    if k == 1i64 { linear_form(b, variable)? }
+                    else if k == 0i64 { fail .NotLinear }
+                    else { fail .NotLinear }
+                },
+                .None => fail .NotLinear,
+            }
+        },
+        .Call(_, args) => {
+            for arg in args {
+                if depends(arg, variable)? { fail .NotLinear }
+            }
+            Form { coeff: integer(0), constant: value.clone() }
+        },
+        _ => fail .NotLinear,
+    }
+}
+
