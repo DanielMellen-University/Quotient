@@ -473,3 +473,146 @@ priv fn rational_log(base: quotient_engine.rational.Rational, value: quotient_en
 priv fn rat_pow(base: quotient_engine.rational.Rational, k: i64) -> quotient_engine.rational.Rational fails { ExpLogError } {
     try { base.pow_i64(k)? } catch { _ => fail .Limit }
 }
+
+// ---------- recognizing logarithms and exponentials ----------
+
+priv fn is_digit_text(value: str) -> bool {
+    if value.len() == 0u64 || value.len() > 6u64 { return false }
+    for i in 0u64..value.len() {
+        let b = value.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+priv fn digits_value(value: str) -> i64 {
+    let out = 0i64
+    for i in 0u64..value.len() { out = out * 10i64 + (value.byte(i) - 48u8).to_i64() }
+    out
+}
+
+priv fn starts_with(value: str, prefix: str) -> bool {
+    if value.len() < prefix.len() { return false }
+    for i in 0u64..prefix.len() {
+        if value.byte(i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn suffix_after(value: str, prefix: str) -> str {
+    let out = ""
+    for i in prefix.len()..value.len() { out.push_byte(value.byte(i)) }
+    out
+}
+
+priv struct LogForm {
+    base: Base,
+    arg: quotient_engine.ast.Expr,
+}
+
+/// Read ln(u), log10(u), log2(u), log(u), log(u, b), or log_b(u).
+priv fn log_form(expr: quotient_engine.ast.Expr) -> Option<LogForm> fails { ExpLogError } {
+    let .Call(name, args) = expr else { return .None }
+    if name == "ln" && args.len() == 1u64 { return .Some(LogForm { base: .E, arg: clone(args[0u64])? }) }
+    if name == "log10" && args.len() == 1u64 { return .Some(LogForm { base: .Rat(rint(10)), arg: clone(args[0u64])? }) }
+    if name == "lg" && args.len() == 1u64 { return .Some(LogForm { base: .Rat(rint(10)), arg: clone(args[0u64])? }) }
+    if name == "log2" && args.len() == 1u64 { return .Some(LogForm { base: .Rat(rint(2)), arg: clone(args[0u64])? }) }
+    if name == "log" {
+        if args.len() == 1u64 { return .Some(LogForm { base: .Rat(rint(10)), arg: clone(args[0u64])? }) }
+        if args.len() == 2u64 {
+            let base = constant_base(args[1u64].clone())?
+            return .Some(LogForm { base: base, arg: clone(args[0u64])? })
+        }
+        return .None
+    }
+    if starts_with(name, "log_") && args.len() == 1u64 {
+        let rest = suffix_after(name, "log_")
+        if is_digit_text(rest) { return .Some(LogForm { base: .Rat(rint(digits_value(rest))), arg: clone(args[0u64])? }) }
+    }
+    if starts_with(name, "log") && args.len() == 1u64 {
+        let rest = suffix_after(name, "log")
+        if is_digit_text(rest) { return .Some(LogForm { base: .Rat(rint(digits_value(rest))), arg: clone(args[0u64])? }) }
+    }
+    .None
+}
+
+/// A constant base written as a positive rational or e.
+priv fn constant_base(expr: quotient_engine.ast.Expr) -> Base fails { ExpLogError } {
+    if expr is .Const(.E) { return .E }
+    let .Some(value) = rational_value(expr)? else { fail .Unsupported }
+    .Rat(value)
+}
+
+priv struct ExpForm {
+    base: Base,
+    exponent: quotient_engine.ast.Expr,
+}
+
+/// Read b^u or exp(u).
+priv fn exp_form(expr: quotient_engine.ast.Expr) -> Option<ExpForm> fails { ExpLogError } {
+    match expr {
+        .Call(name, args) => {
+            if name == "exp" && args.len() == 1u64 { return .Some(ExpForm { base: .E, exponent: clone(args[0u64])? }) }
+            .None
+        },
+        .Pow(base, exponent) => {
+            let b = child(base)?
+            if b is .Const(.E) { return .Some(ExpForm { base: .E, exponent: child(exponent)? }) }
+            let .Some(value) = rational_value(b)? else { return .None }
+            .Some(ExpForm { base: .Rat(value), exponent: child(exponent)? })
+        },
+        _ => .None,
+    }
+}
+
+priv fn contains_var(expr: quotient_engine.ast.Expr, variable: str) -> bool fails { ExpLogError } {
+    names(expr)?.contains(variable)
+}
+
+/// True when the expression contains a logarithm whose argument has the unknown.
+priv fn has_variable_log(expr: quotient_engine.ast.Expr, variable: str) -> bool fails { ExpLogError } {
+    if log_form(clone(expr)?)? is .Some(found) {
+        if contains_var(found.arg, variable)? { return true }
+    }
+    match expr {
+        .Add(terms) | .Mul(terms) => {
+            for term in terms {
+                if has_variable_log(term, variable)? { return true }
+            }
+            false
+        },
+        .Div(a, b) | .Pow(a, b) => has_variable_log(child(a)?, variable)? || has_variable_log(child(b)?, variable)?,
+        .Neg(inner) => has_variable_log(child(inner)?, variable)?,
+        .Call(_, args) => {
+            for arg in args {
+                if has_variable_log(arg, variable)? { return true }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// True when the expression contains an exponential whose exponent has the unknown.
+priv fn has_variable_exp(expr: quotient_engine.ast.Expr, variable: str) -> bool fails { ExpLogError } {
+    if exp_form(clone(expr)?)? is .Some(found) {
+        if contains_var(found.exponent, variable)? { return true }
+    }
+    match expr {
+        .Add(terms) | .Mul(terms) => {
+            for term in terms {
+                if has_variable_exp(term, variable)? { return true }
+            }
+            false
+        },
+        .Div(a, b) | .Pow(a, b) => has_variable_exp(child(a)?, variable)? || has_variable_exp(child(b)?, variable)?,
+        .Neg(inner) => has_variable_exp(child(inner)?, variable)?,
+        .Call(_, args) => {
+            for arg in args {
+                if has_variable_exp(arg, variable)? { return true }
+            }
+            false
+        },
+        _ => false,
+    }
+}
