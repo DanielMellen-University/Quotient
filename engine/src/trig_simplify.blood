@@ -445,3 +445,100 @@ priv fn scaled(coefficient: quotient_engine.rational.Rational, move body: quotie
     }
     product([.Num(coefficient.clone()), move body])
 }
+
+/// Apply one Pythagorean identity inside a sum.
+/// Add the numeric terms of a sum into one constant term.
+priv fn merge_constants(terms: Vec<quotient_engine.ast.Expr>) -> Vec<quotient_engine.ast.Expr> fails { TrigError } {
+    let total = quotient_engine.rational.Rational.zero()
+    let count = 0u64
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for term in terms {
+        if as_rational(term.clone())? is .Some(value) {
+            total = try { total.add(value)? } catch { e => fail .Arithmetic(e) }
+            count += 1u64
+        } else {
+            out.push(term.clone())
+        }
+    }
+    if count < 2u64 { return terms.clone() }
+    if !total.is_zero() { out.push(.Num(total)) }
+    if out.is_empty() { out.push(integer(0)) }
+    move out
+}
+
+priv fn pythagorean(expr: quotient_engine.ast.Expr) -> Option<Change> fails { TrigError } {
+    let flat: Vec<quotient_engine.ast.Expr> = []
+    flatten_add(expr, mut flat)?
+    let terms = merge_constants(flat)?
+    if terms.len() < 2u64 { return .None }
+    let squares: Vec<Option<SquareTerm>> = []
+    let constants: Vec<Option<quotient_engine.rational.Rational>> = []
+    for term in terms {
+        squares.push(square_term(term.clone())?)
+        constants.push(as_rational(term.clone())?)
+    }
+    // c*sin(u)^2 + c*cos(u)^2 = c
+    for i in 0u64..terms.len() {
+        for j in 0u64..terms.len() {
+            if i == j { continue }
+            let .Some(a) = squares[i].clone() else { continue }
+            let .Some(b) = squares[j].clone() else { continue }
+            let pair = (a.name == "sin" && b.name == "cos") || (a.name == "cos" && b.name == "sin")
+            if !pair || a.coefficient != b.coefficient { continue }
+            if !same(a.arg.clone(), b.arg.clone())? { continue }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for k in 0u64..terms.len() {
+                if k != i && k != j { out.push(terms[k].clone()) }
+            }
+            if a.coefficient != quotient_engine.rational.Rational.one() || !out.is_empty() {
+                out.push(.Num(a.coefficient.clone()))
+            } else {
+                out.push(integer(1))
+            }
+            let u = text(a.arg)?
+            let explanation = "The Pythagorean identity says sin(${u})^2 + cos(${u})^2 = 1, so these terms combine into ${a.coefficient.to_str()}."
+            return .Some(change(sum(move out), "pythagorean", "Use sin squared plus cos squared equals one", explanation))
+        }
+    }
+    // c - c*cos(u)^2 = c*sin(u)^2 and c - c*sin(u)^2 = c*cos(u)^2
+    for i in 0u64..terms.len() {
+        let .Some(c) = constants[i].clone() else { continue }
+        if c.is_zero() || c.is_negative() { continue }
+        for j in 0u64..terms.len() {
+            if i == j { continue }
+            let .Some(b) = squares[j].clone() else { continue }
+            if b.coefficient != c.neg() { continue }
+            let replacement = if b.name == "cos" { "sin" } else if b.name == "sin" { "cos" } else { "" }
+            if replacement == "" { continue }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for k in 0u64..terms.len() {
+                if k != i && k != j { out.push(terms[k].clone()) }
+            }
+            out.push(scaled(c.clone(), square(call(replacement, b.arg.clone()))))
+            let u = text(b.arg)?
+            let explanation = "Rearranging sin(${u})^2 + cos(${u})^2 = 1 gives ${text(terms[i])?} + -${b.name}(${u})^2 = ${replacement}(${u})^2."
+            return .Some(change(sum(move out), "pythagorean", "Rewrite one minus a squared trig function", explanation))
+        }
+    }
+    // c + c*tan(u)^2 = c*sec(u)^2 and c + c*cot(u)^2 = c*csc(u)^2
+    for i in 0u64..terms.len() {
+        let .Some(c) = constants[i].clone() else { continue }
+        if c.is_zero() || c.is_negative() { continue }
+        for j in 0u64..terms.len() {
+            if i == j { continue }
+            let .Some(b) = squares[j].clone() else { continue }
+            if b.coefficient != c { continue }
+            let replacement = if b.name == "tan" { "sec" } else if b.name == "cot" { "csc" } else { "" }
+            if replacement == "" { continue }
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for k in 0u64..terms.len() {
+                if k != i && k != j { out.push(terms[k].clone()) }
+            }
+            out.push(scaled(c.clone(), square(call(replacement, b.arg.clone()))))
+            let u = text(b.arg)?
+            let explanation = "The identity 1 + ${b.name}(${u})^2 = ${replacement}(${u})^2 turns these terms into ${replacement}(${u})^2."
+            return .Some(change(sum(move out), "pythagorean", "Use one plus tangent squared", explanation))
+        }
+    }
+    .None
+}
