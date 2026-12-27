@@ -214,3 +214,67 @@ test "overlapping 18 percent inequality fills blend cleanly into a distinct inte
         assert rgb_ov != rgb2
     }
 }
+
+test "ImplicitRenderer renders 64x64 during pan/zoom and upgrades to 128x128 after 120 ms settle" {
+    let r = quotient_ui.implicit_renderer.new_renderer()
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let specs: Vec<quotient_ui.implicit_renderer.RegionSpec> = [
+        quotient_ui.implicit_renderer.implicit_spec(1u64, "x^2 + y^2 = 16", 0u64),
+        quotient_ui.implicit_renderer.inequality_spec(2u64, "y < x^2 - 2", 1u64),
+        quotient_ui.implicit_renderer.inequality_spec(3u64, "y >= -x", 2u64),
+    ]
+    let bindings = Map.new<str, f64>()
+
+    // Initial settled sync runs at 128x128.
+    assert quotient_ui.implicit_renderer.sync(mut r, view, specs, bindings, .Rad)
+    assert r.last_tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+    assert r.implicits.len() == 1u64 && r.implicits[0u64].columns == 128u64
+    assert r.recompute_count == 1u64
+
+    // Repeat sync with identical inputs reuses cache.
+    assert !quotient_ui.implicit_renderer.sync(mut r, view, specs, bindings, .Rad)
+    assert r.recompute_count == 1u64
+
+    // Active pan drops immediately to 64x64.
+    let panned = quotient_ui.viewport_state.pan_pixels(view, 40.0, -20.0)
+    quotient_ui.implicit_renderer.begin_motion(mut r)
+    assert quotient_ui.implicit_renderer.sync(mut r, panned, specs, bindings, .Rad)
+    assert r.last_tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+    assert r.implicits[0u64].columns == 64u64 && r.implicits[0u64].rows == 64u64
+    let coarse_pts = r.implicits[0u64].point_count
+
+    // Motion stops: 100 ms later still 64x64.
+    quotient_ui.implicit_renderer.end_motion(mut r)
+    assert !quotient_ui.implicit_renderer.tick(mut r, 100.0)
+    assert !quotient_ui.implicit_renderer.sync(mut r, panned, specs, bindings, .Rad)
+    assert r.last_tier == quotient_ui.implicit_renderer.ResolutionTier.Coarse
+
+    // 20 ms more (120 ms total) upgrades to 128x128.
+    assert quotient_ui.implicit_renderer.tick(mut r, 20.0)
+    assert quotient_ui.implicit_renderer.sync(mut r, panned, specs, bindings, .Rad)
+    assert r.last_tier == quotient_ui.implicit_renderer.ResolutionTier.Fine
+    assert r.implicits[0u64].columns == 128u64 && r.implicits[0u64].rows == 128u64
+    assert r.implicits[0u64].point_count > coarse_pts
+    assert r.upgrade_count == 1u64
+}
+
+test "strict inequality emits dashed strokes and non-strict inequality emits solid strokes" {
+    let view = quotient_ui.viewport_state.new(800.0, 600.0)
+    let strict_s = quotient_ui.implicit_renderer.sample_inequality(
+        quotient_ui.implicit_renderer.inequality_spec(2u64, "y < x^2 - 2", 1u64),
+        view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    let nonstrict_s = quotient_ui.implicit_renderer.sample_inequality(
+        quotient_ui.implicit_renderer.inequality_spec(3u64, "y >= -x", 2u64),
+        view, Map.new<str, f64>(), .Rad, quotient_ui.implicit_renderer.ResolutionTier.Fine
+    )
+    let dashed_cmds = quotient_ui.implicit_renderer.strokes_for_inequality(strict_s, view)
+    let solid_cmds = quotient_ui.implicit_renderer.strokes_for_inequality(nonstrict_s, view)
+    assert !dashed_cmds.is_empty() && !solid_cmds.is_empty()
+    for c in dashed_cmds {
+        assert c.style == quotient_ui.curve_renderer.StrokeKind.Dashed
+    }
+    for c in solid_cmds {
+        assert c.style == quotient_ui.curve_renderer.StrokeKind.Solid
+    }
+}
