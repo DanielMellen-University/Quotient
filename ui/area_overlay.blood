@@ -57,3 +57,157 @@ pub fn sign_name(sign: RegionSign) -> str {
         RegionSign.Negative => "negative"
     }
 }
+
+/// A definite integral bound with both its numeric world coordinate and
+/// its exact symbolic expression string for quotient_engine evaluation.
+pub struct BoundValue {
+    pub value: f64 = 0.0
+    pub expr: str = "0"
+    pub snapped: bool = true
+}
+
+pub fn bound_symbolic(value: f64, expr: str) -> BoundValue {
+    BoundValue { value: value, expr: expr.clone(), snapped: true }
+}
+
+pub fn format_bound_float(v: f64) -> str {
+    if !v.is_finite() { return "0" }
+    let clean = if v.abs() < 1e-12 { 0.0 } else { v }
+    let s = ""
+    s.push_f64(clean, 4u8)
+    // Trim trailing zeros after decimal point for readable readouts.
+    let end = s.len()
+    let has_dot = false
+    for i in 0u64..s.len() {
+        if s.byte(i) == 46u8 { has_dot = true }
+    }
+    if has_dot {
+        while end > 1u64 && s.byte(end - 1u64) == 48u8 {
+            end -= 1u64
+        }
+        if end > 1u64 && s.byte(end - 1u64) == 46u8 {
+            end -= 1u64
+        }
+    }
+    let out = ""
+    for i in 0u64..end {
+        out.push_byte(s.byte(i))
+    }
+    if out == "-0" { return "0" }
+    move out
+}
+
+pub fn bound_numeric(value: f64) -> BoundValue {
+    BoundValue { value: value, expr: format_bound_float(value), snapped: false }
+}
+
+priv fn pi_quarter_expr(k: i64) -> str {
+    if k == 0i64 { return "0" }
+    let neg = k < 0i64
+    let ak = if neg { -k } else { k }
+    let out = if neg { "-" } else { "" }
+    if ak % 4i64 == 0i64 {
+        let m = ak / 4i64
+        if m == 1i64 {
+            out.push("pi")
+        } else {
+            out.push_u64(m.to_u64())
+            out.push("*pi")
+        }
+    } else if ak % 2i64 == 0i64 {
+        let m = ak / 2i64
+        if m == 1i64 {
+            out.push("pi/2")
+        } else {
+            out.push_u64(m.to_u64())
+            out.push("*pi/2")
+        }
+    } else {
+        if ak == 1i64 {
+            out.push("pi/4")
+        } else {
+            out.push_u64(ak.to_u64())
+            out.push("*pi/4")
+        }
+    }
+    move out
+}
+
+priv fn int_expr(k: i64) -> str {
+    if k == 0i64 { return "0" }
+    let out = if k < 0i64 { "-" } else { "" }
+    let ak = if k < 0i64 { -k } else { k }
+    out.push_u64(ak.to_u64())
+    move out
+}
+
+priv fn half_int_expr(k: i64) -> str {
+    let out = if k < 0i64 { "-" } else { "" }
+    let ak = if k < 0i64 { -k } else { k }
+    out.push_u64(ak.to_u64())
+    out.push("/2")
+    move out
+}
+
+/// Snaps a dragged world x coordinate to the closest symbolic landmark
+/// (integers, pi/4 multiples, or half-integers) within tolerance.
+pub fn snap_bound(world_x: f64, tolerance: f64) -> BoundValue {
+    if !world_x.is_finite() {
+        return bound_symbolic(0.0, "0")
+    }
+    let tol = if tolerance > 0.0 && tolerance.is_finite() { tolerance } else { 0.0 }
+    let best_dist = tol + 1.0
+    let best_val = world_x
+    let best_expr = ""
+    let found = false
+
+    // Check integers -12..=12
+    let ki = -12i64
+    while ki <= 12i64 {
+        let v = ki.to_f64()
+        let d = (world_x - v).abs()
+        if d <= tol && d < best_dist {
+            best_dist = d
+            best_val = v
+            best_expr = int_expr(ki)
+            found = true
+        }
+        ki += 1i64
+    }
+
+    // Check multiples of pi/4 in -16..=16 (covers -4*pi .. 4*pi)
+    let kp = -16i64
+    while kp <= 16i64 {
+        if kp != 0i64 {
+            let v = kp.to_f64() * (PI * 0.25)
+            let d = (world_x - v).abs()
+            if d <= tol && d < best_dist {
+                best_dist = d
+                best_val = v
+                best_expr = pi_quarter_expr(kp)
+                found = true
+            }
+        }
+        kp += 1i64
+    }
+
+    // Check odd half-integers -19/2 .. 19/2
+    let kh = -19i64
+    while kh <= 19i64 {
+        let v = kh.to_f64() * 0.5
+        let d = (world_x - v).abs()
+        if d <= tol && d < best_dist {
+            best_dist = d
+            best_val = v
+            best_expr = half_int_expr(kh)
+            found = true
+        }
+        kh += 2i64
+    }
+
+    if found {
+        BoundValue { value: best_val, expr: move best_expr, snapped: true }
+    } else {
+        bound_numeric(world_x)
+    }
+}
