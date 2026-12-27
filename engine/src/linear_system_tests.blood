@@ -1,0 +1,239 @@
+namespace quotient_engine.linear_system_tests
+
+priv fn solve(source: str) -> quotient_engine.linear_system.SystemSolution fails { quotient_engine.linear_system.SystemError } {
+    quotient_engine.api.solve_linear_system(source)?
+}
+
+priv fn error_kind(source: str) -> str {
+    try {
+        let _ = solve(source)?
+        "none"
+    } catch {
+        e => match e {
+            .Parse(_) => "parse",
+            .Empty => "empty",
+            .Malformed => "malformed",
+            .NotEquation => "not equation",
+            .NotLinear => "not linear",
+            .Undefined => "undefined",
+            .Limit => "limit",
+            .Internal => "internal",
+        },
+    }
+}
+
+priv fn kinds(result: quotient_engine.linear_system.SystemSolution) -> Vec<str> {
+    let out: Vec<str> = []
+    for op in result.operations { out.push(op.kind.clone()) }
+    out
+}
+
+priv fn has_kind(result: quotient_engine.linear_system.SystemSolution, kind: str) -> bool {
+    kinds(result).contains(kind)
+}
+
+priv fn descriptions(result: quotient_engine.linear_system.SystemSolution) -> Vec<str> {
+    let out: Vec<str> = []
+    for op in result.operations { out.push(op.description.clone()) }
+    out
+}
+
+priv fn plain(text: str) -> bool {
+    if text.contains("\u{2014}") { return false }
+    let lower = text.clone()
+    for word in ["delve", "robust", "leverage", "seamless", "as an ai"] {
+        if lower.contains(word) { return false }
+    }
+    true
+}
+
+test "a two by two system has the unique solution x = 2, y = 1" {
+    let r = solve("2x + y = 5, x - y = 1")?
+    assert r.outcome == .Unique
+    assert r.solution_text == "x = 2, y = 1"
+    assert r.variables.len() == 2u64
+    assert r.variables[0u64] == "x" && r.variables[1u64] == "y"
+    assert r.contradiction is .None
+    assert r.free_variables.is_empty()
+}
+
+test "a three by three system separated by semicolons solves exactly" {
+    let r = solve("x + y + z = 6; 2x - y + z = 3; x + 2y - z = 2")?
+    assert r.outcome == .Unique
+    assert r.solution_text == "x = 1, y = 2, z = 3"
+    assert r.values.len() == 3u64
+    if r.values[2u64].value is .Some(v) { assert v.to_str() == "3" } else { assert false }
+}
+
+test "mixed comma and semicolon separators are accepted" {
+    let r = solve("x + y + z = 6, 2x - y + z = 3; x + 2y - z = 2")?
+    assert r.solution_text == "x = 1, y = 2, z = 3"
+}
+
+test "terms on both sides are moved before elimination" {
+    let r = solve("2x + 3 = y + 6, x + y = 2y + 1")?
+    assert r.outcome == .Unique
+    assert r.solution_text == "x = 2, y = 1"
+}
+
+test "fractional and negative coefficients stay exact" {
+    let r = solve("(1/2)x + y/3 = 1, x - y = 0")?
+    assert r.solution_text == "x = 6/5, y = 6/5"
+    let n = solve("-x + y = 0, x + y = 2")?
+    assert n.solution_text == "x = 1, y = 1"
+    assert descriptions(n)[0u64] == "Multiply row 1 by -1 so the pivot becomes 1."
+    let d = solve("0.5x + y = 1, x = 1")?
+    assert d.solution_text == "x = 1, y = 1/2"
+}
+
+test "arbitrary variable names keep their order of appearance" {
+    let r = solve("a + 2b = 4; 3a - b = 5")?
+    assert r.solution_text == "a = 2, b = 1"
+    let m = solve("y = 1, x + y = 3")?
+    assert m.solution_text == "y = 1, x = 2"
+    let u = solve("x_1 + x_2 = 3, x_1 - x_2 = 1")?
+    assert u.solution_text == "x_1 = 2, x_2 = 1"
+}
+
+test "a zero pivot swaps rows before elimination" {
+    let r = solve("0x + y = 2, x + y = 5")?
+    assert r.solution_text == "x = 3, y = 2"
+    assert kinds(r)[0u64] == "swap"
+    assert descriptions(r)[0u64] == "Swap row 1 and row 2 so the next pivot is not zero."
+    let o = solve("2x + 3y = 1, 4x + 6y = 2, x - y = 3")?
+    assert o.solution_text == "x = 2, y = -1"
+    assert has_kind(o, "swap")
+}
+
+test "an overdetermined consistent system has one solution" {
+    let r = solve("x + y = 3, x - y = 1, 2x = 4")?
+    assert r.outcome == .Unique
+    assert r.solution_text == "x = 2, y = 1"
+    let s = solve("x = 1, y = 2, x + y = 3")?
+    assert s.solution_text == "x = 1, y = 2"
+}
+
+test "an overdetermined inconsistent system reports the contradictory row" {
+    let r = solve("x + y = 3, x - y = 1, x = 5")?
+    assert r.outcome == .NoSolution
+    assert r.solution_text == "No solution"
+    if r.contradiction is .Some(c) { assert c == "0 = 3" } else { assert false }
+}
+
+test "two contradictory equations have no solution" {
+    let r = solve("x + y = 3, x + y = 4")?
+    assert r.outcome == .NoSolution
+    assert r.solution_text == "No solution"
+    if r.contradiction is .Some(c) { assert c == "0 = 1" } else { assert false }
+    assert r.checks.is_empty()
+}
+
+test "an underdetermined system gives pivot variables in terms of free variables" {
+    let r = solve("x + y = 3, 2x + 2y = 6")?
+    assert r.outcome == .Infinite
+    assert r.solution_text == "x = 3 - y, y is free"
+    assert r.free_variables.len() == 1u64 && r.free_variables[0u64] == "y"
+    assert r.values[1u64].free
+}
+
+test "two free variables appear in the parametric form" {
+    let r = solve("x + y - z = 1, 2x + 2y - 2z = 2")?
+    assert r.outcome == .Infinite
+    assert r.solution_text == "x = 1 - y + z, y is free, z is free"
+    assert r.free_variables.len() == 2u64
+}
+
+test "a free variable later in the list gives parametric pivot values" {
+    let r = solve("x + y = 1, y + z = 2")?
+    assert r.outcome == .Infinite
+    assert r.solution_text == "x = -1 + z, y = 2 - z, z is free"
+}
+
+test "a single equation in one unknown is solved" {
+    let r = solve("2x = 4")?
+    assert r.solution_text == "x = 2"
+    let z = solve("x + y = 0, x - y = 0")?
+    assert z.solution_text == "x = 0, y = 0"
+}
+
+test "the unique solution is checked by substitution in every equation" {
+    let r = solve("x + y = 3, x - y = 1, 2x = 4")?
+    assert r.verified
+    assert r.checks.len() == 3u64
+    for check in r.checks {
+        assert check.equal
+        assert check.left_text == check.right_text
+    }
+    assert r.checks[0u64].left_text == "3"
+    assert r.checks[2u64].left_text == "4"
+}
+
+test "row operations record swaps, scaling, and elimination" {
+    let r = solve("2x + y = 5, x - y = 1")?
+    let k = kinds(r)
+    assert k.len() == 4u64
+    assert k[0u64] == "scale" && k[1u64] == "eliminate" && k[2u64] == "scale" && k[3u64] == "eliminate"
+    let d = descriptions(r)
+    assert d[0u64] == "Divide row 1 by 2 so the pivot becomes 1."
+    assert d[1u64] == "Subtract row 1 from row 2 to clear the x entry in row 2."
+    assert d[3u64] == "Subtract 1/2 times row 2 from row 1 to clear the y entry in row 1."
+    assert r.operations[0u64].before == "R1: 2x + y = 5; R2: x - y = 1"
+    assert r.operations[3u64].after == "R1: x = 2; R2: y = 1"
+}
+
+test "step log entries are plain English and describe each row operation" {
+    for source in ["2x + y = 5, x - y = 1", "0x + y = 2, x + y = 5", "x + y = 3, x + y = 4", "x + y = 3, 2x + 2y = 6"] {
+        let r = solve(source)?
+        let steps = r.steps.finish()?
+        assert steps.len() >= r.operations.len() + 1u64
+        for step in steps {
+            assert step.before_text.len() > 0u64 && step.after_text.len() > 0u64
+            assert plain(step.before_text) && plain(step.after_text)
+            assert plain(step.title) && plain(step.explanation)
+        }
+        for op in r.operations {
+            assert plain(op.description)
+            assert op.description.ends_with(".")
+        }
+        assert steps[1u64].before_text.starts_with(r.operations[0u64].description)
+    }
+}
+
+test "empty systems are rejected" {
+    assert error_kind("") == "empty"
+    assert error_kind("   ") == "empty"
+}
+
+test "malformed systems are rejected" {
+    assert error_kind("x + y = 3,") == "malformed"
+    assert error_kind("x = 1,, y = 2") == "malformed"
+    assert error_kind("x + y = 3;") == "malformed"
+    assert error_kind("(x + y = 3, x = 1") == "malformed"
+    assert error_kind("x + y = , y = 1") == "parse"
+}
+
+test "inputs that are not equations are rejected" {
+    assert error_kind("x + 1") == "not equation"
+    assert error_kind("x + y = 1, y < 2") == "not equation"
+}
+
+test "non-linear equations are rejected" {
+    assert error_kind("x^2 = 4, y = 1") == "not linear"
+    assert error_kind("x*y = 2, y = 1") == "not linear"
+    assert error_kind("x(y + 1) = 2, y = 1") == "not linear"
+    assert error_kind("sin(x) = 1, y = 2") == "not linear"
+    assert error_kind("1/x + y = 2, y = 1") == "not linear"
+}
+
+test "division by zero is rejected as undefined" {
+    assert error_kind("x = 1/0, y = 2") == "undefined"
+    assert error_kind("x + y = 1/(2-2)") == "undefined"
+}
+
+test "the source entry point returns the same result" {
+    let a = quotient_engine.api.solve_linear_system("2x + y = 5, x - y = 1")?
+    let b = quotient_engine.api.solve_linear_system_source("2x + y = 5, x - y = 1")?
+    assert a.solution_text == b.solution_text
+    assert a.outcome == b.outcome
+    assert a.operations.len() == b.operations.len()
+}
