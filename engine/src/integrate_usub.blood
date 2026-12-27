@@ -1,0 +1,81 @@
+namespace quotient_engine.integrate_usub
+
+/// A substitution u = g(x) that turns the integrand into a function of u alone.
+pub struct Plan {
+    /// Name of the new variable, usually u.
+    pub u_name: str,
+    /// The inner expression g(x).
+    pub u: quotient_engine.ast.Expr,
+    /// The derivative g'(x), so du = g'(x) dx.
+    pub du: quotient_engine.ast.Expr,
+    /// The integrand rewritten in terms of the new variable.
+    pub reduced: quotient_engine.ast.Expr,
+}
+
+priv enum Fail { No }
+
+pub const MAX_CANDIDATES: u64 = 48u64
+
+priv fn boxed(move child: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move child) }
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { Fail } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .No }
+}
+
+priv fn clone(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    try { quotient_engine.ast.expr_clone(value)? } catch { _ => fail .No }
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { Fail } {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => fail .No }
+}
+
+priv fn depends(value: quotient_engine.ast.Expr, variable: str) -> bool fails { Fail } {
+    let names = try { quotient_engine.ast.free_vars(clone(value)?)? } catch { _ => fail .No }
+    names.contains(variable)
+}
+
+priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    try {
+        let result = quotient_engine.simplifier.simplify(value)?
+        move result.expression
+    } catch { _ => clone(value)? }
+}
+
+priv fn normal(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Fail } {
+    let simple = simplified(value)?
+    try { quotient_engine.ast.canonicalize(simple.clone())? } catch { _ => simple }
+}
+
+/// Compare two expressions after simplification and canonical ordering.
+priv fn alike(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool fails { Fail } {
+    if same(a, b)? { return true }
+    same(normal(a)?, normal(b)?)?
+}
+
+priv fn derivative(value: quotient_engine.ast.Expr, variable: str) -> quotient_engine.ast.Expr fails { Fail } {
+    try {
+        let result = quotient_engine.diff.differentiate(clone(value)?, variable)?
+        move result.expression
+    } catch { _ => fail .No }
+}
+
+priv fn is_zero(value: quotient_engine.ast.Expr) -> bool fails { Fail } {
+    if value is .Num(n) { return n.is_zero() }
+    let s = simplified(value)?
+    if s is .Num(n) { return n.is_zero() }
+    false
+}
+
+priv fn is_var(value: quotient_engine.ast.Expr, variable: str) -> bool {
+    if value is .Var(name) { return name == variable }
+    false
+}
+
+/// A numeric exponent, including a negated numeric literal.
+priv fn numeric(value: quotient_engine.ast.Expr) -> bool fails { Fail } {
+    if value is .Num(_) { return true }
+    if value is .Neg(inner) { return child(inner)? is .Num(_) }
+    if value is .Div(top, bottom) { return child(top)? is .Num(_) && child(bottom)? is .Num(_) }
+    false
+}
