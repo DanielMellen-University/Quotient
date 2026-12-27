@@ -54,3 +54,83 @@ pub fn plain_step(rule: str, title: str, explanation: str, before_text: str, aft
         substitution_du: ""
     }
 }
+
+fn trim_space(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+fn starts_with(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    for i in 0u64..prefix.len() {
+        if s.byte(i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+/// Split a source such as "int(2*x*cos(x^2), x)" or "integrate(x*e^x)"
+/// into the integrand and the variable. A bare integrand uses x, or the
+/// given default when it is not empty.
+pub fn split_integral(source: str, default_variable: str) -> (str, str) {
+    let s = trim_space(source)
+    let inner: Option<str> = .None
+    for name in ["integrate", "int"] {
+        let head: str = name.clone()
+        head.push("(")
+        if inner is .None && starts_with(s, head) && s.byte(s.len() - 1u64) == 41u8 {
+            let body: str = ""
+            for i in head.len()..(s.len() - 1u64) { body.push_byte(s.byte(i)) }
+            inner = .Some(move body)
+        }
+    }
+    let fallback = if trim_space(default_variable).is_empty() { "x" } else { trim_space(default_variable) }
+    let .Some(body) = inner else { return (s, fallback) }
+    // Find the last top-level comma, which separates the variable.
+    let depth = 0i64
+    let comma: Option<u64> = .None
+    for i in 0u64..body.len() {
+        let b = body.byte(i)
+        if b == 40u8 || b == 91u8 { depth += 1i64 }
+        if b == 41u8 || b == 93u8 { depth -= 1i64 }
+        if b == 44u8 && depth == 0i64 { comma = .Some(i) }
+    }
+    let .Some(at) = comma else { return (trim_space(body), fallback) }
+    let expr: str = ""
+    for i in 0u64..at { expr.push_byte(body.byte(i)) }
+    let var: str = ""
+    for i in (at + 1u64)..body.len() { var.push_byte(body.byte(i)) }
+    let v = trim_space(var)
+    (trim_space(expr), if v.is_empty() { fallback } else { v })
+}
+
+/// Steps recorded by the engine for one indefinite integral. Accepts a
+/// bare integrand or an int(...) call. Empty when the integral fails.
+pub fn integral_steps(source: str, variable: str) -> Vec<CalcStep> {
+    let (expr, var) = split_integral(source, variable)
+    let out: Vec<CalcStep> = []
+    try {
+        let res = quotient_engine.api.integrate_source(expr, var)?
+        for s in res.steps { out.push(from_engine(s.clone())) }
+    } catch { _ => () }
+    move out
+}
+
+/// Result text of one indefinite integral, or empty on failure.
+pub fn integral_answer(source: str, variable: str) -> str {
+    let (expr, var) = split_integral(source, variable)
+    try {
+        let res = quotient_engine.api.integrate_source(expr, var)?
+        res.result_text.clone()
+    } catch { _ => "" }
+}
+
+/// Problem caption for one integral, such as "integral(2x*cos(x^2), x)".
+pub fn integral_problem(source: str, variable: str) -> str {
+    let (expr, var) = split_integral(source, variable)
+    let out: str = "integral("
+    out.push(expr)
+    out.push(", ")
+    out.push(var)
+    out.push(")")
+    move out
+}
+
