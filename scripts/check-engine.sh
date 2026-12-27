@@ -30,9 +30,11 @@ esac
 # for engine-only commands, which would force a fetch here (I016).
 stage="$out/stage"
 rm -rf -- "$stage"
-mkdir -p -- "$stage/ui"
+mkdir -p -- "$stage/ui" "$stage/scripts"
 cp -- "$root/workspace.blood" "$stage/"
 cp -R -- "$root/engine" "$stage/engine"
+cp -R -- "$root/bench" "$stage/bench"
+cp -- "$root/scripts/bench-engine.py" "$stage/scripts/"
 printf 'Package {\n    name: "quotient_ui"\n    caps: []\n}\n' > "$stage/ui/package.blood"
 printf 'namespace quotient_ui\n' > "$stage/ui/lib.blood"
 
@@ -886,6 +888,6 @@ bash "$root/scripts/check-factoring-wasm.sh"
 # fails if the output schema is wrong or a gated budget is missed.
 printf '%s\n' '+ python3 tests/test_bench_engine.py'
 python3 "$root/tests/test_bench_engine.py"
-printf '%s\n' '+ python3 scripts/bench-engine.py OUTPUT_DIR/bench'
-python3 "$root/scripts/bench-engine.py" "$out/bench"
+printf '%s\n' '+ python3 scripts/bench-engine.py OUTPUT_DIR/bench (staged, offline)'
+python3 "$stage/scripts/bench-engine.py" "$out/bench"
 printf '%s\n' 'check-engine: all engine checks passed'

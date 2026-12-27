@@ -46,6 +46,10 @@ def main():
           "check-ui.sh must fetch before checking the UI package")
     check("tests/test_ci_split.py" in engine,
           "check-engine.sh must run the CI split guard")
+    check('cp -R -- "$root/bench" "$stage/bench"' in engine,
+          "check-engine.sh must stage the bench workspace member (QT-103)")
+    check('"$stage/scripts/bench-engine.py"' in engine,
+          "check-engine.sh must run the bench from the staged offline tree")
     readme = read("README.md")
     check("bash scripts/check-engine.sh" in readme,
           "README must document the engine check")
