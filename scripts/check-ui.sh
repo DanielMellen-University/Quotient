@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-013 typesetter, QT-028 viewport, QT-029 graph grid, QT-030 interaction, QT-031 curve renderer, QT-032 implicit renderer, QT-037 polar grid & viewport controls, QT-036 hover crosshair): type check, unit tests, ui.web bundle build with the
+# UI checks (QT-009 spike, QT-010 design, QT-011 shell, QT-013 typesetter, QT-028 viewport, QT-029 graph grid, QT-030 interaction, QT-031 curve renderer, QT-032 implicit renderer, QT-037 polar grid & viewport controls, QT-036 hover crosshair, QT-083 tangent and secant explorer): type check, unit tests, ui.web bundle build with the
 # 4 MB gzipped budget, and a Linux desktop build that is run headless.
 # Desktop exit 2 (no window could open) is expected without wgpu-native
 # and a display; exit 0 is a clean close. Anything else fails.
@@ -35,6 +35,7 @@ python3 scripts/hover_crosshair_golden.py --check
 python3 scripts/implicit_renderer_golden.py --check
 python3 scripts/area_overlay_golden.py --check
 python3 scripts/perf_hud_golden.py --check
+python3 scripts/tangent_explorer_golden.py --check
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
 # QT-013 / QT-080: run the math typesetter v1 and v2 tests by path and require
@@ -59,7 +60,7 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2; do
+for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30; do
   file="${spec%%:*}.blood"
   minimum=${spec#*:}
   count=$(grep -c '^test "' "$file")
@@ -91,6 +92,7 @@ for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 compon
   if [[ "$file" == geometry_cache_tests.blood ]]; then label='Geometry cache'; fi
   if [[ "$file" == perf_hud_tests.blood ]]; then label='Perf HUD'; fi
   if [[ "$file" == perf_bench_tests.blood ]]; then label='Graph perf'; fi
+  if [[ "$file" == tangent_explorer_tests.blood ]]; then label='Tangent explorer'; fi
   printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
 done
 cd -- "$root"
