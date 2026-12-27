@@ -64,6 +64,8 @@ pub fn handle_request(request: [u8]) -> str {
         format_operation(envelope.input)
     } else if envelope.op == "classify" {
         classify_operation(envelope.input)
+    } else if envelope.op == "plot_inequality" {
+        plot_inequality_operation(envelope.input)
     } else if envelope.op == "plot_implicit" {
         implicit_operation(envelope.input, envelope.object_input)
 
@@ -243,6 +245,44 @@ priv fn record_steps_operation(input: str) -> str {
         result.push_byte(125)
         success_with_steps(std.bytes.Bytes.into_str(move result) ?? "{}", recorded.json)
     } catch { error => failure(step_input_failure(error)) }
+}
+
+priv fn inequality_failure(error: quotient_engine.inequality.InequalityError) -> str {
+    match error {
+        .Parse(parsed) => failure(parse_failure(parsed)),
+        .NotInequality => failure(quotient_engine.json.request_error(
+            "INEQUALITY_ERROR", "plot_inequality takes one inequality row such as y < f(x) or F(x, y) <= G(x, y)")),
+        .InvalidOptions => failure(quotient_engine.json.request_error(
+            "INVALID_OPTIONS", "Viewport, grid size, or sampling intervals are out of range")),
+        .Evaluation(reason) => failure(quotient_engine.json.request_error(
+            "EVALUATION_ERROR", inequality_eval_message(reason))),
+    }
+}
+
+priv fn inequality_eval_message(reason: quotient_engine.numeric.EvalError) -> str {
+    match reason {
+        .UnknownVariable => "The inequality uses a variable with no slider value",
+        .UnknownFunction => "The inequality calls an unknown function",
+        .WrongArity => "A function call has the wrong number of arguments",
+        .UnsupportedExpression => "The inequality uses an expression that cannot be evaluated",
+        .InvalidExpression(_) => "The inequality expression is not valid",
+        .BindingLimit => "Too many slider bindings",
+    }
+}
+
+priv fn plot_inequality_operation(input: str) -> str {
+    try {
+        let request = quotient_engine.inequality.parse_request(input)?
+        let plotted = quotient_engine.api.plot_inequality(request.source, request.options)?
+        let query: Option<quotient_engine.inequality.Membership> = if request.query is .Some(point) {
+            .Some(quotient_engine.inequality.contains(plotted, point.x, point.y)?)
+        } else { .None }
+        success(quotient_engine.inequality.region_json(plotted, query))
+    } catch {
+        quotient_engine.inequality.RequestError.InvalidJson => failure(quotient_engine.json.syntax_error("plot_inequality input is not valid JSON")),
+        quotient_engine.inequality.RequestError.InvalidRequest(message) => failure(quotient_engine.json.request_error("INVALID_REQUEST", message)),
+        error => inequality_failure(error),
+    }
 }
 
 priv fn implicit_failure(error: quotient_engine.implicit.ImplicitError) -> quotient_engine.json.RequestError {

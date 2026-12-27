@@ -1,0 +1,971 @@
+namespace quotient_engine.inequality
+
+/// A Cartesian point on a boundary polyline.
+@derive(Copy)
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Which inequality relation the row uses.
+@derive(Copy, Eq)
+pub enum Relation { Lt, Le, Gt, Ge }
+
+/// Shape of the inequality after looking for an isolated axis.
+/// `ExplicitY` is `y < f(x)` or `f(x) < y` and its non-strict forms.
+/// `ExplicitX` is `x < g(y)` or `g(y) < x` and its non-strict forms.
+/// `Implicit` covers every other relation, shaded from a sign grid.
+@derive(Copy, Eq)
+pub enum Form { ExplicitY, ExplicitX, Implicit }
+
+/// Side of the boundary that is shaded for an explicit inequality.
+/// Implicit regions report `Mask` because their shading is the cell mask.
+@derive(Copy, Eq)
+pub enum Fill { Below, Above, Left, Right, Mask }
+
+/// Result of a point membership query.
+@derive(Copy, Eq)
+pub enum Membership { Inside, Outside, Undefined }
+
+pub enum InequalityError {
+    Parse(quotient_engine.parser.ParseError),
+    NotInequality,
+    InvalidOptions,
+    Evaluation(quotient_engine.numeric.EvalError),
+}
+
+/// Cell mask values.
+pub const MASK_OUTSIDE: u8 = 0u8
+pub const MASK_INSIDE: u8 = 1u8
+pub const MASK_UNDEFINED: u8 = 2u8
+
+pub const MAX_CELLS_PER_AXIS: u64 = 128u64
+pub const MAX_BASE_INTERVALS: u64 = 512u64
+
+pub struct Options {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    /// Cells along x for the implicit sign grid and cell mask.
+    pub columns: u64,
+    /// Cells along y for the implicit sign grid and cell mask.
+    pub rows: u64,
+    /// Base intervals for explicit boundary sampling.
+    pub base_intervals: u64,
+    pub mode: quotient_engine.numeric.AngleMode,
+    pub variables: Map<str, f64>,
+}
+
+pub fn Options.new() -> Options {
+    Options {
+        x_min: -10.0, x_max: 10.0, y_min: -10.0, y_max: 10.0,
+        columns: 32u64, rows: 32u64, base_intervals: 48u64,
+        mode: .Rad, variables: Map.new<str, f64>(),
+    }
+}
+
+/// Boundary and shading data for one inequality row.
+///
+/// `segments` are boundary polylines. `strict` is true for `<` and `>`,
+/// whose boundary is drawn dashed, and false for `<=` and `>=`, drawn solid.
+/// Explicit rows carry a `fill` direction. Implicit rows carry a cell mask
+/// with `columns * rows` entries in row-major order, row 0 at `y_min`.
+pub struct Region {
+    pub form: Form,
+    pub relation: Relation,
+    pub strict: bool,
+    pub fill: Fill,
+    pub segments: Vec<Vec<Point>>,
+    pub columns: u64,
+    pub rows: u64,
+    pub mask: Vec<u8>,
+    pub undefined_cells: u64,
+    left: quotient_engine.ast.Expr,
+    right: quotient_engine.ast.Expr,
+    axis_on_left: bool,
+    options: Options,
+}
+
+pub fn relation_name(relation: Relation) -> str {
+    match relation {
+        .Lt => "<",
+        .Le => "<=",
+        .Gt => ">",
+        .Ge => ">=",
+    }
+}
+
+pub fn form_name(form: Form) -> str {
+    match form {
+        .ExplicitY => "explicitY",
+        .ExplicitX => "explicitX",
+        .Implicit => "implicit",
+    }
+}
+
+pub fn fill_name(fill: Fill) -> str {
+    match fill {
+        .Below => "below",
+        .Above => "above",
+        .Left => "left",
+        .Right => "right",
+        .Mask => "mask",
+    }
+}
+
+priv fn valid_axis(lo: f64, hi: f64) -> bool {
+    let span = hi - lo
+    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
+}
+
+priv fn valid_options(options: Options) -> bool {
+    valid_axis(options.x_min, options.x_max) && valid_axis(options.y_min, options.y_max) &&
+    options.columns > 0u64 && options.columns <= MAX_CELLS_PER_AXIS &&
+    options.rows > 0u64 && options.rows <= MAX_CELLS_PER_AXIS &&
+    options.base_intervals > 0u64 && options.base_intervals <= MAX_BASE_INTERVALS &&
+    options.variables.len() <= quotient_engine.numeric.MAX_BINDINGS
+}
+
+priv fn relation_of(op: quotient_engine.ast.RelOp) -> Option<Relation> {
+    match op {
+        .Lt => .Some(.Lt),
+        .Le => .Some(.Le),
+        .Gt => .Some(.Gt),
+        .Ge => .Some(.Ge),
+        .Eq | .Ne => .None,
+    }
+}
+
+priv fn is_strict(relation: Relation) -> bool {
+    relation is .Lt || relation is .Gt
+}
+
+/// Flip a relation when the two sides swap places.
+priv fn flipped(relation: Relation) -> Relation {
+    match relation {
+        .Lt => .Gt,
+        .Le => .Ge,
+        .Gt => .Lt,
+        .Ge => .Le,
+    }
+}
+
+priv fn holds(relation: Relation, a: f64, b: f64) -> bool {
+    match relation {
+        .Lt => a < b,
+        .Le => a <= b,
+        .Gt => a > b,
+        .Ge => a >= b,
+    }
+}
+
+priv fn bare_axis(expr: quotient_engine.ast.Expr, name: str) -> bool {
+    expr is .Var(found) && found == name
+}
+
+priv fn mentions(expr: quotient_engine.ast.Expr, name: str) -> bool fails { InequalityError } {
+    try {
+        quotient_engine.ast.free_vars(expr)?.contains(name)
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+priv fn clone_expr(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { InequalityError } {
+    try {
+        quotient_engine.ast.expr_clone(expr)?
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+/// A parsed inequality row split into its sides.
+pub struct Parsed {
+    pub relation: Relation,
+    pub form: Form,
+    pub axis_on_left: bool,
+    pub left: quotient_engine.ast.Expr,
+    pub right: quotient_engine.ast.Expr,
+}
+
+/// Parse one inequality row and decide whether it is explicit in y,
+/// explicit in x, or implicit.
+pub fn parse_inequality(source: str) -> Parsed fails { InequalityError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
+    }
+    let .Single(row) = graph else { fail .NotInequality }
+    if !row.restrictions.is_empty() { fail .NotInequality }
+    let expr = row.expression
+    let .Rel(op, left_box, right_box) = expr else { fail .NotInequality }
+    let .Some(relation) = relation_of(op) else { fail .NotInequality }
+    let left = clone_expr(std.Box.view(left_box))?
+    let right = clone_expr(std.Box.view(right_box))?
+    if bare_axis(left, "y") && !mentions(right, "y")? {
+        return Parsed { relation: relation, form: .ExplicitY, axis_on_left: true, left: left, right: right }
+    }
+    if bare_axis(right, "y") && !mentions(left, "y")? {
+        return Parsed { relation: relation, form: .ExplicitY, axis_on_left: false, left: left, right: right }
+    }
+    if bare_axis(left, "x") && !mentions(right, "x")? {
+        return Parsed { relation: relation, form: .ExplicitX, axis_on_left: true, left: left, right: right }
+    }
+    if bare_axis(right, "x") && !mentions(left, "x")? {
+        return Parsed { relation: relation, form: .ExplicitX, axis_on_left: false, left: left, right: right }
+    }
+    Parsed { relation: relation, form: .Implicit, axis_on_left: true, left: left, right: right }
+}
+
+/// Relation as seen from the isolated axis, so `2x + 1 > y` reads as `y < 2x + 1`.
+priv fn axis_relation(parsed: Parsed) -> Relation {
+    if parsed.axis_on_left { parsed.relation } else { flipped(parsed.relation) }
+}
+
+priv fn fill_of(parsed: Parsed) -> Fill {
+    if parsed.form is .Implicit { return .Mask }
+    let relation = axis_relation(parsed)
+    let low = relation is .Lt || relation is .Le
+    if parsed.form is .ExplicitY {
+        if low { .Below } else { .Above }
+    } else {
+        if low { .Left } else { .Right }
+    }
+}
+
+/// Evaluate an explicit boundary expression at one independent value.
+/// `along_y` means the boundary is `x = g(y)`, so the independent value is y.
+priv fn boundary_value(expr: quotient_engine.ast.Expr, t: f64, along_y: bool, options: Options) -> f64 fails { InequalityError } {
+    let variables = options.variables.clone()
+    if along_y {
+        variables.insert("y", t)
+    } else {
+        variables.insert("x", t)
+    }
+    try {
+        quotient_engine.numeric.evaluate(expr, variables, options.mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+}
+
+/// Sample an explicit boundary on a uniform grid over the independent axis.
+/// Non-finite values break the polyline, so poles and domain gaps split it.
+priv fn explicit_boundary(parsed: Parsed, options: Options) -> Vec<Vec<Point>> fails { InequalityError } {
+    let along_y = parsed.form is .ExplicitX
+    let boundary = if parsed.axis_on_left { parsed.right } else { parsed.left }
+    let lo = if along_y { options.y_min } else { options.x_min }
+    let hi = if along_y { options.y_max } else { options.x_max }
+    let span = hi - lo
+    let segments: Vec<Vec<Point>> = []
+    let active: Vec<Point> = []
+    let previous = std.f64.NEG_INFINITY
+    let at = 0u64
+    while at <= options.base_intervals {
+        let t = if at == 0u64 { lo }
+            else if at == options.base_intervals { hi }
+            else { (lo + span * (at.to_f64() / options.base_intervals.to_f64())).min(hi) }
+        if t > previous {
+            previous = t
+            let v = boundary_value(boundary, t, along_y, options)?
+            if v.is_finite() {
+                if along_y { active.push(Point { x: v, y: t }) }
+                else { active.push(Point { x: t, y: v }) }
+            } else if !active.is_empty() {
+                segments.push(std.mem.take(mut active))
+            }
+        }
+        at += 1u64
+    }
+    if !active.is_empty() { segments.push(move active) }
+    segments
+}
+
+priv fn value_at(expr: quotient_engine.ast.Expr, x: f64, y: f64, options: Options) -> f64 fails { InequalityError } {
+    let variables = options.variables.clone()
+    variables.insert("x", x)
+    variables.insert("y", y)
+    try {
+        quotient_engine.numeric.evaluate(expr, variables, options.mode)?
+    } catch {
+        error => fail .Evaluation(error),
+    }
+}
+
+/// Test whether `(x, y)` satisfies the relation. A non-finite value on
+/// either side, or a non-finite coordinate, is undefined.
+priv fn membership_of(relation: Relation, left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, x: f64, y: f64, options: Options) -> Membership fails { InequalityError } {
+    if !x.is_finite() || !y.is_finite() { return .Undefined }
+    let a = value_at(left, x, y, options)?
+    let b = value_at(right, x, y, options)?
+    if !a.is_finite() || !b.is_finite() { return .Undefined }
+    if holds(relation, a, b) { .Inside } else { .Outside }
+}
+
+/// Point membership for a plotted region, using its slider bindings.
+pub fn contains(plotted: Region, x: f64, y: f64) -> Membership fails { InequalityError } {
+    membership_of(plotted.relation, plotted.left, plotted.right, x, y, plotted.options)?
+}
+
+/// Point membership for an inequality row without building its boundary.
+pub fn contains_source(source: str, x: f64, y: f64, options: Options) -> Membership fails { InequalityError } {
+    if !valid_options(options) { fail .InvalidOptions }
+    let parsed = parse_inequality(source)?
+    membership_of(parsed.relation, parsed.left, parsed.right, x, y, options)?
+}
+
+/// Plot one inequality row: boundary polylines, strictness, and fill
+/// direction for explicit rows.
+pub fn plot(source: str, options: Options) -> Region fails { InequalityError } {
+    if !valid_options(options) { fail .InvalidOptions }
+    let parsed = parse_inequality(source)?
+    let segments: Vec<Vec<Point>> = []
+    let mask = Mask { cells: [], undefined_cells: 0u64 }
+    if parsed.form is .Implicit {
+        let grid = sign_grid(parsed, options)?
+        segments = implicit_boundary(parsed, grid, options)?
+        mask = cell_mask(parsed, options)?
+    } else {
+        segments = explicit_boundary(parsed, options)?
+    }
+    Region {
+        form: parsed.form, relation: parsed.relation, strict: is_strict(parsed.relation),
+        fill: fill_of(parsed), segments: move segments,
+        columns: options.columns, rows: options.rows, mask: move mask.cells, undefined_cells: mask.undefined_cells,
+        left: parsed.left, right: parsed.right, axis_on_left: parsed.axis_on_left,
+        options: options.clone(),
+    }
+}
+
+priv fn grid_x(options: Options, i: u64) -> f64 {
+    if i == 0u64 { return options.x_min }
+    if i == options.columns { return options.x_max }
+    options.x_min + (options.x_max - options.x_min) * (i.to_f64() / options.columns.to_f64())
+}
+
+priv fn grid_y(options: Options, j: u64) -> f64 {
+    if j == 0u64 { return options.y_min }
+    if j == options.rows { return options.y_max }
+    options.y_min + (options.y_max - options.y_min) * (j.to_f64() / options.rows.to_f64())
+}
+
+/// Sign field `left - right` on the `(columns + 1) * (rows + 1)` grid
+/// corners, row-major from `y_min`. Undefined corners hold NaN.
+pub struct SignGrid {
+    pub columns: u64,
+    pub rows: u64,
+    pub values: Vec<f64>,
+}
+
+priv fn difference_at(parsed: Parsed, x: f64, y: f64, options: Options) -> f64 fails { InequalityError } {
+    let a = value_at(parsed.left, x, y, options)?
+    let b = value_at(parsed.right, x, y, options)?
+    if !a.is_finite() || !b.is_finite() { return std.f64.NAN }
+    let d = a - b
+    if d.is_finite() { d } else { std.f64.NAN }
+}
+
+priv fn sign_grid(parsed: Parsed, options: Options) -> SignGrid fails { InequalityError } {
+    let values: Vec<f64> = []
+    let j = 0u64
+    while j <= options.rows {
+        let i = 0u64
+        while i <= options.columns {
+            values.push(difference_at(parsed, grid_x(options, i), grid_y(options, j), options)?)
+            i += 1u64
+        }
+        j += 1u64
+    }
+    SignGrid { columns: options.columns, rows: options.rows, values: move values }
+}
+
+/// Build the viewport sign grid for an implicit inequality row.
+pub fn implicit_sign_grid(source: str, options: Options) -> SignGrid fails { InequalityError } {
+    if !valid_options(options) { fail .InvalidOptions }
+    let parsed = parse_inequality(source)?
+    sign_grid(parsed, options)?
+}
+
+priv fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+/// Crossing of the zero level on the edge from `p0` to `p1`.
+priv fn crossing(p0: Point, v0: f64, p1: Point, v1: f64) -> Point {
+    let t = if v0 == 0.0 { 0.0 }
+        else if v1 == 0.0 { 1.0 }
+        else {
+            let fraction = v0 / (v0 - v1)
+            if fraction.is_finite() { fraction.min(1.0).max(0.0) } else { 0.5 }
+        }
+    Point { x: lerp(p0.x, p1.x, t), y: lerp(p0.y, p1.y, t) }
+}
+
+priv struct Segment {
+    a: Point,
+    b: Point,
+}
+
+/// Marching-squares case for one cell. Corner bits: 1 bottom-left,
+/// 2 bottom-right, 4 top-right, 8 top-left, set when the corner is >= 0.
+/// Saddle cases 5 and 10 use the cell center sign to decide the pairing.
+priv fn cell_segments(corners: [Point; 4], values: [f64; 4], center: f64, mut out: Vec<Segment>) {
+    for v in values { if !v.is_finite() { return } }
+    let bl = corners[0u64]
+    let br = corners[1u64]
+    let tr = corners[2u64]
+    let tl = corners[3u64]
+    let case = (if values[0u64] >= 0.0 { 1u64 } else { 0u64 }) +
+        (if values[1u64] >= 0.0 { 2u64 } else { 0u64 }) +
+        (if values[2u64] >= 0.0 { 4u64 } else { 0u64 }) +
+        (if values[3u64] >= 0.0 { 8u64 } else { 0u64 })
+    if case == 0u64 || case == 15u64 { return }
+    let bottom = crossing(bl, values[0u64], br, values[1u64])
+    let right = crossing(br, values[1u64], tr, values[2u64])
+    let top = crossing(tl, values[3u64], tr, values[2u64])
+    let left = crossing(bl, values[0u64], tl, values[3u64])
+    match case {
+        1u64 | 14u64 => out.push(Segment { a: left, b: bottom }),
+        2u64 | 13u64 => out.push(Segment { a: bottom, b: right }),
+        3u64 | 12u64 => out.push(Segment { a: left, b: right }),
+        4u64 | 11u64 => out.push(Segment { a: right, b: top }),
+        6u64 | 9u64 => out.push(Segment { a: bottom, b: top }),
+        7u64 | 8u64 => out.push(Segment { a: left, b: top }),
+        5u64 => {
+            // Bottom-left and top-right are nonnegative.
+            if center >= 0.0 {
+                out.push(Segment { a: left, b: top })
+                out.push(Segment { a: bottom, b: right })
+            } else {
+                out.push(Segment { a: left, b: bottom })
+                out.push(Segment { a: right, b: top })
+            }
+        },
+        _ => {
+            // Case 10: bottom-right and top-left are nonnegative.
+            if center >= 0.0 {
+                out.push(Segment { a: left, b: bottom })
+                out.push(Segment { a: right, b: top })
+            } else {
+                out.push(Segment { a: left, b: top })
+                out.push(Segment { a: bottom, b: right })
+            }
+        },
+    }
+}
+
+priv fn same_point(a: Point, b: Point) -> bool { a.x == b.x && a.y == b.y }
+
+/// Join marching-squares segments into polylines by matching endpoints.
+priv fn chain(segments: Vec<Segment>) -> Vec<Vec<Point>> {
+    let used: Vec<bool> = []
+    for _ in segments { used.push(false) }
+    let lines: Vec<Vec<Point>> = []
+    let start = 0u64
+    while start < segments.len() {
+        if used[start] { start += 1u64; continue }
+        used[start] = true
+        let line: Vec<Point> = [segments[start].a, segments[start].b]
+        // Extend forward from the end, then backward from the front.
+        let grown = true
+        while grown {
+            grown = false
+            let end = line[line.len() - 1u64]
+            let k = 0u64
+            while k < segments.len() {
+                if !used[k] {
+                    if same_point(segments[k].a, end) {
+                        line.push(segments[k].b)
+                        used[k] = true
+                        grown = true
+                        break
+                    }
+                    if same_point(segments[k].b, end) {
+                        line.push(segments[k].a)
+                        used[k] = true
+                        grown = true
+                        break
+                    }
+                }
+                k += 1u64
+            }
+        }
+        grown = true
+        while grown {
+            grown = false
+            let front = line[0u64]
+            let k = 0u64
+            while k < segments.len() {
+                if !used[k] {
+                    let next: Option<Point> = if same_point(segments[k].a, front) { .Some(segments[k].b) }
+                        else if same_point(segments[k].b, front) { .Some(segments[k].a) }
+                        else { .None }
+                    if next is .Some(p) {
+                        let prepended: Vec<Point> = [p]
+                        for q in line { prepended.push(q) }
+                        line = move prepended
+                        used[k] = true
+                        grown = true
+                        break
+                    }
+                }
+                k += 1u64
+            }
+        }
+        lines.push(move line)
+        start += 1u64
+    }
+    lines
+}
+
+priv fn implicit_boundary(parsed: Parsed, grid: SignGrid, options: Options) -> Vec<Vec<Point>> fails { InequalityError } {
+    let stride = options.columns + 1u64
+    let segments: Vec<Segment> = []
+    let j = 0u64
+    while j < options.rows {
+        let i = 0u64
+        while i < options.columns {
+            let bl = Point { x: grid_x(options, i), y: grid_y(options, j) }
+            let br = Point { x: grid_x(options, i + 1u64), y: grid_y(options, j) }
+            let tr = Point { x: grid_x(options, i + 1u64), y: grid_y(options, j + 1u64) }
+            let tl = Point { x: grid_x(options, i), y: grid_y(options, j + 1u64) }
+            let values: [f64; 4] = [
+                grid.values[j * stride + i],
+                grid.values[j * stride + i + 1u64],
+                grid.values[(j + 1u64) * stride + i + 1u64],
+                grid.values[(j + 1u64) * stride + i],
+            ]
+            let center = difference_at(parsed, (bl.x + br.x) / 2.0, (bl.y + tl.y) / 2.0, options)?
+            cell_segments([bl, br, tr, tl], values, center, mut segments)
+            i += 1u64
+        }
+        j += 1u64
+    }
+    chain(segments)
+}
+
+priv struct Mask {
+    cells: Vec<u8>,
+    undefined_cells: u64,
+}
+
+/// Classify each grid cell by the inequality at its center.
+priv fn cell_mask(parsed: Parsed, options: Options) -> Mask fails { InequalityError } {
+    let cells: Vec<u8> = []
+    let undefined_cells = 0u64
+    let j = 0u64
+    while j < options.rows {
+        let y = (grid_y(options, j) + grid_y(options, j + 1u64)) / 2.0
+        let i = 0u64
+        while i < options.columns {
+            let x = (grid_x(options, i) + grid_x(options, i + 1u64)) / 2.0
+            match membership_of(parsed.relation, parsed.left, parsed.right, x, y, options)? {
+                .Inside => cells.push(MASK_INSIDE),
+                .Outside => cells.push(MASK_OUTSIDE),
+                .Undefined => {
+                    cells.push(MASK_UNDEFINED)
+                    undefined_cells += 1u64
+                },
+            }
+            i += 1u64
+        }
+        j += 1u64
+    }
+    Mask { cells: move cells, undefined_cells: undefined_cells }
+}
+
+
+pub enum RequestError {
+    InvalidJson,
+    InvalidRequest(str),
+}
+
+priv fn ascii_space(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }
+
+pub struct Query {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub struct WireRequest {
+    pub source: str,
+    pub options: Options,
+    pub query: Option<Query>,
+}
+
+priv struct Cursor {
+    src: str,
+    at: u64,
+}
+
+priv fn skip_ws(mut cursor: Cursor) {
+    while cursor.at < cursor.src.len() && ascii_space(cursor.src.byte(cursor.at)) { cursor.at += 1u64 }
+}
+
+priv fn peek(cursor: Cursor) -> u8 {
+    if cursor.at >= cursor.src.len() { 0u8 } else { cursor.src.byte(cursor.at) }
+}
+
+priv fn slice(src: str, from: u64, to: u64) -> str fails { RequestError } {
+    src[from..to].clone()
+}
+
+/// Read a JSON string, handling the common escapes and `\uXXXX`.
+priv fn read_string(mut cursor: Cursor) -> str fails { RequestError } {
+    if peek(cursor) != 34u8 { fail .InvalidJson }
+    cursor.at += 1u64
+    let out = std.bytes.Bytes.new()
+    while true {
+        if cursor.at >= cursor.src.len() { fail .InvalidJson }
+        let byte = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        if byte == 34u8 { break }
+        if byte < 32u8 { fail .InvalidJson }
+        if byte != 92u8 {
+            out.push_byte(byte)
+            continue
+        }
+        if cursor.at >= cursor.src.len() { fail .InvalidJson }
+        let esc = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        match esc {
+            34u8 => out.push_byte(34u8),
+            92u8 => out.push_byte(92u8),
+            47u8 => out.push_byte(47u8),
+            98u8 => out.push_byte(8u8),
+            102u8 => out.push_byte(12u8),
+            110u8 => out.push_byte(10u8),
+            114u8 => out.push_byte(13u8),
+            116u8 => out.push_byte(9u8),
+            117u8 => {
+                let code = 0u32
+                let k = 0u64
+                while k < 4u64 {
+                    if cursor.at >= cursor.src.len() { fail .InvalidJson }
+                    let h = cursor.src.byte(cursor.at)
+                    cursor.at += 1u64
+                    let digit = if h >= 48u8 && h <= 57u8 { (h - 48u8).to_u32() }
+                        else if h >= 97u8 && h <= 102u8 { (h - 87u8).to_u32() }
+                        else if h >= 65u8 && h <= 70u8 { (h - 55u8).to_u32() }
+                        else { fail .InvalidJson }
+                    code = code * 16u32 + digit
+                    k += 1u64
+                }
+                if code >= 0xD800u32 && code <= 0xDFFFu32 { fail .InvalidRequest("Unsupported unicode escape in plot_inequality input") }
+                out.push_scalar(code)
+            },
+            _ => fail .InvalidJson,
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? fail .InvalidJson
+}
+
+/// Read a JSON number and return it as f64.
+priv fn read_number(mut cursor: Cursor) -> f64 fails { RequestError } {
+    let start = cursor.at
+    if peek(cursor) == 45u8 { cursor.at += 1u64 }
+    let digits = 0u64
+    while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; digits += 1u64 }
+    if digits == 0u64 { fail .InvalidJson }
+    if peek(cursor) == 46u8 {
+        cursor.at += 1u64
+        let fraction = 0u64
+        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; fraction += 1u64 }
+        if fraction == 0u64 { fail .InvalidJson }
+    }
+    if peek(cursor) == 101u8 || peek(cursor) == 69u8 {
+        cursor.at += 1u64
+        if peek(cursor) == 43u8 || peek(cursor) == 45u8 { cursor.at += 1u64 }
+        let exponent = 0u64
+        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; exponent += 1u64 }
+        if exponent == 0u64 { fail .InvalidJson }
+    }
+    // Plain decimal conversion. Request numbers are viewport and slider
+    // settings, so a double rounding on long mantissas is acceptable.
+    let i = start
+    let negative = false
+    if cursor.src.byte(i) == 45u8 { negative = true; i += 1u64 }
+    let value: f64 = 0.0
+    while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+        value = value * 10.0 + (cursor.src.byte(i) - 48u8).to_f64()
+        i += 1u64
+    }
+    if i < cursor.at && cursor.src.byte(i) == 46u8 {
+        i += 1u64
+        let scale: f64 = 0.1
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            value += (cursor.src.byte(i) - 48u8).to_f64() * scale
+            scale *= 0.1
+            i += 1u64
+        }
+    }
+    if i < cursor.at && (cursor.src.byte(i) == 101u8 || cursor.src.byte(i) == 69u8) {
+        i += 1u64
+        let negative_exponent = false
+        if cursor.src.byte(i) == 43u8 { i += 1u64 }
+        else if cursor.src.byte(i) == 45u8 { negative_exponent = true; i += 1u64 }
+        let exponent: f64 = 0.0
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            if exponent < 400.0 { exponent = exponent * 10.0 + (cursor.src.byte(i) - 48u8).to_f64() }
+            i += 1u64
+        }
+        let factor: f64 = 1.0
+        let step = 0.0
+        while step < exponent {
+            factor *= 10.0
+            step += 1.0
+        }
+        value = if negative_exponent { value / factor } else { value * factor }
+    }
+    if negative { -value } else { value }
+}
+
+priv fn skip_literal(mut cursor: Cursor, word: str) -> bool {
+    let i = 0u64
+    while i < word.len() {
+        if cursor.at + i >= cursor.src.len() || cursor.src.byte(cursor.at + i) != word.byte(i) { return false }
+        i += 1u64
+    }
+    cursor.at += word.len()
+    true
+}
+
+/// Skip one JSON value that this request does not interpret, checking syntax.
+priv fn skip_value(mut cursor: Cursor, depth: u64) -> () fails { RequestError } {
+    if depth > 16u64 { fail .InvalidJson }
+    skip_ws(mut cursor)
+    let byte = peek(cursor)
+    if byte == 34u8 {
+        let _ = read_string(mut cursor)?
+    } else if byte == 123u8 || byte == 91u8 {
+        let close = if byte == 123u8 { 125u8 } else { 93u8 }
+        cursor.at += 1u64
+        skip_ws(mut cursor)
+        if peek(cursor) == close { cursor.at += 1u64; return }
+        while true {
+            if byte == 123u8 {
+                skip_ws(mut cursor)
+                let _ = read_string(mut cursor)?
+                skip_ws(mut cursor)
+                if peek(cursor) != 58u8 { fail .InvalidJson }
+                cursor.at += 1u64
+            }
+            skip_value(mut cursor, depth + 1u64)?
+            skip_ws(mut cursor)
+            if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+            if peek(cursor) == close { cursor.at += 1u64; return }
+            fail .InvalidJson
+        }
+    } else if byte == 116u8 {
+        if !skip_literal(mut cursor, "true") { fail .InvalidJson }
+    } else if byte == 102u8 {
+        if !skip_literal(mut cursor, "false") { fail .InvalidJson }
+    } else if byte == 110u8 {
+        if !skip_literal(mut cursor, "null") { fail .InvalidJson }
+    } else {
+        let _ = read_number(mut cursor)?
+    }
+}
+
+priv fn read_finite(mut cursor: Cursor, key: str) -> f64 fails { RequestError } {
+    skip_ws(mut cursor)
+    let byte = peek(cursor)
+    if !(byte == 45u8 || (byte >= 48u8 && byte <= 57u8)) {
+        if byte == 0u8 || byte == 44u8 || byte == 125u8 { fail .InvalidJson }
+        skip_value(mut cursor, 0u64)?
+        fail .InvalidRequest("${key} must be a number")
+    }
+    let value = read_number(mut cursor)?
+    if !value.is_finite() { fail .InvalidRequest("${key} must be finite") }
+    value
+}
+
+priv fn seen(keys: Vec<str>, key: str) -> bool { keys.contains(key) }
+
+/// Decode a `plot_inequality` input: a bare inequality row, or a JSON
+/// object with an `expr` field and optional viewport, grid, angle mode,
+/// slider values, and a `query` point.
+pub fn parse_request(input: str) -> WireRequest fails { RequestError } {
+    let trimmed = std.text.trim_bytes(input, ascii_space)
+    let options = Options.new()
+    if !trimmed.starts_with("{") {
+        if trimmed.is_empty() { fail .InvalidRequest("plot_inequality needs an inequality row") }
+        if trimmed.starts_with("[") { fail .InvalidRequest("plot_inequality input must be an inequality row or a JSON object") }
+        return WireRequest { source: input.clone(), options: options, query: .None }
+    }
+    let cursor = Cursor { src: trimmed, at: 1u64 }
+    let keys: Vec<str> = []
+    let source: Option<str> = .None
+    let query: Option<Query> = .None
+    skip_ws(mut cursor)
+    if peek(cursor) != 125u8 {
+        while true {
+            skip_ws(mut cursor)
+            if peek(cursor) != 34u8 { fail .InvalidJson }
+            let key = read_string(mut cursor)?
+            skip_ws(mut cursor)
+            if peek(cursor) != 58u8 { fail .InvalidJson }
+            cursor.at += 1u64
+            skip_ws(mut cursor)
+            if seen(keys, key) { fail .InvalidRequest("Unknown or duplicate plot_inequality key") }
+            keys.push(key.clone())
+            if key == "expr" {
+                if peek(cursor) != 34u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("expr must be a string")
+                }
+                source = .Some(read_string(mut cursor)?)
+            } else if key == "mode" {
+                if peek(cursor) != 34u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("mode must be a string")
+                }
+                let name = read_string(mut cursor)?
+                if name == "deg" { options.mode = .Deg }
+                else if name != "rad" { fail .InvalidRequest("mode must be rad or deg") }
+            } else if key == "xMin" || key == "xMax" || key == "yMin" || key == "yMax" {
+                let value = read_finite(mut cursor, key)?
+                if key == "xMin" { options.x_min = value }
+                else if key == "xMax" { options.x_max = value }
+                else if key == "yMin" { options.y_min = value }
+                else { options.y_max = value }
+            } else if key == "columns" || key == "rows" || key == "baseIntervals" {
+                let start = cursor.at
+                let value = read_finite(mut cursor, key)?
+                let text = slice(cursor.src, start, cursor.at)?
+                if text.contains(".") || text.contains("e") || text.contains("E") || text.contains("-") || value > 1000000.0 {
+                    fail .InvalidRequest("${key} must be a nonnegative integer")
+                }
+                let count = value.to_u64()
+                if key == "columns" { options.columns = count }
+                else if key == "rows" { options.rows = count }
+                else { options.base_intervals = count }
+            } else if key == "vars" {
+                if peek(cursor) != 123u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("vars must be an object of numbers")
+                }
+                cursor.at += 1u64
+                let names: Vec<str> = []
+                skip_ws(mut cursor)
+                if peek(cursor) == 125u8 { cursor.at += 1u64 }
+                else {
+                    while true {
+                        skip_ws(mut cursor)
+                        if peek(cursor) != 34u8 { fail .InvalidJson }
+                        let name = read_string(mut cursor)?
+                        if names.contains(name) { fail .InvalidRequest("Duplicate slider name") }
+                        names.push(name.clone())
+                        skip_ws(mut cursor)
+                        if peek(cursor) != 58u8 { fail .InvalidJson }
+                        cursor.at += 1u64
+                        let value = read_finite(mut cursor, "vars")?
+                        options.variables.insert(name, value)
+                        skip_ws(mut cursor)
+                        if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+                        if peek(cursor) == 125u8 { cursor.at += 1u64; break }
+                        fail .InvalidJson
+                    }
+                }
+            } else if key == "query" {
+                if peek(cursor) != 91u8 {
+                    skip_value(mut cursor, 0u64)?
+                    fail .InvalidRequest("query must be [x, y]")
+                }
+                cursor.at += 1u64
+                let x = read_finite(mut cursor, "query")?
+                skip_ws(mut cursor)
+                if peek(cursor) != 44u8 { fail .InvalidRequest("query must be [x, y]") }
+                cursor.at += 1u64
+                let y = read_finite(mut cursor, "query")?
+                skip_ws(mut cursor)
+                if peek(cursor) != 93u8 { fail .InvalidRequest("query must be [x, y]") }
+                cursor.at += 1u64
+                query = .Some(Query { x: x, y: y })
+            } else {
+                skip_value(mut cursor, 0u64)?
+                fail .InvalidRequest("Unknown or duplicate plot_inequality key")
+            }
+            skip_ws(mut cursor)
+            if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+            if peek(cursor) == 125u8 { cursor.at += 1u64; break }
+            fail .InvalidJson
+        }
+    } else {
+        cursor.at += 1u64
+    }
+    skip_ws(mut cursor)
+    if cursor.at != cursor.src.len() { fail .InvalidJson }
+    let .Some(expr) = source else { fail .InvalidRequest("plot_inequality object needs an expr string") }
+    if expr.is_empty() { fail .InvalidRequest("plot_inequality needs an inequality row") }
+    WireRequest { source: expr, options: options, query: query }
+}
+
+priv fn push_number(mut out: std.bytes.Bytes, value: f64) {
+    if value.is_finite() { out.push_str("${value}") } else { out.push_str("null") }
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value { out.push_str("true") } else { out.push_str("false") }
+}
+
+pub fn membership_name(membership: Membership) -> str {
+    match membership {
+        .Inside => "inside",
+        .Outside => "outside",
+        .Undefined => "undefined",
+    }
+}
+
+/// Render a region as the `plot_inequality` result object. When a query
+/// point is given, its membership is included as `query`.
+pub fn region_json(plotted: Region, query: Option<Membership>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"form\":")
+    quotient_engine.json.write_string(mut out, form_name(plotted.form))
+    out.push_str(",\"relation\":")
+    quotient_engine.json.write_string(mut out, relation_name(plotted.relation))
+    out.push_str(",\"strict\":")
+    push_bool(mut out, plotted.strict)
+    out.push_str(",\"boundary\":")
+    quotient_engine.json.write_string(mut out, if plotted.strict { "dashed" } else { "solid" })
+    out.push_str(",\"fill\":")
+    quotient_engine.json.write_string(mut out, fill_name(plotted.fill))
+    out.push_str(",\"segments\":[")
+    let s = 0u64
+    while s < plotted.segments.len() {
+        if s > 0u64 { out.push_byte(44) }
+        out.push_byte(91)
+        let segment = plotted.segments[s]
+        let i = 0u64
+        while i < segment.len() {
+            if i > 0u64 { out.push_byte(44) }
+            out.push_str("{\"x\":")
+            push_number(mut out, segment[i].x)
+            out.push_str(",\"y\":")
+            push_number(mut out, segment[i].y)
+            out.push_byte(125)
+            i += 1u64
+        }
+        out.push_byte(93)
+        s += 1u64
+    }
+    out.push_str("],\"columns\":")
+    out.push_u64(plotted.columns)
+    out.push_str(",\"rows\":")
+    out.push_u64(plotted.rows)
+    out.push_str(",\"mask\":[")
+    let m = 0u64
+    while m < plotted.mask.len() {
+        if m > 0u64 { out.push_byte(44) }
+        out.push_u64(plotted.mask[m].to_u64())
+        m += 1u64
+    }
+    out.push_str("],\"undefinedCells\":")
+    out.push_u64(plotted.undefined_cells)
+    if query is .Some(membership) {
+        out.push_str(",\"query\":")
+        quotient_engine.json.write_string(mut out, membership_name(membership))
+    }
+    out.push_byte(125)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}

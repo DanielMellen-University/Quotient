@@ -68,7 +68,8 @@ A request is one JSON object with exactly three keys, each appearing once:
 ```
 
 - `v` is the integer protocol version. Only `1` is supported.
-- `op` is one of `version`, `parse`, `format`, `classify`, `record_steps`, or `plot_polar`.
+- `op` is one of `version`, `parse`, `format`, `classify`, `record_steps`,
+  `plot_implicit`, `plot_inequality`, or `plot_polar`.
 - `input` is a string. It must be empty for `version`. For `parse`,
   `format`, and `classify` it is math source text, subject to the parser limits
   (8192 bytes, 1024 tokens, bounded depth).
@@ -382,3 +383,10 @@ This typed feature adds no production JSON operation or WASM export.
 and returns Cartesian segments. The `plot_polar` operation takes a polar
 row in `input` and uses the default options. See [POLAR_SAMPLER.md](POLAR_SAMPLER.md) for the request fields,
 the result shape, and how segments break at asymptotes.
+## Inequality regions
+
+`quotient_engine.api.plot_inequality(source, options)` returns the boundary,
+strictness, and fill direction or cell mask of one inequality row. The
+`plot_inequality` operation takes a bare inequality row, or a JSON object
+string, in `input`. See [INEQUALITY.md](INEQUALITY.md) for request fields,
+the result shape, and error codes.
