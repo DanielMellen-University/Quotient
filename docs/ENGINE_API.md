@@ -690,6 +690,10 @@ Exponents must be linear in the unknown. Examples:
 - `2^(x+1) = 4^(x-1)` is rewritten with base 2 and gives `x = 3`.
 - `e^x = -1` and `2^x = 0` give `No real solution`, because a positive base
   raised to a real power is always positive.
+- `e^x = e` gives `x = 1`, and `2^x = e` gives `x = 1 / ln(2)`.
+- When the bases differ and neither is a rational power of the other, both
+  sides are rewritten with natural logarithms. `2^x = 3^(x+1)` gives
+  `x = ln(3) / (ln(2) + -ln(3))`, and `e^x = 2^x` gives `x = 0`.
 
 Logarithmic equations are sums and differences of logarithms with the same
 base, each multiplied by an integer, equal to a rational constant or to
@@ -706,6 +710,9 @@ logarithm argument must be positive. Examples:
   and the solution is `x = 5`.
 - `ln(x + 1) - ln(x - 1) = ln(2)` gives `x = 3`.
 - `log2(x + 1) = 3` gives `x = 7`.
+- A logarithm may carry an integer coefficient. `2*log10(x) = 2` gives
+  candidates `x = 10` and `x = -10`, and `x = -10` is rejected because
+  `x > 0`.
 
 The result is an `ExpLogSolution`:
 
