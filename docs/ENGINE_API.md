@@ -654,9 +654,35 @@ The engine applies the constant, variable, constant multiple, power, sum,
 product, and quotient rules. The power rule accepts integer, negative, and
 rational exponents, and a symbolic exponent that does not depend on the
 variable. A power whose base is not the variable itself, such as
-`(x + 1)^3`, multiplies by the derivative of the base. Functions such as
-`sin(x)` and powers whose exponent depends on the variable, such as `2^x`,
-are refused with `Unsupported`.
+`(x + 1)^3`, multiplies by the derivative of the base.
+
+Function calls use the chain rule. When the input is the variable itself,
+the function rule is one step. Otherwise the step is a `diff_chain` group
+whose first sub-step differentiates the outer function with respect to its
+input, followed by the sub-steps that differentiate the input. For example,
+`d/dx(sin(x^2))` is `cos(x^2) * 2 * x`, and its chain rule group shows
+`cos(x^2)` as the outer derivative and `2 * x` from the power rule on the
+inner `x^2`.
+
+The supported functions are:
+
+- `sin`, `cos`, `tan`, `csc`, `sec`, and `cot`. For example,
+  `d/dx(tan(x))` is `sec(x)^2` and `d/dx(cot(x))` is `-csc(x)^2`.
+- `asin`, `acos`, `atan`, `acsc`, `asec`, and `acot`. The inverse cosecant
+  and secant derivatives use `abs`, so `d/dx(asec(x))` is
+  `1 / (abs(x) * sqrt(x^2 + -1))`.
+- `exp`, `ln`, `log10`, and `sqrt`. The name `log` is treated as the
+  natural logarithm, the same as `ln`. `d/dx(log10(x))` is
+  `1 / (x * ln(10))`.
+- A constant base raised to an exponent that depends on the variable, such
+  as `2^x`, which gives `2^x * ln(2)`. The base `e` gives `e^x`, the base
+  `1` gives `0`, and a numeric base that is zero or negative is refused
+  with `Undefined`.
+- A variable base raised to a variable exponent, such as `x^x`, which uses
+  logarithmic differentiation and gives `x^x * ln(x) + x^x`.
+
+Other functions, such as `sinh(x)` and `abs(x)`, and calls with more than
+one argument are refused with `Unsupported`.
 
 The result holds the simplified derivative as `expression`, `text`, and
 `latex`, the derivative before simplification as `raw`, the conditions
@@ -669,7 +695,9 @@ whose sub-steps differentiate the terms, factors, top, and bottom. A final
 
 The step rules are `diff_constant`, `diff_variable`,
 `diff_constant_multiple`, `diff_power`, `diff_sum`, `diff_product`, and
-`diff_quotient`. Differentiation is available through the typed API only.
+`diff_quotient`, `diff_chain`, `diff_trig`, `diff_inverse_trig`, `diff_exp`,
+`diff_log`, and `diff_sqrt`. Differentiation is available through the typed
+API only.
 
 ### Trigonometric equations (typed engine)
 
