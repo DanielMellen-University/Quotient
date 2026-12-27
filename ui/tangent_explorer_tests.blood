@@ -179,3 +179,71 @@ test "turning the tangent off hides the secant line and clears drags" {
     assert !quotient_ui.tangent_explorer.tangent_line(s, view).visible
     assert !quotient_ui.tangent_explorer.secant_line(s, view).visible
 }
+
+test "dragging x0 along y = x^2 from 1 to 2 updates slope from 2 to 4 and the equation" {
+    let view = quotient_ui.viewport_state.fit_bounds(
+        quotient_ui.viewport_state.new(800.0, 600.0), -4.0, 4.0, -2.0, 6.0,
+    )
+    let s = parabola()
+    let _ = quotient_ui.tangent_explorer.click_menu_item(mut s, "Tangent line")
+    assert s.tangent.slope_text == "2"
+    assert s.tangent.equation == "y = 2x - 1"
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, 1.0, 1.0)
+    assert quotient_ui.tangent_explorer.pointer_down(mut s, view, sx, sy)
+    assert s.dragging is quotient_ui.tangent_explorer.DragHandle.Point
+    let (mx, my) = quotient_ui.viewport_state.world_to_screen(view, 1.5, 2.25)
+    assert quotient_ui.tangent_explorer.pointer_move(mut s, view, mx, my)
+    assert near(s.x0, 1.5, 1e-9)
+    assert s.tangent.slope_text == "3"
+    assert s.tangent.equation == "y = 3x - 9/4"
+    let (ex, ey) = quotient_ui.viewport_state.world_to_screen(view, 2.0, 4.0)
+    assert quotient_ui.tangent_explorer.pointer_move(mut s, view, ex, ey)
+    assert quotient_ui.tangent_explorer.pointer_up(mut s)
+    assert s.dragging is quotient_ui.tangent_explorer.DragHandle.None
+    assert near(s.x0, 2.0, 1e-9)
+    assert near(s.tangent.slope, 4.0, 1e-12)
+    assert s.tangent.slope_text == "4"
+    assert s.tangent.equation == "y = 4x - 4"
+    assert quotient_ui.tangent_explorer.badge_lines(s)[0u64] == "f'(2) = 4    y = 4x - 4"
+}
+
+test "dragging the secant handle toward x0 converges to the derivative" {
+    let view = quotient_ui.viewport_state.fit_bounds(
+        quotient_ui.viewport_state.new(800.0, 600.0), -4.0, 4.0, -2.0, 6.0,
+    )
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_secant_enabled(mut s, true)
+    assert near(s.secant.slope, 4.0, 1e-12)
+    let (hx, hy) = quotient_ui.viewport_state.world_to_screen(view, 3.0, 9.0)
+    assert quotient_ui.tangent_explorer.pointer_down(mut s, view, hx, hy)
+    assert s.dragging is quotient_ui.tangent_explorer.DragHandle.Secant
+    let prev_gap = (s.secant.slope - s.tangent.slope).abs()
+    let targets = [2.0f64, 1.5, 1.1, 1.01, 1.0]
+    for t in targets {
+        let (px, py) = quotient_ui.viewport_state.world_to_screen(view, t, t * t)
+        assert quotient_ui.tangent_explorer.pointer_move(mut s, view, px, py)
+        assert near(s.x1, t, 1e-9)
+        assert near(s.x0, 1.0, 1e-12)
+        let gap = (s.secant.slope - 2.0).abs()
+        assert gap <= prev_gap + 1e-12
+        prev_gap = gap
+        assert s.secant.slope.is_finite()
+    }
+    assert quotient_ui.tangent_explorer.pointer_up(mut s)
+    assert near(s.secant.slope, 2.0, 1e-12)
+    assert s.secant.coincident
+}
+
+test "pointer down away from handles is not consumed and hover tracks handles" {
+    let view = quotient_ui.tangent_explorer.golden_view()
+    let s = parabola()
+    quotient_ui.tangent_explorer.set_enabled(mut s, true)
+    assert !quotient_ui.tangent_explorer.pointer_down(mut s, view, 10.0, 10.0)
+    let (sx, sy) = quotient_ui.viewport_state.world_to_screen(view, 1.0, 1.0)
+    let _ = quotient_ui.tangent_explorer.pointer_move(mut s, view, sx + 3.0, sy - 2.0)
+    assert s.hovered is quotient_ui.tangent_explorer.DragHandle.Point
+    let _ = quotient_ui.tangent_explorer.pointer_move(mut s, view, 10.0, 10.0)
+    assert s.hovered is quotient_ui.tangent_explorer.DragHandle.None
+    let off = parabola()
+    assert !quotient_ui.tangent_explorer.pointer_down(mut off, view, sx, sy)
+}
