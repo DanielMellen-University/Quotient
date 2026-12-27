@@ -348,3 +348,158 @@ pub fn parse_matrix(source: str) -> Matrix fails { MatrixError } {
     }
     matrix_from_rows(out)?
 }
+
+priv fn label(index: u64) -> str {
+    std.bigint.BigInt.from_u64(index + 1u64).to_str()
+}
+
+/// Render rows inline, with a bar before column `split` when split is not zero.
+priv fn rows_inline(rows: Vec<Vec<quotient_engine.rational.Rational>>, split: u64) -> str {
+    let out = "["
+    for i in 0u64..rows.len() {
+        if i > 0u64 { out.push("; ") }
+        out.push("[")
+        for j in 0u64..rows[i].len() {
+            if j > 0u64 {
+                if split != 0u64 && j == split { out.push(" | ") } else { out.push(", ") }
+            }
+            out.push(rows[i][j].to_str())
+        }
+        out.push("]")
+    }
+    out.push("]")
+    out
+}
+
+priv struct Work {
+    rows: Vec<Vec<quotient_engine.rational.Rational>>,
+    split: u64,
+    steps: Vec<MatrixStep>,
+}
+
+priv fn record(mut work: Work, kind: str, description: str, before: str) {
+    let after = rows_inline(work.rows, work.split)
+    work.steps.push(MatrixStep { kind: kind.clone(), description: description.clone(), before: before.clone(), after: after })
+}
+
+priv fn swap_rows(mut work: Work, a: u64, b: u64, reason: str) {
+    let before = rows_inline(work.rows, work.split)
+    let row = work.rows[a].clone()
+    work.rows[a] = work.rows[b].clone()
+    work.rows[b] = row
+    let description = "Swap row "
+    description.push(label(a))
+    description.push(" and row ")
+    description.push(label(b))
+    description.push(reason)
+    record(mut work, "swap", description, before)
+}
+
+/// Divide row `row` by `factor`, so the entry that held `factor` becomes 1.
+priv fn scale_row(mut work: Work, row: u64, factor: quotient_engine.rational.Rational) fails { MatrixError } {
+    let before = rows_inline(work.rows, work.split)
+    for j in 0u64..work.rows[row].len() {
+        let v = work.rows[row][j].clone()
+        work.rows[row][j] = try { v.div(factor)? } catch { e => fail rational_error(e) }
+    }
+    let description = ""
+    if factor == quotient_engine.rational.Rational.from_i64(-1) {
+        description.push("Multiply row ")
+        description.push(label(row))
+        description.push(" by -1 so the pivot becomes 1.")
+    } else {
+        description.push("Divide row ")
+        description.push(label(row))
+        description.push(" by ")
+        description.push(factor.to_str())
+        description.push(" so the pivot becomes 1.")
+    }
+    record(mut work, "scale", description, before)
+}
+
+/// Replace row `target` by row `target` minus `factor` times row `pivot`.
+priv fn eliminate_row(mut work: Work, target: u64, pivot: u64, factor: quotient_engine.rational.Rational, col: u64) fails { MatrixError } {
+    let before = rows_inline(work.rows, work.split)
+    for j in 0u64..work.rows[target].len() {
+        let product = try { factor.mul(work.rows[pivot][j])? } catch { e => fail rational_error(e) }
+        let v = work.rows[target][j].clone()
+        work.rows[target][j] = try { v.sub(product)? } catch { e => fail rational_error(e) }
+    }
+    let one = quotient_engine.rational.Rational.one()
+    let description = ""
+    if factor.is_negative() {
+        description.push("Add ")
+        if factor.abs() != one {
+            description.push(factor.abs().to_str())
+            description.push(" times ")
+        }
+        description.push("row ")
+        description.push(label(pivot))
+        description.push(" to row ")
+    } else {
+        description.push("Subtract ")
+        if factor != one {
+            description.push(factor.to_str())
+            description.push(" times ")
+        }
+        description.push("row ")
+        description.push(label(pivot))
+        description.push(" from row ")
+    }
+    description.push(label(target))
+    description.push(" to clear the column ")
+    description.push(label(col))
+    description.push(" entry in row ")
+    description.push(label(target))
+    description.push(".")
+    record(mut work, "eliminate", description, before)
+}
+
+/// Exact Gauss-Jordan elimination to reduced row echelon form over the first
+/// `width` columns. Returns the pivot column of each pivot row.
+priv fn gauss_jordan(mut work: Work, width: u64) -> Vec<u64> fails { MatrixError } {
+    let rows = work.rows.len()
+    let pivots: Vec<u64> = []
+    let pivot_row = 0u64
+    for col in 0u64..width {
+        if pivot_row >= rows { break }
+        let found = pivot_row
+        while found < rows && work.rows[found][col].is_zero() { found += 1u64 }
+        if found == rows { continue }
+        if found != pivot_row { swap_rows(mut work, pivot_row, found, " so the next pivot is not zero.") }
+        let pivot = work.rows[pivot_row][col].clone()
+        if pivot != quotient_engine.rational.Rational.one() { scale_row(mut work, pivot_row, pivot)? }
+        for row in 0u64..rows {
+            if row == pivot_row { continue }
+            let factor = work.rows[row][col].clone()
+            if factor.is_zero() { continue }
+            eliminate_row(mut work, row, pivot_row, factor, col)?
+        }
+        pivots.push(col)
+        pivot_row += 1u64
+    }
+    pivots
+}
+
+priv fn note(mut steps: Vec<MatrixStep>, kind: str, description: str, state: str) {
+    steps.push(MatrixStep { kind: kind.clone(), description: description.clone(), before: state.clone(), after: state.clone() })
+}
+
+/// Reduce a matrix to reduced row echelon form with plain-English row-operation steps.
+pub fn matrix_rref(a: Matrix) -> RrefResult fails { MatrixError } {
+    validate(a)?
+    let start = rows_inline(a.entries, 0u64)
+    let steps: Vec<MatrixStep> = []
+    let intro = "Reduce the matrix to reduced row echelon form using row swaps, row scaling, and adding a multiple of one row to another."
+    note(mut steps, "start", intro, start)
+    let work = Work { rows: clone_rows(a.entries), split: 0u64, steps: steps }
+    let pivots = gauss_jordan(mut work, a.cols)?
+    let rank = pivots.len()
+    let result = Matrix { rows: a.rows, cols: a.cols, entries: work.rows }
+    let done = work.steps
+    let summary = "The matrix is in reduced row echelon form with "
+    summary.push(std.bigint.BigInt.from_u64(rank).to_str())
+    summary.push(if rank == 1u64 { " pivot." } else { " pivots." })
+    note(mut done, "result", summary, rows_inline(result.entries, 0u64))
+    RrefResult { matrix: result, rank: rank, steps: done }
+}
