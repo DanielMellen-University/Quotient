@@ -392,3 +392,114 @@ pub fn ordered_interval(s: AreaOverlayState) -> (f64, f64) {
         (s.bound_b.value, s.bound_a.value)
     }
 }
+
+/// Screen x coordinate of a bound in the active viewport.
+pub fn handle_screen_x(view: quotient_ui.viewport_state.ViewportState, world_x: f64) -> f64 {
+    let (sx, _) = quotient_ui.viewport_state.world_to_screen(view, world_x, 0.0)
+    sx
+}
+
+/// World snap tolerance equivalent to 6 screen pixels in the active viewport.
+pub fn snap_tolerance_world(view: quotient_ui.viewport_state.ViewportState) -> f64 {
+    let sx = quotient_ui.viewport_state.scale_x(view)
+    if sx > 0.0 && sx.is_finite() { 6.0 / sx } else { 0.05 }
+}
+
+/// Hit-tests the vertical bound handles a and b against a screen pointer coordinate.
+pub fn hit_test_handle(
+    s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> DragHandle {
+    if !s.enabled || !px.is_finite() || !py.is_finite() {
+        return DragHandle.None
+    }
+    if py < 0.0 || py > view.height {
+        return DragHandle.None
+    }
+    let ax = handle_screen_x(view, s.bound_a.value)
+    let bx = handle_screen_x(view, s.bound_b.value)
+    let da = (px - ax).abs()
+    let db = (px - bx).abs()
+    let hit = HANDLE_HIT_PX.to_f64()
+    let hit_a = da <= hit
+    let hit_b = db <= hit
+    if hit_a && hit_b {
+        if db <= da { DragHandle.Upper } else { DragHandle.Lower }
+    } else if hit_a {
+        DragHandle.Lower
+    } else if hit_b {
+        DragHandle.Upper
+    } else {
+        DragHandle.None
+    }
+}
+
+/// Starts dragging a vertical bound handle if the pointer hits a or b.
+/// Returns true when the overlay consumed the pointer-down event.
+pub fn pointer_down(
+    mut s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> bool {
+    let target = hit_test_handle(s, view, px, py)
+    if target is DragHandle.None {
+        return false
+    }
+    s.dragging = target
+    s.hovered = target
+    true
+}
+
+/// Updates hover state or drags the active vertical bound handle to px,
+/// re-evaluating the definite integral readout live on every bound change.
+pub fn pointer_move(
+    mut s: AreaOverlayState,
+    view: quotient_ui.viewport_state.ViewportState,
+    px: f64,
+    py: f64,
+) -> bool {
+    if !s.enabled || !px.is_finite() || !py.is_finite() {
+        return false
+    }
+    if s.dragging is DragHandle.None {
+        s.hovered = hit_test_handle(s, view, px, py)
+        return false
+    }
+    let clamped_px = px.max(0.0).min(view.width)
+    let (wx, _) = quotient_ui.viewport_state.screen_to_world(view, clamped_px, py)
+    let next = if s.snap_enabled {
+        snap_bound(wx, snap_tolerance_world(view))
+    } else {
+        bound_numeric(wx)
+    }
+    match s.dragging {
+        DragHandle.Lower => {
+            s.bound_a = move next
+            evaluate(mut s)
+        }
+        DragHandle.Upper => {
+            s.bound_b = move next
+            evaluate(mut s)
+        }
+        DragHandle.None => {}
+    }
+    true
+}
+
+/// Releases any active bound handle drag. Returns true if a drag was active.
+pub fn pointer_up(mut s: AreaOverlayState) -> bool {
+    if s.dragging is DragHandle.None {
+        return false
+    }
+    s.dragging = DragHandle.None
+    true
+}
+
+/// Cancels any active drag and clears hover state.
+pub fn cancel_drag(mut s: AreaOverlayState) {
+    s.dragging = DragHandle.None
+    s.hovered = DragHandle.None
+}
