@@ -155,3 +155,85 @@ pub fn hud_lines(h: PerfHud, cache_hit_ratio: f64, active_curves: u64) -> Vec<st
     let l2 = if within_budget(h.stats) { "60 fps budget ok" } else { "over 16.6 ms budget" }
     [move l0, move l1, l2]
 }
+
+@derive(Copy, Eq)
+pub enum HudCmdKind { Panel, Text }
+
+/// One HUD draw command: the panel rectangle or one text line.
+pub struct HudCmd {
+    pub kind: HudCmdKind
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub fill: ui.Color
+    pub stroke: ui.Color
+    pub text: str
+}
+
+pub struct HudPalette {
+    pub panel: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub ok: ui.Color
+    pub over: ui.Color
+}
+
+pub fn palette(dark: bool) -> HudPalette {
+    let t = quotient_ui.design.tokens(dark)
+    HudPalette { panel: t.raised, border: t.hairline, text: t.ink, ok: t.success, over: t.danger }
+}
+
+/// HUD draw commands anchored to the top-right corner of the canvas.
+/// Returns no commands while the HUD is hidden.
+pub fn hud_commands(
+    h: PerfHud,
+    canvas_w: f32,
+    cache_hit_ratio: f64,
+    active_curves: u64,
+    dark: bool,
+) -> Vec<HudCmd> {
+    let out: Vec<HudCmd> = []
+    if !h.visible || !(canvas_w > HUD_W + HUD_MARGIN * 2.0) { return move out }
+    let p = palette(dark)
+    let x = canvas_w - HUD_W - HUD_MARGIN
+    let y = HUD_MARGIN
+    out.push(HudCmd { kind: HudCmdKind.Panel, x: x, y: y, w: HUD_W, h: HUD_H, fill: p.panel, stroke: p.border, text: "" })
+    let lines = hud_lines(h, cache_hit_ratio, active_curves)
+    let i = 0u64
+    while i < lines.len() {
+        let color = p.text
+        if i == 2u64 {
+            color = if within_budget(h.stats) { p.ok } else { p.over }
+        }
+        out.push(HudCmd {
+            kind: HudCmdKind.Text, x: x + 10.0, y: y + 8.0 + i.to_f32() * 20.0, w: HUD_W - 20.0, h: 16.0,
+            fill: color, stroke: color, text: lines[i].clone()
+        })
+        i += 1u64
+    }
+    move out
+}
+
+/// Paints the developer HUD into an open Blood ui.View when visible.
+pub fn paint_hud<Msg>(
+    h: PerfHud,
+    canvas_w: f32,
+    cache_hit_ratio: f64,
+    active_curves: u64,
+    dark: bool,
+    mut v: ui.View<Msg>,
+) {
+    let mono = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    for cmd in hud_commands(h, canvas_w, cache_hit_ratio, active_curves, dark) {
+        match cmd.kind {
+            HudCmdKind.Panel => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h), fill: cmd.stroke, radius: 8.0 })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cmd.x + 1.0, cmd.y + 1.0, cmd.w - 2.0, cmd.h - 2.0), fill: cmd.fill, radius: 7.0 })
+            }
+            HudCmdKind.Text => {
+                let _ = v.paint_text(cmd.text, ui.PaintText { at: ui.Rect.new(cmd.x, cmd.y, cmd.w, cmd.h), color: cmd.fill, font: mono })
+            }
+        }
+    }
+}
