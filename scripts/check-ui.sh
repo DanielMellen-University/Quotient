@@ -61,6 +61,8 @@ python3 tests/test_step_viewer_golden.py
 python3 tests/test_matrix_editor_golden.py
 # QT-064: number-line interval visualizer goldens for bounded and union intervals in light and dark modes.
 python3 tests/test_interval_visualizer_golden.py
+# QT-097: settings popover goldens in light and dark modes.
+python3 tests/test_settings_drawer_golden.py
 blood check ui/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native ui/
 # QT-013 / QT-080: run the math typesetter v1 and v2 tests by path and require
@@ -135,6 +137,33 @@ for spec in design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 compon
   printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
 done
 cd -- "$root"
+# QT-097: settings drawer tests live in tests/settings_drawer_tests.blood.
+# Blood only loads test files inside the ui package, so copy the file in
+# for the direct native run, remove the copy afterwards, and require every
+# declared test to execute and pass (I015).
+settings_copy="$root/ui/settings_drawer_tests.blood"
+if [[ -e "$settings_copy" ]]; then
+  printf 'refusing to overwrite %s\n' "$settings_copy" >&2
+  exit 1
+fi
+trap 'rm -f -- "$settings_copy"' EXIT
+cp -- tests/settings_drawer_tests.blood "$settings_copy"
+count=$(grep -c '^test "' tests/settings_drawer_tests.blood)
+test "$count" -ge 31
+namespace=$(sed -n 's/^namespace //p' "$settings_copy")
+mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$settings_copy")
+test "${#names[@]}" -eq "$count"
+log="$out/test-settings_drawer_tests.log"
+printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output ui/settings_drawer_tests.blood (copied from tests/settings_drawer_tests.blood)\n'
+BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output ui/settings_drawer_tests.blood | tee "$log"
+grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+for name in "${names[@]}"; do
+  grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+  grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+done
+printf 'Settings drawer native direct coverage: tests/settings_drawer_tests.blood %s/%s passed, 0 failed, 0 skipped, 0 refused\n' "${#names[@]}" "$count"
+rm -f -- "$settings_copy"
+trap - EXIT
 bash scripts/build-ui-web.sh "$out/web"
 # QT-106: native 20-curve pan/zoom p95 budget, plus the headless browser HUD
 # and pan/zoom harness when Chrome or Chromium is installed.
