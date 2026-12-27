@@ -1,0 +1,945 @@
+namespace quotient_ui.graph_grid_tests
+
+fn rel_near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1.0e-9 * b.abs().max(1.0e-300)
+}
+
+test "major spacing stays near the 60 to 120 px band at every zoom" {
+    let inside = 0u64
+    let total = 0u64
+    for i in 0u64..3600u64 {
+        let ppu = std.f64.pow(10.0, -9.0 + i.to_f64() * 0.005)
+        let step = quotient_ui.graph_grid.major_step(ppu)
+        let px = step * ppu
+        assert px > 51.0 && px < 129.5
+        if px >= 60.0 && px <= 120.0 { inside += 1u64 }
+        total += 1u64
+        let m = quotient_ui.graph_grid.mantissa(step)
+        assert m == 1.0 || m == 2.0 || m == 5.0
+    }
+    assert total == 3600u64 && inside * 100u64 >= total * 85u64
+}
+
+test "major spacing picks 1-2-5 steps on the default view" {
+    let s = quotient_ui.viewport_state.new(800.0, 600.0)
+    let step = quotient_ui.graph_grid.major_step(quotient_ui.viewport_state.scale_x(s))
+    assert rel_near(step, 2.0)
+}
+
+test "minor subdivisions are 5 for 1 and 5, 4 for 2" {
+    assert quotient_ui.graph_grid.minor_divisions(1.0) == 5u64
+    assert quotient_ui.graph_grid.minor_divisions(2.0) == 4u64
+    assert quotient_ui.graph_grid.minor_divisions(5.0) == 5u64
+    assert quotient_ui.graph_grid.minor_divisions(0.001) == 5u64
+    assert quotient_ui.graph_grid.minor_divisions(0.002) == 4u64
+    assert quotient_ui.graph_grid.minor_divisions(500.0) == 5u64
+    assert quotient_ui.graph_grid.minor_divisions(2.0e7) == 4u64
+    assert rel_near(quotient_ui.graph_grid.minor_step(2.0), 0.5)
+    assert rel_near(quotient_ui.graph_grid.minor_step(5.0), 1.0)
+}
+
+test "invalid scales fall back to a unit step" {
+    assert quotient_ui.graph_grid.major_step(0.0) == 1.0
+    assert quotient_ui.graph_grid.major_step(-3.0) == 1.0
+    assert quotient_ui.graph_grid.major_step(std.f64.NAN) == 1.0
+}
+
+test "major ticks cover the default range on step 2" {
+    let t = quotient_ui.graph_grid.ticks(-10.0, 10.0, 2.0)
+    assert t.len() == 11u64
+    assert t[0] == -10.0 && t[5] == 0.0 && t[10] == 10.0
+    let z = quotient_ui.graph_grid.ticks(-0.5, 0.5, 2.0)
+    assert z.len() == 1u64 && z[0] == 0.0 && !(1.0 / z[0] < 0.0)
+}
+
+test "ticks stay inside offset ranges" {
+    let t = quotient_ui.graph_grid.ticks(100.0, 120.0, 2.0)
+    assert t.len() == 11u64 && t[0] == 100.0 && t[10] == 120.0
+    let u = quotient_ui.graph_grid.ticks(100.5, 104.2, 1.0)
+    assert u.len() == 4u64 && u[0] == 101.0 && u[3] == 104.0
+}
+
+test "minor ticks skip the major lines" {
+    let m = quotient_ui.graph_grid.minor_ticks(-2.0, 2.0, 2.0)
+    // Minor step 0.5: -2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2 minus majors -2, 0, 2.
+    assert m.len() == 6u64
+    assert m[0] == -1.5 && m[2] == -0.5 && m[5] == 1.5
+    let f = quotient_ui.graph_grid.minor_ticks(0.0, 1.0, 1.0)
+    assert f.len() == 4u64 && f[0] == 0.2
+}
+
+test "invalid tick ranges are empty" {
+    assert quotient_ui.graph_grid.ticks(1.0, 1.0, 1.0).len() == 0u64
+    assert quotient_ui.graph_grid.ticks(2.0, 1.0, 1.0).len() == 0u64
+    assert quotient_ui.graph_grid.ticks(0.0, 1.0, 0.0).len() == 0u64
+    assert quotient_ui.graph_grid.ticks(std.f64.NAN, 1.0, 1.0).len() == 0u64
+    assert quotient_ui.graph_grid.ticks(0.0, 1.0e9, 1.0e-9).len() == 0u64
+}
+
+test "labels are clean decimals without negative zero" {
+    assert quotient_ui.graph_grid.format_tick(0.0, 2.0) == "0"
+    assert quotient_ui.graph_grid.format_tick(-0.0, 2.0) == "0"
+    assert quotient_ui.graph_grid.format_tick(-1.0e-12, 2.0) == "0"
+    assert quotient_ui.graph_grid.format_tick(-10.0, 2.0) == "-10"
+    assert quotient_ui.graph_grid.format_tick(4.0, 2.0) == "4"
+    assert quotient_ui.graph_grid.format_tick(0.5, 0.5) == "0.5"
+    assert quotient_ui.graph_grid.format_tick(0.003, 0.001) == "0.003"
+    assert quotient_ui.graph_grid.format_tick(-0.0025, 0.0005) == "-0.0025"
+    assert quotient_ui.graph_grid.format_tick(0.30000000000000004, 0.1) == "0.3"
+    assert quotient_ui.graph_grid.format_tick(120.0, 2.0) == "120"
+}
+
+test "extreme magnitudes use scientific notation" {
+    assert quotient_ui.graph_grid.format_tick(2000000.0, 1000000.0) == "2e6"
+    assert quotient_ui.graph_grid.format_tick(-1.5e7, 5.0e6) == "-1.5e7"
+    assert quotient_ui.graph_grid.format_tick(1.0e-6, 5.0e-7) == "1e-6"
+    assert quotient_ui.graph_grid.format_tick(2.5e-7, 5.0e-8) == "2.5e-7"
+    assert quotient_ui.graph_grid.format_tick(-3.0e-5, 1.0e-5) == "-3e-5"
+    assert quotient_ui.graph_grid.format_tick(999999.0, 1.0) == "999999"
+}
+
+fn view(x0: f64, x1: f64, y0: f64, y1: f64) -> quotient_ui.viewport_state.ViewportState {
+    quotient_ui.viewport_state.fit_bounds(quotient_ui.viewport_state.new(800.0, 600.0), x0, x1, y0, y1)
+}
+
+fn count_kind(cmds: Vec<quotient_ui.graph_grid.GridCmd>, kind: quotient_ui.graph_grid.CmdKind) -> u64 {
+    let n = 0u64
+    for c in cmds { if c.kind == kind { n += 1u64 } }
+    n
+}
+
+test "palettes follow the theme tokens" {
+    let light = quotient_ui.graph_grid.palette(false)
+    let dark = quotient_ui.graph_grid.palette(true)
+    assert !light.dark && dark.dark
+    assert quotient_ui.design.rgb_u32(light.minor) == 0xe3e3e6u32
+    assert quotient_ui.design.rgb_u32(light.major) == 0x8a8a92u32
+    assert quotient_ui.design.rgb_u32(light.axis) == 0x5a5a60u32
+    assert quotient_ui.design.rgb_u32(dark.minor) == 0x2a2c31u32
+    assert quotient_ui.design.rgb_u32(dark.major) == 0x7c818au32
+    assert quotient_ui.design.rgb_u32(dark.axis) == 0xa7abb3u32
+    assert quotient_ui.design.rgb_u32(light.background) == 0xffffffu32
+    assert quotient_ui.design.rgb_u32(dark.background) == 0x17181cu32
+}
+
+test "label contrast clears WCAG AA in light and dark" {
+    let light = quotient_ui.graph_grid.palette(false)
+    let dark = quotient_ui.graph_grid.palette(true)
+    let light_ratio = quotient_ui.design.contrast_ratio(light.label, light.background)
+    let dark_ratio = quotient_ui.design.contrast_ratio(dark.label, dark.background)
+    assert light_ratio >= 4.5
+    assert dark_ratio >= 4.5
+    // Labels also stay readable on the page canvas behind the graph.
+    assert quotient_ui.design.contrast_ratio(light.label, quotient_ui.design.light().canvas) >= 4.5
+    assert quotient_ui.design.contrast_ratio(dark.label, quotient_ui.design.dark().canvas) >= 4.5
+    // Axes read stronger than major lines, which read stronger than minor lines.
+    assert quotient_ui.design.contrast_ratio(light.axis, light.background) > quotient_ui.design.contrast_ratio(light.major, light.background)
+    assert quotient_ui.design.contrast_ratio(light.major, light.background) > quotient_ui.design.contrast_ratio(light.minor, light.background)
+    assert quotient_ui.design.contrast_ratio(dark.axis, dark.background) > quotient_ui.design.contrast_ratio(dark.major, dark.background)
+    assert quotient_ui.design.contrast_ratio(dark.major, dark.background) > quotient_ui.design.contrast_ratio(dark.minor, dark.background)
+    assert quotient_ui.graph_grid.AXIS_W > quotient_ui.graph_grid.MAJOR_W
+}
+
+test "default view draws both axes and labels every major line" {
+    let cmds = quotient_ui.graph_grid.commands(view(-10.0, 10.0, -10.0, 10.0), false)
+    assert count_kind(cmds, quotient_ui.graph_grid.CmdKind.Axis) == 2u64
+    assert count_kind(cmds, quotient_ui.graph_grid.CmdKind.Major) > 10u64
+    assert count_kind(cmds, quotient_ui.graph_grid.CmdKind.Minor) > 20u64
+    // 13 x labels from -12 to 12, and 10 y labels skipping 0.
+    assert count_kind(cmds, quotient_ui.graph_grid.CmdKind.Label) == 23u64
+}
+
+test "grid lines snap to whole pixels and stay on the canvas" {
+    for dark in [false, true] {
+        for c in quotient_ui.graph_grid.commands(view(-10.0, 10.0, -10.0, 10.0), dark) {
+            if c.kind is quotient_ui.graph_grid.CmdKind.Label { continue }
+            assert c.x == std.f32.floor(c.x) && c.y == std.f32.floor(c.y)
+            assert c.x >= 0.0 && c.y >= 0.0 && c.x + c.w <= 800.0 && c.y + c.h <= 600.0
+        }
+    }
+}
+
+test "labels use the tabular monospace face" {
+    assert quotient_ui.design.font_face(quotient_ui.design.FontRole.Mono) == ui.FACE_TABULAR_MONO
+}
+
+test "off-origin view pins labels to the bottom and left edges" {
+    let s = view(100.0, 120.0, 100.0, 120.0)
+    let cmds = quotient_ui.graph_grid.commands(s, true)
+    assert count_kind(cmds, quotient_ui.graph_grid.CmdKind.Axis) == 0u64
+    let x_labels = 0u64
+    let y_labels = 0u64
+    for c in cmds {
+        if !(c.kind is quotient_ui.graph_grid.CmdKind.Label) { continue }
+        if c.y == 600.0 - quotient_ui.graph_grid.LABEL_GAP - quotient_ui.graph_grid.LABEL_H { x_labels += 1u64 }
+        if c.x == quotient_ui.graph_grid.LABEL_GAP { y_labels += 1u64 }
+        assert c.x >= 0.0 && c.y >= 0.0 && c.x + c.w <= 800.0 && c.y + c.h <= 600.0
+    }
+    assert x_labels >= 10u64 && y_labels >= 10u64
+}
+
+test "axes panned past the top and right pin labels to those edges" {
+    let s = view(-120.0, -100.0, -120.0, -100.0)
+    let cmds = quotient_ui.graph_grid.commands(s, false)
+    assert count_kind(cmds, quotient_ui.graph_grid.CmdKind.Axis) == 0u64
+    let top = 0u64
+    let right = 0u64
+    for c in cmds {
+        if !(c.kind is quotient_ui.graph_grid.CmdKind.Label) { continue }
+        if c.y == quotient_ui.graph_grid.LABEL_GAP { top += 1u64 }
+        if c.x + c.w == 800.0 - quotient_ui.graph_grid.LABEL_GAP { right += 1u64 }
+    }
+    assert top >= 10u64 && right >= 10u64
+}
+
+test "zoomed-in view labels fractional ticks cleanly" {
+    let snap = quotient_ui.graph_grid.snapshot(view(0.001, 0.005, 0.001, 0.005), false)
+    assert snap.contains("\"0.0025\" mono")
+    assert snap.contains("\"0.003\" mono")
+    assert !snap.contains("-0\"")
+}
+
+test "snapshots are deterministic and differ by theme only in colors" {
+    let s = view(-10.0, 10.0, -10.0, 10.0)
+    assert quotient_ui.graph_grid.snapshot(s, false) == quotient_ui.graph_grid.snapshot(s, false)
+    let light = quotient_ui.graph_grid.commands(s, false)
+    let dark = quotient_ui.graph_grid.commands(s, true)
+    assert light.len() == dark.len()
+    for i in 0u64..light.len() {
+        assert light[i].x == dark[i].x && light[i].y == dark[i].y && light[i].text == dark[i].text
+    }
+}
+
+test "golden default view in light mode matches the draw-command snapshot" {
+    let s = view(-10.0, 10.0, -10.0, 10.0)
+    let golden = r##"light canvas=800.00x600.00
+minor 10.00 0.00 1.00 600.00 #e3e3e6
+minor 25.00 0.00 1.00 600.00 #e3e3e6
+minor 55.00 0.00 1.00 600.00 #e3e3e6
+minor 70.00 0.00 1.00 600.00 #e3e3e6
+minor 85.00 0.00 1.00 600.00 #e3e3e6
+minor 115.00 0.00 1.00 600.00 #e3e3e6
+minor 130.00 0.00 1.00 600.00 #e3e3e6
+minor 145.00 0.00 1.00 600.00 #e3e3e6
+minor 175.00 0.00 1.00 600.00 #e3e3e6
+minor 190.00 0.00 1.00 600.00 #e3e3e6
+minor 205.00 0.00 1.00 600.00 #e3e3e6
+minor 235.00 0.00 1.00 600.00 #e3e3e6
+minor 250.00 0.00 1.00 600.00 #e3e3e6
+minor 265.00 0.00 1.00 600.00 #e3e3e6
+minor 295.00 0.00 1.00 600.00 #e3e3e6
+minor 310.00 0.00 1.00 600.00 #e3e3e6
+minor 325.00 0.00 1.00 600.00 #e3e3e6
+minor 355.00 0.00 1.00 600.00 #e3e3e6
+minor 370.00 0.00 1.00 600.00 #e3e3e6
+minor 385.00 0.00 1.00 600.00 #e3e3e6
+minor 415.00 0.00 1.00 600.00 #e3e3e6
+minor 430.00 0.00 1.00 600.00 #e3e3e6
+minor 445.00 0.00 1.00 600.00 #e3e3e6
+minor 475.00 0.00 1.00 600.00 #e3e3e6
+minor 490.00 0.00 1.00 600.00 #e3e3e6
+minor 505.00 0.00 1.00 600.00 #e3e3e6
+minor 535.00 0.00 1.00 600.00 #e3e3e6
+minor 550.00 0.00 1.00 600.00 #e3e3e6
+minor 565.00 0.00 1.00 600.00 #e3e3e6
+minor 595.00 0.00 1.00 600.00 #e3e3e6
+minor 610.00 0.00 1.00 600.00 #e3e3e6
+minor 625.00 0.00 1.00 600.00 #e3e3e6
+minor 655.00 0.00 1.00 600.00 #e3e3e6
+minor 670.00 0.00 1.00 600.00 #e3e3e6
+minor 685.00 0.00 1.00 600.00 #e3e3e6
+minor 715.00 0.00 1.00 600.00 #e3e3e6
+minor 730.00 0.00 1.00 600.00 #e3e3e6
+minor 745.00 0.00 1.00 600.00 #e3e3e6
+minor 775.00 0.00 1.00 600.00 #e3e3e6
+minor 790.00 0.00 1.00 600.00 #e3e3e6
+minor 0.00 585.00 800.00 1.00 #e3e3e6
+minor 0.00 570.00 800.00 1.00 #e3e3e6
+minor 0.00 555.00 800.00 1.00 #e3e3e6
+minor 0.00 525.00 800.00 1.00 #e3e3e6
+minor 0.00 510.00 800.00 1.00 #e3e3e6
+minor 0.00 495.00 800.00 1.00 #e3e3e6
+minor 0.00 465.00 800.00 1.00 #e3e3e6
+minor 0.00 450.00 800.00 1.00 #e3e3e6
+minor 0.00 435.00 800.00 1.00 #e3e3e6
+minor 0.00 405.00 800.00 1.00 #e3e3e6
+minor 0.00 390.00 800.00 1.00 #e3e3e6
+minor 0.00 375.00 800.00 1.00 #e3e3e6
+minor 0.00 345.00 800.00 1.00 #e3e3e6
+minor 0.00 330.00 800.00 1.00 #e3e3e6
+minor 0.00 315.00 800.00 1.00 #e3e3e6
+minor 0.00 285.00 800.00 1.00 #e3e3e6
+minor 0.00 270.00 800.00 1.00 #e3e3e6
+minor 0.00 255.00 800.00 1.00 #e3e3e6
+minor 0.00 225.00 800.00 1.00 #e3e3e6
+minor 0.00 210.00 800.00 1.00 #e3e3e6
+minor 0.00 195.00 800.00 1.00 #e3e3e6
+minor 0.00 165.00 800.00 1.00 #e3e3e6
+minor 0.00 150.00 800.00 1.00 #e3e3e6
+minor 0.00 135.00 800.00 1.00 #e3e3e6
+minor 0.00 105.00 800.00 1.00 #e3e3e6
+minor 0.00 90.00 800.00 1.00 #e3e3e6
+minor 0.00 75.00 800.00 1.00 #e3e3e6
+minor 0.00 45.00 800.00 1.00 #e3e3e6
+minor 0.00 30.00 800.00 1.00 #e3e3e6
+minor 0.00 15.00 800.00 1.00 #e3e3e6
+major 40.00 0.00 1.00 600.00 #8a8a92
+major 100.00 0.00 1.00 600.00 #8a8a92
+major 160.00 0.00 1.00 600.00 #8a8a92
+major 220.00 0.00 1.00 600.00 #8a8a92
+major 280.00 0.00 1.00 600.00 #8a8a92
+major 340.00 0.00 1.00 600.00 #8a8a92
+major 460.00 0.00 1.00 600.00 #8a8a92
+major 520.00 0.00 1.00 600.00 #8a8a92
+major 580.00 0.00 1.00 600.00 #8a8a92
+major 640.00 0.00 1.00 600.00 #8a8a92
+major 700.00 0.00 1.00 600.00 #8a8a92
+major 760.00 0.00 1.00 600.00 #8a8a92
+major 0.00 540.00 800.00 1.00 #8a8a92
+major 0.00 480.00 800.00 1.00 #8a8a92
+major 0.00 420.00 800.00 1.00 #8a8a92
+major 0.00 360.00 800.00 1.00 #8a8a92
+major 0.00 240.00 800.00 1.00 #8a8a92
+major 0.00 180.00 800.00 1.00 #8a8a92
+major 0.00 120.00 800.00 1.00 #8a8a92
+major 0.00 60.00 800.00 1.00 #8a8a92
+major 0.00 0.00 800.00 1.00 #8a8a92
+axis 399.00 0.00 2.00 600.00 #5a5a60
+axis 0.00 299.00 800.00 2.00 #5a5a60
+label 29.20 305.00 21.60 16.00 #5a5a60 "-12" mono
+label 89.20 305.00 21.60 16.00 #5a5a60 "-10" mono
+label 152.80 305.00 14.40 16.00 #5a5a60 "-8" mono
+label 212.80 305.00 14.40 16.00 #5a5a60 "-6" mono
+label 272.80 305.00 14.40 16.00 #5a5a60 "-4" mono
+label 332.80 305.00 14.40 16.00 #5a5a60 "-2" mono
+label 396.40 305.00 7.20 16.00 #5a5a60 "0" mono
+label 456.40 305.00 7.20 16.00 #5a5a60 "2" mono
+label 516.40 305.00 7.20 16.00 #5a5a60 "4" mono
+label 576.40 305.00 7.20 16.00 #5a5a60 "6" mono
+label 636.40 305.00 7.20 16.00 #5a5a60 "8" mono
+label 692.80 305.00 14.40 16.00 #5a5a60 "10" mono
+label 752.80 305.00 14.40 16.00 #5a5a60 "12" mono
+label 380.60 0.00 14.40 16.00 #5a5a60 "10" mono
+label 387.80 52.00 7.20 16.00 #5a5a60 "8" mono
+label 387.80 112.00 7.20 16.00 #5a5a60 "6" mono
+label 387.80 172.00 7.20 16.00 #5a5a60 "4" mono
+label 387.80 232.00 7.20 16.00 #5a5a60 "2" mono
+label 380.60 352.00 14.40 16.00 #5a5a60 "-2" mono
+label 380.60 412.00 14.40 16.00 #5a5a60 "-4" mono
+label 380.60 472.00 14.40 16.00 #5a5a60 "-6" mono
+label 380.60 532.00 14.40 16.00 #5a5a60 "-8" mono
+label 373.40 584.00 21.60 16.00 #5a5a60 "-10" mono
+"##
+    assert quotient_ui.graph_grid.snapshot(s, false) == golden
+}
+
+test "golden default view in dark mode matches the draw-command snapshot" {
+    let s = view(-10.0, 10.0, -10.0, 10.0)
+    let golden = r##"dark canvas=800.00x600.00
+minor 10.00 0.00 1.00 600.00 #2a2c31
+minor 25.00 0.00 1.00 600.00 #2a2c31
+minor 55.00 0.00 1.00 600.00 #2a2c31
+minor 70.00 0.00 1.00 600.00 #2a2c31
+minor 85.00 0.00 1.00 600.00 #2a2c31
+minor 115.00 0.00 1.00 600.00 #2a2c31
+minor 130.00 0.00 1.00 600.00 #2a2c31
+minor 145.00 0.00 1.00 600.00 #2a2c31
+minor 175.00 0.00 1.00 600.00 #2a2c31
+minor 190.00 0.00 1.00 600.00 #2a2c31
+minor 205.00 0.00 1.00 600.00 #2a2c31
+minor 235.00 0.00 1.00 600.00 #2a2c31
+minor 250.00 0.00 1.00 600.00 #2a2c31
+minor 265.00 0.00 1.00 600.00 #2a2c31
+minor 295.00 0.00 1.00 600.00 #2a2c31
+minor 310.00 0.00 1.00 600.00 #2a2c31
+minor 325.00 0.00 1.00 600.00 #2a2c31
+minor 355.00 0.00 1.00 600.00 #2a2c31
+minor 370.00 0.00 1.00 600.00 #2a2c31
+minor 385.00 0.00 1.00 600.00 #2a2c31
+minor 415.00 0.00 1.00 600.00 #2a2c31
+minor 430.00 0.00 1.00 600.00 #2a2c31
+minor 445.00 0.00 1.00 600.00 #2a2c31
+minor 475.00 0.00 1.00 600.00 #2a2c31
+minor 490.00 0.00 1.00 600.00 #2a2c31
+minor 505.00 0.00 1.00 600.00 #2a2c31
+minor 535.00 0.00 1.00 600.00 #2a2c31
+minor 550.00 0.00 1.00 600.00 #2a2c31
+minor 565.00 0.00 1.00 600.00 #2a2c31
+minor 595.00 0.00 1.00 600.00 #2a2c31
+minor 610.00 0.00 1.00 600.00 #2a2c31
+minor 625.00 0.00 1.00 600.00 #2a2c31
+minor 655.00 0.00 1.00 600.00 #2a2c31
+minor 670.00 0.00 1.00 600.00 #2a2c31
+minor 685.00 0.00 1.00 600.00 #2a2c31
+minor 715.00 0.00 1.00 600.00 #2a2c31
+minor 730.00 0.00 1.00 600.00 #2a2c31
+minor 745.00 0.00 1.00 600.00 #2a2c31
+minor 775.00 0.00 1.00 600.00 #2a2c31
+minor 790.00 0.00 1.00 600.00 #2a2c31
+minor 0.00 585.00 800.00 1.00 #2a2c31
+minor 0.00 570.00 800.00 1.00 #2a2c31
+minor 0.00 555.00 800.00 1.00 #2a2c31
+minor 0.00 525.00 800.00 1.00 #2a2c31
+minor 0.00 510.00 800.00 1.00 #2a2c31
+minor 0.00 495.00 800.00 1.00 #2a2c31
+minor 0.00 465.00 800.00 1.00 #2a2c31
+minor 0.00 450.00 800.00 1.00 #2a2c31
+minor 0.00 435.00 800.00 1.00 #2a2c31
+minor 0.00 405.00 800.00 1.00 #2a2c31
+minor 0.00 390.00 800.00 1.00 #2a2c31
+minor 0.00 375.00 800.00 1.00 #2a2c31
+minor 0.00 345.00 800.00 1.00 #2a2c31
+minor 0.00 330.00 800.00 1.00 #2a2c31
+minor 0.00 315.00 800.00 1.00 #2a2c31
+minor 0.00 285.00 800.00 1.00 #2a2c31
+minor 0.00 270.00 800.00 1.00 #2a2c31
+minor 0.00 255.00 800.00 1.00 #2a2c31
+minor 0.00 225.00 800.00 1.00 #2a2c31
+minor 0.00 210.00 800.00 1.00 #2a2c31
+minor 0.00 195.00 800.00 1.00 #2a2c31
+minor 0.00 165.00 800.00 1.00 #2a2c31
+minor 0.00 150.00 800.00 1.00 #2a2c31
+minor 0.00 135.00 800.00 1.00 #2a2c31
+minor 0.00 105.00 800.00 1.00 #2a2c31
+minor 0.00 90.00 800.00 1.00 #2a2c31
+minor 0.00 75.00 800.00 1.00 #2a2c31
+minor 0.00 45.00 800.00 1.00 #2a2c31
+minor 0.00 30.00 800.00 1.00 #2a2c31
+minor 0.00 15.00 800.00 1.00 #2a2c31
+major 40.00 0.00 1.00 600.00 #7c818a
+major 100.00 0.00 1.00 600.00 #7c818a
+major 160.00 0.00 1.00 600.00 #7c818a
+major 220.00 0.00 1.00 600.00 #7c818a
+major 280.00 0.00 1.00 600.00 #7c818a
+major 340.00 0.00 1.00 600.00 #7c818a
+major 460.00 0.00 1.00 600.00 #7c818a
+major 520.00 0.00 1.00 600.00 #7c818a
+major 580.00 0.00 1.00 600.00 #7c818a
+major 640.00 0.00 1.00 600.00 #7c818a
+major 700.00 0.00 1.00 600.00 #7c818a
+major 760.00 0.00 1.00 600.00 #7c818a
+major 0.00 540.00 800.00 1.00 #7c818a
+major 0.00 480.00 800.00 1.00 #7c818a
+major 0.00 420.00 800.00 1.00 #7c818a
+major 0.00 360.00 800.00 1.00 #7c818a
+major 0.00 240.00 800.00 1.00 #7c818a
+major 0.00 180.00 800.00 1.00 #7c818a
+major 0.00 120.00 800.00 1.00 #7c818a
+major 0.00 60.00 800.00 1.00 #7c818a
+major 0.00 0.00 800.00 1.00 #7c818a
+axis 399.00 0.00 2.00 600.00 #a7abb3
+axis 0.00 299.00 800.00 2.00 #a7abb3
+label 29.20 305.00 21.60 16.00 #a7abb3 "-12" mono
+label 89.20 305.00 21.60 16.00 #a7abb3 "-10" mono
+label 152.80 305.00 14.40 16.00 #a7abb3 "-8" mono
+label 212.80 305.00 14.40 16.00 #a7abb3 "-6" mono
+label 272.80 305.00 14.40 16.00 #a7abb3 "-4" mono
+label 332.80 305.00 14.40 16.00 #a7abb3 "-2" mono
+label 396.40 305.00 7.20 16.00 #a7abb3 "0" mono
+label 456.40 305.00 7.20 16.00 #a7abb3 "2" mono
+label 516.40 305.00 7.20 16.00 #a7abb3 "4" mono
+label 576.40 305.00 7.20 16.00 #a7abb3 "6" mono
+label 636.40 305.00 7.20 16.00 #a7abb3 "8" mono
+label 692.80 305.00 14.40 16.00 #a7abb3 "10" mono
+label 752.80 305.00 14.40 16.00 #a7abb3 "12" mono
+label 380.60 0.00 14.40 16.00 #a7abb3 "10" mono
+label 387.80 52.00 7.20 16.00 #a7abb3 "8" mono
+label 387.80 112.00 7.20 16.00 #a7abb3 "6" mono
+label 387.80 172.00 7.20 16.00 #a7abb3 "4" mono
+label 387.80 232.00 7.20 16.00 #a7abb3 "2" mono
+label 380.60 352.00 14.40 16.00 #a7abb3 "-2" mono
+label 380.60 412.00 14.40 16.00 #a7abb3 "-4" mono
+label 380.60 472.00 14.40 16.00 #a7abb3 "-6" mono
+label 380.60 532.00 14.40 16.00 #a7abb3 "-8" mono
+label 373.40 584.00 21.60 16.00 #a7abb3 "-10" mono
+"##
+    assert quotient_ui.graph_grid.snapshot(s, true) == golden
+}
+
+test "golden zoomed view in light mode matches the draw-command snapshot" {
+    let s = view(0.001, 0.005, 0.001, 0.005)
+    let golden = r##"light canvas=800.00x600.00
+minor 9.00 0.00 1.00 600.00 #e3e3e6
+minor 39.00 0.00 1.00 600.00 #e3e3e6
+minor 54.00 0.00 1.00 600.00 #e3e3e6
+minor 69.00 0.00 1.00 600.00 #e3e3e6
+minor 84.00 0.00 1.00 600.00 #e3e3e6
+minor 114.00 0.00 1.00 600.00 #e3e3e6
+minor 129.00 0.00 1.00 600.00 #e3e3e6
+minor 144.00 0.00 1.00 600.00 #e3e3e6
+minor 159.00 0.00 1.00 600.00 #e3e3e6
+minor 189.00 0.00 1.00 600.00 #e3e3e6
+minor 204.00 0.00 1.00 600.00 #e3e3e6
+minor 219.00 0.00 1.00 600.00 #e3e3e6
+minor 234.00 0.00 1.00 600.00 #e3e3e6
+minor 264.00 0.00 1.00 600.00 #e3e3e6
+minor 279.00 0.00 1.00 600.00 #e3e3e6
+minor 294.00 0.00 1.00 600.00 #e3e3e6
+minor 309.00 0.00 1.00 600.00 #e3e3e6
+minor 339.00 0.00 1.00 600.00 #e3e3e6
+minor 354.00 0.00 1.00 600.00 #e3e3e6
+minor 369.00 0.00 1.00 600.00 #e3e3e6
+minor 384.00 0.00 1.00 600.00 #e3e3e6
+minor 414.00 0.00 1.00 600.00 #e3e3e6
+minor 429.00 0.00 1.00 600.00 #e3e3e6
+minor 444.00 0.00 1.00 600.00 #e3e3e6
+minor 459.00 0.00 1.00 600.00 #e3e3e6
+minor 489.00 0.00 1.00 600.00 #e3e3e6
+minor 504.00 0.00 1.00 600.00 #e3e3e6
+minor 519.00 0.00 1.00 600.00 #e3e3e6
+minor 534.00 0.00 1.00 600.00 #e3e3e6
+minor 564.00 0.00 1.00 600.00 #e3e3e6
+minor 580.00 0.00 1.00 600.00 #e3e3e6
+minor 594.00 0.00 1.00 600.00 #e3e3e6
+minor 609.00 0.00 1.00 600.00 #e3e3e6
+minor 639.00 0.00 1.00 600.00 #e3e3e6
+minor 654.00 0.00 1.00 600.00 #e3e3e6
+minor 670.00 0.00 1.00 600.00 #e3e3e6
+minor 684.00 0.00 1.00 600.00 #e3e3e6
+minor 715.00 0.00 1.00 600.00 #e3e3e6
+minor 729.00 0.00 1.00 600.00 #e3e3e6
+minor 744.00 0.00 1.00 600.00 #e3e3e6
+minor 759.00 0.00 1.00 600.00 #e3e3e6
+minor 789.00 0.00 1.00 600.00 #e3e3e6
+minor 0.00 585.00 800.00 1.00 #e3e3e6
+minor 0.00 570.00 800.00 1.00 #e3e3e6
+minor 0.00 555.00 800.00 1.00 #e3e3e6
+minor 0.00 540.00 800.00 1.00 #e3e3e6
+minor 0.00 510.00 800.00 1.00 #e3e3e6
+minor 0.00 495.00 800.00 1.00 #e3e3e6
+minor 0.00 479.00 800.00 1.00 #e3e3e6
+minor 0.00 465.00 800.00 1.00 #e3e3e6
+minor 0.00 434.00 800.00 1.00 #e3e3e6
+minor 0.00 420.00 800.00 1.00 #e3e3e6
+minor 0.00 405.00 800.00 1.00 #e3e3e6
+minor 0.00 390.00 800.00 1.00 #e3e3e6
+minor 0.00 359.00 800.00 1.00 #e3e3e6
+minor 0.00 345.00 800.00 1.00 #e3e3e6
+minor 0.00 330.00 800.00 1.00 #e3e3e6
+minor 0.00 315.00 800.00 1.00 #e3e3e6
+minor 0.00 284.00 800.00 1.00 #e3e3e6
+minor 0.00 270.00 800.00 1.00 #e3e3e6
+minor 0.00 255.00 800.00 1.00 #e3e3e6
+minor 0.00 239.00 800.00 1.00 #e3e3e6
+minor 0.00 209.00 800.00 1.00 #e3e3e6
+minor 0.00 195.00 800.00 1.00 #e3e3e6
+minor 0.00 180.00 800.00 1.00 #e3e3e6
+minor 0.00 164.00 800.00 1.00 #e3e3e6
+minor 0.00 134.00 800.00 1.00 #e3e3e6
+minor 0.00 119.00 800.00 1.00 #e3e3e6
+minor 0.00 105.00 800.00 1.00 #e3e3e6
+minor 0.00 89.00 800.00 1.00 #e3e3e6
+minor 0.00 60.00 800.00 1.00 #e3e3e6
+minor 0.00 44.00 800.00 1.00 #e3e3e6
+minor 0.00 29.00 800.00 1.00 #e3e3e6
+minor 0.00 15.00 800.00 1.00 #e3e3e6
+major 24.00 0.00 1.00 600.00 #8a8a92
+major 99.00 0.00 1.00 600.00 #8a8a92
+major 174.00 0.00 1.00 600.00 #8a8a92
+major 249.00 0.00 1.00 600.00 #8a8a92
+major 324.00 0.00 1.00 600.00 #8a8a92
+major 399.00 0.00 1.00 600.00 #8a8a92
+major 474.00 0.00 1.00 600.00 #8a8a92
+major 549.00 0.00 1.00 600.00 #8a8a92
+major 625.00 0.00 1.00 600.00 #8a8a92
+major 699.00 0.00 1.00 600.00 #8a8a92
+major 774.00 0.00 1.00 600.00 #8a8a92
+major 0.00 525.00 800.00 1.00 #8a8a92
+major 0.00 450.00 800.00 1.00 #8a8a92
+major 0.00 375.00 800.00 1.00 #8a8a92
+major 0.00 300.00 800.00 1.00 #8a8a92
+major 0.00 225.00 800.00 1.00 #8a8a92
+major 0.00 150.00 800.00 1.00 #8a8a92
+major 0.00 74.00 800.00 1.00 #8a8a92
+major 0.00 0.00 800.00 1.00 #8a8a92
+label 3.40 580.00 43.20 16.00 #5a5a60 "0.0005" mono
+label 82.00 580.00 36.00 16.00 #5a5a60 "0.001" mono
+label 153.40 580.00 43.20 16.00 #5a5a60 "0.0015" mono
+label 232.00 580.00 36.00 16.00 #5a5a60 "0.002" mono
+label 303.40 580.00 43.20 16.00 #5a5a60 "0.0025" mono
+label 382.00 580.00 36.00 16.00 #5a5a60 "0.003" mono
+label 453.40 580.00 43.20 16.00 #5a5a60 "0.0035" mono
+label 532.00 580.00 36.00 16.00 #5a5a60 "0.004" mono
+label 603.40 580.00 43.20 16.00 #5a5a60 "0.0045" mono
+label 682.00 580.00 36.00 16.00 #5a5a60 "0.005" mono
+label 753.40 580.00 43.20 16.00 #5a5a60 "0.0055" mono
+label 4.00 0.00 36.00 16.00 #5a5a60 "0.005" mono
+label 4.00 67.00 43.20 16.00 #5a5a60 "0.0045" mono
+label 4.00 142.00 36.00 16.00 #5a5a60 "0.004" mono
+label 4.00 217.00 43.20 16.00 #5a5a60 "0.0035" mono
+label 4.00 292.00 36.00 16.00 #5a5a60 "0.003" mono
+label 4.00 367.00 43.20 16.00 #5a5a60 "0.0025" mono
+label 4.00 442.00 36.00 16.00 #5a5a60 "0.002" mono
+label 4.00 517.00 43.20 16.00 #5a5a60 "0.0015" mono
+label 4.00 584.00 36.00 16.00 #5a5a60 "0.001" mono
+"##
+    assert quotient_ui.graph_grid.snapshot(s, false) == golden
+}
+
+test "golden zoomed view in dark mode matches the draw-command snapshot" {
+    let s = view(0.001, 0.005, 0.001, 0.005)
+    let golden = r##"dark canvas=800.00x600.00
+minor 9.00 0.00 1.00 600.00 #2a2c31
+minor 39.00 0.00 1.00 600.00 #2a2c31
+minor 54.00 0.00 1.00 600.00 #2a2c31
+minor 69.00 0.00 1.00 600.00 #2a2c31
+minor 84.00 0.00 1.00 600.00 #2a2c31
+minor 114.00 0.00 1.00 600.00 #2a2c31
+minor 129.00 0.00 1.00 600.00 #2a2c31
+minor 144.00 0.00 1.00 600.00 #2a2c31
+minor 159.00 0.00 1.00 600.00 #2a2c31
+minor 189.00 0.00 1.00 600.00 #2a2c31
+minor 204.00 0.00 1.00 600.00 #2a2c31
+minor 219.00 0.00 1.00 600.00 #2a2c31
+minor 234.00 0.00 1.00 600.00 #2a2c31
+minor 264.00 0.00 1.00 600.00 #2a2c31
+minor 279.00 0.00 1.00 600.00 #2a2c31
+minor 294.00 0.00 1.00 600.00 #2a2c31
+minor 309.00 0.00 1.00 600.00 #2a2c31
+minor 339.00 0.00 1.00 600.00 #2a2c31
+minor 354.00 0.00 1.00 600.00 #2a2c31
+minor 369.00 0.00 1.00 600.00 #2a2c31
+minor 384.00 0.00 1.00 600.00 #2a2c31
+minor 414.00 0.00 1.00 600.00 #2a2c31
+minor 429.00 0.00 1.00 600.00 #2a2c31
+minor 444.00 0.00 1.00 600.00 #2a2c31
+minor 459.00 0.00 1.00 600.00 #2a2c31
+minor 489.00 0.00 1.00 600.00 #2a2c31
+minor 504.00 0.00 1.00 600.00 #2a2c31
+minor 519.00 0.00 1.00 600.00 #2a2c31
+minor 534.00 0.00 1.00 600.00 #2a2c31
+minor 564.00 0.00 1.00 600.00 #2a2c31
+minor 580.00 0.00 1.00 600.00 #2a2c31
+minor 594.00 0.00 1.00 600.00 #2a2c31
+minor 609.00 0.00 1.00 600.00 #2a2c31
+minor 639.00 0.00 1.00 600.00 #2a2c31
+minor 654.00 0.00 1.00 600.00 #2a2c31
+minor 670.00 0.00 1.00 600.00 #2a2c31
+minor 684.00 0.00 1.00 600.00 #2a2c31
+minor 715.00 0.00 1.00 600.00 #2a2c31
+minor 729.00 0.00 1.00 600.00 #2a2c31
+minor 744.00 0.00 1.00 600.00 #2a2c31
+minor 759.00 0.00 1.00 600.00 #2a2c31
+minor 789.00 0.00 1.00 600.00 #2a2c31
+minor 0.00 585.00 800.00 1.00 #2a2c31
+minor 0.00 570.00 800.00 1.00 #2a2c31
+minor 0.00 555.00 800.00 1.00 #2a2c31
+minor 0.00 540.00 800.00 1.00 #2a2c31
+minor 0.00 510.00 800.00 1.00 #2a2c31
+minor 0.00 495.00 800.00 1.00 #2a2c31
+minor 0.00 479.00 800.00 1.00 #2a2c31
+minor 0.00 465.00 800.00 1.00 #2a2c31
+minor 0.00 434.00 800.00 1.00 #2a2c31
+minor 0.00 420.00 800.00 1.00 #2a2c31
+minor 0.00 405.00 800.00 1.00 #2a2c31
+minor 0.00 390.00 800.00 1.00 #2a2c31
+minor 0.00 359.00 800.00 1.00 #2a2c31
+minor 0.00 345.00 800.00 1.00 #2a2c31
+minor 0.00 330.00 800.00 1.00 #2a2c31
+minor 0.00 315.00 800.00 1.00 #2a2c31
+minor 0.00 284.00 800.00 1.00 #2a2c31
+minor 0.00 270.00 800.00 1.00 #2a2c31
+minor 0.00 255.00 800.00 1.00 #2a2c31
+minor 0.00 239.00 800.00 1.00 #2a2c31
+minor 0.00 209.00 800.00 1.00 #2a2c31
+minor 0.00 195.00 800.00 1.00 #2a2c31
+minor 0.00 180.00 800.00 1.00 #2a2c31
+minor 0.00 164.00 800.00 1.00 #2a2c31
+minor 0.00 134.00 800.00 1.00 #2a2c31
+minor 0.00 119.00 800.00 1.00 #2a2c31
+minor 0.00 105.00 800.00 1.00 #2a2c31
+minor 0.00 89.00 800.00 1.00 #2a2c31
+minor 0.00 60.00 800.00 1.00 #2a2c31
+minor 0.00 44.00 800.00 1.00 #2a2c31
+minor 0.00 29.00 800.00 1.00 #2a2c31
+minor 0.00 15.00 800.00 1.00 #2a2c31
+major 24.00 0.00 1.00 600.00 #7c818a
+major 99.00 0.00 1.00 600.00 #7c818a
+major 174.00 0.00 1.00 600.00 #7c818a
+major 249.00 0.00 1.00 600.00 #7c818a
+major 324.00 0.00 1.00 600.00 #7c818a
+major 399.00 0.00 1.00 600.00 #7c818a
+major 474.00 0.00 1.00 600.00 #7c818a
+major 549.00 0.00 1.00 600.00 #7c818a
+major 625.00 0.00 1.00 600.00 #7c818a
+major 699.00 0.00 1.00 600.00 #7c818a
+major 774.00 0.00 1.00 600.00 #7c818a
+major 0.00 525.00 800.00 1.00 #7c818a
+major 0.00 450.00 800.00 1.00 #7c818a
+major 0.00 375.00 800.00 1.00 #7c818a
+major 0.00 300.00 800.00 1.00 #7c818a
+major 0.00 225.00 800.00 1.00 #7c818a
+major 0.00 150.00 800.00 1.00 #7c818a
+major 0.00 74.00 800.00 1.00 #7c818a
+major 0.00 0.00 800.00 1.00 #7c818a
+label 3.40 580.00 43.20 16.00 #a7abb3 "0.0005" mono
+label 82.00 580.00 36.00 16.00 #a7abb3 "0.001" mono
+label 153.40 580.00 43.20 16.00 #a7abb3 "0.0015" mono
+label 232.00 580.00 36.00 16.00 #a7abb3 "0.002" mono
+label 303.40 580.00 43.20 16.00 #a7abb3 "0.0025" mono
+label 382.00 580.00 36.00 16.00 #a7abb3 "0.003" mono
+label 453.40 580.00 43.20 16.00 #a7abb3 "0.0035" mono
+label 532.00 580.00 36.00 16.00 #a7abb3 "0.004" mono
+label 603.40 580.00 43.20 16.00 #a7abb3 "0.0045" mono
+label 682.00 580.00 36.00 16.00 #a7abb3 "0.005" mono
+label 753.40 580.00 43.20 16.00 #a7abb3 "0.0055" mono
+label 4.00 0.00 36.00 16.00 #a7abb3 "0.005" mono
+label 4.00 67.00 43.20 16.00 #a7abb3 "0.0045" mono
+label 4.00 142.00 36.00 16.00 #a7abb3 "0.004" mono
+label 4.00 217.00 43.20 16.00 #a7abb3 "0.0035" mono
+label 4.00 292.00 36.00 16.00 #a7abb3 "0.003" mono
+label 4.00 367.00 43.20 16.00 #a7abb3 "0.0025" mono
+label 4.00 442.00 36.00 16.00 #a7abb3 "0.002" mono
+label 4.00 517.00 43.20 16.00 #a7abb3 "0.0015" mono
+label 4.00 584.00 36.00 16.00 #a7abb3 "0.001" mono
+"##
+    assert quotient_ui.graph_grid.snapshot(s, true) == golden
+}
+
+test "golden off-origin view in light mode matches the draw-command snapshot" {
+    let s = view(100.0, 120.0, 100.0, 120.0)
+    let golden = r##"light canvas=800.00x600.00
+minor 9.00 0.00 1.00 600.00 #e3e3e6
+minor 24.00 0.00 1.00 600.00 #e3e3e6
+minor 54.00 0.00 1.00 600.00 #e3e3e6
+minor 69.00 0.00 1.00 600.00 #e3e3e6
+minor 84.00 0.00 1.00 600.00 #e3e3e6
+minor 114.00 0.00 1.00 600.00 #e3e3e6
+minor 129.00 0.00 1.00 600.00 #e3e3e6
+minor 144.00 0.00 1.00 600.00 #e3e3e6
+minor 174.00 0.00 1.00 600.00 #e3e3e6
+minor 189.00 0.00 1.00 600.00 #e3e3e6
+minor 204.00 0.00 1.00 600.00 #e3e3e6
+minor 234.00 0.00 1.00 600.00 #e3e3e6
+minor 249.00 0.00 1.00 600.00 #e3e3e6
+minor 264.00 0.00 1.00 600.00 #e3e3e6
+minor 294.00 0.00 1.00 600.00 #e3e3e6
+minor 309.00 0.00 1.00 600.00 #e3e3e6
+minor 325.00 0.00 1.00 600.00 #e3e3e6
+minor 355.00 0.00 1.00 600.00 #e3e3e6
+minor 370.00 0.00 1.00 600.00 #e3e3e6
+minor 385.00 0.00 1.00 600.00 #e3e3e6
+minor 415.00 0.00 1.00 600.00 #e3e3e6
+minor 430.00 0.00 1.00 600.00 #e3e3e6
+minor 445.00 0.00 1.00 600.00 #e3e3e6
+minor 475.00 0.00 1.00 600.00 #e3e3e6
+minor 490.00 0.00 1.00 600.00 #e3e3e6
+minor 505.00 0.00 1.00 600.00 #e3e3e6
+minor 535.00 0.00 1.00 600.00 #e3e3e6
+minor 550.00 0.00 1.00 600.00 #e3e3e6
+minor 565.00 0.00 1.00 600.00 #e3e3e6
+minor 595.00 0.00 1.00 600.00 #e3e3e6
+minor 610.00 0.00 1.00 600.00 #e3e3e6
+minor 625.00 0.00 1.00 600.00 #e3e3e6
+minor 655.00 0.00 1.00 600.00 #e3e3e6
+minor 670.00 0.00 1.00 600.00 #e3e3e6
+minor 685.00 0.00 1.00 600.00 #e3e3e6
+minor 715.00 0.00 1.00 600.00 #e3e3e6
+minor 730.00 0.00 1.00 600.00 #e3e3e6
+minor 745.00 0.00 1.00 600.00 #e3e3e6
+minor 775.00 0.00 1.00 600.00 #e3e3e6
+minor 790.00 0.00 1.00 600.00 #e3e3e6
+minor 0.00 585.00 800.00 1.00 #e3e3e6
+minor 0.00 570.00 800.00 1.00 #e3e3e6
+minor 0.00 555.00 800.00 1.00 #e3e3e6
+minor 0.00 525.00 800.00 1.00 #e3e3e6
+minor 0.00 510.00 800.00 1.00 #e3e3e6
+minor 0.00 495.00 800.00 1.00 #e3e3e6
+minor 0.00 465.00 800.00 1.00 #e3e3e6
+minor 0.00 450.00 800.00 1.00 #e3e3e6
+minor 0.00 435.00 800.00 1.00 #e3e3e6
+minor 0.00 405.00 800.00 1.00 #e3e3e6
+minor 0.00 390.00 800.00 1.00 #e3e3e6
+minor 0.00 375.00 800.00 1.00 #e3e3e6
+minor 0.00 345.00 800.00 1.00 #e3e3e6
+minor 0.00 330.00 800.00 1.00 #e3e3e6
+minor 0.00 315.00 800.00 1.00 #e3e3e6
+minor 0.00 285.00 800.00 1.00 #e3e3e6
+minor 0.00 270.00 800.00 1.00 #e3e3e6
+minor 0.00 255.00 800.00 1.00 #e3e3e6
+minor 0.00 225.00 800.00 1.00 #e3e3e6
+minor 0.00 210.00 800.00 1.00 #e3e3e6
+minor 0.00 195.00 800.00 1.00 #e3e3e6
+minor 0.00 165.00 800.00 1.00 #e3e3e6
+minor 0.00 150.00 800.00 1.00 #e3e3e6
+minor 0.00 135.00 800.00 1.00 #e3e3e6
+minor 0.00 105.00 800.00 1.00 #e3e3e6
+minor 0.00 90.00 800.00 1.00 #e3e3e6
+minor 0.00 75.00 800.00 1.00 #e3e3e6
+minor 0.00 45.00 800.00 1.00 #e3e3e6
+minor 0.00 30.00 800.00 1.00 #e3e3e6
+minor 0.00 15.00 800.00 1.00 #e3e3e6
+major 39.00 0.00 1.00 600.00 #8a8a92
+major 99.00 0.00 1.00 600.00 #8a8a92
+major 159.00 0.00 1.00 600.00 #8a8a92
+major 219.00 0.00 1.00 600.00 #8a8a92
+major 279.00 0.00 1.00 600.00 #8a8a92
+major 340.00 0.00 1.00 600.00 #8a8a92
+major 400.00 0.00 1.00 600.00 #8a8a92
+major 460.00 0.00 1.00 600.00 #8a8a92
+major 520.00 0.00 1.00 600.00 #8a8a92
+major 580.00 0.00 1.00 600.00 #8a8a92
+major 640.00 0.00 1.00 600.00 #8a8a92
+major 700.00 0.00 1.00 600.00 #8a8a92
+major 760.00 0.00 1.00 600.00 #8a8a92
+major 0.00 540.00 800.00 1.00 #8a8a92
+major 0.00 480.00 800.00 1.00 #8a8a92
+major 0.00 420.00 800.00 1.00 #8a8a92
+major 0.00 360.00 800.00 1.00 #8a8a92
+major 0.00 300.00 800.00 1.00 #8a8a92
+major 0.00 240.00 800.00 1.00 #8a8a92
+major 0.00 180.00 800.00 1.00 #8a8a92
+major 0.00 120.00 800.00 1.00 #8a8a92
+major 0.00 60.00 800.00 1.00 #8a8a92
+major 0.00 0.00 800.00 1.00 #8a8a92
+label 32.80 580.00 14.40 16.00 #5a5a60 "98" mono
+label 89.20 580.00 21.60 16.00 #5a5a60 "100" mono
+label 149.20 580.00 21.60 16.00 #5a5a60 "102" mono
+label 209.20 580.00 21.60 16.00 #5a5a60 "104" mono
+label 269.20 580.00 21.60 16.00 #5a5a60 "106" mono
+label 329.20 580.00 21.60 16.00 #5a5a60 "108" mono
+label 389.20 580.00 21.60 16.00 #5a5a60 "110" mono
+label 449.20 580.00 21.60 16.00 #5a5a60 "112" mono
+label 509.20 580.00 21.60 16.00 #5a5a60 "114" mono
+label 569.20 580.00 21.60 16.00 #5a5a60 "116" mono
+label 629.20 580.00 21.60 16.00 #5a5a60 "118" mono
+label 689.20 580.00 21.60 16.00 #5a5a60 "120" mono
+label 749.20 580.00 21.60 16.00 #5a5a60 "122" mono
+label 4.00 0.00 21.60 16.00 #5a5a60 "120" mono
+label 4.00 52.00 21.60 16.00 #5a5a60 "118" mono
+label 4.00 112.00 21.60 16.00 #5a5a60 "116" mono
+label 4.00 172.00 21.60 16.00 #5a5a60 "114" mono
+label 4.00 232.00 21.60 16.00 #5a5a60 "112" mono
+label 4.00 292.00 21.60 16.00 #5a5a60 "110" mono
+label 4.00 352.00 21.60 16.00 #5a5a60 "108" mono
+label 4.00 412.00 21.60 16.00 #5a5a60 "106" mono
+label 4.00 472.00 21.60 16.00 #5a5a60 "104" mono
+label 4.00 532.00 21.60 16.00 #5a5a60 "102" mono
+label 4.00 584.00 21.60 16.00 #5a5a60 "100" mono
+"##
+    assert quotient_ui.graph_grid.snapshot(s, false) == golden
+}
+
+test "golden off-origin view in dark mode matches the draw-command snapshot" {
+    let s = view(100.0, 120.0, 100.0, 120.0)
+    let golden = r##"dark canvas=800.00x600.00
+minor 9.00 0.00 1.00 600.00 #2a2c31
+minor 24.00 0.00 1.00 600.00 #2a2c31
+minor 54.00 0.00 1.00 600.00 #2a2c31
+minor 69.00 0.00 1.00 600.00 #2a2c31
+minor 84.00 0.00 1.00 600.00 #2a2c31
+minor 114.00 0.00 1.00 600.00 #2a2c31
+minor 129.00 0.00 1.00 600.00 #2a2c31
+minor 144.00 0.00 1.00 600.00 #2a2c31
+minor 174.00 0.00 1.00 600.00 #2a2c31
+minor 189.00 0.00 1.00 600.00 #2a2c31
+minor 204.00 0.00 1.00 600.00 #2a2c31
+minor 234.00 0.00 1.00 600.00 #2a2c31
+minor 249.00 0.00 1.00 600.00 #2a2c31
+minor 264.00 0.00 1.00 600.00 #2a2c31
+minor 294.00 0.00 1.00 600.00 #2a2c31
+minor 309.00 0.00 1.00 600.00 #2a2c31
+minor 325.00 0.00 1.00 600.00 #2a2c31
+minor 355.00 0.00 1.00 600.00 #2a2c31
+minor 370.00 0.00 1.00 600.00 #2a2c31
+minor 385.00 0.00 1.00 600.00 #2a2c31
+minor 415.00 0.00 1.00 600.00 #2a2c31
+minor 430.00 0.00 1.00 600.00 #2a2c31
+minor 445.00 0.00 1.00 600.00 #2a2c31
+minor 475.00 0.00 1.00 600.00 #2a2c31
+minor 490.00 0.00 1.00 600.00 #2a2c31
+minor 505.00 0.00 1.00 600.00 #2a2c31
+minor 535.00 0.00 1.00 600.00 #2a2c31
+minor 550.00 0.00 1.00 600.00 #2a2c31
+minor 565.00 0.00 1.00 600.00 #2a2c31
+minor 595.00 0.00 1.00 600.00 #2a2c31
+minor 610.00 0.00 1.00 600.00 #2a2c31
+minor 625.00 0.00 1.00 600.00 #2a2c31
+minor 655.00 0.00 1.00 600.00 #2a2c31
+minor 670.00 0.00 1.00 600.00 #2a2c31
+minor 685.00 0.00 1.00 600.00 #2a2c31
+minor 715.00 0.00 1.00 600.00 #2a2c31
+minor 730.00 0.00 1.00 600.00 #2a2c31
+minor 745.00 0.00 1.00 600.00 #2a2c31
+minor 775.00 0.00 1.00 600.00 #2a2c31
+minor 790.00 0.00 1.00 600.00 #2a2c31
+minor 0.00 585.00 800.00 1.00 #2a2c31
+minor 0.00 570.00 800.00 1.00 #2a2c31
+minor 0.00 555.00 800.00 1.00 #2a2c31
+minor 0.00 525.00 800.00 1.00 #2a2c31
+minor 0.00 510.00 800.00 1.00 #2a2c31
+minor 0.00 495.00 800.00 1.00 #2a2c31
+minor 0.00 465.00 800.00 1.00 #2a2c31
+minor 0.00 450.00 800.00 1.00 #2a2c31
+minor 0.00 435.00 800.00 1.00 #2a2c31
+minor 0.00 405.00 800.00 1.00 #2a2c31
+minor 0.00 390.00 800.00 1.00 #2a2c31
+minor 0.00 375.00 800.00 1.00 #2a2c31
+minor 0.00 345.00 800.00 1.00 #2a2c31
+minor 0.00 330.00 800.00 1.00 #2a2c31
+minor 0.00 315.00 800.00 1.00 #2a2c31
+minor 0.00 285.00 800.00 1.00 #2a2c31
+minor 0.00 270.00 800.00 1.00 #2a2c31
+minor 0.00 255.00 800.00 1.00 #2a2c31
+minor 0.00 225.00 800.00 1.00 #2a2c31
+minor 0.00 210.00 800.00 1.00 #2a2c31
+minor 0.00 195.00 800.00 1.00 #2a2c31
+minor 0.00 165.00 800.00 1.00 #2a2c31
+minor 0.00 150.00 800.00 1.00 #2a2c31
+minor 0.00 135.00 800.00 1.00 #2a2c31
+minor 0.00 105.00 800.00 1.00 #2a2c31
+minor 0.00 90.00 800.00 1.00 #2a2c31
+minor 0.00 75.00 800.00 1.00 #2a2c31
+minor 0.00 45.00 800.00 1.00 #2a2c31
+minor 0.00 30.00 800.00 1.00 #2a2c31
+minor 0.00 15.00 800.00 1.00 #2a2c31
+major 39.00 0.00 1.00 600.00 #7c818a
+major 99.00 0.00 1.00 600.00 #7c818a
+major 159.00 0.00 1.00 600.00 #7c818a
+major 219.00 0.00 1.00 600.00 #7c818a
+major 279.00 0.00 1.00 600.00 #7c818a
+major 340.00 0.00 1.00 600.00 #7c818a
+major 400.00 0.00 1.00 600.00 #7c818a
+major 460.00 0.00 1.00 600.00 #7c818a
+major 520.00 0.00 1.00 600.00 #7c818a
+major 580.00 0.00 1.00 600.00 #7c818a
+major 640.00 0.00 1.00 600.00 #7c818a
+major 700.00 0.00 1.00 600.00 #7c818a
+major 760.00 0.00 1.00 600.00 #7c818a
+major 0.00 540.00 800.00 1.00 #7c818a
+major 0.00 480.00 800.00 1.00 #7c818a
+major 0.00 420.00 800.00 1.00 #7c818a
+major 0.00 360.00 800.00 1.00 #7c818a
+major 0.00 300.00 800.00 1.00 #7c818a
+major 0.00 240.00 800.00 1.00 #7c818a
+major 0.00 180.00 800.00 1.00 #7c818a
+major 0.00 120.00 800.00 1.00 #7c818a
+major 0.00 60.00 800.00 1.00 #7c818a
+major 0.00 0.00 800.00 1.00 #7c818a
+label 32.80 580.00 14.40 16.00 #a7abb3 "98" mono
+label 89.20 580.00 21.60 16.00 #a7abb3 "100" mono
+label 149.20 580.00 21.60 16.00 #a7abb3 "102" mono
+label 209.20 580.00 21.60 16.00 #a7abb3 "104" mono
+label 269.20 580.00 21.60 16.00 #a7abb3 "106" mono
+label 329.20 580.00 21.60 16.00 #a7abb3 "108" mono
+label 389.20 580.00 21.60 16.00 #a7abb3 "110" mono
+label 449.20 580.00 21.60 16.00 #a7abb3 "112" mono
+label 509.20 580.00 21.60 16.00 #a7abb3 "114" mono
+label 569.20 580.00 21.60 16.00 #a7abb3 "116" mono
+label 629.20 580.00 21.60 16.00 #a7abb3 "118" mono
+label 689.20 580.00 21.60 16.00 #a7abb3 "120" mono
+label 749.20 580.00 21.60 16.00 #a7abb3 "122" mono
+label 4.00 0.00 21.60 16.00 #a7abb3 "120" mono
+label 4.00 52.00 21.60 16.00 #a7abb3 "118" mono
+label 4.00 112.00 21.60 16.00 #a7abb3 "116" mono
+label 4.00 172.00 21.60 16.00 #a7abb3 "114" mono
+label 4.00 232.00 21.60 16.00 #a7abb3 "112" mono
+label 4.00 292.00 21.60 16.00 #a7abb3 "110" mono
+label 4.00 352.00 21.60 16.00 #a7abb3 "108" mono
+label 4.00 412.00 21.60 16.00 #a7abb3 "106" mono
+label 4.00 472.00 21.60 16.00 #a7abb3 "104" mono
+label 4.00 532.00 21.60 16.00 #a7abb3 "102" mono
+label 4.00 584.00 21.60 16.00 #a7abb3 "100" mono
+"##
+    assert quotient_ui.graph_grid.snapshot(s, true) == golden
+}
