@@ -358,3 +358,84 @@ priv fn push_unique(mut xs: Vec<f64>, x: f64, epsilon: f64) {
     xs.push(x)
 }
 
+/// Find zeros of a scalar target inside [lo, hi].
+/// Sign changes are bracketed on the grid and refined with Brent. Local
+/// minima of |h| catch even-multiplicity tangencies. Grid runs where h is
+/// zero over several consecutive samples are treated as overlapping curves
+/// and produce no points.
+priv fn find_zeros(target: Target, lo: f64, hi: f64, ctx: Context) -> Vec<f64> fails { PoiError } {
+    let n = GRID
+    let xs: Vec<f64> = []
+    let hs: Vec<f64> = []
+    let i = 0u64
+    while i <= n {
+        let x = lo + (hi - lo) * (i.to_f64() / n.to_f64())
+        xs.push(x)
+        hs.push(target_value(target, x, ctx)?)
+        i += 1u64
+    }
+    let scale = local_scale(hs)
+    let zero_level = 1e-9 * scale
+    let epsilon = 1e-7 * ctx.span
+
+    // Mark samples that belong to a run of near-zero values (overlap).
+    let overlap: Vec<bool> = []
+    for _ in 0u64..(n + 1u64) { overlap.push(false) }
+    let start = 0u64
+    while start <= n {
+        if finite(hs[start]) && hs[start].abs() <= zero_level {
+            let end = start
+            while end + 1u64 <= n && finite(hs[end + 1u64]) && hs[end + 1u64].abs() <= zero_level {
+                end += 1u64
+            }
+            if end >= start + 3u64 {
+                for k in start..(end + 1u64) { overlap[k] = true }
+            }
+            start = end + 1u64
+        } else {
+            start += 1u64
+        }
+    }
+
+    let zeros: Vec<f64> = []
+    let k = 0u64
+    while k < n {
+        let h0 = hs[k]
+        let h1 = hs[k + 1u64]
+        if finite(h0) && finite(h1) && !overlap[k] && !overlap[k + 1u64] {
+            if h0 == 0.0 {
+                if continuous_near(target, xs[k], ctx)? { push_unique(mut zeros, xs[k], epsilon) }
+            } else if sign_change(h0, h1) {
+                let root = brent(target, xs[k], xs[k + 1u64], h0, h1, ctx)?
+                let hr = target_value(target, root, ctx)?
+                if finite(hr) && hr.abs() <= 1e-6 * scale && continuous_near(target, root, ctx)? {
+                    push_unique(mut zeros, root, epsilon)
+                }
+            }
+        }
+        k += 1u64
+    }
+    if finite(hs[n]) && hs[n] == 0.0 && !overlap[n] {
+        if continuous_near(target, xs[n], ctx)? { push_unique(mut zeros, xs[n], epsilon) }
+    }
+
+    // Tangent and even-multiplicity zeros: local minima of |h|.
+    let j = 1u64
+    while j < n {
+        let hm = hs[j]
+        let hl = hs[j - 1u64]
+        let hr = hs[j + 1u64]
+        if finite(hm) && finite(hl) && finite(hr) && !overlap[j] {
+            let am = hm.abs()
+            if am <= hl.abs() && am <= hr.abs() && am <= 1e-3 * scale {
+                let x = minimize_abs(target, xs[j - 1u64], xs[j + 1u64], ctx)?
+                let hx = target_value(target, x, ctx)?
+                if finite(hx) && hx.abs() <= 1e-7 * scale && continuous_near(target, x, ctx)? {
+                    push_unique(mut zeros, x, epsilon)
+                }
+            }
+        }
+        j += 1u64
+    }
+    zeros
+}
