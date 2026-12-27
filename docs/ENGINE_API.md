@@ -706,9 +706,35 @@ The engine applies the constant, variable, constant multiple, power, sum,
 product, and quotient rules. The power rule accepts integer, negative, and
 rational exponents, and a symbolic exponent that does not depend on the
 variable. A power whose base is not the variable itself, such as
-`(x + 1)^3`, multiplies by the derivative of the base. Functions such as
-`sin(x)` and powers whose exponent depends on the variable, such as `2^x`,
-are refused with `Unsupported`.
+`(x + 1)^3`, multiplies by the derivative of the base.
+
+Function calls use the chain rule. When the input is the variable itself,
+the function rule is one step. Otherwise the step is a `diff_chain` group
+whose first sub-step differentiates the outer function with respect to its
+input, followed by the sub-steps that differentiate the input. For example,
+`d/dx(sin(x^2))` is `cos(x^2) * 2 * x`, and its chain rule group shows
+`cos(x^2)` as the outer derivative and `2 * x` from the power rule on the
+inner `x^2`.
+
+The supported functions are:
+
+- `sin`, `cos`, `tan`, `csc`, `sec`, and `cot`. For example,
+  `d/dx(tan(x))` is `sec(x)^2` and `d/dx(cot(x))` is `-csc(x)^2`.
+- `asin`, `acos`, `atan`, `acsc`, `asec`, and `acot`. The inverse cosecant
+  and secant derivatives use `abs`, so `d/dx(asec(x))` is
+  `1 / (abs(x) * sqrt(x^2 + -1))`.
+- `exp`, `ln`, `log10`, and `sqrt`. The name `log` is treated as the
+  natural logarithm, the same as `ln`. `d/dx(log10(x))` is
+  `1 / (x * ln(10))`.
+- A constant base raised to an exponent that depends on the variable, such
+  as `2^x`, which gives `2^x * ln(2)`. The base `e` gives `e^x`, the base
+  `1` gives `0`, and a numeric base that is zero or negative is refused
+  with `Undefined`.
+- A variable base raised to a variable exponent, such as `x^x`, which uses
+  logarithmic differentiation and gives `x^x * ln(x) + x^x`.
+
+Other functions, such as `sinh(x)` and `abs(x)`, and calls with more than
+one argument are refused with `Unsupported`.
 
 The result holds the simplified derivative as `expression`, `text`, and
 `latex`, the derivative before simplification as `raw`, the conditions
@@ -721,7 +747,9 @@ whose sub-steps differentiate the terms, factors, top, and bottom. A final
 
 The step rules are `diff_constant`, `diff_variable`,
 `diff_constant_multiple`, `diff_power`, `diff_sum`, `diff_product`, and
-`diff_quotient`. Differentiation is available through the typed API only.
+`diff_quotient`, `diff_chain`, `diff_trig`, `diff_inverse_trig`, `diff_exp`,
+`diff_log`, and `diff_sqrt`. Differentiation is available through the typed
+API only.
 
 ### Trigonometric equations (typed engine)
 
@@ -798,6 +826,94 @@ two functions of the variable, fails with `Unsupported { integrand }`. A bad
 variable name, or an empty name with more than one free variable, fails with
 `InvalidVariable`. This is a typed engine API and does not add a
 `quotient_call` operation.
+
+### Systems of linear equations (typed engine)
+
+`quotient_engine.api.solve_linear_system(source)` and
+`quotient_engine.api.solve_linear_system_source(source)` solve a system of
+linear equations separated by commas or semicolons, for example
+`2x + y = 5, x - y = 1` or `x + y + z = 6; 2x - y + z = 3; x + 2y - z = 2`.
+Variable names are arbitrary and are listed in order of first appearance.
+Terms on both sides are moved to the left, and coefficients, including
+fractions and decimals, are kept as exact rationals.
+
+The system is reduced to reduced row echelon form with exact rational
+Gaussian elimination, swapping rows when a pivot is zero. The result is a
+`SystemSolution`:
+
+- `outcome` is `Unique`, `NoSolution`, or `Infinite`. `outcome_key` turns it
+  into `unique`, `no_solution`, or `infinite`.
+- `solution_text` reads `x = 2, y = 1` for a unique solution, `No solution`
+  for an inconsistent system, and a parametric form such as
+  `x = 3 - y, y is free` when there are infinitely many solutions.
+- `variables`, `values`, and `free_variables` describe each variable. A
+  unique value is also available as an exact rational in `value`.
+- `contradiction` holds the reduced row that is never true, such as `0 = 3`,
+  when the system has no solution.
+- `operations` lists each row operation with its `kind` (`swap`, `scale`,
+  `eliminate`), a plain-English `description`, and the system `before` and
+  `after` it. `steps` holds the same work as a `StepLog`.
+- For a unique solution, `checks` substitutes the values into every original
+  equation, and `verified` is true when every equation holds.
+
+Overdetermined systems are accepted: consistent ones give their unique
+solution, and inconsistent ones report the contradictory row.
+
+Errors: `Empty` for blank input, `Malformed` for an empty equation between
+separators, a trailing separator, or unbalanced brackets, `Parse` for
+expressions the parser rejects, `NotEquation` for a piece that is not an
+equation or uses a relation other than `=`, `NotLinear` for products of
+variables, powers, functions, or division by a variable, `Undefined` for
+division by zero, and `Limit` for more than 16 equations or 12 variables.
+
+This is a typed engine API only. It is not exposed through the JSON wire
+contract.
+
+### Numeric equation solving (typed engine)
+
+`quotient_engine.api.solve_numeric(source)` and
+`quotient_engine.api.solve_numeric_source(source)` approximate the real
+roots of one equation numerically, for equations such as `cos(x) = x` or
+`e^x = 3x` where no closed form is used. `LHS = RHS` is rewritten as
+`f(x) = LHS - RHS`, and a bare expression is read as that expression equal
+to zero. The unknown is `x` when it appears, otherwise the one free name.
+
+`quotient_engine.api.solve_numeric_with(source, options)` and
+`quotient_engine.api.solve_numeric_source_with(source, options)` take an
+`Options` value with `min`, `max`, `variable`, and `tolerance`.
+`Options.defaults()` uses the interval `[-100, 100]` and tolerance `1e-10`,
+and an empty `variable` picks the unknown automatically.
+
+The solver scans the interval, using smaller steps between `-10` and `10`,
+and brackets every sign change. Each bracket is refined with safeguarded
+Newton-Raphson, which falls back to bisection when a Newton step would
+leave the bracket, until the bracket is smaller than the tolerance. Local
+minima of `|f|` are checked for tangent touches such as `(x - 1)^2 = 0`,
+where the curve meets zero without changing sign. Sign changes caused by a
+pole or a jump, such as `1/x = 0`, are rejected. Roots closer together than
+the deduplication gap are reported once, in increasing order.
+
+The result is a `NumericSolution`:
+
+- `outcome` is `Roots`, `NoRootInInterval`, or `AllReal` when the equation
+  holds at every sampled point, as in `x = x` or
+  `sin(x)^2 + cos(x)^2 = 1`. Then `roots_text` reads `All real numbers`.
+- `roots` lists each root with its `value`, the `residual` of `LHS - RHS`
+  there, display `text`, and `tangent` when it is a touch.
+- `roots_text` joins the roots for display, for example
+  `x = 0.6190612867, x = 1.5121345517` for `e^x = 3x`, or reads
+  `No real root found in the interval`.
+- `brackets`, `rejected_poles`, and `samples` describe the scan.
+- `steps` records four stages: moving every term to one side, the note that
+  no closed-form algebraic solution was found and a numeric approximation
+  was used, the brackets found, and the refined residuals. `log` holds the
+  same stages as a `StepLog`, with the plain-English text in each snapshot.
+
+Malformed input fails with `Parse`, several statements fail with
+`Statement`, a relation other than equality fails with `NotEquation`,
+several free names without `x` fail with `AmbiguousVariable`, a bad
+interval, tolerance, or variable fails with `InvalidOptions`, and an
+expression with another free name that has no value fails with `Undefined`.
 
 ## Inequality solver (typed engine)
 
