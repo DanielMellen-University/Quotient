@@ -772,3 +772,36 @@ pub fn eval_batch_to_bytes(expr: [u8], xs: [f64]) -> Result<buf<u8>, i32> {
     }
     .Ok(quotient_engine.numeric.eval_compiled_le_bytes(program, xs))
 }
+
+extern service BatchMem {
+    fn copy(dst: u32, src: [u8]) -> u32 = "memcpy";
+}
+
+/// Evaluate one explicit expression across `xs` and write `count` f64 y-values
+/// directly into WASM linear memory at `out_ptr`.
+/// WASM ABI: quotient_eval_batch(expr_ptr, expr_len, xs_ptr, count, out_ptr) -> i32.
+/// Returns 0 on success or a negative error code (-1 invalid args, -2 parse, -3 shape, -4 eval).
+@export("quotient_eval_batch")
+pub fn quotient_eval_batch(expr: [u8], xs: [f64], out_ptr: u32) -> i32 needs { BatchMem } {
+    let count = xs.len()
+    if count > MAX_BATCH_POINTS {
+        return BATCH_ERR_INVALID_ARGS
+    }
+    if count > 0u64 {
+        if out_ptr == 0u32 {
+            return BATCH_ERR_INVALID_ARGS
+        }
+        let end = out_ptr.to_u64() + count * 8u64
+        if end > 0xFFFF_FFFFu64 {
+            return BATCH_ERR_INVALID_ARGS
+        }
+    }
+    let bytes = match eval_batch_to_bytes(expr, xs) {
+        .Ok(b) => b,
+        .Err(code) => return code,
+    }
+    if count > 0u64 {
+        let _ = BatchMem.copy(out_ptr, std.buf.view_of<u8>(bytes))
+    }
+    BATCH_OK
+}
