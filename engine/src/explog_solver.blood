@@ -164,7 +164,7 @@ pub fn solve_explog_for(source: str, requested: str) -> ExpLogSolution fails { E
     let variable = choose_variable(left, right, requested)?
     let rec = Recorder { steps: [], log: quotient_engine.steps.StepLog.new() }
     let worked = if has_variable_log(clone(left)?, variable)? || has_variable_log(clone(right)?, variable)? {
-        fail .Unsupported
+        solve_logarithmic(clone(left)?, clone(right)?, variable, mut rec)?
     } else if has_variable_exp(clone(left)?, variable)? || has_variable_exp(clone(right)?, variable)? {
         solve_exponential(clone(left)?, clone(right)?, variable, mut rec)?
     } else {
@@ -179,7 +179,6 @@ priv fn value_of(candidate: Candidate) -> Value fails { ExpLogError } {
 
 priv fn finish(move worked: Worked, variable: str, move rec: Recorder) -> ExpLogSolution fails { ExpLogError } {
     let solutions: Vec<Value> = []
-    let rejected: Vec<Rejection> = []
     for candidate in worked.candidates {
         solutions.push(value_of(candidate)?)
     }
@@ -202,7 +201,7 @@ priv fn finish(move worked: Worked, variable: str, move rec: Recorder) -> ExpLog
         kind: worked.kind,
         outcome: outcome,
         solutions: move solutions,
-        rejected: move rejected,
+        rejected: worked.rejected,
         solution_text: solution_text.clone(),
         domain: worked.domain,
         steps: rec.steps,
@@ -962,7 +961,7 @@ priv struct Worked {
     candidates: Vec<Candidate>,
     all_real: bool,
     domain: Vec<str>,
-    domain_args: Vec<quotient_engine.ast.Expr>,
+    rejected: Vec<Rejection>,
 }
 
 priv fn equation(move left: quotient_engine.ast.Expr, move right: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
@@ -991,7 +990,7 @@ priv fn solve_exp_constant(side: ExpSide, rhs: quotient_engine.rational.Rational
     if !rpositive(value) {
         let shown = text(rnum(value.clone()))?
         note(mut rec, .Evaluate, "Check the right-hand side", "A positive base raised to a real power is always positive, and ${shown} is not positive, so there is no real solution.", before, "No real solution")?
-        return Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], domain_args: [] }
+        return Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], rejected: [] }
     }
     let target = log_of_rational(form.base, value)?
     let target_text = text(clone(target)?)?
@@ -1010,7 +1009,7 @@ priv fn solve_exp_constant(side: ExpSide, rhs: quotient_engine.rational.Rational
         note(mut rec, .Balance, "Solve for ${variable}", "Undo the remaining operations on the exponent to isolate ${variable}.", taken, solved)?
     }
     candidates.push(candidate_of(solution, variable)?)
-    Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], domain_args: [] }
+    Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], rejected: [] }
 }
 
 /// Write a rational base as a power of another rational base, if possible.
@@ -1034,7 +1033,7 @@ priv fn solve_exp_pair(lhs: ExpSide, rhs: ExpSide, left: quotient_engine.ast.Exp
     let original = text(equation(clone(left)?, clone(right)?))?
     if lhs.coeff.is_negative() != rhs.coeff.is_negative() || lhs.coeff.is_zero() || rhs.coeff.is_zero() {
         note(mut rec, .Evaluate, "Compare signs", "A positive base raised to a real power is positive, so the two sides have opposite signs and never agree.", original, "No real solution")?
-        return Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], domain_args: [] }
+        return Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], rejected: [] }
     }
     let ratio = rdiv(rhs.coeff, lhs.coeff)?
     let u = to_poly(clone(lf.exponent)?, variable)?
@@ -1070,10 +1069,10 @@ priv fn solve_exp_pair(lhs: ExpSide, rhs: ExpSide, left: quotient_engine.ast.Exp
         if poly_degree(diff) < 1i64 {
             if poly_degree(diff) < 0i64 || poly_coeff(diff, 0u64).is_zero() {
                 note(mut rec, .Simplify, "Compare the exponents", "The exponents are identical, so every real number is a solution.", equal, "All real numbers")?
-                return Worked { kind: .Exponential, candidates: move candidates, all_real: true, domain: [], domain_args: [] }
+                return Worked { kind: .Exponential, candidates: move candidates, all_real: true, domain: [], rejected: [] }
             }
             note(mut rec, .Simplify, "Compare the exponents", "The exponents differ by a nonzero constant, so the two sides never agree.", equal, "No real solution")?
-            return Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], domain_args: [] }
+            return Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], rejected: [] }
         }
         let a = poly_coeff(diff, 1u64)
         let b = poly_coeff(diff, 0u64)
@@ -1081,8 +1080,8 @@ priv fn solve_exp_pair(lhs: ExpSide, rhs: ExpSide, left: quotient_engine.ast.Exp
         let solution = rnum(root.clone())
         let solved = text(equation(.Var(variable.clone()), clone(solution)?))?
         note(mut rec, .Balance, "Solve for ${variable}", "Collect the ${variable} terms on one side and divide by the coefficient of ${variable}.", equal, solved)?
-        candidates.push(Candidate { expr: solution, numeric: root.to_f64(), rational: .Some(root) })
-        return Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], domain_args: [] }
+        candidates.push(Candidate { expr: solution, numeric: root.to_f64(), rational: .Some(root.clone()) })
+        return Worked { kind: .Exponential, candidates: move candidates, all_real: false, domain: [], rejected: [] }
     }
     // Different bases: take natural logarithms of both sides.
     if !rpositive(ratio) { fail .Unsupported }
@@ -1171,4 +1170,360 @@ priv fn solve_exponential(left: quotient_engine.ast.Expr, right: quotient_engine
         return solve_exp_pair(lhs, rhs, work_left, work_right, variable, mut rec)?
     }
     fail .Unsupported
+}
+
+// ---------- logarithmic equations ----------
+
+priv struct LogTerm {
+    coeff: quotient_engine.rational.Rational,
+    base: Base,
+    arg: quotient_engine.ast.Expr,
+}
+
+/// Read a term that is a rational multiple of one logarithm.
+priv fn read_log_term(expr: quotient_engine.ast.Expr) -> Option<LogTerm> fails { ExpLogError } {
+    if log_form(clone(expr)?)? is .Some(found) {
+        return .Some(LogTerm { coeff: rone(), base: found.base, arg: found.arg })
+    }
+    if expr is .Neg(inner) {
+        let .Some(term) = read_log_term(child(inner)?)? else { return .None }
+        return .Some(LogTerm { coeff: rneg(term.coeff), base: term.base, arg: term.arg })
+    }
+    if expr is .Mul(factors) {
+        let coeff = rone()
+        let found: Option<LogTerm> = .None
+        for factor in factors {
+            if read_log_term(clone(factor)?)? is .Some(term) {
+                if found is .Some(_) { return .None }
+                coeff = rmul(coeff, term.coeff)?
+                found = .Some(term)
+                continue
+            }
+            let .Some(value) = rational_value(factor)? else { return .None }
+            coeff = rmul(coeff, value)?
+        }
+        let .Some(term) = found else { return .None }
+        return .Some(LogTerm { coeff: coeff, base: term.base, arg: term.arg })
+    }
+    if expr is .Div(a, b) {
+        let .Some(term) = read_log_term(child(a)?)? else { return .None }
+        let .Some(d) = rational_value(child(b)?)? else { return .None }
+        if d.is_zero() { fail .Undefined }
+        return .Some(LogTerm { coeff: rdiv(term.coeff, d)?, base: term.base, arg: term.arg })
+    }
+    .None
+}
+
+/// Collect every logarithm argument in the original equation for domain checks.
+priv fn collect_log_args(expr: quotient_engine.ast.Expr, mut out: Vec<LogForm>) fails { ExpLogError } {
+    if log_form(clone(expr)?)? is .Some(found) {
+        out.push(LogForm { base: found.base, arg: clone(found.arg)? })
+        collect_log_args(found.arg, mut out)?
+        return
+    }
+    match expr {
+        .Add(terms) | .Mul(terms) => {
+            for term in terms { collect_log_args(term, mut out)? }
+        },
+        .Div(a, b) | .Pow(a, b) => {
+            collect_log_args(child(a)?, mut out)?
+            collect_log_args(child(b)?, mut out)?
+        },
+        .Neg(inner) => collect_log_args(child(inner)?, mut out)?,
+        .Call(_, args) => {
+            for arg in args { collect_log_args(arg, mut out)? }
+        },
+        _ => (),
+    }
+}
+
+/// base^k for a rational exponent k, exact when possible.
+priv fn base_power(base: Base, k: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr fails { ExpLogError } {
+    if k.is_zero() { return integer(1) }
+    if k == rone() { return base_expr(base) }
+    match base {
+        .E => .Pow(boxed(.Const(.E)), boxed(rnum(k.clone()))),
+        .Rat(b) => {
+            if k.denominator() == std.bigint.BigInt.one() {
+                let n = k.numerator().to_i64_checked() ?? 1000i64
+                if n >= -32i64 && n <= 32i64 { return rnum(rat_pow(b, n)?) }
+            }
+            if k == rat(1, 2)? && rpositive(b) { return .Call("sqrt", [rnum(b.clone())]) }
+            .Pow(boxed(rnum(b.clone())), boxed(rnum(k.clone())))
+        },
+    }
+}
+
+/// Solve a polynomial equation of degree at most 2, returning real candidates.
+priv fn solve_poly_equation(p: Poly, variable: str) -> (Vec<Candidate>, bool) fails { ExpLogError } {
+    let out: Vec<Candidate> = []
+    let degree = poly_degree(p)
+    if degree < 1i64 {
+        if degree < 0i64 { return (move out, true) }
+        return (move out, false)
+    }
+    if degree == 1i64 {
+        let root = rdiv(rneg(poly_coeff(p, 0u64)), poly_coeff(p, 1u64))?
+        out.push(Candidate { expr: rnum(root.clone()), numeric: root.to_f64(), rational: .Some(root.clone()) })
+        return (move out, false)
+    }
+    if degree > 2i64 {
+        // Try rational roots, and accept only when they account for every real root.
+        let roots = rational_roots(p)?
+        let remaining = Poly { coeffs: p.coeffs.clone() }
+        for root in roots {
+            while poly_deflate(remaining, root)? is .Some(reduced) { remaining = reduced }
+        }
+        if poly_degree(remaining) > 0i64 { fail .Unsupported }
+        for root in roots {
+            out.push(Candidate { expr: rnum(root.clone()), numeric: root.to_f64(), rational: .Some(root.clone()) })
+        }
+        return (move out, false)
+    }
+    let a = poly_coeff(p, 2u64)
+    let b = poly_coeff(p, 1u64)
+    let c = poly_coeff(p, 0u64)
+    let disc = rsub(rmul(b, b)?, rmul(rint(4), rmul(a, c)?)?)?
+    if disc.is_negative() { return (move out, false) }
+    let roots = rational_roots(p)?
+    if disc.is_zero() {
+        let root = rdiv(rneg(b), rmul(rint(2), a)?)?
+        out.push(Candidate { expr: rnum(root.clone()), numeric: root.to_f64(), rational: .Some(root.clone()) })
+        return (move out, false)
+    }
+    if roots.len() == 2u64 {
+        for root in roots {
+            out.push(Candidate { expr: rnum(root.clone()), numeric: root.to_f64(), rational: .Some(root.clone()) })
+        }
+        return (move out, false)
+    }
+    // Irrational roots: (-b +- sqrt(disc)) / (2a).
+    let disc_expr = simplified_or(rnum(disc.clone()))?
+    let root_expr: quotient_engine.ast.Expr = .Call("sqrt", [disc_expr])
+    let two_a = rmul(rint(2), a)?
+    for sign in 0i64..2i64 {
+        let radical: quotient_engine.ast.Expr = if sign == 0i64 { .Neg(boxed(clone(root_expr)?)) } else { clone(root_expr)? }
+        let numerator: quotient_engine.ast.Expr = if b.is_zero() { radical } else { .Add([rnum(rneg(b)), radical]) }
+        let value: quotient_engine.ast.Expr = if two_a == rone() { numerator } else { .Div(boxed(numerator), boxed(rnum(two_a.clone()))) }
+        let cleaned = simplified_or(value)?
+        out.push(candidate_of(cleaned, variable)?)
+    }
+    (move out, false)
+}
+
+priv fn poly_product_power(arg: Poly, k: i64) -> Poly fails { ExpLogError } { poly_pow(arg, k)? }
+
+/// Combine logarithm terms into numerator and denominator polynomials.
+priv fn combine_logs(terms: Vec<LogTerm>, variable: str) -> (Poly, Poly, Vec<quotient_engine.ast.Expr>) fails { ExpLogError } {
+    let numerator = poly_const(rone())
+    let denominator = poly_const(rone())
+    let shown: Vec<quotient_engine.ast.Expr> = []
+    for term in terms {
+        if term.coeff.denominator() != std.bigint.BigInt.one() { fail .Unsupported }
+        let k = term.coeff.numerator().to_i64_checked() ?? 100i64
+        if k == 0i64 || k < -6i64 || k > 6i64 { fail .Unsupported }
+        let arg = to_poly(clone(term.arg)?, variable)?
+        if poly_degree(arg) < 1i64 && poly_degree(arg) != 0i64 { fail .Unsupported }
+        let power = poly_product_power(arg, if k < 0i64 { -k } else { k })?
+        if k > 0i64 { numerator = poly_mul(numerator, power)? } else { denominator = poly_mul(denominator, power)? }
+        shown.push(clone(term.arg)?)
+    }
+    (numerator, denominator, move shown)
+}
+
+priv fn fraction_text(numerator: Poly, denominator: Poly, variable: str) -> str fails { ExpLogError } {
+    let top = text(poly_expr(numerator, variable)?)?
+    if poly_degree(denominator) == 0i64 && poly_coeff(denominator, 0u64) == rone() { return top }
+    let bottom = text(poly_expr(denominator, variable)?)?
+    "(${top}) / (${bottom})"
+}
+
+priv fn log_call_text(base: Base, argument: str) -> str fails { ExpLogError } {
+    match base {
+        .E => "ln(${argument})",
+        .Rat(b) => {
+            if b == rint(10) { return "log10(${argument})" }
+            if b == rint(2) { return "log2(${argument})" }
+            let shown = text(rnum(b.clone()))?
+            "log_${shown}(${argument})"
+        },
+    }
+}
+
+priv fn solve_logarithmic(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr, variable: str, mut rec: Recorder) -> Worked fails { ExpLogError } {
+    let original = text(equation(clone(left)?, clone(right)?))?
+    let logs: Vec<LogForm> = []
+    collect_log_args(clone(left)?, mut logs)?
+    collect_log_args(clone(right)?, mut logs)?
+    let domain_args: Vec<quotient_engine.ast.Expr> = []
+    let domain: Vec<str> = []
+    for found in logs {
+        if !base_valid(found.base) { fail .Undefined }
+        if !contains_var(found.arg, variable)? {
+            let v = numeric_value(clone(found.arg)?)?
+            if v <= 0.0 { fail .Undefined }
+        }
+        domain_args.push(clone(found.arg)?)
+    }
+
+    let terms: Vec<quotient_engine.ast.Expr> = []
+    let signs: Vec<quotient_engine.rational.Rational> = []
+    flatten_terms(clone(left)?, rone(), mut terms, mut signs)?
+    flatten_terms(clone(right)?, rint(-1), mut terms, mut signs)?
+    let log_terms: Vec<LogTerm> = []
+    let constant = rzero()
+    let base: Base = .E
+    let have_base = false
+    for i in 0u64..terms.len() {
+        let term = terms[i].clone()
+        if read_log_term(clone(term)?)? is .Some(found) {
+            if have_base && !base_eq(base, found.base) { fail .Unsupported }
+            base = found.base.clone()
+            have_base = true
+            log_terms.push(LogTerm { coeff: rmul(signs[i].clone(), found.coeff)?, base: found.base, arg: found.arg })
+            continue
+        }
+        if contains_var(term, variable)? { fail .Unsupported }
+        let .Some(value) = rational_value(term)? else { fail .Unsupported }
+        constant = radd(constant, rmul(signs[i].clone(), value)?)?
+    }
+    if log_terms.is_empty() { fail .Unsupported }
+    // Sum of signed log terms + constant = 0, so the combined log equals -constant.
+    let rhs = rneg(constant)
+    let (numerator, denominator, _) = combine_logs(log_terms, variable)?
+    let combined = fraction_text(numerator, denominator, variable)?
+    let combined_log = log_call_text(base, combined)?
+    let rhs_text = text(rnum(rhs.clone()))?
+    if log_terms.len() > 1u64 || !rhs.is_zero() {
+        let after = equation_text(combined_log, rhs_text)
+        if after != original {
+            note(mut rec, .CombineLikeTerms, "Combine the logarithms", "Use the product and quotient rules to write the logarithms as a single logarithm, and move constant terms to the other side.", original, after)?
+        }
+    }
+    let before = if rec.steps.is_empty() { original.clone() } else { equation_text(combined_log, rhs_text) }
+    let target = base_power(base, rhs)?
+    let target_text = text(clone(target)?)?
+    let cleared = equation_text(combined, target_text)
+    let b = base_text(base)?
+    note(mut rec, .Evaluate, "Rewrite in exponential form", "A logarithm base ${b} equals ${rhs_text} exactly when its argument equals ${b} raised to ${rhs_text}.", before, cleared)?
+
+    // numerator = target * denominator
+    let .Some(target_rat) = rational_value(clone(target)?)? else {
+        // e^k or similar: compare numerically only for linear arguments.
+        if poly_degree(denominator) != 0i64 || poly_degree(numerator) != 1i64 { fail .Unsupported }
+        let tv = numeric_value(clone(target)?)?
+        let a = poly_coeff(numerator, 1u64).to_f64()
+        let c = poly_coeff(numerator, 0u64).to_f64()
+        let d = poly_coeff(denominator, 0u64).to_f64()
+        let root = (tv * d - c) / a
+        let solution: quotient_engine.ast.Expr = .Div(boxed(.Add([clone(target)?, .Neg(boxed(rnum(poly_coeff(numerator, 0u64))))])), boxed(rnum(poly_coeff(numerator, 1u64))))
+        let cleaned = simplified_or(solution)?
+        let solved = text(equation(.Var(variable.clone()), clone(cleaned)?))?
+        note(mut rec, .Balance, "Solve for ${variable}", "Isolate ${variable} in the resulting equation.", cleared, solved)?
+        let candidates: Vec<Candidate> = []
+        candidates.push(Candidate { expr: cleaned, numeric: root, rational: .None })
+        return check_domain(candidates, move domain_args, domain, variable, mut rec, solved)?
+    }
+    let scaled = poly_scale(denominator, target_rat)?
+    let equation_poly = poly_sub(numerator, scaled)?
+    let poly_text = text(equation(poly_expr(equation_poly, variable)?, integer(0)))?
+    if poly_degree(equation_poly) == 2i64 || (poly_degree(denominator) >= 1i64) {
+        note(mut rec, .Simplify, "Clear the equation", "Multiply out and move every term to one side to get a polynomial equation.", cleared, poly_text)?
+    }
+    let (candidates, all_real) = solve_poly_equation(equation_poly, variable)?
+    let listed = ""
+    for candidate in candidates {
+        let piece = "${variable} = ${text(clone(candidate.expr)?)?}"
+        listed = if listed.len() == 0u64 { piece } else { "${listed}, ${piece}" }
+    }
+    if candidates.is_empty() && !all_real { listed = "No real solution" }
+    let solve_from = if poly_degree(equation_poly) == 2i64 || poly_degree(denominator) >= 1i64 { poly_text.clone() } else { cleared.clone() }
+    if listed.len() > 0u64 {
+        let how = if poly_degree(equation_poly) == 2i64 { "Solve the quadratic equation." } else { "Solve the resulting equation for ${variable}." }
+        note(mut rec, .Balance, "Solve for ${variable}", how, solve_from, listed)?
+    }
+    if all_real { fail .Unsupported }
+    check_domain(candidates, move domain_args, domain, variable, mut rec, listed)?
+}
+
+priv fn domain_text(arg: quotient_engine.ast.Expr, variable: str) -> str fails { ExpLogError } {
+    let p = to_poly(clone(arg)?, variable)?
+    if poly_degree(p) == 1i64 {
+        let a = poly_coeff(p, 1u64)
+        let b = poly_coeff(p, 0u64)
+        let bound = rdiv(rneg(b), a)?
+        let shown = text(rnum(bound))?
+        if rpositive(a) { return "${variable} > ${shown}" }
+        return "${variable} < ${shown}"
+    }
+    let shown = text(clone(arg)?)?
+    "${shown} > 0"
+}
+
+priv fn join_values(values: Vec<str>, variable: str) -> str {
+    let out = ""
+    for value in values {
+        let piece = "${variable} = ${value}"
+        out = if out.len() == 0u64 { piece } else { "${out}, ${piece}" }
+    }
+    out
+}
+
+/// Drop candidates that make any original logarithm argument zero or negative.
+priv fn check_domain(candidates: Vec<Candidate>, move domain_args: Vec<quotient_engine.ast.Expr>, domain: Vec<str>, variable: str, mut rec: Recorder, before: str) -> Worked fails { ExpLogError } {
+    let conditions: Vec<str> = []
+    for arg in domain_args {
+        if !contains_var(arg, variable)? { continue }
+        let condition = domain_text(arg, variable)?
+        if !conditions.contains(condition) { conditions.push(condition) }
+    }
+    let _ = domain
+    let kept: Vec<Candidate> = []
+    let rejected: Vec<Rejection> = []
+    let order: Vec<u64> = []
+    for i in 0u64..candidates.len() {
+        let at = order.len()
+        order.push(i)
+        while at > 0u64 && candidates[order[at - 1u64]].numeric > candidates[order[at]].numeric {
+            let t = order[at]
+            try { let _ = order.set(at, order[at - 1u64])? } catch { _ => () }
+            try { let _ = order.set(at - 1u64, t)? } catch { _ => () }
+            at -= 1u64
+        }
+    }
+    for index in order {
+        let candidate = candidates[index].clone()
+        let bad = ""
+        for arg in domain_args {
+            let v = numeric_at(clone(arg)?, variable, candidate.numeric)?
+            if v.is_nan() || v <= 1e-12 {
+                let shown = text(clone(arg)?)?
+                bad = "${shown} is not positive there"
+                break
+            }
+        }
+        if bad.len() == 0u64 {
+            kept.push(candidate)
+        } else {
+            let value = value_of(candidate)?
+            let condition_text = ""
+            for condition in conditions {
+                condition_text = if condition_text.len() == 0u64 { condition.clone() } else { "${condition_text} and ${condition}" }
+            }
+            let reason = "${variable} = ${value.text} is extraneous because ${bad}, so it is outside the domain ${condition_text}."
+            rejected.push(Rejection { value: value, reason: reason })
+        }
+    }
+    if !rejected.is_empty() {
+        let kept_texts: Vec<str> = []
+        for candidate in kept { kept_texts.push(text(clone(candidate.expr)?)?) }
+        let after = if kept_texts.is_empty() { "No real solution" } else { join_values(kept_texts, variable) }
+        let explanation = ""
+        for item in rejected {
+            explanation = if explanation.len() == 0u64 { item.reason.clone() } else { "${explanation} ${item.reason}" }
+        }
+        let start = if before.len() == 0u64 { after.clone() } else { before.clone() }
+        note(mut rec, .Evaluate, "Check the domain of each logarithm", "${explanation} Every argument of a logarithm in the original equation must be positive.", start, after)?
+    }
+    Worked { kind: .Logarithmic, candidates: move kept, all_real: false, domain: move conditions, rejected: move rejected }
 }
