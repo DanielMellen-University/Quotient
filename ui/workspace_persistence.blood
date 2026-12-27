@@ -1,0 +1,221 @@
+/// Local workspace persistence and the Notebooks & History drawer
+/// (QT-094). The active workspace is auto-saved as JSON after a short
+/// debounce, so refreshing the browser or restarting the desktop app
+/// never loses work. On ui.web the JSON lives in localStorage, and on
+/// the Linux desktop it lives in files under ~/.local/share/quotient/.
+/// Both sit behind one storage backend so tests can use an in-memory
+/// mock of localStorage or a filesystem in a temporary directory.
+/// Named notebooks can be saved, renamed, opened, and deleted, and
+/// past Solve queries can be re-run from the drawer in one click.
+namespace quotient_ui.workspace_persistence
+
+/// Format version written into every saved document.
+pub const FORMAT_VERSION: u64 = 1u64
+
+/// localStorage key for the auto-saved active workspace.
+pub const AUTOSAVE_KEY: str = "quotient.workspace"
+
+/// localStorage key for the named notebook list.
+pub const NOTEBOOKS_KEY: str = "quotient.notebooks"
+
+/// One expression as stored in JSON.
+@derive(std.Json)
+pub struct SavedExpression {
+    pub id: u64 = 0u64
+    pub source: str = ""
+    pub cursor: u64 = 0u64
+    pub visible: bool = true
+}
+
+/// One parameter slider value as stored in JSON.
+@derive(std.Json)
+pub struct SavedSlider {
+    pub name: str = ""
+    pub value: f64 = 1.0
+}
+
+/// One Solve history entry as stored in JSON.
+@derive(std.Json)
+pub struct SavedSolve {
+    pub input: str = ""
+    pub action: str = "auto"
+    pub result: str = ""
+    pub ok: bool = true
+}
+
+/// One linked highlight as stored in JSON.
+@derive(std.Json)
+pub struct SavedHighlight {
+    pub expression_id: u64 = 0u64
+    pub label: str = ""
+    pub anchor: f64 = 0.0
+}
+
+/// A Solve answer the user pinned, kept with the workspace.
+@derive(std.Json)
+pub struct PinnedSolution {
+    pub input: str = ""
+    pub result: str = ""
+}
+
+/// The whole saved workspace: document content, view context, and
+/// pinned solutions. Undo history is not saved.
+@derive(std.Json)
+pub struct SavedWorkspace {
+    pub version: u64 = 1u64
+    pub expressions: Vec<SavedExpression> = []
+    pub next_expression_id: u64 = 1u64
+    pub sliders: Vec<SavedSlider> = []
+    pub angle_mode: str = "rad"
+    pub precision: u64 = 6u64
+    pub solve_history: Vec<SavedSolve> = []
+    pub active_tab: str = "graph"
+    pub highlights: Vec<SavedHighlight> = []
+    pub focus_target: str = "none"
+    pub focus_id: u64 = 0u64
+    pub focus_caret: u64 = 0u64
+    pub scroll_solve: f64 = 0.0
+    pub scroll_rail: f64 = 0.0
+    pub scroll_history: f64 = 0.0
+    pub view_x_min: f64 = -10.0
+    pub view_x_max: f64 = 10.0
+    pub view_y_min: f64 = -10.0
+    pub view_y_max: f64 = 10.0
+    pub view_width: f64 = 800.0
+    pub view_height: f64 = 600.0
+    pub view_square: bool = true
+    pub pinned: Vec<PinnedSolution> = []
+}
+
+fn focus_name(target: quotient_ui.workspace_state.FocusTarget) -> str {
+    match target {
+        quotient_ui.workspace_state.FocusTarget.None => "none"
+        quotient_ui.workspace_state.FocusTarget.Expression => "expression"
+        quotient_ui.workspace_state.FocusTarget.SolveInput => "solve_input"
+        quotient_ui.workspace_state.FocusTarget.Slider => "slider"
+    }
+}
+
+/// Copies a live workspace and its pinned solutions into a saved document.
+pub fn capture(s: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<PinnedSolution>) -> SavedWorkspace {
+    let exprs: Vec<SavedExpression> = []
+    for e in s.expressions {
+        exprs.push(SavedExpression { id: e.id, source: e.source.clone(), cursor: e.cursor, visible: e.visible })
+    }
+    let sliders: Vec<SavedSlider> = []
+    for sl in s.sliders { sliders.push(SavedSlider { name: sl.name.clone(), value: sl.value }) }
+    let hist: Vec<SavedSolve> = []
+    for h in s.solve_history {
+        hist.push(SavedSolve { input: h.input.clone(), action: h.action.clone(), result: h.result.clone(), ok: h.ok })
+    }
+    let hl: Vec<SavedHighlight> = []
+    for h in s.highlights {
+        hl.push(SavedHighlight { expression_id: h.expression_id, label: h.label.clone(), anchor: h.anchor })
+    }
+    let pins: Vec<PinnedSolution> = []
+    for p in pinned { pins.push(p.clone()) }
+    SavedWorkspace {
+        version: FORMAT_VERSION
+        expressions: move exprs
+        next_expression_id: s.next_expression_id
+        sliders: move sliders
+        angle_mode: quotient_ui.workspace_state.angle_mode_name(s.angle_mode)
+        precision: s.precision
+        solve_history: move hist
+        active_tab: quotient_ui.workspace_state.tab_name(s.active_tab)
+        highlights: move hl
+        focus_target: focus_name(s.focus.target)
+        focus_id: s.focus.id
+        focus_caret: s.focus.caret
+        scroll_solve: s.scroll.solve
+        scroll_rail: s.scroll.graph_rail
+        scroll_history: s.scroll.history
+        view_x_min: s.viewport.x_min
+        view_x_max: s.viewport.x_max
+        view_y_min: s.viewport.y_min
+        view_y_max: s.viewport.y_max
+        view_width: s.viewport.width
+        view_height: s.viewport.height
+        view_square: s.viewport.square
+        pinned: move pins
+    }
+}
+
+/// Encodes a saved document as compact JSON.
+pub fn encode(doc: SavedWorkspace) -> str {
+    std.json.encode(doc)
+}
+
+fn finite_or(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v } else { fallback }
+}
+
+/// Rebuilds a workspace from a saved document. Unknown tab, angle
+/// mode, or focus names fall back to defaults, and bad viewport
+/// bounds fall back to the home view.
+pub fn restore(doc: SavedWorkspace) -> quotient_ui.workspace_state.WorkspaceState {
+    let s = quotient_ui.workspace_state.new_workspace()
+    let max_id = 0u64
+    for e in doc.expressions {
+        let len = e.source.len()
+        s.expressions.push(quotient_ui.workspace_state.WorkspaceExpression {
+            id: e.id
+            source: e.source.clone()
+            cursor: if e.cursor > len { len } else { e.cursor }
+            visible: e.visible
+        })
+        if e.id > max_id { max_id = e.id }
+    }
+    s.next_expression_id = if doc.next_expression_id > max_id { doc.next_expression_id } else { max_id + 1u64 }
+    for sl in doc.sliders {
+        if !sl.name.is_empty() && sl.value.is_finite() {
+            s.sliders.push(quotient_ui.workspace_state.SliderValue { name: sl.name.clone(), value: sl.value })
+        }
+    }
+    s.angle_mode = if doc.angle_mode == "deg" { quotient_ui.workspace_state.AngleMode.Degrees } else { quotient_ui.workspace_state.AngleMode.Radians }
+    quotient_ui.workspace_state.set_precision(mut s, doc.precision)
+    for h in doc.solve_history {
+        s.solve_history.push(quotient_ui.workspace_state.SolveEntry { input: h.input.clone(), action: h.action.clone(), result: h.result.clone(), ok: h.ok })
+    }
+    s.active_tab = if doc.active_tab == "solve" { quotient_ui.workspace_state.WorkspaceTab.Solve } else { quotient_ui.workspace_state.WorkspaceTab.Graph }
+    for h in doc.highlights {
+        let _ = quotient_ui.workspace_state.add_highlight(mut s, h.expression_id, h.label.clone(), h.anchor)
+    }
+    let target = match doc.focus_target {
+        "expression" => quotient_ui.workspace_state.FocusTarget.Expression
+        "solve_input" => quotient_ui.workspace_state.FocusTarget.SolveInput
+        "slider" => quotient_ui.workspace_state.FocusTarget.Slider
+        _ => quotient_ui.workspace_state.FocusTarget.None
+    }
+    s.focus = quotient_ui.workspace_state.CursorFocus { target: target, id: doc.focus_id, caret: doc.focus_caret }
+    quotient_ui.workspace_state.set_solve_scroll(mut s, doc.scroll_solve)
+    quotient_ui.workspace_state.set_rail_scroll(mut s, doc.scroll_rail)
+    quotient_ui.workspace_state.set_history_scroll(mut s, doc.scroll_history)
+    let v = s.viewport
+    let x_min = finite_or(doc.view_x_min, v.x_min)
+    let x_max = finite_or(doc.view_x_max, v.x_max)
+    let y_min = finite_or(doc.view_y_min, v.y_min)
+    let y_max = finite_or(doc.view_y_max, v.y_max)
+    if x_max > x_min && y_max > y_min {
+        v.x_min = x_min
+        v.x_max = x_max
+        v.y_min = y_min
+        v.y_max = y_max
+    }
+    if doc.view_width.is_finite() && doc.view_width > 0.0 { v.width = doc.view_width }
+    if doc.view_height.is_finite() && doc.view_height > 0.0 { v.height = doc.view_height }
+    v.square = doc.view_square
+    s.viewport = v
+    move s
+}
+
+/// Decodes saved JSON. Returns None for malformed JSON or a document
+/// written by a newer format version.
+pub fn decode(text: str) -> Option<SavedWorkspace> {
+    let parsed: Result<SavedWorkspace, std.json.Bad> = try { std.json.decode<SavedWorkspace>(text)? }
+    if parsed is .Ok(doc) {
+        if doc.version > FORMAT_VERSION { return .None }
+        return .Some(doc)
+    }
+    .None
+}

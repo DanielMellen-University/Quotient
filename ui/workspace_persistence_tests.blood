@@ -1,0 +1,80 @@
+/// Direct native interaction tests for workspace persistence and the
+/// Notebooks & History drawer (QT-094).
+namespace quotient_ui.workspace_persistence_tests
+
+fn sample() -> quotient_ui.workspace_state.WorkspaceState {
+    let s = quotient_ui.workspace_state.new_workspace()
+    let a = quotient_ui.workspace_state.add_expression(mut s, "y = a x^2")
+    let _ = quotient_ui.workspace_state.add_expression(mut s, "y = sin(x)")
+    let _ = quotient_ui.workspace_state.set_expression_visible(mut s, a + 1u64, false)
+    let _ = quotient_ui.workspace_state.set_expression_cursor(mut s, a, 3u64)
+    let _ = quotient_ui.workspace_state.set_slider(mut s, "a", 2.5)
+    let _ = quotient_ui.workspace_state.set_slider(mut s, "b", -0.125)
+    quotient_ui.workspace_state.set_angle_mode(mut s, quotient_ui.workspace_state.AngleMode.Degrees)
+    quotient_ui.workspace_state.set_precision(mut s, 4u64)
+    quotient_ui.workspace_state.record_solve(mut s, "x^2 - 5x + 6 = 0", "solve", "x = 2, x = 3", true)
+    quotient_ui.workspace_state.record_solve(mut s, "factor(x^2 - 1)", "factor", "(x - 1)(x + 1)", true)
+    let _ = quotient_ui.workspace_state.add_highlight(mut s, a, "x = 2", 2.0)
+    let _ = quotient_ui.workspace_state.switch_tab(mut s, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    quotient_ui.workspace_state.focus_solve_input(mut s, 5u64)
+    quotient_ui.workspace_state.set_solve_scroll(mut s, 120.0)
+    let v = s.viewport
+    v.x_min = -4.0
+    v.x_max = 6.0
+    v.y_min = -2.5
+    v.y_max = 5.0
+    quotient_ui.workspace_state.set_viewport(mut s, v)
+    move s
+}
+
+fn pins() -> Vec<quotient_ui.workspace_persistence.PinnedSolution> {
+    [
+        quotient_ui.workspace_persistence.PinnedSolution { input: "x^2 - 5x + 6 = 0", result: "x = 2, x = 3" }
+        quotient_ui.workspace_persistence.PinnedSolution { input: "d/dx x^3", result: "3x^2" }
+    ]
+}
+
+fn same_pins(a: Vec<quotient_ui.workspace_persistence.PinnedSolution>, b: Vec<quotient_ui.workspace_persistence.PinnedSolution>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].input != b[i].input || a[i].result != b[i].result { return false }
+    }
+    true
+}
+
+fn same_workspace(a: quotient_ui.workspace_state.WorkspaceState, b: quotient_ui.workspace_state.WorkspaceState) -> bool {
+    if !quotient_ui.workspace_state.same_snapshot(quotient_ui.workspace_state.snapshot(a), quotient_ui.workspace_state.snapshot(b)) { return false }
+    if a.active_tab != b.active_tab { return false }
+    if a.scroll.solve != b.scroll.solve || a.scroll.graph_rail != b.scroll.graph_rail || a.scroll.history != b.scroll.history { return false }
+    let va = a.viewport
+    let vb = b.viewport
+    va.x_min == vb.x_min && va.x_max == vb.x_max && va.y_min == vb.y_min && va.y_max == vb.y_max && va.width == vb.width && va.height == vb.height && va.square == vb.square
+}
+
+test "workspace JSON round trip keeps expressions, sliders, tab, pins, and viewport" {
+    let s = sample()
+    let doc = quotient_ui.workspace_persistence.capture(s, pins())
+    let text = quotient_ui.workspace_persistence.encode(doc)
+    assert text.contains("\"active_tab\":\"solve\"")
+    let decoded = quotient_ui.workspace_persistence.decode(text)
+    assert decoded is .Some(_)
+    if decoded is .Some(back) {
+        let restored = quotient_ui.workspace_persistence.restore(back)
+        assert same_workspace(s, restored)
+        assert restored.expressions.len() == 2u64
+        assert restored.expressions[0].cursor == 3u64
+        assert !restored.expressions[1].visible
+        assert restored.sliders[1].value == -0.125
+        assert restored.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve
+        assert restored.viewport.x_min == -4.0 && restored.viewport.y_max == 5.0
+        assert same_pins(back.pinned, pins())
+    }
+}
+
+test "malformed or newer JSON is rejected" {
+    assert quotient_ui.workspace_persistence.decode("not json") is .None
+    assert quotient_ui.workspace_persistence.decode("{") is .None
+    assert quotient_ui.workspace_persistence.decode("{\"version\": 99}") is .None
+    let ok = quotient_ui.workspace_persistence.decode("{}")
+    assert ok is .Some(_)
+}
