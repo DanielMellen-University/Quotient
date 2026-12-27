@@ -119,3 +119,116 @@ priv fn simplified(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr 
     } catch { _ => clone(value)? }
 }
 
+priv struct LinearFactor {
+    root: quotient_engine.rational.Rational,
+    multiplicity: u64,
+}
+
+priv struct QuadFactor {
+    b: quotient_engine.rational.Rational,
+    c: quotient_engine.rational.Rational,
+    multiplicity: u64,
+}
+
+priv struct Factors {
+    linears: Vec<LinearFactor>,
+    quads: Vec<QuadFactor>,
+}
+
+/// Positive divisors of a small positive integer.
+priv fn divisors(value: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let d = 1u64
+    while d <= value / d {
+        if value % d == 0u64 {
+            out.push(d)
+            if value / d != d { out.push(value / d) }
+        }
+        d += 1u64
+    }
+    out
+}
+
+/// Absolute value of an integer coefficient as a small u64, or none.
+priv fn small_integer(value: quotient_engine.rational.Rational) -> Option<u64> {
+    if value.denominator() != std.bigint.BigInt.one() { return .None }
+    let converted = try { value.abs().numerator().to_i64_checked()? } catch { _ => return .None }
+    if converted > 100000i64 { return .None }
+    .Some(converted.to_u64())
+}
+
+/// Clear denominators and remove integer content, giving primitive integer coefficients.
+priv fn primitive(p: quotient_engine.polynomial.Poly) -> quotient_engine.polynomial.Poly fails { Fail } {
+    let d = degree(p)
+    if d < 0i64 { return p.clone() }
+    let numerator = std.bigint.BigInt.zero()
+    let denominator = std.bigint.BigInt.one()
+    for i in 0u64..(d.to_u64() + 1u64) {
+        let value = p.coefficient(i)
+        if !value.is_zero() {
+            numerator = quotient_engine.rational.bigint_gcd(numerator, value.numerator())
+            denominator = quotient_engine.rational.bigint_lcm(denominator, value.denominator())
+        }
+    }
+    let content = try { quotient_engine.rational.Rational.new(numerator, denominator)? } catch { _ => fail .No }
+    let inverse = div(n(1), content)?
+    let result = pscale(p, inverse)?
+    if result.coefficient(d.to_u64()).is_negative() { return pscale(result, n(-1))? }
+    result
+}
+
+priv fn evaluate(p: quotient_engine.polynomial.Poly, at: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { Fail } {
+    let d = degree(p)
+    let result = n(0)
+    if d < 0i64 { return result }
+    let i = d.to_u64() + 1u64
+    while i > 0u64 {
+        i -= 1u64
+        result = add(mul(result, at)?, p.coefficient(i))?
+    }
+    result
+}
+
+/// Distinct rational roots of a primitive integer polynomial, by the rational root theorem.
+priv fn rational_roots(p: quotient_engine.polynomial.Poly) -> Vec<quotient_engine.rational.Rational> fails { Fail } {
+    let roots: Vec<quotient_engine.rational.Rational> = []
+    let rest = primitive(p)?
+    while degree(rest) > 0i64 && rest.coefficient(0u64).is_zero() {
+        if !roots.contains(n(0)) { roots.push(n(0)) }
+        let .Some(q) = exact_div(rest, linear(n(0))?)? else { fail .No }
+        rest = q
+    }
+    while degree(rest) > 0i64 {
+        let prim = primitive(rest)?
+        let d = degree(prim).to_u64()
+        let .Some(top) = small_integer(prim.coefficient(0u64)) else { fail .No }
+        let .Some(bottom) = small_integer(prim.coefficient(d)) else { fail .No }
+        if top == 0u64 || bottom == 0u64 { fail .No }
+        let numerators = divisors(top)
+        let denominators = divisors(bottom)
+        if numerators.len() * denominators.len() > 4096u64 { fail .No }
+        let found = false
+        for a in numerators {
+            for b in denominators {
+                if found { continue }
+                let positive = div(n(a.to_i64()), n(b.to_i64()))?
+                for candidate in [positive.clone(), positive.neg()] {
+                    if found { continue }
+                    if evaluate(rest, candidate)?.is_zero() {
+                        if !roots.contains(candidate) { roots.push(candidate.clone()) }
+                        while degree(rest) > 0i64 {
+                            match exact_div(rest, linear(candidate)?)? {
+                                .Some(q) => rest = q,
+                                .None => break,
+                            }
+                        }
+                        found = true
+                    }
+                }
+            }
+        }
+        if !found { break }
+    }
+    roots
+}
+
