@@ -190,3 +190,102 @@ test "modifier chords do not open the sheet" {
         assert !o.sheet_open
     }
 }
+
+fn categories_text(list: Vec<quotient_ui.onboarding.Category>) -> str {
+    let out: str = ""
+    for i in 0u64..list.len() {
+        if i > 0u64 { out.push(" | ") }
+        out.push(quotient_ui.onboarding.category_name(list[i]))
+    }
+    move out
+}
+
+test "the shortcut list covers all six categories" {
+    let cats = quotient_ui.onboarding.categories()
+    assert cats.len() == 6u64
+    assert categories_text(cats) == "Math input | Sliders | Solve <-> Graph linking | Command palette | Settings | Navigation"
+    for c in cats {
+        assert !quotient_ui.onboarding.shortcuts_in(c).is_empty()
+    }
+    assert quotient_ui.onboarding.shortcuts().len() == 26u64
+    let present = quotient_ui.onboarding.categories_in(quotient_ui.onboarding.shortcuts())
+    assert present.len() == 6u64
+}
+
+test "each category lists its own shortcuts" {
+    let math = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.MathInput)
+    assert math[0u64].keys == "Enter"
+    let sliders = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Sliders)
+    assert sliders[0u64].keys == "Drag"
+    let linking = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Linking)
+    let graph_this = false
+    for s in linking { if s.keys == "Graph this" { graph_this = true } }
+    assert graph_this
+    let palette = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.CommandPalette)
+    assert palette[0u64].keys == "Ctrl/Cmd+K"
+    let settings = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Settings)
+    assert settings.len() == 2u64
+    let nav = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Navigation)
+    let help = false
+    for s in nav { if s.keys == "?" { help = true } }
+    assert help
+}
+
+test "filtering matches keys, labels, and category names" {
+    let all = quotient_ui.onboarding.filter_shortcuts("", .None)
+    assert all.len() == 26u64
+    let slider = quotient_ui.onboarding.filter_shortcuts("SLIDER", .None)
+    assert !slider.is_empty()
+    for s in slider { assert s.category == quotient_ui.onboarding.Category.Sliders || s.label.lower().contains("slider") }
+    let palette = quotient_ui.onboarding.filter_shortcuts("ctrl/cmd+k", .None)
+    assert palette.len() == 1u64
+    assert palette[0u64].label == "Open or close the command palette"
+    let none = quotient_ui.onboarding.filter_shortcuts("zzzz", .None)
+    assert none.is_empty()
+}
+
+test "filtering inside one category keeps only that category" {
+    let only = quotient_ui.onboarding.filter_shortcuts("", .Some(quotient_ui.onboarding.Category.Navigation))
+    assert only.len() == quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Navigation).len()
+    for s in only { assert s.category == quotient_ui.onboarding.Category.Navigation }
+    let zoom = quotient_ui.onboarding.filter_shortcuts("zoom", .Some(quotient_ui.onboarding.Category.Navigation))
+    assert zoom.len() == 1u64
+    let wrong = quotient_ui.onboarding.filter_shortcuts("zoom", .Some(quotient_ui.onboarding.Category.MathInput))
+    assert wrong.is_empty()
+}
+
+test "category chips filter the open sheet and toggle back to all" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        quotient_ui.onboarding.open_sheet(mut o)
+        assert quotient_ui.onboarding.visible_shortcuts(o).len() == 26u64
+        quotient_ui.onboarding.update(mut o, quotient_ui.onboarding.OnboardingMsg.PickCategory { index: 2u64 })
+        assert o.category is .Some(_)
+        let shown = quotient_ui.onboarding.visible_shortcuts(o)
+        for s in shown { assert s.category == quotient_ui.onboarding.Category.Sliders }
+        assert shown.len() == 4u64
+        quotient_ui.onboarding.update(mut o, quotient_ui.onboarding.OnboardingMsg.PickCategory { index: 2u64 })
+        assert o.category is .None
+        assert quotient_ui.onboarding.visible_shortcuts(o).len() == 26u64
+        quotient_ui.onboarding.pick_category(mut o, 6u64)
+        let groups = quotient_ui.onboarding.categories_in(quotient_ui.onboarding.visible_shortcuts(o))
+        assert categories_text(groups) == "Navigation"
+        quotient_ui.onboarding.pick_category(mut o, 0u64)
+        assert o.category is .None
+    }
+}
+
+test "closing the sheet clears the filter and category" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        quotient_ui.onboarding.open_sheet(mut o)
+        o.filter.set("zoom")
+        quotient_ui.onboarding.pick_category(mut o, 3u64)
+        assert quotient_ui.onboarding.visible_shortcuts(o).len() < 26u64
+        quotient_ui.onboarding.close_sheet(mut o)
+        quotient_ui.onboarding.open_sheet(mut o)
+        assert o.filter.value.is_empty()
+        assert o.category is .None
+        assert quotient_ui.onboarding.visible_shortcuts(o).len() == 26u64
+    }
+}
