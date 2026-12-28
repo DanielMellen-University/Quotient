@@ -277,4 +277,37 @@ export const greekKeyboardScenarios = [
       return 'native activation inserts one letter and restores caret focus'
     },
   },
+  {
+    name: 'QT-140 both alphabets remain touchable in the 390px Graph rail',
+    async fn(page) {
+      await page.s.send('Emulation.setDeviceMetricsOverride', {
+        width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+      })
+      try {
+        await page.waitFor(() => page.evaluate('innerWidth === 390'), 3000, 'mobile viewport')
+        for (const [group, id] of [[lower, 'theta'], [upper, 'Upsilon']]) {
+          await openGroup(page, graph, group)
+          const fits = await page.evaluate(`(() => {
+            const group = document.querySelector(${JSON.stringify(graph.dock + ' [data-keyboard-group="' + group.tab + '"]')})
+            const frame = group.getBoundingClientRect()
+            return [...group.querySelectorAll('button')].every(key => {
+              const r = key.getBoundingClientRect()
+              return r.width >= 44 && r.height >= 44 && r.left >= frame.left && r.right <= frame.right + 0.1
+            })
+          })()`)
+          assert.equal(fits, true)
+          await setSource(page, graph)
+          const [x, y] = await position(page, keySelector(graph, group, id))
+          await page.s.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+          await page.s.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          await page.waitFor(async () => (await editState(page, graph)).source === id, 3000, 'Greek touch insertion')
+        }
+        await resetGroup(page, graph)
+      } finally {
+        await page.s.send('Emulation.clearDeviceMetricsOverride')
+      }
+      await page.clickLabel('Solve')
+      return '44px targets stay in bounds and real taps insert in both alphabets'
+    },
+  },
 ]
