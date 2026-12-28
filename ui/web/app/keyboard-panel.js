@@ -142,9 +142,17 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     toggle.setAttribute('aria-expanded', String(open))
   }
   setOpen(prefs.open)
-  toggle.addEventListener('click', () => {
-    setOpen(panel.hidden)
+  const updateOpen = open => {
+    setOpen(open)
     writeKeyboardPreference(storage, key, prefs)
+  }
+  toggle.addEventListener('click', () => updateOpen(panel.hidden))
+  panel.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+    event.preventDefault()
+    event.stopPropagation()
+    updateOpen(false)
+    toggle.focus()
   })
   dock.replaceChildren(toggle, panel)
 }
