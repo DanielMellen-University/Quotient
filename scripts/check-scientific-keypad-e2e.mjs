@@ -98,3 +98,27 @@ scientificKeypadScenarios.push({
     return 'nine common function/constant actions preserve template arguments, slot order and source'
   },
 })
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 Clear affects only the active editor and is undoable',
+  async fn(page) {
+    for (const surface of [solve, graph]) {
+      await reveal(page, surface)
+      await setSource(page, surface, '3 + 4')
+      await page.evaluate("(() => {const el=document.querySelector(" + JSON.stringify(surface.input) +
+        "); el.dataset.scientificChanges='0';el.addEventListener('input',()=>{el.dataset.scientificChanges=String(+el.dataset.scientificChanges+1)});})()")
+      const count = () => page.evaluate("+document.querySelector(" + JSON.stringify(surface.input) + ').dataset.scientificChanges')
+      await keys(page, surface, 'clear')
+      assert.equal((await editorState(page, surface)).source, '')
+      assert.equal(await count(), 1)
+      await keys(page, surface, 'clear')
+      assert.equal(await count(), 1, 'clearing empty input must not enqueue history')
+      await page.key('z', 2)
+      assert.equal((await editorState(page, surface)).source, '3 + 4')
+      await page.key('z', 10)
+      assert.equal((await editorState(page, surface)).source, '')
+      assert.equal(await count(), 3)
+    }
+    return 'each clear/undo/redo emits exactly one source event in Solve and Graph'
+  },
+})
