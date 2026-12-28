@@ -121,3 +121,4 @@ rules. A completion marker links the merged work by PR number.
 - **QT-115:** Plain-English interview walkthrough (docs/WALKTHROUGH.md)
 - **QT-116:** Pre-release bug bash, error-message polish, and clean-checkout verification
 - **QT-117:** Release prep v1.0.0 (version bump, CHANGELOG.md, verified web bundle, READY FOR PUBLISH)
+- **QT-136:** Symbolab-style keyboard panel shell with tab strip, pinned rows, and collapse (done, #127)
