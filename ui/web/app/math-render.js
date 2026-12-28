@@ -158,6 +158,56 @@ function renderPiecewise(node, path, index, caret) {
   return '<span class="mq-piecewise">' + fence('brace', 'l') + '<span class="mq-cases">' + lines + '</span></span>'
 }
 
+const BIGOP_GLYPHS = { integral: '∫', sum: '∑', product: '∏' }
+
+function renderBigop(node, path, index, caret) {
+  if (node.op === 'limit') {
+    let under = ''
+    if (node.variable !== undefined || node.lower !== undefined) {
+      under = '<span class="mq-limit-under">'
+      if (node.variable !== undefined) under += slot(node, 'variable', path, index, caret, 'mq-limit-var')
+      if (node.lower !== undefined) under += '<span class="mq-tok mq-op">→</span>' + slot(node, 'lower', path, index, caret, 'mq-limit-to')
+      under += '</span>'
+    }
+    return '<span class="mq-bigop mq-limit"><span class="mq-limit-head"><span class="mq-opname">lim</span>' + under + '</span>' +
+      slot(node, 'body', path, index, caret, 'mq-bigop-body') + '</span>'
+  }
+  const glyph = BIGOP_GLYPHS[node.op] || node.op
+  let limits = ''
+  if (node.op === 'integral') {
+    if (node.upper !== undefined) limits += '<span class="mq-limit mq-limit-upper">' + slot(node, 'upper', path, index, caret, 'mq-upper') + '</span>'
+    if (node.lower !== undefined) limits += '<span class="mq-limit mq-limit-lower">' + slot(node, 'lower', path, index, caret, 'mq-lower') + '</span>'
+  } else {
+    if (node.upper !== undefined) limits += '<span class="mq-limit mq-limit-upper">' + slot(node, 'upper', path, index, caret, 'mq-upper') + '</span>'
+    if (node.lower !== undefined || node.variable !== undefined) {
+      let lower = '<span class="mq-limit mq-limit-lower">'
+      if (node.variable !== undefined) {
+        lower += slot(node, 'variable', path, index, caret, 'mq-limit-var')
+        if (node.lower !== undefined) lower += '<span class="mq-tok mq-op">=</span>'
+      }
+      if (node.lower !== undefined) lower += slot(node, 'lower', path, index, caret, 'mq-lower')
+      limits += lower + '</span>'
+    }
+  }
+  let tail = ''
+  if (node.op === 'integral' && node.variable !== undefined) {
+    tail = '<span class="mq-diff"><span class="mq-tok mq-id">d</span>' + slot(node, 'variable', path, index, caret, 'mq-diff-var') + '</span>'
+  }
+  return '<span class="mq-bigop mq-bigop-' + node.op + '"><span class="mq-bigop-head"><span class="mq-bigop-sym">' + glyph + '</span>' +
+    limits + '</span>' + slot(node, 'body', path, index, caret, 'mq-bigop-body') + tail + '</span>'
+}
+
+function renderDerivative(node, path, index, caret) {
+  const d = node.kind === 'partial' ? '∂' : 'd'
+  const order = node.order !== undefined ? slot(node, 'order', path, index, caret, 'mq-order') : ''
+  const variable = node.variable !== undefined ? slot(node, 'variable', path, index, caret, 'mq-diff-var') : ''
+  return '<span class="mq-deriv"><span class="mq-frac mq-deriv-frac">' +
+    '<span class="mq-slot mq-num-slot"><span class="mq-row"><span class="mq-tok mq-id">' + d + '</span>' + order + '</span></span>' +
+    '<span class="mq-bar" aria-hidden="true"></span>' +
+    '<span class="mq-slot mq-den-slot"><span class="mq-row"><span class="mq-tok mq-id">' + d + '</span>' + variable + order + '</span></span>' +
+    '</span>' + slot(node, 'body', path, index, caret, 'mq-deriv-body') + '</span>'
+}
+
 function renderFrac(node, path, index, caret) {
   return '<span class="mq-frac">' +
     slot(node, 'numerator', path, index, caret, 'mq-num-slot') +
@@ -192,6 +242,10 @@ export function renderNode(node, path = [], index = 0, caret = null) {
       return renderMatrix(node, path, index, caret)
     case 'piecewise':
       return renderPiecewise(node, path, index, caret)
+    case 'bigop':
+      return renderBigop(node, path, index, caret)
+    case 'derivative':
+      return renderDerivative(node, path, index, caret)
     case 'sqrt':
       return renderSqrt(node, path, index, caret)
     case 'nthroot':
