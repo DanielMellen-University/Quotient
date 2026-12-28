@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { getSlot, isEmptyRow, pathKey, slotNames } from './math-doc.js'
+import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isEmptyRow, pathKey, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -111,7 +111,7 @@ function engineNode(node) {
     case 'sub': return engineSubscript(node)
     case 'subsup': return engineSubscript(node) + '^' + engineExponent(node.upper)
     case 'matrix':
-      return '[' + node.cells.map(line => '[' + line.map(engineRow).join(', ') + ']').join(', ') + ']'
+      return '[' + node.cells.map(line => '[' + line.map(cell => engineRow(cell)).join(', ') + ']').join(', ') + ']'
     case 'piecewise': {
       const parts = []
       for (const b of node.branches) {
@@ -156,7 +156,7 @@ function joinFactors(parts) {
   return out
 }
 
-function engineOperand(nodes) {
+function engineOperand(nodes, write = engineNode) {
   const parts = []
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]
@@ -169,7 +169,7 @@ function engineOperand(nodes) {
       parts.push({ text: node.value, prefix: true })
       continue
     }
-    const text = engineNode(node)
+    const text = write(node)
     const next = nodes[i + 1]
     const isCall = node.type === 'token' && node.kind === 'identifier' && !!next && CALLABLE.includes(next.type)
     parts.push({ text, isCall })
@@ -184,12 +184,12 @@ function engineOperand(nodes) {
   return joinFactors(merged)
 }
 
-function engineRow(r) {
+function engineRow(r, write = engineNode) {
   if (isEmptyRow(r)) return ''
   const { operands, operators } = splitRow(r.children)
-  let out = engineOperand(operands[0])
+  let out = engineOperand(operands[0], write)
   operators.forEach((op, i) => {
-    let right = engineOperand(operands[i + 1])
+    let right = engineOperand(operands[i + 1], write)
     // A sign right after an operator is a prefix sign on the next operand.
     if ((op === '+' || op === '-') && operands[i + 1].length === 0) right = ''
     if (op === ',') out += ', ' + right
@@ -210,6 +210,35 @@ export function toEngineSource(doc) {
   } catch (error) {
     return { ok: false, source: '', incomplete: false, emptySlots: [], error: String(error.message || error) }
   }
+}
+
+// The native input continues to be the app's source interface. An incomplete
+// active slot is represented by the ordinary draft spelling (2/, x^, etc.),
+// not by a visible placeholder glyph or an artificial engine variable.
+export function toEditorSource(doc) {
+  function editableRow(r) { return engineRow(r, editableNode) }
+  function grouped(r) {
+    const text = editableRow(r)
+    if (!text || /^[A-Za-z0-9.]+$/.test(text) || (r.children.length === 1 && ['paren', 'sqrt', 'nthroot', 'floor', 'ceil', 'abs'].includes(r.children[0].type))) return text
+    return '(' + text + ')'
+  }
+  function editableNode(node) {
+    switch (node.type) {
+      case 'frac': return grouped(node.numerator) + '/' + grouped(node.denominator)
+      case 'sup': return grouped(node.base) + '^' + grouped(node.upper)
+      case 'sub': return grouped(node.base) + '_' + grouped(node.lower)
+      case 'subsup': return grouped(node.base) + '_' + grouped(node.lower) + '^' + grouped(node.upper)
+      case 'sqrt': return 'sqrt(' + editableRow(node.radicand) + ')'
+      case 'nthroot': return 'nthroot(' + editableRow(node.index) + ', ' + editableRow(node.radicand) + ')'
+      case 'paren': return '(' + editableRow(node.body) + ')'
+      case 'bracket': return '[' + editableRow(node.body) + ']'
+      case 'abs': return '|' + editableRow(node.body) + '|'
+      case 'floor': case 'ceil': return node.type + '(' + editableRow(node.body) + ')'
+      case 'matrix': return '[' + node.cells.map(line => '[' + line.map(editableRow).join(', ') + ']').join(', ') + ']'
+      default: return engineNode(node)
+    }
+  }
+  return editableRow(doc.root || doc)
 }
 
 // Plain text
@@ -345,4 +374,74 @@ export function toLatex(doc) {
 // JSON tree form, the shape sent as input.tree in a v2 request.
 export function toTree(doc) {
   return JSON.parse(JSON.stringify(doc.root ? doc.root : doc))
+}
+
+export const MATH_CLIPBOARD_TYPE = 'application/x-quotient-math+json'
+export const MATH_CLIPBOARD_LIMIT = 16384
+
+export function expressionClipboard(root) {
+  if (!root || isEmptyRow(root)) return null
+  const data = {
+    plain: toPlainText(root),
+    latex: toLatex(root),
+    structure: JSON.stringify({ version: 1, root }),
+  }
+  if (data.structure.length > MATH_CLIPBOARD_LIMIT) data.structure = ''
+  return data
+}
+
+// Clipboard data is untrusted. Copy only known math fields, with depth,
+// length and grid checks before traversing anything from the payload.
+export function expressionFromClipboardJson(text) {
+  if (typeof text !== 'string' || !text || text.length > MATH_CLIPBOARD_LIMIT) return null
+  let budget = 2048
+  function invalid() { throw new TypeError('Invalid structured math clipboard') }
+  function safeRow(r, depth) {
+    if (--budget < 0 || depth > 24 || !r || r.type !== 'row' ||
+      !Array.isArray(r.children) || !r.children.length || r.children.length > 512) invalid()
+    if (r.children.length === 1 && r.children[0]?.type === 'placeholder') return { type: 'row', children: [{ type: 'placeholder' }] }
+    return { type: 'row', children: r.children.map(node => safeNode(node, depth)) }
+  }
+  function safeNode(n, depth) {
+    if (--budget < 0 || !n || typeof n !== 'object') invalid()
+    const type = n.type
+    if (type === 'token') {
+      if (!TOKEN_KINDS.includes(n.kind) || typeof n.value !== 'string' || !n.value.length || n.value.length > 512) invalid()
+      return { type, kind: n.kind, value: n.value }
+    }
+    if (type === 'matrix') {
+      if (!Number.isInteger(n.rows) || n.rows < 1 || n.rows > 16 ||
+        !Number.isInteger(n.cols) || n.cols < 1 || n.cols > 16 ||
+        !Array.isArray(n.cells) || n.cells.length !== n.rows ||
+        n.cells.some(line => !Array.isArray(line) || line.length !== n.cols)) invalid()
+      return { type, rows: n.rows, cols: n.cols, cells: n.cells.map(line => line.map(cell => safeRow(cell, depth + 1))) }
+    }
+    if (type === 'piecewise') {
+      if (!Array.isArray(n.branches) || !n.branches.length || n.branches.length > 32) invalid()
+      const branches = n.branches.map(b => {
+        if (!b || typeof b !== 'object') invalid()
+        return { value: safeRow(b.value, depth + 1), condition: b.condition === null ? null : safeRow(b.condition, depth + 1) }
+      })
+      return n.otherwise === undefined ? { type, branches } : { type, branches, otherwise: safeRow(n.otherwise, depth + 1) }
+    }
+    const fields = slotNames(n)
+    if (!fields.length) invalid()
+    const clean = { type }
+    if (type === 'bigop') {
+      if (!BIGOPS.includes(n.op)) invalid()
+      clean.op = n.op
+    }
+    if (type === 'derivative') {
+      if (!DERIVATIVES.includes(n.kind)) invalid()
+      clean.kind = n.kind
+    }
+    for (const field of fields) clean[field] = safeRow(n[field], depth + 1)
+    return clean
+  }
+  try {
+    const payload = JSON.parse(text)
+    return payload?.version === 1 ? safeRow(payload.root, 0) : null
+  } catch {
+    return null
+  }
 }

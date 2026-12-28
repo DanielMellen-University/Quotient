@@ -28,6 +28,12 @@ export const BIGOPS = ['integral', 'sum', 'product', 'limit']
 export const DERIVATIVES = ['derivative', 'partial']
 export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']
 
+const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
+
+export function typingWordKind(text) {
+  return SYMBOL_WORDS.has(text) ? 'symbol' : 'identifier'
+}
+
 export function placeholder() {
   return { type: 'placeholder' }
 }

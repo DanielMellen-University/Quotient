@@ -6,7 +6,7 @@
 // child carries data-index, so the caret can be placed at a gap between
 // children. Empty slots render a dashed placeholder box.
 
-import { DELIMITERS, getSlot, isEmptyRow, pathKey } from './math-doc.js'
+import { DELIMITERS, getSlot, isEmptyRow, pathKey, samePath } from './math-doc.js'
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
@@ -61,7 +61,10 @@ export function renderRow(r, path = [], caret = null) {
   } else {
     r.children.forEach((child, index) => {
       inner += caretHtml(caret, path, index)
-      inner += '<span class="mq-child" data-index="' + index + '">' + renderNode(child, path, index, caret) + '</span>'
+      const selection = caret?.selection
+      const chosen = selection && samePath(selection.path, path) && index >= selection.from && index < selection.to
+      const decoration = chosen ? ' mq-selected" style="background:var(--accent-soft);border-radius:2px' : ''
+      inner += '<span class="mq-child' + decoration + '" data-index="' + index + '">' + renderNode(child, path, index, caret) + '</span>'
     })
     inner += caretHtml(caret, path, r.children.length)
   }
@@ -263,9 +266,38 @@ export function renderNode(node, path = [], index = 0, caret = null) {
 }
 
 // Renders a whole document. caret is { path, offset } or null.
-export function renderMath(doc, caret = null) {
+export function renderMath(doc, caret = null, selection = null) {
   const root = doc.root ? doc.root : doc
-  return '<span class="mq-math">' + renderRow(root, [], caret) + '</span>'
+  const decoration = caret && selection ? { ...caret, selection } : caret
+  return '<span class="mq-math">' + renderRow(root, [], decoration) + '</span>'
 }
 
 export { DELIMITERS }
+
+// Match a pointer to a gap in the visible DOM, not the transparent input's
+// linear glyph positions. Nested rows win only when the hit is inside them.
+export function gapAtPoint(view, x, y) {
+  const rows = [...view.querySelectorAll('.mq-row')]
+  if (!rows.length) return { path: [], offset: 0 }
+  let target = rows[0]
+  let targetDepth = 0
+  for (const row of rows) {
+    const rect = row.getBoundingClientRect()
+    const depth = row.dataset.path ? row.dataset.path.split('/').length : 0
+    if (depth > targetDepth && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+      target = row
+      targetDepth = depth
+    }
+  }
+  const children = [...target.children].filter(node => node.classList.contains('mq-child'))
+  let offset = children.length
+  for (const [index, child] of children.entries()) {
+    const rect = child.getBoundingClientRect()
+    if (x < (rect.left + rect.right) / 2) { offset = index; break }
+  }
+  const path = target.dataset.path ? target.dataset.path.split('/').map(step => {
+    const dot = step.indexOf('.')
+    return { index: Number(step.slice(0, dot)), slot: step.slice(dot + 1) }
+  }) : []
+  return { path, offset }
+}

@@ -83,6 +83,169 @@ scenario('typing x^2, /, sqrt(, and _ builds structure', async page => {
   return 'superscript, fraction with caret in denominator, radical, subscript'
 })
 
+scenario('keyboard navigation uses visible fraction slots and extends selection', async page => {
+  await setSolve(page, '1/2+x')
+  await page.key('a', 2)
+  await page.key('ArrowLeft')
+  await page.key('ArrowRight')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-num-slot .mq-caret')")), 'right arrow did not enter numerator')
+  await page.key('ArrowDown')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-den-slot .mq-caret')")), 'down arrow did not enter denominator')
+  await page.key('ArrowRight', 8)
+  assert(await page.evaluate(solveView("v.querySelectorAll('.mq-selected').length === 1")), 'Shift-arrow did not paint structural selection')
+  const value = await page.evaluate("document.getElementById('solve-input').value")
+  assert(value === '1/2+x', 'navigation changed the source: ' + value)
+  return 'Arrows reached numerator and denominator; Shift-arrow selected a subexpression'
+})
+
+scenario('Tab and Shift+Tab visit placeholders without trapping keyboard focus', async page => {
+  await setSolve(page, 'sqrt()+x^')
+  await page.key('a', 2)
+  await page.key('ArrowLeft')
+  await page.key('Tab')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-radicand .mq-caret')")), 'Tab did not visit the radicand')
+  await page.key('Tab')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-upper .mq-caret')")), 'Tab did not visit the exponent')
+  await page.key('Tab', 8)
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-radicand .mq-caret')")), 'Shift+Tab did not return to the radicand')
+  await page.key('Tab', 8)
+  assert(await page.evaluate("document.activeElement !== document.getElementById('solve-input')"), 'Shift+Tab should leave the first placeholder')
+  return 'placeholder order is reversible; normal focus order resumes at the edge'
+})
+
+scenario('pointer drag selects a complete math subtree', async page => {
+  await setSolve(page, '1/2+x')
+  const b = await page.evaluate(solveView("(() => { const r = v.querySelector('.mq-frac').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom } })()"))
+  await page.drag(b.left - 1, (b.top + b.bottom) / 2, b.right + 1, (b.top + b.bottom) / 2)
+  const selected = await page.evaluate(solveView("v.querySelectorAll('.mq-selected .mq-frac').length"))
+  assert(selected === 1, 'drag should select the visible fraction')
+  return 'real pointer drag selected the whole fraction'
+})
+
+scenario('slash opens a slot and Backspace keeps the numerator', async page => {
+  await setSolve(page, '2')
+  await typeText(page, '/')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-den-slot .mq-ph')")), 'slash did not open denominator')
+  await page.key('Backspace')
+  assert(await page.evaluate(solveView("!v.querySelector('.mq-frac')")), 'Backspace should unwrap the empty fraction')
+  assert(await page.evaluate("document.getElementById('solve-input').value === '2'"), 'Backspace dropped the numerator')
+  return 'slash opened denominator and Backspace restored 2'
+})
+
+scenario('undo and redo restore a structured slot and ordinary text', async page => {
+  await setSolve(page, '2')
+  await typeText(page, '/')
+  await typeText(page, '3')
+  const value = () => page.evaluate("document.getElementById('solve-input').value")
+  assert(await value() === '2/3', 'structured input value mismatch')
+  await page.key('z', 2)
+  assert(await value() === '2/', 'undo did not restore incomplete fraction')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-den-slot .mq-caret')")), 'undo lost the active slot')
+  await page.key('z', 2)
+  assert(await value() === '2', 'undo did not remove fraction')
+  await page.key('z', 10)
+  assert(await value() === '2/', 'redo did not restore fraction')
+  await typeText(page, '4')
+  await page.key('y', 2)
+  assert(await value() === '2/4', 'new edit did not drop redo')
+  return 'undo/redo preserved structure and cleared stale redo after typing'
+})
+
+scenario('ordinary keyboard delimiters create compound denominators and exponents', async page => {
+  for (const [base, keys, expected, selector] of [
+    ['2', '/sqrt(9)', '2/sqrt(9)', '.mq-den-slot .mq-sqrt'],
+    ['2', '/(3+4)', '2/(3+4)', '.mq-den-slot .mq-delim-paren'],
+    ['x', '^sqrt(9)', 'x^sqrt(9)', '.mq-upper .mq-sqrt'],
+  ]) {
+    await setSolve(page, base)
+    for (const ch of keys) await typeText(page, ch)
+    const value = await page.evaluate("document.getElementById('solve-input').value")
+    assert(value.replace(/\s/g, '') === expected, 'compound source changed: ' + value)
+    assert(await page.evaluate(solveView('!!v.querySelector(' + JSON.stringify(selector) + ')')), 'compound expression is in the wrong slot')
+  }
+  return 'typed radicals and grouped terms stay in their intended denominator or exponent'
+})
+
+scenario('incremental function names and constants stay one token in nested slots', async page => {
+  for (const [typed, source, selector, glyph] of [
+    ['/sin(3)', '2/(sin(3))', '.mq-den-slot .mq-fn', 'sin'],
+    ['/ceil(3)', '2/ceil(3)', '.mq-den-slot .mq-delim-ceil', '3'],
+    ['/exp(3)', '2/(exp(3))', '.mq-den-slot .mq-fn', 'exp'],
+    ['/pi', '2/pi', '.mq-den-slot .mq-sym', 'π'],
+  ]) {
+    await setSolve(page, '2')
+    for (const ch of typed) await typeText(page, ch)
+    const state = await page.evaluate(solveView('({ value: document.getElementById("solve-input").value, token: v.querySelector(' + JSON.stringify(selector) + ')?.textContent, invalid: document.getElementById("solve-form").classList.contains("invalid") })'))
+    assert(state.value === source && state.token === glyph && !state.invalid, 'call or constant lost its token boundary: ' + JSON.stringify(state))
+  }
+  return 'native input retains sin, ceil, exp and pi spelling and calculator acceptance'
+})
+
+scenario('incremental composite relations remain one operator inside a script', async page => {
+  for (const [relation, glyph] of [['<=','≤'], ['>=','≥'], ['!=','≠']]) {
+    await setSolve(page, 'x')
+    for (const ch of '^(' + 'x' + relation + '2)') await typeText(page, ch)
+    const state = await page.evaluate(solveView('({ value: document.getElementById("solve-input").value, ops: Array.from(v.querySelectorAll(".mq-upper .mq-op"), el => el.textContent) })'))
+    assert(state.value === 'x^(x ' + relation + ' 2)' && state.ops.length === 1 && state.ops[0] === glyph, 'relation was split: ' + JSON.stringify(state))
+  }
+  return 'each relation retains its exact source and one rendered operator token'
+})
+
+scenario('native Home, End and externally moved selections reconcile with structured edits', async page => {
+  const state = () => page.evaluate("(() => { const i=document.getElementById('solve-input'); return {value:i.value, at:i.selectionStart} })()")
+  const nativeKey = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['rawKeyDown', 'keyUp']) await page.s.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode })
+  }
+  await setSolve(page, '2')
+  await typeText(page, '/')
+  await typeText(page, '3')
+  let at = await state()
+  assert(at.value === '2/3' && at.at === 3, 'structured caret did not mirror the current denominator offset: ' + JSON.stringify(at))
+  await nativeKey('Home', 36)
+  assert((await state()).at === 0, 'Home did not reach the beginning of the native field')
+  await typeText(page, '4')
+  assert((await state()).value === '42/3', 'Home edit was applied to the stale denominator')
+  await nativeKey('End', 35)
+  await typeText(page, '5')
+  assert((await state()).value === '42/35', 'End edit was not applied at the end')
+  await setSolve(page, 'x')
+  await typeText(page, '^')
+  await typeText(page, '2')
+  await page.evaluate("document.getElementById('solve-input').setSelectionRange(0,0)")
+  await typeText(page, 'y')
+  assert((await state()).value === 'yx^2', 'externally positioned native caret was ignored')
+  return 'native navigation and external selection changes move the real editing caret'
+})
+
+scenario('copy and paste preserve fabricated math without reading the real clipboard', async page => {
+  await setSolve(page, '1/2')
+  await page.key('a', 2)
+  const nativeHighlight = await page.evaluate("getComputedStyle(document.getElementById('solve-input'), '::selection').backgroundColor")
+  assert(nativeHighlight === 'rgba(0, 0, 0, 0)' || nativeHighlight === 'transparent', 'native selection paints over the typeset range: ' + nativeHighlight)
+  const state = await page.evaluate(solveView(
+    "(() => { const i = document.getElementById('solve-input'); const clipboardData = new DataTransfer(); " +
+    "i.dispatchEvent(new ClipboardEvent('copy', {clipboardData, bubbles: true, cancelable: true})); " +
+    "const plain = clipboardData.getData('text/plain'); const latex = clipboardData.getData('text/latex'); " +
+    "const tree = clipboardData.getData('application/x-quotient-math+json'); " +
+    "i.value = ''; i.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true})); " +
+    "return { plain, latex, tree: JSON.parse(tree), value: i.value, frac: !!v.querySelector('.mq-frac') } })()"))
+  assert(state.plain === '1/2' && state.latex === '\\frac{1}{2}' && state.tree.version === 1, 'copy formats differ: ' + JSON.stringify(state))
+  assert(state.frac && state.value === '1/2', 'copied structure did not paste identically')
+  const result = await page.evaluate(solveView(
+    "(() => { const i = document.getElementById('solve-input'); i.value = ''; const clipboardData = new DataTransfer(); " +
+    "clipboardData.setData('text/latex', '\\\\sqrt{5}'); " +
+    "i.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true,cancelable:true})); " +
+    "return { value:i.value, root:!!v.querySelector('.mq-sqrt') } })()"))
+  assert(result.root && result.value === 'sqrt(5)', 'LaTeX-only paste did not build the radical: ' + JSON.stringify(result))
+  const plain = await page.evaluate(solveView(
+    "(() => { const i = document.getElementById('solve-input'); i.value = ''; const clipboardData = new DataTransfer(); " +
+    "clipboardData.setData('text/plain', 'x_3'); " +
+    "i.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true,cancelable:true})); " +
+    "return i.value === 'x_3' && !!v.querySelector('.mq-sub') })()"))
+  assert(plain, 'plain-text-only paste did not build the subscript')
+  return 'in-memory clipboard supplied plain, LaTeX, and lossless structured math'
+})
+
 scenario('typed pi and relations render as symbols', async page => {
   await setSolve(page, 'pi <= x >= 2, x != 3')
   const text = await page.evaluate(solveView('v.textContent'))
