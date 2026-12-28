@@ -57,3 +57,74 @@ test('web app sources use only relative asset paths and imports', () => {
     assert.ok(m[1].startsWith('data:') || (!m[1].startsWith('/') && !m[1].includes('://')), 'index.html asset is not relative: ' + m[1])
   }
 })
+
+test('a domain pack that is not split out falls back without fetching', async () => {
+  const log = []
+  const loader = createPackLoader({ baseUrl: BASE, fetch: fakeFetch({}, log) })
+  for (const id of DOMAIN_PACKS) {
+    assert.deepEqual(await loader.load(id), { status: 'fallback', pack: id, reason: 'not-split' })
+  }
+  assert.equal(log.length, 0)
+})
+
+test('an unknown pack id reports an error instead of fetching', async () => {
+  const log = []
+  const loader = createPackLoader({ baseUrl: BASE, fetch: fakeFetch({}, log) })
+  const r = await loader.load('chemistry')
+  assert.equal(r.status, 'error')
+  assert.equal(log.length, 0)
+})
+
+test('loads, validates, and caches a domain pack', async () => {
+  const log = []
+  const loader = createPackLoader({
+    baseUrl: BASE, shipped: ['core', 'algebra'],
+    fetch: fakeFetch({ 'quotient_algebra.wasm': () => wasmResponse(fixturePack('algebra')) }, log),
+  })
+  const first = await loader.load('algebra')
+  assert.equal(first.status, 'ready')
+  assert.equal(first.cached, false)
+  assert.deepEqual(first.instance.packInfo, { pack: 'algebra', version: '0.0.0-fixture', protocol: 1 })
+  const second = await loader.load('algebra')
+  assert.equal(second.cached, true)
+  assert.equal(second.instance, first.instance)
+  assert.equal(log.length, 1)
+  assert.equal(log[0], 'https://danielmellen-university.github.io/Quotient/packs/quotient_algebra.wasm')
+  assert.deepEqual(loader.loaded(), ['algebra'])
+})
+
+test('concurrent loads share one fetch', async () => {
+  let calls = 0
+  let release
+  const gate = new Promise(r => { release = r })
+  const loader = createPackLoader({
+    baseUrl: BASE, shipped: ['algebra'],
+    fetch: async () => { calls++; await gate; return wasmResponse(fixturePack('algebra')) },
+  })
+  const pending = [loader.load('algebra'), loader.load('algebra'), loader.prefetch('algebra'), loader.load('algebra')]
+  assert.equal(loader.isLoading('algebra'), true)
+  release()
+  const results = await Promise.all(pending)
+  assert.equal(calls, 1)
+  assert.equal(loader.fetchCount('algebra'), 1)
+  for (const r of results) {
+    assert.equal(r.status, 'ready')
+    assert.equal(r.instance, results[0].instance)
+  }
+  assert.equal(loader.isLoading('algebra'), false)
+})
+
+test('different packs load independently', async () => {
+  const log = []
+  const loader = createPackLoader({
+    baseUrl: BASE, shipped: ['algebra', 'calculus'],
+    fetch: fakeFetch({
+      'quotient_algebra.wasm': () => wasmResponse(fixturePack('algebra')),
+      'quotient_calculus.wasm': () => wasmResponse(fixturePack('calculus')),
+    }, log),
+  })
+  const [a, c] = await Promise.all([loader.load('algebra'), loader.load('calculus')])
+  assert.equal(a.status, 'ready')
+  assert.equal(c.status, 'ready')
+  assert.equal(log.length, 2)
+})
