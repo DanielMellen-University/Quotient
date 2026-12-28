@@ -1,0 +1,1069 @@
+/// Accessibility support for Quotient (QT-107): focus ring spec, keyboard
+/// tab order with traps, skip links and focus restoration, control labels
+/// and roles, and plain-English spoken math for screen readers.
+namespace quotient_ui.a11y
+
+/// Crisp keyboard focus ring. The ring is drawn outside the control with a
+/// small gap, so showing focus never shifts layout and the minimalist
+/// hairline borders stay as they are.
+pub struct FocusRingSpec {
+    pub width: f32
+    pub offset: f32
+    pub radius: f32
+    pub color: ui.Color
+}
+
+/// Focus ring width in px, matching the design focus ring token.
+pub const FOCUS_RING_WIDTH: f32 = 2.0
+
+/// Gap in px between the control edge and the focus ring.
+pub const FOCUS_RING_OFFSET: f32 = 2.0
+
+/// Focus ring for a theme: 2px accent ring, 2px outside the control.
+pub fn focus_ring_spec(t: quotient_ui.design.ThemeTokens) -> FocusRingSpec {
+    FocusRingSpec {
+        width: FOCUS_RING_WIDTH
+        offset: FOCUS_RING_OFFSET
+        radius: quotient_ui.design.RADIUS_CONTROL + FOCUS_RING_OFFSET
+        color: quotient_ui.design.focus_ring(t)
+    }
+}
+
+/// True when the ring is visible against the surface behind the control
+/// (WCAG 2.1 non-text contrast, at least 3:1).
+pub fn focus_ring_visible(t: quotient_ui.design.ThemeTokens, background: ui.Color) -> bool {
+    quotient_ui.design.contrast_ratio(focus_ring_spec(t).color, background) >= 3.0
+}
+
+/// Screen reader roles used by Quotient controls. Each maps onto a role in
+/// the Blood pkg/ui semantic tree (`ui.engine.Role`).
+@derive(Copy, Eq)
+pub enum ControlRole {
+    Button
+    Tab
+    TextField
+    Switch
+    Slider
+    ListItem
+    Dialog
+    Link
+    Heading
+    Math
+    Group
+}
+
+/// pkg/ui role for a Quotient control role. Roles pkg/ui has no dedicated
+/// value for (tab, slider, link, math) fall back to the closest one.
+pub fn engine_role(role: ControlRole) -> ui.engine.Role {
+    match role {
+        ControlRole.Button => ui.engine.Role.Button
+        ControlRole.Tab => ui.engine.Role.Button
+        ControlRole.TextField => ui.engine.Role.TextField
+        ControlRole.Switch => ui.engine.Role.Switch
+        ControlRole.Slider => ui.engine.Role.Group
+        ControlRole.ListItem => ui.engine.Role.ListItem
+        ControlRole.Dialog => ui.engine.Role.Dialog
+        ControlRole.Link => ui.engine.Role.Button
+        ControlRole.Heading => ui.engine.Role.Heading
+        ControlRole.Math => ui.engine.Role.Label
+        ControlRole.Group => ui.engine.Role.Group
+    }
+}
+
+/// Spoken role name for a control role.
+pub fn role_name(role: ControlRole) -> str {
+    match role {
+        ControlRole.Button => "button"
+        ControlRole.Tab => "tab"
+        ControlRole.TextField => "text field"
+        ControlRole.Switch => "switch"
+        ControlRole.Slider => "slider"
+        ControlRole.ListItem => "list item"
+        ControlRole.Dialog => "dialog"
+        ControlRole.Link => "link"
+        ControlRole.Heading => "heading"
+        ControlRole.Math => "math"
+        ControlRole.Group => "group"
+    }
+}
+
+/// Accessibility metadata for one interactive control.
+pub struct ControlMeta {
+    pub id: str = ""
+    pub label: str = ""
+    pub role: ControlRole = ControlRole.Button
+    /// Landmark or overlay the control belongs to, such as "rail" or "palette".
+    pub group: str = ""
+    pub disabled: bool = false
+    /// Current value spoken after the label, such as a slider value.
+    pub value: str = ""
+    /// State flags, a combination of the pkg/ui CHECKED, SELECTED, and
+    /// EXPANDED bits.
+    pub flags: u8 = 0u8
+}
+
+/// Builds metadata for a control in a group.
+pub fn control(id: str, label: str, role: ControlRole, group: str) -> ControlMeta {
+    ControlMeta { id: id.clone(), label: label.clone(), role, group: group.clone(), disabled: false, value: "", flags: 0u8 }
+}
+
+/// What a screen reader says on reaching a control, in the same shape as
+/// `ui.engine.Access.speak`: "Solve, tab, selected".
+pub fn describe_control(c: ControlMeta) -> str {
+    let out = c.label.clone()
+    if out.len() > 0u64 { out.push(", ") }
+    out.push(role_name(c.role))
+    if c.value.len() > 0u64 {
+        out.push(", ")
+        out.push(c.value)
+    }
+    if (c.flags & ui.CHECKED) != 0u8 { out.push(", checked") }
+    if (c.flags & ui.SELECTED) != 0u8 { out.push(", selected") }
+    if (c.flags & ui.EXPANDED) != 0u8 { out.push(", expanded") }
+    if c.disabled { out.push(", dimmed") }
+    move out
+}
+
+/// Logical Tab order registry. Controls are stored in the order they are
+/// registered, which is the order Tab visits them.
+pub struct TabRegistry {
+    pub items: Vec<ControlMeta> = []
+}
+
+/// Empty registry.
+pub fn new_registry() -> TabRegistry {
+    TabRegistry { items: [] }
+}
+
+/// Index of a control id, or the item count when it is not registered.
+pub fn index_of(r: TabRegistry, id: str) -> u64 {
+    let i = 0u64
+    while i < r.items.len() {
+        if r.items[i].id == id { return i }
+        i += 1u64
+    }
+    r.items.len()
+}
+
+/// Registers a control at the end of the Tab order. A repeated id replaces
+/// the earlier entry in place so the order stays stable.
+pub fn register(mut r: TabRegistry, move c: ControlMeta) {
+    let at = index_of(r, c.id)
+    if at < r.items.len() {
+        r.items[at] = c
+    } else {
+        r.items.push(c)
+    }
+}
+
+/// Removes a control from the Tab order.
+pub fn unregister(mut r: TabRegistry, id: str) {
+    let kept: Vec<ControlMeta> = []
+    for item in r.items {
+        if item.id != id { kept.push(item.clone()) }
+    }
+    r.items = kept
+}
+
+/// Registered control ids in Tab order.
+pub fn tab_order(r: TabRegistry) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in r.items { out.push(item.id.clone()) }
+    move out
+}
+
+/// Metadata for a registered control.
+pub fn lookup(r: TabRegistry, id: str) -> Option<ControlMeta> {
+    let at = index_of(r, id)
+    if at < r.items.len() { return .Some(r.items[at].clone()) }
+    .None
+}
+
+/// Keyboard focus navigator over a Tab registry. `focused` is the id of
+/// the focused control, or empty when nothing has focus.
+pub struct Navigator {
+    pub registry: TabRegistry = TabRegistry {}
+    pub focused: str = ""
+    /// Group that traps Tab while a modal or drawer is open, empty if none.
+    pub trap: str = ""
+    /// Focus ids saved when overlays opened, restored when they close.
+    pub restore_stack: Vec<SavedFocus> = []
+}
+
+/// Navigator over a registry with no focus.
+pub fn new_navigator(move registry: TabRegistry) -> Navigator {
+    Navigator { registry, focused: "", trap: "", restore_stack: [] }
+}
+
+/// True when a control can take keyboard focus right now: it is enabled
+/// and, while a trap is active, belongs to the trapped group.
+pub fn focusable(n: Navigator, c: ControlMeta) -> bool {
+    if c.disabled { return false }
+    if n.trap.len() > 0u64 && c.group != n.trap { return false }
+    true
+}
+
+/// Ids that Tab can reach right now, in Tab order.
+pub fn focusable_order(n: Navigator) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in n.registry.items {
+        if focusable(n, item) { out.push(item.id.clone()) }
+    }
+    move out
+}
+
+/// Moves focus to a control if it can take focus. Returns true on success.
+pub fn focus(mut n: Navigator, id: str) -> bool {
+    if lookup(n.registry, id) is .Some(c) {
+        if focusable(n, c) {
+            n.focused = id.clone()
+            return true
+        }
+    }
+    false
+}
+
+/// Finds the next focusable index from `from` moving by `step` (+1 or -1),
+/// wrapping around. Returns the item count when nothing is focusable.
+priv fn step_index(n: Navigator, from: u64, step: i64) -> u64 {
+    let len = n.registry.items.len()
+    if len == 0u64 { return 0u64 }
+    let at = from
+    let tries = 0u64
+    while tries < len {
+        if step > 0i64 {
+            at = if at + 1u64 >= len { 0u64 } else { at + 1u64 }
+        } else {
+            at = if at == 0u64 { len - 1u64 } else { at - 1u64 }
+        }
+        if focusable(n, n.registry.items[at]) { return at }
+        tries += 1u64
+    }
+    len
+}
+
+/// Tab (forward) or Shift+Tab (backward). From no focus, Tab lands on the
+/// first focusable control and Shift+Tab on the last. Returns the new id.
+pub fn move_focus(mut n: Navigator, backward: bool) -> str {
+    let len = n.registry.items.len()
+    if len == 0u64 { return "" }
+    let step = if backward { 0i64 - 1i64 } else { 1i64 }
+    let current = index_of(n.registry, n.focused)
+    let next = len
+    if current >= len || !focusable(n, n.registry.items[current]) {
+        // Start just outside the list so the first step lands on an end.
+        let start = if backward { 0u64 } else { len - 1u64 }
+        next = step_index(n, start, step)
+    } else {
+        next = step_index(n, current, step)
+    }
+    if next < len { n.focused = n.registry.items[next].id.clone() }
+    n.focused.clone()
+}
+
+/// Tab key.
+pub fn tab(mut n: Navigator) -> str { move_focus(mut n, false) }
+
+/// Shift+Tab key.
+pub fn shift_tab(mut n: Navigator) -> str { move_focus(mut n, true) }
+
+/// Focus and trap saved when an overlay opened.
+pub struct SavedFocus {
+    pub focused: str = ""
+    pub trap: str = ""
+}
+
+/// Opens a modal or drawer: saves the current focus and trap, traps Tab
+/// inside the overlay group, and focuses `initial` or the first control
+/// in that group.
+pub fn open_trap(mut n: Navigator, group: str, initial: str) {
+    n.restore_stack.push(SavedFocus { focused: n.focused.clone(), trap: n.trap.clone() })
+    n.trap = group.clone()
+    n.focused = ""
+    if initial.len() == 0u64 || !focus(mut n, initial) {
+        let _ = tab(mut n)
+    }
+}
+
+/// Closes the innermost modal or drawer and restores the focus and the
+/// enclosing trap saved when it opened.
+pub fn close_trap(mut n: Navigator) {
+    if n.restore_stack.len() == 0u64 {
+        n.trap = ""
+        return
+    }
+    let saved = n.restore_stack[n.restore_stack.len() - 1u64].clone()
+    let kept: Vec<SavedFocus> = []
+    let i = 0u64
+    while i + 1u64 < n.restore_stack.len() {
+        kept.push(n.restore_stack[i].clone())
+        i += 1u64
+    }
+    n.restore_stack = kept
+    n.trap = saved.trap.clone()
+    n.focused = ""
+    if saved.focused.len() > 0u64 {
+        if lookup(n.registry, saved.focused) is .Some(c) {
+            if focusable(n, c) { n.focused = saved.focused.clone() }
+        }
+    }
+}
+
+/// True while a modal or drawer traps keyboard focus.
+pub fn trap_active(n: Navigator) -> bool {
+    n.trap.len() > 0u64
+}
+
+/// Skip link: a keyboard-only link at the top of the Tab order that jumps
+/// focus past repeated chrome to a landmark such as the math input.
+pub struct SkipLink {
+    pub id: str = ""
+    pub label: str = ""
+    pub target: str = ""
+}
+
+/// Skip links offered by the shell, in Tab order.
+pub fn skip_links() -> Vec<SkipLink> {
+    [
+        SkipLink { id: "skip-to-input", label: "Skip to math input", target: "math-input" }
+        SkipLink { id: "skip-to-results", label: "Skip to results", target: "solve-results" }
+        SkipLink { id: "skip-to-graph", label: "Skip to graph", target: "graph-canvas" }
+    ]
+}
+
+/// Activates a skip link by moving focus to its target. Returns the new
+/// focused id, or the unchanged focus when the target cannot take focus.
+pub fn activate_skip_link(mut n: Navigator, link_id: str) -> str {
+    for link in skip_links() {
+        if link.id == link_id {
+            let _ = focus(mut n, link.target)
+        }
+    }
+    n.focused.clone()
+}
+
+/// Default Quotient Tab order: skip links, header tabs and actions, the
+/// expression rail, the math input, results, and the graph canvas.
+pub fn default_registry() -> TabRegistry {
+    let r = new_registry()
+    for link in skip_links() {
+        register(mut r, control(link.id, link.label, ControlRole.Link, "skip"))
+    }
+    register(mut r, control("tab-solve", "Solve", ControlRole.Tab, "header"))
+    register(mut r, control("tab-graph", "Graph", ControlRole.Tab, "header"))
+    register(mut r, control("toggle-theme", "Dark mode", ControlRole.Switch, "header"))
+    register(mut r, control("open-settings", "Settings", ControlRole.Button, "header"))
+    register(mut r, control("open-palette", "Command palette", ControlRole.Button, "header"))
+    register(mut r, control("expression-rail", "Expressions", ControlRole.Group, "rail"))
+    register(mut r, control("math-input", "Math input", ControlRole.TextField, "solve"))
+    register(mut r, control("open-keypad", "Math keypad", ControlRole.Button, "solve"))
+    register(mut r, control("solve-results", "Results", ControlRole.Group, "solve"))
+    register(mut r, control("graph-canvas", "Graph canvas", ControlRole.Group, "graph"))
+    move r
+}
+
+/// Spoken name for an identifier: Greek letter names are spoken as words,
+/// and a subscript suffix such as "x_1" is spoken as "x sub 1".
+pub fn speak_name(name: str) -> str {
+    if name == "__quotient_pm__" || name == "pm" { return "plus or minus" }
+    let (head, tail) = quotient_ui.typeset.split_subscript(name)
+    let out = speak_word(head)
+    if tail.len() > 0u64 {
+        out.push(" sub ")
+        out.push(speak_word(tail))
+    }
+    move out
+}
+
+priv fn speak_word(name: str) -> str {
+    if name == "inf" || name == "infty" { return "infinity" }
+    if name == "partial" { return "partial" }
+    name.clone()
+}
+
+priv fn speak_const(c: quotient_engine.ast.MathConst) -> str {
+    match c {
+        .Pi => "pi"
+        .E => "e"
+        .I => "i"
+        .Inf => "infinity"
+    }
+}
+
+priv fn format_float(v: f64) -> str {
+    let raw = std.text.show(v)
+    if raw.contains(".") {
+        let end = raw.len()
+        while end > 1u64 && raw.byte(end - 1u64) == 48u8 { end -= 1u64 }
+        if end > 1u64 && raw.byte(end - 1u64) == 46u8 { end -= 1u64 }
+        return raw[0u64..end].clone()
+    }
+    move raw
+}
+
+priv fn speak_rational(n: quotient_engine.rational.Rational) -> str {
+    let out = ""
+    if n.is_negative() { out.push("minus ") }
+    out.push(n.numerator().abs().to_str())
+    if n.denominator() != std.bigint.BigInt.one() {
+        out.push(" over ")
+        out.push(n.denominator().to_str())
+    }
+    move out
+}
+
+/// Plain-English spoken form of an expression, such as
+/// "x squared minus 5 x plus 6 equals 0".
+pub fn speak_expr(expr: quotient_engine.ast.Expr) -> str {
+    speak_at(expr, 0u32)
+}
+
+priv fn is_pm_sentinel(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Var(name) => name == "__quotient_pm__"
+        _ => false
+    }
+}
+
+priv fn speak_add(terms: Vec<quotient_engine.ast.Expr>, depth: u32) -> str {
+    if terms.len() == 0u64 { return "0" }
+    let out = ""
+    let i = 0u64
+    while i < terms.len() {
+        let term = terms[i]
+        let handled = false
+        match term {
+            .Mul(factors) => {
+                if factors.len() >= 2u64 && is_pm_sentinel(factors[0u64]) {
+                    if i > 0u64 { out.push(" ") }
+                    out.push("plus or minus ")
+                    out.push(speak_mul_slice(factors, 1u64, depth))
+                    handled = true
+                }
+            }
+            _ => ()
+        }
+        if !handled {
+            if i == 0u64 {
+                out.push(speak_at(term, depth))
+            } else {
+                match term {
+                    .Neg(inner) => {
+                        out.push(" minus ")
+                        out.push(speak_at(std.Box.view(inner), depth))
+                    }
+                    .Num(n) => {
+                        if n.is_negative() {
+                            out.push(" minus ")
+                            out.push(speak_rational(n.neg()))
+                        } else {
+                            out.push(" plus ")
+                            out.push(speak_rational(n))
+                        }
+                    }
+                    .Float(f) => {
+                        if f < 0.0 {
+                            out.push(" minus ")
+                            out.push(format_float(0.0 - f))
+                        } else {
+                            out.push(" plus ")
+                            out.push(format_float(f))
+                        }
+                    }
+                    _ => {
+                        out.push(" plus ")
+                        out.push(speak_at(term, depth))
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    move out
+}
+
+priv fn is_number(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Num(_) | .Float(_) => true
+        .Neg(inner) => is_number(std.Box.view(inner))
+        _ => false
+    }
+}
+
+priv fn speak_mul_slice(factors: Vec<quotient_engine.ast.Expr>, start: u64, depth: u32) -> str {
+    if start >= factors.len() { return "1" }
+    let out = ""
+    let i = start
+    while i < factors.len() {
+        if i > start {
+            // Two numbers side by side need "times"; otherwise juxtaposition
+            // reads naturally, as in "5 x".
+            if is_number(factors[i - 1u64]) && is_number(factors[i]) {
+                out.push(" times ")
+            } else {
+                out.push(" ")
+            }
+        }
+        let f = factors[i]
+        match f {
+            .Add(_) => {
+                out.push("open parenthesis ")
+                out.push(speak_at(f, depth + 1u32))
+                out.push(" close parenthesis")
+            }
+            _ => out.push(speak_at(f, depth))
+        }
+        i += 1u64
+    }
+    move out
+}
+
+priv fn speak_at(expr: quotient_engine.ast.Expr, depth: u32) -> str {
+    if depth > 32u32 { return "..." }
+    match expr {
+        .Num(n) => speak_rational(n)
+        .Float(f) => {
+            if f < 0.0 {
+                let out = "minus "
+                out.push(format_float(0.0 - f))
+                move out
+            } else {
+                format_float(f)
+            }
+        }
+        .Var(name) => speak_name(name)
+        .Const(c) => speak_const(c)
+        .Add(terms) => speak_add(terms, depth)
+        .Mul(factors) => speak_mul_slice(factors, 0u64, depth)
+        .Neg(inner) => {
+            let out = "minus "
+            out.push(speak_at(std.Box.view(inner), depth))
+            move out
+        }
+        .Pow(base, exp) => speak_pow(std.Box.view(base), std.Box.view(exp), depth)
+        .Rel(op, lhs, rhs) => {
+            let out = speak_at(std.Box.view(lhs), depth)
+            out.push(" ")
+            out.push(speak_rel(op))
+            out.push(" ")
+            out.push(speak_at(std.Box.view(rhs), depth))
+            move out
+        }
+        .Call(name, args) => speak_call(name, args, depth)
+        .Deriv(body, var_name, order) => speak_deriv(speak_at(std.Box.view(body), depth), var_name, order, false)
+        .Integral(body, var_name, bounds) => speak_integral(std.Box.view(body), var_name, bounds, depth)
+        .Limit(body, var_name, target, side) => speak_limit(std.Box.view(body), var_name, speak_at(std.Box.view(target), depth), side, depth)
+        .Matrix(rows) => speak_matrix(rows, depth)
+        .Piecewise(cases, otherwise) => speak_piecewise(cases, otherwise, depth)
+        .Div(num, den) => {
+            let out = speak_at(std.Box.view(num), depth + 1u32)
+            out.push(" over ")
+            out.push(speak_at(std.Box.view(den), depth + 1u32))
+            move out
+        }
+    }
+}
+
+priv fn speak_rel(op: quotient_engine.ast.RelOp) -> str {
+    match op {
+        .Eq => "equals"
+        .Ne => "is not equal to"
+        .Lt => "is less than"
+        .Le => "is less than or equal to"
+        .Gt => "is greater than"
+        .Ge => "is greater than or equal to"
+    }
+}
+
+priv fn small_number(expr: quotient_engine.ast.Expr) -> Option<str> {
+    match expr {
+        .Num(n) => {
+            if n.denominator() == std.bigint.BigInt.one() && !n.is_negative() {
+                return .Some(n.to_str())
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn needs_group(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Add(_) | .Rel(_, _, _) | .Neg(_) => true
+        .Num(n) => n.is_negative()
+        .Float(f) => f < 0.0
+        _ => false
+    }
+}
+
+priv fn grouped(expr: quotient_engine.ast.Expr, depth: u32) -> str {
+    if needs_group(expr) {
+        let out = "open parenthesis "
+        out.push(speak_at(expr, depth))
+        out.push(" close parenthesis")
+        return move out
+    }
+    speak_at(expr, depth)
+}
+
+/// Powers: "x squared", "x cubed", "x to the power of 4", "x to the
+/// power of n plus 1". A subscripted base keeps its subscript first.
+priv fn speak_pow(base: quotient_engine.ast.Expr, exp: quotient_engine.ast.Expr, depth: u32) -> str {
+    let out = ""
+    match base {
+        .Var(name) => out.push(speak_name(name))
+        .Call(fname, args) => {
+            if (fname == "sub" || fname == "subscript") && args.len() == 2u64 {
+                out.push(speak_at(args[0u64], depth))
+                out.push(" sub ")
+                out.push(speak_at(args[1u64], depth + 1u32))
+            } else {
+                out.push(grouped(base, depth))
+            }
+        }
+        _ => out.push(grouped(base, depth))
+    }
+    if small_number(exp) is .Some(k) {
+        if k == "2" {
+            out.push(" squared")
+            return move out
+        }
+        if k == "3" {
+            out.push(" cubed")
+            return move out
+        }
+    }
+    match exp {
+        .Div(num, den) => {
+            if small_number(std.Box.view(num)) is .Some(a) {
+                if small_number(std.Box.view(den)) is .Some(b) {
+                    if a == "1" && b == "2" {
+                        out.push(" to the power of one half")
+                        return move out
+                    }
+                }
+            }
+        }
+        _ => ()
+    }
+    out.push(" to the power of ")
+    out.push(speak_at(exp, depth + 1u32))
+    move out
+}
+
+/// Spoken name of a named function.
+pub fn speak_function(name: str) -> str {
+    if name == "sin" { return "sine" }
+    if name == "cos" { return "cosine" }
+    if name == "tan" { return "tangent" }
+    if name == "csc" { return "cosecant" }
+    if name == "sec" { return "secant" }
+    if name == "cot" { return "cotangent" }
+    if name == "asin" || name == "arcsin" { return "inverse sine" }
+    if name == "acos" || name == "arccos" { return "inverse cosine" }
+    if name == "atan" || name == "arctan" { return "inverse tangent" }
+    if name == "sinh" { return "hyperbolic sine" }
+    if name == "cosh" { return "hyperbolic cosine" }
+    if name == "tanh" { return "hyperbolic tangent" }
+    if name == "ln" { return "natural log" }
+    if name == "log" { return "log" }
+    if name == "exp" { return "exponential" }
+    if name == "abs" { return "absolute value" }
+    if name == "det" { return "determinant" }
+    speak_name(name)
+}
+
+priv fn speak_args(args: Vec<quotient_engine.ast.Expr>, depth: u32) -> str {
+    let out = ""
+    let i = 0u64
+    while i < args.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(speak_at(args[i], depth))
+        i += 1u64
+    }
+    move out
+}
+
+priv fn ordinal_root(index: str) -> str {
+    if index == "2" { return "square root of " }
+    if index == "3" { return "cube root of " }
+    if index == "4" { return "fourth root of " }
+    if index == "5" { return "fifth root of " }
+    let out = index.clone()
+    out.push("th root of ")
+    move out
+}
+
+priv fn speak_call(name: str, args: Vec<quotient_engine.ast.Expr>, depth: u32) -> str {
+    if (name == "sum" || name == "sigma") && args.len() >= 1u64 && args.len() <= 4u64 {
+        return speak_sum(args, depth)
+    }
+    if (name == "diff" || name == "deriv") && (args.len() == 2u64 || args.len() == 3u64) {
+        let ord = if args.len() == 3u64 { expr_order(args[2u64]) } else { 1u32 }
+        return speak_deriv(speak_at(args[0u64], depth), expr_var_name(args[1u64]), ord, false)
+    }
+    if (name == "partial" || name == "pdiff") && (args.len() == 2u64 || args.len() == 3u64) {
+        let ord = if args.len() == 3u64 { expr_order(args[2u64]) } else { 1u32 }
+        return speak_deriv(speak_at(args[0u64], depth), expr_var_name(args[1u64]), ord, true)
+    }
+    if (name == "lim" || name == "limit") && args.len() == 3u64 {
+        return speak_limit(args[0u64], expr_var_name(args[1u64]), speak_at(args[2u64], depth), quotient_engine.ast.LimitSide.Both, depth)
+    }
+    if (name == "int" || name == "integrate") && args.len() == 2u64 {
+        return speak_integral(args[0u64], expr_var_name(args[1u64]), .None, depth)
+    }
+    if (name == "int" || name == "integrate") && args.len() == 4u64 {
+        let out = "integral from "
+        out.push(speak_at(args[2u64], depth + 1u32))
+        out.push(" to ")
+        out.push(speak_at(args[3u64], depth + 1u32))
+        out.push(" of ")
+        out.push(speak_at(args[0u64], depth))
+        out.push(" d ")
+        out.push(speak_name(expr_var_name(args[1u64])))
+        return move out
+    }
+    if name == "sqrt" && args.len() == 1u64 {
+        let out = "square root of "
+        out.push(speak_at(args[0u64], depth))
+        return move out
+    }
+    if name == "cbrt" && args.len() == 1u64 {
+        let out = "cube root of "
+        out.push(speak_at(args[0u64], depth))
+        return move out
+    }
+    if (name == "root" || name == "nthroot") && args.len() == 2u64 {
+        let out = ordinal_root(speak_at(args[0u64], depth + 1u32))
+        out.push(speak_at(args[1u64], depth))
+        return move out
+    }
+    if (name == "sub" || name == "subscript") && args.len() == 2u64 {
+        let out = speak_at(args[0u64], depth)
+        out.push(" sub ")
+        out.push(speak_at(args[1u64], depth + 1u32))
+        return move out
+    }
+    if name == "pm" && args.len() == 2u64 {
+        let out = speak_at(args[0u64], depth)
+        out.push(" plus or minus ")
+        out.push(speak_at(args[1u64], depth))
+        return move out
+    }
+    if name == "pm" && args.len() == 1u64 {
+        let out = "plus or minus "
+        out.push(speak_at(args[0u64], depth))
+        return move out
+    }
+    if name == "abs" && args.len() == 1u64 {
+        let out = "absolute value of "
+        out.push(speak_at(args[0u64], depth))
+        return move out
+    }
+    let out = speak_function(name)
+    if args.len() == 1u64 {
+        out.push(" of ")
+        out.push(speak_at(args[0u64], depth))
+    } else if args.len() > 1u64 {
+        out.push(" of ")
+        out.push(speak_args(args, depth))
+    }
+    move out
+}
+
+priv fn ordinal(n: u32) -> str {
+    if n == 1u32 { return "first" }
+    if n == 2u32 { return "second" }
+    if n == 3u32 { return "third" }
+    if n == 4u32 { return "fourth" }
+    if n == 5u32 { return "fifth" }
+    let out = std.text.show(n)
+    out.push("th")
+    move out
+}
+
+priv fn speak_deriv(body: str, var_name: str, order: u32, partial: bool) -> str {
+    let out = "the "
+    if order > 1u32 {
+        out.push(ordinal(order))
+        out.push(" ")
+    }
+    if partial { out.push("partial ") }
+    out.push("derivative of ")
+    out.push(body)
+    out.push(" with respect to ")
+    out.push(speak_name(var_name))
+    move out
+}
+
+priv fn speak_integral(body: quotient_engine.ast.Expr, var_name: str, bounds: Option<quotient_engine.ast.IntegralBounds>, depth: u32) -> str {
+    let out = "integral"
+    if bounds is .Some(b) {
+        out.push(" from ")
+        out.push(speak_at(std.Box.view(b.lower), depth + 1u32))
+        out.push(" to ")
+        out.push(speak_at(std.Box.view(b.upper), depth + 1u32))
+    }
+    out.push(" of ")
+    out.push(speak_at(body, depth))
+    out.push(" d ")
+    out.push(speak_name(var_name))
+    move out
+}
+
+priv fn speak_limit(body: quotient_engine.ast.Expr, var_name: str, target: str, side: quotient_engine.ast.LimitSide, depth: u32) -> str {
+    let out = "limit as "
+    out.push(speak_name(var_name))
+    out.push(" approaches ")
+    out.push(target)
+    match side {
+        .Left => out.push(" from the left")
+        .Right => out.push(" from the right")
+        .Both => ()
+    }
+    out.push(" of ")
+    out.push(speak_at(body, depth))
+    move out
+}
+
+priv fn speak_matrix(rows: Vec<Vec<quotient_engine.ast.Expr>>, depth: u32) -> str {
+    let cols = 0u64
+    for row in rows {
+        if row.len() > cols { cols = row.len() }
+    }
+    let out = std.text.show(rows.len())
+    out.push(" by ")
+    out.push(std.text.show(cols))
+    out.push(" matrix")
+    if rows.len() == 0u64 { return move out }
+    out.push(" with rows ")
+    let r = 0u64
+    while r < rows.len() {
+        if r > 0u64 {
+            if r + 1u64 == rows.len() { out.push(" and ") } else { out.push("; ") }
+        }
+        let c = 0u64
+        while c < rows[r].len() {
+            if c > 0u64 { out.push(", ") }
+            out.push(speak_at(rows[r][c], depth + 1u32))
+            c += 1u64
+        }
+        r += 1u64
+    }
+    move out
+}
+
+priv fn speak_piecewise(cases: Vec<quotient_engine.ast.Piece>, otherwise: Option<Box<quotient_engine.ast.Expr>>, depth: u32) -> str {
+    let out = "piecewise"
+    let i = 0u64
+    while i < cases.len() {
+        out.push(if i == 0u64 { " " } else { "; " })
+        out.push(speak_at(std.Box.view(cases[i].value), depth))
+        out.push(" when ")
+        out.push(speak_at(std.Box.view(cases[i].condition), depth))
+        i += 1u64
+    }
+    if otherwise is .Some(other) {
+        out.push("; ")
+        out.push(speak_at(std.Box.view(other), depth))
+        out.push(" otherwise")
+    }
+    move out
+}
+
+priv fn expr_var_name(expr: quotient_engine.ast.Expr) -> str {
+    match expr {
+        .Var(name) => name.clone()
+        _ => "x"
+    }
+}
+
+priv fn expr_order(expr: quotient_engine.ast.Expr) -> u32 {
+    if small_number(expr) is .Some(k) {
+        if k == "2" { return 2u32 }
+        if k == "3" { return 3u32 }
+        if k == "4" { return 4u32 }
+        if k == "5" { return 5u32 }
+    }
+    1u32
+}
+
+/// Sums written as calls: sum(body), sum(body, lo), sum(body, lo, hi),
+/// or sum(body, index, lo, hi).
+priv fn speak_sum(args: Vec<quotient_engine.ast.Expr>, depth: u32) -> str {
+    let out = "sum"
+    if args.len() == 2u64 {
+        out.push(" from ")
+        out.push(speak_at(args[1u64], depth + 1u32))
+    } else if args.len() == 3u64 {
+        out.push(" from ")
+        out.push(speak_at(args[1u64], depth + 1u32))
+        out.push(" to ")
+        out.push(speak_at(args[2u64], depth + 1u32))
+    } else if args.len() == 4u64 {
+        out.push(" from ")
+        out.push(speak_at(args[1u64], depth + 1u32))
+        out.push(" equals ")
+        out.push(speak_at(args[2u64], depth + 1u32))
+        out.push(" to ")
+        out.push(speak_at(args[3u64], depth + 1u32))
+    }
+    out.push(" of ")
+    out.push(speak_at(args[0u64], depth))
+    move out
+}
+
+/// Spoken form of a math source string. None when the source does not
+/// parse. Multiple statements are joined with ", ".
+pub fn speak_source(source: str) -> Option<str> {
+    match quotient_engine.parser.parse(source) {
+        .Ok(p) => {
+            if p.statements.len() == 0u64 { return .None }
+            let out = ""
+            let i = 0u64
+            while i < p.statements.len() {
+                if i > 0u64 { out.push(", ") }
+                out.push(speak_expr(p.statements[i].expression))
+                i += 1u64
+            }
+            .Some(move out)
+        }
+        .Err(_) => .None
+    }
+}
+
+/// One node in the screen reader tree, shaped like the Blood pkg/ui
+/// semantic node (`ui.engine.Sem`): an id, its parent id (empty at the
+/// root), a pkg/ui role, a spoken label, an optional spoken value, and
+/// state flags.
+pub struct AriaNode {
+    pub id: str = ""
+    pub parent: str = ""
+    pub role: ui.engine.Role = ui.engine.Role.Group
+    pub label: str = ""
+    pub value: str = ""
+    pub flags: u8 = 0u8
+    pub focused: bool = false
+}
+
+/// Screen reader tree for one frame.
+pub struct AriaTree {
+    pub nodes: Vec<AriaNode> = []
+}
+
+/// Empty tree.
+pub fn new_tree() -> AriaTree {
+    AriaTree { nodes: [] }
+}
+
+/// Appends a node.
+pub fn push_node(mut t: AriaTree, move node: AriaNode) {
+    t.nodes.push(node)
+}
+
+/// Node with an id, if present.
+pub fn find_node(t: AriaTree, id: str) -> Option<AriaNode> {
+    for node in t.nodes {
+        if node.id == id { return .Some(node.clone()) }
+    }
+    .None
+}
+
+/// What a screen reader says on reaching a node, in the same shape as
+/// `ui.engine.Access.speak`: "label, role, value, selected".
+pub fn speak_node(node: AriaNode) -> str {
+    let out = node.label.clone()
+    if out.len() > 0u64 { out.push(", ") }
+    out.push(node.role.name())
+    if node.value.len() > 0u64 {
+        out.push(", ")
+        out.push(node.value)
+    }
+    if (node.flags & ui.CHECKED) != 0u8 { out.push(", checked") }
+    if (node.flags & ui.EXPANDED) != 0u8 { out.push(", expanded") }
+    if (node.flags & ui.SELECTED) != 0u8 { out.push(", selected") }
+    if (node.flags & ui.DISABLED) != 0u8 { out.push(", dimmed") }
+    if (node.flags & ui.READ_ONLY) != 0u8 { out.push(", read-only") }
+    move out
+}
+
+/// Builds the screen reader tree for the navigator: one node per
+/// registered control, with its label, role, value, and state, and the
+/// focused flag on the control that has keyboard focus.
+pub fn control_tree(n: Navigator) -> AriaTree {
+    let t = new_tree()
+    for c in n.registry.items {
+        let flags = c.flags
+        if c.disabled { flags = flags | ui.DISABLED }
+        push_node(mut t, AriaNode {
+            id: c.id.clone()
+            parent: c.group.clone()
+            role: engine_role(c.role)
+            label: c.label.clone()
+            value: c.value.clone()
+            flags
+            focused: c.id == n.focused
+        })
+    }
+    move t
+}
+
+/// Adds a math node whose label is the plain-English spoken form of the
+/// expression, so a screen reader reads "x squared minus 5 x plus 6
+/// equals 0" instead of the raw glyphs.
+pub fn push_math(mut t: AriaTree, id: str, parent: str, expr: quotient_engine.ast.Expr) {
+    push_node(mut t, AriaNode {
+        id: id.clone()
+        parent: parent.clone()
+        role: ui.engine.Role.Label
+        label: speak_expr(expr)
+        value: ""
+        flags: ui.READ_ONLY
+        focused: false
+    })
+}
+
+/// Adds a math node from source text. Unparsed source is labeled with the
+/// source itself so the reader still announces something.
+pub fn push_math_source(mut t: AriaTree, id: str, parent: str, source: str) {
+    let label = source.clone()
+    if speak_source(source) is .Some(s) { label = s }
+    push_node(mut t, AriaNode {
+        id: id.clone()
+        parent: parent.clone()
+        role: ui.engine.Role.Label
+        label
+        value: ""
+        flags: ui.READ_ONLY
+        focused: false
+    })
+}
+
+// Accessibility palettes (QT-107). The light and dark `subtle` token is
+// used for small secondary text such as placeholders, empty states, and
+// shortcut hints, where it falls short of 4.5:1. These palettes keep every
+// other token and darken or lighten only `subtle` until that text clears
+// WCAG AA, without changing the default minimalist look.
+
+/// Light palette with AA secondary text: subtle #6E6E76.
+pub fn accessible_light() -> quotient_ui.design.ThemeTokens {
+    let t = quotient_ui.design.light()
+    t.subtle = ui.Color.from_rgb(0x6e6e76u32, 1.0)
+    move t
+}
+
+/// Dark palette with AA secondary text on raised surfaces: subtle #8A909A.
+pub fn accessible_dark() -> quotient_ui.design.ThemeTokens {
+    let t = quotient_ui.design.dark()
+    t.subtle = ui.Color.from_rgb(0x8a909au32, 1.0)
+    move t
+}
+
+/// Palette for the current appearance and high-contrast setting, with
+/// secondary text lifted to WCAG AA. High-contrast palettes already pass.
+pub fn accessible_tokens(p: quotient_ui.settings_drawer.Preferences, system_dark: bool) -> quotient_ui.design.ThemeTokens {
+    let base = quotient_ui.settings_drawer.effective_tokens(p, system_dark)
+    if p.high_contrast { return move base }
+    if base.dark { return accessible_dark() }
+    accessible_light()
+}
