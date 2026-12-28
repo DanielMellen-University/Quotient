@@ -141,3 +141,50 @@ export function operationsInCategory(category) {
 export function operationsForPack(pack) {
   return OPERATIONS.filter(op => op.pack === pack)
 }
+
+function normalize(text) {
+  return String(text || '').toLowerCase().replace(/[^a-z0-9^]+/g, ' ').trim()
+}
+
+function score(op, query) {
+  const label = normalize(op.label)
+  const key = normalize(op.key.replace(/_/g, ' '))
+  if (label === query || key === query) return 100
+  if (label.startsWith(query) || key.startsWith(query)) return 80
+  if (op.keywords.some(k => normalize(k) === query)) return 70
+  if (op.keywords.some(k => normalize(k).startsWith(query))) return 60
+  if (label.includes(query)) return 50
+  if (op.keywords.some(k => normalize(k).includes(query))) return 40
+  if (normalize(op.category).includes(query)) return 20
+  const words = query.split(' ')
+  const hay = [label, key, ...op.keywords.map(normalize), normalize(op.category)].join(' ')
+  if (words.length > 1 && words.every(w => hay.includes(w))) return 30
+  return 0
+}
+
+// Ranks operations for a search box or the command palette. An empty query
+// returns every operation in registry order.
+export function searchOperations(query, options = {}) {
+  const limit = options.limit ?? Infinity
+  const pool = options.category ? operationsInCategory(options.category) : OPERATIONS
+  const q = normalize(query)
+  if (!q) return pool.slice(0, limit)
+  return pool
+    .map((op, index) => ({ op, index, s: score(op, q) }))
+    .filter(hit => hit.s > 0)
+    .sort((a, b) => b.s - a.s || a.index - b.index)
+    .slice(0, limit)
+    .map(hit => hit.op)
+}
+
+// Command palette entries, all built from the registry.
+export function commandPaletteItems(query = '', options = {}) {
+  return searchOperations(query, options).map(op => ({
+    id: op.id,
+    title: op.label,
+    subtitle: op.category,
+    pack: op.pack,
+    status: op.status,
+    keywords: op.keywords,
+  }))
+}
