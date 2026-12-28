@@ -1,0 +1,33 @@
+namespace quotient_core.batch
+
+pub const MAX_BATCH_EXPR_BYTES: u64 = quotient_engine.wire.MAX_BATCH_EXPR_BYTES
+pub const MAX_BATCH_POINTS: u64 = quotient_engine.wire.MAX_BATCH_POINTS
+
+pub const BATCH_OK: i32 = 0
+pub const BATCH_ERR_INVALID_ARGS: i32 = -1
+pub const BATCH_ERR_PARSE: i32 = -2
+pub const BATCH_ERR_SHAPE: i32 = -3
+pub const BATCH_ERR_EVAL: i32 = -4
+
+/// Evaluate an explicit UTF-8 expression across xs into little-endian f64 bytes.
+/// Returns the same structured negative error codes as the standalone engine.
+pub fn eval_batch_to_bytes(expr: [u8], xs: [f64]) -> Result<std.bytes.Bytes, i32> {
+    if expr.len() == 0u64 || expr.len() > MAX_BATCH_EXPR_BYTES || xs.len() > MAX_BATCH_POINTS {
+        return .Err(BATCH_ERR_INVALID_ARGS)
+    }
+    if !std.bytes.is_valid_utf8(expr) {
+        return .Err(BATCH_ERR_INVALID_ARGS)
+    }
+    let source = std.text.from_utf8_slice(expr) ?? ""
+    let parsed = match (try quotient_engine.api.parse_explicit_curve(source)) {
+        .Ok(ast_expr) => ast_expr,
+        .Err(.Parse(_)) => return .Err(BATCH_ERR_PARSE),
+        .Err(.Shape) => return .Err(BATCH_ERR_SHAPE),
+        .Err(_) => return .Err(BATCH_ERR_EVAL),
+    }
+    let program = match (try quotient_engine.numeric.compile_x(parsed, Map.new<str, f64>(), .Rad)) {
+        .Ok(prog) => prog,
+        .Err(_) => return .Err(BATCH_ERR_EVAL),
+    }
+    .Ok(quotient_engine.numeric.eval_compiled_le_bytes(program, xs))
+}

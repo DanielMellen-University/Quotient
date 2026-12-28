@@ -155,3 +155,39 @@ pub fn quotient_pack_info() -> u64 needs { HostAlloc } {
 test "core pack info names the core pack and its protocol version" {
     assert pack_info_json() == "{\"pack\":\"core\",\"version\":\"1.0.0\",\"protocol\":1}"
 }
+
+extern service BatchMem {
+    fn copy(dst: u32, src: [u8]) -> u32 = "memcpy";
+}
+
+/// Evaluate one explicit expression across `xs` and write `count` f64 y-values
+/// directly into WASM linear memory at `out_ptr`.
+/// WASM ABI: quotient_eval_batch(expr_ptr, expr_len, xs_ptr, count, out_ptr) -> i32.
+/// Returns 0 on success or a negative error code (-1 invalid args, -2 parse, -3 shape, -4 eval).
+@export("quotient_eval_batch")
+pub fn quotient_eval_batch(expr: [u8], xs: [f64], out_ptr: u32) -> i32 needs { BatchMem } {
+    let count = xs.len()
+    if count > quotient_core.batch.MAX_BATCH_POINTS || (count > 0u64 && (out_ptr == 0u32 || out_ptr.to_u64() + count * 8u64 > 0xFFFF_FFFFu64)) {
+        return quotient_core.batch.BATCH_ERR_INVALID_ARGS
+    }
+    let bytes = match quotient_core.batch.eval_batch_to_bytes(expr, xs) { .Ok(b) => b, .Err(code) => return code }
+    if count > 0u64 { let _ = BatchMem.copy(out_ptr, bytes.view_of()) }
+    quotient_core.batch.BATCH_OK
+}
+
+test "core batch evaluation matches the standalone engine" {
+    let xs: Vec<f64> = [-2.0, -0.5, 0.0, 1.0, 3.5]
+    let inputs = ["x^2 + 1", "y = sin(x)", "x^2 = y", "y = x {x > 0}", "x + * 2", "", "y = x + y", "(1, 2)", "1/x", "sqrt(x)"]
+    for input in inputs {
+        match quotient_core.batch.eval_batch_to_bytes(input, xs) {
+            .Ok(core) => match quotient_engine.wire.eval_batch_to_bytes(input, xs) {
+                .Ok(engine) => assert core.view_of() == engine.view_of(),
+                .Err(_) => assert false,
+            },
+            .Err(code) => match quotient_engine.wire.eval_batch_to_bytes(input, xs) {
+                .Ok(_) => assert false,
+                .Err(other) => assert code == other,
+            },
+        }
+    }
+}
