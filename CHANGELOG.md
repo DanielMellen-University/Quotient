@@ -119,3 +119,19 @@ the six phases of the project.
 - A pre-release bug bash with a clean-checkout verification recorded in
   `docs/verification.md`.
 - The engine and UI now report version 1.0.0.
+
+### Release checks
+
+Measured on this repository with Blood 0.0.21 on x86-64 Linux.
+
+| Check | Result | Budget |
+|---|---:|---:|
+| Engine WASM size, raw | 954,633 bytes | 955,000 bytes |
+| Engine WASM size, gzip | 343,310 bytes | 345,000 bytes |
+| Web bundle size, gzip | 1,163,077 bytes | 4,194,304 bytes |
+| Engine native tests | 1,447 passed | all pass |
+| UI native tests | 1,113 passed | all pass |
+| Browser smoke scenarios | 7 of 7 passed | all pass |
+
+The Linux desktop binary builds. On a machine without the wgpu-native
+v29 renderer it exits with code 2 and says which renderer is missing.
