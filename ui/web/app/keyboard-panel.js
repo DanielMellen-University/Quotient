@@ -89,6 +89,22 @@ export function keyboardInput(dock) {
   return rows.querySelector('.row.active input.row-input') || rows.querySelector('input.row-input')
 }
 
+function scientificAngleStatus(dock) {
+  const doc = dock.ownerDocument
+  const status = node(doc, 'div', 'scientific-angle')
+  status.setAttribute('role', 'group')
+  status.setAttribute('aria-label', 'Angle mode')
+  const current = node(doc, 'span', 'scientific-radians', 'Radians active')
+  const unavailable = node(doc, 'button', 'scientific-degrees', 'Degrees')
+  unavailable.type = 'button'
+  unavailable.disabled = true
+  const reason = node(doc, 'small', 'scientific-angle-note', 'Degrees is not available for web evaluation yet.')
+  reason.id = dock.id + '-scientific-angle-note'
+  unavailable.setAttribute('aria-describedby', reason.id)
+  status.append(current, unavailable, reason)
+  return status
+}
+
 function mountScientificKeys(dock, contents) {
   const doc = dock.ownerDocument
   const grid = node(doc, 'div', 'scientific-grid')
@@ -109,7 +125,7 @@ function mountScientificKeys(dock, contents) {
     })
     grid.append(button)
   }
-  contents.append(grid)
+  contents.append(scientificAngleStatus(dock), grid)
 }
 
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
