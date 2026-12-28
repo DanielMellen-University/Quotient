@@ -418,3 +418,28 @@ export function localSyntaxState(source, doc) {
   if (emptySlots(doc).length) return { kind: 'incomplete' }
   return null
 }
+
+function sameSyntaxNode(parsed, visible) {
+  if (!visible || parsed.type !== visible.type) return false
+  if (parsed.type === 'token') return parsed.value === visible.value
+  if (parsed.type === 'matrix') return parsed.rows === visible.rows && parsed.cols === visible.cols
+  if (parsed.type === 'bigop') return parsed.op === visible.op
+  if (parsed.type === 'derivative') return parsed.kind === visible.kind
+  return true
+}
+
+// Align the exact source snapshot with the visible editor, not stale spans
+// retained on a node during a structured insertion or undo.
+export function syntaxTargets(source, doc, range) {
+  if (!range || range.start >= range.end) return new Set()
+  const written = documentFromTyping(source).root
+  const visible = doc.root || doc
+  const targets = new Set()
+  if (written.children.length !== visible.children.length) return targets
+  written.children.forEach((node, index) => {
+    const span = sourceRange(node)
+    if (span && span.start < range.end && span.end > range.start &&
+        sameSyntaxNode(node, visible.children[index])) targets.add('#' + index)
+  })
+  return targets
+}

@@ -635,3 +635,13 @@ test('live syntax respects the documented UTF-8 parser size allowance', () => {
   })
   assert.deepEqual(syntaxCharacterRange('\ud800x', { start: 3, end: 4 }), { start: 1, end: 2 })
 })
+
+import { syntaxTargets } from '../math-editor.js'
+
+test('a live error underlines a matching token, never an unrelated stale node', () => {
+  const source = 'π + @'
+  const range = syntaxCharacterRange(source, { start: 5, end: 6 })
+  assert.deepEqual([...syntaxTargets(source, documentFromTyping(source), range)], ['#2'])
+  assert.deepEqual([...syntaxTargets(source, documentFromTyping('x + 2'), range)], [])
+  assert.deepEqual([...syntaxTargets(source, documentFromTyping('x'), range)], [])
+})
