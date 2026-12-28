@@ -75,3 +75,31 @@ async function launchChrome(bin) {
   throw new Error('Chrome DevTools endpoint never came up')
 }
 
+class Session {
+  constructor(ws) {
+    this.ws = ws
+    this.seq = 0
+    this.pending = new Map()
+    ws.onmessage = ev => {
+      const msg = JSON.parse(ev.data)
+      if (msg.id && this.pending.has(msg.id)) {
+        this.pending.get(msg.id)(msg)
+        this.pending.delete(msg.id)
+      }
+    }
+  }
+  send(method, params = {}) {
+    const id = ++this.seq
+    this.ws.send(JSON.stringify({ id, method, params }))
+    return new Promise((res, rej) => {
+      const timer = setTimeout(() => { this.pending.delete(id); rej(new Error('timed out: ' + method)) }, 20000)
+      this.pending.set(id, m => { clearTimeout(timer); res(m) })
+    })
+  }
+  async evaluate(expression) {
+    const r = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (r.result?.exceptionDetails) throw new Error('evaluate threw: ' + r.result.exceptionDetails.text)
+    return r.result?.result?.value
+  }
+}
+
