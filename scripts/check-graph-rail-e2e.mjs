@@ -133,12 +133,12 @@ async function testNarrow(page) {
       const canvas = document.getElementById('graph-canvas').getBoundingClientRect()
       const add = document.getElementById('add-item-menu').getBoundingClientRect()
       return { railWidth: rail.clientWidth, scrollWidth: rail.scrollWidth, graphWidth: canvas.width,
-        graphTop: canvas.top, railBottom: rail.getBoundingClientRect().bottom,
+        graphBottom: canvas.bottom, railTop: rail.getBoundingClientRect().top,
         paneWidth: pane.clientWidth, addLeft: add.left, addRight: add.right }
     })()`)
     assert.equal(size.scrollWidth, size.railWidth)
     assert.ok(size.graphWidth >= size.paneWidth - 1)
-    assert.ok(size.graphTop >= size.railBottom - 1)
+    assert.ok(size.graphBottom <= size.railTop + 1)
     assert.ok(size.addLeft >= 0 && size.addRight <= 390)
     await page.key('Escape')
   } finally {
