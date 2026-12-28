@@ -118,4 +118,15 @@ export const greekKeyboardScenarios = [
       return '24 active-row clicks, no neighbor or Solve source changed'
     },
   },
+  {
+    name: 'QT-140 uppercase Greek clicks target only the active Graph expression',
+    async fn(page) {
+      await page.clickLabel('Graph')
+      const neighbor = await page.evaluate("document.querySelector('#rows .row:first-child input.row-input').value")
+      await checkLetters(page, graph, upper)
+      assert.equal(await page.evaluate("document.querySelector('#rows .row:first-child input.row-input').value"), neighbor)
+      await page.clickLabel('Solve')
+      return '22 clicks preserve the separate neighboring row'
+    },
+  },
 ]
