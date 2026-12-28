@@ -19,7 +19,10 @@ PNGS = [
     "quotient-graph-light.png",
     "quotient-graph-dark.png",
 ]
-GIFS = []
+GIFS = [
+    "demo-solve-to-graph.gif",
+    "demo-slider-implicit-derivative.gif",
+]
 
 
 def png_size(data):
