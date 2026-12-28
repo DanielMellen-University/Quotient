@@ -12,7 +12,7 @@ function seeded(seed) {
 
 const ok = (input, statements = 1) => ({ input, expected: { statements } });
 const err = (input, kind, start, end) => ({ input, expected: { kind, start, end } });
-const unsupportedGlyphs = ["α", "𝑥", "🙂"];
+const unsupportedGlyphs = ["𝑥", "🙂", "☃"];
 const mathGlyphs = ["≤", "≥", "×", "÷", "−"];
 const families = [
   ["arithmetic", (n, m) => ok(`(${n}+x)*${m}`)],
