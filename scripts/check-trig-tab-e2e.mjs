@@ -308,6 +308,23 @@ async function testArcCaptions(page) {
   return '12 visible inverse arc names and their accessible actions in both palettes'
 }
 
+async function testArgumentExit(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  await prepare(page, solve)
+  await click(page, solveDock + ' ' + key('arcsec'))
+  await page.s.send('Input.insertText', { text: 'x' })
+  await page.key('ArrowRight')
+  assert.equal((await editorState(page, solve)).inside, false)
+  await page.s.send('Input.insertText', { text: '+' })
+  await click(page, solveDock + ' ' + key('sech'))
+  await page.s.send('Input.insertText', { text: 'z' })
+  assert.equal((await editorState(page, solve)).value, 'arcsec(x) + sech(z)')
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'ArrowRight leaves a completed argument and the following function stays outside it'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -323,4 +340,5 @@ export const trigScenarios = [
   { name: 'QT-141 390px touch Graph keys stay reachable and insert within parentheses', fn: testTouch },
   { name: 'QT-141 uses the surviving graph input after a row was removed', fn: testGraphRedraw },
   { name: 'QT-141 shows exact arc names and available inverse keys in both themes', fn: testArcCaptions },
+  { name: 'QT-141 continues an expression after leaving a completed argument', fn: testArgumentExit },
 ]
