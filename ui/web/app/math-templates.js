@@ -4,7 +4,7 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 
 import { clearScientificExpression, insertExpressionDelimiter, insertNode, insertScientificDecimal, insertScientificDigit, insertTemplate } from './math-edit.js'
@@ -177,7 +177,9 @@ scientificTemplate('pi', 'π', 'Pi')
 scientificTemplate('log', 'logᵦ', 'Log with base', 'logbase')
 scientificTemplate('factorial', 'x!', 'Factorial')
 scientificKey('inverse', '1/x', 'Reciprocal', doc => {
-  const value = frac([num(1)])
+  const one = num(1)
+  one[RECIPROCAL_DEFAULT_NUMERATOR] = true
+  const value = frac([one])
   return insertTemplate(doc, value, { baseSlot: 'denominator' })
 })
 

@@ -914,3 +914,15 @@ test('scientific keypad exposes six complete rows with unique IDs and names', ()
   assert.ok(SCIENTIFIC_KEYS.every(({ label, caption }) => label && caption))
   assert.ok(Object.isFrozen(SCIENTIFIC_KEYS) && SCIENTIFIC_KEYS.every(Object.isFrozen))
 })
+
+
+test('cancelling a blank keypad reciprocal drops only its automatic numerator', () => {
+  const typed = createDocument([num(1)])
+  insertScientificKey(typed, 'divide')
+  edit.backspaceExpression(typed)
+  assert.equal(toEditorSource(valid(typed)), '1')
+  const preset = createDocument([id('x'), op('+')])
+  insertScientificKey(preset, 'inverse')
+  edit.backspaceExpression(preset)
+  assert.equal(toEditorSource(valid(preset)), 'x + ')
+})

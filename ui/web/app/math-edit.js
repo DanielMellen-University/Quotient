@@ -4,7 +4,7 @@
 
 import {
   abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, SQUARE_DEFAULT_EXPONENT,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, SQUARE_DEFAULT_EXPONENT, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -596,6 +596,13 @@ export function backspaceExpression(doc) {
   // behind as input. A user-edited exponent is still ordinary content.
   const upper = parent.node.type === 'sup' ? parent.node.upper.children : null
   if (parent.slot === 'base' && isEmptyRow(active) && upper?.length === 1 && upper[0][SQUARE_DEFAULT_EXPONENT]) {
+    removeRange(parent.row, parent.index, parent.index + 1)
+    setCaret(doc, path.slice(0, -1), parent.index)
+    return doc
+  }
+  const numerator = parent.node.type === 'frac' ? parent.node.numerator.children : null
+  if (parent.slot === 'denominator' && isEmptyRow(active) && numerator?.length === 1 &&
+      numerator[0][RECIPROCAL_DEFAULT_NUMERATOR]) {
     removeRange(parent.row, parent.index, parent.index + 1)
     setCaret(doc, path.slice(0, -1), parent.index)
     return doc

@@ -190,3 +190,21 @@ scientificKeypadScenarios.push({
     return 'native Enter/Space both transfer focus to the editor without triggering Solve'
   },
 })
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 Backspace drops an automatic reciprocal 1 but keeps an authored numerator',
+  async fn(page) {
+    for (const [surface, prefix] of [[solve, 'x + '], [graph, 'y = ']]) {
+      await reveal(page, surface)
+      await setSource(page, surface, prefix)
+      await keys(page, surface, 'inverse')
+      assert.equal((await editorState(page, surface)).source, prefix + '1/')
+      await page.key('Backspace')
+      assert.equal((await editorState(page, surface)).source, prefix)
+      await keys(page, surface, '1', 'divide')
+      await page.key('Backspace')
+      assert.equal((await editorState(page, surface)).source, prefix + '1')
+    }
+    return 'cancelling a fresh reciprocal drops only the preset; an entered numerator survives in Solve and Graph'
+  },
+})

@@ -31,6 +31,7 @@ export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']
 // Editor-only provenance for the Square button's automatic 2. Symbols stay
 // out of engine and clipboard JSON but survive ordinary local undo snapshots.
 export const SQUARE_DEFAULT_EXPONENT = Symbol('square default exponent')
+export const RECIPROCAL_DEFAULT_NUMERATOR = Symbol('reciprocal default numerator')
 
 const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
 
@@ -164,6 +165,7 @@ export function cloneNode(node) {
   if (node.type === 'token') {
     const copy = { type: 'token', kind: node.kind, value: node.value }
     if (node[SQUARE_DEFAULT_EXPONENT]) copy[SQUARE_DEFAULT_EXPONENT] = true
+    if (node[RECIPROCAL_DEFAULT_NUMERATOR]) copy[RECIPROCAL_DEFAULT_NUMERATOR] = true
     return keepRange(node, copy)
   }
   if (node.type === 'placeholder') return { type: 'placeholder' }
