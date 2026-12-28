@@ -206,6 +206,15 @@ export class GraphView {
     text('y', Math.min(Math.max(ox + 8, 8), this.w - 20), 10, 'left', 'top')
   }
 
+  smoothPath(c, seg) {
+    const n = seg.length / 2
+    if (n < 3) { this.path(c, seg); return }
+    const X = i => this.sx(seg[2 * i]), Y = i => this.sy(seg[2 * i + 1])
+    c.moveTo(X(0), Y(0))
+    for (let i = 1; i < n - 1; i++) c.quadraticCurveTo(X(i), Y(i), (X(i) + X(i + 1)) / 2, (Y(i) + Y(i + 1)) / 2)
+    c.lineTo(X(n - 1), Y(n - 1))
+  }
+
   path(c, seg) {
     c.moveTo(this.sx(seg[0]), this.sy(seg[1]))
     for (let i = 2; i < seg.length; i += 2) c.lineTo(this.sx(seg[i]), this.sy(seg[i + 1]))
@@ -272,7 +281,8 @@ export class GraphView {
     c.lineCap = 'round'
     c.strokeStyle = color
     c.beginPath()
-    for (const seg of curve.segments) if (seg.length >= 2) this.path(c, seg)
+    const smooth = curve.kind !== 'explicit' && curve.kind !== 'constant'
+    for (const seg of curve.segments) if (seg.length >= 2) smooth ? this.smoothPath(c, seg) : this.path(c, seg)
     if (curve.id === this.selected) {
       c.globalAlpha = 0.22; c.lineWidth = 9; c.stroke(); c.globalAlpha = 1
     }

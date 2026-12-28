@@ -215,8 +215,9 @@ function resample(coarse) {
     if (stale) {
       const heavy = a.kind === 'implicit' || a.kind === 'inequality'
       const useCoarse = coarse && heavy
-      const res = engine.plot(r.source, wide, useCoarse)
-      r.cache = { ...res, view: wide, scale: graph.scale, coarse: useCoarse }
+      const area = heavy ? graph.bounds(0.1) : wide
+      const res = engine.plot(r.source, area, useCoarse)
+      r.cache = { ...res, view: area, scale: graph.scale, coarse: useCoarse }
       r.key = key
       if (!c || c.ok !== res.ok) renderSub(r)
     }
