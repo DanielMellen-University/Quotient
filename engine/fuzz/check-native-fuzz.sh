@@ -17,6 +17,10 @@ cp -- "$root/engine/"*.blood "$root/engine/blood_alloc_shim.c" "$fixture/engine/
 cp -R -- "$root/engine/src" "$fixture/engine/src"
 # The workspace lists the QT-103 bench member, so the fixture needs it too.
 cp -R -- "$root/bench" "$fixture/bench"
+# The workspace lists the QT-119 core pack member, so the fixture needs it too.
+mkdir -p -- "$fixture/packs/core/src"
+cp -- "$root/packs/core/"*.blood "$root/packs/core/package.blood" "$fixture/packs/core/"
+cp -- "$root/packs/core/src/"*.blood "$fixture/packs/core/src/"
 cp -- "$root/engine/fuzz/native_fuzz_generators.blood" "$fixture/engine/tests/"
 cp -- "$root/engine/fuzz/native_fuzz_tests.blood" "$fixture/engine/tests/"
 printf 'Package {\n    name: "quotient_ui"\n    caps: []\n}\n' > "$fixture/ui/package.blood"
