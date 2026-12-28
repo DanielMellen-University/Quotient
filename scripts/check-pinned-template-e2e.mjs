@@ -81,6 +81,54 @@ const calculus = [
 
 export const pinnedTemplateScenarios = [
   {
+    name: 'QT-137 powers after an unfinished operator keep it outside a fresh base',
+    async fn(page) {
+      for (const [view, surface, initial, key, draft, typed] of [
+        ['Solve', solve, 'x+', 'square', 'x + ^2', 'x + 3^2'],
+        ['Solve', solve, 'x*', 'power', 'x * ^', 'x * 3^4'],
+        ['Graph', graph, 'y =', 'square', 'y = ^2', 'y = 3^2'],
+        ['Graph', graph, 'y >=', 'power', 'y >= ^', 'y >= 3^4'],
+      ]) {
+        await page.clickLabel(view)
+        await reveal(page, surface)
+        await setSource(page, surface, initial)
+        await click(page, keyButton(surface, key))
+        assert.deepEqual(await editState(page, surface), { source: draft, path: '2.base', focused: true }, initial)
+        await page.s.send('Input.insertText', { text: '3' })
+        if (key === 'power') {
+          await page.key('Tab')
+          await page.s.send('Input.insertText', { text: '4' })
+        }
+        assert.equal((await editState(page, surface)).source, typed, initial)
+      }
+      await page.clickLabel('Solve')
+      return 'addition, multiplication, equality and comparison stay outside the inserted power'
+    },
+  },
+  {
+    name: 'QT-137 powers preserve postfix factorials and function-call bases',
+    async fn(page) {
+      for (const [view, surface, initial, key, source, path] of [
+        ['Solve', solve, 'x!', 'square', '(x!)^2', ''],
+        ['Solve', solve, 'sin(x)', 'power', '(sin(x))^', '0.upper'],
+        ['Graph', graph, 'x!!', 'power', '(x!!)^', '0.upper'],
+        ['Graph', graph, 'cos(x)!', 'square', '(cos(x)!)^2', ''],
+      ]) {
+        await page.clickLabel(view)
+        await reveal(page, surface)
+        await setSource(page, surface, initial)
+        await click(page, keyButton(surface, key))
+        assert.deepEqual(await editState(page, surface), { source, path, focused: true }, initial)
+        if (key === 'power') {
+          await page.s.send('Input.insertText', { text: '4' })
+          assert.equal((await editState(page, surface)).source, source + '4', initial)
+        }
+      }
+      await page.clickLabel('Solve')
+      return 'single and repeated postfix marks and function calls remain complete operands'
+    },
+  },
+  {
     name: 'QT-137 deleting the active Graph row retargets the next virtual key',
     async fn(page) {
       await page.clickLabel('Graph')

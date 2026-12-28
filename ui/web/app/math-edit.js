@@ -149,22 +149,35 @@ function enterSlot(doc, path, index, slot, atEnd = false) {
   doc.caret = pos(childPath, atEnd ? endOffset(r) : 0)
 }
 
+function precedingTemplateBase(r, end) {
+  let start = end - 1
+  // Postfix marks are part of their operand, never the operand themselves.
+  while (start >= 0 && r.children[start].type === 'token' && r.children[start].value === '!') start--
+  const atom = r.children[start]
+  if (!atom || atom.type === 'placeholder') return end
+  if (atom.type === 'token' && atom.kind !== 'identifier' && atom.kind !== 'number' &&
+      !(atom.kind === 'symbol' && (typingWordKind(atom.value) === 'symbol' || /^[\p{L}∞]$/u.test(atom.value)))) return end
+  // The editor stores calls as an identifier and its arguments side by side.
+  // Preserve that pair rather than turning sin(x)^ into sin*(x)^.
+  const head = r.children[start - 1]
+  if (atom.type === 'paren' && head?.type === 'token' && head.kind === 'identifier') start--
+  return start
+}
+
 // Keyboard template: inserts the node and moves the caret into its first
 // empty slot. When the template takes a base (superscript, subscript) and the
 // caret follows content, that content moves into the base.
 export function insertTemplate(doc, node, options = {}) {
   const copy = cloneNode(node)
   const baseSlot = options.baseSlot
-  if (baseSlot && !hasSelection(doc)) {
+  if (baseSlot && !hasSelection(doc) && isEmptyRow(getSlot(copy, baseSlot))) {
     const r = caretRow(doc)
-    if (doc.caret.offset > 0 && !isEmptyRow(r)) {
-      const prev = r.children[doc.caret.offset - 1]
-      if (prev.type !== 'placeholder' && isEmptyRow(getSlot(copy, baseSlot))) {
-        copy[baseSlot] = { type: 'row', children: [cloneNode(prev)] }
-        r.children.splice(doc.caret.offset - 1, 1)
-        doc.caret.offset -= 1
-        normalize(r)
-      }
+    const end = doc.caret.offset
+    const start = precedingTemplateBase(r, end)
+    if (start < end) {
+      copy[baseSlot] = { type: 'row', children: r.children.splice(start, end - start) }
+      doc.caret.offset = start
+      normalize(r)
     }
   }
   if (hasSelection(doc)) {

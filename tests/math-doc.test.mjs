@@ -356,7 +356,7 @@ test('wrap selection in fraction, radical, superscript, and parentheses', () => 
   assert.equal(none.caret.path[0].slot, 'radicand')
 })
 
-import { toEngineSource } from '../ui/web/app/math-serialize.js'
+import { toEditorSource, toEngineSource } from '../ui/web/app/math-serialize.js'
 
 function source(doc) {
   return toEngineSource(doc)
@@ -555,6 +555,48 @@ test('a filled square leaves the caret after the power instead of inside its bas
   insertTemplateByName(filled, 'square', edit)
   assert.deepEqual(filled.caret, { path: [], offset: 1 })
   assert.equal(source(filled).source, 'x^2')
+})
+
+test('pinned powers preserve operator and punctuation boundaries before a fresh base', () => {
+  for (const [boundary, name, recipe, wanted] of [
+    ['=', 'square', '^2', 'x = ^2'],
+    ['+', 'square', '^2', 'x + ^2'],
+    ['*', 'power', '^', 'x * ^'],
+    ['>=', 'power', '^', 'x >= ^'],
+    [',', 'power', '^', 'x, ^'],
+  ]) {
+    const kind = boundary === ',' ? 'symbol' : 'operator'
+    const doc = createDocument([id('x'), token(boundary, kind)])
+    insertTemplateByName(doc, name, edit)
+    valid(doc)
+    assert.equal(toEditorSource(doc), wanted)
+    assert.equal(doc.root.children[1].value, boundary)
+    assert.ok(isEmptyRow(doc.root.children[2].base))
+    assert.deepEqual(doc.caret, { path: [{ index: 2, slot: 'base' }], offset: 0 }, recipe)
+  }
+  const mid = createDocument([id('x'), op('+'), id('y')])
+  edit.setCaret(mid, [], 2)
+  insertTemplateByName(mid, 'square', edit)
+  valid(mid)
+  assert.equal(mid.root.children[3].value, 'y')
+  assert.ok(isEmptyRow(mid.root.children[2].base))
+})
+
+test('pinned powers wrap complete factorial operands and intact function calls', () => {
+  for (const [base, key, expected, caret] of [
+    [[id('x'), token('!', 'symbol')], 'square', '(x!)^2', []],
+    [[id('x'), token('!', 'symbol'), token('!', 'symbol')], 'power', '(x!!)^', [{ index: 0, slot: 'upper' }]],
+    [[id('sin'), paren([id('x')])], 'power', '(sin(x))^', [{ index: 0, slot: 'upper' }]],
+    [[id('sin'), paren([id('x')]), token('!', 'symbol')], 'square', '(sin(x)!)^2', []],
+  ]) {
+    const doc = createDocument(base)
+    insertTemplateByName(doc, key, edit)
+    valid(doc)
+    assert.equal(toEditorSource(doc), expected)
+    assert.equal(doc.root.children.length, 1)
+    assert.equal(doc.root.children[0].base.children.length, base.length)
+    assert.deepEqual(doc.caret.path, caret)
+  }
 })
 
 test('symbol template insertion replaces a selected expression across slots', () => {
