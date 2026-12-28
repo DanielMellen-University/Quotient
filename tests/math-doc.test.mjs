@@ -724,3 +724,10 @@ test('Basic Exponential preserves e and enters its exponent', () => {
   type(doc, 'x')
   assert.equal(source(doc).source, '(e)^x')
 })
+
+test('Basic Prime stays with its operand', () => {
+  const doc = type(createDocument(), 'x')
+  insertTemplateByName(doc, 'prime', edit)
+  assert.equal(doc.root.children[0].base.children[0].value, 'x')
+  assert.equal(doc.root.children[0].upper.children[0].value, 'prime')
+})
