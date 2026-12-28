@@ -1,7 +1,9 @@
 // Solve view: input analysis, operation chips, result card, and steps.
 import { esc, mathHtml, proseHtml, describeStep } from './mathfmt.js'
+import { solveChips } from './operation-registry.js'
 
-export const ACTIONS = ['Auto', 'Simplify', 'Factor', 'Expand', 'Solve']
+// Action chip labels come from the operation registry (QT-132).
+export const ACTIONS = solveChips().map(op => op.label)
 export const EXAMPLES = [
   { text: 'x^2 - 5x + 6 = 0', action: 0, note: 'Quadratic equation' },
   { text: 'factor(x^3 - 8)', action: 2, note: 'Factor a cubic' },
