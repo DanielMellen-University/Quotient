@@ -3,7 +3,7 @@ import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
-import { createPackLoader } from './pack-loader.js'
+import { createPackLoader, packForSolve } from './pack-loader.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -22,6 +22,7 @@ const state = {
 }
 let engine
 const packs = createPackLoader()
+let solveSeq = 0
 const graph = new GraphView($('graph-canvas'))
 let frameQueued = false
 let settleTimer = 0
@@ -75,8 +76,14 @@ function updateHint() {
   hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
 }
 
-function solve() {
+async function solve() {
   const text = $('solve-input').value.trim()
+  const seq = ++solveSeq
+  const got = await packs.load(packForSolve(text, state.action))
+  if (seq !== solveSeq) return
+  if (got.status === 'error') return
+  // Domain packs that are not split out yet, and loaded packs whose
+  // operations are not routed yet, are answered by the loaded engine.
   const r = engine.solve(text, state.action)
   state.solved = { text, r }
   $('solve-output').innerHTML = resultHtml(text, r)
@@ -88,7 +95,7 @@ function useExample(ex) {
   state.action = ex.action
   renderActions()
   updateHint()
-  solve()
+  solve().catch(fail)
 }
 
 /* Rows */
@@ -497,16 +504,16 @@ function applyPreset(p) {
   state.action = 0
   renderActions()
   updateHint()
-  solve()
+  solve().catch(fail)
 }
 
 function wireShell() {
   for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', guard(() => setView(t.dataset.view)))
   $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
-  $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solve() }))
+  $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solve().catch(fail) }))
   $('solve-input').addEventListener('input', guard(updateHint))
   $('solve-input').addEventListener('keydown', guard(e => {
-    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solve() }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solve().catch(fail) }
   }))
   $('clear-btn').addEventListener('click', guard(() => {
     $('solve-input').value = ''
@@ -520,7 +527,7 @@ function wireShell() {
     if (!b) return
     state.action = Number(b.dataset.i)
     renderActions()
-    if (state.solved) solve()
+    if (state.solved) solve().catch(fail)
   }))
   $('example-chips').innerHTML = EXAMPLES.map((ex, i) => '<button type="button" class="chip" data-i="' + i + '">' + esc(ex.text) + '</button>').join('')
   $('example-chips').addEventListener('click', guard(e => { const b = e.target.closest('button'); if (b) useExample(EXAMPLES[Number(b.dataset.i)]) }))
