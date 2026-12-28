@@ -117,8 +117,12 @@ async function testPersistence(page) {
 }
 
 async function testResultFlow(page) {
-  await page.clickLabel('Solve now')
-  await page.waitFor(() => page.evaluate("document.querySelector('#solve-output .answer') !== null"),
+  await page.clickLabel('x^2 - 5x + 6 = 0')
+  await page.waitFor(() => page.evaluate(`(() => {
+    const output = document.querySelector('#solve-output')
+    return output.querySelector('.answer') !== null
+      && output.querySelector('.problem').textContent.includes('6')
+  })()`),
     5000, 'test problem did not render an answer')
   await toggle(page, solveId, true)
   const flow = await page.evaluate(`(() => {
