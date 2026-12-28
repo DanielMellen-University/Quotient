@@ -134,9 +134,46 @@ async function testResultFlow(page) {
   return 'opening the keyboard pushes the answer down without covering it'
 }
 
+async function testMobileGraph(page) {
+  await page.s.send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+  })
+  try {
+    await page.waitFor(() => page.evaluate('innerWidth === 390'), 3000, 'mobile width was not applied')
+    await page.clickLabel('Graph')
+    const graphSize = () => page.evaluate(`(() => {
+      const r = document.querySelector('#plane').getBoundingClientRect()
+      return [r.x, r.y, r.width, r.height]
+    })()`)
+    const before = await graphSize()
+    await toggle(page, graphId, true)
+    await dockClick(page, graphId, '[aria-label="Numeric keypad"]')
+    assert.equal(await selected(page, graphId), 'Numeric keypad')
+    const geometry = await inDock(page, graphId, `(() => {
+      const panel = dock.querySelector('.keyboard-panel').getBoundingClientRect()
+      const rail = document.querySelector('#rail').getBoundingClientRect()
+      const tabs = [...dock.querySelectorAll('[role=tab]')].map(t => t.getBoundingClientRect())
+      return {
+        fits: panel.right <= rail.right && panel.left >= rail.left,
+        wraps: new Set(tabs.map(t => t.y)).size > 1,
+        reachableSizes: tabs.every(t => t.width >= 44 && t.height >= 44),
+      }
+    })()`)
+    assert.deepEqual(geometry, { fits: true, wraps: true, reachableSizes: true })
+    assert.deepEqual(await graphSize(), before, 'keyboard changed the graph canvas layout')
+    await dockClick(page, graphId, '[aria-label="Basic"]')
+    await toggle(page, graphId, false)
+  } finally {
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  await page.clickLabel('Solve')
+  return '390px layout wraps nine tabs without overlapping the graph'
+}
+
 export const keyboardScenarios = [
   { name: 'QT-136 Solve keyboard lists nine linked math groups', fn: testTabs },
   { name: 'QT-136 keyboard-only tab navigation and focus return', fn: testNavigation },
   { name: 'QT-136 remembers workspace disclosure and selection', fn: testPersistence },
   { name: 'QT-136 keyboard does not cover a rendered answer', fn: testResultFlow },
+  { name: 'QT-136 mobile rail wraps without shrinking the graph', fn: testMobileGraph },
 ]
