@@ -456,3 +456,185 @@ pub fn draw(o: Onboarding, mut v: ui.View<OnboardingMsg>) {
         if o.sheet_open { draw_sheet(o, mut v, tokens) }
     }
 }
+
+/// Scene size for golden snapshots.
+pub const SCENE_W: f32 = 1100.0
+pub const SCENE_H: f32 = 720.0
+
+fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+fn hex(c: ui.Color) -> str { quotient_ui.typeset.color_hex(c) }
+
+fn push_pill(mut out: str, x: f32, y: f32, label: str, fill: str, ink: str, stroke: str) -> f32 {
+    let w = advance(label, 12.0) + 16.0
+    push_rect(mut out, x, y, w, 24.0, 12.0, fill, stroke)
+    push_text(mut out, x + 8.0, y + 16.0, 12.0, ink, "ui", label)
+    w
+}
+
+fn group_rows(c: Category, list: Vec<SheetShortcut>) -> Vec<SheetShortcut> {
+    let out: Vec<SheetShortcut> = []
+    for s in list {
+        if s.category == c { out.push(s.clone()) }
+    }
+    move out
+}
+
+fn column_height(groups: Vec<Category>, list: Vec<SheetShortcut>, parity: u64) -> f32 {
+    let h = 0.0
+    for g in 0u64..groups.len() {
+        if g % 2u64 == parity {
+            h += 24.0 + group_rows(groups[g], list).len().to_f32() * 22.0 + 8.0
+        }
+    }
+    h
+}
+
+fn draw_column(mut body: str, x: f32, y: f32, groups: Vec<Category>, list: Vec<SheetShortcut>, parity: u64, muted: str, accent: str, ink: str) -> f32 {
+    let ry = y
+    for g in 0u64..groups.len() {
+        if g % 2u64 != parity { continue }
+        let c = groups[g]
+        push_text(mut body, x, ry + 16.0, 12.0, muted.clone(), "ui", category_name(c))
+        ry += 24.0
+        for s in group_rows(c, list) {
+            push_text(mut body, x, ry + 15.0, 12.0, accent.clone(), "mono", s.keys.clone())
+            push_text(mut body, x + 150.0, ry + 15.0, 13.0, ink.clone(), "ui", s.label.clone())
+            ry += 22.0
+        }
+        ry += 8.0
+    }
+    ry
+}
+
+/// Draw-command snapshot of the workspace, the hint bar, and the
+/// shortcut sheet.
+pub fn scene_snapshot(o: Onboarding) -> str {
+    let t = quotient_ui.design.tokens(o.dark)
+    let canvas = hex(t.canvas)
+    let surface = hex(t.surface)
+    let ink = hex(t.ink)
+    let muted = hex(t.muted)
+    let subtle = hex(t.subtle)
+    let hairline = hex(t.hairline)
+    let accent = hex(t.accent)
+    let accent_ink = hex(t.accent_ink)
+    let body: str = ""
+
+    push_text(mut body, 16.0, 40.0, 20.0, ink.clone(), "ui", "Quotient")
+    let help_w = advance("?", 12.0) + 16.0
+    push_pill(mut body, SCENE_W - 16.0 - help_w, 18.0, "?", if o.sheet_open { accent.clone() } else { surface.clone() }, if o.sheet_open { accent_ink.clone() } else { ink.clone() }, if o.sheet_open { accent.clone() } else { hairline.clone() })
+
+    let y = 56.0
+    if hint_visible(o) {
+        push_rect(mut body, 16.0, y, SCENE_W - 32.0, 32.0, 8.0, surface.clone(), hairline.clone())
+        push_text(mut body, 28.0, y + 20.0, 12.0, muted.clone(), "ui", HINT_TEXT)
+        let dw = advance("Dismiss", 12.0) + 16.0
+        push_pill(mut body, SCENE_W - 28.0 - dw, y + 4.0, "Dismiss", surface.clone(), ink.clone(), hairline.clone())
+        y += 44.0
+    }
+    let tab = quotient_ui.workspace_state.tab_name(o.workspace.active_tab)
+    push_text(mut body, 16.0, y + 16.0, 12.0, muted.clone(), "ui", "Active tab: $tab")
+    y += 28.0
+    for i in 0u64..o.workspace.expressions.len() {
+        let e = o.workspace.expressions[i].clone()
+        push_text(mut body, 16.0, y + 16.0, 16.0, if e.visible { ink.clone() } else { subtle.clone() }, "math", e.source.clone())
+        y += 28.0
+    }
+
+    let list = visible_shortcuts(o)
+    if o.sheet_open {
+        let px = (SCENE_W - SHEET_W) / 2.0
+        let py = 72.0
+        let inner = px + 16.0
+        let right = px + SHEET_W - 16.0
+        let groups = categories_in(list)
+        let left_h = column_height(groups, list, 0u64)
+        let right_h = column_height(groups, list, 1u64)
+        let cols_h = if left_h > right_h { left_h } else { right_h }
+        let empty_h = if list.is_empty() { 28.0 } else { 0.0 }
+        let ph = 16.0 + 28.0 + 8.0 + 32.0 + 8.0 + 24.0 + 12.0 + cols_h + empty_h + 20.0 + 12.0
+        push_rect(mut body, px, py, SHEET_W, ph, 12.0, surface.clone(), hairline.clone())
+        push_text(mut body, inner, py + 36.0, 20.0, ink.clone(), "ui", "Keyboard shortcuts")
+        let cw = advance("Close", 12.0) + 16.0
+        push_pill(mut body, right - cw, py + 18.0, "Close", surface.clone(), ink.clone(), hairline.clone())
+        let fy = py + 52.0
+        push_rect(mut body, inner, fy, right - inner, 32.0, 8.0, canvas.clone(), accent.clone())
+        let q = o.filter.value.clone()
+        if q.is_empty() {
+            push_text(mut body, inner + 8.0, fy + 21.0, 14.0, subtle.clone(), "ui", "Filter shortcuts")
+        } else {
+            push_text(mut body, inner + 8.0, fy + 21.0, 14.0, ink.clone(), "ui", q)
+        }
+        let cy = fy + 40.0
+        let cx = inner
+        let all_active = o.category is .None
+        cx += push_pill(mut body, cx, cy, "All", if all_active { accent.clone() } else { surface.clone() }, if all_active { accent_ink.clone() } else { ink.clone() }, if all_active { accent.clone() } else { hairline.clone() }) + 4.0
+        let all = categories()
+        for i in 0u64..all.len() {
+            let c = all[i]
+            let active = false
+            if o.category is .Some(current) { active = current == c }
+            cx += push_pill(mut body, cx, cy, category_name(c), if active { accent.clone() } else { surface.clone() }, if active { accent_ink.clone() } else { ink.clone() }, if active { accent.clone() } else { hairline.clone() }) + 4.0
+        }
+        let ly = cy + 36.0
+        if list.is_empty() {
+            push_text(mut body, inner, ly + 18.0, 14.0, subtle.clone(), "ui", "No matching shortcuts")
+        }
+        let col_w = (right - inner - 24.0) / 2.0
+        let left_end = draw_column(mut body, inner, ly, groups, list, 0u64, muted.clone(), accent.clone(), ink.clone())
+        let right_end = draw_column(mut body, inner + col_w + 24.0, ly, groups, list, 1u64, muted.clone(), accent.clone(), ink.clone())
+        let end = if left_end > right_end { left_end } else { right_end }
+        push_text(mut body, inner, end + empty_h + 14.0, 12.0, subtle.clone(), "ui", "Press Esc or Close to dismiss")
+    }
+
+    let out: str = if o.dark { "dark" } else { "light" }
+    out.push(" hint=${if hint_visible(o) { 1u64 } else { 0u64 }} sheet=${if o.sheet_open { 1u64 } else { 0u64 }} shortcuts=${list.len()} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    out.push(body)
+    move out
+}
+
+/// Golden state: first visit with the shortcut sheet open over two
+/// expressions.
+pub fn golden_onboarding(dark: bool) -> Onboarding needs { std.sys.Fs } {
+    let ws = quotient_ui.workspace_state.new_workspace()
+    let _ = quotient_ui.workspace_state.add_expression(mut ws, "y = a x^2")
+    let _ = quotient_ui.workspace_state.add_expression(mut ws, "y = sin(x)")
+    let _ = quotient_ui.workspace_state.switch_tab(mut ws, quotient_ui.workspace_state.WorkspaceTab.Graph)
+    let o = new_onboarding(move ws, quotient_ui.workspace_persistence.memory_backend(), dark)
+    open_sheet(mut o)
+    move o
+}
+
+/// Golden snapshot in the requested theme.
+pub fn golden_snapshot(dark: bool) -> str needs { std.sys.Fs } {
+    scene_snapshot(golden_onboarding(dark))
+}
