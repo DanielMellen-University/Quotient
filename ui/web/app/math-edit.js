@@ -236,6 +236,63 @@ export function deleteForward(doc) {
   return doc
 }
 
+function exitSlot(doc, side) {
+  const path = doc.caret.path
+  const parent = parentOf(doc.root, path)
+  const names = slotNames(parent.node)
+  const at = names.indexOf(parent.slot)
+  if (side < 0 && at > 0) {
+    enterSlot(doc, path.slice(0, -1), parent.index, names[at - 1], true)
+    return
+  }
+  if (side > 0 && at < names.length - 1) {
+    enterSlot(doc, path.slice(0, -1), parent.index, names[at + 1])
+    return
+  }
+  doc.caret = pos(path.slice(0, -1), side < 0 ? parent.index : parent.index + 1)
+}
+
+export function moveLeft(doc) {
+  if (hasSelection(doc)) {
+    const range = selectionRange(doc)
+    doc.caret = pos(range.start.path, range.start.offset)
+    clearSelection(doc)
+    return doc
+  }
+  clearSelection(doc)
+  const r = caretRow(doc)
+  const path = doc.caret.path
+  if (doc.caret.offset > 0 && !isEmptyRow(r)) {
+    const prev = r.children[doc.caret.offset - 1]
+    if (prev.type === 'token') doc.caret.offset -= 1
+    else enterSlot(doc, path, doc.caret.offset - 1, lastSlot(prev), true)
+    return doc
+  }
+  if (path.length > 0) exitSlot(doc, -1)
+  return doc
+}
+
+export function moveRight(doc) {
+  if (hasSelection(doc)) {
+    const range = selectionRange(doc)
+    doc.caret = pos(range.end.path, range.end.offset)
+    clearSelection(doc)
+    return doc
+  }
+  clearSelection(doc)
+  const r = caretRow(doc)
+  const path = doc.caret.path
+  if (!isEmptyRow(r) && doc.caret.offset < r.children.length) {
+    const next = r.children[doc.caret.offset]
+    if (next.type === 'token') doc.caret.offset += 1
+    else enterSlot(doc, path, doc.caret.offset, firstSlot(next))
+    return doc
+  }
+  if (path.length > 0) exitSlot(doc, 1)
+  return doc
+}
+
+// Vertical neighbour slot inside the same structure, if any.
 
 export function setCaret(doc, path, offset) {
   const r = rowAt(doc.root, path)

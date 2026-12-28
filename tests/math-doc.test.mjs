@@ -185,3 +185,39 @@ test('delete forward removes the next token or enters the next structure', () =>
   valid(s)
   assert.equal(s.caret.path[0].slot, 'radicand')
 })
+
+import { moveLeft, moveRight } from '../ui/web/app/math-edit.js'
+
+test('left and right move into and out of slots', () => {
+  const doc = createDocument([id('a'), frac([id('b')], [id('c')]), id('d')])
+  setCaret(doc, [], 3)
+  moveLeft(doc)
+  valid(doc)
+  moveLeft(doc)
+  valid(doc)
+  assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'denominator' }], offset: 1 })
+  moveLeft(doc)
+  assert.equal(doc.caret.offset, 0)
+  moveLeft(doc)
+  assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'numerator' }], offset: 1 })
+  moveLeft(doc)
+  moveLeft(doc)
+  assert.deepEqual(doc.caret, { path: [], offset: 1 })
+  moveRight(doc)
+  assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'numerator' }], offset: 0 })
+  for (let i = 0; i < 6; i++) { moveRight(doc); valid(doc) }
+  assert.deepEqual(doc.caret, { path: [], offset: 3 })
+  moveRight(doc)
+  assert.deepEqual(doc.caret, { path: [], offset: 3 })
+  setCaret(doc, [], 0)
+  moveLeft(doc)
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+})
+
+test('right walks matrix cells in reading order', () => {
+  const doc = createDocument()
+  insertTemplate(doc, matrix(1, 3))
+  const seen = [doc.caret.path[0].slot]
+  for (let i = 0; i < 3; i++) { moveRight(doc); valid(doc); seen.push(doc.caret.path.length ? doc.caret.path[0].slot : 'out') }
+  assert.deepEqual(seen, ['cell:0:0', 'cell:0:1', 'cell:0:2', 'out'])
+})
