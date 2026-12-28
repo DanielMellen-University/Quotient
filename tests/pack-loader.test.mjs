@@ -210,3 +210,52 @@ test('an injected instantiate function receives the downloaded bytes', async () 
   assert.equal((await loader.load('algebra')).status, 'ready')
   assert.ok(seen > 8)
 })
+
+test('change listeners see start, ready, and error events', async () => {
+  const events = []
+  let ok = true
+  const loader = createPackLoader({
+    baseUrl: BASE, shipped: ['algebra'],
+    fetch: async () => ok ? wasmResponse(fixturePack('algebra')) : new Response('', { status: 404 }),
+  })
+  const off = loader.onChange(e => events.push(e.type + ':' + e.pack))
+  loader.onChange(() => { throw new Error('listener failure') })
+  await loader.load('algebra')
+  off()
+  ok = false
+  loader.setAvailable('calculus', true)
+  await loader.load('calculus')
+  assert.deepEqual(events, ['start:algebra', 'ready:algebra'])
+})
+
+test('the core pack loads through the loader when it has been built', async t => {
+  const path = new URL('../build/engine/quotient_core.wasm', import.meta.url)
+  if (!existsSync(path)) { t.skip('core pack not built'); return }
+  const bytes = readFileSync(path)
+  const loader = createPackLoader({ baseUrl: BASE, fetch: async () => wasmResponse(bytes) })
+  const r = await loader.load('core')
+  assert.equal(r.status, 'ready')
+  assert.equal(r.instance.packInfo.pack, 'core')
+  const parsed = r.instance.call({ v: 1, op: 'parse', input: 'x + 1' })
+  assert.equal(parsed.ok, true)
+})
+
+test('solve requests map to their domain pack', () => {
+  assert.equal(packForSolve('x^2 - 5x + 6 = 0'), 'algebra')
+  assert.equal(packForSolve('factor(x^3 - 8)', 2), 'algebra')
+  assert.equal(packForSolve('diff(x^3 - 2x, x)'), 'calculus')
+  assert.equal(packForSolve('limit(sin(x)/x, x, 0)'), 'calculus')
+  assert.equal(packForSolve('det([[1, 2], [3, 4]])'), 'linalg')
+  assert.equal(packForSolve('mean(1, 2, 3)'), 'discrete')
+})
+
+test('the packs query lists known domain packs only', () => {
+  assert.deepEqual(packsFromQuery('?packs=algebra,calculus'), ['algebra', 'calculus'])
+  assert.deepEqual(packsFromQuery('?packs=core,chemistry,'), [])
+  assert.deepEqual(packsFromQuery(''), [])
+})
+
+test('error messages name the pack', () => {
+  assert.match(packErrorMessage('linalg', 'network'), /linear algebra pack/)
+  assert.match(packErrorMessage('graph3d', 'instantiate'), /3D graphing pack/)
+})
