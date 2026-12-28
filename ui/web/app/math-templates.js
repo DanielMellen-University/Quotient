@@ -154,6 +154,10 @@ for (const [key, caption, label, value] of [
   scientificKey(key, caption, label, doc => insertTemplate(doc, op(value)))
 }
 
+// The keypad can construct an equation in either workspace; the existing
+// Solve submit control evaluates the completed expression.
+scientificKey('equals', '=', 'Equals sign', doc => insertTemplate(doc, op('=')))
+
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false
 }

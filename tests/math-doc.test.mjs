@@ -833,3 +833,9 @@ test('scientific arithmetic operators use the parser spellings', () => {
   for (const key of ['minus', '2', 'plus', '3', 'multiply', '4', 'minus', '1']) insertScientificKey(doc, key)
   assert.deepEqual(valid(doc).root.children, [op('-'), num(2), op('+'), num(3), op('*'), num(4), op('-'), num(1)])
 })
+
+test('scientific Equals inserts a relation suitable for a graph law or equation', () => {
+  const doc = createDocument()
+  for (const key of ['y', 'equals', '2', 'x']) insertScientificKey(doc, key)
+  assert.equal(toEditorSource(valid(doc)), 'y = 2x')
+})
