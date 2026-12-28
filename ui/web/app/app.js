@@ -229,13 +229,18 @@ const WAVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c3-8 6-8
 const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 
 function renderRows() {
+  for (const input of $('rows').querySelectorAll('.row-input')) mathEditorFor(input)?.disableSyntaxValidation()
   $('rows').innerHTML = state.rows.map((r, i) =>
     '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id + '" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '">' +
     '<button type="button" class="swatch" aria-pressed="' + r.visible + '" aria-label="Show curve ' + (i + 1) + '" title="Show or hide">' + WAVE + '</button>' +
-    '<div><input class="row-input" type="text" aria-label="Math input ' + (i + 1) + '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) + '"><div class="row-sub"></div></div>' +
+    '<div><input class="row-input" type="text" aria-label="Math input ' + (i + 1) + '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) + '"><div class="row-sub" id="row-hint-' + r.id + '" aria-live="polite"></div></div>' +
     '<button type="button" class="icon-only del" aria-label="Delete expression ' + (i + 1) + '" title="Delete">' + CROSS + '</button></div>').join('')
-  for (const r of state.rows) renderSub(r)
-  attachRowEditors($('rows'))
+  const editors = attachRowEditors($('rows'))
+  for (const [index, row] of state.rows.entries()) {
+    editors[index].enableSyntaxValidation({
+      check: checkSyntax, descriptionId: 'row-hint-' + row.id, report: () => renderSub(row),
+    })
+  }
   renderSliders()
   renderLegend()
 }
@@ -245,13 +250,30 @@ function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]
 function renderSub(r) {
   const el = rowEl(r)
   if (!el) return
-  const a = engine.analyze(r.source)
   const sub = el.querySelector('.row-sub')
+  const editor = mathEditorFor(el.querySelector('.row-input'))
+  const syntax = editor?.syntaxResult?.source === r.source ? editor.syntaxResult : null
+  sub.dataset.validation = syntax?.kind || 'pending'
+  if (!syntax || syntax.kind === 'pending') { sub.textContent = ''; return }
+  if (syntax.kind === 'invalid' || syntax.kind === 'incomplete' || syntax.kind === 'empty') {
+    const status = sub.ownerDocument.createElement('span')
+    if (syntax.kind === 'invalid') status.className = 'err'
+    status.textContent = syntaxStatusText(syntax, 'Enter an equation')
+    sub.replaceChildren(status)
+    return
+  }
+  const a = engine.analyze(r.source)
   if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>'; return }
-  if (a.state === 'invalid') { sub.innerHTML = '<span class="err">' + esc(a.hint) + '</span>'; return }
+  const intent = syntax.kind === 'valid' && syntax.intent !== 'Expression'
+    ? '<span class="tag validation-intent">' + esc(syntaxStatusText(syntax)) + '</span>' : ''
+  if (a.state === 'invalid') {
+    // Parsing can succeed even when this kind of expression is not plottable.
+    sub.innerHTML = intent + '<span>' + esc(a.hint) + '</span>'
+    return
+  }
   const bound = bindings()
   const missing = a.params.filter(p => !(p in bound))
-  let html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint)
+  let html = intent + mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint)
   if (a.kind && a.kind !== 'explicit') html += '<span class="tag">' + esc(a.kind) + '</span>'
   for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
   if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
