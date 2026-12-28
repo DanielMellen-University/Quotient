@@ -106,3 +106,16 @@ the six phases of the project.
   other panels.
 - A browser smoke suite that runs 7 scenarios against the production
   web build.
+
+### Documentation, benchmarks, and release verification
+
+- A README with the feature overview, architecture, benchmarks, and
+  build guide, plus demo GIFs and screenshots.
+- Design notes, the engine API contract, and toolchain notes under
+  `docs/`.
+- An engine benchmark suite for evaluation, sampling, and solve latency.
+- A golden test suite with more than 200 fixtures, parser and ABI fuzz
+  campaigns with a regression corpus, and an engine memory audit.
+- A pre-release bug bash with a clean-checkout verification recorded in
+  `docs/verification.md`.
+- The engine and UI now report version 1.0.0.
