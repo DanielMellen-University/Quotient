@@ -464,3 +464,36 @@ test('LaTeX renders structures and draws empty slots as square boxes', () => {
   assert.equal(toLatex(createDocument([id('pi')])), '\\pi')
   assert.equal(toTree(createDocument([frac()])).children[0].type, 'frac')
 })
+
+import { fromLinearInput } from '../ui/web/app/math-linear.js'
+
+const ROUND_TRIP = [
+  'x^2 - 5x + 6 = 0', '2x + y = 5, x - y = 1', 'x^2 - 4 < 0', 'diff(x^3 - 2x, x)', '1/2x',
+  '(x+1)/(x-1)', 'sqrt(x) + 2', 'int(x^2, x, 0, 1)', '[[1,2],[3,4]]', 'sin(x)^2', '-x^2',
+  'f(x, y)', 'sum(k^2, k, 1, n)', 'limit(sin(x)/x, x, 0)', 'abs(x)', 'x_1^2', 'nthroot(3, 8)',
+  'a/b/c', 'x^(n+1) + 1', '(x + 1)(x - 1)', '2(x + 1)', 'x!', '(x + 1)!', 'e^(2x)', 'pi/2',
+  '-1/2', 'x/2y', 'floor(x)', 'ceil(x)', 'x >= 1', 'cbrt(8)', 'sqrt(x, 3)', 'log(x, 2)',
+  'y = x^2', '3x', 'x^2^3', '(x^2)^3', 'a/(b*c)',
+]
+
+test('linear input round-trips into a structured document', () => {
+  for (const text of ROUND_TRIP) {
+    const parsed = fromLinearInput(text)
+    assert.equal(parsed.ok, true, text + ': ' + JSON.stringify(parsed.error))
+    valid(parsed.doc)
+    assert.equal(source(parsed.doc).ok, true, text)
+  }
+  const bad = fromLinearInput('x +')
+  assert.equal(bad.ok, false)
+  assert.equal(fromLinearInput('x < y < z').ok, false)
+})
+
+test('linear fractions become fraction nodes and powers become superscripts', () => {
+  assert.equal(fromLinearInput('1/2').doc.root.children[0].type, 'frac')
+  assert.equal(fromLinearInput('x^2').doc.root.children[0].type, 'sup')
+  assert.equal(fromLinearInput('sqrt(x)').doc.root.children[0].type, 'sqrt')
+  assert.equal(fromLinearInput('\u221a(x)').doc.root.children[0].type, 'sqrt')
+  assert.equal(source(fromLinearInput('x(x+1)').doc).source, 'x(x + 1)')
+  assert.equal(fromLinearInput('[[1,2],[3,4]]').doc.root.children[0].type, 'matrix')
+  assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
+})
