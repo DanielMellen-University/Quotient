@@ -83,6 +83,7 @@ export class MathEditor {
   enableSyntaxValidation({ check, report, descriptionId }) {
     this.disableSyntaxValidation()
     if (descriptionId) {
+      this.syntaxDescription = { previous: this.input.getAttribute('aria-describedby') }
       const ids = (this.input.getAttribute('aria-describedby') || '').split(/\\s+/).filter(Boolean)
       if (!ids.includes(descriptionId)) ids.push(descriptionId)
       this.input.setAttribute('aria-describedby', ids.join(' '))
@@ -93,13 +94,39 @@ export class MathEditor {
       this.sync()
       report?.(result)
     })
-    this.onSyntaxInput = () => this.refreshSyntaxValidation()
+    this.onSyntaxInput = event => {
+      if (!event.isComposing) this.refreshSyntaxValidation()
+    }
+    this.onSyntaxStart = () => {
+      this.syntaxComposing = true
+      this.syntaxQueue.reset()
+      this.syntaxResult = { source: this.value, kind: 'pending' }
+      this.sync()
+      report?.(this.syntaxResult)
+    }
+    this.onSyntaxEnd = () => {
+      this.syntaxComposing = false
+      this.refreshSyntaxValidation()
+    }
     this.input.addEventListener('input', this.onSyntaxInput)
+    this.input.addEventListener('compositionstart', this.onSyntaxStart)
+    this.input.addEventListener('compositionend', this.onSyntaxEnd)
     this.refreshSyntaxValidation()
   }
 
   disableSyntaxValidation() {
-    if (this.onSyntaxInput) this.input.removeEventListener('input', this.onSyntaxInput)
+    if (this.onSyntaxInput) {
+      this.input.removeEventListener('input', this.onSyntaxInput)
+      this.input.removeEventListener('compositionstart', this.onSyntaxStart)
+      this.input.removeEventListener('compositionend', this.onSyntaxEnd)
+      this.input.removeAttribute('aria-invalid')
+      if (this.syntaxDescription) {
+        if (this.syntaxDescription.previous === null) this.input.removeAttribute('aria-describedby')
+        else this.input.setAttribute('aria-describedby', this.syntaxDescription.previous)
+      }
+    }
+    this.syntaxDescription = null
+    this.syntaxComposing = false
     this.onSyntaxInput = null
     this.syntaxQueue?.reset()
     this.syntaxQueue = null
@@ -107,7 +134,7 @@ export class MathEditor {
   }
 
   refreshSyntaxValidation() {
-    if (!this.syntaxQueue) return
+    if (!this.syntaxQueue || this.syntaxComposing) return
     this.syntaxQueue.update(this.value, localSyntaxState(this.value, this.doc))
   }
 
@@ -128,6 +155,7 @@ export class MathEditor {
           editor.modelOwned = false
         }
         editor.sync()
+        if (changed) editor.refreshSyntaxValidation()
       },
     })
   }
