@@ -103,10 +103,10 @@ Engine latency, native release build:
 
 | Case | Median | Budget |
 |---|---:|---:|
-| 100,000-point `x^2` evaluation | 0.623 ms | 2.0 ms |
-| 100,000-point `sin(x)` evaluation | 1.212 ms | 2.0 ms |
-| 20-curve viewport update | 0.119 ms | 8.0 ms |
-| 128x128 marching squares, `x^2 + y^2 = 9` | 8.970 ms | 12.0 ms |
+| 100,000-point `x^2` evaluation | 0.536 ms | 2.0 ms |
+| 100,000-point `sin(x)` evaluation | 1.198 ms | 2.0 ms |
+| 20-curve viewport update | 0.117 ms | 8.0 ms |
+| 128x128 marching squares, `x^2 + y^2 = 9` | 8.841 ms | 12.0 ms |
 | Quadratic solve with steps | 0.070 ms | 50.0 ms |
 | Integral of `x^2*e^x` with steps | 0.005 ms | 50.0 ms |
 
