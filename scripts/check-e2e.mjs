@@ -472,3 +472,23 @@ scenario('plot the polar curve r = 2*cos(3*theta)', async page => {
   return 'polar curve changed the graph'
 })
 
+scenario('scrub a parameter slider', async page => {
+  await page.replaceField('Math input 1', 'a*sin(x)')
+  await sleep(200)
+  assert(await page.find('Add slider: a'), 'no slider offer appeared for a*sin(x)')
+  await page.clickLabel('Add slider: a')
+  const value = await page.find('Slider value-a')
+  assert(value, 'slider for a did not appear')
+  const track = (await page.controls()).find(c => c.tag === 'BUTTON' && c.label === '' && c.left < 560 && c.w > 100)
+  assert(track, 'slider track not found')
+  const rect = await graphRect(page)
+  const before = await regionSignature(page, rect)
+  await page.drag(track.x, track.y, track.left + track.w * 0.85, track.y)
+  await sleep(300)
+  const after = await page.find('Slider value-a')
+  assert(after && after.value !== value.value, 'scrubbing the slider did not change its value (' + value.value + ')')
+  const afterSig = await regionSignature(page, rect)
+  assert(afterSig.hash !== before.hash, 'scrubbing the slider did not redraw the curve')
+  return 'a: ' + value.value + ' -> ' + after.value + ', curve redrawn'
+})
+
