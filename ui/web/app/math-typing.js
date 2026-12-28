@@ -441,7 +441,7 @@ export function documentFromTyping(text) {
   return doc
 }
 
-import { getSlot, isEmptyRow, slotNames } from './math-doc.js'
+import { getSlot, isEmptyRow, rowAt, slotNames } from './math-doc.js'
 
 // Finds the caret position { path, offset } for a linear caret offset.
 // Picks the deepest slot whose source span contains the offset, then the
@@ -486,4 +486,19 @@ export function documentFromTypingAt(text, offset) {
   const at = offset == null ? String(text == null ? '' : text).length : offset
   doc.caret = caretForOffset(doc, at)
   return doc
+}
+
+// Best native-input offset for a gap in the typeset tree. Adjacent slots
+// can share an offset, so the editor retains the structured path separately.
+export function offsetForPosition(doc, position, textLength) {
+  const r = rowAt(doc.root, position.path)
+  if (!r) return Math.max(0, textLength)
+  const left = position.offset > 0 ? sourceRange(r.children[position.offset - 1]) : null
+  const right = sourceRange(r.children[position.offset])
+  const range = position.path.length ? sourceRange(r) : null
+  const fallback = position.path.length
+    ? offsetForPosition(doc, { path: position.path.slice(0, -1), offset: position.path.at(-1).index + 1 }, textLength)
+    : position.offset === 0 ? 0 : textLength
+  const value = left?.end ?? right?.start ?? range?.start ?? fallback
+  return Math.max(0, Math.min(textLength, value))
 }

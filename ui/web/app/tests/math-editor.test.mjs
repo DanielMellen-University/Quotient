@@ -268,3 +268,14 @@ test('selection crossing sibling slots yields a complete subexpression for copyi
   assert.notEqual(selectedExpression(doc).children[0], doc.root.children[0])
   assert.deepEqual(doc.anchor, den)
 })
+
+test('native offsets bridge the visible slots without using synthetic root spans', async () => {
+  const { offsetForPosition } = await import('../math-typing.js')
+  const text = ' 42/5 '
+  const doc = documentFromTyping(text)
+  assert.equal(offsetForPosition(doc, { path: [{ index: 0, slot: 'numerator' }], offset: 1 }, text.length), 3)
+  assert.equal(offsetForPosition(doc, { path: [{ index: 0, slot: 'denominator' }], offset: 0 }, text.length), 4)
+  assert.equal(offsetForPosition(doc, { path: [{ index: 0, slot: 'denominator' }], offset: 1 }, text.length), 5)
+  assert.equal(offsetForPosition(documentFromTyping('2/'), { path: [{ index: 0, slot: 'denominator' }], offset: 0 }, 2), 2)
+  assert.equal(offsetForPosition(documentFromTyping(''), { path: [], offset: 0 }, 0), 0)
+})
