@@ -128,3 +128,12 @@ rules. A completion marker links the merged work by PR number.
 - **QT-122:** Calculus domain pack (differentiation, integration, limits, series, ODEs)
 - **QT-123:** Graph analysis pack (sampling, implicit, polar, parametric, POI, inequalities)
 - **QT-124:** Tiered WASM size gates and per-pack size report in CI scripts
+- **QT-125:** Structured math document model with serialization to engine source, plain text, and LaTeX
+- **QT-126:** Lexer and parser upgrade for Unicode glyphs and Greek letter identifiers
+- **QT-127:** Piecewise and condition syntax: brace cases, Desmos {cond: value}, and chained comparisons
+- **QT-128:** Matrix, row and column vector, and indexing syntax
+- **QT-129:** Logic, set, membership, and number-set syntax
+- **QT-130:** Sums, products, multiple integrals, and one-sided and infinite limit syntax
+- **QT-131:** Mixed numbers, long division layout, degrees, factorial, floor, ceiling, and arrow notation
+- **QT-132:** Operation registry: named operations with categories, input templates, and pack routing
+- **QT-133:** Wire protocol v2: structured input trees, operation ids, and typed results
