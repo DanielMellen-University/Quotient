@@ -22,6 +22,7 @@ pub enum Msg {
     Solve { msg: quotient_ui.solve_tab.SolveMsg }
     GraphThis
     Slider { msg: quotient_ui.parameter_sliders.SliderMsg }
+    Derivative
 }
 
 pub struct Model {
@@ -41,6 +42,9 @@ pub struct Model {
     pub solve: quotient_ui.solve_tab.SolveState = quotient_ui.solve_tab.default_state()
     pub pins: Vec<quotient_ui.solve_to_graph.Pin> = []
     pub sliders: quotient_ui.parameter_sliders.SliderState = quotient_ui.parameter_sliders.empty_state()
+    pub curve_selected: bool = false
+    pub curve_action: str = ""
+    pub moved: bool = false
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
@@ -153,15 +157,21 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.math.set(s.input)
             }
         }
-        Msg.DragStart { x, y } => { s.dragging = true; s.drag_x = x; s.drag_y = y }
+        Msg.DragStart { x, y } => { s.dragging = true; s.moved = false; s.drag_x = x; s.drag_y = y }
         Msg.DragMove { x, y } => {
             if s.dragging {
-                s.viewport = quotient_ui.viewport.pan(mut s.viewport, x - s.drag_x, y - s.drag_y)
+                let dx = x - s.drag_x
+                let dy = y - s.drag_y
+                if dx > 3.0 || dx < -3.0 || dy > 3.0 || dy < -3.0 { s.moved = true }
+                s.viewport = quotient_ui.viewport.pan(mut s.viewport, dx, dy)
                 s.drag_x = x
                 s.drag_y = y
             }
         }
-        Msg.DragEnd => { s.dragging = false }
+        Msg.DragEnd => {
+            if s.dragging && !s.moved { s.curve_selected = true }
+            s.dragging = false
+        }
         Msg.ZoomAt { x, y, w, h, factor } => {
             s.viewport = quotient_ui.viewport.zoom_at(mut s.viewport, w, h, x, y, factor)
         }
@@ -169,6 +179,7 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         Msg.PanBy { dx, dy } => { s.viewport = quotient_ui.viewport.pan(mut s.viewport, dx, dy) }
         Msg.GraphThis => { graph_this(mut s) }
         Msg.Slider { msg } => { quotient_ui.parameter_sliders.update(mut s.sliders, move msg) }
+        Msg.Derivative => { derivative_selected(mut s) }
     }
     move cmds
 }
@@ -272,7 +283,25 @@ fn graph_this(mut s: Model) {
         s.rail = move rail
     }
     s.pins = plan.pins
+    s.curve_selected = false
+    s.curve_action = ""
     s.tab = Tab.Graph
+}
+
+/// Derivative action for the active rail curve: adds the engine
+/// derivative as a new rail row.
+fn derivative_selected(mut s: Model) {
+    let source = quotient_ui.expression_rail.active_source(s.rail)
+    if quotient_ui.graph_to_solve.curve_body(source.clone()) is .Some(body) {
+        let res = quotient_ui.graph_to_solve.derivative_of(body)
+        if res.ok {
+            let _ = quotient_ui.expression_rail.add_row(mut s.rail, res.answer.clone())
+            s.curve_action = "d/dx = "
+            s.curve_action.push(res.answer)
+        } else {
+            s.curve_action = res.error.clone()
+        }
+    }
 }
 
 /// Paints the grid and axes of the shell viewport as quads.
@@ -412,6 +441,15 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: 
         v.button_styled("zoom-in", "Zoom in", tool_st, Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 1.25 })
         v.button_styled("zoom-out", "Zoom out", tool_st, Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 0.8 })
         v.button_styled("reset-view", "Reset view", tool_st, Msg.ResetView)
+    }
+    if s.curve_selected {
+        v.row("curve-actions", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            let act_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 8.0, pad: ui.Insets.xy(10.0, 5.0) })
+            v.button_styled("curve-derivative", "Derivative", act_st, Msg.Derivative)
+            if !s.curve_action.is_empty() {
+                v.text("curve-action-result", s.curve_action, v.style(ui.Style { color: .Some(t.muted) }))
+            }
+        }
     }
 }
 
