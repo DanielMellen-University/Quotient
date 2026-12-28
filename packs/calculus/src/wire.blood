@@ -215,6 +215,14 @@ pub fn handle_v1(request: [u8]) -> str {
     }
     let response = if envelope.op == "version" {
         version_operation(envelope.input)
+    } else if envelope.op == "auto" {
+        if quotient_engine.calculus_router.detect_calculus_intent(envelope.input) is .Some(calc_op) {
+            calculus_router_operation(calc_op, envelope.input)
+        } else {
+            fail_req("UNKNOWN_OP", "Unknown operation")
+        }
+    } else if quotient_engine.calculus_router.parse_op(envelope.op) is .Some(calc_op) {
+        calculus_router_operation(calc_op, envelope.input)
     } else {
         fail_req("UNKNOWN_OP", "Unknown operation")
     }
@@ -222,4 +230,24 @@ pub fn handle_v1(request: [u8]) -> str {
         return fail_req("OUTPUT_LIMIT", "Response exceeds the 262144 byte limit")
     }
     response
+}
+
+priv fn calculus_failure(error: quotient_engine.calculus_router.CalculusError) -> str {
+    let (code, msg) = match error {
+        .Parse(parsed) => return failure(parse_failure(parsed)),
+        .EmptyInput => ("INVALID_REQUEST", "Input must not be empty"),
+        .InvalidRequest(m) => ("INVALID_REQUEST", m.clone()),
+        .Unsupported(m) => ("UNSUPPORTED", m.clone()),
+        .Limit(m) => ("LIMIT", m.clone()),
+        .Internal(m) => ("INTERNAL", m.clone()),
+    }
+    fail_req(code, msg)
+}
+
+priv fn calculus_router_operation(op: quotient_engine.calculus_router.CalculusOp, input: str) -> str {
+    let routed = match (try quotient_engine.calculus_router.route_wasm(op, input)) {
+        .Ok(val) => val,
+        .Err(err) => return calculus_failure(err),
+    }
+    success_with_steps(quotient_engine.calculus_router.result_json(routed), try { routed.steps.to_json()? } catch { _ => "[]" })
 }
