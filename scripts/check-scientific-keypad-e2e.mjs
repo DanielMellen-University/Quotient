@@ -54,3 +54,19 @@ export const scientificKeypadScenarios = [{
     return 'all ten digits coalesce, repeated decimal is refused, leading decimal starts with zero'
   },
 }]
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 Graph keypad builds equations, grouping and arithmetic without changing adjacent fields',
+  async fn(page) {
+    await reveal(page, graph)
+    const neighbor = () => page.evaluate("document.querySelector('#rows .row:first-child input.row-input').value")
+    const before = {other:await neighbor(), solve:(await editorState(page, solve)).source}
+    await setSource(page, graph)
+    await keys(page, graph, 'y', 'equals', 'open', 'x', 'plus', '2', 'close', 'multiply', '3', 'minus', '4', 'divide', '5')
+    assert.deepEqual(await editorState(page, graph), {
+      source:'y = (x + 2) * 3 - 4/5', focused:true, path:'6.denominator',
+    })
+    assert.deepEqual({other:await neighbor(), solve:(await editorState(page, solve)).source}, before)
+    return 'real x/y, equals, parentheses and four arithmetic buttons target only the selected Graph row'
+  },
+})
