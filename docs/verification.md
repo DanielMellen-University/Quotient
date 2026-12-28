@@ -74,7 +74,7 @@ command covers both suites.
 
 | Check | Result |
 |---|---|
-| Workspace native tests (`blood test` over engine and UI) | 2,527 passed, 0 failed |
+| Workspace native tests (`blood test` over engine and UI) | 2,537 passed, 0 failed |
 | Golden suite | 254 fixtures across 14 categories, 37/37 direct native tests passed |
 | WASM goldens | 41 passed |
 | Step log WASM goldens | 8/8 goldens and 9 boundary cases passed |
@@ -83,12 +83,14 @@ command covers both suites.
 | Fuzz regression corpus | 94 passed across 7 files, zero traps |
 | WASM fuzz campaign | 25,000 inputs plus 1,000 batch inputs passed, zero traps |
 | Native fuzz suite | 25,000 engine inputs, 5,000 wire frames, 13 reproducers passed |
-| Engine WASM size | 954,633 raw / 343,329 gzip bytes |
-| UI native tests | 1,111 passed, 0 failed, including 17/17 error-message audit tests |
+| Engine WASM size | 954,633 raw / 343,310 gzip bytes |
+| UI native tests | 1,121 passed, 0 failed, including 17/17 error-message audit tests and 8/8 web bridge tests |
 | UI goldens and contrast audit | all match, 106 contrast pairs, 0 violations |
-| Graph perf | native p95 3.454 ms (budget 16.6 ms), browser HUD within the 60 fps budget |
+| Web app theme contrast | 30 pairs at WCAG AA or better |
+| Web app helper tests | 6 passed |
+| Graph perf | native p95 4.059 ms (budget 16.6 ms), browser pan and zoom p95 16.7 ms |
 | Browser smoke suite | 7/7 scenarios passed, 0 page errors, 0 console errors, 0 WASM traps |
-| UI web bundle | 1,163,090 gzip bytes (budget 4,194,304) |
+| UI web bundle | 1,180,551 gzip bytes (budget 4,194,304) |
 | Compiler warnings | none reported |
 
 ## Linux desktop build
@@ -121,6 +123,9 @@ v29, Vulkan, and the Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and
 Fontconfig development packages.
 
 ## Clean-checkout verification
+
+This run predates the browser app overhaul, so its UI counts and bundle
+size are the earlier ones.
 
 ```sh
 git clone --branch E/quotient-bug-bash <repository> /tmp/quotient-clean-verify
@@ -158,8 +163,7 @@ unit tests now expect `1.0.0`. The synthetic native libraries in
 The UI had no version of its own. `ui/version.blood` adds
 `app_version()`, which returns the engine identity, and
 `ui/version_tests.blood` checks that it equals `1.0.0`. The browser page
-title is now `Quotient`, and the caption under the canvas reads
-`Quotient 1.0.0: step-by-step solver and graphing calculator.`
+title is now `Quotient`, and the Settings panel shows `Quotient 1.0.0`.
 
 ### Release artifacts
 
@@ -170,11 +174,33 @@ Built outside the tracked tree with `scripts/build-ui-web.sh` and
 |---|---:|
 | Engine WASM, raw | 954,633 bytes (budget 955,000) |
 | Engine WASM, gzip | 343,310 bytes (budget 345,000) |
-| Web bundle, gzip total | 1,163,077 bytes (budget 4,194,304) |
-| Linux desktop binary | 3,973,304 bytes |
+| Web bundle, gzip total | 1,180,551 bytes (budget 4,194,304) |
+| Linux desktop binary | 3,959,736 bytes |
 
 The raw engine WASM size is unchanged by the version bump, and the gzip
 size dropped by 19 bytes. The desktop binary is an ELF 64-bit x86-64
 executable. Run headless, it exits with code 2 and reports that it was
 built without the wgpu-native v29 renderer, which is the documented
 result on this machine.
+
+## Browser app
+
+The browser build now serves the app in `ui/web/app`. It fills the
+window and was checked in headless Chrome at 1440x900, 1024x768, and
+390x844 in both themes. Every solve, curve sample, and curve action goes
+through `ui/web_bridge.blood` into the same Blood modules the desktop UI
+uses.
+
+`scripts/measure-ui-web.mjs` on the built bundle reported a p95 of
+16.8 ms for keystroke to paint, 16.7 ms for pan frames, and 16.8 ms for
+zoom frames, with no long tasks.
+
+`scripts/capture-media.mjs` and `scripts/build-media.py` produce every
+file under `docs/media` from the live app:
+
+| File | Size |
+|---|---|
+| `quotient-solve-light.png`, `quotient-solve-dark.png` | 1440x900 |
+| `quotient-graph-light.png`, `quotient-graph-dark.png` | 1440x900 |
+| `demo-solve-to-graph.gif` | 960x600, 12 frames, 383,892 bytes, loops |
+| `demo-slider-implicit-derivative.gif` | 960x600, 19 frames, 303,790 bytes, loops |
