@@ -71,3 +71,13 @@ Blood's UI library has no math layout engine, so Quotient has its own (`ui/types
 - integrals, sums, and limits with stacked bounds, Leibniz derivative fractions, and aligned matrices
 
 Variables are set in italic and named functions such as `sin` and `ln` upright, in STIX Two Math, with TeX-style spacing around operators. The finished layout is painted with the UI library's GPU drawing commands. The same layout can be written out as SVG, which the tests compare against checked-in snapshots. See the [typesetter notes](docs/TYPESETTER.md).
+
+### Rendering and WebAssembly pipeline
+
+1. `scripts/build-ui-web.sh` compiles the UI and the engine together into one `surface.wasm` module for `wasm32-unknown-unknown`, optimized for size, and copies the browser host files next to it.
+2. In the browser, `host.js` loads `surface.wasm`. The module has no host imports beyond the small half-float helpers the host supplies.
+3. Input events go to the Blood UI, which updates its state and calls the engine in-process to parse, solve, or sample curves.
+4. The UI returns draw commands. `render.js` draws them with WebGPU, using the WGSL shaders in `ui.wgsl`, and falls back to a 2D canvas when WebGPU is not available. Text labels are drawn on a separate canvas.
+5. A per-curve geometry cache keeps sampled curves between frames, so panning or zooming only re-samples the curves that need it.
+
+The Linux desktop build uses the same UI and engine code through Blood's native `pkg/ui` entry point.
