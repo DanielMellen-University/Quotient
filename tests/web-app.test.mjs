@@ -40,3 +40,10 @@ test('resultHtml shows Graph this only for plottable answers', () => {
   assert.ok(resultHtml('x = 2', r).includes('Graph this'))
   assert.ok(!resultHtml('x = 2', { ...r, plottable: false }).includes('Graph this'))
 })
+
+test('mathHtml nests right-associative power chains inside one superscript', () => {
+  assert.equal(mathHtml('e^x^2'), '<span class="math"><i>e</i><sup><i>x</i><sup>2</sup></sup></span>')
+  assert.equal(mathHtml('2^3^2'), '<span class="math">2<sup>3<sup>2</sup></sup></span>')
+  assert.equal(mathHtml('e^-x^2'), '<span class="math"><i>e</i><sup>-<i>x</i><sup>2</sup></sup></span>')
+  assert.ok(mathHtml('x^2').includes('<sup>2</sup>'))
+})
