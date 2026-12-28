@@ -156,7 +156,7 @@ function renderSliders() {
       '<input class="slider-value" type="text" inputmode="decimal" aria-label="Slider value-' + esc(n) + '" value="' + fmt(v, 2) + '"><span class="spacer"></span>' +
       '<button type="button" class="icon-only play" aria-label="Animate ' + esc(n) + '" aria-pressed="false" title="Animate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg></button>' +
       '<button type="button" class="icon-only drop" aria-label="Remove slider ' + esc(n) + '" title="Remove">' + CROSS + '</button></div>' +
-      '<div class="slider-track"><span>' + lo + '</span><input type="range" min="' + lo + '" max="' + hi + '" step="0.1" value="' + v + '" aria-label="Slider ' + esc(n) + '"><span>' + hi + '</span></div></div>'
+      '<div class="slider-track"><span>' + lo + '</span><input type="range" min="' + lo + '" max="' + hi + '" step="0.1" value="' + v + '" style="--fill:' + ((v - lo) / (hi - lo) * 100) + '%" aria-label="Slider ' + esc(n) + '"><span>' + hi + '</span></div></div>'
   }).join('') : ''
 }
 
@@ -167,6 +167,7 @@ function setParam(name, value, from) {
   if (el) {
     const range = el.querySelector('input[type=range]'), field = el.querySelector('.slider-value')
     if (from !== range) range.value = value
+    range.style.setProperty('--fill', ((range.value - range.min) / (range.max - range.min) * 100) + '%')
     if (from !== field) field.value = fmt(value, 2)
   }
   resample(true)
