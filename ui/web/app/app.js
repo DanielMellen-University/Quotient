@@ -305,8 +305,21 @@ function covers(outer, inner) {
   return outer && outer.x0 <= inner.x0 && outer.x1 >= inner.x1 && outer.y0 <= inner.y0 && outer.y1 >= inner.y1
 }
 
+// The graph analysis pack loads the first time the Graph view plots a row
+// and then stays instantiated. Plots are still computed by the engine
+// bridge until the bridge moves to the pack router.
+let graphPackRequested = false
+function loadGraphPack() {
+  if (graphPackRequested || !packs.isAvailable('graph2d')) return
+  graphPackRequested = true
+  packs.load('graph2d').then(got => {
+    if (got.status === 'error') graphPackRequested = false
+  })
+}
+
 function resample(coarse) {
   if (state.view === 'solve' || graph.w <= 1) return
+  loadGraphPack()
   const b = bindings()
   engine.bind(b)
   const view = graph.bounds()
