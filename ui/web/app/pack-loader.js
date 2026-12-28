@@ -22,3 +22,62 @@ export function packUrl(id, base = import.meta.url) {
   if (!pack) throw new Error('Unknown pack ' + id)
   return new URL('./packs/' + pack.file, base).href
 }
+
+export class PackLoadError extends Error {
+  constructor(pack, reason, message) {
+    super(message)
+    this.name = 'PackLoadError'
+    this.pack = pack
+    this.reason = reason
+  }
+}
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+function unpack(packed) {
+  const bits = BigInt.asUintN(64, BigInt(packed))
+  return [Number(bits >> 32n), Number(bits & 0xffffffffn)]
+}
+
+// Wraps one instantiated pack behind the shared pack ABI (section 20).
+export function wrapPack(id, exports) {
+  for (const name of ['blood_alloc', 'blood_free', 'quotient_call', 'quotient_pack_info']) {
+    if (typeof exports[name] !== 'function') throw new PackLoadError(id, 'abi', 'missing export ' + name)
+  }
+  if (!(exports.memory instanceof WebAssembly.Memory)) throw new PackLoadError(id, 'abi', 'missing memory export')
+  if (typeof exports.__wasm_call_ctors === 'function') exports.__wasm_call_ctors()
+
+  function readPacked(packed) {
+    const [ptr, len] = unpack(packed)
+    if (!ptr) throw new PackLoadError(id, 'abi', 'the pack returned an empty buffer')
+    try {
+      return decoder.decode(new Uint8Array(exports.memory.buffer, ptr, len))
+    } finally {
+      exports.blood_free(ptr, len)
+    }
+  }
+
+  return {
+    id,
+    exports,
+    info() {
+      return JSON.parse(readPacked(exports.quotient_pack_info()))
+    },
+    protocol() {
+      return typeof exports.quotient_version === 'function' ? exports.quotient_version() : null
+    },
+    call(request) {
+      const bytes = encoder.encode(typeof request === 'string' ? request : JSON.stringify(request))
+      const size = Math.max(1, bytes.length)
+      const ptr = exports.blood_alloc(size, 1) >>> 0
+      if (!ptr) throw new Error('Out of memory in the ' + id + ' pack')
+      try {
+        new Uint8Array(exports.memory.buffer, ptr, bytes.length).set(bytes)
+        return JSON.parse(readPacked(exports.quotient_call(ptr, bytes.length)))
+      } finally {
+        exports.blood_free(ptr, size)
+      }
+    },
+  }
+}
