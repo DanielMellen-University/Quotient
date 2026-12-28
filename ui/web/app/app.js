@@ -8,7 +8,7 @@ import { getOperation, operationForChip, packForOperation, validateOperationInpu
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard } from './keyboard-panel.js'
-import { appendGraphRow } from './graph-rail.js'
+import { appendGraphRow, isGraphExpression } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -207,6 +207,7 @@ function bindings() {
   const out = {}
   for (const [k, v] of Object.entries(state.sliders)) out[k] = v
   for (const r of state.rows) {
+    if (!isGraphExpression(r)) continue
     const m = /^\s*([A-Za-z_]\w*)\s*=\s*(-?\d*\.?\d+)\s*$/.exec(r.source)
     if (m && engine.analyze(r.source).kind === 'slider') out[m[1]] = Number(m[2])
   }
@@ -247,7 +248,7 @@ function renderSub(r) {
 }
 
 function renderLegend() {
-  $('legend').innerHTML = state.rows.filter(r => r.visible && r.source.trim()).map(r =>
+  $('legend').innerHTML = state.rows.filter(r => isGraphExpression(r) && r.visible && r.source.trim()).map(r =>
     '<div class="legend-item" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '"><i class="dot"></i>' + mathHtml(r.label || r.source) + '</div>').join('')
 }
 
@@ -310,7 +311,7 @@ function resample(coarse) {
   const wide = graph.bounds(0.5)
   const curves = []
   for (const r of state.rows) {
-    if (!r.visible || !r.source.trim()) continue
+    if (!isGraphExpression(r) || !r.visible || !r.source.trim()) continue
     const a = engine.analyze(r.source)
     if (a.state !== 'valid' || a.kind === 'slider') continue
     const params = a.params.map(p => p + '=' + b[p]).join(',')

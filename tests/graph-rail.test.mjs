@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendGraphRow } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemType, isGraphExpression } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -23,4 +23,14 @@ test('a new workspace can restart names without reusing graph IDs', () => {
   state.nextNumber = 1
   const row = appendGraphRow(state, 'x^2', { color: 4, dashed: true, label: 'Curve' })
   assert.deepEqual([row.id, row.number, row.color, row.dashed, row.label], [2, 1, 4, true, 'Curve'])
+})
+
+test('the graph model accepts five distinct item types and rejects unknown ones', () => {
+  const state = createState()
+  assert.deepEqual(GRAPH_ITEM_TYPES.map(type => type.id), ['expression', 'note', 'table', 'folder', 'image'])
+  assert.deepEqual(GRAPH_ITEM_TYPES.map(type => graphItemType(type.id).key), ['e', 'n', 't', 'f', 'i'])
+  const rows = GRAPH_ITEM_TYPES.map(type => appendGraphRow(state, '', { type: type.id }))
+  assert.deepEqual(rows.filter(isGraphExpression), [rows[0]])
+  assert.throws(() => appendGraphRow(state, '', { type: '__proto__' }), RangeError)
+  assert.equal(state.nextId, 6)
 })

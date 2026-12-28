@@ -1,10 +1,27 @@
 // Model helpers for the graph expression list. No DOM or engine calls here.
+export const GRAPH_ITEM_TYPES = Object.freeze([
+  Object.freeze({ id: 'expression', label: 'Expression', key: 'e' }),
+  Object.freeze({ id: 'note', label: 'Note', key: 'n' }),
+  Object.freeze({ id: 'table', label: 'Table', key: 't' }),
+  Object.freeze({ id: 'folder', label: 'Folder', key: 'f' }),
+  Object.freeze({ id: 'image', label: 'Image', key: 'i' }),
+])
+
+export function graphItemType(id) {
+  return GRAPH_ITEM_TYPES.find(type => type.id === id)
+}
+
+export function isGraphExpression(row) {
+  return row.type === 'expression'
+}
 export function appendGraphRow(state, source = '', opts = {}) {
+  const type = opts.type ?? 'expression'
+  if (!graphItemType(type)) throw new RangeError('Unknown graph item type: ' + type)
   const used = new Set(state.rows.map(row => row.color))
   let color = 0
   while (used.has(color) && color < 64) color++
   const row = {
-    id: state.nextId++, number: state.nextNumber++, source, color: opts.color ?? color,
+    id: state.nextId++, number: state.nextNumber++, type, source, color: opts.color ?? color,
     visible: true, dashed: !!opts.dashed, label: opts.label || '', cache: null, key: '',
   }
   state.rows.push(row)
