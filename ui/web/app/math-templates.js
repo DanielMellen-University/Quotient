@@ -123,6 +123,11 @@ for (let n = 2; n <= 7; n++) add('column-vector-' + n, 'matrix', () => matrixTem
 add('matrix-custom', 'matrix', () => matrixTemplate(2, 3))
 
 // Numeric keypad
+// Physical calculator order, separate from the internal template inventory.
+export const SCIENTIFIC_DIGITS = Object.freeze([
+  '7', '8', '9', '4', '5', '6', '1', '2', '3', '0',
+])
+
 for (let d = 0; d <= 9; d++) add(String(d), 'numeric', () => ({ nodes: [num(d)] }))
 add('decimal', 'numeric', () => ({ nodes: [num('0.')] }))
 for (const o of ['+', '-']) add(o, 'numeric', () => ({ nodes: [op(o)] }))

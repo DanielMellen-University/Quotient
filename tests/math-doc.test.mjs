@@ -498,7 +498,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -778,5 +778,13 @@ test('random edit sequences keep the invariants after every edit', () => {
       const out = toEngineSource(doc)
       if (out.incomplete) assert.ok(out.emptySlots.length > 0)
     }
+  }
+})
+
+
+test('scientific digit keys follow calculator order and use exact number nodes', () => {
+  assert.deepEqual(SCIENTIFIC_DIGITS, ['7', '8', '9', '4', '5', '6', '1', '2', '3', '0'])
+  for (const digit of SCIENTIFIC_DIGITS) {
+    assert.deepEqual(buildTemplate(digit).nodes, [num(digit)])
   }
 })
