@@ -325,3 +325,29 @@ test('deleting a selection across slots removes exactly the highlighted expressi
   assert.deepEqual(doc.root.children.map(n => n.value), ['+', 'x'])
   assert.deepEqual(doc.caret, { path: [], offset: 0 })
 })
+
+test('slash wraps the preceding term and focuses the denominator', async () => {
+  const { insertNotation, setCaret } = await import('../math-edit.js')
+  const doc = documentFromTyping('a+2*x')
+  setCaret(doc, [], doc.root.children.length)
+  assert.equal(insertNotation(doc, '/'), true)
+  const node = doc.root.children[2]
+  assert.equal(node.type, 'frac')
+  assert.deepEqual(node.numerator.children.map(n => n.value), ['2', '*', 'x'])
+  assert.deepEqual(doc.caret, { path: [{ index: 2, slot: 'denominator' }], offset: 0 })
+})
+
+test('selected base becomes an exponent base and a second script preserves the first', async () => {
+  const { insertNotation, setSelection, setCaret } = await import('../math-edit.js')
+  const doc = documentFromTyping('a+b')
+  setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 3 })
+  insertNotation(doc, '^')
+  assert.equal(doc.root.children[0].type, 'sup')
+  assert.equal(doc.root.children[0].base.children.length, 3)
+  assert.equal(doc.caret.path.at(-1).slot, 'upper')
+  setCaret(doc, [], 1)
+  insertNotation(doc, '_')
+  assert.equal(doc.root.children[0].type, 'subsup')
+  assert.equal(doc.caret.path.at(-1).slot, 'lower')
+  assert.equal(validateDocument(doc).ok, true)
+})

@@ -3,8 +3,8 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  cloneNode, clonePath, emptyRow, getSlot, isEmptyRow, parentOf, placeholder,
-  rowAt, samePath, samePos, slotNames, token,
+  cloneNode, clonePath, emptyRow, frac, getSlot, isEmptyRow, parentOf, placeholder,
+  rowAt, samePath, samePos, slotNames, sub, subsup, sup, token,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -584,4 +584,49 @@ export function backspaceExpression(doc) {
   normalize(parent.row)
   setCaret(doc, path.slice(0, -1), parent.index + offset)
   return doc
+}
+
+const TERM_BOUNDARIES = new Set(['+', '-', '=', '<', '>', '<=', '>=', '!=', ',', ';'])
+
+export function insertNotation(doc, key) {
+  if (!['/', '^', '_'].includes(key)) return false
+  const selected = selectedExpression(doc)
+  if (selected) deleteExpressionSelection(doc)
+  const r = caretRow(doc)
+  const end = doc.caret.offset
+  let start = end
+  if (!selected && end > 0) {
+    start--
+    if (key === '/') {
+      while (start > 0 && !TERM_BOUNDARIES.has(r.children[start - 1].value)) start--
+      const previous = r.children[start - 1]
+      const before = r.children[start - 2]
+      if (previous && ['+', '-'].includes(previous.value) &&
+        (!before || before.kind === 'operator' || before.value === ',')) start--
+    } else if (r.children[start].value === '!' && start > 0) {
+      start--
+    }
+  }
+  const picked = selected ? selected.children : r.children.slice(start, end)
+  const base = picked.length ? { type: 'row', children: picked } : undefined
+  let node
+  let slot
+  if (key === '/') {
+    node = frac(base)
+    slot = base ? 'denominator' : 'numerator'
+  } else if (key === '^' && picked.length === 1 && picked[0].type === 'sub') {
+    node = subsup(picked[0].base, picked[0].lower)
+    slot = 'upper'
+  } else if (key === '_' && picked.length === 1 && picked[0].type === 'sup') {
+    node = subsup(picked[0].base, undefined, picked[0].upper)
+    slot = 'lower'
+  } else {
+    node = key === '^' ? sup(base) : sub(base)
+    slot = base ? key === '^' ? 'upper' : 'lower' : 'base'
+  }
+  if (isEmptyRow(r)) r.children.splice(0, 1, node)
+  else r.children.splice(start, end - start, node)
+  enterSlot(doc, doc.caret.path, start, slot)
+  clearSelection(doc)
+  return true
 }
