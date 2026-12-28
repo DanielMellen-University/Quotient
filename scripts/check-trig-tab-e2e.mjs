@@ -176,6 +176,22 @@ async function testGraph(page) {
   return '24 Graph clicks produce call bodies without touching Solve or the adjacent row'
 }
 
+async function testNested(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  await prepare(page, solve, '2 + ')
+  await click(page, solveDock + ' ' + key('sin'))
+  await click(page, solveDock + ' ' + key('arccosh'))
+  assert.deepEqual(await editorState(page, solve), {
+    value: '2 + sin(arccosh())', focused: true, inside: true, offset: '2 + sin(arccosh('.length,
+  })
+  await page.s.send('Input.insertText', { text: 'x' })
+  assert.equal((await editorState(page, solve)).value, '2 + sin(arccosh(x))')
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'nested call serializes exactly and accepts input in the inner parentheses'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -185,4 +201,5 @@ export const trigScenarios = [
   { name: 'QT-141 links every visible family heading to its group in both docks', fn: testNames },
   { name: 'QT-141 keeps a real keyboard focus ring including forced colors', fn: testFocusIndicator },
   { name: 'QT-141 all 24 real keys target the active Graph expression only', fn: testGraph },
+  { name: 'QT-141 preserves the argument slot when nesting one arc function in another', fn: testNested },
 ]
