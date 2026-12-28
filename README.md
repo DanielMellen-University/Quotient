@@ -48,6 +48,7 @@ Quotient
   ui/       Blood GPU UI: shell, Solve and Graph tabs, math typesetter, graph canvas
   ui/web/   Browser app (HTML, CSS, Canvas 2D graph) and the vendored Blood ui.web host
   bench/    Engine benchmark suite
+  packs/    Engine WASM packs for v2, starting with the core pack
   docs/     Design notes, API contract, and demo media
   scripts/  Build, test, benchmark, and media scripts
 ```
