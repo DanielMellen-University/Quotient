@@ -1,5 +1,6 @@
 // QT-140: real pointer/keyboard inputs drive the shared editor and docks.
 import assert from 'node:assert/strict'
+import { readFile, writeFile } from 'node:fs/promises'
 
 const solve = { view: 'Solve', dock: '#solve-keyboard', input: '#solve-input' }
 const graph = { view: 'Graph', dock: '#graph-keyboard', input: '#rows .row:nth-child(2) input.row-input' }
@@ -87,6 +88,88 @@ async function checkLetters(page, surface, group) {
     }, surface.view + ' ' + id)
   }
   await resetGroup(page, surface)
+}
+
+async function groupScreenshot(page, surface, group) {
+  await page.s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
+  const selector = surface.dock + ' [data-keyboard-group="' + group.tab + '"]'
+  const clip = await page.evaluate(`(() => {
+    document.activeElement.blur()
+    const panel = document.querySelector(${JSON.stringify(selector)})
+    panel.scrollIntoView({ block: 'nearest' })
+    const r = panel.getBoundingClientRect()
+    const x = Math.floor(r.left + scrollX), y = Math.floor(r.top + scrollY)
+    return { x, y, width: Math.ceil(r.right + scrollX) - x,
+      height: Math.ceil(r.bottom + scrollY) - y, scale: 1 }
+  })()`)
+  const shot = await page.s.send('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true })
+  return Buffer.from(shot.result.data, 'base64')
+}
+
+async function greekVisualDifference(page, measured, reference) {
+  const sources = [measured, reference].map(value => 'data:image/png;base64,' + value.toString('base64'))
+  return page.evaluate(`(async sources => {
+    const [first, second] = await Promise.all(sources.map(async src => {
+      const image = new Image()
+      image.src = src
+      await image.decode()
+      return image
+    }))
+    if (first.width !== second.width || first.height !== second.height) return null
+    const canvas = document.createElement('canvas')
+    canvas.width = first.width
+    canvas.height = first.height
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    const pixels = [first, second].map(image => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(image, 0, 0)
+      return ctx.getImageData(0, 0, canvas.width, canvas.height).data
+    })
+    let total = 0
+    for (let i = 0; i < pixels[0].length; i += 4) {
+      for (let c = 0; c < 3; c++) total += Math.abs(pixels[0][i + c] - pixels[1][i + c])
+    }
+    return total / (canvas.width * canvas.height * 3)
+  })(${JSON.stringify(sources)})`)
+}
+
+async function checkGreekVisuals(page) {
+  await page.s.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
+  })
+  try {
+    await page.waitFor(() => page.evaluate('innerWidth === 1280'), 3000, 'Greek golden viewport')
+    const startTheme = await page.evaluate('document.documentElement.dataset.theme')
+    const snapshots = {}
+    for (const theme of ['dark', 'light']) {
+      if (await page.evaluate('document.documentElement.dataset.theme') !== theme) {
+        await page.clickLabel(theme === 'light' ? 'Dark mode: on' : 'Dark mode: off')
+      }
+      for (const group of [lower, upper]) {
+        await openGroup(page, solve, group)
+        const png = await groupScreenshot(page, solve, group)
+        const filename = group.tab + '-' + theme + '.png'
+        snapshots[filename] = png
+        const file = new URL('../ui/web/e2e/goldens/keyboard-' + filename, import.meta.url)
+        if (process.env.QUOTIENT_UPDATE_GREEK_GOLDENS === '1') await writeFile(file, png)
+        else {
+          const score = await greekVisualDifference(page, png, await readFile(file))
+          assert.ok(score !== null && score <= 6, filename + ' layout/style changed: ' + score)
+        }
+      }
+    }
+    for (const group of [lower, upper]) {
+      const contrast = await greekVisualDifference(page, snapshots[group.tab + '-dark.png'], snapshots[group.tab + '-light.png'])
+      assert.ok(contrast !== null && contrast >= 95, 'Greek theme captures must be distinct')
+    }
+    if (await page.evaluate('document.documentElement.dataset.theme') !== startTheme) {
+      await page.clickLabel(startTheme === 'light' ? 'Dark mode: on' : 'Dark mode: off')
+    }
+    await resetGroup(page, solve)
+  } finally {
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  return 'both alphabet panels match independently scoped light and dark PNGs'
 }
 
 export const greekKeyboardScenarios = [
@@ -406,5 +489,9 @@ export const greekKeyboardScenarios = [
       await resetGroup(page, solve)
       return 'synthetic clipboard preserves lowercase pi and capital Pi distinctly'
     },
+  },
+  {
+    name: 'QT-140 Greek group visual goldens match both themes',
+    fn: checkGreekVisuals,
   },
 ]
