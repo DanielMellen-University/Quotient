@@ -111,4 +111,20 @@ export const ROWS = [
   ['series.sum', 'Summation', 'Series', 'calculus', 'sum', null, [[E, 'term', true], [V, 'index', false], ['expression', 'lower', false], ['expression', 'upper', false]], 'sum([], [], [], [])', ['sum', 'summation', 'sigma', 'series sum'], 'expression', 'pack_pending'],
   ['series.product', 'Product', 'Series', 'calculus', 'product', null, [[E, 'term', true], [V, 'index', false], ['expression', 'lower', false], ['expression', 'upper', false]], '', ['product', 'pi notation'], 'expression', 'pack_pending'],
   ['series.radius', 'Radius of convergence', 'Series', 'calculus', 'radius', null, [[E, 'term', true], [V, V, false]], '', ['radius of convergence', 'interval of convergence'], 'interval', 'pack_pending'],
+
+  // Linear algebra and matrices.
+  ['linalg.determinant', 'Determinant', 'Linear Algebra & Matrices', 'linalg', 'det', null, [['matrix', 'matrix', true]], 'det([])', ['determinant', 'det'], 'number', 'ready'],
+  ['linalg.inverse', 'Matrix inverse', 'Linear Algebra & Matrices', 'linalg', 'inverse', null, [['matrix', 'matrix', true]], 'inv([])', ['matrix inverse', 'invert matrix'], 'matrix', 'ready'],
+  ['linalg.transpose', 'Transpose', 'Linear Algebra & Matrices', 'linalg', 'transpose', null, [['matrix', 'matrix', true]], '', ['transpose'], 'matrix', 'ready'],
+  ['linalg.rref', 'Row echelon form', 'Linear Algebra & Matrices', 'linalg', 'rref', null, [['matrix', 'matrix', true]], 'rref([])', ['rref', 'row reduce', 'gaussian elimination'], 'matrix', 'ready'],
+  ['linalg.rank', 'Rank', 'Linear Algebra & Matrices', 'linalg', 'rank', null, [['matrix', 'matrix', true]], '', ['rank'], 'number', 'ready'],
+  ['linalg.trace', 'Trace', 'Linear Algebra & Matrices', 'linalg', 'trace', null, [['matrix', 'matrix', true]], '', ['trace'], 'number', 'pack_pending'],
+  ['linalg.eigenvalues', 'Eigenvalues', 'Linear Algebra & Matrices', 'linalg', 'eigenvalues', null, [['matrix', 'matrix', true]], '', ['eigenvalues', 'characteristic polynomial'], 'list', 'pack_pending'],
+  ['linalg.eigenvectors', 'Eigenvectors', 'Linear Algebra & Matrices', 'linalg', 'eigenvectors', null, [['matrix', 'matrix', true]], '', ['eigenvectors', 'eigenspace'], 'vectors', 'pack_pending'],
+  ['linalg.diagonalize', 'Diagonalization', 'Linear Algebra & Matrices', 'linalg', 'diagonalize', null, [['matrix', 'matrix', true]], '', ['diagonalize', 'diagonalization'], 'matrices', 'pack_pending'],
+  ['linalg.lu', 'LU decomposition', 'Linear Algebra & Matrices', 'linalg', 'lu', null, [['matrix', 'matrix', true]], '', ['lu', 'lu decomposition', 'lu factorization'], 'matrices', 'pack_pending'],
+  ['linalg.qr', 'QR decomposition', 'Linear Algebra & Matrices', 'linalg', 'qr', null, [['matrix', 'matrix', true]], '', ['qr', 'qr decomposition'], 'matrices', 'pack_pending'],
+  ['linalg.svd', 'Singular value decomposition', 'Linear Algebra & Matrices', 'linalg', 'svd', null, [['matrix', 'matrix', true]], '', ['svd', 'singular values'], 'matrices', 'pack_pending'],
+  ['linalg.dot_product', 'Dot product', 'Linear Algebra & Matrices', 'linalg', 'dot', null, [['vector', 'vector1', true], ['vector', 'vector2', true]], '', ['dot product', 'scalar product'], 'number', 'pack_pending'],
+  ['linalg.cross_product', 'Cross product', 'Linear Algebra & Matrices', 'linalg', 'cross', null, [['vector', 'vector1', true], ['vector', 'vector2', true]], '', ['cross product', 'vector product'], 'vector', 'pack_pending'],
 ]
