@@ -498,7 +498,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, buildTemplate, insertScientificKey, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, SCIENTIFIC_KEYS, buildTemplate, insertScientificKey, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -903,4 +903,14 @@ test('scientific Clear resets the whole expression and nested caret without leav
   assert.equal(insertScientificKey(doc, 'clear'), true)
   assert.deepEqual(valid(doc), createDocument())
   assert.equal(insertScientificKey(doc, 'clear'), false)
+})
+
+test('scientific keypad exposes six complete rows with unique IDs and names', () => {
+  assert.equal(SCIENTIFIC_KEYS.length, 30)
+  const keys = SCIENTIFIC_KEYS.map(key => key.key)
+  assert.equal(new Set(keys).size, keys.length)
+  assert.deepEqual(keys.filter(key => /[0-9]/.test(key)), SCIENTIFIC_DIGITS)
+  assert.deepEqual(keys.slice(0, 5), ['7', '8', '9', 'divide', 'clear'])
+  assert.ok(SCIENTIFIC_KEYS.every(({ label, caption }) => label && caption))
+  assert.ok(Object.isFrozen(SCIENTIFIC_KEYS) && SCIENTIFIC_KEYS.every(Object.isFrozen))
 })

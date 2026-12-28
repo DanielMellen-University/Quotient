@@ -183,6 +183,18 @@ scientificKey('inverse', '1/x', 'Reciprocal', doc => {
 
 scientificKey('clear', 'C', 'Clear expression', clearScientificExpression)
 
+export const SCIENTIFIC_KEYS = Object.freeze([
+  ['7', '8', '9', 'divide', 'clear'],
+  ['4', '5', '6', 'multiply', 'power'],
+  ['1', '2', '3', 'minus', 'sqrt'],
+  ['0', 'decimal', 'equals', 'plus', 'pi'],
+  ['open', 'close', 'x', 'y', 'absolute'],
+  ['square', 'root', 'log', 'factorial', 'inverse'],
+].flat().map(key => {
+  const { caption, label } = scientificKeys.get(key)
+  return Object.freeze({ key, caption, label })
+}))
+
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false
 }
