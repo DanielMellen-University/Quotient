@@ -122,6 +122,37 @@ for (const op of ["plot_explicit", "plot_implicit", "solve_linear", "solve_quadr
   assert.equal(response.error.code, "UNKNOWN_OP");
 }
 
+// Protocol edges: malformed envelopes, unsupported versions, object inputs,
+// invalid UTF-8, and the request size limit give the standalone engine's
+// error envelopes.
+const encoder = new TextEncoder();
+const edges = [
+  "{", "[]", "null", "", "   ", "not json",
+  '{"v":2,"op":"parse","input":"x"}', '{"v":-1,"op":"parse","input":"x"}',
+  '{"v":1.0,"op":"parse","input":"x"}', '{"v":"1","op":"parse","input":"x"}',
+  '{"v":1,"op":"parse"}', '{"op":"parse","input":"x"}',
+  '{"v":1,"op":"parse","input":"x","extra":1}', '{"v":1,"v":1,"op":"parse","input":"x"}',
+  '{"v":1,"op":"parse","input":5}', '{"v":1,"op":"parse","input":{"expressions":["x"]}}',
+  '{"v":1,"op":"classify","input":{"curves":[]}}', '{"v":1,"op":"version","input":{}}',
+  '{"v":1,"op":"record_steps","input":"{}"}', '{"v":1,"op":"format","input":"x"} trailing',
+  '  { "v" : 1 , "op" : "format" , "input" : "(x+1)/2" }  ',
+  '{"v":1,"op":"parse","input":"x"}' + " ".repeat(32768),
+  " ".repeat(32769),
+];
+for (const text of edges) {
+  const bytes = encoder.encode(text);
+  const fromCore = JSON.stringify(core.callRaw(bytes));
+  const fromEngine = JSON.stringify(engine.callRaw(bytes));
+  if (fromCore !== fromEngine) {
+    throw new Error(`protocol edge ${JSON.stringify(text.slice(0, 80))}:
+core:   ${fromCore}
+engine: ${fromEngine}`);
+  }
+}
+const badUtf8 = Uint8Array.from([123, 34, 118, 34, 58, 49, 44, 255, 125]);
+assert.equal(JSON.stringify(core.callRaw(badUtf8)), JSON.stringify(engine.callRaw(badUtf8)));
+console.log(`core pack protocol edges: ${edges.length + 1} requests match the standalone engine`);
+
 // Numeric evaluation: quotient_eval_batch agrees with the standalone engine.
 function evalBatch(bytes, source, xs) {
   const module = new WebAssembly.Module(bytes);
