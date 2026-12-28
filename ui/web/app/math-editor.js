@@ -40,6 +40,45 @@ function restoreGreekKeyTokens(previous, current) {
   return restored
 }
 
+// The source serializer may spell an implicit product as '*'. The native
+// parser then sees an extra operator. Match the original model first, and
+// remove only extra separators in the scratch parse; explicit operators
+// remain matched one-to-one. No mutation occurs on a mismatched tree.
+function reconcileGreekKeySource(previous, current) {
+  const glyphs = []
+  const separators = []
+  const isProduct = node => node?.type === 'token' && node.kind === 'operator' && node.value === '*'
+
+  function match(before, after) {
+    if (!before || !after || before.type !== after.type) return false
+    if (before.type === 'token') {
+      if (before.kind !== after.kind || before.value !== after.value) return false
+      if (before[GREEK_KEY_TOKEN]) glyphs.push(after)
+      return true
+    }
+    if (before.type === 'row') {
+      let index = 0
+      for (const node of before.children) {
+        if (!isProduct(node) && isProduct(after.children[index])) {
+          separators.push([after.children, index++])
+        }
+        if (!match(node, after.children[index++])) return false
+      }
+      return index === after.children.length
+    }
+    if (before.op !== after.op || before.kind !== after.kind) return false
+    const slots = slotNames(before)
+    const freshSlots = slotNames(after)
+    return slots.length === freshSlots.length && slots.every((slot, index) =>
+      slot === freshSlots[index] && match(getSlot(before, slot), getSlot(after, slot)))
+  }
+
+  if (!match(previous, current) || !glyphs.length) return false
+  for (const [children, index] of separators.reverse()) children.splice(index, 1)
+  for (const node of glyphs) node[GREEK_KEY_TOKEN] = true
+  return true
+}
+
 const selectionStyles = new WeakSet()
 function installSelectionStyle(owner) {
   if (selectionStyles.has(owner)) return
@@ -311,6 +350,7 @@ export class MathEditor {
     // Fresh spans reflect the current serialized value. An edited tree can
     // retain stale source spans from the expression it was built from.
     const source = this.modelOwned ? documentFromTyping(this.value) : this.doc
+    if (this.modelOwned) reconcileGreekKeySource(this.doc.root, source.root)
     const focus = offsetForPosition(source, this.doc.caret, length)
     const anchor = this.doc.anchor ? offsetForPosition(source, this.doc.anchor, length) : focus
     const all = this.wholeSelection()
@@ -343,9 +383,11 @@ export class MathEditor {
     if (!this.structuredCaret) {
       const start = focused ? current.start : text.length
       const end = focused ? current.end : start
-      this.doc = documentFromInputSelection(text, start, end, current.direction)
+      const parsed = unchangedKeyboardTree ? documentFromTyping(text) : null
+      const reconciledGreekKeys = parsed && reconcileGreekKeySource(unchangedKeyboardTree, parsed.root)
+      this.doc = documentFromInputSelection(text, start, end, current.direction, parsed)
       this.docValue = text
-      const restoredGreekKeys = restoreGreekKeyTokens(unchangedKeyboardTree, this.doc.root)
+      const restoredGreekKeys = reconciledGreekKeys || restoreGreekKeyTokens(unchangedKeyboardTree, this.doc.root)
       const restoredCalls = restoreKeyboardCallPairs(unchangedKeyboardTree, this.doc.root)
       if (restoredGreekKeys || restoredCalls) {
         this.structuredCaret = true

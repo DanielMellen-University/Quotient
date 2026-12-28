@@ -629,6 +629,78 @@ export const greekKeyboardScenarios = [
     },
   },
   {
+    name: 'QT-140 implicit product source preserves native caret and Greek glyph provenance',
+    async fn(page) {
+      for (const surface of [solve, graph]) {
+        await openGroup(page, surface, lower)
+        async function makeFactor(text = '2') {
+          await click(page, surface.dock + ' [aria-controls$="-group-greek-lower"]')
+          await setSource(page, surface)
+          await click(page, keySelector(surface, lower, 'alpha'))
+          await page.s.send('Input.insertText', { text })
+        }
+        async function afterGreekGlyph() {
+          await page.key('Home')
+          await page.key('ArrowRight')
+          assert.equal((await editState(page, surface)).caretOffset, 5, surface.view + ' after Greek name')
+        }
+
+        await makeFactor()
+        const factor = await editState(page, surface)
+        assert.equal(factor.source, 'alpha*2')
+        assert.equal(factor.caretOffset, factor.source.length, surface.view + ' native caret at end')
+        await page.s.send('Input.insertText', { text: '3' })
+        const continued = await editState(page, surface)
+        assert.equal(continued.source, 'alpha*23')
+        assert.equal(continued.caretOffset, continued.source.length)
+        await page.key('z', 2)
+        assert.equal((await editState(page, surface)).source, 'alpha*2')
+        await afterGreekGlyph()
+        await page.key('Backspace')
+        assert.equal((await editState(page, surface)).source, '2', 'adding a factor must not leave a literal separator')
+        await page.key('z', 2)
+        assert.equal((await editState(page, surface)).source, 'alpha*2')
+        await page.key('Backspace')
+        assert.equal((await editState(page, surface)).source, '2', 'undo preserves the Greek key provenance')
+
+        for (const [tab, alias] of [['basic', '[data-basic-template="sin"]'], ['trig', '[data-trig-key="sin"]']]) {
+          await makeFactor()
+          await click(page, surface.dock + ' [aria-controls$="-group-' + tab + '"]')
+          await click(page, surface.dock + ' ' + alias)
+          assert.equal((await editState(page, surface)).source, 'alpha*2sin()')
+          await page.key('Home')
+          await page.key('End')
+          await page.key('ArrowLeft')
+          assert.ok((await editState(page, surface)).caretPath?.endsWith('.body'))
+          await page.key('Backspace')
+          assert.equal((await editState(page, surface)).source, 'alpha*2', 'untouched call cancels after native resync')
+          await afterGreekGlyph()
+          await page.key('Backspace')
+          assert.equal((await editState(page, surface)).source, '2', 'Greek glyph also remains atomic')
+        }
+
+        await click(page, surface.dock + ' [aria-controls$="-group-greek-lower"]')
+        await setSource(page, surface)
+        await page.s.send('Input.insertText', { text: 'x*2' })
+        await page.key('Home')
+        await page.key('ArrowRight', 8)
+        await click(page, keySelector(surface, lower, 'alpha'))
+        assert.equal((await editState(page, surface)).source, 'alpha * 2')
+        await afterGreekGlyph()
+        await page.key('Backspace')
+        assert.equal((await editState(page, surface)).source, ' * 2', 'the authored star remains')
+        await setSource(page, surface)
+        await page.s.send('Input.insertText', { text: 'alpha*2' })
+        await page.evaluate(`document.querySelector(${JSON.stringify(surface.input)}).setSelectionRange(5, 5)`)
+        await page.key('Backspace')
+        assert.equal((await editState(page, surface)).source, 'alph*2', 'authored letters still delete separately')
+        await resetGroup(page, surface)
+      }
+      await page.clickLabel('Solve')
+      return 'native caret follows implicit products; Greek and call provenance survives without dropping authored stars'
+    },
+  },
+  {
     name: 'QT-140 Greek group visual goldens match both themes',
     fn: checkGreekVisuals,
   },
