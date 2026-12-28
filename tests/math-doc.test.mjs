@@ -83,3 +83,65 @@ test('cursor paths resolve to slot rows', () => {
   assert.equal(pathKey(path), '0.radicand/0.denominator')
   assert.equal(rowAt(doc.root, [{ index: 3, slot: 'body' }]), null)
 })
+
+import { insertNode, insertTemplate, insertToken, setCaret } from '../ui/web/app/math-edit.js'
+
+const id = name => token(name, 'identifier')
+const num = value => token(String(value), 'number')
+const op = value => token(value, 'operator')
+
+function valid(doc) {
+  const result = validateDocument(doc)
+  assert.ok(result.ok, result.errors.join('; '))
+  return doc
+}
+
+function type(doc, text) {
+  for (const ch of text) {
+    if (/[0-9.]/.test(ch)) insertToken(doc, ch, 'number')
+    else if (/[a-z]/i.test(ch)) insertToken(doc, ch, 'identifier')
+    else insertToken(doc, ch, 'operator')
+    valid(doc)
+  }
+  return doc
+}
+
+test('insert places tokens at the caret and replaces the placeholder', () => {
+  const doc = valid(createDocument())
+  type(doc, '2x')
+  assert.equal(doc.root.children.length, 2)
+  assert.equal(doc.caret.offset, 2)
+  setCaret(doc, [], 1)
+  insertToken(doc, '+', 'operator')
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['2', '+', 'x'])
+})
+
+test('insertNode inserts a structure and leaves the caret after it', () => {
+  const doc = createDocument()
+  insertNode(doc, sqrt([id('x')]))
+  valid(doc)
+  assert.equal(doc.caret.offset, 1)
+  assert.equal(doc.root.children[0].type, 'sqrt')
+})
+
+test('a fraction template puts the caret in the numerator', () => {
+  const doc = createDocument()
+  insertTemplate(doc, frac())
+  valid(doc)
+  assert.deepEqual(doc.caret, { path: [{ index: 0, slot: 'numerator' }], offset: 0 })
+  type(doc, '1')
+  assert.equal(doc.root.children[0].numerator.children[0].value, '1')
+})
+
+test('superscript template takes the previous atom as its base', () => {
+  const doc = type(createDocument(), 'x')
+  insertTemplate(doc, sup(), { baseSlot: 'base' })
+  valid(doc)
+  assert.equal(doc.caret.path[0].slot, 'upper')
+  assert.equal(doc.root.children[0].base.children[0].value, 'x')
+  const empty = createDocument()
+  insertTemplate(empty, sup(), { baseSlot: 'base' })
+  valid(empty)
+  assert.equal(empty.caret.path[0].slot, 'base')
+})
