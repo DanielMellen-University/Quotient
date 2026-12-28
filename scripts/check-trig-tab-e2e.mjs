@@ -325,6 +325,37 @@ async function testArgumentExit(page) {
   return 'ArrowRight leaves a completed argument and the following function stays outside it'
 }
 
+async function testWholeArcLabels(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  try {
+    for (const [width, height, columns] of [[1280, 900, 6], [390, 844, 3]]) {
+      await page.s.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width === 390 })
+      await page.waitFor(() => page.evaluate('innerWidth === ' + width), 3000, 'trig viewport did not apply')
+      const layout = await inspect(page, `
+        const keys = [...document.querySelectorAll('#solve-keyboard [data-trig-family=inverse-hyperbolic] button')]
+        const firstTop = keys[0].getBoundingClientRect().top
+        return {
+          columns: keys.filter(key => key.getBoundingClientRect().top === firstTop).length,
+          allFit: keys.every(key => {
+            const range = document.createRange()
+            range.selectNodeContents(key.firstChild)
+            const line = range.getBoundingClientRect()
+            const button = key.getBoundingClientRect()
+            return range.getClientRects().length === 1 && line.left >= button.left && line.right <= button.right
+          })
+        }
+      `)
+      assert.deepEqual(layout, { columns, allFit: true }, width + 'px')
+    }
+  } finally {
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'arc spellings stay on one line in balanced six- and three-column grids'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -341,4 +372,5 @@ export const trigScenarios = [
   { name: 'QT-141 uses the surviving graph input after a row was removed', fn: testGraphRedraw },
   { name: 'QT-141 shows exact arc names and available inverse keys in both themes', fn: testArcCaptions },
   { name: 'QT-141 continues an expression after leaving a completed argument', fn: testArgumentExit },
+  { name: 'QT-141 long arc captions remain whole on desktop and mobile', fn: testWholeArcLabels },
 ]
