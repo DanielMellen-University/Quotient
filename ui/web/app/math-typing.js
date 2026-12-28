@@ -204,12 +204,12 @@ class TypingParser {
       const t = this.peek()
       if (t.type === '^' && upper === null) {
         this.next()
-        upper = this.scriptBody(closers)
+        upper = this.scriptBody(closers, true)
         continue
       }
       if (t.type === '_' && lower === null) {
         this.next()
-        lower = this.scriptBody(closers)
+        lower = this.scriptBody(closers, false)
         continue
       }
       break
@@ -225,7 +225,7 @@ class TypingParser {
   }
 
   // Exponent or subscript: a braced group, or the next postfix term.
-  scriptBody(closers) {
+  scriptBody(closers, allowPower) {
     const t = this.peek()
     if (t.type === '{') {
       this.next()
@@ -246,6 +246,13 @@ class TypingParser {
       sign.push(span(token(t.text, 'operator'), t.start, t.end))
     }
     const body = this.postfix(closers)
+    // Right associative: x^2^3 is x^(2^3).
+    if (allowPower && body.length && this.peek().type === '^') {
+      this.next()
+      const nested = this.scriptBody(closers, true)
+      const start = body[0].start
+      body.splice(0, body.length, span(sup(this.slotRow(body, start, body[body.length - 1].end), nested), start, this.behind()))
+    }
     const all = [...sign, ...body]
     const start = all.length ? (sourceRange(all[0]) || { start: this.behind() }).start : this.behind()
     const end = all.length ? (sourceRange(all[all.length - 1]) || { end: start }).end : start
