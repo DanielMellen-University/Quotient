@@ -896,3 +896,11 @@ test('scientific constants and remaining functions retain their math semantics',
   insertScientificKey(rec, 'inverse')
   assert.equal(toEditorSource(valid(rec)), '1/5')
 })
+
+test('scientific Clear resets the whole expression and nested caret without leaving a selection', () => {
+  const doc = createDocument([sqrt([num(25)]), op('+'), num(4)])
+  setCaret(doc, [{ index: 0, slot: 'radicand' }], 1)
+  assert.equal(insertScientificKey(doc, 'clear'), true)
+  assert.deepEqual(valid(doc), createDocument())
+  assert.equal(insertScientificKey(doc, 'clear'), false)
+})

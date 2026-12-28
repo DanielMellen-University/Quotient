@@ -7,7 +7,7 @@ import {
   matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
 
-import { insertExpressionDelimiter, insertNode, insertScientificDecimal, insertScientificDigit, insertTemplate } from './math-edit.js'
+import { clearScientificExpression, insertExpressionDelimiter, insertNode, insertScientificDecimal, insertScientificDigit, insertTemplate } from './math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -180,6 +180,8 @@ scientificKey('inverse', '1/x', 'Reciprocal', doc => {
   const value = frac([num(1)])
   return insertTemplate(doc, value, { baseSlot: 'denominator' })
 })
+
+scientificKey('clear', 'C', 'Clear expression', clearScientificExpression)
 
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false

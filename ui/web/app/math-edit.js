@@ -768,6 +768,13 @@ export function insertScientificDecimal(doc) {
   return true
 }
 
+export function clearScientificExpression(doc) {
+  if (isEmptyRow(doc.root)) return false
+  doc.root = emptyRow()
+  setCaret(doc, [], 0)
+  return true
+}
+
 const DELIMITER_OPENERS = new Map([['(', paren], ['[', bracket], ['|', abs], ['√', sqrt]])
 const PAREN_FUNCTIONS = new Map([['sqrt', sqrt], ['floor', floor], ['ceil', ceil]])
 const DELIMITER_ENDS = new Map([
