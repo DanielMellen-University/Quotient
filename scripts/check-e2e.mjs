@@ -404,3 +404,19 @@ async function errorMark(page) {
 
 export const scenarios = []
 function scenario(name, fn) { scenarios.push({ name, fn }) }
+
+scenario('boot the production web app', async page => {
+  const canvases = await page.canvasInfo()
+  assert(canvases.length >= 2, 'expected the surface canvases, got ' + JSON.stringify(canvases))
+  for (const c of canvases) assert(c.w > 0 && c.h > 0, 'canvas ' + c.id + ' has no size')
+  const labels = await page.labels()
+  for (const want of ['Solve', 'Graph', 'Dark mode: on', 'Settings', 'Solve now']) {
+    assert(labels.includes(want), 'boot is missing control ' + want + ', saw ' + JSON.stringify(labels))
+  }
+  const input = await page.find('Math input')
+  assert(input && input.value === 'sin(x)', 'math input did not start with sin(x)')
+  const painted = joined(await page.paintedTexts())
+  assert(painted.includes('Quotient'), 'wordmark was not painted')
+  return canvases.length + ' canvases, ' + labels.length + ' controls'
+})
+
