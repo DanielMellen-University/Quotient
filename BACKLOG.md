@@ -245,3 +245,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-239:** Spherical and cylindrical coordinates in 3D
 - **QT-240:** 3D points, segments, vectors, triangles, spheres, planes, and point operations
 - **QT-241:** 3D inequalities, regions, and restrictions including surface slices
+- **QT-242:** 3D rendering options and graph settings
+- **QT-243:** 3D tables and lists of points
+- **QT-244:** Sliders and animation in 3D
+- **QT-245:** 3D save, share, PNG export, and folders, notes, and images in the 3D list
