@@ -656,3 +656,10 @@ test('a nested parser range underlines the offending subexpression, not the frac
   assert.deepEqual([...syntaxTargets(matrixText, documentFromTyping(matrixText), { start: 5, end: 6 })],
     ['0.cell:0:1#0'])
 })
+
+test('closing delimiter spans and end-of-input errors point at visible glyphs', () => {
+  assert.deepEqual([...syntaxTargets('x)', documentFromTyping('x)'), { start: 1, end: 2 })], ['#1'])
+  assert.deepEqual([...syntaxTargets('x +  ', documentFromTyping('x +  '), { start: 5, end: 5 })], ['#1'])
+  assert.deepEqual([...syntaxTargets('x +  ', documentFromTyping('x +  '), { start: 2, end: 2 })], [])
+  assert.deepEqual([...syntaxTargets('x + 😀', documentFromTyping('x + 😀'), { start: 4, end: 6 })], ['#2'])
+})

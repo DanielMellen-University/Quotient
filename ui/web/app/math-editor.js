@@ -431,7 +431,16 @@ function sameSyntaxNode(parsed, visible) {
 // Align the exact source snapshot with the visible editor, not stale spans
 // retained on a node during a structured insertion or undo.
 export function syntaxTargets(source, doc, range) {
-  if (!range || range.start >= range.end) return new Set()
+  if (!range) return new Set()
+  if (range.start === range.end) {
+    // A parser error at end-of-input has no glyph to mark. Use the final
+    // visible source character on the same line, never an arbitrary neighbor.
+    if (range.end !== source.length) return new Set()
+    const end = source.trimEnd().length
+    const last = [...source.slice(0, end)].at(-1)
+    if (!last) return new Set()
+    range = { start: end - last.length, end }
+  }
   const written = documentFromTyping(source).root
   const visible = doc.root || doc
   const targets = new Set()
