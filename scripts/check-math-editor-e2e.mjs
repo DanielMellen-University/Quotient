@@ -98,6 +98,15 @@ scenario('keyboard navigation uses visible fraction slots and extends selection'
   return 'Arrows reached numerator and denominator; Shift-arrow selected a subexpression'
 })
 
+scenario('pointer drag selects a complete math subtree', async page => {
+  await setSolve(page, '1/2+x')
+  const b = await page.evaluate(solveView("(() => { const r = v.querySelector('.mq-frac').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom } })()"))
+  await page.drag(b.left - 1, (b.top + b.bottom) / 2, b.right + 1, (b.top + b.bottom) / 2)
+  const selected = await page.evaluate(solveView("v.querySelectorAll('.mq-selected .mq-frac').length"))
+  assert(selected === 1, 'drag should select the visible fraction')
+  return 'real pointer drag selected the whole fraction'
+})
+
 scenario('typed pi and relations render as symbols', async page => {
   await setSolve(page, 'pi <= x >= 2, x != 3')
   const text = await page.evaluate(solveView('v.textContent'))

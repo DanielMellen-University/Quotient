@@ -6,8 +6,8 @@
 // before. The input's glyphs are made transparent and a typeset view of the
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
-import { renderMath } from './math-render.js'
-import { moveArrow, movePlaceholder, selectAll, selectionEnvelope } from './math-edit.js'
+import { gapAtPoint, renderMath } from './math-render.js'
+import { moveArrow, movePlaceholder, selectAll, selectionEnvelope, setSelection } from './math-edit.js'
 import { documentFromInputSelection, offsetForPosition } from './math-typing.js'
 
 const VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
@@ -31,6 +31,13 @@ export class MathEditor {
     this.structuredCaret = false
     this.watchValue()
     input.addEventListener('keydown', event => this.handleNavigation(event))
+    input.addEventListener('pointerdown', event => this.beginPointer(event))
+    input.addEventListener('pointermove', event => this.movePointer(event))
+    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      input.addEventListener(name, event => {
+        if (this.pointer?.id === event.pointerId) this.pointer = null
+      })
+    }
     const sync = () => this.sync()
     for (const name of ['input', 'keyup', 'keydown', 'click', 'select', 'focus', 'blur', 'scroll']) {
       input.addEventListener(name, sync)
@@ -54,6 +61,29 @@ export class MathEditor {
 
   get value() {
     return VALUE.get.call(this.input)
+  }
+
+  beginPointer(event) {
+    if (event.button !== 0 || event.pointerType === 'touch' || event.ctrlKey || event.metaKey) return
+    this.sync()
+    const focus = gapAtPoint(this.view, event.clientX, event.clientY)
+    const anchor = event.shiftKey ? this.doc.anchor || this.doc.caret : focus
+    this.input.focus()
+    setSelection(this.doc, anchor, focus)
+    this.pointer = { id: event.pointerId, anchor }
+    this.input.setPointerCapture?.(event.pointerId)
+    event.preventDefault()
+    this.structuredCaret = true
+    this.mirrorCaret()
+    this.sync()
+  }
+
+  movePointer(event) {
+    if (this.pointer?.id !== event.pointerId) return
+    const focus = gapAtPoint(this.view, event.clientX, event.clientY)
+    setSelection(this.doc, this.pointer.anchor, focus)
+    this.mirrorCaret()
+    this.sync()
   }
 
   handleNavigation(event) {
