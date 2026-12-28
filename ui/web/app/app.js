@@ -724,6 +724,7 @@ async function boot() {
   await packs.load('core')
   attachMathEditor($('solve-input'))
   mountMathKeyboard($('solve-keyboard'))
+  mountMathKeyboard($('graph-keyboard'))
   wireShell()
   wireRail()
   wireGraph()

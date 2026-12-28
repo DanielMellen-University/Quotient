@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from "node:fs"
 import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
 test('keyboard panel has the nine approved tab names in order', () => {
@@ -42,4 +43,15 @@ test('inaccessible localStorage is treated as ephemeral mode', () => {
   const win = { get localStorage() { throw new Error('denied') } }
   assert.equal(browserKeyboardStorage(win), null)
   assert.doesNotThrow(() => writeKeyboardPreference(null, 'solve', { open: true, tab: 'basic' }))
+})
+
+test('both keyboard docks sit below their inputs and before results or sliders', () => {
+  const html = readFileSync(new URL('../ui/web/index.html', import.meta.url), 'utf8')
+  for (const [input, dock, after] of [
+    ['solve-form', 'solve-keyboard', 'solve-output'],
+    ['add-row', 'graph-keyboard', 'sliders'],
+  ]) {
+    const at = key => html.indexOf('id="' + key + '"')
+    assert.ok(at(input) >= 0 && at(input) < at(dock) && at(dock) < at(after))
+  }
 })
