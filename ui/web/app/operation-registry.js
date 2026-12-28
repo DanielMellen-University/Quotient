@@ -125,3 +125,19 @@ export function validateOperationInputs(opId, payload) {
   }
   return { ok: errors.length === 0, code: errors.length ? errors[0].code : null, operation: op.id, errors, values: out }
 }
+
+// Groups operations by See All category, in CATEGORIES order. Categories with
+// no matching operation are left out.
+export function groupByCategory(operations = OPERATIONS) {
+  return CATEGORIES
+    .map(category => ({ category, operations: operations.filter(op => op.category === category) }))
+    .filter(group => group.operations.length > 0)
+}
+
+export function operationsInCategory(category) {
+  return OPERATIONS.filter(op => op.category === category)
+}
+
+export function operationsForPack(pack) {
+  return OPERATIONS.filter(op => op.pack === pack)
+}
