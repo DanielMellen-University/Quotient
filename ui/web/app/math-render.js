@@ -73,6 +73,26 @@ function slot(node, name, path, index, caret, cls) {
   return '<span class="mq-slot ' + cls + '" data-slot="' + escapeHtml(name) + '">' + renderRow(getSlot(node, name), childPath, caret) + '</span>'
 }
 
+// Radical sign drawn as a stretched SVG so it follows the radicand height.
+// The hook at the left and the rising stroke are fixed in the viewBox; the
+// vertical stroke and the top bar stretch with preserveAspectRatio none.
+const RADICAL_SVG = '<svg class="mq-radical" viewBox="0 0 24 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">' +
+  '<path d="M1 58 L7 52 L12 94 L20 3 L24 3" fill="none" stroke="currentColor" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linejoin="miter" stroke-linecap="butt"/></svg>'
+
+function renderSqrt(node, path, index, caret) {
+  return '<span class="mq-sqrt">' + RADICAL_SVG +
+    '<span class="mq-radicand">' + slot(node, 'radicand', path, index, caret, 'mq-radicand-slot') + '</span>' +
+    '</span>'
+}
+
+function renderNthroot(node, path, index, caret) {
+  return '<span class="mq-sqrt mq-nthroot">' +
+    '<span class="mq-index">' + slot(node, 'index', path, index, caret, 'mq-index-slot') + '</span>' +
+    RADICAL_SVG +
+    '<span class="mq-radicand">' + slot(node, 'radicand', path, index, caret, 'mq-radicand-slot') + '</span>' +
+    '</span>'
+}
+
 function renderFrac(node, path, index, caret) {
   return '<span class="mq-frac">' +
     slot(node, 'numerator', path, index, caret, 'mq-num-slot') +
@@ -99,6 +119,10 @@ export function renderNode(node, path = [], index = 0, caret = null) {
         slot(node, 'base', path, index, caret, 'mq-base') +
         '<span class="mq-scripts mq-scripts-down">' + slot(node, 'lower', path, index, caret, 'mq-lower') + '</span>' +
         '</span>'
+    case 'sqrt':
+      return renderSqrt(node, path, index, caret)
+    case 'nthroot':
+      return renderNthroot(node, path, index, caret)
     case 'subsup':
       return '<span class="mq-script mq-subsup">' +
         slot(node, 'base', path, index, caret, 'mq-base') +
