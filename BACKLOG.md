@@ -238,3 +238,10 @@ rules. A completion marker links the merged work by PR number.
 - **QT-232:** Workspace save, shareable URL state, JSON import and export, PNG and SVG export in the live app
 - **QT-233:** Desmos keyboard shortcuts and graph keypad layout
 - **QT-234:** Inference items in the expression list
+- **QT-235:** 3D viewport: WebGL renderer, cube, axes, grid planes, and camera orbit, zoom, and pan
+- **QT-236:** Explicit surfaces z = f(x, y) and y = f(x, z) meshing
+- **QT-237:** Implicit surfaces F(x, y, z) = c by marching cubes
+- **QT-238:** 3D parametric curves (t) and parametric surfaces (u, v)
+- **QT-239:** Spherical and cylindrical coordinates in 3D
+- **QT-240:** 3D points, segments, vectors, triangles, spheres, planes, and point operations
+- **QT-241:** 3D inequalities, regions, and restrictions including surface slices

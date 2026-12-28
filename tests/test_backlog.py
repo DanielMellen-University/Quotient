@@ -10,7 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "scripts" / "check-backlog.py"
 CURRENT = (ROOT / "BACKLOG.md").read_text(encoding="utf-8")
-EXPECTED_FINAL = 234
+EXPECTED_FINAL = 241
 
 
 class BacklogTest(unittest.TestCase):
