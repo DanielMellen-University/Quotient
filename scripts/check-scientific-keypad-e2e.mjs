@@ -152,3 +152,23 @@ scientificKeypadScenarios.push({
     return 'all 30 keys are at least 44×44 on 390px and 320px layouts; real touch inserts a digit'
   },
 })
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 Degrees is explicitly unavailable rather than a misleading input-only toggle',
+  async fn(page) {
+    for (const surface of [solve, graph]) {
+      await reveal(page, surface)
+      await setSource(page, surface, 'sin(90)')
+      const select = surface.dock + ' .scientific-degrees'
+      const mode = () => page.evaluate("(() => {const b=document.querySelector(" + JSON.stringify(select) +
+        ");const group=b.closest('[role=group]');return {disabled:b.disabled,name:group.getAttribute('aria-label')," +
+        "value:group.querySelector('.scientific-radians').textContent,note:document.getElementById(b.getAttribute('aria-describedby')).textContent};})()")
+      const before = await mode()
+      assert.deepEqual(before, {disabled:true,name:'Angle mode',value:'Radians active',note:'Degrees is not available for web evaluation yet.'})
+      await click(page, select)
+      assert.deepEqual(await mode(), before)
+      assert.equal((await editorState(page, surface)).source, 'sin(90)')
+    }
+    return 'the active radians status and associated unavailable explanation are honest in both workspaces'
+  },
+})
