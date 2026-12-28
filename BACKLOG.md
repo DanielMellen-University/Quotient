@@ -158,3 +158,12 @@ rules. A completion marker links the merged work by PR number.
 - **QT-152:** Exponent rules with steps, negative and fractional exponents, scientific notation
 - **QT-153:** Radical operations: simplify, multiply, divide, rationalize numerator and denominator, nth roots
 - **QT-154:** Logarithm properties: expand, condense, change of base, log equations and forms
+- **QT-155:** Completing the square and vertex form with steps
+- **QT-156:** Polynomial long division, synthetic division, Ruffini, and polynomial properties
+- **QT-157:** Partial fraction decomposition with steps
+- **QT-158:** Absolute value equations with steps
+- **QT-159:** Absolute value and compound inequalities with steps
+- **QT-160:** Exponential, logarithmic, radical, and trigonometric inequalities with steps
+- **QT-161:** Systems of inequalities with solution region
+- **QT-162:** Solve for a chosen variable, literal equations, and named solving methods
+- **QT-163:** Inverse functions with steps and domain restrictions
