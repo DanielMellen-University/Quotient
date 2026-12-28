@@ -548,6 +548,23 @@ test('uppercase Greek glyphs use italic identifier styling, including Pi and Ups
   }
 })
 
+test('Greek key glyphs edit atomically without changing authored names or wire data', () => {
+  const original = createDocument()
+  insertTemplateByName(original, 'beta', edit)
+  assert.deepEqual(JSON.parse(JSON.stringify(original.root)).children, [id('beta')])
+
+  const fresh = createDocument(original.root.children)
+  edit.insertTypedExpression(fresh, row([id('x')]), true)
+  assert.equal(source(fresh).source, 'beta x')
+  edit.backspaceExpression(fresh)
+  edit.backspaceExpression(fresh)
+  assert.ok(isEmptyRow(fresh.root))
+
+  const typed = createDocument([id('beta')])
+  edit.backspaceExpression(typed)
+  assert.equal(source(typed).source, 'bet')
+})
+
 test('pinned top templates have exact order, labels and independently buildable IDs', () => {
   assert.deepEqual(PINNED_TOP_TEMPLATES.map(key => key.id), [
     'square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi',

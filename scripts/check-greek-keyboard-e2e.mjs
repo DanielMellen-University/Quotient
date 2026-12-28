@@ -205,4 +205,25 @@ export const greekKeyboardScenarios = [
       return 'beta and pi remain in the intended numerator and denominator'
     },
   },
+  {
+    name: 'QT-140 adjacent Greek keys remain independent source factors',
+    async fn(page) {
+      await openGroup(page, solve, lower)
+      await setSource(page, solve, '2')
+      await click(page, keySelector(solve, lower, 'alpha'))
+      await click(page, keySelector(solve, lower, 'beta'))
+      assert.equal((await editState(page, solve)).source, '2alpha beta')
+      const tokens = await page.evaluate("[...document.querySelectorAll('#solve-form .mq-tok')].map(token => token.textContent)")
+      assert.deepEqual(tokens, ['2', 'α', 'β'])
+      await page.key('Backspace')
+      assert.equal((await editState(page, solve)).source, '2alpha')
+      await page.s.send('Input.insertText', { text: 'x' })
+      assert.equal((await editState(page, solve)).source, '2alpha x')
+      await setSource(page, solve, 'beta')
+      await page.key('Backspace')
+      assert.equal((await editState(page, solve)).source, 'bet')
+      await resetGroup(page, solve)
+      return 'key glyphs keep their boundaries and delete atomically; typed names still edit normally'
+    },
+  },
 ]

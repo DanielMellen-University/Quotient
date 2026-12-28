@@ -4,7 +4,7 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
 
 const id = name => token(name, 'identifier')
@@ -31,6 +31,7 @@ export const GREEK_UPPER_KEYS = Object.freeze([
   ['T', 'T', 'Tau'], ['Upsilon', 'Υ'], ['Phi', 'Φ'], ['X', 'X', 'Chi'],
   ['Psi', 'Ψ'], ['Omega', 'Ω'],
 ].map(([id, caption, name = id]) => Object.freeze({ id, caption, label: 'Uppercase Greek ' + name })))
+const GREEK_KEY_IDS = new Set([...GREEK_LOWER_KEYS, ...GREEK_UPPER_KEYS].map(key => key.id))
 const TRIG = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
   'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc', 'arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']
 
@@ -174,6 +175,7 @@ export function insertTemplateByName(doc, name, edit) {
   const built = buildTemplate(name)
   const nodes = built.nodes
   if (nodes.length === 1) {
+    if (GREEK_KEY_IDS.has(name)) nodes[0][GREEK_KEY_TOKEN] = true
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc
   }
