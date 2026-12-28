@@ -273,3 +273,31 @@ export function renderMath(doc, caret = null, selection = null) {
 }
 
 export { DELIMITERS }
+
+// Match a pointer to a gap in the visible DOM, not the transparent input's
+// linear glyph positions. Nested rows win only when the hit is inside them.
+export function gapAtPoint(view, x, y) {
+  const rows = [...view.querySelectorAll('.mq-row')]
+  if (!rows.length) return { path: [], offset: 0 }
+  let target = rows[0]
+  let targetDepth = 0
+  for (const row of rows) {
+    const rect = row.getBoundingClientRect()
+    const depth = row.dataset.path ? row.dataset.path.split('/').length : 0
+    if (depth > targetDepth && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+      target = row
+      targetDepth = depth
+    }
+  }
+  const children = [...target.children].filter(node => node.classList.contains('mq-child'))
+  let offset = children.length
+  for (const [index, child] of children.entries()) {
+    const rect = child.getBoundingClientRect()
+    if (x < (rect.left + rect.right) / 2) { offset = index; break }
+  }
+  const path = target.dataset.path ? target.dataset.path.split('/').map(step => {
+    const dot = step.indexOf('.')
+    return { index: Number(step.slice(0, dot)), slot: step.slice(dot + 1) }
+  }) : []
+  return { path, offset }
+}

@@ -360,3 +360,15 @@ test('edited tree mirrors unambiguous engine source without placeholder tokens',
   assert.equal(toEditorSource(createDocument([frac([id('x'), op('+'), num(1)], [frac([num(2)], [id('a')])])])), '(x + 1)/(2/a)')
   assert.equal(toEditorSource(createDocument()), '')
 })
+
+test('typed-layout hit testing prefers the targeted fraction slot', async () => {
+  const { gapAtPoint } = await import('../math-render.js')
+  const makeRect = (left, top, right, bottom) => () => ({ left, right, top, bottom })
+  const makeChild = (left, right) => ({ classList: { contains: () => true }, getBoundingClientRect: makeRect(left, 0, right, 45) })
+  const root = { dataset: { path: '' }, children: [makeChild(10, 30), makeChild(30, 50)], getBoundingClientRect: makeRect(10, 0, 50, 45) }
+  const denominator = { dataset: { path: '0.denominator' }, children: [makeChild(13, 25)], getBoundingClientRect: makeRect(12, 26, 26, 44) }
+  const view = { querySelectorAll: () => [root, denominator] }
+  assert.deepEqual(gapAtPoint(view, 15, 34), { path: [{ index: 0, slot: 'denominator' }], offset: 0 })
+  assert.deepEqual(gapAtPoint(view, 23, 34), { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+  assert.deepEqual(gapAtPoint(view, 46, 34), { path: [], offset: 2 })
+})
