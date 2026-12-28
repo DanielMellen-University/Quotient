@@ -21,7 +21,16 @@ export const GREEK_LOWER_KEYS = Object.freeze([
   ['rho', 'ρ'], ['sigma', 'σ'], ['tau', 'τ'], ['upsilon', 'υ'],
   ['phi', 'φ'], ['chi', 'χ'], ['psi', 'ψ'], ['omega', 'ω'],
 ].map(([id, caption]) => Object.freeze({ id, caption, label: 'Lowercase Greek ' + id })))
-const GREEK_UPPER = ['Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega']
+// The screenshot uses eleven Latin-shaped capitals as literal letters.
+// Keep the distinct capitals as named identifiers accepted by the lexer.
+export const GREEK_UPPER_KEYS = Object.freeze([
+  ['A', 'A', 'Alpha'], ['B', 'B', 'Beta'], ['Gamma', 'Γ'], ['Delta', 'Δ'],
+  ['E', 'E', 'Epsilon'], ['Z', 'Z', 'Zeta'], ['H', 'H', 'Eta'], ['Theta', 'Θ'],
+  ['K', 'K', 'Kappa'], ['Lambda', 'Λ'], ['M', 'M', 'Mu'], ['N', 'N', 'Nu'],
+  ['Xi', 'Ξ'], ['Pi', 'Π'], ['P', 'P', 'Rho'], ['Sigma', 'Σ'],
+  ['T', 'T', 'Tau'], ['Upsilon', 'Υ'], ['Phi', 'Φ'], ['X', 'X', 'Chi'],
+  ['Psi', 'Ψ'], ['Omega', 'Ω'],
+].map(([id, caption, name = id]) => Object.freeze({ id, caption, label: 'Uppercase Greek ' + name })))
 const TRIG = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
   'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc', 'arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']
 
@@ -94,7 +103,9 @@ for (const name of ['sin', 'cos', 'tan', 'cot', 'csc', 'sec']) add(name, 'basic'
 for (const { id: name } of GREEK_LOWER_KEYS) {
   if (!templates.has(name)) add(name, 'greek-lower', () => ({ nodes: [id(name)] }))
 }
-for (const name of GREEK_UPPER) add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
+for (const { id: name } of GREEK_UPPER_KEYS) {
+  add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
+}
 
 // sin cos tab
 for (const name of TRIG) add(name, 'sincos', () => fn(name))

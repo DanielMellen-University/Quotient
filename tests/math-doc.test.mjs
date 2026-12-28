@@ -499,7 +499,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { GREEK_LOWER_KEYS, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -527,6 +527,18 @@ test('all lowercase Greek names render as their mathematical glyphs and pi stays
     const kind = key.id === 'pi' ? 'sym' : 'id'
     assert.ok(renderMath(doc).includes('mq-tok mq-' + kind + '">' + key.caption + '</span>'), key.id)
   }
+})
+
+test('uppercase Greek keyboard follows the design and keeps capital Pi an identifier', () => {
+  assert.equal(GREEK_UPPER_KEYS.map(key => key.caption).join(''), 'ABΓΔEZHΘKΛMNΞΠPΣTΥΦXΨΩ')
+  assert.equal(new Set(GREEK_UPPER_KEYS.map(key => key.id)).size, 22)
+  assert.equal(new Set(GREEK_UPPER_KEYS.map(key => key.label)).size, 22)
+  for (const key of GREEK_UPPER_KEYS) {
+    assert.match(key.label, /^Uppercase Greek /)
+    assert.deepEqual(buildTemplate(key.id).nodes, [token(key.id, 'identifier')])
+  }
+  assert.equal(buildTemplate('Pi').nodes[0].kind, 'identifier')
+  assert.equal(buildTemplate('pi').nodes[0].kind, 'symbol')
 })
 
 test('pinned top templates have exact order, labels and independently buildable IDs', () => {
