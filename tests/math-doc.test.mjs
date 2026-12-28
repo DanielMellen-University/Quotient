@@ -498,7 +498,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { buildTemplate, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -636,6 +636,26 @@ test('random edit sequences keep the invariants after every edit', () => {
       assert.ok(result.ok, 'run ' + run + ' step ' + step + ' choice ' + choice + ': ' + result.errors.join('; '))
       const out = toEngineSource(doc)
       if (out.incomplete) assert.ok(out.emptySlots.length > 0)
+    }
+  }
+})
+
+
+test('QT141 catalog has 24 distinct callable functions in four keyboard families', () => {
+  assert.deepEqual(TRIG_KEY_FAMILIES.map(({ id, keys }) => [id, keys.join(' ')]), [
+    ['trig', 'sin cos tan cot sec csc'],
+    ['hyperbolic', 'sinh cosh tanh coth sech csch'],
+    ['inverse', 'arcsin arccos arctan arccot arcsec arccsc'],
+    ['inverse-hyperbolic', 'arcsinh arccosh arctanh arccoth arcsech arccsch'],
+  ])
+  const names = TRIG_KEY_FAMILIES.flatMap(({ keys }) => keys)
+  assert.equal(new Set(names).size, 24)
+  assert.ok(Object.isFrozen(TRIG_KEY_FAMILIES))
+  for (const group of TRIG_KEY_FAMILIES) {
+    assert.ok(Object.isFrozen(group) && Object.isFrozen(group.keys))
+    for (const name of group.keys) {
+      const { nodes } = buildTemplate(name)
+      assert.deepEqual(nodes, [id(name), paren(emptyRow())])
     }
   }
 })

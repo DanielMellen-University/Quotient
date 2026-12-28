@@ -14,8 +14,13 @@ const op = value => token(value, 'operator')
 
 const GREEK_LOWER = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'pi', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega']
 const GREEK_UPPER = ['Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega']
-const TRIG = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
-  'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc', 'arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']
+// The same insertion IDs can appear in both Basic and this dedicated group.
+export const TRIG_KEY_FAMILIES = Object.freeze([
+  ['trig', 'Trigonometric functions', ['sin', 'cos', 'tan', 'cot', 'sec', 'csc']],
+  ['hyperbolic', 'Hyperbolic functions', ['sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch']],
+  ['inverse', 'Inverse trigonometric functions', ['arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc']],
+  ['inverse-hyperbolic', 'Inverse hyperbolic functions', ['arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']],
+].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(keys) })))
 
 function fn(name) {
   return { nodes: [id(name), paren(emptyRow())], enter: 'body' }
@@ -67,7 +72,7 @@ for (const name of GREEK_LOWER) add(name, 'greek-lower', () => ({ nodes: [name =
 for (const name of GREEK_UPPER) add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
 
 // sin cos tab
-for (const name of TRIG) add(name, 'sincos', () => fn(name))
+for (const { keys } of TRIG_KEY_FAMILIES) for (const name of keys) add(name, 'sincos', () => fn(name))
 
 // Operators tab
 add('piecewise-2', 'operators', () => ({ nodes: [piecewise([{ condition: emptyRow() }, { condition: emptyRow() }])] }))
