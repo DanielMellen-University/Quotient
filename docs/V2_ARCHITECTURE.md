@@ -218,3 +218,53 @@ calls to the pack's own modules.
 Acceptance for the split: every current solve route returns the same result
 and the same steps as `main`, checked by running the existing solve goldens
 through the pack loader.
+
+## 5. Calculus pack boundary
+
+The calculus pack owns differentiation, integration, limits, series, and
+differential equations.
+
+Responsibilities:
+
+- Derivatives of any order, implicit differentiation, and partial derivatives.
+- Indefinite and definite integrals, including substitution, integration by
+  parts, and rational integrands.
+- Limits, including one-sided limits and L'Hopital's rule.
+- Taylor series.
+- First-order separable and linear ODEs.
+- Detection of calculus intent in Solve input, which `calculus_router` and
+  `api.detect_calculus_intent` do today.
+- Planned v2 additions: higher-order ODEs, Laplace and Fourier transforms,
+  series convergence tests, sums and products, and multiple integrals.
+
+Existing modules that move into the calculus pack:
+
+| Module | Source bytes |
+|---|---:|
+| `engine/src/calculus_router.blood` | 50,684 |
+| `engine/src/diff.blood` | 20,702 |
+| `engine/src/diff_higher.blood` | 24,345 |
+| `engine/src/implicit_diff.blood` | 46,641 |
+| `engine/src/partial_diff.blood` | 18,313 |
+| `engine/src/integrate.blood` | 42,188 |
+| `engine/src/integrate_parts.blood` | 31,005 |
+| `engine/src/integrate_rational.blood` | 33,051 |
+| `engine/src/integrate_usub.blood` | 18,123 |
+| `engine/src/definite_integral.blood` | 35,544 |
+| `engine/src/limits.blood` | 46,849 |
+| `engine/src/limits_lhopital.blood` | 26,291 |
+| `engine/src/taylor.blood` | 40,588 |
+| `engine/src/ode_solver.blood` | 44,665 |
+| `engine/src/user_fn.blood` | 29,319 |
+
+`diff_higher` uses `poly_solver`, `polynomial`, and `quadratic_solver`, and
+`integrate_rational` uses `rational_expr`. Those helpers are compiled into the
+calculus pack. `user_fn` handles user-defined functions and their derivatives,
+so it sits with calculus.
+
+Cross-domain results: a tangent line needs a derivative and a line equation.
+The host asks the calculus pack for the derivative, then formats the line, so
+neither pack calls the other.
+
+Acceptance for the split: the existing calculus goldens match `main`, and
+Solve routes calculus intents to this pack through the loader.
