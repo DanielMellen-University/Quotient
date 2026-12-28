@@ -119,3 +119,30 @@ software Vulkan driver is still unverified.
 Prerequisites for a real desktop window, from `ui/README.md`: wgpu-native
 v29, Vulkan, and the Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and
 Fontconfig development packages.
+
+## Clean-checkout verification
+
+```sh
+git clone --branch E/quotient-bug-bash <repository> /tmp/quotient-clean-verify
+cd /tmp/quotient-clean-verify
+export PATH="/path/to/blood/toolchains/v0.0.21:$PATH"
+bash scripts/check-engine.sh build/engine
+bash scripts/check-ui.sh build/ui-check
+```
+
+Both commands completed without errors on the fresh clone, with the same
+results as the working tree:
+
+- Engine: 2,527 native tests passed, golden suite 254 fixtures (37/37
+  direct tests), 41 WASM goldens, parser corpora 5,000 WASM and 5,000
+  native, fuzz regression corpus 94, WASM fuzz 25,000 inputs, native fuzz
+  suite passed. Engine WASM 954,633 raw / 343,329 gzip bytes.
+- UI: 1,111 native tests passed, including 17/17 error-message audit
+  tests. All UI goldens match and the contrast audit reports 0
+  violations. Native graph perf p95 3.980 ms within the 16.6 ms budget.
+  Browser smoke suite 7/7 passed with 0 page errors, 0 console errors,
+  and 0 WASM traps. UI web bundle 1,163,090 gzip bytes.
+- No compiler warnings were reported.
+- The Linux desktop binary built and exited 2, as described above.
+
+The temporary clone was removed after the run.
