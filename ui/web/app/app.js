@@ -218,9 +218,16 @@ function bindings() {
 const WAVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c3-8 6-8 9 0s6 8 9 0"/></svg>'
 const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 
+function graphItemShell(r, preview) {
+  const { label } = graphItemType(r.type)
+  return '<div class="row-kind" tabindex="-1" aria-label="' + label + ' ' + r.number +
+    '"><strong class="row-kind-title">' + label + '</strong>' +
+    '<div class="row-item-preview">' + preview + '</div></div>'
+}
+
 function graphItemBody(r) {
   if (!isGraphExpression(r)) {
-    return '<div class="row-kind" tabindex="-1">' + graphItemType(r.type).label + '</div>'
+    return graphItemShell(r, r.type === 'note' ? '<span class="row-kind-empty">Empty note</span>' : '')
   }
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
