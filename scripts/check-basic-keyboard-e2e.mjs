@@ -108,3 +108,33 @@ function surfaceCoverage(surface) {
 }
 
 export const basicKeyboardScenarios = [surfaceCoverage(solve), surfaceCoverage(graph)]
+
+async function activateWithKey(page, key, code, vk, text) {
+  const event = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk }
+  await page.s.send('Input.dispatchKeyEvent', { type: 'keyDown', text, unmodifiedText: text, ...event })
+  await page.s.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
+}
+
+basicKeyboardScenarios.push({
+  name: 'QT-139 native keyboard activation records one Basic insertion',
+  async fn(page) {
+    await reveal(page, solve)
+    await setSource(page, solve.input, 'x')
+    await dom(page, keySelector(solve, 'compose'), button => button.focus())
+    await activateWithKey(page, 'Enter', 'Enter', 13, '\r')
+    await page.waitFor(async () => (await sourceState(page, solve.input)).source === 'x f(g())', 2000, 'Enter did not insert composition')
+    assert.equal((await sourceState(page, solve.input)).path, '2.body/1.body')
+    await page.key('z', 2)
+    assert.equal((await sourceState(page, solve.input)).source, 'x')
+    await page.key('z', 10)
+    assert.equal((await sourceState(page, solve.input)).source, 'x f(g())')
+
+    await setSource(page, solve.input)
+    await dom(page, keySelector(solve, 'fx'), button => button.focus())
+    await activateWithKey(page, ' ', 'Space', 32, ' ')
+    await page.waitFor(async () => (await sourceState(page, solve.input)).source === 'f()', 2000, 'Space did not insert f(x)')
+    assert.equal((await sourceState(page, solve.input)).path, '1.body')
+    await click(page, solve.dock + ' .keyboard-toggle')
+    return 'native Enter and Space restore editor focus with one reversible edit'
+  },
+})
