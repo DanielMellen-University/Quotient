@@ -365,7 +365,7 @@ pub fn default_registry() -> TabRegistry {
 /// Spoken name for an identifier: Greek letter names are spoken as words,
 /// and a subscript suffix such as "x_1" is spoken as "x sub 1".
 pub fn speak_name(name: str) -> str {
-    if name == "__quotient_pm__" { return "plus or minus" }
+    if name == "__quotient_pm__" || name == "pm" { return "plus or minus" }
     let (head, tail) = quotient_ui.typeset.split_subscript(name)
     let out = speak_word(head)
     if tail.len() > 0u64 {
@@ -550,13 +550,17 @@ priv fn speak_at(expr: quotient_engine.ast.Expr, depth: u32) -> str {
             move out
         }
         .Call(name, args) => speak_call(name, args, depth)
+        .Deriv(body, var_name, order) => speak_deriv(speak_at(std.Box.view(body), depth), var_name, order, false)
+        .Integral(body, var_name, bounds) => speak_integral(std.Box.view(body), var_name, bounds, depth)
+        .Limit(body, var_name, target, side) => speak_limit(std.Box.view(body), var_name, speak_at(std.Box.view(target), depth), side, depth)
+        .Matrix(rows) => speak_matrix(rows, depth)
+        .Piecewise(cases, otherwise) => speak_piecewise(cases, otherwise, depth)
         .Div(num, den) => {
             let out = speak_at(std.Box.view(num), depth + 1u32)
             out.push(" over ")
             out.push(speak_at(std.Box.view(den), depth + 1u32))
             move out
         }
-        _ => "expression"
     }
 }
 
@@ -691,6 +695,34 @@ priv fn ordinal_root(index: str) -> str {
 }
 
 priv fn speak_call(name: str, args: Vec<quotient_engine.ast.Expr>, depth: u32) -> str {
+    if (name == "sum" || name == "sigma") && args.len() >= 1u64 && args.len() <= 4u64 {
+        return speak_sum(args, depth)
+    }
+    if (name == "diff" || name == "deriv") && (args.len() == 2u64 || args.len() == 3u64) {
+        let ord = if args.len() == 3u64 { expr_order(args[2u64]) } else { 1u32 }
+        return speak_deriv(speak_at(args[0u64], depth), expr_var_name(args[1u64]), ord, false)
+    }
+    if (name == "partial" || name == "pdiff") && (args.len() == 2u64 || args.len() == 3u64) {
+        let ord = if args.len() == 3u64 { expr_order(args[2u64]) } else { 1u32 }
+        return speak_deriv(speak_at(args[0u64], depth), expr_var_name(args[1u64]), ord, true)
+    }
+    if (name == "lim" || name == "limit") && args.len() == 3u64 {
+        return speak_limit(args[0u64], expr_var_name(args[1u64]), speak_at(args[2u64], depth), quotient_engine.ast.LimitSide.Both, depth)
+    }
+    if (name == "int" || name == "integrate") && args.len() == 2u64 {
+        return speak_integral(args[0u64], expr_var_name(args[1u64]), .None, depth)
+    }
+    if (name == "int" || name == "integrate") && args.len() == 4u64 {
+        let out = "integral from "
+        out.push(speak_at(args[2u64], depth + 1u32))
+        out.push(" to ")
+        out.push(speak_at(args[3u64], depth + 1u32))
+        out.push(" of ")
+        out.push(speak_at(args[0u64], depth))
+        out.push(" d ")
+        out.push(speak_name(expr_var_name(args[1u64])))
+        return move out
+    }
     if name == "sqrt" && args.len() == 1u64 {
         let out = "square root of "
         out.push(speak_at(args[0u64], depth))
@@ -737,4 +769,165 @@ priv fn speak_call(name: str, args: Vec<quotient_engine.ast.Expr>, depth: u32) -
         out.push(speak_args(args, depth))
     }
     move out
+}
+
+priv fn ordinal(n: u32) -> str {
+    if n == 1u32 { return "first" }
+    if n == 2u32 { return "second" }
+    if n == 3u32 { return "third" }
+    if n == 4u32 { return "fourth" }
+    if n == 5u32 { return "fifth" }
+    let out = std.text.show(n)
+    out.push("th")
+    move out
+}
+
+priv fn speak_deriv(body: str, var_name: str, order: u32, partial: bool) -> str {
+    let out = "the "
+    if order > 1u32 {
+        out.push(ordinal(order))
+        out.push(" ")
+    }
+    if partial { out.push("partial ") }
+    out.push("derivative of ")
+    out.push(body)
+    out.push(" with respect to ")
+    out.push(speak_name(var_name))
+    move out
+}
+
+priv fn speak_integral(body: quotient_engine.ast.Expr, var_name: str, bounds: Option<quotient_engine.ast.IntegralBounds>, depth: u32) -> str {
+    let out = "integral"
+    if bounds is .Some(b) {
+        out.push(" from ")
+        out.push(speak_at(std.Box.view(b.lower), depth + 1u32))
+        out.push(" to ")
+        out.push(speak_at(std.Box.view(b.upper), depth + 1u32))
+    }
+    out.push(" of ")
+    out.push(speak_at(body, depth))
+    out.push(" d ")
+    out.push(speak_name(var_name))
+    move out
+}
+
+priv fn speak_limit(body: quotient_engine.ast.Expr, var_name: str, target: str, side: quotient_engine.ast.LimitSide, depth: u32) -> str {
+    let out = "limit as "
+    out.push(speak_name(var_name))
+    out.push(" approaches ")
+    out.push(target)
+    match side {
+        .Left => out.push(" from the left")
+        .Right => out.push(" from the right")
+        .Both => ()
+    }
+    out.push(" of ")
+    out.push(speak_at(body, depth))
+    move out
+}
+
+priv fn speak_matrix(rows: Vec<Vec<quotient_engine.ast.Expr>>, depth: u32) -> str {
+    let cols = 0u64
+    for row in rows {
+        if row.len() > cols { cols = row.len() }
+    }
+    let out = std.text.show(rows.len())
+    out.push(" by ")
+    out.push(std.text.show(cols))
+    out.push(" matrix")
+    if rows.len() == 0u64 { return move out }
+    out.push(" with rows ")
+    let r = 0u64
+    while r < rows.len() {
+        if r > 0u64 {
+            if r + 1u64 == rows.len() { out.push(" and ") } else { out.push("; ") }
+        }
+        let c = 0u64
+        while c < rows[r].len() {
+            if c > 0u64 { out.push(", ") }
+            out.push(speak_at(rows[r][c], depth + 1u32))
+            c += 1u64
+        }
+        r += 1u64
+    }
+    move out
+}
+
+priv fn speak_piecewise(cases: Vec<quotient_engine.ast.Piece>, otherwise: Option<Box<quotient_engine.ast.Expr>>, depth: u32) -> str {
+    let out = "piecewise"
+    let i = 0u64
+    while i < cases.len() {
+        out.push(if i == 0u64 { " " } else { "; " })
+        out.push(speak_at(std.Box.view(cases[i].value), depth))
+        out.push(" when ")
+        out.push(speak_at(std.Box.view(cases[i].condition), depth))
+        i += 1u64
+    }
+    if otherwise is .Some(other) {
+        out.push("; ")
+        out.push(speak_at(std.Box.view(other), depth))
+        out.push(" otherwise")
+    }
+    move out
+}
+
+priv fn expr_var_name(expr: quotient_engine.ast.Expr) -> str {
+    match expr {
+        .Var(name) => name.clone()
+        _ => "x"
+    }
+}
+
+priv fn expr_order(expr: quotient_engine.ast.Expr) -> u32 {
+    if small_number(expr) is .Some(k) {
+        if k == "2" { return 2u32 }
+        if k == "3" { return 3u32 }
+        if k == "4" { return 4u32 }
+        if k == "5" { return 5u32 }
+    }
+    1u32
+}
+
+/// Sums written as calls: sum(body), sum(body, lo), sum(body, lo, hi),
+/// or sum(body, index, lo, hi).
+priv fn speak_sum(args: Vec<quotient_engine.ast.Expr>, depth: u32) -> str {
+    let out = "sum"
+    if args.len() == 2u64 {
+        out.push(" from ")
+        out.push(speak_at(args[1u64], depth + 1u32))
+    } else if args.len() == 3u64 {
+        out.push(" from ")
+        out.push(speak_at(args[1u64], depth + 1u32))
+        out.push(" to ")
+        out.push(speak_at(args[2u64], depth + 1u32))
+    } else if args.len() == 4u64 {
+        out.push(" from ")
+        out.push(speak_at(args[1u64], depth + 1u32))
+        out.push(" equals ")
+        out.push(speak_at(args[2u64], depth + 1u32))
+        out.push(" to ")
+        out.push(speak_at(args[3u64], depth + 1u32))
+    }
+    out.push(" of ")
+    out.push(speak_at(args[0u64], depth))
+    move out
+}
+
+/// Spoken form of a math source string. None when the source does not
+/// parse. Multiple statements are joined with ", ".
+pub fn speak_source(source: str) -> Option<str> {
+    match quotient_engine.parser.parse(source) {
+        .Ok(p) => {
+            if p.statements.len() == 0u64 { return .None }
+            let out = ""
+            let i = 0u64
+            while i < p.statements.len() {
+                if i > 0u64 { out.push(", ") }
+                out.push(speak_expr(p.statements[i].expression))
+                i += 1u64
+            }
+            .Some(move out)
+        }
+        .Err(_) => .None
+    }
 }
