@@ -36,12 +36,12 @@ export function selectionRange(doc) {
   if (!hasSelection(doc)) return null
   const a = doc.anchor
   const f = doc.caret
-  const before = samePath(a.path, f.path) ? a.offset <= f.offset : comparePaths(doc, a, f) <= 0
+  const before = comparePositions(doc, a, f) <= 0
   return before ? { start: a, end: f } : { start: f, end: a }
 }
 
 // Document order comparison of two positions by walking both paths.
-function comparePaths(doc, a, b) {
+export function comparePositions(doc, a, b) {
   const n = Math.min(a.path.length, b.path.length)
   for (let i = 0; i < n; i++) {
     const sa = a.path[i]

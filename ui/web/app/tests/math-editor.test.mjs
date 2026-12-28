@@ -190,3 +190,18 @@ test('typed matrices, integrals, and delimiters become structures', () => {
   assert.equal(latex('|x|'), '\\left|x\\right|')
   assert.equal(latex('[x]'), '\\left[x\\right]')
 })
+
+test('structured position ordering distinguishes parent gaps and fraction slots', async () => {
+  const { comparePositions } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+3')
+  const start = { path: [], offset: 0 }
+  const numerator = { path: [{ index: 0, slot: 'numerator' }], offset: 1 }
+  const denominator = { path: [{ index: 0, slot: 'denominator' }], offset: 0 }
+  const after = { path: [], offset: 1 }
+  const positions = [start, numerator, denominator, after]
+  for (const [i, a] of positions.entries()) {
+    for (const [j, b] of positions.entries()) {
+      assert.equal(Math.sign(comparePositions(doc, a, b)), Math.sign(i - j))
+    }
+  }
+})
