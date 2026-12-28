@@ -29,7 +29,7 @@ quotient_engine.simplifier.simplify(tree: quotient_engine.ast.Expr)
     -> Simplified fails { SimplifyError }
 ```
 
-`version()` is the engine identity (`0.1.0-dev`). `protocol_version()` is the
+`version()` is the engine identity (`1.0.0`). `protocol_version()` is the
 JSON wire version described below (currently `1`). They change independently.
 
 ### Exact scalar simplification
