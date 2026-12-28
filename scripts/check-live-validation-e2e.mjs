@@ -67,7 +67,46 @@ async function graphError(page) {
   return 'nested bad token only; nearby expression and focus preserved'
 }
 
+// Observe actual core calls without replacing or simulating any result in
+// the production browser suite. Each probe uses a freshly loaded page.
+async function observeCore(page) {
+  const install = async () => {
+    const { instance } = await globalThis.__quotientPacks.load('core')
+    const original = instance.call.bind(instance)
+    globalThis.__qt149Requests = []
+    instance.call = request => {
+      if (request.op === 'core.parse') globalThis.__qt149Requests.push(request.input.source)
+      return original(request)
+    }
+  }
+  await page.evaluate('(' + install + ')()')
+}
+
+async function incompleteSlots(page) {
+  await page.load()
+  await observeCore(page)
+  for (const [view, label, selector, source] of [
+    ['Solve', 'Math input', SOLVE, '2/'],
+    ['Graph', 'Math input 1', GRAPH, 'x^'],
+  ]) {
+    await page.clickLabel(view)
+    await write(page, label, source)
+    const draft = await settled(page, selector, 'incomplete')
+    assert.equal(draft.focused, true)
+    assert.equal(draft.invalid, null)
+    assert.deepEqual(draft.marks, [])
+    assert.match(draft.message, /empty math slots/i)
+    await page.key('2')
+    assert.equal((await settled(page, selector, 'valid')).value, source + '2')
+  }
+  const requests = await page.evaluate('globalThis.__qt149Requests')
+  assert.ok(!requests.includes('2/') && !requests.includes('x^'))
+  assert.ok(requests.includes('2/2') && requests.includes('x^2'))
+  return 'incomplete slots stay neutral, receive no core call, accept typing immediately'
+}
+
 export const liveValidationScenarios = [
+  { name: 'QT-149 incomplete slots are neutral and do not call the parser', fn: incompleteSlots },
   { name: 'QT-149 Graph marks only the nested bad token and clears it on correction', fn: graphError },
   { name: 'QT-149 Solve underlines only the offending source token', fn: solveError },
 ]
