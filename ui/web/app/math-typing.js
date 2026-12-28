@@ -1,0 +1,489 @@
+// QT-134: turns the linear text a user types into a structured math document
+// for the WYSIWYG editor, tolerating half-typed input. Unlike
+// fromLinearInput (math-linear.js), which rejects incomplete text, this
+// parser keeps going: `x^` becomes a superscript with an empty exponent,
+// `2/` becomes a fraction with an empty denominator, and `sqrt(` becomes a
+// radical whose radicand is still a placeholder.
+//
+// Structure rules while typing:
+//   ^        superscript on the preceding term
+//   _        subscript on the preceding term
+//   /        fraction with the preceding term as numerator, caret moves to
+//            the denominator
+//   sqrt(    square root; nthroot(n, x) nth root
+//   ( [ |    parentheses, brackets, absolute value
+//   pi       shown as the symbol, <= >= != shown as single glyphs
+
+import {
+  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, matrix,
+  floor, nthroot, paren, row, sqrt, sub, subsup, sup, token,
+} from './math-doc.js'
+
+const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
+
+function lex(source) {
+  const tokens = []
+  let i = 0
+  while (i < source.length) {
+    const ch = source[i]
+    if (/\s/.test(ch)) { i++; continue }
+    const start = i
+    if (ch === '\\') {
+      let j = i + 1
+      while (j < source.length && /[A-Za-z]/.test(source[j])) j++
+      const name = source.slice(i + 1, j)
+      if (name === 'sqrt') tokens.push({ type: 'sqrt', start, end: j })
+      else if (name === 'pi') tokens.push({ type: 'identifier', text: 'pi', start, end: j })
+      else if (name.length) tokens.push({ type: 'identifier', text: name, start, end: j })
+      else tokens.push({ type: 'symbol', text: '\\', start, end: i + 1 })
+      i = Math.max(j, i + 1)
+      continue
+    }
+    if (/[0-9.]/.test(ch)) {
+      let j = i
+      while (j < source.length && /[0-9.]/.test(source[j])) j++
+      tokens.push({ type: 'number', text: source.slice(i, j), start, end: j })
+      i = j
+      continue
+    }
+    if (/[A-Za-z]/.test(ch)) {
+      let j = i + 1
+      while (j < source.length && /[A-Za-z]/.test(source[j])) j++
+      tokens.push({ type: 'identifier', text: source.slice(i, j), start, end: j })
+      i = j
+      continue
+    }
+    const two = source.slice(i, i + 2)
+    if (two === '<=' || two === '>=' || two === '!=') {
+      tokens.push({ type: 'relation', text: two, start, end: i + 2 })
+      i += 2
+      continue
+    }
+    if (ch === '\u221a') { tokens.push({ type: 'sqrt', start, end: i + 1 }); i++; continue }
+    if (ch === '\u03c0') { tokens.push({ type: 'identifier', text: 'pi', start, end: i + 1 }); i++; continue }
+    if (ch === '\u00d7' || ch === '\u22c5') { tokens.push({ type: '*', text: '*', start, end: i + 1 }); i++; continue }
+    if (ch === '\u00f7') { tokens.push({ type: '/', text: '/', start, end: i + 1 }); i++; continue }
+    if (ch === '\u2212') { tokens.push({ type: '-', text: '-', start, end: i + 1 }); i++; continue }
+    if (ch === '\u2264' || ch === '\u2265' || ch === '\u2260') {
+      const text = ch === '\u2264' ? '<=' : ch === '\u2265' ? '>=' : '!='
+      tokens.push({ type: 'relation', text, start, end: i + 1 })
+      i++
+      continue
+    }
+    if (ch === '=' || ch === '<' || ch === '>') { tokens.push({ type: 'relation', text: ch, start, end: i + 1 }); i++; continue }
+    if ('+-*/^_()!,[]{}|'.includes(ch)) { tokens.push({ type: ch, text: ch, start, end: i + 1 }); i++; continue }
+    tokens.push({ type: 'symbol', text: ch, start, end: i + 1 })
+    i++
+  }
+  tokens.push({ type: 'eof', text: '', start: source.length, end: source.length })
+  return tokens
+}
+
+const CLOSERS = new Set([')', ']', '}', '|', ',', 'eof'])
+
+// Source ranges of produced nodes and slot rows, used to place the caret.
+function span(node, start, end) {
+  if (node && typeof node === 'object') { node.start = start; node.end = end }
+  return node
+}
+
+export function sourceRange(node) {
+  return node && node.start !== undefined ? { start: node.start, end: node.end } : null
+}
+
+class TypingParser {
+  constructor(tokens) {
+    this.tokens = tokens
+    this.at = 0
+  }
+  // Character offset where the next token starts.
+  here() { return this.peek().start }
+  // Character offset just after the last consumed token.
+  behind() { return this.at > 0 ? this.tokens[this.at - 1].end : 0 }
+  peek(k = 0) { return this.tokens[Math.min(this.at + k, this.tokens.length - 1)] }
+  next() { return this.tokens[this.at++] }
+
+  // Parses a sequence until a closer or the end. closers lists tokens that end it.
+  sequence(closers) {
+    const out = []
+    out.push(...this.relation(closers))
+    while (this.peek().type === ',' && !closers.includes(',')) {
+      this.next()
+      out.push(span(token(',', 'symbol'), this.behind() - 1, this.behind()))
+      out.push(...this.relation(closers))
+    }
+    return out
+  }
+
+  // A slot row built from sequence output, remembering its source span.
+  slotRow(children, start, end) {
+    return span(children.length ? row(children) : emptyRow(), start, end)
+  }
+
+  relation(closers) {
+    const left = this.sum(closers)
+    const t = this.peek()
+    if (t.type === 'relation' && !closers.includes(t.type)) {
+      this.next()
+      const opStart = t.start
+      return [...left, span(token(t.text, 'operator'), opStart, t.end), ...this.sum(closers)]
+    }
+    return left
+  }
+
+  sum(closers) {
+    let out = this.product(closers)
+    for (;;) {
+      const t = this.peek()
+      if ((t.type === '+' || t.type === '-') && !closers.includes(t.type)) {
+        this.next()
+        out = [...out, span(token(t.text, 'operator'), t.start, t.end), ...this.product(closers)]
+        continue
+      }
+      return out
+    }
+  }
+
+  startsTerm(t, closers) {
+    if (closers.includes(t.type) || CLOSERS.has(t.type)) return false
+    return ['number', 'identifier', '(', '[', '|', 'sqrt', '{'].includes(t.type)
+  }
+
+  product(closers) {
+    let out = this.unary(closers)
+    for (;;) {
+      const t = this.peek()
+      if (t.type === '/' && !closers.includes('/')) {
+        this.next()
+        const right = this.peek().type === '/' || !this.canStartUnary(closers) ? [] : this.unary(closers)
+        const start = out.length ? (sourceRange(out[0]) || { start: t.start }).start : t.start
+        const numEnd = out.length ? (sourceRange(out[out.length - 1]) || { end: t.start }).end : t.start
+        const num = span(out.length ? row(out) : emptyRow(), start, numEnd)
+        const denStart = t.end
+        const denEnd = right.length ? (sourceRange(right[right.length - 1]) || { end: denStart }).end : denStart
+        const den = span(right.length ? row(right) : emptyRow(), denStart, denEnd)
+        out = [span(frac(num, den), start, denEnd)]
+        continue
+      }
+      if (t.type === '*' && !closers.includes('*')) {
+        this.next()
+        out = [...out, span(token('*', 'operator'), t.start, t.end)]
+        if (this.canStartUnary(closers)) out.push(...this.unary(closers))
+        continue
+      }
+      if (this.startsTerm(t, closers)) {
+        out = [...out, ...this.unary(closers)]
+        continue
+      }
+      return out
+    }
+  }
+
+  canStartUnary(closers) {
+    const t = this.peek()
+    if (closers.includes(t.type)) return false
+    if (t.type === '+' || t.type === '-') return true
+    return this.startsTerm(t, closers)
+  }
+
+  unary(closers) {
+    const t = this.peek()
+    if ((t.type === '+' || t.type === '-') && !closers.includes(t.type)) {
+      this.next()
+      const rest = this.canStartUnary(closers) ? this.unary(closers) : []
+      return [span(token(t.text, 'operator'), t.start, t.end), ...rest]
+    }
+    return this.power(closers)
+  }
+
+  power(closers) {
+    let base = this.postfix(closers)
+    let lower = null
+    let upper = null
+    for (;;) {
+      const t = this.peek()
+      if (t.type === '^' && upper === null) {
+        this.next()
+        upper = this.scriptBody(closers, true)
+        continue
+      }
+      if (t.type === '_' && lower === null) {
+        this.next()
+        lower = this.scriptBody(closers, false)
+        continue
+      }
+      break
+    }
+    if (lower === null && upper === null) return base
+    const baseStart = base.length ? (sourceRange(base[0]) || { start: 0 }).start : this.behind()
+    const baseEnd = base.length ? (sourceRange(base[base.length - 1]) || { end: baseStart }).end : baseStart
+    const baseRow = span(base.length ? row(base) : emptyRow(), baseStart, baseEnd)
+    const end = this.behind()
+    if (lower !== null && upper !== null) return [span(subsup(baseRow, lower, upper), baseStart, end)]
+    if (upper !== null) return [span(sup(baseRow, upper), baseStart, end)]
+    return [span(sub(baseRow, lower), baseStart, end)]
+  }
+
+  // Exponent or subscript: a braced group, or the next postfix term.
+  scriptBody(closers, allowPower) {
+    const t = this.peek()
+    if (t.type === '{') {
+      this.next()
+      const start = this.here()
+      const body = this.sequence(['}'])
+      const end = this.here()
+      if (this.peek().type === '}') this.next()
+      return this.slotRow(body, start, end)
+    }
+    if (t.type === '(') {
+      const start = t.start
+      const group = this.group('(', ')')
+      return span(row([group]), start, this.behind())
+    }
+    // A comma ends the statement, so `x^,` leaves an empty exponent.
+    if (t.type === ',') return emptyRow()
+    const sign = []
+    if (t.type === '-' || t.type === '+') {
+      this.next()
+      sign.push(span(token(t.text, 'operator'), t.start, t.end))
+    }
+    const body = this.postfix(closers)
+    // Right associative: x^2^3 is x^(2^3).
+    if (allowPower && body.length && this.peek().type === '^') {
+      this.next()
+      const nested = this.scriptBody(closers, true)
+      const start = body[0].start
+      body.splice(0, body.length, span(sup(this.slotRow(body, start, body[body.length - 1].end), nested), start, this.behind()))
+    }
+    const all = [...sign, ...body]
+    const start = all.length ? (sourceRange(all[0]) || { start: this.behind() }).start : this.behind()
+    const end = all.length ? (sourceRange(all[all.length - 1]) || { end: start }).end : start
+    return this.slotRow(all, start, end)
+  }
+
+  postfix(closers) {
+    let out = this.primary(closers)
+    while (this.peek().type === '!') {
+      this.next()
+      out = [...out, span(token('!', 'symbol'), this.behind() - 1, this.behind())]
+    }
+    return out
+  }
+
+  group(open, close) {
+    const openTok = this.next()
+    const start = this.here()
+    const body = this.sequence([close])
+    const end = this.peek().type === close ? this.peek().start : this.behind()
+    if (this.peek().type === close) this.next()
+    const make = open === '(' ? paren : open === '[' ? bracket : abs
+    return span(make(this.slotRow(body, start, end)), openTok.start, this.behind())
+  }
+
+  primary(closers) {
+    const t = this.peek()
+    if (closers.includes(t.type)) return []
+    if (t.type === 'number') { this.next(); return [span(token(t.text, 'number'), t.start, t.end)] }
+    if (t.type === 'identifier') {
+      this.next()
+      const after = this.peek()
+      if (after.type === '(') return this.call(t.text)
+      return [span(token(t.text, SYMBOL_WORDS.has(t.text) ? 'symbol' : 'identifier'), t.start, t.end)]
+    }
+    if (t.type === '(') return [this.group('(', ')')]
+    if (t.type === '[') {
+      if (this.peek(1).type === '[') return [this.matrixLiteral()]
+      return [this.group('[', ']')]
+    }
+    if (t.type === '|') return [this.group('|', '|')]
+    if (t.type === '{') {
+      this.next()
+      const start = this.here()
+      const body = this.sequence(['}'])
+      const end = this.peek().type === '}' ? this.peek().start : this.behind()
+      if (this.peek().type === '}') this.next()
+      if (body.length === 0) return [span(paren(this.slotRow([], start, end)), t.start, this.behind())]
+      return body
+    }
+    if (t.type === 'sqrt') {
+      this.next()
+      return [this.radical()]
+    }
+    if (t.type === 'eof') return []
+    if (CLOSERS.has(t.type)) {
+      // Stray closer: keep it visible as a symbol.
+      this.next()
+      return [span(token(t.text || t.type, 'symbol'), t.start, t.end)]
+    }
+    this.next()
+    return [span(token(t.text || t.type, 'symbol'), t.start, t.end)]
+  }
+
+  radical() {
+    const open = this.peek()
+    if (open.type === '(' || open.type === '{') {
+      const close = open.type === '(' ? ')' : '}'
+      this.next()
+      const start = this.here()
+      const body = this.sequence([close])
+      const end = this.peek().type === close ? this.peek().start : this.behind()
+      if (this.peek().type === close) this.next()
+      return span(sqrt(this.slotRow(body, start, end)), start, this.behind())
+    }
+    const body = this.startsTerm(open, []) ? this.power([]) : []
+    const start = body.length ? body[0].start : this.behind()
+    const end = body.length ? body[body.length - 1].end : start
+    return span(sqrt(this.slotRow(body, start, end)), start, end)
+  }
+
+  call(name) {
+    const nameTok = this.tokens[this.at - 1]
+    this.next()
+    const args = []
+    const spans = []
+    const readArg = () => {
+      const start = this.here()
+      const items = this.sequence([')', ','])
+      const end = this.peek().type === ')' || this.peek().type === ',' ? this.peek().start : this.behind()
+      args.push(items)
+      spans.push({ start, end })
+    }
+    if (this.peek().type !== ')') {
+      readArg()
+      while (this.peek().type === ',') {
+        this.next()
+        readArg()
+      }
+    }
+    const closeStart = this.peek().type === ')' ? this.peek().start : this.behind()
+    if (this.peek().type === ')') this.next()
+    const arg = i => (args[i] ? this.slotRow(args[i], spans[i].start, spans[i].end) : emptyRow())
+    const done = node => [span(node, nameTok.start, this.behind())]
+    if (name === 'sqrt' && args.length <= 1) return done(sqrt(arg(0)))
+    if ((name === 'nthroot' || name === 'root') && args.length <= 2) return done(nthroot(arg(0), arg(1)))
+    if (name === 'abs' && args.length <= 1) return done(abs(arg(0)))
+    if (name === 'floor' && args.length <= 1) return done(floor(arg(0)))
+    if (name === 'ceil' && args.length <= 1) return done(ceil(arg(0)))
+    if ((name === 'int' || name === 'integral') && args.length >= 1) {
+      const slots = { body: arg(0) }
+      const present = []
+      if (args.length >= 2) { slots.variable = arg(1); present.push('variable') }
+      if (args.length >= 4) { slots.lower = arg(2); slots.upper = arg(3); present.push('lower', 'upper') }
+      return done(bigop('integral', slots, present))
+    }
+    if ((name === 'sum' || name === 'product') && args.length >= 1) {
+      const slots = { body: arg(0) }
+      const present = []
+      if (args.length >= 2) { slots.variable = arg(1); present.push('variable') }
+      if (args.length >= 4) { slots.lower = arg(2); slots.upper = arg(3); present.push('lower', 'upper') }
+      return done(bigop(name, slots, present))
+    }
+    if (name === 'limit' && args.length === 3) return done(bigop('limit', { body: arg(0), variable: arg(1), lower: arg(2) }, ['variable', 'lower']))
+    if ((name === 'diff' || name === 'partial') && args.length >= 2) {
+      const slots = { body: arg(0), variable: arg(1) }
+      const present = ['variable']
+      if (args.length >= 3) { slots.order = arg(2); present.push('order') }
+      return done(derivative(name === 'diff' ? 'derivative' : 'partial', slots, present))
+    }
+    const body = []
+    args.forEach((a, i) => { if (i) body.push(token(',', 'symbol')); body.push(...a) })
+    const bodyStart = spans.length ? spans[0].start : closeStart
+    return [
+      span(token(name, 'identifier'), nameTok.start, nameTok.end),
+      span(paren(this.slotRow(body, bodyStart, closeStart)), nameTok.end, this.behind()),
+    ]
+  }
+
+  cellRow() {
+    const start = this.here()
+    const items = this.sequence([']', ','])
+    const end = this.peek().type === ']' || this.peek().type === ',' ? this.peek().start : this.behind()
+    return this.slotRow(items, start, end)
+  }
+
+  matrixLiteral() {
+    const openTok = this.next()
+    const rows = []
+    let cols = 0
+    for (;;) {
+      if (this.peek().type !== '[') break
+      this.next()
+      const cells = [this.cellRow()]
+      while (this.peek().type === ',') {
+        this.next()
+        cells.push(this.cellRow())
+      }
+      if (this.peek().type === ']') this.next()
+      rows.push(cells)
+      if (this.peek().type === ',') { this.next(); continue }
+      break
+    }
+    if (this.peek().type === ']') this.next()
+    if (rows.length === 0) rows.push([emptyRow()])
+    cols = Math.max(...rows.map(r => r.length))
+    for (const r of rows) while (r.length < cols) r.push(emptyRow())
+    return span(matrix(rows.length, cols, rows), openTok.start, this.behind())
+  }
+}
+
+// Returns a document for linear text. Never throws on incomplete input.
+export function documentFromTyping(text) {
+  const source = String(text == null ? '' : text)
+  const parser = new TypingParser(lex(source))
+  const children = parser.sequence([])
+  // Anything left (unbalanced closers) is appended as symbols.
+  while (parser.peek().type !== 'eof') {
+    const t = parser.next()
+    children.push(token(t.text || t.type, 'symbol'))
+  }
+  const doc = createDocument(children.length ? children : undefined)
+  doc.caret = { path: [], offset: children.length }
+  return doc
+}
+
+import { getSlot, isEmptyRow, slotNames } from './math-doc.js'
+
+// Finds the caret position { path, offset } for a linear caret offset.
+// Picks the deepest slot whose source span contains the offset, then the
+// gap after the last child that ends at or before the offset.
+export function caretForOffset(doc, offset) {
+  let best = { path: [], offset: 0, depth: -1 }
+  const visitRow = (r, path, depth, fallbackStart) => {
+    const range = sourceRange(r)
+    const start = range ? range.start : fallbackStart
+    const end = range ? range.end : start
+    const inside = depth === 0 || (offset >= start && offset <= end)
+    if (inside) {
+      let gap = 0
+      if (!isEmptyRow(r)) {
+        r.children.forEach((child, i) => {
+          const cr = sourceRange(child)
+          if (cr && cr.end <= offset) gap = i + 1
+          else if (cr && child.type === 'token' && cr.start < offset && offset < cr.end) gap = i + 1
+          else if (!cr && depth === 0) gap = i + 1
+        })
+      }
+      if (depth >= best.depth) best = { path: path.map(s => ({ ...s })), offset: gap, depth }
+      if (!isEmptyRow(r)) {
+        r.children.forEach((child, index) => {
+          for (const name of slotNames(child)) {
+            visitRow(getSlot(child, name), path.concat([{ index, slot: name }]), depth + 1, start)
+          }
+        })
+      }
+    }
+  }
+  // Root row covers the whole text.
+  const root = doc.root
+  const saved = sourceRange(root)
+  if (!saved) span(root, 0, Number.MAX_SAFE_INTEGER)
+  visitRow(root, [], 0, 0)
+  return { path: best.path, offset: best.offset }
+}
+
+export function documentFromTypingAt(text, offset) {
+  const doc = documentFromTyping(text)
+  const at = offset == null ? String(text == null ? '' : text).length : offset
+  doc.caret = caretForOffset(doc, at)
+  return doc
+}

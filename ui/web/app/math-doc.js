@@ -135,15 +135,22 @@ export function matrix(rows, cols, cells = []) {
   return { type: 'matrix', rows, cols, cells: grid }
 }
 
+// Source spans attached by the typing parser (start, end) survive cloning.
+function keepRange(node, copy) {
+  if (node.start !== undefined) copy.start = node.start
+  if (node.end !== undefined) copy.end = node.end
+  return copy
+}
+
 export function cloneNode(node) {
-  if (node.type === 'row') return { type: 'row', children: node.children.map(cloneNode) }
-  if (node.type === 'token') return { type: 'token', kind: node.kind, value: node.value }
+  if (node.type === 'row') return keepRange(node, { type: 'row', children: node.children.map(cloneNode) })
+  if (node.type === 'token') return keepRange(node, { type: 'token', kind: node.kind, value: node.value })
   if (node.type === 'placeholder') return { type: 'placeholder' }
   const copy = { ...node }
   for (const name of slotNames(node)) setSlot(copy, name, cloneNode(getSlot(node, name)))
   if (node.type === 'piecewise') copy.branches = node.branches.map(b => ({ value: cloneNode(b.value), condition: b.condition === null ? null : cloneNode(b.condition) }))
   if (node.type === 'matrix') copy.cells = node.cells.map(line => line.map(cloneNode))
-  return copy
+  return keepRange(node, copy)
 }
 
 // Slot names in navigation order (left to right, top to bottom reading order).

@@ -1,0 +1,192 @@
+// QT-134 unit tests for the WYSIWYG math editor: typeset rendering of the
+// structured document and the linear typing conversion behind it.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createDocument, frac, matrix, nthroot, piecewise, row, sqrt, sub, subsup, sup, token, validateDocument, paren, abs, floor, ceil, bracket, bigop, derivative, logbase } from '../math-doc.js'
+import { renderMath, tokenGlyph, escapeHtml } from '../math-render.js'
+import { caretForOffset, documentFromTyping, documentFromTypingAt } from '../math-typing.js'
+import { toLatex } from '../math-serialize.js'
+
+const id = name => token(name, 'identifier')
+const num = value => token(String(value), 'number')
+const op = value => token(value, 'operator')
+const html = doc => renderMath(doc)
+const latex = text => toLatex(documentFromTyping(text))
+const count = (text, needle) => text.split(needle).length - 1
+
+test('renders tokens with math glyphs and escapes markup', () => {
+  const out = html(createDocument([id('pi'), op('<='), op('>='), op('!='), op('*'), op('-'), id('x')]))
+  for (const glyph of ['\u03c0', '\u2264', '\u2265', '\u2260', '\u22c5', '\u2212']) assert.ok(out.includes(glyph), 'missing ' + glyph)
+  assert.equal(escapeHtml('<a&"'), '&lt;a&amp;&quot;')
+  assert.equal(tokenGlyph(id('theta')), '\u03b8')
+  assert.ok(html(createDocument([token('<', 'operator')])).includes('&lt;'))
+})
+
+test('renders fractions with numerator, bar, and denominator', () => {
+  const out = html(createDocument([frac([num(1)], [id('x')])]))
+  assert.ok(out.includes('class="mq-frac"'))
+  assert.ok(out.indexOf('mq-num-slot') < out.indexOf('mq-bar'))
+  assert.ok(out.indexOf('mq-bar') < out.indexOf('mq-den-slot'))
+  assert.ok(out.includes('data-path="0.numerator"') && out.includes('data-path="0.denominator"'))
+})
+
+test('renders nested fractions', () => {
+  const out = html(createDocument([frac([num(1)], [frac([num(1)], [id('x')])])]))
+  assert.equal(count(out, 'class="mq-frac"'), 2)
+  assert.ok(out.includes('data-path="0.denominator/0.denominator"'))
+})
+
+test('renders superscripts, subscripts, and subsups', () => {
+  const supHtml = html(createDocument([sup([id('x')], [num(2)])]))
+  assert.ok(supHtml.includes('mq-scripts-up') && supHtml.includes('data-path="0.upper"'))
+  const subHtml = html(createDocument([sub([id('x')], [num(1)])]))
+  assert.ok(subHtml.includes('mq-scripts-down') && subHtml.includes('data-path="0.lower"'))
+  const both = html(createDocument([subsup([id('a')], [num(1)], [id('n')])]))
+  assert.ok(both.includes('mq-scripts-both'))
+  assert.ok(both.indexOf('data-slot="upper"') < both.indexOf('data-slot="lower"'))
+})
+
+test('renders square roots and nth roots with a stretched SVG radical', () => {
+  const out = html(createDocument([sqrt([sup([id('x')], [num(2)])])]))
+  assert.ok(out.includes('<svg class="mq-radical"'))
+  assert.ok(out.includes('preserveAspectRatio="none"'))
+  assert.ok(out.includes('mq-sup'))
+  const nth = html(createDocument([nthroot([num(3)], [id('x')])]))
+  assert.ok(nth.includes('mq-nthroot') && nth.includes('mq-index'))
+  assert.ok(nth.indexOf('mq-index') < nth.indexOf('mq-radical'))
+})
+
+test('renders every delimiter kind', () => {
+  const body = [id('x')]
+  assert.ok(html(createDocument([paren(body)])).includes('mq-delim-paren'))
+  assert.ok(html(createDocument([bracket(body)])).includes('mq-fence-bracket'))
+  assert.ok(html(createDocument([abs(body)])).includes('mq-fence-bar'))
+  assert.ok(html(createDocument([floor(body)])).includes('mq-fence-floor'))
+  assert.ok(html(createDocument([ceil(body)])).includes('mq-fence-ceil'))
+  const tall = html(createDocument([paren([frac([num(1)], [num(2)])])]))
+  assert.ok(tall.includes('mq-fence-paren') && tall.includes('mq-frac'))
+})
+
+test('renders logarithms with a base', () => {
+  const out = html(createDocument([logbase([num(2)], [id('x')])]))
+  assert.ok(out.includes('mq-log') && out.includes('mq-log-base'))
+})
+
+test('renders matrices as a bracketed grid', () => {
+  const out = html(createDocument([matrix(2, 3)]))
+  assert.ok(out.includes('data-rows="2" data-cols="3"'))
+  assert.equal(count(out, 'class="mq-mrow"'), 2)
+  assert.equal(count(out, 'mq-cell'), 6)
+  assert.equal(count(out, 'mq-fence-bracket'), 2)
+})
+
+test('renders piecewise cases with conditions and otherwise', () => {
+  const out = html(createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }, { value: [num(1)], condition: null }], row([num(0)]))]))
+  assert.ok(out.includes('mq-piecewise') && out.includes('mq-fence-brace'))
+  assert.equal(count(out, 'class="mq-case"'), 3)
+  assert.ok(out.includes('>if<') && out.includes('>otherwise<'))
+})
+
+test('renders big operators, limits, and derivatives', () => {
+  const integral = html(createDocument([bigop('integral', { body: [id('x')], variable: [id('x')], lower: [num(0)], upper: [num(1)] }, ['variable', 'lower', 'upper'])]))
+  assert.ok(integral.includes('mq-bigop-integral') && integral.includes('\u222b') && integral.includes('mq-diff'))
+  const sum = html(createDocument([bigop('sum', { body: [id('k')], variable: [id('k')], lower: [num(1)], upper: [id('n')] }, ['variable', 'lower', 'upper'])]))
+  assert.ok(sum.includes('\u2211') && sum.includes('mq-limit-upper') && sum.includes('mq-limit-lower'))
+  const prod = html(createDocument([bigop('product', { body: [id('k')] })]))
+  assert.ok(prod.includes('\u220f'))
+  const limit = html(createDocument([bigop('limit', { body: [id('x')], variable: [id('x')], lower: [num(0)] }, ['variable', 'lower'])]))
+  assert.ok(limit.includes('mq-limit-under') && limit.includes('\u2192'))
+  const deriv = html(createDocument([derivative('derivative', { body: [id('y')], variable: [id('x')] }, ['variable'])]))
+  assert.ok(deriv.includes('mq-deriv-frac'))
+  const partial = html(createDocument([derivative('partial', { body: [id('y')] })]))
+  assert.ok(partial.includes('\u2202'))
+})
+
+test('renders empty slots as dashed placeholders', () => {
+  const out = html(createDocument([frac([id('x')], undefined), sqrt(undefined)]))
+  assert.equal(count(out, 'class="mq-ph"'), 2)
+  assert.equal(count(html(createDocument()), 'class="mq-ph"'), 1)
+})
+
+test('places the caret at the requested gap', () => {
+  const doc = createDocument([id('x'), op('+'), num(1)])
+  const out = renderMath(doc, { path: [], offset: 1 })
+  assert.equal(count(out, 'mq-caret'), 1)
+  assert.ok(out.indexOf('mq-caret') < out.indexOf('data-index="1"'))
+  assert.ok(out.indexOf('mq-caret') > out.indexOf('data-index="0"'))
+  const nested = renderMath(createDocument([frac([id('a')], undefined)]), { path: [{ index: 0, slot: 'denominator' }], offset: 0 })
+  const den = nested.indexOf('data-path="0.denominator"')
+  assert.ok(nested.indexOf('mq-caret') > den)
+  assert.equal(count(renderMath(doc), 'mq-caret'), 0)
+})
+
+test('typing x^2 creates a superscript', () => {
+  assert.equal(latex('x^2'), '{x}^{2}')
+  assert.equal(latex('x^{n+1}'), '{x}^{n + 1}')
+})
+
+test('typing a slash wraps the preceding term into the numerator', () => {
+  assert.equal(latex('1/2'), '\\frac{1}{2}')
+  assert.equal(latex('1+2/3'), '1 + \\frac{2}{3}')
+  assert.equal(latex('x^2/3'), '\\frac{{x}^{2}}{3}')
+  assert.equal(latex('(x+1)/(x-1)'), '\\frac{\\left(x + 1\\right)}{\\left(x - 1\\right)}')
+})
+
+test('typing a slash leaves the caret in the empty denominator', () => {
+  const doc = documentFromTypingAt('2/', 2)
+  assert.deepEqual(doc.caret, { path: [{ index: 0, slot: 'denominator' }], offset: 0 })
+  assert.equal(latex('2/'), '\\frac{2}{\\square}')
+  const later = documentFromTypingAt('1/2', 3)
+  assert.deepEqual(later.caret.path, [{ index: 0, slot: 'denominator' }])
+})
+
+test('typing sqrt( or \\sqrt inserts a radical, and nth roots', () => {
+  assert.equal(latex('sqrt(x)'), '\\sqrt{x}')
+  assert.equal(latex('sqrt('), '\\sqrt{\\square}')
+  assert.equal(latex('\\sqrt{x+1}'), '\\sqrt{x + 1}')
+  assert.equal(latex('\\sqrt'), '\\sqrt{\\square}')
+  assert.equal(latex('nthroot(3, x)'), '\\sqrt[3]{x}')
+  const doc = documentFromTypingAt('sqrt(', 5)
+  assert.deepEqual(doc.caret, { path: [{ index: 0, slot: 'radicand' }], offset: 0 })
+})
+
+test('typing an underscore creates a subscript', () => {
+  assert.equal(latex('x_1'), '{x}_{1}')
+  assert.equal(latex('x_1^2'), '{x}_{1}^{2}')
+  assert.equal(latex('a_'), '{a}_{\\square}')
+})
+
+test('typing pi, <=, >=, and != converts to symbols', () => {
+  assert.equal(latex('pi'), '\\pi')
+  assert.equal(latex('\\pi'), '\\pi')
+  const out = html(documentFromTyping('pi r^2, a <= b, b >= c, c != d'))
+  for (const glyph of ['\u03c0', '\u2264', '\u2265', '\u2260']) assert.ok(out.includes(glyph), 'missing ' + glyph)
+  assert.ok(!out.includes('!='))
+})
+
+test('half typed input still produces a valid document', () => {
+  for (const text of ['', 'x^', '/', '(', '((x', 'sqrt(', '[', '[[1,', '|', 'sin(', 'x_', '{', ')', '2//3', 'a +', String.fromCharCode(92), 'nthroot(', 'int(', ',']) {
+    const doc = documentFromTyping(text)
+    const check = validateDocument(doc)
+    assert.ok(check.ok, JSON.stringify(text) + ': ' + check.errors.join('; '))
+    assert.ok(!toLatex(doc).includes('eof'), JSON.stringify(text) + ' leaked eof')
+  }
+})
+
+test('caret mapping stays inside the document for every offset', () => {
+  for (const text of ['x^2 + 1/2', 'sqrt(x+1)', 'sin(x)', '[[1,2],[3,4]]', '2/', '']) {
+    for (let o = 0; o <= text.length; o++) {
+      const doc = documentFromTypingAt(text, o)
+      assert.ok(validateDocument(doc).ok, text + ' at ' + o)
+      const caret = caretForOffset(doc, o)
+      assert.ok(Number.isInteger(caret.offset) && caret.offset >= 0)
+    }
+  }
+})
+
+test('typed matrices, integrals, and delimiters become structures', () => {
+  assert.ok(latex('[[1, 2], [3, 4]]').includes('\\begin{bmatrix}'))
+  assert.ok(latex('int(x^2, x, 0, 1)').includes('\\int'))
+  assert.equal(latex('|x|'), '\\left|x\\right|')
+  assert.equal(latex('[x]'), '\\left[x\\right]')
+})

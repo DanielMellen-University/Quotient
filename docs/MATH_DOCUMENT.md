@@ -83,3 +83,34 @@ and returns `{ ok, doc, error }`. `toLatex` writes `\square` for empty slots.
 `scripts/check-ui.sh` runs them in CI. When `quotient_core.wasm` is
 available, the tests also check round trips and filled keyboard templates
 against the core pack parser.
+
+## WYSIWYG rendering (QT-134)
+
+| File | Contents |
+|---|---|
+| `ui/web/app/math-render.js` | `renderMath(doc, caret)` turns a document into typeset HTML |
+| `ui/web/app/math-typing.js` | `documentFromTyping` and `documentFromTypingAt` for linear typing |
+| `ui/web/app/math-editor.js` | `attachMathEditor` draws the typeset view over a native input |
+
+The Solve input and every Graph rail row keep their native `<input>`
+element, so `input.value`, the `Math input` labels, focus, and Enter behave
+as before. The input text is transparent and the typeset view sits under it.
+Programmatic writes to `input.value` redraw the view through a wrapped
+setter.
+
+`renderMath` draws fractions with the bar on the math axis, scripts,
+square and nth roots with an SVG radical that stretches to the radicand
+height, stretchy delimiters, bracketed matrices, piecewise cases, big
+operators, limits, derivatives, and a dashed box for every empty slot. All
+sizes are in em, so the editor scales with the field font size.
+
+`documentFromTyping` accepts half typed text: `x^` shows an empty
+exponent, `2/` shows an empty denominator, and `sqrt(` shows an empty
+radicand. It also turns `pi`, `<=`, `>=`, and `!=` into their symbols.
+Each parsed node records its source span, and `documentFromTypingAt`
+uses those spans to put the caret in the matching slot.
+
+Tests: `node --test ui/web/app/tests/math-editor.test.mjs` and
+`node scripts/check-math-editor-e2e.mjs`, which compares
+`ui/web/e2e/goldens/math-editor-light.png` and `math-editor-dark.png`.
+Pass `--update-goldens` to rewrite them.

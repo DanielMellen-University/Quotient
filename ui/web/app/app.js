@@ -6,6 +6,7 @@ import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
+import { attachMathEditor, attachRowEditors } from './math-editor.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -225,6 +226,7 @@ function renderRows() {
     '<div><input class="row-input" type="text" aria-label="Math input ' + (i + 1) + '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) + '"><div class="row-sub"></div></div>' +
     '<button type="button" class="icon-only del" aria-label="Delete expression ' + (i + 1) + '" title="Delete">' + CROSS + '</button></div>').join('')
   for (const r of state.rows) renderSub(r)
+  attachRowEditors($('rows'))
   renderSliders()
   renderLegend()
 }
@@ -719,6 +721,7 @@ async function boot() {
   for (const id of packsFromQuery(location.search)) packs.setAvailable(id, true)
   globalThis.__quotientPacks = packs
   await packs.load('core')
+  attachMathEditor($('solve-input'))
   wireShell()
   wireRail()
   wireGraph()

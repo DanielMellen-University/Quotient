@@ -1,0 +1,453 @@
+#!/usr/bin/env node
+// QT-134 end-to-end and visual golden checks for the WYSIWYG structured math
+// editor against the built ui.web bundle.
+//
+// Browser checks drive the Solve input and the Graph rail rows with real
+// keyboard and pointer input, and read the typeset view from the DOM.
+// Visual checks render a gallery of nested expressions (nested fractions,
+// exponents inside radicals, matrices, piecewise cases, big operators, and
+// placeholders) in light and dark and compare it with
+// ui/web/e2e/goldens/math-editor-{light,dark}.png. Run with --update-goldens to
+// rewrite the golden images.
+//
+// Usage: node scripts/check-math-editor-e2e.mjs [WEB_DIR] [--update-goldens]
+import { writeFile, mkdir, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { join, resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { inflateSync } from 'node:zlib'
+import { createServer } from 'node:http'
+import { stat } from 'node:fs/promises'
+import { findChrome, serveBundle, openBrowser, connect, Page } from './check-e2e.mjs'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const args = process.argv.slice(2)
+const update = args.includes('--update-goldens')
+const webDir = resolve(args.find(a => !a.startsWith('--')) || join(root, 'build/ui-check/web'))
+const goldenDir = join(root, 'ui/web/e2e/goldens')
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+function assert(cond, message) { if (!cond) throw new Error(message) }
+
+async function typeText(page, text) {
+  await page.s.send('Input.insertText', { text })
+  await sleep(120)
+}
+
+async function setSolve(page, text) {
+  await page.evaluate("(() => { const i = document.getElementById('solve-input'); i.value = " + JSON.stringify(text) + "; i.focus(); i.setSelectionRange(i.value.length, i.value.length); i.dispatchEvent(new Event('input', { bubbles: true })); return true })()")
+  await sleep(120)
+}
+
+function solveView(expr) {
+  return "(() => { const v = document.getElementById('solve-input').closest('.mq-host').querySelector('.mq-view'); return " + expr + " })()"
+}
+
+const scenarios = []
+const scenario = (name, fn) => scenarios.push({ name, fn })
+
+scenario('solve input shows a typeset view and keeps its value', async page => {
+  const state = await page.evaluate("(() => { const i = document.getElementById('solve-input'); const h = i.closest('.mq-host'); return { host: !!h, view: !!(h && h.querySelector('.mq-view .mq-math')), value: i.value, label: i.getAttribute('aria-label'), visible: i.getClientRects().length > 0, color: getComputedStyle(i).color } })()")
+  assert(state.host && state.view, 'solve input has no typeset view: ' + JSON.stringify(state))
+  assert(state.value === 'sin(x)', 'solve input value changed: ' + state.value)
+  assert(state.label === 'Math input' && state.visible, 'solve input lost its label or visibility')
+  assert(/rgba\(0, 0, 0, 0\)|transparent/.test(state.color), 'native glyphs are not hidden: ' + state.color)
+  return 'sin(x) typeset, value and label kept'
+})
+
+scenario('typing x^2, /, sqrt(, and _ builds structure', async page => {
+  await page.clickLabel('Math input')
+  await page.key('a', 2)
+  await page.key('Backspace')
+  await sleep(100)
+  for (const ch of ['x', '^', '2']) await typeText(page, ch)
+  const sup = await page.evaluate(solveView("v.querySelectorAll('.mq-sup').length"))
+  assert(sup === 1, 'typing x^2 did not create a superscript')
+  await page.key('a', 2)
+  for (const ch of ['2', '/']) await typeText(page, ch)
+  const frac = await page.evaluate(solveView("({ n: v.querySelectorAll('.mq-frac').length, den: !!v.querySelector('.mq-den-slot .mq-ph'), caret: !!v.querySelector('.mq-den-slot .mq-caret') })"))
+  assert(frac.n === 1 && frac.den, 'typing 2/ did not create a fraction with an empty denominator: ' + JSON.stringify(frac))
+  assert(frac.caret, 'caret is not in the denominator after typing /')
+  await page.key('a', 2)
+  for (const ch of ['s', 'q', 'r', 't', '(']) await typeText(page, ch)
+  const rad = await page.evaluate(solveView("({ n: v.querySelectorAll('.mq-sqrt svg.mq-radical').length, ph: !!v.querySelector('.mq-radicand .mq-ph') })"))
+  assert(rad.n === 1 && rad.ph, 'typing sqrt( did not insert a radical with a placeholder: ' + JSON.stringify(rad))
+  await page.key('a', 2)
+  for (const ch of ['x', '_', '1']) await typeText(page, ch)
+  const sub = await page.evaluate(solveView("v.querySelectorAll('.mq-sub').length"))
+  assert(sub === 1, 'typing x_1 did not create a subscript')
+  const value = await page.evaluate("document.getElementById('solve-input').value")
+  assert(value === 'x_1', 'linear text changed while typing: ' + value)
+  return 'superscript, fraction with caret in denominator, radical, subscript'
+})
+
+scenario('typed pi and relations render as symbols', async page => {
+  await setSolve(page, 'pi <= x >= 2, x != 3')
+  const text = await page.evaluate(solveView('v.textContent'))
+  for (const glyph of ['\u03c0', '\u2264', '\u2265', '\u2260']) assert(text.includes(glyph), 'missing symbol ' + glyph + ' in ' + text)
+  return text.trim()
+})
+
+scenario('example chip, Enter to solve, and clear still work', async page => {
+  await page.clickLabel('x^2 - 5x + 6 = 0')
+  let state = await page.evaluate(solveView("({ value: document.getElementById('solve-input').value, sup: v.querySelectorAll('.mq-sup').length })"))
+  assert(state.value === 'x^2 - 5x + 6 = 0' && state.sup === 1, 'example chip did not update the typeset view: ' + JSON.stringify(state))
+  await page.evaluate("document.getElementById('solve-output').replaceChildren()")
+  await page.clickLabel('Math input')
+  await page.key('Enter')
+  await sleep(400)
+  const answer = await page.evaluate("(document.querySelector('#solve-output .answer') || {}).textContent || ''")
+  assert(answer.replace(/\s+/g, '') === 'x=2,x=3', 'Enter did not solve, answer ' + JSON.stringify(answer))
+  await page.clickLabel('Clear input')
+  state = await page.evaluate("({ value: document.getElementById('solve-input').value, html: document.getElementById('solve-input').closest('.mq-host').querySelector('.mq-view').innerHTML })")
+  assert(state.value === '' && state.html === '', 'clear did not empty the editor: ' + JSON.stringify(state))
+  return 'chip typeset, Enter solved x = 2, x = 3, clear emptied the view'
+})
+
+scenario('graph rail rows render typeset expressions', async page => {
+  await page.clickLabel('Graph')
+  await sleep(300)
+  const rows = await page.evaluate("[...document.querySelectorAll('input.row-input')].map(i => { const h = i.closest('.mq-host'); return { label: i.getAttribute('aria-label'), value: i.value, host: !!h, math: !!(h && h.querySelector('.mq-view .mq-math')) } })")
+  assert(rows.length >= 2, 'expected rail rows, saw ' + rows.length)
+  for (const r of rows) assert(r.host && r.math && /^Math input \d+$/.test(r.label), 'rail row is not a typeset editor: ' + JSON.stringify(r))
+  await page.replaceField('Math input 1', 'y = (x^2+1)/(x-1)')
+  const view = await page.evaluate("(() => { const i = document.querySelector('input.row-input'); const v = i.closest('.mq-host').querySelector('.mq-view'); return { value: i.value, frac: v.querySelectorAll('.mq-frac').length, sup: v.querySelectorAll('.mq-sup').length } })()")
+  assert(view.value === 'y = (x^2+1)/(x-1)', 'rail input value mismatch: ' + view.value)
+  assert(view.frac === 1 && view.sup === 1, 'rail row did not typeset the fraction and square: ' + JSON.stringify(view))
+  return 'rail rows typeset, row 1 shows a fraction and a square'
+})
+
+const GALLERY = [
+  ['Nested fractions', '(1+(x^2)/(1+1/x))/(sqrt(x^2+1)+pi)'],
+  ['Exponent inside radical', 'sqrt(x^2+y^2) + nthroot(3, x^2-1)'],
+  ['Matrix', '[[1/2, x^2], [sqrt(2), pi]]'],
+  ['Placeholders', '2/, x^, sqrt(), x_, [[1, ], [ , 4]]'],
+  ['Scripts and symbols', 'x_1^2 + a_(n+1) <= pi, theta != 0'],
+  ['Delimiters', '(x+1)/(x-1) + |x-1| + floor(x/2) + ceil(x)'],
+  ['Big operators', 'int(x^2, x, 0, 1) + sum(k^2, k, 1, n) + limit(sin(x)/x, x, 0) + diff(x^3, x)'],
+]
+
+const GALLERY_SCRIPT = `(async () => {
+  const render = await import('./math-render.js')
+  const typing = await import('./math-typing.js')
+  const doc = await import('./math-doc.js')
+  document.body.innerHTML = ''
+  const fontStyle = document.createElement('style')
+  fontStyle.textContent = ".mq-gallery-label,.mq-case-if{font-family:'Gallery Serif',serif!important}@font-face{font-family:'Gallery Serif';src:url('./fonts/LiberationSerif-Regular.ttf') format('truetype');font-style:normal}@font-face{font-family:'Gallery Serif';src:url('./fonts/LiberationSerif-Italic.ttf') format('truetype');font-style:italic}"
+  document.head.appendChild(fontStyle)
+  await Promise.all([document.fonts.load("26px 'Gallery Serif'"), document.fonts.load("italic 26px 'Gallery Serif'")])
+  document.body.style.overflow = 'hidden'
+  const panel = document.createElement('div')
+  panel.id = 'mq-gallery'
+  panel.style.cssText = '--math:"Gallery Serif",serif;font-family:"Gallery Serif",serif;position:fixed;left:0;top:0;width:760px;padding:20px 24px;background:var(--bg);color:var(--ink);display:grid;grid-template-columns:190px 1fr;gap:14px 18px;align-items:center;font-size:26px;grid-auto-rows:150px;height:1320px;'
+  const items = ${JSON.stringify(GALLERY)}
+  for (const [label, text] of items) {
+    const tag = document.createElement('div')
+    tag.className = 'mq-gallery-label'
+    tag.textContent = label
+    tag.style.cssText = 'font:14px "Gallery Serif",serif;color:var(--muted);'
+    const cell = document.createElement('div')
+    cell.style.cssText = 'padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden;height:150px;display:flex;align-items:center;'
+    cell.innerHTML = render.renderMath(typing.documentFromTyping(text))
+    panel.append(tag, cell)
+  }
+  const tag = document.createElement('div')
+    tag.className = 'mq-gallery-label'
+  tag.textContent = 'Piecewise and font sizes'
+  tag.style.cssText = 'font:14px "Gallery Serif",serif;color:var(--muted);'
+  const cell = document.createElement('div')
+  cell.style.cssText = 'padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);display:flex;gap:24px;align-items:center;height:150px;'
+  const id = n => doc.token(n, 'identifier')
+  const num = n => doc.token(String(n), 'number')
+  const op = n => doc.token(n, 'operator')
+  const pw = doc.piecewise([
+    { value: [id('x')], condition: [id('x'), op('>'), num(0)] },
+    { value: [doc.frac([num(1)], [id('x')])], condition: [id('x'), op('<'), num(0)] },
+  ], doc.emptyRow())
+  const small = document.createElement('span')
+  small.style.fontSize = '16px'
+  small.innerHTML = render.renderMath(doc.createDocument([pw]))
+  const big = document.createElement('span')
+  big.style.fontSize = '34px'
+  big.innerHTML = render.renderMath(doc.createDocument([doc.frac([doc.sqrt([id('x')])], [doc.sup([id('y')], [num(2)])])]))
+  cell.append(small, big)
+  panel.append(tag, cell)
+  document.body.appendChild(panel)
+  await document.fonts.ready
+  return true
+})()`
+
+async function galleryShot(page, baseUrl, theme) {
+  await page.s.send('Page.navigate', { url: baseUrl + '/index.html?theme=' + theme })
+  await page.waitFor(() => page.evaluate("document.getElementById('surface') && document.getElementById('surface').dataset.ready === 'true'"), 15000, 'app did not boot')
+  await page.evaluate(GALLERY_SCRIPT)
+  await sleep(300)
+  const rect = await page.evaluate("(() => { const r = document.getElementById('mq-gallery').getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height } })()")
+  const shot = await page.s.send('Page.captureScreenshot', { format: 'png', clip: { ...rect, scale: 1 }, captureBeyondViewport: true })
+  return Buffer.from(shot.result.data, 'base64')
+}
+
+// Minimal PNG reader (8-bit RGB or RGBA, no interlace) using node:zlib, so
+// the golden check does not depend on Python imaging libraries.
+function decodePng(buf) {
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10]
+  for (let i = 0; i < 8; i++) if (buf[i] !== sig[i]) throw new Error('not a PNG')
+  let pos = 8
+  let width = 0, height = 0, depth = 0, color = 0, interlace = 0
+  const idat = []
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos)
+    const type = buf.toString('latin1', pos + 4, pos + 8)
+    const data = buf.subarray(pos + 8, pos + 8 + len)
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0)
+      height = data.readUInt32BE(4)
+      depth = data[8]
+      color = data[9]
+      interlace = data[12]
+    } else if (type === 'IDAT') idat.push(data)
+    else if (type === 'IEND') break
+    pos += 12 + len
+  }
+  if (depth !== 8 || (color !== 2 && color !== 6) || interlace !== 0) throw new Error('unsupported PNG format')
+  const bpp = color === 6 ? 4 : 3
+  const raw = inflateSync(Buffer.concat(idat))
+  const stride = width * bpp
+  const out = Buffer.alloc(height * stride)
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)]
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1))
+    for (let x = 0; x < stride; x++) {
+      const a = x >= bpp ? out[y * stride + x - bpp] : 0
+      const b = y > 0 ? out[(y - 1) * stride + x] : 0
+      const c = x >= bpp && y > 0 ? out[(y - 1) * stride + x - bpp] : 0
+      let v = line[x]
+      if (filter === 1) v += a
+      else if (filter === 2) v += b
+      else if (filter === 3) v += (a + b) >> 1
+      else if (filter === 4) {
+        const p = a + b - c
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+        v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c
+      }
+      out[y * stride + x] = v & 0xff
+    }
+  }
+  return { width, height, bpp, data: out }
+}
+
+function luminance(img) {
+  const out = new Float32Array(img.width * img.height)
+  for (let i = 0; i < out.length; i++) {
+    const k = i * img.bpp
+    out[i] = (img.data[k] * 299 + img.data[k + 1] * 587 + img.data[k + 2] * 114) / 1000
+  }
+  return out
+}
+
+const RADIUS = 2
+const INK_DELTA = 55
+const TILE = 12
+const TILE_LIMIT = 0.04
+
+function backgroundLevel(l) {
+  const hist = new Map()
+  for (let i = 0; i < l.length; i++) {
+    const k = Math.round(l[i])
+    hist.set(k, (hist.get(k) || 0) + 1)
+  }
+  let best = 0
+  let seen = 0
+  for (const [k, c] of hist) {
+    if (c > seen) { seen = c; best = k }
+  }
+  return best
+}
+
+function inkMask(l) {
+  const bg = backgroundLevel(l)
+  const mask = new Uint8Array(l.length)
+  for (let i = 0; i < l.length; i++) mask[i] = Math.abs(l[i] - bg) > INK_DELTA ? 1 : 0
+  return mask
+}
+
+function dilate(mask, width, height, radius) {
+  const out = new Uint8Array(width * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let hit = 0
+      for (let dy = -radius; dy <= radius && !hit; dy++) {
+        const yy = y + dy
+        if (yy < 0 || yy >= height) continue
+        for (let dx = -radius; dx <= radius; dx++) {
+          const xx = x + dx
+          if (xx < 0 || xx >= width) continue
+          if (mask[yy * width + xx]) { hit = 1; break }
+        }
+      }
+      out[y * width + x] = hit
+    }
+  }
+  return out
+}
+
+function tileMax(a, b, width, height, T) {
+  const cols = Math.ceil(width / T)
+  const rows = Math.ceil(height / T)
+  const counts = new Array(cols * rows).fill(0)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (a[y * width + x] && !b[y * width + x]) counts[Math.floor(y / T) * cols + Math.floor(x / T)]++
+    }
+  }
+  const worst = Math.max(...counts)
+  return { ratio: worst / (T * T), index: counts.indexOf(worst), cols }
+}
+
+
+// Coarse ASCII map of a region around a tile, for diagnosing golden drift.
+function describeRegion(l, width, tx, ty) {
+  const height = l.length / width
+  const rows = []
+  for (let y = Math.max(0, ty - 12); y < Math.min(height, ty + TILE + 12); y += 2) {
+    let line = ''
+    for (let x = Math.max(0, tx - 24); x < Math.min(width, tx + TILE + 24); x += 2) {
+      const v = l[y * width + x]
+      line += v < 96 ? '#' : v < 200 ? '+' : '.'
+    }
+    rows.push(line)
+  }
+  return '[' + rows.join('/') + ']'
+}
+
+function comparePng(actualPath, goldenPath) {
+  try {
+    const a = decodePng(readFileSync(actualPath))
+    const g = decodePng(readFileSync(goldenPath))
+    if (a.width !== g.width || a.height !== g.height) {
+      return { ok: false, detail: 'size ' + a.width + 'x' + a.height + ' vs golden ' + g.width + 'x' + g.height }
+    }
+    const la = luminance(a)
+    const lg = luminance(g)
+    // Compare ink masks rather than raw luminance. Chrome builds rasterize the
+    // same Liberation Serif glyphs with slightly different stroke weight and
+    // edge gray, which moves luminance without removing ink. A missing fraction
+    // bar or matrix still leaves ink in one image and not the other.
+    const ia = inkMask(la)
+    const ig = inkMask(lg)
+    const ta = tileMax(ia, dilate(ig, a.width, a.height, RADIUS), a.width, a.height, TILE)
+    const tg = tileMax(ig, dilate(ia, a.width, a.height, RADIUS), a.width, a.height, TILE)
+    const top = ta.ratio >= tg.ratio ? ta : tg
+    const tx = (top.index % top.cols) * TILE
+    const ty = Math.floor(top.index / top.cols) * TILE
+    return { ok: top.ratio <= TILE_LIMIT, detail: 'worst tile unmatched ' + (top.ratio * 100).toFixed(4) + '% at x ' + tx + ' y ' + ty + ', actual ' + describeRegion(la, a.width, tx, ty) + ', golden ' + describeRegion(lg, a.width, tx, ty) }
+  } catch (err) {
+    return { ok: false, detail: String(err.message || err) }
+  }
+}
+
+
+// Serves the built bundle plus the test-only fonts in ui/web/e2e/fonts under
+// /fonts/, so the golden gallery uses one known font on every machine while
+// the shipped bundle stays free of test fonts.
+async function serveWithFonts(dir) {
+  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.css': 'text/css; charset=utf-8', '.ttf': 'font/ttf' }
+  const fontDir = join(root, 'ui/web/e2e/fonts')
+  const server = createServer(async (req, res) => {
+    try {
+      const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+      if (path === '/favicon.ico') { res.writeHead(204); res.end(); return }
+      let file
+      if (path.startsWith('/fonts/')) {
+        file = resolve(join(fontDir, path.slice('/fonts/'.length)))
+        if (!file.startsWith(resolve(fontDir))) throw new Error('bad path')
+      } else {
+        file = resolve(join(dir, path === '/' ? 'index.html' : path))
+        if (!file.startsWith(resolve(dir))) throw new Error('bad path')
+      }
+      const info = await stat(file)
+      if (!info.isFile()) throw new Error('not a file')
+      const ext = file.slice(file.lastIndexOf('.'))
+      res.writeHead(200, { 'content-type': types[ext] || 'application/octet-stream', 'cache-control': 'no-store' })
+      res.end(await readFile(file))
+    } catch {
+      res.writeHead(404)
+      res.end('not found')
+    }
+  })
+  await new Promise(r => server.listen(0, '127.0.0.1', r))
+  return server
+}
+
+async function main() {
+  if (!existsSync(join(webDir, 'index.html'))) {
+    console.error('no ui.web bundle at ' + webDir + '; run scripts/build-ui-web.sh first')
+    return false
+  }
+  const chromeBin = findChrome()
+  if (!chromeBin) {
+    console.error('no Chrome or Chromium binary found for the math editor e2e checks')
+    return false
+  }
+  const server = await serveWithFonts(webDir)
+  const baseUrl = 'http://127.0.0.1:' + server.address().port
+  const { chrome, page: target, profile } = await openBrowser(chromeBin)
+  let failed = 0
+  let session = null
+  try {
+    session = await connect(target)
+    await session.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
+    const page = new Page(session, baseUrl)
+    await page.load()
+    for (const sc of scenarios) {
+      try {
+        const detail = await sc.fn(page)
+        console.log('PASS ' + sc.name + (detail ? ' (' + detail + ')' : ''))
+      } catch (err) {
+        failed++
+        console.log('FAIL ' + sc.name + ': ' + err.message)
+      }
+    }
+    await mkdir(goldenDir, { recursive: true })
+    const outDir = join(root, 'build', 'math-editor-goldens')
+    await mkdir(outDir, { recursive: true })
+    for (const theme of ['light', 'dark']) {
+      const png = await galleryShot(page, baseUrl, theme)
+      const golden = join(goldenDir, 'math-editor-' + theme + '.png')
+      const actual = join(outDir, 'math-editor-' + theme + '.png')
+      await writeFile(actual, png)
+      if (update) {
+        await writeFile(golden, png)
+        console.log('WROTE ' + golden)
+        continue
+      }
+      if (!existsSync(golden)) {
+        failed++
+        console.log('FAIL ' + theme + ' golden missing: ' + golden)
+        continue
+      }
+      const cmp = comparePng(actual, golden)
+      if (cmp.ok) console.log('PASS ' + theme + ' golden matches (' + cmp.detail + ')')
+      else {
+        failed++
+        console.log('FAIL ' + theme + ' golden differs: ' + cmp.detail + ' (actual ' + actual + ')')
+      }
+    }
+    const errors = session.pageErrors.length + session.consoleErrors.length + session.traps.length
+    console.log('totals: page errors ' + session.pageErrors.length + ', console errors ' + session.consoleErrors.length + ', WASM traps ' + session.traps.length)
+    for (const e of session.pageErrors) console.log('  page error: ' + e)
+    for (const e of session.consoleErrors) console.log('  console error: ' + e)
+    const total = scenarios.length + 2
+    console.log('math editor e2e: ' + (total - failed) + '/' + total + ' checks passed')
+    return failed === 0 && errors === 0
+  } finally {
+    try { session?.ws.close() } catch {}
+    chrome.kill('SIGKILL')
+    server.close()
+    await rm(profile, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+main().then(ok => process.exit(ok ? 0 : 1), err => { console.error(err); process.exit(1) })
