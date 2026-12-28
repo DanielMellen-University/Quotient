@@ -25,6 +25,10 @@ cp -- "$root/packs/core/src/"*.blood "$fixture/packs/core/src/"
 mkdir -p -- "$fixture/packs/algebra/src"
 cp -- "$root/packs/algebra/"*.blood "$root/packs/algebra/package.blood" "$fixture/packs/algebra/"
 cp -- "$root/packs/algebra/src/"*.blood "$fixture/packs/algebra/src/"
+# The workspace lists the QT-122 calculus pack member, so the fixture needs it too.
+mkdir -p -- "$fixture/packs/calculus/src"
+cp -- "$root/packs/calculus/"*.blood "$root/packs/calculus/package.blood" "$fixture/packs/calculus/"
+cp -- "$root/packs/calculus/src/"*.blood "$fixture/packs/calculus/src/"
 # Stub UI package: fixtures test the engine only and must not need the
 # external pkg/ui dependencies or package.lock.
 printf 'Package {\n    name: "quotient_ui"\n    caps: []\n}\n' > "$fixture/ui/package.blood"
