@@ -192,6 +192,22 @@ async function testNested(page) {
   return 'nested call serializes exactly and accepts input in the inner parentheses'
 }
 
+async function testSelection(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  await prepare(page, solve, 'x^2 + 3')
+  await page.key('a', 2)
+  await click(page, solveDock + ' ' + key('arctanh'))
+  assert.equal((await editorState(page, solve)).value, 'arctanh()')
+  await page.key('z', 2)
+  assert.equal((await editorState(page, solve)).value, 'x^2 + 3')
+  await page.key('z', 10)
+  assert.deepEqual(await editorState(page, solve), { value: 'arctanh()', focused: true, inside: true, offset: 8 })
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'pointer preserves the selection; Ctrl+Z and redo restore whole edits'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -202,4 +218,5 @@ export const trigScenarios = [
   { name: 'QT-141 keeps a real keyboard focus ring including forced colors', fn: testFocusIndicator },
   { name: 'QT-141 all 24 real keys target the active Graph expression only', fn: testGraph },
   { name: 'QT-141 preserves the argument slot when nesting one arc function in another', fn: testNested },
+  { name: 'QT-141 replaces an editor selection in one history step', fn: testSelection },
 ]
