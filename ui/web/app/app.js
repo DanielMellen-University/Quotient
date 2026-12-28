@@ -5,7 +5,7 @@ import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
-import { seeAllHtml } from './operations-ui.js'
+import { paletteHtml, seeAllHtml } from './operations-ui.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -117,6 +117,23 @@ function runRegistryOperation(op) {
   state.action = 0
   renderActions()
   solveSafely()
+}
+
+
+/* Command palette (QT-132), Ctrl+K or Cmd+K */
+let paletteQuery = ''
+
+function renderPalette() {
+  $('palette-results').innerHTML = paletteHtml(paletteQuery)
+}
+
+function showPalette(open) {
+  const box = $('command-palette')
+  if (open) { paletteQuery = ''; $('palette-search').value = ''; renderPalette(); showSeeAll(false) }
+  const wasOpen = !box.hidden
+  box.hidden = !open
+  if (open) $('palette-search').focus()
+  else if (wasOpen) $('solve-input').focus()
 }
 
 /* Solve */
@@ -627,6 +644,19 @@ function wireShell() {
   document.addEventListener('click', guard(e => {
     if (!$('see-all-menu').hidden && !e.target.closest('.see-all-wrap')) showSeeAll(false)
   }))
+
+  $('palette-search').addEventListener('input', guard(e => { paletteQuery = e.target.value; renderPalette() }))
+  $('palette-search').addEventListener('keydown', guard(e => {
+    if (e.key !== 'Enter' || e.isComposing) return
+    e.preventDefault()
+    const first = $('palette-results').querySelector('button[data-op]')
+    if (first) { showPalette(false); chooseOperation(first.dataset.op) }
+  }))
+  $('palette-results').addEventListener('click', guard(e => {
+    const b = e.target.closest('button[data-op]')
+    if (b) { showPalette(false); chooseOperation(b.dataset.op) }
+  }))
+  $('command-palette').addEventListener('click', guard(e => { if (e.target.id === 'command-palette') showPalette(false) }))
   $('example-chips').innerHTML = EXAMPLES.map((ex, i) => '<button type="button" class="chip" data-i="' + i + '">' + esc(ex.text) + '</button>').join('')
   $('example-chips').addEventListener('click', guard(e => { const b = e.target.closest('button'); if (b) useExample(EXAMPLES[Number(b.dataset.i)]) }))
   $('solve-output').addEventListener('click', guard(e => {
@@ -653,7 +683,8 @@ function wireShell() {
   $('opt-polar').addEventListener('change', e => { graph.polarGrid = e.target.checked; redraw() })
   $('opt-trace').addEventListener('change', e => { state.trace = e.target.checked; graph.hover = null; redraw() })
   document.addEventListener('keydown', guard(e => {
-    if (e.key === 'Escape') { showMenu(false); showSettings(false); closeCurveMenu(); showSeeAll(false); return }
+    if (e.key === 'Escape') { showMenu(false); showSettings(false); closeCurveMenu(); showSeeAll(false); showPalette(false); return }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyK') { e.preventDefault(); showPalette($('command-palette').hidden); return }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       const n = /^(?:Digit|Numpad)([123])$/.exec(e.code)
       if (n) { e.preventDefault(); setView(['solve', 'graph', 'split'][Number(n[1]) - 1]) }
