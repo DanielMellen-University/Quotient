@@ -43,3 +43,22 @@ the six phases of the project.
 - Systems of linear equations solved by exact rational row reduction,
   nonlinear 2x2 systems, and inequalities shown in interval notation.
 - A Solve router that detects the intent of the input automatically.
+
+### Calculus, ODEs, linear algebra, and statistics
+
+- Symbolic differentiation with the product, quotient, and chain rules,
+  trigonometric, exponential, and logarithmic derivatives, higher-order
+  derivatives, and critical point analysis.
+- Implicit differentiation with tangent line equations, and partial
+  derivatives with gradient vectors.
+- Indefinite integration by table rules, u-substitution, integration by
+  parts, and partial fractions. Definite integrals use the fundamental
+  theorem of calculus, with adaptive Simpson quadrature as a fallback.
+- Limits by substitution, cancellation, rationalization, one-sided
+  limits, L'Hopital's rule, and limits at infinity.
+- Taylor and Maclaurin series, and first-order separable and linear
+  differential equations with optional initial conditions.
+- Matrix addition, multiplication, transpose, determinant, inverse, and
+  row reduction, with steps.
+- Summary statistics and linear, polynomial, and exponential regression
+  fits.
