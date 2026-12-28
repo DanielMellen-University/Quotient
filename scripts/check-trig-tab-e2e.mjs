@@ -4,6 +4,14 @@ import assert from 'node:assert/strict'
 const ordinary = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc']
 const solve = '#solve-input'
 const solveDock = '#solve-keyboard'
+const graphDock = '#graph-keyboard'
+const graphFirst = '#rows .row:first-child .row-input'
+const graphSecond = '#rows .row:nth-child(2) .row-input'
+const allFunctions = [
+  ...ordinary, 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
+  'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc',
+  'arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch',
+]
 const trig = '[data-keyboard-group="trig"]'
 const key = name => trig + ' [data-trig-key="' + name + '"]'
 
@@ -154,6 +162,20 @@ async function testFocusIndicator(page) {
   return 'Tab reaches the first key with visible focus in both contrast modes'
 }
 
+async function testGraph(page) {
+  const untouchedSolve = (await editorState(page, solve)).value
+  await page.clickLabel('Graph')
+  await showTrig(page, graphDock)
+  const untouchedRow = (await editorState(page, graphFirst)).value
+  await exercise(page, graphDock, graphSecond, allFunctions, 'y = ')
+  assert.equal((await editorState(page, graphFirst)).value, untouchedRow)
+  assert.equal((await editorState(page, solve)).value, untouchedSolve)
+  await click(page, graphDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, graphDock + ' .keyboard-toggle')
+  await page.clickLabel('Solve')
+  return '24 Graph clicks produce call bodies without touching Solve or the adjacent row'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -162,4 +184,5 @@ export const trigScenarios = [
   { name: 'QT-141 fits four separate function groups inside the Solve keyboard', fn: testLayout },
   { name: 'QT-141 links every visible family heading to its group in both docks', fn: testNames },
   { name: 'QT-141 keeps a real keyboard focus ring including forced colors', fn: testFocusIndicator },
+  { name: 'QT-141 all 24 real keys target the active Graph expression only', fn: testGraph },
 ]
