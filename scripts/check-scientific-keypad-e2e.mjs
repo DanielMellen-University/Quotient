@@ -122,3 +122,33 @@ scientificKeypadScenarios.push({
     return 'each clear/undo/redo emits exactly one source event in Solve and Graph'
   },
 })
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 numeric controls fit the mobile Graph rail and respond to a true touch',
+  async fn(page) {
+    try {
+      for (const width of [390, 320]) {
+        await page.s.send('Emulation.setDeviceMetricsOverride', {
+          width, height: 844, deviceScaleFactor: 1, mobile: true,
+        })
+        await page.waitFor(() => page.evaluate('innerWidth === ' + width), 3000, 'mobile width was not applied')
+        await reveal(page, graph)
+        const geometry = await page.evaluate('(() => {' +
+          " const grid=document.querySelector('#graph-keyboard .scientific-grid');"+
+          " const box=grid.getBoundingClientRect(),rail=grid.closest('#rail').getBoundingClientRect();"+
+          " const sizes=[...grid.querySelectorAll('button')].map(button=>button.getBoundingClientRect());"+
+          " return {count:sizes.length,fit:box.right<=rail.right&&sizes.every(r=>r.left>=box.left-.1&&r.right<=box.right+.1&&r.width>=44&&r.height>=44),rows:new Set(sizes.map(r=>r.y)).size};})()")
+        assert.equal(geometry.count, 30)
+        assert.ok(geometry.fit && geometry.rows >= 6, 'key targets do not fit at ' + width + 'px')
+      }
+      await setSource(page, graph)
+      const [x,y] = await point(page,key(graph,'8'))
+      await page.s.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[{x,y}]})
+      await page.s.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]})
+      await page.waitFor(async () => (await editorState(page, graph)).source === '8', 3000, 'touch did not insert 8')
+    } finally {
+      await page.s.send('Emulation.clearDeviceMetricsOverride')
+    }
+    return 'all 30 keys are at least 44×44 on 390px and 320px layouts; real touch inserts a digit'
+  },
+})
