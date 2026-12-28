@@ -188,3 +188,9 @@ rules. A completion marker links the merged work by PR number.
 - **QT-182:** Double and triple integrals, including polar, cylindrical, and spherical coordinates
 - **QT-183:** Area, arc length, and surfaces and solids of revolution
 - **QT-184:** Numerical methods: Riemann, midpoint, trapezoidal, and Simpson integration, and Newton-Raphson
+- **QT-185:** Gradient and directional derivatives with steps
+- **QT-186:** Divergence, curl, Laplacian, and vector field checks
+- **QT-187:** Jacobian matrix and determinant, Hessian, and Wronskian
+- **QT-188:** Multivariable extrema and tangent planes
+- **QT-189:** Series convergence tests with steps
+- **QT-190:** Power series radius and interval of convergence, and Taylor series extensions
