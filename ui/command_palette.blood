@@ -1,0 +1,834 @@
+/// Command palette and keyboard shortcut map (QT-100). Ctrl/Cmd+K opens
+/// a minimalist palette with fuzzy search over tab switching, the Solve
+/// and calculus actions, view and theme actions, recent notebooks, and
+/// the shortcut map. Up and Down move the selection, Enter runs the
+/// selected command, and Esc closes the palette. Closing restores the
+/// focus target that was active before the palette opened.
+namespace quotient_ui.command_palette
+
+/// Commands the palette can run.
+@derive(Copy, Eq)
+pub enum Command {
+    SwitchSolve
+    SwitchGraph
+    Simplify
+    Factor
+    Derivative
+    Integral
+    ResetHome
+    ToggleDark
+    ExportPng
+    LoadExample
+    OpenNotebook { index: u64 }
+    ShowShortcuts
+}
+
+/// One row in the palette list.
+pub struct Entry {
+    pub command: Command = Command.SwitchSolve
+    pub label: str = ""
+    pub group: str = ""
+    pub hint: str = ""
+}
+
+/// One keyboard shortcut in the shortcut map.
+pub struct Shortcut {
+    pub keys: str = ""
+    pub label: str = ""
+    pub scope: str = ""
+}
+
+/// Messages the palette surface handles.
+pub enum PaletteMsg {
+    Toggle
+    Open
+    Close
+    EditQuery { change: ui.FieldChange }
+    MoveDown
+    MoveUp
+    RunSelected
+    Pick { index: u64 }
+    BackToList
+    Key { key: str, ctrl: bool, meta: bool, alt: bool, shift: bool }
+}
+
+/// Palette state over one shared workspace.
+pub struct Palette {
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.WorkspaceState {}
+    pub backend: quotient_ui.workspace_persistence.StorageBackend = quotient_ui.workspace_persistence.StorageBackend {}
+    pub notebooks: Vec<quotient_ui.workspace_persistence.NotebookMeta> = []
+    pub open: bool = false
+    pub shortcuts_open: bool = false
+    pub query: ui.TextField = ui.TextField {}
+    pub selected: u64 = 0u64
+    pub dark: bool = false
+    pub input: str = ""
+    pub result: str = ""
+    pub result_ok: bool = true
+    pub last_action: str = ""
+    pub status: str = ""
+    pub saved_focus: quotient_ui.workspace_state.CursorFocus = quotient_ui.workspace_state.CursorFocus {}
+    pub focus_saved: bool = false
+    pub palette_focused: bool = false
+    pub exports: u64 = 0u64
+    pub export_name: str = ""
+    pub runs: u64 = 0u64
+}
+
+/// A closed palette over the workspace with an in-memory notebook store.
+pub fn new_palette(move workspace: quotient_ui.workspace_state.WorkspaceState, dark: bool) -> Palette {
+    Palette { workspace: move workspace, dark: dark, backend: quotient_ui.workspace_persistence.memory_backend() }
+}
+
+/// The fixed command catalog, in default order.
+pub fn catalog() -> Vec<Entry> {
+    [
+        Entry { command: Command.SwitchSolve, label: "Switch to Solve", group: "Tabs", hint: "Alt+1" }
+        Entry { command: Command.SwitchGraph, label: "Switch to Graph", group: "Tabs", hint: "Alt+2" }
+        Entry { command: Command.Simplify, label: "Simplify", group: "Actions", hint: "" }
+        Entry { command: Command.Factor, label: "Factor", group: "Actions", hint: "" }
+        Entry { command: Command.Derivative, label: "Derivative", group: "Actions", hint: "" }
+        Entry { command: Command.Integral, label: "Integral", group: "Actions", hint: "" }
+        Entry { command: Command.ResetHome, label: "Reset Home", group: "View", hint: "Ctrl/Cmd+0" }
+        Entry { command: Command.ToggleDark, label: "Toggle Dark Mode", group: "View", hint: "Ctrl/Cmd+Shift+D" }
+        Entry { command: Command.ExportPng, label: "Export PNG", group: "View", hint: "Ctrl/Cmd+Shift+E" }
+        Entry { command: Command.LoadExample, label: "Load Example", group: "Actions", hint: "" }
+        Entry { command: Command.ShowShortcuts, label: "Keyboard Shortcuts", group: "Help", hint: "Ctrl/Cmd+/" }
+    ]
+}
+
+/// The shortcut map shared by the Solve and Graph tabs.
+pub fn shortcut_map() -> Vec<Shortcut> {
+    [
+        Shortcut { keys: "Ctrl/Cmd+K", label: "Open or close the command palette", scope: "Both tabs" }
+        Shortcut { keys: "Alt+1", label: "Switch to Solve", scope: "Both tabs" }
+        Shortcut { keys: "Alt+2", label: "Switch to Graph", scope: "Both tabs" }
+        Shortcut { keys: "Ctrl/Cmd+Shift+G", label: "Toggle Solve and Graph", scope: "Both tabs" }
+        Shortcut { keys: "Ctrl/Cmd+Z", label: "Undo", scope: "Both tabs" }
+        Shortcut { keys: "Ctrl/Cmd+Shift+Z", label: "Redo", scope: "Both tabs" }
+        Shortcut { keys: "Ctrl/Cmd+Y", label: "Redo", scope: "Both tabs" }
+        Shortcut { keys: "Ctrl/Cmd+0", label: "Reset Home", scope: "Both tabs" }
+        Shortcut { keys: "Ctrl/Cmd+Shift+D", label: "Toggle Dark Mode", scope: "Both tabs" }
+        Shortcut { keys: "Ctrl/Cmd+Shift+E", label: "Export PNG", scope: "Both tabs" }
+        Shortcut { keys: "Ctrl/Cmd+/", label: "Show keyboard shortcuts", scope: "Both tabs" }
+        Shortcut { keys: "Up / Down", label: "Move the palette selection", scope: "Palette" }
+        Shortcut { keys: "Enter", label: "Run the selected command", scope: "Palette" }
+        Shortcut { keys: "Esc", label: "Close the palette and restore focus", scope: "Palette" }
+    ]
+}
+
+fn lower_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let t = text.lower()
+    for i in 0u64..t.len() { out.push(t.byte(i)) }
+    move out
+}
+
+fn is_boundary(text: Vec<u8>, i: u64) -> bool {
+    if i == 0u64 { return true }
+    let prev = text[i - 1u64]
+    prev == 32u8 || prev == 45u8 || prev == 47u8 || prev == 95u8 || prev == 58u8
+}
+
+/// Fuzzy match score of `query` against `text`, or None when the query
+/// characters do not appear in order. Higher scores rank first.
+/// Matches at the start, at word boundaries, and in runs score more,
+/// and gaps and leading skipped characters cost a little.
+pub fn fuzzy_score(query: str, text: str) -> Option<i64> {
+    let q = lower_bytes(query.trim())
+    let t = lower_bytes(text)
+    if q.is_empty() { return .Some(0i64) }
+    if q.len() > t.len() { return .None }
+    let score = 0i64
+    let qi = 0u64
+    let prev_match: Option<u64> = .None
+    for ti in 0u64..t.len() {
+        if qi >= q.len() { break }
+        if t[ti] == q[qi] {
+            score += 10i64
+            if is_boundary(t, ti) { score += 8i64 }
+            if prev_match is .Some(p) {
+                if p + 1u64 == ti { score += 6i64 } else { score -= (ti - p - 1u64).to_i64() }
+            } else {
+                score -= ti.to_i64()
+            }
+            prev_match = .Some(ti)
+            qi += 1u64
+        }
+    }
+    if qi < q.len() { return .None }
+    if t.len() >= q.len() {
+        let same = true
+        for i in 0u64..q.len() { if t[i] != q[i] { same = false } }
+        if same { score += 20i64 }
+    }
+    .Some(score)
+}
+
+/// Reloads the saved notebook list from the storage backend, most
+/// recently saved first.
+pub fn refresh_notebooks(mut p: Palette) needs { std.sys.Fs } {
+    let list = quotient_ui.workspace_persistence.list_notebooks(p.backend)
+    let i = 1u64
+    while i < list.len() {
+        let j = i
+        while j > 0u64 && list[j].saved_at > list[j - 1u64].saved_at {
+            let tmp = list[j].clone()
+            list[j] = list[j - 1u64].clone()
+            list[j - 1u64] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    p.notebooks = move list
+}
+
+/// Every palette entry: the catalog followed by recent notebooks.
+pub fn all_entries(p: Palette) -> Vec<Entry> {
+    let out = catalog()
+    for i in 0u64..p.notebooks.len() {
+        let n = p.notebooks[i].clone()
+        let label: str = "Open notebook: "
+        label.push(n.name)
+        out.push(Entry { command: Command.OpenNotebook { index: i }, label: move label, group: "Notebooks", hint: "" })
+    }
+    move out
+}
+
+struct Ranked {
+    entry: Entry
+    score: i64
+    order: u64
+}
+
+/// Entries matching the current query, best fuzzy match first. An
+/// empty query lists everything in default order.
+pub fn visible_entries(p: Palette) -> Vec<Entry> {
+    let all = all_entries(p)
+    let query = p.query.value.trim()
+    if query.is_empty() { return all }
+    let ranked: Vec<Ranked> = []
+    for i in 0u64..all.len() {
+        let e = all[i].clone()
+        let best = fuzzy_score(query, e.label.clone())
+        if fuzzy_score(query, e.group.clone()) is .Some(g) {
+            if best is .Some(b) {
+                if g - 12i64 > b { best = .Some(g - 12i64) }
+            } else {
+                best = .Some(g - 12i64)
+            }
+        }
+        if best is .Some(score) {
+            ranked.push(Ranked { entry: e, score: score, order: i })
+        }
+    }
+    let i = 1u64
+    while i < ranked.len() {
+        let j = i
+        while j > 0u64 && (ranked[j].score > ranked[j - 1u64].score) {
+            let tmp = ranked[j].clone()
+            ranked[j] = ranked[j - 1u64].clone()
+            ranked[j - 1u64] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    let out: Vec<Entry> = []
+    for r in ranked { out.push(r.entry.clone()) }
+    move out
+}
+
+/// Opens the palette, remembering the focus target to restore later.
+pub fn open_palette(mut p: Palette) {
+    if p.open { return }
+    p.saved_focus = p.workspace.focus.clone()
+    p.focus_saved = true
+    p.palette_focused = true
+    p.open = true
+    p.shortcuts_open = false
+    p.query.set("")
+    p.selected = 0u64
+}
+
+/// Closes the palette and gives focus back to the saved target.
+pub fn close_palette(mut p: Palette) {
+    if !p.open { return }
+    p.open = false
+    p.shortcuts_open = false
+    p.palette_focused = false
+    if p.focus_saved {
+        p.workspace.focus = p.saved_focus.clone()
+        p.focus_saved = false
+    }
+    p.query.set("")
+    p.selected = 0u64
+}
+
+/// Ctrl/Cmd+K toggles the palette.
+pub fn toggle_palette(mut p: Palette) {
+    if p.open { close_palette(mut p) } else { open_palette(mut p) }
+}
+
+/// Name of the focus target that currently receives keys.
+pub fn focus_owner(p: Palette) -> str {
+    if p.palette_focused { return "palette" }
+    match p.workspace.focus.target {
+        quotient_ui.workspace_state.FocusTarget.None => "none"
+        quotient_ui.workspace_state.FocusTarget.Expression => "expression"
+        quotient_ui.workspace_state.FocusTarget.SolveInput => "solve-input"
+        quotient_ui.workspace_state.FocusTarget.Slider => "slider"
+    }
+}
+
+/// Moves the selection down, wrapping to the first entry.
+pub fn move_down(mut p: Palette) {
+    let n = visible_entries(p).len()
+    if n == 0u64 { p.selected = 0u64; return }
+    p.selected = if p.selected + 1u64 >= n { 0u64 } else { p.selected + 1u64 }
+}
+
+/// Moves the selection up, wrapping to the last entry.
+pub fn move_up(mut p: Palette) {
+    let n = visible_entries(p).len()
+    if n == 0u64 { p.selected = 0u64; return }
+    p.selected = if p.selected == 0u64 { n - 1u64 } else { p.selected - 1u64 }
+}
+
+/// Replaces the query text and resets the selection to the top match.
+pub fn set_query(mut p: Palette, text: str) {
+    p.query.set(text)
+    p.selected = 0u64
+}
+
+/// The expression actions operate on: the palette input when set,
+/// otherwise the latest Solve query, otherwise the first expression.
+pub fn action_source(p: Palette) -> str {
+    if !p.input.trim().is_empty() { return p.input.clone() }
+    if quotient_ui.workspace_state.last_solve(p.workspace) is .Some(entry) {
+        if !entry.input.trim().is_empty() { return entry.input.clone() }
+    }
+    if !p.workspace.expressions.is_empty() { return p.workspace.expressions[0].source.clone() }
+    ""
+}
+
+fn finish_action(mut p: Palette, action: str, source: str, ok: bool, text: str, error: str) {
+    p.last_action = action.clone()
+    p.result_ok = ok
+    p.result = if ok { text.clone() } else { error.clone() }
+    p.status = if ok { "$action: $text" } else { "$action failed: $error" }
+    quotient_ui.workspace_state.record_solve(mut p.workspace, source, action, p.result.clone(), ok)
+}
+
+fn run_solve_action(mut p: Palette, action: quotient_ui.solve_tab.SolveAction, label: str) {
+    let source = action_source(p)
+    let out = quotient_ui.solve_tab.run_solve(action, source.clone())
+    finish_action(mut p, label, source, out.ok, out.text.clone(), out.error.clone())
+    let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+}
+
+fn run_calc_action(mut p: Palette, action: quotient_ui.solve_calculus.CalcAction, label: str) {
+    let source = action_source(p)
+    let state = quotient_ui.solve_calculus.CalcState { action: .Some(action) }
+    let out = quotient_ui.solve_calculus.run_calculus(state, source.clone())
+    finish_action(mut p, label, source, out.ok, out.text.clone(), out.error.clone())
+    let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+}
+
+/// Runs one command and records what happened in `status`.
+pub fn run_command(mut p: Palette, command: Command) needs { std.sys.Fs } {
+    p.runs = p.runs + 1u64
+    match command {
+        Command.SwitchSolve => {
+            let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+            p.status = "Switched to Solve"
+        }
+        Command.SwitchGraph => {
+            let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Graph)
+            p.status = "Switched to Graph"
+        }
+        Command.Simplify => { run_solve_action(mut p, quotient_ui.solve_tab.SolveAction.Simplify, "Simplify") }
+        Command.Factor => { run_solve_action(mut p, quotient_ui.solve_tab.SolveAction.Factor, "Factor") }
+        Command.Derivative => { run_calc_action(mut p, quotient_ui.solve_calculus.CalcAction.Derivative, "Derivative") }
+        Command.Integral => { run_calc_action(mut p, quotient_ui.solve_calculus.CalcAction.Integral, "Integral") }
+        Command.ResetHome => {
+            quotient_ui.workspace_state.set_viewport(mut p.workspace, quotient_ui.viewport_state.reset(p.workspace.viewport))
+            p.status = "Reset the graph to Home"
+        }
+        Command.ToggleDark => {
+            p.dark = !p.dark
+            p.status = if p.dark { "Dark mode on" } else { "Light mode on" }
+        }
+        Command.ExportPng => {
+            let scene = quotient_ui.graph_export.ExportScene { view: p.workspace.viewport }
+            let options = quotient_ui.graph_export.ExportOptions { format: quotient_ui.graph_export.ExportFormat.Png2x, dark: p.dark }
+            let out = quotient_ui.graph_export.run_export(scene, options)
+            p.exports = p.exports + 1u64
+            p.export_name = out.file_name.clone()
+            p.status = "Exported ${out.file_name}"
+        }
+        Command.LoadExample => {
+            p.input = quotient_ui.solve_tab.example(0u64)
+            p.status = "Loaded example ${p.input}"
+            let _ = quotient_ui.workspace_state.switch_tab(mut p.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+        }
+        Command.OpenNotebook { index } => {
+            if index < p.notebooks.len() {
+                let n = p.notebooks[index].clone()
+                if quotient_ui.workspace_persistence.open_notebook(p.backend, n.id.clone()) is .Some(doc) {
+                    p.workspace = quotient_ui.workspace_persistence.restore(doc)
+                    p.status = "Opened notebook ${n.name}"
+                } else {
+                    p.status = "Could not open notebook ${n.name}"
+                }
+            }
+        }
+        Command.ShowShortcuts => {
+            p.shortcuts_open = true
+            p.status = "Keyboard shortcuts"
+        }
+    }
+}
+
+/// Runs the selected visible entry. The shortcut map stays open inside
+/// the palette; every other command closes it and restores focus.
+pub fn run_selected(mut p: Palette) needs { std.sys.Fs } {
+    if !p.open { return }
+    if p.shortcuts_open {
+        p.shortcuts_open = false
+        return
+    }
+    let entries = visible_entries(p)
+    if entries.is_empty() { return }
+    let index = if p.selected < entries.len() { p.selected } else { 0u64 }
+    let command = entries[index].command
+    run_command(mut p, command)
+    if command is Command.ShowShortcuts { return }
+    close_palette(mut p)
+}
+
+/// Runs the visible entry at `index`, as a click on that row does.
+pub fn pick(mut p: Palette, index: u64) needs { std.sys.Fs } {
+    if !p.open || p.shortcuts_open { return }
+    if index >= visible_entries(p).len() { return }
+    p.selected = index
+    run_selected(mut p)
+}
+
+/// Handles a key press for the palette and the shared shortcut map.
+/// Ctrl/Cmd+K toggles the palette from either tab. While the palette is
+/// open, Up, Down, Enter, and Esc drive it. Otherwise the shortcut map
+/// dispatches tab, undo, redo, home, theme, export, and shortcut keys.
+pub fn handle_key(mut p: Palette, key: str, ctrl: bool, meta: bool, alt: bool, shift: bool) needs { std.sys.Fs } {
+    let k = key.lower()
+    let chord = ctrl || meta
+    if chord && !alt && !shift && k == "k" {
+        toggle_palette(mut p)
+        return
+    }
+    if p.open {
+        if k == "escape" || k == "esc" {
+            if p.shortcuts_open { p.shortcuts_open = false } else { close_palette(mut p) }
+            return
+        }
+        if p.shortcuts_open { return }
+        if k == "down" || k == "arrowdown" { move_down(mut p); return }
+        if k == "up" || k == "arrowup" { move_up(mut p); return }
+        if k == "enter" { run_selected(mut p); return }
+        return
+    }
+    if alt && !chord && !shift {
+        if k == "1" {
+            run_command(mut p, Command.SwitchSolve)
+            return
+        }
+        if k == "2" {
+            run_command(mut p, Command.SwitchGraph)
+            return
+        }
+        return
+    }
+    if !chord || alt { return }
+    if k == "g" && shift {
+        let next = quotient_ui.workspace_state.toggle_tab(mut p.workspace)
+        p.status = "Switched to ${quotient_ui.workspace_state.tab_name(next)}"
+        return
+    }
+    if k == "z" {
+        if shift { let _ = quotient_ui.workspace_state.redo(mut p.workspace) } else { let _ = quotient_ui.workspace_state.undo(mut p.workspace) }
+        return
+    }
+    if k == "y" && !shift { let _ = quotient_ui.workspace_state.redo(mut p.workspace); return }
+    if k == "0" && !shift { run_command(mut p, Command.ResetHome); return }
+    if k == "d" && shift { run_command(mut p, Command.ToggleDark); return }
+    if k == "e" && shift { run_command(mut p, Command.ExportPng); return }
+    if k == "/" {
+        open_palette(mut p)
+        p.shortcuts_open = true
+        p.status = "Keyboard shortcuts"
+        return
+    }
+}
+
+/// Applies one palette message.
+pub fn update(mut p: Palette, move msg: PaletteMsg) needs { std.sys.Fs } {
+    match msg {
+        PaletteMsg.Toggle => { toggle_palette(mut p) }
+        PaletteMsg.Open => { open_palette(mut p) }
+        PaletteMsg.Close => { close_palette(mut p) }
+        PaletteMsg.EditQuery { change } => {
+            let before = p.query.value.clone()
+            let _ = p.query.apply_change(change)
+            if p.query.value != before { p.selected = 0u64 }
+        }
+        PaletteMsg.MoveDown => { if p.open && !p.shortcuts_open { move_down(mut p) } }
+        PaletteMsg.MoveUp => { if p.open && !p.shortcuts_open { move_up(mut p) } }
+        PaletteMsg.RunSelected => { run_selected(mut p) }
+        PaletteMsg.Pick { index } => { pick(mut p, index) }
+        PaletteMsg.BackToList => { p.shortcuts_open = false }
+        PaletteMsg.Key { key, ctrl, meta, alt, shift } => { handle_key(mut p, key, ctrl, meta, alt, shift) }
+    }
+}
+
+fn key_msg(key: str, ctrl: bool, meta: bool, alt: bool, shift: bool) -> PaletteMsg {
+    PaletteMsg.Key { key: key.clone(), ctrl, meta, alt, shift }
+}
+
+/// Surface update handler. Opening moves keyboard focus into the query
+/// field, and closing moves it back to the control that had it.
+pub fn update_cmds(mut p: Palette, move msg: PaletteMsg, move cmds: ui.Cmds<PaletteMsg>) -> ui.Cmds<PaletteMsg> needs { std.sys.Fs } {
+    let was_open = p.open
+    update(mut p, move msg)
+    if !was_open && p.open {
+        cmds.focus(ui.key("palette-query"))
+    }
+    if was_open && !p.open {
+        cmds.focus(focus_target_id(p.workspace.focus))
+    }
+    move cmds
+}
+
+/// Element id of a workspace focus target.
+pub fn focus_target_id(focus: quotient_ui.workspace_state.CursorFocus) -> ui.Id {
+    match focus.target {
+        quotient_ui.workspace_state.FocusTarget.None => ui.Id.none()
+        quotient_ui.workspace_state.FocusTarget.Expression => ui.key("palette-expression").index(focus.id)
+        quotient_ui.workspace_state.FocusTarget.SolveInput => ui.key("palette-solve-input")
+        quotient_ui.workspace_state.FocusTarget.Slider => ui.key("palette-slider").index(focus.id)
+    }
+}
+
+/// Width of the palette panel in points.
+pub const PALETTE_W: f32 = 560.0
+/// Maximum number of result rows shown at once.
+pub const MAX_ROWS: u64 = 13u64
+
+fn ui_font(pt: f32) -> ui.Font { quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt) }
+
+/// Declares the keyboard bindings shared by both tabs and the palette.
+fn bind_keys(p: Palette, mut v: ui.View<PaletteMsg>) {
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, PaletteMsg.Toggle)
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { ctrl: true }, PaletteMsg.Toggle)
+    v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { opt: true }, key_msg("1", false, false, true, false))
+    v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { opt: true }, key_msg("2", false, false, true, false))
+    v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods { cmd: true, shift: true }, key_msg("g", false, true, false, true))
+    v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods { ctrl: true, shift: true }, key_msg("g", true, false, false, true))
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, key_msg("z", false, true, false, false))
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { ctrl: true }, key_msg("z", true, false, false, false))
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, key_msg("z", false, true, false, true))
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { ctrl: true, shift: true }, key_msg("z", true, false, false, true))
+    v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { cmd: true }, key_msg("y", false, true, false, false))
+    v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { ctrl: true }, key_msg("y", true, false, false, false))
+    v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true }, key_msg("0", false, true, false, false))
+    v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { ctrl: true }, key_msg("0", true, false, false, false))
+    v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { cmd: true, shift: true }, key_msg("d", false, true, false, true))
+    v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { ctrl: true, shift: true }, key_msg("d", true, false, false, true))
+    v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods { cmd: true, shift: true }, key_msg("e", false, true, false, true))
+    v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods { ctrl: true, shift: true }, key_msg("e", true, false, false, true))
+    v.key(ui.KeyIn.Char { ch: 47u32 }, ui.Mods { cmd: true }, key_msg("/", false, true, false, false))
+    v.key(ui.KeyIn.Char { ch: 47u32 }, ui.Mods { ctrl: true }, key_msg("/", true, false, false, false))
+    if p.open {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, key_msg("escape", false, false, false, false))
+        v.key(ui.KeyIn.Enter, ui.Mods {}, key_msg("enter", false, false, false, false))
+        v.key(ui.KeyIn.Down, ui.Mods {}, key_msg("down", false, false, false, false))
+        v.key(ui.KeyIn.Up, ui.Mods {}, key_msg("up", false, false, false, false))
+    }
+}
+
+fn chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, active: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { tokens.accent } else { tokens.surface })
+        color: .Some(if active { tokens.accent_ink } else { tokens.ink })
+        border: .Some(if active { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 6.0)
+        font: ui_font(13.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// Draws the workspace summary with the palette button, and the open
+/// command palette centered over it.
+pub fn draw(p: Palette, mut v: ui.View<PaletteMsg>) {
+    let tokens = quotient_ui.design.tokens(p.dark)
+    bind_keys(p, mut v)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_4) })
+    v.col("palette-root", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: root }) { mut v =>
+        v.row("palette-toolbar", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("palette-wordmark", "Quotient", v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+            v.spacer("palette-toolbar-space", .Fill, .Fixed { pt: 1.0 })
+            chip(mut v, "palette-open", "Commands  Ctrl/Cmd+K", tokens, p.open, PaletteMsg.Toggle)
+        }
+        let tab = quotient_ui.workspace_state.tab_name(p.workspace.active_tab)
+        v.text("palette-tab", "Active tab: $tab", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        if !p.input.is_empty() {
+            v.text("palette-input", p.input.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+        }
+        for i in 0u64..p.workspace.expressions.len() {
+            let e = p.workspace.expressions[i].clone()
+            v.text("palette-expression-${e.id}", e.source.clone(), v.style(ui.Style { color: .Some(if e.visible { tokens.ink } else { tokens.subtle }), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+        }
+        if !p.status.is_empty() {
+            v.text("palette-status", p.status.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+        }
+        if !p.result.is_empty() {
+            v.text("palette-result", p.result.clone(), v.style(ui.Style { color: .Some(if p.result_ok { tokens.ink } else { tokens.danger }), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+        }
+        if p.open { draw_palette(p, mut v, tokens) }
+    }
+}
+
+fn draw_palette(p: Palette, mut v: ui.View<PaletteMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let panel = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_3)
+    })
+    v.row("palette-center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+        v.col("command-palette", ui.Box { w: .Fixed { pt: PALETTE_W }, gap: quotient_ui.design.SPACE_2, style: panel }) { mut v =>
+            if p.shortcuts_open {
+                draw_shortcuts(mut v, tokens)
+            } else {
+                let field_st = v.style(ui.Style {
+                    bg: .Some(tokens.canvas)
+                    color: .Some(tokens.ink)
+                    border: .Some(tokens.accent)
+                    border_w: quotient_ui.design.HAIRLINE
+                    radius: quotient_ui.design.RADIUS_CONTROL
+                    font: ui_font(quotient_ui.design.TEXT_BODY)
+                    pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+                })
+                v.text_field(
+                    "palette-query", "Search commands", p.query.clone(),
+                    ui.FieldSpec {
+                        w: .Fill
+                        h: .Fixed { pt: 36.0 }
+                        font: .Some(ui_font(16.0))
+                        style: field_st
+                    },
+                    |move change| PaletteMsg.EditQuery { change },
+                )
+                let entries = visible_entries(p)
+                if entries.is_empty() {
+                    v.text("palette-empty", "No matching commands", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+                }
+                let shown = if entries.len() < MAX_ROWS { entries.len() } else { MAX_ROWS }
+                for i in 0u64..shown {
+                    let e = entries[i].clone()
+                    let selected = i == p.selected
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(if selected { tokens.accent } else { tokens.surface })
+                        color: .Some(if selected { tokens.accent_ink } else { tokens.ink })
+                        radius: quotient_ui.design.RADIUS_CONTROL
+                        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 6.0)
+                        font: ui_font(quotient_ui.design.TEXT_BODY)
+                    })
+                    v.button_styled("palette-row-$i", e.label.clone(), row_st, PaletteMsg.Pick { index: i })
+                }
+                v.text("palette-footer", "Up Down to move, Enter to run, Esc to close", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            }
+        }
+    }
+}
+
+fn draw_shortcuts(mut v: ui.View<PaletteMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    v.row("palette-shortcuts-header", ui.Box { w: .Fill, align: .Center, gap: quotient_ui.design.SPACE_2 }) { mut v =>
+        v.text("palette-shortcuts-title", "Keyboard shortcuts", v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+        v.spacer("palette-shortcuts-space", .Fill, .Fixed { pt: 1.0 })
+        chip(mut v, "palette-shortcuts-back", "Back", tokens, false, PaletteMsg.BackToList)
+    }
+    let map = shortcut_map()
+    for i in 0u64..map.len() {
+        let s = map[i].clone()
+        v.row("palette-shortcut-$i", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_3, align: .Center }) { mut v =>
+            v.text("palette-shortcut-keys-$i", s.keys.clone(), v.style(ui.Style { color: .Some(tokens.accent), font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 13.0) }))
+            v.text("palette-shortcut-label-$i", s.label.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+            v.spacer("palette-shortcut-space-$i", .Fill, .Fixed { pt: 1.0 })
+            v.text("palette-shortcut-scope-$i", s.scope.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        }
+    }
+}
+
+/// Scene size for golden snapshots.
+pub const SCENE_W: f32 = 1100.0
+pub const SCENE_H: f32 = 720.0
+
+fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+fn hex(c: ui.Color) -> str { quotient_ui.typeset.color_hex(c) }
+
+fn push_chip(mut out: str, right: f32, y: f32, label: str, fill: str, ink: str, stroke: str) {
+    let w = advance(label, 13.0) + 16.0
+    push_rect(mut out, right - w, y, w, 28.0, 8.0, fill, stroke)
+    push_text(mut out, right - w + 8.0, y + 18.5, 13.0, ink, "ui", label)
+}
+
+/// Draw-command snapshot of the workspace with the command palette.
+pub fn scene_snapshot(p: Palette) -> str {
+    let t = quotient_ui.design.tokens(p.dark)
+    let canvas = hex(t.canvas)
+    let surface = hex(t.surface)
+    let ink = hex(t.ink)
+    let muted = hex(t.muted)
+    let subtle = hex(t.subtle)
+    let hairline = hex(t.hairline)
+    let accent = hex(t.accent)
+    let accent_ink = hex(t.accent_ink)
+    let danger = hex(t.danger)
+    let body: str = ""
+
+    push_text(mut body, 16.0, 40.0, 20.0, ink.clone(), "ui", "Quotient")
+    let chip_label = "Commands  Ctrl/Cmd+K"
+    push_chip(mut body, SCENE_W - 16.0, 16.0, chip_label, if p.open { accent.clone() } else { surface.clone() }, if p.open { accent_ink.clone() } else { ink.clone() }, if p.open { accent.clone() } else { hairline.clone() })
+    let tab = quotient_ui.workspace_state.tab_name(p.workspace.active_tab)
+    push_text(mut body, 16.0, 72.0, 12.0, muted.clone(), "ui", "Active tab: $tab")
+    let y = 100.0
+    if !p.input.is_empty() {
+        push_text(mut body, 16.0, y, 16.0, ink.clone(), "math", p.input.clone())
+        y += 28.0
+    }
+    for i in 0u64..p.workspace.expressions.len() {
+        let e = p.workspace.expressions[i].clone()
+        push_text(mut body, 16.0, y, 16.0, if e.visible { ink.clone() } else { subtle.clone() }, "math", e.source.clone())
+        y += 28.0
+    }
+    if !p.status.is_empty() {
+        push_text(mut body, 16.0, y, 14.0, muted.clone(), "ui", p.status.clone())
+        y += 26.0
+    }
+    if !p.result.is_empty() {
+        push_text(mut body, 16.0, y, 16.0, if p.result_ok { ink.clone() } else { danger.clone() }, "math", p.result.clone())
+    }
+
+    let entries = visible_entries(p)
+    if p.open {
+        let px = (SCENE_W - PALETTE_W) / 2.0
+        let py = 96.0
+        let inner = px + 12.0
+        let right = px + PALETTE_W - 12.0
+        if p.shortcuts_open {
+            let map = shortcut_map()
+            let ph = 56.0 + map.len().to_f32() * 28.0 + 12.0
+            push_rect(mut body, px, py, PALETTE_W, ph, 12.0, surface.clone(), hairline.clone())
+            push_text(mut body, inner, py + 34.0, 20.0, ink.clone(), "ui", "Keyboard shortcuts")
+            let ry = py + 56.0
+            for i in 0u64..map.len() {
+                let s = map[i].clone()
+                push_text(mut body, inner, ry + 18.0, 13.0, accent.clone(), "mono", s.keys.clone())
+                push_text(mut body, inner + 170.0, ry + 18.0, 14.0, ink.clone(), "ui", s.label.clone())
+                let sw = advance(s.scope.clone(), 12.0)
+                push_text(mut body, right - sw, ry + 18.0, 12.0, muted.clone(), "ui", s.scope.clone())
+                ry += 28.0
+            }
+        } else {
+            let shown = if entries.len() < MAX_ROWS { entries.len() } else { MAX_ROWS }
+            let rows = if shown == 0u64 { 1u64 } else { shown }
+            let ph = 12.0 + 36.0 + 8.0 + rows.to_f32() * 34.0 + 22.0 + 8.0
+            push_rect(mut body, px, py, PALETTE_W, ph, 12.0, surface.clone(), hairline.clone())
+            push_rect(mut body, inner, py + 12.0, right - inner, 36.0, 8.0, canvas.clone(), accent.clone())
+            let q = p.query.value.clone()
+            if q.is_empty() {
+                push_text(mut body, inner + 8.0, py + 35.0, 16.0, subtle.clone(), "ui", "Search commands")
+            } else {
+                push_text(mut body, inner + 8.0, py + 35.0, 16.0, ink.clone(), "ui", q)
+            }
+            let ry = py + 56.0
+            if entries.is_empty() {
+                push_text(mut body, inner + 8.0, ry + 22.0, 14.0, subtle.clone(), "ui", "No matching commands")
+                ry += 34.0
+            }
+            for i in 0u64..shown {
+                let e = entries[i].clone()
+                let selected = i == p.selected
+                if selected {
+                    push_rect(mut body, inner, ry, right - inner, 30.0, 8.0, accent.clone(), "none")
+                }
+                push_text(mut body, inner + 8.0, ry + 20.0, 14.0, if selected { accent_ink.clone() } else { ink.clone() }, "ui", e.label.clone())
+                let gw = advance(e.group.clone(), 12.0)
+                let hint_w = if e.hint.is_empty() { 0.0 } else { advance(e.hint.clone(), 12.0) + 12.0 }
+                push_text(mut body, right - 8.0 - gw - hint_w, ry + 20.0, 12.0, if selected { accent_ink.clone() } else { muted.clone() }, "ui", e.group.clone())
+                if !e.hint.is_empty() {
+                    let hw = advance(e.hint.clone(), 12.0)
+                    push_text(mut body, right - 8.0 - hw, ry + 20.0, 12.0, if selected { accent_ink.clone() } else { subtle.clone() }, "mono", e.hint.clone())
+                }
+                ry += 34.0
+            }
+            push_text(mut body, inner + 8.0, ry + 14.0, 12.0, subtle.clone(), "ui", "Up Down to move, Enter to run, Esc to close")
+        }
+    }
+
+    let out: str = if p.dark { "dark" } else { "light" }
+    out.push(" open=${if p.open { 1u64 } else { 0u64 }} entries=${entries.len()} selected=${p.selected} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    out.push(body)
+    move out
+}
+
+/// Golden palette: open with an empty query, two expressions, and two
+/// recent notebooks.
+pub fn golden_palette(dark: bool) -> Palette needs { std.sys.Fs } {
+    let ws = quotient_ui.workspace_state.new_workspace()
+    let _ = quotient_ui.workspace_state.add_expression(mut ws, "y = a x^2")
+    let _ = quotient_ui.workspace_state.add_expression(mut ws, "y = sin(x)")
+    let _ = quotient_ui.workspace_state.switch_tab(mut ws, quotient_ui.workspace_state.WorkspaceTab.Graph)
+    let p = new_palette(move ws, dark)
+    let _ = quotient_ui.workspace_persistence.save_notebook(mut p.backend, "Quadratics", p.workspace, [], 1u64)
+    let _ = quotient_ui.workspace_persistence.save_notebook(mut p.backend, "Polar roses", p.workspace, [], 2u64)
+    refresh_notebooks(mut p)
+    open_palette(mut p)
+    move p
+}
+
+/// Golden snapshot in the requested theme.
+pub fn golden_snapshot(dark: bool) -> str needs { std.sys.Fs } {
+    scene_snapshot(golden_palette(dark))
+}

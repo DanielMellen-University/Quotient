@@ -1,0 +1,892 @@
+/// Split-screen Solve + Graph mode (QT-098) for wide desktop viewports.
+/// On viewports at least 1100 px wide the top bar offers a subtle Split
+/// toggle. Split mode shows Solve on the left and the live Graph on the
+/// right, separated by a 1 px divider that drags between 30% and 70% of
+/// the width. Graph this on the Solve card and the contextual curve
+/// actions on the Graph update the adjacent pane without switching tabs.
+/// The module composes ui/solve_to_graph.blood and ui/graph_to_solve.blood
+/// over one shared workspace without changing them or the app shell.
+namespace quotient_ui.split_screen
+
+/// Narrowest viewport that offers the Split toggle.
+pub const SPLIT_MIN_WIDTH: f32 = 1100.0
+
+/// Golden scene size: a wide desktop workspace.
+pub const SCENE_W: f32 = 1440.0
+pub const SCENE_H: f32 = 900.0
+
+/// True when the viewport is wide enough to show the Split toggle.
+pub fn toggle_visible(width: f32) -> bool {
+    width >= SPLIT_MIN_WIDTH
+}
+
+/// Left pane share limits while dragging the divider.
+pub const MIN_RATIO: f32 = 0.30
+pub const MAX_RATIO: f32 = 0.70
+pub const DEFAULT_RATIO: f32 = 0.50
+
+/// Width of the divider between the panes, in px.
+pub const DIVIDER_W: f32 = 1.0
+
+/// Clamps a left pane share into [0.30, 0.70]. Non-finite shares fall
+/// back to the even split.
+pub fn clamp_ratio(ratio: f32) -> f32 {
+    if !(ratio == ratio) { DEFAULT_RATIO }
+    else if !(ratio > MIN_RATIO) { MIN_RATIO }
+    else if ratio > MAX_RATIO { MAX_RATIO }
+    else { ratio }
+}
+
+/// Pane geometry for one split workspace, in px from the left edge of
+/// the content area below the top bar.
+@derive(Copy, Eq)
+pub struct PaneLayout {
+    pub content_w: f32
+    pub left_w: f32
+    pub divider_x: f32
+    pub right_x: f32
+    pub right_w: f32
+    pub ratio: f32
+}
+
+/// Splits `content_w` into the Solve pane, the 1 px divider, and the
+/// Graph pane at the clamped ratio. The divider sits at the rounded
+/// split point so it stays on a whole pixel.
+pub fn pane_layout(content_w: f32, ratio: f32) -> PaneLayout {
+    let r = clamp_ratio(ratio)
+    let w = if content_w > DIVIDER_W { content_w } else { DIVIDER_W }
+    let usable = w - DIVIDER_W
+    let left = std.f32.round(usable * r)
+    PaneLayout {
+        content_w: w
+        left_w: left
+        divider_x: left
+        right_x: left + DIVIDER_W
+        right_w: usable - left
+        ratio: r
+    }
+}
+
+/// Which single pane shows when split mode is off.
+@derive(Copy, Eq)
+pub enum Pane { Solve, Graph }
+
+/// Split-screen workspace. `link` is the Solve card with Graph this,
+/// `handoff` is the Graph with the contextual curve action bar. Both
+/// are kept in step with `workspace`, the one shared workspace.
+pub struct SplitState {
+    pub width: f32 = SCENE_W
+    pub height: f32 = SCENE_H
+    pub dark: bool = false
+    pub split_on: bool = false
+    pub ratio: f32 = DEFAULT_RATIO
+    pub dragging: bool = false
+    pub pane: Pane = Pane.Solve
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.new_workspace()
+    pub link: quotient_ui.solve_to_graph.LinkState = quotient_ui.solve_to_graph.new_link(false)
+    pub handoff: quotient_ui.graph_to_solve.HandoffState = quotient_ui.graph_to_solve.new_handoff()
+    pub tab_switches: u64 = 0u64
+    pub graph_updates: u64 = 0u64
+    pub solve_updates: u64 = 0u64
+}
+
+/// A split workspace sized to `width` x `height`, starting on Solve.
+pub fn new_split(width: f32, height: f32, dark: bool) -> SplitState {
+    let s = SplitState { width: width, height: height, dark: dark }
+    s.link = quotient_ui.solve_to_graph.new_link(dark)
+    let _ = quotient_ui.workspace_state.switch_tab(mut s.workspace, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    move s
+}
+
+/// True when the Split toggle is showing and turned on.
+pub fn split_active(s: SplitState) -> bool {
+    s.split_on && toggle_visible(s.width)
+}
+
+/// Turns split mode on or off. Below 1100 px the toggle is hidden, so
+/// turning it on there does nothing.
+pub fn set_split(mut s: SplitState, on: bool) {
+    if on && !toggle_visible(s.width) { return }
+    s.split_on = on
+    s.handoff.split_view = split_active(s)
+}
+
+/// Flips split mode.
+pub fn toggle_split(mut s: SplitState) {
+    set_split(mut s, !s.split_on)
+}
+
+/// Records a new viewport size. Shrinking below 1100 px hides the
+/// toggle and leaves split mode, keeping the stored choice off.
+pub fn resize(mut s: SplitState, width: f32, height: f32) {
+    s.width = width
+    s.height = height
+    if !toggle_visible(width) {
+        s.split_on = false
+        s.dragging = false
+    }
+    s.handoff.split_view = split_active(s)
+}
+
+/// Left pane share for a pointer at `x` across a content area of
+/// `content_w`, clamped into [0.30, 0.70].
+pub fn ratio_at(x: f32, content_w: f32) -> f32 {
+    if !(content_w > DIVIDER_W) { return DEFAULT_RATIO }
+    clamp_ratio(x / (content_w - DIVIDER_W))
+}
+
+/// Starts dragging the divider. Ignored outside split mode.
+pub fn divider_start(mut s: SplitState) {
+    if split_active(s) { s.dragging = true }
+}
+
+/// Moves the divider to pointer `x`, clamped into [0.30, 0.70]. The
+/// ratio follows the pointer directly, so the panes resize smoothly.
+pub fn divider_move(mut s: SplitState, x: f32) {
+    if !s.dragging || !split_active(s) { return }
+    s.ratio = ratio_at(x, s.width)
+}
+
+/// Ends a divider drag, keeping the last clamped ratio.
+pub fn divider_end(mut s: SplitState) {
+    s.dragging = false
+}
+
+/// Current pane geometry of the workspace.
+pub fn panes(s: SplitState) -> PaneLayout {
+    pane_layout(s.width, s.ratio)
+}
+
+/// Copies the shared workspace into the Solve card and the Graph handoff.
+fn sync_out(mut s: SplitState) {
+    s.link.workspace = s.workspace.clone()
+    s.handoff.workspace = s.workspace.clone()
+    s.link.dark = s.dark
+    s.handoff.split_view = split_active(s)
+}
+
+/// Solves `input` on the Solve card through the engine.
+pub fn submit_solve(mut s: SplitState, input: str) {
+    sync_out(mut s)
+    quotient_ui.solve_to_graph.solve_input(mut s.link, input)
+    s.workspace = s.link.workspace.clone()
+    sync_out(mut s)
+}
+
+/// True when the Solve card offers Graph this.
+pub fn shows_graph_this(s: SplitState) -> bool {
+    quotient_ui.solve_to_graph.card_shows_button(s.link)
+}
+
+/// Graph this on the Solve card. The plotted curves, pins, and framed
+/// viewport land in the shared workspace. In split mode the Graph pane
+/// beside Solve shows them right away and no tab changes. Otherwise the
+/// workspace moves to the Graph pane, as the Graph tab does.
+/// Returns true when the input was plotted.
+pub fn graph_this(mut s: SplitState) -> bool {
+    if !shows_graph_this(s) { return false }
+    sync_out(mut s)
+    let before = s.workspace.active_tab
+    let handoff = quotient_ui.solve_to_graph.graph_this(mut s.workspace, s.link.input)
+    if !handoff.applied { return false }
+    s.link.handoff = handoff
+    s.link.handoffs = s.link.handoffs + 1u64
+    if split_active(s) {
+        s.workspace.active_tab = before
+        s.graph_updates = s.graph_updates + 1u64
+    } else {
+        if before != s.workspace.active_tab { s.tab_switches = s.tab_switches + 1u64 }
+        s.pane = Pane.Graph
+    }
+    sync_out(mut s)
+    true
+}
+
+/// Curve labels currently plotted in the shared workspace.
+pub fn plotted_sources(s: SplitState) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.workspace.expressions {
+        if e.visible { out.push(e.source.clone()) }
+    }
+    move out
+}
+
+/// Selects a plotted curve by expression id and shows its action bar.
+pub fn select_curve(mut s: SplitState, id: u64) -> bool {
+    sync_out(mut s)
+    quotient_ui.graph_to_solve.select_curve(mut s.handoff, id, quotient_ui.graph_to_solve.SelectSource.Canvas)
+}
+
+/// Selects the first plotted curve whose source matches.
+pub fn select_source(mut s: SplitState, source: str) -> bool {
+    for e in s.workspace.expressions {
+        if e.source == source { return select_curve(mut s, e.id) }
+    }
+    false
+}
+
+/// True when the contextual curve action bar is showing.
+pub fn action_bar_visible(s: SplitState) -> bool {
+    quotient_ui.graph_to_solve.bar_visible(s.handoff)
+}
+
+/// Runs a contextual curve action on the selected curve. In split mode
+/// the answer and its steps appear in the Solve pane beside the Graph
+/// and no tab changes. Otherwise the workspace moves to Solve.
+/// Returns true when the engine answered.
+pub fn run_action(mut s: SplitState, action: quotient_ui.graph_to_solve.CurveAction) -> bool {
+    sync_out(mut s)
+    let before = s.workspace.active_tab
+    let split = split_active(s)
+    s.handoff.split_view = split
+    let ok = quotient_ui.graph_to_solve.run_action(mut s.handoff, action)
+    s.workspace = s.handoff.workspace.clone()
+    if ok {
+        if split {
+            s.workspace.active_tab = before
+            s.solve_updates = s.solve_updates + 1u64
+        } else {
+            if before != s.workspace.active_tab { s.tab_switches = s.tab_switches + 1u64 }
+            s.pane = Pane.Solve
+        }
+    }
+    sync_out(mut s)
+    ok
+}
+
+/// Adds the derivative of the selected curve to the Graph.
+pub fn overlay_derivative(mut s: SplitState) -> bool {
+    sync_out(mut s)
+    let added = quotient_ui.graph_to_solve.overlay_derivative(mut s.handoff) is .Some(_)
+    s.workspace = s.handoff.workspace.clone()
+    sync_out(mut s)
+    added
+}
+
+/// Picks the single pane shown while split mode is off.
+pub fn pick_pane(mut s: SplitState, pane: Pane) {
+    if s.pane != pane { s.tab_switches = s.tab_switches + 1u64 }
+    s.pane = pane
+    let tab = if pane is Pane.Solve { quotient_ui.workspace_state.WorkspaceTab.Solve } else { quotient_ui.workspace_state.WorkspaceTab.Graph }
+    let _ = quotient_ui.workspace_state.switch_tab(mut s.workspace, tab)
+    sync_out(mut s)
+}
+
+/// Messages handled by the split-screen workspace.
+pub enum SplitMsg {
+    ToggleSplit
+    PickPane { pane: Pane }
+    ToggleDark
+    Submit { input: str }
+    GraphThis
+    SelectCurve { id: u64 }
+    Run { action: quotient_ui.graph_to_solve.CurveAction }
+    OverlayDerivative
+    DividerStart
+    DividerMove { x: f32 }
+    DividerEnd
+}
+
+/// Applies one split-screen message.
+pub fn update(mut s: SplitState, move msg: SplitMsg) {
+    match move msg {
+        SplitMsg.ToggleSplit => toggle_split(mut s)
+        SplitMsg.PickPane { pane } => pick_pane(mut s, pane)
+        SplitMsg.ToggleDark => {
+            s.dark = !s.dark
+            s.link.dark = s.dark
+        }
+        SplitMsg.Submit { input } => submit_solve(mut s, input)
+        SplitMsg.GraphThis => {
+            let _ = graph_this(mut s)
+        }
+        SplitMsg.SelectCurve { id } => {
+            let _ = select_curve(mut s, id)
+        }
+        SplitMsg.Run { action } => {
+            let _ = run_action(mut s, action)
+        }
+        SplitMsg.OverlayDerivative => {
+            let _ = overlay_derivative(mut s)
+        }
+        SplitMsg.DividerStart => divider_start(mut s)
+        SplitMsg.DividerMove { x } => divider_move(mut s, x)
+        SplitMsg.DividerEnd => divider_end(mut s)
+    }
+}
+
+/// Label of the split toggle.
+pub const SPLIT_LABEL: str = "Split"
+
+/// Height of the top bar, in px.
+pub const TOP_BAR_H: f32 = 64.0
+
+/// Width of the divider drag target. The visible divider stays 1 px;
+/// the target extends a few px to either side so it is easy to grab.
+pub const DIVIDER_HIT_W: f32 = 9.0
+
+/// Top bar: wordmark, Solve | Graph tabs, the subtle Split toggle on
+/// viewports at least 1100 px wide, and the theme button.
+fn top_bar<Msg>(s: SplitState, width: f32, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(SplitMsg) -> Msg) {
+    let ink = v.style(ui.Style {
+        color: .Some(tokens.ink)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_TITLE)
+    })
+    let btn_st = v.style(ui.Style { bg: .Some(tokens.surface), color: .Some(tokens.ink), radius: quotient_ui.design.RADIUS_CONTROL, pad: ui.Insets.xy(12.0, 6.0) })
+    v.row("split-top-bar", ui.Box { w: .Fill, h: .Fixed { pt: TOP_BAR_H }, gap: quotient_ui.design.SPACE_3, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) }) }) { mut v =>
+        v.text("split-wordmark", "Quotient", ink)
+        v.spacer("split-top-left", .Fill, .Fixed { pt: 1.0 })
+        let active = if s.pane is Pane.Solve { 0u64 } else { 1u64 }
+        quotient_ui.components.q_segmented_tab(mut v, "split-tabs", ["Solve", "Graph"], active, tokens, |i| map(SplitMsg.PickPane { pane: if i == 0u64 { Pane.Solve } else { Pane.Graph } }))
+        v.spacer("split-top-right", .Fill, .Fixed { pt: 1.0 })
+        if toggle_visible(width) {
+            let on = split_active(s)
+            let split_st = v.style(ui.Style {
+                bg: .Some(if on { tokens.raised } else { tokens.canvas })
+                color: .Some(if on { tokens.accent } else { tokens.muted })
+                border: .Some(if on { tokens.accent } else { tokens.hairline })
+                border_w: quotient_ui.design.HAIRLINE
+                radius: quotient_ui.design.RADIUS_CONTROL
+                pad: ui.Insets.xy(10.0, 5.0)
+                font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+            })
+            v.button_styled("split-toggle", SPLIT_LABEL, split_st, map(SplitMsg.ToggleSplit {}))
+            v.describe_switch(on)
+        }
+        v.button_styled("split-dark-mode", if s.dark { "Dark mode: on" } else { "Dark mode: off" }, btn_st, map(SplitMsg.ToggleDark {}))
+    }
+}
+
+/// Solve pane: the solved input, its answer, the Graph this button,
+/// and the latest result from a contextual curve action.
+fn solve_pane<Msg>(s: SplitState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(SplitMsg) -> Msg) {
+    let caption = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    v.col("split-solve-pane", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_5) }) }) { mut v =>
+        v.text("split-solve-title", "Solve", caption)
+        draw_solve_card(s, mut v, tokens, map)
+        if s.handoff.has_result {
+            v.col("split-curve-result", ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, style: v.style(ui.Style {
+                bg: .Some(tokens.surface)
+                border: .Some(tokens.hairline)
+                border_w: quotient_ui.design.HAIRLINE
+                radius: quotient_ui.design.RADIUS_CARD
+                pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+            }) }) { mut v =>
+                quotient_ui.graph_to_solve.draw_result(s.handoff, mut v, tokens)
+            }
+        }
+    }
+}
+
+/// Solve result card with the Graph this button, drawn here so the
+/// button sends a split-screen message.
+fn draw_solve_card<Msg>(s: SplitState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(SplitMsg) -> Msg) {
+    let caption = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    let answer_st = v.style(ui.Style {
+        color: .Some(tokens.ink)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_DISPLAY)
+    })
+    let card = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    v.col("split-solve-card", ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, style: card }) { mut v =>
+        if !s.link.has_result {
+            v.text("split-solve-empty", "Solve a problem to graph it", caption)
+        } else if s.link.ok {
+            v.text("split-solve-answer-label", "Answer", caption)
+            v.text("split-solve-answer", s.link.answer.clone(), answer_st)
+            v.text("split-solve-input", s.link.input.clone(), caption)
+            if shows_graph_this(s) {
+                v.row("split-solve-actions", ui.Box { h: .Hug, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+                    quotient_ui.components.q_button(mut v, "split-graph-this", quotient_ui.solve_to_graph.BUTTON_LABEL, quotient_ui.components.QButtonKind.Secondary, tokens, map(SplitMsg.GraphThis {}))
+                }
+            }
+        } else {
+            v.text("split-solve-error-label", "Could not solve that", caption)
+            v.text("split-solve-error", s.link.error.clone(), caption)
+            v.text("split-solve-input", s.link.input.clone(), caption)
+        }
+    }
+}
+
+/// Viewport of the Graph pane canvas at `w` x `h`, keeping the shared
+/// workspace bounds.
+pub fn pane_view(s: SplitState, w: f32, h: f32) -> quotient_ui.viewport_state.ViewportState {
+    let view = s.workspace.viewport
+    quotient_ui.viewport_state.resize(view, w.to_f64(), h.to_f64())
+}
+
+/// Paints the grid, axes, plotted curves, and pinned solutions of the
+/// shared workspace inside the open Graph canvas.
+fn paint_graph_pane<Msg>(s: SplitState, w: f32, h: f32, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens) {
+    let view = pane_view(s, w, h)
+    for c in quotient_ui.graph_grid.commands(view, s.dark) {
+        if c.kind is quotient_ui.graph_grid.CmdKind.Label {
+        } else {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.x, c.y, c.w, c.h), fill: c.color })
+        }
+    }
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i]
+        if !e.visible { continue }
+        let .Some(body) = quotient_ui.graph_to_solve.curve_body(e.source) else { continue }
+        let spec = quotient_ui.curve_renderer.explicit_spec(e.id, body, i)
+        let sampled = quotient_ui.curve_renderer.sample_explicit(spec, view, Map.new<str, f64>(), .Rad)
+        let color = quotient_ui.design.curve_color(i)
+        for poly in quotient_ui.curve_renderer.project_curve(sampled, view) {
+            for k in 1u64..poly.points.len() {
+                let a = poly.points[k - 1u64]
+                let b = poly.points[k]
+                let x = if a.x < b.x { a.x } else { b.x }
+                let y = if a.y < b.y { a.y } else { b.y }
+                let dw = b.x - a.x
+                let dh = b.y - a.y
+                let aw = if dw < 0.0 { -dw } else { dw }
+                let ah = if dh < 0.0 { -dh } else { dh }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(x - 1.25, y - 1.25, aw + 2.5, ah + 2.5)
+                    fill: color
+                    radius: 1.0
+                })
+            }
+        }
+    }
+    for hl in s.workspace.highlights {
+        let (px, py) = quotient_ui.viewport_state.world_to_screen(view, hl.anchor, 0.0)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(px.to_f32() - 4.0, py.to_f32() - 4.0, 8.0, 8.0)
+            fill: tokens.accent
+            radius: 4.0
+        })
+    }
+}
+
+/// Graph pane: plotted curve chips that select a curve, the canvas,
+/// and the contextual action bar when a curve is selected.
+fn graph_pane<Msg>(s: SplitState, w: f32, h: f32, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(SplitMsg) -> Msg) {
+    let caption = v.style(ui.Style {
+        color: .Some(tokens.muted)
+        font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION)
+    })
+    let pad = quotient_ui.design.SPACE_4
+    v.col("split-graph-pane", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(pad) }) }) { mut v =>
+        v.row("split-graph-curves", ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("split-graph-title", "Graph", caption)
+            if s.workspace.expressions.is_empty() {
+                v.text("split-graph-empty", "No curves yet", caption)
+            }
+            for i in 0u64..s.workspace.expressions.len() {
+                let e = s.workspace.expressions[i]
+                let selected = if s.handoff.selected is .Some(id) { id == e.id } else { false }
+                quotient_ui.components.q_action_chip(mut v, "split-curve-${i}", e.source.clone(), selected, tokens, map(SplitMsg.SelectCurve { id: e.id }))
+            }
+        }
+        let cw = if w > pad * 2.0 { w - pad * 2.0 } else { 1.0 }
+        let ch = if h > 220.0 { h - 180.0 } else { 40.0 }
+        v.stack("split-graph-canvas", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, style: v.style(ui.Style { bg: .Some(tokens.surface), radius: 10.0 }) }) { mut v =>
+            paint_graph_pane(s, cw, ch, mut v, tokens)
+            v.spacer("split-graph-hit", .Fill, .Fill)
+        }
+        if action_bar_visible(s) {
+            v.row("split-action-bar", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                for i in 0u64..quotient_ui.graph_to_solve.ACTION_COUNT {
+                    let action = quotient_ui.graph_to_solve.action_for_index(i)
+                    quotient_ui.components.q_action_chip(mut v, "split-action-${i}", quotient_ui.graph_to_solve.action_label(action), false, tokens, map(SplitMsg.Run { action }))
+                }
+                quotient_ui.components.q_action_chip(mut v, "split-overlay", quotient_ui.graph_to_solve.OVERLAY_LABEL, false, tokens, map(SplitMsg.OverlayDerivative {}))
+            }
+        }
+        for i in 0u64..s.workspace.highlights.len() {
+            v.text("split-pin-${i}", s.workspace.highlights[i].label.clone(), caption)
+        }
+    }
+}
+
+/// The divider: a 1 px hairline inside a wider drag target. Dragging
+/// reports the pointer x in workspace coordinates.
+fn divider<Msg>(s: SplitState, h: f32, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(SplitMsg) -> Msg) {
+    let line = if s.dragging { tokens.accent } else { tokens.hairline }
+    let side = (DIVIDER_HIT_W - DIVIDER_W) * 0.5
+    v.row("split-divider-hit", ui.Box { w: .Fixed { pt: DIVIDER_HIT_W }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v =>
+        v.spacer("split-divider-left", .Fixed { pt: side }, .Fixed { pt: 1.0 })
+        v.col("split-divider", ui.Box { w: .Fixed { pt: DIVIDER_W }, h: .Fill, style: v.style(ui.Style { bg: .Some(line) }) }) { mut v =>
+            v.decorative()
+        }
+        v.spacer("split-divider-right", .Fixed { pt: side }, .Fixed { pt: 1.0 })
+    }
+    v.on_drag(|ev| {
+        match ev.kind {
+            ui.DragKind.Start => .Some(map(SplitMsg.DividerStart {}))
+            ui.DragKind.Move => .Some(map(SplitMsg.DividerMove { x: ev.x }))
+            ui.DragKind.End => .Some(map(SplitMsg.DividerEnd {}))
+            ui.DragKind.Cancel => .Some(map(SplitMsg.DividerEnd {}))
+        }
+    })
+}
+
+/// The split-screen workspace: top bar, then either Solve beside Graph
+/// with the divider, or the single picked pane.
+pub fn draw<Msg>(s: SplitState, mut v: ui.View<Msg>, map: fn(SplitMsg) -> Msg) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let width = if v.width() > 0.0 { v.width() } else { s.width }
+    let height = if v.height() > 0.0 { v.height() } else { s.height }
+    let body_h = if height > TOP_BAR_H + 1.0 { height - TOP_BAR_H - 1.0 } else { 1.0 }
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas) })
+    v.col("split-root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        top_bar(s, width, mut v, tokens.clone(), map)
+        quotient_ui.components.q_divider(mut v, "split-top-divider", tokens)
+        if split_active(s) {
+            let p = pane_layout(width, s.ratio)
+            let shift = (DIVIDER_HIT_W - DIVIDER_W) * 0.5
+            v.row("split-panes", ui.Box { w: .Fill, h: .Fixed { pt: body_h }, align: .Start }) { mut v =>
+                v.col("split-left", ui.Box { w: .Fixed { pt: p.left_w - shift }, h: .Fill }) { mut v =>
+                    solve_pane(s, mut v, tokens.clone(), map)
+                }
+                divider(s, body_h, mut v, tokens.clone(), map)
+                v.col("split-right", ui.Box { w: .Fixed { pt: p.right_w - shift }, h: .Fill }) { mut v =>
+                    graph_pane(s, p.right_w, body_h, mut v, tokens.clone(), map)
+                }
+            }
+        } else if s.pane is Pane.Graph {
+            graph_pane(s, width, body_h, mut v, tokens.clone(), map)
+        } else {
+            solve_pane(s, mut v, tokens.clone(), map)
+        }
+    }
+}
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+priv fn push_dot(mut out: str, x: f32, y: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_dot ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+/// Snapshot of the top bar: wordmark, Solve | Graph tabs, the subtle
+/// Split toggle, and the theme button, above a hairline.
+priv fn snap_top_bar(mut out: str, s: SplitState, dark: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let surface = hex_color(t.surface)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let hairline = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let accent_ink = hex_color(t.accent_ink)
+    push_text(mut out, 24.0, 40.0, 20.0, ink, "ui", "Quotient")
+    let tx = SCENE_W * 0.5 - 88.0
+    push_rect(mut out, tx, 14.0, 176.0, 36.0, 18.0, surface, hairline)
+    let solve_on = !(s.pane is Pane.Graph) || split_active(s)
+    if solve_on {
+        push_rect(mut out, tx + 4.0, 18.0, 84.0, 28.0, 14.0, accent, "none")
+    }
+    push_text(mut out, tx + 26.0, 37.0, 14.0, if solve_on { accent_ink } else { muted }, "ui", "Solve")
+    let graph_on = (s.pane is Pane.Graph) && !split_active(s)
+    if graph_on {
+        push_rect(mut out, tx + 88.0, 18.0, 84.0, 28.0, 14.0, accent, "none")
+    }
+    push_text(mut out, tx + 110.0, 37.0, 14.0, if graph_on { accent_ink } else { muted }, "ui", "Graph")
+    let theme_label = if dark { "Dark mode: on" } else { "Dark mode: off" }
+    let theme_w = 132.0
+    let theme_x = SCENE_W - 24.0 - theme_w
+    push_rect(mut out, theme_x, 16.0, theme_w, 32.0, 8.0, surface, hairline)
+    push_text(mut out, theme_x + 12.0, 37.0, 13.0, ink, "ui", theme_label)
+    if toggle_visible(SCENE_W) {
+        let on = split_active(s)
+        let sw = 52.0
+        let sx = theme_x - 12.0 - sw
+        push_rect(mut out, sx, 18.0, sw, 28.0, 8.0, if on { hex_color(t.raised) } else { hex_color(t.canvas) }, if on { accent } else { hairline })
+        push_text(mut out, sx + 12.0, 36.0, 12.0, if on { accent } else { muted }, "ui", SPLIT_LABEL)
+    }
+    push_rect(mut out, 0.0, TOP_BAR_H, SCENE_W, 1.0, 0.0, hairline, "none")
+}
+
+priv fn chip_width(label: str) -> f32 { 28.0 + label.len().to_f32() * 7.2 }
+
+/// Snapshot of the Solve pane from `x0` with width `w`: the solved
+/// input and answer card with Graph this, then the latest curve action
+/// result with its steps.
+priv fn snap_solve_pane(mut out: str, s: SplitState, dark: bool, x0: f32, w: f32) {
+    let t = quotient_ui.design.tokens(dark)
+    let surface = hex_color(t.surface)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let hairline = hex_color(t.hairline)
+    let top = TOP_BAR_H + 1.0
+    push_rect(mut out, x0, top, w, SCENE_H - top, 0.0, hex_color(t.canvas), "none")
+    let cx = x0 + 24.0
+    let cw = w - 48.0
+    push_text(mut out, cx, top + 32.0, 12.0, muted, "ui", "Solve")
+    let card_y = top + 48.0
+    let card_h = if s.link.has_result && s.link.ok && shows_graph_this(s) { 150.0 } else { 112.0 }
+    push_rect(mut out, cx, card_y, cw, card_h, 12.0, surface, hairline)
+    if !s.link.has_result {
+        push_text(mut out, cx + 16.0, card_y + 32.0, 12.0, muted, "ui", "Solve a problem to graph it")
+    } else if s.link.ok {
+        push_text(mut out, cx + 16.0, card_y + 28.0, 12.0, muted, "ui", "Answer")
+        push_text(mut out, cx + 16.0, card_y + 64.0, 28.0, ink, "math", s.link.answer)
+        push_text(mut out, cx + 16.0, card_y + 92.0, 12.0, muted, "math", s.link.input)
+        if shows_graph_this(s) {
+            let bw = 28.0 + quotient_ui.solve_to_graph.BUTTON_LABEL.len().to_f32() * 7.4
+            push_rect(mut out, cx + 16.0, card_y + 106.0, bw, 32.0, 8.0, hex_color(t.raised), hairline)
+            push_text(mut out, cx + 30.0, card_y + 127.0, 14.0, ink, "ui", quotient_ui.solve_to_graph.BUTTON_LABEL)
+        }
+    } else {
+        push_text(mut out, cx + 16.0, card_y + 28.0, 12.0, muted, "ui", "Could not solve that")
+        push_text(mut out, cx + 16.0, card_y + 56.0, 14.0, hex_color(t.danger), "ui", s.link.error)
+    }
+    if s.handoff.has_result {
+        let r = s.handoff.result
+        let ry = card_y + card_h + 16.0
+        let steps = quotient_ui.graph_to_solve.step_total(r.steps.clone())
+        let rh = 96.0 + r.steps.len().to_f32() * 24.0
+        push_rect(mut out, cx, ry, cw, rh, 12.0, surface, hairline)
+        push_text(mut out, cx + 16.0, ry + 28.0, 12.0, muted, "math", r.problem)
+        if r.ok {
+            push_text(mut out, cx + 16.0, ry + 58.0, 20.0, ink, "math", r.answer)
+        } else {
+            push_text(mut out, cx + 16.0, ry + 58.0, 14.0, accent_or(t), "ui", r.error)
+        }
+        let line = if steps == 1u64 { "1 step" } else { "${steps} steps" }
+        push_text(mut out, cx + 16.0, ry + 82.0, 12.0, muted, "ui", line)
+        for i in 0u64..r.steps.len() {
+            let st = r.steps[i]
+            push_text(mut out, cx + 16.0, ry + 106.0 + i.to_f32() * 24.0, 13.0, ink, "math", "${i + 1u64}. ${st.title}: ${st.after_text}")
+        }
+    }
+}
+
+priv fn accent_or(t: quotient_ui.design.ThemeTokens) -> str { hex_color(t.accent) }
+
+/// Canvas geometry inside the Graph pane.
+pub const CANVAS_TOP: f32 = 64.0
+pub const CANVAS_BOTTOM: f32 = 112.0
+pub const PANE_PAD: f32 = 16.0
+
+/// Canvas rect (x, y, w, h) of the Graph pane starting at `x0`.
+pub fn canvas_rect(x0: f32, w: f32) -> (f32, f32, f32, f32) {
+    let top = TOP_BAR_H + 1.0
+    (x0 + PANE_PAD, top + CANVAS_TOP, w - PANE_PAD * 2.0, SCENE_H - top - CANVAS_TOP - CANVAS_BOTTOM)
+}
+
+priv fn snap_grid(mut out: str, view: quotient_ui.viewport_state.ViewportState, dark: bool, ch: f32) {
+    for c in quotient_ui.graph_grid.commands(view, dark) {
+        if c.kind is quotient_ui.graph_grid.CmdKind.Label { continue }
+        if c.y + c.h > ch + 0.5 { continue }
+        push_rect(mut out, c.x, c.y, c.w, c.h, 0.0, hex_color(c.color), "none")
+    }
+}
+
+priv fn join_points(points: Vec<str>) -> str {
+    let out = ""
+    for i in 0u64..points.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push(points[i])
+    }
+    move out
+}
+
+/// Samples one plotted expression and appends its polyline segments in
+/// canvas-local coordinates.
+priv fn snap_curve(mut out: str, source: str, view: quotient_ui.viewport_state.ViewportState, index: u64, selected: bool) {
+    let .Some(body) = quotient_ui.graph_to_solve.curve_body(source) else { return }
+    let color = hex_color(quotient_ui.design.curve_color(index))
+    let spec = quotient_ui.curve_renderer.explicit_spec(index + 1u64, body, index)
+    let sampled = quotient_ui.curve_renderer.sample_explicit(spec, view, Map.new<str, f64>(), .Rad)
+    for poly in quotient_ui.curve_renderer.project_curve(sampled, view) {
+        if poly.points.len() < 2u64 { continue }
+        let pts: Vec<str> = []
+        for p in poly.points {
+            let pt = ""
+            push_px(mut pt, p.x)
+            pt.push(",")
+            push_px(mut pt, p.y)
+            pts.push(move pt)
+        }
+        out.push("curve_path ${index} solid ")
+        out.push(if selected { "3.00" } else { "2.20" })
+        out.push(" ")
+        out.push(color)
+        out.push(" ")
+        out.push(join_points(pts))
+        out.push("\n")
+    }
+}
+
+/// Snapshot of the Graph pane from `x0` with width `w`: curve chips,
+/// the canvas with grid, curves, and pinned solutions, the contextual
+/// action bar, and the pin labels. Canvas commands are canvas-local.
+priv fn snap_graph_pane(mut out: str, mut canvas: str, s: SplitState, dark: bool, x0: f32, w: f32) {
+    let t = quotient_ui.design.tokens(dark)
+    let surface = hex_color(t.surface)
+    let raised = hex_color(t.raised)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let hairline = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let top = TOP_BAR_H + 1.0
+    push_rect(mut out, x0, top, w, SCENE_H - top, 0.0, hex_color(t.canvas), "none")
+    push_text(mut out, x0 + PANE_PAD, top + 36.0, 12.0, muted, "ui", "Graph")
+    let mut_x = x0 + PANE_PAD + 52.0
+    if s.workspace.expressions.is_empty() {
+        push_text(mut out, mut_x, top + 36.0, 12.0, muted, "ui", "No curves yet")
+    }
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i]
+        let selected = if s.handoff.selected is .Some(id) { id == e.id } else { false }
+        let cw = chip_width(e.source) + 16.0
+        push_rect(mut out, mut_x, top + 18.0, cw, 28.0, 14.0, if selected { raised } else { surface }, if selected { accent } else { hairline })
+        push_dot(mut out, mut_x + 14.0, top + 32.0, 4.0, hex_color(quotient_ui.design.curve_color(i)), "none")
+        push_text(mut out, mut_x + 24.0, top + 36.0, 13.0, ink, "mono", e.source)
+        mut_x = mut_x + cw + 8.0
+    }
+    let (gx, gy, gw, gh) = canvas_rect(x0, w)
+    push_rect(mut out, gx, gy, gw, gh, 10.0, surface, hairline)
+    let view = pane_view(s, gw, gh)
+    snap_grid(mut canvas, view, dark, gh)
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i]
+        if !e.visible { continue }
+        let selected = if s.handoff.selected is .Some(id) { id == e.id } else { false }
+        snap_curve(mut canvas, e.source, view, i, selected)
+    }
+    for hl in s.workspace.highlights {
+        let (px, py) = quotient_ui.viewport_state.world_to_screen(view, hl.anchor, 0.0)
+        if px < 0.0 || px > gw.to_f64() || py < 0.0 || py > gh.to_f64() { continue }
+        push_dot(mut canvas, px.to_f32(), py.to_f32(), 5.0, surface, accent)
+    }
+    let by = gy + gh + 16.0
+    if action_bar_visible(s) {
+        let mut_b = x0 + PANE_PAD
+        for i in 0u64..quotient_ui.graph_to_solve.ACTION_COUNT {
+            let label = quotient_ui.graph_to_solve.action_label(quotient_ui.graph_to_solve.action_for_index(i))
+            let cw = chip_width(label)
+            push_rect(mut out, mut_b, by, cw, 28.0, 14.0, raised, hairline)
+            push_text(mut out, mut_b + 14.0, by + 19.0, 13.0, ink, "ui", label)
+            mut_b = mut_b + cw + 6.0
+        }
+        push_rect(mut out, mut_b + 3.0, by + 4.0, 1.0, 20.0, 0.0, hairline, "none")
+        mut_b = mut_b + 13.0
+        let ow = chip_width(quotient_ui.graph_to_solve.OVERLAY_LABEL)
+        push_rect(mut out, mut_b, by, ow, 28.0, 14.0, surface, accent)
+        push_text(mut out, mut_b + 14.0, by + 19.0, 13.0, accent, "ui", quotient_ui.graph_to_solve.OVERLAY_LABEL)
+    }
+    for i in 0u64..s.workspace.highlights.len() {
+        push_text(mut out, x0 + PANE_PAD + i.to_f32() * 150.0, by + 60.0, 12.0, muted, "math", s.workspace.highlights[i].label)
+    }
+}
+
+/// Deterministic draw-command snapshot of the 1440x900 split-screen
+/// workspace. The header carries the theme, scene size, canvas origin,
+/// and divider ratio. Canvas commands follow the UI commands and use
+/// canvas-local coordinates.
+pub fn scene_snapshot(s: SplitState, dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let body: str = ""
+    let canvas: str = ""
+    push_rect(mut body, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, hex_color(t.canvas), "none")
+    snap_top_bar(mut body, s, dark)
+    let p = pane_layout(SCENE_W, s.ratio)
+    let top = TOP_BAR_H + 1.0
+    let (gx, gy, _, _) = canvas_rect(p.right_x, p.right_w)
+    if split_active(s) {
+        snap_solve_pane(mut body, s, dark, 0.0, p.left_w)
+        push_rect(mut body, p.divider_x, top, DIVIDER_W, SCENE_H - top, 0.0, hex_color(if s.dragging { t.accent } else { t.hairline }), "none")
+        snap_graph_pane(mut body, mut canvas, s, dark, p.right_x, p.right_w)
+    } else if s.pane is Pane.Graph {
+        snap_graph_pane(mut body, mut canvas, s, dark, 0.0, SCENE_W)
+    } else {
+        snap_solve_pane(mut body, s, dark, 0.0, SCENE_W)
+    }
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push(" canvas=")
+    push_px(mut out, gx)
+    out.push(",")
+    push_px(mut out, gy)
+    out.push(" ratio=")
+    push_px(mut out, p.ratio)
+    out.push(" split=")
+    out.push(if split_active(s) { "on" } else { "off" })
+    out.push("\n")
+    out.push(body)
+    out.push(canvas)
+    move out
+}
+
+/// Golden state: x^2 - 5x + 6 = 0 solved, Graph this plotted into the
+/// Graph pane, y = x^3 - 3x added and selected, and Derivative run into
+/// the Solve pane, all in split mode at an even divider.
+pub fn golden_state(dark: bool) -> SplitState {
+    let s = new_split(SCENE_W, SCENE_H, dark)
+    set_split(mut s, true)
+    submit_solve(mut s, "x^2 - 5x + 6 = 0")
+    let _ = graph_this(mut s)
+    let _ = quotient_ui.workspace_state.add_expression(mut s.workspace, "y = x^3 - 3x")
+    sync_out(mut s)
+    let _ = select_source(mut s, "y = x^3 - 3x")
+    let _ = run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Derivative)
+    move s
+}
+
+/// Golden snapshot of the split-screen workspace.
+pub fn golden_snapshot(dark: bool) -> str {
+    scene_snapshot(golden_state(dark), dark)
+}

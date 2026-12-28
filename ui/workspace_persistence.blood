@@ -1,0 +1,1138 @@
+/// Local workspace persistence and the Notebooks & History drawer
+/// (QT-094). The active workspace is auto-saved as JSON after a short
+/// debounce, so refreshing the browser or restarting the desktop app
+/// never loses work. On ui.web the JSON lives in localStorage, and on
+/// the Linux desktop it lives in files under ~/.local/share/quotient/.
+/// Both sit behind one storage backend so tests can use an in-memory
+/// mock of localStorage or a filesystem in a temporary directory.
+/// Named notebooks can be saved, renamed, opened, and deleted, and
+/// past Solve queries can be re-run from the drawer in one click.
+namespace quotient_ui.workspace_persistence
+
+/// Format version written into every saved document.
+pub const FORMAT_VERSION: u64 = 1u64
+
+/// localStorage key for the auto-saved active workspace.
+pub const AUTOSAVE_KEY: str = "quotient.workspace"
+
+/// localStorage key for the named notebook list.
+pub const NOTEBOOKS_KEY: str = "quotient.notebooks"
+
+/// One expression as stored in JSON.
+@derive(std.Json)
+pub struct SavedExpression {
+    pub id: u64 = 0u64
+    pub source: str = ""
+    pub cursor: u64 = 0u64
+    pub visible: bool = true
+}
+
+/// One parameter slider value as stored in JSON.
+@derive(std.Json)
+pub struct SavedSlider {
+    pub name: str = ""
+    pub value: f64 = 1.0
+}
+
+/// One Solve history entry as stored in JSON.
+@derive(std.Json)
+pub struct SavedSolve {
+    pub input: str = ""
+    pub action: str = "auto"
+    pub result: str = ""
+    pub ok: bool = true
+}
+
+/// One linked highlight as stored in JSON.
+@derive(std.Json)
+pub struct SavedHighlight {
+    pub expression_id: u64 = 0u64
+    pub label: str = ""
+    pub anchor: f64 = 0.0
+}
+
+/// A Solve answer the user pinned, kept with the workspace.
+@derive(std.Json)
+pub struct PinnedSolution {
+    pub input: str = ""
+    pub result: str = ""
+}
+
+/// The whole saved workspace: document content, view context, and
+/// pinned solutions. Undo history is not saved.
+@derive(std.Json)
+pub struct SavedWorkspace {
+    pub version: u64 = 1u64
+    pub expressions: Vec<SavedExpression> = []
+    pub next_expression_id: u64 = 1u64
+    pub sliders: Vec<SavedSlider> = []
+    pub angle_mode: str = "rad"
+    pub precision: u64 = 6u64
+    pub solve_history: Vec<SavedSolve> = []
+    pub active_tab: str = "graph"
+    pub highlights: Vec<SavedHighlight> = []
+    pub focus_target: str = "none"
+    pub focus_id: u64 = 0u64
+    pub focus_caret: u64 = 0u64
+    pub scroll_solve: f64 = 0.0
+    pub scroll_rail: f64 = 0.0
+    pub scroll_history: f64 = 0.0
+    pub view_x_min: f64 = -10.0
+    pub view_x_max: f64 = 10.0
+    pub view_y_min: f64 = -10.0
+    pub view_y_max: f64 = 10.0
+    pub view_width: f64 = 800.0
+    pub view_height: f64 = 600.0
+    pub view_square: bool = true
+    pub pinned: Vec<PinnedSolution> = []
+}
+
+fn focus_name(target: quotient_ui.workspace_state.FocusTarget) -> str {
+    match target {
+        quotient_ui.workspace_state.FocusTarget.None => "none"
+        quotient_ui.workspace_state.FocusTarget.Expression => "expression"
+        quotient_ui.workspace_state.FocusTarget.SolveInput => "solve_input"
+        quotient_ui.workspace_state.FocusTarget.Slider => "slider"
+    }
+}
+
+/// Copies a live workspace and its pinned solutions into a saved document.
+pub fn capture(s: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<PinnedSolution>) -> SavedWorkspace {
+    let exprs: Vec<SavedExpression> = []
+    for e in s.expressions {
+        exprs.push(SavedExpression { id: e.id, source: e.source.clone(), cursor: e.cursor, visible: e.visible })
+    }
+    let sliders: Vec<SavedSlider> = []
+    for sl in s.sliders { sliders.push(SavedSlider { name: sl.name.clone(), value: sl.value }) }
+    let hist: Vec<SavedSolve> = []
+    for h in s.solve_history {
+        hist.push(SavedSolve { input: h.input.clone(), action: h.action.clone(), result: h.result.clone(), ok: h.ok })
+    }
+    let hl: Vec<SavedHighlight> = []
+    for h in s.highlights {
+        hl.push(SavedHighlight { expression_id: h.expression_id, label: h.label.clone(), anchor: h.anchor })
+    }
+    let pins: Vec<PinnedSolution> = []
+    for p in pinned { pins.push(p.clone()) }
+    SavedWorkspace {
+        version: FORMAT_VERSION
+        expressions: move exprs
+        next_expression_id: s.next_expression_id
+        sliders: move sliders
+        angle_mode: quotient_ui.workspace_state.angle_mode_name(s.angle_mode)
+        precision: s.precision
+        solve_history: move hist
+        active_tab: quotient_ui.workspace_state.tab_name(s.active_tab)
+        highlights: move hl
+        focus_target: focus_name(s.focus.target)
+        focus_id: s.focus.id
+        focus_caret: s.focus.caret
+        scroll_solve: s.scroll.solve
+        scroll_rail: s.scroll.graph_rail
+        scroll_history: s.scroll.history
+        view_x_min: s.viewport.x_min
+        view_x_max: s.viewport.x_max
+        view_y_min: s.viewport.y_min
+        view_y_max: s.viewport.y_max
+        view_width: s.viewport.width
+        view_height: s.viewport.height
+        view_square: s.viewport.square
+        pinned: move pins
+    }
+}
+
+/// Encodes a saved document as compact JSON.
+pub fn encode(doc: SavedWorkspace) -> str {
+    std.json.encode(doc)
+}
+
+fn finite_or(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v } else { fallback }
+}
+
+/// Rebuilds a workspace from a saved document. Unknown tab, angle
+/// mode, or focus names fall back to defaults, and bad viewport
+/// bounds fall back to the home view.
+pub fn restore(doc: SavedWorkspace) -> quotient_ui.workspace_state.WorkspaceState {
+    let s = quotient_ui.workspace_state.new_workspace()
+    let max_id = 0u64
+    for e in doc.expressions {
+        let len = e.source.len()
+        s.expressions.push(quotient_ui.workspace_state.WorkspaceExpression {
+            id: e.id
+            source: e.source.clone()
+            cursor: if e.cursor > len { len } else { e.cursor }
+            visible: e.visible
+        })
+        if e.id > max_id { max_id = e.id }
+    }
+    s.next_expression_id = if doc.next_expression_id > max_id { doc.next_expression_id } else { max_id + 1u64 }
+    for sl in doc.sliders {
+        if !sl.name.is_empty() && sl.value.is_finite() {
+            s.sliders.push(quotient_ui.workspace_state.SliderValue { name: sl.name.clone(), value: sl.value })
+        }
+    }
+    s.angle_mode = if doc.angle_mode == "deg" { quotient_ui.workspace_state.AngleMode.Degrees } else { quotient_ui.workspace_state.AngleMode.Radians }
+    quotient_ui.workspace_state.set_precision(mut s, doc.precision)
+    for h in doc.solve_history {
+        s.solve_history.push(quotient_ui.workspace_state.SolveEntry { input: h.input.clone(), action: h.action.clone(), result: h.result.clone(), ok: h.ok })
+    }
+    s.active_tab = if doc.active_tab == "solve" { quotient_ui.workspace_state.WorkspaceTab.Solve } else { quotient_ui.workspace_state.WorkspaceTab.Graph }
+    for h in doc.highlights {
+        let _ = quotient_ui.workspace_state.add_highlight(mut s, h.expression_id, h.label.clone(), h.anchor)
+    }
+    let target = match doc.focus_target {
+        "expression" => quotient_ui.workspace_state.FocusTarget.Expression
+        "solve_input" => quotient_ui.workspace_state.FocusTarget.SolveInput
+        "slider" => quotient_ui.workspace_state.FocusTarget.Slider
+        _ => quotient_ui.workspace_state.FocusTarget.None
+    }
+    s.focus = quotient_ui.workspace_state.CursorFocus { target: target, id: doc.focus_id, caret: doc.focus_caret }
+    quotient_ui.workspace_state.set_solve_scroll(mut s, doc.scroll_solve)
+    quotient_ui.workspace_state.set_rail_scroll(mut s, doc.scroll_rail)
+    quotient_ui.workspace_state.set_history_scroll(mut s, doc.scroll_history)
+    let v = s.viewport
+    let x_min = finite_or(doc.view_x_min, v.x_min)
+    let x_max = finite_or(doc.view_x_max, v.x_max)
+    let y_min = finite_or(doc.view_y_min, v.y_min)
+    let y_max = finite_or(doc.view_y_max, v.y_max)
+    if x_max > x_min && y_max > y_min {
+        v.x_min = x_min
+        v.x_max = x_max
+        v.y_min = y_min
+        v.y_max = y_max
+    }
+    if doc.view_width.is_finite() && doc.view_width > 0.0 { v.width = doc.view_width }
+    if doc.view_height.is_finite() && doc.view_height > 0.0 { v.height = doc.view_height }
+    v.square = doc.view_square
+    s.viewport = v
+    move s
+}
+
+/// Decodes saved JSON. Returns None for malformed JSON or a document
+/// written by a newer format version.
+pub fn decode(text: str) -> Option<SavedWorkspace> {
+    let parsed: Result<SavedWorkspace, std.json.Bad> = try { std.json.decode<SavedWorkspace>(text)? }
+    if parsed is .Ok(doc) {
+        if doc.version > FORMAT_VERSION { return .None }
+        return .Some(doc)
+    }
+    .None
+}
+
+/// Where saved JSON lives. Memory stands in for browser localStorage
+/// (and for tests), Files writes one JSON file per key in a directory,
+/// which is how the Linux desktop stores data under
+/// ~/.local/share/quotient/.
+@derive(Copy, Eq)
+pub enum BackendKind { Memory, Files }
+
+/// A key-value store for saved JSON text.
+pub struct StorageBackend {
+    pub kind: BackendKind = BackendKind.Memory
+    pub dir: str = ""
+    pub memory: Map<str, str> = Map.new()
+    pub writes: u64 = 0u64
+    pub fail_writes: bool = false
+}
+
+/// An in-memory backend that behaves like browser localStorage.
+pub fn memory_backend() -> StorageBackend {
+    StorageBackend {}
+}
+
+/// A ui.web backend: localStorage, modeled as a key-value store.
+pub fn web_backend() -> StorageBackend {
+    StorageBackend { kind: BackendKind.Memory }
+}
+
+/// A filesystem backend rooted at `dir`.
+pub fn file_backend(dir: str) -> StorageBackend {
+    StorageBackend { kind: BackendKind.Files, dir: dir.clone() }
+}
+
+/// Linux desktop data directory: $XDG_DATA_HOME/quotient when set,
+/// otherwise $HOME/.local/share/quotient.
+pub fn desktop_data_dir(home: str, xdg_data_home: str) -> str {
+    if !xdg_data_home.is_empty() { return std.path.join(xdg_data_home, "quotient") }
+    std.path.join(std.path.join(home, ".local"), "share/quotient")
+}
+
+/// True when `key` is a safe storage key: letters, digits, dot, dash,
+/// and underscore only, so a key can never escape the data directory.
+pub fn valid_key(key: str) -> bool {
+    if key.is_empty() || key == "." || key == ".." { return false }
+    for i in 0u64..key.len() {
+        let b = key.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 46u8 || b == 45u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+fn file_path(b: StorageBackend, key: str) -> str {
+    let name: str = key.clone()
+    name.push(".json")
+    std.path.join(b.dir, name)
+}
+
+/// Reads the text stored under `key`, or None when missing.
+pub fn storage_get(b: StorageBackend, key: str) -> Option<str> needs { std.sys.Fs } {
+    if !valid_key(key) { return .None }
+    match b.kind {
+        BackendKind.Memory => b.memory.lookup(key)
+        BackendKind.Files => {
+            let path = file_path(b, key)
+            let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
+            .Some(text)
+        }
+    }
+}
+
+/// Stores `value` under `key`. Returns false when the key is invalid
+/// or the write fails.
+pub fn storage_set(mut b: StorageBackend, key: str, value: str) -> bool needs { std.sys.Fs } {
+    if !valid_key(key) || b.fail_writes { return false }
+    match b.kind {
+        BackendKind.Memory => {
+            b.memory.insert(key.clone(), value.clone())
+        }
+        BackendKind.Files => {
+            let made = try { std.sys.Fs.make_dir_all(b.dir)? } catch { std.sys.IoError { .. } => return false }
+            let _ = made
+            let wrote = try { std.sys.Fs.write_atomic(file_path(b, key), std.bytes.of_str(value))? } catch { std.sys.IoError { .. } => return false }
+            let _ = wrote
+        }
+    }
+    b.writes = b.writes + 1u64
+    true
+}
+
+/// Removes `key`. Returns true when something was removed.
+pub fn storage_remove(mut b: StorageBackend, key: str) -> bool needs { std.sys.Fs } {
+    if !valid_key(key) { return false }
+    match b.kind {
+        BackendKind.Memory => b.memory.remove(key).is_some()
+        BackendKind.Files => {
+            let path = file_path(b, key)
+            if !(std.sys.Fs.exists(path) ?? false) { return false }
+            let removed = try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => return false }
+            let _ = removed
+            true
+        }
+    }
+}
+
+/// Default debounce delay in ticks between the last change and the
+/// auto-save write.
+pub const DEFAULT_DEBOUNCE_TICKS: u64 = 30u64
+
+/// Debounced auto-save state. Changes mark it dirty; the write happens
+/// once `delay` ticks pass with no newer change.
+pub struct Autosave {
+    pub delay: u64 = 30u64
+    pub dirty: bool = false
+    pub last_change: u64 = 0u64
+    pub saves: u64 = 0u64
+    pub failures: u64 = 0u64
+    pub last_saved: str = ""
+}
+
+/// A fresh auto-save timer with the given debounce delay in ticks.
+pub fn autosave_with_delay(delay: u64) -> Autosave {
+    Autosave { delay: delay }
+}
+
+/// Marks the workspace changed at tick `now`, restarting the debounce.
+pub fn mark_changed(mut a: Autosave, now: u64) {
+    a.dirty = true
+    a.last_change = now
+}
+
+/// True when a pending change has waited out the debounce delay.
+pub fn save_due(a: Autosave, now: u64) -> bool {
+    a.dirty && now >= a.last_change && now - a.last_change >= a.delay
+}
+
+/// Writes the active workspace when the debounce has elapsed. Skips
+/// the write when the JSON is unchanged since the last save. Returns
+/// true when a write happened.
+pub fn autosave_tick(mut a: Autosave, mut b: StorageBackend, s: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<PinnedSolution>, now: u64) -> bool needs { std.sys.Fs } {
+    if !save_due(a, now) { return false }
+    let text = encode(capture(s, pinned))
+    a.dirty = false
+    if text == a.last_saved && storage_get(b, AUTOSAVE_KEY) is .Some(_) {
+        return false
+    }
+    if storage_set(mut b, AUTOSAVE_KEY, text.clone()) {
+        a.saves = a.saves + 1u64
+        a.last_saved = move text
+        return true
+    }
+    a.failures = a.failures + 1u64
+    a.dirty = true
+    false
+}
+
+/// Writes any pending change right away, for example before the page
+/// unloads or the window closes.
+pub fn flush(mut a: Autosave, mut b: StorageBackend, s: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<PinnedSolution>) -> bool needs { std.sys.Fs } {
+    if !a.dirty { return false }
+    let text = encode(capture(s, pinned))
+    a.dirty = false
+    if storage_set(mut b, AUTOSAVE_KEY, text.clone()) {
+        a.saves = a.saves + 1u64
+        a.last_saved = move text
+        return true
+    }
+    a.failures = a.failures + 1u64
+    a.dirty = true
+    false
+}
+
+/// Loads the auto-saved workspace, or None when nothing is saved or
+/// the saved text is unreadable.
+pub fn load_autosave(b: StorageBackend) -> Option<SavedWorkspace> needs { std.sys.Fs } {
+    if storage_get(b, AUTOSAVE_KEY) is .Some(text) { return decode(text) }
+    .None
+}
+
+/// One named notebook in the saved list.
+@derive(std.Json)
+pub struct NotebookMeta {
+    pub id: str = ""
+    pub name: str = ""
+    pub saved_at: u64 = 0u64
+}
+
+/// The saved notebook list.
+@derive(std.Json)
+pub struct NotebookIndex {
+    pub version: u64 = 1u64
+    pub next_id: u64 = 1u64
+    pub notebooks: Vec<NotebookMeta> = []
+}
+
+/// Longest notebook name kept, in bytes.
+pub const MAX_NAME: u64 = 60u64
+
+/// Trims a notebook name and caps its length.
+pub fn clean_name(name: str) -> str {
+    let t = name.trim()
+    if t.len() <= MAX_NAME { return t }
+    t[0u64..t.floor_char_boundary(MAX_NAME)].clone()
+}
+
+fn notebook_key(id: str) -> str {
+    let key: str = "notebook."
+    key.push(id)
+    move key
+}
+
+/// Reads the notebook list. A missing or unreadable list is empty.
+pub fn list_notebooks(b: StorageBackend) -> Vec<NotebookMeta> needs { std.sys.Fs } {
+    if storage_get(b, NOTEBOOKS_KEY) is .Some(text) {
+        let parsed = try { std.json.decode<NotebookIndex>(text)? } catch { std.json.Bad { .. } => return [] }
+        return parsed.notebooks
+    }
+    []
+}
+
+fn read_index(b: StorageBackend) -> NotebookIndex needs { std.sys.Fs } {
+    if storage_get(b, NOTEBOOKS_KEY) is .Some(text) {
+        let parsed = try { std.json.decode<NotebookIndex>(text)? } catch { std.json.Bad { .. } => return NotebookIndex {} }
+        return parsed
+    }
+    NotebookIndex {}
+}
+
+fn write_index(mut b: StorageBackend, index: NotebookIndex) -> bool needs { std.sys.Fs } {
+    storage_set(mut b, NOTEBOOKS_KEY, std.json.encode(index))
+}
+
+/// Index of the notebook named `name`, or None.
+pub fn find_notebook(list: Vec<NotebookMeta>, name: str) -> Option<u64> {
+    for i in 0u64..list.len() {
+        if list[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Saves the workspace and pins as a named notebook. Saving under an
+/// existing name overwrites that notebook. Returns the notebook id,
+/// or None when the name is blank or the write fails.
+pub fn save_notebook(mut b: StorageBackend, name: str, s: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<PinnedSolution>, now: u64) -> Option<str> needs { std.sys.Fs } {
+    let clean = clean_name(name)
+    if clean.is_empty() { return .None }
+    let index = read_index(b)
+    let id: str = ""
+    if find_notebook(index.notebooks, clean.clone()) is .Some(i) {
+        id = index.notebooks[i].id.clone()
+        index.notebooks[i].saved_at = now
+    } else {
+        id = "nb-"
+        id.push_u64(index.next_id)
+        index.next_id = index.next_id + 1u64
+        index.notebooks.push(NotebookMeta { id: id.clone(), name: clean.clone(), saved_at: now })
+    }
+    if !storage_set(mut b, notebook_key(id.clone()), encode(capture(s, pinned))) { return .None }
+    if !write_index(mut b, index) { return .None }
+    .Some(id)
+}
+
+/// Opens notebook `id`, or None when it is missing or unreadable.
+pub fn open_notebook(b: StorageBackend, id: str) -> Option<SavedWorkspace> needs { std.sys.Fs } {
+    if storage_get(b, notebook_key(id)) is .Some(text) { return decode(text) }
+    .None
+}
+
+/// Renames notebook `id` to `name`. Returns false when the notebook
+/// is missing, the name is blank, or another notebook already uses it.
+pub fn rename_notebook(mut b: StorageBackend, id: str, name: str) -> bool needs { std.sys.Fs } {
+    let clean = clean_name(name)
+    if clean.is_empty() { return false }
+    let index = read_index(b)
+    let at: Option<u64> = .None
+    for i in 0u64..index.notebooks.len() {
+        if index.notebooks[i].id == id { at = .Some(i) }
+        else if index.notebooks[i].name == clean { return false }
+    }
+    if at is .Some(i) {
+        index.notebooks[i].name = clean
+        return write_index(mut b, index)
+    }
+    false
+}
+
+/// Deletes notebook `id` and its saved document. Returns false when
+/// the notebook is not in the list.
+pub fn delete_notebook(mut b: StorageBackend, id: str) -> bool needs { std.sys.Fs } {
+    let index = read_index(b)
+    let kept: Vec<NotebookMeta> = []
+    let found = false
+    for n in index.notebooks {
+        if n.id == id { found = true } else { kept.push(n.clone()) }
+    }
+    if !found { return false }
+    index.notebooks = move kept
+    if !write_index(mut b, index) { return false }
+    let _ = storage_remove(mut b, notebook_key(id))
+    true
+}
+
+/// Most Solve queries kept in the session history list.
+pub const MAX_SESSION_HISTORY: u64 = 50u64
+
+/// Solve history for the drawer, newest first.
+pub fn recent_solves(s: quotient_ui.workspace_state.WorkspaceState) -> Vec<quotient_ui.workspace_state.SolveEntry> {
+    let out: Vec<quotient_ui.workspace_state.SolveEntry> = []
+    let n = s.solve_history.len()
+    let start = if n > MAX_SESSION_HISTORY { n - MAX_SESSION_HISTORY } else { 0u64 }
+    let i = n
+    while i > start {
+        i = i - 1u64
+        out.push(s.solve_history[i].clone())
+    }
+    move out
+}
+
+/// Re-runs the Solve query shown at `row` in the newest-first history
+/// list. The query is submitted again through the Solve tab router
+/// and recorded in the shared history, and the Solve tab becomes
+/// active. Returns the new entry, or None when the row is out of range.
+pub fn rerun_solve(mut s: quotient_ui.workspace_state.WorkspaceState, row: u64) -> Option<quotient_ui.workspace_state.SolveEntry> {
+    let recent = recent_solves(s)
+    if row >= recent.len() { return .None }
+    let past = recent[row].clone()
+    let action = match past.action {
+        "simplify" => quotient_ui.solve_tab.SolveAction.Simplify
+        "factor" => quotient_ui.solve_tab.SolveAction.Factor
+        "expand" => quotient_ui.solve_tab.SolveAction.Expand
+        "solve" => quotient_ui.solve_tab.SolveAction.Solve
+        _ => quotient_ui.solve_tab.SolveAction.Auto
+    }
+    let outcome = quotient_ui.solve_tab.run_solve(action, past.input.clone())
+    let result = if outcome.ok { outcome.text.clone() } else { outcome.error.clone() }
+    quotient_ui.workspace_state.edit_submit_solve(mut s, past.input.clone(), past.action.clone(), result, outcome.ok)
+    let _ = quotient_ui.workspace_state.switch_tab(mut s, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    quotient_ui.workspace_state.focus_solve_input(mut s, past.input.len())
+    quotient_ui.workspace_state.last_solve(s)
+}
+
+/// Pins a Solve answer. Pinning the same input and result twice does
+/// nothing. Returns true when a pin was added.
+pub fn pin_solution(mut pinned: Vec<PinnedSolution>, input: str, result: str) -> bool {
+    if input.trim().is_empty() { return false }
+    for p in pinned {
+        if p.input == input && p.result == result { return false }
+    }
+    pinned.push(PinnedSolution { input: input.clone(), result: result.clone() })
+    true
+}
+
+/// Removes the pinned solution at `index`.
+pub fn unpin_solution(mut pinned: Vec<PinnedSolution>, index: u64) -> bool {
+    if index >= pinned.len() { return false }
+    let kept: Vec<PinnedSolution> = []
+    for i in 0u64..pinned.len() {
+        if i != index { kept.push(pinned[i].clone()) }
+    }
+    pinned = move kept
+    true
+}
+
+/// Which list the drawer shows.
+@derive(Copy, Eq)
+pub enum DrawerSection { Notebooks, History }
+
+/// Messages the Notebooks & History drawer handles.
+pub enum DrawerMsg {
+    Toggle
+    Close
+    ShowSection { section: DrawerSection }
+    EditName { change: ui.FieldChange }
+    SaveNotebook
+    OpenNotebook { index: u64 }
+    StartRename { index: u64 }
+    ConfirmRename
+    CancelRename
+    DeleteNotebook { index: u64 }
+    RerunSolve { row: u64 }
+    PinSolution { row: u64 }
+    UnpinSolution { index: u64 }
+    Tick { now: u64 }
+}
+
+/// The persisted session: the live workspace, pinned solutions, the
+/// storage backend, the auto-save timer, and the drawer state.
+pub struct Session {
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.WorkspaceState {}
+    pub pinned: Vec<PinnedSolution> = []
+    pub backend: StorageBackend = StorageBackend {}
+    pub autosave: Autosave = Autosave {}
+    pub drawer_open: bool = false
+    pub section: DrawerSection = DrawerSection.Notebooks
+    pub name_field: ui.TextField = ui.TextField {}
+    pub renaming: Option<str> = .None
+    pub notebooks: Vec<NotebookMeta> = []
+    pub open_notebook: str = ""
+    pub status: str = ""
+    pub clock: u64 = 0u64
+    pub reruns: u64 = 0u64
+    pub dark: bool = false
+}
+
+/// A new session on `backend`. When an auto-saved workspace exists it
+/// is restored, which is what happens after a browser refresh.
+pub fn start_session(move backend: StorageBackend, dark: bool) -> Session needs { std.sys.Fs } {
+    let s = Session { dark: dark }
+    s.backend = move backend
+    if load_autosave(s.backend) is .Some(doc) {
+        s.workspace = restore(doc)
+        for p in doc.pinned { s.pinned.push(p.clone()) }
+        s.status = "Restored your last workspace"
+    }
+    s.notebooks = list_notebooks(s.backend)
+    move s
+}
+
+/// Records a workspace change at tick `now` so the auto-save runs
+/// after the debounce delay.
+pub fn note_change(mut s: Session, now: u64) {
+    s.clock = now
+    mark_changed(mut s.autosave, now)
+}
+
+fn refresh_notebooks(mut s: Session) needs { std.sys.Fs } {
+    s.notebooks = list_notebooks(s.backend)
+}
+
+fn notebook_id_at(s: Session, index: u64) -> Option<str> {
+    if index >= s.notebooks.len() { return .None }
+    .Some(s.notebooks[index].id.clone())
+}
+
+/// Applies one drawer message.
+pub fn update(mut s: Session, move msg: DrawerMsg) needs { std.sys.Fs } {
+    match msg {
+        DrawerMsg.Toggle => { s.drawer_open = !s.drawer_open }
+        DrawerMsg.Close => { s.drawer_open = false }
+        DrawerMsg.ShowSection { section } => { s.section = section }
+        DrawerMsg.EditName { change } => {
+            let _ = s.name_field.apply_change(change)
+        }
+        DrawerMsg.SaveNotebook => {
+            let name = clean_name(s.name_field.value)
+            if save_notebook(mut s.backend, name.clone(), s.workspace, s.pinned.clone(), s.clock) is .Some(id) {
+                s.open_notebook = id
+                s.status = "Saved notebook $name"
+                s.name_field.set("")
+                refresh_notebooks(mut s)
+            } else {
+                s.status = "Enter a notebook name"
+            }
+        }
+        DrawerMsg.OpenNotebook { index } => {
+            if notebook_id_at(s, index) is .Some(id) {
+                if open_notebook(s.backend, id.clone()) is .Some(doc) {
+                    s.workspace = restore(doc)
+                    s.pinned = []
+                    for p in doc.pinned { s.pinned.push(p.clone()) }
+                    s.open_notebook = id
+                    s.status = "Opened ${s.notebooks[index].name}"
+                    note_change(mut s, s.clock)
+                } else {
+                    s.status = "Could not open that notebook"
+                }
+            }
+        }
+        DrawerMsg.StartRename { index } => {
+            if notebook_id_at(s, index) is .Some(id) {
+                s.renaming = .Some(id)
+                s.name_field.set(s.notebooks[index].name.clone())
+            }
+        }
+        DrawerMsg.ConfirmRename => {
+            if s.renaming is .Some(id) {
+                let name = clean_name(s.name_field.value)
+                if rename_notebook(mut s.backend, id, name.clone()) {
+                    s.status = "Renamed notebook to $name"
+                    s.renaming = .None
+                    s.name_field.set("")
+                    refresh_notebooks(mut s)
+                } else {
+                    s.status = "That name is blank or already used"
+                }
+            }
+        }
+        DrawerMsg.CancelRename => {
+            s.renaming = .None
+            s.name_field.set("")
+        }
+        DrawerMsg.DeleteNotebook { index } => {
+            if notebook_id_at(s, index) is .Some(id) {
+                let name = s.notebooks[index].name.clone()
+                if delete_notebook(mut s.backend, id.clone()) {
+                    if s.open_notebook == id { s.open_notebook = "" }
+                    if s.renaming is .Some(r) { if r == id { s.renaming = .None } }
+                    s.status = "Deleted notebook $name"
+                    refresh_notebooks(mut s)
+                }
+            }
+        }
+        DrawerMsg.RerunSolve { row } => {
+            if rerun_solve(mut s.workspace, row) is .Some(entry) {
+                s.reruns = s.reruns + 1u64
+                s.status = "Re-ran ${entry.input}"
+                note_change(mut s, s.clock)
+            }
+        }
+        DrawerMsg.PinSolution { row } => {
+            let recent = recent_solves(s.workspace)
+            if row < recent.len() {
+                if pin_solution(mut s.pinned, recent[row].input.clone(), recent[row].result.clone()) {
+                    s.status = "Pinned ${recent[row].input}"
+                    note_change(mut s, s.clock)
+                }
+            }
+        }
+        DrawerMsg.UnpinSolution { index } => {
+            if unpin_solution(mut s.pinned, index) {
+                s.status = "Removed pinned solution"
+                note_change(mut s, s.clock)
+            }
+        }
+        DrawerMsg.Tick { now } => {
+            s.clock = now
+            let _ = autosave_tick(mut s.autosave, mut s.backend, s.workspace, s.pinned.clone(), now)
+        }
+    }
+}
+
+/// Surface update handler: applies the message and returns the commands.
+pub fn update_cmds(mut s: Session, move msg: DrawerMsg, move cmds: ui.Cmds<DrawerMsg>) -> ui.Cmds<DrawerMsg> needs { std.sys.Fs } {
+    update(mut s, move msg)
+    move cmds
+}
+
+/// Label of the button that opens the drawer.
+pub const DRAWER_TOGGLE: str = "Notebooks & History"
+
+/// Width of the slide-over drawer in points.
+pub const DRAWER_W: f32 = 380.0
+
+fn ui_font(pt: f32) -> ui.Font { quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt) }
+
+fn drawer_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, primary: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { tokens.accent } else { tokens.canvas })
+        color: .Some(if primary { tokens.accent_ink } else { tokens.ink })
+        border: .Some(if primary { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 6.0)
+        font: ui_font(13.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn section_tab(s: Session, mut v: ui.View<DrawerMsg>, section: DrawerSection, label: str, tokens: quotient_ui.design.ThemeTokens) {
+    let active = s.section == section
+    let st = v.style(ui.Style {
+        bg: .Some(if active { tokens.accent } else { tokens.surface })
+        color: .Some(if active { tokens.accent_ink } else { tokens.muted })
+        border: .Some(if active { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_PILL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_3, 6.0)
+        font: ui_font(13.0)
+    })
+    let key: str = "drawer-section-"
+    key.push(label.lower())
+    v.button_styled(key, label, st, DrawerMsg.ShowSection { section })
+}
+
+fn row_id(prefix: str, i: u64) -> str {
+    let key: str = prefix.clone()
+    key.push_u64(i)
+    move key
+}
+
+/// Draws the Notebooks & History slide-over drawer.
+pub fn draw_drawer(s: Session, mut v: ui.View<DrawerMsg>) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let panel = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    v.col("notebooks-history-drawer", ui.Box { w: .Fixed { pt: DRAWER_W }, h: .Fill, gap: quotient_ui.design.SPACE_3, style: panel }) { mut v =>
+        v.row("drawer-header", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("drawer-title", DRAWER_TOGGLE, v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+            drawer_button(mut v, "drawer-close", "Close", tokens, false, DrawerMsg.Close)
+        }
+        v.row("drawer-sections", ui.Box { gap: quotient_ui.design.SPACE_2 }) { mut v =>
+            section_tab(s, mut v, DrawerSection.Notebooks, "Notebooks", tokens)
+            section_tab(s, mut v, DrawerSection.History, "History", tokens)
+        }
+        if s.section == DrawerSection.Notebooks {
+            draw_notebooks(s, mut v, tokens)
+        } else {
+            draw_history(s, mut v, tokens)
+        }
+        if !s.status.is_empty() {
+            v.text("drawer-status", s.status.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        }
+    }
+}
+
+fn draw_notebooks(s: Session, mut v: ui.View<DrawerMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let renaming = s.renaming is .Some(_)
+    v.row("drawer-save-row", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        let field_st = v.style(ui.Style {
+            bg: .Some(tokens.canvas)
+            color: .Some(tokens.ink)
+            border: .Some(tokens.hairline)
+            border_w: quotient_ui.design.HAIRLINE
+            radius: quotient_ui.design.RADIUS_CONTROL
+            font: ui_font(quotient_ui.design.TEXT_BODY)
+            pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+        })
+        v.text_field(
+            "drawer-name", "Notebook name", s.name_field.clone(),
+            ui.FieldSpec {
+                w: .Fill
+                h: .Fixed { pt: 32.0 }
+                font: .Some(ui_font(quotient_ui.design.TEXT_BODY))
+                style: field_st
+            },
+            |move change| DrawerMsg.EditName { change },
+        )
+        if renaming {
+            drawer_button(mut v, "drawer-rename-confirm", "Rename", tokens, true, DrawerMsg.ConfirmRename)
+            drawer_button(mut v, "drawer-rename-cancel", "Cancel", tokens, false, DrawerMsg.CancelRename)
+        } else {
+            drawer_button(mut v, "drawer-save", "Save", tokens, true, DrawerMsg.SaveNotebook)
+        }
+    }
+    if s.notebooks.is_empty() {
+        v.text("drawer-no-notebooks", "No saved notebooks yet", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+    }
+    for i in 0u64..s.notebooks.len() {
+        let n = s.notebooks[i].clone()
+        let current = n.id == s.open_notebook
+        let card = v.style(ui.Style {
+            bg: .Some(tokens.canvas)
+            border: .Some(if current { tokens.accent } else { tokens.hairline })
+            border_w: quotient_ui.design.HAIRLINE
+            radius: quotient_ui.design.RADIUS_CARD
+            pad: ui.Insets.all(quotient_ui.design.SPACE_2)
+        })
+        v.row(row_id("drawer-notebook-", i), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center, style: card }) { mut v =>
+            v.text(row_id("drawer-notebook-name-", i), n.name.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+            drawer_button(mut v, row_id("drawer-open-", i), "Open ${n.name}", tokens, false, DrawerMsg.OpenNotebook { index: i })
+            drawer_button(mut v, row_id("drawer-rename-", i), "Rename ${n.name}", tokens, false, DrawerMsg.StartRename { index: i })
+            drawer_button(mut v, row_id("drawer-delete-", i), "Delete ${n.name}", tokens, false, DrawerMsg.DeleteNotebook { index: i })
+        }
+    }
+    draw_pinned(s, mut v, tokens)
+}
+
+fn draw_pinned(s: Session, mut v: ui.View<DrawerMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    v.text("drawer-pinned-title", "Pinned solutions", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+    if s.pinned.is_empty() {
+        v.text("drawer-no-pins", "No pinned solutions", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+    }
+    for i in 0u64..s.pinned.len() {
+        let p = s.pinned[i].clone()
+        v.row(row_id("drawer-pin-", i), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text(row_id("drawer-pin-text-", i), "${p.input} : ${p.result}", v.style(ui.Style { color: .Some(tokens.ink), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY) }))
+            drawer_button(mut v, row_id("drawer-unpin-", i), "Unpin ${p.input}", tokens, false, DrawerMsg.UnpinSolution { index: i })
+        }
+    }
+}
+
+fn draw_history(s: Session, mut v: ui.View<DrawerMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let recent = recent_solves(s.workspace)
+    if recent.is_empty() {
+        v.text("drawer-no-history", "No Solve history yet", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+    }
+    for i in 0u64..recent.len() {
+        let h = recent[i].clone()
+        let card = v.style(ui.Style {
+            bg: .Some(tokens.canvas)
+            border: .Some(tokens.hairline)
+            border_w: quotient_ui.design.HAIRLINE
+            radius: quotient_ui.design.RADIUS_CARD
+            pad: ui.Insets.all(quotient_ui.design.SPACE_2)
+        })
+        v.col(row_id("drawer-history-", i), ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, style: card }) { mut v =>
+            v.text(row_id("drawer-history-input-", i), h.input.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, quotient_ui.design.TEXT_BODY) }))
+            v.text(row_id("drawer-history-result-", i), h.result.clone(), v.style(ui.Style { color: .Some(if h.ok { tokens.muted } else { tokens.danger }), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 13.0) }))
+            v.row(row_id("drawer-history-actions-", i), ui.Box { gap: quotient_ui.design.SPACE_2 }) { mut v =>
+                drawer_button(mut v, row_id("drawer-rerun-", i), "Re-run ${h.input}", tokens, true, DrawerMsg.RerunSolve { row: i })
+                drawer_button(mut v, row_id("drawer-pin-", i), "Pin ${h.input}", tokens, false, DrawerMsg.PinSolution { row: i })
+            }
+        }
+    }
+}
+
+/// Draws the workspace area with the drawer toggle, and the slide-over
+/// drawer on the right when it is open.
+pub fn draw(s: Session, mut v: ui.View<DrawerMsg>) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_4) })
+    v.row("persistence-root", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: root }) { mut v =>
+        v.col("persistence-main", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3 }) { mut v =>
+            v.row("persistence-toolbar", ui.Box { w: .Fill, align: .Center, gap: quotient_ui.design.SPACE_2 }) { mut v =>
+                drawer_button(mut v, "drawer-toggle", DRAWER_TOGGLE, tokens, s.drawer_open, DrawerMsg.Toggle)
+                let saved = if s.autosave.dirty { "Unsaved changes" } else if s.autosave.saves > 0u64 { "Saved" } else { "Auto-save on" }
+                v.text("persistence-save-state", saved, v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            }
+            let tab = if s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve { "Solve" } else { "Graph" }
+            v.text("persistence-tab", "Active tab: $tab", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+            for i in 0u64..s.workspace.expressions.len() {
+                let e = s.workspace.expressions[i].clone()
+                v.text(row_id("persistence-expression-", i), e.source.clone(), v.style(ui.Style { color: .Some(if e.visible { tokens.ink } else { tokens.subtle }), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+            }
+        }
+        if s.drawer_open { draw_drawer(s, mut v) }
+    }
+}
+
+/// Scene size for golden snapshots.
+pub const SCENE_W: f32 = 1100.0
+pub const SCENE_H: f32 = 720.0
+
+fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+fn hex(c: ui.Color) -> str { quotient_ui.typeset.color_hex(c) }
+
+fn button_w(label: str, size: f32) -> f32 { advance(label, size) + 16.0 }
+
+fn push_button(mut out: str, x: f32, y: f32, label: str, fill: str, ink: str, stroke: str) -> f32 {
+    let w = button_w(label, 13.0)
+    push_rect(mut out, x, y, w, 28.0, 8.0, fill, stroke)
+    push_text(mut out, x + 8.0, y + 18.5, 13.0, ink, "ui", label)
+    w
+}
+
+/// Draw-command snapshot of the open Notebooks & History drawer.
+pub fn scene_snapshot(s: Session) -> str {
+    let t = quotient_ui.design.tokens(s.dark)
+    let canvas = hex(t.canvas)
+    let surface = hex(t.surface)
+    let ink = hex(t.ink)
+    let muted = hex(t.muted)
+    let subtle = hex(t.subtle)
+    let hairline = hex(t.hairline)
+    let accent = hex(t.accent)
+    let accent_ink = hex(t.accent_ink)
+    let body: str = ""
+
+    // Main workspace area on the left.
+    let toggle_fill = if s.drawer_open { accent.clone() } else { surface.clone() }
+    let toggle_ink = if s.drawer_open { accent_ink.clone() } else { ink.clone() }
+    let _ = push_button(mut body, 16.0, 16.0, DRAWER_TOGGLE, toggle_fill, toggle_ink, hairline.clone())
+    let saved = if s.autosave.dirty { "Unsaved changes" } else if s.autosave.saves > 0u64 { "Saved" } else { "Auto-save on" }
+    push_text(mut body, 16.0 + button_w(DRAWER_TOGGLE, 13.0) + 12.0, 34.5, 12.0, muted.clone(), "ui", saved)
+    let tab = if s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve { "Solve" } else { "Graph" }
+    push_text(mut body, 16.0, 72.0, 12.0, muted.clone(), "ui", "Active tab: $tab")
+    for i in 0u64..s.workspace.expressions.len() {
+        let e = s.workspace.expressions[i].clone()
+        push_text(mut body, 16.0, 100.0 + i.to_f32() * 28.0, 16.0, if e.visible { ink.clone() } else { subtle.clone() }, "math", e.source.clone())
+    }
+
+    if s.drawer_open {
+        let dx = SCENE_W - DRAWER_W
+        push_rect(mut body, dx, 0.0, DRAWER_W, SCENE_H, 0.0, surface.clone(), hairline.clone())
+        let x = dx + 16.0
+        let right = SCENE_W - 16.0
+        push_text(mut body, x, 40.0, 20.0, ink.clone(), "ui", DRAWER_TOGGLE)
+        let close_w = button_w("Close", 13.0)
+        let _ = push_button(mut body, right - close_w, 22.0, "Close", canvas.clone(), ink.clone(), hairline.clone())
+
+        let notebooks_active = s.section == DrawerSection.Notebooks
+        let nw = button_w("Notebooks", 13.0)
+        push_rect(mut body, x, 60.0, nw, 28.0, 999.0, if notebooks_active { accent.clone() } else { surface.clone() }, if notebooks_active { accent.clone() } else { hairline.clone() })
+        push_text(mut body, x + 8.0, 78.5, 13.0, if notebooks_active { accent_ink.clone() } else { muted.clone() }, "ui", "Notebooks")
+        let hw = button_w("History", 13.0)
+        push_rect(mut body, x + nw + 8.0, 60.0, hw, 28.0, 999.0, if notebooks_active { surface.clone() } else { accent.clone() }, if notebooks_active { hairline.clone() } else { accent.clone() })
+        push_text(mut body, x + nw + 16.0, 78.5, 13.0, if notebooks_active { muted.clone() } else { accent_ink.clone() }, "ui", "History")
+
+        let y = 104.0
+        if notebooks_active {
+            let renaming = s.renaming is .Some(_)
+            let action = if renaming { "Rename" } else { "Save" }
+            let aw = button_w(action, 13.0)
+            let cancel_w = if renaming { button_w("Cancel", 13.0) + 8.0 } else { 0.0 }
+            let field_w = right - x - aw - 8.0 - cancel_w
+            push_rect(mut body, x, y, field_w, 32.0, 8.0, canvas.clone(), hairline.clone())
+            let name = s.name_field.value.clone()
+            if name.is_empty() {
+                push_text(mut body, x + 8.0, y + 21.0, 14.0, subtle.clone(), "ui", "Notebook name")
+            } else {
+                push_text(mut body, x + 8.0, y + 21.0, 14.0, ink.clone(), "ui", name)
+            }
+            let _ = push_button(mut body, x + field_w + 8.0, y + 2.0, action, accent.clone(), accent_ink.clone(), accent.clone())
+            if renaming {
+                let _ = push_button(mut body, x + field_w + 16.0 + aw, y + 2.0, "Cancel", canvas.clone(), ink.clone(), hairline.clone())
+            }
+            y += 48.0
+            if s.notebooks.is_empty() {
+                push_text(mut body, x, y + 18.0, 14.0, subtle.clone(), "ui", "No saved notebooks yet")
+                y += 32.0
+            }
+            for i in 0u64..s.notebooks.len() {
+                let n = s.notebooks[i].clone()
+                let current = n.id == s.open_notebook
+                push_rect(mut body, x, y, right - x, 44.0, 12.0, canvas.clone(), if current { accent.clone() } else { hairline.clone() })
+                push_text(mut body, x + 12.0, y + 27.0, 14.0, ink.clone(), "ui", n.name.clone())
+                let labels = ["Delete", "Rename", "Open"]
+                let bx = right - 8.0
+                for label in labels {
+                    let bw = button_w(label, 13.0)
+                    bx -= bw
+                    let _ = push_button(mut body, bx, y + 8.0, label, surface.clone(), ink.clone(), hairline.clone())
+                    bx -= 6.0
+                }
+                y += 52.0
+            }
+            y += 8.0
+            push_text(mut body, x, y + 14.0, 12.0, muted.clone(), "ui", "Pinned solutions")
+            y += 26.0
+            if s.pinned.is_empty() {
+                push_text(mut body, x, y + 18.0, 14.0, subtle.clone(), "ui", "No pinned solutions")
+                y += 32.0
+            }
+            for i in 0u64..s.pinned.len() {
+                let p = s.pinned[i].clone()
+                push_text(mut body, x, y + 19.0, 14.0, ink.clone(), "math", "${p.input} : ${p.result}")
+                let uw = button_w("Unpin", 13.0)
+                let _ = push_button(mut body, right - uw, y, "Unpin", canvas.clone(), ink.clone(), hairline.clone())
+                y += 36.0
+            }
+        } else {
+            let recent = recent_solves(s.workspace)
+            if recent.is_empty() {
+                push_text(mut body, x, y + 18.0, 14.0, subtle.clone(), "ui", "No Solve history yet")
+            }
+            for i in 0u64..recent.len() {
+                let h = recent[i].clone()
+                push_rect(mut body, x, y, right - x, 92.0, 12.0, canvas.clone(), hairline.clone())
+                push_text(mut body, x + 12.0, y + 24.0, 14.0, ink.clone(), "math", h.input.clone())
+                push_text(mut body, x + 12.0, y + 46.0, 13.0, muted.clone(), "math", h.result.clone())
+                let rw = push_button(mut body, x + 12.0, y + 56.0, "Re-run", accent.clone(), accent_ink.clone(), accent.clone())
+                let _ = push_button(mut body, x + 20.0 + rw, y + 56.0, "Pin", surface.clone(), ink.clone(), hairline.clone())
+                y += 100.0
+            }
+        }
+        if !s.status.is_empty() {
+            push_text(mut body, x, SCENE_H - 20.0, 12.0, muted.clone(), "ui", s.status.clone())
+        }
+    }
+
+    let out: str = if s.dark { "dark" } else { "light" }
+    out.push(" notebooks=${s.notebooks.len()} pinned=${s.pinned.len()} history=${s.workspace.solve_history.len()} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, canvas, "none")
+    out.push(body)
+    move out
+}
+
+/// Golden session: the drawer open on Notebooks with two saved
+/// notebooks, the first one open, and two pinned solutions.
+pub fn golden_session(dark: bool) -> Session needs { std.sys.Fs } {
+    let s = start_session(move memory_backend(), dark)
+    let ws = quotient_ui.workspace_state.new_workspace()
+    let a = quotient_ui.workspace_state.add_expression(mut ws, "y = a x^2")
+    let _ = quotient_ui.workspace_state.add_expression(mut ws, "y = sin(x)")
+    let _ = quotient_ui.workspace_state.set_slider(mut ws, "a", 2.5)
+    quotient_ui.workspace_state.record_solve(mut ws, "x^2 - 5x + 6 = 0", "solve", "x = 2, x = 3", true)
+    quotient_ui.workspace_state.record_solve(mut ws, "factor(x^2 - 1)", "factor", "(x - 1)(x + 1)", true)
+    let _ = quotient_ui.workspace_state.switch_tab(mut ws, quotient_ui.workspace_state.WorkspaceTab.Solve)
+    let _ = a
+    s.workspace = move ws
+    let _ = pin_solution(mut s.pinned, "x^2 - 5x + 6 = 0", "x = 2, x = 3")
+    let _ = pin_solution(mut s.pinned, "d/dx x^3", "3x^2")
+    if save_notebook(mut s.backend, "Quadratics", s.workspace, s.pinned.clone(), 1u64) is .Some(id) {
+        s.open_notebook = id
+    }
+    let _ = save_notebook(mut s.backend, "Polar roses", s.workspace, [], 2u64)
+    s.notebooks = list_notebooks(s.backend)
+    s.drawer_open = true
+    s.status = "Restored your last workspace"
+    move s
+}
+
+/// Golden snapshot in the requested theme.
+pub fn golden_drawer(dark: bool) -> str needs { std.sys.Fs } {
+    scene_snapshot(golden_session(dark))
+}

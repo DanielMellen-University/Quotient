@@ -1,0 +1,403 @@
+/// Shareable URL hash encoding and .quotient.json import/export
+/// (QT-095). The active workspace JSON from workspace persistence is
+/// compressed with zlib deflate and written as URL-safe base64 into
+/// the #q= fragment, so a link carries the whole workspace with no
+/// server storage. The same JSON can be downloaded as a
+/// .quotient.json file and imported again. Malformed, oversized, or
+/// corrupt input is rejected with a friendly banner and never
+/// replaces the current workspace.
+namespace quotient_ui.url_json_share
+
+/// Fragment prefix that marks a shared workspace.
+pub const HASH_PREFIX: str = "#q="
+
+/// File extension used for downloaded workspaces.
+pub const FILE_EXTENSION: str = ".quotient.json"
+
+/// Longest #q= payload accepted from a URL, in characters.
+pub const MAX_HASH_CHARS: u64 = 65536u64
+
+/// Largest decompressed workspace JSON accepted from a link or file.
+pub const MAX_JSON_BYTES: u64 = 1048576u64
+
+/// Largest .quotient.json file accepted on import.
+pub const MAX_FILE_BYTES: u64 = 4194304u64
+
+/// Deflate level used for share links.
+const DEFLATE_LEVEL: u8 = 9u8
+
+/// Why a share link or file could not be opened.
+@derive(Copy, Eq)
+pub enum ShareError {
+    Malformed
+    Oversized
+    Corrupt
+    UnsupportedVersion
+}
+
+/// Result of decoding a share link or imported file.
+pub struct ShareOutcome {
+    pub ok: bool = false
+    pub error: ShareError = ShareError.Malformed
+    pub doc: quotient_ui.workspace_persistence.SavedWorkspace = quotient_ui.workspace_persistence.SavedWorkspace {}
+}
+
+fn reject(error: ShareError) -> ShareOutcome {
+    ShareOutcome { ok: false, error: error }
+}
+
+fn succeed(move doc: quotient_ui.workspace_persistence.SavedWorkspace) -> ShareOutcome {
+    ShareOutcome { ok: true, doc: doc }
+}
+
+/// Friendly banner text for a share error.
+pub fn error_banner(error: ShareError) -> str {
+    match error {
+        ShareError.Malformed => "This share link or file is not a valid Quotient workspace."
+        ShareError.Oversized => "This share link or file is too large to open."
+        ShareError.Corrupt => "This share link or file is damaged and could not be opened."
+        ShareError.UnsupportedVersion => "This workspace was saved by a newer version of Quotient and cannot be opened."
+    }
+}
+
+/// True when every byte is in the URL-safe base64 alphabet
+/// (letters, digits, dash, underscore) with no padding.
+fn is_url_base64(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0u64..text.len() {
+        let c = text.byte(i)
+        let ok = (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 45u8 || c == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// Encodes bytes as URL-safe base64 without padding.
+pub fn base64url_encode(bytes: Vec<u8>) -> str {
+    std.enc.base64_str(bytes, std.enc.Base64.UrlNoPad)
+}
+
+/// Decodes URL-safe base64 without padding. Returns None when the
+/// text is empty, padded, or uses characters outside the alphabet.
+pub fn base64url_decode(text: str) -> Option<Vec<u8>> {
+    if !is_url_base64(text) { return .None }
+    let decoded = try { std.enc.base64_decode_vec(std.bytes.of_str(text), std.enc.Base64.UrlNoPad)? } catch { std.Malformed { .. } => return .None }
+    .Some(decoded)
+}
+
+/// Compresses workspace JSON with zlib deflate.
+pub fn compress_json(json: str) -> Vec<u8> {
+    std.compress.deflate.deflate_zlib_level(std.bytes.of_str(json), DEFLATE_LEVEL)
+}
+
+/// Decompresses zlib data, refusing output larger than `max_out`.
+/// Returns None for truncated or corrupt streams.
+pub fn decompress_json(bytes: Vec<u8>, max_out: u64) -> Option<str> {
+    let out = try { std.compress.deflate.inflate_zlib(bytes, std.compress.deflate.Options { max_out: max_out })? } catch { _ => return .None }
+    let text = try { std.bytes.to_str(out)? } catch { std.Malformed { .. } => return .None }
+    .Some(text)
+}
+
+/// Reads the schema version from workspace JSON text. Returns None
+/// when the text is not a JSON object. A missing version counts as
+/// version 1, matching workspace persistence.
+fn schema_version(text: str) -> Option<u64> {
+    let value = try { std.json.decode_value_bytes(std.bytes.of_str(text), 64u64)? } catch { std.json.Bad { .. } => return .None }
+    if value is std.json.Value.Object { .. } {
+        let version = try { value.get("version")? } catch { NotFound => return .Some(1u64) }
+        if version is std.json.Value.Number { value: n } {
+            let parsed = try { n.text.parse_u64()? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            return .Some(parsed)
+        }
+        return .None
+    }
+    .None
+}
+
+/// Parses workspace JSON and checks its schema version.
+pub fn parse_workspace_json(text: str) -> ShareOutcome {
+    if text.len() > MAX_JSON_BYTES { return reject(ShareError.Oversized) }
+    if schema_version(text) is .Some(version) {
+        if version == 0u64 || version > quotient_ui.workspace_persistence.FORMAT_VERSION {
+            return reject(ShareError.UnsupportedVersion)
+        }
+    } else {
+        return reject(ShareError.Malformed)
+    }
+    if quotient_ui.workspace_persistence.decode(text) is .Some(doc) {
+        return succeed(move doc)
+    }
+    reject(ShareError.Malformed)
+}
+
+/// Encodes a saved workspace as the #q= payload: zlib deflate of the
+/// workspace JSON, then URL-safe base64 without padding.
+pub fn encode_payload(doc: quotient_ui.workspace_persistence.SavedWorkspace) -> str {
+    base64url_encode(compress_json(quotient_ui.workspace_persistence.encode(doc)))
+}
+
+/// Decodes a #q= payload back into a saved workspace, rejecting
+/// oversized, malformed, corrupt, or newer-version payloads.
+pub fn decode_payload(payload: str) -> ShareOutcome {
+    if payload.len() > MAX_HASH_CHARS { return reject(ShareError.Oversized) }
+    if payload.is_empty() { return reject(ShareError.Malformed) }
+    if base64url_decode(payload) is .Some(bytes) {
+        if bytes.is_empty() { return reject(ShareError.Corrupt) }
+        if decompress_json(bytes, MAX_JSON_BYTES) is .Some(text) {
+            let parsed = parse_workspace_json(text)
+            if !parsed.ok && parsed.error == ShareError.Malformed { return reject(ShareError.Corrupt) }
+            return parsed
+        }
+        return reject(ShareError.Corrupt)
+    }
+    reject(ShareError.Malformed)
+}
+
+/// Builds the share fragment (#q=...) for a saved workspace.
+pub fn share_fragment(doc: quotient_ui.workspace_persistence.SavedWorkspace) -> str {
+    let out: str = HASH_PREFIX.clone()
+    out.push(encode_payload(doc))
+    move out
+}
+
+/// Builds a shareable link from a base URL and a saved workspace.
+/// Any existing fragment on the base URL is replaced.
+pub fn share_link(base_url: str, doc: quotient_ui.workspace_persistence.SavedWorkspace) -> str {
+    let base = base_url.clone()
+    let cut = try { base.find("#")? } catch { NotFound => base.len() }
+    let out: str = base[0u64..cut].clone()
+    out.push(share_fragment(doc))
+    move out
+}
+
+/// Extracts the #q= payload from a URL or bare fragment. Returns
+/// None when the text has no #q= fragment.
+pub fn payload_from_url(url: str) -> Option<str> {
+    let at = try { url.find(HASH_PREFIX)? } catch { NotFound => return .None }
+    let start = at + HASH_PREFIX.len()
+    let end = url.len()
+    let amp = try { url.find_from("&", start)? } catch { NotFound => url.len() }
+    if amp < end { end = amp }
+    .Some(url[start..end].clone())
+}
+
+/// Opens a shared URL or fragment and returns the decoded workspace.
+pub fn open_share_url(url: str) -> ShareOutcome {
+    if payload_from_url(url) is .Some(payload) {
+        return decode_payload(payload)
+    }
+    reject(ShareError.Malformed)
+}
+
+/// Download file name for a workspace, ending in .quotient.json.
+pub fn export_file_name(name: str) -> str {
+    let clean = name.trim()
+    let out: str = if clean.is_empty() { "workspace" } else { "" }
+    for i in 0u64..clean.len() {
+        let c = clean.byte(i)
+        let ok = (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 45u8 || c == 95u8
+        if ok { out.push_byte(c) } else if c == 32u8 { out.push_byte(45u8) }
+    }
+    if out.is_empty() { out.push("workspace") }
+    if !out.ends_with(FILE_EXTENSION) { out.push(FILE_EXTENSION) }
+    move out
+}
+
+/// Serializes a saved workspace as .quotient.json text.
+pub fn export_json(doc: quotient_ui.workspace_persistence.SavedWorkspace) -> str {
+    std.json.encode_pretty(doc)
+}
+
+/// Parses imported .quotient.json text with schema version checks.
+pub fn import_json(text: str) -> ShareOutcome {
+    if text.len() > MAX_FILE_BYTES { return reject(ShareError.Oversized) }
+    if text.trim().is_empty() { return reject(ShareError.Malformed) }
+    parse_workspace_json(text)
+}
+
+/// Writes a workspace to `dir/name` as a .quotient.json file.
+/// Returns the written path, or None when the write fails.
+pub fn export_file(dir: str, name: str, doc: quotient_ui.workspace_persistence.SavedWorkspace) -> Option<str> needs { std.sys.Fs } {
+    let made = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return .None }
+    let _ = made
+    let path = std.path.join(dir, export_file_name(name))
+    let wrote = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(export_json(doc)))? } catch { std.sys.IoError { .. } => return .None }
+    let _ = wrote
+    .Some(path)
+}
+
+/// Reads and validates a .quotient.json file. A missing or
+/// unreadable file is reported as malformed.
+pub fn import_file(path: str) -> ShareOutcome needs { std.sys.Fs } {
+    if !path.ends_with(FILE_EXTENSION) { return reject(ShareError.Malformed) }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return reject(ShareError.Malformed), std.Malformed { .. } => return reject(ShareError.Corrupt) }
+    import_json(text)
+}
+
+/// Banner tone shown under the share controls.
+@derive(Copy, Eq)
+pub enum BannerKind { None, Info, Error }
+
+/// Messages the share panel handles.
+pub enum ShareMsg {
+    Toggle
+    Close
+    Share
+    CopyLink
+    Download
+    ImportText { text: str }
+    OpenUrl { url: str }
+    DismissBanner
+}
+
+/// Share panel state: the active workspace, the prepared link, the
+/// prepared download, and the current banner.
+pub struct ShareState {
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.WorkspaceState {}
+    pub pinned: Vec<quotient_ui.workspace_persistence.PinnedSolution> = []
+    pub base_url: str = ""
+    pub open: bool = false
+    pub link: str = ""
+    pub copied: str = ""
+    pub download_name: str = ""
+    pub download_text: str = ""
+    pub banner: str = ""
+    pub banner_kind: BannerKind = BannerKind.None
+    pub dark: bool = false
+}
+
+/// A closed share panel over `workspace`.
+pub fn new_share_state(move workspace: quotient_ui.workspace_state.WorkspaceState, pinned: Vec<quotient_ui.workspace_persistence.PinnedSolution>, base_url: str, dark: bool) -> ShareState {
+    let pins: Vec<quotient_ui.workspace_persistence.PinnedSolution> = []
+    for p in pinned { pins.push(p.clone()) }
+    ShareState { workspace: move workspace, pinned: move pins, base_url: base_url.clone(), dark: dark }
+}
+
+fn current_doc(s: ShareState) -> quotient_ui.workspace_persistence.SavedWorkspace {
+    quotient_ui.workspace_persistence.capture(s.workspace, s.pinned.clone())
+}
+
+fn set_banner(mut s: ShareState, kind: BannerKind, text: str) {
+    s.banner_kind = kind
+    s.banner = text.clone()
+}
+
+/// Restores a decoded workspace into the panel. On failure the
+/// current workspace stays as it was and an error banner is shown.
+fn apply_outcome(mut s: ShareState, move outcome: ShareOutcome, success: str) {
+    if outcome.ok {
+        s.workspace = quotient_ui.workspace_persistence.restore(outcome.doc)
+        s.pinned = []
+        for p in outcome.doc.pinned { s.pinned.push(p.clone()) }
+        set_banner(mut s, BannerKind.Info, success)
+    } else {
+        set_banner(mut s, BannerKind.Error, error_banner(outcome.error))
+    }
+}
+
+/// Prepares the share link for the active workspace.
+pub fn prepare_share(mut s: ShareState) {
+    s.link = share_link(s.base_url.clone(), current_doc(s))
+    s.copied = s.link.clone()
+    s.open = true
+    set_banner(mut s, BannerKind.Info, "Share link copied")
+}
+
+/// Prepares the .quotient.json download for the active workspace.
+pub fn prepare_download(mut s: ShareState) {
+    s.download_name = export_file_name("workspace")
+    s.download_text = export_json(current_doc(s))
+    set_banner(mut s, BannerKind.Info, "Workspace ready to download")
+}
+
+/// Applies one share panel message.
+pub fn update(mut s: ShareState, move msg: ShareMsg) {
+    match msg {
+        ShareMsg.Toggle => { s.open = !s.open }
+        ShareMsg.Close => { s.open = false }
+        ShareMsg.Share => { prepare_share(mut s) }
+        ShareMsg.CopyLink => {
+            if s.link.is_empty() { prepare_share(mut s) }
+            else {
+                s.copied = s.link.clone()
+                set_banner(mut s, BannerKind.Info, "Share link copied")
+            }
+        }
+        ShareMsg.Download => { prepare_download(mut s) }
+        ShareMsg.ImportText { text } => {
+            apply_outcome(mut s, import_json(text), "Imported workspace from file")
+        }
+        ShareMsg.OpenUrl { url } => {
+            apply_outcome(mut s, open_share_url(url), "Opened shared workspace")
+        }
+        ShareMsg.DismissBanner => {
+            s.banner = ""
+            s.banner_kind = BannerKind.None
+        }
+    }
+}
+
+/// Width of the share panel in points.
+pub const PANEL_W: f32 = 420.0
+
+fn ui_font(pt: f32) -> ui.Font { quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt) }
+
+fn share_button(mut v: ui.View<ShareMsg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, primary: bool, move msg: ShareMsg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { tokens.accent } else { tokens.canvas })
+        color: .Some(if primary { tokens.accent_ink } else { tokens.ink })
+        border: .Some(if primary { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 6.0)
+        font: ui_font(13.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// Draws the Share button, and when open the share panel with the
+/// prepared link, download and import controls, and any banner.
+pub fn draw_share(s: ShareState, mut v: ui.View<ShareMsg>) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    v.col("share-root", ui.Box { gap: quotient_ui.design.SPACE_2 }) { mut v =>
+        share_button(mut v, "share-toggle", "Share", tokens, true, ShareMsg.Toggle)
+        if s.open {
+            let panel = v.style(ui.Style {
+                bg: .Some(tokens.surface)
+                border: .Some(tokens.hairline)
+                border_w: quotient_ui.design.HAIRLINE
+                radius: quotient_ui.design.RADIUS_CARD
+                pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+            })
+            v.col("share-panel", ui.Box { w: .Fixed { pt: PANEL_W }, gap: quotient_ui.design.SPACE_3, style: panel }) { mut v =>
+                v.row("share-header", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+                    v.text("share-title", "Share workspace", v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+                    share_button(mut v, "share-close", "Close", tokens, false, ShareMsg.Close)
+                }
+                v.row("share-actions", ui.Box { gap: quotient_ui.design.SPACE_2 }) { mut v =>
+                    share_button(mut v, "share-link", "Copy link", tokens, true, ShareMsg.Share)
+                    share_button(mut v, "share-download", "Download .quotient.json", tokens, false, ShareMsg.Download)
+                }
+                if !s.link.is_empty() {
+                    v.text("share-link-text", s.link.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+                }
+                if !s.download_name.is_empty() {
+                    v.text("share-download-name", s.download_name.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+                }
+                if s.banner_kind != BannerKind.None {
+                    let tone = if s.banner_kind == BannerKind.Error { tokens.danger } else { tokens.success }
+                    v.row("share-banner", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+                        v.text("share-banner-text", s.banner.clone(), v.style(ui.Style { color: .Some(tone), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+                        share_button(mut v, "share-banner-dismiss", "Dismiss", tokens, false, ShareMsg.DismissBanner)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Update hook for ui.web surfaces, which pass the pending commands.
+pub fn update_cmds(mut s: ShareState, move msg: ShareMsg, move cmds: ui.Cmds<ShareMsg>) -> ui.Cmds<ShareMsg> {
+    update(mut s, move msg)
+    move cmds
+}
