@@ -78,7 +78,27 @@ const calculus = [
   { id: 'ddx', empty: 'diff(, x)', slot: 'body', fill: ['x'], full: 'diff(x, x)' },
 ]
 
+
 export const pinnedTemplateScenarios = [
+  {
+    name: 'QT-137 one template click is one undoable editor change',
+    async fn(page) {
+      await page.clickLabel('Solve')
+      await reveal(page, solve)
+      await setSource(page, solve, 'x')
+      await page.evaluate("(() => { const el = document.querySelector('#solve-input'); el.dataset.testNotifies = '0'; el.addEventListener('input', () => { el.dataset.testNotifies = String(+el.dataset.testNotifies + 1) }); return true })()")
+      const notices = () => page.evaluate("+document.querySelector('#solve-input').dataset.testNotifies")
+      await click(page, keyButton(solve, 'square'))
+      assert.deepEqual(await editState(page, solve), { source: 'x^2', path: '', focused: true })
+      assert.equal(await notices(), 1, 'one click emitted an unexpected number of input events')
+      await page.key('z', 2)
+      assert.equal((await editState(page, solve)).source, 'x')
+      await page.key('z', 10)
+      assert.equal((await editState(page, solve)).source, 'x^2')
+      assert.equal(await notices(), 3, 'undo and redo should each notify exactly once')
+      return 'insert and undo/redo each emit exactly one source change'
+    },
+  },
   {
     name: 'QT-137 real Enter and Space activate buttons without submitting Solve',
     async fn(page) {
