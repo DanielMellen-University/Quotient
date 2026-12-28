@@ -651,3 +651,17 @@ test('Basic relations keep their order and write canonical operators', () => {
     assert.equal(source(doc).source, 'x ' + id + ' y')
   }
 })
+
+test('Basic multiplication and division preserve symbol and fraction semantics', () => {
+  const product = type(createDocument(), 'x')
+  insertTemplateByName(product, 'cdot', edit)
+  type(product, 'y')
+  assert.equal(source(product).source, 'x * y')
+  const quotient = createDocument()
+  insertTemplateByName(quotient, 'divide', edit)
+  assert.deepEqual(quotient.caret.path, [{ index: 0, slot: 'numerator' }])
+  type(quotient, 'x')
+  assert.ok(edit.movePlaceholder(quotient, 1))
+  type(quotient, 'y')
+  assert.equal(source(quotient).source, '(x)/(y)')
+})

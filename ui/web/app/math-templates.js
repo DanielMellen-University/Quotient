@@ -48,7 +48,9 @@ add('ddx', 'pinned', () => ({ nodes: [derivative('derivative', { variable: row([
 export const BASIC_TEMPLATES = Object.freeze([
   ['>=', 'Greater than or equal to', '≥'],
   ['<=', 'Less than or equal to', '≤'],
-].map(([id, label, caption]) => Object.freeze({ id, label, caption })))
+  ['cdot', 'Multiplication dot', '⋅'],
+  ['divide', 'Division fraction', '□/□', true],
+].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
 // Basic tab
 for (const rel of ['>=', '<=']) add(rel, 'basic', () => ({ nodes: [op(rel)] }))
