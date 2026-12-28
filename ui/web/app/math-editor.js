@@ -9,7 +9,7 @@
 import { gapAtPoint, renderMath } from './math-render.js'
 import { cloneDocument, isEmptyRow } from './math-doc.js'
 import {
-  EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertNotation, insertTypedExpression,
+  EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
   moveArrow, movePlaceholder, replaceExpression, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
@@ -199,7 +199,8 @@ export class MathEditor {
       if (['/', '^', '_'].includes(text)) edit = doc => insertNotation(doc, text)
       else if (structured && !this.wholeSelection()) {
         const inserted = documentFromTyping(text).root
-        if (!isEmptyRow(inserted)) edit = doc => insertTypedExpression(doc, inserted, [...text].length === 1)
+        if (!isEmptyRow(inserted)) edit = doc => insertExpressionDelimiter(doc, text) ||
+          insertTypedExpression(doc, inserted, [...text].length === 1)
       }
     } else if (event.inputType === 'deleteContentBackward' && (structured || this.doc.caret.path.length > 0)) {
       edit = backspaceExpression

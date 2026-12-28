@@ -151,6 +151,21 @@ scenario('undo and redo restore a structured slot and ordinary text', async page
   return 'undo/redo preserved structure and cleared stale redo after typing'
 })
 
+scenario('ordinary keyboard delimiters create compound denominators and exponents', async page => {
+  for (const [base, keys, expected, selector] of [
+    ['2', '/sqrt(9)', '2/sqrt(9)', '.mq-den-slot .mq-sqrt'],
+    ['2', '/(3+4)', '2/(3+4)', '.mq-den-slot .mq-delim-paren'],
+    ['x', '^sqrt(9)', 'x^sqrt(9)', '.mq-upper .mq-sqrt'],
+  ]) {
+    await setSolve(page, base)
+    for (const ch of keys) await typeText(page, ch)
+    const value = await page.evaluate("document.getElementById('solve-input').value")
+    assert(value.replace(/\s/g, '') === expected, 'compound source changed: ' + value)
+    assert(await page.evaluate(solveView('!!v.querySelector(' + JSON.stringify(selector) + ')')), 'compound expression is in the wrong slot')
+  }
+  return 'typed radicals and grouped terms stay in their intended denominator or exponent'
+})
+
 scenario('native Home, End and externally moved selections reconcile with structured edits', async page => {
   const state = () => page.evaluate("(() => { const i=document.getElementById('solve-input'); return {value:i.value, at:i.selectionStart} })()")
   const nativeKey = async (key, windowsVirtualKeyCode) => {

@@ -3,8 +3,8 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  cloneDocument, cloneNode, clonePath, emptyRow, frac, getSlot, isEmptyRow, parentOf, placeholder,
-  rowAt, samePath, samePos, slotNames, sub, subsup, sup, token,
+  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isEmptyRow, paren, parentOf, placeholder,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -715,5 +715,51 @@ export function insertTypedExpression(doc, source, singleCharacter = false) {
   if (mergeableToken(focus, right)) {
     r.children.splice(index, 2, token(focus.value + right.value, focus.kind))
   }
+  return true
+}
+
+const DELIMITER_OPENERS = new Map([['(', paren], ['[', bracket], ['|', abs], ['√', sqrt]])
+const PAREN_FUNCTIONS = new Map([['sqrt', sqrt], ['floor', floor], ['ceil', ceil]])
+const DELIMITER_ENDS = new Map([
+  [')', new Set(['paren', 'sqrt', 'floor', 'ceil'])],
+  [']', new Set(['bracket'])],
+  ['|', new Set(['abs'])],
+])
+
+export function insertExpressionDelimiter(doc, key) {
+  const closing = DELIMITER_ENDS.get(key)
+  if (closing && !hasSelection(doc)) {
+    // A closer leaves the nearest matching wrapper even when the caret
+    // inside it has descended into a fraction or an exponent.
+    for (let depth = doc.caret.path.length; depth > 0; depth--) {
+      const path = doc.caret.path.slice(0, depth)
+      const parent = parentOf(doc.root, path)
+      if (closing.has(parent.node.type)) {
+        setCaret(doc, path.slice(0, -1), parent.index + 1)
+        return true
+      }
+    }
+  }
+  const opener = DELIMITER_OPENERS.get(key)
+  if (!opener) return false
+  const selected = selectedExpression(doc)
+  if (selected) deleteExpressionSelection(doc)
+  const path = doc.caret.path
+  const target = caretRow(doc)
+  let index = doc.caret.offset
+  let make = opener
+  const previous = target.children[index - 1]
+  if (key === '(' && !selected && previous?.type === 'token' && previous.kind === 'identifier') {
+    const specialized = PAREN_FUNCTIONS.get(previous.value)
+    if (specialized) {
+      target.children.splice(--index, 1)
+      doc.caret.offset = index
+      normalize(target)
+      make = specialized
+    }
+  }
+  const node = make(selected || undefined)
+  insertNodes(doc, [node])
+  enterSlot(doc, path, index, slotNames(node)[0], !!selected)
   return true
 }

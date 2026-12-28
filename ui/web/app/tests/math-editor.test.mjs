@@ -503,3 +503,24 @@ test('Backspace in a populated slot removes a single digit before removing a str
   assert.equal(toEditorSource(doc), '2')
   assert.equal(validateDocument(doc).ok, true)
 })
+
+test('nested keypad delimiters enter and leave the correct wrapper without leaving literal closers', async () => {
+  const { insertExpressionDelimiter, insertTypedExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  for (const [start, slot, prefix, body, expected] of [
+    ['2/', 'denominator', 'sqrt', '9', '2/sqrt(9)'],
+    ['2/', 'denominator', '', '3+4', '2/(3 + 4)'],
+    ['x^', 'upper', 'sqrt', '9', 'x^sqrt(9)'],
+  ]) {
+    const doc = documentFromTyping(start)
+    setCaret(doc, [{ index: 0, slot }], 0)
+    if (prefix) insertTypedExpression(doc, documentFromTyping(prefix).root)
+    assert.equal(insertExpressionDelimiter(doc, '('), true)
+    assert.equal(doc.caret.path.at(-1).slot, prefix ? 'radicand' : 'body')
+    insertTypedExpression(doc, documentFromTyping(body).root)
+    assert.equal(insertExpressionDelimiter(doc, ')'), true)
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    assert.equal(toEditorSource(doc), expected)
+    assert.equal(validateDocument(doc).ok, true)
+  }
+})
