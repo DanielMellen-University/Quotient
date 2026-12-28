@@ -107,6 +107,7 @@ function fence(kind, side) {
   if (kind === 'floor' || kind === 'ceil') {
     return '<span class="mq-fence mq-fence-' + kind + ' mq-fence-' + side + '" aria-hidden="true"></span>'
   }
+  if (kind === 'brace') return '<span class="mq-fence mq-fence-brace" aria-hidden="true">{</span>'
   const d = FENCE_PATHS[kind + '-' + side]
   return '<svg class="mq-fence mq-fence-' + kind + '" viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">' +
     '<path d="' + d + '" fill="none" stroke="currentColor" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>'
@@ -126,6 +127,35 @@ function renderLogbase(node, path, index, caret) {
     slot(node, 'argument', path, index, caret, 'mq-body') +
     fence('paren', 'r') + '</span>' +
     '</span>'
+}
+
+function renderMatrix(node, path, index, caret) {
+  let cells = ''
+  for (let r = 0; r < node.rows; r++) {
+    cells += '<span class="mq-mrow">'
+    for (let c = 0; c < node.cols; c++) {
+      cells += slot(node, 'cell:' + r + ':' + c, path, index, caret, 'mq-cell')
+    }
+    cells += '</span>'
+  }
+  return '<span class="mq-matrix" data-rows="' + node.rows + '" data-cols="' + node.cols + '">' +
+    fence('bracket', 'l') + '<span class="mq-grid">' + cells + '</span>' + fence('bracket', 'r') + '</span>'
+}
+
+function renderPiecewise(node, path, index, caret) {
+  let lines = ''
+  node.branches.forEach((b, i) => {
+    lines += '<span class="mq-case">' + slot(node, 'value:' + i, path, index, caret, 'mq-case-value')
+    if (b.condition !== null) {
+      lines += '<span class="mq-case-if">if</span>' + slot(node, 'condition:' + i, path, index, caret, 'mq-case-cond')
+    }
+    lines += '</span>'
+  })
+  if (node.otherwise !== undefined) {
+    lines += '<span class="mq-case">' + slot(node, 'otherwise', path, index, caret, 'mq-case-value') +
+      '<span class="mq-case-if">otherwise</span></span>'
+  }
+  return '<span class="mq-piecewise">' + fence('brace', 'l') + '<span class="mq-cases">' + lines + '</span></span>'
 }
 
 function renderFrac(node, path, index, caret) {
@@ -158,6 +188,10 @@ export function renderNode(node, path = [], index = 0, caret = null) {
       return renderDelim(node, path, index, caret)
     case 'logbase':
       return renderLogbase(node, path, index, caret)
+    case 'matrix':
+      return renderMatrix(node, path, index, caret)
+    case 'piecewise':
+      return renderPiecewise(node, path, index, caret)
     case 'sqrt':
       return renderSqrt(node, path, index, caret)
     case 'nthroot':
