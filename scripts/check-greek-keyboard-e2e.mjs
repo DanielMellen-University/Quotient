@@ -370,4 +370,41 @@ export const greekKeyboardScenarios = [
       return 'insertion dispatch respects its dock when both workspaces are visible'
     },
   },
+  {
+    name: 'QT-140 Greek constant and identifier kinds survive structured clipboard round trip',
+    async fn(page) {
+      await openGroup(page, solve, lower)
+      await setSource(page, solve)
+      await click(page, keySelector(solve, lower, 'pi'))
+      await page.s.send('Input.insertText', { text: '+' })
+      await click(page, solve.dock + ' [aria-controls$="-group-greek-upper"]')
+      await click(page, keySelector(solve, upper, 'Pi'))
+      await page.key('a', 2)
+      const copied = await page.evaluate(`(() => {
+        const input = document.querySelector('#solve-input')
+        const clip = new DataTransfer()
+        input.dispatchEvent(new ClipboardEvent('copy', { clipboardData: clip, bubbles: true, cancelable: true }))
+        const types = [...clip.types]
+        const mime = types.find(type => type.startsWith('application/') && type.includes('quotient'))
+        const data = Object.fromEntries(types.map(type => [type, clip.getData(type)]))
+        return { data, mime }
+      })()`)
+      assert.equal(copied.data['text/plain'], 'pi+Pi')
+      assert.ok(copied.mime, 'structured clipboard type missing')
+      const structure = JSON.parse(copied.data[copied.mime])
+      const exactly = JSON.stringify(structure)
+      assert.match(exactly, /"kind":"symbol","value":"pi"/)
+      assert.match(exactly, /"kind":"identifier","value":"Pi"/)
+      await setSource(page, solve)
+      await page.evaluate(`(() => {
+        const clip = new DataTransfer()
+        for (const [type, text] of Object.entries(${JSON.stringify(copied.data)})) clip.setData(type, text)
+        document.querySelector('#solve-input').dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: clip, bubbles: true, cancelable: true }))
+      })()`)
+      assert.equal((await editState(page, solve)).source, 'pi + Pi')
+      await resetGroup(page, solve)
+      return 'synthetic clipboard preserves lowercase pi and capital Pi distinctly'
+    },
+  },
 ]
