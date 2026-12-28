@@ -741,3 +741,14 @@ test('Basic Partial derivative retains body and variable slots', () => {
   type(doc, 'x')
   assert.equal(source(doc).source, 'partial(f, x)')
 })
+
+test('Basic Definite integral enters lower then upper bound', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'definite-integral', edit)
+  for (const [slot, text] of [['lower', '0'], ['upper', '1'], ['body', 'x'], ['variable', 't']]) {
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    type(doc, text)
+    if (slot !== 'variable') assert.ok(edit.movePlaceholder(doc, 1))
+  }
+  assert.equal(source(doc).source, 'int(x, t, 0, 1)')
+})
