@@ -127,4 +127,34 @@ export const ROWS = [
   ['linalg.svd', 'Singular value decomposition', 'Linear Algebra & Matrices', 'linalg', 'svd', null, [['matrix', 'matrix', true]], '', ['svd', 'singular values'], 'matrices', 'pack_pending'],
   ['linalg.dot_product', 'Dot product', 'Linear Algebra & Matrices', 'linalg', 'dot', null, [['vector', 'vector1', true], ['vector', 'vector2', true]], '', ['dot product', 'scalar product'], 'number', 'pack_pending'],
   ['linalg.cross_product', 'Cross product', 'Linear Algebra & Matrices', 'linalg', 'cross', null, [['vector', 'vector1', true], ['vector', 'vector2', true]], '', ['cross product', 'vector product'], 'vector', 'pack_pending'],
+
+  // Logic and sets.
+  ['logic.truth_table', 'Truth table', 'Logic & Sets', 'discrete', 'truth_table', null, [['expression', 'formula', true]], '', ['truth table', 'boolean', 'logic'], 'table', 'pack_pending'],
+  ['logic.simplify', 'Simplify boolean expression', 'Logic & Sets', 'discrete', 'boolean_simplify', null, [['expression', 'formula', true]], '', ['boolean algebra', 'simplify logic'], 'expression', 'pack_pending'],
+  ['logic.equivalence', 'Logical equivalence', 'Logic & Sets', 'discrete', 'equivalent', null, [['expression', 'left', true], ['expression', 'right', true]], '', ['equivalence', 'tautology'], 'text', 'pack_pending'],
+  ['sets.union', 'Union', 'Logic & Sets', 'discrete', 'union', null, [['set', 'set1', true], ['set', 'set2', true]], '([]) union ([])', ['union', 'sets'], 'set', 'pack_pending'],
+  ['sets.intersection', 'Intersection', 'Logic & Sets', 'discrete', 'intersection', null, [['set', 'set1', true], ['set', 'set2', true]], '([]) intersect ([])', ['intersection', 'sets'], 'set', 'pack_pending'],
+  ['sets.complement', 'Complement', 'Logic & Sets', 'discrete', 'complement', null, [['set', 'set', true]], '', ['complement', 'sets'], 'set', 'pack_pending'],
+  ['sets.difference', 'Set difference', 'Logic & Sets', 'discrete', 'difference', null, [['set', 'set1', true], ['set', 'set2', true]], '', ['set difference', 'relative complement'], 'set', 'pack_pending'],
+
+  // Probability and statistics.
+  ['stats.mean', 'Mean', 'Probability & Statistics', 'discrete', 'mean', null, [['list', 'values', true]], 'mean([])', ['mean', 'average'], 'number', 'pack_pending'],
+  ['stats.median', 'Median', 'Probability & Statistics', 'discrete', 'median', null, [['list', 'values', true]], '', ['median'], 'number', 'pack_pending'],
+  ['stats.mode', 'Mode', 'Probability & Statistics', 'discrete', 'mode', null, [['list', 'values', true]], '', ['mode'], 'list', 'pack_pending'],
+  ['stats.variance', 'Variance', 'Probability & Statistics', 'discrete', 'variance', null, [['list', 'values', true]], '', ['variance'], 'number', 'pack_pending'],
+  ['stats.stdev', 'Standard deviation', 'Probability & Statistics', 'discrete', 'stdev', null, [['list', 'values', true]], '', ['standard deviation', 'stdev', 'sd'], 'number', 'pack_pending'],
+  ['stats.regression', 'Regression', 'Probability & Statistics', 'discrete', 'regress', null, [['list', 'points', true], ['text', 'model', false]], '', ['regression', 'line of best fit', 'least squares'], 'equation', 'pack_pending'],
+  ['probability.combinations', 'Combinations', 'Probability & Statistics', 'discrete', 'combinations', null, [['integer', 'n', true], ['integer', 'k', true]], '', ['combinations', 'n choose k', 'binomial coefficient'], 'number', 'pack_pending'],
+  ['probability.permutations', 'Permutations', 'Probability & Statistics', 'discrete', 'permutations', null, [['integer', 'n', true], ['integer', 'k', true]], '', ['permutations'], 'number', 'pack_pending'],
+  ['probability.binomial', 'Binomial probability', 'Probability & Statistics', 'discrete', 'binomial', null, [['integer', 'n', true], ['integer', 'k', true], ['number', 'p', true]], '', ['binomial', 'binomial probability'], 'number', 'pack_pending'],
+  ['probability.normal', 'Normal distribution', 'Probability & Statistics', 'discrete', 'normal', null, [['number', 'mean', true], ['number', 'stdev', true], ['number', 'x', true]], '', ['normal distribution', 'z score', 'gaussian'], 'number', 'pack_pending'],
+
+  // Number theory.
+  ['number.gcd', 'Greatest common divisor', 'Number Theory', 'discrete', 'gcd', null, [['list', 'values', true]], 'gcd([], [])', ['gcd', 'greatest common divisor', 'hcf'], 'number', 'pack_pending'],
+  ['number.lcm', 'Least common multiple', 'Number Theory', 'discrete', 'lcm', null, [['list', 'values', true]], 'lcm([], [])', ['lcm', 'least common multiple'], 'number', 'pack_pending'],
+  ['number.factorint', 'Prime factorization', 'Number Theory', 'discrete', 'factorint', null, [['integer', 'n', true]], '', ['prime factorization', 'prime factors', 'factorint'], 'expression', 'pack_pending'],
+  ['number.is_prime', 'Primality test', 'Number Theory', 'discrete', 'isprime', null, [['integer', 'n', true]], '', ['prime', 'is prime', 'primality'], 'text', 'pack_pending'],
+  ['number.modular', 'Modular arithmetic', 'Number Theory', 'discrete', 'mod', null, [[E, E, true], ['integer', 'modulus', true]], '', ['modulo', 'modular arithmetic', 'remainder'], 'number', 'pack_pending'],
+  ['number.congruence', 'Congruences', 'Number Theory', 'discrete', 'congruence', null, [[EQ, 'congruence', true], ['variable', 'variable', false]], '', ['congruence', 'linear congruence'], 'solutions', 'pack_pending'],
+  ['number.base_conversion', 'Base conversion', 'Number Theory', 'discrete', 'base', null, [['text', 'value', true], ['integer', 'from', true], ['integer', 'to', true]], '', ['base conversion', 'binary', 'hexadecimal', 'radix'], 'text', 'pack_pending'],
 ]
