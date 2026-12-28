@@ -384,3 +384,46 @@ viewport, camera, and shading live in the web host, not in the pack. The pack
 depends on the core numeric evaluator and AST only. Where a 3D feature needs a
 derivative, for example a surface normal from symbolic partial derivatives, the
 host may pass the differentiated expression in, keeping rule 3 in section 2.
+
+## 10. Tiered size budgets
+
+The single engine gate (955,000 raw / 345,000 gzip) is replaced by one budget
+per pack plus a first-paint download budget. The budgets below are planning
+ceilings for v2. They are checked in as data and enforced by the size gate
+script described in section 20. A budget is raised only with a recorded reason.
+
+| Pack | Raw ceiling | Gzip ceiling | Basis |
+|---|---:|---:|---|
+| Core | 450,000 | 170,000 | Front end, arithmetic, codec, and room for v2 syntax |
+| Algebra | 600,000 | 230,000 | Largest current solver set, plus algebra parity work |
+| Calculus | 600,000 | 230,000 | Current calculus engines, plus ODEs, transforms, series |
+| Linear algebra | 300,000 | 120,000 | Matrix algebra plus decompositions and eigenanalysis |
+| Discrete and stats | 350,000 | 140,000 | Logic, sets, number theory, probability, statistics |
+| Graph 2D analysis | 300,000 | 120,000 | Samplers, contours, regions, POIs |
+| Graph 3D meshing | 350,000 | 140,000 | New meshing code |
+
+These ceilings are not measurements. No pack exists yet, so no pack size can
+be measured at the baseline. The first measured pack sizes are recorded when
+the core pack and the domain packs are built, and the ceilings are revisited
+then if a pack lands far from its estimate.
+
+### First-paint budget
+
+First paint is the download needed before the app can accept input: the HTML,
+CSS, and JS files, `surface.wasm`, and the core pack. Domain packs are not part
+of first paint.
+
+| Item | Gzip bytes |
+|---|---:|
+| Live demo bundle at the baseline (`gzip -c` per file) | 1,180,551 |
+| First-paint ceiling for v2 | 1,600,000 |
+| Whole web bundle ceiling (unchanged) | 4,194,304 |
+
+The first-paint ceiling leaves about 420,000 gzip bytes above the baseline for
+the core pack and the loader. The whole bundle ceiling still applies to the sum
+of every file that can be downloaded, including all domain packs.
+
+Gzip method: pack gates use Node `zlib.gzipSync` with default options, the same
+method as `scripts/check-wasm-memory-audit.mjs`. The web bundle keeps the
+`gzip -c` method used by `scripts/build-ui-web.sh`. Reports name the method so
+the two are not compared directly.
