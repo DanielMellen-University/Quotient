@@ -506,3 +506,19 @@ scenario('click a curve and choose Derivative', async page => {
   return 'derivative rows ' + JSON.stringify(rows)
 })
 
+scenario('toggle dark mode', async page => {
+  const before = await page.find('Dark mode: on')
+  assert(before, 'dark mode toggle is not on')
+  const surface = await page.evaluate(`(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { x: r.left + 8, y: r.top + 8, w: 40, h: 20 } })()`)
+  const dark = await regionSignature(page, surface)
+  await page.clickLabel('Dark mode: on')
+  const off = await page.find('Dark mode: off')
+  assert(off, 'toggle did not switch to Dark mode: off')
+  assert(off.checked === 'false' || off.checked === null, 'switch state did not update')
+  const light = await regionSignature(page, surface)
+  assert(light.luminance > dark.luminance + 40, 'surface did not get lighter: ' + dark.luminance.toFixed(1) + ' -> ' + light.luminance.toFixed(1))
+  await page.clickLabel('Dark mode: off')
+  assert(await page.find('Dark mode: on'), 'toggle did not switch back to dark')
+  return 'dark ' + dark.luminance.toFixed(1) + ' -> light ' + light.luminance.toFixed(1) + ' -> dark'
+})
+
