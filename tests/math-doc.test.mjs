@@ -1,3 +1,4 @@
+import { documentFromMathClipboard } from '../ui/web/app/math-typing.js'
 // QT-125: unit tests for the structured math document model.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -450,6 +451,27 @@ test('plain text is readable and marks empty slots', () => {
   assert.equal(toPlainText(createDocument([sup([id('x')], [num(2)])])), 'x^2')
   assert.equal(toPlainText(createDocument([matrix(2, 2, [[num(1), num(2)], [num(3), num(4)]])])), '[[1, 2], [3, 4]]')
   assert.equal(toPlainText(createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }], [num(0)])])), '{ x if x>0; 0 otherwise }')
+})
+
+test('plain text preserves the boundaries of adjacent Greek factors and authored names', () => {
+  const constant = token('pi', 'symbol')
+  for (const [factors, spelling] of [
+    [[id('alpha'), id('beta')], 'alpha beta'],
+    [[id('A'), id('B')], 'A B'],
+    [[constant, id('Pi')], 'pi Pi'],
+    [[id('Pi'), constant], 'Pi pi'],
+  ]) {
+    const doc = createDocument(factors)
+    assert.equal(toPlainText(doc), spelling)
+    assert.equal(source(doc).source, spelling)
+    const pasted = documentFromMathClipboard({ plain: toPlainText(doc) })
+    assert.deepEqual(pasted.root.children.map(({ kind, value }) => [kind, value]),
+      factors.map(({ kind, value }) => [kind, value]))
+  }
+  assert.equal(toPlainText(createDocument([id('alphabeta')])), 'alphabeta')
+  assert.equal(toPlainText(createDocument([num(2), id('alpha'), id('beta')])), '2alpha beta')
+  assert.equal(toPlainText(createDocument([frac([id('alpha'), id('beta')], [constant, id('Pi')])])), '(alpha beta)/(pi Pi)')
+  assert.equal(toPlainText(createDocument([id('sin'), paren([id('alpha')])])), 'sin(alpha)')
 })
 
 import { toLatex, toTree } from '../ui/web/app/math-serialize.js'

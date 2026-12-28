@@ -172,6 +172,25 @@ async function checkGreekVisuals(page) {
   return 'both alphabet panels match independently scoped light and dark PNGs'
 }
 
+async function copyMath(page, surface) {
+  await page.key('a', 2)
+  return page.evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(surface.input)})
+    const clip = new DataTransfer()
+    input.dispatchEvent(new ClipboardEvent('copy', { clipboardData: clip, bubbles: true, cancelable: true }))
+    return Object.fromEntries([...clip.types].map(type => [type, clip.getData(type)]))
+  })()`)
+}
+
+async function pasteMath(page, surface, data) {
+  await page.evaluate(`(() => {
+    const clip = new DataTransfer()
+    for (const [type, value] of Object.entries(${JSON.stringify(data)})) clip.setData(type, value)
+    document.querySelector(${JSON.stringify(surface.input)}).dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: clip, bubbles: true, cancelable: true }))
+  })()`)
+}
+
 export const greekKeyboardScenarios = [
   {
     name: 'QT-140 lowercase Greek clicks insert every letter in Solve',
@@ -488,6 +507,56 @@ export const greekKeyboardScenarios = [
       assert.equal((await editState(page, solve)).source, 'pi + Pi')
       await resetGroup(page, solve)
       return 'synthetic clipboard preserves lowercase pi and capital Pi distinctly'
+    },
+  },
+  {
+    name: 'QT-140 adjacent Greek factors survive a real plain-only clipboard round trip',
+    async fn(page) {
+      const pairs = [
+        [[lower, 'alpha'], [lower, 'beta']],
+        [[upper, 'A'], [upper, 'B']],
+        [[lower, 'pi'], [upper, 'Pi']],
+        [[upper, 'Pi'], [lower, 'pi']],
+      ]
+      for (const surface of [solve, graph]) {
+        await openGroup(page, surface, lower)
+        for (const pair of pairs) {
+          await setSource(page, surface)
+          for (const [group, id] of pair) {
+            await click(page, surface.dock + ' [aria-controls$="-group-' + group.tab + '"]')
+            await click(page, keySelector(surface, group, id))
+          }
+          const ids = pair.map(([, id]) => id)
+          const expected = ids.join(' ')
+          assert.equal((await editState(page, surface)).source, expected)
+          const before = await copyMath(page, surface)
+          assert.equal(before['text/plain'], expected, surface.view + ' plain copy')
+          await setSource(page, surface)
+          await pasteMath(page, surface, { 'text/plain': before['text/plain'] })
+          assert.equal((await editState(page, surface)).source, expected, surface.view + ' plain paste')
+          const after = await copyMath(page, surface)
+          const structured = 'application/x-quotient-math+json'
+          const exact = JSON.parse(after[structured]).root.children
+          assert.deepEqual(exact.map(({ kind, value }) => [kind, value]),
+            ids.map(id => [id === 'pi' ? 'symbol' : 'identifier', id]))
+          assert.equal(after['text/latex'], before['text/latex'])
+          // Plain parsing refreshes source spans; the structured schema
+          // and mathematical tokens, rather than those spans, must agree.
+          const original = JSON.parse(before[structured])
+          assert.equal(JSON.parse(after[structured]).version, original.version)
+          assert.deepEqual(exact.map(({ type, kind, value }) => [type, kind, value]),
+            original.root.children.map(({ type, kind, value }) => [type, kind, value]))
+        }
+        await setSource(page, surface, 'alphabeta')
+        const authored = await copyMath(page, surface)
+        assert.equal(authored['text/plain'], 'alphabeta')
+        await setSource(page, surface)
+        await pasteMath(page, surface, { 'text/plain': authored['text/plain'] })
+        assert.equal((await editState(page, surface)).source, 'alphabeta')
+        await resetGroup(page, surface)
+      }
+      await page.clickLabel('Solve')
+      return 'plain-only paste keeps lowercase/uppercase factors, both Pi orders, and authored names'
     },
   },
   {
