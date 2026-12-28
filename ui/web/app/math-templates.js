@@ -6,7 +6,7 @@ import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
   matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
-import { setCaret } from './math-edit.js'
+import { deleteExpressionSelection, setCaret } from './math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -187,6 +187,10 @@ export function insertTemplateByName(doc, name, edit) {
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc
   }
+  // Calls are multiple adjacent nodes, but one editor action. Remove the
+  // same visible selection envelope as a single-node template before
+  // inserting any of the call, including selections spanning two slots.
+  deleteExpressionSelection(doc)
   let structured = null
   for (const node of nodes) {
     if (slotCount(node) > 0 && !structured) {

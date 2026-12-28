@@ -999,6 +999,28 @@ test('copy preserves visible grouping of a compound Basic postfix operand', () =
     edit.selectAll(doc)
     insertTemplateByName(doc, key, edit)
     assert.equal(toPlainText(doc), '(x+1)' + mark)
+    assert.match(renderMath(doc), /mq-postfix-group/)
+    assert.equal((renderMath(doc).match(/mq-fence-paren/g) || []).length, 2)
+    const atom = createDocument([id('x')])
+    insertTemplateByName(atom, key, edit)
+    assert.doesNotMatch(renderMath(atom), /mq-postfix-group/)
     assert.equal(toLatex(doc), '{' + bs + 'left(x + 1' + bs + 'right)}^{' + bs + latex + '}')
+  }
+})
+
+test('multi-node templates replace the whole visible cross-slot expression', () => {
+  for (const [name, want, path] of [
+    ['compose', 'f(g()) + z', [{ index: 1, slot: 'body' }, { index: 1, slot: 'body' }]],
+    ['fx', 'f() + z', [{ index: 1, slot: 'body' }]],
+    ['sin', 'sin() + z', [{ index: 1, slot: 'body' }]],
+  ]) {
+    const doc = fromLinearInput('(a+b)/(c+d) + z').doc
+    edit.setSelection(doc, { path: [{ index: 0, slot: 'numerator' }], offset: 1 },
+      { path: [{ index: 0, slot: 'denominator' }], offset: 0 })
+    assert.deepEqual(edit.selectionEnvelope(doc), { path: [], from: 0, to: 1 })
+    insertTemplateByName(doc, name, edit)
+    assert.equal(toEditorSource(doc), want)
+    assert.deepEqual(doc.caret, { path, offset: 0 })
+    valid(doc)
   }
 })

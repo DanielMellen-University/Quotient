@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, presetPostfix, slotNames } from './math-doc.js'
+import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -259,12 +259,6 @@ function plainRow(r) {
 
 function group(text) {
   return /^[A-Za-z0-9_.]+$/.test(text) ? text : '(' + text + ')'
-}
-
-// A copied postfix must visibly apply to its full selected operand.
-function postfixBaseIsAtomic(base) {
-  return base.children.length === 1 &&
-    ['token', 'placeholder', 'paren', 'bracket', 'abs', 'floor', 'ceil', 'sqrt', 'nthroot'].includes(base.children[0].type)
 }
 
 function plainNode(node) {

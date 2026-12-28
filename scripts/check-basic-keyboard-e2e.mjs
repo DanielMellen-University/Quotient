@@ -250,6 +250,14 @@ basicKeyboardScenarios.push({
   },
 })
 
+function copyFabricatedMath(page, input) {
+  return dom(page, input, field => {
+    const clipboardData = new DataTransfer()
+    field.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
+    return { plain: clipboardData.getData('text/plain'), latex: clipboardData.getData('text/latex') }
+  })
+}
+
 basicKeyboardScenarios.push({
   name: 'QT-139 authored deg and prime stay literals and copied postfixes keep grouping',
   async fn(page) {
@@ -261,6 +269,10 @@ basicKeyboardScenarios.push({
           const rendered = await dom(page, surface.input, input => input.closest('.mq-host').querySelector('.mq-view').textContent)
           assert.ok(rendered.includes(word), source + ' was shown as a different token')
           assert.doesNotMatch(rendered, /[°′]/)
+          await page.key('a', 2)
+          const copied = await copyFabricatedMath(page, surface.input)
+          assert.equal(copied.plain, source)
+          assert.ok(copied.latex.includes(String.fromCharCode(92) + 'mathrm{' + word + '}'))
         }
       }
       for (const [id, draft, mark, latex] of [
@@ -271,12 +283,14 @@ basicKeyboardScenarios.push({
         await page.key('a', 2)
         await click(page, keySelector(surface, id))
         assert.equal((await sourceState(page, surface.input)).source, draft)
-        await page.key('a', 2)
-        const copied = await dom(page, surface.input, input => {
-          const clipboardData = new DataTransfer()
-          input.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
-          return { plain: clipboardData.getData('text/plain'), latex: clipboardData.getData('text/latex') }
+        const delimiters = await dom(page, surface.input, input => {
+          const group = input.closest('.mq-host').querySelector('.mq-postfix-group')
+          return Array.from(group?.querySelectorAll(':scope > .mq-fence-paren') || [], fence =>
+            fence.getBoundingClientRect().width > 0 && fence.getBoundingClientRect().height > 0)
         })
+        assert.deepEqual(delimiters, [true, true], 'the compound operand shows both parentheses')
+        await page.key('a', 2)
+        const copied = await copyFabricatedMath(page, surface.input)
         const bs = String.fromCharCode(92)
         assert.deepEqual(copied, {
           plain: '(x+1)' + mark,
@@ -287,5 +301,41 @@ basicKeyboardScenarios.push({
       await click(page, surface.dock + ' .keyboard-toggle')
     }
     return 'literal names render unchanged; fabricated clipboard preserves grouped degree and prime operands'
+  },
+})
+
+basicKeyboardScenarios.push({
+  name: 'QT-139 multi-node Basic keys replace the visibly selected fraction once',
+  async fn(page) {
+    const startingSource = '(a+b)/(c+d) + z'
+    for (const surface of [solve, graph]) {
+      await reveal(page, surface)
+      const unrelated = surface === graph ? [sibling, solve.input] : [graph.input]
+      const unchanged = await Promise.all(unrelated.map(selector => dom(page, selector, input => input.value)))
+      for (const [id, source, path] of [
+        ['compose', 'f(g()) + z', '1.body/1.body'],
+        ['fx', 'f() + z', '1.body'],
+        ['sin', 'sin() + z', '1.body'],
+        ['abs', '|| + z', '0.body'],
+      ]) {
+        await setSource(page, surface.input, startingSource)
+        await dom(page, surface.input, input => {
+          input.setSelectionRange(2, 9)
+          input.dispatchEvent(new Event('select', { bubbles: true }))
+        })
+        assert.equal((await copyFabricatedMath(page, surface.input)).plain, '((a+b))/((c+d))')
+        const selectedFractions = await dom(page, surface.input, input =>
+          input.closest('.mq-host').querySelectorAll('.mq-selected .mq-frac').length)
+        assert.equal(selectedFractions, 1, 'the whole fraction is visibly selected')
+        await click(page, keySelector(surface, id))
+        assert.deepEqual(await sourceState(page, surface.input), { source, path, focused: true })
+        assert.deepEqual(await Promise.all(unrelated.map(selector => dom(page, selector, input => input.value))), unchanged)
+        await page.key('z', 2)
+        assert.equal((await sourceState(page, surface.input)).source, startingSource, id + ' undo is one edit')
+      }
+      await setSource(page, surface.input)
+      await click(page, surface.dock + ' .keyboard-toggle')
+    }
+    return 'Compose, f(x), Sine and Abs preserve trailing +z, other rows and single undo in both editors'
   },
 })

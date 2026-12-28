@@ -88,6 +88,13 @@ export function presetPostfix(node) {
     (mark.value === 'deg' || mark.value === 'prime') ? mark.value : null
 }
 
+// Editor rendering and clipboard text must show the same mathematical
+// grouping for a postfix applied to compound selections.
+export function postfixBaseIsAtomic(base) {
+  return base.children.length === 1 &&
+    ['token', 'placeholder', 'paren', 'bracket', 'abs', 'floor', 'ceil', 'sqrt', 'nthroot'].includes(base.children[0].type)
+}
+
 export function sub(base, lower) {
   return { type: 'sub', base: slotRow(base), lower: slotRow(lower) }
 }
