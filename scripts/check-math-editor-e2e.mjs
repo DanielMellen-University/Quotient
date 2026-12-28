@@ -295,7 +295,24 @@ function tileMax(a, b, width, height, T) {
       if (!found) counts[Math.floor(y / T) * cols + Math.floor(x / T)]++
     }
   }
-  return Math.max(...counts) / (T * T)
+  const worst = Math.max(...counts)
+  return { ratio: worst / (T * T), index: counts.indexOf(worst), cols }
+}
+
+
+// Coarse ASCII map of a region around a tile, for diagnosing golden drift.
+function describeRegion(l, width, tx, ty) {
+  const height = l.length / width
+  const rows = []
+  for (let y = Math.max(0, ty - 12); y < Math.min(height, ty + TILE + 12); y += 2) {
+    let line = ''
+    for (let x = Math.max(0, tx - 24); x < Math.min(width, tx + TILE + 24); x += 2) {
+      const v = l[y * width + x]
+      line += v < 96 ? '#' : v < 200 ? '+' : '.'
+    }
+    rows.push(line)
+  }
+  return '[' + rows.join('/') + ']'
 }
 
 function comparePng(actualPath, goldenPath) {
@@ -310,8 +327,12 @@ function comparePng(actualPath, goldenPath) {
     // Score the worst TILE x TILE block, so a small missing piece such as one
     // fraction bar or one matrix still fails while thin rasterization drift
     // between Chrome builds stays under the limit.
-    const worst = Math.max(tileMax(la, lg, a.width, a.height, TILE), tileMax(lg, la, a.width, a.height, TILE))
-    return { ok: worst <= TILE_LIMIT, detail: 'worst tile unmatched ' + (worst * 100).toFixed(4) + '%' }
+    const ta = tileMax(la, lg, a.width, a.height, TILE)
+    const tg = tileMax(lg, la, a.width, a.height, TILE)
+    const top = ta.ratio >= tg.ratio ? ta : tg
+    const tx = (top.index % top.cols) * TILE
+    const ty = Math.floor(top.index / top.cols) * TILE
+    return { ok: top.ratio <= TILE_LIMIT, detail: 'worst tile unmatched ' + (top.ratio * 100).toFixed(4) + '% at x ' + tx + ' y ' + ty + ', actual ' + describeRegion(la, a.width, tx, ty) + ', golden ' + describeRegion(lg, a.width, tx, ty) }
   } catch (err) {
     return { ok: false, detail: String(err.message || err) }
   }
