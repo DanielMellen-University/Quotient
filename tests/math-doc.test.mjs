@@ -498,7 +498,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { GREEK_LOWER_KEYS, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -506,6 +506,17 @@ test('keyboard templates cover the Symbolab tabs', () => {
   assert.ok(names.length >= 100, 'template count ' + names.length)
   for (const name of ['square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi', 'integral', 'ddx', 'piecewise-2', 'matrix-2x2', 'column-vector-7', 'alpha', 'Omega', 'arcsin']) {
     assert.ok(names.includes(name), name)
+  }
+})
+
+test('lowercase Greek keyboard follows the whole alphabet with pi as a constant', () => {
+  assert.equal(GREEK_LOWER_KEYS.map(key => key.caption).join(''), 'αβγδεζηθικλμνξοπρστυφχψω')
+  assert.equal(new Set(GREEK_LOWER_KEYS.map(key => key.id)).size, 24)
+  for (const key of GREEK_LOWER_KEYS) {
+    assert.equal(key.label, 'Lowercase Greek ' + key.id)
+    assert.deepEqual(buildTemplate(key.id).nodes, [
+      token(key.id, key.id === 'pi' ? 'symbol' : 'identifier'),
+    ])
   }
 })
 

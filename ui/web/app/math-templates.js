@@ -12,7 +12,15 @@ const num = value => token(String(value), 'number')
 const sym = value => token(value, 'symbol')
 const op = value => token(value, 'operator')
 
-const GREEK_LOWER = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'pi', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega']
+// Keep the mathematical source name separate from the visual Greek letter.
+export const GREEK_LOWER_KEYS = Object.freeze([
+  ['alpha', 'α'], ['beta', 'β'], ['gamma', 'γ'], ['delta', 'δ'],
+  ['epsilon', 'ε'], ['zeta', 'ζ'], ['eta', 'η'], ['theta', 'θ'],
+  ['iota', 'ι'], ['kappa', 'κ'], ['lambda', 'λ'], ['mu', 'μ'],
+  ['nu', 'ν'], ['xi', 'ξ'], ['omicron', 'ο'], ['pi', 'π'],
+  ['rho', 'ρ'], ['sigma', 'σ'], ['tau', 'τ'], ['upsilon', 'υ'],
+  ['phi', 'φ'], ['chi', 'χ'], ['psi', 'ψ'], ['omega', 'ω'],
+].map(([id, caption]) => Object.freeze({ id, caption, label: 'Lowercase Greek ' + id })))
 const GREEK_UPPER = ['Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega']
 const TRIG = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
   'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc', 'arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']
@@ -83,7 +91,9 @@ add('sum', 'basic', () => ({ nodes: [bigop('sum', {}, ['lower', 'upper', 'variab
 for (const name of ['sin', 'cos', 'tan', 'cot', 'csc', 'sec']) add(name, 'basic', () => fn(name))
 
 // Greek tabs
-for (const name of GREEK_LOWER) add(name, 'greek-lower', () => ({ nodes: [name === 'pi' ? sym('pi') : id(name)] }))
+for (const { id: name } of GREEK_LOWER_KEYS) {
+  if (!templates.has(name)) add(name, 'greek-lower', () => ({ nodes: [id(name)] }))
+}
 for (const name of GREEK_UPPER) add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
 
 // sin cos tab
