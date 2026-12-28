@@ -7,15 +7,15 @@
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
 import { gapAtPoint, renderMath } from './math-render.js'
-import { cloneDocument, isEmptyRow } from './math-doc.js'
+import { cloneDocument, getSlot, isEmptyRow, pathKey, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
   moveArrow, movePlaceholder, replaceExpression, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
-import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
+import { emptySlots, expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertTemplateByName } from './math-templates.js'
-import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
+import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition, sourceRange } from './math-typing.js'
 import { callV2 } from './wire-v2.js'
 
 const selectionStyles = new WeakSet()
@@ -390,4 +390,12 @@ export function createCoreSyntaxCheck(pack) {
       return { kind: 'unavailable' }
     }
   }
+}
+
+// Graph's classifier describes plot shapes, not all accepted expressions.
+// Take the typed matrix kind directly from the successful syntax response.
+export function detectSyntaxIntent(doc, syntax) {
+  if (syntax?.kind !== 'valid') return null
+  if (syntax.matrix) return 'Matrix'
+  return 'Expression'
 }

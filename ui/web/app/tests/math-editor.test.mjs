@@ -588,3 +588,12 @@ test('validation sends exact text through the existing v2 core parse route', () 
   assert.deepEqual(createCoreSyntaxCheck(null)('x'), { kind: 'unavailable' })
   assert.deepEqual(createCoreSyntaxCheck({ call() { throw Error('pack unavailable') } })('x'), { kind: 'unavailable' })
 })
+
+import { detectSyntaxIntent } from '../math-editor.js'
+
+test('live intent only describes expressions accepted by core parse', () => {
+  const doc = documentFromTyping('[[1, 2], [3, 4]]')
+  assert.equal(detectSyntaxIntent(doc, { kind: 'valid', matrix: true }), 'Matrix')
+  assert.equal(detectSyntaxIntent(doc, { kind: 'invalid' }), null)
+  assert.equal(detectSyntaxIntent(documentFromTyping('x + 2'), { kind: 'valid', matrix: false }), 'Expression')
+})
