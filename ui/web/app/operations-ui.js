@@ -1,0 +1,40 @@
+// See All operation picker and command palette markup (QT-132).
+// Both render registry entries only, so the menu and the palette always list
+// the same operations as the Solve chips.
+
+import { esc } from './mathfmt.js'
+import { commandPaletteItems, groupByCategory, searchOperations } from './operation-registry.js'
+
+function statusNote(op) {
+  return op.status === 'pack_pending' ? '<small>Coming soon</small>' : ''
+}
+
+function itemButton(op, role) {
+  return '<button type="button" role="' + role + '" data-op="' + esc(op.id) + '" data-status="' + esc(op.status) + '">' +
+    '<span>' + esc(op.label) + '</span>' + statusNote(op) + '</button>'
+}
+
+// Grouped See All menu. A non-empty query switches to a flat ranked list.
+export function seeAllHtml(query = '') {
+  const q = String(query || '').trim()
+  const search = '<input type="search" id="see-all-search" aria-label="Search operations" placeholder="Search operations" value="' + esc(query) + '" autocomplete="off" spellcheck="false">'
+  if (q) {
+    const hits = searchOperations(q)
+    if (!hits.length) return search + '<p class="see-all-empty">No operations match "' + esc(q) + '".</p>'
+    return search + '<div class="see-all-grid" role="listbox" aria-label="Matching operations">' + hits.map(op => itemButton(op, 'option')).join('') + '</div>'
+  }
+  return search + groupByCategory().map(group =>
+    '<section class="see-all-group" aria-label="' + esc(group.category) + '"><h3>' + esc(group.category) + '</h3>' +
+    '<div class="see-all-grid">' + group.operations.map(op => itemButton(op, 'menuitem')).join('') + '</div></section>'
+  ).join('')
+}
+
+// Command palette list, built from the same registry search.
+export function paletteHtml(query = '') {
+  const items = commandPaletteItems(query, { limit: 12 })
+  if (!items.length) return '<p class="see-all-empty">No commands match.</p>'
+  return '<ul class="palette-list" role="listbox" aria-label="Commands">' + items.map((item, i) =>
+    '<li role="option" aria-selected="' + (i === 0) + '"><button type="button" data-op="' + esc(item.id) + '">' +
+    '<span>' + esc(item.title) + '</span><small>' + esc(item.subtitle) + '</small></button></li>'
+  ).join('') + '</ul>'
+}
