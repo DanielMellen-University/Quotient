@@ -1,0 +1,753 @@
+/// Interaction and unit tests for the QT-098 split-screen Solve + Graph mode.
+namespace quotient_ui.split_screen_tests
+
+test "split toggle shows from 1100 px and hides below" {
+    assert !quotient_ui.split_screen.toggle_visible(0.0)
+    assert !quotient_ui.split_screen.toggle_visible(430.0)
+    assert !quotient_ui.split_screen.toggle_visible(1099.0)
+    assert !quotient_ui.split_screen.toggle_visible(1099.9)
+    assert quotient_ui.split_screen.toggle_visible(1100.0)
+    assert quotient_ui.split_screen.toggle_visible(1280.0)
+    assert quotient_ui.split_screen.toggle_visible(1440.0)
+    assert quotient_ui.split_screen.SPLIT_MIN_WIDTH == 1100.0
+}
+
+test "ratio clamp keeps the left pane between 30 and 70 percent" {
+    assert quotient_ui.split_screen.clamp_ratio(0.5) == 0.5
+    assert quotient_ui.split_screen.clamp_ratio(0.30) == 0.30
+    assert quotient_ui.split_screen.clamp_ratio(0.70) == 0.70
+    assert quotient_ui.split_screen.clamp_ratio(0.1) == 0.30
+    assert quotient_ui.split_screen.clamp_ratio(-3.0) == 0.30
+    assert quotient_ui.split_screen.clamp_ratio(0.95) == 0.70
+    assert quotient_ui.split_screen.clamp_ratio(4.0) == 0.70
+    assert quotient_ui.split_screen.MIN_RATIO == 0.30
+    assert quotient_ui.split_screen.MAX_RATIO == 0.70
+}
+
+test "pane layout splits the width at the clamped ratio with a 1 px divider" {
+    let p = quotient_ui.split_screen.pane_layout(1440.0, 0.5)
+    assert p.left_w == 720.0 || p.left_w == 719.0
+    assert p.divider_x == p.left_w
+    assert p.right_x == p.left_w + 1.0
+    assert p.left_w + 1.0 + p.right_w == 1440.0
+    let lo = quotient_ui.split_screen.pane_layout(1440.0, 0.05)
+    assert lo.ratio == 0.30
+    let hi = quotient_ui.split_screen.pane_layout(1440.0, 0.99)
+    assert hi.ratio == 0.70
+    assert quotient_ui.split_screen.DIVIDER_W == 1.0
+}
+
+test "new workspace starts on Solve with split off and an even divider" {
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, false)
+    assert !s.split_on
+    assert !quotient_ui.split_screen.split_active(s)
+    assert s.ratio == 0.5
+    assert s.pane is quotient_ui.split_screen.Pane.Solve
+    assert s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve
+}
+
+test "toggle turns split on only on wide viewports" {
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, false)
+    quotient_ui.split_screen.toggle_split(mut s)
+    assert quotient_ui.split_screen.split_active(s)
+    quotient_ui.split_screen.toggle_split(mut s)
+    assert !quotient_ui.split_screen.split_active(s)
+    let n = quotient_ui.split_screen.new_split(1024.0, 768.0, false)
+    quotient_ui.split_screen.toggle_split(mut n)
+    assert !n.split_on
+    assert !quotient_ui.split_screen.split_active(n)
+}
+
+test "shrinking below 1100 px leaves split mode" {
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, true)
+    quotient_ui.split_screen.set_split(mut s, true)
+    assert quotient_ui.split_screen.split_active(s)
+    quotient_ui.split_screen.resize(mut s, 1100.0, 800.0)
+    assert quotient_ui.split_screen.split_active(s)
+    quotient_ui.split_screen.resize(mut s, 1099.0, 800.0)
+    assert !s.split_on
+    assert !quotient_ui.split_screen.split_active(s)
+    assert !s.dragging
+}
+
+test "divider drag follows the pointer and clamps to 30 and 70 percent" {
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, false)
+    quotient_ui.split_screen.set_split(mut s, true)
+    quotient_ui.split_screen.divider_start(mut s)
+    assert s.dragging
+    quotient_ui.split_screen.divider_move(mut s, 719.5)
+    assert s.ratio > 0.49 && s.ratio < 0.51
+    quotient_ui.split_screen.divider_move(mut s, 863.4)
+    assert s.ratio > 0.59 && s.ratio < 0.61
+    quotient_ui.split_screen.divider_move(mut s, 0.0)
+    assert s.ratio == 0.30
+    quotient_ui.split_screen.divider_move(mut s, -500.0)
+    assert s.ratio == 0.30
+    quotient_ui.split_screen.divider_move(mut s, 1440.0)
+    assert s.ratio == 0.70
+    quotient_ui.split_screen.divider_move(mut s, 5000.0)
+    assert s.ratio == 0.70
+    quotient_ui.split_screen.divider_end(mut s)
+    assert !s.dragging
+    quotient_ui.split_screen.divider_move(mut s, 719.5)
+    assert s.ratio == 0.70
+}
+
+test "divider drag is ignored while split mode is off" {
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, false)
+    quotient_ui.split_screen.divider_start(mut s)
+    assert !s.dragging
+    s.dragging = true
+    quotient_ui.split_screen.divider_move(mut s, 1000.0)
+    assert s.ratio == 0.5
+}
+
+fn split_with_quadratic() -> quotient_ui.split_screen.SplitState {
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, false)
+    quotient_ui.split_screen.set_split(mut s, true)
+    quotient_ui.split_screen.submit_solve(mut s, "x^2 - 5x + 6 = 0")
+    move s
+}
+
+test "solved quadratic offers Graph this" {
+    let s = split_with_quadratic()
+    assert s.link.ok
+    assert s.link.answer == "x = 2, x = 3"
+    assert quotient_ui.split_screen.shows_graph_this(s)
+    assert s.workspace.expressions.is_empty()
+}
+
+test "Graph this in split mode updates the Graph pane without switching tabs" {
+    let s = split_with_quadratic()
+    let before = s.pane
+    assert quotient_ui.split_screen.graph_this(mut s)
+    assert s.pane is quotient_ui.split_screen.Pane.Solve
+    assert before is quotient_ui.split_screen.Pane.Solve
+    assert s.tab_switches == 0u64
+    assert s.graph_updates == 1u64
+    assert quotient_ui.split_screen.split_active(s)
+    let sources = quotient_ui.split_screen.plotted_sources(s)
+    assert sources.len() == 2u64
+    assert sources[0] == "y = x^2 + -(5 * x) + 6"
+    assert sources[1] == "y = 0"
+    assert s.workspace.highlights.len() == 2u64
+    assert s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve
+}
+
+test "Graph this outside split mode moves to the Graph pane" {
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, false)
+    quotient_ui.split_screen.submit_solve(mut s, "x^2 - 5x + 6 = 0")
+    assert quotient_ui.split_screen.graph_this(mut s)
+    assert s.pane is quotient_ui.split_screen.Pane.Graph
+    assert s.tab_switches == 1u64
+    assert s.graph_updates == 0u64
+}
+
+test "Graph this does nothing before a plottable solve" {
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, false)
+    quotient_ui.split_screen.set_split(mut s, true)
+    assert !quotient_ui.split_screen.graph_this(mut s)
+    assert s.workspace.expressions.is_empty()
+    quotient_ui.split_screen.submit_solve(mut s, "x^2 +")
+    assert !s.link.ok
+    assert !quotient_ui.split_screen.shows_graph_this(s)
+    assert !quotient_ui.split_screen.graph_this(mut s)
+}
+
+fn split_with_cubic() -> quotient_ui.split_screen.SplitState {
+    let s = split_with_quadratic()
+    let _ = quotient_ui.split_screen.graph_this(mut s)
+    let id = quotient_ui.workspace_state.add_expression(mut s.workspace, "y = x^3 - 3x")
+    s.handoff.workspace = s.workspace.clone()
+    let _ = id
+    move s
+}
+
+test "selecting a plotted curve shows the contextual action bar" {
+    let s = split_with_cubic()
+    assert !quotient_ui.split_screen.action_bar_visible(s)
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    assert quotient_ui.split_screen.action_bar_visible(s)
+    assert !quotient_ui.split_screen.select_source(mut s, "y = missing")
+}
+
+test "Derivative in split mode updates the Solve pane without switching tabs" {
+    let s = split_with_cubic()
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    let pane = s.pane
+    assert quotient_ui.split_screen.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Derivative)
+    assert s.handoff.result.ok
+    assert s.handoff.result.answer == "3 * x^2 - 3"
+    assert !s.handoff.result.steps.is_empty()
+    assert s.pane is quotient_ui.split_screen.Pane.Solve
+    assert pane is quotient_ui.split_screen.Pane.Solve
+    assert s.tab_switches == 0u64
+    assert s.solve_updates == 1u64
+    assert s.handoff.solve_pane_updated
+    assert quotient_ui.split_screen.split_active(s)
+    assert s.workspace.active_tab == quotient_ui.workspace_state.WorkspaceTab.Solve
+}
+
+test "Roots in split mode updates the Solve pane and keeps the Graph beside it" {
+    let s = split_with_cubic()
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    assert quotient_ui.split_screen.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Roots)
+    assert s.handoff.result.answer == "x = -sqrt(3), x = 0, x = sqrt(3)"
+    assert s.tab_switches == 0u64
+    assert s.solve_updates == 1u64
+    assert quotient_ui.split_screen.plotted_sources(s).len() == 3u64
+}
+
+test "curve action outside split mode moves to the Solve pane" {
+    let s = split_with_cubic()
+    quotient_ui.split_screen.set_split(mut s, false)
+    quotient_ui.split_screen.pick_pane(mut s, quotient_ui.split_screen.Pane.Graph)
+    let switches = s.tab_switches
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    assert quotient_ui.split_screen.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Integral)
+    assert s.handoff.result.answer == "(1/4) * x^4 - (3/2) * x^2 + C"
+    assert s.pane is quotient_ui.split_screen.Pane.Solve
+    assert s.tab_switches == switches + 1u64
+    assert s.solve_updates == 0u64
+}
+
+test "Overlay derivative adds a curve and stays in split mode" {
+    let s = split_with_cubic()
+    assert quotient_ui.split_screen.select_source(mut s, "y = x^3 - 3x")
+    assert quotient_ui.split_screen.overlay_derivative(mut s)
+    let sources = quotient_ui.split_screen.plotted_sources(s)
+    assert sources[sources.len() - 1u64] == "y = 3 * x^2 - 3"
+    assert quotient_ui.split_screen.split_active(s)
+    assert s.tab_switches == 0u64
+}
+
+test "curve action without a selection reports no result" {
+    let s = split_with_cubic()
+    assert !quotient_ui.split_screen.run_action(mut s, quotient_ui.graph_to_solve.CurveAction.Derivative)
+    assert s.solve_updates == 0u64
+}
+
+enum HostMsg {
+    Split { msg: quotient_ui.split_screen.SplitMsg }
+}
+
+pub struct Host {
+    pub split: quotient_ui.split_screen.SplitState
+}
+
+fn draw(s: Host, mut v: ui.View<HostMsg>) {
+    quotient_ui.split_screen.draw(s.split, mut v, |m| HostMsg.Split { msg: m.clone() })
+}
+
+fn on(mut s: Host, move msg: HostMsg, move c: ui.Cmds<HostMsg>) -> ui.Cmds<HostMsg> {
+    match move msg {
+        HostMsg.Split { msg } => quotient_ui.split_screen.update(mut s.split, move msg)
+    }
+    move c
+}
+
+fn names_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+/// Center and left edge of the nth control labeled `label`, or (-1, -1, -1).
+fn find_control(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader, label: str, nth: u64) -> (f32, f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    let seen = 0u64
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            if seen == nth { return (c.x + c.w * 0.5, c.y + c.h * 0.5, c.x) }
+            seen += 1u64
+        }
+    }
+    (-1.0, -1.0, -1.0)
+}
+
+fn has_control(mut surf: ui.web.Surface<HostMsg>, mut model: Host, label: str, now: u64) -> bool {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, draw, on)
+    let (cx, _, _) = find_control(mut surf, hdr, label, 0u64)
+    cx >= 0.0
+}
+
+fn click_nth(mut surf: ui.web.Surface<HostMsg>, mut model: Host, label: str, nth: u64, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, draw, on)
+    let (cx, cy, _) = find_control(mut surf, hdr, label, nth)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, draw, on)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, draw, on)
+}
+
+fn frame_names(mut surf: ui.web.Surface<HostMsg>, mut model: Host, now: u64) -> str {
+    let hdr = surf.step_with(mut model, now, ui.engine.EV_MOVE, 0u32, 2, 2, draw, on)
+    names_of(mut surf, hdr)
+}
+
+test "Split toggle is hidden below 1100 px" {
+    for w in [430.0f32, 1024.0, 1099.0] {
+        let surf = ui.web.Surface.open<HostMsg>(w, 800.0, false)
+        let model = Host { split: quotient_ui.split_screen.new_split(w, 800.0, false) }
+        assert has_control(mut surf, mut model, "Solve", 100u64)
+        assert !has_control(mut surf, mut model, "Split", 200u64)
+    }
+}
+
+test "Split toggle shows at 1100 px and on wider desktops" {
+    for w in [1100.0f32, 1280.0, 1440.0] {
+        let surf = ui.web.Surface.open<HostMsg>(w, 900.0, false)
+        let model = Host { split: quotient_ui.split_screen.new_split(w, 900.0, false) }
+        assert has_control(mut surf, mut model, "Split", 100u64)
+    }
+}
+
+test "clicking Split opens Solve beside Graph" {
+    let surf = ui.web.Surface.open<HostMsg>(1440.0, 900.0, false)
+    let model = Host { split: quotient_ui.split_screen.new_split(1440.0, 900.0, false) }
+    let names = frame_names(mut surf, mut model, 100u64)
+    assert !names.contains("No curves yet")
+    click_nth(mut surf, mut model, "Split", 0u64, 1000u64)
+    assert quotient_ui.split_screen.split_active(model.split)
+    let after = frame_names(mut surf, mut model, 2000u64)
+    assert after.contains("Solve a problem to graph it")
+    assert after.contains("No curves yet")
+    click_nth(mut surf, mut model, "Split", 0u64, 3000u64)
+    assert !quotient_ui.split_screen.split_active(model.split)
+    let closed = frame_names(mut surf, mut model, 4000u64)
+    assert !closed.contains("No curves yet")
+}
+
+/// Presses on the divider, drags through each x in `xs`, and releases.
+fn drag_divider(mut surf: ui.web.Surface<HostMsg>, mut model: Host, xs: Vec<f32>, now: u64) {
+    let p = quotient_ui.split_screen.panes(model.split)
+    let from = p.divider_x + 0.5f32
+    let y = 450.0f32
+    let _ = surf.step_with(mut model, now, ui.engine.EV_DOWN, 0u32, (from * 16.0).to_i32(), (y * 16.0).to_i32(), draw, on)
+    let t = now + 50u64
+    for x in xs {
+        let _ = surf.step_with(mut model, t, ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32(), draw, on)
+        t = t + 50u64
+    }
+    let last = if xs.is_empty() { from } else { xs[xs.len() - 1u64] }
+    let _ = surf.step_with(mut model, t, ui.engine.EV_UP, 0u32, (last * 16.0).to_i32(), (y * 16.0).to_i32(), draw, on)
+}
+
+fn open_split_host() -> Host {
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, false)
+    quotient_ui.split_screen.set_split(mut s, true)
+    Host { split: move s }
+}
+
+test "pointer drag on the divider resizes the panes" {
+    let surf = ui.web.Surface.open<HostMsg>(1440.0, 900.0, false)
+    let model = open_split_host()
+    let _ = frame_names(mut surf, mut model, 100u64)
+    let pts0: Vec<f32> = [800.0, 863.4]
+    drag_divider(mut surf, mut model, pts0, 1000u64)
+    assert model.split.ratio > 0.59 && model.split.ratio < 0.61
+    assert !model.split.dragging
+    let p = quotient_ui.split_screen.panes(model.split)
+    assert p.left_w > 860.0 && p.left_w < 866.0
+    let pts1: Vec<f32> = [600.0]
+    drag_divider(mut surf, mut model, pts1, 3000u64)
+    assert model.split.ratio > 0.41 && model.split.ratio < 0.42
+}
+
+test "pointer drag on the divider clamps at 30 and 70 percent" {
+    let surf = ui.web.Surface.open<HostMsg>(1440.0, 900.0, false)
+    let model = open_split_host()
+    let _ = frame_names(mut surf, mut model, 100u64)
+    let pts2: Vec<f32> = [300.0, 40.0]
+    drag_divider(mut surf, mut model, pts2, 1000u64)
+    assert model.split.ratio == 0.30
+    let lo = quotient_ui.split_screen.panes(model.split)
+    assert lo.left_w > 430.0 && lo.left_w < 433.0
+    let pts3: Vec<f32> = [1100.0, 1430.0]
+    drag_divider(mut surf, mut model, pts3, 3000u64)
+    assert model.split.ratio == 0.70
+    let hi = quotient_ui.split_screen.panes(model.split)
+    assert hi.left_w > 1006.0 && hi.left_w < 1009.0
+    assert !model.split.dragging
+}
+
+test "clicking Graph this in split mode plots in the Graph pane without switching tabs" {
+    let surf = ui.web.Surface.open<HostMsg>(1440.0, 900.0, false)
+    let s = split_with_quadratic()
+    let model = Host { split: move s }
+    assert has_control(mut surf, mut model, "Graph this", 100u64)
+    assert !has_control(mut surf, mut model, "y = 0", 200u64)
+    click_nth(mut surf, mut model, "Graph this", 0u64, 1000u64)
+    assert model.split.graph_updates == 1u64
+    assert model.split.tab_switches == 0u64
+    assert model.split.pane is quotient_ui.split_screen.Pane.Solve
+    assert quotient_ui.split_screen.split_active(model.split)
+    assert has_control(mut surf, mut model, "y = 0", 2000u64)
+    assert has_control(mut surf, mut model, "y = x^2 + -(5 * x) + 6", 2100u64)
+    let names = frame_names(mut surf, mut model, 2200u64)
+    assert names.contains("x = 2, x = 3")
+    assert names.contains("Graph this")
+}
+
+test "clicking Derivative in split mode shows the answer in the Solve pane without switching tabs" {
+    let surf = ui.web.Surface.open<HostMsg>(1440.0, 900.0, false)
+    let s = split_with_cubic()
+    let model = Host { split: move s }
+    assert !has_control(mut surf, mut model, "Derivative", 100u64)
+    click_nth(mut surf, mut model, "y = x^3 - 3x", 0u64, 1000u64)
+    assert quotient_ui.split_screen.action_bar_visible(model.split)
+    for label in ["Derivative", "Integral", "Roots", "Extrema", "Taylor", "Overlay derivative"] {
+        assert has_control(mut surf, mut model, label, 2000u64)
+    }
+    click_nth(mut surf, mut model, "Derivative", 0u64, 3000u64)
+    assert model.split.handoff.result.answer == "3 * x^2 - 3"
+    assert model.split.solve_updates == 1u64
+    assert model.split.tab_switches == 0u64
+    assert model.split.pane is quotient_ui.split_screen.Pane.Solve
+    assert quotient_ui.split_screen.split_active(model.split)
+    let names = frame_names(mut surf, mut model, 4000u64)
+    assert names.contains("3 * x^2 - 3")
+    assert names.contains("steps")
+    assert has_control(mut surf, mut model, "y = x^3 - 3x", 4100u64)
+    assert has_control(mut surf, mut model, "Derivative", 4200u64)
+}
+
+test "clicking Roots in split mode shows the roots in the Solve pane" {
+    let surf = ui.web.Surface.open<HostMsg>(1440.0, 900.0, true)
+    let s = split_with_cubic()
+    s.dark = true
+    let model = Host { split: move s }
+    click_nth(mut surf, mut model, "y = x^3 - 3x", 0u64, 1000u64)
+    click_nth(mut surf, mut model, "Roots", 0u64, 3000u64)
+    assert model.split.handoff.result.answer == "x = -sqrt(3), x = 0, x = sqrt(3)"
+    assert model.split.tab_switches == 0u64
+    assert model.split.solve_updates == 1u64
+    let names = frame_names(mut surf, mut model, 4000u64)
+    assert names.contains("x = -sqrt(3), x = 0, x = sqrt(3)")
+}
+
+test "clicking Graph this outside split mode switches to the Graph pane" {
+    let surf = ui.web.Surface.open<HostMsg>(1440.0, 900.0, false)
+    let s = quotient_ui.split_screen.new_split(1440.0, 900.0, false)
+    quotient_ui.split_screen.submit_solve(mut s, "x^2 - 5x + 6 = 0")
+    let model = Host { split: move s }
+    click_nth(mut surf, mut model, "Graph this", 0u64, 1000u64)
+    assert model.split.pane is quotient_ui.split_screen.Pane.Graph
+    assert model.split.tab_switches == 1u64
+    assert has_control(mut surf, mut model, "y = 0", 2000u64)
+    assert !has_control(mut surf, mut model, "Graph this", 2100u64)
+}
+
+test "golden split-screen light snapshot matches" {
+    let snap = quotient_ui.split_screen.golden_snapshot(false)
+    let golden = r##"light scene=1440.00x900.00 canvas=737.00,129.00 ratio=0.50 split=on
+ui_rect 0.00 0.00 1440.00 900.00 0.00 #FAFAFA none
+ui_text 24.00 40.00 20.00 #141416 ui "Quotient"
+ui_rect 632.00 14.00 176.00 36.00 18.00 #FFFFFF #E3E3E6
+ui_rect 636.00 18.00 84.00 28.00 14.00 #0072B2 none
+ui_text 658.00 37.00 14.00 #FFFFFF ui "Solve"
+ui_text 742.00 37.00 14.00 #5A5A60 ui "Graph"
+ui_rect 1284.00 16.00 132.00 32.00 8.00 #FFFFFF #E3E3E6
+ui_text 1296.00 37.00 13.00 #141416 ui "Dark mode: off"
+ui_rect 1220.00 18.00 52.00 28.00 8.00 #FFFFFF #0072B2
+ui_text 1232.00 36.00 12.00 #0072B2 ui "Split"
+ui_rect 0.00 64.00 1440.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 65.00 720.00 835.00 0.00 #FAFAFA none
+ui_text 24.00 97.00 12.00 #5A5A60 ui "Solve"
+ui_rect 24.00 113.00 672.00 150.00 12.00 #FFFFFF #E3E3E6
+ui_text 40.00 141.00 12.00 #5A5A60 ui "Answer"
+ui_text 40.00 177.00 28.00 #141416 math "x = 2, x = 3"
+ui_text 40.00 205.00 12.00 #5A5A60 math "x^2 - 5x + 6 = 0"
+ui_rect 40.00 219.00 102.00 32.00 8.00 #FFFFFF #E3E3E6
+ui_text 54.00 240.00 14.00 #141416 ui "Graph this"
+ui_rect 24.00 279.00 672.00 144.00 12.00 #FFFFFF #E3E3E6
+ui_text 40.00 307.00 12.00 #5A5A60 math "d/dx(x^3 + -(3 * x))"
+ui_text 40.00 337.00 20.00 #141416 math "3 * x^2 - 3"
+ui_text 40.00 361.00 12.00 #5A5A60 ui "6 steps"
+ui_text 40.00 385.00 13.00 #141416 math "1. Use the sum rule: 3 * x^2 + -(3 * 1)"
+ui_text 40.00 409.00 13.00 #141416 math "2. Simplify the expression: 3 * x^2 + -3"
+ui_rect 720.00 65.00 1.00 835.00 0.00 #E3E3E6 none
+ui_rect 721.00 65.00 719.00 835.00 0.00 #FAFAFA none
+ui_text 737.00 101.00 12.00 #5A5A60 ui "Graph"
+ui_rect 789.00 83.00 202.40 28.00 14.00 #FFFFFF #E3E3E6
+ui_dot 803.00 97.00 4.00 #0072B2 none
+ui_text 813.00 101.00 13.00 #141416 mono "y = x^2 + -(5 * x) + 6"
+ui_rect 999.40 83.00 80.00 28.00 14.00 #FFFFFF #E3E3E6
+ui_dot 1013.40 97.00 4.00 #E69F00 none
+ui_text 1023.40 101.00 13.00 #141416 mono "y = 0"
+ui_rect 1087.40 83.00 130.40 28.00 14.00 #FFFFFF #0072B2
+ui_dot 1101.40 97.00 4.00 #009E73 none
+ui_text 1111.40 101.00 13.00 #141416 mono "y = x^3 - 3x"
+ui_rect 737.00 129.00 687.00 659.00 10.00 #FFFFFF #E3E3E6
+ui_rect 737.00 804.00 100.00 28.00 14.00 #FFFFFF #E3E3E6
+ui_text 751.00 823.00 13.00 #141416 ui "Derivative"
+ui_rect 843.00 804.00 85.60 28.00 14.00 #FFFFFF #E3E3E6
+ui_text 857.00 823.00 13.00 #141416 ui "Integral"
+ui_rect 934.60 804.00 64.00 28.00 14.00 #FFFFFF #E3E3E6
+ui_text 948.60 823.00 13.00 #141416 ui "Roots"
+ui_rect 1004.60 804.00 78.40 28.00 14.00 #FFFFFF #E3E3E6
+ui_text 1018.60 823.00 13.00 #141416 ui "Extrema"
+ui_rect 1089.00 804.00 71.20 28.00 14.00 #FFFFFF #E3E3E6
+ui_text 1103.00 823.00 13.00 #141416 ui "Taylor"
+ui_rect 1169.20 808.00 1.00 20.00 0.00 #E3E3E6 none
+ui_rect 1179.20 804.00 157.60 28.00 14.00 #FFFFFF #0072B2
+ui_text 1193.20 823.00 13.00 #0072B2 ui "Overlay derivative"
+ui_text 737.00 864.00 12.00 #5A5A60 math "(2, 0)"
+ui_text 887.00 864.00 12.00 #5A5A60 math "(3, 0)"
+ui_rect 13.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 28.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 58.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 73.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 88.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 103.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 133.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 148.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 163.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 178.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 208.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 223.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 238.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 253.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 283.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 298.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 313.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 328.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 358.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 373.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 388.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 403.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 433.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 448.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 463.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 478.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 508.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 523.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 538.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 553.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 583.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 598.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 613.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 628.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 658.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 673.00 0.00 1.00 659.00 0.00 #E3E3E6 none
+ui_rect 0.00 644.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 614.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 599.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 584.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 569.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 539.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 524.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 509.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 494.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 464.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 449.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 434.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 419.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 389.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 374.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 359.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 344.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 314.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 299.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 284.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 269.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 239.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 224.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 209.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 194.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 164.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 149.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 134.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 119.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 89.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 74.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 59.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 44.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 0.00 14.00 687.00 1.00 0.00 #E3E3E6 none
+ui_rect 43.00 0.00 1.00 659.00 0.00 #8A8A92 none
+ui_rect 118.00 0.00 1.00 659.00 0.00 #8A8A92 none
+ui_rect 193.00 0.00 1.00 659.00 0.00 #8A8A92 none
+ui_rect 268.00 0.00 1.00 659.00 0.00 #8A8A92 none
+ui_rect 343.00 0.00 1.00 659.00 0.00 #8A8A92 none
+ui_rect 418.00 0.00 1.00 659.00 0.00 #8A8A92 none
+ui_rect 493.00 0.00 1.00 659.00 0.00 #8A8A92 none
+ui_rect 568.00 0.00 1.00 659.00 0.00 #8A8A92 none
+ui_rect 643.00 0.00 1.00 659.00 0.00 #8A8A92 none
+ui_rect 0.00 629.00 687.00 1.00 0.00 #8A8A92 none
+ui_rect 0.00 554.00 687.00 1.00 0.00 #8A8A92 none
+ui_rect 0.00 479.00 687.00 1.00 0.00 #8A8A92 none
+ui_rect 0.00 404.00 687.00 1.00 0.00 #8A8A92 none
+ui_rect 0.00 254.00 687.00 1.00 0.00 #8A8A92 none
+ui_rect 0.00 179.00 687.00 1.00 0.00 #8A8A92 none
+ui_rect 0.00 104.00 687.00 1.00 0.00 #8A8A92 none
+ui_rect 0.00 29.00 687.00 1.00 0.00 #8A8A92 none
+ui_rect 0.00 329.00 687.00 2.00 0.00 #5A5A60 none
+curve_path 0 solid 2.20 #0072B2 107.60,-4.00 110.92,6.38 114.50,17.39 118.08,28.23 121.66,38.90 125.23,49.40 128.81,59.73 132.39,69.89 135.97,79.87 139.55,89.69 143.13,99.33 146.70,108.81 150.28,118.11 153.86,127.24 157.44,136.20 161.02,145.00 164.59,153.62 168.17,162.07 171.75,170.35 175.33,178.45 178.91,186.39 182.48,194.16 186.06,201.76 189.64,209.18 193.22,216.44 196.80,223.52 200.38,230.43 203.95,237.18 207.53,243.75 211.11,250.15 214.69,256.38 218.27,262.44 221.84,268.33 225.42,274.05 229.00,279.60 232.58,284.98 236.16,290.18 239.73,295.22 243.31,300.08 246.89,304.78 250.47,309.30 254.05,313.65 257.63,317.84 261.20,321.85 264.78,325.69 268.36,329.36 271.94,332.86 275.52,336.19 279.09,339.35 282.67,342.33 286.25,345.15 289.83,347.80 293.41,350.27 296.98,352.58 300.56,354.71 304.14,356.67 307.72,358.46 311.30,360.09 314.88,361.54 318.45,362.82 322.03,363.93 325.61,364.87 329.19,365.63 332.77,366.23 336.34,366.66 339.92,366.91 343.50,367.00 347.08,366.91 350.66,366.66 354.23,366.23 357.81,365.63 361.39,364.87 364.97,363.93 368.55,362.82 372.13,361.54 375.70,360.09 379.28,358.46 382.86,356.67 386.44,354.71 390.02,352.58 393.59,350.27 397.17,347.80 400.75,345.15 404.33,342.33 407.91,339.35 411.48,336.19 415.06,332.86 418.64,329.36 422.22,325.69 425.80,321.85 429.38,317.84 432.95,313.65 436.53,309.30 440.11,304.78 443.69,300.08 447.27,295.22 450.84,290.18 454.42,284.98 458.00,279.60 461.58,274.05 465.16,268.33 468.73,262.44 472.31,256.38 475.89,250.15 479.47,243.75 483.05,237.18 486.63,230.43 490.20,223.52 493.78,216.44 497.36,209.18 500.94,201.76 504.52,194.16 508.09,186.39 511.67,178.45 515.25,170.35 518.83,162.07 522.41,153.62 525.98,145.00 529.56,136.20 533.14,127.24 536.72,118.11 540.30,108.81 543.88,99.33 547.45,89.69 551.03,79.87 554.61,69.89 558.19,59.73 561.77,49.40 565.34,38.90 568.92,28.23 572.50,17.39 576.08,6.38 579.40,-4.00
+curve_path 1 solid 2.20 #E69F00 0.00,329.50 3.58,329.50 7.16,329.50 10.73,329.50 14.31,329.50 17.89,329.50 21.47,329.50 25.05,329.50 28.63,329.50 32.20,329.50 35.78,329.50 39.36,329.50 42.94,329.50 46.52,329.50 50.09,329.50 53.67,329.50 57.25,329.50 60.83,329.50 64.41,329.50 67.98,329.50 71.56,329.50 75.14,329.50 78.72,329.50 82.30,329.50 85.88,329.50 89.45,329.50 93.03,329.50 96.61,329.50 100.19,329.50 103.77,329.50 107.34,329.50 110.92,329.50 114.50,329.50 118.08,329.50 121.66,329.50 125.23,329.50 128.81,329.50 132.39,329.50 135.97,329.50 139.55,329.50 143.13,329.50 146.70,329.50 150.28,329.50 153.86,329.50 157.44,329.50 161.02,329.50 164.59,329.50 168.17,329.50 171.75,329.50 175.33,329.50 178.91,329.50 182.48,329.50 186.06,329.50 189.64,329.50 193.22,329.50 196.80,329.50 200.38,329.50 203.95,329.50 207.53,329.50 211.11,329.50 214.69,329.50 218.27,329.50 221.84,329.50 225.42,329.50 229.00,329.50 232.58,329.50 236.16,329.50 239.73,329.50 243.31,329.50 246.89,329.50 250.47,329.50 254.05,329.50 257.63,329.50 261.20,329.50 264.78,329.50 268.36,329.50 271.94,329.50 275.52,329.50 279.09,329.50 282.67,329.50 286.25,329.50 289.83,329.50 293.41,329.50 296.98,329.50 300.56,329.50 304.14,329.50 307.72,329.50 311.30,329.50 314.88,329.50 318.45,329.50 322.03,329.50 325.61,329.50 329.19,329.50 332.77,329.50 336.34,329.50 339.92,329.50 343.50,329.50 347.08,329.50 350.66,329.50 354.23,329.50 357.81,329.50 361.39,329.50 364.97,329.50 368.55,329.50 372.13,329.50 375.70,329.50 379.28,329.50 382.86,329.50 386.44,329.50 390.02,329.50 393.59,329.50 397.17,329.50 400.75,329.50 404.33,329.50 407.91,329.50 411.48,329.50 415.06,329.50 418.64,329.50 422.22,329.50 425.80,329.50 429.38,329.50 432.95,329.50 436.53,329.50 440.11,329.50 443.69,329.50 447.27,329.50 450.84,329.50 454.42,329.50 458.00,329.50 461.58,329.50 465.16,329.50 468.73,329.50 472.31,329.50 475.89,329.50 479.47,329.50 483.05,329.50 486.63,329.50 490.20,329.50 493.78,329.50 497.36,329.50 500.94,329.50 504.52,329.50 508.09,329.50 511.67,329.50 515.25,329.50 518.83,329.50 522.41,329.50 525.98,329.50 529.56,329.50 533.14,329.50 536.72,329.50 540.30,329.50 543.88,329.50 547.45,329.50 551.03,329.50 554.61,329.50 558.19,329.50 561.77,329.50 565.34,329.50 568.92,329.50 572.50,329.50 576.08,329.50 579.66,329.50 583.23,329.50 586.81,329.50 590.39,329.50 593.97,329.50 597.55,329.50 601.13,329.50 604.70,329.50 608.28,329.50 611.86,329.50 615.44,329.50 619.02,329.50 622.59,329.50 626.17,329.50 629.75,329.50 633.33,329.50 636.91,329.50 640.48,329.50 644.06,329.50 647.64,329.50 651.22,329.50 654.80,329.50 658.38,329.50 661.95,329.50 665.53,329.50 669.11,329.50 672.69,329.50 676.27,329.50 679.84,329.50 683.42,329.50 687.00,329.50
+curve_path 2 solid 3.00 #009E73 0.00,422.61 3.58,432.82 7.16,442.90 10.73,452.85 14.31,462.66 17.89,472.32 21.47,481.80 25.05,491.10 28.63,500.21 32.20,509.12 35.78,517.81 39.36,526.27 42.94,534.48 46.52,542.44 50.09,550.14 53.67,557.56 57.25,564.68 60.83,571.50 64.41,578.01 67.98,584.19 71.56,590.03 75.14,595.52 78.72,600.65 82.30,605.40 85.88,609.76 89.45,613.71 93.03,617.26 96.61,620.38 100.19,623.07 103.77,625.30 107.34,627.07 110.92,628.37 114.50,629.18 118.08,629.50 121.66,629.30 125.23,628.58 128.81,627.32 132.39,625.52 135.97,623.16 139.55,620.23 143.13,616.71 146.70,612.59 150.28,607.87 153.86,602.53 157.44,596.55 161.02,589.93 164.59,582.65 168.17,574.71 171.75,566.08 175.33,556.75 178.91,546.73 182.48,535.98 186.06,524.50 189.64,512.28 193.22,499.30 196.80,485.56 200.38,471.04 203.95,455.72 207.53,439.60 211.11,422.67 214.69,404.91 218.27,386.30 221.84,366.85 225.42,346.53 229.00,325.33 232.58,303.24 236.16,280.25 239.73,256.35 243.31,231.52 246.89,205.75 250.47,179.04 254.05,151.36 257.63,122.70 261.20,93.06 264.78,62.42 268.36,30.76 271.94,-1.91 272.16,-4.00
+ui_dot 268.50 329.50 5.00 #FFFFFF #0072B2
+ui_dot 418.50 329.50 5.00 #FFFFFF #0072B2
+"##
+    assert snap == golden
+}
+
+test "golden split-screen dark snapshot matches" {
+    let snap = quotient_ui.split_screen.golden_snapshot(true)
+    let golden = r##"dark scene=1440.00x900.00 canvas=737.00,129.00 ratio=0.50 split=on
+ui_rect 0.00 0.00 1440.00 900.00 0.00 #111214 none
+ui_text 24.00 40.00 20.00 #EAECEF ui "Quotient"
+ui_rect 632.00 14.00 176.00 36.00 18.00 #17181C #2A2C31
+ui_rect 636.00 18.00 84.00 28.00 14.00 #56B4E9 none
+ui_text 658.00 37.00 14.00 #0B141A ui "Solve"
+ui_text 742.00 37.00 14.00 #A7ABB3 ui "Graph"
+ui_rect 1284.00 16.00 132.00 32.00 8.00 #17181C #2A2C31
+ui_text 1296.00 37.00 13.00 #EAECEF ui "Dark mode: on"
+ui_rect 1220.00 18.00 52.00 28.00 8.00 #1D1F24 #56B4E9
+ui_text 1232.00 36.00 12.00 #56B4E9 ui "Split"
+ui_rect 0.00 64.00 1440.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 65.00 720.00 835.00 0.00 #111214 none
+ui_text 24.00 97.00 12.00 #A7ABB3 ui "Solve"
+ui_rect 24.00 113.00 672.00 150.00 12.00 #17181C #2A2C31
+ui_text 40.00 141.00 12.00 #A7ABB3 ui "Answer"
+ui_text 40.00 177.00 28.00 #EAECEF math "x = 2, x = 3"
+ui_text 40.00 205.00 12.00 #A7ABB3 math "x^2 - 5x + 6 = 0"
+ui_rect 40.00 219.00 102.00 32.00 8.00 #1D1F24 #2A2C31
+ui_text 54.00 240.00 14.00 #EAECEF ui "Graph this"
+ui_rect 24.00 279.00 672.00 144.00 12.00 #17181C #2A2C31
+ui_text 40.00 307.00 12.00 #A7ABB3 math "d/dx(x^3 + -(3 * x))"
+ui_text 40.00 337.00 20.00 #EAECEF math "3 * x^2 - 3"
+ui_text 40.00 361.00 12.00 #A7ABB3 ui "6 steps"
+ui_text 40.00 385.00 13.00 #EAECEF math "1. Use the sum rule: 3 * x^2 + -(3 * 1)"
+ui_text 40.00 409.00 13.00 #EAECEF math "2. Simplify the expression: 3 * x^2 + -3"
+ui_rect 720.00 65.00 1.00 835.00 0.00 #2A2C31 none
+ui_rect 721.00 65.00 719.00 835.00 0.00 #111214 none
+ui_text 737.00 101.00 12.00 #A7ABB3 ui "Graph"
+ui_rect 789.00 83.00 202.40 28.00 14.00 #17181C #2A2C31
+ui_dot 803.00 97.00 4.00 #0072B2 none
+ui_text 813.00 101.00 13.00 #EAECEF mono "y = x^2 + -(5 * x) + 6"
+ui_rect 999.40 83.00 80.00 28.00 14.00 #17181C #2A2C31
+ui_dot 1013.40 97.00 4.00 #E69F00 none
+ui_text 1023.40 101.00 13.00 #EAECEF mono "y = 0"
+ui_rect 1087.40 83.00 130.40 28.00 14.00 #1D1F24 #56B4E9
+ui_dot 1101.40 97.00 4.00 #009E73 none
+ui_text 1111.40 101.00 13.00 #EAECEF mono "y = x^3 - 3x"
+ui_rect 737.00 129.00 687.00 659.00 10.00 #17181C #2A2C31
+ui_rect 737.00 804.00 100.00 28.00 14.00 #1D1F24 #2A2C31
+ui_text 751.00 823.00 13.00 #EAECEF ui "Derivative"
+ui_rect 843.00 804.00 85.60 28.00 14.00 #1D1F24 #2A2C31
+ui_text 857.00 823.00 13.00 #EAECEF ui "Integral"
+ui_rect 934.60 804.00 64.00 28.00 14.00 #1D1F24 #2A2C31
+ui_text 948.60 823.00 13.00 #EAECEF ui "Roots"
+ui_rect 1004.60 804.00 78.40 28.00 14.00 #1D1F24 #2A2C31
+ui_text 1018.60 823.00 13.00 #EAECEF ui "Extrema"
+ui_rect 1089.00 804.00 71.20 28.00 14.00 #1D1F24 #2A2C31
+ui_text 1103.00 823.00 13.00 #EAECEF ui "Taylor"
+ui_rect 1169.20 808.00 1.00 20.00 0.00 #2A2C31 none
+ui_rect 1179.20 804.00 157.60 28.00 14.00 #17181C #56B4E9
+ui_text 1193.20 823.00 13.00 #56B4E9 ui "Overlay derivative"
+ui_text 737.00 864.00 12.00 #A7ABB3 math "(2, 0)"
+ui_text 887.00 864.00 12.00 #A7ABB3 math "(3, 0)"
+ui_rect 13.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 28.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 58.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 73.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 88.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 103.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 133.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 148.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 163.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 178.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 208.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 223.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 238.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 253.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 283.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 298.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 313.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 328.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 358.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 373.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 388.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 403.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 433.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 448.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 463.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 478.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 508.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 523.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 538.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 553.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 583.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 598.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 613.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 628.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 658.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 673.00 0.00 1.00 659.00 0.00 #2A2C31 none
+ui_rect 0.00 644.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 614.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 599.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 584.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 569.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 539.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 524.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 509.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 494.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 464.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 449.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 434.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 419.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 389.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 374.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 359.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 344.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 314.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 299.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 284.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 269.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 239.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 224.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 209.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 194.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 164.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 149.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 134.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 119.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 89.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 74.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 59.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 44.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 0.00 14.00 687.00 1.00 0.00 #2A2C31 none
+ui_rect 43.00 0.00 1.00 659.00 0.00 #7C818A none
+ui_rect 118.00 0.00 1.00 659.00 0.00 #7C818A none
+ui_rect 193.00 0.00 1.00 659.00 0.00 #7C818A none
+ui_rect 268.00 0.00 1.00 659.00 0.00 #7C818A none
+ui_rect 343.00 0.00 1.00 659.00 0.00 #7C818A none
+ui_rect 418.00 0.00 1.00 659.00 0.00 #7C818A none
+ui_rect 493.00 0.00 1.00 659.00 0.00 #7C818A none
+ui_rect 568.00 0.00 1.00 659.00 0.00 #7C818A none
+ui_rect 643.00 0.00 1.00 659.00 0.00 #7C818A none
+ui_rect 0.00 629.00 687.00 1.00 0.00 #7C818A none
+ui_rect 0.00 554.00 687.00 1.00 0.00 #7C818A none
+ui_rect 0.00 479.00 687.00 1.00 0.00 #7C818A none
+ui_rect 0.00 404.00 687.00 1.00 0.00 #7C818A none
+ui_rect 0.00 254.00 687.00 1.00 0.00 #7C818A none
+ui_rect 0.00 179.00 687.00 1.00 0.00 #7C818A none
+ui_rect 0.00 104.00 687.00 1.00 0.00 #7C818A none
+ui_rect 0.00 29.00 687.00 1.00 0.00 #7C818A none
+ui_rect 0.00 329.00 687.00 2.00 0.00 #A7ABB3 none
+curve_path 0 solid 2.20 #0072B2 107.60,-4.00 110.92,6.38 114.50,17.39 118.08,28.23 121.66,38.90 125.23,49.40 128.81,59.73 132.39,69.89 135.97,79.87 139.55,89.69 143.13,99.33 146.70,108.81 150.28,118.11 153.86,127.24 157.44,136.20 161.02,145.00 164.59,153.62 168.17,162.07 171.75,170.35 175.33,178.45 178.91,186.39 182.48,194.16 186.06,201.76 189.64,209.18 193.22,216.44 196.80,223.52 200.38,230.43 203.95,237.18 207.53,243.75 211.11,250.15 214.69,256.38 218.27,262.44 221.84,268.33 225.42,274.05 229.00,279.60 232.58,284.98 236.16,290.18 239.73,295.22 243.31,300.08 246.89,304.78 250.47,309.30 254.05,313.65 257.63,317.84 261.20,321.85 264.78,325.69 268.36,329.36 271.94,332.86 275.52,336.19 279.09,339.35 282.67,342.33 286.25,345.15 289.83,347.80 293.41,350.27 296.98,352.58 300.56,354.71 304.14,356.67 307.72,358.46 311.30,360.09 314.88,361.54 318.45,362.82 322.03,363.93 325.61,364.87 329.19,365.63 332.77,366.23 336.34,366.66 339.92,366.91 343.50,367.00 347.08,366.91 350.66,366.66 354.23,366.23 357.81,365.63 361.39,364.87 364.97,363.93 368.55,362.82 372.13,361.54 375.70,360.09 379.28,358.46 382.86,356.67 386.44,354.71 390.02,352.58 393.59,350.27 397.17,347.80 400.75,345.15 404.33,342.33 407.91,339.35 411.48,336.19 415.06,332.86 418.64,329.36 422.22,325.69 425.80,321.85 429.38,317.84 432.95,313.65 436.53,309.30 440.11,304.78 443.69,300.08 447.27,295.22 450.84,290.18 454.42,284.98 458.00,279.60 461.58,274.05 465.16,268.33 468.73,262.44 472.31,256.38 475.89,250.15 479.47,243.75 483.05,237.18 486.63,230.43 490.20,223.52 493.78,216.44 497.36,209.18 500.94,201.76 504.52,194.16 508.09,186.39 511.67,178.45 515.25,170.35 518.83,162.07 522.41,153.62 525.98,145.00 529.56,136.20 533.14,127.24 536.72,118.11 540.30,108.81 543.88,99.33 547.45,89.69 551.03,79.87 554.61,69.89 558.19,59.73 561.77,49.40 565.34,38.90 568.92,28.23 572.50,17.39 576.08,6.38 579.40,-4.00
+curve_path 1 solid 2.20 #E69F00 0.00,329.50 3.58,329.50 7.16,329.50 10.73,329.50 14.31,329.50 17.89,329.50 21.47,329.50 25.05,329.50 28.63,329.50 32.20,329.50 35.78,329.50 39.36,329.50 42.94,329.50 46.52,329.50 50.09,329.50 53.67,329.50 57.25,329.50 60.83,329.50 64.41,329.50 67.98,329.50 71.56,329.50 75.14,329.50 78.72,329.50 82.30,329.50 85.88,329.50 89.45,329.50 93.03,329.50 96.61,329.50 100.19,329.50 103.77,329.50 107.34,329.50 110.92,329.50 114.50,329.50 118.08,329.50 121.66,329.50 125.23,329.50 128.81,329.50 132.39,329.50 135.97,329.50 139.55,329.50 143.13,329.50 146.70,329.50 150.28,329.50 153.86,329.50 157.44,329.50 161.02,329.50 164.59,329.50 168.17,329.50 171.75,329.50 175.33,329.50 178.91,329.50 182.48,329.50 186.06,329.50 189.64,329.50 193.22,329.50 196.80,329.50 200.38,329.50 203.95,329.50 207.53,329.50 211.11,329.50 214.69,329.50 218.27,329.50 221.84,329.50 225.42,329.50 229.00,329.50 232.58,329.50 236.16,329.50 239.73,329.50 243.31,329.50 246.89,329.50 250.47,329.50 254.05,329.50 257.63,329.50 261.20,329.50 264.78,329.50 268.36,329.50 271.94,329.50 275.52,329.50 279.09,329.50 282.67,329.50 286.25,329.50 289.83,329.50 293.41,329.50 296.98,329.50 300.56,329.50 304.14,329.50 307.72,329.50 311.30,329.50 314.88,329.50 318.45,329.50 322.03,329.50 325.61,329.50 329.19,329.50 332.77,329.50 336.34,329.50 339.92,329.50 343.50,329.50 347.08,329.50 350.66,329.50 354.23,329.50 357.81,329.50 361.39,329.50 364.97,329.50 368.55,329.50 372.13,329.50 375.70,329.50 379.28,329.50 382.86,329.50 386.44,329.50 390.02,329.50 393.59,329.50 397.17,329.50 400.75,329.50 404.33,329.50 407.91,329.50 411.48,329.50 415.06,329.50 418.64,329.50 422.22,329.50 425.80,329.50 429.38,329.50 432.95,329.50 436.53,329.50 440.11,329.50 443.69,329.50 447.27,329.50 450.84,329.50 454.42,329.50 458.00,329.50 461.58,329.50 465.16,329.50 468.73,329.50 472.31,329.50 475.89,329.50 479.47,329.50 483.05,329.50 486.63,329.50 490.20,329.50 493.78,329.50 497.36,329.50 500.94,329.50 504.52,329.50 508.09,329.50 511.67,329.50 515.25,329.50 518.83,329.50 522.41,329.50 525.98,329.50 529.56,329.50 533.14,329.50 536.72,329.50 540.30,329.50 543.88,329.50 547.45,329.50 551.03,329.50 554.61,329.50 558.19,329.50 561.77,329.50 565.34,329.50 568.92,329.50 572.50,329.50 576.08,329.50 579.66,329.50 583.23,329.50 586.81,329.50 590.39,329.50 593.97,329.50 597.55,329.50 601.13,329.50 604.70,329.50 608.28,329.50 611.86,329.50 615.44,329.50 619.02,329.50 622.59,329.50 626.17,329.50 629.75,329.50 633.33,329.50 636.91,329.50 640.48,329.50 644.06,329.50 647.64,329.50 651.22,329.50 654.80,329.50 658.38,329.50 661.95,329.50 665.53,329.50 669.11,329.50 672.69,329.50 676.27,329.50 679.84,329.50 683.42,329.50 687.00,329.50
+curve_path 2 solid 3.00 #009E73 0.00,422.61 3.58,432.82 7.16,442.90 10.73,452.85 14.31,462.66 17.89,472.32 21.47,481.80 25.05,491.10 28.63,500.21 32.20,509.12 35.78,517.81 39.36,526.27 42.94,534.48 46.52,542.44 50.09,550.14 53.67,557.56 57.25,564.68 60.83,571.50 64.41,578.01 67.98,584.19 71.56,590.03 75.14,595.52 78.72,600.65 82.30,605.40 85.88,609.76 89.45,613.71 93.03,617.26 96.61,620.38 100.19,623.07 103.77,625.30 107.34,627.07 110.92,628.37 114.50,629.18 118.08,629.50 121.66,629.30 125.23,628.58 128.81,627.32 132.39,625.52 135.97,623.16 139.55,620.23 143.13,616.71 146.70,612.59 150.28,607.87 153.86,602.53 157.44,596.55 161.02,589.93 164.59,582.65 168.17,574.71 171.75,566.08 175.33,556.75 178.91,546.73 182.48,535.98 186.06,524.50 189.64,512.28 193.22,499.30 196.80,485.56 200.38,471.04 203.95,455.72 207.53,439.60 211.11,422.67 214.69,404.91 218.27,386.30 221.84,366.85 225.42,346.53 229.00,325.33 232.58,303.24 236.16,280.25 239.73,256.35 243.31,231.52 246.89,205.75 250.47,179.04 254.05,151.36 257.63,122.70 261.20,93.06 264.78,62.42 268.36,30.76 271.94,-1.91 272.16,-4.00
+ui_dot 268.50 329.50 5.00 #17181C #56B4E9
+ui_dot 418.50 329.50 5.00 #17181C #56B4E9
+"##
+    assert snap == golden
+}

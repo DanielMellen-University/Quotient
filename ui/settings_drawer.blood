@@ -1,0 +1,687 @@
+/// Settings drawer (QT-097): centralized user preferences in a calm,
+/// minimalist popover. Angle mode, theme, decimal precision, grid
+/// style, and high-contrast mode live in one Preferences value that
+/// applies to the shared workspace, the graph, and Solve readouts.
+namespace quotient_ui.settings_drawer
+
+/// Theme preference. System follows the platform appearance.
+@derive(Copy, Eq)
+pub enum ThemePref { System, Light, Dark }
+
+/// Decimal precision choices run from 2 to 10 digits.
+pub const MIN_DIGITS: u64 = 2u64
+pub const MAX_DIGITS: u64 = 10u64
+pub const DEFAULT_DIGITS: u64 = 6u64
+
+/// Saved user preferences.
+@derive(Copy, Eq)
+pub struct Preferences {
+    pub angle_mode: quotient_ui.workspace_state.AngleMode = quotient_ui.workspace_state.AngleMode.Radians
+    pub theme: ThemePref = ThemePref.System
+    pub digits: u64 = 6u64
+    pub grid: quotient_ui.polar_grid.GridMode = quotient_ui.polar_grid.GridMode.Cartesian
+    pub high_contrast: bool = false
+}
+
+/// Default preferences: radians, system theme, 6 digits, Cartesian grid,
+/// high contrast off.
+pub fn defaults() -> Preferences {
+    Preferences {}
+}
+
+/// Clamps a decimal precision choice to 2..10 digits.
+pub fn clamp_digits(digits: u64) -> u64 {
+    if digits < MIN_DIGITS { return MIN_DIGITS }
+    if digits > MAX_DIGITS { return MAX_DIGITS }
+    digits
+}
+
+/// Returns preferences with the precision clamped into range.
+pub fn normalized(p: Preferences) -> Preferences {
+    let out = p
+    out.digits = clamp_digits(p.digits)
+    out
+}
+
+/// Stable lowercase name of a theme preference.
+pub fn theme_name(theme: ThemePref) -> str {
+    match theme {
+        ThemePref.System => "system"
+        ThemePref.Light => "light"
+        ThemePref.Dark => "dark"
+    }
+}
+
+/// Parses a theme preference name. Unknown names give none.
+pub fn parse_theme(name: str) -> Option<ThemePref> {
+    if name == "system" { return .Some(ThemePref.System) }
+    if name == "light" { return .Some(ThemePref.Light) }
+    if name == "dark" { return .Some(ThemePref.Dark) }
+    .None
+}
+
+/// Stable lowercase name of a grid style, reusing the polar grid modes.
+pub fn grid_name(grid: quotient_ui.polar_grid.GridMode) -> str {
+    match grid {
+        quotient_ui.polar_grid.GridMode.Cartesian => "cartesian"
+        quotient_ui.polar_grid.GridMode.Polar => "polar"
+        quotient_ui.polar_grid.GridMode.Off => "off"
+    }
+}
+
+/// Parses a grid style name. Unknown names give none.
+pub fn parse_grid(name: str) -> Option<quotient_ui.polar_grid.GridMode> {
+    if name == "cartesian" { return .Some(quotient_ui.polar_grid.GridMode.Cartesian) }
+    if name == "polar" { return .Some(quotient_ui.polar_grid.GridMode.Polar) }
+    if name == "off" { return .Some(quotient_ui.polar_grid.GridMode.Off) }
+    .None
+}
+
+/// Parses an angle mode name, "rad" or "deg".
+pub fn parse_angle_mode(name: str) -> Option<quotient_ui.workspace_state.AngleMode> {
+    if name == "rad" { return .Some(quotient_ui.workspace_state.AngleMode.Radians) }
+    if name == "deg" { return .Some(quotient_ui.workspace_state.AngleMode.Degrees) }
+    .None
+}
+
+/// Engine angle mode matching a workspace angle mode.
+pub fn engine_angle_mode(mode: quotient_ui.workspace_state.AngleMode) -> quotient_engine.numeric.AngleMode {
+    match mode {
+        quotient_ui.workspace_state.AngleMode.Radians => .Rad
+        quotient_ui.workspace_state.AngleMode.Degrees => .Deg
+    }
+}
+
+/// Polar spoke label unit matching a workspace angle mode.
+pub fn polar_angle_unit(mode: quotient_ui.workspace_state.AngleMode) -> quotient_ui.polar_grid.AngleUnit {
+    match mode {
+        quotient_ui.workspace_state.AngleMode.Radians => quotient_ui.polar_grid.AngleUnit.Radians
+        quotient_ui.workspace_state.AngleMode.Degrees => quotient_ui.polar_grid.AngleUnit.Degrees
+    }
+}
+
+/// Header line of the saved preferences format.
+pub const FORMAT_HEADER: str = "quotient-settings 1"
+
+/// Serializes preferences to a deterministic line format:
+/// a header followed by angle, theme, digits, grid, and contrast lines.
+pub fn serialize(p: Preferences) -> str {
+    let n = normalized(p)
+    let out = FORMAT_HEADER
+    out.push("\nangle=")
+    out.push(quotient_ui.workspace_state.angle_mode_name(n.angle_mode))
+    out.push("\ntheme=")
+    out.push(theme_name(n.theme))
+    out.push("\ndigits=")
+    out.push_u64(n.digits)
+    out.push("\ngrid=")
+    out.push(grid_name(n.grid))
+    out.push("\ncontrast=")
+    out.push(if n.high_contrast { "on" } else { "off" })
+    out.push("\n")
+    move out
+}
+
+/// Reads saved preferences. Missing keys keep their defaults, unknown
+/// keys and unknown values are ignored, and digits are clamped to
+/// 2..10. Text without the format header gives none.
+pub fn deserialize(text: str) -> Option<Preferences> {
+    let lines = text.split("\n")
+    if lines.is_empty() || lines[0u64].trim() != FORMAT_HEADER { return .None }
+    let p = defaults()
+    for i in 1u64..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { continue }
+        let parts = line.split("=")
+        if parts.len() != 2u64 { continue }
+        let key = parts[0u64].trim()
+        let value = parts[1u64].trim()
+        if key == "angle" {
+            if parse_angle_mode(value) is .Some(mode) { p.angle_mode = mode }
+        } else if key == "theme" {
+            if parse_theme(value) is .Some(theme) { p.theme = theme }
+        } else if key == "digits" {
+            let parsed: Option<u64> = try { Option<u64>.Some(std.text.parse_u64(value)?) } catch { _ => Option<u64>.None }
+            if parsed is .Some(d) { p.digits = clamp_digits(d) }
+        } else if key == "grid" {
+            if parse_grid(value) is .Some(grid) { p.grid = grid }
+        } else if key == "contrast" {
+            if value == "on" { p.high_contrast = true }
+            else if value == "off" { p.high_contrast = false }
+        }
+    }
+    .Some(p)
+}
+
+/// Loads saved preferences, falling back to defaults when the text is
+/// missing or not in the saved format.
+pub fn load_or_defaults(text: str) -> Preferences {
+    match deserialize(text) {
+        .Some(p) => p
+        .None => defaults()
+    }
+}
+
+/// Copies angle mode and decimal precision into the shared workspace so
+/// both tabs read the same settings. Returns true when something changed.
+pub fn apply_to_workspace(p: Preferences, mut ws: quotient_ui.workspace_state.WorkspaceState) -> bool {
+    let n = normalized(p)
+    let changed = ws.angle_mode != n.angle_mode || ws.precision != n.digits
+    quotient_ui.workspace_state.set_angle_mode(mut ws, n.angle_mode)
+    quotient_ui.workspace_state.set_precision(mut ws, n.digits)
+    changed
+}
+
+/// Reads angle mode and decimal precision back from the shared
+/// workspace, keeping theme, grid, and contrast from `base`.
+pub fn from_workspace(base: Preferences, ws: quotient_ui.workspace_state.WorkspaceState) -> Preferences {
+    let out = base
+    out.angle_mode = ws.angle_mode
+    out.digits = clamp_digits(ws.precision)
+    out
+}
+
+/// True when the resolved appearance is dark. System follows the
+/// platform appearance passed in `system_dark`.
+pub fn resolved_dark(theme: ThemePref, system_dark: bool) -> bool {
+    match theme {
+        ThemePref.System => system_dark
+        ThemePref.Light => false
+        ThemePref.Dark => true
+    }
+}
+
+/// Design tokens for the resolved appearance.
+pub fn resolved_tokens(p: Preferences, system_dark: bool) -> quotient_ui.design.ThemeTokens {
+    quotient_ui.design.tokens(resolved_dark(p.theme, system_dark))
+}
+
+/// High-contrast light palette: pure white surfaces and black text.
+pub fn high_contrast_light() -> quotient_ui.design.ThemeTokens {
+    let t = quotient_ui.design.light()
+    t.canvas = ui.Color.from_rgb(0xffffffu32, 1.0)
+    t.surface = ui.Color.from_rgb(0xffffffu32, 1.0)
+    t.raised = ui.Color.from_rgb(0xffffffu32, 1.0)
+    t.ink = ui.Color.from_rgb(0x000000u32, 1.0)
+    t.muted = ui.Color.from_rgb(0x1a1a1au32, 1.0)
+    t.subtle = ui.Color.from_rgb(0x333333u32, 1.0)
+    t.hairline = ui.Color.from_rgb(0x000000u32, 1.0)
+    t.accent = ui.Color.from_rgb(0x003f6bu32, 1.0)
+    t.accent_ink = ui.Color.from_rgb(0xffffffu32, 1.0)
+    t
+}
+
+/// High-contrast dark palette: pure black surfaces and white text.
+pub fn high_contrast_dark() -> quotient_ui.design.ThemeTokens {
+    let t = quotient_ui.design.dark()
+    t.canvas = ui.Color.from_rgb(0x000000u32, 1.0)
+    t.surface = ui.Color.from_rgb(0x000000u32, 1.0)
+    t.raised = ui.Color.from_rgb(0x000000u32, 1.0)
+    t.ink = ui.Color.from_rgb(0xffffffu32, 1.0)
+    t.muted = ui.Color.from_rgb(0xf0f0f0u32, 1.0)
+    t.subtle = ui.Color.from_rgb(0xd0d0d0u32, 1.0)
+    t.hairline = ui.Color.from_rgb(0xffffffu32, 1.0)
+    t.accent = ui.Color.from_rgb(0x8fd3ffu32, 1.0)
+    t.accent_ink = ui.Color.from_rgb(0x000000u32, 1.0)
+    t
+}
+
+/// Tokens for the preferences: the resolved light or dark palette, or
+/// its high-contrast variant when high-contrast mode is on.
+pub fn effective_tokens(p: Preferences, system_dark: bool) -> quotient_ui.design.ThemeTokens {
+    let dark = resolved_dark(p.theme, system_dark)
+    if p.high_contrast {
+        if dark { return high_contrast_dark() }
+        return high_contrast_light()
+    }
+    quotient_ui.design.tokens(dark)
+}
+
+/// Evaluates a constant expression such as "sin(30)" with the engine,
+/// honoring the angle mode. None when the source does not parse or
+/// evaluate to a finite number.
+pub fn evaluate(source: str, mode: quotient_ui.workspace_state.AngleMode) -> Option<f64> {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc
+        .Err(_) => return .None
+    }
+    if parsed.statements.len() != 1u64 { return .None }
+    let bindings: Map<str, f64> = Map.new()
+    let value = try {
+        quotient_engine.numeric.evaluate(parsed.statements[0u64].expression, bindings, engine_angle_mode(mode))?
+    } catch {
+        _ => return .None
+    }
+    if !value.is_finite() { return .None }
+    .Some(value)
+}
+
+/// Formats a number with exactly `digits` decimal places (2..10),
+/// without trimming, so the precision setting is visible.
+pub fn format_fixed(value: f64, digits: u64) -> str {
+    if !value.is_finite() {
+        return if value.is_nan() { "NaN" } else if value > 0.0 { "inf" } else { "-inf" }
+    }
+    let p = clamp_digits(digits)
+    let scale = std.f64.pow(10.0, p.to_f64())
+    let rounded = std.f64.round(value * scale) / scale
+    let clean = if rounded == 0.0 { 0.0 } else { rounded }
+    let out = ""
+    out.push_f64(clean, p.to_u8())
+    move out
+}
+
+/// Formats a number with up to `digits` decimal places, trimming
+/// trailing fractional zeros, for compact Solve decimal readouts.
+pub fn format_decimal(value: f64, digits: u64) -> str {
+    let out = format_fixed(value, digits)
+    if !out.contains(".") { return out }
+    while out.ends_with("0") {
+        out = out.strip_suffix("0") ?? out
+    }
+    if out.ends_with(".") {
+        out = out.strip_suffix(".") ?? out
+    }
+    if out == "-0" { return "0" }
+    move out
+}
+
+/// Solve decimal readout for a constant expression, for example
+/// "sin(30) = 0.5" in degrees. Errors read "undefined".
+pub fn solve_readout(source: str, p: Preferences) -> str {
+    let out = source.clone()
+    out.push(" = ")
+    match evaluate(source, p.angle_mode) {
+        .Some(v) => out.push(format_decimal(v, p.digits))
+        .None => out.push("undefined")
+    }
+    move out
+}
+
+/// Settings drawer state: whether the popover is open, the current
+/// preferences, the platform appearance used by the System theme, the
+/// shared workspace the preferences apply to, and the last saved text.
+pub struct SettingsState {
+    pub open: bool = false
+    pub prefs: Preferences = Preferences {}
+    pub system_dark: bool = false
+    pub workspace: quotient_ui.workspace_state.WorkspaceState = quotient_ui.workspace_state.WorkspaceState {}
+    pub saved: str = ""
+    pub changes: u64 = 0u64
+}
+
+/// A closed drawer with default preferences, applied to a fresh workspace.
+pub fn new_state() -> SettingsState {
+    let s = SettingsState {}
+    apply_to_workspace(s.prefs, mut s.workspace)
+    s.saved = serialize(s.prefs)
+    s
+}
+
+/// Restores a drawer from saved preferences text.
+pub fn restore_state(saved: str) -> SettingsState {
+    let s = new_state()
+    s.prefs = load_or_defaults(saved)
+    apply_to_workspace(s.prefs, mut s.workspace)
+    s.saved = serialize(s.prefs)
+    s
+}
+
+/// Opens or closes the popover.
+pub fn toggle_open(mut s: SettingsState) {
+    s.open = !s.open
+}
+
+/// Records the platform appearance for the System theme.
+pub fn set_system_dark(mut s: SettingsState, dark: bool) {
+    s.system_dark = dark
+}
+
+/// Replaces preferences, normalizes them, applies them to the workspace
+/// right away, and refreshes the saved text. Returns true on change.
+pub fn set_preferences(mut s: SettingsState, p: Preferences) -> bool {
+    let n = normalized(p)
+    if n == s.prefs { return false }
+    s.prefs = n
+    apply_to_workspace(n, mut s.workspace)
+    s.saved = serialize(n)
+    s.changes = s.changes + 1u64
+    true
+}
+
+/// User actions on the settings popover.
+@derive(Copy, Eq)
+pub enum SettingsMsg {
+    ToggleOpen
+    SetAngle(quotient_ui.workspace_state.AngleMode)
+    SetTheme(ThemePref)
+    SetDigits(u64)
+    StepDigits(i64)
+    SetGrid(quotient_ui.polar_grid.GridMode)
+    SetHighContrast(bool)
+    Reset
+}
+
+/// Applies one popover action. Preference changes take effect at once.
+/// Returns true when preferences changed.
+pub fn update(mut s: SettingsState, msg: SettingsMsg) -> bool {
+    let p = s.prefs
+    match msg {
+        SettingsMsg.ToggleOpen => {
+            toggle_open(mut s)
+            return false
+        }
+        SettingsMsg.SetAngle(mode) => { p.angle_mode = mode }
+        SettingsMsg.SetTheme(theme) => { p.theme = theme }
+        SettingsMsg.SetDigits(d) => { p.digits = clamp_digits(d) }
+        SettingsMsg.StepDigits(delta) => {
+            if delta < 0i64 {
+                let down = (-delta).to_u64()
+                p.digits = if p.digits > down { p.digits - down } else { 0u64 }
+            } else {
+                p.digits = p.digits + delta.to_u64()
+            }
+            p.digits = clamp_digits(p.digits)
+        }
+        SettingsMsg.SetGrid(grid) => { p.grid = grid }
+        SettingsMsg.SetHighContrast(on) => { p.high_contrast = on }
+        SettingsMsg.Reset => { p = defaults() }
+    }
+    set_preferences(mut s, p)
+}
+
+/// What the active graph shows under the current preferences.
+pub struct GraphView {
+    pub dark: bool
+    pub grid: quotient_ui.polar_grid.GridMode
+    pub angle_unit: quotient_ui.polar_grid.AngleUnit
+    pub tokens: quotient_ui.design.ThemeTokens
+    pub stroke_scale: f32
+}
+
+/// Graph view derived from preferences and the platform appearance.
+/// High contrast draws grid lines a little heavier.
+pub fn graph_view(p: Preferences, system_dark: bool) -> GraphView {
+    GraphView {
+        dark: resolved_dark(p.theme, system_dark)
+        grid: p.grid
+        angle_unit: polar_angle_unit(p.angle_mode)
+        tokens: effective_tokens(p, system_dark)
+        stroke_scale: if p.high_contrast { 1.5 } else { 1.0 }
+    }
+}
+
+/// Short summary of the live state, used by tests and status text.
+pub fn summary(s: SettingsState) -> str {
+    let out = quotient_ui.workspace_state.angle_mode_name(s.workspace.angle_mode)
+    out.push(" ")
+    out.push(theme_name(s.prefs.theme))
+    out.push(if resolved_dark(s.prefs.theme, s.system_dark) { "(dark)" } else { "(light)" })
+    out.push(" digits=")
+    out.push_u64(s.workspace.precision)
+    out.push(" grid=")
+    out.push(grid_name(s.prefs.grid))
+    out.push(if s.prefs.high_contrast { " contrast=on" } else { " contrast=off" })
+    move out
+}
+
+/// Scene size of the settings popover snapshot.
+pub const SCENE_W: f32 = 960.0
+pub const SCENE_H: f32 = 640.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+/// Uppercase #RRGGBB text for a color.
+pub fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, rx: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, rx); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+priv fn push_line(mut out: str, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: str) {
+    out.push("line ")
+    push_px(mut out, x0); out.push(" ")
+    push_px(mut out, y0); out.push(" ")
+    push_px(mut out, x1); out.push(" ")
+    push_px(mut out, y1); out.push(" ")
+    push_px(mut out, width); out.push(" ")
+    out.push(color); out.push("\n")
+}
+
+priv fn push_circle(mut out: str, cx: f32, cy: f32, r: f32, width: f32, color: str) {
+    out.push("circle ")
+    push_px(mut out, cx); out.push(" ")
+    push_px(mut out, cy); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    push_px(mut out, width); out.push(" ")
+    out.push(color); out.push("\n")
+}
+
+/// Graph preview area on the left of the scene.
+pub const GRAPH_X: f32 = 24.0
+pub const GRAPH_Y: f32 = 208.0
+pub const GRAPH_W: f32 = 552.0
+pub const GRAPH_H: f32 = 408.0
+pub const GRAPH_STEP: f32 = 48.0
+
+/// Draws the graph preview grid for the current grid style: Cartesian
+/// lines, polar rings and spokes, or axes only when the grid is off.
+priv fn push_graph(mut out: str, view: GraphView) {
+    let t = view.tokens
+    let grid = hex_color(t.hairline)
+    let axis = hex_color(if view.dark || t.ink == t.hairline { t.muted } else { t.muted })
+    let curve = hex_color(t.accent)
+    push_rect(mut out, GRAPH_X, GRAPH_Y, GRAPH_W, GRAPH_H, quotient_ui.design.RADIUS_CARD, hex_color(t.surface), hex_color(t.hairline))
+    let cx = GRAPH_X + GRAPH_W * 0.5
+    let cy = GRAPH_Y + GRAPH_H * 0.5
+    let w = view.stroke_scale
+    match view.grid {
+        quotient_ui.polar_grid.GridMode.Cartesian => {
+            let x = cx - GRAPH_STEP * 5.0
+            while x <= GRAPH_X + GRAPH_W - 1.0 {
+                if x >= GRAPH_X + 1.0 && (x - cx).abs() > 0.5 { push_line(mut out, x, GRAPH_Y + 1.0, x, GRAPH_Y + GRAPH_H - 1.0, w, grid) }
+                x = x + GRAPH_STEP
+            }
+            let y = cy - GRAPH_STEP * 4.0
+            while y <= GRAPH_Y + GRAPH_H - 1.0 {
+                if y >= GRAPH_Y + 1.0 && (y - cy).abs() > 0.5 { push_line(mut out, GRAPH_X + 1.0, y, GRAPH_X + GRAPH_W - 1.0, y, w, grid) }
+                y = y + GRAPH_STEP
+            }
+        }
+        quotient_ui.polar_grid.GridMode.Polar => {
+            let r = GRAPH_STEP
+            while r <= GRAPH_STEP * 4.0 + 0.5 {
+                push_circle(mut out, cx, cy, r, w, grid)
+                r = r + GRAPH_STEP
+            }
+            for i in 0u64..6u64 {
+                let a = i.to_f64() * std.f64.PI / 6.0
+                let dx = (std.f64.cos(a) * 200.0).to_f32()
+                let dy = (std.f64.sin(a) * 200.0).to_f32()
+                if i != 0u64 && i != 3u64 {
+                    push_line(mut out, cx - dx, cy + dy, cx + dx, cy - dy, w, grid)
+                }
+            }
+        }
+        quotient_ui.polar_grid.GridMode.Off => {}
+    }
+    push_line(mut out, GRAPH_X + 1.0, cy, GRAPH_X + GRAPH_W - 1.0, cy, 1.5 * w, axis)
+    push_line(mut out, cx, GRAPH_Y + 1.0, cx, GRAPH_Y + GRAPH_H - 1.0, 1.5 * w, axis)
+    // y = sin(x) sampled across the preview, using the angle unit only for labels.
+    let px = GRAPH_X + 1.0
+    let prev_y = cy
+    let first = true
+    while px < GRAPH_X + GRAPH_W - 1.0 {
+        let nx = px + 4.0
+        let wx = ((nx - cx) / GRAPH_STEP).to_f64()
+        let ny = cy - (std.f64.sin(wx) * GRAPH_STEP.to_f64()).to_f32()
+        if !first { push_line(mut out, px, prev_y, nx, ny, 2.0, curve) }
+        prev_y = ny
+        first = false
+        px = nx
+    }
+    let label = "Grid: "
+    label.push(grid_name(view.grid))
+    label.push(if view.angle_unit is quotient_ui.polar_grid.AngleUnit.Degrees { ", degrees" } else { ", radians" })
+    push_text(mut out, GRAPH_X + 16.0, GRAPH_Y + 26.0, quotient_ui.design.TEXT_CAPTION, hex_color(t.muted), "ui", label)
+}
+
+/// Settings popover bounds, anchored under the top bar on the right.
+pub const POP_X: f32 = 600.0
+pub const POP_Y: f32 = 64.0
+pub const POP_W: f32 = 336.0
+pub const POP_H: f32 = 552.0
+pub const CHIP_H: f32 = 32.0
+
+/// Draws one segmented control row of chips. The selected chip uses the
+/// accent fill. Returns nothing; chips share the row width evenly.
+priv fn push_segments(mut out: str, y: f32, labels: Vec<str>, selected: u64, t: quotient_ui.design.ThemeTokens) {
+    let x0 = POP_X + 16.0
+    let total = POP_W - 32.0
+    let n = labels.len()
+    if n == 0u64 { return }
+    let w = total / n.to_f32()
+    push_rect(mut out, x0, y, total, CHIP_H, quotient_ui.design.RADIUS_CONTROL, hex_color(t.canvas), hex_color(t.hairline))
+    for i in 0u64..n {
+        let x = x0 + w * i.to_f32()
+        let on = i == selected
+        if on {
+            push_rect(mut out, x + 2.0, y + 2.0, w - 4.0, CHIP_H - 4.0, quotient_ui.design.RADIUS_CONTROL - 2.0, hex_color(t.accent), "none")
+        }
+        let color = if on { hex_color(t.accent_ink) } else { hex_color(t.ink) }
+        let text_w = labels[i].len().to_f32() * 7.0
+        push_text(mut out, x + (w - text_w) * 0.5, y + 21.0, 13.0, color, "ui", labels[i].clone())
+    }
+}
+
+priv fn push_row_label(mut out: str, y: f32, text: str, t: quotient_ui.design.ThemeTokens) {
+    push_text(mut out, POP_X + 16.0, y, quotient_ui.design.TEXT_CAPTION, hex_color(t.muted), "ui", text)
+}
+
+fn index_theme(theme: ThemePref) -> u64 {
+    match theme {
+        ThemePref.System => 0u64
+        ThemePref.Light => 1u64
+        ThemePref.Dark => 2u64
+    }
+}
+
+fn index_grid(grid: quotient_ui.polar_grid.GridMode) -> u64 {
+    match grid {
+        quotient_ui.polar_grid.GridMode.Cartesian => 0u64
+        quotient_ui.polar_grid.GridMode.Polar => 1u64
+        quotient_ui.polar_grid.GridMode.Off => 2u64
+    }
+}
+
+/// Draws the settings popover with its five controls.
+priv fn push_popover(mut out: str, s: SettingsState, t: quotient_ui.design.ThemeTokens) {
+    push_rect(mut out, POP_X, POP_Y, POP_W, POP_H, quotient_ui.design.RADIUS_CARD, hex_color(t.raised), hex_color(t.hairline))
+    push_text(mut out, POP_X + 16.0, POP_Y + 34.0, quotient_ui.design.TEXT_TITLE, hex_color(t.ink), "ui", "Settings")
+    let p = s.prefs
+
+    push_row_label(mut out, POP_Y + 68.0, "Angle Mode", t)
+    let angle_sel = if p.angle_mode is quotient_ui.workspace_state.AngleMode.Degrees { 1u64 } else { 0u64 }
+    push_segments(mut out, POP_Y + 78.0, ["Radians", "Degrees"], angle_sel, t)
+
+    push_row_label(mut out, POP_Y + 140.0, "Theme", t)
+    push_segments(mut out, POP_Y + 150.0, ["System", "Light", "Dark"], index_theme(p.theme), t)
+
+    push_row_label(mut out, POP_Y + 212.0, "Decimal Precision", t)
+    let sy = POP_Y + 222.0
+    let x0 = POP_X + 16.0
+    push_rect(mut out, x0, sy, 40.0, CHIP_H, quotient_ui.design.RADIUS_CONTROL, hex_color(t.canvas), hex_color(t.hairline))
+    push_text(mut out, x0 + 16.0, sy + 21.0, 14.0, hex_color(t.ink), "ui", "-")
+    push_rect(mut out, x0 + 48.0, sy, POP_W - 32.0 - 96.0, CHIP_H, quotient_ui.design.RADIUS_CONTROL, hex_color(t.canvas), hex_color(t.hairline))
+    let digits = ""
+    digits.push_u64(p.digits)
+    digits.push(" digits")
+    push_text(mut out, x0 + 48.0 + 72.0, sy + 21.0, 13.0, hex_color(t.ink), "ui", digits)
+    push_rect(mut out, x0 + POP_W - 32.0 - 40.0, sy, 40.0, CHIP_H, quotient_ui.design.RADIUS_CONTROL, hex_color(t.canvas), hex_color(t.hairline))
+    push_text(mut out, x0 + POP_W - 32.0 - 24.0, sy + 21.0, 14.0, hex_color(t.ink), "ui", "+")
+
+    push_row_label(mut out, POP_Y + 284.0, "Grid", t)
+    push_segments(mut out, POP_Y + 294.0, ["Cartesian", "Polar", "Off"], index_grid(p.grid), t)
+
+    push_row_label(mut out, POP_Y + 356.0, "High-Contrast Mode", t)
+    push_segments(mut out, POP_Y + 366.0, ["Off", "On"], if p.high_contrast { 1u64 } else { 0u64 }, t)
+
+    push_text(mut out, POP_X + 16.0, POP_Y + 440.0, quotient_ui.design.TEXT_CAPTION, hex_color(t.muted), "ui", "Changes apply right away and are saved.")
+}
+
+/// Draw-command snapshot of the app with the settings popover open:
+/// top bar, Solve decimal readout, graph preview, and the popover.
+pub fn scene_snapshot(s: SettingsState) -> str {
+    let view = graph_view(s.prefs, s.system_dark)
+    let t = view.tokens
+    let out = if view.dark { "dark" } else { "light" }
+    out.push(" settings scene=")
+    push_px(mut out, SCENE_W); out.push("x"); push_px(mut out, SCENE_H)
+    out.push(" "); out.push(summary(s)); out.push("\n")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, hex_color(t.canvas), "none")
+    push_rect(mut out, 0.0, 0.0, SCENE_W, 52.0, 0.0, hex_color(t.surface), "none")
+    push_line(mut out, 0.0, 52.0, SCENE_W, 52.0, 1.0, hex_color(t.hairline))
+    push_text(mut out, 24.0, 33.0, 16.0, hex_color(t.ink), "ui", "Quotient")
+    push_text(mut out, 132.0, 33.0, 14.0, hex_color(t.muted), "ui", "Solve")
+    push_text(mut out, 184.0, 33.0, 14.0, hex_color(t.ink), "ui", "Graph")
+    push_text(mut out, 872.0, 33.0, 14.0, hex_color(t.accent), "ui", "Settings")
+
+    push_rect(mut out, 24.0, 72.0, 552.0, 116.0, quotient_ui.design.RADIUS_CARD, hex_color(t.surface), hex_color(t.hairline))
+    push_text(mut out, 40.0, 98.0, quotient_ui.design.TEXT_CAPTION, hex_color(t.muted), "ui", "Solve decimal readout")
+    push_text(mut out, 40.0, 136.0, quotient_ui.design.TEXT_DISPLAY, hex_color(t.ink), "math", solve_readout("sin(30)", s.prefs))
+    let pi = "pi = "
+    match evaluate("pi", s.prefs.angle_mode) {
+        .Some(v) => pi.push(format_fixed(v, s.prefs.digits))
+        .None => pi.push("undefined")
+    }
+    push_text(mut out, 40.0, 168.0, quotient_ui.design.TEXT_BODY, hex_color(t.muted), "mono", pi)
+
+    push_graph(mut out, view)
+    if s.open { push_popover(mut out, s, t) }
+    move out
+}
+
+/// Golden scene: the popover open with default preferences. The dark
+/// golden uses the System theme with a dark platform appearance.
+pub fn golden_snapshot(dark: bool) -> str {
+    let s = new_state()
+    s.open = true
+    s.system_dark = dark
+    scene_snapshot(s)
+}
