@@ -148,7 +148,7 @@ export function buildTemplate(name) {
 export function insertTemplateByName(doc, name, edit) {
   const built = buildTemplate(name)
   const nodes = built.nodes
-  if (nodes.length === 1 && slotCount(nodes[0]) > 0) {
+  if (nodes.length === 1) {
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc
   }

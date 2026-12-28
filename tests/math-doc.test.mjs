@@ -557,6 +557,17 @@ test('a filled square leaves the caret after the power instead of inside its bas
   assert.equal(source(filled).source, 'x^2')
 })
 
+test('symbol template insertion replaces a selected expression across slots', () => {
+  const doc = createDocument([frac([id('a')], [id('b')])])
+  edit.setSelection(doc,
+    { path: [{ index: 0, slot: 'numerator' }], offset: 0 },
+    { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+  insertTemplateByName(doc, 'pi', edit)
+  valid(doc)
+  assert.equal(source(doc).source, 'pi')
+  assert.deepEqual(doc.caret, { path: [], offset: 1 })
+})
+
 test('a template applied across fraction slots uses the displayed whole selection', () => {
   const selected = () => {
     const doc = createDocument([frac([id('a')], [id('b')])])
