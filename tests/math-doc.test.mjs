@@ -541,6 +541,13 @@ test('uppercase Greek keyboard follows the design and keeps capital Pi an identi
   assert.equal(buildTemplate('pi').nodes[0].kind, 'symbol')
 })
 
+test('uppercase Greek glyphs use italic identifier styling, including Pi and Upsilon', () => {
+  for (const key of GREEK_UPPER_KEYS) {
+    const doc = createDocument(buildTemplate(key.id).nodes)
+    assert.ok(renderMath(doc).includes('mq-tok mq-id">' + key.caption + '</span>'), key.id)
+  }
+})
+
 test('pinned top templates have exact order, labels and independently buildable IDs', () => {
   assert.deepEqual(PINNED_TOP_TEMPLATES.map(key => key.id), [
     'square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi',
