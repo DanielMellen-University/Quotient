@@ -51,3 +51,13 @@ Quotient
   docs/     Design notes, API contract, and demo media
   scripts/  Build, test, benchmark, and media scripts
 ```
+
+### Why Blood
+
+Blood compiles to native code and to WebAssembly from the same source, and its `pkg/ui` and `ui.web` libraries provide a GPU-rendered UI for Linux desktop and the browser. That made one language enough for both halves of the app:
+
+- The UI calls the engine directly as Blood modules (`quotient_engine.api`) and passes typed expression trees. There is no JSON encoding on the path that redraws the graph every frame.
+- The engine also builds as a standalone `wasm32-unknown-unknown` module with a versioned JSON interface (`quotient_call`) for the golden tests, fuzzers, and other tools. Both paths run the same engine code.
+- One codebase produces the browser build and the Linux desktop build.
+
+The [first decision record](docs/adr/0001-blood-ui-and-flutter-fallback.md) set up an early UI prototype with a Flutter web fallback in reserve. The [UI spike report](docs/UI_SPIKE.md) recorded a GO verdict, so Quotient stayed all-Blood.
