@@ -550,3 +550,11 @@ test('incremental composite relations become one baseline operator token', async
     assert.equal(toEditorSource(doc), 'x^(x ' + relation + ' 2)')
   }
 })
+
+
+test('QT141 renders all inverse trigonometric arc names upright', () => {
+  for (const name of ['arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc']) {
+    const out = html(documentFromTyping(name + '(x)'))
+    assert.match(out, new RegExp('class="mq-tok mq-fn"[^>]*>' + name + '</span>'))
+  }
+})

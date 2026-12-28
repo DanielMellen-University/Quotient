@@ -27,7 +27,8 @@ const GLYPHS = {
 
 const UPRIGHT_FUNCTIONS = new Set([
   'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
-  'arcsin', 'arccos', 'arctan', 'ln', 'log', 'exp', 'lim', 'max', 'min', 'gcd', 'lcm', 'det',
+  'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc',
+  'ln', 'log', 'exp', 'lim', 'max', 'min', 'gcd', 'lcm', 'det',
 ])
 
 export function tokenGlyph(node) {
