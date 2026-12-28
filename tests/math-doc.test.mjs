@@ -498,7 +498,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -506,6 +506,18 @@ test('keyboard templates cover the Symbolab tabs', () => {
   assert.ok(names.length >= 100, 'template count ' + names.length)
   for (const name of ['square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi', 'integral', 'ddx', 'piecewise-2', 'matrix-2x2', 'column-vector-7', 'alpha', 'Omega', 'arcsin']) {
     assert.ok(names.includes(name), name)
+  }
+})
+
+test('pinned top templates have exact order, labels and independently buildable IDs', () => {
+  assert.deepEqual(PINNED_TOP_TEMPLATES.map(key => key.id), [
+    'square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi',
+    'theta', 'infinity', 'integral', 'ddx',
+  ])
+  assert.equal(new Set(PINNED_TOP_TEMPLATES.map(key => key.label)).size, 11)
+  for (const key of PINNED_TOP_TEMPLATES) {
+    assert.ok(key.caption && Object.isFrozen(key))
+    valid(createDocument(buildTemplate(key.id).nodes))
   }
 })
 
