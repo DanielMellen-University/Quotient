@@ -239,9 +239,10 @@ function graphItemBody(r) {
       '<tbody><tr><td>—</td><td>—</td></tr></tbody></table>')
   }
   if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty">0 items</span>')
-  if (!isGraphExpression(r)) {
-    return graphItemShell(r, r.type === 'note' ? '<span class="row-kind-empty">Empty note</span>' : '')
+  if (r.type === 'image') {
+    return graphItemShell(r, '<span class="row-image-placeholder">' + ITEM_ICONS.image + 'No image</span>')
   }
+  if (r.type === 'note') return graphItemShell(r, '<span class="row-kind-empty">Empty note</span>')
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
     '"><div class="row-sub"></div></div>'
