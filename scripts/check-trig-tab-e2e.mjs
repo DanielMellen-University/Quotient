@@ -131,6 +131,29 @@ async function testNames(page) {
   return 'both workspaces have four unique, locally linked group labels'
 }
 
+async function testFocusIndicator(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  await page.key('Tab')
+  assert.equal(await inspect(page, "return document.activeElement.dataset.trigKey"), 'sin')
+  const outline = () => inspect(page, `
+    const key = document.activeElement
+    const style = getComputedStyle(key)
+    return [key.matches(':focus-visible'), style.outlineStyle, style.outlineWidth]
+  `)
+  assert.deepEqual(await outline(), [true, 'solid', '2px'])
+  await page.s.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] })
+  try {
+    assert.equal(await inspect(page, "return matchMedia('(forced-colors: active)').matches"), true)
+    assert.deepEqual(await outline(), [true, 'solid', '2px'])
+  } finally {
+    await page.s.send('Emulation.setEmulatedMedia', { features: [] })
+  }
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'Tab reaches the first key with visible focus in both contrast modes'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -138,4 +161,5 @@ export const trigScenarios = [
   { name: 'QT-141 inverse hyperbolic keys insert in Solve', fn: testInverseHyperbolic },
   { name: 'QT-141 fits four separate function groups inside the Solve keyboard', fn: testLayout },
   { name: 'QT-141 links every visible family heading to its group in both docks', fn: testNames },
+  { name: 'QT-141 keeps a real keyboard focus ring including forced colors', fn: testFocusIndicator },
 ]
