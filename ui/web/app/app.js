@@ -3,7 +3,7 @@ import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
-import { createPackLoader, packForSolve } from './pack-loader.js'
+import { PACKS, createPackLoader, packForSolve } from './pack-loader.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -76,10 +76,17 @@ function updateHint() {
   hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
 }
 
+function packLoadingHtml(id) {
+  return '<div class="pack-loading" role="status" data-pack-loading="' + esc(id) + '"><span class="pack-spinner" aria-hidden="true"></span>Loading the ' + esc(PACKS[id].label) + ' pack...</div>'
+}
+
 async function solve() {
   const text = $('solve-input').value.trim()
   const seq = ++solveSeq
-  const got = await packs.load(packForSolve(text, state.action))
+  const packId = packForSolve(text, state.action)
+  // Show the indicator only when this solve has to wait for a pack download.
+  if (packs.isAvailable(packId) && !packs.isLoaded(packId)) $('solve-output').innerHTML = packLoadingHtml(packId)
+  const got = await packs.load(packId)
   if (seq !== solveSeq) return
   if (got.status === 'error') return
   // Domain packs that are not split out yet, and loaded packs whose
