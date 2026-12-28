@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemType, isGraphExpression, toggleGraphRow, visibilityLabel } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -44,4 +44,17 @@ test('visibility describes the available action without changing item identity',
   assert.equal(toggleGraphRow(row), true)
   assert.deepEqual([row.id, row.number, row.color, row.source], [1, 1, 0, 'y = x'])
   assert.equal(visibilityLabel(appendGraphRow(state, '', { type: 'note' })), 'Hide note 2')
+})
+
+test('Add Item navigation wraps, honors Home and End, and maps displayed keys', () => {
+  assert.equal(graphMenuIndex(4, 'ArrowDown', 5), 0)
+  assert.equal(graphMenuIndex(0, 'ArrowUp', 5), 4)
+  assert.equal(graphMenuIndex(-1, 'ArrowUp', 5), 4)
+  assert.equal(graphMenuIndex(2, 'Home', 5), 0)
+  assert.equal(graphMenuIndex(2, 'End', 5), 4)
+  assert.equal(graphMenuIndex(2, 'Tab', 5), null)
+  assert.equal(graphMenuIndex(0, 'End', 0), null)
+  assert.deepEqual(['E', 'n', 'T', 'f', 'i'].map(key => graphItemForKey(key).id),
+    ['expression', 'note', 'table', 'folder', 'image'])
+  assert.equal(graphItemForKey('x'), undefined)
 })

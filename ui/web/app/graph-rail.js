@@ -37,3 +37,16 @@ export function toggleGraphRow(row) {
   row.visible = !row.visible
   return row.visible
 }
+
+export function graphMenuIndex(index, key, count) {
+  if (count <= 0) return null
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  if (key === 'ArrowDown') return (index + 1) % count
+  if (key === 'ArrowUp') return index < 0 ? count - 1 : (index + count - 1) % count
+  return null
+}
+
+export function graphItemForKey(key) {
+  return GRAPH_ITEM_TYPES.find(type => type.key === key.toLowerCase())
+}

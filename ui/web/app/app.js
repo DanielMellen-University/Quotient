@@ -8,7 +8,7 @@ import { getOperation, operationForChip, packForOperation, validateOperationInpu
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard } from './keyboard-panel.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemType, isGraphExpression, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -524,10 +524,11 @@ function wireGraph() {
   new ResizeObserver(guard(() => { if (state.view !== 'solve') layoutGraph() })).observe($('plane'))
 }
 
-function showAddGraphItem(open) {
+function showAddGraphItem(open, focusIndex = 0) {
   const menu = $('add-item-menu')
   menu.hidden = !open
   $('add-row').setAttribute('aria-expanded', String(open))
+  if (open) menu.children[focusIndex]?.focus()
 }
 
 function addGraphItem(type) {
@@ -541,8 +542,30 @@ function addGraphItem(type) {
 function wireAddGraphItem() {
   const menu = $('add-item-menu')
   menu.innerHTML = GRAPH_ITEM_TYPES.map(type =>
-    '<button type="button" role="menuitem" data-type="' + type.id + '">' + type.label + '</button>').join('')
-  $('add-row').addEventListener('click', guard(() => showAddGraphItem(menu.hidden)))
+    '<button type="button" role="menuitem" tabindex="-1" data-type="' + type.id +
+    '" aria-keyshortcuts="' + type.key.toUpperCase() + '">' + type.label + '<kbd aria-hidden="true">' +
+    type.key.toUpperCase() + '</kbd></button>').join('')
+  const trigger = $('add-row')
+  trigger.addEventListener('click', guard(() => showAddGraphItem(menu.hidden)))
+  trigger.addEventListener('keydown', guard(event => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    showAddGraphItem(true, event.key === 'ArrowUp' ? menu.children.length - 1 : 0)
+  }))
+  menu.addEventListener('keydown', guard(event => {
+    const options = [...menu.children]
+    const index = graphMenuIndex(options.indexOf(event.target), event.key, options.length)
+    if (index !== null) {
+      event.preventDefault()
+      options[index].focus()
+      return
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.repeat) return
+    const type = graphItemForKey(event.key)
+    if (!type) return
+    event.preventDefault()
+    addGraphItem(type.id)
+  }))
   menu.addEventListener('click', guard(event => {
     const option = event.target.closest('[role=menuitem]')
     if (option) addGraphItem(option.dataset.type)
