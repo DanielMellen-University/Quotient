@@ -785,3 +785,14 @@ test('Basic direct trig keys share their call templates', () => {
     assert.equal(source(doc).source, name + '(x)')
   }
 })
+
+test('Basic reciprocal trig keys share their call templates', () => {
+  for (const name of ['cot', 'csc', 'sec']) {
+    assert.equal(BASIC_TEMPLATES.filter(key => key.id === name).length, 1)
+    const doc = createDocument()
+    insertTemplateByName(doc, name, edit)
+    assert.equal(doc.caret.path.at(-1).slot, 'body')
+    type(doc, 'x')
+    assert.equal(source(doc).source, name + '(x)')
+  }
+})

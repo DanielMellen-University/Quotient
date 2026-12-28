@@ -66,6 +66,9 @@ export const BASIC_TEMPLATES = Object.freeze([
   ['sin', 'Sine', 'sin(□)', true],
   ['cos', 'Cosine', 'cos(□)', true],
   ['tan', 'Tangent', 'tan(□)', true],
+  ['cot', 'Cotangent', 'cot(□)', true],
+  ['csc', 'Cosecant', 'csc(□)', true],
+  ['sec', 'Secant', 'sec(□)', true],
 ].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
 // Basic tab
