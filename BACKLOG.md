@@ -194,3 +194,10 @@ rules. A completion marker links the merged work by PR number.
 - **QT-188:** Multivariable extrema and tangent planes
 - **QT-189:** Series convergence tests with steps
 - **QT-190:** Power series radius and interval of convergence, and Taylor series extensions
+- **QT-191:** Laplace transforms with steps
+- **QT-192:** Inverse Laplace transforms and solving IVPs with Laplace transforms
+- **QT-193:** Fourier series and Fourier transforms
+- **QT-194:** Second-order and higher-order linear ODEs, including Cauchy-Euler equations
+- **QT-195:** First-order ODE types: exact, homogeneous, Bernoulli, and substitution
+- **QT-196:** Systems of linear differential equations
+- **QT-197:** Series solutions of ODEs and Frobenius method
