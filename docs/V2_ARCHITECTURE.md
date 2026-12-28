@@ -427,3 +427,70 @@ Gzip method: pack gates use Node `zlib.gzipSync` with default options, the same
 method as `scripts/check-wasm-memory-audit.mjs`. The web bundle keeps the
 `gzip -c` method used by `scripts/build-ui-web.sh`. Reports name the method so
 the two are not compared directly.
+
+## 11. Relative asset path contract
+
+The live demo is served from `https://danielmellen-university.github.io/Quotient/`
+on the `0/quotient-live-demo` branch. A path that starts with `/` resolves to
+the site root, not to `/Quotient/`, and returns 404. Every asset reference must
+therefore be relative.
+
+Rules:
+
+1. Pack files live next to `index.html` in a `packs/` directory:
+   `./packs/quotient_core.wasm`, `./packs/quotient_algebra.wasm`, and so on.
+2. JS resolves pack URLs against the module URL, not against the page or the
+   site root: `new URL('./packs/' + name + '.wasm', import.meta.url)`. Because
+   `engine.js` and the loader sit in the same directory as `index.html`, this
+   resolves under `/Quotient/` on Pages and under `/` in local serving.
+3. No reference may start with `/`, and no reference may hard-code the host or
+   the `/Quotient/` prefix.
+4. ES module imports stay relative, as they are today (`./engine.js`,
+   `./graph.js`, `./mathfmt.js`, `./solve.js`). The current `surface.wasm`
+   default `surface.wasm` in `loadEngine` is relative and stays that way.
+5. `index.html` keeps relative `href` and `src` attributes, as it does today
+   (`app.css`, `app.js`).
+
+Checks:
+
+- A static check scans `ui/web/app/` and the built bundle for asset references
+  that start with `/` or contain `://`, and fails with the file and line.
+- An E2E check serves the bundle under a `/Quotient/` prefix and confirms that
+  every pack request returns 200 and no request goes to the site root.
+
+## 12. Lazy loading, caching, and fallback
+
+The loader lives in the web host and owns pack instances.
+
+### Lifecycle
+
+1. Startup loads `surface.wasm` and the core pack. No domain pack is fetched.
+2. When an operation needs a domain pack, the router asks the loader for it.
+3. The loader returns the cached instance if the pack is loaded. If a load is
+   already in flight, it returns the same promise, so concurrent requests cause
+   exactly one fetch.
+4. Otherwise it fetches the pack, instantiates it with
+   `WebAssembly.instantiateStreaming` when the response has the
+   `application/wasm` content type, and falls back to `arrayBuffer` plus
+   `WebAssembly.instantiate` otherwise.
+5. After instantiation it calls `quotient_pack_info` and checks the pack name
+   and protocol version before the pack is used.
+6. A loaded pack stays instantiated for the life of the page.
+
+### Loading state and errors
+
+- While a pack loads, the Solve view shows a small loading indicator on the
+  pending result. Input stays editable.
+- If a fetch fails (network error or non-200 status), the result area shows
+  which pack failed and offers a retry. Other operations and the Graph view
+  keep working.
+- If instantiation fails or the pack reports an incompatible protocol version,
+  the pack is marked failed, the error is shown, and the loader does not retry
+  automatically.
+- A failed load is not cached as a success, so a manual retry fetches again.
+
+### Prefetch
+
+The host may prefetch a pack when the user opens a panel that will need it,
+for example the matrix keyboard tab. Prefetch uses the same loader path and
+the same cache, so it never causes a second fetch.
