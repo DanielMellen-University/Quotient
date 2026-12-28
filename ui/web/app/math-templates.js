@@ -4,8 +4,9 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
 } from './math-doc.js'
+import { deleteExpressionSelection, setCaret } from './math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -32,8 +33,13 @@ export const GREEK_UPPER_KEYS = Object.freeze([
   ['Psi', 'Ψ'], ['Omega', 'Ω'],
 ].map(([id, caption, name = id]) => Object.freeze({ id, caption, label: 'Uppercase Greek ' + name })))
 const GREEK_KEY_IDS = new Set([...GREEK_LOWER_KEYS, ...GREEK_UPPER_KEYS].map(key => key.id))
-const TRIG = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
-  'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc', 'arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']
+// The same insertion IDs can appear in both Basic and this dedicated group.
+export const TRIG_KEY_FAMILIES = Object.freeze([
+  ['trig', 'Trigonometric functions', ['sin', 'cos', 'tan', 'cot', 'sec', 'csc']],
+  ['hyperbolic', 'Hyperbolic functions', ['sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch']],
+  ['inverse', 'Inverse trigonometric functions', ['arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc']],
+  ['inverse-hyperbolic', 'Inverse hyperbolic functions', ['arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']],
+].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(keys) })))
 
 function fn(name) {
   return { nodes: [id(name), paren(emptyRow())], enter: 'body' }
@@ -82,6 +88,32 @@ add('infinity', 'pinned', () => ({ nodes: [sym('inf')] }))
 add('integral', 'pinned', () => ({ nodes: [bigop('integral', {}, ['variable'])] }))
 add('ddx', 'pinned', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]) }, ['variable'])] }))
 
+// Basic order is explicit because some keys (like sin) are shared by tabs.
+export const BASIC_TEMPLATES = Object.freeze([
+  ['>=', 'Greater than or equal to', '≥'],
+  ['<=', 'Less than or equal to', '≤'],
+  ['cdot', 'Multiplication dot', '⋅'],
+  ['divide', 'Division fraction', '□/□', true],
+  ['degrees', 'Degrees', '□°', true],
+  ['paren', 'Parentheses', '(□)', true],
+  ['abs', 'Absolute value', '|□|', true],
+  ['compose', 'Function composition', 'f ∘ g', true],
+  ['fx', 'Function f of x', 'f(□)', true],
+  ['ln', 'Natural logarithm', 'ln(□)', true],
+  ['exp', 'Exponential e to a power', 'e^□', true],
+  ['prime', 'Prime derivative mark', '□′', true],
+  ['partial', 'Partial derivative', '∂/∂□', true],
+  ['definite-integral', 'Definite integral', '∫', true],
+  ['limit', 'Limit', 'lim', true],
+  ['sum', 'Sum', '∑', true],
+  ['sin', 'Sine', 'sin(□)', true],
+  ['cos', 'Cosine', 'cos(□)', true],
+  ['tan', 'Tangent', 'tan(□)', true],
+  ['cot', 'Cotangent', 'cot(□)', true],
+  ['csc', 'Cosecant', 'csc(□)', true],
+  ['sec', 'Secant', 'sec(□)', true],
+].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
+
 // Basic tab
 for (const rel of ['>=', '<=']) add(rel, 'basic', () => ({ nodes: [op(rel)] }))
 add('cdot', 'basic', () => ({ nodes: [op('*')] }))
@@ -89,7 +121,11 @@ add('divide', 'basic', () => ({ nodes: [frac(emptyRow(), emptyRow())] }))
 add('degrees', 'basic', () => ({ nodes: [sup(emptyRow(), row([sym('deg')]))], baseSlot: 'base' }))
 add('paren', 'basic', () => ({ nodes: [paren(emptyRow())] }))
 add('abs', 'basic', () => ({ nodes: [abs(emptyRow())] }))
-add('compose', 'basic', () => ({ nodes: [sym('compose')] }))
+// f(g(□)) preserves composition as nested calls in engine source.
+add('compose', 'basic', () => ({
+  nodes: [id('f'), paren(row([id('g'), paren(emptyRow())]))],
+  focusPath: [{ index: 1, slot: 'body' }],
+}))
 add('fx', 'basic', () => fn('f'))
 add('ln', 'basic', () => fn('ln'))
 add('exp', 'basic', () => ({ nodes: [sup(row([sym('e')]), emptyRow())] }))
@@ -109,7 +145,9 @@ for (const { id: name } of GREEK_UPPER_KEYS) {
 }
 
 // sin cos tab
-for (const name of TRIG) add(name, 'sincos', () => fn(name))
+for (const { keys } of TRIG_KEY_FAMILIES) {
+  for (const name of keys) add(name, 'sincos', () => fn(name), { cancelEmptyCall: true })
+}
 
 // Operators tab
 add('piecewise-2', 'operators', () => ({ nodes: [piecewise([{ condition: emptyRow() }, { condition: emptyRow() }])] }))
@@ -166,7 +204,7 @@ export function buildTemplate(name) {
   const t = templates.get(name)
   if (!t) throw new Error('unknown template ' + name)
   const built = t.build()
-  return { nodes: built.nodes, baseSlot: built.baseSlot || null }
+  return { nodes: built.nodes, baseSlot: built.baseSlot || null, ...(built.focusPath ? { focusPath: built.focusPath } : {}) }
 }
 
 // Inserts a keyboard template at the caret. Multi-node templates insert each
@@ -174,16 +212,26 @@ export function buildTemplate(name) {
 export function insertTemplateByName(doc, name, edit) {
   const built = buildTemplate(name)
   const nodes = built.nodes
+  if (templates.get(name).cancelEmptyCall) {
+    const pair = Symbol(name)
+    for (const node of nodes) node[KEYBOARD_CALL_PAIR] = pair
+  }
   if (nodes.length === 1) {
     if (GREEK_KEY_IDS.has(name)) nodes[0][GREEK_KEY_TOKEN] = true
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc
   }
+  // Calls are multiple adjacent nodes, but one editor action. Remove the
+  // same visible selection envelope as a single-node template before
+  // inserting any of the call, including selections spanning two slots.
+  deleteExpressionSelection(doc)
   let structured = null
   for (const node of nodes) {
     if (slotCount(node) > 0 && !structured) {
       structured = node
+      const wrapper = built.focusPath && [...doc.caret.path, { index: doc.caret.offset, slot: 'body' }]
       edit.insertTemplate(doc, node, { baseSlot: built.baseSlot })
+      if (wrapper) setCaret(doc, wrapper.concat(built.focusPath), 0)
     } else {
       edit.insertNode(doc, node)
     }

@@ -3,8 +3,8 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT,
+  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -113,10 +113,59 @@ export function deleteSelection(doc) {
   return true
 }
 
+function keyboardCallHead(parent) {
+  const pair = parent.node[KEYBOARD_CALL_PAIR]
+  const head = parent.row.children[parent.index - 1]
+  return pair && head?.[KEYBOARD_CALL_PAIR] === pair ? head : null
+}
+
+// Native selection refreshes rebuild source spans, not the expression.
+// Retain an untouched pair only if the whole unspanned tree still matches;
+// two call heads with the same spelling are not interchangeable.
+export function restoreKeyboardCallPairs(previous, current) {
+  const restorations = []
+  function collect(oldNode, freshNode) {
+    if (!oldNode || !freshNode || oldNode.type !== freshNode.type) return
+    if (oldNode.type === 'row') {
+      if (oldNode.children.length !== freshNode.children.length) return
+      oldNode.children.forEach((node, index) => {
+        const fresh = freshNode.children[index]
+        if (node?.type === 'paren' && fresh?.type === 'paren' &&
+            isEmptyRow(node.body) && isEmptyRow(fresh.body) &&
+            keyboardCallHead({ node, row: oldNode, index })) {
+          restorations.push([freshNode.children[index - 1], fresh, node[KEYBOARD_CALL_PAIR]])
+        }
+        collect(node, fresh)
+      })
+    } else {
+      for (const slot of slotNames(oldNode)) collect(getSlot(oldNode, slot), getSlot(freshNode, slot))
+    }
+  }
+  collect(previous, current)
+  if (!restorations.length) return false
+  const skipSpans = (key, value) => key === 'start' || key === 'end' ? undefined : value
+  if (JSON.stringify(previous, skipSpans) !== JSON.stringify(current, skipSpans)) return false
+  for (const [head, shell, pair] of restorations) {
+    head[KEYBOARD_CALL_PAIR] = pair
+    shell[KEYBOARD_CALL_PAIR] = pair
+  }
+  return true
+}
+
 function insertNodes(doc, nodes) {
   if (nodes.length === 0) return
   deleteSelection(doc)
   const r = caretRow(doc)
+  if (doc.caret.path.length) {
+    const parent = parentOf(doc.root, doc.caret.path)
+    const head = keyboardCallHead(parent)
+    if (head) {
+      // Once an argument is entered the call is no longer untouched, even
+      // if the user later erases that argument.
+      delete head[KEYBOARD_CALL_PAIR]
+      delete parent.node[KEYBOARD_CALL_PAIR]
+    }
+  }
   if (isEmptyRow(r)) r.children.splice(0, 1)
   const copies = nodes.map(cloneNode)
   r.children.splice(doc.caret.offset, 0, ...copies)
@@ -592,10 +641,15 @@ export function backspaceExpression(doc) {
   }
   if (path.length === 0) return doc
   const parent = parentOf(doc.root, path)
-  // Cancelling an empty Square base must not leave the button's automatic 2
-  // behind as input. A user-edited exponent is still ordinary content.
+  if (parent.slot === 'body' && isEmptyRow(active) && keyboardCallHead(parent)) {
+    removeRange(parent.row, parent.index - 1, parent.index + 1)
+    setCaret(doc, path.slice(0, -1), parent.index - 1)
+    return doc
+  }
+  // Cancel empty bases without exporting the keyboard's preset mark.
+  // A user-edited exponent is still ordinary content.
   const upper = parent.node.type === 'sup' ? parent.node.upper.children : null
-  if (parent.slot === 'base' && isEmptyRow(active) && upper?.length === 1 && upper[0][SQUARE_DEFAULT_EXPONENT]) {
+  if (parent.slot === 'base' && isEmptyRow(active) && (presetPostfix(parent.node) || (upper?.length === 1 && upper[0][SQUARE_DEFAULT_EXPONENT]))) {
     removeRange(parent.row, parent.index, parent.index + 1)
     setCaret(doc, path.slice(0, -1), parent.index)
     return doc

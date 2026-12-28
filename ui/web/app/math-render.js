@@ -6,7 +6,7 @@
 // child carries data-index, so the caret can be placed at a gap between
 // children. Empty slots render a dashed placeholder box.
 
-import { DELIMITERS, getSlot, isEmptyRow, pathKey, samePath } from './math-doc.js'
+import { DELIMITERS, getSlot, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, samePath } from './math-doc.js'
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
@@ -29,10 +29,14 @@ const GLYPHS = {
 
 const UPRIGHT_FUNCTIONS = new Set([
   'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
-  'arcsin', 'arccos', 'arctan', 'ln', 'log', 'exp', 'lim', 'max', 'min', 'gcd', 'lcm', 'det',
+  'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc',
+  'arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch',
+  'ln', 'log', 'exp', 'lim', 'max', 'min', 'gcd', 'lcm', 'det',
 ])
 
 export function tokenGlyph(node) {
+  if (node.kind === 'symbol' && node.value === 'deg') return '°'
+  if (node.kind === 'symbol' && node.value === 'prime') return '′'
   if (GLYPHS[node.value] !== undefined && (node.kind !== 'identifier' || node.value.length > 1)) return GLYPHS[node.value]
   return node.value
 }
@@ -229,11 +233,16 @@ export function renderNode(node, path = [], index = 0, caret = null) {
       return renderPlaceholder()
     case 'frac':
       return renderFrac(node, path, index, caret)
-    case 'sup':
-      return '<span class="mq-script mq-sup">' +
-        slot(node, 'base', path, index, caret, 'mq-base') +
+    case 'sup': {
+      let base = slot(node, 'base', path, index, caret, 'mq-base')
+      if (presetPostfix(node) && !postfixBaseIsAtomic(node.base)) {
+        base = '<span class="mq-delim mq-delim-paren mq-postfix-group">' +
+          fence('paren', 'l') + base + fence('paren', 'r') + '</span>'
+      }
+      return '<span class="mq-script mq-sup">' + base +
         '<span class="mq-scripts mq-scripts-up">' + slot(node, 'upper', path, index, caret, 'mq-upper') + '</span>' +
         '</span>'
+    }
     case 'sub':
       return '<span class="mq-script mq-sub">' +
         slot(node, 'base', path, index, caret, 'mq-base') +

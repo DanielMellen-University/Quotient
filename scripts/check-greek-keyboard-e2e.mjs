@@ -588,6 +588,47 @@ export const greekKeyboardScenarios = [
     },
   },
   {
+    name: 'QT-140 native refresh preserves both Greek glyph and generated call provenance',
+    async fn(page) {
+      for (const surface of [solve, graph]) {
+        await openGroup(page, surface, lower)
+        for (const alias of [
+          ['basic', '[data-basic-template="sin"]'],
+          ['trig', '[data-trig-key="sin"]'],
+        ]) {
+          await click(page, surface.dock + ' [aria-controls$="-group-greek-lower"]')
+          await setSource(page, surface)
+          await click(page, keySelector(surface, lower, 'alpha'))
+          await click(page, surface.dock + ' [aria-controls$="-group-' + alias[0] + '"]')
+          await click(page, surface.dock + ' ' + alias[1])
+          assert.equal((await editState(page, surface)).source, 'alpha sin()')
+          await page.key('Home')
+          await page.key('End')
+          await page.key('ArrowLeft')
+          const refreshed = await editState(page, surface)
+          assert.equal(refreshed.source, 'alpha sin()')
+          assert.ok(refreshed.caretPath?.endsWith('.body'))
+          await page.key('Backspace')
+          assert.equal((await editState(page, surface)).source, 'alpha', surface.view + ' cancels generated call')
+          await page.key('Backspace')
+          assert.equal((await editState(page, surface)).source, '', surface.view + ' keeps Greek glyph atomic')
+        }
+        await click(page, surface.dock + ' [aria-controls$="-group-greek-lower"]')
+        await setSource(page, surface)
+        await click(page, keySelector(surface, lower, 'alpha'))
+        await page.key('a', 2)
+        await page.s.send('Input.insertText', { text: 'alpha' })
+        await page.key('Home')
+        await page.key('End')
+        await page.key('Backspace')
+        assert.equal((await editState(page, surface)).source, 'alph', surface.view + ' authored identical replacement')
+        await resetGroup(page, surface)
+      }
+      await page.clickLabel('Solve')
+      return 'Basic and trig calls and Greek glyphs retain separate provenance; authored replacements do not'
+    },
+  },
+  {
     name: 'QT-140 Greek group visual goldens match both themes',
     fn: checkGreekVisuals,
   },

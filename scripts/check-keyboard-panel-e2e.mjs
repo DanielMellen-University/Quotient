@@ -1,7 +1,9 @@
 // Browser checks for QT-136. The regular E2E suite passes the production page.
 import assert from 'node:assert/strict'
+import { basicKeyboardScenarios } from './check-basic-keyboard-e2e.mjs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { pinnedTemplateScenarios } from './check-pinned-template-e2e.mjs'
+import { testCombinedTrigGoldens, trigScenarios } from './check-trig-tab-e2e.mjs'
 import { greekKeyboardScenarios } from './check-greek-keyboard-e2e.mjs'
 
 const labels = [
@@ -257,5 +259,8 @@ export const keyboardScenarios = [
   { name: 'QT-136 mobile rail wraps without shrinking the graph', fn: testMobileGraph },
   { name: 'QT-136 open keyboard matches dark and light visual goldens', fn: testGoldens },
   ...pinnedTemplateScenarios,
+  ...basicKeyboardScenarios,
+  ...trigScenarios,
+  { name: 'QT-141 combined visual goldens in four viewport/theme combinations', fn: page => testCombinedTrigGoldens(page, visualDifference) },
   ...greekKeyboardScenarios,
 ]
