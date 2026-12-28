@@ -67,6 +67,40 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   panel.id = dock.id + '-panel'
   panel.setAttribute('aria-label', 'Math keyboard')
   toggle.setAttribute('aria-controls', panel.id)
+  const tabList = node(doc, 'div', 'keyboard-tabs')
+  tabList.setAttribute('role', 'tablist')
+  tabList.setAttribute('aria-label', 'Math key groups')
+  const groups = new Map()
+  for (const tab of KEYBOARD_TABS) {
+    const button = node(doc, 'button', 'keyboard-tab', tab.caption || tab.label)
+    button.id = panel.id + '-tab-' + tab.id
+    button.type = 'button'
+    button.setAttribute('role', 'tab')
+    button.setAttribute('aria-label', tab.label)
+    const contents = node(doc, 'div', 'keyboard-group')
+    contents.id = panel.id + '-group-' + tab.id
+    contents.setAttribute('role', 'tabpanel')
+    contents.setAttribute('aria-labelledby', button.id)
+    contents.dataset.keyboardGroup = tab.id
+    button.setAttribute('aria-controls', contents.id)
+    button.addEventListener('click', () => {
+      select(tab.id)
+      writeKeyboardPreference(storage, key, prefs)
+    })
+    tabList.append(button)
+    groups.set(tab.id, { button, contents })
+  }
+  panel.append(tabList, ...Array.from(groups.values(), group => group.contents))
+  function select(id) {
+    prefs.tab = id
+    for (const [groupId, { button, contents }] of groups) {
+      const active = groupId === id
+      button.setAttribute('aria-selected', String(active))
+      button.tabIndex = active ? 0 : -1
+      contents.hidden = !active
+    }
+  }
+  select(prefs.tab)
   function setOpen(open) {
     prefs.open = open
     panel.hidden = !open
