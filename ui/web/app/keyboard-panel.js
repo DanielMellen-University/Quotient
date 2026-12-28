@@ -93,7 +93,10 @@ function mountTrigGroup(dock, contents) {
     const family = node(doc, 'div', 'keyboard-trig-family')
     family.dataset.trigFamily = id
     family.setAttribute('role', 'group')
-    family.setAttribute('aria-label', label)
+    const heading = node(doc, 'span', 'keyboard-trig-family-name', label)
+    heading.id = contents.id + '-family-' + id
+    family.setAttribute('aria-labelledby', heading.id)
+    family.append(heading)
     for (const name of keys) {
       const button = node(doc, 'button', 'keyboard-trig-key', name)
       button.type = 'button'

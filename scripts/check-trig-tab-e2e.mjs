@@ -118,10 +118,24 @@ async function testLayout(page) {
   return 'four six-button groups fit within the panel'
 }
 
+async function testNames(page) {
+  const expected = ['Trigonometric functions', 'Hyperbolic functions', 'Inverse trigonometric functions', 'Inverse hyperbolic functions']
+  const descriptors = await inspect(page, `
+    return ['solve-keyboard', 'graph-keyboard'].map(id =>
+      [...document.getElementById(id).querySelectorAll('[data-trig-family]')].map(group => {
+        const label = document.getElementById(group.getAttribute('aria-labelledby'))
+        return [group.getAttribute('role'), label?.textContent, group.contains(label)]
+      }))
+  `)
+  for (const dock of descriptors) assert.deepEqual(dock, expected.map(name => ['group', name, true]))
+  return 'both workspaces have four unique, locally linked group labels'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
   { name: 'QT-141 inverse trig keys insert in Solve', fn: testInverse },
   { name: 'QT-141 inverse hyperbolic keys insert in Solve', fn: testInverseHyperbolic },
   { name: 'QT-141 fits four separate function groups inside the Solve keyboard', fn: testLayout },
+  { name: 'QT-141 links every visible family heading to its group in both docks', fn: testNames },
 ]
