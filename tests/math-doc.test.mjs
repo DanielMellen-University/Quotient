@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDocument, isEmptyRow, row, token } from '../ui/web/app/math-doc.js'
+import { documentFromTyping } from '../ui/web/app/math-typing.js'
 
 test('an empty document is one placeholder row with the caret inside it', () => {
   const doc = createDocument()
@@ -925,4 +926,35 @@ test('cancelling a blank keypad reciprocal drops only its automatic numerator', 
   insertScientificKey(preset, 'inverse')
   edit.backspaceExpression(preset)
   assert.equal(toEditorSource(valid(preset)), 'x + ')
+})
+
+
+test('scientific factorial groups complete power/fraction operands in editor and clipboard source', () => {
+  for (const [value, template, expected, latex] of [
+    [3, 'square', '(3^2)!', '\\left({3}^{2}\\right) !'],
+    [4, 'inverse', '(1/4)!', '\\left(\\frac{1}{4}\\right) !'],
+  ]) {
+    const doc = createDocument([num(value)])
+    insertScientificKey(doc, template)
+    insertScientificKey(doc, 'factorial')
+    assert.equal(toEditorSource(valid(doc)), expected)
+    assert.equal(toEngineSource(doc).source, template === 'inverse' ? '((1)/(4))!' : expected)
+    assert.equal(toPlainText(doc), expected)
+    assert.equal(toLatex(doc), latex)
+    assert.equal(doc.root.children[0].type, 'paren')
+  }
+  const doc = createDocument([id('x'), op('+')])
+  assert.equal(insertScientificKey(doc, 'factorial'), false)
+  assert.equal(toEditorSource(doc), 'x + ')
+})
+
+test('scientific factorial groups a selected expression and leaves ordinary calls and typed factorial alone', () => {
+  const selected = createDocument([num(2), op('+'), num(3)])
+  edit.selectAll(selected)
+  assert.equal(insertScientificKey(selected, 'factorial'), true)
+  assert.equal(toEditorSource(valid(selected)), '(2 + 3)!')
+  const call = createDocument([id('sin'), paren([id('x')])])
+  assert.equal(insertScientificKey(call, 'factorial'), true)
+  assert.equal(toEditorSource(valid(call)), 'sin(x)!')
+  assert.equal(toEditorSource(documentFromTyping('3^2!')), '3^(2!)')
 })

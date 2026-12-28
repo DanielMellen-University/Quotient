@@ -211,3 +211,34 @@ scientificKeypadScenarios.push({
     return 'cancelling a fresh reciprocal drops only the preset; an entered numerator survives in Solve and Graph'
   },
 })
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 factorial groups complete powers and reciprocals before the postfix',
+  async fn(page) {
+    for (const surface of [solve,graph]) {
+      await reveal(page,surface)
+      for (const [pre, raw, source, latex] of [
+        [['3','square'],'3^2','(3^2)!','\\left({3}^{2}\\right) !'],
+        [['4','inverse'],'1/4','(1/4)!','\\left(\\frac{1}{4}\\right) !'],
+      ]) {
+        await setSource(page,surface)
+        await keys(page,surface,...pre,'factorial')
+        assert.deepEqual(await editorState(page,surface),{source,focused:true,path:''})
+        assert.ok(await page.evaluate('!!document.querySelector(' + JSON.stringify(surface.input) + ").closest('.mq-host').querySelector('.mq-delim-paren')"))
+        await page.key('z',2)
+        assert.equal((await editorState(page,surface)).source,raw)
+        await page.key('z',10)
+        assert.equal((await editorState(page,surface)).source,source)
+        await page.key('a',2)
+        const copied = await page.evaluate("(() => {const el=document.querySelector(" + JSON.stringify(surface.input) +
+          ");const transfer=new DataTransfer();el.dispatchEvent(new ClipboardEvent('copy',{clipboardData:transfer,bubbles:true,cancelable:true}));" +
+          " return {plain:transfer.getData('text/plain'),latex:transfer.getData('text/latex')};})()")
+        assert.deepEqual(copied,{plain:source,latex})
+      }
+      await setSource(page,surface,'sin(x)')
+      await keys(page,surface,'factorial')
+      assert.equal((await editorState(page,surface)).source,'sin(x)!')
+    }
+    return 'powers and fractions use explicit grouped source, visible parentheses, single undo/redo and grouped plain/LaTeX copy'
+  },
+})

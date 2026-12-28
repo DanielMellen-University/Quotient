@@ -775,6 +775,43 @@ export function insertScientificDecimal(doc) {
   return true
 }
 
+const FACTORIAL_GROUPED_OPERANDS = new Set(['frac', 'sup', 'sub', 'subsup'])
+
+function factorialBaseNeedsGroup(nodes) {
+  let end = nodes.length
+  while (end > 0 && nodes[end - 1].type === 'token' && nodes[end - 1].value === '!') end--
+  if (end === 1) return FACTORIAL_GROUPED_OPERANDS.has(nodes[0].type)
+  return !(end === 2 && isCallPair(nodes[0], nodes[1]))
+}
+
+// The parser binds postfix factorial before powers and division. A keypad
+// press after a completed structured operand must therefore group that
+// operand; do not change the serialization of ordinary typed keystrokes.
+export function insertScientificFactorial(doc) {
+  const mark = token('!', 'symbol')
+  const selection = selectedExpression(doc)
+  if (selection) {
+    const nodes = selection.children
+    deleteExpressionSelection(doc)
+    insertNodes(doc, [...(factorialBaseNeedsGroup(nodes) ? [paren(nodes)] : nodes), mark])
+    return true
+  }
+  const r = caretRow(doc)
+  const end = doc.caret.offset
+  const start = precedingTemplateBase(r, end)
+  if (start === end) return false
+  const nodes = r.children.slice(start, end)
+  if (factorialBaseNeedsGroup(nodes)) {
+    r.children.splice(start, end - start)
+    normalize(r)
+    doc.caret.offset = start
+    insertNodes(doc, [paren(nodes), mark])
+  } else {
+    insertNodes(doc, [mark])
+  }
+  return true
+}
+
 export function clearScientificExpression(doc) {
   if (isEmptyRow(doc.root)) return false
   doc.root = emptyRow()

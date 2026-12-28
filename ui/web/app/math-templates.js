@@ -7,7 +7,7 @@ import {
   matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 
-import { clearScientificExpression, insertExpressionDelimiter, insertNode, insertScientificDecimal, insertScientificDigit, insertTemplate } from './math-edit.js'
+import { clearScientificExpression, insertExpressionDelimiter, insertNode, insertScientificDecimal, insertScientificDigit, insertScientificFactorial, insertTemplate } from './math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -175,7 +175,7 @@ scientificTemplate('absolute', '|x|', 'Absolute value', 'abs')
 
 scientificTemplate('pi', 'π', 'Pi')
 scientificTemplate('log', 'logᵦ', 'Log with base', 'logbase')
-scientificTemplate('factorial', 'x!', 'Factorial')
+scientificKey('factorial', 'x!', 'Factorial', insertScientificFactorial)
 scientificKey('inverse', '1/x', 'Reciprocal', doc => {
   const one = num(1)
   one[RECIPROCAL_DEFAULT_NUMERATOR] = true
