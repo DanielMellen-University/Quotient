@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isEmptyRow, pathKey, slotNames } from './math-doc.js'
+import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isEmptyRow, pathKey, presetPostfix, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -63,9 +63,8 @@ function engineBase(base) {
 }
 
 function notationSuffix(node) {
-  const top = singleToken(node.upper)
-  if (top?.kind !== 'symbol') return null
-  return top.value === 'deg' ? '°' : top.value === 'prime' ? '′' : null
+  const preset = presetPostfix(node)
+  return preset === 'deg' ? '°' : preset === 'prime' ? '′' : null
 }
 
 function serializedPower(node, base, exponent) {

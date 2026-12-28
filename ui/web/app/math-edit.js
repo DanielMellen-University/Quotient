@@ -4,7 +4,7 @@
 
 import {
   abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isEmptyRow, paren, parentOf, placeholder,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, presetPostfix,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -582,6 +582,11 @@ export function backspaceExpression(doc) {
   }
   if (path.length === 0) return doc
   const parent = parentOf(doc.root, path)
+  if (parent.slot === 'base' && isEmptyRow(active) && presetPostfix(parent.node)) {
+    removeRange(parent.row, parent.index, parent.index + 1)
+    setCaret(doc, path.slice(0, -1), parent.index)
+    return doc
+  }
   const peel = ['frac', 'sub', 'sup', 'subsup'].includes(parent.node.type) && isEmptyRow(active) ||
     ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil'].includes(parent.node.type)
   if (!peel || structureIsEmpty(parent.node)) return deleteBackward(doc)

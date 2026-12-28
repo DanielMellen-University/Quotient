@@ -825,3 +825,18 @@ test('Basic prime serializes the supported postfix derivative notation, not a po
   assert.match(renderMath(doc), /′/)
   assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'prime'))
 })
+
+test('empty Basic postfix templates cancel without leaving synthetic exponent text', () => {
+  for (const id of ['degrees', 'prime']) {
+    const doc = createDocument()
+    insertTemplateByName(doc, id, edit)
+    edit.backspaceExpression(doc)
+    assert.equal(toEditorSource(doc), '')
+    assert.deepEqual(doc.caret, { path: [], offset: 0 })
+    valid(doc)
+  }
+  const explicit = createDocument([sup(emptyRow(), row([id('prime')]))])
+  setCaret(explicit, [{ index: 0, slot: 'base' }], 0)
+  edit.backspaceExpression(explicit)
+  assert.equal(toEditorSource(explicit), 'prime', 'preserve a user-authored exponent')
+})

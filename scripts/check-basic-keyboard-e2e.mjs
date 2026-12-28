@@ -192,3 +192,26 @@ basicKeyboardScenarios.push({
     return 'tab navigation skips hidden keys and reaches the visible Basic controls in order'
   },
 })
+
+basicKeyboardScenarios.push({
+  name: 'QT-139 Backspace cancels empty degree and prime shells without leftover marks',
+  async fn(page) {
+    for (const surface of [solve, graph]) {
+      await reveal(page, surface)
+      for (const [id, draft] of [['degrees', '°'], ['prime', '′']]) {
+        await setSource(page, surface.input)
+        await click(page, keySelector(surface, id))
+        await page.waitFor(async () => (await sourceState(page, surface.input)).source === draft, 2000, id + ' did not insert')
+        assert.equal((await sourceState(page, surface.input)).path, '0.base')
+        await page.key('Backspace')
+        const result = await sourceState(page, surface.input)
+        assert.equal(result.source, '', id + ' leaked a synthetic suffix')
+        assert.equal(result.focused, true)
+        await page.s.send('Input.insertText', { text: '7' })
+        assert.equal((await sourceState(page, surface.input)).source, '7')
+      }
+      await click(page, surface.dock + ' .keyboard-toggle')
+    }
+    return 'blank suffixes cancel in both real editors and leave normal typing'
+  },
+})
