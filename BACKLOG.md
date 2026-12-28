@@ -167,3 +167,15 @@ rules. A completion marker links the merged work by PR number.
 - **QT-161:** Systems of inequalities with solution region
 - **QT-162:** Solve for a chosen variable, literal equations, and named solving methods
 - **QT-163:** Inverse functions with steps and domain restrictions
+- **QT-164:** Function domain and range with steps
+- **QT-165:** Intercepts, asymptotes, holes, end behavior, and continuity
+- **QT-166:** Critical points, extrema, monotonicity, concavity, inflection, parity, symmetry, and periodicity
+- **QT-167:** Function arithmetic, composition, values, and transformations
+- **QT-168:** Lines: slope, intercepts, forms, parallel and perpendicular lines, intersections, angles
+- **QT-169:** Conic sections: circles, parabolas, ellipses, hyperbolas
+- **QT-170:** Complex numbers: arithmetic, forms, powers, equations, and nth roots
+- **QT-171:** Sequences and finite sequence sums
+- **QT-172:** Trig identities, proofs, exact evaluation, and angle conversions
+- **QT-173:** Piecewise and step function analysis, floor and ceiling equations
+- **QT-174:** Proof by induction for sums, divisibility, and inequalities
+- **QT-175:** Plane and solid geometry: triangles, quadrilaterals, circles, and common solids
