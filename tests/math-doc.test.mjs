@@ -355,3 +355,33 @@ test('wrap selection in fraction, radical, superscript, and parentheses', () => 
   valid(none)
   assert.equal(none.caret.path[0].slot, 'radicand')
 })
+
+import { toEngineSource } from '../ui/web/app/math-serialize.js'
+
+function source(doc) {
+  return toEngineSource(doc)
+}
+
+test('engine source writes fractions, powers, and products unambiguously', () => {
+  assert.equal(source(createDocument([frac([num(1)], [num(2)])])).source, '(1)/(2)')
+  assert.equal(source(createDocument([sup([id('x')], [num(2)])])).source, 'x^2')
+  assert.equal(source(createDocument([sup([paren([id('x'), op('+'), num(1)])], [id('n'), op('+'), num(1)])])).source, '(x + 1)^(n + 1)')
+  assert.equal(source(createDocument([paren([id('a')]), num(2)])).source, '(a)*2')
+  assert.equal(source(createDocument([id('b'), id('c')])).source, 'b c')
+  assert.equal(source(createDocument([id('x'), paren([id('y')])])).source, 'x(y)')
+  assert.equal(source(createDocument([op('-'), sup([id('x')], [num(2)])])).source, '-x^2')
+})
+
+test('nested fractions keep their structure in engine source', () => {
+  const doc = createDocument([frac([num(1)], [frac([num(2)], [num(3)])])])
+  valid(doc)
+  assert.equal(source(doc).source, '(1)/((2)/(3))')
+})
+
+test('exponents inside radicals serialize', () => {
+  const doc = createDocument([sqrt([sup([id('x')], [num(2)]), op('+'), num(1)])])
+  valid(doc)
+  assert.equal(source(doc).source, 'sqrt(x^2 + 1)')
+  const inner = createDocument([sup([sqrt([id('x')])], [frac([num(1)], [num(3)])])])
+  assert.equal(source(inner).source, 'sqrt(x)^((1)/(3))')
+})

@@ -1,0 +1,214 @@
+// QT-125: serializers from the structured math document to engine source,
+// readable plain text, LaTeX, and the JSON tree form.
+
+import { getSlot, isEmptyRow, pathKey, slotNames } from './math-doc.js'
+
+const RELATIONS = ['=', '<', '>', '<=', '>=']
+const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
+  'Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega']
+
+function isSeparator(node) {
+  return node.type === 'token' && (node.kind === 'operator' || RELATIONS.includes(node.value) || node.value === ',')
+}
+
+function splitRow(children) {
+  const operands = []
+  const operators = []
+  let current = []
+  children.forEach((child, index) => {
+    const prev = children[index - 1]
+    const prefix = child.type === 'token' && (child.value === '-' || child.value === '+') &&
+      (index === 0 || isSeparator(prev) || (prev.type === 'token' && (prev.value === '-' || prev.value === '+') && index > 0 && false))
+    if (isSeparator(child) && !prefix) {
+      operands.push(current)
+      operators.push(child.value)
+      current = []
+    } else {
+      current.push(child)
+    }
+  })
+  operands.push(current)
+  return { operands, operators }
+}
+
+function emptySlotPaths(root) {
+  const out = []
+  const visitRow = (r, path) => {
+    if (isEmptyRow(r)) { out.push({ path: pathKey(path) || 'root', steps: path.map(s => ({ ...s })) }); return }
+    r.children.forEach((child, index) => {
+      for (const slot of slotNames(child)) visitRow(getSlot(child, slot), path.concat([{ index, slot }]))
+    })
+  }
+  visitRow(root, [])
+  return out
+}
+
+export function emptySlots(doc) {
+  return emptySlotPaths(doc.root ? doc.root : doc)
+}
+
+function singleToken(r) {
+  return !isEmptyRow(r) && r.children.length === 1 && r.children[0].type === 'token' ? r.children[0] : null
+}
+
+function engineBase(base) {
+  const text = engineRow(base)
+  const only = singleToken(base)
+  if (only && (only.kind === 'number' || only.kind === 'identifier')) return text
+  if (!isEmptyRow(base) && base.children.length === 1) {
+    const t = base.children[0].type
+    if (['paren', 'bracket', 'abs', 'floor', 'ceil', 'sqrt', 'nthroot', 'matrix', 'frac'].includes(t)) return text
+  }
+  return '(' + text + ')'
+}
+
+function engineExponent(upper) {
+  const only = singleToken(upper)
+  if (only && (only.kind === 'number' || only.kind === 'identifier')) return only.value
+  if (!isEmptyRow(upper) && upper.children.length === 1 && ['paren', 'bracket'].includes(upper.children[0].type)) return engineRow(upper)
+  return '(' + engineRow(upper) + ')'
+}
+
+function engineSubscript(node) {
+  const base = singleToken(node.base)
+  const lower = singleToken(node.lower)
+  if (base && lower && base.kind === 'identifier' && /^[A-Za-z0-9]+$/.test(lower.value)) return base.value + '_' + lower.value
+  return engineRow(node.base) + '_' + engineRow(node.lower)
+}
+
+function engineBigop(node) {
+  const body = engineRow(node.body)
+  const variable = node.variable !== undefined ? engineRow(node.variable) : null
+  const lower = node.lower !== undefined ? engineRow(node.lower) : null
+  const upper = node.upper !== undefined ? engineRow(node.upper) : null
+  if (node.op === 'integral') {
+    const args = [body, variable === null ? 'x' : variable]
+    if (lower !== null || upper !== null) args.push(lower === null ? '' : lower, upper === null ? '' : upper)
+    return 'int(' + args.join(', ') + ')'
+  }
+  if (node.op === 'limit') {
+    return 'limit(' + [body, variable === null ? 'x' : variable, lower === null ? '0' : lower].join(', ') + ')'
+  }
+  const name = node.op === 'product' ? 'product' : 'sum'
+  const args = [body]
+  if (variable !== null || lower !== null || upper !== null) args.push(variable === null ? 'k' : variable)
+  if (lower !== null || upper !== null) args.push(lower === null ? '' : lower, upper === null ? '' : upper)
+  return name + '(' + args.join(', ') + ')'
+}
+
+function engineNode(node) {
+  switch (node.type) {
+    case 'token': return node.value
+    case 'frac': return '(' + engineRow(node.numerator) + ')/(' + engineRow(node.denominator) + ')'
+    case 'sqrt': return 'sqrt(' + engineRow(node.radicand) + ')'
+    case 'nthroot': return 'nthroot(' + engineRow(node.index) + ', ' + engineRow(node.radicand) + ')'
+    case 'logbase': return 'log(' + engineRow(node.argument) + ', ' + engineRow(node.base) + ')'
+    case 'abs': return 'abs(' + engineRow(node.body) + ')'
+    case 'floor': return 'floor(' + engineRow(node.body) + ')'
+    case 'ceil': return 'ceil(' + engineRow(node.body) + ')'
+    case 'paren': case 'bracket': return '(' + engineRow(node.body) + ')'
+    case 'sup': return engineBase(node.base) + '^' + engineExponent(node.upper)
+    case 'sub': return engineSubscript(node)
+    case 'subsup': return engineSubscript(node) + '^' + engineExponent(node.upper)
+    case 'matrix':
+      return '[' + node.cells.map(line => '[' + line.map(engineRow).join(', ') + ']').join(', ') + ']'
+    case 'piecewise': {
+      const parts = []
+      for (const b of node.branches) {
+        parts.push(engineRow(b.value))
+        if (b.condition !== null) parts.push(engineRow(b.condition))
+      }
+      if (node.otherwise !== undefined) parts.push(engineRow(node.otherwise))
+      return 'piecewise(' + parts.join(', ') + ')'
+    }
+    case 'bigop': return engineBigop(node)
+    case 'derivative': {
+      const name = node.kind === 'partial' ? 'partial' : 'diff'
+      const args = [engineRow(node.body)]
+      if (node.variable !== undefined) args.push(engineRow(node.variable))
+      if (node.order !== undefined) args.push(engineRow(node.order))
+      return name + '(' + args.join(', ') + ')'
+    }
+    default: throw new Error('cannot serialize node ' + node.type)
+  }
+}
+
+const CALLABLE = ['paren', 'bracket']
+
+// Joins juxtaposed factors. Writes * when adjacency would change meaning,
+// for example (x + 1)2, or x(y), which the parser reads as a call.
+function joinFactors(parts) {
+  let out = ''
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]
+    let sep = ''
+    if (i > 0) {
+      const prev = parts[i - 1]
+      const prevEndsWord = /[A-Za-z0-9_]$/.test(prev.text)
+      const prevEndsIdent = /[A-Za-z_][A-Za-z0-9_]*$/.test(prev.text)
+      if (prevEndsWord && /^[0-9.]/.test(part.text)) sep = /[0-9]$/.test(prev.text) || !prevEndsIdent ? '*' : '*'
+      else if (part.text.startsWith('(') && prevEndsIdent && !prev.isCall) sep = '*'
+      else if (prevEndsIdent && /^[A-Za-z_]/.test(part.text)) sep = ' '
+      else if (/[)]$/.test(prev.text) && /^[0-9.]/.test(part.text)) sep = '*'
+    }
+    out += sep + part.text
+  }
+  return out
+}
+
+function engineOperand(nodes) {
+  const parts = []
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]
+    if (node.type === 'token' && node.value === '!') {
+      if (parts.length) parts[parts.length - 1].text += '!'
+      else parts.push({ text: '!' })
+      continue
+    }
+    if (node.type === 'token' && (node.value === '-' || node.value === '+') && parts.length === 0 && i === 0) {
+      parts.push({ text: node.value, prefix: true })
+      continue
+    }
+    const text = engineNode(node)
+    const next = nodes[i + 1]
+    const isCall = node.type === 'token' && node.kind === 'identifier' && !!next && CALLABLE.includes(next.type)
+    parts.push({ text, isCall })
+  }
+  const merged = []
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].prefix && i + 1 < parts.length) {
+      merged.push({ ...parts[i + 1], text: parts[i].text + parts[i + 1].text })
+      i++
+    } else merged.push(parts[i])
+  }
+  return joinFactors(merged)
+}
+
+function engineRow(r) {
+  if (isEmptyRow(r)) return ''
+  const { operands, operators } = splitRow(r.children)
+  let out = engineOperand(operands[0])
+  operators.forEach((op, i) => {
+    let right = engineOperand(operands[i + 1])
+    // A sign right after an operator is a prefix sign on the next operand.
+    if ((op === '+' || op === '-') && operands[i + 1].length === 0) right = ''
+    if (op === ',') out += ', ' + right
+    else if (op === '*' || op === '/') out += ' ' + op + ' ' + right
+    else out += ' ' + op + ' ' + right
+  })
+  return out
+}
+
+export function toEngineSource(doc) {
+  const root = doc.root ? doc.root : doc
+  const empties = emptySlotPaths(root)
+  if (empties.length > 0) {
+    return { ok: false, source: '', incomplete: true, emptySlots: empties, code: 'INCOMPLETE_INPUT' }
+  }
+  try {
+    return { ok: true, source: engineRow(root), incomplete: false, emptySlots: [] }
+  } catch (error) {
+    return { ok: false, source: '', incomplete: false, emptySlots: [], error: String(error.message || error) }
+  }
+}
+
