@@ -34,3 +34,8 @@ The whole app is written in one language, [Blood](https://blood-lang.org): a sym
 - **Workspace:** light and dark themes, split-screen Solve and Graph on wide screens, saved workspaces, shareable URLs, JSON import and export, PNG and SVG graph export, a command palette, and keyboard shortcuts.
 
 ![Taylor slider, implicit curves, and the derivative overlay in split view](docs/media/demo-slider-implicit-derivative.gif)
+
+### Solve and Graph together
+
+- **Solve to Graph:** the "Graph this" button on a Solve result opens the Graph tab with the equation plotted, the view framed around the solutions, and the exact solutions pinned.
+- **Graph to Solve:** clicking a curve, or its row in the expression list, opens actions for Derivative, Integral, Roots, Extrema, Taylor, and Overlay derivative. The first five switch to Solve with the answer and its steps. Overlay derivative adds the derivative as a new curve.
