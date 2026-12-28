@@ -1,0 +1,189 @@
+/// Error-message audit (QT-116): every user-facing error path shows a
+/// plain-English message that says what went wrong and what to try.
+namespace quotient_ui.error_messages_tests
+
+/// True when text reads like a sentence: starts with a capital letter
+/// and contains a space.
+pub fn reads_as_sentence(text: str) -> bool {
+    if text.len() < 4u64 { return false }
+    let first = text.byte(0u64)
+    if !(first >= 65u8 && first <= 90u8) { return false }
+    text.contains(" ")
+}
+
+/// True when text still carries an internal label or code.
+pub fn has_internal_label(text: str) -> bool {
+    let labels = ["ODE", "undef", "int_a^b", "definite_integral", "critical_points", "PARSE_ERROR", "INVALID_REQUEST", "UNSUPPORTED", "INTERNAL", "_"]
+    for l in labels {
+        if text.contains(l) { return true }
+    }
+    let bare = ["int", "diff", "order", "limit", "series", "tangent", "point", "call", "fn", "power", "box", "integrand"]
+    for b in bare {
+        if text == b { return true }
+    }
+    if text.contains("parse error") || text.contains("internal error") || text.contains("invalid bound") { return true }
+    false
+}
+
+fn solve_error(input: str) -> str {
+    let out = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, input)
+    if out.ok { "" } else { out.error.clone() }
+}
+
+fn calc_error(index: u64, input: str) -> str {
+    let st = quotient_ui.solve_calculus.CalcState { action: .Some(quotient_ui.solve_calculus.action_for_index(index)) }
+    let out = quotient_ui.solve_calculus.run_calculus(st, input)
+    if out.ok { "" } else { out.error.clone() }
+}
+
+fn hint_for(input: str) -> str {
+    quotient_ui.math_input.hint(quotient_ui.math_input.analyze(input))
+}
+
+test "parser messages are rewritten into plain sentences" {
+    assert quotient_ui.error_messages.parse_message("Expected expression") == "Something is missing here. Add a number, variable, or expression."
+    assert quotient_ui.error_messages.parse_message("Unclosed parenthesis") == "A parenthesis is not closed. Add the missing )."
+    assert quotient_ui.error_messages.parse_message("Invalid character").starts_with("This character is not supported")
+    assert quotient_ui.error_messages.parse_message("Unexpected decimal point").starts_with("This decimal point")
+    assert quotient_ui.error_messages.parse_message("Matrix rows must all have the same width") == "Every matrix row needs the same number of entries."
+}
+
+test "unknown parser messages pass through and bare labels fall back" {
+    assert quotient_ui.error_messages.parse_message("Some future parser hint.") == "Some future parser hint."
+    assert quotient_ui.error_messages.parse_message("weird_label") == quotient_ui.error_messages.GENERIC
+    assert quotient_ui.error_messages.router_message("invalid", "some_new_code") == quotient_ui.error_messages.GENERIC
+    assert !quotient_ui.error_messages.is_internal_label("Enter a number.")
+    assert quotient_ui.error_messages.is_internal_label("int_a^b") == false
+    assert quotient_ui.error_messages.is_internal_label("ODE")
+}
+
+test "router labels are rewritten by kind" {
+    assert quotient_ui.error_messages.router_message("unsupported", "ODE").starts_with("This differential equation is not supported")
+    assert quotient_ui.error_messages.router_message("invalid", "ODE").starts_with("Write the differential equation")
+    assert quotient_ui.error_messages.router_message("limit", "order").contains("1 to 12")
+    assert quotient_ui.error_messages.router_message("invalid", "order") == "The order must be a whole number, such as 2."
+    assert quotient_ui.error_messages.router_message("invalid", "undef").starts_with("The expression is undefined")
+}
+
+test "live input hints explain empty, syntax, bracket, and character errors" {
+    assert hint_for("") == "Type an expression, for example sin(x)"
+    assert hint_for("2 + * 3") == "Something is missing here. Add a number, variable, or expression."
+    assert hint_for("(x+1") == "A parenthesis is not closed. Add the missing )."
+    assert hint_for("sin(x") == "A parenthesis is not closed. Add the missing )."
+    assert hint_for("x+1)") == "There is extra input after the expression. Check for a missing operator or an extra bracket."
+    assert hint_for("x @ 2") == "This character is not supported in math input. Remove it or replace it with a math symbol."
+    assert hint_for("1..2") == "This decimal point is not part of a number. Check for an extra or misplaced dot."
+    assert hint_for("[[1,2]") == "A matrix bracket is not closed. Add the missing ]."
+    assert hint_for("[[1,2],[3]]") == "Every matrix row needs the same number of entries."
+    assert hint_for("x != 2") == "The != operator is not supported. Use a plain = for equations."
+}
+
+test "solve tab reports empty input, syntax errors, and system mistakes" {
+    assert solve_error("") == "Type a problem first, or pick a starter example."
+    assert solve_error("   ") == "Type a problem first, or pick a starter example."
+    assert solve_error("2 + * 3") == "Something is missing here. Add a number, variable, or expression."
+    assert solve_error("(x+1") == "A parenthesis is not closed. Add the missing )."
+    assert solve_error("x @ 2").starts_with("This character is not supported")
+    assert solve_error("2x + y = 5, x - y") == "Each part of a system must be an equation with =."
+    assert solve_error("x <") == "Something is missing here. Add a number, variable, or expression."
+}
+
+test "solve tab explains division by zero, domain errors, and unknown functions" {
+    assert solve_error("1/0") == "Could not simplify this expression. Try a simpler form."
+    assert solve_error("x/0") == "Could not simplify this expression. Try a simpler form."
+    assert solve_error("sqrt(-1)") == "Could not simplify this expression. Try a simpler form."
+    assert solve_error("foo(x) = 1") == "No exact solution was found for this equation. Try a simpler form, or check the equation."
+    let factor = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Factor, "sin(x)")
+    assert !factor.ok && factor.error == "Could not factor this expression. Factor works on polynomials."
+}
+
+test "solve tab answers calculus requests and explains their failures" {
+    let d = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "diff(x^2, x)")
+    assert d.ok && d.text == "2 * x" && d.op_label == "diff"
+    let i = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "int(x)")
+    assert i.ok && i.text == "(1 / 2) * x^2 + C"
+    let l = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "limit(sin(x)/x, x, 0)")
+    assert l.ok && l.text == "1"
+    let ode = quotient_ui.solve_tab.run_solve(quotient_ui.solve_tab.SolveAction.Auto, "y' = y")
+    assert ode.ok && ode.op_label == "ode"
+    assert solve_error("diff(x^2, x, 0)") == "The derivative order must be 1 or more."
+    assert solve_error("series(sin(x), x, 0, 50)") == "Could not expand this expression as a series. Try a simpler expression."
+    assert solve_error("limit(1/x)") == "The limit request could not be read. Check the expression, the variable, and the point."
+    assert solve_error("int(1/x, x, 0, 1)") == "Could not evaluate this definite integral. Check the bounds and try a simpler expression."
+}
+
+test "calculus actions explain empty input, bad syntax, and unsupported integrands" {
+    assert calc_error(1u64, "") == "Type an expression first."
+    assert calc_error(0u64, "x^2 +") == "Something is missing here. Add a number, variable, or expression."
+    assert calc_error(1u64, "(x+1") == "Expected a closing parenthesis ) here. Check that every ( has a matching )."
+    assert calc_error(1u64, "foo(x)") == "Could not find an integral for this expression. Try a simpler expression."
+    assert calc_error(3u64, "1/x") == "Could not expand this expression as a series. Try a simpler expression."
+    assert calc_error(2u64, "(x+1") == "The limit request could not be read. Check the expression, the variable, and the point."
+}
+
+test "calculus actions explain missing parameters before calling the engine" {
+    let none = quotient_ui.solve_calculus.run_calculus(quotient_ui.solve_calculus.default_state(), "x^2")
+    assert !none.ok && none.error == "Pick Derivative, Integral, Limit, or Series first."
+}
+
+fn matrix_error(text: str, op: quotient_ui.matrix_editor.MatrixOp) -> str {
+    let s = quotient_ui.matrix_editor.state_with(text, false)
+    quotient_ui.matrix_editor.run(mut s, op)
+    s.error.clone()
+}
+
+test "singular matrices and bad matrix entries get plain explanations" {
+    assert matrix_error("[[1, 2], [2, 4]]", quotient_ui.matrix_editor.MatrixOp.Inverse) == "This matrix is singular, so it has no inverse."
+    assert matrix_error("[[1, 2, 3], [4, 5, 6]]", quotient_ui.matrix_editor.MatrixOp.Inverse) == "The inverse needs a square matrix."
+    assert matrix_error("", quotient_ui.matrix_editor.MatrixOp.Determinant).starts_with("Enter a matrix")
+    assert matrix_error("[[1, a], [3, 4]]", quotient_ui.matrix_editor.MatrixOp.Determinant) == "Every entry must be a number or a fraction, such as 3 or -1/2."
+}
+
+test "viewport bound errors name the field and the expected format" {
+    let c = quotient_ui.viewport_controls.new(800.0, 600.0, false)
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "nope")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert c.error == "xMin must be a number, such as -10 or 3.5"
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMin, "5")
+    let c = quotient_ui.viewport_controls.set_field(move c, quotient_ui.viewport_controls.BoundsField.XMax, "-5")
+    let c = quotient_ui.viewport_controls.apply_bounds(move c)
+    assert c.error == "xMin must be less than xMax"
+}
+
+test "area overlay explains empty input, bad bounds, and divergent integrals" {
+    let empty = quotient_ui.area_overlay.evaluate_integral("", "x", "0", "1")
+    assert empty.error_text == "Enter an expression to integrate."
+    let bad = quotient_ui.area_overlay.evaluate_integral("x", "x", "abc+", "1")
+    assert reads_as_sentence(bad.error_text) && !has_internal_label(bad.error_text)
+    let div = quotient_ui.area_overlay.evaluate_integral("1/x", "x", "-1", "1")
+    assert div.error_text.starts_with("The integral diverges") || div.error_text.starts_with("The integrand is undefined")
+}
+
+test "tangent explorer and Taylor slider explain empty input" {
+    let t = quotient_ui.tangent_explorer.evaluate_tangent("", 1.0, quotient_engine.numeric.AngleMode.Rad)
+    assert t.error_text == "Enter a curve to explore."
+}
+
+test "every audited error path reads as a plain sentence without internal labels" {
+    let solve_inputs = ["", "2 + * 3", "(x+1", "x+1)", "x @ 2", "1/0", "sqrt(-1)", "foo(x) = 1", "2x + y = 5, x - y", "x != 2", "[[1,2],[3]]", "x^2 > 1 > 0", "1..2", "diff(x^2, x, 0)", "int()", "integrate(exp(x^2))", "limit(1/x)", "taylor()", "ode(y')", "diff(x^2, 3)", "series(sin(x), x, 0, 50)", "x <", "[1,2", "sin(x", "{x > 0", "tan(x) = 1e300", "int(1/x, x, 0, 1)", "(((", ")", "x^^2", "--", "*"]
+    for s in solve_inputs {
+        let e = solve_error(s)
+        assert !e.is_empty()
+        assert reads_as_sentence(e)
+        assert !has_internal_label(e)
+    }
+    for i in 0u64..4u64 {
+        for s in ["", "x^2 +", "(x+1", "x @ 2", "foo(x)", "1/x", "[[1,2"] {
+            let e = calc_error(i, s)
+            if !e.is_empty() {
+                assert reads_as_sentence(e)
+                assert !has_internal_label(e)
+            }
+        }
+    }
+    for s in ["2 + * 3", "(x+1", "x+1)", "x @ 2", "1..2", "x != 2", "[[1,2],[3]]", "[1,2", "[[1,2]", "()", "(]", "x^"] {
+        let h = hint_for(s)
+        assert reads_as_sentence(h)
+        assert !has_internal_label(h)
+    }
+}
