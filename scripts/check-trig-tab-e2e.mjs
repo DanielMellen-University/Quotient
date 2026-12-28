@@ -17,7 +17,7 @@ const key = name => trig + ' [data-trig-key="' + name + '"]'
 
 const inspect = (page, expression) => page.evaluate('(() => { ' + expression + ' })()')
 
-async function click(page, selector) {
+async function click(page, selector, touch = false) {
   const point = await inspect(page, `
     const element = document.querySelector(${JSON.stringify(selector)})
     if (!element || !element.getClientRects().length) return null
@@ -26,6 +26,11 @@ async function click(page, selector) {
     return { x: left + width / 2, y: top + height / 2 }
   `)
   assert.ok(point, 'No visible keyboard target: ' + selector)
+  if (touch) {
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    return
+  }
   await page.s.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point })
   await page.s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point })
 }
@@ -236,6 +241,38 @@ async function testActivation(page) {
   return 'both native activation keys insert and keep the cursor, with zero submissions'
 }
 
+async function testTouch(page) {
+  await page.s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
+  await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  try {
+    await page.waitFor(() => page.evaluate('innerWidth === 390'), 3000, 'touch viewport did not apply')
+    await page.clickLabel('Graph')
+    await showTrig(page, graphDock)
+    const fits = await inspect(page, `
+      const box = document.querySelector('#graph-keyboard .keyboard-panel').getBoundingClientRect()
+      const buttons = [...document.querySelectorAll('#graph-keyboard [data-trig-key]')]
+      return buttons.length === 24 && buttons.every(button => {
+        const r = button.getBoundingClientRect()
+        return r.left >= box.left && r.right <= box.right && r.height >= 44 && r.width >= 44
+      })
+    `)
+    assert.equal(fits, true)
+    await prepare(page, graphFirst, 'y = ')
+    await click(page, graphDock + ' ' + key('arccsch'), true)
+    await page.waitFor(async () => (await editorState(page, graphFirst)).value === 'y = arccsch()', 3000, 'touch did not insert')
+    assert.equal((await editorState(page, graphFirst)).inside, true)
+    await page.s.send('Input.insertText', { text: 'x' })
+    assert.equal((await editorState(page, graphFirst)).value, 'y = arccsch(x)')
+    await click(page, graphDock + ' [role=tab][aria-label="Basic"]')
+    await click(page, graphDock + ' .keyboard-toggle')
+  } finally {
+    await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  await page.clickLabel('Solve')
+  return '24 touch-sized targets and trusted touch on the last arc key'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -248,4 +285,5 @@ export const trigScenarios = [
   { name: 'QT-141 preserves the argument slot when nesting one arc function in another', fn: testNested },
   { name: 'QT-141 replaces an editor selection in one history step', fn: testSelection },
   { name: 'QT-141 Enter and Space insert instead of submitting the Solve form', fn: testActivation },
+  { name: 'QT-141 390px touch Graph keys stay reachable and insert within parentheses', fn: testTouch },
 ]
