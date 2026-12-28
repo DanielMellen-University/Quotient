@@ -81,6 +81,22 @@ const calculus = [
 
 export const pinnedTemplateScenarios = [
   {
+    name: 'QT-137 deleting the active Graph row retargets the next virtual key',
+    async fn(page) {
+      await page.clickLabel('Graph')
+      await reveal(page, graph)
+      const first = { ...graph, input: '#rows .row:first-child input.row-input' }
+      await setSource(page, first)
+      await setSource(page, graph, 'x')
+      await click(page, '#rows .row:nth-child(2) .del')
+      assert.equal(await page.evaluate("document.querySelectorAll('#rows input.row-input').length"), 1)
+      await click(page, keyButton(graph, 'pi'))
+      assert.deepEqual(await editState(page, first), { source: 'pi', path: '', focused: true })
+      await page.load()
+      return 'template resolves the surviving DOM editor after a row redraw'
+    },
+  },
+  {
     name: 'QT-137 pinned templates stay ordered and visible across all nine groups',
     async fn(page) {
       await page.clickLabel('Solve')
