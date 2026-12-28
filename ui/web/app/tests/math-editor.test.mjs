@@ -597,3 +597,12 @@ test('live intent only describes expressions accepted by core parse', () => {
   assert.equal(detectSyntaxIntent(doc, { kind: 'invalid' }), null)
   assert.equal(detectSyntaxIntent(documentFromTyping('x + 2'), { kind: 'valid', matrix: false }), 'Expression')
 })
+
+test('equation intent follows the outer expression, not a nested argument', () => {
+  const accepted = { kind: 'valid', matrix: false }
+  for (const source of ['y = x^2', '(x = 1)', '((x = 1))']) {
+    assert.equal(detectSyntaxIntent(documentFromTyping(source), accepted), 'Equation', source)
+  }
+  assert.equal(detectSyntaxIntent(documentFromTyping('f(x = 1)'), accepted), 'Expression')
+  assert.equal(detectSyntaxIntent(documentFromTyping('x <= 1'), accepted), 'Expression')
+})

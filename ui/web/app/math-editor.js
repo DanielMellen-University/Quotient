@@ -397,5 +397,10 @@ export function createCoreSyntaxCheck(pack) {
 export function detectSyntaxIntent(doc, syntax) {
   if (syntax?.kind !== 'valid') return null
   if (syntax.matrix) return 'Matrix'
+  const root = doc.root || doc
+  let outer = root
+  while (outer.children.length === 1 && outer.children[0].type === 'paren') outer = outer.children[0].body
+  // An '=' inside a function argument is not an outer equation.
+  if (outer.children.some(node => node.type === 'token' && node.value === '=')) return 'Equation'
   return 'Expression'
 }
