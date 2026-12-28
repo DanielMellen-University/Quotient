@@ -9,7 +9,7 @@
 import { gapAtPoint, renderMath } from './math-render.js'
 import { cloneDocument, isEmptyRow } from './math-doc.js'
 import {
-  backspaceExpression, deleteExpressionSelection, deleteForward, insertNotation, insertTypedExpression,
+  EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertNotation, insertTypedExpression,
   moveArrow, movePlaceholder, selectAll, selectionEnvelope, setSelection,
 } from './math-edit.js'
 import { toEditorSource } from './math-serialize.js'
@@ -35,9 +35,16 @@ export class MathEditor {
     this.docValue = null
     this.structuredCaret = false
     this.modelOwned = false
+    this.history = new EditorHistory()
+    this.pendingNativeEdit = null
     this.watchValue()
     input.addEventListener('keydown', event => this.handleNavigation(event))
     input.addEventListener('beforeinput', event => this.handleEdit(event))
+    input.addEventListener('input', () => {
+      const pending = this.pendingNativeEdit
+      this.pendingNativeEdit = null
+      if (pending && pending.value !== this.value) this.history.record(pending)
+    })
     input.addEventListener('pointerdown', event => this.beginPointer(event))
     input.addEventListener('pointermove', event => this.movePointer(event))
     for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
@@ -62,7 +69,17 @@ export class MathEditor {
     Object.defineProperty(this.input, 'value', {
       configurable: true,
       get() { return VALUE.get.call(this) },
-      set(v) { VALUE.set.call(this, v); editor.structuredCaret = false; editor.modelOwned = false; editor.sync() },
+      set(v) {
+        const changed = String(v) !== editor.value
+        VALUE.set.call(this, v)
+        if (changed) {
+          editor.history.reset()
+          editor.pendingNativeEdit = null
+          editor.structuredCaret = false
+          editor.modelOwned = false
+        }
+        editor.sync()
+      },
     })
   }
 
@@ -106,6 +123,8 @@ export class MathEditor {
     this.doc = next
     this.structuredCaret = true
     if (changed) {
+      this.history.record({ value: this.value, doc: before })
+      this.pendingNativeEdit = null
       this.modelOwned = true
       this.docValue = toEditorSource(next)
       VALUE.set.call(this.input, this.docValue)
@@ -118,6 +137,12 @@ export class MathEditor {
   handleEdit(event) {
     if (!event.cancelable || event.defaultPrevented || event.isComposing) return
     this.sync()
+    this.pendingNativeEdit = null
+    if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
+      event.preventDefault()
+      this.restoreEdit(event.inputType === 'historyRedo')
+      return
+    }
     const text = event.data
     const selection = selectionEnvelope(this.doc)
     const structured = this.structuredCaret && (this.modelOwned || this.doc.caret.path.length > 0 || selection)
@@ -133,14 +158,38 @@ export class MathEditor {
     } else if (event.inputType === 'deleteContentForward' && structured) {
       edit = doc => deleteExpressionSelection(doc) || deleteForward(doc)
     }
-    if (!edit) return
+    if (!edit) {
+      this.pendingNativeEdit = { value: this.value, doc: cloneDocument(this.doc) }
+      return
+    }
     event.preventDefault()
     this.applyEdit(edit)
+  }
+
+  restoreEdit(redo) {
+    this.sync()
+    const state = this.history[redo ? 'redo' : 'undo']({ value: this.value, doc: this.doc })
+    if (!state) return
+    this.pendingNativeEdit = null
+    this.doc = state.doc
+    this.docValue = state.value
+    this.structuredCaret = true
+    this.modelOwned = true
+    VALUE.set.call(this.input, state.value)
+    this.mirrorCaret()
+    this.sync()
+    this.input.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
   handleNavigation(event) {
     if (event.isComposing || event.defaultPrevented || event.altKey) return
     this.sync()
+    const key = event.key.toLowerCase()
+    if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
+      event.preventDefault()
+      this.restoreEdit(key === 'y' || event.shiftKey)
+      return
+    }
     let handled
     if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) {
       handled = movePlaceholder(this.doc, event.shiftKey ? -1 : 1)

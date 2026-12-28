@@ -117,6 +117,25 @@ scenario('slash opens a slot and Backspace keeps the numerator', async page => {
   return 'slash opened denominator and Backspace restored 2'
 })
 
+scenario('undo and redo restore a structured slot and ordinary text', async page => {
+  await setSolve(page, '2')
+  await typeText(page, '/')
+  await typeText(page, '3')
+  const value = () => page.evaluate("document.getElementById('solve-input').value")
+  assert(await value() === '2/3', 'structured input value mismatch')
+  await page.key('z', 2)
+  assert(await value() === '2/', 'undo did not restore incomplete fraction')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-den-slot .mq-caret')")), 'undo lost the active slot')
+  await page.key('z', 2)
+  assert(await value() === '2', 'undo did not remove fraction')
+  await page.key('z', 10)
+  assert(await value() === '2/', 'redo did not restore fraction')
+  await typeText(page, '4')
+  await page.key('y', 2)
+  assert(await value() === '2/4', 'new edit did not drop redo')
+  return 'undo/redo preserved structure and cleared stale redo after typing'
+})
+
 scenario('typed pi and relations render as symbols', async page => {
   await setSolve(page, 'pi <= x >= 2, x != 3')
   const text = await page.evaluate(solveView('v.textContent'))
