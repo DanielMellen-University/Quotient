@@ -4,7 +4,7 @@
 
 import {
   abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -630,7 +630,7 @@ export function backspaceExpression(doc) {
   if (doc.caret.offset > 0) {
     const index = doc.caret.offset - 1
     const previous = active.children[index]
-    if (previous?.type === 'token' && ['identifier', 'number'].includes(previous.kind)) {
+    if (previous?.type === 'token' && !previous[GREEK_KEY_TOKEN] && ['identifier', 'number'].includes(previous.kind)) {
       const glyphs = [...previous.value]
       if (glyphs.length > 1) {
         active.children[index] = token(glyphs.slice(0, -1).join(''), previous.kind)
@@ -762,7 +762,7 @@ export function replaceExpression(doc, source) {
 }
 
 function joinedTypedToken(left, right) {
-  if (left?.type !== 'token' || right?.type !== 'token') return null
+  if (left?.type !== 'token' || right?.type !== 'token' || left[GREEK_KEY_TOKEN] || right[GREEK_KEY_TOKEN]) return null
   const combined = left.value + right.value
   if (['<=', '>=', '!='].includes(combined)) return token(combined, 'operator')
   const isWord = kind => kind === 'identifier' || kind === 'symbol'

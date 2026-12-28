@@ -254,7 +254,19 @@ export function toEditorSource(doc) {
 
 function plainRow(r) {
   if (isEmptyRow(r)) return '[]'
-  return r.children.map(plainNode).join('')
+  let previous = ''
+  const parts = []
+  for (const node of r.children) {
+    const next = plainNode(node)
+    if (!next) continue
+    // Keep distinct source tokens distinct after a plain-only paste. A
+    // single authored identifier is already one piece and is never split.
+    const joinsName = /[A-Za-z_][A-Za-z0-9_]*$/.test(previous) && /^[A-Za-z0-9_]/.test(next)
+    if (joinsName) parts.push(' ')
+    parts.push(next)
+    previous = next
+  }
+  return parts.join('')
 }
 
 function group(text) {
@@ -309,7 +321,7 @@ function plainNode(node) {
 export function toPlainText(doc) {
   const root = doc.root ? doc.root : doc
   if (isEmptyRow(root)) return ''
-  return root.children.map(plainNode).join('')
+  return plainRow(root)
 }
 
 // LaTeX

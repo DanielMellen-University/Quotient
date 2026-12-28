@@ -4,6 +4,7 @@ import { basicKeyboardScenarios } from './check-basic-keyboard-e2e.mjs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { pinnedTemplateScenarios } from './check-pinned-template-e2e.mjs'
 import { testCombinedTrigGoldens, trigScenarios } from './check-trig-tab-e2e.mjs'
+import { greekKeyboardScenarios } from './check-greek-keyboard-e2e.mjs'
 
 const labels = [
   'Basic', 'Lowercase Greek', 'Uppercase Greek', 'sin cos', 'Operators',
@@ -261,4 +262,5 @@ export const keyboardScenarios = [
   ...basicKeyboardScenarios,
   ...trigScenarios,
   { name: 'QT-141 combined visual goldens in four viewport/theme combinations', fn: page => testCombinedTrigGoldens(page, visualDifference) },
+  ...greekKeyboardScenarios,
 ]

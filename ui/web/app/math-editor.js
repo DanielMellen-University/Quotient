@@ -7,7 +7,7 @@
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
 import { gapAtPoint, renderMath } from './math-render.js'
-import { cloneDocument, isEmptyRow } from './math-doc.js'
+import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
   moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
@@ -16,6 +16,68 @@ import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEdito
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertTemplateByName } from './math-templates.js'
 import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
+
+// A same-source selection refresh rebuilds spans, not user input. Carry
+// over keyboard-glyph provenance only at an unchanged matching token path.
+function restoreGreekKeyTokens(previous, current) {
+  if (!previous || !current || previous.type !== current.type) return false
+  if (previous.type === 'token') {
+    if (!previous[GREEK_KEY_TOKEN] || previous.kind !== current.kind || previous.value !== current.value) return false
+    current[GREEK_KEY_TOKEN] = true
+    return true
+  }
+  let restored = false
+  if (previous.type === 'row') {
+    if (previous.children.length !== current.children.length) return false
+    previous.children.forEach((node, i) => {
+      restored = restoreGreekKeyTokens(node, current.children[i]) || restored
+    })
+  } else {
+    for (const slot of slotNames(previous)) {
+      restored = restoreGreekKeyTokens(getSlot(previous, slot), getSlot(current, slot)) || restored
+    }
+  }
+  return restored
+}
+
+// The source serializer may spell an implicit product as '*'. The native
+// parser then sees an extra operator. Match the original model first, and
+// remove only extra separators in the scratch parse; explicit operators
+// remain matched one-to-one. No mutation occurs on a mismatched tree.
+function reconcileGreekKeySource(previous, current) {
+  const glyphs = []
+  const separators = []
+  const isProduct = node => node?.type === 'token' && node.kind === 'operator' && node.value === '*'
+
+  function match(before, after) {
+    if (!before || !after || before.type !== after.type) return false
+    if (before.type === 'token') {
+      if (before.kind !== after.kind || before.value !== after.value) return false
+      if (before[GREEK_KEY_TOKEN]) glyphs.push(after)
+      return true
+    }
+    if (before.type === 'row') {
+      let index = 0
+      for (const node of before.children) {
+        if (!isProduct(node) && isProduct(after.children[index])) {
+          separators.push([after.children, index++])
+        }
+        if (!match(node, after.children[index++])) return false
+      }
+      return index === after.children.length
+    }
+    if (before.op !== after.op || before.kind !== after.kind) return false
+    const slots = slotNames(before)
+    const freshSlots = slotNames(after)
+    return slots.length === freshSlots.length && slots.every((slot, index) =>
+      slot === freshSlots[index] && match(getSlot(before, slot), getSlot(after, slot)))
+  }
+
+  if (!match(previous, current) || !glyphs.length) return false
+  for (const [children, index] of separators.reverse()) children.splice(index, 1)
+  for (const node of glyphs) node[GREEK_KEY_TOKEN] = true
+  return true
+}
 
 const selectionStyles = new WeakSet()
 function installSelectionStyle(owner) {
@@ -288,6 +350,7 @@ export class MathEditor {
     // Fresh spans reflect the current serialized value. An edited tree can
     // retain stale source spans from the expression it was built from.
     const source = this.modelOwned ? documentFromTyping(this.value) : this.doc
+    if (this.modelOwned) reconcileGreekKeySource(this.doc.root, source.root)
     const focus = offsetForPosition(source, this.doc.caret, length)
     const anchor = this.doc.anchor ? offsetForPosition(source, this.doc.anchor, length) : focus
     const all = this.wholeSelection()
@@ -320,9 +383,13 @@ export class MathEditor {
     if (!this.structuredCaret) {
       const start = focused ? current.start : text.length
       const end = focused ? current.end : start
-      this.doc = documentFromInputSelection(text, start, end, current.direction)
+      const parsed = unchangedKeyboardTree ? documentFromTyping(text) : null
+      const reconciledGreekKeys = parsed && reconcileGreekKeySource(unchangedKeyboardTree, parsed.root)
+      this.doc = documentFromInputSelection(text, start, end, current.direction, parsed)
       this.docValue = text
-      if (restoreKeyboardCallPairs(unchangedKeyboardTree, this.doc.root)) {
+      const restoredGreekKeys = reconciledGreekKeys || restoreGreekKeyTokens(unchangedKeyboardTree, this.doc.root)
+      const restoredCalls = restoreKeyboardCallPairs(unchangedKeyboardTree, this.doc.root)
+      if (restoredGreekKeys || restoredCalls) {
         this.structuredCaret = true
         this.modelOwned = true
         this.mirroredSelection = current

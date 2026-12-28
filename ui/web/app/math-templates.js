@@ -4,7 +4,7 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
 } from './math-doc.js'
 import { deleteExpressionSelection, setCaret } from './math-edit.js'
 
@@ -13,8 +13,26 @@ const num = value => token(String(value), 'number')
 const sym = value => token(value, 'symbol')
 const op = value => token(value, 'operator')
 
-const GREEK_LOWER = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'pi', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega']
-const GREEK_UPPER = ['Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega']
+// Keep the mathematical source name separate from the visual Greek letter.
+export const GREEK_LOWER_KEYS = Object.freeze([
+  ['alpha', 'α'], ['beta', 'β'], ['gamma', 'γ'], ['delta', 'δ'],
+  ['epsilon', 'ε'], ['zeta', 'ζ'], ['eta', 'η'], ['theta', 'θ'],
+  ['iota', 'ι'], ['kappa', 'κ'], ['lambda', 'λ'], ['mu', 'μ'],
+  ['nu', 'ν'], ['xi', 'ξ'], ['omicron', 'ο'], ['pi', 'π'],
+  ['rho', 'ρ'], ['sigma', 'σ'], ['tau', 'τ'], ['upsilon', 'υ'],
+  ['phi', 'φ'], ['chi', 'χ'], ['psi', 'ψ'], ['omega', 'ω'],
+].map(([id, caption]) => Object.freeze({ id, caption, label: 'Lowercase Greek ' + id })))
+// The screenshot uses eleven Latin-shaped capitals as literal letters.
+// Keep the distinct capitals as named identifiers accepted by the lexer.
+export const GREEK_UPPER_KEYS = Object.freeze([
+  ['A', 'A', 'Alpha'], ['B', 'B', 'Beta'], ['Gamma', 'Γ'], ['Delta', 'Δ'],
+  ['E', 'E', 'Epsilon'], ['Z', 'Z', 'Zeta'], ['H', 'H', 'Eta'], ['Theta', 'Θ'],
+  ['K', 'K', 'Kappa'], ['Lambda', 'Λ'], ['M', 'M', 'Mu'], ['N', 'N', 'Nu'],
+  ['Xi', 'Ξ'], ['Pi', 'Π'], ['P', 'P', 'Rho'], ['Sigma', 'Σ'],
+  ['T', 'T', 'Tau'], ['Upsilon', 'Υ'], ['Phi', 'Φ'], ['X', 'X', 'Chi'],
+  ['Psi', 'Ψ'], ['Omega', 'Ω'],
+].map(([id, caption, name = id]) => Object.freeze({ id, caption, label: 'Uppercase Greek ' + name })))
+const GREEK_KEY_IDS = new Set([...GREEK_LOWER_KEYS, ...GREEK_UPPER_KEYS].map(key => key.id))
 // The same insertion IDs can appear in both Basic and this dedicated group.
 export const TRIG_KEY_FAMILIES = Object.freeze([
   ['trig', 'Trigonometric functions', ['sin', 'cos', 'tan', 'cot', 'sec', 'csc']],
@@ -119,8 +137,12 @@ add('sum', 'basic', () => ({ nodes: [bigop('sum', {}, ['lower', 'upper', 'variab
 for (const name of ['sin', 'cos', 'tan', 'cot', 'csc', 'sec']) add(name, 'basic', () => fn(name))
 
 // Greek tabs
-for (const name of GREEK_LOWER) add(name, 'greek-lower', () => ({ nodes: [name === 'pi' ? sym('pi') : id(name)] }))
-for (const name of GREEK_UPPER) add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
+for (const { id: name } of GREEK_LOWER_KEYS) {
+  if (!templates.has(name)) add(name, 'greek-lower', () => ({ nodes: [id(name)] }))
+}
+for (const { id: name } of GREEK_UPPER_KEYS) {
+  add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
+}
 
 // sin cos tab
 for (const { keys } of TRIG_KEY_FAMILIES) {
@@ -195,6 +217,7 @@ export function insertTemplateByName(doc, name, edit) {
     for (const node of nodes) node[KEYBOARD_CALL_PAIR] = pair
   }
   if (nodes.length === 1) {
+    if (GREEK_KEY_IDS.has(name)) nodes[0][GREEK_KEY_TOKEN] = true
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc
   }

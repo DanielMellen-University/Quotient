@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { BASIC_TEMPLATES, buildTemplate, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES } from './math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -145,6 +145,22 @@ function mountTrigGroup(dock, contents) {
   }
 }
 
+function mountGreekKeys(dock, group, keys) {
+  const doc = dock.ownerDocument
+  for (const { id, label, caption } of keys) {
+    const button = node(doc, 'button', 'keyboard-template keyboard-greek-key')
+    button.type = 'button'
+    button.dataset.greekTemplate = id
+    button.setAttribute('aria-label', label)
+    button.title = label
+    const letter = node(doc, 'span', 'keyboard-key-preview', caption)
+    letter.setAttribute('aria-hidden', 'true')
+    button.append(letter)
+    connectTemplateButton(button, dock, id)
+    group.append(button)
+  }
+}
+
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
   const doc = dock.ownerDocument
   const key = 'quotient.keyboard.' + dock.id
@@ -174,6 +190,8 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.dataset.keyboardGroup = tab.id
     if (tab.id === 'basic') mountBasicKeys(doc, dock, contents)
     else if (tab.id === 'trig') mountTrigGroup(dock, contents)
+    else if (tab.id === 'greek-lower') mountGreekKeys(dock, contents, GREEK_LOWER_KEYS)
+    else if (tab.id === 'greek-upper') mountGreekKeys(dock, contents, GREEK_UPPER_KEYS)
     button.setAttribute('aria-controls', contents.id)
     button.addEventListener('click', () => {
       select(tab.id)

@@ -1,3 +1,4 @@
+import { documentFromMathClipboard } from '../ui/web/app/math-typing.js'
 // QT-125: unit tests for the structured math document model.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -451,6 +452,27 @@ test('plain text is readable and marks empty slots', () => {
   assert.equal(toPlainText(createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }], [num(0)])])), '{ x if x>0; 0 otherwise }')
 })
 
+test('plain text preserves the boundaries of adjacent Greek factors and authored names', () => {
+  const constant = token('pi', 'symbol')
+  for (const [factors, spelling] of [
+    [[id('alpha'), id('beta')], 'alpha beta'],
+    [[id('A'), id('B')], 'A B'],
+    [[constant, id('Pi')], 'pi Pi'],
+    [[id('Pi'), constant], 'Pi pi'],
+  ]) {
+    const doc = createDocument(factors)
+    assert.equal(toPlainText(doc), spelling)
+    assert.equal(source(doc).source, spelling)
+    const pasted = documentFromMathClipboard({ plain: toPlainText(doc) })
+    assert.deepEqual(pasted.root.children.map(({ kind, value }) => [kind, value]),
+      factors.map(({ kind, value }) => [kind, value]))
+  }
+  assert.equal(toPlainText(createDocument([id('alphabeta')])), 'alphabeta')
+  assert.equal(toPlainText(createDocument([num(2), id('alpha'), id('beta')])), '2alpha beta')
+  assert.equal(toPlainText(createDocument([frac([id('alpha'), id('beta')], [constant, id('Pi')])])), '(alpha beta)/(pi Pi)')
+  assert.equal(toPlainText(createDocument([id('sin'), paren([id('alpha')])])), 'sin(alpha)')
+})
+
 import { toLatex, toTree } from '../ui/web/app/math-serialize.js'
 
 test('LaTeX renders structures and draws empty slots as square boxes', () => {
@@ -498,7 +520,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { BASIC_TEMPLATES, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
+import { BASIC_TEMPLATES, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -507,6 +529,61 @@ test('keyboard templates cover the Symbolab tabs', () => {
   for (const name of ['square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi', 'integral', 'ddx', 'piecewise-2', 'matrix-2x2', 'column-vector-7', 'alpha', 'Omega', 'arcsin']) {
     assert.ok(names.includes(name), name)
   }
+})
+
+test('lowercase Greek keyboard follows the whole alphabet with pi as a constant', () => {
+  assert.equal(GREEK_LOWER_KEYS.map(key => key.caption).join(''), 'αβγδεζηθικλμνξοπρστυφχψω')
+  assert.equal(new Set(GREEK_LOWER_KEYS.map(key => key.id)).size, 24)
+  for (const key of GREEK_LOWER_KEYS) {
+    assert.equal(key.label, 'Lowercase Greek ' + key.id)
+    assert.deepEqual(buildTemplate(key.id).nodes, [
+      token(key.id, key.id === 'pi' ? 'symbol' : 'identifier'),
+    ])
+  }
+})
+
+test('all lowercase Greek names render as their mathematical glyphs and pi stays upright', () => {
+  for (const key of GREEK_LOWER_KEYS) {
+    const doc = createDocument(buildTemplate(key.id).nodes)
+    const kind = key.id === 'pi' ? 'sym' : 'id'
+    assert.ok(renderMath(doc).includes('mq-tok mq-' + kind + '">' + key.caption + '</span>'), key.id)
+  }
+})
+
+test('uppercase Greek keyboard follows the design and keeps capital Pi an identifier', () => {
+  assert.equal(GREEK_UPPER_KEYS.map(key => key.caption).join(''), 'ABΓΔEZHΘKΛMNΞΠPΣTΥΦXΨΩ')
+  assert.equal(new Set(GREEK_UPPER_KEYS.map(key => key.id)).size, 22)
+  assert.equal(new Set(GREEK_UPPER_KEYS.map(key => key.label)).size, 22)
+  for (const key of GREEK_UPPER_KEYS) {
+    assert.match(key.label, /^Uppercase Greek /)
+    assert.deepEqual(buildTemplate(key.id).nodes, [token(key.id, 'identifier')])
+  }
+  assert.equal(buildTemplate('Pi').nodes[0].kind, 'identifier')
+  assert.equal(buildTemplate('pi').nodes[0].kind, 'symbol')
+})
+
+test('uppercase Greek glyphs use italic identifier styling, including Pi and Upsilon', () => {
+  for (const key of GREEK_UPPER_KEYS) {
+    const doc = createDocument(buildTemplate(key.id).nodes)
+    assert.ok(renderMath(doc).includes('mq-tok mq-id">' + key.caption + '</span>'), key.id)
+  }
+})
+
+test('Greek key glyphs edit atomically without changing authored names or wire data', () => {
+  const original = createDocument()
+  insertTemplateByName(original, 'beta', edit)
+  assert.deepEqual(JSON.parse(JSON.stringify(original.root)).children, [id('beta')])
+
+  const fresh = createDocument(original.root.children)
+  edit.insertTypedExpression(fresh, row([id('x')]), true)
+  assert.equal(source(fresh).source, 'beta x')
+  edit.backspaceExpression(fresh)
+  edit.backspaceExpression(fresh)
+  assert.ok(isEmptyRow(fresh.root))
+
+  const typed = createDocument([id('beta')])
+  edit.backspaceExpression(typed)
+  assert.equal(source(typed).source, 'bet')
 })
 
 test('pinned top templates have exact order, labels and independently buildable IDs', () => {

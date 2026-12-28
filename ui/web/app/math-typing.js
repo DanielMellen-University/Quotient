@@ -503,8 +503,8 @@ export function offsetForPosition(doc, position, textLength) {
   return Math.max(0, Math.min(textLength, value))
 }
 
-export function documentFromInputSelection(value, start, end = start, direction = 'none') {
-  const doc = documentFromTyping(value)
+export function documentFromInputSelection(value, start, end = start, direction = 'none', parsed = null) {
+  const doc = parsed || documentFromTyping(value)
   const length = String(value ?? '').length
   function edge(offset) {
     if (offset <= 0) return { path: [], offset: 0 }
