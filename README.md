@@ -5,3 +5,5 @@ Quotient is a step-by-step equation solver and a graphing calculator in one app.
 **Live demo: [danielmellen-university.github.io/Quotient](https://danielmellen-university.github.io/Quotient/)**
 
 ![Solving a quadratic step by step, then graphing it with the roots pinned](docs/media/demo-solve-to-graph.gif)
+
+The whole app is written in one language, [Blood](https://blood-lang.org): a symbolic and numeric math engine, a custom math typesetter, and a GPU-rendered UI. The same source builds the browser version (WebAssembly) and the Linux desktop version.
