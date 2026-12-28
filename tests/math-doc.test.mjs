@@ -980,3 +980,25 @@ test('empty Basic postfix templates cancel without leaving synthetic exponent te
   edit.backspaceExpression(explicit)
   assert.equal(toEditorSource(explicit), 'prime', 'preserve a user-authored exponent')
 })
+
+test('authored deg and prime identifiers do not render or copy as Basic suffix marks', () => {
+  for (const ident of ['deg', 'prime']) {
+    for (const doc of [createDocument([id(ident)]), createDocument([sup(row([id('x')]), row([id(ident)]))])]) {
+      assert.match(renderMath(doc), new RegExp('>' + ident + '<'))
+      assert.doesNotMatch(renderMath(doc), /[°′]/)
+      assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'mathrm{' + ident + '}'))
+    }
+    assert.equal(source(createDocument([sup(row([id('x')]), row([id(ident)]))])).source, 'x^' + ident)
+  }
+})
+
+test('copy preserves visible grouping of a compound Basic postfix operand', () => {
+  const bs = String.fromCharCode(92)
+  for (const [key, mark, latex] of [['degrees', '°', 'circ'], ['prime', '′', 'prime']]) {
+    const doc = createDocument([id('x'), op('+'), num(1)])
+    edit.selectAll(doc)
+    insertTemplateByName(doc, key, edit)
+    assert.equal(toPlainText(doc), '(x+1)' + mark)
+    assert.equal(toLatex(doc), '{' + bs + 'left(x + 1' + bs + 'right)}^{' + bs + latex + '}')
+  }
+})

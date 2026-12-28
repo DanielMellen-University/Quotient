@@ -261,6 +261,12 @@ function group(text) {
   return /^[A-Za-z0-9_.]+$/.test(text) ? text : '(' + text + ')'
 }
 
+// A copied postfix must visibly apply to its full selected operand.
+function postfixBaseIsAtomic(base) {
+  return base.children.length === 1 &&
+    ['token', 'placeholder', 'paren', 'bracket', 'abs', 'floor', 'ceil', 'sqrt', 'nthroot'].includes(base.children[0].type)
+}
+
 function plainNode(node) {
   switch (node.type) {
     case 'token': return node.value
@@ -274,7 +280,12 @@ function plainNode(node) {
     case 'ceil': return 'ceil(' + plainRow(node.body) + ')'
     case 'paren': return '(' + plainRow(node.body) + ')'
     case 'bracket': return '[' + plainRow(node.body) + ']'
-    case 'sup': return notationSuffix(node) ? plainRow(node.base) + notationSuffix(node) : group(plainRow(node.base)) + '^' + group(plainRow(node.upper))
+    case 'sup': {
+      const mark = notationSuffix(node)
+      const base = plainRow(node.base)
+      if (mark) return (postfixBaseIsAtomic(node.base) ? base : '(' + base + ')') + mark
+      return group(base) + '^' + group(plainRow(node.upper))
+    }
     case 'sub': return plainRow(node.base) + '_' + group(plainRow(node.lower))
     case 'subsup': return plainRow(node.base) + '_' + group(plainRow(node.lower)) + '^' + group(plainRow(node.upper))
     case 'matrix': return '[' + node.cells.map(line => '[' + line.map(plainRow).join(', ') + ']').join(', ') + ']'
@@ -311,11 +322,13 @@ export function toPlainText(doc) {
 
 const BS = String.fromCharCode(92)
 const LATEX_SYMBOLS = {
-  pi: BS + 'pi', theta: BS + 'theta', inf: BS + 'infty', infinity: BS + 'infty', deg: BS + 'circ', prime: BS + 'prime', '*': BS + 'cdot ', '<=': BS + 'le ', '>=': BS + 'ge ',
+  pi: BS + 'pi', theta: BS + 'theta', inf: BS + 'infty', infinity: BS + 'infty', '*': BS + 'cdot ', '<=': BS + 'le ', '>=': BS + 'ge ',
 }
 
 function latexToken(node) {
   const v = node.value
+  if (node.kind === 'symbol' && v === 'deg') return BS + 'circ'
+  if (node.kind === 'symbol' && v === 'prime') return BS + 'prime'
   if (LATEX_SYMBOLS[v]) return LATEX_SYMBOLS[v]
   if (GREEK.includes(v)) return BS + v
   if (node.kind === 'identifier' && v.length > 1) return BS + 'mathrm{' + v.replace(/_/g, BS + '_') + '}'
@@ -340,7 +353,11 @@ function latexNode(node) {
     case 'ceil': return BS + 'left' + BS + 'lceil ' + latexRow(node.body) + BS + 'right' + BS + 'rceil'
     case 'paren': return BS + 'left(' + latexRow(node.body) + BS + 'right)'
     case 'bracket': return BS + 'left[' + latexRow(node.body) + BS + 'right]'
-    case 'sup': return '{' + latexRow(node.base) + '}^{' + latexRow(node.upper) + '}'
+    case 'sup': {
+      let base = latexRow(node.base)
+      if (notationSuffix(node) && !postfixBaseIsAtomic(node.base)) base = BS + 'left(' + base + BS + 'right)'
+      return '{' + base + '}^{' + latexRow(node.upper) + '}'
+    }
     case 'sub': return '{' + latexRow(node.base) + '}_{' + latexRow(node.lower) + '}'
     case 'subsup': return '{' + latexRow(node.base) + '}_{' + latexRow(node.lower) + '}^{' + latexRow(node.upper) + '}'
     case 'matrix': return BS + 'begin{bmatrix}' + node.cells.map(line => line.map(latexRow).join(' & ')).join(' ' + BS + BS + ' ') + BS + 'end{bmatrix}'

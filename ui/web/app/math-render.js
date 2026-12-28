@@ -15,7 +15,6 @@ export function escapeHtml(text) {
 }
 
 const GLYPHS = {
-  deg: '°', prime: '′',
   pi: '\u03c0', inf: '\u221e', infinity: '\u221e',
   '<=': '\u2264', '>=': '\u2265', '!=': '\u2260',
   '*': '\u22c5', '-': '\u2212',
@@ -32,6 +31,8 @@ const UPRIGHT_FUNCTIONS = new Set([
 ])
 
 export function tokenGlyph(node) {
+  if (node.kind === 'symbol' && node.value === 'deg') return '°'
+  if (node.kind === 'symbol' && node.value === 'prime') return '′'
   if (GLYPHS[node.value] !== undefined && (node.kind !== 'identifier' || node.value.length > 1)) return GLYPHS[node.value]
   return node.value
 }

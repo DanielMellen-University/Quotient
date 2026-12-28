@@ -249,3 +249,43 @@ basicKeyboardScenarios.push({
     return 'operators stay outside fresh bases; complete calls and postfixes keep their meaning'
   },
 })
+
+basicKeyboardScenarios.push({
+  name: 'QT-139 authored deg and prime stay literals and copied postfixes keep grouping',
+  async fn(page) {
+    for (const surface of [solve, graph]) {
+      await reveal(page, surface)
+      for (const word of ['deg', 'prime']) {
+        for (const source of [word, 'x^' + word]) {
+          await setSource(page, surface.input, source)
+          const rendered = await dom(page, surface.input, input => input.closest('.mq-host').querySelector('.mq-view').textContent)
+          assert.ok(rendered.includes(word), source + ' was shown as a different token')
+          assert.doesNotMatch(rendered, /[°′]/)
+        }
+      }
+      for (const [id, draft, mark, latex] of [
+        ['degrees', '((x + 1) * pi / 180)', '°', 'circ'],
+        ['prime', '(x + 1)′', '′', 'prime'],
+      ]) {
+        await setSource(page, surface.input, 'x+1')
+        await page.key('a', 2)
+        await click(page, keySelector(surface, id))
+        assert.equal((await sourceState(page, surface.input)).source, draft)
+        await page.key('a', 2)
+        const copied = await dom(page, surface.input, input => {
+          const clipboardData = new DataTransfer()
+          input.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
+          return { plain: clipboardData.getData('text/plain'), latex: clipboardData.getData('text/latex') }
+        })
+        const bs = String.fromCharCode(92)
+        assert.deepEqual(copied, {
+          plain: '(x+1)' + mark,
+          latex: '{' + bs + 'left(x + 1' + bs + 'right)}^{' + bs + latex + '}',
+        })
+      }
+      await setSource(page, surface.input)
+      await click(page, surface.dock + ' .keyboard-toggle')
+    }
+    return 'literal names render unchanged; fabricated clipboard preserves grouped degree and prime operands'
+  },
+})
