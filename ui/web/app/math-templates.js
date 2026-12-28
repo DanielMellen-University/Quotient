@@ -4,7 +4,7 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
 
 const id = name => token(name, 'identifier')
@@ -48,7 +48,11 @@ export const PINNED_TOP_TEMPLATES = Object.freeze([
 ].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
 // Pinned top row
-add('square', 'pinned', () => ({ nodes: [sup(emptyRow(), row([num(2)]))], baseSlot: 'base' }))
+add('square', 'pinned', () => {
+  const exponent = num(2)
+  exponent[SQUARE_DEFAULT_EXPONENT] = true
+  return { nodes: [sup(emptyRow(), row([exponent]))], baseSlot: 'base' }
+})
 add('power', 'pinned', () => ({ nodes: [sup(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('sqrt', 'pinned', () => ({ nodes: [sqrt(emptyRow())] }))
 add('nthroot', 'pinned', () => ({ nodes: [nthroot(emptyRow(), emptyRow())] }))

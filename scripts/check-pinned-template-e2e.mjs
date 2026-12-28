@@ -81,6 +81,30 @@ const calculus = [
 
 export const pinnedTemplateScenarios = [
   {
+    name: 'QT-137 Backspace cancels a new power without losing the preceding expression',
+    async fn(page) {
+      for (const [view, surface, initial, key, restored, continued] of [
+        ['Solve', solve, 'x+', 'square', 'x + ', 'x + 4'],
+        ['Graph', graph, 'y =', 'square', 'y = ', 'y = 4'],
+        ['Solve', solve, 'sin(x)', 'power', 'sin(x)', null],
+        ['Graph', graph, 'x!', 'power', 'x!', null],
+      ]) {
+        await page.clickLabel(view)
+        await reveal(page, surface)
+        await setSource(page, surface, initial)
+        await click(page, keyButton(surface, key))
+        await page.key('Backspace')
+        assert.deepEqual(await editState(page, surface), { source: restored, path: '', focused: true }, initial)
+        if (continued) {
+          await page.s.send('Input.insertText', { text: '4' })
+          assert.equal((await editState(page, surface)).source, continued)
+        }
+      }
+      await page.clickLabel('Solve')
+      return 'default 2 cancels with the blank square; calls and factorials survive deleting an empty exponent'
+    },
+  },
+  {
     name: 'QT-137 powers after an unfinished operator keep it outside a fresh base',
     async fn(page) {
       for (const [view, surface, initial, key, draft, typed] of [

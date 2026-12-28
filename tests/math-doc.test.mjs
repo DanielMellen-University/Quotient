@@ -599,6 +599,29 @@ test('pinned powers wrap complete factorial operands and intact function calls',
   }
 })
 
+test('cancelling a blank square removes its automatic exponent but preserves edits', () => {
+  const square = () => {
+    const doc = createDocument([id('x'), op('+')])
+    insertTemplateByName(doc, 'square', edit)
+    return doc
+  }
+  const untouched = square()
+  assert.deepEqual(toTree(untouched).children[2].upper.children, [{ type: 'token', kind: 'number', value: '2' }])
+  edit.backspaceExpression(untouched)
+  valid(untouched)
+  assert.equal(toEditorSource(untouched), 'x + ')
+  assert.deepEqual(untouched.caret, { path: [], offset: 2 })
+
+  const edited = square()
+  edit.setCaret(edited, [{ index: 2, slot: 'upper' }], 1)
+  edit.backspaceExpression(edited)
+  edit.insertTypedExpression(edited, row([num(2)]))
+  edit.setCaret(edited, [{ index: 2, slot: 'base' }], 0)
+  edit.backspaceExpression(edited)
+  valid(edited)
+  assert.equal(toEditorSource(edited), 'x + 2', 'an explicitly retyped 2 is user input')
+})
+
 test('symbol template insertion replaces a selected expression across slots', () => {
   const doc = createDocument([frac([id('a')], [id('b')])])
   edit.setSelection(doc,
