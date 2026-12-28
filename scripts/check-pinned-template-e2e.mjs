@@ -77,7 +77,31 @@ const calculus = [
   { id: 'integral', empty: 'int(, )', slot: 'body', fill: ['x', 'x'], full: 'int(x, x)' },
   { id: 'ddx', empty: 'diff(, x)', slot: 'body', fill: ['x'], full: 'diff(x, x)' },
 ]
+
 export const pinnedTemplateScenarios = [
+  {
+    name: 'QT-137 real Enter and Space activate buttons without submitting Solve',
+    async fn(page) {
+      await page.clickLabel('Solve')
+      await reveal(page, solve)
+      await setSource(page, solve)
+      await page.evaluate("document.querySelector('#solve-form').addEventListener('submit', () => { document.body.dataset.testSubmitted = 'yes' }); delete document.body.dataset.testSubmitted")
+      await page.evaluate('document.querySelector(' + JSON.stringify(keyButton(solve, 'pi')) + ').focus()')
+      assert.equal(await page.evaluate('document.activeElement.dataset.keyboardTemplate'), 'pi')
+      const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
+      await page.s.send('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', unmodifiedText: '\r', ...enter })
+      await page.s.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enter })
+      assert.deepEqual(await editState(page, solve), { source: 'pi', path: '', focused: true })
+      await setSource(page, solve)
+      await page.evaluate('document.querySelector(' + JSON.stringify(keyButton(solve, 'theta')) + ').focus()')
+      const space = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 }
+      await page.s.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ' ', unmodifiedText: ' ', ...space })
+      await page.s.send('Input.dispatchKeyEvent', { type: 'keyUp', ...space })
+      assert.deepEqual(await editState(page, solve), { source: 'theta', path: '', focused: true })
+      assert.equal(await page.evaluate("document.body.dataset.testSubmitted || 'no'"), 'no')
+      return 'both native button activations transfer focus to the editor without submit'
+    },
+  },
   {
     name: 'QT-137 pointer presses preserve a live selection until insertion',
     async fn(page) {
