@@ -56,3 +56,12 @@ test('mathHtml keeps compound exponents inside one superscript', () => {
   assert.equal(mathHtml('e^(-(1/2) * x^2)'), '<span class="math"><i>e</i><sup>-(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup></span>')
   assert.ok(!mathHtml('y = C * e^((1/2) * x^2)').includes('</sup><span class="m-op">'))
 })
+
+test('proseHtml keeps a compound exponent in one math fragment', () => {
+  const h = proseHtml('Solve for y: y = C * e^((1/2) * x^2).')
+  assert.equal((h.match(/class="math"/g) || []).length, 1)
+  assert.ok(h.includes('<i>e</i><sup>(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup>'))
+  assert.ok(h.endsWith('</span>.'))
+  const sum = proseHtml('mu(x) = e^((-1/2) * x^2)')
+  assert.ok(sum.includes('<i>e</i><sup>(-1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup>'))
+})
