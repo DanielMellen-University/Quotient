@@ -8,7 +8,6 @@ export const EXAMPLES = [
   { text: '2x + y = 5, x - y = 1', action: 0, note: 'Linear system' },
   { text: 'x^2 - 4 < 0', action: 0, note: 'Quadratic inequality' },
   { text: 'diff(x^3 - 2x, x)', action: 0, note: 'Derivative' },
-  { text: 'int(x^2, x)', action: 0, note: 'Indefinite integral' },
 ]
 
 const OPS = { solve: 'Solve', simplify: 'Simplify', factor: 'Factor', expand: 'Expand', system: 'System', inequality: 'Inequality', diff: 'Derivative', integrate: 'Integral' }

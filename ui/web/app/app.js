@@ -288,7 +288,7 @@ function openCurveMenu(row, px, py) {
   menu.hidden = false
   const w = menu.offsetWidth, h = menu.offsetHeight
   menu.style.left = Math.max(12, Math.min(graph.w - w - 12, px - w / 2)) + 'px'
-  menu.style.top = Math.max(12, Math.min(graph.h - h - 12, py + 18)) + 'px'
+  menu.style.top = Math.max(12, Math.min(graph.h - h - 12, py + 70 + h < graph.h ? py + 70 : py - 70 - h)) + 'px'
   redraw()
 }
 
@@ -410,6 +410,7 @@ function wireRail() {
     if (!r) return
     r.source = e.target.value
     r.label = ''
+    r.dashed = false
     if (r.pinned) { r.pinned = false; clearPins() }
     closeCurveMenu()
     renderSub(r)
