@@ -188,4 +188,21 @@ export const greekKeyboardScenarios = [
       return 'pointer preserves selected expression until activation; undo restores it'
     },
   },
+  {
+    name: 'QT-140 Greek keys fill structured fraction slots without moving outside',
+    async fn(page) {
+      await openGroup(page, solve, lower)
+      await setSource(page, solve)
+      await click(page, solve.dock + ' [data-keyboard-template="fraction"]')
+      await click(page, keySelector(solve, lower, 'beta'))
+      assert.equal((await editState(page, solve)).caretPath, '0.numerator')
+      assert.equal((await editState(page, solve)).source, 'beta/')
+      await page.key('Tab')
+      await click(page, keySelector(solve, lower, 'pi'))
+      assert.equal((await editState(page, solve)).caretPath, '0.denominator')
+      assert.equal((await editState(page, solve)).source, 'beta/pi')
+      await resetGroup(page, solve)
+      return 'beta and pi remain in the intended numerator and denominator'
+    },
+  },
 ]
