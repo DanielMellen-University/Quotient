@@ -90,3 +90,32 @@ command covers both suites.
 | Browser smoke suite | 7/7 scenarios passed, 0 page errors, 0 console errors, 0 WASM traps |
 | UI web bundle | 1,163,090 gzip bytes (budget 4,194,304) |
 | Compiler warnings | none reported |
+
+## Linux desktop build
+
+```sh
+export PATH="/path/to/blood/toolchains/v0.0.21:$PATH"
+export UI_CLANG=$(command -v clang)
+export BLOOD_CC="$PWD/scripts/clang-ui.py"
+blood build quotient_ui.main -o build/quotient-ui
+timeout 10 build/quotient-ui
+```
+
+Result: the desktop binary builds (`ok: built quotient_ui.main`). Running
+it exits with code 2 and prints:
+
+```text
+ui linux: built without the wgpu-native v29 renderer; rebuild with webgpu/webgpu.h and webgpu/wgpu.h on the include path.
+```
+
+The same exit code 2 happens under `xvfb-run`. The build machine has the
+Vulkan loader (`libvulkan1` 1.4.309), Mesa 25.0.7, Wayland, XCB, and
+xkbcommon runtime libraries, but no Vulkan ICD and no wgpu-native v29
+headers or library. The desktop window therefore cannot open here, and
+exit 2 is the documented headless result that `scripts/check-ui.sh`
+accepts. A desktop window on a machine with wgpu-native v29 and a GPU or
+software Vulkan driver is still unverified.
+
+Prerequisites for a real desktop window, from `ui/README.md`: wgpu-native
+v29, Vulkan, and the Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and
+Fontconfig development packages.
