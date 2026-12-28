@@ -60,7 +60,18 @@ const roots = [
   { id: 'sqrt', empty: 'sqrt()', slot: 'radicand', fill: ['9'], full: 'sqrt(9)' },
   { id: 'nthroot', empty: 'nthroot(, )', slot: 'index', fill: ['3', '8'], full: 'nthroot(3, 8)' },
 ]
+const ratios = [
+  { id: 'fraction', empty: '/', slot: 'numerator', fill: ['1', '2'], full: '1/2' },
+  { id: 'logbase', empty: 'log(, )', slot: 'base', fill: ['2', '8'], full: 'log(8, 2)' },
+]
 export const pinnedTemplateScenarios = [
+  {
+    name: 'QT-137 fraction and log-base retain their mathematical argument order',
+    async fn(page) {
+      await solveKeys(page, ratios)
+      return 'numerator to denominator, and displayed log base before argument'
+    },
+  },
   {
     name: 'QT-137 both radical buttons focus and serialize their slots',
     async fn(page) {
