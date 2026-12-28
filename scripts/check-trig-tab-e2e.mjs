@@ -97,9 +97,31 @@ async function testInverseHyperbolic(page) {
   return 'six inverse hyperbolic names truly clicked, filled and serialized'
 }
 
+async function testLayout(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  const groups = await inspect(page, `
+    const panel = document.querySelector('#solve-keyboard [data-keyboard-group=trig]')
+    const box = panel.getBoundingClientRect()
+    return [...panel.querySelectorAll('[data-trig-family]')].map(family => ({
+      id: family.dataset.trigFamily,
+      keyCount: family.querySelectorAll('[data-trig-key]').length,
+      fits: [...family.querySelectorAll('[data-trig-key]')].every(key => {
+        const r = key.getBoundingClientRect()
+        return r.left >= box.left && r.right <= box.right && r.height >= 34
+      })
+    }))
+  `)
+  assert.deepEqual(groups, ['trig', 'hyperbolic', 'inverse', 'inverse-hyperbolic'].map(id => ({ id, keyCount: 6, fits: true })))
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'four six-button groups fit within the panel'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
   { name: 'QT-141 inverse trig keys insert in Solve', fn: testInverse },
   { name: 'QT-141 inverse hyperbolic keys insert in Solve', fn: testInverseHyperbolic },
+  { name: 'QT-141 fits four separate function groups inside the Solve keyboard', fn: testLayout },
 ]
