@@ -237,6 +237,77 @@ fn graph_workspace(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_
     }
 }
 
+/// Paints the grid and axes of the shell viewport as quads.
+fn paint_grid_axes(vp: quotient_ui.viewport.Viewport, grid: ui.Color, axis: ui.Color, gw: f32, gh: f32, mut v: ui.View<Msg>) {
+    for x in quotient_ui.graph.grid_xs(vp, gw, gh) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, gh), fill: grid })
+    }
+    for y in quotient_ui.graph.grid_ys(vp, gw, gh) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, gw, 1.0), fill: grid })
+    }
+    let origin = quotient_ui.viewport.to_canvas(vp, gw, gh, 0.0, 0.0)
+    if origin.0 >= 0.0 && origin.0 <= gw {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(origin.0, 0.0, 1.5, gh), fill: axis })
+    }
+    if origin.1 >= 0.0 && origin.1 <= gh {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, origin.1, gw, 1.5), fill: axis })
+    }
+}
+
+/// Maps the shell pan/zoom viewport onto the ViewportState that the
+/// curve renderer and graph grid use.
+fn view_state(vp: quotient_ui.viewport.Viewport, gw: f32, gh: f32) -> quotient_ui.viewport_state.ViewportState {
+    let half_w = (gw * 0.5 / vp.scale).to_f64()
+    let half_h = (gh * 0.5 / vp.scale).to_f64()
+    let cx = vp.center_x.to_f64()
+    let cy = vp.center_y.to_f64()
+    let s = quotient_ui.viewport_state.ViewportState {}
+    s.x_min = cx - half_w
+    s.x_max = cx + half_w
+    s.y_min = cy - half_h
+    s.y_max = cy + half_h
+    s.width = gw.to_f64()
+    s.height = gh.to_f64()
+    s.square = false
+    move s
+}
+
+/// Paints one projected polyline as small quads, which draw on both the
+/// WebGPU renderer and the Canvas 2D fallback used by headless browsers.
+fn paint_polyline(poly: quotient_ui.curve_renderer.ScreenPolyline, mut v: ui.View<Msg>) {
+    let pts = poly.points
+    let i = 1u64
+    while i < pts.len() {
+        let a = pts[i - 1u64]
+        let b = pts[i]
+        let x = if a.x < b.x { a.x } else { b.x }
+        let y = if a.y < b.y { a.y } else { b.y }
+        let w = b.x - a.x
+        let h = b.y - a.y
+        let aw = if w < 0.0 { -w } else { w }
+        let ah = if h < 0.0 { -h } else { h }
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(x - 1.25, y - 1.25, aw + 2.5, ah + 2.5)
+            fill: poly.color
+            radius: 1.0
+        })
+        i += 1u64
+    }
+}
+
+/// Paints every visible plottable rail row (explicit, parametric, polar)
+/// through the engine samplers, with the current slider bindings.
+fn paint_rail_curves(s: Model, gw: f32, gh: f32, mut v: ui.View<Msg>) {
+    let view = view_state(s.viewport, gw, gh)
+    let specs = quotient_ui.expression_rail.curve_specs(s.rail)
+    let sampled = quotient_ui.curve_renderer.sample_scene(specs, view, Map.new<str, f64>(), quotient_engine.numeric.AngleMode.Rad)
+    for curve in sampled {
+        for poly in quotient_ui.curve_renderer.project_curve(curve, view) {
+            paint_polyline(poly, mut v)
+        }
+    }
+}
+
 fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: quotient_ui.shell.ShellLayout, gw: f32) {
     let gh = layout.graph_h
     let tokens = quotient_ui.design.tokens(dark)
@@ -246,7 +317,8 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: 
     let axis = tokens.muted
     let bg = v.style(ui.Style { bg: .Some(t.surface), radius: 10.0 })
     v.stack("graph", ui.Box { w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, style: bg }) { mut v =>
-        paint_graph(vp, accent, grid, axis, gw, gh, mut v)
+        paint_grid_axes(vp, grid, axis, gw, gh, mut v)
+        paint_rail_curves(s, gw, gh, mut v)
         v.spacer("graph-hit", .Fill, .Fill)
     }
     v.on_input(|move e| {
