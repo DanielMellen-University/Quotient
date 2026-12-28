@@ -868,3 +868,16 @@ test('scientific powers reuse the pinned operand and exponent behavior', () => {
   insertScientificKey(powered, '5')
   assert.equal(toEditorSource(valid(powered)), '2^5')
 })
+
+test('scientific radicals and absolute value focus the correct input slot', () => {
+  for (const [key, slot, value] of [['sqrt', 'radicand', 'sqrt(9)'], ['absolute', 'body', '|9|']]) {
+    const doc = createDocument()
+    insertScientificKey(doc, key)
+    assert.deepEqual(doc.caret.path, [{ index: 0, slot }])
+    insertScientificKey(doc, '9')
+    assert.equal(toEditorSource(valid(doc)), value)
+  }
+  const doc = createDocument()
+  insertScientificKey(doc, 'root')
+  assert.deepEqual(doc.caret.path, [{ index: 0, slot: 'index' }])
+})

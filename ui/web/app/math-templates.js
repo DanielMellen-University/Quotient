@@ -169,6 +169,10 @@ function scientificTemplate(key, caption, label, template = key) {
 scientificTemplate('power', 'xʸ', 'Power')
 scientificTemplate('square', 'x²', 'Square')
 
+scientificTemplate('sqrt', '√x', 'Square root')
+scientificTemplate('root', 'ⁿ√x', 'Nth root', 'nthroot')
+scientificTemplate('absolute', '|x|', 'Absolute value', 'abs')
+
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false
 }
