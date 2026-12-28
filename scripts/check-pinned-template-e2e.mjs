@@ -69,7 +69,18 @@ const constants = [
   { id: 'theta', empty: 'theta', fill: [], full: 'theta' },
   { id: 'infinity', empty: 'inf', fill: [], full: 'inf' },
 ]
+const calculus = [
+  { id: 'integral', empty: 'int(, )', slot: 'body', fill: ['x', 'x'], full: 'int(x, x)' },
+  { id: 'ddx', empty: 'diff(, x)', slot: 'body', fill: ['x'], full: 'diff(x, x)' },
+]
 export const pinnedTemplateScenarios = [
+  {
+    name: 'QT-137 calculus buttons place the caret in the expression body',
+    async fn(page) {
+      await solveKeys(page, calculus)
+      return 'integral and derivative preserve their explicit variables in source'
+    },
+  },
   {
     name: 'QT-137 three styled symbols serialize as single engine tokens',
     async fn(page) {
