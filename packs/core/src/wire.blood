@@ -51,6 +51,78 @@ priv fn version_operation(input: str) -> str {
     success(version_result())
 }
 
+priv fn req_err(code: str, msg: str) -> quotient_engine.json.RequestError {
+    quotient_engine.json.request_error(code, msg)
+}
+
+priv fn render_statements(parsed: quotient_engine.parser.Parsed, style: quotient_engine.api.FormatStyle) -> Result<str, quotient_engine.json.RequestError> {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < parsed.statements.len() {
+        if at > 0u64 { out.push_str("; ") }
+        match quotient_engine.api.format(parsed.statements[at].expression, style) {
+            .Ok(rendered) => out.push_str(rendered),
+            .Err(_) => return .Err(req_err(
+                "FORMAT_ERROR", "Expression could not be rendered within limits")),
+        }
+        at += 1u64
+    }
+    .Ok(std.bytes.Bytes.into_str(move out) ?? "")
+}
+
+/// Stable wire name for each parser error kind. Exhaustive on purpose: a new
+/// parser kind must choose its wire name here before it can ship.
+priv fn parse_error_kind_name(kind: quotient_engine.parser.ParseErrorKind) -> str {
+    match kind {
+        .Lexical => "Lexical",
+        .UnexpectedToken => "UnexpectedToken",
+        .UnexpectedEnd => "UnexpectedEnd",
+        .NumberLimit => "NumberLimit",
+        .DepthLimit => "DepthLimit",
+        .UnclosedDelimiter => "UnclosedDelimiter",
+        .MismatchedDelimiter => "MismatchedDelimiter",
+        .ExpectedRelation => "ExpectedRelation",
+        .RaggedMatrix => "RaggedMatrix",
+        .EmptyMatrix => "EmptyMatrix",
+        .EmptyRow => "EmptyRow",
+        .MissingEntry => "MissingEntry",
+        .InputLimit => "InputLimit",
+        .TokenLimit => "TokenLimit",
+    }
+}
+
+priv fn parse_failure(error: quotient_engine.parser.ParseError) -> quotient_engine.json.RequestError {
+    quotient_engine.json.RequestError {
+        code: "PARSE_ERROR", kind: parse_error_kind_name(error.kind),
+        message: error.message.clone(), start: error.start, end: error.end,
+    }
+}
+
+priv fn parse_or_format(input: str, single: bool) -> str {
+    let parsed = match quotient_engine.api.parse(input) {
+        .Ok(doc) => doc,
+        .Err(error) => return failure(parse_failure(error)),
+    }
+    if single && parsed.statements.len() != 1u64 {
+        return fail_req("MULTIPLE_STATEMENTS", "The format operation takes exactly one statement")
+    }
+    let text = match render_statements(parsed, .Text) { .Ok(r) => r, .Err(e) => return failure(e) }
+    let latex = match render_statements(parsed, .Latex) { .Ok(r) => r, .Err(e) => return failure(e) }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    if !single {
+        out.push_str("\"statements\":")
+        out.push_u64(parsed.statements.len())
+        out.push_byte(44u8)
+    }
+    out.push_str("\"text\":")
+    quotient_engine.json.write_string(mut out, text)
+    out.push_str(",\"latex\":")
+    quotient_engine.json.write_string(mut out, latex)
+    out.push_byte(125u8)
+    success(std.bytes.Bytes.into_str(move out) ?? "{}")
+}
+
 /// Run one JSON request and return the JSON response. Malformed input
 /// becomes an error envelope instead of a trap.
 pub fn handle_request(request: [u8]) -> str {
@@ -67,6 +139,8 @@ pub fn handle_request(request: [u8]) -> str {
     }
     let response = if envelope.op == "version" {
         version_operation(envelope.input)
+    } else if envelope.op == "parse" {
+        parse_or_format(envelope.input, false)
     } else {
         fail_req("UNKNOWN_OP", "Unknown operation")
     }
