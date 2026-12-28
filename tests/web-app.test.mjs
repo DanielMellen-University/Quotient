@@ -65,3 +65,9 @@ test('proseHtml keeps a compound exponent in one math fragment', () => {
   const sum = proseHtml('mu(x) = e^((-1/2) * x^2)')
   assert.ok(sum.includes('<i>e</i><sup>(-1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup>'))
 })
+
+test('proseHtml keeps nested power exponents with their base', () => {
+  assert.equal(proseHtml('giving y = C * e^(x^2)'), 'giving <span class="math"><i>y</i> = <i>C</i><span class="m-op">\u00b7</span><i>e</i><sup><i>x</i><sup>2</sup></sup></span>')
+  assert.equal(proseHtml('(x + 1)^2 = 4'), '<span class="math">(<i>x</i> + 1)<sup>2</sup></span> = 4')
+  assert.equal(proseHtml('f(x, y) = 1'), 'f(x, y) = 1')
+})
