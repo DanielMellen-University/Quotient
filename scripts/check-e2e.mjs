@@ -135,3 +135,73 @@ export async function openBrowser(chromeBin) {
   }
   throw last
 }
+
+export class Session {
+  constructor(ws) {
+    this.ws = ws
+    this.seq = 0
+    this.pending = new Map()
+    this.pageErrors = []
+    this.consoleErrors = []
+    this.traps = []
+    ws.onmessage = ev => {
+      const msg = JSON.parse(ev.data)
+      if (msg.id && this.pending.has(msg.id)) {
+        this.pending.get(msg.id)(msg)
+        this.pending.delete(msg.id)
+        return
+      }
+      this.onEvent(msg)
+    }
+  }
+
+  onEvent(msg) {
+    if (msg.method === 'Runtime.exceptionThrown') {
+      const d = msg.params.exceptionDetails || {}
+      const text = (d.exception && (d.exception.description || d.exception.value)) || d.text || 'exception'
+      this.pageErrors.push(String(text).split('\n')[0])
+      if (/RuntimeError|unreachable|memory access out of bounds|trap/i.test(String(text))) this.traps.push(String(text).split('\n')[0])
+    } else if (msg.method === 'Runtime.consoleAPICalled') {
+      if (msg.params.type === 'error' || msg.params.type === 'assert') {
+        this.consoleErrors.push(msg.params.args.map(a => a.value ?? a.description ?? '').join(' '))
+      }
+    } else if (msg.method === 'Log.entryAdded') {
+      const e = msg.params.entry
+      if (e.level === 'error') this.consoleErrors.push(e.source + ': ' + e.text + (e.url ? ' (' + e.url + ')' : ''))
+    } else if (msg.method === 'Inspector.targetCrashed') {
+      this.pageErrors.push('page crashed')
+    }
+  }
+
+  send(method, params = {}) {
+    const id = ++this.seq
+    this.ws.send(JSON.stringify({ id, method, params }))
+    return new Promise((res, rej) => {
+      const timer = setTimeout(() => { this.pending.delete(id); rej(new Error('DevTools call timed out: ' + method)) }, 20000)
+      this.pending.set(id, m => { clearTimeout(timer); res(m) })
+    })
+  }
+
+  async evaluate(expression) {
+    const r = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (r.error) throw new Error('evaluate failed: ' + JSON.stringify(r.error))
+    if (r.result?.exceptionDetails) {
+      const d = r.result.exceptionDetails
+      throw new Error('evaluate threw: ' + ((d.exception && d.exception.description) || d.text))
+    }
+    return r.result?.result?.value
+  }
+}
+
+export async function connect(page) {
+  const ws = new WebSocket(page.webSocketDebuggerUrl)
+  const session = new Session(ws)
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej })
+  await session.send('Page.enable')
+  await session.send('Runtime.enable')
+  await session.send('Log.enable')
+  await session.send('Inspector.enable')
+  await session.send('Page.addScriptToEvaluateOnNewDocument', { source: RECORDER })
+  return session
+}
+
