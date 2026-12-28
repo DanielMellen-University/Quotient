@@ -819,3 +819,11 @@ test('scientific key IDs dispatch digits and decimal only to the live model', ()
   assert.equal(insertScientificKey(doc, 'not-a-key'), false)
   assert.equal(toEditorSource(valid(doc)), '12.5')
 })
+
+test('scientific x and y are separate variable tokens, not one fused name', () => {
+  const doc = createDocument([num(2)])
+  insertScientificKey(doc, 'x')
+  insertScientificKey(doc, 'y')
+  assert.deepEqual(valid(doc).root.children, [num(2), id('x'), id('y')])
+  assert.equal(toEditorSource(doc), '2x y')
+})

@@ -143,6 +143,10 @@ for (const digit of SCIENTIFIC_DIGITS) {
 }
 scientificKey('decimal', '.', 'Decimal point', insertScientificDecimal)
 
+for (const name of ['x', 'y']) {
+  scientificKey(name, name, name, doc => insertTemplate(doc, id(name)))
+}
+
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false
 }
