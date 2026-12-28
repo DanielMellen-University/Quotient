@@ -1282,13 +1282,34 @@ export async function start(opts = {}) {
   }
 }
 
+// Startup failures reach the page as the raw browser or host message.
+// Show a plain explanation instead, and keep the original text in the
+// console for debugging.
+function plainStartupError(err) {
+  const raw = err?.message ?? String(err)
+  if (/WebGPU|adapter|Graphics device/i.test(raw)) {
+    return 'Quotient could not start its graphics. Reload the page, or try a browser with WebGL or WebGPU support.'
+  }
+  if (/HTTP|fetch|surface\.wasm|Failed to fetch|NetworkError/i.test(raw)) {
+    return 'Quotient could not download its app files. Check your connection and reload the page.'
+  }
+  if (/WebAssembly|wasm|CompileError|instantiate/i.test(raw)) {
+    return 'Quotient could not start in this browser. Update the browser and reload the page.'
+  }
+  if (/trap/i.test(raw)) {
+    return 'Quotient stopped unexpectedly. Reload the page to start again.'
+  }
+  return 'Quotient could not start. Reload the page to try again.'
+}
+
 function fail(err) {
   setText('status', 'Preview unavailable')
   const errEl = el('error')
   if (errEl) {
     errEl.hidden = false
-    errEl.textContent = err?.message ?? String(err)
+    errEl.textContent = plainStartupError(err)
   }
+  console.warn('Quotient startup failed:', err?.message ?? String(err))
 }
 
 if (typeof document !== 'undefined' && document.getElementById('surface')) {
