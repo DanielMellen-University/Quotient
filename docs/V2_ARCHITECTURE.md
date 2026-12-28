@@ -754,7 +754,7 @@ source bytes and the pack it moves to. Test files stay with the modules they tes
 | `engine/src/user_fn.blood` | 29,319 | Calculus |
 | `engine/src/wire.blood` | 34,736 | Core |
 
-Source bytes by target: Algebra 698,078, Build 332, Calculus 508,308, Core 224,897, Discrete 13,492, Graph 184,794, Linear 27,065, Split 44,134.
+Source bytes by target: core 224,897, algebra 698,078, calculus 508,308, linear algebra 27,065, discrete and stats 13,492, graph 2D analysis 184,794, the `api` facade 44,134, and the package config 332.
 
 Source size is not WASM size. It shows relative weight only, and compiled pack
 sizes are measured when each pack is built.
