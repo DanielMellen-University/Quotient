@@ -134,14 +134,14 @@ const GALLERY_SCRIPT = `(async () => {
   document.body.style.overflow = 'hidden'
   const panel = document.createElement('div')
   panel.id = 'mq-gallery'
-  panel.style.cssText = 'position:fixed;left:0;top:0;width:760px;padding:20px 24px;background:var(--bg);color:var(--ink);display:grid;grid-template-columns:190px 1fr;gap:14px 18px;align-items:center;font-size:26px;'
+  panel.style.cssText = 'position:fixed;left:0;top:0;width:760px;padding:20px 24px;background:var(--bg);color:var(--ink);display:grid;grid-template-columns:190px 1fr;gap:14px 18px;align-items:center;font-size:26px;grid-auto-rows:150px;height:1320px;'
   const items = ${JSON.stringify(GALLERY)}
   for (const [label, text] of items) {
     const tag = document.createElement('div')
     tag.textContent = label
     tag.style.cssText = 'font:14px var(--font);color:var(--muted);'
     const cell = document.createElement('div')
-    cell.style.cssText = 'padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden;'
+    cell.style.cssText = 'padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden;height:150px;display:flex;align-items:center;'
     cell.innerHTML = render.renderMath(typing.documentFromTyping(text))
     panel.append(tag, cell)
   }
@@ -149,7 +149,7 @@ const GALLERY_SCRIPT = `(async () => {
   tag.textContent = 'Piecewise and font sizes'
   tag.style.cssText = 'font:14px var(--font);color:var(--muted);'
   const cell = document.createElement('div')
-  cell.style.cssText = 'padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);display:flex;gap:24px;align-items:center;'
+  cell.style.cssText = 'padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);display:flex;gap:24px;align-items:center;height:150px;'
   const id = n => doc.token(n, 'identifier')
   const num = n => doc.token(String(n), 'number')
   const op = n => doc.token(n, 'operator')
