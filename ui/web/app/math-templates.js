@@ -44,6 +44,12 @@ add('infinity', 'pinned', () => ({ nodes: [sym('inf')] }))
 add('integral', 'pinned', () => ({ nodes: [bigop('integral', {}, ['variable'])] }))
 add('ddx', 'pinned', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]) }, ['variable'])] }))
 
+// Basic order is explicit because some keys (like sin) are shared by tabs.
+export const BASIC_TEMPLATES = Object.freeze([
+  ['>=', 'Greater than or equal to', '≥'],
+  ['<=', 'Less than or equal to', '≤'],
+].map(([id, label, caption]) => Object.freeze({ id, label, caption })))
+
 // Basic tab
 for (const rel of ['>=', '<=']) add(rel, 'basic', () => ({ nodes: [op(rel)] }))
 add('cdot', 'basic', () => ({ nodes: [op('*')] }))

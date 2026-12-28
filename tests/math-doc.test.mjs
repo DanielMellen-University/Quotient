@@ -498,7 +498,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -637,5 +637,17 @@ test('random edit sequences keep the invariants after every edit', () => {
       const out = toEngineSource(doc)
       if (out.incomplete) assert.ok(out.emptySlots.length > 0)
     }
+  }
+})
+
+test('Basic relations keep their order and write canonical operators', () => {
+  assert.deepEqual(BASIC_TEMPLATES.slice(0, 2).map(({ id, caption }) => [id, caption]), [
+    ['>=', '≥'], ['<=', '≤'],
+  ])
+  for (const { id } of BASIC_TEMPLATES.slice(0, 2)) {
+    const doc = type(createDocument(), 'x')
+    insertTemplateByName(doc, id, edit)
+    type(doc, 'y')
+    assert.equal(source(doc).source, 'x ' + id + ' y')
   }
 })
