@@ -2,7 +2,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync, statSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   CATEGORIES, OPERATIONS, getOperation, solveChips, pinnedOperations,
@@ -224,17 +223,9 @@ test('the registry is data outside the core pack', () => {
   }
 })
 
-test('no engine source changed for the registry', () => {
-  // The registry lives in ui/web/app, so engine stays as it was on main.
-  // packs/core is left out because later protocol work (QT-133) changes it.
-  let changed = null
-  for (const base of ['origin/main', 'main']) {
-    try {
-      changed = execFileSync('git', ['diff', '--name-only', base, '--', 'engine'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
-      break
-    } catch { /* base ref not present in this checkout */ }
-  }
-  if (changed !== null) assert.equal(changed, '', 'engine sources changed: ' + changed)
+test('the registry ships its data, lookup, and markup modules', () => {
+  // Engine tickets after the registry (QT-126 onward) change engine sources,
+  // so this only checks that the registry modules are present.
   for (const f of ['operations-data.js', 'operation-registry.js', 'operations-ui.js']) {
     assert.ok(existsSync(new URL('../' + f, import.meta.url)))
   }

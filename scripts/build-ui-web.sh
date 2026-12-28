@@ -22,6 +22,18 @@ if [[ -f "$root/build/engine/quotient_core.wasm" ]]; then
 else
     blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/packs/quotient_core.wasm"
 fi
+# The algebra pack is served from the same relative packs/ directory.
+if [[ -f "$root/build/engine/quotient_algebra.wasm" ]]; then
+    cp -- "$root/build/engine/quotient_algebra.wasm" "$out/packs/quotient_algebra.wasm"
+else
+    BLOOD_WASM_LD="$root/scripts/wasm-ld-algebra.sh" blood build quotient_algebra --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/packs/quotient_algebra.wasm"
+fi
+# The calculus pack is served from the same relative packs/ directory.
+if [[ -f "$root/build/engine/quotient_calculus.wasm" ]]; then
+    cp -- "$root/build/engine/quotient_calculus.wasm" "$out/packs/quotient_calculus.wasm"
+else
+    BLOOD_WASM_LD="$root/scripts/wasm-ld-calculus.sh" blood build quotient_calculus --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/packs/quotient_calculus.wasm"
+fi
 
 total=0
 for f in "$out"/* "$out"/packs/*; do

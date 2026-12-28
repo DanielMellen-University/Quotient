@@ -41,3 +41,44 @@ test('resultHtml shows Graph this only for plottable answers', () => {
   assert.ok(resultHtml('x = 2', r).includes('Graph this'))
   assert.ok(!resultHtml('x = 2', { ...r, plottable: false }).includes('Graph this'))
 })
+
+test('mathHtml nests right-associative power chains inside one superscript', () => {
+  assert.equal(mathHtml('e^x^2'), '<span class="math"><i>e</i><sup><i>x</i><sup>2</sup></sup></span>')
+  assert.equal(mathHtml('2^3^2'), '<span class="math">2<sup>3<sup>2</sup></sup></span>')
+  assert.equal(mathHtml('e^-x^2'), '<span class="math"><i>e</i><sup>-<i>x</i><sup>2</sup></sup></span>')
+  assert.ok(mathHtml('x^2').includes('<sup>2</sup>'))
+})
+
+test('mathHtml keeps compound exponents inside one superscript', () => {
+  const product = mathHtml('y = C * e^((1/2) * x^2)')
+  assert.equal(product, '<span class="math"><i>y</i> = <i>C</i><span class="m-op">\u00b7</span><i>e</i><sup>(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup></span>')
+  assert.equal(mathHtml('e^(x^2 / 2)'), '<span class="math"><i>e</i><sup><i>x</i><sup>2</sup> / 2</sup></span>')
+  assert.equal(mathHtml('e^((1/2) * x^2 + x)'), '<span class="math"><i>e</i><sup>(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup> + <i>x</i></sup></span>')
+  assert.equal(mathHtml('e^(-(1/2) * x^2)'), '<span class="math"><i>e</i><sup>-(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup></span>')
+  assert.ok(!mathHtml('y = C * e^((1/2) * x^2)').includes('</sup><span class="m-op">'))
+})
+
+test('proseHtml keeps a compound exponent in one math fragment', () => {
+  const h = proseHtml('Solve for y: y = C * e^((1/2) * x^2).')
+  assert.equal((h.match(/class="math"/g) || []).length, 1)
+  assert.ok(h.includes('<i>e</i><sup>(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup>'))
+  assert.ok(h.endsWith('</span>.'))
+  const sum = proseHtml('mu(x) = e^((-1/2) * x^2)')
+  assert.ok(sum.includes('<i>e</i><sup>(-1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup>'))
+})
+
+test('proseHtml keeps nested power exponents with their base', () => {
+  assert.equal(proseHtml('giving y = C * e^(x^2)'), 'giving <span class="math"><i>y</i> = <i>C</i><span class="m-op">\u00b7</span><i>e</i><sup><i>x</i><sup>2</sup></sup></span>')
+  assert.equal(proseHtml('(x + 1)^2 = 4'), '<span class="math">(<i>x</i> + 1)<sup>2</sup></span> = 4')
+  assert.equal(proseHtml('f(x, y) = 1'), 'f(x, y) = 1')
+})
+
+test('resultHtml shows an ODE answer with its compound exponent grouped', () => {
+  const r = { ok: true, text: 'y = C * e^((1/2) * x^2)', op: 'solve', verified: true, meta: 'Separable', plottable: false, steps: [
+    { rule: 'simplify', title: 'Solve for y', explanation: 'Exponentiate both sides.', after: 'y = C * e^((1/2) * x^2)' },
+  ] }
+  const h = resultHtml("y' = x*y", r)
+  assert.ok(h.includes('<div class="answer" data-answer="y = C * e^((1/2) * x^2)">'))
+  assert.ok(h.includes('<i>e</i><sup>(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup>'))
+  assert.ok(!h.includes('e</i>^'))
+})

@@ -94,17 +94,39 @@ priv fn ascii_punctuation(byte: u8) -> Option<TokenKind> {
     }
 }
 
-priv fn normalized_glyph(code: std.text.Char) -> Option<(TokenKind, str)> {
-    match code {
-        215 => .Some((.Star, "*")),
-        247 => .Some((.Slash, "/")),
-        8722 => .Some((.Minus, "-")),
-        8804 => .Some((.Le, "<=")),
-        8805 => .Some((.Ge, ">=")),
-        960 => .Some((.Ident, "pi")),
-        8730 => .Some((.Ident, "sqrt")),
-        _ => .None,
+priv const GLYPH_CODES: str = "×÷−≤≥π√·⋅∞⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻′″‴αβγδεζηθικλμνξορςστυφχψωΓΔΘΛΞΠΣΦΨΩ°∫∑∏∂∈∉⊂⊆∪∩∅∀∃∧∨¬⊕→←↔⇒⇔↦⌊⌋⌈⌉"
+priv const GLYPH_KINDS: str = "\u{4}\u{5}\u{3}\u{a}\u{c}\u{1}\u{1}\u{4}\u{4}\u{1}\u{6}\u{6}\u{6}\u{6}\u{6}\u{6}\u{6}\u{6}\u{6}\u{6}\u{6}\u{6}\u{7}\u{7}\u{7}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{d}\u{e}\u{d}\u{e}"
+priv const GLYPH_TEXTS: str = "*/-<=>=pisqrt**inf0123456789+-''''''"
+priv const GLYPH_OFFSETS: str = "\u{0}\u{1}\u{2}\u{3}\u{5}\u{7}\u{9}\u{d}\u{e}\u{f}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\u{21}\u{24}"
+priv const GLYPH_MAPPED: u64 = 25
+
+priv fn normalized_glyph(source: str, at: u64, end: u64, code: std.text.Char) -> Option<(TokenKind, str)> {
+    let i: u64 = 0
+    let scan: u64 = 0
+    while scan < GLYPH_CODES.len() {
+        let scalar = std.text.decode_char(GLYPH_CODES, scan)
+        if scalar.c == code {
+            let kind: TokenKind = match GLYPH_KINDS.byte(i) {
+                4 => .Star,
+                5 => .Slash,
+                3 => .Minus,
+                10 => .Le,
+                12 => .Ge,
+                1 => .Ident,
+                6 => .Caret,
+                7 => .Bang,
+                13 => .LParen,
+                _ => .RParen,
+            }
+            if i >= GLYPH_MAPPED { return .Some((kind, source[at..end].clone())) }
+            let from = GLYPH_OFFSETS.byte(i).to_u64()
+            let to = GLYPH_OFFSETS.byte(i + 1).to_u64()
+            return .Some((kind, GLYPH_TEXTS[from..to].clone()))
+        }
+        scan += scalar.len
+        i += 1
     }
+    .None
 }
 
 pub const MAX_INPUT_BYTES: u64 = 65536
@@ -161,7 +183,7 @@ pub fn lex(source: str) -> Result<Vec<Token>, LexError> {
                 at = end
                 continue
             }
-            if normalized_glyph(scalar.c) is .Some((kind, text)) {
+            if normalized_glyph(source, at, end, scalar.c) is .Some((kind, text)) {
                 if append_token(mut tokens, Token { kind: kind, text: text, start: at, end: end }) is .Some(error) { return .Err(move error) }
                 at = end
                 continue
@@ -180,7 +202,17 @@ pub fn lex(source: str) -> Result<Vec<Token>, LexError> {
             })
         }
         let raw = source[at..end].clone()
-        let text = if raw.contains("−") { raw.replace("−", "-") } else { raw }
+        let text = raw.clone()
+        if raw.contains("−") {
+            let built = ""
+            let k: u64 = 0
+            while k < raw.len() {
+                let part = std.text.decode_char(raw, k)
+                if part.c == 8722 { built.push("-") } else { built.push(raw[k..k + part.len]) }
+                k += part.len
+            }
+            text = built
+        }
         if append_token(mut tokens, Token { kind: .Num, text: text, start: at, end: end }) is .Some(error) { return .Err(move error) }
         at = end
     }

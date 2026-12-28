@@ -1,0 +1,260 @@
+namespace quotient_algebra.json_value
+
+/// A parsed JSON value. Numbers keep their source text so integers can be
+/// checked exactly. Objects keep key order and reject duplicate keys.
+pub enum Json {
+    Null,
+    Bool(bool),
+    Num(str),
+    Str(str),
+    Arr(Vec<Json>),
+    Obj(Vec<Member>),
+}
+
+pub struct Member {
+    pub key: str,
+    pub value: Json,
+}
+
+/// Why a JSON document was rejected. The syntax flag is true for malformed
+/// JSON (INVALID_JSON) and false for nesting past the depth limit.
+pub struct JsonError {
+    pub syntax: bool,
+    pub message: str,
+}
+
+const MAX_DEPTH: u64 = 96u64
+
+struct Cursor {
+    src: str,
+    at: u64,
+}
+
+fn err(message: str) -> JsonError { JsonError { syntax: true, message: message.clone() } }
+
+fn peek(cursor: Cursor) -> u8 {
+    if cursor.at >= cursor.src.len() { 0u8 } else { cursor.src.byte(cursor.at) }
+}
+
+fn skip_ws(mut cursor: Cursor) {
+    while cursor.at < cursor.src.len() {
+        let b = cursor.src.byte(cursor.at)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { cursor.at += 1u64 } else { return }
+    }
+}
+
+fn hex_digit(b: u8) -> u32 fails { JsonError } {
+    if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u32() }
+    else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_u32() }
+    else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_u32() }
+    else { fail err("Invalid hex digit in unicode escape") }
+}
+
+fn hex4(mut cursor: Cursor) -> u32 fails { JsonError } {
+    let value: u32 = 0u32
+    let count: u64 = 0u64
+    while count < 4u64 {
+        if cursor.at >= cursor.src.len() { fail err("Truncated unicode escape") }
+        value = value * 16u32 + hex_digit(cursor.src.byte(cursor.at))?
+        cursor.at += 1u64
+        count += 1u64
+    }
+    value
+}
+
+fn parse_string(mut cursor: Cursor) -> str fails { JsonError } {
+    if peek(cursor) != 34u8 { fail err("Expected a JSON string") }
+    cursor.at += 1u64
+    let out = std.bytes.Bytes.new()
+    while true {
+        if cursor.at >= cursor.src.len() { fail err("Unterminated JSON string") }
+        let b = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        if b == 34u8 {
+            break
+        } else if b == 92u8 {
+            if cursor.at >= cursor.src.len() { fail err("Unterminated JSON escape") }
+            let e = cursor.src.byte(cursor.at)
+            cursor.at += 1u64
+            match e {
+                34 => out.push_byte(34u8),
+                92 => out.push_byte(92u8),
+                47 => out.push_byte(47u8),
+                98 => out.push_byte(8u8),
+                102 => out.push_byte(12u8),
+                110 => out.push_byte(10u8),
+                114 => out.push_byte(13u8),
+                116 => out.push_byte(9u8),
+                117 => {
+                    let first = hex4(mut cursor)?
+                    if first >= 0xD800u32 && first <= 0xDBFFu32 {
+                        if cursor.at + 1u64 >= cursor.src.len() || cursor.src.byte(cursor.at) != 92u8 ||
+                            cursor.src.byte(cursor.at + 1u64) != 117u8 {
+                            fail err("Lone high surrogate in unicode escape")
+                        }
+                        cursor.at += 2u64
+                        let second = hex4(mut cursor)?
+                        if second < 0xDC00u32 || second > 0xDFFFu32 {
+                            fail err("High surrogate not followed by a low surrogate")
+                        }
+                        let _ = out.push_scalar(0x10000u32 + (first - 0xD800u32) * 0x400u32 + (second - 0xDC00u32))
+                    } else if first >= 0xDC00u32 && first <= 0xDFFFu32 {
+                        fail err("Lone low surrogate in unicode escape")
+                    } else {
+                        let _ = out.push_scalar(first)
+                    }
+                },
+                _ => fail err("Unknown JSON string escape"),
+            }
+        } else if b < 32u8 {
+            fail err("Unescaped control character in JSON string")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? fail err("Decoded JSON string is not valid UTF-8")
+}
+
+fn literal(mut cursor: Cursor, word: str) -> bool fails { JsonError } {
+    if cursor.at + word.len() > cursor.src.len() { fail err("Unexpected end of JSON value") }
+    let i: u64 = 0u64
+    while i < word.len() {
+        if cursor.src.byte(cursor.at + i) != word.byte(i) { fail err("Invalid JSON literal") }
+        i += 1u64
+    }
+    cursor.at += word.len()
+    true
+}
+
+fn parse_number(mut cursor: Cursor) -> str fails { JsonError } {
+    let start = cursor.at
+    if peek(cursor) == 45u8 { cursor.at += 1u64 }
+    if peek(cursor) < 48u8 || peek(cursor) > 57u8 { fail err("Malformed JSON number") }
+    if peek(cursor) == 48u8 {
+        cursor.at += 1u64
+        if peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { fail err("Leading zero in JSON number") }
+    } else {
+        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64 }
+    }
+    if peek(cursor) == 46u8 {
+        cursor.at += 1u64
+        if peek(cursor) < 48u8 || peek(cursor) > 57u8 { fail err("Malformed JSON fraction") }
+        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64 }
+    }
+    if peek(cursor) == 101u8 || peek(cursor) == 69u8 {
+        cursor.at += 1u64
+        if peek(cursor) == 43u8 || peek(cursor) == 45u8 { cursor.at += 1u64 }
+        if peek(cursor) < 48u8 || peek(cursor) > 57u8 { fail err("Malformed JSON exponent") }
+        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64 }
+    }
+    let .Some(text) = std.text.get_view(cursor.src, start, cursor.at) else { fail err("JSON number is not valid UTF-8") }
+    text.to_owned()
+}
+
+fn parse_value(mut cursor: Cursor, depth: u64) -> Json fails { JsonError } {
+    if depth > MAX_DEPTH { fail JsonError { syntax: false, message: "JSON nesting is too deep" } }
+    skip_ws(mut cursor)
+    let b = peek(cursor)
+    if b == 123u8 {
+        cursor.at += 1u64
+        let members: Vec<Member> = []
+        skip_ws(mut cursor)
+        if peek(cursor) == 125u8 {
+            cursor.at += 1u64
+            return .Obj(move members)
+        }
+        while true {
+            skip_ws(mut cursor)
+            let key = parse_string(mut cursor)?
+            for m in members {
+                if m.key == key { fail err("Duplicate object key") }
+            }
+            skip_ws(mut cursor)
+            if peek(cursor) != 58u8 { fail err("Expected a colon after an object key") }
+            cursor.at += 1u64
+            let value = parse_value(mut cursor, depth + 1u64)?
+            members.push(Member { key: move key, value: move value })
+            skip_ws(mut cursor)
+            if peek(cursor) == 44u8 {
+                cursor.at += 1u64
+            } else if peek(cursor) == 125u8 {
+                cursor.at += 1u64
+                break
+            } else {
+                fail err("Expected a comma or closing brace in an object")
+            }
+        }
+        return .Obj(move members)
+    }
+    if b == 91u8 {
+        cursor.at += 1u64
+        let items: Vec<Json> = []
+        skip_ws(mut cursor)
+        if peek(cursor) == 93u8 {
+            cursor.at += 1u64
+            return .Arr(move items)
+        }
+        while true {
+            let value = parse_value(mut cursor, depth + 1u64)?
+            items.push(move value)
+            skip_ws(mut cursor)
+            if peek(cursor) == 44u8 {
+                cursor.at += 1u64
+            } else if peek(cursor) == 93u8 {
+                cursor.at += 1u64
+                break
+            } else {
+                fail err("Expected a comma or closing bracket in an array")
+            }
+        }
+        return .Arr(move items)
+    }
+    if b == 34u8 { return .Str(parse_string(mut cursor)?) }
+    if b == 116u8 { let _ = literal(mut cursor, "true")?; return .Bool(true) }
+    if b == 102u8 { let _ = literal(mut cursor, "false")?; return .Bool(false) }
+    if b == 110u8 { let _ = literal(mut cursor, "null")?; return .Null }
+    if b == 45u8 || (b >= 48u8 && b <= 57u8) { return .Num(parse_number(mut cursor)?) }
+    if cursor.at >= cursor.src.len() { fail err("Unexpected end of JSON input") }
+    fail err("Unexpected character in JSON input")
+}
+
+/// Parse one complete JSON document.
+pub fn parse(source: str) -> Result<Json, JsonError> {
+    try {
+        let cursor = Cursor { src: source.clone(), at: 0u64 }
+        let value = parse_value(mut cursor, 0u64)?
+        skip_ws(mut cursor)
+        if cursor.at != cursor.src.len() { fail err("Trailing content after JSON value") }
+        .Ok(move value)
+    } catch { error => .Err(error) }
+}
+
+/// Look up a member of an object. Returns none for non-objects or missing keys.
+pub fn member(value: Json, key: str) -> Option<Json> {
+    match value {
+        .Obj(members) => {
+            for m in members {
+                if m.key == key { return .Some(m.value.clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+pub fn is_object(value: Json) -> bool { value is .Obj(_) }
+
+test "json value parser reads every value kind" {
+    assert try { let v = parse("{\"a\": [1, -2.5, true, false, null, \"x\\n\"]}")?; v is .Obj(_) } catch { _ => false }
+    assert try {
+        let .Str(s) = parse("\"a\\u00e9\\ud83d\\ude00\"")? else { fail err("x") }
+        s == "a\u{e9}\u{1f600}"
+    } catch { _ => false }
+}
+
+test "json value parser rejects malformed documents" {
+    let bad = ["{", "[1,]", "{\"a\":1,\"a\":2}", "01", "tru", "\"\\q\"", "\"\\ud800\"", "{} x", "", "+1", "1."]
+    for text in bad {
+        assert parse(text) is .Err(_)
+    }
+}

@@ -1,0 +1,152 @@
+namespace quotient_calculus
+
+/// Name of this pack, reported by `quotient_pack_info`.
+pub fn pack_name() -> str { "calculus" }
+
+/// Pack version. The calculus pack ships with the engine it is built from.
+pub fn pack_version() -> str { quotient_engine.engine_version() }
+
+test "calculus pack reports its name and the engine version" {
+    assert pack_name() == "calculus"
+    assert pack_version() == quotient_engine.engine_version()
+}
+
+/// JSON protocol version for hosts that cannot call the typed API.
+@export("quotient_version")
+pub fn quotient_version() -> u32 {
+    quotient_engine.api.protocol_version()
+}
+
+test "calculus pack reports protocol version 1" {
+    assert quotient_version() == 1u32
+}
+
+test "calculus wire rejects malformed envelopes like the engine" {
+    assert quotient_calculus.wire.handle_request("{") == quotient_engine.wire.handle_request("{")
+    assert quotient_calculus.wire.handle_request("not json") == quotient_engine.wire.handle_request("not json")
+    let big = " ".repeat(32769u64)
+    assert quotient_calculus.wire.handle_request(big) == quotient_engine.wire.handle_request(big)
+}
+
+extern service HostAlloc {
+    fn alloc(n: u32, align: u32) -> u32 = "blood_alloc";
+    fn copy(dst: u32, src: [u8]) -> u32 = "memcpy";
+}
+
+/// Copy a response string into a host buffer and pack its location as
+/// `(response_ptr << 32) | response_len`, or 0 when allocation fails.
+priv fn pack_response(response: str) -> u64 needs { HostAlloc } {
+    let length = response.len().to_u32()
+    let ptr = HostAlloc.alloc(length, 1u32)
+    if ptr == 0u32 { return 0u64 }
+    let _ = HostAlloc.copy(ptr, response)
+    (ptr.to_u64() << 32u64) | length.to_u64()
+}
+
+/// Run one JSON request and return the packed response location. The host
+/// owns both buffers and frees each with `blood_free(ptr, len)`.
+@export("quotient_call")
+pub fn quotient_call(request: [u8]) -> u64 needs { HostAlloc } {
+    pack_response(quotient_calculus.wire.handle_request(request))
+}
+
+priv fn same_as_engine(request: str) -> bool {
+    quotient_calculus.wire.handle_request(request) == quotient_engine.wire.handle_request(request)
+}
+
+test "calculus version operation matches the standalone engine" {
+    assert same_as_engine("{\"v\":1,\"op\":\"version\",\"input\":\"\"}")
+    assert same_as_engine("{\"v\":1,\"op\":\"version\",\"input\":\"x\"}")
+    assert quotient_calculus.wire.handle_request("{\"v\":1,\"op\":\"version\",\"input\":\"\"}").contains("\"protocol\":1")
+}
+
+priv fn op_request(op: str, input: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    quotient_engine.json.write_string(mut bytes, input)
+    let quoted = std.bytes.Bytes.into_str(move bytes) ?? "\"\""
+    "{\"v\":1,\"op\":\"${op}\",\"input\":${quoted}}"
+}
+
+test "calculus routes match the standalone engine" {
+    let cases = [
+        ("diff", "diff(x^2, x)"), ("diff", "diff(x^2 * sin(x), x)"), ("diff", "diff(sin(3*x^2 + 1), x)"),
+        ("diff", "diff(x^5, x, 3)"), ("diff", "d/dx x^3"), ("diff", "diff(ln(x^2 + 1), x)"),
+        ("integrate", "int(x^2, x)"), ("integrate", "integrate(x * e^x, x)"), ("integrate", "int(1/(x^2 - 1), x)"),
+        ("integrate", "int(2*x*cos(x^2), x)"), ("integrate", "int(sin(x), x)"),
+        ("definite_integral", "int(x^2, x, 0, 1)"), ("definite_integral", "definite_integral(sin(x), x, 0, pi)"),
+        ("definite_integral", "int_0^1 x^2 dx"),
+        ("limit", "limit(sin(x)/x, x, 0)"), ("limit", "lim(x^2 - 1, x, 1)"), ("limit", "limit((1 - cos(x))/x^2, x, 0)"),
+        ("limit", "limit(1/x, x, 0+)"),
+        ("series", "taylor(sin(x), x, 0, 5)"), ("series", "series(e^x, x, 0, 4)"), ("series", "maclaurin(cos(x), x, 6)"),
+        ("tangent", "tangent(x^2, 3)"), ("critical_points", "critical_points(x^3 - 3x, x)"),
+        ("ode", "ode(y' = y)"), ("ode", "y' = x*y"), ("ode", "dsolve(y' + y = x)"),
+        ("auto", "diff(x^3, x)"), ("auto", "int(x^2, x)"), ("auto", "limit(sin(x)/x, x, 0)"), ("auto", "taylor(sin(x), x, 0, 5)"),
+        ("diff", "2 +"), ("diff", ""), ("integrate", "int("), ("limit", "limit(x, x)")
+    ]
+    for (op, input) in cases {
+        assert same_as_engine(op_request(op, input))
+    }
+}
+
+test "calculus pack rejects core, algebra, and unknown operations" {
+    let ops = ["parse", "format", "classify", "record_steps", "plot_explicit", "simplify", "factor", "solve", "system", "inequality", "solve_linear", "nope"]
+    for op in ops {
+        let response = quotient_calculus.wire.handle_request(op_request(op, "x"))
+        assert response == quotient_calculus.wire.fail_req("UNKNOWN_OP", "Unknown operation")
+    }
+    assert quotient_calculus.wire.handle_request(op_request("auto", "x^2 - 4 = 0")) == quotient_calculus.wire.fail_req("UNKNOWN_OP", "Unknown operation")
+}
+
+test "calculus envelope errors match the standalone engine" {
+    let requests = ["{\"v\":0,\"op\":\"diff\",\"input\":\"x\"}",
+        "{\"v\":1.5,\"op\":\"diff\",\"input\":\"x\"}", "{\"v\":1,\"op\":\"diff\"}",
+        "{\"v\":1,\"op\":\"diff\",\"input\":\"x\",\"extra\":1}", "{\"v\":1,\"v\":1,\"op\":\"diff\",\"input\":\"x\"}",
+        "{\"v\":1,\"op\":\"diff\",\"input\":5}", "[]", "{\"v\":1,\"op\":\"diff\",\"input\":\"x\"} trailing",
+        "{\"op\":\"diff\",\"input\":\"x\"}"]
+    for request in requests {
+        assert same_as_engine(request)
+    }
+    let bad: Vec<u8> = [123u8, 255u8, 125u8]
+    assert quotient_calculus.wire.handle_request(bad) == quotient_engine.wire.handle_request(bad)
+}
+
+test "calculus v2 requests answer with kind tags and echo the id" {
+    let derived = quotient_calculus.wire.handle_request("{\"v\":2,\"id\":\"r1\",\"op\":\"calculus.diff\",\"input\":{\"source\":\"diff(x^2, x)\"}}")
+    assert derived.starts_with("{\"v\":2,\"id\":\"r1\",\"ok\":true,\"result\":{\"kind\":\"expression\"")
+    let integrated = quotient_calculus.wire.handle_request("{\"v\":2,\"op\":\"integrate\",\"input\":\"int(x^2, x)\"}")
+    assert integrated.starts_with("{\"v\":2,\"id\":null,\"ok\":true,\"result\":{\"kind\":\"expression\"")
+    let ode = quotient_calculus.wire.handle_request("{\"v\":2,\"op\":\"calculus.ode\",\"input\":{\"source\":\"ode(y' = y)\"}}")
+    assert ode.starts_with("{\"v\":2,\"id\":null,\"ok\":true,\"result\":{\"kind\":\"equation_set\"")
+    let auto = quotient_calculus.wire.handle_request("{\"v\":2,\"op\":\"calculus.auto\",\"input\":{\"source\":\"limit(sin(x)/x, x, 0)\"}}")
+    assert auto.starts_with("{\"v\":2,\"id\":null,\"ok\":true,\"result\":{\"kind\":\"expression\",\"op\":\"limit\"")
+    let unknown = quotient_calculus.wire.handle_request("{\"v\":2,\"op\":\"core.parse\",\"input\":\"x\"}")
+    assert unknown.contains("\"code\":\"UNKNOWN_OP\"") && unknown.contains("\"pack\":\"calculus\"")
+    let broken = quotient_calculus.wire.handle_request("{\"v\":2,\"op\":\"calculus.diff\",\"input\":{\"source\":\"2 + * 3\"}}")
+    assert broken.contains("\"ok\":false") && broken.contains("\"pack\":\"calculus\"")
+}
+
+/// Pack description returned by `quotient_pack_info`: pack name, pack
+/// version, and the wire protocol version the pack speaks.
+pub fn pack_info_json() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"pack\":")
+    quotient_engine.json.write_string(mut out, pack_name())
+    out.push_str(",\"version\":")
+    quotient_engine.json.write_string(mut out, pack_version())
+    out.push_str(",\"protocol\":")
+    out.push_u64(quotient_engine.api.protocol_version().to_u64())
+    out.push_byte(125u8)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
+
+/// Return the packed location of the pack description JSON, shaped like
+/// the `quotient_call` return value. The host frees it with `blood_free`.
+@export("quotient_pack_info")
+pub fn quotient_pack_info() -> u64 needs { HostAlloc } {
+    pack_response(pack_info_json())
+}
+
+test "calculus pack info names the calculus pack and its protocol version" {
+    assert pack_info_json() == "{\"pack\":\"calculus\",\"version\":\"1.0.0\",\"protocol\":1}"
+}
+
