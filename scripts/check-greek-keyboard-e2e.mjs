@@ -560,6 +560,34 @@ export const greekKeyboardScenarios = [
     },
   },
   {
+    name: 'QT-140 native Home and End keep generated Greek letters atomic',
+    async fn(page) {
+      for (const surface of [solve, graph]) {
+        await openGroup(page, surface, lower)
+        for (const [prefix, key, remaining] of [['', 'alpha', ''], ['x+', 'beta', 'x + ']]) {
+          await setSource(page, surface, prefix)
+          await click(page, keySelector(surface, lower, key))
+          await page.key('Home')
+          assert.equal((await editState(page, surface)).caretOffset, 0)
+          await page.key('End')
+          const atEnd = await editState(page, surface)
+          assert.equal(atEnd.caretOffset, atEnd.source.length)
+          await page.key('Backspace')
+          assert.equal((await editState(page, surface)).source, remaining, surface.view + ' generated ' + key)
+        }
+        await setSource(page, surface)
+        await page.s.send('Input.insertText', { text: 'alpha' })
+        await page.key('Home')
+        await page.key('End')
+        await page.key('Backspace')
+        assert.equal((await editState(page, surface)).source, 'alph', surface.view + ' authored name')
+        await resetGroup(page, surface)
+      }
+      await page.clickLabel('Solve')
+      return 'native selection refresh preserves key-inserted glyphs without changing authored deletion'
+    },
+  },
+  {
     name: 'QT-140 Greek group visual goldens match both themes',
     fn: checkGreekVisuals,
   },

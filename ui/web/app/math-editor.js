@@ -7,7 +7,7 @@
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
 import { gapAtPoint, renderMath } from './math-render.js'
-import { cloneDocument, isEmptyRow } from './math-doc.js'
+import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
   moveArrow, movePlaceholder, replaceExpression, selectAll, selectedExpression, selectionEnvelope, setSelection,
@@ -16,6 +16,29 @@ import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEdito
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertTemplateByName } from './math-templates.js'
 import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
+
+// A same-source selection refresh rebuilds spans, not user input. Carry
+// over keyboard-glyph provenance only at an unchanged matching token path.
+function restoreGreekKeyTokens(previous, current) {
+  if (!previous || !current || previous.type !== current.type) return false
+  if (previous.type === 'token') {
+    if (!previous[GREEK_KEY_TOKEN] || previous.kind !== current.kind || previous.value !== current.value) return false
+    current[GREEK_KEY_TOKEN] = true
+    return true
+  }
+  let restored = false
+  if (previous.type === 'row') {
+    if (previous.children.length !== current.children.length) return false
+    previous.children.forEach((node, i) => {
+      restored = restoreGreekKeyTokens(node, current.children[i]) || restored
+    })
+  } else {
+    for (const slot of slotNames(previous)) {
+      restored = restoreGreekKeyTokens(getSlot(previous, slot), getSlot(current, slot)) || restored
+    }
+  }
+  return restored
+}
 
 const selectionStyles = new WeakSet()
 function installSelectionStyle(owner) {
@@ -300,6 +323,7 @@ export class MathEditor {
     // Prefer that selection when it is no longer the range we mirrored.
     const movedNatively = focused && expected && !this.writingNativeSelection &&
       (current.start !== expected.start || current.end !== expected.end || current.direction !== expected.direction)
+    const unchangedKeyboardTree = movedNatively && text === this.docValue && this.modelOwned ? this.doc.root : null
     if (text !== this.docValue || movedNatively) {
       this.structuredCaret = false
       this.modelOwned = false
@@ -310,6 +334,11 @@ export class MathEditor {
       const end = focused ? current.end : start
       this.doc = documentFromInputSelection(text, start, end, current.direction)
       this.docValue = text
+      if (restoreGreekKeyTokens(unchangedKeyboardTree, this.doc.root)) {
+        this.structuredCaret = true
+        this.modelOwned = true
+        this.mirroredSelection = current
+      }
     }
     const empty = text.length === 0
     const caret = focused && !empty ? this.doc.caret : null
