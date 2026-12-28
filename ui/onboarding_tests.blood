@@ -1,0 +1,668 @@
+/// Direct native interaction tests for first-run onboarding hints and
+/// the keyboard shortcut sheet (QT-109).
+namespace quotient_ui.onboarding_tests
+
+fn workspace() -> quotient_ui.workspace_state.WorkspaceState {
+    let s = quotient_ui.workspace_state.new_workspace()
+    let a = quotient_ui.workspace_state.add_expression(mut s, "y = a x^2")
+    let _ = quotient_ui.workspace_state.add_expression(mut s, "y = sin(x)")
+    quotient_ui.workspace_state.focus_expression(mut s, a)
+    move s
+}
+
+fn fresh(dark: bool) -> quotient_ui.onboarding.Onboarding needs { std.sys.Fs } {
+    quotient_ui.onboarding.new_onboarding(move workspace(), quotient_ui.workspace_persistence.memory_backend(), dark)
+}
+
+fn reload(o: quotient_ui.onboarding.Onboarding) -> quotient_ui.onboarding.Onboarding needs { std.sys.Fs } {
+    quotient_ui.onboarding.new_onboarding(move workspace(), o.backend.clone(), false)
+}
+
+test "the storage key is the onboarding localStorage key" {
+    assert quotient_ui.onboarding.STORAGE_KEY == "quotient.onboarding"
+    assert quotient_ui.workspace_persistence.valid_key(quotient_ui.onboarding.STORAGE_KEY)
+}
+
+test "serializing the flags round trips through deserialize" {
+    let shown = quotient_ui.onboarding.OnboardingPrefs {}
+    let dismissed = quotient_ui.onboarding.OnboardingPrefs { hint_dismissed: true }
+    let a = quotient_ui.onboarding.serialize(shown)
+    let b = quotient_ui.onboarding.serialize(dismissed)
+    assert a.starts_with(quotient_ui.onboarding.FORMAT_HEADER)
+    assert a.contains("hint=shown")
+    assert b.contains("hint=dismissed")
+    let ra = quotient_ui.onboarding.deserialize(a)
+    let rb = quotient_ui.onboarding.deserialize(b)
+    assert ra is .Some(_)
+    assert rb is .Some(_)
+    if ra is .Some(p) { assert !p.hint_dismissed }
+    if rb is .Some(p) { assert p.hint_dismissed }
+}
+
+test "deserialize rejects text without the onboarding header" {
+    assert quotient_ui.onboarding.deserialize("") is .None
+    assert quotient_ui.onboarding.deserialize("hint=dismissed") is .None
+    assert quotient_ui.onboarding.deserialize("quotient-settings 1\nhint=dismissed") is .None
+    let partial = quotient_ui.onboarding.deserialize("quotient-onboarding 1\n")
+    assert partial is .Some(_)
+    if partial is .Some(p) { assert !p.hint_dismissed }
+}
+
+test "a first visit shows the hint bar" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        assert quotient_ui.onboarding.hint_visible(o)
+        assert !o.sheet_open
+        assert quotient_ui.onboarding.load_prefs(o.backend).hint_dismissed == false
+    }
+}
+
+test "dismissing the hint hides it and stores the flag" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        assert quotient_ui.onboarding.dismiss_hint(mut o)
+        assert !quotient_ui.onboarding.hint_visible(o)
+        let saved = quotient_ui.workspace_persistence.storage_get(o.backend, quotient_ui.onboarding.STORAGE_KEY)
+        assert saved is .Some(_)
+        if saved is .Some(text) {
+            assert text.contains("hint=dismissed")
+            let parsed = quotient_ui.onboarding.deserialize(text)
+            assert parsed is .Some(_)
+            if parsed is .Some(p) { assert p.hint_dismissed }
+        }
+    }
+}
+
+test "a dismissed hint stays hidden after a reload" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        let _ = quotient_ui.onboarding.dismiss_hint(mut o)
+        let again = reload(o)
+        assert !quotient_ui.onboarding.hint_visible(again)
+        assert again.prefs.hint_dismissed
+        let third = reload(again)
+        assert !quotient_ui.onboarding.hint_visible(third)
+    }
+}
+
+test "resetting onboarding brings the hint back, also after a reload" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        let _ = quotient_ui.onboarding.dismiss_hint(mut o)
+        let again = reload(o)
+        assert !quotient_ui.onboarding.hint_visible(again)
+        assert quotient_ui.onboarding.reset_hints(mut again)
+        assert quotient_ui.onboarding.hint_visible(again)
+        assert quotient_ui.workspace_persistence.storage_get(again.backend, quotient_ui.onboarding.STORAGE_KEY) is .None
+        let third = reload(again)
+        assert quotient_ui.onboarding.hint_visible(third)
+    }
+}
+
+test "dismiss writes through the file backend used by the desktop" {
+    provide { std.sys.MemFs } {
+        let dir = "/tmp/quotient-onboarding-test"
+        let _ = std.sys.Fs.make_dir_all(dir)?
+        let b = quotient_ui.workspace_persistence.file_backend(dir)
+        let _ = quotient_ui.workspace_persistence.storage_remove(mut b, quotient_ui.onboarding.STORAGE_KEY)
+        let o = quotient_ui.onboarding.new_onboarding(move workspace(), b, false)
+        assert quotient_ui.onboarding.hint_visible(o)
+        assert quotient_ui.onboarding.dismiss_hint(mut o)
+        let again = quotient_ui.onboarding.new_onboarding(move workspace(), quotient_ui.workspace_persistence.file_backend(dir), false)
+        assert !quotient_ui.onboarding.hint_visible(again)
+        let _ = quotient_ui.onboarding.reset_hints(mut again)
+        let third = quotient_ui.onboarding.new_onboarding(move workspace(), quotient_ui.workspace_persistence.file_backend(dir), false)
+        assert quotient_ui.onboarding.hint_visible(third)
+    }
+}
+
+fn key(mut o: quotient_ui.onboarding.Onboarding, name: str, shift: bool) {
+    quotient_ui.onboarding.handle_key(mut o, name, shift, false, false, false)
+}
+
+test "question mark opens the shortcut sheet" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        key(mut o, "?", true)
+        assert o.sheet_open
+        key(mut o, "?", true)
+        assert o.sheet_open
+        assert o.filter.value.is_empty()
+        assert o.category is .None
+    }
+}
+
+test "shift slash opens the shortcut sheet" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        key(mut o, "/", false)
+        assert !o.sheet_open
+        key(mut o, "/", true)
+        assert o.sheet_open
+    }
+}
+
+test "escape closes the open shortcut sheet" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        key(mut o, "?", true)
+        assert o.sheet_open
+        key(mut o, "Escape", false)
+        assert !o.sheet_open
+        key(mut o, "escape", false)
+        assert !o.sheet_open
+    }
+}
+
+test "close and the question mark button toggle the sheet" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        quotient_ui.onboarding.update(mut o, quotient_ui.onboarding.OnboardingMsg.ToggleSheet)
+        assert o.sheet_open
+        quotient_ui.onboarding.update(mut o, quotient_ui.onboarding.OnboardingMsg.CloseSheet)
+        assert !o.sheet_open
+        quotient_ui.onboarding.update(mut o, quotient_ui.onboarding.OnboardingMsg.OpenSheet)
+        assert o.sheet_open
+        quotient_ui.onboarding.update(mut o, quotient_ui.onboarding.OnboardingMsg.ToggleSheet)
+        assert !o.sheet_open
+    }
+}
+
+test "opening the sheet leaves the hint bar as it was" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        key(mut o, "?", true)
+        assert quotient_ui.onboarding.hint_visible(o)
+        quotient_ui.onboarding.close_sheet(mut o)
+        let _ = quotient_ui.onboarding.dismiss_hint(mut o)
+        key(mut o, "?", true)
+        assert o.sheet_open
+        assert !quotient_ui.onboarding.hint_visible(o)
+    }
+}
+
+test "modifier chords do not open the sheet" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        quotient_ui.onboarding.handle_key(mut o, "?", true, true, false, false)
+        quotient_ui.onboarding.handle_key(mut o, "?", true, false, true, false)
+        quotient_ui.onboarding.handle_key(mut o, "k", false, true, false, false)
+        assert !o.sheet_open
+    }
+}
+
+fn categories_text(list: Vec<quotient_ui.onboarding.Category>) -> str {
+    let out: str = ""
+    for i in 0u64..list.len() {
+        if i > 0u64 { out.push(" | ") }
+        out.push(quotient_ui.onboarding.category_name(list[i]))
+    }
+    move out
+}
+
+test "the shortcut list covers all six categories" {
+    let cats = quotient_ui.onboarding.categories()
+    assert cats.len() == 6u64
+    assert categories_text(cats) == "Math input | Sliders | Solve <-> Graph linking | Command palette | Settings | Navigation"
+    for c in cats {
+        assert !quotient_ui.onboarding.shortcuts_in(c).is_empty()
+    }
+    assert quotient_ui.onboarding.shortcuts().len() == 26u64
+    let present = quotient_ui.onboarding.categories_in(quotient_ui.onboarding.shortcuts())
+    assert present.len() == 6u64
+}
+
+test "each category lists its own shortcuts" {
+    let math = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.MathInput)
+    assert math[0u64].keys == "Enter"
+    let sliders = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Sliders)
+    assert sliders[0u64].keys == "Drag"
+    let linking = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Linking)
+    let graph_this = false
+    for s in linking { if s.keys == "Graph this" { graph_this = true } }
+    assert graph_this
+    let palette = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.CommandPalette)
+    assert palette[0u64].keys == "Ctrl/Cmd+K"
+    let settings = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Settings)
+    assert settings.len() == 2u64
+    let nav = quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Navigation)
+    let help = false
+    for s in nav { if s.keys == "?" { help = true } }
+    assert help
+}
+
+test "filtering matches keys, labels, and category names" {
+    let all = quotient_ui.onboarding.filter_shortcuts("", .None)
+    assert all.len() == 26u64
+    let slider = quotient_ui.onboarding.filter_shortcuts("SLIDER", .None)
+    assert !slider.is_empty()
+    for s in slider { assert s.category == quotient_ui.onboarding.Category.Sliders || s.label.lower().contains("slider") }
+    let palette = quotient_ui.onboarding.filter_shortcuts("ctrl/cmd+k", .None)
+    assert palette.len() == 1u64
+    assert palette[0u64].label == "Open or close the command palette"
+    let none = quotient_ui.onboarding.filter_shortcuts("zzzz", .None)
+    assert none.is_empty()
+}
+
+test "filtering inside one category keeps only that category" {
+    let only = quotient_ui.onboarding.filter_shortcuts("", .Some(quotient_ui.onboarding.Category.Navigation))
+    assert only.len() == quotient_ui.onboarding.shortcuts_in(quotient_ui.onboarding.Category.Navigation).len()
+    for s in only { assert s.category == quotient_ui.onboarding.Category.Navigation }
+    let zoom = quotient_ui.onboarding.filter_shortcuts("zoom", .Some(quotient_ui.onboarding.Category.Navigation))
+    assert zoom.len() == 1u64
+    let wrong = quotient_ui.onboarding.filter_shortcuts("zoom", .Some(quotient_ui.onboarding.Category.MathInput))
+    assert wrong.is_empty()
+}
+
+test "category chips filter the open sheet and toggle back to all" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        quotient_ui.onboarding.open_sheet(mut o)
+        assert quotient_ui.onboarding.visible_shortcuts(o).len() == 26u64
+        quotient_ui.onboarding.update(mut o, quotient_ui.onboarding.OnboardingMsg.PickCategory { index: 2u64 })
+        assert o.category is .Some(_)
+        let shown = quotient_ui.onboarding.visible_shortcuts(o)
+        for s in shown { assert s.category == quotient_ui.onboarding.Category.Sliders }
+        assert shown.len() == 4u64
+        quotient_ui.onboarding.update(mut o, quotient_ui.onboarding.OnboardingMsg.PickCategory { index: 2u64 })
+        assert o.category is .None
+        assert quotient_ui.onboarding.visible_shortcuts(o).len() == 26u64
+        quotient_ui.onboarding.pick_category(mut o, 6u64)
+        let groups = quotient_ui.onboarding.categories_in(quotient_ui.onboarding.visible_shortcuts(o))
+        assert categories_text(groups) == "Navigation"
+        quotient_ui.onboarding.pick_category(mut o, 0u64)
+        assert o.category is .None
+    }
+}
+
+test "closing the sheet clears the filter and category" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        quotient_ui.onboarding.open_sheet(mut o)
+        o.filter.set("zoom")
+        quotient_ui.onboarding.pick_category(mut o, 3u64)
+        assert quotient_ui.onboarding.visible_shortcuts(o).len() < 26u64
+        quotient_ui.onboarding.close_sheet(mut o)
+        quotient_ui.onboarding.open_sheet(mut o)
+        assert o.filter.value.is_empty()
+        assert o.category is .None
+        assert quotient_ui.onboarding.visible_shortcuts(o).len() == 26u64
+    }
+}
+
+fn names_of(mut surf: ui.web.Surface<quotient_ui.onboarding.OnboardingMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn frame_names(mut surf: ui.web.Surface<quotient_ui.onboarding.OnboardingMsg>, mut model: quotient_ui.onboarding.Onboarding) -> str needs { std.sys.Fs } {
+    let hdr = surf.step_with(mut model, 1000u64, 0u32, 0u32, 0, 0, quotient_ui.onboarding.draw, quotient_ui.onboarding.update_cmds)
+    names_of(mut surf, hdr)
+}
+
+fn center_of(mut surf: ui.web.Surface<quotient_ui.onboarding.OnboardingMsg>, hdr: ui.web.FrameHeader, label: str) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            return (c.x + c.w * 0.5, c.y + c.h * 0.5)
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn click_label(mut surf: ui.web.Surface<quotient_ui.onboarding.OnboardingMsg>, mut model: quotient_ui.onboarding.Onboarding, label: str, now: u64) needs { std.sys.Fs } {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, quotient_ui.onboarding.draw, quotient_ui.onboarding.update_cmds)
+    let (cx, cy) = center_of(mut surf, hdr, label)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, quotient_ui.onboarding.draw, quotient_ui.onboarding.update_cmds)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, quotient_ui.onboarding.draw, quotient_ui.onboarding.update_cmds)
+}
+
+
+fn press(mut surf: ui.web.Surface<quotient_ui.onboarding.OnboardingMsg>, mut model: quotient_ui.onboarding.Onboarding, now: u64, mods: u32, code: i32) needs { std.sys.Fs } {
+    let _ = surf.step_with(mut model, now, ui.engine.EV_KEY, mods, code, 0, quotient_ui.onboarding.draw, quotient_ui.onboarding.update_cmds)
+}
+
+test "the hint bar is drawn on a first visit and Dismiss removes it" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        let surf = ui.web.Surface.open<quotient_ui.onboarding.OnboardingMsg>(1100.0, 720.0, true)
+        let names = frame_names(mut surf, mut o)
+        assert names.contains(quotient_ui.onboarding.HINT_TEXT)
+        assert names.contains("Dismiss")
+        assert !names.contains("Keyboard shortcuts")
+        click_label(mut surf, mut o, "Dismiss", 2000u64)
+        assert !quotient_ui.onboarding.hint_visible(o)
+        let after = frame_names(mut surf, mut o)
+        assert !after.contains(quotient_ui.onboarding.HINT_TEXT)
+        assert !after.contains("Dismiss")
+        let again = reload(o)
+        let surf2 = ui.web.Surface.open<quotient_ui.onboarding.OnboardingMsg>(1100.0, 720.0, true)
+        let reloaded = frame_names(mut surf2, mut again)
+        assert !reloaded.contains(quotient_ui.onboarding.HINT_TEXT)
+        let _ = quotient_ui.onboarding.reset_hints(mut again)
+        // A surface ignores a frame stamped earlier than its last one,
+        // so read the reset state from a fresh surface.
+        let surf3 = ui.web.Surface.open<quotient_ui.onboarding.OnboardingMsg>(1100.0, 720.0, true)
+        let reset = frame_names(mut surf3, mut again)
+        assert reset.contains(quotient_ui.onboarding.HINT_TEXT)
+        assert reset.contains("Dismiss")
+    }
+}
+
+test "clicking the question mark button opens the sheet and Close dismisses it" {
+    provide { std.sys.MemFs } {
+        let o = fresh(true)
+        let surf = ui.web.Surface.open<quotient_ui.onboarding.OnboardingMsg>(1100.0, 720.0, true)
+        click_label(mut surf, mut o, "?", 2000u64)
+        assert o.sheet_open
+        let open = frame_names(mut surf, mut o)
+        assert open.contains("Keyboard shortcuts")
+        assert open.contains("Filter shortcuts")
+        assert open.contains("Math input")
+        assert open.contains("Sliders")
+        assert open.contains("Solve <-> Graph linking")
+        assert open.contains("Command palette")
+        assert open.contains("Settings")
+        assert open.contains("Navigation")
+        click_label(mut surf, mut o, "Close", 3000u64)
+        assert !o.sheet_open
+        let closed = frame_names(mut surf, mut o)
+        assert !closed.contains("Keyboard shortcuts")
+    }
+}
+
+test "question mark on the surface opens the sheet and escape closes it" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        let surf = ui.web.Surface.open<quotient_ui.onboarding.OnboardingMsg>(1100.0, 720.0, true)
+        let _ = frame_names(mut surf, mut o)
+        // Scalar 63 is ?, with the Shift modifier bit 2.
+        press(mut surf, mut o, 1100u64, 2u32, 63)
+        assert o.sheet_open
+        let open = frame_names(mut surf, mut o)
+        assert open.contains("Keyboard shortcuts")
+        press(mut surf, mut o, 1300u64, 0u32, 27)
+        assert !o.sheet_open
+        let closed = frame_names(mut surf, mut o)
+        assert !closed.contains("Keyboard shortcuts")
+        assert closed.contains(quotient_ui.onboarding.HINT_TEXT)
+    }
+}
+
+test "clicking a category chip on the sheet filters the list" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        quotient_ui.onboarding.open_sheet(mut o)
+        let surf = ui.web.Surface.open<quotient_ui.onboarding.OnboardingMsg>(1100.0, 720.0, true)
+        click_label(mut surf, mut o, "Sliders", 2000u64)
+        assert o.category is .Some(_)
+        let shown = frame_names(mut surf, mut o)
+        assert shown.contains("Scrub a parameter slider along its track")
+        assert !shown.contains("Open or close the command palette")
+        assert !shown.contains("Pan the graph")
+        click_label(mut surf, mut o, "All", 3000u64)
+        assert o.category is .None
+        let all = frame_names(mut surf, mut o)
+        assert all.contains("Open or close the command palette")
+        assert all.contains("Pan the graph")
+    }
+}
+
+test "typing in the filter field narrows the sheet" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        quotient_ui.onboarding.open_sheet(mut o)
+        let surf = ui.web.Surface.open<quotient_ui.onboarding.OnboardingMsg>(1100.0, 720.0, true)
+        click_label(mut surf, mut o, "Filter shortcuts", 2000u64)
+        for ch in [122i32, 111, 111, 109] {
+            press(mut surf, mut o, 3000u64, 0u32, ch)
+        }
+        assert o.filter.value == "zoom"
+        assert o.sheet_open
+        let shown = quotient_ui.onboarding.visible_shortcuts(o)
+        assert shown.len() == 1u64
+        assert shown[0u64].label == "Zoom the graph in or out"
+        let names = frame_names(mut surf, mut o)
+        assert names.contains("Zoom the graph in or out")
+        assert !names.contains("Pan the graph")
+        press(mut surf, mut o, 4000u64, 0u32, 27)
+        assert !o.sheet_open
+    }
+}
+
+test "the snapshot draws the hint bar and the open sheet" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        let closed = quotient_ui.onboarding.scene_snapshot(o)
+        assert closed.starts_with("light hint=1 sheet=0 shortcuts=26 scene=1100.00x720.00")
+        assert closed.contains("\"Dismiss\"")
+        assert !closed.contains("\"Keyboard shortcuts\"")
+        quotient_ui.onboarding.open_sheet(mut o)
+        let open = quotient_ui.onboarding.scene_snapshot(o)
+        assert open.starts_with("light hint=1 sheet=1 shortcuts=26 scene=1100.00x720.00")
+        assert open.contains("\"Keyboard shortcuts\"")
+        assert open.contains("\"Filter shortcuts\"")
+        assert open.contains("\"Solve <-> Graph linking\"")
+        assert open.contains("ui_rect ")
+        assert open.contains("ui_text ")
+        let _ = quotient_ui.onboarding.dismiss_hint(mut o)
+        let hidden = quotient_ui.onboarding.scene_snapshot(o)
+        assert hidden.starts_with("light hint=0 sheet=1")
+        assert !hidden.contains("\"Dismiss\"")
+    }
+}
+
+test "golden shortcut sheet snapshots are stable and themed" {
+    provide { std.sys.MemFs } {
+        let light = quotient_ui.onboarding.golden_snapshot(false)
+        let dark = quotient_ui.onboarding.golden_snapshot(true)
+        assert light.starts_with("light hint=1 sheet=1 shortcuts=26 scene=1100.00x720.00")
+        assert dark.starts_with("dark hint=1 sheet=1 shortcuts=26 scene=1100.00x720.00")
+        assert light != dark
+        assert light.contains("#FAFAFA")
+        assert dark.contains("#111214")
+        assert light == quotient_ui.onboarding.golden_snapshot(false)
+        assert dark == quotient_ui.onboarding.golden_snapshot(true)
+    }
+}
+
+test "golden shortcut sheet light snapshot matches" {
+    provide { std.sys.MemFs } {
+        let golden = r##"light hint=1 sheet=1 shortcuts=26 scene=1100.00x720.00
+ui_rect 0.00 0.00 1100.00 720.00 0.00 #FAFAFA none
+ui_text 16.00 40.00 20.00 #141416 ui "Quotient"
+ui_rect 1061.40 18.00 22.60 24.00 12.00 #0072B2 #0072B2
+ui_text 1069.40 34.00 12.00 #FFFFFF ui "?"
+ui_rect 16.00 56.00 1068.00 32.00 8.00 #FFFFFF #E3E3E6
+ui_text 28.00 76.00 12.00 #5A5A60 ui "New here? Press ? for keyboard shortcuts, add sliders for free parameters, and use Graph this to link Solve and Graph."
+ui_rect 1009.80 60.00 62.20 24.00 12.00 #FFFFFF #E3E3E6
+ui_text 1017.80 76.00 12.00 #141416 ui "Dismiss"
+ui_rect 60.00 104.00 980.00 586.00 12.00 #FFFFFF #E3E3E6
+ui_text 76.00 140.00 20.00 #141416 ui "Keyboard shortcuts"
+ui_rect 975.00 122.00 49.00 24.00 12.00 #FFFFFF #E3E3E6
+ui_text 983.00 138.00 12.00 #141416 ui "Close"
+ui_rect 76.00 156.00 948.00 32.00 8.00 #FAFAFA #0072B2
+ui_text 84.00 177.00 14.00 #8A8A92 ui "Filter shortcuts"
+ui_rect 76.00 196.00 35.80 24.00 12.00 #0072B2 #0072B2
+ui_text 84.00 212.00 12.00 #FFFFFF ui "All"
+ui_rect 115.80 196.00 82.00 24.00 12.00 #FFFFFF #E3E3E6
+ui_text 123.80 212.00 12.00 #141416 ui "Math input"
+ui_rect 201.80 196.00 62.20 24.00 12.00 #FFFFFF #E3E3E6
+ui_text 209.80 212.00 12.00 #141416 ui "Sliders"
+ui_rect 268.00 196.00 167.80 24.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 212.00 12.00 #141416 ui "Solve <-> Graph linking"
+ui_rect 439.80 196.00 115.00 24.00 12.00 #FFFFFF #E3E3E6
+ui_text 447.80 212.00 12.00 #141416 ui "Command palette"
+ui_rect 558.80 196.00 68.80 24.00 12.00 #FFFFFF #E3E3E6
+ui_text 566.80 212.00 12.00 #141416 ui "Settings"
+ui_rect 631.60 196.00 82.00 24.00 12.00 #FFFFFF #E3E3E6
+ui_text 639.60 212.00 12.00 #141416 ui "Navigation"
+ui_text 76.00 248.00 12.00 #5A5A60 ui "Math input"
+ui_text 76.00 271.00 12.00 #0072B2 mono "Enter"
+ui_text 204.00 271.00 13.00 #141416 ui "Solve the current input"
+ui_text 76.00 293.00 12.00 #0072B2 mono "( [ {"
+ui_text 204.00 293.00 13.00 #141416 ui "Auto-close the matching bracket"
+ui_text 76.00 315.00 12.00 #0072B2 mono "Backspace"
+ui_text 204.00 315.00 13.00 #141416 ui "Delete both sides of an empty bracket pair"
+ui_text 76.00 337.00 12.00 #0072B2 mono "pi"
+ui_text 204.00 337.00 13.00 #141416 ui "Type pi to insert the glyph"
+ui_text 76.00 359.00 12.00 #0072B2 mono "sqrt"
+ui_text 204.00 359.00 13.00 #141416 ui "Type sqrt to insert the radical"
+ui_text 76.00 390.00 12.00 #5A5A60 ui "Solve <-> Graph linking"
+ui_text 76.00 413.00 12.00 #0072B2 mono "Graph this"
+ui_text 204.00 413.00 13.00 #141416 ui "Plot the Solve result on the Graph tab"
+ui_text 76.00 435.00 12.00 #0072B2 mono "Select a curve"
+ui_text 204.00 435.00 13.00 #141416 ui "Send it to Solve from the curve action bar"
+ui_text 76.00 457.00 12.00 #0072B2 mono "Ctrl/Cmd+Shift+G"
+ui_text 204.00 457.00 13.00 #141416 ui "Toggle Solve and Graph"
+ui_text 76.00 479.00 12.00 #0072B2 mono "Alt+1 / Alt+2"
+ui_text 204.00 479.00 13.00 #141416 ui "Switch to Solve or Graph"
+ui_text 76.00 510.00 12.00 #5A5A60 ui "Settings"
+ui_text 76.00 533.00 12.00 #0072B2 mono "Ctrl/Cmd+Shift+D"
+ui_text 204.00 533.00 13.00 #141416 ui "Toggle dark mode"
+ui_text 76.00 555.00 12.00 #0072B2 mono "Ctrl/Cmd+Shift+E"
+ui_text 204.00 555.00 13.00 #141416 ui "Export the graph as PNG"
+ui_text 562.00 248.00 12.00 #5A5A60 ui "Sliders"
+ui_text 562.00 271.00 12.00 #0072B2 mono "Drag"
+ui_text 690.00 271.00 13.00 #141416 ui "Scrub a parameter slider along its track"
+ui_text 562.00 293.00 12.00 #0072B2 mono "Type a value"
+ui_text 690.00 293.00 13.00 #141416 ui "Set a slider exactly"
+ui_text 562.00 315.00 12.00 #0072B2 mono "Play"
+ui_text 690.00 315.00 13.00 #141416 ui "Animate a parameter, with loop or bounce"
+ui_text 562.00 337.00 12.00 #0072B2 mono "- / +"
+ui_text 690.00 337.00 13.00 #141416 ui "Slow down or speed up the animation"
+ui_text 562.00 368.00 12.00 #5A5A60 ui "Command palette"
+ui_text 562.00 391.00 12.00 #0072B2 mono "Ctrl/Cmd+K"
+ui_text 690.00 391.00 13.00 #141416 ui "Open or close the command palette"
+ui_text 562.00 413.00 12.00 #0072B2 mono "Up / Down"
+ui_text 690.00 413.00 13.00 #141416 ui "Move the palette selection"
+ui_text 562.00 435.00 12.00 #0072B2 mono "Enter"
+ui_text 690.00 435.00 13.00 #141416 ui "Run the selected command"
+ui_text 562.00 457.00 12.00 #0072B2 mono "Esc"
+ui_text 690.00 457.00 13.00 #141416 ui "Close the palette and restore focus"
+ui_text 562.00 479.00 12.00 #0072B2 mono "Ctrl/Cmd+/"
+ui_text 690.00 479.00 13.00 #141416 ui "Show the shortcut map in the palette"
+ui_text 562.00 510.00 12.00 #5A5A60 ui "Navigation"
+ui_text 562.00 533.00 12.00 #0072B2 mono "Ctrl/Cmd+Z"
+ui_text 690.00 533.00 13.00 #141416 ui "Undo"
+ui_text 562.00 555.00 12.00 #0072B2 mono "Ctrl/Cmd+Shift+Z"
+ui_text 690.00 555.00 13.00 #141416 ui "Redo"
+ui_text 562.00 577.00 12.00 #0072B2 mono "Arrow keys"
+ui_text 690.00 577.00 13.00 #141416 ui "Pan the graph"
+ui_text 562.00 599.00 12.00 #0072B2 mono "+ / -"
+ui_text 690.00 599.00 13.00 #141416 ui "Zoom the graph in or out"
+ui_text 562.00 621.00 12.00 #0072B2 mono "Ctrl/Cmd+0"
+ui_text 690.00 621.00 13.00 #141416 ui "Reset the graph to Home"
+ui_text 562.00 643.00 12.00 #0072B2 mono "?"
+ui_text 690.00 643.00 13.00 #141416 ui "Open this shortcut sheet"
+ui_text 76.00 672.00 12.00 #8A8A92 ui "Press Esc or Close to dismiss"
+"##
+        assert quotient_ui.onboarding.golden_snapshot(false) == golden
+    }
+}
+
+test "golden shortcut sheet dark snapshot matches" {
+    provide { std.sys.MemFs } {
+        let golden = r##"dark hint=1 sheet=1 shortcuts=26 scene=1100.00x720.00
+ui_rect 0.00 0.00 1100.00 720.00 0.00 #111214 none
+ui_text 16.00 40.00 20.00 #EAECEF ui "Quotient"
+ui_rect 1061.40 18.00 22.60 24.00 12.00 #56B4E9 #56B4E9
+ui_text 1069.40 34.00 12.00 #0B141A ui "?"
+ui_rect 16.00 56.00 1068.00 32.00 8.00 #17181C #2A2C31
+ui_text 28.00 76.00 12.00 #A7ABB3 ui "New here? Press ? for keyboard shortcuts, add sliders for free parameters, and use Graph this to link Solve and Graph."
+ui_rect 1009.80 60.00 62.20 24.00 12.00 #17181C #2A2C31
+ui_text 1017.80 76.00 12.00 #EAECEF ui "Dismiss"
+ui_rect 60.00 104.00 980.00 586.00 12.00 #17181C #2A2C31
+ui_text 76.00 140.00 20.00 #EAECEF ui "Keyboard shortcuts"
+ui_rect 975.00 122.00 49.00 24.00 12.00 #17181C #2A2C31
+ui_text 983.00 138.00 12.00 #EAECEF ui "Close"
+ui_rect 76.00 156.00 948.00 32.00 8.00 #111214 #56B4E9
+ui_text 84.00 177.00 14.00 #7C818A ui "Filter shortcuts"
+ui_rect 76.00 196.00 35.80 24.00 12.00 #56B4E9 #56B4E9
+ui_text 84.00 212.00 12.00 #0B141A ui "All"
+ui_rect 115.80 196.00 82.00 24.00 12.00 #17181C #2A2C31
+ui_text 123.80 212.00 12.00 #EAECEF ui "Math input"
+ui_rect 201.80 196.00 62.20 24.00 12.00 #17181C #2A2C31
+ui_text 209.80 212.00 12.00 #EAECEF ui "Sliders"
+ui_rect 268.00 196.00 167.80 24.00 12.00 #17181C #2A2C31
+ui_text 276.00 212.00 12.00 #EAECEF ui "Solve <-> Graph linking"
+ui_rect 439.80 196.00 115.00 24.00 12.00 #17181C #2A2C31
+ui_text 447.80 212.00 12.00 #EAECEF ui "Command palette"
+ui_rect 558.80 196.00 68.80 24.00 12.00 #17181C #2A2C31
+ui_text 566.80 212.00 12.00 #EAECEF ui "Settings"
+ui_rect 631.60 196.00 82.00 24.00 12.00 #17181C #2A2C31
+ui_text 639.60 212.00 12.00 #EAECEF ui "Navigation"
+ui_text 76.00 248.00 12.00 #A7ABB3 ui "Math input"
+ui_text 76.00 271.00 12.00 #56B4E9 mono "Enter"
+ui_text 204.00 271.00 13.00 #EAECEF ui "Solve the current input"
+ui_text 76.00 293.00 12.00 #56B4E9 mono "( [ {"
+ui_text 204.00 293.00 13.00 #EAECEF ui "Auto-close the matching bracket"
+ui_text 76.00 315.00 12.00 #56B4E9 mono "Backspace"
+ui_text 204.00 315.00 13.00 #EAECEF ui "Delete both sides of an empty bracket pair"
+ui_text 76.00 337.00 12.00 #56B4E9 mono "pi"
+ui_text 204.00 337.00 13.00 #EAECEF ui "Type pi to insert the glyph"
+ui_text 76.00 359.00 12.00 #56B4E9 mono "sqrt"
+ui_text 204.00 359.00 13.00 #EAECEF ui "Type sqrt to insert the radical"
+ui_text 76.00 390.00 12.00 #A7ABB3 ui "Solve <-> Graph linking"
+ui_text 76.00 413.00 12.00 #56B4E9 mono "Graph this"
+ui_text 204.00 413.00 13.00 #EAECEF ui "Plot the Solve result on the Graph tab"
+ui_text 76.00 435.00 12.00 #56B4E9 mono "Select a curve"
+ui_text 204.00 435.00 13.00 #EAECEF ui "Send it to Solve from the curve action bar"
+ui_text 76.00 457.00 12.00 #56B4E9 mono "Ctrl/Cmd+Shift+G"
+ui_text 204.00 457.00 13.00 #EAECEF ui "Toggle Solve and Graph"
+ui_text 76.00 479.00 12.00 #56B4E9 mono "Alt+1 / Alt+2"
+ui_text 204.00 479.00 13.00 #EAECEF ui "Switch to Solve or Graph"
+ui_text 76.00 510.00 12.00 #A7ABB3 ui "Settings"
+ui_text 76.00 533.00 12.00 #56B4E9 mono "Ctrl/Cmd+Shift+D"
+ui_text 204.00 533.00 13.00 #EAECEF ui "Toggle dark mode"
+ui_text 76.00 555.00 12.00 #56B4E9 mono "Ctrl/Cmd+Shift+E"
+ui_text 204.00 555.00 13.00 #EAECEF ui "Export the graph as PNG"
+ui_text 562.00 248.00 12.00 #A7ABB3 ui "Sliders"
+ui_text 562.00 271.00 12.00 #56B4E9 mono "Drag"
+ui_text 690.00 271.00 13.00 #EAECEF ui "Scrub a parameter slider along its track"
+ui_text 562.00 293.00 12.00 #56B4E9 mono "Type a value"
+ui_text 690.00 293.00 13.00 #EAECEF ui "Set a slider exactly"
+ui_text 562.00 315.00 12.00 #56B4E9 mono "Play"
+ui_text 690.00 315.00 13.00 #EAECEF ui "Animate a parameter, with loop or bounce"
+ui_text 562.00 337.00 12.00 #56B4E9 mono "- / +"
+ui_text 690.00 337.00 13.00 #EAECEF ui "Slow down or speed up the animation"
+ui_text 562.00 368.00 12.00 #A7ABB3 ui "Command palette"
+ui_text 562.00 391.00 12.00 #56B4E9 mono "Ctrl/Cmd+K"
+ui_text 690.00 391.00 13.00 #EAECEF ui "Open or close the command palette"
+ui_text 562.00 413.00 12.00 #56B4E9 mono "Up / Down"
+ui_text 690.00 413.00 13.00 #EAECEF ui "Move the palette selection"
+ui_text 562.00 435.00 12.00 #56B4E9 mono "Enter"
+ui_text 690.00 435.00 13.00 #EAECEF ui "Run the selected command"
+ui_text 562.00 457.00 12.00 #56B4E9 mono "Esc"
+ui_text 690.00 457.00 13.00 #EAECEF ui "Close the palette and restore focus"
+ui_text 562.00 479.00 12.00 #56B4E9 mono "Ctrl/Cmd+/"
+ui_text 690.00 479.00 13.00 #EAECEF ui "Show the shortcut map in the palette"
+ui_text 562.00 510.00 12.00 #A7ABB3 ui "Navigation"
+ui_text 562.00 533.00 12.00 #56B4E9 mono "Ctrl/Cmd+Z"
+ui_text 690.00 533.00 13.00 #EAECEF ui "Undo"
+ui_text 562.00 555.00 12.00 #56B4E9 mono "Ctrl/Cmd+Shift+Z"
+ui_text 690.00 555.00 13.00 #EAECEF ui "Redo"
+ui_text 562.00 577.00 12.00 #56B4E9 mono "Arrow keys"
+ui_text 690.00 577.00 13.00 #EAECEF ui "Pan the graph"
+ui_text 562.00 599.00 12.00 #56B4E9 mono "+ / -"
+ui_text 690.00 599.00 13.00 #EAECEF ui "Zoom the graph in or out"
+ui_text 562.00 621.00 12.00 #56B4E9 mono "Ctrl/Cmd+0"
+ui_text 690.00 621.00 13.00 #EAECEF ui "Reset the graph to Home"
+ui_text 562.00 643.00 12.00 #56B4E9 mono "?"
+ui_text 690.00 643.00 13.00 #EAECEF ui "Open this shortcut sheet"
+ui_text 76.00 672.00 12.00 #7C818A ui "Press Esc or Close to dismiss"
+"##
+        assert quotient_ui.onboarding.golden_snapshot(true) == golden
+    }
+}
