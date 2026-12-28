@@ -50,3 +50,19 @@ export function graphMenuIndex(index, key, count) {
 export function graphItemForKey(key) {
   return GRAPH_ITEM_TYPES.find(type => type.key === key.toLowerCase())
 }
+
+export function moveGraphRow(rows, id, to) {
+  const from = rows.findIndex(row => row.id === id)
+  if (from < 0 || !Number.isInteger(to) || to < 0 || to >= rows.length || from === to) return false
+  const [row] = rows.splice(from, 1)
+  rows.splice(to, 0, row)
+  return true
+}
+
+// The insertion index is measured after omitting the moving row.
+export function graphDropIndex(rects, id, y) {
+  if (!Number.isFinite(y)) return null
+  const choices = rects.filter(rect => rect.id !== id)
+  const before = choices.findIndex(rect => y < (rect.top + rect.bottom) / 2)
+  return before < 0 ? choices.length : before
+}

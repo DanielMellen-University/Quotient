@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -57,4 +57,31 @@ test('Add Item navigation wraps, honors Home and End, and maps displayed keys', 
   assert.deepEqual(['E', 'n', 'T', 'f', 'i'].map(key => graphItemForKey(key).id),
     ['expression', 'note', 'table', 'folder', 'image'])
   assert.equal(graphItemForKey('x'), undefined)
+})
+
+test('moving a row changes only its place, retaining visibility, color and cached curve', () => {
+  const state = createState()
+  const a = appendGraphRow(state, 'x')
+  const b = appendGraphRow(state, 'x^2')
+  const c = appendGraphRow(state, '', { type: 'note' })
+  b.visible = false
+  b.cache = { ok: true, data: [1, 2, 3] }
+  assert.equal(moveGraphRow(state.rows, b.id, 2), true)
+  assert.deepEqual(state.rows, [a, c, b])
+  assert.equal(state.rows[2], b)
+  assert.deepEqual([b.number, b.color, b.visible, b.cache.data], [2, 1, false, [1, 2, 3]])
+  assert.equal(moveGraphRow(state.rows, b.id, 2), false)
+  assert.equal(moveGraphRow(state.rows, b.id, -1), false)
+  assert.equal(moveGraphRow(state.rows, 99, 0), false)
+  assert.deepEqual(state.rows, [a, c, b])
+})
+
+test('drop indices are stable for unequal rows and moves across the original position', () => {
+  const rects = [{ id: 1, top: 12, bottom: 52 }, { id: 2, top: 52, bottom: 142 }, { id: 3, top: 142, bottom: 166 }]
+  assert.equal(graphDropIndex(rects, 2, 10), 0)
+  assert.equal(graphDropIndex(rects, 2, 110), 1)
+  assert.equal(graphDropIndex(rects, 2, 160), 2)
+  assert.equal(graphDropIndex(rects, 1, 96), 0)
+  assert.equal(graphDropIndex(rects, 1, 97), 1)
+  assert.equal(graphDropIndex(rects, 1, NaN), null)
 })
