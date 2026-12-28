@@ -494,3 +494,104 @@ The loader lives in the web host and owns pack instances.
 The host may prefetch a pack when the user opens a panel that will need it,
 for example the matrix keyboard tab. Prefetch uses the same loader path and
 the same cache, so it never causes a second fetch.
+
+## 13. Shared AST and canonical representation
+
+All packs share one AST, defined in `engine/src/ast.blood`. At the baseline
+`Expr` has these variants: `Num` (exact rational), `Float`, `Var`, `Const`
+(`Pi`, `E`, `I`, `Inf`), `Add`, `Mul`, `Div`, `Pow`, `Neg`, `Call`, `Rel`,
+`Deriv`, `Integral`, `Limit`, `Matrix`, and `Piecewise`. Relations use `Eq`,
+`Ne`, `Lt`, `Le`, `Gt`, and `Ge`, and limits carry a side (`Both`, `Left`,
+`Right`).
+
+v2 adds nodes for the new syntax: lists, sets, logic connectives and
+quantifiers, vectors, sums, products, multiple integrals, and 3D coordinate
+forms. New nodes are added to the core AST only, so every pack sees the same
+tree.
+
+### Exchange format
+
+Packs do not share memory, so an AST crosses a pack boundary as data inside
+the JSON request or response:
+
+- Input reaches a domain pack either as source text or as a structured input
+  tree (section 19). The domain pack parses or decodes it with the core parser
+  compiled into that pack, so every pack builds the same AST from the same
+  input.
+- Results that are expressions are returned as source text plus LaTeX, as v1
+  does, and optionally as a structured tree for the editor.
+- Equality between expressions is decided by the canonical form in
+  `canonical.blood`, which is compiled into any pack that compares
+  expressions.
+
+Because each pack compiles the same parser and AST sources, a change to the
+AST is a change to every pack, and all packs are rebuilt together from one
+commit.
+
+## 14. Wire protocol v2 envelope and versioning
+
+### Version 1 today
+
+A v1 request is a JSON object with `v`, `op`, and operation fields. A v1
+response is:
+
+```json
+{ "v": 1, "ok": true, "result": {}, "steps": [], "error": null }
+```
+
+On failure `ok` is `false`, `result` is `null`, and `error` carries `code`,
+`kind`, `message`, `start`, and `end`. Requests are limited to 32,768 bytes
+and responses to 262,144 bytes. The v1 operations are `version`, `parse`,
+`format`, `classify`, `plot_explicit`, `plot_parametric`, `plot_inequality`,
+`plot_implicit`, `plot_polar`, `find_roots`, `find_extrema`, `poi`,
+`solve_linear`, `solve_quadratic`, `record_steps`, and `auto`.
+
+### Version 2 request
+
+```json
+{
+  "v": 2,
+  "id": "r-17",
+  "op": "algebra.solve",
+  "input": { "source": "x^2 - 5x + 6 = 0" },
+  "options": { "variable": "x", "steps": true }
+}
+```
+
+- `op` is a namespaced operation id, `<domain>.<name>`. The domain prefix
+  names the owning pack.
+- `input` holds either `source` (text) or `tree` (a structured input tree),
+  never both.
+- `id` is an optional host correlation id, echoed in the response.
+- `options` holds operation settings such as the variable, angle mode, and
+  whether steps are recorded.
+
+### Version 2 response
+
+```json
+{
+  "v": 2,
+  "id": "r-17",
+  "ok": true,
+  "result": { "kind": "equation_set", "variable": "x", "solutions": [] },
+  "steps": [],
+  "error": null
+}
+```
+
+`result.kind` is one of `expression`, `equation_set`, `interval`, `matrix`,
+`vector`, `set`, `truth_table`, `plot`, or `text`, so the UI can pick the
+right rendering without inspecting the operation.
+
+### Versioning rules
+
+1. A request without `v`, or with `v: 1`, is handled exactly as in v1. The
+   response keeps `"v": 1`.
+2. A v2 request uses `v: 2` and namespaced operation ids. A v1 operation name
+   sent with `v: 2` is accepted as an alias of its v2 id, so callers can move
+   over one operation at a time.
+3. Any other integer `v` returns `UNSUPPORTED_VERSION`, as v1 does today.
+4. Each pack reports its protocol version through `quotient_pack_info`. The
+   loader refuses a pack whose protocol version the host does not support.
+5. Adding an operation or an optional field does not change the protocol
+   version. Removing or renaming a field does.
