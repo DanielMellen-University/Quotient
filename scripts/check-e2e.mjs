@@ -443,3 +443,15 @@ scenario('solve x^2 - 5x + 6 = 0 with step-by-step output', async page => {
   return 'answer x = 2, x = 3, ' + steps[1] + ' steps recorded, ' + numbered.length + ' steps listed'
 })
 
+scenario('Graph this pins the roots on the Graph tab', async page => {
+  await page.clickLabel('Graph this')
+  await sleep(300)
+  const graph = await page.find('Graph')
+  assert(graph && graph.pressed === 'true', 'Graph this did not switch to the Graph tab')
+  const rows = (await page.controls()).filter(c => c.tag === 'INPUT' && /^Math input \d+$/.test(c.label)).map(c => c.value)
+  assert(rows.some(v => v.includes('x^2') && v.includes('5')), 'solved equation was not added to the expression rail: ' + JSON.stringify(rows))
+  const painted = joined(await page.paintedTexts())
+  assert(painted.includes('(2, 0)') && painted.includes('(3, 0)'), 'root pins (2, 0) and (3, 0) were not painted on the graph')
+  return 'rail rows ' + JSON.stringify(rows) + ', pins (2, 0) and (3, 0)'
+})
+
