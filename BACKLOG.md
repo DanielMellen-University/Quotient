@@ -139,7 +139,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-133:** Wire protocol v2: structured input trees, operation ids, and typed results
 - **QT-134:** WYSIWYG structured math editor rendering in the live web app
 - **QT-135:** Math editor cursor, placeholder navigation, selection, clipboard, undo, and redo
-- **QT-136:** Symbolab-style keyboard panel shell with tab strip, pinned rows, and collapse
+- **QT-136:** Symbolab-style keyboard panel shell with tab strip, pinned rows, and collapse (done, #127)
 - **QT-137:** Pinned top row: square, power, square root, nth root, fraction, log base, pi, theta, infinity, integral, d/dx
 - **QT-138:** Pinned bottom action bar: simplify, solve for, inverse, tangent, line, See All
 - **QT-139:** Basic tab: relations, multiplication dot, division, degrees, parentheses, absolute value, composition, f(x), ln, e^x, prime, partial, definite integral, limit, sum, trig
