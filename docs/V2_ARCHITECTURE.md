@@ -869,3 +869,35 @@ are derived from it.
 The tree lives in the web host. The core pack decodes `input.tree` into the
 shared AST, and domain packs receive the same AST whether the input came from
 text or from the tree.
+
+## 20. Pack ABI
+
+Every pack exposes the same small ABI, modeled on the current engine exports
+in `engine/src/abi.blood`.
+
+| Export | Signature | Meaning |
+|---|---|---|
+| `blood_alloc` | `(len, align) -> ptr` | Allocate a host buffer inside the pack |
+| `blood_free` | `(ptr, len)` | Free a buffer allocated by `blood_alloc` |
+| `quotient_call` | `(ptr, len) -> u64` | Run one JSON request and return `(response_ptr << 32) \| response_len`, or 0 if the response buffer could not be allocated |
+| `quotient_version` | `() -> u32` | Protocol version the pack speaks |
+| `quotient_pack_info` | `() -> u64` | New in v2: returns a JSON buffer, packed like `quotient_call`, with pack name, pack version, and protocol version |
+| `quotient_eval_batch` | `(expr_ptr, expr_len, xs_ptr, count, out_ptr) -> i32` | Core only: evaluate one expression over many points into `f64` memory |
+
+Rules:
+
+- The host owns every buffer it allocates and frees it with the same pack's
+  `blood_free`. The host frees the response buffer after copying it out.
+- Each pack has its own linear memory. Data moves between packs only through
+  the host, as copied bytes.
+- Packs keep zero host imports, as the standalone engine does today, so they
+  instantiate without an import object other than the half float helpers the
+  UI runtime needs.
+- Binary results, such as plot segments and 3D meshes, use a separate export
+  that writes typed arrays into pack memory and returns their location, so
+  large numeric output does not go through JSON.
+- Malformed input returns an error envelope and never traps.
+
+The JS side of the ABI is one small wrapper per pack instance, shared by all
+packs because the ABI is identical. The wrapper encodes the request as UTF-8,
+calls `quotient_call`, decodes the response, and frees both buffers.
