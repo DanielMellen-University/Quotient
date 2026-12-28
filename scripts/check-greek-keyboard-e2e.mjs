@@ -9,6 +9,12 @@ const lower = {
   glyphs: [...'αβγδεζηθικλμνξοπρστυφχψω'],
 }
 
+const upper = {
+  tab: 'greek-upper',
+  ids: 'A B Gamma Delta E Z H Theta K Lambda M N Xi Pi P Sigma T Upsilon Phi X Psi Omega'.split(' '),
+  glyphs: [...'ABΓΔEZHΘKΛMNΞΠPΣTΥΦXΨΩ'],
+}
+
 async function position(page, selector) {
   const point = await page.evaluate(`(() => {
     const element = document.querySelector(${JSON.stringify(selector)})
@@ -89,6 +95,13 @@ export const greekKeyboardScenarios = [
     async fn(page) {
       await checkLetters(page, solve, lower)
       return '24 ordered source keys, glyphs, styles and carets'
+    },
+  },
+  {
+    name: 'QT-140 uppercase Greek clicks insert every design letter in Solve',
+    async fn(page) {
+      await checkLetters(page, solve, upper)
+      return '22 ordered identifiers, including capital Pi and Upsilon'
     },
   },
 ]
