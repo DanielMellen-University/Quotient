@@ -106,6 +106,17 @@ the six phases of the project.
   other panels.
 - A browser smoke suite that runs 7 scenarios against the production
   web build.
+- A full-window browser app with Solve, Graph, and Split-Screen views,
+  light and dark themes, example presets, and layouts for desktop,
+  tablet, and phone widths.
+- A Canvas 2D graph drawn at the display's pixel ratio, with adaptive
+  1-2-5 gridlines, labeled axes, smooth curves that break at
+  discontinuities, pinned solution callouts, hover tracing, and
+  floating zoom controls.
+- Solve results shown as an answer card with numbered step cards and
+  rule tags, and a Graph expression list with visibility toggles and
+  parameter sliders.
+- Demo screenshots and GIFs captured from the live browser app.
 
 ### Documentation, benchmarks, and release verification
 
@@ -128,9 +139,9 @@ Measured on this repository with Blood 0.0.21 on x86-64 Linux.
 |---|---:|---:|
 | Engine WASM size, raw | 954,633 bytes | 955,000 bytes |
 | Engine WASM size, gzip | 343,310 bytes | 345,000 bytes |
-| Web bundle size, gzip | 1,163,077 bytes | 4,194,304 bytes |
+| Web bundle size, gzip | 1,180,551 bytes | 4,194,304 bytes |
 | Engine native tests | 1,447 passed | all pass |
-| UI native tests | 1,113 passed | all pass |
+| UI native tests | 1,121 passed | all pass |
 | Browser smoke scenarios | 7 of 7 passed | all pass |
 
 The Linux desktop binary builds. On a machine without the wgpu-native
