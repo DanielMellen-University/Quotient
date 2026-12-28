@@ -1,0 +1,58 @@
+/// Direct native interaction tests for first-run onboarding hints and
+/// the keyboard shortcut sheet (QT-109).
+namespace quotient_ui.onboarding_tests
+
+fn workspace() -> quotient_ui.workspace_state.WorkspaceState {
+    let s = quotient_ui.workspace_state.new_workspace()
+    let a = quotient_ui.workspace_state.add_expression(mut s, "y = a x^2")
+    let _ = quotient_ui.workspace_state.add_expression(mut s, "y = sin(x)")
+    quotient_ui.workspace_state.focus_expression(mut s, a)
+    move s
+}
+
+fn fresh(dark: bool) -> quotient_ui.onboarding.Onboarding needs { std.sys.Fs } {
+    quotient_ui.onboarding.new_onboarding(move workspace(), quotient_ui.workspace_persistence.memory_backend(), dark)
+}
+
+fn reload(o: quotient_ui.onboarding.Onboarding) -> quotient_ui.onboarding.Onboarding needs { std.sys.Fs } {
+    quotient_ui.onboarding.new_onboarding(move workspace(), o.backend, false)
+}
+
+test "the storage key is the onboarding localStorage key" {
+    assert quotient_ui.onboarding.STORAGE_KEY == "quotient.onboarding"
+    assert quotient_ui.workspace_persistence.valid_key(quotient_ui.onboarding.STORAGE_KEY)
+}
+
+test "serializing the flags round trips through deserialize" {
+    let shown = quotient_ui.onboarding.OnboardingPrefs {}
+    let dismissed = quotient_ui.onboarding.OnboardingPrefs { hint_dismissed: true }
+    let a = quotient_ui.onboarding.serialize(shown)
+    let b = quotient_ui.onboarding.serialize(dismissed)
+    assert a.starts_with(quotient_ui.onboarding.FORMAT_HEADER)
+    assert a.contains("hint=shown")
+    assert b.contains("hint=dismissed")
+    let ra = quotient_ui.onboarding.deserialize(a)
+    let rb = quotient_ui.onboarding.deserialize(b)
+    assert ra is .Some(_)
+    assert rb is .Some(_)
+    if ra is .Some(p) { assert !p.hint_dismissed }
+    if rb is .Some(p) { assert p.hint_dismissed }
+}
+
+test "deserialize rejects text without the onboarding header" {
+    assert quotient_ui.onboarding.deserialize("") is .None
+    assert quotient_ui.onboarding.deserialize("hint=dismissed") is .None
+    assert quotient_ui.onboarding.deserialize("quotient-settings 1\nhint=dismissed") is .None
+    let partial = quotient_ui.onboarding.deserialize("quotient-onboarding 1\n")
+    assert partial is .Some(_)
+    if partial is .Some(p) { assert !p.hint_dismissed }
+}
+
+test "a first visit shows the hint bar" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        assert quotient_ui.onboarding.hint_visible(o)
+        assert !o.sheet_open
+        assert quotient_ui.onboarding.load_prefs(o.backend).hint_dismissed == false
+    }
+}
