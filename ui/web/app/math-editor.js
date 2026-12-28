@@ -84,15 +84,17 @@ export class MathEditor {
     this.disableSyntaxValidation()
     if (descriptionId) {
       this.syntaxDescription = { previous: this.input.getAttribute('aria-describedby') }
-      const ids = (this.input.getAttribute('aria-describedby') || '').split(/\\s+/).filter(Boolean)
+      const ids = (this.input.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
       if (!ids.includes(descriptionId)) ids.push(descriptionId)
       this.input.setAttribute('aria-describedby', ids.join(' '))
     }
     this.syntaxQueue = createSyntaxQueue(check, result => {
       if (!this.input.isConnected || this.value !== result.source) return
-      this.syntaxResult = result
+      this.syntaxResult = result.kind === 'valid'
+        ? { ...result, intent: detectSyntaxIntent(this.doc, result) }
+        : result
       this.sync()
-      report?.(result)
+      report?.(this.syntaxResult)
     })
     this.onSyntaxInput = event => {
       if (!event.isComposing) this.refreshSyntaxValidation()

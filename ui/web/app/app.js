@@ -6,7 +6,7 @@ import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
-import { attachMathEditor, attachRowEditors } from './math-editor.js'
+import { attachMathEditor, attachRowEditors, createCoreSyntaxCheck, mathEditorFor } from './math-editor.js'
 import { mountMathKeyboard } from './keyboard-panel.js'
 
 const $ = id => document.getElementById(id)
@@ -25,6 +25,7 @@ const state = {
   rows: [], nextId: 1, sliders: {}, active: 0, trace: true,
 }
 let engine
+let checkSyntax
 const packs = createPackLoader()
 let solveSeq = 0
 const graph = new GraphView($('graph-canvas'))
@@ -143,14 +144,22 @@ function renderActions() {
   $('action-chips').innerHTML = ACTIONS.map((a, i) => '<button type="button" class="chip" data-i="' + i + '" aria-pressed="' + (i === state.action) + '">' + a + '</button>').join('')
 }
 
-function updateHint() {
-  const text = $('solve-input').value
-  const a = engine.hint(text)
+function syntaxStatusText(result, emptyText = 'Enter an expression') {
+  if (result.kind === 'empty') return emptyText
+  if (result.kind === 'incomplete') return 'Fill the empty math slots.'
+  if (result.kind === 'invalid') return result.message
+  if (result.kind === 'unavailable') return result.message || 'Live syntax check unavailable.'
+  if (result.kind === 'valid') return 'Detected: ' + result.intent
+  return ''
+}
+
+function renderSolveSyntax(result) {
   const hint = $('solve-hint')
-  const bad = a.state === 'invalid'
+  const bad = result.kind === 'invalid'
   $('solve-form').classList.toggle('invalid', bad)
   hint.classList.toggle('error', bad)
-  hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
+  hint.dataset.validation = result.kind
+  hint.textContent = syntaxStatusText(result)
 }
 
 function packLoadingHtml(id) {
@@ -193,7 +202,6 @@ function useExample(ex) {
   state.action = ex.action
   state.operation = null
   renderActions()
-  updateHint()
   solveSafely()
 }
 
@@ -428,7 +436,6 @@ function runCurveAction(index) {
   }
   state.solved = { text: res.problem, r: { ok: true, text: answer, op: res.action, verified: false, meta: res.steps.length + ' steps recorded', plottable: false, steps: res.steps } }
   $('solve-input').value = res.problem
-  updateHint()
   $('solve-output').innerHTML = resultHtml(res.problem, state.solved.r)
   if (state.view !== 'split') setView('solve')
 }
@@ -603,7 +610,6 @@ function applyPreset(p) {
   $('solve-input').value = p.solve
   state.action = 0
   renderActions()
-  updateHint()
   solveSafely()
 }
 
@@ -611,7 +617,6 @@ function wireShell() {
   for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', guard(() => setView(t.dataset.view)))
   $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
   $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solveSafely() }))
-  $('solve-input').addEventListener('input', guard(updateHint))
   $('solve-input').addEventListener('keydown', guard(e => {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solveSafely() }
   }))
@@ -619,8 +624,7 @@ function wireShell() {
     $('solve-input').value = ''
     state.solved = null
     $('solve-output').innerHTML = emptyHtml()
-    updateHint()
-    $('solve-input').focus()
+      $('solve-input').focus()
   }))
   $('action-chips').addEventListener('click', guard(e => {
     const b = e.target.closest('button')
@@ -721,15 +725,17 @@ async function boot() {
   engine = await loadEngine()
   for (const id of packsFromQuery(location.search)) packs.setAvailable(id, true)
   globalThis.__quotientPacks = packs
-  await packs.load('core')
-  attachMathEditor($('solve-input'))
+  const core = await packs.load('core')
+  checkSyntax = createCoreSyntaxCheck(core.status === 'ready' ? core.instance : null)
+  attachMathEditor($('solve-input')).enableSyntaxValidation({
+    check: checkSyntax, descriptionId: 'solve-hint', report: renderSolveSyntax,
+  })
   mountMathKeyboard($('solve-keyboard'))
   mountMathKeyboard($('graph-keyboard'))
   wireShell()
   wireRail()
   wireGraph()
   renderActions()
-  updateHint()
   $('solve-output').innerHTML = emptyHtml()
   addRow('y = sin(x)')
   addRow('y = x^2/4 - 2')
