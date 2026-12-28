@@ -84,7 +84,7 @@ test('cursor paths resolve to slot rows', () => {
   assert.equal(rowAt(doc.root, [{ index: 3, slot: 'body' }]), null)
 })
 
-import { insertNode, insertScientificDigit, insertTemplate, insertToken, setCaret } from '../ui/web/app/math-edit.js'
+import { insertNode, insertScientificDecimal, insertScientificDigit, insertTemplate, insertToken, setCaret } from '../ui/web/app/math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -797,4 +797,18 @@ test('scientific digits combine with typed digits into one literal in any slot',
   assert.equal(insertScientificDigit(doc, '12'), false)
   assert.deepEqual(valid(doc).root.children[0].radicand.children, [num(1203)])
   assert.equal(toEditorSource(doc), 'sqrt(1203)')
+})
+
+
+test('scientific decimal starts at zero, joins digits, and rejects a repeated point', () => {
+  const doc = createDocument()
+  assert.equal(insertScientificDecimal(doc), true)
+  assert.equal(toEditorSource(valid(doc)), '0.')
+  insertScientificDigit(doc, '5')
+  assert.equal(insertScientificDecimal(doc), false)
+  assert.equal(toEditorSource(valid(doc)), '0.5')
+  const other = createDocument([num(12)])
+  assert.equal(insertScientificDecimal(other), true)
+  insertScientificDigit(other, '3')
+  assert.equal(toEditorSource(valid(other)), '12.3')
 })

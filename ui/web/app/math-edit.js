@@ -750,6 +750,24 @@ export function insertScientificDigit(doc, digit) {
   return insertTypedExpression(doc, { children: [token(digit, 'number')] }, true)
 }
 
+// A standalone decimal starts at 0.; an active number can only have
+// one decimal separator. Look after removing a selection so replacement of
+// a whole number can still start a new literal.
+export function insertScientificDecimal(doc) {
+  const next = cloneDocument(doc)
+  deleteExpressionSelection(next)
+  const r = caretRow(next)
+  const left = r.children[next.caret.offset - 1]
+  const right = r.children[next.caret.offset]
+  const leftNumber = left?.type === 'token' && left.kind === 'number'
+  const rightNumber = right?.type === 'token' && right.kind === 'number'
+  if ((leftNumber && left.value.includes('.')) || (rightNumber && right.value.includes('.'))) return false
+  const literal = leftNumber ? '.' : '0.'
+  insertTypedExpression(next, { children: [token(literal, 'number')] }, true)
+  Object.assign(doc, next)
+  return true
+}
+
 const DELIMITER_OPENERS = new Map([['(', paren], ['[', bracket], ['|', abs], ['√', sqrt]])
 const PAREN_FUNCTIONS = new Map([['sqrt', sqrt], ['floor', floor], ['ceil', ceil]])
 const DELIMITER_ENDS = new Map([
