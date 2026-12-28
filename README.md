@@ -111,3 +111,21 @@ Engine latency, native release build:
 | Integral of `x^2*e^x` with steps | 0.005 ms | 50.0 ms |
 
 Run `python3 scripts/bench-engine.py` to repeat the engine benchmarks. See the [benchmark notes](docs/BENCHMARKS.md).
+
+## Build and test
+
+### Prerequisites
+
+On x86-64 Linux you need Clang 19, LLD 19 (which provides `wasm-ld`), Git, curl, Python 3, and Node.js 22. The browser checks also use Chrome or Chromium. The commands below install the pinned Blood 0.0.21 release inside the checkout.
+
+```sh
+git clone https://github.com/DanielMellen-University/Quotient.git
+cd Quotient
+mkdir -p build
+bash scripts/install-blood.sh "$PWD/build/blood"
+export PATH="$PWD/build/blood/toolchains/v0.0.21:$PATH"
+export BLOOD_CC="$(command -v clang-19)"
+export BLOOD_WASM_LD="$(command -v wasm-ld-19 || command -v wasm-ld)"
+```
+
+If Clang or `wasm-ld` is not on your PATH, set `BLOOD_CC` and `BLOOD_WASM_LD` to their full paths. The installer will not overwrite an existing directory, so reuse the installed compiler on later runs.
