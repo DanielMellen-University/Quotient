@@ -102,9 +102,11 @@ export function createPackLoader(options = {}) {
   const instantiate = options.instantiate || null
   const base = options.baseUrl || import.meta.url
   const protocol = options.protocol ?? PROTOCOL
+  const cache = new Map()
 
   async function load(id) {
     if (!PACKS[id]) return { status: 'error', pack: id, reason: 'unknown', message: 'Unknown pack ' + id + '.' }
+    if (cache.has(id)) return { status: 'ready', pack: id, instance: cache.get(id), cached: true }
     const response = await fetchFn(packUrl(id, base), { credentials: 'same-origin' })
     if (!response || !response.ok) return { status: 'error', pack: id, reason: 'http' }
     const result = await instantiateResponse(response, instantiate)
@@ -116,8 +118,9 @@ export function createPackLoader(options = {}) {
       return { status: 'error', pack: id, reason: 'protocol' }
     }
     instance.packInfo = info
+    cache.set(id, instance)
     return { status: 'ready', pack: id, instance, cached: false }
   }
 
-  return { load }
+  return { load, isLoaded: id => cache.has(id), loaded: () => [...cache.keys()] }
 }
