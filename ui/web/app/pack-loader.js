@@ -81,3 +81,37 @@ export function wrapPack(id, exports) {
     },
   }
 }
+
+async function instantiateResponse(response, instantiate) {
+  if (instantiate) return instantiate(await response.arrayBuffer())
+  const type = (response.headers && response.headers.get('content-type')) || ''
+  if (type.includes('application/wasm') && typeof WebAssembly.instantiateStreaming === 'function') {
+    // Clone so the bytes are still readable if streaming is refused.
+    const copy = typeof response.clone === 'function' ? response.clone() : null
+    try {
+      return await WebAssembly.instantiateStreaming(copy || response, {})
+    } catch (err) {
+      if (!copy || err instanceof WebAssembly.CompileError || err instanceof WebAssembly.LinkError) throw err
+    }
+  }
+  return WebAssembly.instantiate(await response.arrayBuffer(), {})
+}
+
+export function createPackLoader(options = {}) {
+  const fetchFn = options.fetch || ((url, init) => fetch(url, init))
+  const instantiate = options.instantiate || null
+  const base = options.baseUrl || import.meta.url
+
+  async function load(id) {
+    if (!PACKS[id]) return { status: 'error', pack: id, reason: 'unknown', message: 'Unknown pack ' + id + '.' }
+    const response = await fetchFn(packUrl(id, base), { credentials: 'same-origin' })
+    if (!response || !response.ok) return { status: 'error', pack: id, reason: 'http' }
+    const result = await instantiateResponse(response, instantiate)
+    const exports = result.instance ? result.instance.exports : result.exports
+    const instance = wrapPack(id, exports)
+    instance.packInfo = instance.info()
+    return { status: 'ready', pack: id, instance, cached: false }
+  }
+
+  return { load }
+}
