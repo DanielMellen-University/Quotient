@@ -123,6 +123,39 @@ priv fn parse_or_format(input: str, single: bool) -> str {
     success(std.bytes.Bytes.into_str(move out) ?? "{}")
 }
 
+priv fn write_optional_string(mut out: std.bytes.Bytes, name: Option<str>) {
+    if name is .Some(value) { quotient_engine.json.write_string(mut out, value) }
+    else { out.push_str("null") }
+}
+
+priv fn classify_operation(input: str) -> str {
+    let shape = match quotient_engine.api.classify(input) {
+        .Ok(value) => move value,
+        .Err(.Parse(error)) => return failure(parse_failure(error)),
+        .Err(err) => return fail_req("CLASSIFY_ERROR", if err is .Unsupported {
+            "Graph rows require scalar coordinates and relations"
+        } else {
+            "Expression could not be classified within limits"
+        }),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"kind\":")
+    quotient_engine.json.write_string(mut out, quotient_engine.classifier.kind_name(shape.kind))
+    out.push_str(",\"dependentVar\":")
+    write_optional_string(mut out, shape.dependent_var)
+    out.push_str(",\"independentVar\":")
+    write_optional_string(mut out, shape.independent_var)
+    out.push_str(",\"freeParams\":[")
+    let first = true
+    for name in shape.free_params {
+        if !first { out.push_byte(44u8) }
+        first = false
+        quotient_engine.json.write_string(mut out, name)
+    }
+    out.push_str("]}")
+    success(std.bytes.Bytes.into_str(move out) ?? "{}")
+}
+
 /// Run one JSON request and return the JSON response. Malformed input
 /// becomes an error envelope instead of a trap.
 pub fn handle_request(request: [u8]) -> str {
@@ -143,6 +176,8 @@ pub fn handle_request(request: [u8]) -> str {
         parse_or_format(envelope.input, false)
     } else if envelope.op == "format" {
         parse_or_format(envelope.input, true)
+    } else if envelope.op == "classify" {
+        classify_operation(envelope.input)
     } else {
         fail_req("UNKNOWN_OP", "Unknown operation")
     }
