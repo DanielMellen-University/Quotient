@@ -215,6 +215,10 @@ bash scripts/build-ui-web.sh "$out/web"
 # QT-106: native 20-curve pan/zoom p95 budget, plus the headless browser HUD
 # and pan/zoom harness when Chrome or Chromium is installed.
 node scripts/check-graph-perf.mjs "$out/web"
+# QT-112: headless Chrome end-to-end smoke journey against the built
+# production ui.web bundle, failing on any page error, console error, or
+# WASM trap.
+node scripts/check-e2e.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"
 set +e
 timeout 10 "$out/quotient-ui"

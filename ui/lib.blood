@@ -20,6 +20,9 @@ pub enum Msg {
     PanBy { dx: f32, dy: f32 }
     Rail { msg: quotient_ui.expression_rail.RailMsg }
     Solve { msg: quotient_ui.solve_tab.SolveMsg }
+    GraphThis
+    Slider { msg: quotient_ui.parameter_sliders.SliderMsg }
+    Derivative
 }
 
 pub struct Model {
@@ -37,6 +40,11 @@ pub struct Model {
     pub drag_y: f32 = 0.0
     pub rail: quotient_ui.expression_rail.RailState = quotient_ui.expression_rail.default_state()
     pub solve: quotient_ui.solve_tab.SolveState = quotient_ui.solve_tab.default_state()
+    pub pins: Vec<quotient_ui.solve_to_graph.Pin> = []
+    pub sliders: quotient_ui.parameter_sliders.SliderState = quotient_ui.parameter_sliders.empty_state()
+    pub curve_selected: bool = false
+    pub curve_action: str = ""
+    pub moved: bool = false
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
@@ -138,6 +146,7 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         Msg.Rail { msg } => {
             quotient_ui.expression_rail.update(mut s.rail, move msg)
+            sync_sliders(mut s)
             s.input = quotient_ui.expression_rail.active_source(s.rail)
             s.math.set(s.input)
         }
@@ -148,20 +157,29 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.math.set(s.input)
             }
         }
-        Msg.DragStart { x, y } => { s.dragging = true; s.drag_x = x; s.drag_y = y }
+        Msg.DragStart { x, y } => { s.dragging = true; s.moved = false; s.drag_x = x; s.drag_y = y }
         Msg.DragMove { x, y } => {
             if s.dragging {
-                s.viewport = quotient_ui.viewport.pan(mut s.viewport, x - s.drag_x, y - s.drag_y)
+                let dx = x - s.drag_x
+                let dy = y - s.drag_y
+                if dx > 3.0 || dx < -3.0 || dy > 3.0 || dy < -3.0 { s.moved = true }
+                s.viewport = quotient_ui.viewport.pan(mut s.viewport, dx, dy)
                 s.drag_x = x
                 s.drag_y = y
             }
         }
-        Msg.DragEnd => { s.dragging = false }
+        Msg.DragEnd => {
+            if s.dragging && !s.moved { s.curve_selected = true }
+            s.dragging = false
+        }
         Msg.ZoomAt { x, y, w, h, factor } => {
             s.viewport = quotient_ui.viewport.zoom_at(mut s.viewport, w, h, x, y, factor)
         }
         Msg.ResetView => { s.viewport = quotient_ui.viewport.Viewport {}; s.dragging = false }
         Msg.PanBy { dx, dy } => { s.viewport = quotient_ui.viewport.pan(mut s.viewport, dx, dy) }
+        Msg.GraphThis => { graph_this(mut s) }
+        Msg.Slider { msg } => { quotient_ui.parameter_sliders.update(mut s.sliders, move msg) }
+        Msg.Derivative => { derivative_selected(mut s) }
     }
     move cmds
 }
@@ -223,17 +241,161 @@ pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui
 fn graph_workspace(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_ui.design.ThemeTokens, dark: bool, layout: quotient_ui.shell.ShellLayout) {
     if layout.mode is quotient_ui.shell.LayoutMode.Narrow {
         v.col("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap }) { mut v =>
-            quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+            v.col("rail-column", ui.Box { gap: layout.gap }) { mut v =>
+                quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+                draw_sliders(s, mut v, tokens)
+            }
             graph_canvas(s, mut v, t, dark, layout, layout.graph_w)
         }
     } else {
         let canvas_w = quotient_ui.expression_rail.canvas_width_for(s.rail, layout.graph_w, layout.gap)
         v.row("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap, align: .Start }) { mut v =>
-            quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+            v.col("rail-column", ui.Box { gap: layout.gap }) { mut v =>
+                quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+                draw_sliders(s, mut v, tokens)
+            }
             v.col("graph-main", ui.Box { w: .Fixed { pt: canvas_w }, gap: layout.gap }) { mut v =>
                 graph_canvas(s, mut v, t, dark, layout, canvas_w)
             }
         }
+    }
+}
+
+/// Keeps slider offers in step with every rail row.
+fn sync_sliders(mut s: Model) {
+    for row in s.rail.rows {
+        quotient_ui.parameter_sliders.sync_row(mut s.sliders, row.id, row.source.clone())
+    }
+}
+
+/// Graph this: plots the solved input on the Graph tab and pins its
+/// real solutions, using the QT-086 handoff plan.
+fn graph_this(mut s: Model) {
+    let plan = quotient_ui.solve_to_graph.build_plan(s.solve.submitted.clone())
+    let rail = quotient_ui.expression_rail.empty_state()
+    for c in plan.curves {
+        if !c.implicit {
+            let _ = quotient_ui.expression_rail.add_row(mut rail, c.source.clone())
+        }
+    }
+    if rail.rows.len() > 0u64 {
+        rail.active_id = rail.rows[0u64].id
+        s.rail = move rail
+    }
+    s.pins = plan.pins
+    s.curve_selected = false
+    s.curve_action = ""
+    s.tab = Tab.Graph
+}
+
+/// Derivative action for the active rail curve: adds the engine
+/// derivative as a new rail row.
+fn derivative_selected(mut s: Model) {
+    let source = quotient_ui.expression_rail.active_source(s.rail)
+    if quotient_ui.graph_to_solve.curve_body(source.clone()) is .Some(body) {
+        let res = quotient_ui.graph_to_solve.derivative_of(body)
+        if res.ok {
+            let _ = quotient_ui.expression_rail.add_row(mut s.rail, res.answer.clone())
+            s.curve_action = "d/dx = "
+            s.curve_action.push(res.answer)
+        } else {
+            s.curve_action = res.error.clone()
+        }
+    }
+}
+
+/// Paints the grid and axes of the shell viewport as quads.
+fn paint_grid_axes(vp: quotient_ui.viewport.Viewport, grid: ui.Color, axis: ui.Color, gw: f32, gh: f32, mut v: ui.View<Msg>) {
+    for x in quotient_ui.graph.grid_xs(vp, gw, gh) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, gh), fill: grid })
+    }
+    for y in quotient_ui.graph.grid_ys(vp, gw, gh) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, gw, 1.0), fill: grid })
+    }
+    let origin = quotient_ui.viewport.to_canvas(vp, gw, gh, 0.0, 0.0)
+    if origin.0 >= 0.0 && origin.0 <= gw {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(origin.0, 0.0, 1.5, gh), fill: axis })
+    }
+    if origin.1 >= 0.0 && origin.1 <= gh {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, origin.1, gw, 1.5), fill: axis })
+    }
+}
+
+/// Maps the shell pan/zoom viewport onto the ViewportState that the
+/// curve renderer and graph grid use.
+fn view_state(vp: quotient_ui.viewport.Viewport, gw: f32, gh: f32) -> quotient_ui.viewport_state.ViewportState {
+    let half_w = (gw * 0.5 / vp.scale).to_f64()
+    let half_h = (gh * 0.5 / vp.scale).to_f64()
+    let cx = vp.center_x.to_f64()
+    let cy = vp.center_y.to_f64()
+    let s = quotient_ui.viewport_state.ViewportState {}
+    s.x_min = cx - half_w
+    s.x_max = cx + half_w
+    s.y_min = cy - half_h
+    s.y_max = cy + half_h
+    s.width = gw.to_f64()
+    s.height = gh.to_f64()
+    s.square = false
+    move s
+}
+
+/// Paints one projected polyline as small quads, which draw on both the
+/// WebGPU renderer and the Canvas 2D fallback used by headless browsers.
+fn paint_polyline(poly: quotient_ui.curve_renderer.ScreenPolyline, mut v: ui.View<Msg>) {
+    let pts = poly.points
+    let i = 1u64
+    while i < pts.len() {
+        let a = pts[i - 1u64]
+        let b = pts[i]
+        let x = if a.x < b.x { a.x } else { b.x }
+        let y = if a.y < b.y { a.y } else { b.y }
+        let w = b.x - a.x
+        let h = b.y - a.y
+        let aw = if w < 0.0 { -w } else { w }
+        let ah = if h < 0.0 { -h } else { h }
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(x - 1.25, y - 1.25, aw + 2.5, ah + 2.5)
+            fill: poly.color
+            radius: 1.0
+        })
+        i += 1u64
+    }
+}
+
+/// Paints every visible plottable rail row (explicit, parametric, polar)
+/// through the engine samplers, with the current slider bindings.
+fn paint_rail_curves(s: Model, gw: f32, gh: f32, mut v: ui.View<Msg>) {
+    let view = view_state(s.viewport, gw, gh)
+    let specs = quotient_ui.expression_rail.curve_specs(s.rail)
+    let sampled = quotient_ui.curve_renderer.sample_scene(specs, view, s.sliders.bindings.clone(), quotient_engine.numeric.AngleMode.Rad)
+    for curve in sampled {
+        for poly in quotient_ui.curve_renderer.project_curve(curve, view) {
+            paint_polyline(poly, mut v)
+        }
+    }
+}
+
+/// Paints pinned solutions from Graph this as dots with their labels.
+fn paint_pins(s: Model, gw: f32, gh: f32, dark: bool, mut v: ui.View<Msg>) {
+    let view = view_state(s.viewport, gw, gh)
+    let tokens = quotient_ui.design.tokens(dark)
+    let font = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    for pin in s.pins {
+        let (px, py) = quotient_ui.viewport_state.world_to_screen(view, pin.x, pin.y)
+        let x = px.to_f32()
+        let y = py.to_f32()
+        if x < -8.0 || y < -8.0 || x > gw + 8.0 || y > gh + 8.0 { continue }
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(x - 5.0, y - 5.0, 10.0, 10.0)
+            fill: tokens.accent
+            radius: 5.0
+        })
+        let label = if pin.label.is_empty() { pin.exact_x.clone() } else { pin.label.clone() }
+        let _ = v.paint_text(label, ui.PaintText {
+            at: ui.Rect.new(x + 8.0, y - 20.0, 120.0, 16.0)
+            color: tokens.ink
+            font: font
+        })
     }
 }
 
@@ -246,7 +408,9 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: 
     let axis = tokens.muted
     let bg = v.style(ui.Style { bg: .Some(t.surface), radius: 10.0 })
     v.stack("graph", ui.Box { w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, style: bg }) { mut v =>
-        paint_graph(vp, accent, grid, axis, gw, gh, mut v)
+        paint_grid_axes(vp, grid, axis, gw, gh, mut v)
+        paint_rail_curves(s, gw, gh, mut v)
+        paint_pins(s, gw, gh, dark, mut v)
         v.spacer("graph-hit", .Fill, .Fill)
     }
     v.on_input(|move e| {
@@ -278,6 +442,15 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: 
         v.button_styled("zoom-out", "Zoom out", tool_st, Msg.ZoomAt { x: gw * 0.5, y: gh * 0.5, w: gw, h: gh, factor: 0.8 })
         v.button_styled("reset-view", "Reset view", tool_st, Msg.ResetView)
     }
+    if s.curve_selected {
+        v.row("curve-actions", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            let act_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 8.0, pad: ui.Insets.xy(10.0, 5.0) })
+            v.button_styled("curve-derivative", "Derivative", act_st, Msg.Derivative)
+            if !s.curve_action.is_empty() {
+                v.text("curve-action-result", s.curve_action, v.style(ui.Style { color: .Some(t.muted) }))
+            }
+        }
+    }
 }
 
 /// Solve tab (QT-060): centered column capped at 760 px holding the
@@ -288,6 +461,54 @@ fn solve_tab(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_ui.des
     v.col("solve", ui.Box { w: .Fixed { pt: column_w }, gap: layout.gap }) { mut v =>
         math_bar(s, mut v, t, dark)
         quotient_ui.solve_tab.draw_below_input(s.solve.clone(), mut v, t, tokens, dark, |m| Msg.Solve { msg: m.clone() })
+        if s.solve.has_result && s.solve.outcome.ok {
+            if quotient_ui.solve_to_graph.shows_button(s.solve.submitted.clone(), true) {
+                let btn_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: quotient_ui.design.RADIUS_CONTROL, pad: ui.Insets.xy(12.0, 6.0) })
+                v.button_styled("graph-this", "Graph this", btn_st, Msg.GraphThis)
+            }
+            draw_steps(s, mut v, t, dark)
+        }
+    }
+}
+
+/// Parameter slider offers and sliders for each rail row (QT-034).
+fn draw_sliders(s: Model, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens) {
+    if s.rail.collapsed { return }
+    let w = quotient_ui.expression_rail.rail_width(s.rail)
+    v.col("rail-sliders", ui.Box { w: .Fixed { pt: w }, gap: quotient_ui.design.SPACE_1 }) { mut v =>
+        for row in s.rail.rows {
+            quotient_ui.parameter_sliders.draw_row_sliders(s.sliders.clone(), row.id, row.source.clone(), mut v, tokens, |m| Msg.Slider { msg: m.clone() })
+        }
+    }
+}
+
+/// Step-by-step output: the engine steps recorded for the solved input.
+fn draw_steps(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool) {
+    let steps = quotient_ui.step_viewer.solve_steps(s.solve.submitted.clone())
+    if steps.is_empty() { return }
+    let tokens = quotient_ui.design.tokens(dark)
+    let card = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    let title_st = v.style(ui.Style { color: .Some(tokens.muted), font: quotient_ui.design.font(quotient_ui.design.FontRole.Ui, quotient_ui.design.TEXT_CAPTION) })
+    let body_st = v.style(ui.Style { color: .Some(t.text) })
+    v.col("solve-steps", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, style: card }) { mut v =>
+        v.text("solve-steps-title", "Steps", title_st)
+        for i in 0u64..steps.len() {
+            let line: str = ""
+            line.push_u64(i + 1u64)
+            line.push(". ")
+            line.push(steps[i].title)
+            if !steps[i].after_text.is_empty() {
+                line.push(": ")
+                line.push(steps[i].after_text)
+            }
+            v.text("solve-step-${i}", line, body_st)
+        }
     }
 }
 
