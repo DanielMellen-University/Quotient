@@ -80,6 +80,11 @@ function packLoadingHtml(id) {
   return '<div class="pack-loading" role="status" data-pack-loading="' + esc(id) + '"><span class="pack-spinner" aria-hidden="true"></span>Loading the ' + esc(PACKS[id].label) + ' pack...</div>'
 }
 
+function packErrorHtml(message) {
+  return '<div class="card error-card pack-error" role="alert"><strong>Pack failed to load</strong><p>' + esc(message) + '</p>' +
+    '<div class="result-actions"><button type="button" class="secondary" data-act="retry-pack">Try again</button></div></div>'
+}
+
 async function solve() {
   const text = $('solve-input').value.trim()
   const seq = ++solveSeq
@@ -88,7 +93,11 @@ async function solve() {
   if (packs.isAvailable(packId) && !packs.isLoaded(packId)) $('solve-output').innerHTML = packLoadingHtml(packId)
   const got = await packs.load(packId)
   if (seq !== solveSeq) return
-  if (got.status === 'error') return
+  if (got.status === 'error') {
+    state.solved = null
+    $('solve-output').innerHTML = packErrorHtml(got.message)
+    return
+  }
   // Domain packs that are not split out yet, and loaded packs whose
   // operations are not routed yet, are answered by the loaded engine.
   const r = engine.solve(text, state.action)
@@ -542,6 +551,7 @@ function wireShell() {
     const b = e.target.closest('[data-act]')
     if (!b) return
     if (b.dataset.act === 'graph') graphThis()
+    if (b.dataset.act === 'retry-pack') solve().catch(fail)
     if (b.dataset.act === 'copy' && state.solved) {
       const done = () => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy' }, 1200) }
       if (navigator.clipboard) navigator.clipboard.writeText(tidy(state.solved.r.text)).then(done, () => {})
