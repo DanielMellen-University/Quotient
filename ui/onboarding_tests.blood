@@ -15,7 +15,7 @@ fn fresh(dark: bool) -> quotient_ui.onboarding.Onboarding needs { std.sys.Fs } {
 }
 
 fn reload(o: quotient_ui.onboarding.Onboarding) -> quotient_ui.onboarding.Onboarding needs { std.sys.Fs } {
-    quotient_ui.onboarding.new_onboarding(move workspace(), o.backend, false)
+    quotient_ui.onboarding.new_onboarding(move workspace(), o.backend.clone(), false)
 }
 
 test "the storage key is the onboarding localStorage key" {
@@ -54,5 +54,64 @@ test "a first visit shows the hint bar" {
         assert quotient_ui.onboarding.hint_visible(o)
         assert !o.sheet_open
         assert quotient_ui.onboarding.load_prefs(o.backend).hint_dismissed == false
+    }
+}
+
+test "dismissing the hint hides it and stores the flag" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        assert quotient_ui.onboarding.dismiss_hint(mut o)
+        assert !quotient_ui.onboarding.hint_visible(o)
+        let saved = quotient_ui.workspace_persistence.storage_get(o.backend, quotient_ui.onboarding.STORAGE_KEY)
+        assert saved is .Some(_)
+        if saved is .Some(text) {
+            assert text.contains("hint=dismissed")
+            let parsed = quotient_ui.onboarding.deserialize(text)
+            assert parsed is .Some(_)
+            if parsed is .Some(p) { assert p.hint_dismissed }
+        }
+    }
+}
+
+test "a dismissed hint stays hidden after a reload" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        let _ = quotient_ui.onboarding.dismiss_hint(mut o)
+        let again = reload(o)
+        assert !quotient_ui.onboarding.hint_visible(again)
+        assert again.prefs.hint_dismissed
+        let third = reload(again)
+        assert !quotient_ui.onboarding.hint_visible(third)
+    }
+}
+
+test "resetting onboarding brings the hint back, also after a reload" {
+    provide { std.sys.MemFs } {
+        let o = fresh(false)
+        let _ = quotient_ui.onboarding.dismiss_hint(mut o)
+        let again = reload(o)
+        assert !quotient_ui.onboarding.hint_visible(again)
+        assert quotient_ui.onboarding.reset_hints(mut again)
+        assert quotient_ui.onboarding.hint_visible(again)
+        assert quotient_ui.workspace_persistence.storage_get(again.backend, quotient_ui.onboarding.STORAGE_KEY) is .None
+        let third = reload(again)
+        assert quotient_ui.onboarding.hint_visible(third)
+    }
+}
+
+test "dismiss writes through the file backend used by the desktop" {
+    provide { std.sys.MemFs } {
+        let dir = "/tmp/quotient-onboarding-test"
+        let _ = std.sys.Fs.make_dir_all(dir)?
+        let b = quotient_ui.workspace_persistence.file_backend(dir)
+        let _ = quotient_ui.workspace_persistence.storage_remove(mut b, quotient_ui.onboarding.STORAGE_KEY)
+        let o = quotient_ui.onboarding.new_onboarding(move workspace(), b, false)
+        assert quotient_ui.onboarding.hint_visible(o)
+        assert quotient_ui.onboarding.dismiss_hint(mut o)
+        let again = quotient_ui.onboarding.new_onboarding(move workspace(), quotient_ui.workspace_persistence.file_backend(dir), false)
+        assert !quotient_ui.onboarding.hint_visible(again)
+        let _ = quotient_ui.onboarding.reset_hints(mut again)
+        let third = quotient_ui.onboarding.new_onboarding(move workspace(), quotient_ui.workspace_persistence.file_backend(dir), false)
+        assert quotient_ui.onboarding.hint_visible(third)
     }
 }
