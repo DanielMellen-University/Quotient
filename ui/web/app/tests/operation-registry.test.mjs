@@ -99,3 +99,57 @@ test('validation rejects unknown operations', () => {
   assert.equal(r.ok, false)
   assert.equal(r.code, 'UNKNOWN_OPERATION')
 })
+
+const { groupByCategory, operationsForPack, operationsInCategory, searchOperations, commandPaletteItems } = await import('../operation-registry.js')
+
+test('category grouping keeps category order and covers every operation once', () => {
+  const groups = groupByCategory()
+  assert.deepEqual(groups.map(g => g.category), [...CATEGORIES])
+  const flat = groups.flatMap(g => g.operations.map(op => op.id))
+  assert.equal(flat.length, OPERATIONS.length)
+  assert.equal(new Set(flat).size, OPERATIONS.length)
+  for (const g of groups) for (const op of g.operations) assert.equal(op.category, g.category)
+  assert.equal(operationsInCategory('Series').length, 6)
+  assert.deepEqual(groupByCategory(operationsInCategory('Series')).map(g => g.category), ['Series'])
+})
+
+test('operations route to the pack that owns their category', () => {
+  const expect = {
+    'Algebra': 'algebra', 'Pre-Calculus & Functions': 'algebra', 'Calculus': 'calculus',
+    'ODEs & Transforms': 'calculus', 'Series': 'calculus', 'Linear Algebra & Matrices': 'linalg',
+    'Logic & Sets': 'discrete', 'Probability & Statistics': 'discrete', 'Number Theory': 'discrete',
+  }
+  for (const op of OPERATIONS) {
+    if (op.id === 'solve.auto') continue
+    assert.equal(op.pack, expect[op.category], op.id + ' is in pack ' + op.pack)
+  }
+  assert.equal(operationsForPack('core').length, 1)
+  assert.equal(operationsForPack('graph3d').length, 0)
+})
+
+test('search ranks label matches first and matches keywords', () => {
+  assert.equal(searchOperations('factor')[0].id, 'algebra.factor')
+  assert.equal(searchOperations('tangent')[0].id, 'calculus.tangent')
+  assert.equal(searchOperations('gcd')[0].id, 'number.gcd')
+  assert.equal(searchOperations('solve for')[0].id, 'algebra.solve_for')
+  assert.ok(searchOperations('eigen').map(op => op.id).includes('linalg.eigenvectors'))
+  assert.ok(searchOperations('maclaurin').some(op => op.id === 'series.taylor'))
+  assert.deepEqual(searchOperations('zzzzqqq'), [])
+  assert.equal(searchOperations('').length, OPERATIONS.length)
+  assert.equal(searchOperations('e', { limit: 3 }).length, 3)
+  assert.ok(searchOperations('simplify', { category: 'Logic & Sets' }).every(op => op.category === 'Logic & Sets'))
+})
+
+test('command palette items come from the registry', () => {
+  const items = commandPaletteItems('')
+  assert.equal(items.length, OPERATIONS.length)
+  for (const item of items) {
+    const op = getOperation(item.id)
+    assert.ok(op)
+    assert.equal(item.title, op.label)
+    assert.equal(item.subtitle, op.category)
+    assert.equal(item.pack, op.pack)
+  }
+  assert.equal(commandPaletteItems('laplace')[0].id, 'transform.laplace')
+  assert.equal(commandPaletteItems('', { limit: 5 }).length, 5)
+})
