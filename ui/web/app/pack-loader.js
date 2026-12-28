@@ -103,10 +103,11 @@ export function createPackLoader(options = {}) {
   const base = options.baseUrl || import.meta.url
   const protocol = options.protocol ?? PROTOCOL
   const cache = new Map()
+  const inflight = new Map()
+  const fetches = new Map()
 
-  async function load(id) {
-    if (!PACKS[id]) return { status: 'error', pack: id, reason: 'unknown', message: 'Unknown pack ' + id + '.' }
-    if (cache.has(id)) return { status: 'ready', pack: id, instance: cache.get(id), cached: true }
+  async function fetchOne(id) {
+    fetches.set(id, (fetches.get(id) || 0) + 1)
     const response = await fetchFn(packUrl(id, base), { credentials: 'same-origin' })
     if (!response || !response.ok) return { status: 'error', pack: id, reason: 'http' }
     const result = await instantiateResponse(response, instantiate)
@@ -122,5 +123,14 @@ export function createPackLoader(options = {}) {
     return { status: 'ready', pack: id, instance, cached: false }
   }
 
-  return { load, isLoaded: id => cache.has(id), loaded: () => [...cache.keys()] }
+  function load(id) {
+    if (!PACKS[id]) return Promise.resolve({ status: 'error', pack: id, reason: 'unknown', message: 'Unknown pack ' + id + '.' })
+    if (cache.has(id)) return Promise.resolve({ status: 'ready', pack: id, instance: cache.get(id), cached: true })
+    if (inflight.has(id)) return inflight.get(id)
+    const pending = fetchOne(id).finally(() => inflight.delete(id))
+    inflight.set(id, pending)
+    return pending
+  }
+
+  return { load, prefetch: id => load(id), isLoading: id => inflight.has(id), fetchCount: id => fetches.get(id) || 0, isLoaded: id => cache.has(id), loaded: () => [...cache.keys()] }
 }
