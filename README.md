@@ -154,3 +154,13 @@ To run the browser checks on their own:
 node scripts/check-graph-perf.mjs build/ui-web
 node scripts/check-e2e.mjs build/ui-web
 ```
+
+### Linux desktop build
+
+```sh
+export BLOOD_CC="$PWD/scripts/clang-ui.py"
+blood build quotient_ui.main -o build/quotient-ui
+./build/quotient-ui
+```
+
+The desktop build uses `scripts/clang-ui.py` as the C compiler wrapper, because Blood's `pkg/ui` needs GNU inline assembly that the default flags turn off. Opening a window needs a display plus Vulkan, `wgpu-native` v29, and the Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and Fontconfig development packages. Without the renderer and a display, the binary builds and exits with code 2 and a message explaining what is missing.
