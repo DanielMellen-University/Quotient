@@ -313,3 +313,45 @@ test('a selection across slots clears both ends', () => {
   assert.equal(doc.root.children[0].value, 'a')
   assert.equal(doc.root.children[1].numerator.children.length, 1)
 })
+
+import { wrapSelection } from '../ui/web/app/math-edit.js'
+
+test('wrap selection in fraction, radical, superscript, and parentheses', () => {
+  const base = () => {
+    const doc = type(createDocument(), 'x+1')
+    setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 3 })
+    return doc
+  }
+  const f = base()
+  wrapSelection(f, 'frac', picked => frac(picked, undefined))
+  valid(f)
+  assert.equal(f.root.children[0].type, 'frac')
+  assert.equal(f.root.children[0].numerator.children.length, 3)
+  assert.equal(f.caret.path[0].slot, 'denominator')
+  type(f, '2')
+  assert.equal(f.root.children[0].denominator.children[0].value, '2')
+
+  const r = base()
+  wrapSelection(r, 'sqrt', picked => sqrt(picked))
+  valid(r)
+  assert.equal(r.root.children[0].radicand.children.length, 3)
+  assert.equal(r.caret.offset, 1)
+
+  const p = base()
+  wrapSelection(p, 'paren', picked => paren(picked))
+  valid(p)
+  assert.equal(p.root.children[0].type, 'paren')
+  assert.equal(p.root.children[0].body.children.length, 3)
+
+  const s = type(createDocument(), 'x')
+  setSelection(s, { path: [], offset: 0 }, { path: [], offset: 1 })
+  insertTemplate(s, sup(), { baseSlot: 'base' })
+  valid(s)
+  assert.equal(s.root.children[0].base.children[0].value, 'x')
+  assert.equal(s.caret.path[0].slot, 'upper')
+
+  const none = createDocument()
+  wrapSelection(none, 'sqrt', picked => sqrt(picked))
+  valid(none)
+  assert.equal(none.caret.path[0].slot, 'radicand')
+})
