@@ -60,6 +60,7 @@ function setTheme(theme) {
 
 function setView(view) {
   state.view = view
+  showAddGraphItem(false)
   root.dataset.view = view
   for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-pressed', String(t.dataset.view === view))
   closeCurveMenu()
@@ -553,6 +554,13 @@ function wireAddGraphItem() {
     showAddGraphItem(true, event.key === 'ArrowUp' ? menu.children.length - 1 : 0)
   }))
   menu.addEventListener('keydown', guard(event => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      showAddGraphItem(false)
+      trigger.focus()
+      return
+    }
     const options = [...menu.children]
     const index = graphMenuIndex(options.indexOf(event.target), event.key, options.length)
     if (index !== null) {
@@ -569,6 +577,19 @@ function wireAddGraphItem() {
   menu.addEventListener('click', guard(event => {
     const option = event.target.closest('[role=menuitem]')
     if (option) addGraphItem(option.dataset.type)
+  }))
+  const dismissOutside = event => {
+    if (!menu.hidden && !$('rail-add').contains(event.target)) showAddGraphItem(false)
+  }
+  document.addEventListener('pointerdown', dismissOutside)
+  document.addEventListener('focusin', dismissOutside)
+  document.addEventListener('keydown', guard(event => {
+    if (event.defaultPrevented || event.repeat || event.isComposing || state.view === 'solve') return
+    if ($('graph-pane').classList.contains('collapsed')) return
+    if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.code === 'KeyA') {
+      event.preventDefault()
+      showAddGraphItem(true)
+    }
   }))
 }
 
@@ -639,7 +660,7 @@ function wireRail() {
       resample(false)
     }
   }))
-  const collapse = on => guard(() => { $('graph-pane').classList.toggle('collapsed', on); $('rail-open').hidden = !on; layoutGraph() })
+  const collapse = on => guard(() => { if (on) showAddGraphItem(false); $('graph-pane').classList.toggle('collapsed', on); $('rail-open').hidden = !on; layoutGraph() })
   $('rail-toggle').addEventListener('click', collapse(true))
   $('rail-open').addEventListener('click', collapse(false))
 }
