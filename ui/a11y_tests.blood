@@ -1,0 +1,124 @@
+/// Direct native accessibility tests (QT-107): focus rings, Tab order,
+/// traps, skip links, focus restoration, labels, and spoken math.
+namespace quotient_ui.a11y_tests
+
+fn spoken(source: str) -> str {
+    match quotient_engine.parser.parse(source) {
+        .Ok(p) => {
+            if p.statements.len() == 0u64 { return "unparsed" }
+            quotient_ui.a11y.speak_expr(p.statements[0u64].expression)
+        }
+        .Err(_) => "unparsed"
+    }
+}
+
+fn navigator() -> quotient_ui.a11y.Navigator {
+    quotient_ui.a11y.new_navigator(quotient_ui.a11y.default_registry())
+}
+
+fn joined(ids: Vec<str>) -> str {
+    let out = ""
+    for i in 0u64..ids.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push(ids[i])
+    }
+    move out
+}
+
+fn ratio(a: ui.Color, b: ui.Color) -> f32 {
+    quotient_ui.design.contrast_ratio(a, b)
+}
+
+test "focus ring is a crisp 2px accent ring offset outside the control" {
+    let light = quotient_ui.a11y.focus_ring_spec(quotient_ui.design.light())
+    let dark = quotient_ui.a11y.focus_ring_spec(quotient_ui.design.dark())
+    assert light.width == 2.0 && dark.width == 2.0
+    assert light.offset == 2.0
+    assert light.radius > quotient_ui.design.RADIUS_CONTROL
+    assert quotient_ui.design.rgb_u32(light.color) == quotient_ui.design.rgb_u32(quotient_ui.design.light().accent)
+    assert quotient_ui.design.rgb_u32(dark.color) == quotient_ui.design.rgb_u32(quotient_ui.design.dark().accent)
+}
+
+test "focus rings clear 3:1 non-text contrast in every palette" {
+    let hc_light = quotient_ui.settings_drawer.high_contrast_light()
+    let hc_dark = quotient_ui.settings_drawer.high_contrast_dark()
+    for t in [quotient_ui.design.light(), quotient_ui.design.dark(), hc_light, hc_dark] {
+        assert quotient_ui.a11y.focus_ring_visible(t, t.canvas)
+        assert quotient_ui.a11y.focus_ring_visible(t, t.surface)
+        assert quotient_ui.a11y.focus_ring_visible(t, t.raised)
+    }
+}
+
+test "accessible palettes lift secondary text to WCAG AA" {
+    let l = quotient_ui.a11y.accessible_light()
+    let d = quotient_ui.a11y.accessible_dark()
+    assert ratio(l.subtle, l.canvas) >= 4.5
+    assert ratio(l.subtle, l.surface) >= 4.5
+    assert ratio(d.subtle, d.canvas) >= 4.5
+    assert ratio(d.subtle, d.surface) >= 4.5
+    assert ratio(d.subtle, d.raised) >= 4.5
+    assert quotient_ui.design.rgb_u32(l.ink) == quotient_ui.design.rgb_u32(quotient_ui.design.light().ink)
+    assert quotient_ui.design.rgb_u32(d.accent) == quotient_ui.design.rgb_u32(quotient_ui.design.dark().accent)
+}
+
+test "accessible tokens follow theme and keep high-contrast palettes" {
+    let p = quotient_ui.settings_drawer.defaults()
+    let light = quotient_ui.a11y.accessible_tokens(p, false)
+    assert !light.dark
+    let hc = quotient_ui.settings_drawer.defaults()
+    hc.high_contrast = true
+    let t = quotient_ui.a11y.accessible_tokens(hc, true)
+    assert quotient_ui.design.rgb_u32(t.canvas) == 0u32
+    assert ratio(t.subtle, t.canvas) >= 7.0
+}
+
+test "default Tab order starts with skip links and follows the layout" {
+    let order = quotient_ui.a11y.tab_order(quotient_ui.a11y.default_registry())
+    assert joined(order) == "skip-to-input skip-to-results skip-to-graph tab-solve tab-graph toggle-theme open-settings open-palette expression-rail math-input open-keypad solve-results graph-canvas"
+}
+
+test "registering a repeated id replaces it without moving it" {
+    let r = quotient_ui.a11y.new_registry()
+    quotient_ui.a11y.register(mut r, quotient_ui.a11y.control("a", "A", quotient_ui.a11y.ControlRole.Button, "g"))
+    quotient_ui.a11y.register(mut r, quotient_ui.a11y.control("b", "B", quotient_ui.a11y.ControlRole.Button, "g"))
+    quotient_ui.a11y.register(mut r, quotient_ui.a11y.control("a", "Alpha", quotient_ui.a11y.ControlRole.Button, "g"))
+    assert joined(quotient_ui.a11y.tab_order(r)) == "a b"
+    if quotient_ui.a11y.lookup(r, "a") is .Some(c) { assert c.label == "Alpha" } else { assert false }
+    quotient_ui.a11y.unregister(mut r, "a")
+    assert joined(quotient_ui.a11y.tab_order(r)) == "b"
+    assert quotient_ui.a11y.lookup(r, "a") is .None
+}
+
+test "Tab moves forward through the order and wraps" {
+    let n = navigator()
+    assert quotient_ui.a11y.tab(mut n) == "skip-to-input"
+    assert quotient_ui.a11y.tab(mut n) == "skip-to-results"
+    n.focused = "graph-canvas"
+    assert quotient_ui.a11y.tab(mut n) == "skip-to-input"
+}
+
+test "Shift+Tab moves backward and wraps to the end" {
+    let n = navigator()
+    assert quotient_ui.a11y.shift_tab(mut n) == "graph-canvas"
+    assert quotient_ui.a11y.shift_tab(mut n) == "solve-results"
+    n.focused = "skip-to-input"
+    assert quotient_ui.a11y.shift_tab(mut n) == "graph-canvas"
+}
+
+test "Tab skips disabled controls" {
+    let n = navigator()
+    let at = quotient_ui.a11y.index_of(n.registry, "tab-graph")
+    n.registry.items[at].disabled = true
+    n.focused = "tab-solve"
+    assert quotient_ui.a11y.tab(mut n) == "toggle-theme"
+    assert quotient_ui.a11y.shift_tab(mut n) == "tab-solve"
+    assert !quotient_ui.a11y.focus(mut n, "tab-graph")
+}
+
+test "focusable order lists only reachable controls" {
+    let n = navigator()
+    let before = quotient_ui.a11y.focusable_order(n).len()
+    let at = quotient_ui.a11y.index_of(n.registry, "open-keypad")
+    n.registry.items[at].disabled = true
+    assert quotient_ui.a11y.focusable_order(n).len() + 1u64 == before
+}
