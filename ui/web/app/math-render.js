@@ -20,7 +20,7 @@ const GLYPHS = {
   '*': '\u22c5', '-': '\u2212',
   alpha: '\u03b1', beta: '\u03b2', gamma: '\u03b3', delta: '\u03b4', epsilon: '\u03b5',
   zeta: '\u03b6', eta: '\u03b7', theta: '\u03b8', iota: '\u03b9', kappa: '\u03ba',
-  lambda: '\u03bb', mu: '\u03bc', nu: '\u03bd', xi: '\u03be', rho: '\u03c1',
+  lambda: '\u03bb', mu: '\u03bc', nu: '\u03bd', xi: '\u03be', omicron: '\u03bf', rho: '\u03c1',
   sigma: '\u03c3', tau: '\u03c4', upsilon: '\u03c5', phi: '\u03c6', chi: '\u03c7',
   psi: '\u03c8', omega: '\u03c9',
 }

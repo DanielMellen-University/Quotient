@@ -1,6 +1,7 @@
 // QT-125: unit tests for the structured math document model.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { renderMath } from '../ui/web/app/math-render.js'
 import { createDocument, isEmptyRow, row, token } from '../ui/web/app/math-doc.js'
 
 test('an empty document is one placeholder row with the caret inside it', () => {
@@ -517,6 +518,14 @@ test('lowercase Greek keyboard follows the whole alphabet with pi as a constant'
     assert.deepEqual(buildTemplate(key.id).nodes, [
       token(key.id, key.id === 'pi' ? 'symbol' : 'identifier'),
     ])
+  }
+})
+
+test('all lowercase Greek names render as their mathematical glyphs and pi stays upright', () => {
+  for (const key of GREEK_LOWER_KEYS) {
+    const doc = createDocument(buildTemplate(key.id).nodes)
+    const kind = key.id === 'pi' ? 'sym' : 'id'
+    assert.ok(renderMath(doc).includes('mq-tok mq-' + kind + '">' + key.caption + '</span>'), key.id)
   }
 })
 
