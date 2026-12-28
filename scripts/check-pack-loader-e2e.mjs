@@ -139,6 +139,46 @@ scenario('a domain operation fetches its pack once, shares concurrent loads, and
   return 'algebra fetched once, answer ' + again.answer
 })
 
+scenario('a 404 pack load shows an error, keeps the app working, and retries', async site => {
+  site.modes['packs/quotient_algebra.wasm'] = '404'
+  const page = await open(site, '?packs=algebra')
+  await solveText(page, 'x^2 - 5x + 6 = 0')
+  await page.waitFor(async () => (await output(page)).error, 5000, 'pack error was not shown')
+  const err = await output(page)
+  assert(/Could not load the algebra pack because the server answered HTTP 404/.test(err.errorText), 'unclear error: ' + err.errorText)
+  assert(err.retry, 'retry button missing')
+  assert(site.packRequests('quotient_algebra.wasm') === 1, 'expected one failed fetch')
+  // The rest of the app keeps working: graph view plots.
+  await page.clickLabel('Graph')
+  await sleep(400)
+  const canvas = await page.evaluate("(() => { const c = document.getElementById('graph-canvas'); return c && c.width > 0 && c.height > 0 })()")
+  assert(canvas, 'graph canvas missing after pack failure')
+  await page.clickLabel('Solve')
+  site.modes['packs/quotient_algebra.wasm'] = 'ok'
+  await page.clickLabel('Try again')
+  await page.waitFor(async () => (await output(page)).answer === 'x=2,x=3', 5000, 'retry did not recover')
+  assert(site.packRequests('quotient_algebra.wasm') === 2, 'retry did not fetch again, count ' + site.packRequests('quotient_algebra.wasm'))
+  return '404 shown, graph still works, retry recovered'
+})
+
+scenario('a network error on one pack leaves other packs and solves working', async site => {
+  site.modes['packs/quotient_calculus.wasm'] = 'drop'
+  const page = await open(site, '?packs=algebra,calculus')
+  await solveText(page, 'diff(x^3 - 2x, x)')
+  await page.waitFor(async () => (await output(page)).error, 5000, 'network error was not shown')
+  const err = await output(page)
+  assert(/Could not load the calculus pack because the download failed/.test(err.errorText), 'unclear error: ' + err.errorText)
+  await solveText(page, 'x^2 - 5x + 6 = 0')
+  await page.waitFor(async () => (await output(page)).answer === 'x=2,x=3', 5000, 'algebra solve failed after calculus pack network error')
+  assert(site.packRequests('quotient_algebra.wasm') === 1, 'algebra pack fetch count ' + site.packRequests('quotient_algebra.wasm'))
+  site.modes['packs/quotient_calculus.wasm'] = 'ok'
+  await solveText(page, 'diff(x^3 - 2x, x)')
+  await page.waitFor(async () => !(await output(page)).error && !(await output(page)).loading && (await output(page)).answer.length > 0, 5000, 'calculus retry did not recover')
+  const fetches = await page.evaluate("window.__quotientPacks.fetchCount('calculus')")
+  assert(fetches === 2, 'calculus retry fetch count ' + fetches)
+  return 'network error contained, retry recovered'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
