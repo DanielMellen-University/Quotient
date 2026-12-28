@@ -70,3 +70,78 @@ pub fn analyze_json(source: str) -> str {
     out.push("]}")
     move out
 }
+
+fn write_step(mut out: str, step: quotient_ui.step_viewer.ViewerStep) {
+    out.push("{")
+    field_str(mut out, "rule", step.rule)
+    out.push(",")
+    field_str(mut out, "title", step.title)
+    out.push(",")
+    field_str(mut out, "explanation", step.explanation)
+    out.push(",")
+    field_str(mut out, "before", step.before_text)
+    out.push(",")
+    field_str(mut out, "after", step.after_text)
+    out.push(",")
+    key(mut out, "substeps")
+    write_steps(mut out, step.substeps)
+    out.push("}")
+}
+
+fn write_steps(mut out: str, steps: Vec<quotient_ui.step_viewer.ViewerStep>) {
+    out.push("[")
+    for i in 0u64..steps.len() {
+        if i > 0u64 { out.push(",") }
+        write_step(mut out, steps[i])
+    }
+    out.push("]")
+}
+
+/// Steps recorded by the same router call that produced the answer.
+pub fn steps_for(action: quotient_ui.solve_tab.SolveAction, source: str) -> Vec<quotient_ui.step_viewer.ViewerStep> {
+    let (inner, pinned) = quotient_ui.solve_tab.unwrap_call(source, action)
+    if inner.is_empty() { return [] }
+    if pinned is quotient_ui.solve_tab.SolveAction.Auto && quotient_engine.api.detect_calculus_intent(inner) is .Some(_) {
+        return try {
+            let res = quotient_engine.api.calculus_auto(inner)?
+            quotient_ui.step_viewer.from_engine_list(res.steps.finish()?)
+        } catch { _ => [] }
+    }
+    try {
+        let res = quotient_engine.api.route_solve_op(quotient_ui.solve_tab.router_op(pinned, inner), inner)?
+        quotient_ui.step_viewer.from_engine_list(res.steps.finish()?)
+    } catch { _ => [] }
+}
+
+/// One Solve submission with its answer, meta line, and recorded steps.
+pub fn solve_json(action_index: u64, source: str) -> str {
+    let action = quotient_ui.solve_tab.action_for_index(action_index)
+    let res = quotient_ui.solve_tab.run_solve(action, source)
+    let out = "{"
+    field_bool(mut out, "ok", res.ok)
+    out.push(",")
+    field_str(mut out, "text", res.text)
+    out.push(",")
+    field_str(mut out, "latex", res.latex)
+    out.push(",")
+    field_str(mut out, "op", res.op_label)
+    out.push(",")
+    field_bool(mut out, "verified", res.verified)
+    out.push(",")
+    field_str(mut out, "meta", quotient_ui.solve_tab.meta_text(res))
+    out.push(",")
+    field_u64(mut out, "stepCount", res.step_count)
+    out.push(",")
+    field_str(mut out, "error", res.error)
+    out.push(",")
+    field_bool(mut out, "plottable", quotient_ui.solve_to_graph.shows_button(source, res.ok))
+    out.push(",")
+    key(mut out, "steps")
+    if res.ok {
+        write_steps(mut out, steps_for(action, source))
+    } else {
+        out.push("[]")
+    }
+    out.push("}")
+    move out
+}
