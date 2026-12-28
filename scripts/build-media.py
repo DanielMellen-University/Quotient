@@ -230,6 +230,30 @@ def build_solve_gif(steps_img, roots_img):
     save_gif(frames, durations, MEDIA / "demo-solve-to-graph.gif")
 
 
+def build_slider_gif(taylor, implicit, derivative):
+    bg = (17, 18, 20)
+    frames, durations = [], []
+
+    def add(items, ms):
+        for f in items:
+            frames.append(f)
+            durations.append(ms)
+
+    tframes = [fit(t, GIF_W, GIF_H, bg) for t in taylor]
+    add(hold(tframes[0], 1), 1000)
+    for f in tframes[1:]:
+        add([f], 420)
+    add(hold(tframes[-1], 1), 1200)
+    for f in reversed(tframes[:-1]):
+        add([f], 260)
+    add(hold(tframes[0], 1), 500)
+    imp = fit(implicit, GIF_W, GIF_H, bg)
+    add(hold(imp, 1), 2000)
+    der = fit(derivative, GIF_W, GIF_H, bg)
+    add(hold(der, 1), 2400)
+    save_gif(frames, durations, MEDIA / "demo-slider-implicit-derivative.gif")
+
+
 def main():
     MEDIA.mkdir(parents=True, exist_ok=True)
     if WORK.exists():
@@ -238,7 +262,14 @@ def main():
     build_screenshots()
     steps = rasterize(GOLDENS / "step-viewer-dark.svg", WORK / "step-viewer-dark.png")
     roots = rasterize(GOLDENS / "solve-to-graph-dark.svg", WORK / "solve-to-graph-dark.png")
+    implicit = rasterize(GOLDENS / "implicit-renderer-dark.svg", WORK / "implicit-renderer-dark.png")
+    derivative = rasterize(GOLDENS / "split-screen-dark.svg", WORK / "split-screen-dark.png")
+    taylor = dump_taylor_frames()
     build_solve_gif(steps, roots)
+    build_slider_gif(taylor, implicit, derivative)
+    for p in sorted(MEDIA.glob("quotient-*.png")) + sorted(MEDIA.glob("demo-*.gif")):
+        with Image.open(p) as im:
+            print(f"{p.relative_to(ROOT)} {im.width}x{im.height} {p.stat().st_size} bytes")
 
 
 if __name__ == "__main__":
