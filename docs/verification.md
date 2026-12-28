@@ -146,3 +146,35 @@ results as the working tree:
 - The Linux desktop binary built and exited 2, as described above.
 
 The temporary clone was removed after the run.
+
+## Version 1.0.0
+
+The engine identity changed from `0.1.0-dev` to `1.0.0` in
+`engine/lib.blood`. The native ABI smoke check, the WASM ABI smoke
+check, the WASM API smoke check, the API golden fixture, and the engine
+unit tests now expect `1.0.0`. The synthetic native libraries in
+`tests/test_native_smoke.py` use 5-byte version strings to match.
+
+The UI had no version of its own. `ui/version.blood` adds
+`app_version()`, which returns the engine identity, and
+`ui/version_tests.blood` checks that it equals `1.0.0`. The browser page
+title is now `Quotient`, and the caption under the canvas reads
+`Quotient 1.0.0: step-by-step solver and graphing calculator.`
+
+### Release artifacts
+
+Built outside the tracked tree with `scripts/build-ui-web.sh` and
+`blood build quotient_ui.main`.
+
+| Artifact | Size |
+|---|---:|
+| Engine WASM, raw | 954,633 bytes (budget 955,000) |
+| Engine WASM, gzip | 343,310 bytes (budget 345,000) |
+| Web bundle, gzip total | 1,163,077 bytes (budget 4,194,304) |
+| Linux desktop binary | 3,973,304 bytes |
+
+The raw engine WASM size is unchanged by the version bump, and the gzip
+size dropped by 19 bytes. The desktop binary is an ELF 64-bit x86-64
+executable. Run headless, it exits with code 2 and reports that it was
+built without the wgpu-native v29 renderer, which is the documented
+result on this machine.

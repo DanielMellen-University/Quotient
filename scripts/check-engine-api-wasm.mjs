@@ -36,7 +36,7 @@ const encoder = new TextEncoder();
 const version = call({ v: 1, op: "version", input: "" });
 assert.equal(version.v, 1);
 assert.equal(version.ok, true);
-assert.deepEqual(version.result, { engine: "0.1.0-dev", protocol: 1 });
+assert.deepEqual(version.result, { engine: "1.0.0", protocol: 1 });
 assert.deepEqual(version.steps, []);
 assert.equal(version.error, null);
 

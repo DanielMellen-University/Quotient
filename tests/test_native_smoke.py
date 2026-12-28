@@ -30,23 +30,23 @@ class NativeSmokeTest(unittest.TestCase):
 
     def test_wrong_version_is_rejected(self) -> None:
         result = self.run_checker(
-            'const unsigned char version[] = "9.9.9-dev";\n'
-            'unsigned quotient_engine_version_length(void) { return 9; }\n'
+            'const unsigned char version[] = "9.9.9";\n'
+            'unsigned quotient_engine_version_length(void) { return 5; }\n'
             'unsigned quotient_engine_version_byte(unsigned i) {\n'
-            '  return i < 9 ? version[i] : 256;\n'
+            '  return i < 5 ? version[i] : 256;\n'
             '}\n'
             'unsigned quotient_version(void) { return 1; }\n'
             'unsigned long quotient_call(const char *p, unsigned long n) { return 0; }\n'
         )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("unexpected native version: b'9.9.9-dev'", result.stderr)
+        self.assertIn("unexpected native version: b'9.9.9'", result.stderr)
 
     def test_out_of_range_contract_is_enforced(self) -> None:
         result = self.run_checker(
-            'const unsigned char version[] = "0.1.0-dev";\n'
-            'unsigned quotient_engine_version_length(void) { return 9; }\n'
+            'const unsigned char version[] = "1.0.0";\n'
+            'unsigned quotient_engine_version_length(void) { return 5; }\n'
             'unsigned quotient_engine_version_byte(unsigned i) {\n'
-            '  return i < 9 ? version[i] : 0;\n'
+            '  return i < 5 ? version[i] : 0;\n'
             '}\n'
             'unsigned quotient_version(void) { return 1; }\n'
             'unsigned long quotient_call(const char *p, unsigned long n) { return 0; }\n'
@@ -57,10 +57,10 @@ class NativeSmokeTest(unittest.TestCase):
 
     def test_wrong_protocol_version_is_rejected(self) -> None:
         result = self.run_checker(
-            'const unsigned char version[] = "0.1.0-dev";\n'
-            'unsigned quotient_engine_version_length(void) { return 9; }\n'
+            'const unsigned char version[] = "1.0.0";\n'
+            'unsigned quotient_engine_version_length(void) { return 5; }\n'
             'unsigned quotient_engine_version_byte(unsigned i) {\n'
-            '  return i < 9 ? version[i] : 256;\n'
+            '  return i < 5 ? version[i] : 256;\n'
             '}\n'
             'unsigned quotient_version(void) { return 2; }\n'
             'unsigned long quotient_call(const char *p, unsigned long n) { return 0; }\n'

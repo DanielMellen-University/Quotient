@@ -1,6 +1,7 @@
 # Quotient Engine
 
 Standalone Blood 0.0.21 math engine compiled to `wasm32-unknown-unknown` with zero host imports and to a native Linux `cdylib`.
+Release version: 1.0.0, reported by `engine_version()` and the `quotient_engine_version_*` ABI exports.
 
 ## Standalone WASM Build
 

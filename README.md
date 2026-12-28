@@ -167,6 +167,7 @@ The desktop build uses `scripts/clang-ui.py` as the C compiler wrapper, because 
 
 ## Documentation
 
+- [Changelog](CHANGELOG.md): release notes for each version
 - [Design plan](docs/DESIGN.md): goals, architecture, and performance budgets
 - [Engine API](docs/ENGINE_API.md): typed Blood API and the JSON interface over WASM
 - [App shell](docs/APP_SHELL.md) and [design system](docs/DESIGN_SYSTEM.md): layout, themes, and components
