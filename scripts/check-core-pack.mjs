@@ -122,13 +122,14 @@ for (const op of ["plot_explicit", "plot_implicit", "solve_linear", "solve_quadr
   assert.equal(response.error.code, "UNKNOWN_OP");
 }
 
-// Protocol edges: malformed envelopes, unsupported versions, object inputs,
+// Protocol edges: malformed envelopes, unsupported versions (version 2 is
+// answered by the v2 handler since QT-133 and is checked separately), object inputs,
 // invalid UTF-8, and the request size limit give the standalone engine's
 // error envelopes.
 const encoder = new TextEncoder();
 const edges = [
   "{", "[]", "null", "", "   ", "not json",
-  '{"v":2,"op":"parse","input":"x"}', '{"v":-1,"op":"parse","input":"x"}',
+'{"v":-1,"op":"parse","input":"x"}',
   '{"v":1.0,"op":"parse","input":"x"}', '{"v":"1","op":"parse","input":"x"}',
   '{"v":1,"op":"parse"}', '{"op":"parse","input":"x"}',
   '{"v":1,"op":"parse","input":"x","extra":1}', '{"v":1,"v":1,"op":"parse","input":"x"}',
