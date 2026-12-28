@@ -131,10 +131,14 @@ const GALLERY_SCRIPT = `(async () => {
   const typing = await import('./math-typing.js')
   const doc = await import('./math-doc.js')
   document.body.innerHTML = ''
+  const fontStyle = document.createElement('style')
+  fontStyle.textContent = "@font-face{font-family:'Gallery Serif';src:url('./fonts/LiberationSerif-Regular.ttf') format('truetype');font-style:normal}@font-face{font-family:'Gallery Serif';src:url('./fonts/LiberationSerif-Italic.ttf') format('truetype');font-style:italic}"
+  document.head.appendChild(fontStyle)
+  await Promise.all([document.fonts.load("26px 'Gallery Serif'"), document.fonts.load("italic 26px 'Gallery Serif'")])
   document.body.style.overflow = 'hidden'
   const panel = document.createElement('div')
   panel.id = 'mq-gallery'
-  panel.style.cssText = 'position:fixed;left:0;top:0;width:760px;padding:20px 24px;background:var(--bg);color:var(--ink);display:grid;grid-template-columns:190px 1fr;gap:14px 18px;align-items:center;font-size:26px;grid-auto-rows:150px;height:1320px;'
+  panel.style.cssText = '--math:"Gallery Serif",serif;font-family:"Gallery Serif",serif;position:fixed;left:0;top:0;width:760px;padding:20px 24px;background:var(--bg);color:var(--ink);display:grid;grid-template-columns:190px 1fr;gap:14px 18px;align-items:center;font-size:26px;grid-auto-rows:150px;height:1320px;'
   const items = ${JSON.stringify(GALLERY)}
   for (const [label, text] of items) {
     const tag = document.createElement('div')
