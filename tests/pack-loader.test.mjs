@@ -128,3 +128,85 @@ test('different packs load independently', async () => {
   assert.equal(c.status, 'ready')
   assert.equal(log.length, 2)
 })
+
+test('a 404 is a clear error, is not cached, and the next call retries', async () => {
+  let status = 404
+  let calls = 0
+  const loader = createPackLoader({
+    baseUrl: BASE, shipped: ['algebra'],
+    fetch: async () => { calls++; return status === 200 ? wasmResponse(fixturePack('algebra')) : new Response('nope', { status }) },
+  })
+  const failed = await loader.load('algebra')
+  assert.equal(failed.status, 'error')
+  assert.equal(failed.reason, 'http')
+  assert.match(failed.message, /Could not load the algebra pack because the server answered HTTP 404/)
+  assert.match(failed.message, /rest of Quotient still works/)
+  assert.equal(loader.isLoaded('algebra'), false)
+  assert.equal(loader.failure('algebra').reason, 'http')
+  status = 200
+  const retried = await loader.load('algebra')
+  assert.equal(retried.status, 'ready')
+  assert.equal(calls, 2)
+  assert.equal(loader.failure('algebra'), null)
+})
+
+test('a network error is reported and can be retried', async () => {
+  let fail = true
+  const loader = createPackLoader({
+    baseUrl: BASE, shipped: ['calculus'],
+    fetch: async () => { if (fail) throw new TypeError('Failed to fetch'); return wasmResponse(fixturePack('calculus')) },
+  })
+  const failed = await loader.load('calculus')
+  assert.equal(failed.status, 'error')
+  assert.equal(failed.reason, 'network')
+  assert.match(failed.message, /calculus pack because the download failed/)
+  fail = false
+  assert.equal((await loader.load('calculus')).status, 'ready')
+})
+
+test('concurrent callers of a failing load all see the same error and one fetch', async () => {
+  let calls = 0
+  const loader = createPackLoader({
+    baseUrl: BASE, shipped: ['algebra'],
+    fetch: async () => { calls++; return new Response('', { status: 503 }) },
+  })
+  const rs = await Promise.all([loader.load('algebra'), loader.load('algebra'), loader.load('algebra')])
+  assert.equal(calls, 1)
+  for (const r of rs) assert.equal(r.reason, 'http')
+})
+
+test('invalid WASM bytes are an instantiation error', async () => {
+  const loader = createPackLoader({
+    baseUrl: BASE, shipped: ['algebra'],
+    fetch: async () => wasmResponse(Buffer.from('not wasm')),
+  })
+  const r = await loader.load('algebra')
+  assert.equal(r.status, 'error')
+  assert.equal(r.reason, 'instantiate')
+})
+
+test('a pack with the wrong name or protocol is rejected', async () => {
+  const wrongName = createPackLoader({ baseUrl: BASE, shipped: ['algebra'], fetch: async () => wasmResponse(fixturePack('calculus')) })
+  const a = await wrongName.load('algebra')
+  assert.equal(a.reason, 'mismatch')
+  assert.equal(wrongName.isLoaded('algebra'), false)
+  const wrongProto = createPackLoader({ baseUrl: BASE, shipped: ['algebra'], fetch: async () => wasmResponse(fixturePack('algebra', 7)) })
+  const b = await wrongProto.load('algebra')
+  assert.equal(b.reason, 'protocol')
+})
+
+test('a response without the WASM content type still instantiates from bytes', async () => {
+  const loader = createPackLoader({ baseUrl: BASE, shipped: ['algebra'], fetch: async () => wasmResponse(fixturePack('algebra'), 200, 'application/octet-stream') })
+  assert.equal((await loader.load('algebra')).status, 'ready')
+})
+
+test('an injected instantiate function receives the downloaded bytes', async () => {
+  let seen = 0
+  const loader = createPackLoader({
+    baseUrl: BASE, shipped: ['algebra'],
+    fetch: async () => wasmResponse(fixturePack('algebra')),
+    instantiate: bytes => { seen = bytes.byteLength; return WebAssembly.instantiate(bytes, {}) },
+  })
+  assert.equal((await loader.load('algebra')).status, 'ready')
+  assert.ok(seen > 8)
+})
