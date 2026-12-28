@@ -652,11 +652,15 @@ function wireRail() {
       if (!r.visible) graph.hover = null
       renderLegend()
     } else if (b.classList.contains('del')) {
+      const removedAt = state.rows.indexOf(r)
       state.rows = state.rows.filter(x => x !== r)
       if (r.pinned) clearPins()
       if (!state.rows.length) addRow('')
+      const next = state.rows[Math.min(removedAt, state.rows.length - 1)]
+      state.active = next.id
       closeCurveMenu()
       renderRows()
+      rowEl(next).querySelector('.row-input, .row-kind').focus()
     } else if (b.classList.contains('offer')) {
       state.sliders[b.dataset.param] = 1
       renderSliders()
