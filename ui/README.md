@@ -11,8 +11,11 @@ all-Blood.
 - `lib.blood`: model, messages, draw and update shared by both targets,
   plus the Linux desktop entry point (`quotient_ui.main`).
 - `web_frame.blood`: `ui.web` browser surface exports (`open_surface`
+  and friends) and the `open_bridge`, `bridge_call`, `bridge_read`, and
+  `bridge_bind` exports used by the browser app.
+- `web_bridge.blood`, `web_bridge_tests.blood`: JSON calls that run solve,
+  graph plans, curve sampling, and curve actions for the browser app.
 - `version.blood`, `version_tests.blood`: release version reported by the UI, read from the engine identity.
-  and friends) driven by the Blood JavaScript host.
 - `viewport.blood`, `graph.blood`, `input.blood`: pure pan and zoom
   math, curve sampling and input validation, each with unit tests.
 - `typeset.blood`, `typeset_tests.blood`: QT-013 custom math typesetter
@@ -65,7 +68,10 @@ all-Blood.
   real controls. See [docs/APP_SHELL.md](../docs/APP_SHELL.md).
   Shell SVG goldens for both sizes in light and dark live in
   `goldens/` and are checked by `scripts/shell_golden.py`.
-- `web/index.html`: browser host page for the assembled bundle.
+- `web/index.html` and `web/app/`: the browser app page, styles, and
+  Canvas 2D graph renderer.
+- `web/host/`: the vendored Blood `ui.web` host, kept for the surface
+  exports but no longer copied into the bundle.
 
 ## Build and test
 
