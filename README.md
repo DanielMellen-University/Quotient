@@ -32,3 +32,5 @@ The whole app is written in one language, [Blood](https://blood-lang.org): a sym
 - **Analysis on the canvas:** roots, extrema, and intersections are marked as clickable points, a hover crosshair traces curves, and a draggable tangent and secant explorer shows `f'(x0)` live.
 - **Navigation:** cursor-centered wheel zoom, drag pan, pinch zoom, keyboard controls, and adaptive Cartesian or polar grids.
 - **Workspace:** light and dark themes, split-screen Solve and Graph on wide screens, saved workspaces, shareable URLs, JSON import and export, PNG and SVG graph export, a command palette, and keyboard shortcuts.
+
+![Taylor slider, implicit curves, and the derivative overlay in split view](docs/media/demo-slider-implicit-derivative.gif)
