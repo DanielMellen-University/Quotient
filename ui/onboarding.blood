@@ -296,3 +296,163 @@ pub fn update_cmds(mut o: Onboarding, move msg: OnboardingMsg, move cmds: ui.Cmd
     }
     move cmds
 }
+
+fn ui_font(pt: f32) -> ui.Font { quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt) }
+
+fn key_msg(key: str, shift: bool) -> OnboardingMsg {
+    OnboardingMsg.Key { key: key.clone(), shift: shift, ctrl: false, meta: false, alt: false }
+}
+
+/// Declares the ? and Esc bindings.
+fn bind_keys(o: Onboarding, mut v: ui.View<OnboardingMsg>) {
+    if !o.sheet_open {
+        v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods {}, key_msg("?", false))
+        v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods { shift: true }, key_msg("?", true))
+        v.key(ui.KeyIn.Char { ch: 47u32 }, ui.Mods { shift: true }, key_msg("/", true))
+    }
+    if o.sheet_open {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, key_msg("escape", false))
+    }
+}
+
+fn chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, tokens: quotient_ui.design.ThemeTokens, active: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { tokens.accent } else { tokens.surface })
+        color: .Some(if active { tokens.accent_ink } else { tokens.ink })
+        border: .Some(if active { tokens.accent } else { tokens.hairline })
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_PILL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_2, 4.0)
+        font: ui_font(12.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// Draws the subtle one-line hint bar with its Dismiss button.
+fn draw_hint(mut v: ui.View<OnboardingMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let bar = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_3, 6.0)
+    })
+    v.row("onboarding-hint", ui.Box { w: .Fill, align: .Center, gap: quotient_ui.design.SPACE_2, style: bar }) { mut v =>
+        v.text("onboarding-hint-text", HINT_TEXT, v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        v.spacer("onboarding-hint-space", .Fill, .Fixed { pt: 1.0 })
+        chip(mut v, "onboarding-hint-dismiss", "Dismiss", tokens, false, OnboardingMsg.DismissHint)
+    }
+}
+
+/// Width of the shortcut sheet panel in points.
+pub const SHEET_W: f32 = 760.0
+
+fn draw_shortcut_row(mut v: ui.View<OnboardingMsg>, i: u64, s: SheetShortcut, tokens: quotient_ui.design.ThemeTokens) {
+    v.row("onboarding-shortcut-$i", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_3, align: .Center }) { mut v =>
+        v.col("onboarding-shortcut-keys-col-$i", ui.Box { w: .Fixed { pt: 150.0 } }) { mut v =>
+            v.text("onboarding-shortcut-keys-$i", s.keys.clone(), v.style(ui.Style { color: .Some(tokens.accent), font: quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0) }))
+        }
+        v.text("onboarding-shortcut-label-$i", s.label.clone(), v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(13.0) }))
+    }
+}
+
+fn draw_group(mut v: ui.View<OnboardingMsg>, c: Category, list: Vec<SheetShortcut>, tokens: quotient_ui.design.ThemeTokens) {
+    let name = category_name(c)
+    v.text("onboarding-group-$name", name.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+    for i in 0u64..list.len() {
+        let s = list[i].clone()
+        if s.category == c { draw_shortcut_row(mut v, i, s, tokens) }
+    }
+}
+
+/// Draws the shortcut sheet modal: title, Close, filter, category
+/// chips, and the categorized list in two columns.
+fn draw_sheet(o: Onboarding, mut v: ui.View<OnboardingMsg>, tokens: quotient_ui.design.ThemeTokens) {
+    let panel = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    v.row("onboarding-sheet-center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+        v.col("onboarding-sheet", ui.Box { w: .Fixed { pt: SHEET_W }, gap: quotient_ui.design.SPACE_2, style: panel }) { mut v =>
+            v.row("onboarding-sheet-header", ui.Box { w: .Fill, align: .Center, gap: quotient_ui.design.SPACE_2 }) { mut v =>
+                v.text("onboarding-sheet-title", "Keyboard shortcuts", v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+                v.spacer("onboarding-sheet-space", .Fill, .Fixed { pt: 1.0 })
+                chip(mut v, "onboarding-sheet-close", "Close", tokens, false, OnboardingMsg.CloseSheet)
+            }
+            let field_st = v.style(ui.Style {
+                bg: .Some(tokens.canvas)
+                color: .Some(tokens.ink)
+                border: .Some(tokens.accent)
+                border_w: quotient_ui.design.HAIRLINE
+                radius: quotient_ui.design.RADIUS_CONTROL
+                font: ui_font(quotient_ui.design.TEXT_BODY)
+                pad: ui.Insets.xy(quotient_ui.design.SPACE_2, quotient_ui.design.SPACE_1)
+            })
+            v.text_field(
+                "onboarding-filter", "Filter shortcuts", o.filter.clone(),
+                ui.FieldSpec {
+                    w: .Fill
+                    h: .Fixed { pt: 32.0 }
+                    font: .Some(ui_font(14.0))
+                    style: field_st
+                },
+                |move change| OnboardingMsg.EditFilter { change },
+            )
+            v.row("onboarding-chips", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1, align: .Center }) { mut v =>
+                chip(mut v, "onboarding-chip-0", "All", tokens, o.category is .None, OnboardingMsg.PickCategory { index: 0u64 })
+                let all = categories()
+                for i in 0u64..all.len() {
+                    let c = all[i]
+                    let active = false
+                    if o.category is .Some(current) { active = current == c }
+                    chip(mut v, "onboarding-chip-${i + 1u64}", category_name(c), tokens, active, OnboardingMsg.PickCategory { index: i + 1u64 })
+                }
+            }
+            let list = visible_shortcuts(o)
+            if list.is_empty() {
+                v.text("onboarding-empty", "No matching shortcuts", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+            }
+            let groups = categories_in(list)
+            v.row("onboarding-columns", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_5 }) { mut v =>
+                v.col("onboarding-column-left", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1 }) { mut v =>
+                    for g in 0u64..groups.len() {
+                        if g % 2u64 == 0u64 { draw_group(mut v, groups[g], list, tokens) }
+                    }
+                }
+                v.col("onboarding-column-right", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_1 }) { mut v =>
+                    for g in 0u64..groups.len() {
+                        if g % 2u64 == 1u64 { draw_group(mut v, groups[g], list, tokens) }
+                    }
+                }
+            }
+            v.text("onboarding-sheet-footer", "Press Esc or Close to dismiss", v.style(ui.Style { color: .Some(tokens.subtle), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        }
+    }
+}
+
+/// Draws the workspace summary, the ? button, the first-visit hint
+/// bar when it has not been dismissed, and the shortcut sheet when
+/// it is open.
+pub fn draw(o: Onboarding, mut v: ui.View<OnboardingMsg>) {
+    let tokens = quotient_ui.design.tokens(o.dark)
+    bind_keys(o, mut v)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(quotient_ui.design.SPACE_4) })
+    v.col("onboarding-root", ui.Box { w: .Fill, h: .Fill, gap: quotient_ui.design.SPACE_3, style: root }) { mut v =>
+        v.row("onboarding-toolbar", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+            v.text("onboarding-wordmark", "Quotient", v.style(ui.Style { color: .Some(tokens.ink), font: ui_font(quotient_ui.design.TEXT_TITLE) }))
+            v.spacer("onboarding-toolbar-space", .Fill, .Fixed { pt: 1.0 })
+            chip(mut v, "onboarding-help", "?", tokens, o.sheet_open, OnboardingMsg.ToggleSheet)
+        }
+        if hint_visible(o) { draw_hint(mut v, tokens) }
+        let tab = quotient_ui.workspace_state.tab_name(o.workspace.active_tab)
+        v.text("onboarding-tab", "Active tab: $tab", v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_CAPTION) }))
+        for i in 0u64..o.workspace.expressions.len() {
+            let e = o.workspace.expressions[i].clone()
+            v.text("onboarding-expression-${e.id}", e.source.clone(), v.style(ui.Style { color: .Some(if e.visible { tokens.ink } else { tokens.subtle }), font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, 16.0) }))
+        }
+        if o.sheet_open { draw_sheet(o, mut v, tokens) }
+    }
+}
