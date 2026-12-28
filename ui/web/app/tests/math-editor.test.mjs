@@ -720,3 +720,22 @@ test('validation waits for a quiet interval and parses only the final source in 
   assert.equal(seen.at(-1).kind, 'incomplete')
   assert.equal(timers.jobs.size, 0)
 })
+
+test('superseded or torn-down validation jobs cannot publish stale results', async () => {
+  const timers = testSyntaxTimers()
+  const seen = []
+  let resolve
+  const queue = createSyntaxQueue(() => new Promise(done => { resolve = done }), result => seen.push(result), timers)
+  queue.update('slow')
+  timers.flush()
+  queue.update('x/', { kind: 'incomplete' })
+  resolve({ kind: 'invalid' })
+  await Promise.resolve()
+  assert.deepEqual(seen.map(x => x.kind), ['pending', 'incomplete'])
+  queue.update('a more recent edit')
+  const late = [...timers.jobs.values()][0]
+  queue.reset()
+  late.run()
+  assert.equal(timers.jobs.size, 0)
+  assert.deepEqual(seen.map(x => x.kind), ['pending', 'incomplete', 'pending'])
+})

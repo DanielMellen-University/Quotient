@@ -494,13 +494,24 @@ export function createSyntaxQueue(check, report, {
     update(source, local = null) {
       if (latest?.source === source && latest.local === local?.kind) return
       reset()
-      latest = { source, local: local?.kind }
-      const publish = result => report({ ...result, source })
+      const request = { source, local: local?.kind }
+      latest = request
+      const publish = result => {
+        if (latest === request) report({ ...result, source })
+      }
       if (local) { publish(local); return }
       publish({ kind: 'pending' })
       timer = schedule(() => {
+        if (latest !== request) return
         timer = null
-        publish(check(source))
+        try {
+          const result = check(source)
+          if (typeof result?.then === 'function') {
+            result.then(publish, () => publish({ kind: 'unavailable' }))
+          } else publish(result)
+        } catch {
+          publish({ kind: 'unavailable' })
+        }
       }, delay)
     },
     reset,
