@@ -289,6 +289,7 @@ export class Page {
     const named = {
       Enter: ['Enter', 13], Escape: ['Escape', 27], Tab: ['Tab', 9], Backspace: ['Backspace', 8],
       ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39],
+      Home: ["Home", 36], End: ["End", 35],
     }
     const [code, vk] = named[key] || ['Key' + key.toUpperCase(), key.toUpperCase().charCodeAt(0)]
     const text = key.length === 1 && !(modifiers & 2) && !(modifiers & 1) ? key : undefined

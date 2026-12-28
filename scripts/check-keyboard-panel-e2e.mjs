@@ -66,6 +66,27 @@ async function testTabs(page) {
   return '9 linked groups, 2 pinned regions, no chemistry tab'
 }
 
+async function testNavigation(page) {
+  await toggle(page, solveId, true)
+  await dockClick(page, solveId, '[aria-label="Basic"]')
+  for (const [key, target] of [
+    ['ArrowLeft', 'Numeric keypad'],
+    ['ArrowRight', 'Basic'],
+    ['ArrowRight', 'Lowercase Greek'],
+    ['End', 'Numeric keypad'],
+    ['Home', 'Basic'],
+  ]) {
+    await page.key(key)
+    assert.equal(await selected(page, solveId), target)
+    assert.equal(await page.evaluate("document.activeElement.getAttribute('aria-label')"), target, 'focus did not follow tab selection')
+  }
+  await page.key('Escape')
+  assert.equal(await expanded(page, solveId), false)
+  assert.equal(await inDock(page, solveId, "document.activeElement === dock.querySelector('.keyboard-toggle')"), true)
+  return 'wrap, Home, End, and Escape focus restoration'
+}
+
 export const keyboardScenarios = [
   { name: 'QT-136 Solve keyboard lists nine linked math groups', fn: testTabs },
+  { name: 'QT-136 keyboard-only tab navigation and focus return', fn: testNavigation },
 ]
