@@ -700,3 +700,11 @@ test('Basic Absolute value focuses inside its bars', () => {
   type(doc, 'x')
   assert.equal(source(doc).source, 'abs(x)')
 })
+
+test('Basic f of x focuses the function argument', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'fx', edit)
+  assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'body' }], offset: 0 })
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'f(x)')
+})
