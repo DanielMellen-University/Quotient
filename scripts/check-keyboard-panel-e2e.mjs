@@ -1,5 +1,6 @@
 // Browser checks for QT-136. The regular E2E suite passes the production page.
 import assert from 'node:assert/strict'
+import { readFile, writeFile } from 'node:fs/promises'
 
 const labels = [
   'Basic', 'Lowercase Greek', 'Uppercase Greek', 'sin cos', 'Operators',
@@ -42,6 +43,7 @@ const solveId = 'solve-keyboard'
 const graphId = 'graph-keyboard'
 
 async function testTabs(page) {
+  await page.clickLabel('Solve')
   assert.equal(await expanded(page, solveId), false)
   await toggle(page, solveId, true)
   const pairs = await inDock(page, solveId, `[...dock.querySelectorAll('[role=tab]')].map(tab => {
@@ -170,10 +172,82 @@ async function testMobileGraph(page) {
   return '390px layout wraps nine tabs without overlapping the graph'
 }
 
+async function visualDifference(page, actual, golden) {
+  // Compare the browser-decoded pixels rather than PNG compressor output.
+  const sources = [actual, golden].map(png => 'data:image/png;base64,' + png.toString('base64'))
+  return page.evaluate(`(async sources => {
+    const images = await Promise.all(sources.map(async src => {
+      const image = new Image()
+      image.src = src
+      await image.decode()
+      return image
+    }))
+    const [w, h] = [images[0].width, images[0].height]
+    if (images[1].width !== w || images[1].height !== h) return null
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    const pixels = images.map(image => {
+      ctx.clearRect(0, 0, w, h)
+      ctx.drawImage(image, 0, 0)
+      return ctx.getImageData(0, 0, w, h).data
+    })
+    let total = 0
+    for (let i = 0; i < pixels[0].length; i += 4) {
+      for (let c = 0; c < 3; c++) total += Math.abs(pixels[0][i + c] - pixels[1][i + c])
+    }
+    return total / (w * h * 3)
+  })(${JSON.stringify(sources)})`)
+}
+
+async function testGoldens(page) {
+  await page.s.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
+  })
+  try {
+    await page.waitFor(() => page.evaluate('innerWidth === 1280'), 3000, 'golden viewport was not applied')
+    await toggle(page, solveId, true)
+    await dockClick(page, solveId, '[aria-label="Basic"]')
+    const snapshots = []
+    for (const theme of ['dark', 'light']) {
+      if (await page.evaluate('document.documentElement.dataset.theme') !== theme) {
+        await page.clickLabel(theme === 'light' ? 'Dark mode: on' : 'Dark mode: off')
+      }
+      assert.equal(await page.evaluate('document.documentElement.dataset.theme'), theme)
+      await page.s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
+      await page.evaluate('document.activeElement.blur()')
+      const clip = await inDock(page, solveId, `(() => {
+        const r = dock.getBoundingClientRect()
+        const x = Math.floor(r.x), y = Math.floor(r.y)
+        return { x, y, width: Math.ceil(r.right) - x, height: Math.ceil(r.bottom) - y, scale: 1 }
+      })()`)
+      const shot = await page.s.send('Page.captureScreenshot', { format: 'png', clip })
+      const png = Buffer.from(shot.result.data, 'base64')
+      snapshots.push(png)
+      const path = new URL('../ui/web/e2e/goldens/keyboard-panel-' + theme + '.png', import.meta.url)
+      if (process.env.QUOTIENT_UPDATE_KEYBOARD_GOLDENS === '1') {
+        await writeFile(path, png)
+      } else {
+        const score = await visualDifference(page, png, await readFile(path))
+        assert.ok(score !== null && score <= 6, theme + ' keyboard golden changed: ' + score)
+      }
+    }
+    const contrast = await visualDifference(page, ...snapshots)
+    assert.ok(contrast !== null && contrast >= 100, 'keyboard light/dark captures are not distinct')
+    await page.clickLabel('Dark mode: off')
+    await toggle(page, solveId, false)
+  } finally {
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  return 'dark and light open-state PNGs matched'
+}
+
 export const keyboardScenarios = [
   { name: 'QT-136 Solve keyboard lists nine linked math groups', fn: testTabs },
   { name: 'QT-136 keyboard-only tab navigation and focus return', fn: testNavigation },
   { name: 'QT-136 remembers workspace disclosure and selection', fn: testPersistence },
   { name: 'QT-136 keyboard does not cover a rendered answer', fn: testResultFlow },
   { name: 'QT-136 mobile rail wraps without shrinking the graph', fn: testMobileGraph },
+  { name: 'QT-136 open keyboard matches dark and light visual goldens', fn: testGoldens },
 ]
