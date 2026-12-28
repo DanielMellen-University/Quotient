@@ -98,6 +98,16 @@ test('live round trip against the core pack', async t => {
   assert.ok(bad.error.span.end >= bad.error.span.start)
 })
 
+test('golden request and response pairs match the core pack', async t => {
+  const core = await openCore()
+  if (!core) { t.skip('quotient_core.wasm not built'); return }
+  const golden = JSON.parse(readFileSync(new URL('./wire-v2.golden.json', import.meta.url), 'utf8'))
+  for (const pair of golden) {
+    const actual = pair.raw ? core.callRaw(new TextEncoder().encode(pair.raw)) : core.call(pair.request)
+    assert.deepEqual(actual, pair.response, pair.name)
+  }
+})
+
 function corePath() {
   const candidates = [
     process.env.QUOTIENT_CORE_WASM,
