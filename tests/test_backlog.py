@@ -38,5 +38,12 @@ class BacklogTest(unittest.TestCase):
         self.assertIn("at least 117 titled tickets", result.stderr)
 
 
+    def test_malformed_ticket_bullet_cannot_be_ignored(self) -> None:
+        malformed = CURRENT + "\n- **QT-12:** malformed ticket\n"
+        result = self.run_checker(malformed)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("expected a titled ticket", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
