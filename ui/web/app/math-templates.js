@@ -173,6 +173,14 @@ scientificTemplate('sqrt', '√x', 'Square root')
 scientificTemplate('root', 'ⁿ√x', 'Nth root', 'nthroot')
 scientificTemplate('absolute', '|x|', 'Absolute value', 'abs')
 
+scientificTemplate('pi', 'π', 'Pi')
+scientificTemplate('log', 'logᵦ', 'Log with base', 'logbase')
+scientificTemplate('factorial', 'x!', 'Factorial')
+scientificKey('inverse', '1/x', 'Reciprocal', doc => {
+  const value = frac([num(1)])
+  return insertTemplate(doc, value, { baseSlot: 'denominator' })
+})
+
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false
 }

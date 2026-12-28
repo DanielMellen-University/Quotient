@@ -881,3 +881,18 @@ test('scientific radicals and absolute value focus the correct input slot', () =
   insertScientificKey(doc, 'root')
   assert.deepEqual(doc.caret.path, [{ index: 0, slot: 'index' }])
 })
+
+test('scientific constants and remaining functions retain their math semantics', () => {
+  const angle = createDocument()
+  insertScientificKey(angle, 'pi')
+  assert.equal(toEditorSource(valid(angle)), 'pi')
+  const fac = createDocument([num(4)])
+  insertScientificKey(fac, 'factorial')
+  assert.equal(toEditorSource(valid(fac)), '4!')
+  const log = createDocument()
+  insertScientificKey(log, 'log')
+  assert.deepEqual(log.caret.path, [{ index: 0, slot: 'base' }])
+  const rec = createDocument([num(5)])
+  insertScientificKey(rec, 'inverse')
+  assert.equal(toEditorSource(valid(rec)), '1/5')
+})
