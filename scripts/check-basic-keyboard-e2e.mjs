@@ -138,3 +138,37 @@ basicKeyboardScenarios.push({
     return 'native Enter and Space restore editor focus with one reversible edit'
   },
 })
+
+basicKeyboardScenarios.push({
+  name: 'QT-139 Basic keys wrap and receive touch without covering the graph',
+  async fn(page) {
+    await page.s.send('Emulation.setDeviceMetricsOverride', {
+      width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+    })
+    try {
+      await page.waitFor(() => page.evaluate('innerWidth === 390'), 3000, 'mobile width was not applied')
+      await reveal(page, graph)
+      const layout = await dom(page, graph.dock, dock => {
+        const rail = document.querySelector('#rail').getBoundingClientRect()
+        const keys = Array.from(dock.querySelectorAll('[data-basic-template]'), key => key.getBoundingClientRect())
+        return {
+          count: keys.length,
+          fits: keys.every(r => r.left >= rail.left && r.right <= rail.right),
+          target: keys.every(r => r.width >= 44 && r.height >= 44),
+          wraps: new Set(keys.map(r => r.y)).size > 1,
+        }
+      })
+      assert.deepEqual(layout, { count: 22, fits: true, target: true, wraps: true })
+      await setSource(page, graph.input)
+      const [x, y] = await position(page, keySelector(graph, 'compose'))
+      await page.s.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      await page.s.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await page.waitFor(async () => (await sourceState(page, graph.input)).source === 'f(g())', 2000, 'touch did not activate composition')
+      assert.equal((await sourceState(page, graph.input)).path, '1.body/1.body')
+      await click(page, graph.dock + ' .keyboard-toggle')
+    } finally {
+      await page.s.send('Emulation.clearDeviceMetricsOverride')
+    }
+    return 'all 22 targets fit the 390px rail, with real touch activation'
+  },
+})
