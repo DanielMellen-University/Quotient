@@ -81,6 +81,37 @@ const calculus = [
 
 export const pinnedTemplateScenarios = [
   {
+    name: 'QT-137 touch keys wrap and remain usable in the 390px graph rail',
+    async fn(page) {
+      await page.s.send('Emulation.setDeviceMetricsOverride', {
+        width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+      })
+      try {
+        await page.waitFor(() => page.evaluate('innerWidth === 390'), 3000, 'mobile width did not apply')
+        await page.clickLabel('Graph')
+        await reveal(page, graph)
+        const geometry = await page.evaluate(`(() => {
+          const group = document.querySelector('#graph-keyboard [data-keyboard-region=top]')
+          const frame = group.getBoundingClientRect()
+          const keys = [...group.querySelectorAll('button')].map(button => button.getBoundingClientRect())
+          return { count: keys.length, rows: new Set(keys.map(key => key.y)).size,
+            fits: keys.every(key => key.width >= 44 && key.height >= 44 && key.left >= frame.left && key.right <= frame.right) }
+        })()`)
+        assert.equal(geometry.count, 11)
+        assert.ok(geometry.rows > 1 && geometry.fits)
+        await setSource(page, graph)
+        const [x, y] = await position(page, keyButton(graph, 'pi'))
+        await page.s.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+        await page.s.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        await page.waitFor(async () => (await editState(page, graph)).source === 'pi', 3000, 'touch did not insert pi')
+      } finally {
+        await page.s.send('Emulation.clearDeviceMetricsOverride')
+      }
+      await page.clickLabel('Solve')
+      return 'all 11 touch targets wrap inside the rail; a real tap inserts pi'
+    },
+  },
+  {
     name: 'QT-137 one template click is one undoable editor change',
     async fn(page) {
       await page.clickLabel('Solve')
