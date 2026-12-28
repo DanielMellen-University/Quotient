@@ -6,6 +6,33 @@ those packs share one AST encoding and one versioned wire protocol, and how the
 web host routes each operation to the pack that owns it. It is the reference
 for the Phase 7 modularization work and for the parity phases that follow.
 
+## Contents
+
+- 1. Overview and baseline measurements
+- 2. Pack taxonomy and dependency graph
+- 3. Core pack boundary
+- 4. Algebra pack boundary
+- 5. Calculus pack boundary
+- 6. Linear algebra pack boundary
+- 7. Discrete math, logic, and statistics pack boundary
+- 8. Graph 2D analysis pack boundary
+- 9. Graph 3D meshing pack boundary
+- 10. Tiered size budgets
+- 11. Relative asset path contract
+- 12. Lazy loading, caching, and fallback
+- 13. Shared AST and canonical representation
+- 14. Wire protocol v2 envelope and versioning
+- 15. Typed errors and step records
+- 16. JS host operation registry and pack router
+- 17. Existing engine module migration table
+- 18. Blood UI modules not wired into the live web app
+- 19. Structured math document tree and WYSIWYG contract
+- 20. Pack ABI
+- 21. CI and size gate integration
+- 22. Migration and rollout
+- 23. Verification and parity criteria
+- 24. Open decisions
+
 ## 1. Overview and baseline measurements
 
 Quotient 1.0.0 ships one standalone engine module, `quotient_engine.wasm`, and
