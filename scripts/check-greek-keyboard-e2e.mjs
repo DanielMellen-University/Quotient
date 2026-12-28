@@ -226,4 +226,30 @@ export const greekKeyboardScenarios = [
       return 'key glyphs keep their boundaries and delete atomically; typed names still edit normally'
     },
   },
+  {
+    name: 'QT-140 only the visible Greek key group participates in tab focus',
+    async fn(page) {
+      await openGroup(page, solve, lower)
+      const state = () => page.evaluate(`(() => {
+        const dock = document.querySelector('#solve-keyboard')
+        const active = document.activeElement
+        const panel = active.closest('[role=tabpanel]')
+        const visible = [...dock.querySelectorAll('[data-greek-template]')].filter(key => key.getClientRects().length)
+        return { focus: active.dataset.greekTemplate ?? null,
+          group: panel?.dataset.keyboardGroup ?? null, count: visible.length,
+          hiddenLower: dock.querySelector('[data-keyboard-group=greek-lower]').hidden }
+      })()`)
+      assert.equal((await state()).count, 24)
+      await page.key('ArrowRight')
+      assert.equal((await state()).count, 22)
+      assert.equal((await state()).hiddenLower, true)
+      await page.key('Tab')
+      assert.deepEqual(await state(), { focus: 'A', group: 'greek-upper', count: 22, hiddenLower: true })
+      await page.key('Escape')
+      assert.equal(await page.evaluate("document.activeElement === document.querySelector('#solve-keyboard .keyboard-toggle')"), true)
+      await openGroup(page, solve, lower)
+      await resetGroup(page, solve)
+      return 'roving tabs hide the other alphabet; Escape restores disclosure focus'
+    },
+  },
 ]
