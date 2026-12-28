@@ -1,0 +1,620 @@
+/// Mobile and narrow-viewport responsive pass (QT-110): below 768 px the
+/// Graph expression rail becomes a collapsible bottom sheet with collapsed,
+/// peek and expanded detents, controls grow to 44x44 px touch targets, and
+/// two-finger pinch zoom scales the graph around the pinch centroid while
+/// the page itself is kept from zooming. Pure layout and gesture math plus
+/// deterministic draw-command snapshots for the 390x844 phone goldens.
+namespace quotient_ui.mobile_responsive
+
+/// Widths below this use the phone layout.
+pub const MOBILE_BREAKPOINT: f32 = 768.0
+
+/// Minimum touch target side in px (WCAG 2.5.5 and Apple HIG).
+pub const MIN_TOUCH: f32 = 44.0
+
+/// Phone golden frame.
+pub const PHONE_W: f32 = 390.0
+pub const PHONE_H: f32 = 844.0
+
+/// True when the viewport is narrower than the mobile breakpoint.
+pub fn is_mobile(width: f32) -> bool {
+    width > 0.0 && width < MOBILE_BREAKPOINT
+}
+
+fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if !(v > lo) { lo } else if v > hi { hi } else { v }
+}
+
+/// Grows a control side to at least MIN_TOUCH.
+pub fn touch_side(v: f32) -> f32 {
+    if v < MIN_TOUCH { MIN_TOUCH } else { v }
+}
+
+/// True when a control meets the 44x44 px minimum.
+pub fn meets_touch_target(w: f32, h: f32) -> bool {
+    w >= MIN_TOUCH && h >= MIN_TOUCH
+}
+/// Bottom sheet detents for the Graph expression rail on phones.
+@derive(Copy, Eq)
+pub enum Detent { Collapsed, Peek, Expanded }
+
+/// Lowercase detent name used in snapshots and labels.
+pub fn detent_name(d: Detent) -> str {
+    match d {
+        Detent.Collapsed => "collapsed"
+        Detent.Peek => "peek"
+        Detent.Expanded => "expanded"
+    }
+}
+
+/// Collapsed sheet shows only the drag handle and the rail title.
+pub const COLLAPSED_H: f32 = 64.0
+
+/// Peek sheet shows the handle, title and the active expression row.
+pub const PEEK_H: f32 = 196.0
+
+/// Height kept clear above the expanded sheet for the top bar.
+pub const EXPANDED_TOP_GAP: f32 = 120.0
+
+/// Sheet height for a detent on a viewport of the given height.
+pub fn detent_height(d: Detent, viewport_h: f32) -> f32 {
+    match d {
+        Detent.Collapsed => COLLAPSED_H
+        Detent.Peek => PEEK_H
+        Detent.Expanded => {
+            let h = viewport_h - EXPANDED_TOP_GAP
+            if h < PEEK_H + MIN_TOUCH { PEEK_H + MIN_TOUCH } else { h }
+        }
+    }
+}
+
+/// Bottom sheet state. `height` follows the finger while dragging and
+/// rests exactly on a detent height otherwise.
+@derive(Copy, Eq)
+pub struct SheetState {
+    pub detent: Detent = Detent.Peek
+    pub height: f32 = PEEK_H
+    pub viewport_h: f32 = PHONE_H
+    pub dragging: bool = false
+    pub drag_start_y: f32 = 0.0
+    pub drag_start_h: f32 = PEEK_H
+    pub last_y: f32 = 0.0
+    pub last_ms: f32 = 0.0
+    /// Finger speed in px per ms, positive when moving down.
+    pub velocity: f32 = 0.0
+}
+
+/// Sheet resting at a detent.
+pub fn sheet(d: Detent, viewport_h: f32) -> SheetState {
+    SheetState { detent: d, height: detent_height(d, viewport_h), viewport_h: viewport_h, drag_start_h: detent_height(d, viewport_h) }
+}
+/// Release speed (px per ms) above which a fling moves one detent in the
+/// fling direction instead of snapping to the nearest detent.
+pub const FLING_SPEED: f32 = 0.5
+
+/// Finger pressed on the sheet handle or body at screen y.
+pub fn drag_start(s: SheetState, y: f32, time_ms: f32) -> SheetState {
+    if !y.is_finite() || !time_ms.is_finite() { return s }
+    let out = s
+    out.dragging = true
+    out.drag_start_y = y
+    out.drag_start_h = s.height
+    out.last_y = y
+    out.last_ms = time_ms
+    out.velocity = 0.0
+    out
+}
+
+/// Finger moved to screen y. The sheet top follows the finger 1:1 and is
+/// clamped between the collapsed and expanded heights.
+pub fn drag_move(s: SheetState, y: f32, time_ms: f32) -> SheetState {
+    if !s.dragging || !y.is_finite() || !time_ms.is_finite() { return s }
+    let out = s
+    out.height = clamp(s.drag_start_h + (s.drag_start_y - y), COLLAPSED_H, detent_height(Detent.Expanded, s.viewport_h))
+    let dt = time_ms - s.last_ms
+    if dt > 0.0 {
+        out.velocity = 0.4 * s.velocity + 0.6 * (y - s.last_y) / dt
+    }
+    out.last_y = y
+    out.last_ms = time_ms
+    out
+}
+
+fn detent_index(d: Detent) -> u64 {
+    match d {
+        Detent.Collapsed => 0u64
+        Detent.Peek => 1u64
+        Detent.Expanded => 2u64
+    }
+}
+
+fn detent_at(i: u64) -> Detent {
+    if i == 0u64 { Detent.Collapsed } else if i == 1u64 { Detent.Peek } else { Detent.Expanded }
+}
+
+/// Nearest detent to the current sheet height.
+pub fn nearest_detent(s: SheetState) -> Detent {
+    let best = Detent.Collapsed
+    let best_d = std.f32.abs(s.height - detent_height(Detent.Collapsed, s.viewport_h))
+    for i in 1u64..3u64 {
+        let d = detent_at(i)
+        let dist = std.f32.abs(s.height - detent_height(d, s.viewport_h))
+        if dist < best_d { best = d; best_d = dist }
+    }
+    best
+}
+
+/// Settles the sheet on a detent.
+pub fn settle(s: SheetState, d: Detent) -> SheetState {
+    let out = s
+    out.detent = d
+    out.height = detent_height(d, s.viewport_h)
+    out.dragging = false
+    out.velocity = 0.0
+    out
+}
+
+/// Finger lifted. A fast fling up opens the next detent, a fast fling
+/// down closes to the previous one; otherwise the sheet snaps to the
+/// nearest detent.
+pub fn drag_end(s: SheetState) -> SheetState {
+    if !s.dragging { return s }
+    let from = detent_index(nearest_detent(s))
+    // Anchor the fling on the detent the drag started from so a short
+    // fast swipe still changes detent.
+    let start = s
+    start.height = s.drag_start_h
+    let origin = detent_index(nearest_detent(start))
+    if s.velocity <= 0.0 - FLING_SPEED {
+        let next = if origin < 2u64 { origin + 1u64 } else { 2u64 }
+        return settle(s, detent_at(if next > from { next } else { from }))
+    }
+    if s.velocity >= FLING_SPEED {
+        let prev = if origin > 0u64 { origin - 1u64 } else { 0u64 }
+        return settle(s, detent_at(if prev < from { prev } else { from }))
+    }
+    settle(s, detent_at(from))
+}
+
+/// Tap on the handle or toggle button: collapsed opens to peek, peek
+/// opens to expanded, expanded closes to collapsed.
+pub fn toggle(s: SheetState) -> SheetState {
+    match s.detent {
+        Detent.Collapsed => settle(s, Detent.Peek)
+        Detent.Peek => settle(s, Detent.Expanded)
+        Detent.Expanded => settle(s, Detent.Collapsed)
+    }
+}
+
+/// Changes the viewport height, keeping the current detent.
+pub fn sheet_resize(s: SheetState, viewport_h: f32) -> SheetState {
+    let out = s
+    out.viewport_h = viewport_h
+    if s.dragging { out } else { settle(out, s.detent) }
+}
+
+/// Screen y of the sheet top edge.
+pub fn sheet_top(s: SheetState) -> f32 {
+    s.viewport_h - s.height
+}
+/// Two-finger pinch state over the QT-028 viewport.
+@derive(Copy, Eq)
+pub struct PinchState {
+    pub view: quotient_ui.viewport_state.ViewportState = quotient_ui.viewport_state.ViewportState {}
+    pub active: bool = false
+    /// Centroid and finger distance of the last pinch sample.
+    pub cx: f64 = 0.0
+    pub cy: f64 = 0.0
+    pub dist: f64 = 0.0
+    /// Largest scale change applied by one sample, to keep jitter smooth.
+    pub samples: u64 = 0u64
+}
+
+/// Largest per-sample pinch scale change.
+pub const MAX_PINCH_STEP: f64 = 4.0
+
+pub fn pinch_new(width: f64, height: f64) -> PinchState {
+    let out = PinchState {}
+    out.view = quotient_ui.viewport_state.new(width, height)
+    out
+}
+
+fn dist2(x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+fn finite2(a: f64, b: f64, c: f64, d: f64) -> bool {
+    a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()
+}
+
+/// Two fingers touch at (x0, y0) and (x1, y1), in canvas pixels.
+pub fn pinch_start(p: PinchState, x0: f64, y0: f64, x1: f64, y1: f64) -> PinchState {
+    if !finite2(x0, y0, x1, y1) { return p }
+    let out = p
+    out.active = true
+    out.cx = (x0 + x1) * 0.5
+    out.cy = (y0 + y1) * 0.5
+    out.dist = dist2(x0, y0, x1, y1)
+    out.samples = 0u64
+    out
+}
+
+/// Fingers move. The view scales by the change in finger distance around
+/// the previous centroid, then pans so the world point under the previous
+/// centroid follows the new centroid. The graph bounds therefore zoom
+/// around the pinch centroid and track two-finger drags.
+pub fn pinch_move(p: PinchState, x0: f64, y0: f64, x1: f64, y1: f64) -> PinchState {
+    if !p.active || !finite2(x0, y0, x1, y1) { return p }
+    let mx = (x0 + x1) * 0.5
+    let my = (y0 + y1) * 0.5
+    let d = dist2(x0, y0, x1, y1)
+    let out = p
+    if p.dist > 1.0 && d > 1.0 {
+        let raw = d / p.dist
+        let factor = if raw > MAX_PINCH_STEP { MAX_PINCH_STEP } else if raw < 1.0 / MAX_PINCH_STEP { 1.0 / MAX_PINCH_STEP } else { raw }
+        out.view = quotient_ui.viewport_state.zoom_at(p.view, p.cx, p.cy, factor)
+    }
+    out.view = quotient_ui.viewport_state.pan_pixels(out.view, mx - p.cx, my - p.cy)
+    out.cx = mx
+    out.cy = my
+    out.dist = d
+    out.samples = p.samples + 1u64
+    out
+}
+
+/// Fewer than two fingers remain. Ends the pinch.
+pub fn pinch_end(p: PinchState) -> PinchState {
+    let out = p
+    out.active = false
+    out
+}
+
+/// Browser touch handling for the graph surface.
+@derive(Eq)
+pub struct TouchPolicy {
+    /// CSS touch-action value for the surface.
+    pub touch_action: str = "none"
+    /// Whether touchmove and gesture events call preventDefault.
+    pub prevent_default: bool = true
+    /// Whether the viewport meta tag allows user scaling of the page.
+    pub allow_page_zoom: bool = false
+}
+
+/// The graph surface always owns touch gestures: touch-action none stops
+/// the browser from panning or zooming the page, and multi-touch moves
+/// are prevented so Safari pinch gestures do not scale the page.
+pub fn touch_policy(touch_count: u64) -> TouchPolicy {
+    TouchPolicy { touch_action: "none", prevent_default: true, allow_page_zoom: false }
+}
+
+/// Viewport meta content that disables browser page zoom on phones.
+pub const VIEWPORT_META: str = "width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"
+/// Phone layout geometry for one tab.
+@derive(Copy, Eq)
+pub struct PhoneLayout {
+    pub width: f32
+    pub height: f32
+    pub mobile: bool
+    pub pad: f32
+    /// Top of the content area below the stacked header.
+    pub content_top: f32
+    /// Graph canvas rect. On phones it spans the full width and runs to
+    /// the bottom edge, with the sheet drawn over it.
+    pub canvas_x: f32
+    pub canvas_y: f32
+    pub canvas_w: f32
+    pub canvas_h: f32
+    /// True when the expression rail is shown as a bottom sheet.
+    pub sheet: bool
+}
+
+/// Stacked phone header: wordmark row plus tab row.
+pub const HEADER_H: f32 = 112.0
+
+pub fn phone_layout(width: f32, height: f32) -> PhoneLayout {
+    let mobile = is_mobile(width)
+    let pad = if mobile { 16.0 } else { 24.0 }
+    let top = HEADER_H
+    if mobile {
+        PhoneLayout {
+            width, height, mobile, pad, content_top: top
+            canvas_x: 0.0, canvas_y: top, canvas_w: width, canvas_h: height - top
+            sheet: true
+        }
+    } else {
+        PhoneLayout {
+            width, height, mobile, pad, content_top: 72.0
+            canvas_x: 344.0 + pad, canvas_y: 72.0, canvas_w: width - 344.0 - pad * 2.0, canvas_h: height - 72.0 - pad
+            sheet: false
+        }
+    }
+}
+
+/// Smallest touch target rects on the phone Graph screen, as (w, h) pairs:
+/// tab buttons, theme toggle, settings, sheet handle, sheet toggle, add
+/// expression, and the zoom controls.
+pub fn graph_touch_targets() -> Vec<(f32, f32)> {
+    [
+        (touch_side(96.0), touch_side(32.0)),
+        (touch_side(96.0), touch_side(32.0)),
+        (touch_side(44.0), touch_side(32.0)),
+        (touch_side(44.0), touch_side(32.0)),
+        (touch_side(120.0), touch_side(20.0)),
+        (touch_side(44.0), touch_side(28.0)),
+        (touch_side(200.0), touch_side(34.0)),
+        (MIN_TOUCH, MIN_TOUCH),
+        (MIN_TOUCH, MIN_TOUCH),
+        (MIN_TOUCH, MIN_TOUCH)
+    ]
+}
+
+/// True when every listed target is at least 44x44 px.
+pub fn all_touch_targets_ok(targets: Vec<(f32, f32)>) -> bool {
+    for t in targets {
+        let (w, h) = t
+        if !meets_touch_target(w, h) { return false }
+    }
+    targets.len() > 0u64
+}
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+priv fn push_line(mut out: str, x1: f32, y1: f32, x2: f32, y2: f32, w: f32, color: str) {
+    out.push("ui_line ")
+    push_px(mut out, x1); out.push(" ")
+    push_px(mut out, y1); out.push(" ")
+    push_px(mut out, x2); out.push(" ")
+    push_px(mut out, y2); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    out.push(color); out.push("\n")
+}
+
+/// Centered label inside a control rect.
+priv fn push_button(mut out: str, x: f32, y: f32, w: f32, h: f32, fill: str, stroke: str, ink: str, label: str) {
+    push_rect(mut out, x, y, w, h, 8.0, fill, stroke)
+    let tw = label.len().to_f32() * 7.2
+    push_text(mut out, x + (w - tw) * 0.5, y + h * 0.5 + 5.0, 14.0, ink, "ui", label)
+}
+
+/// Stacked phone header shared by Solve and Graph: wordmark and 44 px
+/// actions on the first row, Solve | Graph tabs on the second.
+priv fn push_header(mut out: str, dark: bool, graph: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let ink = hex_color(t.ink)
+    let surface = hex_color(t.surface)
+    let hair = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let accent_ink = hex_color(t.accent_ink)
+    push_text(mut out, 16.0, 44.0, 20.0, ink, "ui", "Quotient")
+    push_button(mut out, 214.0, 16.0, 116.0, MIN_TOUCH, surface, hair, ink, if dark { "Dark: on" } else { "Dark: off" })
+    push_button(mut out, 338.0, 16.0, MIN_TOUCH, MIN_TOUCH, surface, hair, ink, "...")
+    let tab_w = 120.0
+    let x0 = (PHONE_W - tab_w * 2.0) * 0.5
+    push_rect(mut out, x0 - 4.0, 64.0, tab_w * 2.0 + 8.0, MIN_TOUCH + 8.0, 12.0, surface, hair)
+    if graph {
+        push_rect(mut out, x0, 68.0, tab_w, MIN_TOUCH, 8.0, surface, "none")
+        push_rect(mut out, x0 + tab_w, 68.0, tab_w, MIN_TOUCH, 8.0, accent, "none")
+    } else {
+        push_rect(mut out, x0, 68.0, tab_w, MIN_TOUCH, 8.0, accent, "none")
+        push_rect(mut out, x0 + tab_w, 68.0, tab_w, MIN_TOUCH, 8.0, surface, "none")
+    }
+    push_text(mut out, x0 + tab_w * 0.5 - 18.0, 95.0, 14.0, if graph { ink } else { accent_ink }, "ui", "Solve")
+    push_text(mut out, x0 + tab_w * 1.5 - 20.0, 95.0, 14.0, if graph { accent_ink } else { ink }, "ui", "Graph")
+    push_line(mut out, 0.0, HEADER_H - 0.5, PHONE_W, HEADER_H - 0.5, 1.0, hair)
+}
+/// Keypad rows on the phone Solve tab. Every key is at least 44x44.
+pub const KEY_ROWS: [[str; 4]; 4] = [
+    ["7", "8", "9", "/"],
+    ["4", "5", "6", "*"],
+    ["1", "2", "3", "-"],
+    ["0", ".", "x", "+"]
+]
+
+/// Deterministic draw-command snapshot of the Solve tab at 390x844.
+pub fn solve_snapshot(dark: bool) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let surface = hex_color(t.surface)
+    let canvas = hex_color(t.canvas)
+    let hair = hex_color(t.hairline)
+    let accent = hex_color(t.accent)
+    let accent_ink = hex_color(t.accent_ink)
+    let success = hex_color(t.success)
+    let body: str = ""
+    push_rect(mut body, 0.0, 0.0, PHONE_W, PHONE_H, 0.0, canvas, "none")
+    push_header(mut body, dark, false)
+    // Math input, full width with 16 px side padding.
+    push_text(mut body, 16.0, 140.0, 12.0, muted, "ui", "Expression")
+    push_rect(mut body, 16.0, 150.0, 358.0, 52.0, 10.0, surface, accent)
+    push_text(mut body, 28.0, 182.0, 18.0, ink, "math", "2x + 3 = 11")
+    push_button(mut body, 16.0, 214.0, 358.0, 48.0, accent, "none", accent_ink, "Solve")
+    // Result card.
+    push_rect(mut body, 16.0, 278.0, 358.0, 112.0, 12.0, surface, hair)
+    push_text(mut body, 28.0, 302.0, 12.0, muted, "ui", "Solution")
+    push_text(mut body, 28.0, 334.0, 22.0, ink, "math", "x = 4")
+    push_rect(mut body, 300.0, 290.0, 62.0, 24.0, 12.0, canvas, hair)
+    push_text(mut body, 310.0, 306.5, 12.0, success, "ui", "Exact")
+    push_button(mut body, 28.0, 342.0, 120.0, MIN_TOUCH, canvas, hair, ink, "Steps")
+    push_button(mut body, 156.0, 342.0, 120.0, MIN_TOUCH, canvas, hair, ink, "Graph")
+    // Keypad: 4 columns of keys with 8 px gaps, each key 44 px tall or more.
+    let gap = 8.0
+    let kw = (358.0 - gap * 3.0) / 4.0
+    let kh = 56.0
+    let top = 414.0
+    for r in 0u64..4u64 {
+        for c in 0u64..4u64 {
+            let x = 16.0 + c.to_f32() * (kw + gap)
+            let y = top + r.to_f32() * (kh + gap)
+            push_button(mut body, x, y, kw, kh, surface, hair, ink, KEY_ROWS[r][c])
+        }
+    }
+    let by = top + 4.0 * (kh + gap)
+    push_button(mut body, 16.0, by, kw * 2.0 + gap, kh, surface, hair, ink, "Clear")
+    push_button(mut body, 16.0 + 2.0 * (kw + gap), by, kw * 2.0 + gap, kh, surface, hair, ink, "Backspace")
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" tab=solve scene=")
+    push_px(mut out, PHONE_W)
+    out.push("x")
+    push_px(mut out, PHONE_H)
+    out.push("\n")
+    out.push(body)
+    move out
+}
+/// Grid spacing in px for the phone graph (world units -10..10 across 390 px).
+priv fn push_graph_grid(mut out: str, l: PhoneLayout, dark: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let hair = hex_color(t.hairline)
+    let muted = hex_color(t.muted)
+    let step = l.canvas_w / 20.0
+    let cx = l.canvas_x + l.canvas_w * 0.5
+    let cy = l.canvas_y + l.canvas_h * 0.5
+    for i in 0u64..21u64 {
+        let x = l.canvas_x + i.to_f32() * step
+        if i != 10u64 { push_line(mut out, x, l.canvas_y, x, l.canvas_y + l.canvas_h, 1.0, hair) }
+        let y = cy + (i.to_f32() - 10.0) * step
+        if i != 10u64 && y >= l.canvas_y && y <= l.canvas_y + l.canvas_h {
+            push_line(mut out, l.canvas_x, y, l.canvas_x + l.canvas_w, y, 1.0, hair)
+        }
+    }
+    push_line(mut out, cx, l.canvas_y, cx, l.canvas_y + l.canvas_h, 1.5, muted)
+    push_line(mut out, l.canvas_x, cy, l.canvas_x + l.canvas_w, cy, 1.5, muted)
+}
+
+/// y = sin(x) sampled every 3 px across the full-bleed canvas.
+priv fn push_sine(mut out: str, l: PhoneLayout) {
+    let color = hex_color(quotient_ui.design.curve_color(0u64))
+    let step = l.canvas_w / 20.0
+    let cx = l.canvas_x + l.canvas_w * 0.5
+    let cy = l.canvas_y + l.canvas_h * 0.5
+    let n = (l.canvas_w / 3.0).to_u64()
+    let px = l.canvas_x
+    let wx = (px - cx) / step
+    let py = cy - std.f32.sin(wx) * step
+    for i in 1u64..n + 1u64 {
+        let nx = l.canvas_x + i.to_f32() * 3.0
+        let nwx = (nx - cx) / step
+        let ny = cy - std.f32.sin(nwx) * step
+        push_line(mut out, px, py, nx, ny, 2.5, color)
+        px = nx
+        py = ny
+    }
+}
+
+/// Expression rows shown in the sheet.
+pub const SHEET_ROWS: [str; 3] = ["y = sin(x)", "y = x^2 - 4", "y = cos(x)"]
+
+priv fn push_sheet(mut out: str, s: SheetState, dark: bool) {
+    let t = quotient_ui.design.tokens(dark)
+    let ink = hex_color(t.ink)
+    let muted = hex_color(t.muted)
+    let surface = hex_color(t.surface)
+    let canvas = hex_color(t.canvas)
+    let hair = hex_color(t.hairline)
+    let top = sheet_top(s)
+    push_rect(mut out, 0.0, top, PHONE_W, s.height + 16.0, 16.0, surface, hair)
+    // Drag handle with a 44 px tall touch area.
+    push_rect(mut out, PHONE_W * 0.5 - 20.0, top + 10.0, 40.0, 5.0, 2.5, muted, "none")
+    if s.detent is Detent.Collapsed {
+        push_text(mut out, 16.0, top + 46.0, 14.0, ink, "ui", "Expressions")
+        push_text(mut out, 300.0, top + 46.0, 12.0, muted, "ui", "Swipe up")
+        return
+    }
+    push_text(mut out, 16.0, top + 46.0, 14.0, ink, "ui", "Expressions")
+    push_button(mut out, PHONE_W - 16.0 - 96.0, top + 24.0, 96.0, MIN_TOUCH, canvas, hair, muted, if s.detent is Detent.Expanded { "Close" } else { "Expand" })
+    let rows = if s.detent is Detent.Expanded { 3u64 } else { 1u64 }
+    for i in 0u64..rows {
+        let y = top + 76.0 + i.to_f32() * 56.0
+        let color = hex_color(quotient_ui.design.curve_color(i))
+        push_rect(mut out, 16.0, y, PHONE_W - 32.0, 48.0, 8.0, canvas, if i == 0u64 { hex_color(t.accent) } else { hair })
+        push_rect(mut out, 28.0, y + 18.0, 12.0, 12.0, 6.0, color, "none")
+        push_text(mut out, 52.0, y + 30.0, 15.0, ink, "math", SHEET_ROWS[i])
+    }
+    if s.detent is Detent.Expanded {
+        push_button(mut out, 16.0, top + 76.0 + 3.0 * 56.0, PHONE_W - 32.0, 48.0, canvas, hair, ink, "+ Add expression")
+    }
+}
+
+/// Deterministic draw-command snapshot of the Graph tab at 390x844 with
+/// the expression rail as a bottom sheet at the given detent.
+pub fn graph_snapshot(dark: bool, d: Detent) -> str {
+    let t = quotient_ui.design.tokens(dark)
+    let l = phone_layout(PHONE_W, PHONE_H)
+    let body: str = ""
+    push_rect(mut body, 0.0, 0.0, PHONE_W, PHONE_H, 0.0, hex_color(t.canvas), "none")
+    push_header(mut body, dark, true)
+    push_rect(mut body, l.canvas_x, l.canvas_y, l.canvas_w, l.canvas_h, 0.0, hex_color(t.surface), "none")
+    push_graph_grid(mut body, l, dark)
+    push_sine(mut body, l)
+    // Floating zoom controls, each 44x44, above the sheet.
+    let s = sheet(d, PHONE_H)
+    let zy = sheet_top(s) - 12.0 - MIN_TOUCH
+    let labels: [str; 3] = ["+", "-", "0"]
+    for i in 0u64..3u64 {
+        push_button(mut body, PHONE_W - 16.0 - MIN_TOUCH, zy - (2u64 - i).to_f32() * (MIN_TOUCH + 8.0), MIN_TOUCH, MIN_TOUCH, hex_color(t.raised), hex_color(t.hairline), hex_color(t.ink), labels[i])
+    }
+    push_sheet(mut body, s, dark)
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" tab=graph sheet=")
+    out.push(detent_name(d))
+    out.push(" scene=")
+    push_px(mut out, PHONE_W)
+    out.push("x")
+    push_px(mut out, PHONE_H)
+    out.push("\n")
+    out.push(body)
+    move out
+}
+
+/// Golden Graph layout: peek detent, the default phone state.
+pub fn golden_graph(dark: bool) -> str {
+    graph_snapshot(dark, Detent.Peek)
+}
+
+/// Golden Solve layout.
+pub fn golden_solve(dark: bool) -> str {
+    solve_snapshot(dark)
+}
