@@ -5,7 +5,7 @@ import re
 import sys
 
 
-MIRROR_SIZE = 212
+MIRROR_SIZE = 220
 TICKET_PREFIX = "- **QT-"
 TICKET_LINE = re.compile(r"- \*\*QT-([0-9]{3}):\*\* (\S.*)")
 
