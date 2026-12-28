@@ -122,3 +122,100 @@ test "focusable order lists only reachable controls" {
     n.registry.items[at].disabled = true
     assert quotient_ui.a11y.focusable_order(n).len() + 1u64 == before
 }
+fn with_palette() -> quotient_ui.a11y.Navigator {
+    let n = navigator()
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("palette-query", "Search commands", quotient_ui.a11y.ControlRole.TextField, "palette"))
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("palette-first", "Switch to Solve", quotient_ui.a11y.ControlRole.ListItem, "palette"))
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("palette-last", "Keyboard Shortcuts", quotient_ui.a11y.ControlRole.ListItem, "palette"))
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("settings-close", "Close settings", quotient_ui.a11y.ControlRole.Button, "settings"))
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("settings-theme", "Theme", quotient_ui.a11y.ControlRole.Switch, "settings"))
+    move n
+}
+
+test "opening a modal traps Tab inside it and wraps" {
+    let n = with_palette()
+    n.focused = "math-input"
+    quotient_ui.a11y.open_trap(mut n, "palette", "")
+    assert quotient_ui.a11y.trap_active(n)
+    assert n.focused == "palette-query"
+    assert quotient_ui.a11y.tab(mut n) == "palette-first"
+    assert quotient_ui.a11y.tab(mut n) == "palette-last"
+    assert quotient_ui.a11y.tab(mut n) == "palette-query"
+    assert quotient_ui.a11y.shift_tab(mut n) == "palette-last"
+    assert joined(quotient_ui.a11y.focusable_order(n)) == "palette-query palette-first palette-last"
+}
+
+test "focus outside the trap cannot be set while a modal is open" {
+    let n = with_palette()
+    quotient_ui.a11y.open_trap(mut n, "palette", "palette-first")
+    assert n.focused == "palette-first"
+    assert !quotient_ui.a11y.focus(mut n, "tab-solve")
+    assert n.focused == "palette-first"
+}
+
+test "closing a modal restores the focus from before it opened" {
+    let n = with_palette()
+    n.focused = "math-input"
+    quotient_ui.a11y.open_trap(mut n, "palette", "")
+    quotient_ui.a11y.tab(mut n)
+    quotient_ui.a11y.close_trap(mut n)
+    assert !quotient_ui.a11y.trap_active(n)
+    assert n.focused == "math-input"
+    assert quotient_ui.a11y.tab(mut n) == "open-keypad"
+}
+
+test "nested drawers restore the outer trap and then the page focus" {
+    let n = with_palette()
+    n.focused = "open-settings"
+    quotient_ui.a11y.open_trap(mut n, "settings", "settings-theme")
+    assert n.focused == "settings-theme"
+    quotient_ui.a11y.open_trap(mut n, "palette", "")
+    assert n.trap == "palette"
+    quotient_ui.a11y.close_trap(mut n)
+    assert n.trap == "settings"
+    assert n.focused == "settings-theme"
+    assert quotient_ui.a11y.tab(mut n) == "settings-close"
+    quotient_ui.a11y.close_trap(mut n)
+    assert !quotient_ui.a11y.trap_active(n)
+    assert n.focused == "open-settings"
+}
+
+test "closing a trap with nothing saved clears the trap" {
+    let n = navigator()
+    n.focused = "tab-solve"
+    quotient_ui.a11y.close_trap(mut n)
+    assert n.focused == "tab-solve"
+    assert !quotient_ui.a11y.trap_active(n)
+}
+
+test "skip links jump focus to the math input, results, and graph" {
+    let n = navigator()
+    let links = quotient_ui.a11y.skip_links()
+    assert links.len() == 3u64
+    assert links[0u64].label == "Skip to math input"
+    assert quotient_ui.a11y.tab(mut n) == "skip-to-input"
+    assert quotient_ui.a11y.activate_skip_link(mut n, "skip-to-input") == "math-input"
+    assert quotient_ui.a11y.activate_skip_link(mut n, "skip-to-results") == "solve-results"
+    assert quotient_ui.a11y.activate_skip_link(mut n, "skip-to-graph") == "graph-canvas"
+    assert quotient_ui.a11y.activate_skip_link(mut n, "missing") == "graph-canvas"
+}
+
+test "controls carry descriptive labels and roles" {
+    let r = quotient_ui.a11y.default_registry()
+    if quotient_ui.a11y.lookup(r, "math-input") is .Some(c) {
+        assert c.label == "Math input"
+        assert quotient_ui.a11y.role_name(c.role) == "text field"
+        assert quotient_ui.a11y.engine_role(c.role) == ui.engine.Role.TextField
+    } else { assert false }
+    if quotient_ui.a11y.lookup(r, "toggle-theme") is .Some(c) {
+        assert quotient_ui.a11y.describe_control(c) == "Dark mode, switch"
+        assert quotient_ui.a11y.engine_role(c.role) == ui.engine.Role.Switch
+    } else { assert false }
+    let tab = quotient_ui.a11y.control("tab-solve", "Solve", quotient_ui.a11y.ControlRole.Tab, "header")
+    tab.flags = ui.SELECTED
+    assert quotient_ui.a11y.describe_control(tab) == "Solve, tab, selected"
+    let slider = quotient_ui.a11y.control("slider-a", "Parameter a", quotient_ui.a11y.ControlRole.Slider, "graph")
+    slider.value = "2.5"
+    slider.disabled = true
+    assert quotient_ui.a11y.describe_control(slider) == "Parameter a, slider, 2.5, dimmed"
+}
