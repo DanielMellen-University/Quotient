@@ -81,6 +81,26 @@ const calculus = [
 
 export const pinnedTemplateScenarios = [
   {
+    name: 'QT-137 bracketed editor calls stay intact when a pinned power is inserted',
+    async fn(page) {
+      await page.clickLabel('Solve')
+      await reveal(page, solve)
+      await setSource(page, solve, 'sin[x]')
+      await click(page, keyButton(solve, 'square'))
+      assert.deepEqual(await editState(page, solve), { source: '(sin[x])^2', path: '', focused: true })
+
+      await page.clickLabel('Graph')
+      await reveal(page, graph)
+      await setSource(page, graph, 'cos[sin(x)]!')
+      await click(page, keyButton(graph, 'power'))
+      assert.deepEqual(await editState(page, graph), { source: '(cos[sin(x)]!)^', path: '0.upper', focused: true })
+      await page.s.send('Input.insertText', { text: '4' })
+      assert.equal((await editState(page, graph)).source, '(cos[sin(x)]!)^4')
+      await page.clickLabel('Solve')
+      return 'editor source preserves bracket spelling, call heads, nested arguments and postfix marks'
+    },
+  },
+  {
     name: 'QT-137 Backspace cancels a new power without losing the preceding expression',
     async fn(page) {
       for (const [view, surface, initial, key, restored, continued] of [

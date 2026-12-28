@@ -599,6 +599,29 @@ test('pinned powers wrap complete factorial operands and intact function calls',
   }
 })
 
+test('pinned powers preserve the serializer’s bracketed call operand, including its postfix', () => {
+  for (const [nodes, before, display, serialized] of [
+    [[id('sin'), bracket([id('x')])], 'sin(x)', '(sin[x])^2', '(sin(x))^2'],
+    [[id('cos'), bracket([id('sin'), bracket([id('x')])]), token('!', 'symbol')],
+      'cos(sin(x))!', '(cos[sin[x]]!)^2', '(cos(sin(x))!)^2'],
+  ]) {
+    const doc = createDocument(nodes)
+    assert.equal(source(doc).source, before)
+    insertTemplateByName(doc, 'square', edit)
+    valid(doc)
+    assert.equal(toEditorSource(doc), display)
+    assert.equal(source(doc).source, serialized)
+    assert.equal(doc.root.children[0].base.children.length, nodes.length)
+    assert.deepEqual(doc.caret, { path: [], offset: 1 })
+  }
+
+  const coefficient = createDocument([num(2), bracket([id('x')])])
+  insertTemplateByName(coefficient, 'square', edit)
+  valid(coefficient)
+  assert.equal(coefficient.root.children[0].value, '2', 'numeric coefficients are not call heads')
+  assert.equal(coefficient.root.children[1].base.children[0].type, 'bracket')
+})
+
 test('cancelling a blank square removes its automatic exponent but preserves edits', () => {
   const square = () => {
     const doc = createDocument([id('x'), op('+')])

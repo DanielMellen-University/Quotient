@@ -38,6 +38,13 @@ export function typingWordKind(text) {
   return SYMBOL_WORDS.has(text) ? 'symbol' : 'identifier'
 }
 
+// A call-shaped editor operand is a same-row identifier and argument group.
+// Insertion and serialization must agree about which groups belong to it.
+export function isCallPair(head, argumentGroup) {
+  return head?.type === 'token' && head.kind === 'identifier' &&
+    (argumentGroup?.type === 'paren' || argumentGroup?.type === 'bracket')
+}
+
 export function placeholder() {
   return { type: 'placeholder' }
 }

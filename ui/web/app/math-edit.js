@@ -3,7 +3,7 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isEmptyRow, paren, parentOf, placeholder,
+  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder,
   rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
 
@@ -159,8 +159,7 @@ function precedingTemplateBase(r, end) {
       !(atom.kind === 'symbol' && (typingWordKind(atom.value) === 'symbol' || /^[\p{L}∞]$/u.test(atom.value)))) return end
   // The editor stores calls as an identifier and its arguments side by side.
   // Preserve that pair rather than turning sin(x)^ into sin*(x)^.
-  const head = r.children[start - 1]
-  if (atom.type === 'paren' && head?.type === 'token' && head.kind === 'identifier') start--
+  if (isCallPair(r.children[start - 1], atom)) start--
   return start
 }
 
