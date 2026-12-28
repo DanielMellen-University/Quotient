@@ -522,3 +522,61 @@ scenario('toggle dark mode', async page => {
   return 'dark ' + dark.luminance.toFixed(1) + ' -> light ' + light.luminance.toFixed(1) + ' -> dark'
 })
 
+export async function runSuite(webDirPath, chromeBin) {
+  const server = await serveBundle(webDirPath)
+  const baseUrl = 'http://127.0.0.1:' + server.address().port
+  const { chrome, page: target, profile } = await openBrowser(chromeBin)
+  const results = []
+  let session = null
+  try {
+    session = await connect(target)
+    const page = new Page(session, baseUrl)
+    await page.load()
+    for (const sc of scenarios) {
+      const before = await errorMark(page)
+      const started = Date.now()
+      try {
+        const detail = await sc.fn(page)
+        await sleep(150)
+        await checkClean(page, before, sc.name)
+        results.push({ name: sc.name, ok: true, detail: detail || '' })
+        console.log('PASS ' + sc.name + (detail ? ' (' + detail + ')' : '') + ' [' + (Date.now() - started) + ' ms]')
+      } catch (err) {
+        let clean = ''
+        try { await checkClean(page, before, sc.name) } catch (e) { clean = '; ' + e.message }
+        results.push({ name: sc.name, ok: false, detail: err.message + clean })
+        console.log('FAIL ' + sc.name + ': ' + err.message + clean)
+      }
+    }
+    const traps = (await page.recordedTraps()).concat(session.traps)
+    console.log('totals: page errors ' + session.pageErrors.length + ', console errors ' + session.consoleErrors.length + ', WASM traps ' + traps.length)
+    for (const e of session.pageErrors) console.log('  page error: ' + e)
+    for (const e of session.consoleErrors) console.log('  console error: ' + e)
+    for (const e of traps) console.log('  wasm trap: ' + e)
+    const failed = results.filter(r => !r.ok).length
+    const dirty = session.pageErrors.length + session.consoleErrors.length + traps.length
+    console.log('e2e browser smoke: ' + (results.length - failed) + '/' + results.length + ' scenarios passed')
+    return failed === 0 && dirty === 0
+  } finally {
+    try { session?.ws.close() } catch {}
+    chrome.kill('SIGKILL')
+    server.close()
+    await rm(profile, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isMain) {
+  if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'surface.wasm'))) {
+    console.error('no ui.web bundle at ' + webDir + '; run scripts/build-ui-web.sh first')
+    process.exit(1)
+  }
+  const chromeBin = findChrome()
+  if (!chromeBin) {
+    console.error('no Chrome or Chromium binary found for the e2e browser smoke checks')
+    process.exit(1)
+  }
+  console.log('e2e browser smoke using ' + chromeBin + ' against ' + webDir)
+  const ok = await runSuite(webDir, chromeBin)
+  process.exit(ok ? 0 : 1)
+}
