@@ -15,8 +15,6 @@ import {
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
 import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
 
-const VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
-
 const selectionStyles = new WeakSet()
 function installSelectionStyle(owner) {
   if (selectionStyles.has(owner)) return
@@ -29,13 +27,15 @@ function installSelectionStyle(owner) {
 export class MathEditor {
   constructor(input, options = {}) {
     this.input = input
-    installSelectionStyle(input.ownerDocument)
+    const owner = input.ownerDocument
+    this.nativeValue = Object.getOwnPropertyDescriptor(owner.defaultView.HTMLInputElement.prototype, 'value')
+    installSelectionStyle(owner)
     this.compact = !!options.compact
-    this.host = document.createElement('span')
+    this.host = owner.createElement('span')
     this.host.className = 'mq-host' + (this.compact ? ' mq-host-compact' : '')
     input.parentNode.insertBefore(this.host, input)
     this.host.appendChild(input)
-    this.view = document.createElement('span')
+    this.view = owner.createElement('span')
     this.view.className = 'mq-view'
     this.view.setAttribute('aria-hidden', 'true')
     this.host.appendChild(this.view)
@@ -71,8 +71,8 @@ export class MathEditor {
     for (const name of ['input', 'keyup', 'keydown', 'click', 'select', 'focus', 'blur', 'scroll']) {
       input.addEventListener(name, sync)
     }
-    document.addEventListener('selectionchange', () => {
-      if (document.activeElement === input) this.sync()
+    owner.addEventListener('selectionchange', () => {
+      if (owner.activeElement === input) this.sync()
     })
     this.sync()
   }
@@ -83,10 +83,10 @@ export class MathEditor {
     const editor = this
     Object.defineProperty(this.input, 'value', {
       configurable: true,
-      get() { return VALUE.get.call(this) },
+      get() { return editor.nativeValue.get.call(this) },
       set(v) {
         const changed = String(v) !== editor.value
-        VALUE.set.call(this, v)
+        editor.nativeValue.set.call(this, v)
         if (changed) {
           editor.history.reset()
           editor.pendingNativeEdit = null
@@ -99,7 +99,7 @@ export class MathEditor {
   }
 
   get value() {
-    return VALUE.get.call(this.input)
+    return this.nativeValue.get.call(this.input)
   }
 
   // Only handle the clipboard data explicitly delivered with the user's
@@ -175,7 +175,7 @@ export class MathEditor {
       this.pendingNativeEdit = null
       this.modelOwned = true
       this.docValue = toEditorSource(next)
-      VALUE.set.call(this.input, this.docValue)
+      this.nativeValue.set.call(this.input, this.docValue)
     }
     this.mirrorCaret()
     this.sync()
@@ -224,7 +224,7 @@ export class MathEditor {
     this.docValue = state.value
     this.structuredCaret = true
     this.modelOwned = true
-    VALUE.set.call(this.input, state.value)
+    this.nativeValue.set.call(this.input, state.value)
     this.mirrorCaret()
     this.sync()
     this.input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -282,7 +282,7 @@ export class MathEditor {
 
   sync() {
     const text = this.value
-    const focused = document.activeElement === this.input
+    const focused = this.input.ownerDocument.activeElement === this.input
     const current = this.nativeSelection()
     const expected = this.mirroredSelection
     // Home/End, platform word-navigation, touch and assistive software can

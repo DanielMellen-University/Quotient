@@ -567,3 +567,9 @@ test('QT141 renders inverse hyperbolic names as operators without rewriting them
   }
   assert.match(html(documentFromTyping('arcsinhx')), /class="mq-tok mq-id"[^>]*>arcsinhx<\/span>/)
 })
+
+
+test('the editor module imports without requiring a global browser input constructor', async () => {
+  const { mathEditorFor } = await import('../math-editor.js')
+  assert.equal(mathEditorFor(null), null)
+})
