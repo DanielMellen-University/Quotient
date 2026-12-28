@@ -385,3 +385,33 @@ test('exponents inside radicals serialize', () => {
   const inner = createDocument([sup([sqrt([id('x')])], [frac([num(1)], [num(3)])])])
   assert.equal(source(inner).source, 'sqrt(x)^((1)/(3))')
 })
+
+test('matrix cells serialize as matrix literals', () => {
+  const doc = createDocument([matrix(2, 2, [[num(1), num(2)], [num(3), num(4)]])])
+  valid(doc)
+  assert.equal(source(doc).source, '[[1, 2], [3, 4]]')
+  assert.equal(source(createDocument([matrix(1, 3, [[num(1), num(2), num(3)]])])).source, '[[1, 2, 3]]')
+  assert.equal(source(createDocument([matrix(2, 1, [[num(1)], [num(2)]])])).source, '[[1], [2]]')
+  const nested = createDocument([matrix(1, 2, [[frac([num(1)], [num(2)]), sup([id('x')], [num(2)])]])])
+  assert.equal(source(nested).source, '[[(1)/(2), x^2]]')
+})
+
+test('piecewise, big operators, derivatives, and delimiters serialize to engine calls', () => {
+  const pw = createDocument([piecewise([
+    { value: [id('x')], condition: [id('x'), op('>'), num(0)] },
+    { value: [op('-'), id('x')], condition: [id('x'), op('<='), num(0)] },
+  ])])
+  assert.equal(source(pw).source, 'piecewise(x, x > 0, -x, x <= 0)')
+  const otherwise = createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }], [num(0)])])
+  assert.equal(source(otherwise).source, 'piecewise(x, x > 0, 0)')
+  assert.equal(source(createDocument([bigop('integral', { body: [sup([id('x')], [num(2)])], variable: [id('x')] }, ['variable'])])).source, 'int(x^2, x)')
+  assert.equal(source(createDocument([bigop('integral', { body: [id('x')], variable: [id('x')], lower: [num(0)], upper: [num(1)] })])).source, 'int(x, x, 0, 1)')
+  assert.equal(source(createDocument([bigop('sum', { body: [id('k')], variable: [id('k')], lower: [num(1)], upper: [id('n')] })])).source, 'sum(k, k, 1, n)')
+  assert.equal(source(createDocument([bigop('product', { body: [id('k')], variable: [id('k')], lower: [num(1)], upper: [id('n')] })])).source, 'product(k, k, 1, n)')
+  assert.equal(source(createDocument([bigop('limit', { body: [frac([id('x')], [num(2)])], variable: [id('x')], lower: [num(0)] })])).source, 'limit((x)/(2), x, 0)')
+  assert.equal(source(createDocument([derivative('derivative', { body: [id('x')], variable: [id('x')], order: [num(2)] })])).source, 'diff(x, x, 2)')
+  assert.equal(source(createDocument([derivative('partial', { body: [id('x')], variable: [id('y')] })])).source, 'partial(x, y)')
+  assert.equal(source(createDocument([abs([id('x')]), floor([id('x')]), ceil([id('x')]), bracket([id('x')]), nthroot([num(3)], [num(8)]), logbase([num(2)], [num(8)])])).source, 'abs(x)floor(x)ceil(x)(x)nthroot(3, 8)log(8, 2)')
+  assert.equal(source(createDocument([sub([id('x')], [num(1)])])).source, 'x_1')
+  assert.equal(source(createDocument([subsup([id('x')], [num(1)], [num(2)])])).source, 'x_1^2')
+})
