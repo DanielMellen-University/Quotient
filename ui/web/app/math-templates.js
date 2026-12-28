@@ -34,18 +34,18 @@ function add(name, tab, build, options = {}) {
 // Shared insertion IDs are independent of a template's primary tab: Greek
 // pi and theta are also present in their alphabetical group.
 export const PINNED_TOP_TEMPLATES = Object.freeze([
-  ['square', 'Square', '□²'],
-  ['power', 'Power', '□^□'],
-  ['sqrt', 'Square root', '√□'],
-  ['nthroot', 'Nth root', 'ⁿ√□'],
-  ['fraction', 'Fraction', '□/□'],
-  ['logbase', 'Log with base', 'logᵦ'],
+  ['square', 'Square', '□²', true],
+  ['power', 'Power', '□^□', true],
+  ['sqrt', 'Square root', '√□', true],
+  ['nthroot', 'Nth root', 'ⁿ√□', true],
+  ['fraction', 'Fraction', '□/□', true],
+  ['logbase', 'Log with base', 'logᵦ', true],
   ['pi', 'Pi', 'π'],
   ['theta', 'Theta', 'θ'],
   ['infinity', 'Infinity', '∞'],
   ['integral', 'Integral', '∫'],
   ['ddx', 'Derivative d/dx', 'd/dx'],
-].map(([id, label, caption]) => Object.freeze({ id, label, caption })))
+].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
 // Pinned top row
 add('square', 'pinned', () => ({ nodes: [sup(emptyRow(), row([num(2)]))], baseSlot: 'base' }))

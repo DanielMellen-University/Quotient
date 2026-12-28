@@ -1,6 +1,8 @@
 // The shared web math keyboard, including the pinned insertion row (QT-137).
 import { mathEditorFor } from './math-editor.js'
-import { PINNED_TOP_TEMPLATES } from './math-templates.js'
+import { createDocument } from './math-doc.js'
+import { renderMath } from './math-render.js'
+import { buildTemplate, PINNED_TOP_TEMPLATES } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -126,13 +128,19 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   top.dataset.keyboardRegion = 'top'
   top.setAttribute('role', 'group')
   top.setAttribute('aria-label', 'Pinned templates')
-  for (const { id, label, caption } of PINNED_TOP_TEMPLATES) {
+  for (const { id, label, caption, structured } of PINNED_TOP_TEMPLATES) {
     const button = node(doc, 'button', 'keyboard-template')
     button.type = 'button'
     button.dataset.keyboardTemplate = id
     button.setAttribute('aria-label', label)
     button.title = label
-    const symbol = node(doc, 'span', '', caption)
+    const symbol = node(doc, 'span', 'keyboard-key-preview')
+    if (structured) {
+      // Render only the fixed, shipped key definition (not input markup).
+      symbol.innerHTML = renderMath(createDocument(buildTemplate(id).nodes))
+    } else {
+      symbol.textContent = caption
+    }
     symbol.setAttribute('aria-hidden', 'true')
     button.append(symbol)
     // Don't blur an active editor on mouse-down. Its live structured
