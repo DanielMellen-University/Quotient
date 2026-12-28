@@ -122,7 +122,34 @@ async function intentLabels(page) {
   return 'parser-confirmed equation, integral and matrix intent without evaluation claims'
 }
 
+async function burstAndUnicode(page) {
+  await page.load()
+  await observeCore(page)
+  await write(page, 'Math input', 'π + * 3')
+  assert.deepEqual((await settled(page, SOLVE, 'invalid')).marks,
+    [{ glyph: '⋅', slot: '', underline: 'dotted' }])
+  const inputBurst = () => {
+    const input = document.getElementById('solve-input')
+    input.value = 'z + * 4'
+    input.value = 'z + * 5'
+    input.value = 'z + 6'
+    return {
+      value: input.value,
+      marked: !!input.parentElement.querySelector('.mq-syntax-error'),
+      invalid: input.getAttribute('aria-invalid'),
+      state: document.getElementById('solve-hint').dataset.validation,
+    }
+  }
+  assert.deepEqual(await page.evaluate('(' + inputBurst + ')()'),
+    { value: 'z + 6', marked: false, invalid: null, state: 'pending' })
+  assert.equal((await settled(page, SOLVE, 'valid')).value, 'z + 6')
+  const calls = await page.evaluate('globalThis.__qt149Requests')
+  assert.deepEqual(calls.filter(source => source.startsWith('z')), ['z + 6'])
+  return 'UTF-8 offsets mark the right glyph; one newest parser call after a write burst'
+}
+
 export const liveValidationScenarios = [
+  { name: 'QT-149 debounces rapid source changes and maps Unicode byte spans', fn: burstAndUnicode },
   { name: 'QT-149 accepts and identifies equation, integral and matrix input', fn: intentLabels },
   { name: 'QT-149 incomplete slots are neutral and do not call the parser', fn: incompleteSlots },
   { name: 'QT-149 Graph marks only the nested bad token and clears it on correction', fn: graphError },

@@ -646,7 +646,7 @@ function wireShell() {
     $('solve-input').value = ''
     state.solved = null
     $('solve-output').innerHTML = emptyHtml()
-      $('solve-input').focus()
+    $('solve-input').focus()
   }))
   $('action-chips').addEventListener('click', guard(e => {
     const b = e.target.closest('button')
