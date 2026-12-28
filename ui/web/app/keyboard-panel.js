@@ -101,6 +101,17 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     }
   }
   select(prefs.tab)
+  tabList.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
+    const active = groups.get(prefs.tab)?.button
+    if (event.target !== active) return
+    const next = keyboardTabForKey(prefs.tab, event.key)
+    if (!next) return
+    event.preventDefault()
+    select(next)
+    writeKeyboardPreference(storage, key, prefs)
+    groups.get(next).button.focus()
+  })
   function setOpen(open) {
     prefs.open = open
     panel.hidden = !open
