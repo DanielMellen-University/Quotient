@@ -420,3 +420,26 @@ scenario('boot the production web app', async page => {
   return canvases.length + ' canvases, ' + labels.length + ' controls'
 })
 
+scenario('solve x^2 - 5x + 6 = 0 with step-by-step output', async page => {
+  await page.clickLabel('x^2 - 5x + 6 = 0')
+  const input = await page.find('Math input')
+  assert(input && input.value === 'x^2 - 5x + 6 = 0', 'example did not fill the input')
+  await page.resetPainted()
+  await page.clickLabel('Solve now')
+  await sleep(300)
+  const painted = await page.paintedTexts()
+  const text = joined(painted)
+  assert(painted.includes('Answer'), 'answer card was not painted')
+  // The answer is typeset glyph by glyph: x = 2 , x = 3.
+  const compact = painted.join('')
+  assert(/x=2,?x=3/.test(compact), 'engine answer x = 2, x = 3 not painted, saw ' + JSON.stringify(painted.slice(-30)))
+  const steps = text.match(/(\d+) steps recorded/)
+  assert(steps && Number(steps[1]) > 0, 'step count was not painted')
+  assert(painted.includes('Steps'), 'step-by-step list was not painted')
+  const numbered = painted.filter(t => /^\d+\. /.test(t))
+  assert(numbered.length >= 3, 'expected numbered solution steps, saw ' + numbered.length)
+  assert(text.includes('factored form'), 'factored-form step missing from the step list')
+  assert(await page.find('Graph this'), 'Graph this button missing after solving')
+  return 'answer x = 2, x = 3, ' + steps[1] + ' steps recorded, ' + numbered.length + ' steps listed'
+})
+
