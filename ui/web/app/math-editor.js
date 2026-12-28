@@ -17,9 +17,19 @@ import { documentFromInputSelection, documentFromMathClipboard, documentFromTypi
 
 const VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
 
+const selectionStyles = new WeakSet()
+function installSelectionStyle(owner) {
+  if (selectionStyles.has(owner)) return
+  const style = owner.createElement('style')
+  style.textContent = '.mq-host.mq-struct-selected > input.mq-source::selection { background: transparent; }'
+  owner.head.appendChild(style)
+  selectionStyles.add(owner)
+}
+
 export class MathEditor {
   constructor(input, options = {}) {
     this.input = input
+    installSelectionStyle(input.ownerDocument)
     this.compact = !!options.compact
     this.host = document.createElement('span')
     this.host.className = 'mq-host' + (this.compact ? ' mq-host-compact' : '')
@@ -267,7 +277,11 @@ export class MathEditor {
     }
     const empty = text.length === 0
     const caret = focused && !empty ? this.doc.caret : null
-    this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, caret ? selectionEnvelope(this.doc) : null)
+    const selection = caret ? selectionEnvelope(this.doc) : null
+    this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, selection)
+    // The native input keeps its selection for platform integration, but
+    // only the typeset range should be painted when that range is visible.
+    this.host.classList.toggle('mq-struct-selected', !!selection && selection.from < selection.to)
     this.view.classList.toggle('mq-empty', empty)
     this.host.classList.toggle('mq-focused', focused)
     this.view.scrollLeft = this.input.scrollLeft

@@ -154,6 +154,8 @@ scenario('undo and redo restore a structured slot and ordinary text', async page
 scenario('copy and paste preserve fabricated math without reading the real clipboard', async page => {
   await setSolve(page, '1/2')
   await page.key('a', 2)
+  const nativeHighlight = await page.evaluate("getComputedStyle(document.getElementById('solve-input'), '::selection').backgroundColor")
+  assert(nativeHighlight === 'rgba(0, 0, 0, 0)' || nativeHighlight === 'transparent', 'native selection paints over the typeset range: ' + nativeHighlight)
   const state = await page.evaluate(solveView(
     "(() => { const i = document.getElementById('solve-input'); const clipboardData = new DataTransfer(); " +
     "i.dispatchEvent(new ClipboardEvent('copy', {clipboardData, bubbles: true, cancelable: true})); " +
