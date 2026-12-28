@@ -86,6 +86,22 @@ export function wrapPack(id, exports) {
   }
 }
 
+function labelOf(id) {
+  return PACKS[id] ? PACKS[id].label : id
+}
+
+export function packErrorMessage(id, reason, detail) {
+  const label = labelOf(id)
+  let why
+  if (reason === 'http') why = 'the server answered ' + detail
+  else if (reason === 'network') why = 'the download failed'
+  else if (reason === 'instantiate') why = 'the file could not be started'
+  else if (reason === 'protocol') why = 'it uses an unsupported protocol version'
+  else if (reason === 'mismatch') why = 'the file is not the ' + label + ' pack'
+  else why = 'it could not be loaded'
+  return 'Could not load the ' + label + ' pack because ' + why + '. The rest of Quotient still works. Try again.'
+}
+
 async function instantiateResponse(response, instantiate) {
   if (instantiate) return instantiate(await response.arrayBuffer())
   const type = (response.headers && response.headers.get('content-type')) || ''
@@ -110,22 +126,36 @@ export function createPackLoader(options = {}) {
   const cache = new Map()
   const inflight = new Map()
   const fetches = new Map()
+  const failures = new Map()
 
   async function fetchOne(id) {
     fetches.set(id, (fetches.get(id) || 0) + 1)
-    const response = await fetchFn(packUrl(id, base), { credentials: 'same-origin' })
-    if (!response || !response.ok) return { status: 'error', pack: id, reason: 'http' }
-    const result = await instantiateResponse(response, instantiate)
-    const exports = result.instance ? result.instance.exports : result.exports
-    const instance = wrapPack(id, exports)
-    const info = instance.info()
-    if (!info || info.pack !== id) return { status: 'error', pack: id, reason: 'mismatch' }
+    let response
+    try {
+      response = await fetchFn(packUrl(id, base), { credentials: 'same-origin' })
+    } catch (err) {
+      throw new PackLoadError(id, 'network', packErrorMessage(id, 'network'))
+    }
+    if (!response || !response.ok) {
+      const status = response ? response.status : 0
+      throw new PackLoadError(id, 'http', packErrorMessage(id, 'http', 'HTTP ' + status))
+    }
+    let instance
+    let info
+    try {
+      const result = await instantiateResponse(response, instantiate)
+      const exports = result.instance ? result.instance.exports : result.exports
+      instance = wrapPack(id, exports)
+      info = instance.info()
+    } catch (err) {
+      throw new PackLoadError(id, 'instantiate', packErrorMessage(id, 'instantiate'))
+    }
+    if (!info || info.pack !== id) throw new PackLoadError(id, 'mismatch', packErrorMessage(id, 'mismatch'))
     if (info.protocol !== protocol || (instance.protocol() !== null && instance.protocol() !== protocol)) {
-      return { status: 'error', pack: id, reason: 'protocol' }
+      throw new PackLoadError(id, 'protocol', packErrorMessage(id, 'protocol'))
     }
     instance.packInfo = info
-    cache.set(id, instance)
-    return { status: 'ready', pack: id, instance, cached: false }
+    return instance
   }
 
   function load(id) {
@@ -133,10 +163,19 @@ export function createPackLoader(options = {}) {
     if (PACKS[id].domain && !shipped.has(id)) return Promise.resolve({ status: 'fallback', pack: id, reason: 'not-split' })
     if (cache.has(id)) return Promise.resolve({ status: 'ready', pack: id, instance: cache.get(id), cached: true })
     if (inflight.has(id)) return inflight.get(id)
-    const pending = fetchOne(id).finally(() => inflight.delete(id))
+    const pending = fetchOne(id).then(instance => {
+      cache.set(id, instance)
+      failures.delete(id)
+      return { status: 'ready', pack: id, instance, cached: false }
+    }, err => {
+      const reason = err instanceof PackLoadError ? err.reason : 'unknown'
+      const message = err instanceof PackLoadError ? err.message : packErrorMessage(id, 'unknown')
+      failures.set(id, { reason, message })
+      return { status: 'error', pack: id, reason, message }
+    }).finally(() => inflight.delete(id))
     inflight.set(id, pending)
     return pending
   }
 
-  return { isAvailable: id => shipped.has(id), load, prefetch: id => load(id), isLoading: id => inflight.has(id), fetchCount: id => fetches.get(id) || 0, isLoaded: id => cache.has(id), loaded: () => [...cache.keys()] }
+  return { isAvailable: id => shipped.has(id), load, prefetch: id => load(id), isLoading: id => inflight.has(id), fetchCount: id => fetches.get(id) || 0, failure: id => failures.get(id) || null, isLoaded: id => cache.has(id), loaded: () => [...cache.keys()] }
 }
