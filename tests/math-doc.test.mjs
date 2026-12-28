@@ -269,3 +269,47 @@ test('up and down move between piecewise branches', () => {
   valid(p)
   assert.equal(p.caret.path[0].slot, 'value:0')
 })
+
+import { deleteSelection, hasSelection, selectAll, selectedNodes, selectionRange, setSelection } from '../ui/web/app/math-edit.js'
+
+test('selection ranges delete and collapse', () => {
+  const doc = type(createDocument(), 'abcd')
+  setSelection(doc, { path: [], offset: 1 }, { path: [], offset: 3 })
+  valid(doc)
+  assert.equal(hasSelection(doc), true)
+  assert.deepEqual(selectedNodes(doc).map(n => n.value), ['b', 'c'])
+  assert.equal(selectionRange(doc).start.offset, 1)
+  deleteSelection(doc)
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['a', 'd'])
+  assert.equal(doc.caret.offset, 1)
+  selectAll(doc)
+  assert.equal(selectedNodes(doc).length, 2)
+  moveLeft(doc)
+  assert.equal(hasSelection(doc), false)
+  assert.equal(doc.caret.offset, 0)
+})
+
+test('a backward selection is ordered and typing replaces it', () => {
+  const doc = type(createDocument(), 'abcd')
+  setSelection(doc, { path: [], offset: 3 }, { path: [], offset: 1 })
+  valid(doc)
+  assert.deepEqual(selectedNodes(doc).map(n => n.value), ['b', 'c'])
+  type(doc, 'z')
+  assert.deepEqual(doc.root.children.map(n => n.value), ['a', 'z', 'd'])
+  assert.equal(hasSelection(doc), false)
+  deleteBackward(doc)
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['a', 'd'])
+})
+
+test('a selection across slots clears both ends', () => {
+  const doc = createDocument([id('a'), frac([id('b'), id('c')], [id('d')]), id('e')])
+  setSelection(doc, { path: [{ index: 1, slot: 'numerator' }], offset: 1 }, { path: [], offset: 2 })
+  valid(doc)
+  assert.equal(hasSelection(doc), true)
+  deleteBackward(doc)
+  valid(doc)
+  assert.equal(doc.root.children[0].value, 'a')
+  assert.equal(doc.root.children[1].numerator.children.length, 1)
+})

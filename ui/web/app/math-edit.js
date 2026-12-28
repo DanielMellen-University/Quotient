@@ -74,14 +74,40 @@ export function deleteSelection(doc) {
     removeRange(r, range.start.offset, range.end.offset)
     doc.caret = pos(range.start.path, range.start.offset)
   } else {
-    // Across slots: clear every slot the selection touches between its ends,
-    // then place the caret at the start.
-    const startRow = rowAt(doc.root, range.start.path)
-    removeRange(startRow, range.start.offset, startRow.children.length)
-    const endRow = rowAt(doc.root, range.end.path)
-    if (endRow) removeRange(endRow, 0, range.end.offset)
-    doc.caret = pos(range.start.path, Math.min(range.start.offset, endOffset(startRow)))
-    if (isEmptyRow(startRow)) doc.caret.offset = 0
+    // Across slots: work in the lowest row that contains both ends. Children
+    // strictly between the two ends are removed; the slots holding the ends
+    // lose only the selected part.
+    let common = 0
+    while (common < range.start.path.length && common < range.end.path.length &&
+      range.start.path[common].index === range.end.path[common].index &&
+      range.start.path[common].slot === range.end.path[common].slot) common++
+    const lcaPath = range.start.path.slice(0, common)
+    const lca = rowAt(doc.root, lcaPath)
+    const startInside = range.start.path.length > common
+    const endInside = range.end.path.length > common
+    const startChild = startInside ? range.start.path[common].index : range.start.offset
+    const endChild = endInside ? range.end.path[common].index : range.end.offset
+    if (startInside) {
+      const startRow = rowAt(doc.root, range.start.path)
+      removeRange(startRow, range.start.offset, startRow.children.length)
+    }
+    if (endInside) {
+      const endRow = rowAt(doc.root, range.end.path)
+      removeRange(endRow, 0, range.end.offset)
+    }
+    const from = startInside ? startChild + 1 : startChild
+    const to = endInside ? endChild : endChild
+    if (to > from) lca.children.splice(from, to - from)
+    normalize(lca)
+    if (startInside && startChild < lca.children.length && lca.children[startChild] !== undefined) {
+      doc.caret = pos(range.start.path, range.start.offset)
+      const startRow = rowAt(doc.root, range.start.path)
+      if (isEmptyRow(startRow)) doc.caret.offset = 0
+      else doc.caret.offset = Math.min(doc.caret.offset, startRow.children.length)
+    } else {
+      doc.caret = pos(lcaPath, Math.min(from, endOffset(lca)))
+      if (isEmptyRow(lca)) doc.caret.offset = 0
+    }
   }
   clearSelection(doc)
   return true
@@ -380,7 +406,6 @@ export function moveDown(doc) {
   return moveVertical(doc, 1)
 }
 
-
 export function setCaret(doc, path, offset) {
   const r = rowAt(doc.root, path)
   if (!r) throw new Error('caret path does not resolve')
@@ -389,3 +414,43 @@ export function setCaret(doc, path, offset) {
   return doc
 }
 
+export function setSelection(doc, anchor, focus) {
+  if (!rowAt(doc.root, anchor.path) || !rowAt(doc.root, focus.path)) throw new Error('selection path does not resolve')
+  doc.anchor = pos(anchor.path, anchor.offset)
+  doc.caret = pos(focus.path, focus.offset)
+  if (samePos(doc.anchor, doc.caret)) doc.anchor = null
+  return doc
+}
+
+export function selectAll(doc) {
+  doc.anchor = pos([], 0)
+  doc.caret = pos([], endOffset(doc.root))
+  if (samePos(doc.anchor, doc.caret)) doc.anchor = null
+  return doc
+}
+
+// Children covered by a selection inside one row, or null.
+export function selectedNodes(doc) {
+  const range = selectionRange(doc)
+  if (!range || !samePath(range.start.path, range.end.path)) return null
+  const r = rowAt(doc.root, range.start.path)
+  if (isEmptyRow(r)) return []
+  return r.children.slice(range.start.offset, range.end.offset).map(cloneNode)
+}
+
+// Wraps the selection in a structure. kind: frac, sqrt, nthroot, sup, paren,
+// bracket, abs, floor, ceil. Without a selection the wrapper is inserted
+// empty. The caret lands in the wrapper's first empty slot, or after the
+// wrapper when every slot is filled.
+export function wrapSelection(doc, kind, make) {
+  const picked = selectedNodes(doc)
+  const wrapper = make(picked && picked.length ? picked : undefined)
+  if (picked && picked.length) deleteSelection(doc)
+  const path = clonePath(doc.caret.path)
+  insertNodes(doc, [wrapper])
+  const index = doc.caret.offset - 1
+  const slot = firstEmptySlot(wrapper)
+  if (slot && isEmptyRow(getSlot(wrapper, slot))) enterSlot(doc, path, index, slot)
+  clearSelection(doc)
+  return doc
+}
