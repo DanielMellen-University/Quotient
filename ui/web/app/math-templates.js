@@ -7,6 +7,8 @@ import {
   matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
 
+import { insertNode, insertScientificDecimal, insertScientificDigit, insertTemplate } from './math-edit.js'
+
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
 const sym = value => token(value, 'symbol')
@@ -131,6 +133,19 @@ export const SCIENTIFIC_DIGITS = Object.freeze([
 for (let d = 0; d <= 9; d++) add(String(d), 'numeric', () => ({ nodes: [num(d)] }))
 add('decimal', 'numeric', () => ({ nodes: [num('0.')] }))
 for (const o of ['+', '-']) add(o, 'numeric', () => ({ nodes: [op(o)] }))
+
+const scientificKeys = new Map()
+function scientificKey(key, caption, label, apply) {
+  scientificKeys.set(key, Object.freeze({ key, caption, label, apply }))
+}
+for (const digit of SCIENTIFIC_DIGITS) {
+  scientificKey(digit, digit, digit, doc => insertScientificDigit(doc, digit))
+}
+scientificKey('decimal', '.', 'Decimal point', insertScientificDecimal)
+
+export function insertScientificKey(doc, key) {
+  return scientificKeys.get(key)?.apply(doc) ?? false
+}
 
 export const TEMPLATES = templates
 

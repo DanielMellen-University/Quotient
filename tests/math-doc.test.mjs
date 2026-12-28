@@ -498,7 +498,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, buildTemplate, insertScientificKey, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -811,4 +811,11 @@ test('scientific decimal starts at zero, joins digits, and rejects a repeated po
   assert.equal(insertScientificDecimal(other), true)
   insertScientificDigit(other, '3')
   assert.equal(toEditorSource(valid(other)), '12.3')
+})
+
+test('scientific key IDs dispatch digits and decimal only to the live model', () => {
+  const doc = createDocument()
+  for (const key of ['1', '2', 'decimal', '5']) assert.equal(insertScientificKey(doc, key), true)
+  assert.equal(insertScientificKey(doc, 'not-a-key'), false)
+  assert.equal(toEditorSource(valid(doc)), '12.5')
 })
