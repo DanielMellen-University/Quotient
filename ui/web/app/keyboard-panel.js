@@ -89,7 +89,7 @@ export function keyboardInput(dock) {
 
 function mountTrigGroup(dock, contents) {
   const doc = dock.ownerDocument
-  for (const { id, label, keys } of TRIG_KEY_FAMILIES.slice(0, 1)) {
+  for (const { id, label, keys } of TRIG_KEY_FAMILIES.slice(0, 2)) {
     const family = node(doc, 'div', 'keyboard-trig-family')
     family.dataset.trigFamily = id
     family.setAttribute('role', 'group')

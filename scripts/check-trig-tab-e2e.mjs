@@ -70,6 +70,16 @@ async function testOrdinary(page) {
   return 'six direct clicks, six filled parentheses; caret starts inside'
 }
 
+async function testHyperbolic(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  await exercise(page, solveDock, solve, ['sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch'])
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'six hyperbolic names truly clicked, filled and serialized'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
+  { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
 ]
