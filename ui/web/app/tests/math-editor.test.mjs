@@ -468,3 +468,15 @@ test('pasted subexpressions keep tree boundaries and cross-slot selection is rep
   assert.equal(doc.anchor, null)
   assert.equal(validateDocument(doc).ok, true)
 })
+
+test('clipboard format preference is structure, then LaTeX, then linear math', async () => {
+  const { documentFromMathClipboard } = await import('../math-typing.js')
+  const { expressionClipboard } = await import('../math-serialize.js')
+  const source = createDocument([frac([num(1)], [id('v')])])
+  const data = expressionClipboard(source.root)
+  assert.deepEqual(documentFromMathClipboard({ structure: data.structure, latex: '\\sqrt{2}', plain: 'x' }).root, source.root)
+  assert.equal(documentFromMathClipboard({ structure: 'malformed', latex: '\\sqrt{2}', plain: 'x' }).root.children[0].type, 'sqrt')
+  assert.equal(documentFromMathClipboard({ latex: '\\unsupported{a}', plain: 'x^2' }).root.children[0].type, 'sup')
+  assert.equal(documentFromMathClipboard({ plain: '\\frac{2}{3}' }).root.children[0].type, 'frac')
+  assert.equal(documentFromMathClipboard({ plain: '  ' }), null)
+})

@@ -19,6 +19,8 @@ import {
   floor, nthroot, paren, row, sqrt, sub, subsup, sup, token,
 } from './math-doc.js'
 
+import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT } from './math-serialize.js'
+
 const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
 
 function lex(source) {
@@ -633,6 +635,25 @@ export function documentFromClipboardLatex(text) {
     const content = read('', 0)
     return i === source.length && content.length ? createDocument(content) : null
   } catch {
+    return null
+  }
+}
+
+export function documentFromMathClipboard({ structure = '', latex = '', plain = '' } = {}) {
+  const exact = expressionFromClipboardJson(structure)
+  if (exact && !isEmptyRow(exact)) return createDocument(exact)
+  const parsed = documentFromClipboardLatex(latex)
+  if (parsed) return parsed
+  if (typeof plain !== 'string' || !plain.trim() || plain.length > MATH_CLIPBOARD_LIMIT) return null
+  if (/\\[A-Za-z]|^\s*\$/.test(plain)) {
+    const formatted = documentFromClipboardLatex(plain)
+    if (formatted) return formatted
+  }
+  try {
+    const doc = documentFromTyping(plain.replace(/[\r\n]+/g, ' '))
+    return isEmptyRow(doc.root) ? null : doc
+  } catch {
+    // Extremely deep or malformed input should not affect the active editor.
     return null
   }
 }
