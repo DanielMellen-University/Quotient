@@ -111,7 +111,7 @@ function engineNode(node) {
     case 'sub': return engineSubscript(node)
     case 'subsup': return engineSubscript(node) + '^' + engineExponent(node.upper)
     case 'matrix':
-      return '[' + node.cells.map(line => '[' + line.map(engineRow).join(', ') + ']').join(', ') + ']'
+      return '[' + node.cells.map(line => '[' + line.map(cell => engineRow(cell)).join(', ') + ']').join(', ') + ']'
     case 'piecewise': {
       const parts = []
       for (const b of node.branches) {
@@ -156,7 +156,7 @@ function joinFactors(parts) {
   return out
 }
 
-function engineOperand(nodes) {
+function engineOperand(nodes, write = engineNode) {
   const parts = []
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]
@@ -169,7 +169,7 @@ function engineOperand(nodes) {
       parts.push({ text: node.value, prefix: true })
       continue
     }
-    const text = engineNode(node)
+    const text = write(node)
     const next = nodes[i + 1]
     const isCall = node.type === 'token' && node.kind === 'identifier' && !!next && CALLABLE.includes(next.type)
     parts.push({ text, isCall })
@@ -184,12 +184,12 @@ function engineOperand(nodes) {
   return joinFactors(merged)
 }
 
-function engineRow(r) {
+function engineRow(r, write = engineNode) {
   if (isEmptyRow(r)) return ''
   const { operands, operators } = splitRow(r.children)
-  let out = engineOperand(operands[0])
+  let out = engineOperand(operands[0], write)
   operators.forEach((op, i) => {
-    let right = engineOperand(operands[i + 1])
+    let right = engineOperand(operands[i + 1], write)
     // A sign right after an operator is a prefix sign on the next operand.
     if ((op === '+' || op === '-') && operands[i + 1].length === 0) right = ''
     if (op === ',') out += ', ' + right
@@ -210,6 +210,35 @@ export function toEngineSource(doc) {
   } catch (error) {
     return { ok: false, source: '', incomplete: false, emptySlots: [], error: String(error.message || error) }
   }
+}
+
+// The native input continues to be the app's source interface. An incomplete
+// active slot is represented by the ordinary draft spelling (2/, x^, etc.),
+// not by a visible placeholder glyph or an artificial engine variable.
+export function toEditorSource(doc) {
+  function editableRow(r) { return engineRow(r, editableNode) }
+  function grouped(r) {
+    const text = editableRow(r)
+    if (!text || /^[A-Za-z0-9.]+$/.test(text) || (r.children.length === 1 && ['paren', 'sqrt', 'nthroot'].includes(r.children[0].type))) return text
+    return '(' + text + ')'
+  }
+  function editableNode(node) {
+    switch (node.type) {
+      case 'frac': return grouped(node.numerator) + '/' + grouped(node.denominator)
+      case 'sup': return grouped(node.base) + '^' + grouped(node.upper)
+      case 'sub': return grouped(node.base) + '_' + grouped(node.lower)
+      case 'subsup': return grouped(node.base) + '_' + grouped(node.lower) + '^' + grouped(node.upper)
+      case 'sqrt': return 'sqrt(' + editableRow(node.radicand) + ')'
+      case 'nthroot': return 'nthroot(' + editableRow(node.index) + ', ' + editableRow(node.radicand) + ')'
+      case 'paren': return '(' + editableRow(node.body) + ')'
+      case 'bracket': return '[' + editableRow(node.body) + ']'
+      case 'abs': return '|' + editableRow(node.body) + '|'
+      case 'floor': case 'ceil': return node.type + '(' + editableRow(node.body) + ')'
+      case 'matrix': return '[' + node.cells.map(line => '[' + line.map(editableRow).join(', ') + ']').join(', ') + ']'
+      default: return engineNode(node)
+    }
+  }
+  return editableRow(doc.root || doc)
 }
 
 // Plain text

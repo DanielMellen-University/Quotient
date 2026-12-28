@@ -351,3 +351,12 @@ test('selected base becomes an exponent base and a second script preserves the f
   assert.equal(doc.caret.path.at(-1).slot, 'lower')
   assert.equal(validateDocument(doc).ok, true)
 })
+
+test('edited tree mirrors unambiguous engine source without placeholder tokens', async () => {
+  const { toEditorSource } = await import('../math-serialize.js')
+  assert.equal(toEditorSource(createDocument([frac([num(2)])])), '2/')
+  assert.equal(toEditorSource(createDocument([sub([id('x')], [num(1)])])), 'x_1')
+  assert.equal(toEditorSource(createDocument([sup([id('x')])])), 'x^')
+  assert.equal(toEditorSource(createDocument([frac([id('x'), op('+'), num(1)], [frac([num(2)], [id('a')])])])), '(x + 1)/(2/a)')
+  assert.equal(toEditorSource(createDocument()), '')
+})
