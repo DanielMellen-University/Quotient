@@ -66,3 +66,11 @@ export function graphDropIndex(rects, id, y) {
   const before = choices.findIndex(rect => y < (rect.top + rect.bottom) / 2)
   return before < 0 ? choices.length : before
 }
+
+export function graphRailScrollStep(top, bottom, y) {
+  if (y < top || y >= bottom || bottom <= top) return 0
+  const edge = Math.min(36, (bottom - top) / 4)
+  if (y < top + edge) return -Math.ceil((1 - (y - top) / edge) * 14)
+  if (y > bottom - edge) return Math.ceil((1 - (bottom - y) / edge) * 14)
+  return 0
+}

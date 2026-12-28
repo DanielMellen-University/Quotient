@@ -8,7 +8,7 @@ import { getOperation, operationForChip, packForOperation, validateOperationInpu
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard } from './keyboard-panel.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -672,6 +672,8 @@ function wireKeyboardReorder(rows, rowOf) {
 function wirePointerReorder(rows, rowOf) {
   let drag = null
   let marker = null
+  let scrollFrame = 0
+  const rail = $('rail')
 
   function clearMarker() {
     marker?.classList.remove('drop-before', 'drop-after')
@@ -680,7 +682,7 @@ function wirePointerReorder(rows, rowOf) {
 
   function showDrop(event) {
     clearMarker()
-    const rect = $('rail').getBoundingClientRect()
+    const rect = rail.getBoundingClientRect()
     if (event.clientX < rect.left || event.clientX >= rect.right ||
         event.clientY < rect.top || event.clientY >= rect.bottom) return null
     const regions = [...rows.children].map(el => {
@@ -695,13 +697,28 @@ function wirePointerReorder(rows, rowOf) {
     return to
   }
 
+  function scrollDuringDrag() {
+    scrollFrame = 0
+    if (!drag?.active || !drag.point) return
+    const { clientX, clientY } = drag.point
+    const rect = rail.getBoundingClientRect()
+    if (clientX < rect.left || clientX >= rect.right) return
+    const edgeTop = $('rail').querySelector('.rail-head').getBoundingClientRect().bottom
+    const step = graphRailScrollStep(Math.max(rect.top, edgeTop), rect.bottom, clientY)
+    if (!step) return
+    const before = rail.scrollTop
+    rail.scrollTop += step
+    showDrop(drag.point)
+    if (rail.scrollTop !== before) scrollFrame = requestAnimationFrame(scrollDuringDrag)
+  }
+
   rows.addEventListener('pointerdown', guard(event => {
     const handle = event.target.closest('.row-reorder')
     if (!handle || !event.isPrimary || event.button !== 0 || drag) return
     const row = rowOf(handle)
     if (!row) return
     setKeyboardMove(null)
-    drag = { row, handle, id: event.pointerId, start: event.clientY, active: false, to: null }
+    drag = { row, handle, id: event.pointerId, start: event.clientY, active: false, point: null }
     handle.setPointerCapture(event.pointerId)
   }))
 
@@ -710,7 +727,9 @@ function wirePointerReorder(rows, rowOf) {
     if (!drag.active && Math.abs(event.clientY - drag.start) < 5) return
     drag.active = true
     rowEl(drag.row)?.classList.add('row-moving')
-    drag.to = showDrop(event)
+    drag.point = { clientX: event.clientX, clientY: event.clientY }
+    showDrop(drag.point)
+    if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollDuringDrag)
   }))
 
   function finish(event, commit) {
@@ -718,6 +737,8 @@ function wirePointerReorder(rows, rowOf) {
     const { row, active } = drag
     const to = active && commit ? showDrop(event) : null
     drag = null
+    cancelAnimationFrame(scrollFrame)
+    scrollFrame = 0
     clearMarker()
     rowEl(row)?.classList.remove('row-moving')
     if (to !== null) placeGraphRow(row, to)

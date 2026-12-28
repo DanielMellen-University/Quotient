@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -84,4 +84,14 @@ test('drop indices are stable for unequal rows and moves across the original pos
   assert.equal(graphDropIndex(rects, 1, 96), 0)
   assert.equal(graphDropIndex(rects, 1, 97), 1)
   assert.equal(graphDropIndex(rects, 1, NaN), null)
+})
+
+test('drag auto-scroll uses bounded edge zones even in a short mobile rail', () => {
+  assert.equal(graphRailScrollStep(50, 250, 150), 0)
+  assert.equal(graphRailScrollStep(50, 250, 50), -14)
+  assert.equal(graphRailScrollStep(50, 250, 249), 14)
+  assert.equal(graphRailScrollStep(50, 250, 250), 0)
+  assert.ok(graphRailScrollStep(50, 70, 51) < 0)
+  assert.ok(graphRailScrollStep(50, 70, 69) > 0)
+  assert.equal(graphRailScrollStep(50, 70, 60), 0)
 })
