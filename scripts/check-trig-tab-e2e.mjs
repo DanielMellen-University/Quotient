@@ -88,8 +88,18 @@ async function testInverse(page) {
   return 'six inverse trig names truly clicked, filled and serialized'
 }
 
+async function testInverseHyperbolic(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  await exercise(page, solveDock, solve, ['arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch'])
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'six inverse hyperbolic names truly clicked, filled and serialized'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
   { name: 'QT-141 inverse trig keys insert in Solve', fn: testInverse },
+  { name: 'QT-141 inverse hyperbolic keys insert in Solve', fn: testInverseHyperbolic },
 ]
