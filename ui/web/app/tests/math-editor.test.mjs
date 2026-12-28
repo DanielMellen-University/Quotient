@@ -290,3 +290,13 @@ test('native full-field selection includes an entire fraction in either directio
     assert.equal(selectedExpression(doc).children[0].type, 'frac')
   }
 })
+
+test('selection paint highlights a whole fraction without styling its descendants independently', async () => {
+  const { selectionEnvelope, setSelection } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+x')
+  setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 1 })
+  const result = renderMath(doc, doc.caret, selectionEnvelope(doc))
+  assert.equal(count(result, 'mq-selected'), 1)
+  assert.match(result, /mq-selected" style="[^"]+" data-index="0"><span class="mq-frac"/)
+  assert.equal(count(result, 'mq-caret'), 1)
+})

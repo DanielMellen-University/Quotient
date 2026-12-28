@@ -6,7 +6,7 @@
 // child carries data-index, so the caret can be placed at a gap between
 // children. Empty slots render a dashed placeholder box.
 
-import { DELIMITERS, getSlot, isEmptyRow, pathKey } from './math-doc.js'
+import { DELIMITERS, getSlot, isEmptyRow, pathKey, samePath } from './math-doc.js'
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
@@ -61,7 +61,10 @@ export function renderRow(r, path = [], caret = null) {
   } else {
     r.children.forEach((child, index) => {
       inner += caretHtml(caret, path, index)
-      inner += '<span class="mq-child" data-index="' + index + '">' + renderNode(child, path, index, caret) + '</span>'
+      const selection = caret?.selection
+      const chosen = selection && samePath(selection.path, path) && index >= selection.from && index < selection.to
+      const decoration = chosen ? ' mq-selected" style="background:var(--accent-soft);border-radius:2px' : ''
+      inner += '<span class="mq-child' + decoration + '" data-index="' + index + '">' + renderNode(child, path, index, caret) + '</span>'
     })
     inner += caretHtml(caret, path, r.children.length)
   }
@@ -263,9 +266,10 @@ export function renderNode(node, path = [], index = 0, caret = null) {
 }
 
 // Renders a whole document. caret is { path, offset } or null.
-export function renderMath(doc, caret = null) {
+export function renderMath(doc, caret = null, selection = null) {
   const root = doc.root ? doc.root : doc
-  return '<span class="mq-math">' + renderRow(root, [], caret) + '</span>'
+  const decoration = caret && selection ? { ...caret, selection } : caret
+  return '<span class="mq-math">' + renderRow(root, [], decoration) + '</span>'
 }
 
 export { DELIMITERS }
