@@ -108,6 +108,37 @@ scenario('first paint downloads the core pack and no domain pack', async site =>
   return site.requests.length + ' requests, 0 domain packs'
 })
 
+scenario('a domain operation fetches its pack once, shares concurrent loads, and caches it', async site => {
+  site.modes['packs/quotient_algebra.wasm'] = 'hold'
+  const page = await open(site, '?packs=algebra')
+  assert(site.domainRequests().length === 0, 'first paint downloaded domain packs: ' + site.domainRequests())
+  await page.clickLabel('Math input')
+  await page.key('a', 2)
+  await site.session.send('Input.insertText', { text: 'x^2 - 5x + 6 = 0' })
+  await page.key('Enter')
+  await page.waitFor(async () => (await output(page)).loading, 5000, 'loading indicator did not appear')
+  const loading = await output(page)
+  assert(/Loading the algebra pack/.test(loading.loadingText), 'unexpected loading text ' + loading.loadingText)
+  // Two more solves and two direct loader calls while the first load is held.
+  await page.key('Enter')
+  await page.evaluate("document.getElementById('solve-form').requestSubmit()")
+  const concurrent = page.evaluate("Promise.all([window.__quotientPacks.load('algebra'), window.__quotientPacks.prefetch('algebra')]).then(rs => rs.map(r => r.status).join(','))")
+  await sleep(400)
+  assert(site.packRequests('quotient_algebra.wasm') === 1, 'concurrent requests fetched the algebra pack ' + site.packRequests('quotient_algebra.wasm') + ' times')
+  site.release()
+  assert(await concurrent === 'ready,ready', 'concurrent loader calls did not resolve ready')
+  await page.waitFor(async () => (await output(page)).answer === 'x=2,x=3', 5000, 'answer did not appear after the pack loaded')
+  await solveText(page, 'factor(x^3 - 8)')
+  await sleep(300)
+  const again = await output(page)
+  assert(again.answer.length > 0 && !again.loading, 'cached solve did not answer: ' + JSON.stringify(again))
+  assert(site.packRequests('quotient_algebra.wasm') === 1, 'cached pack was fetched again')
+  assert(site.packRequests('quotient_calculus.wasm') === 0, 'calculus pack was fetched')
+  const loaded = await page.evaluate("window.__quotientPacks.loaded().join(',')")
+  assert(loaded.split(',').includes('algebra'), 'algebra pack not cached, loaded: ' + loaded)
+  return 'algebra fetched once, answer ' + again.answer
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
