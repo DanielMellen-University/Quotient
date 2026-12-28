@@ -33,3 +33,15 @@ export function writeKeyboardPreference(storage, key, { open, tab }) {
     // Storage can be disabled or full. Ephemeral keyboard state still works.
   }
 }
+
+export function keyboardTabForKey(current, key) {
+  const n = KEYBOARD_TABS.length
+  const i = KEYBOARD_TABS.findIndex(tab => tab.id === keyboardTab(current))
+  const target = {
+    ArrowLeft: (i + n - 1) % n,
+    ArrowRight: (i + 1) % n,
+    Home: 0,
+    End: n - 1,
+  }
+  return Object.hasOwn(target, key) ? KEYBOARD_TABS[target[key]].id : null
+}

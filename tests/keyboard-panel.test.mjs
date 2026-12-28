@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
+import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
 test('keyboard panel has the nine approved tab names in order', () => {
   assert.deepEqual(KEYBOARD_TABS.map(tab => tab.label), [
@@ -25,4 +25,15 @@ test('keyboard preferences keep each surface separate and survive invalid storag
   const disabled = { getItem() { throw new Error('denied') }, setItem() { throw new Error('denied') } }
   assert.doesNotThrow(() => writeKeyboardPreference(disabled, 'graph', { open: true, tab: 'matrix' }))
   assert.deepEqual(readKeyboardPreference(disabled, 'graph'), { open: false, tab: 'basic' })
+})
+
+test('keyboard tab navigation wraps and supports Home and End', () => {
+  assert.equal(keyboardTabForKey('basic', 'ArrowLeft'), 'numeric')
+  assert.equal(keyboardTabForKey('numeric', 'ArrowRight'), 'basic')
+  assert.equal(keyboardTabForKey('basic', 'ArrowRight'), 'greek-lower')
+  assert.equal(keyboardTabForKey('matrix', 'Home'), 'basic')
+  assert.equal(keyboardTabForKey('basic', 'End'), 'numeric')
+  assert.equal(keyboardTabForKey('missing', 'ArrowRight'), 'greek-lower')
+  assert.equal(keyboardTabForKey('basic', 'Tab'), null)
+  assert.equal(keyboardTabForKey('basic', 'constructor'), null)
 })
