@@ -150,3 +150,16 @@ class Page {
   }
 
   // Saves the app surface (#surface) at the emulated 2x device scale.
+  async shotSurface(name) {
+    const r = await this.s.evaluate("(() => { const b = document.getElementById('surface').getBoundingClientRect(); return { x: b.left, y: b.top, width: b.width, height: b.height } })()")
+    const shot = await this.s.send('Page.captureScreenshot', {
+      format: 'png',
+      clip: { x: r.x, y: r.y, width: r.width, height: r.height, scale: 1 },
+      captureBeyondViewport: true,
+    })
+    const file = join(outDir, name + '.png')
+    await writeFile(file, Buffer.from(shot.result.data, 'base64'))
+    console.log('wrote ' + file)
+  }
+}
+
