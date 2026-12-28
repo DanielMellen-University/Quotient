@@ -3,7 +3,7 @@ import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
-import { PACKS, createPackLoader, packForSolve } from './pack-loader.js'
+import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -603,6 +603,7 @@ function toggleHud(force) {
 
 async function boot() {
   engine = await loadEngine()
+  for (const id of packsFromQuery(location.search)) packs.setAvailable(id, true)
   globalThis.__quotientPacks = packs
   await packs.load('core')
   wireShell()
