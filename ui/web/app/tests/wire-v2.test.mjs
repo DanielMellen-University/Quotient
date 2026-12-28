@@ -40,3 +40,29 @@ test('rejects source and tree together and an empty operation id', () => {
   assert.equal(encodeV2Request('core.parse', { source: 'x', tree: {} }).response.error.code, 'INVALID_REQUEST')
   assert.equal(encodeV2Request('', { source: 'x' }).ok, false)
 })
+
+test('normalizes v1 responses into typed results', () => {
+  const v1 = { v: 1, ok: true, result: { statements: 1, text: 'x + 1', latex: 'x + 1' }, steps: [], error: null }
+  const typed = normalizeResponse(v1, 'parse')
+  assert.equal(typed.ok, true)
+  assert.equal(typed.result.kind, 'expression')
+  assert.equal(typed.result.text, 'x + 1')
+  assert.equal(normalizeResponse({ v: 1, ok: true, result: { text: '[[1, 2], [3, 4]]', latex: '' }, steps: [], error: null }, 'parse').result.kind, 'matrix')
+  assert.equal(tagV1Result('classify', { kind: 'explicit' }).kind, 'text')
+  assert.equal(tagV1Result('plot_explicit', { segments: [] }).kind, 'plot')
+  assert.equal(tagV1Result('solve_quadratic', { roots: [] }).kind, 'equation_set')
+})
+
+test('normalizes v1 and v2 errors with span, slot, and pack', () => {
+  const v1 = normalizeResponse({ v: 1, ok: false, result: null, steps: [], error: { code: 'PARSE_ERROR', kind: 'UnexpectedToken', message: 'bad', start: 4, end: 5 } })
+  assert.deepEqual(v1.error.span, { start: 4, end: 5 })
+  assert.equal(v1.error.pack, 'engine')
+  const v2 = normalizeResponse({ v: 2, id: 'r-1', ok: false, result: null, steps: [], error: { code: 'INCOMPLETE_INPUT', kind: '', message: 'empty', start: 0, end: 0, span: { start: 0, end: 0 }, slot: '0.numerator', pack: 'core', retryable: false } })
+  assert.equal(v2.id, 'r-1')
+  assert.equal(v2.error.slot, '0.numerator')
+  assert.equal(v2.error.pack, 'core')
+})
+
+test('lists the nine result kinds', () => {
+  assert.deepEqual([...RESULT_KINDS], ['expression', 'equation_set', 'interval', 'matrix', 'vector', 'set', 'truth_table', 'plot', 'text'])
+})
