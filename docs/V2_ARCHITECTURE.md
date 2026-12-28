@@ -595,3 +595,88 @@ right rendering without inspecting the operation.
    loader refuses a pack whose protocol version the host does not support.
 5. Adding an operation or an optional field does not change the protocol
    version. Removing or renaming a field does.
+
+## 15. Typed errors and step records
+
+### Errors
+
+Errors keep the v1 shape and add fields that the host and the editor need:
+
+```json
+{
+  "v": 2,
+  "id": "r-18",
+  "ok": false,
+  "result": null,
+  "steps": [],
+  "error": {
+    "code": "PARSE_ERROR",
+    "kind": "unexpected_token",
+    "message": "Expected an expression",
+    "start": 4,
+    "end": 5,
+    "pack": "core",
+    "retryable": false
+  }
+}
+```
+
+- `code` is a stable machine-readable code. The v1 codes stay:
+  `INVALID_REQUEST`, `UNSUPPORTED_VERSION`, `UNKNOWN_OP`,
+  `REQUEST_TOO_LARGE`, `PARSE_ERROR`, `CLASSIFY_ERROR`, `FORMAT_ERROR`,
+  `MULTIPLE_STATEMENTS`, `INVALID_STEPS`, `STEP_LIMIT`, `OUTPUT_LIMIT`,
+  `POLAR_ERROR`, and `EVALUATION_ERROR`.
+- v2 adds host-side codes that no pack produces: `PACK_LOAD_FAILED`,
+  `PACK_INCOMPATIBLE`, and `INCOMPLETE_INPUT` (an empty editor slot).
+- `pack` names the pack or host component that produced the error.
+- `retryable` is true only for load failures that a retry can fix.
+- `start` and `end` are byte offsets into the source, as in v1. For
+  structured input they refer to the serialized source, and the editor maps
+  them back to a slot.
+
+Malformed JSON and math syntax errors return an error envelope and never trap
+the module, as in v1.
+
+### Step records
+
+Steps keep the v1 record written by `engine/src/steps.blood`: rule key, title,
+explanation, and before and after snapshots in plain text and LaTeX, with
+nested groups. v2 adds an optional `pack` field on each step so a result built
+from more than one call can show where each step came from. Step limits and
+the `STEP_LIMIT` error stay as they are.
+
+## 16. JS host operation registry and pack router
+
+The operation registry is a data file in the web host. It lists every
+operation the UI can run, and it drives the Solve action chips, the See All
+menu, and the command palette from one source.
+
+Each entry has:
+
+| Field | Meaning |
+|---|---|
+| `id` | Namespaced operation id, for example `algebra.factor` |
+| `title` | Label shown in the UI |
+| `category` | See All category, for example Algebra or Calculus |
+| `pack` | Pack that owns the operation |
+| `inputs` | Required inputs and their kinds |
+| `template` | Editor template inserted when the operation needs arguments |
+| `result` | Expected result kind |
+
+The registry is data, so adding an operation does not grow the core pack.
+
+### Routing
+
+1. The UI picks a registry entry and collects its inputs from the editor.
+2. The router validates the inputs against the entry. Missing or empty slots
+   return `INCOMPLETE_INPUT` without loading a pack.
+3. The router asks the loader for the entry's pack (section 12).
+4. The router builds a v2 request and calls the pack's `quotient_call`.
+5. The router checks the response envelope and passes the typed result to the
+   UI.
+6. If the operation needs a result from another pack, the router makes that
+   call first and passes the result in `options`.
+
+Auto mode keeps the current behavior: the host asks the core to classify the
+input, then picks the registry entry that matches, for example a calculus
+intent goes to the calculus pack and an equation goes to the algebra pack.
