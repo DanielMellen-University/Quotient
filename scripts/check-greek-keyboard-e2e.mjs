@@ -252,4 +252,29 @@ export const greekKeyboardScenarios = [
       return 'roving tabs hide the other alphabet; Escape restores disclosure focus'
     },
   },
+  {
+    name: 'QT-140 native Enter and Space activate Greek keys without submitting Solve',
+    async fn(page) {
+      await openGroup(page, solve, upper)
+      await page.evaluate(`(() => {
+        const form = document.querySelector('#solve-form')
+        form.dataset.greekSubmitted = 'no'
+        form.addEventListener('submit', () => { form.dataset.greekSubmitted = 'yes' })
+      })()`)
+      for (const [id, key, code, number, value] of [
+        ['Xi', 'Enter', 'Enter', 13, '\r'], ['Omega', ' ', 'Space', 32, ' '],
+      ]) {
+        await setSource(page, solve)
+        await page.evaluate(`document.querySelector(${JSON.stringify(keySelector(solve, upper, id))}).focus()`)
+        const event = { key, code, windowsVirtualKeyCode: number, nativeVirtualKeyCode: number }
+        await page.s.send('Input.dispatchKeyEvent', { type: 'keyDown', text: value, unmodifiedText: value, ...event })
+        await page.s.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
+        assert.equal((await editState(page, solve)).source, id)
+        assert.equal((await editState(page, solve)).focused, true)
+      }
+      assert.equal(await page.evaluate("document.querySelector('#solve-form').dataset.greekSubmitted"), 'no')
+      await resetGroup(page, solve)
+      return 'native activation inserts one letter and restores caret focus'
+    },
+  },
 ]
