@@ -540,6 +540,15 @@ priv fn speak_at(expr: quotient_engine.ast.Expr, depth: u32) -> str {
             out.push(speak_at(std.Box.view(inner), depth))
             move out
         }
+        .Pow(base, exp) => speak_pow(std.Box.view(base), std.Box.view(exp), depth)
+        .Rel(op, lhs, rhs) => {
+            let out = speak_at(std.Box.view(lhs), depth)
+            out.push(" ")
+            out.push(speak_rel(op))
+            out.push(" ")
+            out.push(speak_at(std.Box.view(rhs), depth))
+            move out
+        }
         .Div(num, den) => {
             let out = speak_at(std.Box.view(num), depth + 1u32)
             out.push(" over ")
@@ -548,4 +557,91 @@ priv fn speak_at(expr: quotient_engine.ast.Expr, depth: u32) -> str {
         }
         _ => "expression"
     }
+}
+
+priv fn speak_rel(op: quotient_engine.ast.RelOp) -> str {
+    match op {
+        .Eq => "equals"
+        .Ne => "is not equal to"
+        .Lt => "is less than"
+        .Le => "is less than or equal to"
+        .Gt => "is greater than"
+        .Ge => "is greater than or equal to"
+    }
+}
+
+priv fn small_number(expr: quotient_engine.ast.Expr) -> Option<str> {
+    match expr {
+        .Num(n) => {
+            if n.denominator() == std.bigint.BigInt.one() && !n.is_negative() {
+                return .Some(n.to_str())
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn needs_group(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Add(_) | .Rel(_, _, _) | .Neg(_) => true
+        .Num(n) => n.is_negative()
+        .Float(f) => f < 0.0
+        _ => false
+    }
+}
+
+priv fn grouped(expr: quotient_engine.ast.Expr, depth: u32) -> str {
+    if needs_group(expr) {
+        let out = "open parenthesis "
+        out.push(speak_at(expr, depth))
+        out.push(" close parenthesis")
+        return move out
+    }
+    speak_at(expr, depth)
+}
+
+/// Powers: "x squared", "x cubed", "x to the power of 4", "x to the
+/// power of n plus 1". A subscripted base keeps its subscript first.
+priv fn speak_pow(base: quotient_engine.ast.Expr, exp: quotient_engine.ast.Expr, depth: u32) -> str {
+    let out = ""
+    match base {
+        .Var(name) => out.push(speak_name(name))
+        .Call(fname, args) => {
+            if (fname == "sub" || fname == "subscript") && args.len() == 2u64 {
+                out.push(speak_at(args[0u64], depth))
+                out.push(" sub ")
+                out.push(speak_at(args[1u64], depth + 1u32))
+            } else {
+                out.push(grouped(base, depth))
+            }
+        }
+        _ => out.push(grouped(base, depth))
+    }
+    if small_number(exp) is .Some(k) {
+        if k == "2" {
+            out.push(" squared")
+            return move out
+        }
+        if k == "3" {
+            out.push(" cubed")
+            return move out
+        }
+    }
+    match exp {
+        .Div(num, den) => {
+            if small_number(std.Box.view(num)) is .Some(a) {
+                if small_number(std.Box.view(den)) is .Some(b) {
+                    if a == "1" && b == "2" {
+                        out.push(" to the power of one half")
+                        return move out
+                    }
+                }
+            }
+        }
+        _ => ()
+    }
+    out.push(" to the power of ")
+    out.push(speak_at(exp, depth + 1u32))
+    move out
 }
