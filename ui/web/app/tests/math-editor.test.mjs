@@ -550,3 +550,14 @@ test('incremental composite relations become one baseline operator token', async
     assert.equal(toEditorSource(doc), 'x^(x ' + relation + ' 2)')
   }
 })
+
+import { syntaxCharacterRange } from '../math-editor.js'
+
+test('validation maps engine UTF-8 boundaries to editor UTF-16 positions', () => {
+  assert.deepEqual(syntaxCharacterRange('2 + * 3', { start: 4, end: 5 }), { start: 4, end: 5 })
+  assert.deepEqual(syntaxCharacterRange('π + @', { start: 5, end: 6 }), { start: 4, end: 5 })
+  assert.deepEqual(syntaxCharacterRange('a😀b', { start: 1, end: 5 }), { start: 1, end: 3 })
+  assert.deepEqual(syntaxCharacterRange('π', { start: 2, end: 2 }), { start: 1, end: 1 })
+  assert.equal(syntaxCharacterRange('π', { start: 1, end: 2 }), null)
+  assert.equal(syntaxCharacterRange('π', { start: 0, end: 3 }), null)
+})

@@ -345,3 +345,23 @@ export function attachRowEditors(container) {
   for (const input of container.querySelectorAll('input.row-input')) out.push(attachMathEditor(input, { compact: true }))
   return out
 }
+
+// Core parser offsets are UTF-8 byte boundaries, while browser input and
+// the editor's source ranges use UTF-16 code units.
+const syntaxEncoder = new TextEncoder()
+
+export function syntaxCharacterRange(source, span) {
+  if (!Number.isSafeInteger(span?.start) || !Number.isSafeInteger(span?.end) ||
+      span.start < 0 || span.end < span.start) return null
+  let byte = 0
+  let character = 0
+  let start = null
+  for (const scalar of source) {
+    if (byte === span.start) start = character
+    if (byte === span.end) return start === null ? null : { start, end: character }
+    byte += syntaxEncoder.encode(scalar).length
+    character += scalar.length
+  }
+  if (byte === span.start) start = character
+  return byte === span.end && start !== null ? { start, end: character } : null
+}
