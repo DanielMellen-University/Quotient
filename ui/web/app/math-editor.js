@@ -10,10 +10,10 @@ import { gapAtPoint, renderMath } from './math-render.js'
 import { cloneDocument, isEmptyRow } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertNotation, insertTypedExpression,
-  moveArrow, movePlaceholder, selectAll, selectionEnvelope, setSelection,
+  moveArrow, movePlaceholder, replaceExpression, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
-import { toEditorSource } from './math-serialize.js'
-import { documentFromInputSelection, documentFromTyping, offsetForPosition } from './math-typing.js'
+import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
+import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
 
 const VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
 
@@ -40,6 +40,9 @@ export class MathEditor {
     this.watchValue()
     input.addEventListener('keydown', event => this.handleNavigation(event))
     input.addEventListener('beforeinput', event => this.handleEdit(event))
+    input.addEventListener('copy', event => this.copyExpression(event))
+    input.addEventListener('cut', event => this.copyExpression(event, true))
+    input.addEventListener('paste', event => this.pasteExpression(event))
     input.addEventListener('input', () => {
       const pending = this.pendingNativeEdit
       this.pendingNativeEdit = null
@@ -85,6 +88,39 @@ export class MathEditor {
 
   get value() {
     return VALUE.get.call(this.input)
+  }
+
+  // Only handle the clipboard data explicitly delivered with the user's
+  // copy/cut/paste event. Never ask for browser clipboard permissions.
+  copyExpression(event, cut = false) {
+    const transfer = event.clipboardData
+    if (!transfer || event.defaultPrevented) return
+    this.sync()
+    const data = expressionClipboard(selectedExpression(this.doc))
+    if (!data) return
+    try { transfer.setData('text/plain', data.plain) } catch { return }
+    try { transfer.setData('text/latex', data.latex) } catch {}
+    if (data.structure) {
+      try { transfer.setData(MATH_CLIPBOARD_TYPE, data.structure) } catch {}
+    }
+    event.preventDefault()
+    if (cut) this.applyEdit(deleteExpressionSelection)
+  }
+
+  pasteExpression(event) {
+    const transfer = event.clipboardData
+    if (!transfer || event.defaultPrevented) return
+    const plain = transfer.getData('text/plain')
+    const latex = transfer.getData('text/latex') || transfer.getData('text/x-latex')
+    const structure = transfer.getData(MATH_CLIPBOARD_TYPE)
+    const pasted = documentFromMathClipboard({ plain, latex, structure })
+    if (!pasted) {
+      if (plain.length > MATH_CLIPBOARD_LIMIT) event.preventDefault()
+      return
+    }
+    event.preventDefault()
+    this.sync()
+    this.applyEdit(doc => replaceExpression(doc, pasted.root))
   }
 
   beginPointer(event) {

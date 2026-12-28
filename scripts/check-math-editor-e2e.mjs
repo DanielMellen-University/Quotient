@@ -136,6 +136,27 @@ scenario('undo and redo restore a structured slot and ordinary text', async page
   return 'undo/redo preserved structure and cleared stale redo after typing'
 })
 
+scenario('copy and paste preserve fabricated math without reading the real clipboard', async page => {
+  await setSolve(page, '1/2')
+  await page.key('a', 2)
+  const state = await page.evaluate(solveView(
+    "(() => { const i = document.getElementById('solve-input'); const clipboardData = new DataTransfer(); " +
+    "i.dispatchEvent(new ClipboardEvent('copy', {clipboardData, bubbles: true, cancelable: true})); " +
+    "const plain = clipboardData.getData('text/plain'); const latex = clipboardData.getData('text/latex'); " +
+    "const tree = clipboardData.getData('application/x-quotient-math+json'); " +
+    "i.value = ''; i.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true})); " +
+    "return { plain, latex, tree: JSON.parse(tree), value: i.value, frac: !!v.querySelector('.mq-frac') } })()"))
+  assert(state.plain === '1/2' && state.latex === '\\frac{1}{2}' && state.tree.version === 1, 'copy formats differ: ' + JSON.stringify(state))
+  assert(state.frac && state.value === '1/2', 'copied structure did not paste identically')
+  const result = await page.evaluate(solveView(
+    "(() => { const i = document.getElementById('solve-input'); i.value = ''; const clipboardData = new DataTransfer(); " +
+    "clipboardData.setData('text/latex', '\\\\sqrt{5}'); " +
+    "i.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true,cancelable:true})); " +
+    "return { value:i.value, root:!!v.querySelector('.mq-sqrt') } })()"))
+  assert(result.root && result.value === 'sqrt(5)', 'LaTeX-only paste did not build the radical: ' + JSON.stringify(result))
+  return 'in-memory clipboard supplied plain, LaTeX, and lossless structured math'
+})
+
 scenario('typed pi and relations render as symbols', async page => {
   await setSolve(page, 'pi <= x >= 2, x != 3')
   const text = await page.evaluate(solveView('v.textContent'))
