@@ -7,6 +7,7 @@ import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-lo
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
+import { mountMathKeyboard } from './keyboard-panel.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -722,6 +723,7 @@ async function boot() {
   globalThis.__quotientPacks = packs
   await packs.load('core')
   attachMathEditor($('solve-input'))
+  mountMathKeyboard($('solve-keyboard'))
   wireShell()
   wireRail()
   wireGraph()

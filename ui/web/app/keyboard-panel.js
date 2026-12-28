@@ -45,3 +45,27 @@ export function keyboardTabForKey(current, key) {
   }
   return Object.hasOwn(target, key) ? KEYBOARD_TABS[target[key]].id : null
 }
+
+function node(doc, name, className, text) {
+  const el = doc.createElement(name)
+  if (className) el.className = className
+  if (text) el.textContent = text
+  return el
+}
+
+export function mountMathKeyboard(dock) {
+  const doc = dock.ownerDocument
+  const toggle = node(doc, 'button', 'keyboard-toggle', 'Math keyboard')
+  toggle.type = 'button'
+  const panel = node(doc, 'section', 'keyboard-panel')
+  panel.id = dock.id + '-panel'
+  panel.setAttribute('aria-label', 'Math keyboard')
+  toggle.setAttribute('aria-controls', panel.id)
+  function setOpen(open) {
+    panel.hidden = !open
+    toggle.setAttribute('aria-expanded', String(open))
+  }
+  setOpen(false)
+  toggle.addEventListener('click', () => setOpen(panel.hidden))
+  dock.replaceChildren(toggle, panel)
+}
