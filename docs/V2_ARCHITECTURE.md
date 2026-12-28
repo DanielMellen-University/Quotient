@@ -821,3 +821,51 @@ missing from the live app are matrices, data tables, regressions, piecewise and
 domain restrictions, local save and URL share, PNG and SVG export, the command
 palette, and the tangent and secant explorer. The live web app wiring ticket
 brings those into `ui/web/app/`.
+
+## 19. Structured math document tree and WYSIWYG contract
+
+The v2 editor edits a structured math tree instead of a flat text string. The
+tree is the source of truth for the editor. Source text, plain text, and LaTeX
+are derived from it.
+
+### Node kinds
+
+| Node | Slots |
+|---|---|
+| Row | Ordered children |
+| Symbol, number, identifier | None |
+| Fraction | Numerator, denominator |
+| Superscript, subscript, both | Base, upper, lower |
+| Square root, nth root | Radicand, index |
+| Parentheses, brackets, absolute value, floor, ceiling | Body |
+| Big operator (integral, sum, product, limit) | Body, lower, upper, variable |
+| Derivative and partial | Body, variable, order |
+| Piecewise | Value and condition per branch, optional otherwise |
+| Matrix | One slot per cell, fixed rows and columns |
+| Placeholder | Empty slot |
+
+### Editing invariants
+
+- Every slot holds a row, and a row may be empty only as a placeholder.
+- The caret is always inside exactly one slot.
+- Insert, delete, and moving into or out of a slot keep the invariants, and
+  the invariants are checked after every edit in tests.
+- A keyboard template inserts its node and moves the caret into its first
+  empty slot.
+
+### Serialization
+
+- Engine source: the text the parser accepts. Existing linear input round-trips
+  without changing meaning.
+- Plain text: readable text for copy and for screen readers.
+- LaTeX: for rendering and export.
+- Structured tree: the JSON form sent as `input.tree` in a v2 request, so the
+  engine does not have to reparse editor structure that is already known.
+- Empty slots serialize to an incomplete-input state, which the router reports
+  as `INCOMPLETE_INPUT`, instead of invalid syntax.
+- Every keyboard template serializes to syntax the parser accepts once its
+  slots are filled.
+
+The tree lives in the web host. The core pack decodes `input.tree` into the
+shared AST, and domain packs receive the same AST whether the input came from
+text or from the tree.
