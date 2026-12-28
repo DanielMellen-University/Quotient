@@ -64,7 +64,21 @@ const ratios = [
   { id: 'fraction', empty: '/', slot: 'numerator', fill: ['1', '2'], full: '1/2' },
   { id: 'logbase', empty: 'log(, )', slot: 'base', fill: ['2', '8'], full: 'log(8, 2)' },
 ]
+const constants = [
+  { id: 'pi', empty: 'pi', fill: [], full: 'pi' },
+  { id: 'theta', empty: 'theta', fill: [], full: 'theta' },
+  { id: 'infinity', empty: 'inf', fill: [], full: 'inf' },
+]
 export const pinnedTemplateScenarios = [
+  {
+    name: 'QT-137 three styled symbols serialize as single engine tokens',
+    async fn(page) {
+      await solveKeys(page, constants)
+      const tokens = await page.evaluate("[...document.querySelectorAll('#solve-form .mq-tok')].map(el => el.textContent)")
+      assert.deepEqual(tokens, ['∞'])
+      return 'pi, theta, inf use parser spellings; infinity renders as one glyph'
+    },
+  },
   {
     name: 'QT-137 fraction and log-base retain their mathematical argument order',
     async fn(page) {
