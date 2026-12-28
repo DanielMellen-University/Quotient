@@ -552,3 +552,36 @@ export function selectedExpression(doc) {
   const source = rowAt(doc.root, range.path)
   return { type: 'row', children: source.children.slice(range.from, range.to).map(cloneNode) }
 }
+
+// Unlike the low-level partial-slot delete, editor selections display and
+// delete the same whole expression when crossing between slots.
+export function deleteExpressionSelection(doc) {
+  const range = selectionEnvelope(doc)
+  if (!range || range.from === range.to) return false
+  const r = rowAt(doc.root, range.path)
+  removeRange(r, range.from, range.to)
+  setCaret(doc, range.path, range.from)
+  return true
+}
+
+export function backspaceExpression(doc) {
+  if (deleteExpressionSelection(doc)) return doc
+  const path = doc.caret.path
+  if (doc.caret.offset !== 0 || path.length === 0) return deleteBackward(doc)
+  const active = caretRow(doc)
+  const parent = parentOf(doc.root, path)
+  const peel = ['frac', 'sub', 'sup', 'subsup'].includes(parent.node.type) && isEmptyRow(active) ||
+    ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil'].includes(parent.node.type)
+  if (!peel || structureIsEmpty(parent.node)) return deleteBackward(doc)
+  const nodes = []
+  let offset = 0
+  for (const name of slotNames(parent.node)) {
+    if (name === parent.slot) offset = nodes.length
+    const slot = getSlot(parent.node, name)
+    if (!isEmptyRow(slot)) nodes.push(...slot.children)
+  }
+  parent.row.children.splice(parent.index, 1, ...nodes)
+  normalize(parent.row)
+  setCaret(doc, path.slice(0, -1), parent.index + offset)
+  return doc
+}

@@ -300,3 +300,28 @@ test('selection paint highlights a whole fraction without styling its descendant
   assert.match(result, /mq-selected" style="[^"]+" data-index="0"><span class="mq-frac"/)
   assert.equal(count(result, 'mq-caret'), 1)
 })
+
+test('Backspace unwraps an empty denominator or script without losing the base', async () => {
+  const { backspaceExpression } = await import('../math-edit.js')
+  for (const [input, expected] of [['2/', '2'], ['x^', 'x'], ['n_', 'n']]) {
+    const doc = documentFromTypingAt(input, input.length)
+    backspaceExpression(doc)
+    assert.equal(doc.root.children[0].value, expected)
+    assert.deepEqual(doc.caret, { path: [], offset: 1 })
+    assert.equal(validateDocument(doc).ok, true)
+  }
+  const doc = documentFromTypingAt('sqrt(x)', 5)
+  backspaceExpression(doc)
+  assert.equal(doc.root.children[0].value, 'x')
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+})
+
+test('deleting a selection across slots removes exactly the highlighted expression', async () => {
+  const { deleteExpressionSelection, setSelection } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+x')
+  setSelection(doc, { path: [{ index: 0, slot: 'numerator' }], offset: 0 },
+    { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+  assert.equal(deleteExpressionSelection(doc), true)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['+', 'x'])
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+})
