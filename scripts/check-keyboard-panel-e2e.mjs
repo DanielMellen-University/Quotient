@@ -114,8 +114,29 @@ async function testPersistence(page) {
   return 'independent workspace storage; expanded and collapsed survive reload'
 }
 
+async function testResultFlow(page) {
+  await page.clickLabel('Solve now')
+  await page.waitFor(() => page.evaluate("document.querySelector('#solve-output .answer') !== null"),
+    5000, 'test problem did not render an answer')
+  await toggle(page, solveId, true)
+  const flow = await page.evaluate(`(() => {
+    const panel = document.querySelector('#solve-keyboard .keyboard-panel')
+    const answer = document.querySelector('#solve-output .answer')
+    const panelEnd = panel.getBoundingClientRect().bottom
+    const answerStart = answer.getBoundingClientRect().top
+    answer.scrollIntoView({ block: 'nearest' })
+    const rect = answer.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+    return { separated: answerStart >= panelEnd, reachable: answer.contains(hit) }
+  })()`)
+  assert.deepEqual(flow, { separated: true, reachable: true })
+  await toggle(page, solveId, false)
+  return 'opening the keyboard pushes the answer down without covering it'
+}
+
 export const keyboardScenarios = [
   { name: 'QT-136 Solve keyboard lists nine linked math groups', fn: testTabs },
   { name: 'QT-136 keyboard-only tab navigation and focus return', fn: testNavigation },
   { name: 'QT-136 remembers workspace disclosure and selection', fn: testPersistence },
+  { name: 'QT-136 keyboard does not cover a rendered answer', fn: testResultFlow },
 ]
