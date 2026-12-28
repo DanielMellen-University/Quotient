@@ -15,7 +15,8 @@ import { writeFile, mkdir, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { inflateSync } from 'node:zlib'
 import { findChrome, serveBundle, openBrowser, connect, Page } from './check-e2e.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -179,21 +180,74 @@ async function galleryShot(page, baseUrl, theme) {
   return Buffer.from(shot.result.data, 'base64')
 }
 
+// Minimal PNG reader (8-bit RGB or RGBA, no interlace) using node:zlib, so
+// the golden check does not depend on Python imaging libraries.
+function decodePng(buf) {
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10]
+  for (let i = 0; i < 8; i++) if (buf[i] !== sig[i]) throw new Error('not a PNG')
+  let pos = 8
+  let width = 0, height = 0, depth = 0, color = 0, interlace = 0
+  const idat = []
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos)
+    const type = buf.toString('latin1', pos + 4, pos + 8)
+    const data = buf.subarray(pos + 8, pos + 8 + len)
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0)
+      height = data.readUInt32BE(4)
+      depth = data[8]
+      color = data[9]
+      interlace = data[12]
+    } else if (type === 'IDAT') idat.push(data)
+    else if (type === 'IEND') break
+    pos += 12 + len
+  }
+  if (depth !== 8 || (color !== 2 && color !== 6) || interlace !== 0) throw new Error('unsupported PNG format')
+  const bpp = color === 6 ? 4 : 3
+  const raw = inflateSync(Buffer.concat(idat))
+  const stride = width * bpp
+  const out = Buffer.alloc(height * stride)
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)]
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1))
+    for (let x = 0; x < stride; x++) {
+      const a = x >= bpp ? out[y * stride + x - bpp] : 0
+      const b = y > 0 ? out[(y - 1) * stride + x] : 0
+      const c = x >= bpp && y > 0 ? out[(y - 1) * stride + x - bpp] : 0
+      let v = line[x]
+      if (filter === 1) v += a
+      else if (filter === 2) v += b
+      else if (filter === 3) v += (a + b) >> 1
+      else if (filter === 4) {
+        const p = a + b - c
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+        v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c
+      }
+      out[y * stride + x] = v & 0xff
+    }
+  }
+  return { width, height, bpp, data: out }
+}
+
 function comparePng(actualPath, goldenPath) {
-  const script = [
-    'import sys',
-    'from PIL import Image, ImageChops',
-    "a = Image.open(sys.argv[1]).convert('RGB')",
-    "g = Image.open(sys.argv[2]).convert('RGB')",
-    'if a.size != g.size:',
-    "    print('size %dx%d vs golden %dx%d' % (a.size + g.size)); sys.exit(1)",
-    "diff = ImageChops.difference(a, g).convert('L')",
-    'changed = sum(1 for p in diff.getdata() if p > 24)',
-    'ratio = changed / float(a.size[0] * a.size[1])',
-    "print('changed %.4f%%' % (ratio * 100))",
-    'sys.exit(0 if ratio <= 0.002 else 1)',
-  ].join('\n')
-  return spawnSync('python3', ['-c', script, actualPath, goldenPath], { encoding: 'utf8' })
+  try {
+    const a = decodePng(readFileSync(actualPath))
+    const g = decodePng(readFileSync(goldenPath))
+    if (a.width !== g.width || a.height !== g.height) {
+      return { ok: false, detail: 'size ' + a.width + 'x' + a.height + ' vs golden ' + g.width + 'x' + g.height }
+    }
+    let changed = 0
+    for (let i = 0; i < a.width * a.height; i++) {
+      const ai = i * a.bpp, gi = i * g.bpp
+      const la = (a.data[ai] * 299 + a.data[ai + 1] * 587 + a.data[ai + 2] * 114) / 1000
+      const lg = (g.data[gi] * 299 + g.data[gi + 1] * 587 + g.data[gi + 2] * 114) / 1000
+      if (Math.abs(la - lg) > 24) changed++
+    }
+    const ratio = changed / (a.width * a.height)
+    return { ok: ratio <= 0.002, detail: 'changed ' + (ratio * 100).toFixed(4) + '%' }
+  } catch (err) {
+    return { ok: false, detail: String(err.message || err) }
+  }
 }
 
 async function main() {
@@ -244,10 +298,10 @@ async function main() {
         continue
       }
       const cmp = comparePng(actual, golden)
-      if (cmp.status === 0) console.log('PASS ' + theme + ' golden matches (' + cmp.stdout.trim() + ')')
+      if (cmp.ok) console.log('PASS ' + theme + ' golden matches (' + cmp.detail + ')')
       else {
         failed++
-        console.log('FAIL ' + theme + ' golden differs: ' + (cmp.stdout + cmp.stderr).trim() + ' (actual ' + actual + ')')
+        console.log('FAIL ' + theme + ' golden differs: ' + cmp.detail + ' (actual ' + actual + ')')
       }
     }
     const errors = session.pageErrors.length + session.consoleErrors.length + session.traps.length
