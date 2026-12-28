@@ -16,12 +16,10 @@
 
 import {
   abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, matrix,
-  floor, nthroot, paren, row, sqrt, sub, subsup, sup, token,
+  floor, nthroot, paren, row, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
 import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT } from './math-serialize.js'
-
-const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
 
 function lex(source) {
   const tokens = []
@@ -290,7 +288,7 @@ class TypingParser {
       this.next()
       const after = this.peek()
       if (after.type === '(') return this.call(t.text)
-      return [span(token(t.text, SYMBOL_WORDS.has(t.text) ? 'symbol' : 'identifier'), t.start, t.end)]
+      return [span(token(t.text, typingWordKind(t.text)), t.start, t.end)]
     }
     if (t.type === '(') return [this.group('(', ')')]
     if (t.type === '[') {

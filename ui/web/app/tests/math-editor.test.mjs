@@ -524,3 +524,29 @@ test('nested keypad delimiters enter and leave the correct wrapper without leavi
     assert.equal(validateDocument(doc).ok, true)
   }
 })
+
+test('incremental words classify full function and constant tokens like linear typing', async () => {
+  const { insertTypedExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  for (const [word, expectedKind] of [['sin', 'identifier'], ['ceil', 'identifier'], ['exp', 'identifier'], ['pi', 'symbol'], ['e', 'symbol'], ['i', 'symbol']]) {
+    const doc = documentFromTyping('2/')
+    setCaret(doc, [{ index: 0, slot: 'denominator' }], 0)
+    for (const ch of word) insertTypedExpression(doc, documentFromTyping(ch).root, true)
+    assert.deepEqual(doc.root.children[0].denominator.children.map(({ type, kind, value }) => ({ type, kind, value })), [{ type: 'token', kind: expectedKind, value: word }])
+    assert.equal(toEditorSource(doc), '2/' + word)
+  }
+})
+
+test('incremental composite relations become one baseline operator token', async () => {
+  const { insertTypedExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  for (const relation of ['<=', '>=', '!=']) {
+    const doc = documentFromTyping('x^(x)')
+    setCaret(doc, [{ index: 0, slot: 'upper' }, { index: 0, slot: 'body' }], 1)
+    for (const ch of relation + '2') insertTypedExpression(doc, documentFromTyping(ch).root, true)
+    const parts = doc.root.children[0].upper.children[0].body.children
+    assert.deepEqual(parts.map(node => node.value), ['x', relation, '2'])
+    assert.equal(parts[1].kind, 'operator')
+    assert.equal(toEditorSource(doc), 'x^(x ' + relation + ' 2)')
+  }
+})

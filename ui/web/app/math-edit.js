@@ -4,7 +4,7 @@
 
 import {
   abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isEmptyRow, paren, parentOf, placeholder,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -689,11 +689,18 @@ export function replaceExpression(doc, source) {
   return true
 }
 
-function mergeableToken(left, right) {
-  if (left?.type !== 'token' || right?.type !== 'token' || left.kind !== right.kind) return false
+function joinedTypedToken(left, right) {
+  if (left?.type !== 'token' || right?.type !== 'token') return null
   const combined = left.value + right.value
-  return left.kind === 'identifier' ? /^[A-Za-z]+$/.test(combined)
-    : left.kind === 'number' && /^\d*(?:\.\d*)?$/.test(combined)
+  if (['<=', '>=', '!='].includes(combined)) return token(combined, 'operator')
+  const isWord = kind => kind === 'identifier' || kind === 'symbol'
+  if (isWord(left.kind) && isWord(right.kind) && /^[A-Za-z]+$/.test(combined)) {
+    return token(combined, typingWordKind(combined))
+  }
+  if (left.kind === 'number' && right.kind === 'number' && /^\d*(?:\.\d*)?$/.test(combined)) {
+    return token(combined, 'number')
+  }
+  return null
 }
 
 // Merge ordinary keystrokes within a typed word or number; pasting a
@@ -705,16 +712,16 @@ export function insertTypedExpression(doc, source, singleCharacter = false) {
   let index = doc.caret.offset - 1
   const left = r.children[index - 1]
   const inserted = r.children[index]
-  if (mergeableToken(left, inserted)) {
-    r.children.splice(index - 1, 2, token(left.value + inserted.value, left.kind))
+  const combined = joinedTypedToken(left, inserted)
+  if (combined) {
+    r.children.splice(index - 1, 2, combined)
     index--
     doc.caret.offset--
   }
   const focus = r.children[index]
   const right = r.children[index + 1]
-  if (mergeableToken(focus, right)) {
-    r.children.splice(index, 2, token(focus.value + right.value, focus.kind))
-  }
+  const next = joinedTypedToken(focus, right)
+  if (next) r.children.splice(index, 2, next)
   return true
 }
 

@@ -219,7 +219,7 @@ export function toEditorSource(doc) {
   function editableRow(r) { return engineRow(r, editableNode) }
   function grouped(r) {
     const text = editableRow(r)
-    if (!text || /^[A-Za-z0-9.]+$/.test(text) || (r.children.length === 1 && ['paren', 'sqrt', 'nthroot'].includes(r.children[0].type))) return text
+    if (!text || /^[A-Za-z0-9.]+$/.test(text) || (r.children.length === 1 && ['paren', 'sqrt', 'nthroot', 'floor', 'ceil', 'abs'].includes(r.children[0].type))) return text
     return '(' + text + ')'
   }
   function editableNode(node) {

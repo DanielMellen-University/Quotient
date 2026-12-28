@@ -166,6 +166,31 @@ scenario('ordinary keyboard delimiters create compound denominators and exponent
   return 'typed radicals and grouped terms stay in their intended denominator or exponent'
 })
 
+scenario('incremental function names and constants stay one token in nested slots', async page => {
+  for (const [typed, source, selector, glyph] of [
+    ['/sin(3)', '2/(sin(3))', '.mq-den-slot .mq-fn', 'sin'],
+    ['/ceil(3)', '2/ceil(3)', '.mq-den-slot .mq-delim-ceil', '3'],
+    ['/exp(3)', '2/(exp(3))', '.mq-den-slot .mq-fn', 'exp'],
+    ['/pi', '2/pi', '.mq-den-slot .mq-sym', 'π'],
+  ]) {
+    await setSolve(page, '2')
+    for (const ch of typed) await typeText(page, ch)
+    const state = await page.evaluate(solveView('({ value: document.getElementById("solve-input").value, token: v.querySelector(' + JSON.stringify(selector) + ')?.textContent, invalid: document.getElementById("solve-form").classList.contains("invalid") })'))
+    assert(state.value === source && state.token === glyph && !state.invalid, 'call or constant lost its token boundary: ' + JSON.stringify(state))
+  }
+  return 'native input retains sin, ceil, exp and pi spelling and calculator acceptance'
+})
+
+scenario('incremental composite relations remain one operator inside a script', async page => {
+  for (const [relation, glyph] of [['<=','≤'], ['>=','≥'], ['!=','≠']]) {
+    await setSolve(page, 'x')
+    for (const ch of '^(' + 'x' + relation + '2)') await typeText(page, ch)
+    const state = await page.evaluate(solveView('({ value: document.getElementById("solve-input").value, ops: Array.from(v.querySelectorAll(".mq-upper .mq-op"), el => el.textContent) })'))
+    assert(state.value === 'x^(x ' + relation + ' 2)' && state.ops.length === 1 && state.ops[0] === glyph, 'relation was split: ' + JSON.stringify(state))
+  }
+  return 'each relation retains its exact source and one rendered operator token'
+})
+
 scenario('native Home, End and externally moved selections reconcile with structured edits', async page => {
   const state = () => page.evaluate("(() => { const i=document.getElementById('solve-input'); return {value:i.value, at:i.selectionStart} })()")
   const nativeKey = async (key, windowsVirtualKeyCode) => {
