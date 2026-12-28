@@ -127,6 +127,7 @@ export function createPackLoader(options = {}) {
   const inflight = new Map()
   const fetches = new Map()
   const failures = new Map()
+  const listeners = new Set()
 
   async function fetchOne(id) {
     fetches.set(id, (fetches.get(id) || 0) + 1)
@@ -158,24 +159,59 @@ export function createPackLoader(options = {}) {
     return instance
   }
 
+  function emit(event) {
+    for (const fn of listeners) {
+      try { fn(event) } catch { /* a listener must not break loading */ }
+    }
+  }
+
   function load(id) {
     if (!PACKS[id]) return Promise.resolve({ status: 'error', pack: id, reason: 'unknown', message: 'Unknown pack ' + id + '.' })
     if (PACKS[id].domain && !shipped.has(id)) return Promise.resolve({ status: 'fallback', pack: id, reason: 'not-split' })
     if (cache.has(id)) return Promise.resolve({ status: 'ready', pack: id, instance: cache.get(id), cached: true })
     if (inflight.has(id)) return inflight.get(id)
+    emit({ type: 'start', pack: id })
     const pending = fetchOne(id).then(instance => {
       cache.set(id, instance)
       failures.delete(id)
+      emit({ type: 'ready', pack: id })
       return { status: 'ready', pack: id, instance, cached: false }
     }, err => {
       const reason = err instanceof PackLoadError ? err.reason : 'unknown'
       const message = err instanceof PackLoadError ? err.message : packErrorMessage(id, 'unknown')
       failures.set(id, { reason, message })
+      emit({ type: 'error', pack: id, reason, message })
       return { status: 'error', pack: id, reason, message }
     }).finally(() => inflight.delete(id))
     inflight.set(id, pending)
     return pending
   }
 
-  return { isAvailable: id => shipped.has(id), load, prefetch: id => load(id), isLoading: id => inflight.has(id), fetchCount: id => fetches.get(id) || 0, failure: id => failures.get(id) || null, isLoaded: id => cache.has(id), loaded: () => [...cache.keys()] }
+  return { isAvailable: id => shipped.has(id), load, prefetch: id => load(id), isLoading: id => inflight.has(id), fetchCount: id => fetches.get(id) || 0, failure: id => failures.get(id) || null,
+    setAvailable(id, on = true) {
+      if (!PACKS[id]) return
+      if (on) shipped.add(id)
+      else shipped.delete(id)
+    },
+    onChange(fn) {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    }, isLoaded: id => cache.has(id), loaded: () => [...cache.keys()] }
+}
+
+// Picks the domain pack that owns a Solve request. Until the operation
+// registry lands, the input text and the action chip decide.
+export function packForSolve(text, action = 0) {
+  const t = String(text || '').toLowerCase()
+  if (/\b(diff|derivative|ddx|int|integrate|integral|limit|series|taylor|ode|dsolve)\s*\(/.test(t)) return 'calculus'
+  if (/\b(det|inv|inverse|transpose|eigen\w*|rref|rank|matrix)\s*\(/.test(t) || /^\s*\[\s*\[/.test(t)) return 'linalg'
+  if (/\b(mean|median|variance|stdev|stddev|regress\w*|prob|probability|gcd|lcm|isprime|factorint|truth\s*table)\s*\(/.test(t)) return 'discrete'
+  return 'algebra'
+}
+
+// Reads ?packs=algebra,calculus as a list of extra domain packs to treat as
+// shipped. Used to exercise pack loading before the domain packs are split.
+export function packsFromQuery(search) {
+  const raw = new URLSearchParams(search || '').get('packs') || ''
+  return raw.split(',').map(s => s.trim()).filter(id => PACKS[id] && PACKS[id].domain)
 }
