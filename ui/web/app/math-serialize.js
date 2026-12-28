@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { getSlot, isEmptyRow, pathKey, slotNames } from './math-doc.js'
+import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isEmptyRow, pathKey, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -374,4 +374,74 @@ export function toLatex(doc) {
 // JSON tree form, the shape sent as input.tree in a v2 request.
 export function toTree(doc) {
   return JSON.parse(JSON.stringify(doc.root ? doc.root : doc))
+}
+
+export const MATH_CLIPBOARD_TYPE = 'application/x-quotient-math+json'
+export const MATH_CLIPBOARD_LIMIT = 16384
+
+export function expressionClipboard(root) {
+  if (!root || isEmptyRow(root)) return null
+  const data = {
+    plain: toPlainText(root),
+    latex: toLatex(root),
+    structure: JSON.stringify({ version: 1, root }),
+  }
+  if (data.structure.length > MATH_CLIPBOARD_LIMIT) data.structure = ''
+  return data
+}
+
+// Clipboard data is untrusted. Copy only known math fields, with depth,
+// length and grid checks before traversing anything from the payload.
+export function expressionFromClipboardJson(text) {
+  if (typeof text !== 'string' || !text || text.length > MATH_CLIPBOARD_LIMIT) return null
+  let budget = 2048
+  function invalid() { throw new TypeError('Invalid structured math clipboard') }
+  function safeRow(r, depth) {
+    if (--budget < 0 || depth > 24 || !r || r.type !== 'row' ||
+      !Array.isArray(r.children) || !r.children.length || r.children.length > 512) invalid()
+    if (r.children.length === 1 && r.children[0]?.type === 'placeholder') return { type: 'row', children: [{ type: 'placeholder' }] }
+    return { type: 'row', children: r.children.map(node => safeNode(node, depth)) }
+  }
+  function safeNode(n, depth) {
+    if (--budget < 0 || !n || typeof n !== 'object') invalid()
+    const type = n.type
+    if (type === 'token') {
+      if (!TOKEN_KINDS.includes(n.kind) || typeof n.value !== 'string' || !n.value.length || n.value.length > 512) invalid()
+      return { type, kind: n.kind, value: n.value }
+    }
+    if (type === 'matrix') {
+      if (!Number.isInteger(n.rows) || n.rows < 1 || n.rows > 16 ||
+        !Number.isInteger(n.cols) || n.cols < 1 || n.cols > 16 ||
+        !Array.isArray(n.cells) || n.cells.length !== n.rows ||
+        n.cells.some(line => !Array.isArray(line) || line.length !== n.cols)) invalid()
+      return { type, rows: n.rows, cols: n.cols, cells: n.cells.map(line => line.map(cell => safeRow(cell, depth + 1))) }
+    }
+    if (type === 'piecewise') {
+      if (!Array.isArray(n.branches) || !n.branches.length || n.branches.length > 32) invalid()
+      const branches = n.branches.map(b => {
+        if (!b || typeof b !== 'object') invalid()
+        return { value: safeRow(b.value, depth + 1), condition: b.condition === null ? null : safeRow(b.condition, depth + 1) }
+      })
+      return n.otherwise === undefined ? { type, branches } : { type, branches, otherwise: safeRow(n.otherwise, depth + 1) }
+    }
+    const fields = slotNames(n)
+    if (!fields.length) invalid()
+    const clean = { type }
+    if (type === 'bigop') {
+      if (!BIGOPS.includes(n.op)) invalid()
+      clean.op = n.op
+    }
+    if (type === 'derivative') {
+      if (!DERIVATIVES.includes(n.kind)) invalid()
+      clean.kind = n.kind
+    }
+    for (const field of fields) clean[field] = safeRow(n[field], depth + 1)
+    return clean
+  }
+  try {
+    const payload = JSON.parse(text)
+    return payload?.version === 1 ? safeRow(payload.root, 0) : null
+  } catch {
+    return null
+  }
 }

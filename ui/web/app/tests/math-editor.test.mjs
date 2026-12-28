@@ -404,3 +404,25 @@ test('the editor history bounds old snapshots and drops redo after a new edit', 
   history.record(state('2'))
   assert.equal(history.redo(state('5')), null)
 })
+
+test('structured clipboard round trips nested slots and strips arbitrary fields', async () => {
+  const { expressionClipboard, expressionFromClipboardJson } = await import('../math-serialize.js')
+  const doc = createDocument([frac([num(2)], [sqrt([id('x')])])])
+  const data = expressionClipboard(doc.root)
+  assert.equal(data.plain, '2/(sqrt(x))')
+  assert.equal(data.latex, '\\frac{2}{\\sqrt{x}}')
+  const payload = JSON.parse(data.structure)
+  payload.root.children[0].url = 'not a math field'
+  assert.deepEqual(expressionFromClipboardJson(JSON.stringify(payload)), doc.root)
+})
+
+test('structured clipboard rejects unknown versions and oversized or malformed math', async () => {
+  const { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT } = await import('../math-serialize.js')
+  const encode = node => JSON.stringify({ version: 1, root: { type: 'row', children: [node] } })
+  assert.equal(expressionFromClipboardJson('x'.repeat(MATH_CLIPBOARD_LIMIT + 1)), null)
+  assert.equal(expressionFromClipboardJson('{"version":2}'), null)
+  assert.equal(expressionFromClipboardJson(encode({ type: 'matrix', rows: 1e8, cols: 1, cells: [] })), null)
+  assert.equal(expressionFromClipboardJson(encode({ type: 'piecewise', branches: [null] })), null)
+  assert.equal(expressionFromClipboardJson(encode({ type: 'token', kind: 'html', value: '<b>' })), null)
+  assert.equal(expressionFromClipboardJson(encode({ type: 'surprise' })), null)
+})
