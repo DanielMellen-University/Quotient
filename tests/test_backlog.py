@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "scripts" / "check-backlog.py"
 CURRENT = (ROOT / "BACKLOG.md").read_text(encoding="utf-8")
+EXPECTED_FINAL = 117
 
 
 class BacklogTest(unittest.TestCase):
@@ -25,7 +26,7 @@ class BacklogTest(unittest.TestCase):
     def test_current_mirror_is_complete(self) -> None:
         result = self.run_checker(CURRENT)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("117 titled tickets in ID order", result.stdout)
+        self.assertEqual(result.stdout.strip(), f"Backlog: {EXPECTED_FINAL} titled tickets in ID order")
 
     def test_duplicate_is_not_mistaken_for_a_full_mirror(self) -> None:
         result = self.run_checker(CURRENT.replace("QT-002:", "QT-001:", 1))
@@ -33,9 +34,13 @@ class BacklogTest(unittest.TestCase):
         self.assertIn("expected QT-002, found QT-001", result.stderr)
 
     def test_missing_final_ticket_cannot_pass(self) -> None:
-        result = self.run_checker("\n".join(CURRENT.splitlines()[:-1]))
+        final_prefix = f"- **QT-{EXPECTED_FINAL:03}:"
+        lines = CURRENT.splitlines()
+        trimmed = [line for line in lines if not line.startswith(final_prefix)]
+        self.assertEqual(len(trimmed), len(lines) - 1)
+        result = self.run_checker("\n".join(trimmed))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("at least 117 titled tickets", result.stderr)
+        self.assertIn(f"at least {EXPECTED_FINAL} titled tickets", result.stderr)
 
 
     def test_malformed_ticket_bullet_cannot_be_ignored(self) -> None:
@@ -53,6 +58,13 @@ class BacklogTest(unittest.TestCase):
         result = self.run_checker("\n".join(lines))
         self.assertEqual(result.returncode, 1)
         self.assertIn("expected QT-002, found QT-003", result.stderr)
+
+
+    def test_untracked_next_ticket_is_rejected(self) -> None:
+        extra = f"\n- **QT-{EXPECTED_FINAL + 1:03}:** untracked ticket\n"
+        result = self.run_checker(CURRENT + extra)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"exactly {EXPECTED_FINAL} titled tickets", result.stderr)
 
 
 if __name__ == "__main__":
