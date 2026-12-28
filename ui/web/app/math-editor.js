@@ -13,6 +13,8 @@ import {
   moveArrow, movePlaceholder, replaceExpression, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
+import { insertNode, insertTemplate } from './math-edit.js'
+import { insertTemplateByName } from './math-templates.js'
 import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
 
 const selectionStyles = new WeakSet()
@@ -161,6 +163,14 @@ export class MathEditor {
   wholeSelection() {
     const range = selectionEnvelope(this.doc)
     return !!range && range.path.length === 0 && range.from === 0 && range.to === this.doc.root.children.length
+  }
+
+  // A pinned key is one normal editor edit: one history entry, one source
+  // notification and the same visible caret as ordinary keyboard typing.
+  insertKeyboardTemplate(name) {
+    this.input.focus({ preventScroll: true })
+    this.sync()
+    this.applyEdit(doc => insertTemplateByName(doc, name, { insertNode, insertTemplate }))
   }
 
   applyEdit(change) {
