@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemType, isGraphExpression } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemType, isGraphExpression, toggleGraphRow, visibilityLabel } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -33,4 +33,15 @@ test('the graph model accepts five distinct item types and rejects unknown ones'
   assert.deepEqual(rows.filter(isGraphExpression), [rows[0]])
   assert.throws(() => appendGraphRow(state, '', { type: '__proto__' }), RangeError)
   assert.equal(state.nextId, 6)
+})
+
+test('visibility describes the available action without changing item identity', () => {
+  const state = createState()
+  const row = appendGraphRow(state, 'y = x')
+  assert.equal(visibilityLabel(row), 'Hide curve 1')
+  assert.equal(toggleGraphRow(row), false)
+  assert.equal(visibilityLabel(row), 'Show curve 1')
+  assert.equal(toggleGraphRow(row), true)
+  assert.deepEqual([row.id, row.number, row.color, row.source], [1, 1, 0, 'y = x'])
+  assert.equal(visibilityLabel(appendGraphRow(state, '', { type: 'note' })), 'Hide note 2')
 })

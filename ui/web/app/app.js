@@ -8,7 +8,7 @@ import { getOperation, operationForChip, packForOperation, validateOperationInpu
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard } from './keyboard-panel.js'
-import { appendGraphRow, isGraphExpression } from './graph-rail.js'
+import { appendGraphRow, isGraphExpression, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -218,11 +218,11 @@ const WAVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c3-8 6-8
 const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 
 function renderRows() {
-  $('rows').innerHTML = state.rows.map((r, i) =>
-    '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id + '" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '">' +
-    '<button type="button" class="swatch" aria-pressed="' + r.visible + '" aria-label="Show curve ' + (i + 1) + '" title="Show or hide">' + WAVE + '</button>' +
-    '<div><input class="row-input" type="text" aria-label="Math input ' + (i + 1) + '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) + '"><div class="row-sub"></div></div>' +
-    '<button type="button" class="icon-only del" aria-label="Delete expression ' + (i + 1) + '" title="Delete">' + CROSS + '</button></div>').join('')
+  $('rows').innerHTML = state.rows.map(r =>
+    '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id + '" data-number="' + r.number + '" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '">' +
+    '<div class="row-badge"><span class="row-number" aria-hidden="true">' + r.number + '</span><button type="button" class="swatch" aria-pressed="' + r.visible + '" aria-label="' + visibilityLabel(r) + '" title="' + visibilityLabel(r) + '">' + WAVE + '</button></div>' +
+    '<div><input class="row-input" type="text" aria-label="Math input ' + r.number + '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) + '"><div class="row-sub"></div></div>' +
+    '<button type="button" class="icon-only del" aria-label="Delete expression ' + r.number + '" title="Delete">' + CROSS + '</button></div>').join('')
   for (const r of state.rows) renderSub(r)
   attachRowEditors($('rows'))
   renderSliders()
@@ -535,8 +535,9 @@ function wireRail() {
     const r = b && rowOf(b)
     if (!r) return
     if (b.classList.contains('swatch')) {
-      r.visible = !r.visible
-      b.setAttribute('aria-pressed', String(r.visible))
+      b.setAttribute('aria-pressed', String(toggleGraphRow(r)))
+      b.setAttribute('aria-label', visibilityLabel(r))
+      b.title = visibilityLabel(r)
       renderLegend()
     } else if (b.classList.contains('del')) {
       state.rows = state.rows.filter(x => x !== r)
