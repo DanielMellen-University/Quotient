@@ -20,6 +20,7 @@ pub enum Msg {
     PanBy { dx: f32, dy: f32 }
     Rail { msg: quotient_ui.expression_rail.RailMsg }
     Solve { msg: quotient_ui.solve_tab.SolveMsg }
+    GraphThis
 }
 
 pub struct Model {
@@ -37,6 +38,7 @@ pub struct Model {
     pub drag_y: f32 = 0.0
     pub rail: quotient_ui.expression_rail.RailState = quotient_ui.expression_rail.default_state()
     pub solve: quotient_ui.solve_tab.SolveState = quotient_ui.solve_tab.default_state()
+    pub pins: Vec<quotient_ui.solve_to_graph.Pin> = []
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
@@ -162,6 +164,7 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         Msg.ResetView => { s.viewport = quotient_ui.viewport.Viewport {}; s.dragging = false }
         Msg.PanBy { dx, dy } => { s.viewport = quotient_ui.viewport.pan(mut s.viewport, dx, dy) }
+        Msg.GraphThis => { graph_this(mut s) }
     }
     move cmds
 }
@@ -223,18 +226,40 @@ pub fn paint_graph(vp: quotient_ui.viewport.Viewport, accent: ui.Color, grid: ui
 fn graph_workspace(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_ui.design.ThemeTokens, dark: bool, layout: quotient_ui.shell.ShellLayout) {
     if layout.mode is quotient_ui.shell.LayoutMode.Narrow {
         v.col("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap }) { mut v =>
-            quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+            v.col("rail-column", ui.Box { gap: layout.gap }) { mut v =>
+                quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+            }
             graph_canvas(s, mut v, t, dark, layout, layout.graph_w)
         }
     } else {
         let canvas_w = quotient_ui.expression_rail.canvas_width_for(s.rail, layout.graph_w, layout.gap)
         v.row("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap, align: .Start }) { mut v =>
-            quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+            v.col("rail-column", ui.Box { gap: layout.gap }) { mut v =>
+                quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+            }
             v.col("graph-main", ui.Box { w: .Fixed { pt: canvas_w }, gap: layout.gap }) { mut v =>
                 graph_canvas(s, mut v, t, dark, layout, canvas_w)
             }
         }
     }
+}
+
+/// Graph this: plots the solved input on the Graph tab and pins its
+/// real solutions, using the QT-086 handoff plan.
+fn graph_this(mut s: Model) {
+    let plan = quotient_ui.solve_to_graph.build_plan(s.solve.submitted.clone())
+    let rail = quotient_ui.expression_rail.empty_state()
+    for c in plan.curves {
+        if !c.implicit {
+            let _ = quotient_ui.expression_rail.add_row(mut rail, c.source.clone())
+        }
+    }
+    if rail.rows.len() > 0u64 {
+        rail.active_id = rail.rows[0u64].id
+        s.rail = move rail
+    }
+    s.pins = plan.pins
+    s.tab = Tab.Graph
 }
 
 /// Paints the grid and axes of the shell viewport as quads.
@@ -308,6 +333,30 @@ fn paint_rail_curves(s: Model, gw: f32, gh: f32, mut v: ui.View<Msg>) {
     }
 }
 
+/// Paints pinned solutions from Graph this as dots with their labels.
+fn paint_pins(s: Model, gw: f32, gh: f32, dark: bool, mut v: ui.View<Msg>) {
+    let view = view_state(s.viewport, gw, gh)
+    let tokens = quotient_ui.design.tokens(dark)
+    let font = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    for pin in s.pins {
+        let (px, py) = quotient_ui.viewport_state.world_to_screen(view, pin.x, pin.y)
+        let x = px.to_f32()
+        let y = py.to_f32()
+        if x < -8.0 || y < -8.0 || x > gw + 8.0 || y > gh + 8.0 { continue }
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(x - 5.0, y - 5.0, 10.0, 10.0)
+            fill: tokens.accent
+            radius: 5.0
+        })
+        let label = if pin.label.is_empty() { pin.exact_x.clone() } else { pin.label.clone() }
+        let _ = v.paint_text(label, ui.PaintText {
+            at: ui.Rect.new(x + 8.0, y - 20.0, 120.0, 16.0)
+            color: tokens.ink
+            font: font
+        })
+    }
+}
+
 fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: quotient_ui.shell.ShellLayout, gw: f32) {
     let gh = layout.graph_h
     let tokens = quotient_ui.design.tokens(dark)
@@ -319,6 +368,7 @@ fn graph_canvas(s: Model, mut v: ui.View<Msg>, t: ui.Theme, dark: bool, layout: 
     v.stack("graph", ui.Box { w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, style: bg }) { mut v =>
         paint_grid_axes(vp, grid, axis, gw, gh, mut v)
         paint_rail_curves(s, gw, gh, mut v)
+        paint_pins(s, gw, gh, dark, mut v)
         v.spacer("graph-hit", .Fill, .Fill)
     }
     v.on_input(|move e| {
@@ -360,6 +410,12 @@ fn solve_tab(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_ui.des
     v.col("solve", ui.Box { w: .Fixed { pt: column_w }, gap: layout.gap }) { mut v =>
         math_bar(s, mut v, t, dark)
         quotient_ui.solve_tab.draw_below_input(s.solve.clone(), mut v, t, tokens, dark, |m| Msg.Solve { msg: m.clone() })
+        if s.solve.has_result && s.solve.outcome.ok {
+            if quotient_ui.solve_to_graph.shows_button(s.solve.submitted.clone(), true) {
+                let btn_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: quotient_ui.design.RADIUS_CONTROL, pad: ui.Insets.xy(12.0, 6.0) })
+                v.button_styled("graph-this", "Graph this", btn_st, Msg.GraphThis)
+            }
+        }
     }
 }
 
