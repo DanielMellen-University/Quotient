@@ -240,6 +240,8 @@ class TypingParser {
       const group = this.group('(', ')')
       return span(row([group]), start, this.behind())
     }
+    // A comma ends the statement, so `x^,` leaves an empty exponent.
+    if (t.type === ',') return emptyRow()
     const sign = []
     if (t.type === '-' || t.type === '+') {
       this.next()
