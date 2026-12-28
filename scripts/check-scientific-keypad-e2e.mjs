@@ -75,6 +75,9 @@ scientificKeypadScenarios.push({
   name: 'QT-146 scientific functions keep exact source and move into their intended slots',
   async fn(page) {
     await reveal(page, solve)
+    for (const id of ['sqrt','root']) {
+      assert.ok(await page.evaluate('!!document.querySelector(' + JSON.stringify(key(solve,id) + ' .mq-math') + ')'))
+    }
     for (const [id, initial, slot, entered, source] of [
       ['sqrt', '', '0.radicand', ['9'], 'sqrt(9)'],
       ['absolute', '', '0.body', ['4'], '|4|'],

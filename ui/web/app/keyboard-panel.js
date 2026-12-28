@@ -112,6 +112,13 @@ function mountScientificKeys(dock, contents) {
   grid.setAttribute('aria-label', 'Scientific keys')
   for (const { key, caption, label } of SCIENTIFIC_KEYS) {
     const button = node(doc, 'button', 'keyboard-template', caption)
+    if (key === 'sqrt' || key === 'root') {
+      const preview = node(doc, 'span', 'keyboard-key-preview')
+      // Use the shipped, fixed radical template, not content from the editor.
+      preview.innerHTML = renderMath(createDocument(buildTemplate(key === 'sqrt' ? 'sqrt' : 'nthroot').nodes))
+      preview.setAttribute('aria-hidden', 'true')
+      button.replaceChildren(preview)
+    }
     button.type = 'button'
     button.dataset.scientificKey = key
     button.setAttribute('aria-label', label)
