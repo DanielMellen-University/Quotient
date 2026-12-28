@@ -209,3 +209,10 @@ rules. A completion marker links the merged work by PR number.
 - **QT-203:** Null space, column space, row space, linear independence, span, and basis
 - **QT-204:** Matrix equations, matrix inverse method, and matrix exponential
 - **QT-205:** Vector operations, projections, and orthogonality
+- **QT-206:** Propositional logic, truth tables, and boolean algebra simplification
+- **QT-207:** Set operations: union, intersection, difference, complement, cardinality, power set, Cartesian product
+- **QT-208:** Factorials, permutations, combinations, binomial expansion, and basic probability
+- **QT-209:** Descriptive statistics: mode, quartiles, IQR, range, midrange, geometric and harmonic means
+- **QT-210:** Probability distributions: normal, binomial, Poisson, t, chi-square, uniform
+- **QT-211:** Confidence intervals and hypothesis tests
+- **QT-212:** Regression statistics: least squares steps, correlation, residuals, and prediction
