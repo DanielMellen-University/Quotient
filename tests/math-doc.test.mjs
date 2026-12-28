@@ -839,3 +839,13 @@ test('scientific Equals inserts a relation suitable for a graph law or equation'
   for (const key of ['y', 'equals', '2', 'x']) insertScientificKey(doc, key)
   assert.equal(toEditorSource(valid(doc)), 'y = 2x')
 })
+
+test('scientific parentheses enter and leave the nearest structural group', () => {
+  const doc = createDocument()
+  assert.equal(insertScientificKey(doc, 'close'), false)
+  for (const key of ['open', '2', 'plus', 'open', '3', 'close']) insertScientificKey(doc, key)
+  assert.equal(doc.caret.path.length, 1)
+  insertScientificKey(doc, 'close')
+  assert.equal(doc.caret.path.length, 0)
+  assert.equal(toEditorSource(valid(doc)), '(2 + (3))')
+})

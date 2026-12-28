@@ -7,7 +7,7 @@ import {
   matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
 
-import { insertNode, insertScientificDecimal, insertScientificDigit, insertTemplate } from './math-edit.js'
+import { insertExpressionDelimiter, insertNode, insertScientificDecimal, insertScientificDigit, insertTemplate } from './math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -157,6 +157,9 @@ for (const [key, caption, label, value] of [
 // The keypad can construct an equation in either workspace; the existing
 // Solve submit control evaluates the completed expression.
 scientificKey('equals', '=', 'Equals sign', doc => insertTemplate(doc, op('=')))
+
+scientificKey('open', '(', 'Open parentheses', doc => insertExpressionDelimiter(doc, '('))
+scientificKey('close', ')', 'Close parentheses', doc => insertExpressionDelimiter(doc, ')'))
 
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false
