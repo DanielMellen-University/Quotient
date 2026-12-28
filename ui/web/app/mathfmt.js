@@ -121,3 +121,14 @@ export function describeStep(step) {
   const tag = (step.rule || 'step').replace(/[_-]+/g, ' ').replace(/^./, c => c.toUpperCase())
   return { title: step.title, body: step.explanation || '', formula: after, tag }
 }
+
+// Escapes prose and typesets the math fragments inside it.
+export function proseHtml(text) {
+  const re = /(?:[\w(]+(?:\^[\w(]+\)?)?(?:\s*[-+*/=<>]\s*-?[\w(]+(?:\^[\w(]+\)?)?)+)|[A-Za-z]\^\w+/g
+  let out = '', at = 0, m
+  while ((m = re.exec(text))) {
+    out += esc(text.slice(at, m.index)) + mathHtml(m[0])
+    at = m.index + m[0].length
+  }
+  return out + esc(text.slice(at))
+}

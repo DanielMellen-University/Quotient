@@ -1,5 +1,5 @@
 // Solve view: input analysis, operation chips, result card, and steps.
-import { esc, mathHtml, describeStep } from './mathfmt.js'
+import { esc, mathHtml, proseHtml, describeStep } from './mathfmt.js'
 
 export const ACTIONS = ['Auto', 'Simplify', 'Factor', 'Expand', 'Solve']
 export const EXAMPLES = [
@@ -18,8 +18,8 @@ function stepHtml(step, i) {
   const subs = step.substeps || []
   return '<li class="step" data-step="' + (i + 1) + '">' +
     '<span class="step-n" aria-label="Step ' + (i + 1) + '">' + (i + 1) + '</span>' +
-    '<div><div class="step-top"><div class="step-title">' + esc(d.title) + '</div><span class="tag">' + esc(d.tag) + '</span></div>' +
-    (d.body ? '<p class="step-body">' + esc(d.body) + '</p>' : '') +
+    '<div><div class="step-top"><div class="step-title">' + proseHtml(d.title) + '</div><span class="tag">' + esc(d.tag) + '</span></div>' +
+    (d.body ? '<p class="step-body">' + proseHtml(d.body) + '</p>' : '') +
     (d.formula ? '<div class="formula">' + mathHtml(d.formula) + '</div>' : '') +
     (subs.length ? '<details class="substeps"><summary>' + subs.length + ' more detail' + (subs.length > 1 ? 's' : '') + '</summary><ol>' +
       subs.map(s => '<li>' + esc(s.title) + (s.after ? ': ' + mathHtml(s.after) : '') + '</li>').join('') + '</ol></details>' : '') +
