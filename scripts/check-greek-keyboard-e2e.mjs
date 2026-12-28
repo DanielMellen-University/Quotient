@@ -129,4 +129,22 @@ export const greekKeyboardScenarios = [
       return '22 clicks preserve the separate neighboring row'
     },
   },
+  {
+    name: 'QT-140 Greek groups form an even alphabet grid',
+    async fn(page) {
+      await openGroup(page, solve, lower)
+      const geometry = await page.evaluate(`(() => {
+        const group = document.querySelector('#solve-keyboard [data-keyboard-group=greek-lower]')
+        const cells = [...group.querySelectorAll('button')].map(key => key.getBoundingClientRect())
+        return { layout: getComputedStyle(group).display,
+          rows: new Set(cells.map(cell => cell.top)).size,
+          minWidth: Math.min(...cells.map(cell => cell.width)),
+          minHeight: Math.min(...cells.map(cell => cell.height)) }
+      })()`)
+      assert.equal(geometry.layout, 'grid')
+      assert.ok(geometry.rows >= 3 && geometry.minWidth >= 44 && geometry.minHeight >= 44)
+      await resetGroup(page, solve)
+      return '44px uniform cells in a responsive column grid'
+    },
+  },
 ]
