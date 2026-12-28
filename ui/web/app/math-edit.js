@@ -3,7 +3,7 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  cloneNode, clonePath, emptyRow, frac, getSlot, isEmptyRow, parentOf, placeholder,
+  cloneDocument, cloneNode, clonePath, emptyRow, frac, getSlot, isEmptyRow, parentOf, placeholder,
   rowAt, samePath, samePos, slotNames, sub, subsup, sup, token,
 } from './math-doc.js'
 
@@ -629,4 +629,43 @@ export function insertNotation(doc, key) {
   enterSlot(doc, doc.caret.path, start, slot)
   clearSelection(doc)
   return true
+}
+
+export class EditorHistory {
+  constructor(limit = 80) {
+    this.limit = limit
+    this.past = []
+    this.future = []
+  }
+
+  snapshot(state) {
+    return { value: state.value, doc: cloneDocument(state.doc) }
+  }
+
+  record(state) {
+    this.future.length = 0
+    this.push(this.past, state)
+  }
+
+  push(stack, state) {
+    stack.push(this.snapshot(state))
+    if (stack.length > this.limit) stack.shift()
+  }
+
+  undo(current) {
+    if (!this.past.length) return null
+    this.push(this.future, current)
+    return this.past.pop()
+  }
+
+  redo(current) {
+    if (!this.future.length) return null
+    this.push(this.past, current)
+    return this.future.pop()
+  }
+
+  reset() {
+    this.past.length = 0
+    this.future.length = 0
+  }
 }
