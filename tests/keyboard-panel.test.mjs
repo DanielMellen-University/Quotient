@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from "node:fs"
-import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
+import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardInput, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
 test('keyboard panel has the nine approved tab names in order', () => {
   assert.deepEqual(KEYBOARD_TABS.map(tab => tab.label), [
@@ -54,4 +54,28 @@ test('both keyboard docks sit below their inputs and before results or sliders',
     const at = key => html.indexOf('id="' + key + '"')
     assert.ok(at(input) >= 0 && at(input) < at(dock) && at(dock) < at(after))
   }
+})
+
+test('keyboard targeting resolves the currently focused or active graph input without touching Solve', () => {
+  const solve = { id: 'solve-input' }
+  const first = { matches: selector => selector === 'input.row-input' }
+  const active = { matches: first.matches }
+  const detached = { matches: first.matches }
+  let selected = active
+  const rows = {
+    contains: el => [first, active].includes(el),
+    querySelector: selector => selector === '.row.active input.row-input' ? selected : first,
+  }
+  const ownerDocument = {
+    activeElement: first,
+    getElementById: id => ({ rows, 'solve-input': solve }[id] ?? null),
+  }
+  const dock = id => ({ id, ownerDocument })
+  assert.equal(keyboardInput(dock('solve-keyboard')), solve)
+  assert.equal(keyboardInput(dock('graph-keyboard')), first)
+  ownerDocument.activeElement = detached
+  assert.equal(keyboardInput(dock('graph-keyboard')), active)
+  selected = null
+  assert.equal(keyboardInput(dock('graph-keyboard')), first)
+  assert.equal(keyboardInput(dock('unknown')), null)
 })

@@ -3,8 +3,8 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isEmptyRow, paren, parentOf, placeholder,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind,
+  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -133,14 +133,14 @@ export function insertNode(doc, node) {
   return doc
 }
 
-// First slot of a node that is still a placeholder, else its first slot.
+// First slot of a node that is still a placeholder.
 export function firstEmptySlot(node) {
   const names = slotNames(node)
   for (const name of names) {
     const slot = getSlot(node, name)
     if (slot && isEmptyRow(slot)) return name
   }
-  return names[0] || null
+  return null
 }
 
 function enterSlot(doc, path, index, slot, atEnd = false) {
@@ -149,30 +149,40 @@ function enterSlot(doc, path, index, slot, atEnd = false) {
   doc.caret = pos(childPath, atEnd ? endOffset(r) : 0)
 }
 
+function precedingTemplateBase(r, end) {
+  let start = end - 1
+  // Postfix marks are part of their operand, never the operand themselves.
+  while (start >= 0 && r.children[start].type === 'token' && r.children[start].value === '!') start--
+  const atom = r.children[start]
+  if (!atom || atom.type === 'placeholder') return end
+  if (atom.type === 'token' && atom.kind !== 'identifier' && atom.kind !== 'number' &&
+      !(atom.kind === 'symbol' && (typingWordKind(atom.value) === 'symbol' || /^[\p{L}∞]$/u.test(atom.value)))) return end
+  // The editor stores calls as an identifier and its arguments side by side.
+  // Preserve that pair rather than turning sin(x)^ into sin*(x)^.
+  if (isCallPair(r.children[start - 1], atom)) start--
+  return start
+}
+
 // Keyboard template: inserts the node and moves the caret into its first
 // empty slot. When the template takes a base (superscript, subscript) and the
 // caret follows content, that content moves into the base.
 export function insertTemplate(doc, node, options = {}) {
   const copy = cloneNode(node)
   const baseSlot = options.baseSlot
-  if (baseSlot && !hasSelection(doc)) {
+  if (baseSlot && !hasSelection(doc) && isEmptyRow(getSlot(copy, baseSlot))) {
     const r = caretRow(doc)
-    if (doc.caret.offset > 0 && !isEmptyRow(r)) {
-      const prev = r.children[doc.caret.offset - 1]
-      if (prev.type !== 'placeholder' && isEmptyRow(getSlot(copy, baseSlot))) {
-        copy[baseSlot] = { type: 'row', children: [cloneNode(prev)] }
-        r.children.splice(doc.caret.offset - 1, 1)
-        doc.caret.offset -= 1
-        normalize(r)
-      }
+    const end = doc.caret.offset
+    const start = precedingTemplateBase(r, end)
+    if (start < end) {
+      copy[baseSlot] = { type: 'row', children: r.children.splice(start, end - start) }
+      doc.caret.offset = start
+      normalize(r)
     }
   }
-  if (baseSlot && hasSelection(doc) && samePath(doc.anchor.path, doc.caret.path)) {
-    const range = selectionRange(doc)
-    const r = rowAt(doc.root, range.start.path)
-    const picked = r.children.slice(range.start.offset, range.end.offset).map(cloneNode)
-    deleteSelection(doc)
-    copy[baseSlot] = { type: 'row', children: picked }
+  if (hasSelection(doc)) {
+    const picked = baseSlot && selectedExpression(doc)
+    deleteExpressionSelection(doc)
+    if (picked) copy[baseSlot] = picked
   }
   const path = clonePath(doc.caret.path)
   insertNodes(doc, [copy])
@@ -450,7 +460,7 @@ export function wrapSelection(doc, kind, make) {
   insertNodes(doc, [wrapper])
   const index = doc.caret.offset - 1
   const slot = firstEmptySlot(wrapper)
-  if (slot && isEmptyRow(getSlot(wrapper, slot))) enterSlot(doc, path, index, slot)
+  if (slot) enterSlot(doc, path, index, slot)
   clearSelection(doc)
   return doc
 }
@@ -582,6 +592,14 @@ export function backspaceExpression(doc) {
   }
   if (path.length === 0) return doc
   const parent = parentOf(doc.root, path)
+  // Cancelling an empty Square base must not leave the button's automatic 2
+  // behind as input. A user-edited exponent is still ordinary content.
+  const upper = parent.node.type === 'sup' ? parent.node.upper.children : null
+  if (parent.slot === 'base' && isEmptyRow(active) && upper?.length === 1 && upper[0][SQUARE_DEFAULT_EXPONENT]) {
+    removeRange(parent.row, parent.index, parent.index + 1)
+    setCaret(doc, path.slice(0, -1), parent.index)
+    return doc
+  }
   const peel = ['frac', 'sub', 'sup', 'subsup'].includes(parent.node.type) && isEmptyRow(active) ||
     ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil'].includes(parent.node.type)
   if (!peel || structureIsEmpty(parent.node)) return deleteBackward(doc)
