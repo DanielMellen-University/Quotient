@@ -97,7 +97,7 @@ Measured on this repository at commit `d5dcb6a` with Blood 0.0.21 on x86-64 Linu
 | 20-curve pan and zoom, p50 frame time | 3.425 ms | 16.6 ms |
 | 20-curve pan and zoom, p95 frame time | 3.620 ms | 16.6 ms |
 
-The pan and zoom times come from the native 20-curve benchmark in `ui/perf_bench_tests.blood`, which `scripts/check-graph-perf.mjs` gates at a p95 of 16.6 ms. Frame times vary a little between runs and machines. The engine test count is the `quotient_engine` tests in the engine suite, and the UI count is the `ui/` suite including the settings drawer tests.
+The pan and zoom times come from the native 20-curve benchmark in `ui/perf_bench_tests.blood`, which `scripts/check-graph-perf.mjs` gates at a p95 of 16.6 ms. Frame times vary a little between runs and machines. The engine test count covers the `quotient_engine` tests, and the UI count covers the `ui/` suite, including the settings drawer tests. Timings in the latency table below also vary between runs.
 
 Engine latency, native release build:
 
