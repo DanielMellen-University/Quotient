@@ -1,4 +1,7 @@
-// QT-136: the web math keyboard shell. Key definitions belong to follow-up tickets.
+// The shared web math keyboard, including the pinned insertion row (QT-137).
+import { mathEditorFor } from './math-editor.js'
+import { PINNED_TOP_TEMPLATES } from './math-templates.js'
+
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
   ['greek-lower', 'Lowercase Greek', 'α–ω'],
@@ -123,6 +126,20 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   top.dataset.keyboardRegion = 'top'
   top.setAttribute('role', 'group')
   top.setAttribute('aria-label', 'Pinned templates')
+  for (const { id, label, caption } of PINNED_TOP_TEMPLATES) {
+    const button = node(doc, 'button', 'keyboard-template')
+    button.type = 'button'
+    button.dataset.keyboardTemplate = id
+    button.setAttribute('aria-label', label)
+    button.title = label
+    const symbol = node(doc, 'span', '', caption)
+    symbol.setAttribute('aria-hidden', 'true')
+    button.append(symbol)
+    button.addEventListener('click', () => {
+      mathEditorFor(keyboardInput(dock))?.insertKeyboardTemplate(id)
+    })
+    top.append(button)
+  }
   const bottom = node(doc, 'div', 'keyboard-pinned')
   bottom.dataset.keyboardRegion = 'bottom'
   bottom.setAttribute('role', 'group')
