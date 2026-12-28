@@ -310,4 +310,25 @@ export const greekKeyboardScenarios = [
       return '44px targets stay in bounds and real taps insert in both alphabets'
     },
   },
+  {
+    name: 'QT-140 Greek controls retain a visible focus outline in forced colors',
+    async fn(page) {
+      await openGroup(page, solve, lower)
+      await page.s.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] })
+      try {
+        await page.key('Tab')
+        const focused = await page.evaluate(`(() => {
+          const el = document.activeElement
+          const style = getComputedStyle(el)
+          return { name: el.getAttribute('aria-label'), focus: el.matches(':focus-visible'),
+            outline: style.outlineStyle, width: parseFloat(style.outlineWidth) }
+        })()`)
+        assert.deepEqual(focused, { name: 'Lowercase Greek alpha', focus: true, outline: 'solid', width: 2 })
+      } finally {
+        await page.s.send('Emulation.setEmulatedMedia', { features: [] })
+      }
+      await resetGroup(page, solve)
+      return 'keyboard focus remains named and visibly outlined in high contrast'
+    },
+  },
 ]
