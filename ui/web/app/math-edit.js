@@ -3,7 +3,7 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder,
+  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
   rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
 
@@ -592,10 +592,10 @@ export function backspaceExpression(doc) {
   }
   if (path.length === 0) return doc
   const parent = parentOf(doc.root, path)
-  // Cancelling an empty Square base must not leave the button's automatic 2
-  // behind as input. A user-edited exponent is still ordinary content.
+  // Cancel empty bases without exporting the keyboard's preset mark.
+  // A user-edited exponent is still ordinary content.
   const upper = parent.node.type === 'sup' ? parent.node.upper.children : null
-  if (parent.slot === 'base' && isEmptyRow(active) && upper?.length === 1 && upper[0][SQUARE_DEFAULT_EXPONENT]) {
+  if (parent.slot === 'base' && isEmptyRow(active) && (presetPostfix(parent.node) || (upper?.length === 1 && upper[0][SQUARE_DEFAULT_EXPONENT]))) {
     removeRange(parent.row, parent.index, parent.index + 1)
     setCaret(doc, path.slice(0, -1), parent.index)
     return doc

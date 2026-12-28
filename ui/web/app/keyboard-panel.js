@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { buildTemplate, PINNED_TOP_TEMPLATES } from './math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, PINNED_TOP_TEMPLATES } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -89,6 +89,40 @@ export function keyboardInput(dock) {
   return rows.querySelector('.row.active input.row-input') || rows.querySelector('input.row-input')
 }
 
+function connectTemplateButton(button, dock, id) {
+  const doc = dock.ownerDocument
+  // Don't blur an active editor on mouse-down. Its live structured
+  // selection remains intact until click; touch still scrolls naturally.
+  button.addEventListener('pointerdown', event => {
+    if (event.pointerType === 'mouse' && event.button === 0 &&
+        doc.activeElement === keyboardInput(dock)) event.preventDefault()
+  })
+  button.addEventListener('click', () => {
+    mathEditorFor(keyboardInput(dock))?.insertKeyboardTemplate(id)
+  })
+}
+
+function mountBasicKeys(doc, dock, group) {
+  for (const { id, label, caption, structured } of BASIC_TEMPLATES) {
+    const button = node(doc, 'button', 'keyboard-basic-key')
+    button.type = 'button'
+    button.dataset.basicTemplate = id
+    button.setAttribute('aria-label', label)
+    button.title = label
+    const math = node(doc, 'span', 'keyboard-basic-preview')
+    math.setAttribute('aria-hidden', 'true')
+    if (structured && id !== 'compose') {
+      // Typeset only the fixed key definition. Do not include editor content.
+      math.innerHTML = renderMath(createDocument(buildTemplate(id).nodes))
+    } else {
+      math.textContent = caption
+    }
+    button.append(math)
+    connectTemplateButton(button, dock, id)
+    group.append(button)
+  }
+}
+
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
   const doc = dock.ownerDocument
   const key = 'quotient.keyboard.' + dock.id
@@ -116,6 +150,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.setAttribute('role', 'tabpanel')
     contents.setAttribute('aria-labelledby', button.id)
     contents.dataset.keyboardGroup = tab.id
+    if (tab.id === 'basic') mountBasicKeys(doc, dock, contents)
     button.setAttribute('aria-controls', contents.id)
     button.addEventListener('click', () => {
       select(tab.id)
@@ -143,15 +178,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     }
     symbol.setAttribute('aria-hidden', 'true')
     button.append(symbol)
-    // Don't blur an active editor on mouse-down. Its live structured
-    // selection remains intact until click; touch still scrolls naturally.
-    button.addEventListener('pointerdown', event => {
-      if (event.pointerType === 'mouse' && event.button === 0 &&
-          doc.activeElement === keyboardInput(dock)) event.preventDefault()
-    })
-    button.addEventListener('click', () => {
-      mathEditorFor(keyboardInput(dock))?.insertKeyboardTemplate(id)
-    })
+    connectTemplateButton(button, dock, id)
     top.append(button)
   }
   const bottom = node(doc, 'div', 'keyboard-pinned')

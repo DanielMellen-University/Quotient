@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, slotNames } from './math-doc.js'
+import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -62,6 +62,17 @@ function engineBase(base) {
   return '(' + text + ')'
 }
 
+function notationSuffix(node) {
+  const preset = presetPostfix(node)
+  return preset === 'deg' ? '°' : preset === 'prime' ? '′' : null
+}
+
+function serializedPower(node, base, exponent) {
+  if (notationSuffix(node) === '°') return base ? '(' + base + ' * pi / 180)' : '°'
+  if (notationSuffix(node) === '′') return base + '′'
+  return base + '^' + exponent
+}
+
 function engineExponent(upper) {
   const only = singleToken(upper)
   if (only && (only.kind === 'number' || only.kind === 'identifier')) return only.value
@@ -107,7 +118,7 @@ function engineNode(node) {
     case 'floor': return 'floor(' + engineRow(node.body) + ')'
     case 'ceil': return 'ceil(' + engineRow(node.body) + ')'
     case 'paren': case 'bracket': return '(' + engineRow(node.body) + ')'
-    case 'sup': return engineBase(node.base) + '^' + engineExponent(node.upper)
+    case 'sup': return serializedPower(node, engineBase(node.base), engineExponent(node.upper))
     case 'sub': return engineSubscript(node)
     case 'subsup': return engineSubscript(node) + '^' + engineExponent(node.upper)
     case 'matrix':
@@ -223,7 +234,7 @@ export function toEditorSource(doc) {
   function editableNode(node) {
     switch (node.type) {
       case 'frac': return grouped(node.numerator) + '/' + grouped(node.denominator)
-      case 'sup': return grouped(node.base) + '^' + grouped(node.upper)
+      case 'sup': return serializedPower(node, grouped(node.base), grouped(node.upper))
       case 'sub': return grouped(node.base) + '_' + grouped(node.lower)
       case 'subsup': return grouped(node.base) + '_' + grouped(node.lower) + '^' + grouped(node.upper)
       case 'sqrt': return 'sqrt(' + editableRow(node.radicand) + ')'
@@ -263,7 +274,12 @@ function plainNode(node) {
     case 'ceil': return 'ceil(' + plainRow(node.body) + ')'
     case 'paren': return '(' + plainRow(node.body) + ')'
     case 'bracket': return '[' + plainRow(node.body) + ']'
-    case 'sup': return group(plainRow(node.base)) + '^' + group(plainRow(node.upper))
+    case 'sup': {
+      const mark = notationSuffix(node)
+      const base = plainRow(node.base)
+      if (mark) return (postfixBaseIsAtomic(node.base) ? base : '(' + base + ')') + mark
+      return group(base) + '^' + group(plainRow(node.upper))
+    }
     case 'sub': return plainRow(node.base) + '_' + group(plainRow(node.lower))
     case 'subsup': return plainRow(node.base) + '_' + group(plainRow(node.lower)) + '^' + group(plainRow(node.upper))
     case 'matrix': return '[' + node.cells.map(line => '[' + line.map(plainRow).join(', ') + ']').join(', ') + ']'
@@ -305,6 +321,8 @@ const LATEX_SYMBOLS = {
 
 function latexToken(node) {
   const v = node.value
+  if (node.kind === 'symbol' && v === 'deg') return BS + 'circ'
+  if (node.kind === 'symbol' && v === 'prime') return BS + 'prime'
   if (LATEX_SYMBOLS[v]) return LATEX_SYMBOLS[v]
   if (GREEK.includes(v)) return BS + v
   if (node.kind === 'identifier' && v.length > 1) return BS + 'mathrm{' + v.replace(/_/g, BS + '_') + '}'
@@ -329,7 +347,11 @@ function latexNode(node) {
     case 'ceil': return BS + 'left' + BS + 'lceil ' + latexRow(node.body) + BS + 'right' + BS + 'rceil'
     case 'paren': return BS + 'left(' + latexRow(node.body) + BS + 'right)'
     case 'bracket': return BS + 'left[' + latexRow(node.body) + BS + 'right]'
-    case 'sup': return '{' + latexRow(node.base) + '}^{' + latexRow(node.upper) + '}'
+    case 'sup': {
+      let base = latexRow(node.base)
+      if (notationSuffix(node) && !postfixBaseIsAtomic(node.base)) base = BS + 'left(' + base + BS + 'right)'
+      return '{' + base + '}^{' + latexRow(node.upper) + '}'
+    }
     case 'sub': return '{' + latexRow(node.base) + '}_{' + latexRow(node.lower) + '}'
     case 'subsup': return '{' + latexRow(node.base) + '}_{' + latexRow(node.lower) + '}^{' + latexRow(node.upper) + '}'
     case 'matrix': return BS + 'begin{bmatrix}' + node.cells.map(line => line.map(latexRow).join(' & ')).join(' ' + BS + BS + ' ') + BS + 'end{bmatrix}'

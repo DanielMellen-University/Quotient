@@ -79,6 +79,22 @@ export function sup(base, upper) {
   return { type: 'sup', base: slotRow(base), upper: slotRow(upper) }
 }
 
+// The Basic buttons carry a fixed postfix mark, not a user-entered
+// exponent. A typed identifier such as "deg" is not a preset.
+export function presetPostfix(node) {
+  if (node?.type !== 'sup' || node.upper.children.length !== 1) return null
+  const mark = node.upper.children[0]
+  return mark.type === 'token' && mark.kind === 'symbol' &&
+    (mark.value === 'deg' || mark.value === 'prime') ? mark.value : null
+}
+
+// Editor rendering and clipboard text must show the same mathematical
+// grouping for a postfix applied to compound selections.
+export function postfixBaseIsAtomic(base) {
+  return base.children.length === 1 &&
+    ['token', 'placeholder', 'paren', 'bracket', 'abs', 'floor', 'ceil', 'sqrt', 'nthroot'].includes(base.children[0].type)
+}
+
 export function sub(base, lower) {
   return { type: 'sub', base: slotRow(base), lower: slotRow(lower) }
 }

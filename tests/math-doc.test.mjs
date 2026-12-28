@@ -498,7 +498,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { BASIC_TEMPLATES, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -778,5 +778,249 @@ test('random edit sequences keep the invariants after every edit', () => {
       const out = toEngineSource(doc)
       if (out.incomplete) assert.ok(out.emptySlots.length > 0)
     }
+  }
+})
+
+test('Basic relations keep their order and write canonical operators', () => {
+  assert.deepEqual(BASIC_TEMPLATES.slice(0, 2).map(({ id, caption }) => [id, caption]), [
+    ['>=', '≥'], ['<=', '≤'],
+  ])
+  for (const { id } of BASIC_TEMPLATES.slice(0, 2)) {
+    const doc = type(createDocument(), 'x')
+    insertTemplateByName(doc, id, edit)
+    type(doc, 'y')
+    assert.equal(source(doc).source, 'x ' + id + ' y')
+  }
+})
+
+test('Basic multiplication and division preserve symbol and fraction semantics', () => {
+  const product = type(createDocument(), 'x')
+  insertTemplateByName(product, 'cdot', edit)
+  type(product, 'y')
+  assert.equal(source(product).source, 'x * y')
+  const quotient = createDocument()
+  insertTemplateByName(quotient, 'divide', edit)
+  assert.deepEqual(quotient.caret.path, [{ index: 0, slot: 'numerator' }])
+  type(quotient, 'x')
+  assert.ok(edit.movePlaceholder(quotient, 1))
+  type(quotient, 'y')
+  assert.equal(source(quotient).source, '(x)/(y)')
+})
+
+test('Basic composition enters the innermost argument of nested function calls', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'compose', edit)
+  assert.deepEqual(doc.caret, {
+    path: [{ index: 1, slot: 'body' }, { index: 1, slot: 'body' }], offset: 0,
+  })
+  assert.equal(source(doc).incomplete, true)
+  type(doc, 'x')
+  valid(doc)
+  assert.equal(source(doc).source, 'f(g(x))')
+})
+
+test('Basic Degrees attach to the selected angle', () => {
+  const doc = createDocument([num(90)])
+  insertTemplateByName(doc, 'degrees', edit)
+  assert.equal(doc.root.children[0].base.children[0].value, '90')
+  assert.equal(doc.root.children[0].upper.children[0].value, 'deg')
+})
+
+test('Basic Parentheses focus their grouped expression', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'paren', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'x')
+  assert.equal(source(doc).source, '(x)')
+})
+
+test('Basic Absolute value focuses inside its bars', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'abs', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'abs(x)')
+})
+
+test('Basic f of x focuses the function argument', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'fx', edit)
+  assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'body' }], offset: 0 })
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'f(x)')
+})
+
+test('Basic Natural log has an editable argument', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'ln', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'ln(x)')
+})
+
+test('Basic Exponential preserves e and enters its exponent', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'exp', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'upper')
+  type(doc, 'x')
+  assert.equal(source(doc).source, '(e)^x')
+})
+
+test('Basic Prime stays with its operand', () => {
+  const doc = type(createDocument(), 'x')
+  insertTemplateByName(doc, 'prime', edit)
+  assert.equal(doc.root.children[0].base.children[0].value, 'x')
+  assert.equal(doc.root.children[0].upper.children[0].value, 'prime')
+})
+
+test('Basic Partial derivative retains body and variable slots', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'partial', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'f')
+  assert.ok(edit.movePlaceholder(doc, 1))
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'partial(f, x)')
+})
+
+test('Basic Definite integral enters lower then upper bound', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'definite-integral', edit)
+  for (const [slot, text] of [['lower', '0'], ['upper', '1'], ['body', 'x'], ['variable', 't']]) {
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    type(doc, text)
+    if (slot !== 'variable') assert.ok(edit.movePlaceholder(doc, 1))
+  }
+  assert.equal(source(doc).source, 'int(x, t, 0, 1)')
+})
+
+test('Basic Limit enters its destination and keeps a variable slot', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'limit', edit)
+  for (const [slot, text] of [['lower', '0'], ['body', 'f'], ['variable', 'x']]) {
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    type(doc, text)
+    if (slot !== 'variable') assert.ok(edit.movePlaceholder(doc, 1))
+  }
+  assert.equal(source(doc).source, 'limit(f, x, 0)')
+})
+
+test('Basic Summation retains bounds body and index', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'sum', edit)
+  for (const [slot, text] of [['lower', '1'], ['upper', '4'], ['body', 'k'], ['variable', 'k']]) {
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    type(doc, text)
+    if (slot !== 'variable') assert.ok(edit.movePlaceholder(doc, 1))
+  }
+  assert.equal(source(doc).source, 'sum(k, k, 1, 4)')
+})
+
+test('Basic direct trig keys share their call templates', () => {
+  for (const name of ['sin', 'cos', 'tan']) {
+    assert.equal(BASIC_TEMPLATES.filter(key => key.id === name).length, 1)
+    const doc = createDocument()
+    insertTemplateByName(doc, name, edit)
+    assert.equal(doc.caret.path.at(-1).slot, 'body')
+    type(doc, 'x')
+    assert.equal(source(doc).source, name + '(x)')
+  }
+})
+
+test('Basic reciprocal trig keys share their call templates', () => {
+  for (const name of ['cot', 'csc', 'sec']) {
+    assert.equal(BASIC_TEMPLATES.filter(key => key.id === name).length, 1)
+    const doc = createDocument()
+    insertTemplateByName(doc, name, edit)
+    assert.equal(doc.caret.path.at(-1).slot, 'body')
+    type(doc, 'x')
+    assert.equal(source(doc).source, name + '(x)')
+  }
+})
+
+test('Basic degrees displays a degree mark but serializes an actual radian conversion', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'degrees', edit)
+  assert.equal(source(doc).incomplete, true)
+  assert.equal(toEditorSource(doc), '°')
+  insertToken(doc, '90', 'number')
+  assert.equal(toEditorSource(doc), '(90 * pi / 180)')
+  assert.equal(source(doc).source, '(90 * pi / 180)')
+  assert.equal(toPlainText(doc), '90°')
+  assert.match(renderMath(doc), /°/)
+  assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'circ'))
+})
+
+import { renderMath } from '../ui/web/app/math-render.js'
+
+test('Basic prime serializes the supported postfix derivative notation, not a power', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'prime', edit)
+  assert.equal(source(doc).incomplete, true)
+  assert.equal(toEditorSource(doc), '′')
+  type(doc, 'x')
+  assert.equal(toEditorSource(doc), 'x′')
+  assert.equal(source(doc).source, 'x′')
+  assert.equal(toPlainText(doc), 'x′')
+  assert.match(renderMath(doc), /′/)
+  assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'prime'))
+})
+
+test('empty Basic postfix templates cancel without leaving synthetic exponent text', () => {
+  for (const id of ['degrees', 'prime']) {
+    const doc = createDocument()
+    insertTemplateByName(doc, id, edit)
+    edit.backspaceExpression(doc)
+    assert.equal(toEditorSource(doc), '')
+    assert.deepEqual(doc.caret, { path: [], offset: 0 })
+    valid(doc)
+  }
+  const explicit = createDocument([sup(emptyRow(), row([id('prime')]))])
+  setCaret(explicit, [{ index: 0, slot: 'base' }], 0)
+  edit.backspaceExpression(explicit)
+  assert.equal(toEditorSource(explicit), 'prime', 'preserve a user-authored exponent')
+})
+
+test('authored deg and prime identifiers do not render or copy as Basic suffix marks', () => {
+  for (const ident of ['deg', 'prime']) {
+    for (const doc of [createDocument([id(ident)]), createDocument([sup(row([id('x')]), row([id(ident)]))])]) {
+      assert.match(renderMath(doc), new RegExp('>' + ident + '<'))
+      assert.doesNotMatch(renderMath(doc), /[°′]/)
+      assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'mathrm{' + ident + '}'))
+    }
+    assert.equal(source(createDocument([sup(row([id('x')]), row([id(ident)]))])).source, 'x^' + ident)
+  }
+})
+
+test('copy preserves visible grouping of a compound Basic postfix operand', () => {
+  const bs = String.fromCharCode(92)
+  for (const [key, mark, latex] of [['degrees', '°', 'circ'], ['prime', '′', 'prime']]) {
+    const doc = createDocument([id('x'), op('+'), num(1)])
+    edit.selectAll(doc)
+    insertTemplateByName(doc, key, edit)
+    assert.equal(toPlainText(doc), '(x+1)' + mark)
+    assert.match(renderMath(doc), /mq-postfix-group/)
+    assert.equal((renderMath(doc).match(/mq-fence-paren/g) || []).length, 2)
+    const atom = createDocument([id('x')])
+    insertTemplateByName(atom, key, edit)
+    assert.doesNotMatch(renderMath(atom), /mq-postfix-group/)
+    assert.equal(toLatex(doc), '{' + bs + 'left(x + 1' + bs + 'right)}^{' + bs + latex + '}')
+  }
+})
+
+test('multi-node templates replace the whole visible cross-slot expression', () => {
+  for (const [name, want, path] of [
+    ['compose', 'f(g()) + z', [{ index: 1, slot: 'body' }, { index: 1, slot: 'body' }]],
+    ['fx', 'f() + z', [{ index: 1, slot: 'body' }]],
+    ['sin', 'sin() + z', [{ index: 1, slot: 'body' }]],
+  ]) {
+    const doc = fromLinearInput('(a+b)/(c+d) + z').doc
+    edit.setSelection(doc, { path: [{ index: 0, slot: 'numerator' }], offset: 1 },
+      { path: [{ index: 0, slot: 'denominator' }], offset: 0 })
+    assert.deepEqual(edit.selectionEnvelope(doc), { path: [], from: 0, to: 1 })
+    insertTemplateByName(doc, name, edit)
+    assert.equal(toEditorSource(doc), want)
+    assert.deepEqual(doc.caret, { path, offset: 0 })
+    valid(doc)
   }
 })

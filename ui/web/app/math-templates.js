@@ -6,6 +6,7 @@ import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
   matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
+import { deleteExpressionSelection, setCaret } from './math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -64,6 +65,32 @@ add('infinity', 'pinned', () => ({ nodes: [sym('inf')] }))
 add('integral', 'pinned', () => ({ nodes: [bigop('integral', {}, ['variable'])] }))
 add('ddx', 'pinned', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]) }, ['variable'])] }))
 
+// Basic order is explicit because some keys (like sin) are shared by tabs.
+export const BASIC_TEMPLATES = Object.freeze([
+  ['>=', 'Greater than or equal to', '≥'],
+  ['<=', 'Less than or equal to', '≤'],
+  ['cdot', 'Multiplication dot', '⋅'],
+  ['divide', 'Division fraction', '□/□', true],
+  ['degrees', 'Degrees', '□°', true],
+  ['paren', 'Parentheses', '(□)', true],
+  ['abs', 'Absolute value', '|□|', true],
+  ['compose', 'Function composition', 'f ∘ g', true],
+  ['fx', 'Function f of x', 'f(□)', true],
+  ['ln', 'Natural logarithm', 'ln(□)', true],
+  ['exp', 'Exponential e to a power', 'e^□', true],
+  ['prime', 'Prime derivative mark', '□′', true],
+  ['partial', 'Partial derivative', '∂/∂□', true],
+  ['definite-integral', 'Definite integral', '∫', true],
+  ['limit', 'Limit', 'lim', true],
+  ['sum', 'Sum', '∑', true],
+  ['sin', 'Sine', 'sin(□)', true],
+  ['cos', 'Cosine', 'cos(□)', true],
+  ['tan', 'Tangent', 'tan(□)', true],
+  ['cot', 'Cotangent', 'cot(□)', true],
+  ['csc', 'Cosecant', 'csc(□)', true],
+  ['sec', 'Secant', 'sec(□)', true],
+].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
+
 // Basic tab
 for (const rel of ['>=', '<=']) add(rel, 'basic', () => ({ nodes: [op(rel)] }))
 add('cdot', 'basic', () => ({ nodes: [op('*')] }))
@@ -71,7 +98,11 @@ add('divide', 'basic', () => ({ nodes: [frac(emptyRow(), emptyRow())] }))
 add('degrees', 'basic', () => ({ nodes: [sup(emptyRow(), row([sym('deg')]))], baseSlot: 'base' }))
 add('paren', 'basic', () => ({ nodes: [paren(emptyRow())] }))
 add('abs', 'basic', () => ({ nodes: [abs(emptyRow())] }))
-add('compose', 'basic', () => ({ nodes: [sym('compose')] }))
+// f(g(□)) preserves composition as nested calls in engine source.
+add('compose', 'basic', () => ({
+  nodes: [id('f'), paren(row([id('g'), paren(emptyRow())]))],
+  focusPath: [{ index: 1, slot: 'body' }],
+}))
 add('fx', 'basic', () => fn('f'))
 add('ln', 'basic', () => fn('ln'))
 add('exp', 'basic', () => ({ nodes: [sup(row([sym('e')]), emptyRow())] }))
@@ -144,7 +175,7 @@ export function buildTemplate(name) {
   const t = templates.get(name)
   if (!t) throw new Error('unknown template ' + name)
   const built = t.build()
-  return { nodes: built.nodes, baseSlot: built.baseSlot || null }
+  return { nodes: built.nodes, baseSlot: built.baseSlot || null, ...(built.focusPath ? { focusPath: built.focusPath } : {}) }
 }
 
 // Inserts a keyboard template at the caret. Multi-node templates insert each
@@ -156,11 +187,17 @@ export function insertTemplateByName(doc, name, edit) {
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc
   }
+  // Calls are multiple adjacent nodes, but one editor action. Remove the
+  // same visible selection envelope as a single-node template before
+  // inserting any of the call, including selections spanning two slots.
+  deleteExpressionSelection(doc)
   let structured = null
   for (const node of nodes) {
     if (slotCount(node) > 0 && !structured) {
       structured = node
+      const wrapper = built.focusPath && [...doc.caret.path, { index: doc.caret.offset, slot: 'body' }]
       edit.insertTemplate(doc, node, { baseSlot: built.baseSlot })
+      if (wrapper) setCaret(doc, wrapper.concat(built.focusPath), 0)
     } else {
       edit.insertNode(doc, node)
     }
