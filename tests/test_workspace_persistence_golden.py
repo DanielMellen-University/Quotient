@@ -154,7 +154,7 @@ def check_real_temp_dir_round_trip():
     with tempfile.TemporaryDirectory(prefix="quotient-qt094-real-fs-") as tmp:
         copy = Path(tmp) / "src"
         copy.mkdir()
-        for name in ("ui", "engine", "bench"):
+        for name in ("ui", "engine", "bench", "packs"):
             shutil.copytree(ROOT / name, copy / name, ignore=shutil.ignore_patterns(".blood"))
         for name in ("workspace.blood", "package.lock"):
             shutil.copy2(ROOT / name, copy / name)
