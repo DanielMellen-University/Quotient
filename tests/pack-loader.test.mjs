@@ -43,7 +43,7 @@ test('the catalog matches the architecture pack names', () => {
 
 test('web app sources use only relative asset paths and imports', () => {
   const dir = new URL('../ui/web/app/', import.meta.url)
-  for (const file of ['app.js', 'engine.js', 'graph.js', 'mathfmt.js', 'solve.js', 'pack-loader.js']) {
+  for (const file of ['app.js', 'engine.js', 'graph.js', 'mathfmt.js', 'solve.js', 'pack-loader.js', 'operation-registry.js', 'operations-data.js', 'operations-ui.js']) {
     const lines = readFileSync(new URL(file, dir), 'utf8').split('\n')
     lines.forEach((line, i) => {
       for (const m of line.matchAll(/(?:from\s+|import\()\s*['"]([^'"]+)['"]/g)) {
