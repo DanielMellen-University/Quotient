@@ -411,3 +411,141 @@ priv fn speak_rational(n: quotient_engine.rational.Rational) -> str {
     }
     move out
 }
+
+/// Plain-English spoken form of an expression, such as
+/// "x squared minus 5 x plus 6 equals 0".
+pub fn speak_expr(expr: quotient_engine.ast.Expr) -> str {
+    speak_at(expr, 0u32)
+}
+
+priv fn is_pm_sentinel(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Var(name) => name == "__quotient_pm__"
+        _ => false
+    }
+}
+
+priv fn speak_add(terms: Vec<quotient_engine.ast.Expr>, depth: u32) -> str {
+    if terms.len() == 0u64 { return "0" }
+    let out = ""
+    let i = 0u64
+    while i < terms.len() {
+        let term = terms[i]
+        let handled = false
+        match term {
+            .Mul(factors) => {
+                if factors.len() >= 2u64 && is_pm_sentinel(factors[0u64]) {
+                    if i > 0u64 { out.push(" ") }
+                    out.push("plus or minus ")
+                    out.push(speak_mul_slice(factors, 1u64, depth))
+                    handled = true
+                }
+            }
+            _ => ()
+        }
+        if !handled {
+            if i == 0u64 {
+                out.push(speak_at(term, depth))
+            } else {
+                match term {
+                    .Neg(inner) => {
+                        out.push(" minus ")
+                        out.push(speak_at(std.Box.view(inner), depth))
+                    }
+                    .Num(n) => {
+                        if n.is_negative() {
+                            out.push(" minus ")
+                            out.push(speak_rational(n.neg()))
+                        } else {
+                            out.push(" plus ")
+                            out.push(speak_rational(n))
+                        }
+                    }
+                    .Float(f) => {
+                        if f < 0.0 {
+                            out.push(" minus ")
+                            out.push(format_float(0.0 - f))
+                        } else {
+                            out.push(" plus ")
+                            out.push(format_float(f))
+                        }
+                    }
+                    _ => {
+                        out.push(" plus ")
+                        out.push(speak_at(term, depth))
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    move out
+}
+
+priv fn is_number(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Num(_) | .Float(_) => true
+        .Neg(inner) => is_number(std.Box.view(inner))
+        _ => false
+    }
+}
+
+priv fn speak_mul_slice(factors: Vec<quotient_engine.ast.Expr>, start: u64, depth: u32) -> str {
+    if start >= factors.len() { return "1" }
+    let out = ""
+    let i = start
+    while i < factors.len() {
+        if i > start {
+            // Two numbers side by side need "times"; otherwise juxtaposition
+            // reads naturally, as in "5 x".
+            if is_number(factors[i - 1u64]) && is_number(factors[i]) {
+                out.push(" times ")
+            } else {
+                out.push(" ")
+            }
+        }
+        let f = factors[i]
+        match f {
+            .Add(_) => {
+                out.push("open parenthesis ")
+                out.push(speak_at(f, depth + 1u32))
+                out.push(" close parenthesis")
+            }
+            _ => out.push(speak_at(f, depth))
+        }
+        i += 1u64
+    }
+    move out
+}
+
+priv fn speak_at(expr: quotient_engine.ast.Expr, depth: u32) -> str {
+    if depth > 32u32 { return "..." }
+    match expr {
+        .Num(n) => speak_rational(n)
+        .Float(f) => {
+            if f < 0.0 {
+                let out = "minus "
+                out.push(format_float(0.0 - f))
+                move out
+            } else {
+                format_float(f)
+            }
+        }
+        .Var(name) => speak_name(name)
+        .Const(c) => speak_const(c)
+        .Add(terms) => speak_add(terms, depth)
+        .Mul(factors) => speak_mul_slice(factors, 0u64, depth)
+        .Neg(inner) => {
+            let out = "minus "
+            out.push(speak_at(std.Box.view(inner), depth))
+            move out
+        }
+        .Div(num, den) => {
+            let out = speak_at(std.Box.view(num), depth + 1u32)
+            out.push(" over ")
+            out.push(speak_at(std.Box.view(den), depth + 1u32))
+            move out
+        }
+        _ => "expression"
+    }
+}
