@@ -168,7 +168,38 @@ async function retireGraphRow(page) {
   return 'a removed editor cancels its queued parse without affecting the remaining row'
 }
 
+async function unclosedOpeners(page) {
+  await page.load()
+  const geometry = selector => {
+    const view = document.querySelector(selector).parentElement
+    const markers = [...view.querySelectorAll('.mq-syntax-opening')]
+    return markers.map(marker => {
+      const glyph = marker.getBoundingClientRect()
+      const operand = marker.closest('.mq-child').getBoundingClientRect()
+      return {
+        fence: marker.matches('svg.mq-fence-paren'),
+        visible: getComputedStyle(marker).boxShadow !== 'none',
+        narrow: glyph.width > 0 && glyph.width < operand.width,
+      }
+    })
+  }
+  for (const [view, label, selector] of [['Solve', 'Math input', SOLVE], ['Graph', 'Math input 1', GRAPH]]) {
+    await page.clickLabel(view)
+    for (const [source, radical] of [['(x+y', false], ['sqrt(3', true], ['√(3', true]]) {
+      await write(page, label, source)
+      const result = await settled(page, selector, 'invalid')
+      assert.equal(result.value, source)
+      assert.match(result.message, /unclosed parenthesis/i)
+      assert.deepEqual(result.marks, [])
+      const expected = radical ? [] : [{ fence: true, visible: true, narrow: true }]
+      assert.deepEqual(await page.evaluate('(' + geometry + ')(' + JSON.stringify(selector) + ')'), expected)
+    }
+  }
+  return 'literal fence only; a source-only radical delimiter is described without a guessed underline'
+}
+
 export const liveValidationScenarios = [
+  { name: 'QT-149 unclosed visible fences are precise and hidden radical openers are message-only', fn: unclosedOpeners },
   { name: 'QT-149 cancels pending Graph validation when the row is deleted', fn: retireGraphRow },
   { name: 'QT-149 debounces rapid source changes and maps Unicode byte spans', fn: burstAndUnicode },
   { name: 'QT-149 accepts and identifies equation, integral and matrix input', fn: intentLabels },

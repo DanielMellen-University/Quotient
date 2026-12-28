@@ -739,3 +739,23 @@ test('superseded or torn-down validation jobs cannot publish stale results', asy
   assert.equal(timers.jobs.size, 0)
   assert.deepEqual(seen.map(x => x.kind), ['pending', 'incomplete', 'pending'])
 })
+
+test('unclosed delimiter spans mark the visible opener, never the drawn body', () => {
+  for (const [source, start, key, glyph] of [
+    ['(x+y', 0, '#0:opening', 'mq-fence-paren'],
+    ['1/(x+y', 2, '0.denominator#0:opening', 'mq-fence-paren'],
+    ['[[1,2],[3,4]', 0, '#0:opening', 'mq-fence-bracket'],
+  ]) {
+    const doc = documentFromTyping(source)
+    const targets = syntaxTargets(source, doc, { start, end: start + 1 }, 'UnclosedDelimiter')
+    assert.deepEqual([...targets], [key], source)
+    const rendered = renderMath(doc, null, null, targets)
+    assert.match(rendered, new RegExp(glyph + ' mq-syntax-opening'))
+    assert.equal(count(rendered, 'mq-syntax-opening'), 1)
+    assert.equal(count(rendered, 'mq-syntax-error'), 0)
+  }
+  for (const [source, start] of [['sqrt(3', 4], ['√(3', 1], ['int(x,x', 3]]) {
+    assert.deepEqual([...syntaxTargets(source, documentFromTyping(source),
+      { start, end: start + 1 }, 'UnclosedDelimiter')], [], source)
+  }
+})

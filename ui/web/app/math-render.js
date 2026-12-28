@@ -84,6 +84,10 @@ function slot(node, name, path, index, caret, cls) {
 const RADICAL_SVG = '<svg class="mq-radical" viewBox="0 0 24 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">' +
   '<path d="M1 58 L7 52 L12 94 L20 3 L24 3" fill="none" stroke="currentColor" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linejoin="miter" stroke-linecap="butt"/></svg>'
 
+function openingMark(caret, path, index) {
+  return caret?.syntax?.has(pathKey(path) + '#' + index + ':opening') ? ' mq-syntax-opening' : ''
+}
+
 function renderSqrt(node, path, index, caret) {
   return '<span class="mq-sqrt">' + RADICAL_SVG +
     '<span class="mq-radicand">' + slot(node, 'radicand', path, index, caret, 'mq-radicand-slot') + '</span>' +
@@ -107,19 +111,19 @@ const FENCE_PATHS = {
   'bracket-r': 'M2 2 L7 2 L7 98 L2 98',
 }
 
-function fence(kind, side) {
-  if (kind === 'abs') return '<span class="mq-fence mq-fence-bar" aria-hidden="true"></span>'
+function fence(kind, side, mark = '') {
+  if (kind === 'abs') return '<span class="mq-fence mq-fence-bar' + mark + '" aria-hidden="true"></span>'
   if (kind === 'floor' || kind === 'ceil') {
-    return '<span class="mq-fence mq-fence-' + kind + ' mq-fence-' + side + '" aria-hidden="true"></span>'
+    return '<span class="mq-fence mq-fence-' + kind + ' mq-fence-' + side + mark + '" aria-hidden="true"></span>'
   }
   if (kind === 'brace') return '<span class="mq-fence mq-fence-brace" aria-hidden="true">{</span>'
   const d = FENCE_PATHS[kind + '-' + side]
-  return '<svg class="mq-fence mq-fence-' + kind + '" viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">' +
+  return '<svg class="mq-fence mq-fence-' + kind + mark + '" viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">' +
     '<path d="' + d + '" fill="none" stroke="currentColor" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>'
 }
 
 function renderDelim(node, path, index, caret) {
-  return '<span class="mq-delim mq-delim-' + node.type + '">' + fence(node.type, 'l') +
+  return '<span class="mq-delim mq-delim-' + node.type + '">' + fence(node.type, 'l', openingMark(caret, path, index)) +
     slot(node, 'body', path, index, caret, 'mq-body') +
     fence(node.type, 'r') + '</span>'
 }
@@ -144,7 +148,7 @@ function renderMatrix(node, path, index, caret) {
     cells += '</span>'
   }
   return '<span class="mq-matrix" data-rows="' + node.rows + '" data-cols="' + node.cols + '">' +
-    fence('bracket', 'l') + '<span class="mq-grid">' + cells + '</span>' + fence('bracket', 'r') + '</span>'
+    fence('bracket', 'l', openingMark(caret, path, index)) + '<span class="mq-grid">' + cells + '</span>' + fence('bracket', 'r') + '</span>'
 }
 
 function renderPiecewise(node, path, index, caret) {

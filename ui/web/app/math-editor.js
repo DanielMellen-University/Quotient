@@ -377,7 +377,7 @@ export class MathEditor {
     const caret = focused && !empty ? this.doc.caret : null
     const selection = caret ? selectionEnvelope(this.doc) : null
     const invalid = this.syntaxResult?.source === text && this.syntaxResult.kind === 'invalid'
-    const marked = invalid ? syntaxTargets(text, this.doc, this.syntaxResult.range) : null
+    const marked = invalid ? syntaxTargets(text, this.doc, this.syntaxResult.range, this.syntaxResult.parserKind) : null
     if (this.syntaxQueue) {
       if (invalid) this.input.setAttribute('aria-invalid', 'true')
       else this.input.removeAttribute('aria-invalid')
@@ -444,6 +444,7 @@ export function normalizeSyntaxCheck(source, response) {
     kind: 'invalid',
     message: typeof error.message === 'string' && error.message ? error.message : 'Check the expression.',
     range: syntaxCharacterRange(source, error.span ?? error),
+    ...(error.kind === 'UnclosedDelimiter' ? { parserKind: error.kind } : {}),
   }
 }
 
@@ -497,7 +498,18 @@ function sameSyntaxNode(parsed, visible) {
 
 // Align the exact source snapshot with the visible editor, not stale spans
 // retained on a node during a structured insertion or undo.
-export function syntaxTargets(source, doc, range) {
+function renderedOpening(node, prefix) {
+  switch (node.type) {
+    case 'paren': return prefix === '('
+    case 'bracket': case 'matrix': return prefix === '['
+    case 'abs': return prefix === '|'
+    case 'floor': return prefix === '⌊'
+    case 'ceil': return prefix === '⌈'
+    default: return false
+  }
+}
+
+export function syntaxTargets(source, doc, range, parserKind) {
   if (!range) return new Set()
   if (range.start === range.end) {
     // A parser error at end-of-input has no glyph to mark. Use the final
@@ -508,6 +520,7 @@ export function syntaxTargets(source, doc, range) {
     if (!last) return new Set()
     range = { start: end - last.length, end }
   }
+  const missingClose = parserKind === 'UnclosedDelimiter'
   const written = documentFromTyping(source).root
   const visible = doc.root || doc
   const targets = new Set()
@@ -528,6 +541,12 @@ export function syntaxTargets(source, doc, range) {
       const shown = displayed.children[index]
       const span = sourceRange(node)
       if (!span || span.start >= range.end || span.end <= range.start || !sameSyntaxNode(node, shown)) return
+      const key = pathKey(path) + '#' + index
+      if (missingClose && range.end - range.start === 1 &&
+          renderedOpening(shown, source.slice(span.start, range.end))) {
+        targets.add(key + ':opening')
+        return
+      }
       // Recurse only when the full offending range is inside a printed slot.
       // A range hitting the delimiter or operator belongs to the enclosing expression.
       const slot = slotNames(node).find(name => {
@@ -537,7 +556,10 @@ export function syntaxTargets(source, doc, range) {
       })
       const before = targets.size
       if (slot) collect(getSlot(node, slot), getSlot(shown, slot), path.concat({ index, slot }))
-      if (targets.size === before) targets.add(pathKey(path) + '#' + index)
+      // Some source delimiters disappear in the display (for example a
+      // opening parenthesis when rendered as a radical or integral operator).
+      // Keep the parser's hint, without marking an unrelated visible body.
+      if (targets.size === before && (!missingClose || shown.type === 'token')) targets.add(key)
     })
   }
   collect(written, visible, [])
