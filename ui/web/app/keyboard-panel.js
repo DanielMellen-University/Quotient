@@ -53,6 +53,20 @@ function node(doc, name, className, text) {
   return el
 }
 
+function keyboardIcon(doc, keypad = false) {
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.setAttribute('focusable', 'false')
+  svg.classList.add('keyboard-icon')
+  const drawing = doc.createElementNS(svg.namespaceURI, 'path')
+  drawing.setAttribute('d', keypad
+    ? 'M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M8 7h2m4 0h2m-8 5h2m4 0h2m-8 5h2m4 0h2'
+    : 'M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z M6 10h1m4 0h1m4 0h1M6 14h2m3 0h6')
+  svg.append(drawing)
+  return svg
+}
+
 export function browserKeyboardStorage(win) {
   try { return win.localStorage } catch { return null }
 }
@@ -63,6 +77,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   const prefs = readKeyboardPreference(storage, key)
   const toggle = node(doc, 'button', 'keyboard-toggle', 'Math keyboard')
   toggle.type = 'button'
+  toggle.prepend(keyboardIcon(doc))
   const panel = node(doc, 'section', 'keyboard-panel')
   panel.id = dock.id + '-panel'
   panel.setAttribute('aria-label', 'Math keyboard')
@@ -75,6 +90,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     const button = node(doc, 'button', 'keyboard-tab', tab.caption || tab.label)
     button.id = panel.id + '-tab-' + tab.id
     button.type = 'button'
+    if (tab.id === 'numeric') button.replaceChildren(keyboardIcon(doc, true))
     button.setAttribute('role', 'tab')
     button.setAttribute('aria-label', tab.label)
     const contents = node(doc, 'div', 'keyboard-group')
