@@ -245,3 +245,101 @@ test "owned token texts survive the original heap-backed expression" {
     assert name.kind == .Ident && name.text == "long_variable_name_for_a_graph"
     assert pi.kind == .Ident && pi.text == "pi"
 }
+
+test "multiplication dots map to the star token with original byte spans" {
+    let .Ok(tokens) = lex("2·3⋅4") else { assert false; return }
+    assert tokens.len() == 5
+    let .Some(dot) = tokens.get_view(1) else { assert false; return }
+    let .Some(op) = tokens.get_view(3) else { assert false; return }
+    assert dot.kind == .Star && dot.text == "*" && dot.start == 1 && dot.end == 3
+    assert op.kind == .Star && op.text == "*" && op.start == 4 && op.end == 7
+}
+
+test "infinity maps to the inf identifier" {
+    let .Ok(tokens) = lex("∞") else { assert false; return }
+    assert tokens.len() == 1
+    let .Some(inf) = tokens.get_view(0) else { assert false; return }
+    assert inf.kind == .Ident && inf.text == "inf" && inf.start == 0 && inf.end == 3
+}
+
+test "lowercase Greek letters are separate identifiers with two-byte spans" {
+    let letters = "αβγδεζηθικλμνξοπρςστυφχψω"
+    let .Ok(tokens) = lex(letters) else { assert false; return }
+    assert tokens.len() == 25
+    for i in 0..tokens.len() {
+        let .Some(token) = tokens.get_view(i) else { assert false; return }
+        assert token.kind == .Ident
+        assert token.start == 2 * i && token.end == 2 * i + 2
+        if i == 15 { assert token.text == "pi" } else { assert token.text == letters[2 * i..2 * i + 2] }
+    }
+}
+
+test "keyboard uppercase Greek letters are identifiers and keep pi distinct" {
+    let .Ok(tokens) = lex("ΓΔΘΛΞΠΣΦΨΩ π") else { assert false; return }
+    assert tokens.len() == 11
+    for i in 0..10 {
+        let .Some(token) = tokens.get_view(i) else { assert false; return }
+        assert token.kind == .Ident && token.text != "pi"
+        assert token.start == 2 * i && token.end == 2 * i + 2
+    }
+    let .Some(pi) = tokens.get_view(10) else { assert false; return }
+    assert pi.kind == .Ident && pi.text == "pi"
+}
+
+test "superscript digits and signs map to caret tokens carrying the exponent text" {
+    let .Ok(tokens) = lex("x⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺") else { assert false; return }
+    assert tokens.len() == 13
+    let expected: Vec<str> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "-", "+"]
+    for i in 0..expected.len() {
+        let .Some(token) = tokens.get_view(i + 1) else { assert false; return }
+        assert token.kind == .Caret && token.text == expected[i]
+    }
+    let .Some(two) = tokens.get_view(3) else { assert false; return }
+    assert two.start == 6 && two.end == 8
+    let .Some(zero) = tokens.get_view(1) else { assert false; return }
+    assert zero.start == 1 && zero.end == 4
+}
+
+test "prime marks map to bang tokens and keep their original spans" {
+    let .Ok(tokens) = lex("f′f″f‴") else { assert false; return }
+    assert tokens.len() == 6
+    let .Some(one) = tokens.get_view(1) else { assert false; return }
+    let .Some(two) = tokens.get_view(3) else { assert false; return }
+    let .Some(three) = tokens.get_view(5) else { assert false; return }
+    assert one.kind == .Bang && one.text == "'" && one.start == 1 && one.end == 4
+    assert two.kind == .Bang && two.text == "''" && two.start == 5 && two.end == 8
+    assert three.kind == .Bang && three.text == "'''" && three.start == 9 && three.end == 12
+}
+
+test "degree, calculus, set, logic, and arrow glyphs are identifier tokens" {
+    let glyphs = "°∫∑∏∂∈∉⊂⊆∪∩∅∀∃∧∨¬⊕→←↔⇒⇔↦"
+    let .Ok(tokens) = lex(glyphs) else { assert false; return }
+    assert tokens.len() == 24
+    let at: u64 = 0
+    for i in 0..tokens.len() {
+        let .Some(token) = tokens.get_view(i) else { assert false; return }
+        let scalar = std.text.decode_char(glyphs, at)
+        assert token.kind == .Ident && token.text == glyphs[at..at + scalar.len]
+        assert token.start == at && token.end == at + scalar.len
+        at += scalar.len
+    }
+    assert at == glyphs.len()
+}
+
+test "floor and ceiling brackets map to parenthesis tokens" {
+    let .Ok(tokens) = lex("⌊x⌋+⌈y⌉") else { assert false; return }
+    assert tokens.len() == 7
+    let expected: Vec<TokenKind> = [.LParen, .Ident, .RParen, .Plus, .LParen, .Ident, .RParen]
+    for i in 0..expected.len() {
+        let .Some(token) = tokens.get_view(i) else { assert false; return }
+        assert token.kind == expected[i]
+    }
+    let .Some(open) = tokens.get_view(0) else { assert false; return }
+    let .Some(close) = tokens.get_view(2) else { assert false; return }
+    assert open.start == 0 && open.end == 3 && close.start == 4 && close.end == 7
+}
+
+test "an unsupported glyph after a Greek letter reports its own byte span" {
+    let .Err(error) = lex("α🙂") else { assert false; return }
+    assert error.kind == .InvalidCharacter && error.start == 2 && error.end == 6
+}
