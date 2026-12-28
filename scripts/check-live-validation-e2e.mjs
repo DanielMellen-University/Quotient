@@ -105,7 +105,25 @@ async function incompleteSlots(page) {
   return 'incomplete slots stay neutral, receive no core call, accept typing immediately'
 }
 
+async function intentLabels(page) {
+  await page.load()
+  for (const [source, kind] of [
+    ['y = x^2', 'Equation'], ['int(x,x)', 'Integral'], ['[[1,2],[3,4]]', 'Matrix'],
+  ]) {
+    await write(page, 'Math input', source)
+    const result = await settled(page, SOLVE, 'valid')
+    assert.equal(result.message, 'Detected: ' + kind)
+    assert.equal(result.invalid, null)
+    assert.deepEqual(result.marks, [])
+  }
+  await page.clickLabel('Graph')
+  await write(page, 'Math input 1', 'y = x^2')
+  assert.match((await settled(page, GRAPH, 'valid')).message, /Detected: Equation/)
+  return 'parser-confirmed equation, integral and matrix intent without evaluation claims'
+}
+
 export const liveValidationScenarios = [
+  { name: 'QT-149 accepts and identifies equation, integral and matrix input', fn: intentLabels },
   { name: 'QT-149 incomplete slots are neutral and do not call the parser', fn: incompleteSlots },
   { name: 'QT-149 Graph marks only the nested bad token and clears it on correction', fn: graphError },
   { name: 'QT-149 Solve underlines only the offending source token', fn: solveError },
