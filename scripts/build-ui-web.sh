@@ -15,9 +15,6 @@ export BLOOD_WASM_LD="$root/scripts/wasm-ld-ui.py"
 blood build quotient_ui --target wasm32-unknown-unknown --emit cdylib --opt s \
     -o "$out/surface.wasm"
 cp -- "$root/ui/web/index.html" "$out/index.html"
-# QT-134: bundled serif fonts keep math editor golden renders stable across machines.
-mkdir -p -- "$out/fonts"
-cp -- "$root/ui/web/app/fonts/"*.ttf "$out/fonts/"
 # The core pack is served next to index.html under packs/ (relative paths).
 mkdir -p -- "$out/packs"
 if [[ -f "$root/build/engine/quotient_core.wasm" ]]; then
