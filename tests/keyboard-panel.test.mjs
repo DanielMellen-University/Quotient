@@ -56,24 +56,26 @@ test('both keyboard docks sit below their inputs and before results or sliders',
   }
 })
 
-
-test('keyboard edit targeting never escapes its workspace or depends on a stale graph row', () => {
-  const solve = {}
-  const first = {}
-  const active = {}
-  const focused = { matches: selector => selector === 'input.row-input' }
-  const outside = { matches: selector => selector === 'input.row-input' }
+test('keyboard targeting resolves the currently focused or active graph input without touching Solve', () => {
+  const solve = { id: 'solve-input' }
+  const first = { matches: selector => selector === 'input.row-input' }
+  const active = { matches: first.matches }
+  const detached = { matches: first.matches }
+  let selected = active
   const rows = {
-    contains: input => input === focused,
-    querySelector: selector => selector.startsWith('.row.active') ? active : first,
+    contains: el => [first, active].includes(el),
+    querySelector: selector => selector === '.row.active input.row-input' ? selected : first,
   }
-  const ownerDocument = { activeElement: focused, getElementById: id => ({ rows, 'solve-input': solve })[id] }
+  const ownerDocument = {
+    activeElement: first,
+    getElementById: id => ({ rows, 'solve-input': solve }[id] ?? null),
+  }
   const dock = id => ({ id, ownerDocument })
   assert.equal(keyboardInput(dock('solve-keyboard')), solve)
-  assert.equal(keyboardInput(dock('graph-keyboard')), focused)
-  ownerDocument.activeElement = outside
-  assert.equal(keyboardInput(dock('graph-keyboard')), active)
-  rows.querySelector = selector => selector.startsWith('.row.active') ? null : first
   assert.equal(keyboardInput(dock('graph-keyboard')), first)
-  assert.equal(keyboardInput(dock('other')), null)
+  ownerDocument.activeElement = detached
+  assert.equal(keyboardInput(dock('graph-keyboard')), active)
+  selected = null
+  assert.equal(keyboardInput(dock('graph-keyboard')), first)
+  assert.equal(keyboardInput(dock('unknown')), null)
 })

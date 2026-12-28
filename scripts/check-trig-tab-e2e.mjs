@@ -1,5 +1,6 @@
 // QT-141 interaction checks run against the same app as the existing keyboard suite.
 import assert from 'node:assert/strict'
+import { readFile, writeFile } from 'node:fs/promises'
 
 const ordinary = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc']
 const solve = '#solve-input'
@@ -443,6 +444,87 @@ async function testKeepTypedAndEditedCalls(page) {
   return 'typed names survive in both workspaces; edited names and the original expression selection are preserved'
 }
 
+async function testCrossTabSelection(page) {
+  const startingSource = '(a+b)/(c+d) + z'
+  for (const [view, dock, input] of [['Solve', solveDock, solve], ['Graph', graphDock, graphSecond]]) {
+    await page.clickLabel(view)
+    await showTrig(page, dock)
+    if (view === 'Graph' && !await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(input)}))`)) await click(page, '#add-row')
+    const other = graphFirst
+    const before = (await editorState(page, other)).value
+    await prepare(page, input, startingSource)
+    const selectedFractions = () => inspect(page, `
+      const field = document.querySelector(${JSON.stringify(input)})
+      return field.closest('.mq-host').querySelectorAll('.mq-selected .mq-frac').length
+    `)
+    await inspect(page, `
+      const field = document.querySelector(${JSON.stringify(input)})
+      field.setSelectionRange(2, 9)
+      field.dispatchEvent(new Event('select', { bubbles: true }))
+    `)
+    assert.equal(await selectedFractions(), 1)
+    await click(page, dock + ' ' + key('arctan'))
+    assert.equal((await editorState(page, input)).value, 'arctan() + z')
+    await page.key('Backspace')
+    assert.match((await editorState(page, input)).value, /^\+\s*z$/)
+    await page.key('z', 2)
+    assert.equal((await editorState(page, input)).value, 'arctan() + z')
+    await page.key('z', 2)
+    assert.equal((await editorState(page, input)).value, startingSource)
+    assert.equal(await selectedFractions(), 1)
+    assert.equal((await editorState(page, other)).value, before)
+    await click(page, dock + ' [role=tab][aria-label="Basic"]')
+    await click(page, dock + ' .keyboard-toggle')
+  }
+  await page.clickLabel('Solve')
+  return 'the merged selection envelope, generated-call cancellation, history and neighboring row all remain intact'
+}
+
+export async function testCombinedTrigGoldens(page, visualDifference) {
+  await page.load()
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  assert.equal(await inspect(page, "return document.querySelectorAll('#solve-keyboard [data-keyboard-template]').length"), 11)
+  assert.equal(await inspect(page, "return document.querySelectorAll('#solve-keyboard [data-basic-template]').length"), 22)
+  try {
+    for (const [viewport, width, height] of [['desktop', 1280, 900], ['mobile', 390, 844]]) {
+      await page.s.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: viewport === 'mobile' })
+      await page.waitFor(() => page.evaluate('innerWidth === ' + width), 3000, 'combined keyboard viewport did not apply')
+      const snapshots = []
+      for (const theme of ['dark', 'light']) {
+        const current = await page.evaluate('document.documentElement.dataset.theme')
+        if (current !== theme) await page.clickLabel(current === 'dark' ? 'Dark mode: on' : 'Dark mode: off')
+        const clip = await inspect(page, `
+          const panel = document.querySelector('#solve-keyboard .keyboard-panel')
+          panel.scrollIntoView({ block: 'end', inline: 'nearest' })
+          const r = panel.getBoundingClientRect()
+          const x = Math.floor(r.left + scrollX)
+          const y = Math.floor(r.top + scrollY)
+          return { x, y, width: Math.ceil(r.right + scrollX) - x, height: Math.ceil(r.bottom + scrollY) - y, scale: 1 }
+        `)
+        const shot = await page.s.send('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true })
+        const png = Buffer.from(shot.result.data, 'base64')
+        const path = new URL('../ui/web/e2e/goldens/trig-keyboard-' + viewport + '-' + theme + '.png', import.meta.url)
+        if (process.env.QUOTIENT_UPDATE_TRIG_GOLDENS === '1') {
+          await writeFile(path, png)
+        } else {
+          const score = await visualDifference(page, png, await readFile(path))
+          assert.ok(score !== null && score <= 6, viewport + ' ' + theme + ' trig keyboard golden changed: ' + score)
+        }
+        snapshots.push(png)
+      }
+      const contrast = await visualDifference(page, ...snapshots)
+      assert.ok(contrast !== null && contrast >= 90, viewport + ' dark and light keyboard captures must be distinct')
+    }
+  } finally {
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  await page.clickLabel('Dark mode: off')
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'combined pinned and trig keyboard matches desktop/mobile PNGs in both themes'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -462,4 +544,5 @@ export const trigScenarios = [
   { name: 'QT-141 long arc captions remain whole on desktop and mobile', fn: testWholeArcLabels },
   { name: 'QT-141 Backspace cancels untouched generated calls', fn: testCancelEmptyCalls },
   { name: 'QT-141 Backspace preserves typed names and preserves selection history', fn: testKeepTypedAndEditedCalls },
+  { name: 'QT-141 shared selection replacement and cancellation work together', fn: testCrossTabSelection },
 ]
