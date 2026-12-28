@@ -56,6 +56,7 @@ export const BASIC_TEMPLATES = Object.freeze([
   ['abs', 'Absolute value', '|□|', true],
   ['compose', 'Function composition', 'f ∘ g', true],
   ['fx', 'Function f of x', 'f(□)', true],
+  ['ln', 'Natural logarithm', 'ln(□)', true],
 ].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
 // Basic tab

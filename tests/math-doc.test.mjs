@@ -708,3 +708,11 @@ test('Basic f of x focuses the function argument', () => {
   type(doc, 'x')
   assert.equal(source(doc).source, 'f(x)')
 })
+
+test('Basic Natural log has an editable argument', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'ln', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'ln(x)')
+})
