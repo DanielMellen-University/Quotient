@@ -5,6 +5,7 @@ import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
+import { seeAllHtml } from './operations-ui.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -66,6 +67,58 @@ function getOperationSafe(id) {
   return getOperation(id) || operationForChip(0)
 }
 
+
+/* See All operation picker (QT-132) */
+let seeAllQuery = ''
+
+function renderSeeAll() {
+  $('see-all-menu').innerHTML = seeAllHtml(seeAllQuery)
+}
+
+function showSeeAll(open, focusSearch = true) {
+  const menu = $('see-all-menu')
+  if (open) { seeAllQuery = ''; renderSeeAll() }
+  menu.hidden = !open
+  $('see-all-btn').setAttribute('aria-expanded', String(open))
+  if (open && focusSearch) $('see-all-search').focus()
+}
+
+function chooseOperation(id) {
+  const op = getOperation(id)
+  if (!op) return
+  showSeeAll(false)
+  if (op.solveChip) {
+    state.operation = null
+    state.action = op.legacyMode
+    renderActions()
+    if ($('solve-input').value.trim()) solveSafely()
+    else $('solve-input').focus()
+    return
+  }
+  state.operation = op.id
+  runRegistryOperation(op)
+}
+
+function runRegistryOperation(op) {
+  const text = $('solve-input').value.trim()
+  const check = validateOperationInputs(op.id, text)
+  if (!check.ok) {
+    state.solved = null
+    $('solve-output').innerHTML = '<div class="card error-card" role="alert"><strong>' + esc(op.label) + '</strong><p>' + esc(check.errors[0].message) + '</p></div>'
+    $('solve-input').focus()
+    return
+  }
+  if (op.status === 'pack_pending') {
+    state.solved = null
+    $('solve-output').innerHTML = '<div class="card" role="status" data-op-pending="' + esc(op.id) + '"><strong>' + esc(op.label) + '</strong><p>This operation is not available yet. It arrives with the ' + esc(PACKS[op.pack].label) + ' pack.</p></div>'
+    return
+  }
+  // Ready operations without a v1 chip run through Auto for now.
+  state.action = 0
+  renderActions()
+  solveSafely()
+}
+
 /* Solve */
 function renderActions() {
   $('action-chips').innerHTML = ACTIONS.map((a, i) => '<button type="button" class="chip" data-i="' + i + '" aria-pressed="' + (i === state.action) + '">' + a + '</button>').join('')
@@ -119,6 +172,7 @@ function solveSafely() {
 function useExample(ex) {
   $('solve-input').value = ex.text
   state.action = ex.action
+  state.operation = null
   renderActions()
   updateHint()
   solveSafely()
@@ -552,8 +606,26 @@ function wireShell() {
     const b = e.target.closest('button')
     if (!b) return
     state.action = Number(b.dataset.i)
+    state.operation = null
     renderActions()
     if (state.solved) solveSafely()
+  }))
+
+  $('see-all-btn').addEventListener('click', guard(() => showSeeAll($('see-all-menu').hidden)))
+  $('see-all-menu').addEventListener('click', guard(e => {
+    const b = e.target.closest('button[data-op]')
+    if (b) chooseOperation(b.dataset.op)
+  }))
+  $('see-all-menu').addEventListener('input', guard(e => {
+    if (e.target.id !== 'see-all-search') return
+    seeAllQuery = e.target.value
+    renderSeeAll()
+    const box = $('see-all-search')
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+  }))
+  document.addEventListener('click', guard(e => {
+    if (!$('see-all-menu').hidden && !e.target.closest('.see-all-wrap')) showSeeAll(false)
   }))
   $('example-chips').innerHTML = EXAMPLES.map((ex, i) => '<button type="button" class="chip" data-i="' + i + '">' + esc(ex.text) + '</button>').join('')
   $('example-chips').addEventListener('click', guard(e => { const b = e.target.closest('button'); if (b) useExample(EXAMPLES[Number(b.dataset.i)]) }))
@@ -581,7 +653,7 @@ function wireShell() {
   $('opt-polar').addEventListener('change', e => { graph.polarGrid = e.target.checked; redraw() })
   $('opt-trace').addEventListener('change', e => { state.trace = e.target.checked; graph.hover = null; redraw() })
   document.addEventListener('keydown', guard(e => {
-    if (e.key === 'Escape') { showMenu(false); showSettings(false); closeCurveMenu(); return }
+    if (e.key === 'Escape') { showMenu(false); showSettings(false); closeCurveMenu(); showSeeAll(false); return }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       const n = /^(?:Digit|Numpad)([123])$/.exec(e.code)
       if (n) { e.preventDefault(); setView(['solve', 'graph', 'split'][Number(n[1]) - 1]) }
