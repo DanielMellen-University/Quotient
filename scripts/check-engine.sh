@@ -817,6 +817,17 @@ node "$root/scripts/check-engine-api-wasm.mjs" "$out/quotient_engine.wasm"
 node "$root/scripts/check-wasm-memory-audit.mjs" "$out/quotient_engine.wasm"
 node "$root/scripts/check-curve-batch-wasm.mjs" "$out/quotient_engine.wasm"
 
+# QT-119: build the core WASM pack with --opt z, run its Blood unit tests, and
+# check its size budget, pack info, goldens, parser corpus, and batch
+# evaluation against the standalone engine.
+printf '%s\n' '+ blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z -o OUTPUT_DIR/quotient_core.wasm'
+(cd -- "$root" && blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_core.wasm")
+printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/core'
+(cd -- "$root" && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/core) 2>&1 | tee "$out/test-core-pack.log"
+grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-core-pack.log"
+printf '%s\n' '+ node scripts/check-core-pack.mjs QUOTIENT_CORE.WASM QUOTIENT_ENGINE.WASM'
+node "$root/scripts/check-core-pack.mjs" "$out/quotient_core.wasm" "$out/quotient_engine.wasm"
+
 printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"
 printf '%s\n' '+ node engine/tests/run-goldens.mjs QUOTIENT_ENGINE.WASM'

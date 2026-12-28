@@ -1,0 +1,217 @@
+namespace quotient_core
+
+/// Name of this pack, reported by `quotient_pack_info`.
+pub fn pack_name() -> str { "core" }
+
+/// Pack version. The core pack ships with the engine it is built from.
+pub fn pack_version() -> str { quotient_engine.engine_version() }
+
+test "core pack reports its name and the engine version" {
+    assert pack_name() == "core"
+    assert pack_version() == quotient_engine.engine_version()
+}
+
+/// JSON protocol version for hosts that cannot call the typed API.
+@export("quotient_version")
+pub fn quotient_version() -> u32 {
+    quotient_engine.api.protocol_version()
+}
+
+test "core pack reports protocol version 1" {
+    assert quotient_version() == 1u32
+}
+
+test "core wire rejects malformed envelopes like the engine" {
+    assert quotient_core.wire.handle_request("{") == quotient_engine.wire.handle_request("{")
+    assert quotient_core.wire.handle_request("not json") == quotient_engine.wire.handle_request("not json")
+    let big = " ".repeat(32769u64)
+    assert quotient_core.wire.handle_request(big) == quotient_engine.wire.handle_request(big)
+}
+
+extern service HostAlloc {
+    fn alloc(n: u32, align: u32) -> u32 = "blood_alloc";
+    fn copy(dst: u32, src: [u8]) -> u32 = "memcpy";
+}
+
+/// Copy a response string into a host buffer and pack its location as
+/// `(response_ptr << 32) | response_len`, or 0 when allocation fails.
+priv fn pack_response(response: str) -> u64 needs { HostAlloc } {
+    let length = response.len().to_u32()
+    let ptr = HostAlloc.alloc(length, 1u32)
+    if ptr == 0u32 { return 0u64 }
+    let _ = HostAlloc.copy(ptr, response)
+    (ptr.to_u64() << 32u64) | length.to_u64()
+}
+
+/// Run one JSON request and return the packed response location. The host
+/// owns both buffers and frees each with `blood_free(ptr, len)`.
+@export("quotient_call")
+pub fn quotient_call(request: [u8]) -> u64 needs { HostAlloc } {
+    pack_response(quotient_core.wire.handle_request(request))
+}
+
+priv fn same_as_engine(request: str) -> bool {
+    quotient_core.wire.handle_request(request) == quotient_engine.wire.handle_request(request)
+}
+
+test "core version operation matches the standalone engine" {
+    assert same_as_engine("{\"v\":1,\"op\":\"version\",\"input\":\"\"}")
+    assert same_as_engine("{\"v\":1,\"op\":\"version\",\"input\":\"x\"}")
+    assert quotient_core.wire.handle_request("{\"v\":1,\"op\":\"version\",\"input\":\"\"}").contains("\"protocol\":1")
+}
+
+priv fn parse_request(input: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    quotient_engine.json.write_string(mut bytes, input)
+    let quoted = std.bytes.Bytes.into_str(move bytes) ?? "\"\""
+    "{\"v\":1,\"op\":\"parse\",\"input\":${quoted}}"
+}
+
+test "core parse operation matches the standalone engine" {
+    let inputs = ["2x^2 + 1/3", "(x+1)/2", "3≤4", "x {x >= 0}", "sqrt(x)+0.25",
+        "[[1,2],[3,4]]", "1, 2, 3", "{x^2 if x > 0; -x otherwise}", "d/dx x^2",
+        "int(x, x)", "lim(x, 0, sin(x)/x)", "2 + * 3", "", "2 +", "(1]", "α−β×2"]
+    for input in inputs {
+        assert same_as_engine(parse_request(input))
+    }
+}
+
+priv fn op_request(op: str, input: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    quotient_engine.json.write_string(mut bytes, input)
+    let quoted = std.bytes.Bytes.into_str(move bytes) ?? "\"\""
+    "{\"v\":1,\"op\":\"${op}\",\"input\":${quoted}}"
+}
+
+test "core format operation matches the standalone engine" {
+    let inputs = ["(x+1)/2", "sqrt(x)+0.25", "1, 2", "x = 1, y = 2", "2 + * 3", "",
+        "sin(x)^2 + cos(x)^2", "|x - 1|", "x!", "pi + e", "1.5e-3", "[[1],[2,3]]"]
+    for input in inputs {
+        assert same_as_engine(op_request("format", input))
+    }
+    assert quotient_core.wire.handle_request(op_request("format", "1, 2")).contains("MULTIPLE_STATEMENTS")
+}
+
+test "core classify operation matches the standalone engine" {
+    let inputs = ["y = a*x^2 + b", "x^2 + y^2 = r^2", "r = a*cos(theta)", "(t, t^2)",
+        "y < x + 1", "(1, 2)", "x", "y = x {x > 0}", "2 + * 3", "", "[[1,2],[3,4]]"]
+    for input in inputs {
+        assert same_as_engine(op_request("classify", input))
+    }
+}
+
+test "core record_steps operation matches the standalone engine" {
+    let inputs = ["[]", "[[\"push\",\"simplify\",\"x+1+1\",\"x+2\"]]",
+        "[[\"begin\",\"simplify\",\"x+1+1\"],[\"push\",\"evaluate\",\"1+1\",\"2\"],[\"end\",\"x+2\"]]",
+        "[[\"begin\",\"simplify\",\"x+0\"]]", "[[\"end\",\"x\"]]", "[[\"push\",\"no_such_rule\",\"x\",\"x\"]]",
+        "[[\"push\",\"simplify\",\"x+\",\"x\"]]", "{}", "[[\"push\"]]"]
+    for input in inputs {
+        assert same_as_engine(op_request("record_steps", input))
+    }
+}
+
+test "core rejects domain operations with the unknown operation error" {
+    let ops = ["plot_explicit", "plot_implicit", "solve_linear", "auto", "differentiate", "nope"]
+    for op in ops {
+        let response = quotient_core.wire.handle_request(op_request(op, "x"))
+        assert response == quotient_core.wire.fail_req("UNKNOWN_OP", "Unknown operation")
+    }
+}
+
+test "core envelope errors match the standalone engine" {
+    let requests = ["{\"v\":2,\"op\":\"parse\",\"input\":\"x\"}", "{\"v\":0,\"op\":\"parse\",\"input\":\"x\"}",
+        "{\"v\":1.5,\"op\":\"parse\",\"input\":\"x\"}", "{\"v\":1,\"op\":\"parse\"}",
+        "{\"v\":1,\"op\":\"parse\",\"input\":\"x\",\"extra\":1}", "{\"v\":1,\"v\":1,\"op\":\"parse\",\"input\":\"x\"}",
+        "{\"v\":1,\"op\":\"parse\",\"input\":5}", "[]", "{\"v\":1,\"op\":\"parse\",\"input\":\"x\"} trailing",
+        "{\"op\":\"parse\",\"input\":\"x\"}", "  { \"v\" : 1 , \"op\" : \"parse\" , \"input\" : \"x\" }  "]
+    for request in requests {
+        assert same_as_engine(request)
+    }
+    let bad: Vec<u8> = [123u8, 255u8, 125u8]
+    assert quotient_core.wire.handle_request(bad) == quotient_engine.wire.handle_request(bad)
+}
+
+/// Pack description returned by `quotient_pack_info`: pack name, pack
+/// version, and the wire protocol version the pack speaks.
+pub fn pack_info_json() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"pack\":")
+    quotient_engine.json.write_string(mut out, pack_name())
+    out.push_str(",\"version\":")
+    quotient_engine.json.write_string(mut out, pack_version())
+    out.push_str(",\"protocol\":")
+    out.push_u64(quotient_engine.api.protocol_version().to_u64())
+    out.push_byte(125u8)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
+
+/// Return the packed location of the pack description JSON, shaped like
+/// the `quotient_call` return value. The host frees it with `blood_free`.
+@export("quotient_pack_info")
+pub fn quotient_pack_info() -> u64 needs { HostAlloc } {
+    pack_response(pack_info_json())
+}
+
+test "core pack info names the core pack and its protocol version" {
+    assert pack_info_json() == "{\"pack\":\"core\",\"version\":\"1.0.0\",\"protocol\":1}"
+}
+
+extern service BatchMem {
+    fn copy(dst: u32, src: [u8]) -> u32 = "memcpy";
+}
+
+/// Evaluate one explicit expression across `xs` and write `count` f64 y-values
+/// directly into WASM linear memory at `out_ptr`.
+/// WASM ABI: quotient_eval_batch(expr_ptr, expr_len, xs_ptr, count, out_ptr) -> i32.
+/// Returns 0 on success or a negative error code (-1 invalid args, -2 parse, -3 shape, -4 eval).
+@export("quotient_eval_batch")
+pub fn quotient_eval_batch(expr: [u8], xs: [f64], out_ptr: u32) -> i32 needs { BatchMem } {
+    let count = xs.len()
+    if count > quotient_core.batch.MAX_BATCH_POINTS || (count > 0u64 && (out_ptr == 0u32 || out_ptr.to_u64() + count * 8u64 > 0xFFFF_FFFFu64)) {
+        return quotient_core.batch.BATCH_ERR_INVALID_ARGS
+    }
+    let bytes = match quotient_core.batch.eval_batch_to_bytes(expr, xs) { .Ok(b) => b, .Err(code) => return code }
+    if count > 0u64 { let _ = BatchMem.copy(out_ptr, bytes.view_of()) }
+    quotient_core.batch.BATCH_OK
+}
+
+test "core batch evaluation matches the standalone engine" {
+    let xs: Vec<f64> = [-2.0, -0.5, 0.0, 1.0, 3.5]
+    let inputs = ["x^2 + 1", "y = sin(x)", "x^2 = y", "y = x {x > 0}", "x + * 2", "", "y = x + y", "(1, 2)", "1/x", "sqrt(x)"]
+    for input in inputs {
+        match quotient_core.batch.eval_batch_to_bytes(input, xs) {
+            .Ok(core) => match quotient_engine.wire.eval_batch_to_bytes(input, xs) {
+                .Ok(engine) => assert core.view_of() == engine.view_of(),
+                .Err(_) => assert false,
+            },
+            .Err(code) => match quotient_engine.wire.eval_batch_to_bytes(input, xs) {
+                .Ok(_) => assert false,
+                .Err(other) => assert code == other,
+            },
+        }
+    }
+}
+
+priv fn canonical_of(source: str) -> str fails { quotient_engine.ast.CanonicalError } {
+    let parsed = match quotient_engine.api.parse(source) {
+        .Ok(doc) => doc,
+        .Err(_) => fail .InvalidTree,
+    }
+    quotient_engine.ast.canonical_text(parsed.statements[0].expression)?
+}
+
+test "core canonical form treats reordered sums and products as equal" {
+    assert try {
+        canonical_of("x + 1")? == canonical_of("1 + x")? &&
+            canonical_of("2 * x")? == canonical_of("x * 2")? &&
+            canonical_of("a / (b * c)")? == canonical_of("a / c / b")? &&
+            canonical_of("x + 1")? != canonical_of("x + 2")?
+    } catch { _ => false }
+}
+
+test "core canonical form keeps exact rational values" {
+    assert try {
+        canonical_of("1/3 + 1/6")? == canonical_of("0.5")? &&
+            canonical_of("2/4")? == canonical_of("1/2")?
+    } catch { _ => false }
+}
