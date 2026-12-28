@@ -435,11 +435,24 @@ export function syntaxTargets(source, doc, range) {
   const written = documentFromTyping(source).root
   const visible = doc.root || doc
   const targets = new Set()
-  if (written.children.length !== visible.children.length) return targets
-  written.children.forEach((node, index) => {
-    const span = sourceRange(node)
-    if (span && span.start < range.end && span.end > range.start &&
-        sameSyntaxNode(node, visible.children[index])) targets.add('#' + index)
-  })
+  function collect(parsed, displayed, path) {
+    if (parsed.children.length !== displayed.children.length) return
+    parsed.children.forEach((node, index) => {
+      const shown = displayed.children[index]
+      const span = sourceRange(node)
+      if (!span || span.start >= range.end || span.end <= range.start || !sameSyntaxNode(node, shown)) return
+      // Recurse only when the full offending range is inside a printed slot.
+      // A range hitting the delimiter or operator belongs to the enclosing expression.
+      const slot = slotNames(node).find(name => {
+        const inside = sourceRange(getSlot(node, name))
+        return inside && inside.start <= range.start && inside.end >= range.end &&
+          slotNames(shown).includes(name)
+      })
+      const before = targets.size
+      if (slot) collect(getSlot(node, slot), getSlot(shown, slot), path.concat({ index, slot }))
+      if (targets.size === before) targets.add(pathKey(path) + '#' + index)
+    })
+  }
+  collect(written, visible, [])
   return targets
 }

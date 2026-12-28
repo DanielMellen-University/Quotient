@@ -645,3 +645,14 @@ test('a live error underlines a matching token, never an unrelated stale node', 
   assert.deepEqual([...syntaxTargets(source, documentFromTyping('x + 2'), range)], [])
   assert.deepEqual([...syntaxTargets(source, documentFromTyping('x'), range)], [])
 })
+
+test('a nested parser range underlines the offending subexpression, not the fraction', () => {
+  const source = '1/(x + @)'
+  assert.deepEqual([...syntaxTargets(source, documentFromTyping(source), { start: 7, end: 8 })],
+    ['0.denominator/0.body#2'])
+  assert.deepEqual([...syntaxTargets(source, documentFromTyping(source), { start: 2, end: 3 })],
+    ['0.denominator#0'])
+  const matrixText = '[[1, @], [3, 4]]'
+  assert.deepEqual([...syntaxTargets(matrixText, documentFromTyping(matrixText), { start: 5, end: 6 })],
+    ['0.cell:0:1#0'])
+})
