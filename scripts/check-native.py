@@ -16,7 +16,7 @@ def main() -> None:
     byte.argtypes = [ctypes.c_uint32]
     byte.restype = ctypes.c_uint32
 
-    expected = b"0.1.0-dev"
+    expected = b"1.0.0"
     reported_length = length()
     if reported_length != len(expected):
         raise SystemExit(f"unexpected native version length: {reported_length}")

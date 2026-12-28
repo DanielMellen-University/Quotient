@@ -9,7 +9,7 @@ if (!path || process.argv.length !== 3) {
 const module = new WebAssembly.Module(readFileSync(path));
 assert.deepEqual(WebAssembly.Module.imports(module), [], "engine must not import WASI or a host function");
 const engine = new WebAssembly.Instance(module, {}).exports;
-const expected = "0.1.0-dev";
+const expected = "1.0.0";
 const length = engine.quotient_engine_version_length();
 assert.equal(length, expected.length, "unexpected WASM version length");
 const bytes = Uint8Array.from({ length }, (_, index) => {
