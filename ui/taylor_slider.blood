@@ -1,0 +1,862 @@
+/// Interactive Taylor polynomial comparison slider on the Graph canvas (QT-088).
+/// Clicking "Taylor" on an explicit curve overlays its Taylor polynomial
+/// T_n(x) as a dashed comparison curve, with linked sliders for the
+/// expansion order n (1 to 12) and the center a. Changing n or a recomputes
+/// the symbolic Taylor polynomial through quotient_engine.api.taylor_source
+/// and updates the dashed overlay and the typeset equation live.
+namespace quotient_ui.taylor_slider
+
+/// Smallest and largest expansion order offered by the order slider.
+pub const MIN_ORDER: i64 = 1i64
+pub const MAX_ORDER: i64 = 12i64
+
+/// Order and center used when the Taylor overlay is first turned on.
+pub const DEFAULT_ORDER: i64 = 4i64
+pub const DEFAULT_CENTER: f64 = 0.0
+
+/// Center slider range and step.
+pub const CENTER_MIN: f64 = -5.0
+pub const CENTER_MAX: f64 = 5.0
+pub const CENTER_STEP: f64 = 0.25
+
+/// Dashed overlay stroke width in px.
+pub const OVERLAY_W: f32 = 2.2
+
+/// Panel geometry in px.
+pub const PANEL_W: f32 = 330.0
+pub const PANEL_H: f32 = 150.0
+pub const PANEL_MARGIN: f32 = 12.0
+pub const PANEL_RADIUS: f32 = 10.0
+pub const PANEL_PAD: f32 = 12.0
+pub const TRACK_W: f32 = 190.0
+pub const TRACK_H: f32 = 4.0
+pub const THUMB_R: f32 = 7.0
+pub const EQ_FONT_PT: f32 = 15.0
+
+/// Gap around the equals sign in the typeset equation.
+pub const EQ_GAP: f32 = 5.0
+
+/// Which linked slider a pointer is dragging.
+@derive(Copy, Eq)
+pub enum SliderTarget { None, Order, Center }
+
+/// Outcome of the last Taylor expansion.
+@derive(Copy, Eq)
+pub enum ExpandKind { Idle, Ok, Error }
+
+/// Theme colors for the dashed overlay, panel, sliders, and equation.
+pub struct TaylorPalette {
+    pub overlay: ui.Color
+    pub panel_bg: ui.Color
+    pub panel_border: ui.Color
+    pub ink: ui.Color
+    pub muted: ui.Color
+    pub track: ui.Color
+    pub fill: ui.Color
+    pub thumb: ui.Color
+    pub center_mark: ui.Color
+}
+
+/// Light or dark Taylor slider palette from Quotient design tokens.
+pub fn palette(dark: bool) -> TaylorPalette {
+    let t = quotient_ui.design.tokens(dark)
+    TaylorPalette {
+        overlay: quotient_ui.design.curve_color(3u64)
+        panel_bg: t.raised
+        panel_border: t.hairline
+        ink: t.ink
+        muted: t.muted
+        track: t.hairline
+        fill: t.accent
+        thumb: t.surface
+        center_mark: t.muted
+    }
+}
+
+/// Clamps an order into 1..12.
+pub fn clamp_order(n: i64) -> i64 {
+    if n < MIN_ORDER { MIN_ORDER } else if n > MAX_ORDER { MAX_ORDER } else { n }
+}
+
+/// Formats a finite number with up to 4 decimals, trimming trailing zeros.
+pub fn format_number(v: f64) -> str {
+    if !v.is_finite() { return "undefined" }
+    let clean = if v.abs() < 1.0e-9 { 0.0 } else { v }
+    let rounded = (clean * 10000.0).round() / 10000.0
+    if rounded.abs() < 1.0e-9 { return "0" }
+    let s = ""
+    s.push_f64(rounded, 4u8)
+    let end = s.len()
+    let has_dot = false
+    for i in 0u64..s.len() {
+        if s.byte(i) == 46u8 { has_dot = true }
+    }
+    if has_dot {
+        while end > 1u64 && s.byte(end - 1u64) == 48u8 {
+            end -= 1u64
+        }
+        if end > 1u64 && s.byte(end - 1u64) == 46u8 {
+            end -= 1u64
+        }
+    }
+    let out = ""
+    for i in 0u64..end {
+        out.push_byte(s.byte(i))
+    }
+    if out == "-0" { return "0" }
+    move out
+}
+
+priv fn replace_all(text: str, from: str, to: str) -> str {
+    if from.is_empty() { return text.clone() }
+    let out = ""
+    let i = 0u64
+    while i < text.len() {
+        let hit = i + from.len() <= text.len()
+        if hit {
+            let j = 0u64
+            while j < from.len() {
+                if text.byte(i + j) != from.byte(j) {
+                    hit = false
+                    break
+                }
+                j += 1u64
+            }
+        }
+        if hit {
+            out.push(to)
+            i += from.len()
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1u64
+        }
+    }
+    move out
+}
+
+/// Rewrites engine polynomial text such as "x + -(x^3 / 6)" into "x - (x^3/6)".
+pub fn clean_polynomial(text: str) -> str {
+    let s = replace_all(text, " + -(", " - (")
+    s = replace_all(s, " + -", " - ")
+    s = replace_all(s, " - -", " + ")
+    s = replace_all(s, " / ", "/")
+    s = replace_all(s, " * ", "")
+    move s
+}
+
+/// Equation label "T_n(x) = ..." for order n and a cleaned polynomial.
+pub fn equation_label(n: i64, polynomial: str) -> str {
+    let out = "T_"
+    out.push_i64(n)
+    out.push("(x) = ")
+    out.push(polynomial)
+    move out
+}
+
+/// Body of an explicit curve: "y = sin(x)" and "sin(x)" both give "sin(x)".
+pub fn curve_body(source: str) -> str {
+    try {
+        let e = quotient_engine.api.parse_explicit_curve(source)?
+        quotient_engine.ast.to_text(e)?
+    } catch {
+        _ => source.clone()
+    }
+}
+
+/// Symbolic Taylor polynomial of one curve about one center.
+pub struct TaylorReadout {
+    pub kind: ExpandKind = ExpandKind.Idle
+    pub order: i64 = DEFAULT_ORDER
+    pub center_text: str = "0"
+    /// Engine polynomial text, e.g. "x + -(x^3 / 6) + x^5 / 120".
+    pub polynomial_text: str = ""
+    /// Cleaned polynomial, e.g. "x - (x^3/6) + x^5/120".
+    pub polynomial_clean: str = ""
+    pub latex: str = ""
+    /// "T_n(x) = <cleaned polynomial>".
+    pub equation: str = ""
+    pub degree: i64 = 0i64
+    pub error_text: str = ""
+    pub polynomial: Option<quotient_engine.ast.Expr> = .None
+}
+
+/// Computes T_n(x) for the curve `source` about `center` through
+/// quotient_engine.api.taylor_source.
+pub fn expand(source: str, center_text: str, order: i64) -> TaylorReadout {
+    let n = clamp_order(order)
+    let body = curve_body(source)
+    if body.is_empty() {
+        return TaylorReadout { kind: ExpandKind.Error, order: n, center_text: center_text.clone(), error_text: "empty expression" }
+    }
+    try {
+        let r = quotient_engine.api.taylor_source(body, "x", center_text, n)?
+        let clean = clean_polynomial(r.text)
+        TaylorReadout {
+            kind: ExpandKind.Ok
+            order: n
+            center_text: center_text.clone()
+            polynomial_text: r.text.clone()
+            polynomial_clean: clean.clone()
+            latex: r.latex.clone()
+            equation: equation_label(n, clean)
+            degree: r.degree
+            polynomial: .Some(quotient_engine.ast.expr_clone(r.polynomial)?)
+        }
+    } catch {
+        _ => TaylorReadout {
+            kind: ExpandKind.Error
+            order: n
+            center_text: center_text.clone()
+            equation: equation_label(n, "undefined")
+            error_text: "Could not expand that curve as a Taylor polynomial."
+        }
+    }
+}
+
+/// Typeset equation "T_n(x) = <polynomial>" as one draw list.
+pub struct EquationLayout {
+    pub ok: bool = false
+    pub width: f32 = 0.0
+    pub ascent: f32 = 0.0
+    pub descent: f32 = 0.0
+    pub commands: Vec<quotient_ui.typeset.DrawCmd> = []
+}
+
+priv fn shift_cmd(cmd: quotient_ui.typeset.DrawCmd, dx: f32, dy: f32) -> quotient_ui.typeset.DrawCmd {
+    match cmd {
+        .Text { x, y, w, h, text, size_pt, style, italic, color } => .Text { x: x + dx, y: y + dy, w: w, h: h, text: text.clone(), size_pt: size_pt, style: style, italic: italic, color: color }
+        .Rule { x, y, w, h, color } => .Rule { x: x + dx, y: y + dy, w: w, h: h, color: color }
+        .Stroke { x0, y0, x1, y1, thickness, color } => .Stroke { x0: x0 + dx, y0: y0 + dy, x1: x1 + dx, y1: y1 + dy, thickness: thickness, color: color }
+    }
+}
+
+/// Typesets "T_n(x) =" with a real subscript, followed by the symbolic
+/// polynomial laid out from its AST by the math typesetter.
+pub fn typeset_equation(readout: TaylorReadout, dark: bool) -> EquationLayout {
+    if !(readout.kind is ExpandKind.Ok) { return EquationLayout {} }
+    let cfg = if dark { quotient_ui.typeset.config_dark(EQ_FONT_PT) } else { quotient_ui.typeset.config_light(EQ_FONT_PT) }
+    let head_src = "sub(T, ${readout.order})(x)"
+    let head = match quotient_ui.typeset.typeset_source(head_src, cfg) {
+        .Some(t) => t
+        .None => return EquationLayout {}
+    }
+    let poly = match readout.polynomial {
+        .Some(e) => quotient_ui.typeset.typeset_expr(e, cfg)
+        .None => return EquationLayout {}
+    }
+    let out: Vec<quotient_ui.typeset.DrawCmd> = []
+    for c in head.commands { out.push(c.clone()) }
+    let eq_x = head.metrics.width + EQ_GAP
+    let eq_w = quotient_ui.typeset.measure_advance("=", EQ_FONT_PT, quotient_ui.typeset.GlyphStyle.Operator)
+    out.push(.Text {
+        x: eq_x, y: 0.0, w: eq_w, h: EQ_FONT_PT, text: "=", size_pt: EQ_FONT_PT,
+        style: quotient_ui.typeset.GlyphStyle.Operator, italic: false, color: quotient_ui.typeset.math_ink(dark)
+    })
+    let dx = eq_x + eq_w + EQ_GAP
+    // typeset_expr measures y from the top of its box while typeset_source
+    // measures from the baseline, so align the polynomial on the baseline.
+    let dy = head.metrics.ascent - poly.metrics.ascent
+    for c in poly.commands { out.push(shift_cmd(c, dx, dy)) }
+    EquationLayout {
+        ok: true
+        width: dx + poly.metrics.width
+        ascent: head.metrics.ascent.max(poly.metrics.ascent)
+        descent: head.metrics.descent.max(poly.metrics.descent)
+        commands: move out
+    }
+}
+
+/// Plain list of the glyph runs in a typeset equation, in draw order.
+pub fn equation_runs(layout: EquationLayout) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in layout.commands {
+        match c {
+            .Text { text, .. } => out.push(text.clone())
+            _ => {}
+        }
+    }
+    move out
+}
+
+/// Interactive state of the Taylor comparison on one explicit curve.
+pub struct TaylorSliderState {
+    pub enabled: bool = false
+    pub curve_id: u64 = 1u64
+    pub source: str = "sin(x)"
+    pub color_index: u64 = 0u64
+    pub order: i64 = DEFAULT_ORDER
+    pub center: f64 = DEFAULT_CENTER
+    /// Center as passed to the engine, a formatted number or a typed value such as "pi/2".
+    pub center_text: str = "0"
+    pub dragging: SliderTarget = SliderTarget.None
+    pub readout: TaylorReadout = TaylorReadout {}
+    pub equation_layout: EquationLayout = EquationLayout {}
+    pub dark: bool = false
+    /// Number of symbolic expansions computed so far.
+    pub expand_count: u64 = 0u64
+}
+
+/// Creates a Taylor comparison bound to an explicit curve, off until Taylor is clicked.
+pub fn new_state(curve_id: u64, source: str, color_index: u64) -> TaylorSliderState {
+    TaylorSliderState { curve_id: curve_id, source: source.clone(), color_index: color_index }
+}
+
+/// Recomputes the symbolic Taylor polynomial and its typeset equation.
+pub fn refresh(mut s: TaylorSliderState) {
+    if !s.enabled {
+        s.readout = TaylorReadout {}
+        s.equation_layout = EquationLayout {}
+        return
+    }
+    s.readout = expand(s.source, s.center_text, s.order)
+    s.expand_count += 1u64
+    s.equation_layout = typeset_equation(s.readout, s.dark)
+}
+
+/// Turns the Taylor overlay on or off.
+pub fn set_enabled(mut s: TaylorSliderState, enabled: bool) {
+    s.enabled = enabled
+    if !enabled { s.dragging = SliderTarget.None }
+    refresh(mut s)
+}
+
+/// Toggles the Taylor overlay and returns the new state.
+pub fn toggle(mut s: TaylorSliderState) -> bool {
+    set_enabled(mut s, !s.enabled)
+    s.enabled
+}
+
+/// Applies a click on a curve action by its label. Clicking "Taylor"
+/// toggles the overlay and its linked sliders. Returns true when handled.
+pub fn click_curve_action(mut s: TaylorSliderState, label: str) -> bool {
+    if label != "Taylor" { return false }
+    let _ = toggle(mut s)
+    true
+}
+
+/// Binds the comparison to another explicit curve.
+pub fn set_curve(mut s: TaylorSliderState, curve_id: u64, source: str, color_index: u64) {
+    s.curve_id = curve_id
+    s.source = source.clone()
+    s.color_index = color_index
+    refresh(mut s)
+}
+
+/// Sets the expansion order n, clamped to 1..12, and recomputes live.
+pub fn set_order(mut s: TaylorSliderState, n: i64) {
+    s.order = clamp_order(n)
+    refresh(mut s)
+}
+
+/// Sets the center a to a numeric value and recomputes live.
+pub fn set_center(mut s: TaylorSliderState, a: f64) {
+    if !a.is_finite() { return }
+    s.center = a
+    s.center_text = format_number(a)
+    refresh(mut s)
+}
+
+/// Sets the center a from text, which may be symbolic such as "pi/2".
+/// Returns false when the text does not expand.
+pub fn set_center_text(mut s: TaylorSliderState, text: str) -> bool {
+    let previous = s.center_text.clone()
+    s.center_text = text.clone()
+    let value = center_value(text)
+    if value.is_finite() { s.center = value }
+    refresh(mut s)
+    if s.enabled && !(s.readout.kind is ExpandKind.Ok) {
+        s.center_text = previous
+        refresh(mut s)
+        return false
+    }
+    true
+}
+
+/// Numeric value of a center expression, or NaN.
+pub fn center_value(text: str) -> f64 {
+    try {
+        let e = quotient_engine.api.parse_explicit_curve(text)?
+        let vars: Map<str, f64> = Map.new()
+        quotient_engine.numeric.evaluate(e, vars, .Rad)?
+    } catch {
+        _ => std.f64.NAN
+    }
+}
+
+/// Switches the theme used for the typeset equation.
+pub fn set_dark(mut s: TaylorSliderState, dark: bool) {
+    s.dark = dark
+    if s.enabled { s.equation_layout = typeset_equation(s.readout, dark) }
+}
+
+/// Positioned Taylor panel with the equation and the two linked sliders.
+pub struct PanelLayout {
+    pub visible: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = PANEL_W
+    pub h: f32 = PANEL_H
+    pub track_x: f32 = 0.0
+    pub order_y: f32 = 0.0
+    pub center_y: f32 = 0.0
+}
+
+/// Lays out the panel in the bottom-left corner of the canvas.
+pub fn layout_panel(s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState) -> PanelLayout {
+    if !s.enabled { return PanelLayout {} }
+    let w = view.width.to_f32()
+    let h = view.height.to_f32()
+    let pw = PANEL_W.min(w - PANEL_MARGIN * 2.0).max(120.0)
+    let x = PANEL_MARGIN
+    let y = h - PANEL_MARGIN - PANEL_H
+    PanelLayout {
+        visible: true
+        x: x
+        y: y
+        w: pw
+        h: PANEL_H
+        track_x: x + PANEL_PAD + 64.0
+        order_y: y + 92.0
+        center_y: y + 126.0
+    }
+}
+
+/// Thumb position ratio in 0..1 for the order slider.
+pub fn order_ratio(n: i64) -> f64 {
+    (clamp_order(n) - MIN_ORDER).to_f64() / (MAX_ORDER - MIN_ORDER).to_f64()
+}
+
+/// Thumb position ratio in 0..1 for the center slider, clamped to its range.
+pub fn center_ratio(a: f64) -> f64 {
+    if !a.is_finite() { return 0.5 }
+    ((a - CENTER_MIN) / (CENTER_MAX - CENTER_MIN)).max(0.0).min(1.0)
+}
+
+/// Order selected by a pointer ratio along the order track, snapped to integers.
+pub fn order_for_ratio(ratio: f64) -> i64 {
+    let r = ratio.max(0.0).min(1.0)
+    clamp_order(MIN_ORDER + (r * (MAX_ORDER - MIN_ORDER).to_f64()).round().to_i64())
+}
+
+/// Center selected by a pointer ratio along the center track, snapped to CENTER_STEP.
+pub fn center_for_ratio(ratio: f64) -> f64 {
+    let r = ratio.max(0.0).min(1.0)
+    let raw = CENTER_MIN + r * (CENTER_MAX - CENTER_MIN)
+    let snapped = (raw / CENTER_STEP).round() * CENTER_STEP
+    snapped.max(CENTER_MIN).min(CENTER_MAX)
+}
+
+priv fn track_ratio(p: PanelLayout, px: f64) -> f64 {
+    let tw = TRACK_W.min(p.w - PANEL_PAD * 2.0 - 64.0 - 44.0).max(20.0)
+    (px - p.track_x.to_f64()) / tw.to_f64()
+}
+
+priv fn hits_row(p: PanelLayout, px: f64, py: f64, row_y: f32) -> bool {
+    let tw = TRACK_W.min(p.w - PANEL_PAD * 2.0 - 64.0 - 44.0).max(20.0)
+    px >= (p.track_x - THUMB_R).to_f64() && px <= (p.track_x + tw + THUMB_R).to_f64() && (py - row_y.to_f64()).abs() <= 12.0
+}
+
+/// Which slider, if any, lies under a canvas point.
+pub fn hit_test_slider(s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState, px: f64, py: f64) -> SliderTarget {
+    let p = layout_panel(s, view)
+    if !p.visible || !px.is_finite() || !py.is_finite() { return SliderTarget.None }
+    if hits_row(p, px, py, p.order_y) { return SliderTarget.Order }
+    if hits_row(p, px, py, p.center_y) { return SliderTarget.Center }
+    SliderTarget.None
+}
+
+priv fn apply_drag(mut s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState, px: f64) {
+    let p = layout_panel(s, view)
+    let ratio = track_ratio(p, px)
+    match s.dragging {
+        SliderTarget.Order => set_order(mut s, order_for_ratio(ratio))
+        SliderTarget.Center => set_center(mut s, center_for_ratio(ratio))
+        SliderTarget.None => {}
+    }
+}
+
+/// Starts a slider drag, moving the slider to the pressed position.
+/// Returns true when the panel consumed the pointer-down event.
+pub fn pointer_down(mut s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState, px: f64, py: f64) -> bool {
+    let target = hit_test_slider(s, view, px, py)
+    if target is SliderTarget.None { return false }
+    s.dragging = target
+    apply_drag(mut s, view, px)
+    true
+}
+
+/// Drags the active slider, recomputing the polynomial live.
+pub fn pointer_move(mut s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState, px: f64, py: f64) -> bool {
+    if s.dragging is SliderTarget.None || !px.is_finite() || !py.is_finite() { return false }
+    apply_drag(mut s, view, px)
+    true
+}
+
+/// Ends a slider drag. Returns true if a drag was active.
+pub fn pointer_up(mut s: TaylorSliderState) -> bool {
+    if s.dragging is SliderTarget.None { return false }
+    s.dragging = SliderTarget.None
+    true
+}
+
+/// Slides the order slider to n, as a drag would.
+pub fn slide_order(mut s: TaylorSliderState, n: i64) {
+    set_order(mut s, n)
+}
+
+/// Slides the center slider to a, snapped to CENTER_STEP.
+pub fn slide_center(mut s: TaylorSliderState, a: f64) {
+    if !a.is_finite() { return }
+    set_center(mut s, ((a / CENTER_STEP).round() * CENTER_STEP).max(CENTER_MIN).min(CENTER_MAX))
+}
+
+/// Curve id offset used for the dashed Taylor overlay.
+pub const OVERLAY_ID_OFFSET: u64 = 1000u64
+
+/// Spec of the dashed comparison curve for the current polynomial.
+pub fn overlay_spec(s: TaylorSliderState) -> quotient_ui.curve_renderer.CurveSpec {
+    let spec = quotient_ui.curve_renderer.explicit_spec(s.curve_id + OVERLAY_ID_OFFSET, s.readout.polynomial_text, 3u64)
+    spec.style = quotient_ui.curve_renderer.StrokeKind.Dashed
+    spec.visible = s.enabled && (s.readout.kind is ExpandKind.Ok)
+    move spec
+}
+
+/// Screen polylines of the dashed Taylor overlay.
+pub fn overlay_polylines(
+    s: TaylorSliderState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+) -> Vec<quotient_ui.curve_renderer.ScreenPolyline> {
+    if !s.enabled || !(s.readout.kind is ExpandKind.Ok) { return [] }
+    let sampled = quotient_ui.curve_renderer.sample_explicit(overlay_spec(s), view, bindings, mode)
+    quotient_ui.curve_renderer.project_curve(sampled, view)
+}
+
+/// Number of sampled points on the dashed overlay.
+pub fn overlay_point_count(s: TaylorSliderState, view: quotient_ui.viewport_state.ViewportState) -> u64 {
+    let n = 0u64
+    for poly in overlay_polylines(s, view, Map.new<str, f64>(), .Rad) {
+        n += poly.points.len()
+    }
+    n
+}
+
+/// Value of the current Taylor polynomial at x, or NaN.
+pub fn overlay_value(s: TaylorSliderState, x: f64) -> f64 {
+    if !s.enabled || !(s.readout.kind is ExpandKind.Ok) || !x.is_finite() { return std.f64.NAN }
+    try {
+        let e = quotient_engine.api.parse_explicit_curve(s.readout.polynomial_text)?
+        let vars: Map<str, f64> = Map.new()
+        vars.insert("x", x)
+        quotient_engine.numeric.evaluate(e, vars, .Rad)?
+    } catch {
+        _ => std.f64.NAN
+    }
+}
+
+/// Reference viewport for the QT-088 golden: 800x600 framed around [-7, 7] x [-2.5, 2.5].
+pub fn golden_view() -> quotient_ui.viewport_state.ViewportState {
+    let v = quotient_ui.viewport_state.new(800.0, 600.0)
+    quotient_ui.viewport_state.fit_bounds(v, -7.0, 7.0, -2.5, 2.5)
+}
+
+/// Reference state for the QT-088 golden: sin(x) with T_5(x) about a = 0 overlaid.
+pub fn golden_state(dark: bool) -> TaylorSliderState {
+    let s = new_state(1u64, "sin(x)", 0u64)
+    set_dark(mut s, dark)
+    set_order(mut s, 5i64)
+    set_center(mut s, 0.0)
+    let _ = click_curve_action(mut s, "Taylor")
+    move s
+}
+
+priv fn push_px(mut s: str, v: f32) {
+    s.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_color(mut s: str, c: ui.Color) {
+    s.push(" #")
+    s.push_hex_u64(quotient_ui.design.rgb_u32(c).to_u64(), 6u64)
+}
+
+priv fn push_rect(mut out: str, name: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    out.push(name)
+    out.push(" ")
+    push_px(mut out, x)
+    out.push(" ")
+    push_px(mut out, y)
+    out.push(" ")
+    push_px(mut out, w)
+    out.push(" ")
+    push_px(mut out, h)
+    out.push(" ")
+    push_px(mut out, radius)
+    push_color(mut out, fill)
+    out.push("\n")
+}
+
+priv fn push_text(mut out: str, name: str, x: f32, y: f32, size: f32, color: ui.Color, text: str) {
+    out.push(name)
+    out.push(" ")
+    push_px(mut out, x)
+    out.push(" ")
+    push_px(mut out, y)
+    out.push(" ")
+    push_px(mut out, size)
+    push_color(mut out, color)
+    out.push(" \"")
+    out.push(text)
+    out.push("\"\n")
+}
+
+/// Track width actually used by a panel.
+pub fn track_width(p: PanelLayout) -> f32 {
+    TRACK_W.min(p.w - PANEL_PAD * 2.0 - 64.0 - 44.0).max(20.0)
+}
+
+priv fn push_slider(mut out: str, name: str, p: PanelLayout, row_y: f32, ratio: f64, label: str, value: str, pal: TaylorPalette) {
+    let tw = track_width(p)
+    let fill_w = tw * ratio.to_f32()
+    push_text(mut out, "slider_label", p.x + PANEL_PAD, row_y - 8.0, 13.0, pal.ink, label)
+    push_rect(mut out, "slider_track", p.track_x, row_y - TRACK_H / 2.0, tw, TRACK_H, 2.0, pal.track)
+    push_rect(mut out, "slider_fill", p.track_x, row_y - TRACK_H / 2.0, fill_w, TRACK_H, 2.0, pal.fill)
+    out.push("slider_thumb ")
+    out.push(name)
+    out.push(" ")
+    push_px(mut out, p.track_x + fill_w)
+    out.push(" ")
+    push_px(mut out, row_y)
+    out.push(" ")
+    push_px(mut out, THUMB_R)
+    push_color(mut out, pal.thumb)
+    push_color(mut out, pal.fill)
+    out.push("\n")
+    push_text(mut out, "slider_value", p.track_x + tw + 14.0, row_y - 7.0, 12.0, pal.ink, value)
+}
+
+/// Deterministic draw-command snapshot of the grid, the curve, the dashed
+/// Taylor overlay, the center marker, and the panel with the typeset
+/// equation and the linked n and a sliders.
+pub fn scene_snapshot(
+    s: TaylorSliderState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+) -> str {
+    let spec = quotient_ui.curve_renderer.explicit_spec(s.curve_id, s.source, s.color_index)
+    let out = quotient_ui.curve_renderer.scene_snapshot(view, [spec], bindings, mode, dark)
+    if !s.enabled { return move out }
+    let pal = palette(dark)
+    for poly in overlay_polylines(s, view, bindings, mode) {
+        out.push("taylor_path ")
+        out.push_u64(poly.curve_id)
+        out.push(" dashed ")
+        push_px(mut out, OVERLAY_W)
+        push_color(mut out, pal.overlay)
+        for pt in poly.points {
+            out.push(" ")
+            push_px(mut out, pt.x)
+            out.push(",")
+            push_px(mut out, pt.y)
+        }
+        out.push("\n")
+    }
+    if s.center.is_finite() && s.center >= view.x_min && s.center <= view.x_max {
+        let (cx, _) = quotient_ui.viewport_state.world_to_screen(view, s.center, 0.0)
+        out.push("center_mark ")
+        push_px(mut out, cx.to_f32())
+        out.push(" 0.00 ")
+        push_px(mut out, cx.to_f32())
+        out.push(" ")
+        push_px(mut out, view.height.to_f32())
+        push_color(mut out, pal.center_mark)
+        out.push(" \"a = ")
+        out.push(s.center_text)
+        out.push("\"\n")
+    }
+    let p = layout_panel(s, view)
+    if !p.visible { return move out }
+    out.push("panel ")
+    push_px(mut out, p.x)
+    out.push(" ")
+    push_px(mut out, p.y)
+    out.push(" ")
+    push_px(mut out, p.w)
+    out.push(" ")
+    push_px(mut out, p.h)
+    out.push(" ")
+    push_px(mut out, PANEL_RADIUS)
+    push_color(mut out, pal.panel_bg)
+    push_color(mut out, pal.panel_border)
+    out.push("\n")
+    let title = "Taylor approximation of "
+    title.push(curve_body(s.source))
+    push_text(mut out, "panel_title", p.x + PANEL_PAD, p.y + 8.0, 12.0, pal.muted, title)
+    let eq = if dark { typeset_equation(s.readout, true) } else { s.equation_layout }
+    let base_x = p.x + PANEL_PAD
+    let base_y = p.y + 30.0 + eq.ascent
+    if eq.ok {
+        for c in eq.commands {
+            match c {
+                .Text { x, y, text, size_pt, .. } => push_text(mut out, "eq_text", base_x + x, base_y + y, size_pt, pal.ink, text)
+                .Rule { x, y, w, h, .. } => push_rect(mut out, "eq_rule", base_x + x, base_y + y, w, h, 0.0, pal.ink)
+                .Stroke { x0, y0, x1, y1, thickness, .. } => {
+                    out.push("eq_stroke ")
+                    push_px(mut out, base_x + x0)
+                    out.push(" ")
+                    push_px(mut out, base_y + y0)
+                    out.push(" ")
+                    push_px(mut out, base_x + x1)
+                    out.push(" ")
+                    push_px(mut out, base_y + y1)
+                    out.push(" ")
+                    push_px(mut out, thickness)
+                    push_color(mut out, pal.ink)
+                    out.push("\n")
+                }
+            }
+        }
+    } else {
+        push_text(mut out, "eq_text", base_x, p.y + 34.0, 13.0, pal.ink, s.readout.equation)
+    }
+    // Plain-text form of the typeset equation, recorded for checks but not drawn.
+    out.push("equation_text \"")
+    out.push(s.readout.equation)
+    out.push("\"\n")
+    let n_text = ""
+    n_text.push_i64(s.order)
+    push_slider(mut out, "n", p, p.order_y, order_ratio(s.order), "n", n_text, pal)
+    push_slider(mut out, "a", p, p.center_y, center_ratio(s.center), "a", s.center_text, pal)
+    move out
+}
+
+priv fn paint_typeset<Msg>(eq: EquationLayout, base_x: f32, base_y: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let face = quotient_ui.design.font_face(quotient_ui.design.FontRole.Math)
+    for c in eq.commands {
+        match c {
+            .Rule { x, y, w, h, .. } => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(base_x + x, base_y + y, w, h), fill: ink })
+            }
+            .Text { x, y, w, h, text, size_pt, .. } => {
+                let box_w = (w + size_pt * 0.35).max(size_pt * 0.5)
+                let box_h = h.max(size_pt * 1.1)
+                let _ = v.paint_text(text, ui.PaintText {
+                    at: ui.Rect.new(base_x + x, base_y + y, box_w, box_h)
+                    color: ink
+                    font: ui.Font.sized(size_pt, face)
+                })
+            }
+            .Stroke { .. } => {}
+        }
+    }
+}
+
+/// Paints the dashed Taylor overlay, the center marker, and the panel with
+/// the typeset equation and the linked n and a sliders.
+pub fn paint(
+    s: TaylorSliderState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    if !s.enabled { return }
+    let pal = palette(dark)
+    let polys = overlay_polylines(s, view, bindings, mode)
+    let cmds = quotient_ui.curve_renderer.stroke_commands_for_polylines(polys)
+    for c in mut cmds {
+        c.width = OVERLAY_W
+        c.color = pal.overlay
+    }
+    quotient_ui.curve_renderer.paint_commands(view.width.to_f32(), view.height.to_f32(), cmds, mut v)
+    if s.center.is_finite() && s.center >= view.x_min && s.center <= view.x_max {
+        let (cx, _) = quotient_ui.viewport_state.world_to_screen(view, s.center, 0.0)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(cx.to_f32(), 0.0, 1.0, view.height.to_f32())
+            fill: pal.center_mark
+        })
+    }
+    let p = layout_panel(s, view)
+    if !p.visible { return }
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(p.x - 1.0, p.y - 1.0, p.w + 2.0, p.h + 2.0)
+        fill: pal.panel_border
+        radius: PANEL_RADIUS + 1.0
+    })
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(p.x, p.y, p.w, p.h)
+        fill: pal.panel_bg
+        radius: PANEL_RADIUS
+    })
+    let mono = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    let title = "Taylor approximation of "
+    title.push(curve_body(s.source))
+    let _ = v.paint_text(title, ui.PaintText {
+        at: ui.Rect.new(p.x + PANEL_PAD, p.y + 8.0, p.w - PANEL_PAD * 2.0, 16.0)
+        color: pal.muted
+        font: mono
+    })
+    let eq = if dark { typeset_equation(s.readout, true) } else { s.equation_layout }
+    if eq.ok {
+        paint_typeset(eq, p.x + PANEL_PAD, p.y + 30.0 + eq.ascent, pal.ink, mut v)
+    }
+    let tw = track_width(p)
+    let n_text = ""
+    n_text.push_i64(s.order)
+    paint_slider(p, p.order_y, order_ratio(s.order), "n", n_text, tw, pal, mut v)
+    paint_slider(p, p.center_y, center_ratio(s.center), "a", s.center_text, tw, pal, mut v)
+}
+
+priv fn paint_slider<Msg>(p: PanelLayout, row_y: f32, ratio: f64, label: str, value: str, tw: f32, pal: TaylorPalette, mut v: ui.View<Msg>) {
+    let mono = quotient_ui.design.font(quotient_ui.design.FontRole.Mono, 12.0)
+    let _ = v.paint_text(label, ui.PaintText {
+        at: ui.Rect.new(p.x + PANEL_PAD, row_y - 8.0, 40.0, 16.0)
+        color: pal.ink
+        font: mono
+    })
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(p.track_x, row_y - TRACK_H / 2.0, tw, TRACK_H)
+        fill: pal.track
+        radius: 2.0
+    })
+    let fill_w = tw * ratio.to_f32()
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(p.track_x, row_y - TRACK_H / 2.0, fill_w, TRACK_H)
+        fill: pal.fill
+        radius: 2.0
+    })
+    let tx = p.track_x + fill_w
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(tx - THUMB_R, row_y - THUMB_R, THUMB_R * 2.0, THUMB_R * 2.0)
+        fill: pal.fill
+        radius: THUMB_R
+    })
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(tx - THUMB_R + 2.0, row_y - THUMB_R + 2.0, (THUMB_R - 2.0) * 2.0, (THUMB_R - 2.0) * 2.0)
+        fill: pal.thumb
+        radius: THUMB_R - 2.0
+    })
+    let _ = v.paint_text(value, ui.PaintText {
+        at: ui.Rect.new(p.track_x + tw + 14.0, row_y - 7.0, 40.0, 16.0)
+        color: pal.ink
+        font: mono
+    })
+}
+
+/// Paints the full graph scene: Cartesian grid, the explicit curve, and the
+/// Taylor comparison overlay with its slider panel on top.
+pub fn paint_scene(
+    s: TaylorSliderState,
+    view: quotient_ui.viewport_state.ViewportState,
+    bindings: Map<str, f64>,
+    mode: quotient_engine.numeric.AngleMode,
+    dark: bool,
+    mut v: ui.View<quotient_ui.Msg>,
+) {
+    let spec = quotient_ui.curve_renderer.explicit_spec(s.curve_id, s.source, s.color_index)
+    quotient_ui.curve_renderer.paint_scene(view, [spec], bindings, mode, dark, mut v)
+    paint(s, view, bindings, mode, dark, mut v)
+}
