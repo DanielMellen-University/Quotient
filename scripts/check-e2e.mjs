@@ -74,3 +74,64 @@ export async function serveBundle(dir) {
   return server
 }
 
+// Records every label drawn on the canvases so tests can read painted text.
+export const RECORDER = `(() => {
+  if (window.__e2eTexts) return
+  window.__e2eTexts = []
+  const orig = CanvasRenderingContext2D.prototype.fillText
+  CanvasRenderingContext2D.prototype.fillText = function (text, x, y) {
+    window.__e2eTexts.push({ canvas: this.canvas ? this.canvas.id : '', text: String(text), x: x, y: y })
+    return orig.apply(this, arguments)
+  }
+  window.__e2eTraps = []
+  window.addEventListener('error', e => {
+    const msg = String(e.message || e.error || '')
+    if (/RuntimeError|unreachable|trap|out of bounds/i.test(msg)) window.__e2eTraps.push(msg)
+  })
+  window.addEventListener('unhandledrejection', e => {
+    const msg = String((e.reason && (e.reason.message || e.reason)) || '')
+    if (/RuntimeError|unreachable|trap|out of bounds/i.test(msg)) window.__e2eTraps.push(msg)
+  })
+})()`
+
+async function launchChrome(chromeBin, attempt) {
+  const dbgPort = 9300 + Math.floor(Math.random() * 500)
+  const profile = await mkdtemp(join(tmpdir(), 'quotient-e2e-'))
+  const chrome = spawn(chromeBin, [
+    '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
+    '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+    '--user-data-dir=' + profile,
+    '--remote-debugging-port=' + dbgPort, '--window-size=1280,900', 'about:blank',
+  ], { stdio: 'ignore' })
+  // DevTools startup can be slow on a loaded CI runner, so poll for up to
+  // 30 seconds and let the caller relaunch if it never answers.
+  const tries = 150
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch('http://127.0.0.1:' + dbgPort + '/json')
+      if (r.ok) {
+        const targets = await r.json()
+        const page = targets.find(t => t.type === 'page')
+        if (page) return { chrome, page, profile }
+      }
+    } catch {}
+    if (chrome.exitCode !== null) break
+    await sleep(200)
+  }
+  chrome.kill('SIGKILL')
+  await rm(profile, { recursive: true, force: true })
+  throw new Error('Chrome DevTools endpoint never came up (attempt ' + attempt + ')')
+}
+
+export async function openBrowser(chromeBin) {
+  let last = null
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await launchChrome(chromeBin, attempt)
+    } catch (err) {
+      last = err
+      await sleep(500)
+    }
+  }
+  throw last
+}
