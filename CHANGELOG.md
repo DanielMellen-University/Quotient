@@ -83,3 +83,26 @@ the six phases of the project.
   over table points with the equation, R^2, and residuals.
 - Graph export as high-DPI PNG or standalone SVG.
 - 3D graphing is not part of 1.0.0.
+
+### Web UI shell, accessibility, polish, and browser smoke suite
+
+- A minimalist design system with light and dark themes, and a shell
+  with Solve and Graph tabs.
+- A keyboard-first math input bar with live validation, a collapsible
+  math keypad, and a custom math typesetter for fractions, roots,
+  exponents, integrals, limits, sums, and matrices.
+- Solve tab results with collapsible step cards, calculus step cards,
+  an exact and decimal toggle, copy as text or LaTeX, a verification
+  badge, a number-line view for inequalities, and a matrix editor.
+- One-click Solve to Graph and Graph to Solve handoffs, split-screen
+  mode on wide screens, saved workspaces with history, shareable URLs,
+  JSON import and export, a settings drawer, and a command palette.
+- Accessibility work: WCAG AA contrast checks, keyboard navigation,
+  focus rings, and spoken math for screen readers.
+- First-run onboarding hints, a keyboard shortcut sheet, a mobile
+  layout with a bottom sheet and touch controls, and a visual polish
+  pass for animations and empty or error states.
+- Plain-English error messages across the input bar, Solve tab, and
+  other panels.
+- A browser smoke suite that runs 7 scenarios against the production
+  web build.
