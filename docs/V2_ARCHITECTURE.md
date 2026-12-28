@@ -325,3 +325,62 @@ into the live web app today.
 
 Logic and set syntax is parsed by the core (the AST gains set, logic, and
 quantifier nodes), and evaluation of those nodes happens in this pack.
+
+## 8. Graph 2D analysis pack boundary
+
+The graph 2D pack turns parsed rows into geometry for the 2D canvas: sampled
+segments, implicit contours, shaded regions, and points of interest.
+
+Responsibilities:
+
+- Adaptive sampling of explicit curves.
+- Implicit curve tracing, parametric curves, and polar curves.
+- Inequality regions and shading masks.
+- Roots and extrema on explicit curves, and points of interest.
+- Planned v2 additions: restrictions, shading between curves, lists of points,
+  and regression curves for tables.
+
+Existing modules that move into the graph 2D pack:
+
+| Module | Source bytes |
+|---|---:|
+| `engine/src/sampler.blood` | 12,151 |
+| `engine/src/implicit.blood` | 32,076 |
+| `engine/src/implicit_wire.blood` | 1,267 |
+| `engine/src/parametric.blood` | 26,741 |
+| `engine/src/polar.blood` | 15,354 |
+| `engine/src/inequality.blood` | 36,845 |
+| `engine/src/poi.blood` | 24,073 |
+| `engine/src/roots.blood` | 11,014 |
+| `engine/src/roots_wire.blood` | 820 |
+| `engine/src/extrema.blood` | 24,453 |
+
+Performance: the graph redraw path must stay within the 16.6 ms p95 frame
+budget for 20 curves. Plot calls are frequent, so the graph pack is loaded the
+first time the Graph view plots a row and then stays instantiated. Large
+outputs such as segment lists and shading masks are returned as typed arrays
+through a binary export where possible, following the existing
+`quotient_eval_batch` pattern, instead of JSON.
+
+The Blood UI renderers (`ui/curve_renderer.blood`, `ui/implicit_renderer.blood`,
+`ui/poi_overlay.blood`) call these modules directly today. They are part of the
+UI runtime, not of this pack.
+
+## 9. Graph 3D meshing pack boundary
+
+No 3D engine module exists at the baseline. The graph 3D pack is new and owns
+mesh generation for the 3D viewport.
+
+Responsibilities:
+
+- Explicit surfaces `z = f(x, y)` as adaptive triangle meshes.
+- Implicit surfaces `F(x, y, z) = 0` through marching cubes.
+- Parametric curves and parametric surfaces on `(u, v)` grids.
+- Spherical and cylindrical coordinate surfaces.
+- 3D inequality volumes and their boundary meshes.
+
+The pack returns vertex, normal, and index buffers as typed arrays. The WebGL
+viewport, camera, and shading live in the web host, not in the pack. The pack
+depends on the core numeric evaluator and AST only. Where a 3D feature needs a
+derivative, for example a surface normal from symbolic partial derivatives, the
+host may pass the differentiated expression in, keeping rule 3 in section 2.
