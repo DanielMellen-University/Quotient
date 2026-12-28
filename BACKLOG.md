@@ -153,3 +153,8 @@ rules. A completion marker links the merged work by PR number.
 - **QT-147:** See All operations menu grouped by subject, and command palette integration
 - **QT-148:** Keyboard and editor responsive, touch, and accessibility pass
 - **QT-149:** Live input validation and preview for structured input
+- **QT-150:** Arithmetic with steps: order of operations, fractions, mixed numbers, rounding, ratios, percents, and interest
+- **QT-151:** Factors, primes, GCD, LCM, modular arithmetic, and number base conversion with steps
+- **QT-152:** Exponent rules with steps, negative and fractional exponents, scientific notation
+- **QT-153:** Radical operations: simplify, multiply, divide, rationalize numerator and denominator, nth roots
+- **QT-154:** Logarithm properties: expand, condense, change of base, log equations and forms
