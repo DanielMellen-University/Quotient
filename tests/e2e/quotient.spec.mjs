@@ -36,7 +36,7 @@ async function replaceField(page, label, text) {
 }
 
 async function painted(page) {
-  return page.evaluate(() => window.__e2eTexts.map(t => t.text))
+  return page.evaluate(() => window.__e2eTexts.map(t => String(t)))
 }
 
 async function graphBox(page) {
