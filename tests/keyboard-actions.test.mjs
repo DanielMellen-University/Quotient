@@ -12,3 +12,18 @@ test('pinned actions use the five registry entries in keyboard order', () => {
 test('a missing registry entry never creates an unbound button', () => {
   assert.equal(pinnedKeyboardActions(id => id === 'calculus.tangent' ? getOperation(id) : null).length, 1)
 })
+
+import { keyboardActionUnavailable } from '../ui/web/app/keyboard-actions.js'
+
+test('pending operations state why the keyboard cannot dispatch them', () => {
+  assert.match(keyboardActionUnavailable(getOperation('algebra.solve_for')), /QT-162/)
+  assert.match(keyboardActionUnavailable(getOperation('functions.inverse')), /QT-163/)
+  assert.match(keyboardActionUnavailable(getOperation('precalc.line')), /not available yet/)
+})
+
+test('availability distinguishes shipped pinned routes and unsupported menu items', () => {
+  assert.equal(keyboardActionUnavailable(getOperation('algebra.simplify')), '')
+  assert.equal(keyboardActionUnavailable(getOperation('calculus.tangent')), '')
+  assert.match(keyboardActionUnavailable(getOperation('calculus.tangent'), pack => pack !== 'calculus'), /calculus pack/)
+  assert.match(keyboardActionUnavailable(getOperation('algebra.evaluate')), /not available from the keyboard/)
+})

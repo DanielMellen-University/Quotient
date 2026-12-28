@@ -13,3 +13,18 @@ const PINNED_ACTION_IDS = Object.freeze([
 export function pinnedKeyboardActions(lookup = getOperation) {
   return PINNED_ACTION_IDS.map(lookup).filter(Boolean)
 }
+
+const UPCOMING = Object.freeze({
+  'algebra.solve_for': 'Solve for is not available yet (QT-162).',
+  'functions.inverse': 'Inverse functions are not available yet (QT-163).',
+  'precalc.line': 'The line constructor is not available yet.',
+})
+
+// Pack support is separate from an operation's registry status. A pending
+// operation is never forwarded to an Auto fallback.
+export function keyboardActionUnavailable(op, isAvailable = () => true) {
+  if (op.status !== 'ready') return UPCOMING[op.id] || op.label + ' is not available yet.'
+  if (!isAvailable(op.pack)) return 'The ' + op.pack + ' pack is not available.'
+  if (!op.solveChip && !PINNED_ACTION_IDS.includes(op.id)) return op.label + ' is not available from the keyboard yet.'
+  return ''
+}
