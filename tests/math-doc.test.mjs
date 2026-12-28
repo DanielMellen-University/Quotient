@@ -692,3 +692,11 @@ test('Basic Parentheses focus their grouped expression', () => {
   type(doc, 'x')
   assert.equal(source(doc).source, '(x)')
 })
+
+test('Basic Absolute value focuses inside its bars', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'abs', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'abs(x)')
+})

@@ -53,6 +53,7 @@ export const BASIC_TEMPLATES = Object.freeze([
   ['divide', 'Division fraction', '□/□', true],
   ['degrees', 'Degrees', '□°', true],
   ['paren', 'Parentheses', '(□)', true],
+  ['abs', 'Absolute value', '|□|', true],
   ['compose', 'Function composition', 'f ∘ g', true],
 ].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
