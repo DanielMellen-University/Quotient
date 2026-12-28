@@ -480,3 +480,12 @@ test('clipboard format preference is structure, then LaTeX, then linear math', a
   assert.equal(documentFromMathClipboard({ plain: '\\frac{2}{3}' }).root.children[0].type, 'frac')
   assert.equal(documentFromMathClipboard({ plain: '  ' }), null)
 })
+
+test('Shift-arrow within one row snapshots the gap before in-place movement', async () => {
+  const { moveArrow, selectionEnvelope } = await import('../math-edit.js')
+  const doc = documentFromTypingAt('1/2', 2)
+  moveArrow(doc, 'ArrowRight', true)
+  assert.deepEqual(selectionEnvelope(doc), { path: [{ index: 0, slot: 'denominator' }], from: 0, to: 1 })
+  moveArrow(doc, 'ArrowLeft', true)
+  assert.equal(doc.anchor, null)
+})
