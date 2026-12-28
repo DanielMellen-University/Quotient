@@ -6,7 +6,7 @@ Quotient is a step-by-step equation solver and a graphing calculator in one app.
 
 ![Solving a quadratic step by step, then graphing it with the roots pinned](docs/media/demo-solve-to-graph.gif)
 
-The whole app is written in one language, [Blood](https://blood-lang.org): a symbolic and numeric math engine, a custom math typesetter, and a GPU-rendered UI. The same source builds the browser version (WebAssembly) and the Linux desktop version.
+The math engine and the native UI are written in [Blood](https://blood-lang.org): a symbolic and numeric math engine, a custom math typesetter, and a GPU-rendered UI. The same Blood source builds the browser version (WebAssembly) and the Linux desktop version. The browser version presents it through a small HTML and Canvas 2D front end.
 
 ## Features
 
@@ -33,7 +33,7 @@ The whole app is written in one language, [Blood](https://blood-lang.org): a sym
 - **Navigation:** cursor-centered wheel zoom, drag pan, pinch zoom, keyboard controls, and adaptive Cartesian or polar grids.
 - **Workspace:** light and dark themes, split-screen Solve and Graph on wide screens, saved workspaces, shareable URLs, JSON import and export, PNG and SVG graph export, a command palette, and keyboard shortcuts.
 
-![Taylor slider, implicit curves, and the derivative overlay in split view](docs/media/demo-slider-implicit-derivative.gif)
+![A parameter slider, an implicit circle, and the derivative overlay](docs/media/demo-slider-implicit-derivative.gif)
 
 ### Solve and Graph together
 
@@ -46,7 +46,7 @@ The whole app is written in one language, [Blood](https://blood-lang.org): a sym
 Quotient
   engine/   Blood math engine: lexer, parser, AST, exact arithmetic, CAS, solvers, calculus, samplers
   ui/       Blood GPU UI: shell, Solve and Graph tabs, math typesetter, graph canvas
-  ui/web/   Browser entry page and the vendored Blood ui.web host
+  ui/web/   Browser app (HTML, CSS, Canvas 2D graph) and the vendored Blood ui.web host
   bench/    Engine benchmark suite
   docs/     Design notes, API contract, and demo media
   scripts/  Build, test, benchmark, and media scripts
@@ -74,13 +74,13 @@ Variables are set in italic and named functions such as `sin` and `ln` upright, 
 
 ### Rendering and WebAssembly pipeline
 
-1. `scripts/build-ui-web.sh` compiles the UI and the engine together into one `surface.wasm` module for `wasm32-unknown-unknown`, optimized for size, and copies the browser host files next to it.
-2. In the browser, `host.js` loads `surface.wasm`. The module has no host imports beyond the small half-float helpers the host supplies.
-3. Input events go to the Blood UI, which updates its state and calls the engine in-process to parse, solve, or sample curves.
-4. The UI returns draw commands. `render.js` draws them with WebGPU, using the WGSL shaders in `ui.wgsl`, and falls back to a 2D canvas when WebGPU is not available. Text labels are drawn on a separate canvas.
-5. A per-curve geometry cache keeps sampled curves between frames, so panning or zooming only re-samples the curves that need it.
+1. `scripts/build-ui-web.sh` compiles the UI and the engine together into one `surface.wasm` module for `wasm32-unknown-unknown`, optimized for size, and copies the browser app files from `ui/web/app` next to it.
+2. In the browser, `engine.js` loads `surface.wasm`. The module has no host imports beyond the small half-float helpers the page supplies.
+3. `ui/web_bridge.blood` exposes solve, step, graph plan, curve sampling, and curve action calls. Each one runs the same Blood modules the desktop UI uses.
+4. `app.js` lays out the Solve, Graph, and Split-Screen views in HTML, and `graph.js` draws the coordinate plane on a Canvas 2D surface at the display's pixel ratio.
+5. Sampled curves are cached per expression and viewport, so panning or zooming only re-samples the curves that need it.
 
-The Linux desktop build uses the same UI and engine code through Blood's native `pkg/ui` entry point.
+The Linux desktop build uses the Blood UI in `ui/lib.blood` and the same engine code through Blood's native `pkg/ui` entry point.
 
 ## Benchmarks
 

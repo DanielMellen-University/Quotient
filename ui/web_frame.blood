@@ -135,3 +135,68 @@ pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 
     let len = out.len()
     s.surface.copy_surfaces(mut out[0u64..len])
 }
+
+struct BridgeState {
+    bindings: Map<str, f64>
+    response: str
+}
+
+fn bridge_text(data: [u8]) -> str {
+    if data.len() > quotient_ui.web_bridge.MAX_REQUEST_BYTES || !std.bytes.is_valid_utf8(data) { return "" }
+    std.text.from_utf8_slice(data) ?? ""
+}
+
+@export("open_bridge")
+pub fn open_bridge() -> u64 {
+    std.hot.box_new<BridgeState>(BridgeState { bindings: Map.new<str, f64>(), response: "" })
+}
+
+@export("close_bridge")
+pub fn close_bridge(handle: u64) -> bool {
+    std.hot.try_box_drop<BridgeState>(handle)
+}
+
+/// Binds one slider parameter; an empty name clears every binding.
+@export("bridge_bind")
+pub fn bridge_bind(handle: u64, name: [u8], value: f64) -> bool {
+    let .Some(s) = std.hot.try_box_take<BridgeState>(handle) else { return false }
+    defer { std.hot.box_put<BridgeState>(handle, move s) }
+    let key = bridge_text(name)
+    if key.is_empty() {
+        s.bindings = Map.new<str, f64>()
+        return true
+    }
+    if !value.is_finite() || s.bindings.len() >= 64u64 { return false }
+    s.bindings.insert(move key, value)
+    true
+}
+
+/// Runs one bridge operation and returns the response length in bytes.
+@export("bridge_call")
+pub fn bridge_call(handle: u64, op: u32, arg: u32, data: [u8], x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<BridgeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<BridgeState>(handle, move s) }
+    let source = bridge_text(data)
+    let view = quotient_ui.web_bridge.view_of(x_min, x_max, y_min, y_max)
+    s.response = match op {
+        0u32 => quotient_ui.web_bridge.analyze_json(source)
+        1u32 => quotient_ui.web_bridge.solve_json(arg.to_u64(), source)
+        2u32 => quotient_ui.web_bridge.plan_json(source)
+        3u32 => quotient_ui.web_bridge.plot_json(source, view, s.bindings, arg == 1u32)
+        4u32 => quotient_ui.web_bridge.action_json(arg.to_u64(), source)
+        5u32 => quotient_ui.web_bridge.poi_json(source, view, s.bindings)
+        6u32 => quotient_ui.web_bridge.solve_hint_json(source)
+        _ => "{}"
+    }
+    s.response.len().to_u32()
+}
+
+@export("bridge_read")
+pub fn bridge_read(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<BridgeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<BridgeState>(handle, move s) }
+    let n = s.response.len()
+    if out.len() < n { return 0u32 }
+    for i in 0u64..n { out[i] = s.response.byte(i) }
+    n.to_u32()
+}

@@ -5,6 +5,11 @@ Top-level minimalist shell (QT-011) over Blood `pkg/ui`: the same
 (`ui.App<Msg>` through `quotient_ui.main`) and the browser surface
 (`ui.web.Surface<Msg>` in `ui/web_frame.blood`).
 
+The production browser build uses the HTML and Canvas 2D app in
+`ui/web/app`, which calls the same Blood modules through
+`ui/web_bridge.blood`. The rest of this note describes the Blood shell
+used by the desktop build and the `ui.web` surface exports.
+
 ## Top bar
 
 - Quotient wordmark on the left, in the design system title size.

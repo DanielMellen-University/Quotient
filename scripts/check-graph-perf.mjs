@@ -59,7 +59,7 @@ function findChrome() {
   return null
 }
 
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.wgsl': 'text/plain' }
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.wgsl': 'text/plain', '.css': 'text/css' }
 
 async function serve(dir) {
   const server = createServer(async (req, res) => {
@@ -143,9 +143,9 @@ async function runBrowser(chromeBin) {
     if (!shownAgain) throw new Error('Ctrl+Shift+P did not show the perf HUD again')
 
     // Switch to the Graph tab, then pan and zoom with pointer and wheel events.
-    await evaluate("(() => { const b = [...document.querySelectorAll('#access button, #access-overlay button')].find(b => (b.textContent || '').trim() === 'Graph'); if (b) b.click(); return !!b })()")
+    await evaluate("(() => { const b = [...document.querySelectorAll('#surface .tab')].find(b => (b.textContent || '').trim() === 'Graph'); if (b) b.click(); return !!b })()")
     await sleep(300)
-    const rect = await evaluate("(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })()")
+    const rect = await evaluate("(() => { const r = document.getElementById('graph-canvas').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })()")
     const cx = rect.x + rect.w / 2
     const cy = rect.y + rect.h / 2 + 20
     await evaluate('window.__perfFrames = []; window.__perfLast = 0; window.__perfRec = true; requestAnimationFrame(function f(t) { if (window.__perfLast) window.__perfFrames.push(t - window.__perfLast); window.__perfLast = t; if (window.__perfRec) requestAnimationFrame(f) })')

@@ -11,8 +11,8 @@
 // same journey through Playwright when Playwright is installed locally.
 //
 // Every scenario fails on any uncaught page error, console error, or
-// WebAssembly trap. Canvas text is read by recording fillText calls on
-// the label canvases, because the Blood UI paints its text there.
+// WebAssembly trap. Graph labels are read by recording fillText calls on
+// the graph canvas; everything else is read from the DOM.
 //
 // Usage: node scripts/check-e2e.mjs [WEB_DIR]
 import { spawn, spawnSync } from 'node:child_process'
@@ -31,6 +31,7 @@ const TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.wasm': 'application/wasm',
   '.wgsl': 'text/plain; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -205,7 +206,7 @@ export async function connect(page) {
   return session
 }
 
-const CONTROLS = '[...document.querySelectorAll("#access button, #access-overlay button, #access input, #access-overlay input")]'
+const CONTROLS = '[...document.querySelectorAll("#surface button, #surface input")].filter(el => el.getClientRects().length > 0)'
 
 export class Page {
   constructor(session, baseUrl) {
@@ -218,7 +219,7 @@ export class Page {
 
   async load() {
     await this.s.send('Page.navigate', { url: this.baseUrl + '/index.html' })
-    await this.waitFor(() => this.evaluate(`document.querySelectorAll('#access button').length > 0`), 15000, 'app did not boot')
+    await this.waitFor(() => this.evaluate(`document.getElementById('surface') && document.getElementById('surface').dataset.ready === 'true'`), 15000, 'app did not boot')
     await sleep(400)
   }
 
@@ -345,44 +346,39 @@ export class Page {
   }
 }
 
-// Reads pixels of the label canvas region covering a viewport rectangle.
-// Returns a signature (sampled RGBA joined) plus average luminance.
+// Reads pixels of the graph canvas inside a viewport rectangle.
+// Returns a signature hash plus average luminance.
 export async function regionSignature(page, rect) {
   return page.evaluate(`(() => {
-    const canvases = [...document.querySelectorAll('#surface canvas')]
-    const surface = document.getElementById('surface').getBoundingClientRect()
+    const c = document.getElementById('graph-canvas')
+    const box = c.getBoundingClientRect()
     const rect = ${JSON.stringify(rect)}
     const out = document.createElement('canvas')
     out.width = Math.max(1, Math.round(rect.w))
     out.height = Math.max(1, Math.round(rect.h))
     const ctx = out.getContext('2d')
-    for (const c of canvases) {
-      const sx = c.width / surface.width
-      const sy = c.height / surface.height
-      ctx.drawImage(c, (rect.x - surface.left) * sx, (rect.y - surface.top) * sy, rect.w * sx, rect.h * sy, 0, 0, out.width, out.height)
-    }
+    const sx = c.width / box.width
+    const sy = c.height / box.height
+    ctx.drawImage(c, (rect.x - box.left) * sx, (rect.y - box.top) * sy, rect.w * sx, rect.h * sy, 0, 0, out.width, out.height)
     const d = ctx.getImageData(0, 0, out.width, out.height).data
-    let sum = 0, hash = 2166136261
+    let sum = 0, hash = 2166136261, colored = 0
     for (let i = 0; i < d.length; i += 4) {
       sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]
+      if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 60) colored++
       for (let k = 0; k < 3; k++) { hash ^= d[i + k]; hash = Math.imul(hash, 16777619) }
     }
-    return { luminance: sum / (d.length / 4), hash: hash >>> 0 }
+    return { luminance: sum / (d.length / 4), hash: hash >>> 0, colored }
   })()`)
 }
 
 export async function graphRect(page) {
-  const c = (await page.controls()).find(c => c.tag === 'BUTTON' && c.label === '' && c.w > 300 && c.h > 200)
-  if (!c) throw new Error('graph canvas control not found')
-  return { x: c.left, y: c.top, w: c.w, h: c.h }
+  const r = await page.evaluate(`(() => { const c = document.getElementById('graph-canvas'); if (!c) return null; const b = c.getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height } })()`)
+  if (!r || r.w < 300 || r.h < 200) throw new Error('graph canvas not visible')
+  return r
 }
 
 function assert(cond, message) {
   if (!cond) throw new Error(message)
-}
-
-function joined(texts) {
-  return texts.join(' ')
 }
 
 // Collects error counts and fails the scenario if anything new appeared.
@@ -407,55 +403,67 @@ function scenario(name, fn) { scenarios.push({ name, fn }) }
 
 scenario('boot the production web app', async page => {
   const canvases = await page.canvasInfo()
-  assert(canvases.length >= 2, 'expected the surface canvases, got ' + JSON.stringify(canvases))
+  assert(canvases.some(c => c.id === 'graph-canvas'), 'expected the graph canvas, got ' + JSON.stringify(canvases))
   for (const c of canvases) assert(c.w > 0 && c.h > 0, 'canvas ' + c.id + ' has no size')
   const labels = await page.labels()
-  for (const want of ['Solve', 'Graph', 'Dark mode: on', 'Settings', 'Solve now']) {
+  for (const want of ['Solve', 'Graph', 'Split-Screen', 'Dark mode: on', 'Settings', 'Solve now']) {
     assert(labels.includes(want), 'boot is missing control ' + want + ', saw ' + JSON.stringify(labels))
   }
   const input = await page.find('Math input')
   assert(input && input.value === 'sin(x)', 'math input did not start with sin(x)')
-  const painted = joined(await page.paintedTexts())
-  assert(painted.includes('Quotient'), 'wordmark was not painted')
-  return canvases.length + ' canvases, ' + labels.length + ' controls'
+  const shell = await page.evaluate(`(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { brand: document.querySelector('.brand-name').textContent, w: r.width, h: r.height, vw: innerWidth, vh: innerHeight } })()`)
+  assert(shell.brand === 'Quotient', 'wordmark missing')
+  assert(Math.abs(shell.w - shell.vw) < 2 && Math.abs(shell.h - shell.vh) < 2, 'app does not fill the viewport: ' + JSON.stringify(shell))
+  return canvases.length + ' canvas, ' + labels.length + ' controls'
 })
 
 scenario('solve x^2 - 5x + 6 = 0 with step-by-step output', async page => {
   await page.clickLabel('x^2 - 5x + 6 = 0')
   const input = await page.find('Math input')
   assert(input && input.value === 'x^2 - 5x + 6 = 0', 'example did not fill the input')
-  await page.resetPainted()
+  await page.evaluate(`document.getElementById('solve-output').replaceChildren()`)
   await page.clickLabel('Solve now')
   await sleep(300)
-  const painted = await page.paintedTexts()
-  const text = joined(painted)
-  assert(painted.includes('Answer'), 'answer card was not painted')
-  // The answer is typeset glyph by glyph: x = 2 , x = 3.
-  const compact = painted.join('')
-  assert(/x=2,?x=3/.test(compact), 'engine answer x = 2, x = 3 not painted, saw ' + JSON.stringify(painted.slice(-30)))
-  const steps = text.match(/(\d+) steps recorded/)
-  assert(steps && Number(steps[1]) > 0, 'step count was not painted')
-  assert(painted.includes('Steps'), 'step-by-step list was not painted')
-  const numbered = painted.filter(t => /^\d+\. /.test(t))
-  assert(numbered.length >= 3, 'expected numbered solution steps, saw ' + numbered.length)
-  assert(text.includes('factored form'), 'factored-form step missing from the step list')
+  const out = await page.evaluate(`(() => {
+    const o = document.getElementById('solve-output')
+    const a = o.querySelector('.answer')
+    return {
+      head: (o.querySelector('.result .eyebrow') || {}).textContent || '',
+      answer: a ? a.textContent : '',
+      meta: (o.querySelector('.meta') || {}).textContent || '',
+      stepsHead: (o.querySelector('.steps-head h2') || {}).textContent || '',
+      numbers: [...o.querySelectorAll('.step-n')].map(n => n.textContent),
+      text: o.textContent,
+    }
+  })()`)
+  assert(out.head === 'Answer', 'answer card was not shown')
+  assert(out.answer.replace(/\s+/g, '') === 'x=2,x=3', 'engine answer x = 2, x = 3 not shown, saw ' + JSON.stringify(out.answer))
+  const steps = out.meta.match(/(\d+) steps recorded/)
+  assert(steps && Number(steps[1]) > 0, 'step count was not shown')
+  assert(out.stepsHead === 'Steps', 'step-by-step list was not shown')
+  assert(out.numbers.length >= 3 && out.numbers.every((n, i) => n === String(i + 1)), 'expected numbered solution steps, saw ' + JSON.stringify(out.numbers))
+  assert(out.text.includes('factored form'), 'factored-form step missing from the step list')
   assert(await page.find('Graph this'), 'Graph this button missing after solving')
-  return 'answer x = 2, x = 3, ' + steps[1] + ' steps recorded, ' + numbered.length + ' steps listed'
+  return 'answer x = 2, x = 3, ' + steps[1] + ' steps recorded, ' + out.numbers.length + ' steps listed'
 })
 
 scenario('Graph this pins the roots on the Graph tab', async page => {
+  await page.resetPainted()
   await page.clickLabel('Graph this')
   await sleep(300)
   const graph = await page.find('Graph')
   assert(graph && graph.pressed === 'true', 'Graph this did not switch to the Graph tab')
   const rows = (await page.controls()).filter(c => c.tag === 'INPUT' && /^Math input \d+$/.test(c.label)).map(c => c.value)
   assert(rows.some(v => v.includes('x^2') && v.includes('5')), 'solved equation was not added to the expression rail: ' + JSON.stringify(rows))
-  const painted = joined(await page.paintedTexts())
+  const painted = await page.paintedTexts()
   assert(painted.includes('(2, 0)') && painted.includes('(3, 0)'), 'root pins (2, 0) and (3, 0) were not painted on the graph')
+  const sig = await regionSignature(page, await graphRect(page))
+  assert(sig.colored > 500, 'no curve was drawn on the graph')
   return 'rail rows ' + JSON.stringify(rows) + ', pins (2, 0) and (3, 0)'
 })
 
 scenario('plot the polar curve r = 2*cos(3*theta)', async page => {
+  await page.clickLabel('Reset view')
   const rect = await graphRect(page)
   const before = await regionSignature(page, rect)
   await page.replaceField('Math input 1', 'r = 2*cos(3*theta)')
@@ -464,12 +472,12 @@ scenario('plot the polar curve r = 2*cos(3*theta)', async page => {
   await sleep(300)
   const after = await regionSignature(page, rect)
   assert(after.hash !== before.hash, 'graph pixels did not change after entering the polar curve')
-  // A three-petal rose reaches into the left half of the canvas, which the
-  // previous parabola did not. Compare the left third of the graph.
-  const left = { x: rect.x + 4, y: rect.y + 4, w: rect.w * 0.42, h: rect.h - 8 }
-  const leftSig = await regionSignature(page, left)
-  page.state.polarLeft = leftSig.hash
-  return 'polar curve changed the graph'
+  const kind = await page.evaluate(`(document.querySelector('.row .tag') || {}).textContent || ''`)
+  assert(kind === 'polar', 'rail did not classify the row as polar: ' + kind)
+  // A three-petal rose reaches left of the y axis, where the parabola did not.
+  const left = await regionSignature(page, { x: rect.x + rect.w * 0.3, y: rect.y + rect.h * 0.3, w: rect.w * 0.18, h: rect.h * 0.4 })
+  assert(left.colored > 50, 'polar curve did not reach left of the y axis')
+  return 'polar curve drawn with ' + after.colored + ' curve pixels'
 })
 
 scenario('scrub a parameter slider', async page => {
@@ -478,15 +486,16 @@ scenario('scrub a parameter slider', async page => {
   assert(await page.find('Add slider: a'), 'no slider offer appeared for a*sin(x)')
   await page.clickLabel('Add slider: a')
   const value = await page.find('Slider value-a')
-  assert(value, 'slider for a did not appear')
-  const track = (await page.controls()).find(c => c.tag === 'BUTTON' && c.label === '' && c.left < 560 && c.w > 100)
-  assert(track, 'slider track not found')
+  assert(value && value.value === '1', 'slider for a did not appear at 1')
+  const track = await page.find('Slider a')
+  assert(track && track.w > 100, 'slider track not found')
   const rect = await graphRect(page)
   const before = await regionSignature(page, rect)
-  await page.drag(track.x, track.y, track.left + track.w * 0.85, track.y)
+  const thumb = track.left + track.w * 0.55
+  await page.drag(thumb, track.y, track.left + track.w * 0.85, track.y)
   await sleep(300)
   const after = await page.find('Slider value-a')
-  assert(after && after.value !== value.value, 'scrubbing the slider did not change its value (' + value.value + ')')
+  assert(after && Number(after.value) > 4, 'scrubbing the slider did not raise its value (' + (after && after.value) + ')')
   const afterSig = await regionSignature(page, rect)
   assert(afterSig.hash !== before.hash, 'scrubbing the slider did not redraw the curve')
   return 'a: ' + value.value + ' -> ' + after.value + ', curve redrawn'
@@ -495,28 +504,33 @@ scenario('scrub a parameter slider', async page => {
 scenario('click a curve and choose Derivative', async page => {
   assert(!(await page.find('Derivative')), 'Derivative action shown before any curve click')
   const g = await graphRect(page)
+  // a*sin(x) passes through the origin, which sits at the center of the reset view.
   await page.clickAt(g.x + g.w * 0.5, g.y + g.h * 0.5)
-  assert(await page.find('Derivative'), 'clicking the graph did not show the Derivative action')
+  assert(await page.find('Derivative'), 'clicking the curve did not show the Derivative action')
   await page.clickLabel('Derivative')
   await sleep(300)
   const rows = (await page.controls()).filter(c => c.tag === 'INPUT' && /^Math input \d+$/.test(c.label)).map(c => c.value)
-  assert(rows.some(v => v.includes('cos(x)')), 'Derivative did not add the derivative curve, rows ' + JSON.stringify(rows))
-  const painted = joined(await page.paintedTexts())
-  assert(painted.includes('d/dx'), 'derivative result text was not painted')
+  assert(rows.includes('a * cos(x)'), 'Derivative did not add the derivative curve, rows ' + JSON.stringify(rows))
+  const toast = await page.evaluate(`(() => { const t = document.getElementById('toast'); return t.hidden ? '' : t.textContent })()`)
+  assert(toast.includes('d/dx'), 'derivative result text was not shown')
   return 'derivative rows ' + JSON.stringify(rows)
 })
 
 scenario('toggle dark mode', async page => {
   const before = await page.find('Dark mode: on')
-  assert(before, 'dark mode toggle is not on')
-  const surface = await page.evaluate(`(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { x: r.left + 8, y: r.top + 8, w: 40, h: 20 } })()`)
-  const dark = await regionSignature(page, surface)
+  assert(before && before.checked === 'true', 'dark mode toggle is not on')
+  const g = await graphRect(page)
+  const probe = { x: g.x + 8, y: g.y + 8, w: 40, h: 20 }
+  const dark = await regionSignature(page, probe)
+  const bar = () => page.evaluate(`getComputedStyle(document.querySelector('.topbar')).backgroundColor`)
+  const darkBar = await bar()
   await page.clickLabel('Dark mode: on')
   const off = await page.find('Dark mode: off')
   assert(off, 'toggle did not switch to Dark mode: off')
-  assert(off.checked === 'false' || off.checked === null, 'switch state did not update')
-  const light = await regionSignature(page, surface)
-  assert(light.luminance > dark.luminance + 40, 'surface did not get lighter: ' + dark.luminance.toFixed(1) + ' -> ' + light.luminance.toFixed(1))
+  assert(off.checked === 'false', 'switch state did not update')
+  const light = await regionSignature(page, probe)
+  assert(light.luminance > dark.luminance + 40, 'graph did not get lighter: ' + dark.luminance.toFixed(1) + ' -> ' + light.luminance.toFixed(1))
+  assert((await bar()) !== darkBar, 'top bar did not change theme')
   await page.clickLabel('Dark mode: off')
   assert(await page.find('Dark mode: on'), 'toggle did not switch back to dark')
   return 'dark ' + dark.luminance.toFixed(1) + ' -> light ' + light.luminance.toFixed(1) + ' -> dark'

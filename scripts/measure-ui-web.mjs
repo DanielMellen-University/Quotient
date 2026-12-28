@@ -77,14 +77,14 @@ try {
   await sleep(1000)
   await evaluate(`new Promise(r => {
     const t = setInterval(() => {
-      const names = [...document.querySelectorAll('#access button, #access-overlay button')].map(b => b.textContent || b.getAttribute('aria-label'))
-      if (names.includes('Solve') && names.includes('Graph')) { clearInterval(t); r(names) }
+      const names = [...document.querySelectorAll('#surface button')].map(b => b.textContent || b.getAttribute('aria-label'))
+      if (document.getElementById('surface')?.dataset.ready === 'true' && names.includes('Solve') && names.includes('Graph')) { clearInterval(t); r(names) }
     }, 100)
     setTimeout(() => { clearInterval(t); r([]) }, 15000)
   })`)
   await sleep(500)
 
-  const controls = await evaluate(`[...document.querySelectorAll('#access button, #access input, #access-overlay button, #access-overlay input')].map(el => ({
+  const controls = await evaluate(`[...document.querySelectorAll('#surface button, #surface input')].filter(el => el.getClientRects().length > 0).map(el => ({
     tag: el.tagName.toLowerCase(),
     name: el.getAttribute('aria-label') || el.textContent || '',
     value: el.value || '',
@@ -104,7 +104,7 @@ try {
 
   // Keystroke to paint: insert text in the math input, wait two frames.
   const inputLatency = await evaluate(`(async () => {
-    const input = document.querySelector('#access input, #access-overlay input')
+    const input = document.querySelector('#solve-input')
     if (!input) return []
     input.focus()
     const samples = []
@@ -121,7 +121,7 @@ try {
 
   // Editing behavior: type, arrow left, backspace, select all.
   const editing = await evaluate(`(async () => {
-    const input = document.querySelector('#access input, #access-overlay input')
+    const input = document.querySelector('#solve-input')
     if (!input) return {}
     input.focus()
     input.setSelectionRange(input.value.length, input.value.length)
@@ -143,11 +143,11 @@ try {
   shots.push(await shot('solve-1x.png'))
 
   // Switch to Graph and measure pan frame times.
-  await evaluate(`[...document.querySelectorAll('#access button, #access-overlay button')].find(b => (b.textContent || b.getAttribute('aria-label')) === 'Graph')?.click()`)
+  await evaluate(`[...document.querySelectorAll('#surface button')].find(b => (b.textContent || b.getAttribute('aria-label')) === 'Graph')?.click()`)
   await sleep(600)
   shots.push(await shot('graph-1x.png'))
   const panFrames = await evaluate(`(async () => {
-    const surface = document.getElementById('surface')
+    const surface = document.getElementById('graph-canvas')
     const r = surface.getBoundingClientRect()
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2
     const send = (type, x, y) => surface.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, pointerId: 1, isPrimary: true, buttons: type === 'pointerup' ? 0 : 1 }))
@@ -165,7 +165,7 @@ try {
     return deltas.slice(5)
   })()`)
   const zoomFrames = await evaluate(`(async () => {
-    const surface = document.getElementById('surface')
+    const surface = document.getElementById('graph-canvas')
     const r = surface.getBoundingClientRect()
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2
     const deltas = []
@@ -182,10 +182,10 @@ try {
   shots.push(await shot('graph-panned-1x.png'))
 
   // Light mode, then 2x DPR solve shot for glyph crispness.
-  await evaluate(`[...document.querySelectorAll('#access button, #access-overlay button')].find(b => (b.getAttribute('aria-label') || b.textContent || '').includes('Dark'))?.click()`)
+  await evaluate(`[...document.querySelectorAll('#surface button')].find(b => (b.getAttribute('aria-label') || b.textContent || '').includes('Dark'))?.click()`)
   await sleep(500)
   shots.push(await shot('graph-light-1x.png'))
-  await evaluate(`[...document.querySelectorAll('#access button, #access-overlay button')].find(b => (b.textContent || b.getAttribute('aria-label')) === 'Solve')?.click()`)
+  await evaluate(`[...document.querySelectorAll('#surface button')].find(b => (b.textContent || b.getAttribute('aria-label')) === 'Solve')?.click()`)
   await sleep(500)
   await cdp('Emulation.setDeviceMetricsOverride', { width: 960, height: 760, deviceScaleFactor: 2, mobile: false })
   await sleep(700)

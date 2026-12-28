@@ -1,0 +1,42 @@
+// Unit checks for the web app's pure helpers.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
+import { gridStep, fmt } from '../ui/web/app/graph.js'
+import { resultHtml } from '../ui/web/app/solve.js'
+
+test('tidy rewrites engine sign spellings', () => {
+  assert.equal(tidy('x^2 + -(5 * x) + 6'), 'x^2 - 5 * x + 6')
+  assert.equal(tidy('x^2 + -4'), 'x^2 - 4')
+})
+
+test('mathHtml escapes markup and raises powers', () => {
+  assert.ok(mathHtml('x^2').includes('<sup>2</sup>'))
+  assert.ok(!mathHtml('<img src=x>').includes('<img'))
+  assert.ok(mathHtml('2 * x').includes('2<i>x</i>'))
+})
+
+test('proseHtml leaves words alone and typesets formulas', () => {
+  const h = proseHtml('Solving each equation gives x = 2 and x = 3.')
+  assert.ok(h.startsWith('Solving each equation gives <span class="math">'))
+  assert.equal((h.match(/class="math"/g) || []).length, 2)
+})
+
+test('describeStep splits a generic step into heading and formula', () => {
+  const d = describeStep({ rule: 'evaluate', title: 'Calculate the result', after: 'Read the coefficients: a = 1, b = -5, c = 6.' })
+  assert.deepEqual(d, { title: 'Read the coefficients', body: '', formula: 'a = 1, b = -5, c = 6', tag: 'Coefficients' })
+})
+
+test('gridStep follows the 1-2-5 sequence', () => {
+  assert.equal(gridStep(100, 80).step, 1)
+  assert.equal(gridStep(60, 80).step, 2)
+  assert.equal(gridStep(20, 80).step, 5)
+  assert.equal(fmt(2.0000000000000004), '2')
+  assert.equal(fmt(-0.25), '-0.25')
+})
+
+test('resultHtml shows Graph this only for plottable answers', () => {
+  const r = { ok: true, text: 'x = 2', op: 'solve', verified: true, meta: 'Solved with solve', plottable: true, steps: [] }
+  assert.ok(resultHtml('x = 2', r).includes('Graph this'))
+  assert.ok(!resultHtml('x = 2', { ...r, plottable: false }).includes('Graph this'))
+})
