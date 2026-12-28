@@ -3,6 +3,7 @@ import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
+import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -20,6 +21,8 @@ const state = {
   rows: [], nextId: 1, sliders: {}, active: 0, trace: true,
 }
 let engine
+const packs = createPackLoader()
+let solveSeq = 0
 const graph = new GraphView($('graph-canvas'))
 let frameQueued = false
 let settleTimer = 0
@@ -73,12 +76,38 @@ function updateHint() {
   hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
 }
 
-function solve() {
+function packLoadingHtml(id) {
+  return '<div class="pack-loading" role="status" data-pack-loading="' + esc(id) + '"><span class="pack-spinner" aria-hidden="true"></span>Loading the ' + esc(PACKS[id].label) + ' pack...</div>'
+}
+
+function packErrorHtml(message) {
+  return '<div class="card error-card pack-error" role="alert"><strong>Pack failed to load</strong><p>' + esc(message) + '</p>' +
+    '<div class="result-actions"><button type="button" class="secondary" data-act="retry-pack">Try again</button></div></div>'
+}
+
+async function solve() {
   const text = $('solve-input').value.trim()
+  const seq = ++solveSeq
+  const packId = packForSolve(text, state.action)
+  // Show the indicator only when this solve has to wait for a pack download.
+  if (packs.isAvailable(packId) && !packs.isLoaded(packId)) $('solve-output').innerHTML = packLoadingHtml(packId)
+  const got = await packs.load(packId)
+  if (seq !== solveSeq) return
+  if (got.status === 'error') {
+    state.solved = null
+    $('solve-output').innerHTML = packErrorHtml(got.message)
+    return
+  }
+  // Domain packs that are not split out yet, and loaded packs whose
+  // operations are not routed yet, are answered by the loaded engine.
   const r = engine.solve(text, state.action)
   state.solved = { text, r }
   $('solve-output').innerHTML = resultHtml(text, r)
   if (state.view === 'split' && r.ok && r.plottable) graphThis()
+}
+
+function solveSafely() {
+  solve().catch(fail)
 }
 
 function useExample(ex) {
@@ -86,7 +115,7 @@ function useExample(ex) {
   state.action = ex.action
   renderActions()
   updateHint()
-  solve()
+  solveSafely()
 }
 
 /* Rows */
@@ -495,16 +524,16 @@ function applyPreset(p) {
   state.action = 0
   renderActions()
   updateHint()
-  solve()
+  solveSafely()
 }
 
 function wireShell() {
   for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', guard(() => setView(t.dataset.view)))
   $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
-  $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solve() }))
+  $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solveSafely() }))
   $('solve-input').addEventListener('input', guard(updateHint))
   $('solve-input').addEventListener('keydown', guard(e => {
-    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solve() }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solveSafely() }
   }))
   $('clear-btn').addEventListener('click', guard(() => {
     $('solve-input').value = ''
@@ -518,7 +547,7 @@ function wireShell() {
     if (!b) return
     state.action = Number(b.dataset.i)
     renderActions()
-    if (state.solved) solve()
+    if (state.solved) solveSafely()
   }))
   $('example-chips').innerHTML = EXAMPLES.map((ex, i) => '<button type="button" class="chip" data-i="' + i + '">' + esc(ex.text) + '</button>').join('')
   $('example-chips').addEventListener('click', guard(e => { const b = e.target.closest('button'); if (b) useExample(EXAMPLES[Number(b.dataset.i)]) }))
@@ -526,6 +555,7 @@ function wireShell() {
     const b = e.target.closest('[data-act]')
     if (!b) return
     if (b.dataset.act === 'graph') graphThis()
+    if (b.dataset.act === 'retry-pack') solveSafely()
     if (b.dataset.act === 'copy' && state.solved) {
       const done = () => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy' }, 1200) }
       if (navigator.clipboard) navigator.clipboard.writeText(tidy(state.solved.r.text)).then(done, () => {})
@@ -577,6 +607,9 @@ function toggleHud(force) {
 
 async function boot() {
   engine = await loadEngine()
+  for (const id of packsFromQuery(location.search)) packs.setAvailable(id, true)
+  globalThis.__quotientPacks = packs
+  await packs.load('core')
   wireShell()
   wireRail()
   wireGraph()

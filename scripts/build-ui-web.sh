@@ -7,7 +7,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 out=${1:-"$root/build/ui-web"}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
-cp -- "$root/ui/web/app/"{app.js,engine.js,graph.js,mathfmt.js,solve.js,app.css} "$out/"
+cp -- "$root/ui/web/app/"{app.js,engine.js,graph.js,mathfmt.js,solve.js,pack-loader.js,app.css} "$out/"
 
 cd -- "$root"
 export UI_WASM_LD=${UI_WASM_LD:-${BLOOD_WASM_LD:-$(command -v wasm-ld)}}
@@ -15,11 +15,19 @@ export BLOOD_WASM_LD="$root/scripts/wasm-ld-ui.py"
 blood build quotient_ui --target wasm32-unknown-unknown --emit cdylib --opt s \
     -o "$out/surface.wasm"
 cp -- "$root/ui/web/index.html" "$out/index.html"
+# The core pack is served next to index.html under packs/ (relative paths).
+mkdir -p -- "$out/packs"
+if [[ -f "$root/build/engine/quotient_core.wasm" ]]; then
+    cp -- "$root/build/engine/quotient_core.wasm" "$out/packs/quotient_core.wasm"
+else
+    blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/packs/quotient_core.wasm"
+fi
 
 total=0
-for f in "$out"/*; do
+for f in "$out"/* "$out"/packs/*; do
+    [[ -f "$f" ]] || continue
     size=$(gzip -c -- "$f" | wc -c)
-    printf 'gzip %s %s\n' "$size" "$(basename -- "$f")"
+    printf 'gzip %s %s\n' "$size" "${f#$out/}"
     total=$((total + size))
 done
 printf 'gzip total %s bytes (budget 4194304)\n' "$total"
