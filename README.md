@@ -164,3 +164,10 @@ blood build quotient_ui.main -o build/quotient-ui
 ```
 
 The desktop build uses `scripts/clang-ui.py` as the C compiler wrapper, because Blood's `pkg/ui` needs GNU inline assembly that the default flags turn off. Opening a window needs a display plus Vulkan, `wgpu-native` v29, and the Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and Fontconfig development packages. Without the renderer and a display, the binary builds and exits with code 2 and a message explaining what is missing.
+
+## Documentation
+
+- [Design plan](docs/DESIGN.md): goals, architecture, and performance budgets
+- [Engine API](docs/ENGINE_API.md): typed Blood API and the JSON interface over WASM
+- [App shell](docs/APP_SHELL.md) and [design system](docs/DESIGN_SYSTEM.md): layout, themes, and components
+- [Toolchain notes](docs/TOOLCHAIN.md): pinned versions and how to update them
