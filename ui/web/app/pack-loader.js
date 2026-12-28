@@ -101,6 +101,7 @@ export function createPackLoader(options = {}) {
   const fetchFn = options.fetch || ((url, init) => fetch(url, init))
   const instantiate = options.instantiate || null
   const base = options.baseUrl || import.meta.url
+  const protocol = options.protocol ?? PROTOCOL
 
   async function load(id) {
     if (!PACKS[id]) return { status: 'error', pack: id, reason: 'unknown', message: 'Unknown pack ' + id + '.' }
@@ -109,7 +110,12 @@ export function createPackLoader(options = {}) {
     const result = await instantiateResponse(response, instantiate)
     const exports = result.instance ? result.instance.exports : result.exports
     const instance = wrapPack(id, exports)
-    instance.packInfo = instance.info()
+    const info = instance.info()
+    if (!info || info.pack !== id) return { status: 'error', pack: id, reason: 'mismatch' }
+    if (info.protocol !== protocol || (instance.protocol() !== null && instance.protocol() !== protocol)) {
+      return { status: 'error', pack: id, reason: 'protocol' }
+    }
+    instance.packInfo = info
     return { status: 'ready', pack: id, instance, cached: false }
   }
 
