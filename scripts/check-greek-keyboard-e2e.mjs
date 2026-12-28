@@ -351,4 +351,23 @@ export const greekKeyboardScenarios = [
       return 'both expanded states and different Greek alphabets persist independently'
     },
   },
+  {
+    name: 'QT-140 the Split-Screen Solve dock does not write into a focused Graph row',
+    async fn(page) {
+      await openGroup(page, solve, upper)
+      await openGroup(page, graph, lower)
+      await page.clickLabel('Split-Screen')
+      await setSource(page, solve)
+      await setSource(page, graph, 'x')
+      await click(page, keySelector(solve, upper, 'Delta'))
+      assert.equal((await editState(page, solve)).source, 'Delta')
+      assert.equal((await editState(page, graph)).source, 'x')
+      assert.equal((await editState(page, solve)).focused, true)
+      await resetGroup(page, solve)
+      await page.clickLabel('Graph')
+      await resetGroup(page, graph)
+      await page.clickLabel('Solve')
+      return 'insertion dispatch respects its dock when both workspaces are visible'
+    },
+  },
 ]
