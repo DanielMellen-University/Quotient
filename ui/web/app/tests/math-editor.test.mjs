@@ -574,3 +574,17 @@ test('only real parser failures produce validation errors and ranges', () => {
   }), { kind: 'invalid', message: 'Check the expression.', range: null })
   assert.deepEqual(normalizeSyntaxCheck('[[1]]', { ok: true, result: { kind: 'matrix' } }), { kind: 'valid', matrix: true })
 })
+
+import { createCoreSyntaxCheck } from '../math-editor.js'
+
+test('validation sends exact text through the existing v2 core parse route', () => {
+  let sent
+  const check = createCoreSyntaxCheck({ call(request) {
+    sent = request
+    return { v: 2, ok: true, result: { kind: 'expression' } }
+  } })
+  assert.deepEqual(check('  y = π  '), { kind: 'valid', matrix: false })
+  assert.deepEqual(sent, { v: 2, op: 'core.parse', input: { source: '  y = π  ' } })
+  assert.deepEqual(createCoreSyntaxCheck(null)('x'), { kind: 'unavailable' })
+  assert.deepEqual(createCoreSyntaxCheck({ call() { throw Error('pack unavailable') } })('x'), { kind: 'unavailable' })
+})

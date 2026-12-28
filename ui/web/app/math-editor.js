@@ -16,6 +16,7 @@ import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEdito
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertTemplateByName } from './math-templates.js'
 import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
+import { callV2 } from './wire-v2.js'
 
 const selectionStyles = new WeakSet()
 function installSelectionStyle(owner) {
@@ -374,5 +375,19 @@ export function normalizeSyntaxCheck(source, response) {
     kind: 'invalid',
     message: typeof error.message === 'string' && error.message ? error.message : 'Check the expression.',
     range: syntaxCharacterRange(source, error.span ?? error),
+  }
+}
+
+// Use the core pack already loaded by the app, not Graph's scalar-only
+// classify operation or a second JavaScript syntax validator.
+export function createCoreSyntaxCheck(pack) {
+  return source => {
+    if (!pack || typeof pack.call !== 'function') return { kind: 'unavailable' }
+    try {
+      return normalizeSyntaxCheck(source, callV2(pack, 'core.parse', { source }))
+    } catch {
+      // A missing/incompatible pack is not a mistake in the user's math.
+      return { kind: 'unavailable' }
+    }
   }
 }
