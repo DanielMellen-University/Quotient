@@ -104,4 +104,18 @@ export const greekKeyboardScenarios = [
       return '22 ordered identifiers, including capital Pi and Upsilon'
     },
   },
+  {
+    name: 'QT-140 lowercase Greek clicks target only the active Graph expression',
+    async fn(page) {
+      const first = { input: '#rows .row:first-child input.row-input' }
+      await page.clickLabel('Graph')
+      await setSource(page, first, 'x')
+      const hold = await page.evaluate("document.querySelector('#solve-input').value")
+      await checkLetters(page, graph, lower)
+      assert.equal(await page.evaluate("document.querySelector('#rows .row:first-child input.row-input').value"), 'x')
+      assert.equal(await page.evaluate("document.querySelector('#solve-input').value"), hold)
+      await page.clickLabel('Solve')
+      return '24 active-row clicks, no neighbor or Solve source changed'
+    },
+  },
 ]
