@@ -2,11 +2,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import {
   CATEGORIES, OPERATIONS, getOperation, solveChips, pinnedOperations,
 } from '../operation-registry.js'
 import { PACKS } from '../pack-loader.js'
 
+const root = fileURLToPath(new URL('../../../../', import.meta.url))
 const FIELDS = ['id', 'label', 'shortLabel', 'category', 'pinned', 'pack', 'engineCommand', 'legacyMode', 'inputs', 'template', 'keywords', 'status', 'result']
 
 test('every entry declares the full schema', () => {
@@ -152,4 +155,86 @@ test('command palette items come from the registry', () => {
   }
   assert.equal(commandPaletteItems('laplace')[0].id, 'transform.laplace')
   assert.equal(commandPaletteItems('', { limit: 5 }).length, 5)
+})
+
+const { operationForChip, packForOperation } = await import('../operation-registry.js')
+const { packForSolve } = await import('../pack-loader.js')
+const { seeAllHtml, paletteHtml } = await import('../operations-ui.js')
+
+test('chip indexes map to registry entries and Auto keeps classifier routing', () => {
+  assert.equal(operationForChip(2).id, 'algebra.factor')
+  assert.equal(operationForChip(99).id, 'solve.auto')
+  assert.equal(packForOperation('solve.auto', 'diff(x^2, x)', packForSolve), 'calculus')
+  assert.equal(packForOperation('solve.auto', 'x^2 = 1', packForSolve), 'algebra')
+  assert.equal(packForOperation('linalg.svd', 'x', packForSolve), 'linalg')
+  assert.equal(packForOperation('number.gcd', 'x', packForSolve), 'discrete')
+})
+
+test('See All markup lists every operation under its category', () => {
+  const html = seeAllHtml('')
+  for (const c of CATEGORIES) assert.ok(html.includes('aria-label="' + c.replace(/&/g, '&amp;') + '"') || html.includes('aria-label="' + c + '"'), 'missing category ' + c)
+  for (const op of OPERATIONS) assert.ok(html.includes('data-op="' + op.id + '"'), 'See All is missing ' + op.id)
+  const filtered = seeAllHtml('eigen')
+  assert.ok(filtered.includes('data-op="linalg.eigenvalues"'))
+  assert.ok(!filtered.includes('data-op="algebra.factor"'))
+  assert.ok(seeAllHtml('<b>').includes('&lt;b&gt;'))
+  assert.ok(seeAllHtml('zzzzqqq').includes('No operations match'))
+})
+
+test('palette markup lists registry operations', () => {
+  const html = paletteHtml('factor')
+  assert.ok(html.includes('data-op="algebra.factor"'))
+  assert.ok(paletteHtml('zzzzqqq').includes('No commands match'))
+})
+
+test('the web app reads chips, See All, and the palette from the registry', () => {
+  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
+  const solve = readFileSync(new URL('../solve.js', import.meta.url), 'utf8')
+  const html = readFileSync(new URL('../../index.html', import.meta.url), 'utf8')
+  assert.match(solve, /solveChips\(\)/)
+  assert.doesNotMatch(solve, /\['Auto', 'Simplify', 'Factor', 'Expand', 'Solve'\]/)
+  assert.match(app, /packForOperation\(/)
+  assert.match(app, /seeAllHtml\(/)
+  assert.match(app, /paletteHtml\(/)
+  assert.match(html, /id="see-all-btn"/)
+  assert.match(html, /id="command-palette"/)
+  const build = readFileSync(new URL('../../../../scripts/build-ui-web.sh', import.meta.url), 'utf8')
+  for (const f of ['operation-registry.js', 'operations-data.js', 'operations-ui.js']) assert.ok(build.includes(f), 'bundle misses ' + f)
+})
+
+test('registry sources use relative imports only', () => {
+  for (const f of ['operation-registry.js', 'operations-data.js', 'operations-ui.js']) {
+    const src = readFileSync(new URL('../' + f, import.meta.url), 'utf8')
+    for (const m of src.matchAll(/(?:from\s+|import\()\s*['"]([^'"]+)['"]/g)) assert.ok(m[1].startsWith('./'), f + ' import ' + m[1])
+    assert.doesNotMatch(src, /[\u2013\u2014]/, f + ' contains a dash character')
+  }
+})
+
+test('the registry is data outside the core pack', () => {
+  // Registry modules are plain JS data and lookups, with no engine calls.
+  for (const f of ['operations-data.js', 'operation-registry.js']) {
+    const src = readFileSync(new URL('../' + f, import.meta.url), 'utf8')
+    assert.doesNotMatch(src, /WebAssembly|\.wasm['"]|quotient_call/)
+  }
+  const core = process.env.QUOTIENT_CORE_WASM
+  if (core && existsSync(core)) {
+    const size = statSync(core).size
+    assert.ok(size <= 450000, 'core pack is ' + size + ' bytes')
+    assert.equal(size, 273248, 'core pack size changed: ' + size + ' bytes, expected 273248')
+  }
+})
+
+test('no core pack source changed for the registry', () => {
+  // The registry lives in ui/web/app, so packs/core stays as it was on main.
+  let changed = null
+  for (const base of ['origin/main', 'main']) {
+    try {
+      changed = execFileSync('git', ['diff', '--name-only', base, '--', 'packs', 'engine'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+      break
+    } catch { /* base ref not present in this checkout */ }
+  }
+  if (changed !== null) assert.equal(changed, '', 'engine sources changed: ' + changed)
+  for (const f of ['operations-data.js', 'operation-registry.js', 'operations-ui.js']) {
+    assert.ok(existsSync(new URL('../' + f, import.meta.url)))
+  }
 })
