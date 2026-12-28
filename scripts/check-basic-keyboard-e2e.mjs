@@ -172,3 +172,23 @@ basicKeyboardScenarios.push({
     return 'all 22 targets fit the 390px rail, with real touch activation'
   },
 })
+
+basicKeyboardScenarios.push({
+  name: 'QT-139 Basic controls are not active or focusable on other tabs',
+  async fn(page) {
+    await reveal(page, solve)
+    const tab = solve.dock + ' [role=tab][aria-label="Basic"]'
+    await dom(page, tab, el => el.focus())
+    await page.key('ArrowRight')
+    assert.equal(await dom(page, solve.dock + ' [data-keyboard-group="basic"]', group => group.hidden), true)
+    assert.equal(await dom(page, keySelector(solve, 'fx'), key => key.getClientRects().length), 0)
+    assert.equal(await page.evaluate("document.activeElement.getAttribute('aria-label')"), 'Lowercase Greek')
+    await page.key('ArrowLeft')
+    assert.equal(await dom(page, solve.dock + ' [data-keyboard-group="basic"]', group => group.hidden), false)
+    await page.key('Tab')
+    assert.equal(await page.evaluate('document.activeElement.dataset.basicTemplate'), '>=')
+    await page.key('Escape')
+    assert.equal(await dom(page, solve.dock + ' .keyboard-panel', panel => panel.hidden), true)
+    return 'tab navigation skips hidden keys and reaches the visible Basic controls in order'
+  },
+})
