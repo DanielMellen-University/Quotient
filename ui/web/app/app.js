@@ -65,8 +65,7 @@ function renderActions() {
 
 function updateHint() {
   const text = $('solve-input').value
-  const inner = text.trim().replace(/^(factor|simplify|expand|solve)\((.*)\)$/, '$2')
-  const a = engine.analyze(inner)
+  const a = engine.hint(text)
   const hint = $('solve-hint')
   const bad = a.state === 'invalid'
   $('solve-form').classList.toggle('invalid', bad)
@@ -503,6 +502,9 @@ function wireShell() {
   $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
   $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solve() }))
   $('solve-input').addEventListener('input', guard(updateHint))
+  $('solve-input').addEventListener('keydown', guard(e => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solve() }
+  }))
   $('clear-btn').addEventListener('click', guard(() => {
     $('solve-input').value = ''
     state.solved = null

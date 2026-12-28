@@ -44,7 +44,7 @@ function truncSfhf2(x) {
   if (rest > 0x1000 || (rest === 0x1000 && (half & 1))) half++
   return half
 }
-const OP = { analyze: 0, solve: 1, plan: 2, plot: 3, action: 4, poi: 5 }
+const OP = { analyze: 0, solve: 1, plan: 2, plot: 3, action: 4, poi: 5, hint: 6 }
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -95,6 +95,7 @@ export async function createEngine(bytes) {
       }
       return hit
     },
+    hint: text => call(OP.hint, text),
     solve: (text, action = 0) => call(OP.solve, text, action),
     plan: text => call(OP.plan, text),
     plot: (text, view, coarse = false) => call(OP.plot, text, coarse ? 1 : 0, view),
