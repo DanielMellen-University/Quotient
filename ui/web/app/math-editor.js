@@ -407,3 +407,9 @@ export function detectSyntaxIntent(doc, syntax) {
     slotNames(node).some(slot => containsIntegral(getSlot(node, slot))))
   return containsIntegral(root) ? 'Integral' : 'Expression'
 }
+
+export function localSyntaxState(source, doc) {
+  if (!source.trim() && isEmptyRow(doc.root || doc)) return { kind: 'empty' }
+  if (emptySlots(doc).length) return { kind: 'incomplete' }
+  return null
+}

@@ -614,3 +614,14 @@ test('accepted integral intent uses structured operators, not keyword matching',
   assert.equal(detectSyntaxIntent(documentFromTyping('y = int(x,x)'), accepted), 'Equation')
   assert.equal(detectSyntaxIntent(documentFromTyping('integralVariable'), accepted), 'Expression')
 })
+
+import { localSyntaxState } from '../math-editor.js'
+
+test('empty inputs and real structured holes do not require a parser call', () => {
+  for (const source of ['', '  ']) assert.deepEqual(localSyntaxState(source, documentFromTyping(source)), { kind: 'empty' })
+  for (const source of ['2/', 'x^', 'sqrt(', 'sin()']) {
+    assert.deepEqual(localSyntaxState(source, documentFromTyping(source)), { kind: 'incomplete' }, source)
+  }
+  assert.equal(localSyntaxState('2 + * 3', documentFromTyping('2 + * 3')), null)
+  assert.equal(localSyntaxState('x/2', documentFromTyping('x/2')), null)
+})
