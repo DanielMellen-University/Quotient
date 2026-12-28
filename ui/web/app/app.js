@@ -229,7 +229,7 @@ function graphItemShell(r, preview) {
   const { label } = graphItemType(r.type)
   return '<div class="row-kind" tabindex="-1" aria-label="' + label + ' ' + r.number +
     '"><strong class="row-kind-title">' + label + '</strong>' +
-    '<div class="row-item-preview">' + preview + '</div></div>'
+    '<div class="row-item-preview"' + (r.visible ? '' : ' hidden') + '>' + preview + '</div></div>'
 }
 
 function graphItemBody(r) {
@@ -643,6 +643,13 @@ function wireRail() {
       b.setAttribute('aria-pressed', String(toggleGraphRow(r)))
       b.setAttribute('aria-label', visibilityLabel(r))
       b.title = visibilityLabel(r)
+      const preview = rowEl(r).querySelector('.row-item-preview')
+      if (preview) {
+        preview.hidden = !r.visible
+        return
+      }
+      if (!r.visible && graph.selected === r.id) closeCurveMenu()
+      if (!r.visible) graph.hover = null
       renderLegend()
     } else if (b.classList.contains('del')) {
       state.rows = state.rows.filter(x => x !== r)
