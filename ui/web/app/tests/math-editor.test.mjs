@@ -558,3 +558,12 @@ test('QT141 renders all inverse trigonometric arc names upright', () => {
     assert.match(out, new RegExp('class="mq-tok mq-fn"[^>]*>' + name + '</span>'))
   }
 })
+
+
+test('QT141 renders inverse hyperbolic names as operators without rewriting them', () => {
+  for (const name of ['arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']) {
+    const out = html(documentFromTyping(name + '(x)'))
+    assert.match(out, new RegExp('class="mq-tok mq-fn"[^>]*>' + name + '</span>'))
+  }
+  assert.match(html(documentFromTyping('arcsinhx')), /class="mq-tok mq-id"[^>]*>arcsinhx<\/span>/)
+})
