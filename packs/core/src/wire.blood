@@ -1,11 +1,16 @@
 namespace quotient_core.wire
 
 /// Render a success envelope around an already-rendered result object.
-pub fn success(result: str) -> str {
+/// Operations without an explanation retain the original empty array.
+pub fn success(result: str) -> str { success_with_steps(result, "[]") }
+
+priv fn success_with_steps(result: str, steps: str) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"v\":1,\"ok\":true,\"result\":")
     out.push_str(result)
-    out.push_str(",\"steps\":[],\"error\":null}")
+    out.push_str(",\"steps\":")
+    out.push_str(steps)
+    out.push_str(",\"error\":null}")
     std.bytes.Bytes.into_str(move out) ?? output_limit_fallback()
 }
 
@@ -156,6 +161,39 @@ priv fn classify_operation(input: str) -> str {
     success(std.bytes.Bytes.into_str(move out) ?? "{}")
 }
 
+priv fn step_input_failure(error: quotient_engine.api.StepInputError) -> quotient_engine.json.RequestError {
+    let (code, msg) = match error {
+        .Parse(parsed) => return parse_failure(parsed),
+        .Statement => ("INVALID_STEPS", "Use one unrestricted expression per step endpoint"),
+        .ActionLimit => ("STEP_LIMIT", "Step input exceeds the 256 action limit"),
+        .Log(reason) => match reason {
+            .SnapshotLimit => ("STEP_LIMIT", "A display form exceeds the 2048 byte limit"),
+            .GroupDepth => ("STEP_LIMIT", "Step groups are nested too deeply"),
+            .StepLimit => ("STEP_LIMIT", "The explanation has too many steps"),
+            .DisplayLimit => ("STEP_LIMIT", "The explanation has too much display text"),
+            .Format => ("FORMAT_ERROR", "A step endpoint could not be rendered"),
+            .NoOpenGroup => ("INVALID_STEPS", "No step group is open"),
+            .UnclosedGroup => ("INVALID_STEPS", "A step group was left open"),
+        },
+    }
+    req_err(code, msg)
+}
+
+priv fn record_steps_operation(input: str) -> str {
+    let actions = match quotient_engine.json.parse_step_program(input) {
+        .Ok(value) => value,
+        .Err(error) => return failure(error),
+    }
+    try {
+        let recorded = quotient_engine.api.record_steps(actions)?
+        let result = std.bytes.Bytes.new()
+        result.push_str("{\"step_count\":")
+        result.push_u64(recorded.step_count)
+        result.push_byte(125u8)
+        success_with_steps(std.bytes.Bytes.into_str(move result) ?? "{}", recorded.json)
+    } catch { error => failure(step_input_failure(error)) }
+}
+
 /// Run one JSON request and return the JSON response. Malformed input
 /// becomes an error envelope instead of a trap.
 pub fn handle_request(request: [u8]) -> str {
@@ -178,6 +216,8 @@ pub fn handle_request(request: [u8]) -> str {
         parse_or_format(envelope.input, true)
     } else if envelope.op == "classify" {
         classify_operation(envelope.input)
+    } else if envelope.op == "record_steps" {
+        record_steps_operation(envelope.input)
     } else {
         fail_req("UNKNOWN_OP", "Unknown operation")
     }
