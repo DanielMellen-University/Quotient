@@ -81,6 +81,29 @@ const calculus = [
 
 export const pinnedTemplateScenarios = [
   {
+    name: 'QT-137 pinned templates stay ordered and visible across all nine groups',
+    async fn(page) {
+      await page.clickLabel('Solve')
+      await reveal(page, solve)
+      const expected = [
+        ['square', 'Square'], ['power', 'Power'], ['sqrt', 'Square root'],
+        ['nthroot', 'Nth root'], ['fraction', 'Fraction'], ['logbase', 'Log with base'],
+        ['pi', 'Pi'], ['theta', 'Theta'], ['infinity', 'Infinity'],
+        ['integral', 'Integral'], ['ddx', 'Derivative d/dx'],
+      ]
+      const keys = () => page.evaluate(`[...document.querySelectorAll('#solve-keyboard [data-keyboard-template]')].map(key =>
+        [key.dataset.keyboardTemplate, key.getAttribute('aria-label'), key.type, !!key.getClientRects().length])`)
+      const tabIds = await page.evaluate("[...document.querySelectorAll('#solve-keyboard [role=tab]')].map(tab => tab.id)")
+      assert.equal(tabIds.length, 9)
+      for (const id of tabIds) {
+        await click(page, '#' + id)
+        assert.deepEqual(await keys(), expected.map(([id, label]) => [id, label, 'button', true]))
+      }
+      await click(page, '#' + tabIds[0])
+      return '11 named controls remain visible and in approved order on each of nine tabs'
+    },
+  },
+  {
     name: 'QT-137 touch keys wrap and remain usable in the 390px graph rail',
     async fn(page) {
       await page.s.send('Emulation.setDeviceMetricsOverride', {
