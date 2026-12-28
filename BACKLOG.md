@@ -201,3 +201,11 @@ rules. A completion marker links the merged work by PR number.
 - **QT-195:** First-order ODE types: exact, homogeneous, Bernoulli, and substitution
 - **QT-196:** Systems of linear differential equations
 - **QT-197:** Series solutions of ODEs and Frobenius method
+- **QT-198:** Matrix trace, rank, minors, cofactors, adjoint, and row echelon form
+- **QT-199:** Eigenvalues, eigenvectors, characteristic polynomial, and diagonalization
+- **QT-200:** LU decomposition with steps
+- **QT-201:** Gram-Schmidt orthogonalization and QR decomposition
+- **QT-202:** Singular value decomposition
+- **QT-203:** Null space, column space, row space, linear independence, span, and basis
+- **QT-204:** Matrix equations, matrix inverse method, and matrix exponential
+- **QT-205:** Vector operations, projections, and orthogonality
