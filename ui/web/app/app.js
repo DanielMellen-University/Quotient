@@ -4,6 +4,7 @@ import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
+import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -61,6 +62,10 @@ function setView(view) {
   if (view !== 'solve') layoutGraph()
 }
 
+function getOperationSafe(id) {
+  return getOperation(id) || operationForChip(0)
+}
+
 /* Solve */
 function renderActions() {
   $('action-chips').innerHTML = ACTIONS.map((a, i) => '<button type="button" class="chip" data-i="' + i + '" aria-pressed="' + (i === state.action) + '">' + a + '</button>').join('')
@@ -88,7 +93,8 @@ function packErrorHtml(message) {
 async function solve() {
   const text = $('solve-input').value.trim()
   const seq = ++solveSeq
-  const packId = packForSolve(text, state.action)
+  const op = state.operation ? getOperationSafe(state.operation) : operationForChip(state.action)
+  const packId = packForOperation(op.id, text, t => packForSolve(t, state.action))
   // Show the indicator only when this solve has to wait for a pack download.
   if (packs.isAvailable(packId) && !packs.isLoaded(packId)) $('solve-output').innerHTML = packLoadingHtml(packId)
   const got = await packs.load(packId)

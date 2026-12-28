@@ -188,3 +188,16 @@ export function commandPaletteItems(query = '', options = {}) {
     keywords: op.keywords,
   }))
 }
+
+// The registry entry behind a v1 Solve chip index.
+export function operationForChip(index) {
+  return solveChips().find(op => op.legacyMode === Number(index)) || getOperation('solve.auto')
+}
+
+// Pack routing (section 16). Auto asks the classifier which domain the input
+// belongs to; every other operation names its own pack.
+export function packForOperation(opId, text, classify) {
+  const op = getOperation(opId) || getOperation('solve.auto')
+  if (op.id === 'solve.auto') return classify ? classify(text) : 'algebra'
+  return op.pack
+}
