@@ -684,3 +684,11 @@ test('Basic Degrees attach to the selected angle', () => {
   assert.equal(doc.root.children[0].base.children[0].value, '90')
   assert.equal(doc.root.children[0].upper.children[0].value, 'deg')
 })
+
+test('Basic Parentheses focus their grouped expression', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'paren', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'x')
+  assert.equal(source(doc).source, '(x)')
+})
