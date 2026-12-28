@@ -763,3 +763,14 @@ test('Basic Limit enters its destination and keeps a variable slot', () => {
   }
   assert.equal(source(doc).source, 'limit(f, x, 0)')
 })
+
+test('Basic Summation retains bounds body and index', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'sum', edit)
+  for (const [slot, text] of [['lower', '1'], ['upper', '4'], ['body', 'k'], ['variable', 'k']]) {
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    type(doc, text)
+    if (slot !== 'variable') assert.ok(edit.movePlaceholder(doc, 1))
+  }
+  assert.equal(source(doc).source, 'sum(k, k, 1, 4)')
+})
