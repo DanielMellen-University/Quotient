@@ -3,6 +3,7 @@ import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
+import { createPackLoader } from './pack-loader.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -20,6 +21,7 @@ const state = {
   rows: [], nextId: 1, sliders: {}, active: 0, trace: true,
 }
 let engine
+const packs = createPackLoader()
 const graph = new GraphView($('graph-canvas'))
 let frameQueued = false
 let settleTimer = 0
@@ -577,6 +579,8 @@ function toggleHud(force) {
 
 async function boot() {
   engine = await loadEngine()
+  globalThis.__quotientPacks = packs
+  await packs.load('core')
   wireShell()
   wireRail()
   wireGraph()
