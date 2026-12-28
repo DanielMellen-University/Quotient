@@ -13,6 +13,10 @@ export const PACKS = Object.freeze({
   graph3d: Object.freeze({ id: 'graph3d', file: 'quotient_graph3d.wasm', label: '3D graphing', domain: true }),
 })
 
+// Packs that the web bundle contains today; a domain pack joins the list
+// when it is split out.
+export const SHIPPED = Object.freeze(['core'])
+
 export const DOMAIN_PACKS = Object.freeze(Object.values(PACKS).filter(p => p.domain).map(p => p.id))
 
 // Relative to this module, which sits next to index.html, so the URL stays
@@ -102,6 +106,7 @@ export function createPackLoader(options = {}) {
   const instantiate = options.instantiate || null
   const base = options.baseUrl || import.meta.url
   const protocol = options.protocol ?? PROTOCOL
+  const shipped = new Set(options.shipped || SHIPPED)
   const cache = new Map()
   const inflight = new Map()
   const fetches = new Map()
@@ -125,6 +130,7 @@ export function createPackLoader(options = {}) {
 
   function load(id) {
     if (!PACKS[id]) return Promise.resolve({ status: 'error', pack: id, reason: 'unknown', message: 'Unknown pack ' + id + '.' })
+    if (PACKS[id].domain && !shipped.has(id)) return Promise.resolve({ status: 'fallback', pack: id, reason: 'not-split' })
     if (cache.has(id)) return Promise.resolve({ status: 'ready', pack: id, instance: cache.get(id), cached: true })
     if (inflight.has(id)) return inflight.get(id)
     const pending = fetchOne(id).finally(() => inflight.delete(id))
@@ -132,5 +138,5 @@ export function createPackLoader(options = {}) {
     return pending
   }
 
-  return { load, prefetch: id => load(id), isLoading: id => inflight.has(id), fetchCount: id => fetches.get(id) || 0, isLoaded: id => cache.has(id), loaded: () => [...cache.keys()] }
+  return { isAvailable: id => shipped.has(id), load, prefetch: id => load(id), isLoading: id => inflight.has(id), fetchCount: id => fetches.get(id) || 0, isLoaded: id => cache.has(id), loaded: () => [...cache.keys()] }
 }
