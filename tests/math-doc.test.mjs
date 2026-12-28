@@ -857,3 +857,14 @@ test('scientific Divide wraps the previous operand and enters the denominator', 
   insertScientificKey(doc, '3')
   assert.equal(toEditorSource(valid(doc)), 'x + 2/3')
 })
+
+test('scientific powers reuse the pinned operand and exponent behavior', () => {
+  const doc = createDocument()
+  for (const key of ['x', 'plus', 'square', '3']) insertScientificKey(doc, key)
+  assert.equal(toEditorSource(valid(doc)), 'x + 3^2')
+  const powered = createDocument([num(2)])
+  insertScientificKey(powered, 'power')
+  assert.deepEqual(powered.caret.path, [{ index: 0, slot: 'upper' }])
+  insertScientificKey(powered, '5')
+  assert.equal(toEditorSource(valid(powered)), '2^5')
+})

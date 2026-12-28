@@ -163,6 +163,12 @@ scientificKey('close', ')', 'Close parentheses', doc => insertExpressionDelimite
 
 scientificKey('divide', '÷', 'Divide', doc => insertTemplate(doc, frac(), { baseSlot: 'numerator' }))
 
+function scientificTemplate(key, caption, label, template = key) {
+  scientificKey(key, caption, label, doc => insertTemplateByName(doc, template, { insertNode, insertTemplate }))
+}
+scientificTemplate('power', 'xʸ', 'Power')
+scientificTemplate('square', 'x²', 'Square')
+
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false
 }
