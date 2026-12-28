@@ -527,3 +527,27 @@ export function moveArrow(doc, key, extend = false) {
   if (anchor) setSelection(doc, anchor, doc.caret)
   return true
 }
+
+// For a selection spanning different slots, the shared containing expression
+// is the atomic unit. The live anchor/focus remain fine-grained so reversing
+// the drag or Shift-arrow can shrink back into the original slot.
+export function selectionEnvelope(doc) {
+  const range = selectionRange(doc)
+  if (!range) return null
+  const { start, end } = range
+  let depth = 0
+  while (depth < start.path.length && depth < end.path.length &&
+    start.path[depth].index === end.path[depth].index && start.path[depth].slot === end.path[depth].slot) depth++
+  return {
+    path: start.path.slice(0, depth),
+    from: depth < start.path.length ? start.path[depth].index : start.offset,
+    to: depth < end.path.length ? end.path[depth].index + 1 : end.offset,
+  }
+}
+
+export function selectedExpression(doc) {
+  const range = selectionEnvelope(doc)
+  if (!range || range.from === range.to) return null
+  const source = rowAt(doc.root, range.path)
+  return { type: 'row', children: source.children.slice(range.from, range.to).map(cloneNode) }
+}

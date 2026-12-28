@@ -256,3 +256,15 @@ test('vertical arrows enter adjacent fractions and scripts and exit at the outer
   moveArrow(doc, 'ArrowDown')
   assert.deepEqual(doc.caret, { path: [], offset: 3 })
 })
+
+test('selection crossing sibling slots yields a complete subexpression for copying', async () => {
+  const { selectedExpression, selectionEnvelope, setSelection } = await import('../math-edit.js')
+  const doc = documentFromTyping('(x+1)/(x-1)+z')
+  const den = { path: [{ index: 0, slot: 'denominator' }], offset: 1 }
+  const num = { path: [{ index: 0, slot: 'numerator' }], offset: 0 }
+  setSelection(doc, den, num)
+  assert.deepEqual(selectionEnvelope(doc), { path: [], from: 0, to: 1 })
+  assert.equal(selectedExpression(doc).children[0].type, 'frac')
+  assert.notEqual(selectedExpression(doc).children[0], doc.root.children[0])
+  assert.deepEqual(doc.anchor, den)
+})
