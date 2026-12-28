@@ -1,0 +1,55 @@
+// Solve view: input analysis, operation chips, result card, and steps.
+import { esc, mathHtml, describeStep } from './mathfmt.js'
+
+export const ACTIONS = ['Auto', 'Simplify', 'Factor', 'Expand', 'Solve']
+export const EXAMPLES = [
+  { text: 'x^2 - 5x + 6 = 0', action: 0, note: 'Quadratic equation' },
+  { text: 'factor(x^3 - 8)', action: 2, note: 'Factor a cubic' },
+  { text: '2x + y = 5, x - y = 1', action: 0, note: 'Linear system' },
+  { text: 'x^2 - 4 < 0', action: 0, note: 'Quadratic inequality' },
+  { text: 'diff(x^3 - 2x, x)', action: 0, note: 'Derivative' },
+  { text: 'int(x^2, x)', action: 0, note: 'Indefinite integral' },
+]
+
+const OPS = { solve: 'Solve', simplify: 'Simplify', factor: 'Factor', expand: 'Expand', system: 'System', inequality: 'Inequality', diff: 'Derivative', integrate: 'Integral' }
+
+function stepHtml(step, i) {
+  const d = describeStep(step)
+  const subs = step.substeps || []
+  return '<li class="step" data-step="' + (i + 1) + '">' +
+    '<span class="step-n" aria-label="Step ' + (i + 1) + '">' + (i + 1) + '</span>' +
+    '<div><div class="step-top"><div class="step-title">' + esc(d.title) + '</div><span class="tag">' + esc(d.tag) + '</span></div>' +
+    (d.body ? '<p class="step-body">' + esc(d.body) + '</p>' : '') +
+    (d.formula ? '<div class="formula">' + mathHtml(d.formula) + '</div>' : '') +
+    (subs.length ? '<details class="substeps"><summary>' + subs.length + ' more detail' + (subs.length > 1 ? 's' : '') + '</summary><ol>' +
+      subs.map(s => '<li>' + esc(s.title) + (s.after ? ': ' + mathHtml(s.after) : '') + '</li>').join('') + '</ol></details>' : '') +
+    '</div></li>'
+}
+
+export function stepsHtml(steps) {
+  if (!steps.length) return ''
+  return '<section class="steps-wrap" aria-label="Steps"><div class="steps-head"><h2>Steps</h2><span class="muted">' + steps.length + ' step' + (steps.length > 1 ? 's' : '') + '</span></div>' +
+    '<ol class="steps">' + steps.map(stepHtml).join('') + '</ol></section>'
+}
+
+export function emptyHtml() {
+  return '<div class="empty">' +
+    '<div class="card"><h3>Algebra</h3><p>Equations, systems, factoring, and inequalities.</p></div>' +
+    '<div class="card"><h3>Calculus</h3><p>Try diff(x^2, x), int(x^2, x), or limit(sin(x)/x, x, 0).</p></div>' +
+    '<div class="card"><h3>Graph it</h3><p>Send any plottable answer to the graph with its roots pinned.</p></div>' +
+    '</div>'
+}
+
+export function resultHtml(problem, r) {
+  if (!r.ok) return '<div class="card error-card"><strong>Could not solve that</strong><p>' + esc(r.error) + '</p></div>'
+  const op = OPS[r.op] || r.op
+  return '<article class="card result" aria-label="Answer">' +
+    '<div class="result-head"><span class="eyebrow">Answer</span><span class="tag accent">' + esc(op) + '</span>' +
+    (r.verified ? '<span class="tag ok">Verified</span>' : '') + '</div>' +
+    '<div class="answer" data-answer="' + esc(r.text) + '">' + mathHtml(r.text) + '</div>' +
+    '<div class="problem">' + mathHtml(problem) + '</div>' +
+    '<div class="result-foot"><span class="meta">' + esc(r.meta) + '</span><div class="result-actions">' +
+    '<button type="button" class="secondary" data-act="copy">Copy</button>' +
+    (r.plottable ? '<button type="button" class="primary" data-act="graph">Graph this</button>' : '') +
+    '</div></div></article>' + stepsHtml(r.steps || [])
+}
