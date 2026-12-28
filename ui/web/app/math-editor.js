@@ -80,6 +80,37 @@ export class MathEditor {
     this.sync()
   }
 
+  enableSyntaxValidation({ check, report, descriptionId }) {
+    this.disableSyntaxValidation()
+    if (descriptionId) {
+      const ids = (this.input.getAttribute('aria-describedby') || '').split(/\\s+/).filter(Boolean)
+      if (!ids.includes(descriptionId)) ids.push(descriptionId)
+      this.input.setAttribute('aria-describedby', ids.join(' '))
+    }
+    this.syntaxQueue = createSyntaxQueue(check, result => {
+      if (!this.input.isConnected || this.value !== result.source) return
+      this.syntaxResult = result
+      this.sync()
+      report?.(result)
+    })
+    this.onSyntaxInput = () => this.refreshSyntaxValidation()
+    this.input.addEventListener('input', this.onSyntaxInput)
+    this.refreshSyntaxValidation()
+  }
+
+  disableSyntaxValidation() {
+    if (this.onSyntaxInput) this.input.removeEventListener('input', this.onSyntaxInput)
+    this.onSyntaxInput = null
+    this.syntaxQueue?.reset()
+    this.syntaxQueue = null
+    this.syntaxResult = null
+  }
+
+  refreshSyntaxValidation() {
+    if (!this.syntaxQueue) return
+    this.syntaxQueue.update(this.value, localSyntaxState(this.value, this.doc))
+  }
+
   // Programmatic writes to input.value do not fire input events, so wrap the
   // setter and redraw after each write.
   watchValue() {
@@ -315,7 +346,13 @@ export class MathEditor {
     const empty = text.length === 0
     const caret = focused && !empty ? this.doc.caret : null
     const selection = caret ? selectionEnvelope(this.doc) : null
-    this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, selection)
+    const invalid = this.syntaxResult?.source === text && this.syntaxResult.kind === 'invalid'
+    const marked = invalid ? syntaxTargets(text, this.doc, this.syntaxResult.range) : null
+    if (this.syntaxQueue) {
+      if (invalid) this.input.setAttribute('aria-invalid', 'true')
+      else this.input.removeAttribute('aria-invalid')
+    }
+    this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, selection, marked)
     // The native input keeps its selection for platform integration, but
     // only the typeset range should be painted when that range is visible.
     this.host.classList.toggle('mq-struct-selected', !!selection && selection.from < selection.to)
