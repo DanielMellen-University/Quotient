@@ -415,3 +415,24 @@ test('piecewise, big operators, derivatives, and delimiters serialize to engine 
   assert.equal(source(createDocument([sub([id('x')], [num(1)])])).source, 'x_1')
   assert.equal(source(createDocument([subsup([id('x')], [num(1)], [num(2)])])).source, 'x_1^2')
 })
+
+import { emptySlots } from '../ui/web/app/math-serialize.js'
+
+test('empty slots serialize to an incomplete-input state with slot paths', () => {
+  const doc = createDocument()
+  insertTemplate(doc, frac())
+  type(doc, '1')
+  const result = source(doc)
+  assert.equal(result.ok, false)
+  assert.equal(result.incomplete, true)
+  assert.equal(result.source, '')
+  assert.equal(result.code, 'INCOMPLETE_INPUT')
+  assert.deepEqual(result.emptySlots.map(s => s.path), ['0.denominator'])
+  assert.deepEqual(result.emptySlots[0].steps, [{ index: 0, slot: 'denominator' }])
+  const nested = createDocument([sqrt([frac([id('x')], undefined)])])
+  assert.deepEqual(source(nested).emptySlots.map(s => s.path), ['0.radicand/0.denominator'])
+  assert.equal(source(createDocument()).incomplete, true)
+  assert.equal(emptySlots(createDocument([id('x')])).length, 0)
+  const m = createDocument([matrix(1, 2, [[num(1)], undefined])])
+  assert.deepEqual(source(m).emptySlots.map(s => s.path), ['0.cell:0:1'])
+})
