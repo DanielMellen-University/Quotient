@@ -15,6 +15,7 @@ export function escapeHtml(text) {
 }
 
 const GLYPHS = {
+  deg: '°',
   pi: '\u03c0', inf: '\u221e', infinity: '\u221e',
   '<=': '\u2264', '>=': '\u2265', '!=': '\u2260',
   '*': '\u22c5', '-': '\u2212',

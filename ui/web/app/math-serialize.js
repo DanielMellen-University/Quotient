@@ -62,6 +62,16 @@ function engineBase(base) {
   return '(' + text + ')'
 }
 
+function notationSuffix(node) {
+  const top = singleToken(node.upper)
+  return top?.kind === 'symbol' && top.value === 'deg' ? '°' : null
+}
+
+function serializedPower(node, base, exponent) {
+  if (notationSuffix(node) === '°') return base ? '(' + base + ' * pi / 180)' : '°'
+  return base + '^' + exponent
+}
+
 function engineExponent(upper) {
   const only = singleToken(upper)
   if (only && (only.kind === 'number' || only.kind === 'identifier')) return only.value
@@ -107,7 +117,7 @@ function engineNode(node) {
     case 'floor': return 'floor(' + engineRow(node.body) + ')'
     case 'ceil': return 'ceil(' + engineRow(node.body) + ')'
     case 'paren': case 'bracket': return '(' + engineRow(node.body) + ')'
-    case 'sup': return engineBase(node.base) + '^' + engineExponent(node.upper)
+    case 'sup': return serializedPower(node, engineBase(node.base), engineExponent(node.upper))
     case 'sub': return engineSubscript(node)
     case 'subsup': return engineSubscript(node) + '^' + engineExponent(node.upper)
     case 'matrix':
@@ -225,7 +235,7 @@ export function toEditorSource(doc) {
   function editableNode(node) {
     switch (node.type) {
       case 'frac': return grouped(node.numerator) + '/' + grouped(node.denominator)
-      case 'sup': return grouped(node.base) + '^' + grouped(node.upper)
+      case 'sup': return serializedPower(node, grouped(node.base), grouped(node.upper))
       case 'sub': return grouped(node.base) + '_' + grouped(node.lower)
       case 'subsup': return grouped(node.base) + '_' + grouped(node.lower) + '^' + grouped(node.upper)
       case 'sqrt': return 'sqrt(' + editableRow(node.radicand) + ')'
@@ -265,7 +275,7 @@ function plainNode(node) {
     case 'ceil': return 'ceil(' + plainRow(node.body) + ')'
     case 'paren': return '(' + plainRow(node.body) + ')'
     case 'bracket': return '[' + plainRow(node.body) + ']'
-    case 'sup': return group(plainRow(node.base)) + '^' + group(plainRow(node.upper))
+    case 'sup': return notationSuffix(node) ? plainRow(node.base) + notationSuffix(node) : group(plainRow(node.base)) + '^' + group(plainRow(node.upper))
     case 'sub': return plainRow(node.base) + '_' + group(plainRow(node.lower))
     case 'subsup': return plainRow(node.base) + '_' + group(plainRow(node.lower)) + '^' + group(plainRow(node.upper))
     case 'matrix': return '[' + node.cells.map(line => '[' + line.map(plainRow).join(', ') + ']').join(', ') + ']'
@@ -302,7 +312,7 @@ export function toPlainText(doc) {
 
 const BS = String.fromCharCode(92)
 const LATEX_SYMBOLS = {
-  pi: BS + 'pi', theta: BS + 'theta', inf: BS + 'infty', infinity: BS + 'infty', '*': BS + 'cdot ', '<=': BS + 'le ', '>=': BS + 'ge ',
+  pi: BS + 'pi', theta: BS + 'theta', inf: BS + 'infty', infinity: BS + 'infty', deg: BS + 'circ', '*': BS + 'cdot ', '<=': BS + 'le ', '>=': BS + 'ge ',
 }
 
 function latexToken(node) {

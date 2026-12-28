@@ -796,3 +796,19 @@ test('Basic reciprocal trig keys share their call templates', () => {
     assert.equal(source(doc).source, name + '(x)')
   }
 })
+
+test('Basic degrees displays a degree mark but serializes an actual radian conversion', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'degrees', edit)
+  assert.equal(source(doc).incomplete, true)
+  assert.equal(toEditorSource(doc), '°')
+  insertToken(doc, '90', 'number')
+  assert.equal(toEditorSource(doc), '(90 * pi / 180)')
+  assert.equal(source(doc).source, '(90 * pi / 180)')
+  assert.equal(toPlainText(doc), '90°')
+  assert.match(renderMath(doc), /°/)
+  assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'circ'))
+})
+
+import { toEditorSource } from '../ui/web/app/math-serialize.js'
+import { renderMath } from '../ui/web/app/math-render.js'
