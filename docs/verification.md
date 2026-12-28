@@ -160,3 +160,21 @@ The UI had no version of its own. `ui/version.blood` adds
 `ui/version_tests.blood` checks that it equals `1.0.0`. The browser page
 title is now `Quotient`, and the caption under the canvas reads
 `Quotient 1.0.0: step-by-step solver and graphing calculator.`
+
+### Release artifacts
+
+Built outside the tracked tree with `scripts/build-ui-web.sh` and
+`blood build quotient_ui.main`.
+
+| Artifact | Size |
+|---|---:|
+| Engine WASM, raw | 954,633 bytes (budget 955,000) |
+| Engine WASM, gzip | 343,310 bytes (budget 345,000) |
+| Web bundle, gzip total | 1,163,077 bytes (budget 4,194,304) |
+| Linux desktop binary | 3,973,304 bytes |
+
+The raw engine WASM size is unchanged by the version bump, and the gzip
+size dropped by 19 bytes. The desktop binary is an ELF 64-bit x86-64
+executable. Run headless, it exits with code 2 and reports that it was
+built without the wgpu-native v29 renderer, which is the documented
+result on this machine.
