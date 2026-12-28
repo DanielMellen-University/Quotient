@@ -901,3 +901,34 @@ Rules:
 The JS side of the ABI is one small wrapper per pack instance, shared by all
 packs because the ABI is identical. The wrapper encodes the request as UTF-8,
 calls `quotient_call`, decodes the response, and frees both buffers.
+
+## 21. CI and size gate integration
+
+CI runs `scripts/check-engine.sh` and `scripts/check-ui.sh` from the existing
+workflow. The workflow files are not changed. New checks are added to those
+scripts or to scripts they call.
+
+### Size gates
+
+- A checked-in budget file lists each pack's raw and gzip ceiling and the
+  first-paint ceiling from section 10.
+- A size report script builds every pack with `--opt z`, measures raw bytes
+  and Node `zlib` gzip bytes, and prints one line per pack with its size,
+  budget, and headroom.
+- The report prints the first-paint download size: the HTML, CSS, and JS
+  files, `surface.wasm`, and the core pack.
+- The check fails with the pack name and the overage when a pack or the
+  first-paint total is over budget.
+- The existing standalone engine gate (955,000 raw / 345,000 gzip) stays in
+  place while `quotient_engine.wasm` is still built, and the 4 MB gzip web
+  bundle budget in `scripts/build-ui-web.sh` stays in place.
+- Engine checks stay offline. Pack builds use the same pinned Blood 0.0.21
+  toolchain and the same offline settings as the current engine build.
+
+### Other checks
+
+- The relative path check from section 11.
+- Protocol goldens: request and response pairs for v1 and v2, including error
+  envelopes.
+- Parity goldens: existing solve, calculus, and plot goldens run through the
+  pack loader and compared with `main`.
