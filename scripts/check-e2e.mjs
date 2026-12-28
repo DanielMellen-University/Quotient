@@ -492,3 +492,17 @@ scenario('scrub a parameter slider', async page => {
   return 'a: ' + value.value + ' -> ' + after.value + ', curve redrawn'
 })
 
+scenario('click a curve and choose Derivative', async page => {
+  assert(!(await page.find('Derivative')), 'Derivative action shown before any curve click')
+  const g = await graphRect(page)
+  await page.clickAt(g.x + g.w * 0.5, g.y + g.h * 0.5)
+  assert(await page.find('Derivative'), 'clicking the graph did not show the Derivative action')
+  await page.clickLabel('Derivative')
+  await sleep(300)
+  const rows = (await page.controls()).filter(c => c.tag === 'INPUT' && /^Math input \d+$/.test(c.label)).map(c => c.value)
+  assert(rows.some(v => v.includes('cos(x)')), 'Derivative did not add the derivative curve, rows ' + JSON.stringify(rows))
+  const painted = joined(await page.paintedTexts())
+  assert(painted.includes('d/dx'), 'derivative result text was not painted')
+  return 'derivative rows ' + JSON.stringify(rows)
+})
+
