@@ -1,4 +1,5 @@
 // Lazy loader for Quotient WASM packs (docs/V2_ARCHITECTURE.md sections 11 and 12).
+import { toEngineSource } from './math-serialize.js'
 
 export const PROTOCOL = 1
 
@@ -13,9 +14,10 @@ export const PACKS = Object.freeze({
   graph3d: Object.freeze({ id: 'graph3d', file: 'quotient_graph3d.wasm', label: '3D graphing', domain: true }),
 })
 
-// Packs that the web bundle contains today; a domain pack joins the list
-// when it is split out.
-export const SHIPPED = Object.freeze(['core'])
+// Packs that the web bundle contains today. The algebra pack is split out
+// and loads on the first algebra solve; other domain packs join the list
+// when they are split out.
+export const SHIPPED = Object.freeze(['core', 'algebra'])
 
 export const DOMAIN_PACKS = Object.freeze(Object.values(PACKS).filter(p => p.domain).map(p => p.id))
 
@@ -25,6 +27,40 @@ export function packUrl(id, base = import.meta.url) {
   const pack = PACKS[id]
   if (!pack) throw new Error('Unknown pack ' + id)
   return new URL('./packs/' + pack.file, base).href
+}
+
+
+// The algebra pack decodes v2 source input only, because the structured tree
+// decoder does not fit its size budget. The loader turns input.tree into the
+// same engine source the editor serializes, so tree requests still work.
+function callAlgebra(exports, request) {
+  let parsed = request
+  if (typeof request === 'string') {
+    try { parsed = JSON.parse(request) } catch { parsed = null }
+  }
+  let outgoing = request
+  if (parsed && typeof parsed === 'object' && parsed.v === 2 && parsed.input && typeof parsed.input === 'object' && parsed.input.tree !== undefined && parsed.input.source === undefined) {
+    const tree = parsed.input.tree && parsed.input.tree.root && parsed.input.tree.type === undefined ? parsed.input.tree.root : parsed.input.tree
+    const serialized = toEngineSource(tree)
+    if (serialized.ok) {
+      const copy = JSON.parse(JSON.stringify(parsed))
+      copy.input = { source: serialized.source }
+      outgoing = copy
+    }
+  }
+  const bytes = encoder.encode(typeof outgoing === 'string' ? outgoing : JSON.stringify(outgoing))
+  const size = Math.max(1, bytes.length)
+  const ptr = exports.blood_alloc(size, 1) >>> 0
+  if (!ptr) throw new Error('Out of memory in the algebra pack')
+  try {
+    new Uint8Array(exports.memory.buffer, ptr, bytes.length).set(bytes)
+    const packed = exports.quotient_call(ptr, bytes.length)
+    const responsePtr = Number(BigInt.asUintN(64, packed) >> 32n)
+    const responseLength = Number(packed & 0xffffffffn)
+    return JSON.parse(decoder.decode(new Uint8Array(exports.memory.buffer, responsePtr, responseLength)))
+  } finally {
+    exports.blood_free(ptr, size)
+  }
 }
 
 export class PackLoadError extends Error {
@@ -72,6 +108,7 @@ export function wrapPack(id, exports) {
       return typeof exports.quotient_version === 'function' ? exports.quotient_version() : null
     },
     call(request) {
+      if (id === 'algebra') return callAlgebra(exports, request)
       const bytes = encoder.encode(typeof request === 'string' ? request : JSON.stringify(request))
       const size = Math.max(1, bytes.length)
       const ptr = exports.blood_alloc(size, 1) >>> 0

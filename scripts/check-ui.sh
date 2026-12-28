@@ -245,6 +245,15 @@ node scripts/check-graph-perf.mjs "$out/web"
 node scripts/check-e2e.mjs "$out/web"
 # QT-120: pack loader checks under the /Quotient/ Pages prefix.
 node scripts/check-pack-loader-e2e.mjs "$out/web"
+
+# QT-121: algebra pack parity through the pack loader, served from packs/.
+printf '%s\n' '+ node scripts/check-algebra-pack.mjs WEB/packs/quotient_algebra.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
+engine_wasm="$(dirname -- "$out")/quotient_engine.wasm"
+if [[ ! -f "$engine_wasm" ]]; then
+    engine_wasm="$out/quotient_engine.wasm"
+    blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt z -o "$engine_wasm"
+fi
+node "$root/scripts/check-algebra-pack.mjs" "$out/web/packs/quotient_algebra.wasm" "$engine_wasm" "$out/web/packs/quotient_core.wasm"
 # QT-134: WYSIWYG math editor browser checks and light/dark goldens.
 node scripts/check-math-editor-e2e.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"
