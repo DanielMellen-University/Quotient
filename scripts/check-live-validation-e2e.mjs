@@ -148,7 +148,28 @@ async function burstAndUnicode(page) {
   return 'UTF-8 offsets mark the right glyph; one newest parser call after a write burst'
 }
 
+async function retireGraphRow(page) {
+  await page.load()
+  await page.clickLabel('Graph')
+  await observeCore(page)
+  const removeWhilePending = () => {
+    const row = document.querySelector('#rows .row')
+    const input = row.querySelector('input')
+    input.value = 'retired + @'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    row.querySelector('button.del').click()
+    return !input.isConnected
+  }
+  assert.equal(await page.evaluate('(' + removeWhilePending + ')()'), true)
+  const survivor = await settled(page, GRAPH, 'valid')
+  assert.equal(survivor.value, 'y = x^2/4 - 2')
+  assert.deepEqual(survivor.marks, [])
+  assert.ok(!(await page.evaluate('globalThis.__qt149Requests')).includes('retired + @'))
+  return 'a removed editor cancels its queued parse without affecting the remaining row'
+}
+
 export const liveValidationScenarios = [
+  { name: 'QT-149 cancels pending Graph validation when the row is deleted', fn: retireGraphRow },
   { name: 'QT-149 debounces rapid source changes and maps Unicode byte spans', fn: burstAndUnicode },
   { name: 'QT-149 accepts and identifies equation, integral and matrix input', fn: intentLabels },
   { name: 'QT-149 incomplete slots are neutral and do not call the parser', fn: incompleteSlots },
