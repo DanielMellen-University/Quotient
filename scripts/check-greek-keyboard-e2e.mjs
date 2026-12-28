@@ -147,4 +147,27 @@ export const greekKeyboardScenarios = [
       return '44px uniform cells in a responsive column grid'
     },
   },
+  {
+    name: 'QT-140 Greek insertion is one undoable and redoable edit',
+    async fn(page) {
+      await openGroup(page, solve, lower)
+      await setSource(page, solve, 'x+')
+      await page.evaluate(`(() => {
+        const input = document.querySelector('#solve-input')
+        input.dataset.greekNotices = '0'
+        input.addEventListener('input', () => { input.dataset.greekNotices = String(+input.dataset.greekNotices + 1) })
+      })()`)
+      const count = () => page.evaluate("+document.querySelector('#solve-input').dataset.greekNotices")
+      await click(page, keySelector(solve, lower, 'alpha'))
+      assert.equal((await editState(page, solve)).source, 'x + alpha')
+      assert.equal(await count(), 1)
+      await page.key('z', 2)
+      assert.equal((await editState(page, solve)).source, 'x+')
+      await page.key('z', 10)
+      assert.equal((await editState(page, solve)).source, 'x + alpha')
+      assert.equal(await count(), 3)
+      await resetGroup(page, solve)
+      return 'exactly one source event per insertion, undo and redo'
+    },
+  },
 ]
