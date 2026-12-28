@@ -133,14 +133,14 @@ export function insertNode(doc, node) {
   return doc
 }
 
-// First slot of a node that is still a placeholder, else its first slot.
+// First slot of a node that is still a placeholder.
 export function firstEmptySlot(node) {
   const names = slotNames(node)
   for (const name of names) {
     const slot = getSlot(node, name)
     if (slot && isEmptyRow(slot)) return name
   }
-  return names[0] || null
+  return null
 }
 
 function enterSlot(doc, path, index, slot, atEnd = false) {
@@ -450,7 +450,7 @@ export function wrapSelection(doc, kind, make) {
   insertNodes(doc, [wrapper])
   const index = doc.caret.offset - 1
   const slot = firstEmptySlot(wrapper)
-  if (slot && isEmptyRow(getSlot(wrapper, slot))) enterSlot(doc, path, index, slot)
+  if (slot) enterSlot(doc, path, index, slot)
   clearSelection(doc)
   return doc
 }

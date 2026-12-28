@@ -547,6 +547,16 @@ test('template insertion moves the caret into the first empty slot', () => {
   assert.equal(buildTemplate('mixed').nodes.length, 2)
 })
 
+test('a filled square leaves the caret after the power instead of inside its base', () => {
+  const blank = createDocument()
+  insertTemplateByName(blank, 'square', edit)
+  assert.deepEqual(blank.caret, { path: [{ index: 0, slot: 'base' }], offset: 0 })
+  const filled = type(createDocument(), 'x')
+  insertTemplateByName(filled, 'square', edit)
+  assert.deepEqual(filled.caret, { path: [], offset: 1 })
+  assert.equal(source(filled).source, 'x^2')
+})
+
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { getSlot, slotNames as slotsFor } from '../ui/web/app/math-doc.js'
