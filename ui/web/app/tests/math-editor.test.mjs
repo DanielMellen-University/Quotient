@@ -663,3 +663,9 @@ test('closing delimiter spans and end-of-input errors point at visible glyphs', 
   assert.deepEqual([...syntaxTargets('x +  ', documentFromTyping('x +  '), { start: 2, end: 2 })], [])
   assert.deepEqual([...syntaxTargets('x + 😀', documentFromTyping('x + 😀'), { start: 4, end: 6 })], ['#2'])
 })
+
+test('a serializer-added grouping does not hide the matching numerator or denominator token', () => {
+  const source = '1/(x + @)'
+  const visual = createDocument([frac([num(1)], [id('x'), op('+'), token('@')])])
+  assert.deepEqual([...syntaxTargets(source, visual, { start: 7, end: 8 })], ['0.denominator#2'])
+})

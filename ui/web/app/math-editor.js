@@ -445,7 +445,18 @@ export function syntaxTargets(source, doc, range) {
   const visible = doc.root || doc
   const targets = new Set()
   function collect(parsed, displayed, path) {
-    if (parsed.children.length !== displayed.children.length) return
+    if (!parsed.children.every((node, index) => sameSyntaxNode(node, displayed.children[index])) ||
+        parsed.children.length !== displayed.children.length) {
+      // A serializer can add an outer grouping around a structured slot
+      // without adding a node to the editor (for example 1/(x + @)).
+      const grouping = parsed.children.length === 1 && parsed.children[0]
+      const inner = grouping?.type === 'paren' ? grouping.body : null
+      if (inner?.children.length === displayed.children.length &&
+          inner.children.every((node, index) => sameSyntaxNode(node, displayed.children[index]))) {
+        collect(inner, displayed, path)
+      }
+      return
+    }
     parsed.children.forEach((node, index) => {
       const shown = displayed.children[index]
       const span = sourceRange(node)
