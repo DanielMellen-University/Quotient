@@ -1,4 +1,8 @@
-// QT-136: the web math keyboard shell. Key definitions belong to follow-up tickets.
+// QT-136: shared keyboard shell; QT-139 supplies the Basic key group.
+import { BASIC_TEMPLATES, buildTemplate, insertTemplateByName } from './math-templates.js'
+import { createDocument } from './math-doc.js'
+import { renderMath } from './math-render.js'
+import { insertNode, insertTemplate } from './math-edit.js'
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
   ['greek-lower', 'Lowercase Greek', 'α–ω'],
@@ -71,6 +75,52 @@ export function browserKeyboardStorage(win) {
   try { return win.localStorage } catch { return null }
 }
 
+function basicEditorInput(dock) {
+  const owner = dock.ownerDocument
+  if (dock.id === 'solve-keyboard') return owner.getElementById('solve-input')
+  if (dock.id !== 'graph-keyboard') return null
+  const rows = owner.getElementById('rows')
+  const focused = owner.activeElement
+  if (focused?.matches('input.row-input') && rows?.contains(focused)) return focused
+  return rows?.querySelector('.row.active input.row-input') || rows?.querySelector('input.row-input')
+}
+
+function mountBasicKeys(doc, dock, group) {
+  for (const { id, label, caption, structured } of BASIC_TEMPLATES) {
+    const button = node(doc, 'button', 'keyboard-basic-key')
+    button.type = 'button'
+    button.dataset.basicTemplate = id
+    button.setAttribute('aria-label', label)
+    button.title = label
+    const math = node(doc, 'span', 'keyboard-basic-preview')
+    math.setAttribute('aria-hidden', 'true')
+    if (structured && id !== 'compose') {
+      // Typeset only the fixed key definition. Do not include editor content.
+      math.innerHTML = renderMath(createDocument(buildTemplate(id).nodes))
+    } else {
+      math.textContent = caption
+    }
+    button.append(math)
+    button.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button === 0 &&
+          doc.activeElement === basicEditorInput(dock)) event.preventDefault()
+    })
+    button.addEventListener('click', async () => {
+      const input = basicEditorInput(dock)
+      if (!input) return
+      // The editor is already attached by the app. Keep its browser-only
+      // initialization out of the keyboard preference helpers used by Node.
+      const { mathEditorFor } = await import('./math-editor.js')
+      const editor = mathEditorFor(input)
+      if (!input.isConnected || !editor) return
+      input.focus({ preventScroll: true })
+      editor.sync()
+      editor.applyEdit(doc => insertTemplateByName(doc, id, { insertNode, insertTemplate }))
+    })
+    group.append(button)
+  }
+}
+
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
   const doc = dock.ownerDocument
   const key = 'quotient.keyboard.' + dock.id
@@ -98,6 +148,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.setAttribute('role', 'tabpanel')
     contents.setAttribute('aria-labelledby', button.id)
     contents.dataset.keyboardGroup = tab.id
+    if (tab.id === 'basic') mountBasicKeys(doc, dock, contents)
     button.setAttribute('aria-controls', contents.id)
     button.addEventListener('click', () => {
       select(tab.id)
