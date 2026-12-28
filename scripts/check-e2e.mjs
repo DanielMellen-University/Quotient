@@ -346,3 +346,33 @@ export class Page {
 }
 
 // Reads pixels of the label canvas region covering a viewport rectangle.
+// Returns a signature (sampled RGBA joined) plus average luminance.
+export async function regionSignature(page, rect) {
+  return page.evaluate(`(() => {
+    const canvases = [...document.querySelectorAll('#surface canvas')]
+    const surface = document.getElementById('surface').getBoundingClientRect()
+    const rect = ${JSON.stringify(rect)}
+    const out = document.createElement('canvas')
+    out.width = Math.max(1, Math.round(rect.w))
+    out.height = Math.max(1, Math.round(rect.h))
+    const ctx = out.getContext('2d')
+    for (const c of canvases) {
+      const sx = c.width / surface.width
+      const sy = c.height / surface.height
+      ctx.drawImage(c, (rect.x - surface.left) * sx, (rect.y - surface.top) * sy, rect.w * sx, rect.h * sy, 0, 0, out.width, out.height)
+    }
+    const d = ctx.getImageData(0, 0, out.width, out.height).data
+    let sum = 0, hash = 2166136261
+    for (let i = 0; i < d.length; i += 4) {
+      sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]
+      for (let k = 0; k < 3; k++) { hash ^= d[i + k]; hash = Math.imul(hash, 16777619) }
+    }
+    return { luminance: sum / (d.length / 4), hash: hash >>> 0 }
+  })()`)
+}
+
+export async function graphRect(page) {
+  const c = (await page.controls()).find(c => c.tag === 'BUTTON' && c.label === '' && c.w > 300 && c.h > 200)
+  if (!c) throw new Error('graph canvas control not found')
+  return { x: c.left, y: c.top, w: c.w, h: c.h }
+}
