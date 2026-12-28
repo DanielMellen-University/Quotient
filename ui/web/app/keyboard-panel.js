@@ -135,6 +135,12 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     const symbol = node(doc, 'span', '', caption)
     symbol.setAttribute('aria-hidden', 'true')
     button.append(symbol)
+    // Don't blur an active editor on mouse-down. Its live structured
+    // selection remains intact until click; touch still scrolls naturally.
+    button.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button === 0 &&
+          doc.activeElement === keyboardInput(dock)) event.preventDefault()
+    })
     button.addEventListener('click', () => {
       mathEditorFor(keyboardInput(dock))?.insertKeyboardTemplate(id)
     })

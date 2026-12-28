@@ -4,12 +4,16 @@ import assert from 'node:assert/strict'
 const solve = { dock: '#solve-keyboard', input: '#solve-input' }
 const graph = { dock: '#graph-keyboard', input: '#rows .row:nth-child(2) input.row-input' }
 
-async function click(page, selector) {
+async function position(page, selector) {
   const pos = await page.evaluate("(() => { const el = document.querySelector(" + JSON.stringify(selector) +
     "); if (!el || !el.getClientRects().length) return null; el.scrollIntoView({block:'nearest',inline:'nearest'});" +
     "const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()")
   assert.ok(pos, 'visible control missing: ' + selector)
-  await page.clickAt(...pos)
+  return pos
+}
+
+async function click(page, selector) {
+  await page.clickAt(...await position(page, selector))
 }
 
 async function reveal(page, { dock }) {
@@ -74,6 +78,21 @@ const calculus = [
   { id: 'ddx', empty: 'diff(, x)', slot: 'body', fill: ['x'], full: 'diff(x, x)' },
 ]
 export const pinnedTemplateScenarios = [
+  {
+    name: 'QT-137 pointer presses preserve a live selection until insertion',
+    async fn(page) {
+      await page.clickLabel('Solve')
+      await reveal(page, solve)
+      await setSource(page, solve, 'x+1')
+      await page.key('a', 2)
+      const [x, y] = await position(page, keyButton(solve, 'power'))
+      await page.s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+      assert.equal((await editState(page, solve)).focused, true, 'press blurred the selected editor')
+      await page.s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+      assert.deepEqual(await editState(page, solve), { source: '(x + 1)^', path: '0.upper', focused: true })
+      return 'selected expression becomes the power base without an intermediate blur'
+    },
+  },
   {
     name: 'QT-137 all eleven pinned keys target the focused graph expression',
     async fn(page) {
