@@ -61,3 +61,13 @@ Blood compiles to native code and to WebAssembly from the same source, and its `
 - One codebase produces the browser build and the Linux desktop build.
 
 The [first decision record](docs/adr/0001-blood-ui-and-flutter-fallback.md) set up an early UI prototype with a Flutter web fallback in reserve. The [UI spike report](docs/UI_SPIKE.md) recorded a GO verdict, so Quotient stayed all-Blood.
+
+### Math typesetting
+
+Blood's UI library has no math layout engine, so Quotient has its own (`ui/typeset.blood`). It walks the engine's expression tree and lays each node out as a box with a width, ascent, and descent measured from the baseline:
+
+- stacked fractions with a horizontal bar, superscripts, subscripts, and drawn square and nth roots
+- parentheses, brackets, and absolute-value bars that grow with their contents
+- integrals, sums, and limits with stacked bounds, Leibniz derivative fractions, and aligned matrices
+
+Variables are set in italic and named functions such as `sin` and `ln` upright, in STIX Two Math, with TeX-style spacing around operators. The finished layout is painted with the UI library's GPU drawing commands. The same layout can be written out as SVG, which the tests compare against checked-in snapshots. See the [typesetter notes](docs/TYPESETTER.md).
