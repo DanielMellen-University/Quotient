@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { buildTemplate, PINNED_TOP_TEMPLATES } from './math-templates.js'
+import { buildTemplate, PINNED_TOP_TEMPLATES, SCIENTIFIC_KEYS } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -89,6 +89,29 @@ export function keyboardInput(dock) {
   return rows.querySelector('.row.active input.row-input') || rows.querySelector('input.row-input')
 }
 
+function mountScientificKeys(dock, contents) {
+  const doc = dock.ownerDocument
+  const grid = node(doc, 'div', 'scientific-grid')
+  grid.setAttribute('role', 'group')
+  grid.setAttribute('aria-label', 'Scientific keys')
+  for (const { key, caption, label } of SCIENTIFIC_KEYS) {
+    const button = node(doc, 'button', 'keyboard-template', caption)
+    button.type = 'button'
+    button.dataset.scientificKey = key
+    button.setAttribute('aria-label', label)
+    button.title = label
+    button.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button === 0 &&
+          doc.activeElement === keyboardInput(dock)) event.preventDefault()
+    })
+    button.addEventListener('click', () => {
+      mathEditorFor(keyboardInput(dock))?.pressScientificKey(key)
+    })
+    grid.append(button)
+  }
+  contents.append(grid)
+}
+
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
   const doc = dock.ownerDocument
   const key = 'quotient.keyboard.' + dock.id
@@ -116,6 +139,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.setAttribute('role', 'tabpanel')
     contents.setAttribute('aria-labelledby', button.id)
     contents.dataset.keyboardGroup = tab.id
+    if (tab.id === 'numeric') mountScientificKeys(dock, contents)
     button.setAttribute('aria-controls', contents.id)
     button.addEventListener('click', () => {
       select(tab.id)
