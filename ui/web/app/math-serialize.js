@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isEmptyRow, pathKey, presetPostfix, slotNames } from './math-doc.js'
+import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, presetPostfix, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -144,8 +144,6 @@ function engineNode(node) {
   }
 }
 
-const CALLABLE = ['paren', 'bracket']
-
 // Joins juxtaposed factors. Writes * when adjacency would change meaning,
 // for example (x + 1)2, or x(y), which the parser reads as a call.
 function joinFactors(parts) {
@@ -182,7 +180,7 @@ function engineOperand(nodes, write = engineNode) {
     }
     const text = write(node)
     const next = nodes[i + 1]
-    const isCall = node.type === 'token' && node.kind === 'identifier' && !!next && CALLABLE.includes(next.type)
+    const isCall = isCallPair(node, next)
     parts.push({ text, isCall })
   }
   const merged = []

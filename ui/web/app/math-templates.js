@@ -4,7 +4,7 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
 } from './math-doc.js'
 import { setCaret } from './math-edit.js'
 
@@ -32,8 +32,28 @@ function add(name, tab, build, options = {}) {
   templates.set(name, { name, tab, build, ...options })
 }
 
+// Shared insertion IDs are independent of a template's primary tab: Greek
+// pi and theta are also present in their alphabetical group.
+export const PINNED_TOP_TEMPLATES = Object.freeze([
+  ['square', 'Square', '□²', true],
+  ['power', 'Power', '□^□', true],
+  ['sqrt', 'Square root', '√□', true],
+  ['nthroot', 'Nth root', 'ⁿ√□', true],
+  ['fraction', 'Fraction', '□/□', true],
+  ['logbase', 'Log with base', 'logᵦ', true],
+  ['pi', 'Pi', 'π'],
+  ['theta', 'Theta', 'θ'],
+  ['infinity', 'Infinity', '∞'],
+  ['integral', 'Integral', '∫'],
+  ['ddx', 'Derivative d/dx', 'd/dx'],
+].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
+
 // Pinned top row
-add('square', 'pinned', () => ({ nodes: [sup(emptyRow(), row([num(2)]))], baseSlot: 'base' }))
+add('square', 'pinned', () => {
+  const exponent = num(2)
+  exponent[SQUARE_DEFAULT_EXPONENT] = true
+  return { nodes: [sup(emptyRow(), row([exponent]))], baseSlot: 'base' }
+})
 add('power', 'pinned', () => ({ nodes: [sup(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('sqrt', 'pinned', () => ({ nodes: [sqrt(emptyRow())] }))
 add('nthroot', 'pinned', () => ({ nodes: [nthroot(emptyRow(), emptyRow())] }))
@@ -163,7 +183,7 @@ export function buildTemplate(name) {
 export function insertTemplateByName(doc, name, edit) {
   const built = buildTemplate(name)
   const nodes = built.nodes
-  if (nodes.length === 1 && slotCount(nodes[0]) > 0) {
+  if (nodes.length === 1) {
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc
   }
@@ -171,8 +191,9 @@ export function insertTemplateByName(doc, name, edit) {
   for (const node of nodes) {
     if (slotCount(node) > 0 && !structured) {
       structured = node
+      const wrapper = built.focusPath && [...doc.caret.path, { index: doc.caret.offset, slot: 'body' }]
       edit.insertTemplate(doc, node, { baseSlot: built.baseSlot })
-      if (built.focusPath) setCaret(doc, doc.caret.path.concat(built.focusPath), 0)
+      if (wrapper) setCaret(doc, wrapper.concat(built.focusPath), 0)
     } else {
       edit.insertNode(doc, node)
     }

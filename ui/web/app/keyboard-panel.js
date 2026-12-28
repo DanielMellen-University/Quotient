@@ -1,8 +1,9 @@
-// QT-136: shared keyboard shell; QT-139 supplies the Basic key group.
-import { BASIC_TEMPLATES, buildTemplate, insertTemplateByName } from './math-templates.js'
+// The shared web math keyboard, including the pinned insertion row (QT-137).
+import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { insertNode, insertTemplate } from './math-edit.js'
+import { BASIC_TEMPLATES, buildTemplate, PINNED_TOP_TEMPLATES } from './math-templates.js'
+
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
   ['greek-lower', 'Lowercase Greek', 'α–ω'],
@@ -75,14 +76,30 @@ export function browserKeyboardStorage(win) {
   try { return win.localStorage } catch { return null }
 }
 
-function basicEditorInput(dock) {
+// Resolve at activation time; graph rows may have been reordered, deleted,
+// or redrawn since the dock opened. Never send a graph key to Solve.
+export function keyboardInput(dock) {
   const owner = dock.ownerDocument
   if (dock.id === 'solve-keyboard') return owner.getElementById('solve-input')
   if (dock.id !== 'graph-keyboard') return null
   const rows = owner.getElementById('rows')
+  if (!rows) return null
   const focused = owner.activeElement
-  if (focused?.matches('input.row-input') && rows?.contains(focused)) return focused
-  return rows?.querySelector('.row.active input.row-input') || rows?.querySelector('input.row-input')
+  if (focused?.matches('input.row-input') && rows.contains(focused)) return focused
+  return rows.querySelector('.row.active input.row-input') || rows.querySelector('input.row-input')
+}
+
+function connectTemplateButton(button, dock, id) {
+  const doc = dock.ownerDocument
+  // Don't blur an active editor on mouse-down. Its live structured
+  // selection remains intact until click; touch still scrolls naturally.
+  button.addEventListener('pointerdown', event => {
+    if (event.pointerType === 'mouse' && event.button === 0 &&
+        doc.activeElement === keyboardInput(dock)) event.preventDefault()
+  })
+  button.addEventListener('click', () => {
+    mathEditorFor(keyboardInput(dock))?.insertKeyboardTemplate(id)
+  })
 }
 
 function mountBasicKeys(doc, dock, group) {
@@ -101,22 +118,7 @@ function mountBasicKeys(doc, dock, group) {
       math.textContent = caption
     }
     button.append(math)
-    button.addEventListener('pointerdown', event => {
-      if (event.pointerType === 'mouse' && event.button === 0 &&
-          doc.activeElement === basicEditorInput(dock)) event.preventDefault()
-    })
-    button.addEventListener('click', async () => {
-      const input = basicEditorInput(dock)
-      if (!input) return
-      // The editor is already attached by the app. Keep its browser-only
-      // initialization out of the keyboard preference helpers used by Node.
-      const { mathEditorFor } = await import('./math-editor.js')
-      const editor = mathEditorFor(input)
-      if (!input.isConnected || !editor) return
-      input.focus({ preventScroll: true })
-      editor.sync()
-      editor.applyEdit(doc => insertTemplateByName(doc, id, { insertNode, insertTemplate }))
-    })
+    connectTemplateButton(button, dock, id)
     group.append(button)
   }
 }
@@ -161,6 +163,24 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   top.dataset.keyboardRegion = 'top'
   top.setAttribute('role', 'group')
   top.setAttribute('aria-label', 'Pinned templates')
+  for (const { id, label, caption, structured } of PINNED_TOP_TEMPLATES) {
+    const button = node(doc, 'button', 'keyboard-template')
+    button.type = 'button'
+    button.dataset.keyboardTemplate = id
+    button.setAttribute('aria-label', label)
+    button.title = label
+    const symbol = node(doc, 'span', 'keyboard-key-preview')
+    if (structured) {
+      // Render only the fixed, shipped key definition (not input markup).
+      symbol.innerHTML = renderMath(createDocument(buildTemplate(id).nodes))
+    } else {
+      symbol.textContent = caption
+    }
+    symbol.setAttribute('aria-hidden', 'true')
+    button.append(symbol)
+    connectTemplateButton(button, dock, id)
+    top.append(button)
+  }
   const bottom = node(doc, 'div', 'keyboard-pinned')
   bottom.dataset.keyboardRegion = 'bottom'
   bottom.setAttribute('role', 'group')

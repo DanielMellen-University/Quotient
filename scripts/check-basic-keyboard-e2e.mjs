@@ -215,3 +215,37 @@ basicKeyboardScenarios.push({
     return 'blank suffixes cancel in both real editors and leave normal typing'
   },
 })
+
+basicKeyboardScenarios.push({
+  name: 'QT-139 degree and prime preserve operators and bind complete operands',
+  async fn(page) {
+    for (const surface of [solve, graph]) {
+      await reveal(page, surface)
+      for (const [initial, id, draft, typed, continuation] of [
+        ['x+', 'degrees', 'x + °', 'x + (90 * pi / 180)', '90'],
+        ['y =', 'prime', 'y = ′', 'y = x′', 'x'],
+      ]) {
+        await setSource(page, surface.input, initial)
+        await click(page, keySelector(surface, id))
+        await page.waitFor(async () => (await sourceState(page, surface.input)).source === draft, 2000, initial + ' postfix draft')
+        assert.deepEqual(await sourceState(page, surface.input), { source: draft, focused: true, path: '2.base' })
+        await page.s.send('Input.insertText', { text: continuation })
+        assert.equal((await sourceState(page, surface.input)).source, typed)
+      }
+      for (const [initial, id, expected] of [
+        ['sin(x)', 'prime', '(sin(x))′'],
+        ['cos[x]!', 'prime', '(cos[x]!)′'],
+        ['x!!', 'degrees', '((x!!) * pi / 180)'],
+        ['x', 'degrees', '(x * pi / 180)'],
+      ]) {
+        await setSource(page, surface.input, initial)
+        await click(page, keySelector(surface, id))
+        await page.waitFor(async () => (await sourceState(page, surface.input)).source === expected, 2000, initial + ' complete postfix')
+        assert.deepEqual(await sourceState(page, surface.input), { source: expected, focused: true, path: '' })
+      }
+      await setSource(page, surface.input)
+      await click(page, surface.dock + ' .keyboard-toggle')
+    }
+    return 'operators stay outside fresh bases; complete calls and postfixes keep their meaning'
+  },
+})
