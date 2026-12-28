@@ -47,3 +47,12 @@ test('mathHtml nests right-associative power chains inside one superscript', () 
   assert.equal(mathHtml('e^-x^2'), '<span class="math"><i>e</i><sup>-<i>x</i><sup>2</sup></sup></span>')
   assert.ok(mathHtml('x^2').includes('<sup>2</sup>'))
 })
+
+test('mathHtml keeps compound exponents inside one superscript', () => {
+  const product = mathHtml('y = C * e^((1/2) * x^2)')
+  assert.equal(product, '<span class="math"><i>y</i> = <i>C</i><span class="m-op">\u00b7</span><i>e</i><sup>(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup></span>')
+  assert.equal(mathHtml('e^(x^2 / 2)'), '<span class="math"><i>e</i><sup><i>x</i><sup>2</sup> / 2</sup></span>')
+  assert.equal(mathHtml('e^((1/2) * x^2 + x)'), '<span class="math"><i>e</i><sup>(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup> + <i>x</i></sup></span>')
+  assert.equal(mathHtml('e^(-(1/2) * x^2)'), '<span class="math"><i>e</i><sup>-(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup></span>')
+  assert.ok(!mathHtml('y = C * e^((1/2) * x^2)').includes('</sup><span class="m-op">'))
+})
