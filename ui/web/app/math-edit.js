@@ -293,6 +293,93 @@ export function moveRight(doc) {
 }
 
 // Vertical neighbour slot inside the same structure, if any.
+function verticalTarget(node, slot, dir) {
+  if (node.type === 'matrix') {
+    const [, r, c] = slot.split(':').map(Number)
+    const nr = r + dir
+    if (nr < 0 || nr >= node.rows) return null
+    return 'cell:' + nr + ':' + c
+  }
+  if (node.type === 'frac') {
+    if (slot === 'numerator' && dir > 0) return 'denominator'
+    if (slot === 'denominator' && dir < 0) return 'numerator'
+    return null
+  }
+  if (node.type === 'sup' || node.type === 'sub' || node.type === 'subsup' || node.type === 'logbase') {
+    const names = slotNames(node)
+    if (slot === 'base') {
+      if (dir < 0 && names.includes('upper')) return 'upper'
+      if (dir > 0 && names.includes('lower')) return 'lower'
+      return null
+    }
+    return 'base'
+  }
+  if (node.type === 'nthroot') {
+    if (slot === 'index' && dir > 0) return 'radicand'
+    if (slot === 'radicand' && dir < 0) return 'index'
+    return null
+  }
+  if (node.type === 'bigop') {
+    if (slot === 'body') {
+      if (dir < 0 && node.upper !== undefined) return 'upper'
+      if (dir > 0 && node.lower !== undefined) return 'lower'
+      return null
+    }
+    if (slot === 'upper' && dir > 0) return 'body'
+    if (slot === 'lower' && dir < 0) return 'body'
+    return null
+  }
+  if (node.type === 'derivative') {
+    if (slot === 'body' && dir < 0 && node.order !== undefined) return 'order'
+    if (slot === 'order' && dir > 0) return 'body'
+    return null
+  }
+  if (node.type === 'piecewise') {
+    const order = slotNames(node)
+    const lines = []
+    for (const name of order) {
+      const line = name === 'otherwise' ? 'otherwise' : name.split(':')[1]
+      if (!lines.includes(line)) lines.push(line)
+    }
+    const line = slot === 'otherwise' ? 'otherwise' : slot.split(':')[1]
+    const kind = slot === 'otherwise' ? 'value' : slot.split(':')[0]
+    const at = lines.indexOf(line) + dir
+    if (at < 0 || at >= lines.length) return null
+    const target = lines[at]
+    if (target === 'otherwise') return 'otherwise'
+    const same = kind + ':' + target
+    return order.includes(same) ? same : 'value:' + target
+  }
+  return null
+}
+
+function moveVertical(doc, dir) {
+  clearSelection(doc)
+  let path = clonePath(doc.caret.path)
+  let offset = doc.caret.offset
+  while (path.length > 0) {
+    const parent = parentOf(doc.root, path)
+    const target = verticalTarget(parent.node, parent.slot, dir)
+    if (target) {
+      const targetPath = path.slice(0, -1).concat([{ index: parent.index, slot: target }])
+      const r = rowAt(doc.root, targetPath)
+      doc.caret = pos(targetPath, Math.min(offset, endOffset(r)))
+      return doc
+    }
+    offset = parent.index
+    path = path.slice(0, -1)
+  }
+  return doc
+}
+
+export function moveUp(doc) {
+  return moveVertical(doc, -1)
+}
+
+export function moveDown(doc) {
+  return moveVertical(doc, 1)
+}
+
 
 export function setCaret(doc, path, offset) {
   const r = rowAt(doc.root, path)

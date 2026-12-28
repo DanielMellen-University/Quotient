@@ -221,3 +221,51 @@ test('right walks matrix cells in reading order', () => {
   for (let i = 0; i < 3; i++) { moveRight(doc); valid(doc); seen.push(doc.caret.path.length ? doc.caret.path[0].slot : 'out') }
   assert.deepEqual(seen, ['cell:0:0', 'cell:0:1', 'cell:0:2', 'out'])
 })
+
+import { moveDown, moveUp } from '../ui/web/app/math-edit.js'
+
+test('up and down move between fraction, script, and matrix slots', () => {
+  const doc = createDocument()
+  insertTemplate(doc, frac())
+  type(doc, '1')
+  moveDown(doc)
+  valid(doc)
+  assert.equal(doc.caret.path[0].slot, 'denominator')
+  type(doc, '2')
+  moveUp(doc)
+  valid(doc)
+  assert.equal(doc.caret.path[0].slot, 'numerator')
+  moveUp(doc)
+  assert.equal(doc.caret.path[0].slot, 'numerator')
+
+  const m = createDocument()
+  insertTemplate(m, matrix(2, 2))
+  moveDown(m)
+  valid(m)
+  assert.equal(m.caret.path[0].slot, 'cell:1:0')
+  moveRight(m)
+  moveUp(m)
+  valid(m)
+  assert.equal(m.caret.path[0].slot, 'cell:0:1')
+
+  const s = type(createDocument(), 'x')
+  insertTemplate(s, sup(), { baseSlot: 'base' })
+  moveDown(s)
+  valid(s)
+  assert.equal(s.caret.path[0].slot, 'base')
+  moveUp(s)
+  valid(s)
+  assert.equal(s.caret.path[0].slot, 'upper')
+})
+
+test('up and down move between piecewise branches', () => {
+  const p = createDocument()
+  insertTemplate(p, piecewise([{ condition: emptyRow() }, { condition: emptyRow() }]))
+  assert.equal(p.caret.path[0].slot, 'value:0')
+  moveDown(p)
+  valid(p)
+  assert.equal(p.caret.path[0].slot, 'value:1')
+  moveUp(p)
+  valid(p)
+  assert.equal(p.caret.path[0].slot, 'value:0')
+})
