@@ -84,7 +84,7 @@ test('cursor paths resolve to slot rows', () => {
   assert.equal(rowAt(doc.root, [{ index: 3, slot: 'body' }]), null)
 })
 
-import { insertNode, insertTemplate, insertToken, setCaret } from '../ui/web/app/math-edit.js'
+import { insertNode, insertScientificDigit, insertTemplate, insertToken, setCaret } from '../ui/web/app/math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -787,4 +787,14 @@ test('scientific digit keys follow calculator order and use exact number nodes',
   for (const digit of SCIENTIFIC_DIGITS) {
     assert.deepEqual(buildTemplate(digit).nodes, [num(digit)])
   }
+})
+
+
+test('scientific digits combine with typed digits into one literal in any slot', () => {
+  const doc = createDocument([sqrt([num(1)])])
+  setCaret(doc, [{ index: 0, slot: 'radicand' }], 1)
+  for (const digit of ['2', '0', '3']) assert.equal(insertScientificDigit(doc, digit), true)
+  assert.equal(insertScientificDigit(doc, '12'), false)
+  assert.deepEqual(valid(doc).root.children[0].radicand.children, [num(1203)])
+  assert.equal(toEditorSource(doc), 'sqrt(1203)')
 })

@@ -743,6 +743,13 @@ export function insertTypedExpression(doc, source, singleCharacter = false) {
   return true
 }
 
+// Keypad digits take the same typed-token path as physical entry; repeated
+// clicks form a single literal, not adjacent number operands.
+export function insertScientificDigit(doc, digit) {
+  if (typeof digit !== 'string' || !/^[0-9]$/.test(digit)) return false
+  return insertTypedExpression(doc, { children: [token(digit, 'number')] }, true)
+}
+
 const DELIMITER_OPENERS = new Map([['(', paren], ['[', bracket], ['|', abs], ['√', sqrt]])
 const PAREN_FUNCTIONS = new Map([['sqrt', sqrt], ['floor', floor], ['ceil', ceil]])
 const DELIMITER_ENDS = new Map([
