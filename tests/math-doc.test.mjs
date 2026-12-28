@@ -731,3 +731,13 @@ test('Basic Prime stays with its operand', () => {
   assert.equal(doc.root.children[0].base.children[0].value, 'x')
   assert.equal(doc.root.children[0].upper.children[0].value, 'prime')
 })
+
+test('Basic Partial derivative retains body and variable slots', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'partial', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'f')
+  assert.ok(edit.movePlaceholder(doc, 1))
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'partial(f, x)')
+})

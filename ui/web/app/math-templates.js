@@ -59,6 +59,7 @@ export const BASIC_TEMPLATES = Object.freeze([
   ['ln', 'Natural logarithm', 'ln(□)', true],
   ['exp', 'Exponential e to a power', 'e^□', true],
   ['prime', 'Prime derivative mark', '□′', true],
+  ['partial', 'Partial derivative', '∂/∂□', true],
 ].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
 // Basic tab
