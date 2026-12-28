@@ -356,7 +356,7 @@ test('wrap selection in fraction, radical, superscript, and parentheses', () => 
   assert.equal(none.caret.path[0].slot, 'radicand')
 })
 
-import { toEngineSource } from '../ui/web/app/math-serialize.js'
+import { toEngineSource, toEditorSource } from '../ui/web/app/math-serialize.js'
 
 function source(doc) {
   return toEngineSource(doc)
@@ -671,4 +671,46 @@ test('QT141 fills each named function body without losing its call or argument c
     type(doc, 'x')
     assert.equal(source(doc).source, name + '(x)')
   }
+})
+
+
+test('QT141 cancels just an untouched generated call after a preceding operator', () => {
+  for (const { keys } of TRIG_KEY_FAMILIES) for (const name of keys) {
+    const doc = type(createDocument(), 'x+')
+    insertTemplateByName(doc, name, edit)
+    const copied = cloneDocument(doc)
+    edit.backspaceExpression(copied)
+    valid(copied)
+    assert.equal(toEditorSource(copied), 'x + ', name)
+    assert.deepEqual(copied.caret, { path: [], offset: 2 }, name)
+    assert.equal(toEditorSource(doc), 'x + ' + name + '()', 'cloning preserves independent history')
+  }
+})
+
+test('QT141 does not cancel typed, edited, or JSON-round-tripped function names', () => {
+  const typed = createDocument([id('sin'), paren(emptyRow())])
+  edit.setCaret(typed, [{ index: 1, slot: 'body' }], 0)
+  edit.backspaceExpression(typed)
+  assert.equal(toEditorSource(typed), 'sin')
+
+  const generated = createDocument()
+  insertTemplateByName(generated, 'sin', edit)
+  const serialized = JSON.parse(JSON.stringify(generated))
+  edit.backspaceExpression(serialized)
+  assert.equal(toEditorSource(serialized), 'sin', 'the wire format must omit editor provenance')
+
+  type(generated, 'x')
+  edit.backspaceExpression(generated)
+  assert.equal(toEditorSource(generated), 'sin()')
+  edit.backspaceExpression(generated)
+  assert.equal(toEditorSource(generated), 'sin', 'a previously populated call is not untouched')
+})
+
+test('QT141 provenance requires the matching generated name, not merely its spelling', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'sin', edit)
+  doc.root.children[0] = id('sin')
+  edit.backspaceExpression(doc)
+  valid(doc)
+  assert.equal(toEditorSource(doc), 'sin')
 })

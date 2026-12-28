@@ -28,6 +28,10 @@ export const BIGOPS = ['integral', 'sum', 'product', 'limit']
 export const DERIVATIVES = ['derivative', 'partial']
 export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']
 
+// Editor-only pairing between a virtual key's generated name and argument
+// shell. Symbol-keyed provenance stays out of engine and clipboard JSON.
+export const KEYBOARD_CALL_PAIR = Symbol('keyboard call pair')
+
 const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
 
 export function typingWordKind(text) {
@@ -150,7 +154,11 @@ function keepRange(node, copy) {
 
 export function cloneNode(node) {
   if (node.type === 'row') return keepRange(node, { type: 'row', children: node.children.map(cloneNode) })
-  if (node.type === 'token') return keepRange(node, { type: 'token', kind: node.kind, value: node.value })
+  if (node.type === 'token') {
+    const copy = { type: 'token', kind: node.kind, value: node.value }
+    if (node[KEYBOARD_CALL_PAIR]) copy[KEYBOARD_CALL_PAIR] = node[KEYBOARD_CALL_PAIR]
+    return keepRange(node, copy)
+  }
   if (node.type === 'placeholder') return { type: 'placeholder' }
   const copy = { ...node }
   for (const name of slotNames(node)) setSlot(copy, name, cloneNode(getSlot(node, name)))

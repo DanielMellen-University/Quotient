@@ -4,7 +4,7 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, KEYBOARD_CALL_PAIR,
 } from './math-doc.js'
 
 const id = name => token(name, 'identifier')
@@ -72,7 +72,9 @@ for (const name of GREEK_LOWER) add(name, 'greek-lower', () => ({ nodes: [name =
 for (const name of GREEK_UPPER) add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
 
 // sin cos tab
-for (const { keys } of TRIG_KEY_FAMILIES) for (const name of keys) add(name, 'sincos', () => fn(name))
+for (const { keys } of TRIG_KEY_FAMILIES) {
+  for (const name of keys) add(name, 'sincos', () => fn(name), { cancelEmptyCall: true })
+}
 
 // Operators tab
 add('piecewise-2', 'operators', () => ({ nodes: [piecewise([{ condition: emptyRow() }, { condition: emptyRow() }])] }))
@@ -137,6 +139,10 @@ export function buildTemplate(name) {
 export function insertTemplateByName(doc, name, edit) {
   const built = buildTemplate(name)
   const nodes = built.nodes
+  if (templates.get(name).cancelEmptyCall) {
+    const pair = Symbol(name)
+    for (const node of nodes) node[KEYBOARD_CALL_PAIR] = pair
+  }
   if (nodes.length === 1 && slotCount(nodes[0]) > 0) {
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc

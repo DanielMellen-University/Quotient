@@ -4,7 +4,7 @@
 
 import {
   abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isEmptyRow, paren, parentOf, placeholder,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, KEYBOARD_CALL_PAIR,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -113,10 +113,26 @@ export function deleteSelection(doc) {
   return true
 }
 
+function keyboardCallHead(parent) {
+  const pair = parent.node[KEYBOARD_CALL_PAIR]
+  const head = parent.row.children[parent.index - 1]
+  return pair && head?.[KEYBOARD_CALL_PAIR] === pair ? head : null
+}
+
 function insertNodes(doc, nodes) {
   if (nodes.length === 0) return
   deleteSelection(doc)
   const r = caretRow(doc)
+  if (doc.caret.path.length) {
+    const parent = parentOf(doc.root, doc.caret.path)
+    const head = keyboardCallHead(parent)
+    if (head) {
+      // Once an argument is entered the call is no longer untouched, even
+      // if the user later erases that argument.
+      delete head[KEYBOARD_CALL_PAIR]
+      delete parent.node[KEYBOARD_CALL_PAIR]
+    }
+  }
   if (isEmptyRow(r)) r.children.splice(0, 1)
   const copies = nodes.map(cloneNode)
   r.children.splice(doc.caret.offset, 0, ...copies)
@@ -582,6 +598,11 @@ export function backspaceExpression(doc) {
   }
   if (path.length === 0) return doc
   const parent = parentOf(doc.root, path)
+  if (parent.slot === 'body' && isEmptyRow(active) && keyboardCallHead(parent)) {
+    removeRange(parent.row, parent.index - 1, parent.index + 1)
+    setCaret(doc, path.slice(0, -1), parent.index - 1)
+    return doc
+  }
   const peel = ['frac', 'sub', 'sup', 'subsup'].includes(parent.node.type) && isEmptyRow(active) ||
     ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil'].includes(parent.node.type)
   if (!peel || structureIsEmpty(parent.node)) return deleteBackward(doc)

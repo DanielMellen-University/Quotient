@@ -356,6 +356,93 @@ async function testWholeArcLabels(page) {
   return 'arc spellings stay on one line in balanced six- and three-column grids'
 }
 
+async function testCancelEmptyCalls(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  for (const name of allFunctions) {
+    await prepare(page, solve)
+    await click(page, solveDock + ' ' + key(name))
+    await page.key('Backspace')
+    assert.deepEqual(await editorState(page, solve), { value: '', focused: true, inside: false, offset: 0 }, name)
+  }
+  await prepare(page, solve, 'x + ')
+  await click(page, solveDock + ' ' + key('arcsinh'))
+  await page.key('Backspace')
+  assert.deepEqual(await editorState(page, solve), { value: 'x + ', focused: true, inside: false, offset: 3 })
+  await page.key('z', 2)
+  assert.deepEqual(await editorState(page, solve), { value: 'x + arcsinh()', focused: true, inside: true, offset: 12 })
+  await page.key('z', 2)
+  assert.equal((await editorState(page, solve)).value, 'x + ')
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+
+  await page.clickLabel('Graph')
+  await showTrig(page, graphDock)
+  if (!await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(graphSecond)}))`)) await click(page, '#add-row')
+  const neighbor = (await editorState(page, graphFirst)).value
+  for (const prefix of ['', 'y = ']) {
+    await prepare(page, graphSecond, prefix)
+    await click(page, graphDock + ' ' + key('arccsch'))
+    await page.key('Backspace')
+    assert.deepEqual(await editorState(page, graphSecond), { value: prefix, focused: true, inside: false, offset: prefix.trimEnd().length })
+    await page.key('z', 2)
+    assert.equal((await editorState(page, graphSecond)).value, prefix + 'arccsch()')
+    await page.key('z', 2)
+    assert.equal((await editorState(page, graphSecond)).value, prefix)
+  }
+  assert.equal((await editorState(page, graphFirst)).value, neighbor)
+  await click(page, graphDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, graphDock + ' .keyboard-toggle')
+  await page.clickLabel('Solve')
+  return 'all 24 untouched calls cancel atomically; Solve and Graph prefixes, neighbors and undo are preserved'
+}
+
+async function testKeepTypedAndEditedCalls(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  await prepare(page, solve)
+  await page.s.send('Input.insertText', { text: 'sin()' })
+  await inspect(page, "document.querySelector('#solve-input').setSelectionRange(4, 4)")
+  await page.key('Backspace')
+  assert.equal((await editorState(page, solve)).value, 'sin', 'a deliberately typed name must survive')
+  await prepare(page, solve)
+  await click(page, solveDock + ' ' + key('sin'))
+  await page.s.send('Input.insertText', { text: 'x' })
+  await page.key('Backspace')
+  assert.equal((await editorState(page, solve)).value, 'sin()')
+  await page.key('Backspace')
+  assert.equal((await editorState(page, solve)).value, 'sin', 'the generated name is retained after an argument was entered')
+
+  await prepare(page, solve, 'x + z')
+  await inspect(page, "document.querySelector('#solve-input').setSelectionRange(4, 5)")
+  await click(page, solveDock + ' ' + key('cos'))
+  assert.equal((await editorState(page, solve)).value, 'x + cos()')
+  await page.key('Backspace')
+  assert.equal((await editorState(page, solve)).value, 'x + ', 'only the inserted call is canceled')
+  await page.key('z', 2)
+  await page.key('z', 2)
+  assert.equal((await editorState(page, solve)).value, 'x + z')
+  const restoredSelection = await inspect(page, `
+    const input = document.querySelector('#solve-input')
+    return input.value.slice(input.selectionStart, input.selectionEnd).trim()
+  `)
+  assert.equal(restoredSelection, 'z')
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  await page.clickLabel('Graph')
+  await showTrig(page, graphDock)
+  if (!await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(graphSecond)}))`)) await click(page, '#add-row')
+  await prepare(page, graphSecond)
+  await page.s.send('Input.insertText', { text: 'sin()' })
+  await inspect(page, `document.querySelector(${JSON.stringify(graphSecond)}).setSelectionRange(4, 4)`)
+  await page.key('Backspace')
+  assert.equal((await editorState(page, graphSecond)).value, 'sin', 'typed Graph names must also survive')
+  await click(page, graphDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, graphDock + ' .keyboard-toggle')
+  await page.clickLabel('Solve')
+  return 'typed names survive in both workspaces; edited names and the original expression selection are preserved'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -373,4 +460,6 @@ export const trigScenarios = [
   { name: 'QT-141 shows exact arc names and available inverse keys in both themes', fn: testArcCaptions },
   { name: 'QT-141 continues an expression after leaving a completed argument', fn: testArgumentExit },
   { name: 'QT-141 long arc captions remain whole on desktop and mobile', fn: testWholeArcLabels },
+  { name: 'QT-141 Backspace cancels untouched generated calls', fn: testCancelEmptyCalls },
+  { name: 'QT-141 Backspace preserves typed names and preserves selection history', fn: testKeepTypedAndEditedCalls },
 ]
