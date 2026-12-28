@@ -137,3 +137,20 @@ bash scripts/check-engine.sh
 ```
 
 This runs the engine and UI tests, builds the native library and the engine WASM module, checks the WASM size and memory budgets, runs the golden, corpus, and fuzz checks, runs the engine benchmarks, builds the web bundle, runs the graph performance and browser smoke checks, and builds the desktop binary.
+
+### Web build
+
+```sh
+bash scripts/check-ui.sh
+bash scripts/build-ui-web.sh build/ui-web
+python3 -m http.server 8931 --directory build/ui-web
+```
+
+`check-ui.sh` runs the UI tests and builds the bundle into `build/ui-check/web`. `build-ui-web.sh` builds just the bundle into the directory you give it. Open <http://localhost:8931/> to use the app. Browsers do not load WebAssembly from a `file://` page, so serve the folder over HTTP.
+
+To run the browser checks on their own:
+
+```sh
+node scripts/check-graph-perf.mjs build/ui-web
+node scripts/check-e2e.mjs build/ui-web
+```
