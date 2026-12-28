@@ -659,3 +659,16 @@ test('QT141 catalog has 24 distinct callable functions in four keyboard families
     }
   }
 })
+
+
+test('QT141 fills each named function body without losing its call or argument caret', () => {
+  for (const { keys } of TRIG_KEY_FAMILIES) for (const name of keys) {
+    const doc = createDocument()
+    insertTemplateByName(doc, name, edit)
+    valid(doc)
+    assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'body' }], offset: 0 })
+    assert.equal(source(doc).incomplete, true)
+    type(doc, 'x')
+    assert.equal(source(doc).source, name + '(x)')
+  }
+})
