@@ -665,3 +665,15 @@ test('Basic multiplication and division preserve symbol and fraction semantics',
   type(quotient, 'y')
   assert.equal(source(quotient).source, '(x)/(y)')
 })
+
+test('Basic composition enters the innermost argument of nested function calls', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'compose', edit)
+  assert.deepEqual(doc.caret, {
+    path: [{ index: 1, slot: 'body' }, { index: 1, slot: 'body' }], offset: 0,
+  })
+  assert.equal(source(doc).incomplete, true)
+  type(doc, 'x')
+  valid(doc)
+  assert.equal(source(doc).source, 'f(g(x))')
+})

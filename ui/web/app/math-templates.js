@@ -6,6 +6,7 @@ import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
   matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token,
 } from './math-doc.js'
+import { setCaret } from './math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -50,6 +51,7 @@ export const BASIC_TEMPLATES = Object.freeze([
   ['<=', 'Less than or equal to', '≤'],
   ['cdot', 'Multiplication dot', '⋅'],
   ['divide', 'Division fraction', '□/□', true],
+  ['compose', 'Function composition', 'f ∘ g', true],
 ].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
 // Basic tab
@@ -59,7 +61,11 @@ add('divide', 'basic', () => ({ nodes: [frac(emptyRow(), emptyRow())] }))
 add('degrees', 'basic', () => ({ nodes: [sup(emptyRow(), row([sym('deg')]))], baseSlot: 'base' }))
 add('paren', 'basic', () => ({ nodes: [paren(emptyRow())] }))
 add('abs', 'basic', () => ({ nodes: [abs(emptyRow())] }))
-add('compose', 'basic', () => ({ nodes: [sym('compose')] }))
+// f(g(□)) preserves composition as nested calls in engine source.
+add('compose', 'basic', () => ({
+  nodes: [id('f'), paren(row([id('g'), paren(emptyRow())]))],
+  focusPath: [{ index: 1, slot: 'body' }],
+}))
 add('fx', 'basic', () => fn('f'))
 add('ln', 'basic', () => fn('ln'))
 add('exp', 'basic', () => ({ nodes: [sup(row([sym('e')]), emptyRow())] }))
@@ -132,7 +138,7 @@ export function buildTemplate(name) {
   const t = templates.get(name)
   if (!t) throw new Error('unknown template ' + name)
   const built = t.build()
-  return { nodes: built.nodes, baseSlot: built.baseSlot || null }
+  return { nodes: built.nodes, baseSlot: built.baseSlot || null, ...(built.focusPath ? { focusPath: built.focusPath } : {}) }
 }
 
 // Inserts a keyboard template at the caret. Multi-node templates insert each
@@ -149,6 +155,7 @@ export function insertTemplateByName(doc, name, edit) {
     if (slotCount(node) > 0 && !structured) {
       structured = node
       edit.insertTemplate(doc, node, { baseSlot: built.baseSlot })
+      if (built.focusPath) setCaret(doc, doc.caret.path.concat(built.focusPath), 0)
     } else {
       edit.insertNode(doc, node)
     }
