@@ -119,6 +119,39 @@ function keyboardCallHead(parent) {
   return pair && head?.[KEYBOARD_CALL_PAIR] === pair ? head : null
 }
 
+// Native selection refreshes rebuild source spans, not the expression.
+// Retain an untouched pair only if the whole unspanned tree still matches;
+// two call heads with the same spelling are not interchangeable.
+export function restoreKeyboardCallPairs(previous, current) {
+  const restorations = []
+  function collect(oldNode, freshNode) {
+    if (!oldNode || !freshNode || oldNode.type !== freshNode.type) return
+    if (oldNode.type === 'row') {
+      if (oldNode.children.length !== freshNode.children.length) return
+      oldNode.children.forEach((node, index) => {
+        const fresh = freshNode.children[index]
+        if (node?.type === 'paren' && fresh?.type === 'paren' &&
+            isEmptyRow(node.body) && isEmptyRow(fresh.body) &&
+            keyboardCallHead({ node, row: oldNode, index })) {
+          restorations.push([freshNode.children[index - 1], fresh, node[KEYBOARD_CALL_PAIR]])
+        }
+        collect(node, fresh)
+      })
+    } else {
+      for (const slot of slotNames(oldNode)) collect(getSlot(oldNode, slot), getSlot(freshNode, slot))
+    }
+  }
+  collect(previous, current)
+  if (!restorations.length) return false
+  const skipSpans = (key, value) => key === 'start' || key === 'end' ? undefined : value
+  if (JSON.stringify(previous, skipSpans) !== JSON.stringify(current, skipSpans)) return false
+  for (const [head, shell, pair] of restorations) {
+    head[KEYBOARD_CALL_PAIR] = pair
+    shell[KEYBOARD_CALL_PAIR] = pair
+  }
+  return true
+}
+
 function insertNodes(doc, nodes) {
   if (nodes.length === 0) return
   deleteSelection(doc)

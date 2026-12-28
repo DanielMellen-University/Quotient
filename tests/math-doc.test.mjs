@@ -1098,3 +1098,39 @@ test('QT141 provenance requires the matching generated name, not merely its spel
   valid(doc)
   assert.equal(toEditorSource(doc), 'sin')
 })
+
+
+import { documentFromTyping } from '../ui/web/app/math-typing.js'
+
+test('QT141 native span refresh transfers only the matched untouched generated call', () => {
+  const previous = createDocument([id('sin'), paren(emptyRow()), op('+')])
+  insertTemplateByName(previous, 'sin', edit)
+  const text = toEditorSource(previous)
+  const refreshed = documentFromTyping(text)
+  assert.equal(edit.restoreKeyboardCallPairs(previous.root, refreshed.root), true)
+
+  const authored = cloneDocument(refreshed)
+  edit.setCaret(authored, [{ index: 1, slot: 'body' }], 0)
+  edit.backspaceExpression(authored)
+  assert.equal(toEditorSource(authored), 'sin + sin()')
+
+  edit.setCaret(refreshed, [{ index: 4, slot: 'body' }], 0)
+  edit.backspaceExpression(refreshed)
+  assert.equal(toEditorSource(refreshed), 'sin() + ')
+
+  const changed = documentFromTyping('cos() + sin()')
+  assert.equal(edit.restoreKeyboardCallPairs(previous.root, changed.root), false)
+  edit.setCaret(changed, [{ index: 4, slot: 'body' }], 0)
+  edit.backspaceExpression(changed)
+  assert.equal(toEditorSource(changed), 'cos() + sin')
+})
+
+test('QT141 refreshing authored or edited call spans does not create provenance', () => {
+  const authored = documentFromTyping('sin()')
+  assert.equal(edit.restoreKeyboardCallPairs(authored.root, documentFromTyping('sin()').root), false)
+  const edited = createDocument()
+  insertTemplateByName(edited, 'sin', edit)
+  type(edited, 'x')
+  edit.backspaceExpression(edited)
+  assert.equal(edit.restoreKeyboardCallPairs(edited.root, documentFromTyping('sin()').root), false)
+})

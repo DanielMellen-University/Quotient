@@ -525,6 +525,80 @@ export async function testCombinedTrigGoldens(page, visualDifference) {
   return 'combined pinned and trig keyboard matches desktop/mobile PNGs in both themes'
 }
 
+async function nativeArgumentRoundTrip(page, input, expected) {
+  await page.key('Home')
+  await page.key('End')
+  await page.key('ArrowLeft')
+  const state = await editorState(page, input)
+  assert.equal(state.value, expected, 'navigation must leave the source unchanged')
+  assert.ok(state.focused && state.inside, 'ArrowLeft must reenter the empty call')
+}
+
+async function testCancelAfterNativeNavigation(page) {
+  for (const [view, dock, input, prefix] of [
+    ['Solve', solveDock, solve, 'x + '],
+    ['Graph', graphDock, graphSecond, 'y = '],
+  ]) {
+    await page.clickLabel(view)
+    await showTrig(page, dock)
+    if (view === 'Graph' && !await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(input)}))`)) await click(page, '#add-row')
+    for (const [tab, selector] of [['Basic', '[data-basic-template="sin"]'], ['sin cos', key('sin')]]) {
+      await click(page, dock + ' [role=tab][aria-label="' + tab + '"]')
+      for (const initial of ['', prefix]) {
+        await prepare(page, input, initial)
+        await click(page, dock + ' ' + selector)
+        await nativeArgumentRoundTrip(page, input, initial + 'sin()')
+        await page.key('Backspace')
+        const after = await editorState(page, input)
+        assert.equal(after.value, initial, view + ' / ' + tab)
+        assert.ok(after.focused && !after.inside)
+        await page.key('z', 2)
+        assert.equal((await editorState(page, input)).value, initial + 'sin()', view + ' / ' + tab + ' undo')
+        await nativeArgumentRoundTrip(page, input, initial + 'sin()')
+        await page.key('Backspace')
+        assert.equal((await editorState(page, input)).value, initial, 'undo restores call provenance')
+      }
+    }
+    await click(page, dock + ' [role=tab][aria-label="Basic"]')
+    await click(page, dock + ' .keyboard-toggle')
+  }
+  await page.clickLabel('Solve')
+  return 'Home, End, ArrowLeft, Backspace, and undo work for both aliases in both workspaces'
+}
+
+async function testRetainAuthoredAfterNativeNavigation(page) {
+  for (const [view, dock, input] of [['Solve', solveDock, solve], ['Graph', graphDock, graphSecond]]) {
+    await page.clickLabel(view)
+    await showTrig(page, dock)
+    if (view === 'Graph' && !await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(input)}))`)) await click(page, '#add-row')
+    await prepare(page, input)
+    await page.s.send('Input.insertText', { text: 'sin()' })
+    await nativeArgumentRoundTrip(page, input, 'sin()')
+    await page.key('Backspace')
+    assert.equal((await editorState(page, input)).value, 'sin', view + ' deliberately typed call')
+
+    await prepare(page, input)
+    await click(page, dock + ' ' + key('sin'))
+    await page.s.send('Input.insertText', { text: 'x' })
+    await page.key('Backspace')
+    await nativeArgumentRoundTrip(page, input, 'sin()')
+    await page.key('Backspace')
+    assert.equal((await editorState(page, input)).value, 'sin', view + ' previously edited argument')
+
+    await prepare(page, input)
+    await page.s.send('Input.insertText', { text: 'sin() + ' })
+    await page.key('End')
+    await click(page, dock + ' ' + key('sin'))
+    await nativeArgumentRoundTrip(page, input, 'sin() + sin()')
+    await page.key('Backspace')
+    assert.equal((await editorState(page, input)).value, 'sin() + ', 'an identical authored neighbor remains unchanged')
+    await click(page, dock + ' [role=tab][aria-label="Basic"]')
+    await click(page, dock + ' .keyboard-toggle')
+  }
+  await page.clickLabel('Solve')
+  return 'authored, edited and identical neighboring names never acquire generated-call provenance'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -545,4 +619,6 @@ export const trigScenarios = [
   { name: 'QT-141 Backspace cancels untouched generated calls', fn: testCancelEmptyCalls },
   { name: 'QT-141 Backspace preserves typed names and preserves selection history', fn: testKeepTypedAndEditedCalls },
   { name: 'QT-141 shared selection replacement and cancellation work together', fn: testCrossTabSelection },
+  { name: 'QT-141 native navigation retains the generated call cancellation and undo', fn: testCancelAfterNativeNavigation },
+  { name: 'QT-141 native navigation does not mark authored or edited calls', fn: testRetainAuthoredAfterNativeNavigation },
 ]
