@@ -21,6 +21,7 @@ pub enum Msg {
     Rail { msg: quotient_ui.expression_rail.RailMsg }
     Solve { msg: quotient_ui.solve_tab.SolveMsg }
     GraphThis
+    Slider { msg: quotient_ui.parameter_sliders.SliderMsg }
 }
 
 pub struct Model {
@@ -39,6 +40,7 @@ pub struct Model {
     pub rail: quotient_ui.expression_rail.RailState = quotient_ui.expression_rail.default_state()
     pub solve: quotient_ui.solve_tab.SolveState = quotient_ui.solve_tab.default_state()
     pub pins: Vec<quotient_ui.solve_to_graph.Pin> = []
+    pub sliders: quotient_ui.parameter_sliders.SliderState = quotient_ui.parameter_sliders.empty_state()
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
@@ -140,6 +142,7 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         Msg.Rail { msg } => {
             quotient_ui.expression_rail.update(mut s.rail, move msg)
+            sync_sliders(mut s)
             s.input = quotient_ui.expression_rail.active_source(s.rail)
             s.math.set(s.input)
         }
@@ -165,6 +168,7 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         Msg.ResetView => { s.viewport = quotient_ui.viewport.Viewport {}; s.dragging = false }
         Msg.PanBy { dx, dy } => { s.viewport = quotient_ui.viewport.pan(mut s.viewport, dx, dy) }
         Msg.GraphThis => { graph_this(mut s) }
+        Msg.Slider { msg } => { quotient_ui.parameter_sliders.update(mut s.sliders, move msg) }
     }
     move cmds
 }
@@ -228,6 +232,7 @@ fn graph_workspace(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_
         v.col("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap }) { mut v =>
             v.col("rail-column", ui.Box { gap: layout.gap }) { mut v =>
                 quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+                draw_sliders(s, mut v, tokens)
             }
             graph_canvas(s, mut v, t, dark, layout, layout.graph_w)
         }
@@ -236,11 +241,19 @@ fn graph_workspace(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_
         v.row("graph-tab", ui.Box { w: .Fixed { pt: layout.graph_w }, gap: layout.gap, align: .Start }) { mut v =>
             v.col("rail-column", ui.Box { gap: layout.gap }) { mut v =>
                 quotient_ui.expression_rail.draw_rail(s.rail, mut v, tokens, |m| Msg.Rail { msg: m.clone() })
+                draw_sliders(s, mut v, tokens)
             }
             v.col("graph-main", ui.Box { w: .Fixed { pt: canvas_w }, gap: layout.gap }) { mut v =>
                 graph_canvas(s, mut v, t, dark, layout, canvas_w)
             }
         }
+    }
+}
+
+/// Keeps slider offers in step with every rail row.
+fn sync_sliders(mut s: Model) {
+    for row in s.rail.rows {
+        quotient_ui.parameter_sliders.sync_row(mut s.sliders, row.id, row.source.clone())
     }
 }
 
@@ -325,7 +338,7 @@ fn paint_polyline(poly: quotient_ui.curve_renderer.ScreenPolyline, mut v: ui.Vie
 fn paint_rail_curves(s: Model, gw: f32, gh: f32, mut v: ui.View<Msg>) {
     let view = view_state(s.viewport, gw, gh)
     let specs = quotient_ui.expression_rail.curve_specs(s.rail)
-    let sampled = quotient_ui.curve_renderer.sample_scene(specs, view, Map.new<str, f64>(), quotient_engine.numeric.AngleMode.Rad)
+    let sampled = quotient_ui.curve_renderer.sample_scene(specs, view, s.sliders.bindings.clone(), quotient_engine.numeric.AngleMode.Rad)
     for curve in sampled {
         for poly in quotient_ui.curve_renderer.project_curve(curve, view) {
             paint_polyline(poly, mut v)
@@ -416,6 +429,17 @@ fn solve_tab(s: Model, mut v: ui.View<Msg>, t: ui.Theme, tokens: quotient_ui.des
                 v.button_styled("graph-this", "Graph this", btn_st, Msg.GraphThis)
             }
             draw_steps(s, mut v, t, dark)
+        }
+    }
+}
+
+/// Parameter slider offers and sliders for each rail row (QT-034).
+fn draw_sliders(s: Model, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens) {
+    if s.rail.collapsed { return }
+    let w = quotient_ui.expression_rail.rail_width(s.rail)
+    v.col("rail-sliders", ui.Box { w: .Fixed { pt: w }, gap: quotient_ui.design.SPACE_1 }) { mut v =>
+        for row in s.rail.rows {
+            quotient_ui.parameter_sliders.draw_row_sliders(s.sliders.clone(), row.id, row.source.clone(), mut v, tokens, |m| Msg.Slider { msg: m.clone() })
         }
     }
 }
