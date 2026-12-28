@@ -5,6 +5,18 @@ The current scaffold builds a Blood engine for Linux and WebAssembly plus a
 Blood `pkg/ui` prototype with Solve and Graph tabs; it does not solve
 equations yet.
 
+## Demo
+
+Solve tab, solved quadratic, in light and dark mode:
+
+![Solve tab in light mode](docs/media/quotient-solve-light.png)
+![Solve tab in dark mode](docs/media/quotient-solve-dark.png)
+
+Graph tab with y = x^3 - 3x:
+
+![Graph tab in light mode](docs/media/quotient-graph-light.png)
+![Graph tab in dark mode](docs/media/quotient-graph-dark.png)
+
 ## Build and test
 
 On x86-64 Linux, install Clang 19, LLD 19 (with `wasm-ld`), Git, curl, Python 3
