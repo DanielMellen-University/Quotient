@@ -57,3 +57,36 @@ a message does not read as a sentence or still contains an internal
 label such as `ODE`, `undef`, or `int_a^b`.
 
 `scripts/check-ui.sh` requires all 17 audit tests to run and pass.
+
+## Local check results
+
+Run on Debian GNU/Linux 13 (x86_64) with Blood 0.0.21, clang 19.1.7,
+Node.js 24.24.0, Python 3.13.5, and Google Chrome 157.
+
+```sh
+export PATH="/path/to/blood/toolchains/v0.0.21:$PATH"
+bash scripts/check-engine.sh build/engine
+bash scripts/check-ui.sh build/ui-check
+```
+
+`scripts/check-engine.sh` also runs `scripts/check-ui.sh`, so the first
+command covers both suites.
+
+| Check | Result |
+|---|---|
+| Workspace native tests (`blood test` over engine and UI) | 2,527 passed, 0 failed |
+| Golden suite | 254 fixtures across 14 categories, 37/37 direct native tests passed |
+| WASM goldens | 41 passed |
+| Step log WASM goldens | 8/8 goldens and 9 boundary cases passed |
+| WASM parser corpus | 5,000 passed, zero traps |
+| Native parser corpus | 5,000 passed |
+| Fuzz regression corpus | 94 passed across 7 files, zero traps |
+| WASM fuzz campaign | 25,000 inputs plus 1,000 batch inputs passed, zero traps |
+| Native fuzz suite | 25,000 engine inputs, 5,000 wire frames, 13 reproducers passed |
+| Engine WASM size | 954,633 raw / 343,329 gzip bytes |
+| UI native tests | 1,111 passed, 0 failed, including 17/17 error-message audit tests |
+| UI goldens and contrast audit | all match, 106 contrast pairs, 0 violations |
+| Graph perf | native p95 3.454 ms (budget 16.6 ms), browser HUD within the 60 fps budget |
+| Browser smoke suite | 7/7 scenarios passed, 0 page errors, 0 console errors, 0 WASM traps |
+| UI web bundle | 1,163,090 gzip bytes (budget 4,194,304) |
+| Compiler warnings | none reported |
