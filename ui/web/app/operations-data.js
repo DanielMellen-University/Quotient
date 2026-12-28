@@ -80,4 +80,18 @@ export const ROWS = [
   ['precalc.complex_form', 'Complex number forms', 'Pre-Calculus & Functions', 'algebra', 'complex_form', null, [[E, 'complex', true]], '', ['complex', 'polar form', 'rectangular form', 'modulus', 'argument'], 'expression', 'pack_pending'],
   ['precalc.sequence', 'Sequences', 'Pre-Calculus & Functions', 'algebra', 'sequence', null, [[E, 'term', true], ['integer', 'count', false]], '', ['sequence', 'arithmetic sequence', 'geometric sequence', 'nth term'], 'list', 'pack_pending'],
   ['precalc.trig_identity', 'Trigonometric identities', 'Pre-Calculus & Functions', 'algebra', 'simplify', null, EXPR, '', ['trig identity', 'simplify trig', 'trigonometric'], 'expression', 'ready'],
+
+  // Calculus.
+  ['calculus.derivative', 'Derivative', 'Calculus', 'calculus', 'diff', null, EXPR_VAR, 'diff([], x)', ['derivative', 'differentiate', 'diff', 'd/dx'], 'expression', 'ready'],
+  ['calculus.higher_derivative', 'Higher order derivative', 'Calculus', 'calculus', 'diff', null, [[E, E, true], [V, V, false], ['integer', 'order', true]], 'diff([], x, [])', ['second derivative', 'nth derivative', 'higher derivative'], 'expression', 'ready'],
+  ['calculus.implicit_derivative', 'Implicit differentiation', 'Calculus', 'calculus', 'implicit_diff', null, [[EQ, EQ, true], [V, V, false]], '', ['implicit differentiation', 'dy/dx'], 'expression', 'ready'],
+  ['calculus.integral', 'Indefinite integral', 'Calculus', 'calculus', 'integrate', null, EXPR_VAR, 'int([], x)', ['integral', 'integrate', 'antiderivative', 'int'], 'expression', 'ready'],
+  ['calculus.definite_integral', 'Definite integral', 'Calculus', 'calculus', 'integrate', null, [[E, E, true], [V, V, false], ['expression', 'lower', true], ['expression', 'upper', true]], 'int([], x, [], [])', ['definite integral', 'area under curve'], 'number', 'ready'],
+  ['calculus.limit', 'Limit', 'Calculus', 'calculus', 'limit', null, [[E, E, true], [V, V, false], ['expression', 'point', true]], 'limit([], x, [])', ['limit', 'one sided limit', 'limit at infinity'], 'expression', 'ready'],
+  ['calculus.normal_line', 'Normal line', 'Calculus', 'calculus', 'normal', null, [[E, E, true], ['point', 'point', true], [V, V, false]], '', ['normal line', 'perpendicular line'], 'equation', 'pack_pending'],
+  ['calculus.extrema', 'Extrema', 'Calculus', 'calculus', 'extrema', null, EXPR_VAR, '', ['extrema', 'minimum', 'maximum', 'critical points'], 'points', 'ready'],
+  ['calculus.inflection', 'Inflection points', 'Calculus', 'calculus', 'inflection', null, EXPR_VAR, '', ['inflection', 'concavity', 'second derivative test'], 'points', 'pack_pending'],
+  ['calculus.multiple_integral', 'Multiple integral', 'Calculus', 'calculus', 'multiple_integral', null, [[E, E, true], ['list', 'variables', true]], '', ['double integral', 'triple integral', 'multiple integral'], 'expression', 'pack_pending'],
+  ['calculus.gradient', 'Gradient', 'Calculus', 'calculus', 'gradient', null, [[E, E, true], ['list', 'variables', false]], '', ['gradient', 'nabla', 'partial derivatives'], 'vector', 'pack_pending'],
+  ['calculus.partial_derivative', 'Partial derivative', 'Calculus', 'calculus', 'partial', null, [[E, E, true], [V, V, true]], '', ['partial derivative', 'partial'], 'expression', 'pack_pending'],
 ]
