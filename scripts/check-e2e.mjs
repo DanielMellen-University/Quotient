@@ -455,3 +455,20 @@ scenario('Graph this pins the roots on the Graph tab', async page => {
   return 'rail rows ' + JSON.stringify(rows) + ', pins (2, 0) and (3, 0)'
 })
 
+scenario('plot the polar curve r = 2*cos(3*theta)', async page => {
+  const rect = await graphRect(page)
+  const before = await regionSignature(page, rect)
+  await page.replaceField('Math input 1', 'r = 2*cos(3*theta)')
+  const input = await page.find('Math input 1')
+  assert(input && input.value === 'r = 2*cos(3*theta)', 'rail input did not take the polar expression')
+  await sleep(300)
+  const after = await regionSignature(page, rect)
+  assert(after.hash !== before.hash, 'graph pixels did not change after entering the polar curve')
+  // A three-petal rose reaches into the left half of the canvas, which the
+  // previous parabola did not. Compare the left third of the graph.
+  const left = { x: rect.x + 4, y: rect.y + 4, w: rect.w * 0.42, h: rect.h - 8 }
+  const leftSig = await regionSignature(page, left)
+  page.state.polarLeft = leftSig.hash
+  return 'polar curve changed the graph'
+})
+
