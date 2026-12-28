@@ -45,6 +45,8 @@ export class MathEditor {
     this.docValue = null
     this.structuredCaret = false
     this.modelOwned = false
+    this.mirroredSelection = null
+    this.writingNativeSelection = false
     this.history = new EditorHistory()
     this.pendingNativeEdit = null
     this.watchValue()
@@ -135,10 +137,10 @@ export class MathEditor {
 
   beginPointer(event) {
     if (event.button !== 0 || event.pointerType === 'touch' || event.ctrlKey || event.metaKey) return
+    this.input.focus()
     this.sync()
     const focus = gapAtPoint(this.view, event.clientX, event.clientY)
     const anchor = event.shiftKey ? this.doc.anchor || this.doc.caret : focus
-    this.input.focus()
     setSelection(this.doc, anchor, focus)
     this.pointer = { id: event.pointerId, anchor }
     this.input.setPointerCapture?.(event.pointerId)
@@ -252,27 +254,50 @@ export class MathEditor {
     this.sync()
   }
 
+  nativeSelection() {
+    const length = this.value.length
+    const start = this.input.selectionStart ?? length
+    const end = this.input.selectionEnd ?? start
+    return { start, end, direction: this.input.selectionDirection || 'none' }
+  }
+
   mirrorCaret() {
     const length = this.value.length
-    const focus = offsetForPosition(this.doc, this.doc.caret, length)
-    const anchor = this.doc.anchor ? offsetForPosition(this.doc, this.doc.anchor, length) : focus
-    // Whole-document selection includes leading/trailing whitespace too.
+    // Fresh spans reflect the current serialized value. An edited tree can
+    // retain stale source spans from the expression it was built from.
+    const source = this.modelOwned ? documentFromTyping(this.value) : this.doc
+    const focus = offsetForPosition(source, this.doc.caret, length)
+    const anchor = this.doc.anchor ? offsetForPosition(source, this.doc.anchor, length) : focus
     const all = this.wholeSelection()
-    this.input.setSelectionRange(all ? 0 : Math.min(anchor, focus), all ? length : Math.max(anchor, focus),
-      anchor > focus ? 'backward' : 'forward')
+    this.writingNativeSelection = true
+    try {
+      this.input.setSelectionRange(all ? 0 : Math.min(anchor, focus), all ? length : Math.max(anchor, focus),
+        anchor > focus ? 'backward' : 'forward')
+      this.mirroredSelection = this.nativeSelection()
+    } finally {
+      this.writingNativeSelection = false
+    }
   }
 
   sync() {
     const text = this.value
     const focused = document.activeElement === this.input
-    if (text !== this.docValue) {
+    const current = this.nativeSelection()
+    const expected = this.mirroredSelection
+    // Home/End, platform word-navigation, touch and assistive software can
+    // change native selection without a corresponding structured command.
+    // Prefer that selection when it is no longer the range we mirrored.
+    const movedNatively = focused && expected && !this.writingNativeSelection &&
+      (current.start !== expected.start || current.end !== expected.end || current.direction !== expected.direction)
+    if (text !== this.docValue || movedNatively) {
       this.structuredCaret = false
       this.modelOwned = false
+      this.mirroredSelection = null
     }
     if (!this.structuredCaret) {
-      const start = focused ? this.input.selectionStart ?? text.length : text.length
-      const end = focused ? this.input.selectionEnd ?? start : start
-      this.doc = documentFromInputSelection(text, start, end, this.input.selectionDirection)
+      const start = focused ? current.start : text.length
+      const end = focused ? current.end : start
+      this.doc = documentFromInputSelection(text, start, end, current.direction)
       this.docValue = text
     }
     const empty = text.length === 0

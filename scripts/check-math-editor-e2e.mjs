@@ -151,6 +151,32 @@ scenario('undo and redo restore a structured slot and ordinary text', async page
   return 'undo/redo preserved structure and cleared stale redo after typing'
 })
 
+scenario('native Home, End and externally moved selections reconcile with structured edits', async page => {
+  const state = () => page.evaluate("(() => { const i=document.getElementById('solve-input'); return {value:i.value, at:i.selectionStart} })()")
+  const nativeKey = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['rawKeyDown', 'keyUp']) await page.s.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode })
+  }
+  await setSolve(page, '2')
+  await typeText(page, '/')
+  await typeText(page, '3')
+  let at = await state()
+  assert(at.value === '2/3' && at.at === 3, 'structured caret did not mirror the current denominator offset: ' + JSON.stringify(at))
+  await nativeKey('Home', 36)
+  assert((await state()).at === 0, 'Home did not reach the beginning of the native field')
+  await typeText(page, '4')
+  assert((await state()).value === '42/3', 'Home edit was applied to the stale denominator')
+  await nativeKey('End', 35)
+  await typeText(page, '5')
+  assert((await state()).value === '42/35', 'End edit was not applied at the end')
+  await setSolve(page, 'x')
+  await typeText(page, '^')
+  await typeText(page, '2')
+  await page.evaluate("document.getElementById('solve-input').setSelectionRange(0,0)")
+  await typeText(page, 'y')
+  assert((await state()).value === 'yx^2', 'externally positioned native caret was ignored')
+  return 'native navigation and external selection changes move the real editing caret'
+})
+
 scenario('copy and paste preserve fabricated math without reading the real clipboard', async page => {
   await setSolve(page, '1/2')
   await page.key('a', 2)
