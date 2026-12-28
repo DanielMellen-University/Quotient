@@ -63,6 +63,9 @@ export const BASIC_TEMPLATES = Object.freeze([
   ['definite-integral', 'Definite integral', '∫', true],
   ['limit', 'Limit', 'lim', true],
   ['sum', 'Sum', '∑', true],
+  ['sin', 'Sine', 'sin(□)', true],
+  ['cos', 'Cosine', 'cos(□)', true],
+  ['tan', 'Tangent', 'tan(□)', true],
 ].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
 // Basic tab

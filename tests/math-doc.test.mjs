@@ -774,3 +774,14 @@ test('Basic Summation retains bounds body and index', () => {
   }
   assert.equal(source(doc).source, 'sum(k, k, 1, 4)')
 })
+
+test('Basic direct trig keys share their call templates', () => {
+  for (const name of ['sin', 'cos', 'tan']) {
+    assert.equal(BASIC_TEMPLATES.filter(key => key.id === name).length, 1)
+    const doc = createDocument()
+    insertTemplateByName(doc, name, edit)
+    assert.equal(doc.caret.path.at(-1).slot, 'body')
+    type(doc, 'x')
+    assert.equal(source(doc).source, name + '(x)')
+  }
+})
