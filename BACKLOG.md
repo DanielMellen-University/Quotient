@@ -143,7 +143,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-137:** Pinned top row: square, power, square root, nth root, fraction, log base, pi, theta, infinity, integral, d/dx (done, #135)
 - **QT-138:** Pinned bottom action bar: simplify, solve for, inverse, tangent, line, See All
 - **QT-139:** Basic tab: relations, multiplication dot, division, degrees, parentheses, absolute value, composition, f(x), ln, e^x, prime, partial, definite integral, limit, sum, trig (done, #138)
-- **QT-140:** Greek tabs: lowercase (alpha to omega) and uppercase
+- **QT-140:** Greek tabs: lowercase (alpha to omega) and uppercase (done, #140)
 - **QT-141:** sin cos tab: trig, hyperbolic, inverse trig, and inverse hyperbolic functions (done, #137)
 - **QT-142:** Operators tab: piecewise templates, relations, brackets, long division, mixed numbers, factorial, degrees, arrow, floor, ceiling
 - **QT-143:** Logic, sets, vectors, number sets, and bars tab
