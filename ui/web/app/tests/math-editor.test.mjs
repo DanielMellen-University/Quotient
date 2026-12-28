@@ -205,3 +205,20 @@ test('structured position ordering distinguishes parent gaps and fraction slots'
     }
   }
 })
+
+test('Tab order visits nested empty slots without trapping focus at either end', async () => {
+  const { movePlaceholder, placeholderPositions } = await import('../math-navigation.js')
+  const doc = documentFromTyping('sqrt()+x^')
+  doc.caret = { path: [], offset: 0 }
+  const positions = placeholderPositions(doc)
+  assert.deepEqual(positions.map(p => p.path.at(-1).slot), ['radicand', 'upper'])
+  assert.equal(movePlaceholder(doc, -1), false)
+  assert.equal(movePlaceholder(doc, 1), true)
+  assert.deepEqual(doc.caret, positions[0])
+  assert.equal(movePlaceholder(doc, 1), true)
+  assert.deepEqual(doc.caret, positions[1])
+  assert.equal(movePlaceholder(doc, 1), false)
+  assert.equal(movePlaceholder(doc, -1), true)
+  assert.deepEqual(doc.caret, positions[0])
+  assert.deepEqual(placeholderPositions(documentFromTyping('')), [])
+})
