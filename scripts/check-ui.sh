@@ -45,6 +45,8 @@ if [[ -f "$core_pack" ]]; then
 else
   node --test tests/math-doc.test.mjs
 fi
+# QT-134: WYSIWYG math editor rendering and typing conversion.
+node --test ui/web/app/tests/math-editor.test.mjs
 python3 scripts/shell_golden.py --check
 python3 scripts/typeset_golden.py --check
 python3 scripts/graph_grid_golden.py --check
