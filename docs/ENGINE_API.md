@@ -1676,3 +1676,142 @@ Return codes:
 | `-2` | Expression parse error. |
 | `-3` | Expression is not a single explicit curve `f(x)` or `y = f(x)`. |
 | `-4` | Evaluation error (unbound variable, unknown function, wrong arity, or unsupported AST node). |
+
+## JSON contract, version 2
+
+Wire protocol v2 is implemented by the core pack (`packs/core`) and the host
+codec `ui/web/app/wire-v2.js`. The standalone engine keeps answering version 1
+only. The contract follows [V2_ARCHITECTURE.md](V2_ARCHITECTURE.md), sections
+14 and 15.
+
+### Backward compatibility
+
+- A request without `v`, or with `v: 1`, is handled exactly as version 1, and
+  the response keeps `"v": 1`. The core pack returns the same bytes as the
+  standalone engine for every version 1 request.
+- A request with `v: 2` is a version 2 request. Any other integer `v` returns
+  `UNSUPPORTED_VERSION` with the version 1 envelope.
+- Requests over 32,768 bytes and requests that are not valid UTF-8 or not
+  valid JSON return the version 1 error envelope.
+- A version 1 operation name sent with `v: 2` is accepted as an alias of its
+  `core.<name>` id.
+- `quotient_version` and `quotient_pack_info` keep reporting protocol 1,
+  because the pack loader accepts protocol 1 packs. Version 2 support is
+  negotiated by sending `v: 2`.
+
+### Request
+
+```json
+{
+  "v": 2,
+  "id": "r-17",
+  "op": "core.parse",
+  "input": { "source": "x^2 + 1" },
+  "options": { "steps": false }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `v` | Must be `2`. |
+| `id` | Optional string correlation id, echoed in the response. |
+| `op` | Operation id, either `<domain>.<name>` or a version 1 alias. |
+| `input` | `{ "source": "..." }` or `{ "tree": { ... } }`, never both. A plain string is accepted as source. |
+| `options` | Optional object of operation settings. |
+| `args` | Optional alias of `options`. Sending both is `INVALID_REQUEST`. |
+
+`input.tree` is the JSON tree written by `toTree` in
+`ui/web/app/math-serialize.js`: the document root row, or a document with a
+`root` member. The core pack decodes it with the same rules as
+`toEngineSource`, so a tree and its serialized source give the same result.
+An empty slot returns `INCOMPLETE_INPUT`, and `error.slot` names the slot
+with the editor path key, for example `0.numerator`.
+
+The core pack answers `version`, `parse`, `format`, `classify`, and
+`record_steps`, with or without the `core.` prefix. Other operation ids
+return `UNKNOWN_OP` from the core pack until their domain pack exists.
+
+### Response
+
+```json
+{
+  "v": 2,
+  "id": "r-17",
+  "ok": true,
+  "result": { "kind": "expression", "statements": 1, "text": "x^2 + 1", "latex": "x^{2} + 1" },
+  "steps": [],
+  "error": null
+}
+```
+
+`id` is `null` when the request had none.
+
+### Typed results
+
+Every successful result starts with `kind`, one of nine tags.
+
+| Kind | Fields |
+| --- | --- |
+| `expression` | `text`, `latex`, and `statements` for `parse`. |
+| `equation_set` | `variable`, `solutions` (list of `{ text, latex }`). |
+| `interval` | `text`, `latex`, `lower` and `upper` (`{ value, latex, closed }`, `value: null` when unbounded). |
+| `matrix` | `rows`, `cols`, `entries` (rows of `{ text, latex }`), `text`, `latex`. |
+| `vector` | `orientation` (`row` or `column`), `entries` (list of `{ text, latex }`). |
+| `set` | `elements` (list of `{ text, latex }`), `text`. |
+| `truth_table` | `variables`, `rows` (list of `{ inputs, result }` with booleans). |
+| `plot` | `shape` (`explicit`, `implicit`, `parametric`, `polar`, `inequality`) plus the plot payload. |
+| `text` | `text`, plus operation fields. |
+
+In the core pack, `parse` and `format` return `expression`, or `matrix` when
+the input is a single matrix literal. `version`, `classify`, and
+`record_steps` return `text`. For `classify`, the version 1 `kind` field
+(the graph shape) moves to `shape`.
+
+### Errors
+
+```json
+{
+  "v": 2,
+  "id": "r-18",
+  "ok": false,
+  "result": null,
+  "steps": [],
+  "error": {
+    "code": "PARSE_ERROR",
+    "kind": "UnexpectedToken",
+    "message": "Expected expression",
+    "start": 4,
+    "end": 5,
+    "span": { "start": 4, "end": 5 },
+    "slot": null,
+    "pack": "core",
+    "retryable": false
+  }
+}
+```
+
+The error keeps the version 1 fields `code`, `kind`, `message`, `start`, and
+`end`. `span` repeats `start` and `end`. `slot` names the empty editor slot
+for `INCOMPLETE_INPUT` and is `null` otherwise. `pack` names the producer
+(`core`, or `host` for errors raised by the JS codec). `retryable` is false
+for pack errors. Version 2 adds `INCOMPLETE_INPUT` to the version 1 codes.
+
+### Golden pairs
+
+These pairs are checked against the compiled core pack by
+`ui/web/app/tests/wire-v2.test.mjs` from
+`ui/web/app/tests/wire-v2.golden.json`.
+
+| Case | Request | Response |
+| --- | --- | --- |
+| v1 parse stays v1 | `{"v":1,"op":"parse","input":"x^2 + 1"}` | `{"v":1,"ok":true,"result":{"statements":1,"text":"x^2 + 1","latex":"x^{2} + 1"},"steps":[],"error":null}` |
+| v2 parse from source | `{"v":2,"id":"r-17","op":"core.parse","input":{"source":"x^2 + 1"}}` | `{"v":2,"id":"r-17","ok":true,"result":{"kind":"expression","statements":1,"text":"x^2 + 1","latex":"x^{2} + 1"},"steps":[],"error":null}` |
+| v2 parse from tree | `{"v":2,"op":"parse","input":{"tree":{"type":"row","children":[{"type":"sup","base":{"type":"row","children":[{"type":"token","kind":"identifier","value":"x"}]},"upper":{"type":"row","children":[{"type":"token","kind":"number","value":"2"}]}},{"type":"token","kind":"operator","value":"+"},{"type":"token","kind":"number","value":"1"}]}}}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"expression","statements":1,"text":"x^2 + 1","latex":"x^{2} + 1"},"steps":[],"error":null}` |
+| v2 matrix literal | `{"v":2,"op":"core.parse","input":{"source":"[[1, 2], [3, 4]]"}}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"matrix","rows":2,"cols":2,"entries":[[{"text":"1","latex":"1"},{"text":"2","latex":"2"}],[{"text":"3","latex":"3"},{"text":"4","latex":"4"}]],"text":"[[1, 2], [3, 4]]","latex":"\\begin{bmatrix}1 & 2 \\\\ 3 & 4\\end{bmatrix}"},"steps":[],"error":null}` |
+| v2 format alias | `{"v":2,"op":"format","input":"(x+1)/2"}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"expression","text":"(x + 1) / 2","latex":"\\frac{x + 1}{2}"},"steps":[],"error":null}` |
+| v2 classify | `{"v":2,"op":"core.classify","input":{"source":"y = a*x^2 + b"}}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"text","shape":"explicit","dependentVar":"y","independentVar":"x","freeParams":["a","b"]},"steps":[],"error":null}` |
+| v2 version | `{"v":2,"op":"version","input":{"source":""}}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"text","engine":"1.0.0","protocol":1},"steps":[],"error":null}` |
+| v2 parse error | `{"v":2,"id":"r-18","op":"core.parse","input":{"source":"2 + * 3"}}` | `{"v":2,"id":"r-18","ok":false,"result":null,"steps":[],"error":{"code":"PARSE_ERROR","kind":"UnexpectedToken","message":"Expected expression","start":4,"end":5,"span":{"start":4,"end":5},"slot":null,"pack":"core","retryable":false}}` |
+| v2 unknown operation | `{"v":2,"op":"algebra.solve","input":{"source":"x = 1"}}` | `{"v":2,"id":null,"ok":false,"result":null,"steps":[],"error":{"code":"UNKNOWN_OP","kind":"","message":"Unknown operation","start":0,"end":0,"span":{"start":0,"end":0},"slot":null,"pack":"core","retryable":false}}` |
+| v2 incomplete tree | `{"v":2,"op":"core.parse","input":{"tree":{"type":"row","children":[{"type":"frac","numerator":{"type":"row","children":[{"type":"placeholder"}]},"denominator":{"type":"row","children":[{"type":"token","kind":"number","value":"2"}]}}]}}}` | `{"v":2,"id":null,"ok":false,"result":null,"steps":[],"error":{"code":"INCOMPLETE_INPUT","kind":"","message":"Structured input has an empty slot","start":0,"end":0,"span":{"start":0,"end":0},"slot":"0.numerator","pack":"core","retryable":false}}` |
+| v2 source and tree together | `{"v":2,"op":"core.parse","input":{"source":"x","tree":{"type":"row","children":[]}}}` | `{"v":2,"id":null,"ok":false,"result":null,"steps":[],"error":{"code":"INVALID_REQUEST","kind":"","message":"Input holds source or tree, not both","start":0,"end":0,"span":{"start":0,"end":0},"slot":null,"pack":"core","retryable":false}}` |

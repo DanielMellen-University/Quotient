@@ -1,0 +1,228 @@
+namespace quotient_core.results
+
+// Typed v2 result payloads (QT-133, docs/V2_ARCHITECTURE.md section 14).
+// Every payload starts with a kind tag so the UI can pick a rendering
+// without inspecting the operation.
+
+pub const KINDS: Vec<str> = ["expression", "equation_set", "interval", "matrix", "vector", "set", "truth_table", "plot", "text"]
+
+pub fn is_kind(kind: str) -> bool {
+    for known in KINDS {
+        if known == kind { return true }
+    }
+    false
+}
+
+fn q(value: str) -> str { quotient_engine.json.quoted(value) }
+
+fn strings(items: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91u8)
+    let first = true
+    for item in items {
+        if !first { out.push_byte(44u8) }
+        first = false
+        quotient_engine.json.write_string(mut out, item)
+    }
+    out.push_byte(93u8)
+    std.bytes.Bytes.into_str(move out) ?? "[]"
+}
+
+/// One rendered value with plain text and LaTeX forms.
+pub struct Rendered {
+    pub text: str,
+    pub latex: str,
+}
+
+fn rendered(value: Rendered) -> str {
+    let t = q(value.text)
+    let l = q(value.latex)
+    "${t},${l}"
+}
+
+fn rendered_object(value: Rendered) -> str {
+    let pair = rendered(value)
+    "{\"text\":${q(value.text)},\"latex\":${q(value.latex)}}"
+}
+
+fn rendered_list(items: Vec<Rendered>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91u8)
+    let first = true
+    for item in items {
+        if !first { out.push_byte(44u8) }
+        first = false
+        out.push_str(rendered_object(item))
+    }
+    out.push_byte(93u8)
+    std.bytes.Bytes.into_str(move out) ?? "[]"
+}
+
+/// Insert the kind tag as the first member of a rendered JSON object.
+pub fn tag(kind: str, object: str) -> str {
+    let body = object.trim()
+    if body == "{}" { return "{\"kind\":${q(kind)}}" }
+    if !body.starts_with("{") { return "{\"kind\":${q(kind)},\"value\":${q(body)}}" }
+    let rest = std.text.get_view(body, 1u64, body.len() - 1u64) ?? ""
+    let k = q(kind)
+    "{\"kind\":${k},${rest}}"
+}
+
+pub fn expression(statements: u64, text: str, latex: str) -> str {
+    let t = q(text)
+    let l = q(latex)
+    "{\"kind\":\"expression\",\"statements\":${statements},\"text\":${t},\"latex\":${l}}"
+}
+
+pub fn equation_set(variable: str, solutions: Vec<Rendered>) -> str {
+    let v = q(variable)
+    let list = rendered_list(solutions)
+    "{\"kind\":\"equation_set\",\"variable\":${v},\"solutions\":${list}}"
+}
+
+/// One endpoint of an interval. An absent value means unbounded.
+pub struct Endpoint {
+    pub value: Option<Rendered>,
+    pub closed: bool,
+}
+
+fn endpoint(end: Endpoint) -> str {
+    let value = "null"
+    let latex = "null"
+    if end.value is .Some(v) {
+        value = q(v.text)
+        latex = q(v.latex)
+    }
+    let closed = if end.closed { "true" } else { "false" }
+    "{\"value\":${value},\"latex\":${latex},\"closed\":${closed}}"
+}
+
+pub fn interval(text: str, latex: str, lower: Endpoint, upper: Endpoint) -> str {
+    let t = q(text)
+    let l = q(latex)
+    let lo = endpoint(lower)
+    let hi = endpoint(upper)
+    "{\"kind\":\"interval\",\"text\":${t},\"latex\":${l},\"lower\":${lo},\"upper\":${hi}}"
+}
+
+fn grid(rows: Vec<Vec<Rendered>>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91u8)
+    let first = true
+    for row in rows {
+        if !first { out.push_byte(44u8) }
+        first = false
+        out.push_str(rendered_list(row))
+    }
+    out.push_byte(93u8)
+    std.bytes.Bytes.into_str(move out) ?? "[]"
+}
+
+pub fn matrix(rows: Vec<Vec<Rendered>>, text: str, latex: str) -> str {
+    let r = rows.len()
+    let c = if rows.is_empty() { 0u64 } else { rows[0].len() }
+    let entries = grid(rows)
+    let t = q(text)
+    let l = q(latex)
+    "{\"kind\":\"matrix\",\"rows\":${r},\"cols\":${c},\"entries\":${entries},\"text\":${t},\"latex\":${l}}"
+}
+
+pub fn vector(entries: Vec<Rendered>, orientation: str) -> str {
+    let list = rendered_list(entries)
+    let o = q(orientation)
+    "{\"kind\":\"vector\",\"orientation\":${o},\"entries\":${list}}"
+}
+
+pub fn set(elements: Vec<Rendered>, text: str) -> str {
+    let list = rendered_list(elements)
+    let t = q(text)
+    "{\"kind\":\"set\",\"elements\":${list},\"text\":${t}}"
+}
+
+pub fn truth_table(variables: Vec<str>, rows: Vec<Vec<bool>>, results: Vec<bool>) -> str {
+    let vars = strings(variables)
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91u8)
+    let i: u64 = 0u64
+    for row in rows {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_str("{\"inputs\":[")
+        let first = true
+        for flag in row {
+            if !first { out.push_byte(44u8) }
+            first = false
+            out.push_str(if flag { "true" } else { "false" })
+        }
+        out.push_str("],\"result\":")
+        let result = if i < results.len() { results[i] } else { false }
+        out.push_str(if result { "true" } else { "false" })
+        out.push_byte(125u8)
+        i += 1u64
+    }
+    out.push_byte(93u8)
+    let body = std.bytes.Bytes.into_str(move out) ?? "[]"
+    "{\"kind\":\"truth_table\",\"variables\":${vars},\"rows\":${body}}"
+}
+
+/// A plot result. The v1 plot payload is kept and tagged with kind plot;
+/// shape names the v1 classification (explicit, implicit, parametric, polar,
+/// inequality).
+pub fn plot(shape: str, payload: str) -> str {
+    let tagged = tag("plot", payload)
+    let s = q(shape)
+    let rest = std.text.get_view(tagged, 0u64, tagged.len() - 1u64) ?? "{"
+    "${rest},\"shape\":${s}}"
+}
+
+pub fn text(value: str) -> str {
+    let t = q(value)
+    "{\"kind\":\"text\",\"text\":${t}}"
+}
+
+/// Render an expression as a matrix result when it is a matrix literal,
+/// or none otherwise.
+pub fn matrix_of(expr: quotient_engine.ast.Expr) -> Option<str> {
+    if expr is .Matrix(rows) {
+        let rendered_rows: Vec<Vec<Rendered>> = []
+        for row in rows {
+            let line: Vec<Rendered> = []
+            for cell in row {
+                let text = match quotient_engine.api.format(cell, .Text) { .Ok(v) => v, .Err(_) => return .None }
+                let latex = match quotient_engine.api.format(cell, .Latex) { .Ok(v) => v, .Err(_) => return .None }
+                line.push(Rendered { text: text, latex: latex })
+            }
+            rendered_rows.push(move line)
+        }
+        let text = match quotient_engine.api.format(expr, .Text) { .Ok(v) => v, .Err(_) => return .None }
+        let latex = match quotient_engine.api.format(expr, .Latex) { .Ok(v) => v, .Err(_) => return .None }
+        return .Some(matrix(rendered_rows, text, latex))
+    }
+    .None
+}
+
+test "typed results carry their kind tags" {
+    let one = Rendered { text: "2", latex: "2" }
+    let all = [
+        expression(1u64, "x", "x"),
+        equation_set("x", [one.clone()]),
+        interval("(0, 1]", "(0, 1]", Endpoint { value: .Some(Rendered { text: "0", latex: "0" }), closed: false },
+            Endpoint { value: .Some(Rendered { text: "1", latex: "1" }), closed: true }),
+        matrix([[one.clone()]], "[1]", "[1]"),
+        vector([one.clone()], "column"),
+        set([one.clone()], "{2}"),
+        truth_table(["p"], [[true], [false]], [false, true]),
+        plot("explicit", "{\"segments\":[]}"),
+        text("ok")
+    ]
+    let i: u64 = 0u64
+    for payload in all {
+        let expected = "{\"kind\":\"${KINDS[i]}\""
+        assert payload.starts_with(expected)
+        assert is_kind(KINDS[i])
+        i += 1u64
+    }
+    assert !is_kind("number")
+    let es = equation_set("x", [one.clone()])
+    assert es.contains("solutions")
+    assert truth_table(["p"], [[true], [false]], [false, true]) == "{\"kind\":\"truth_table\",\"variables\":[\"p\"],\"rows\":[{\"inputs\":[true],\"result\":false},{\"inputs\":[false],\"result\":true}]}"
+}
