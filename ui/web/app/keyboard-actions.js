@@ -1,5 +1,5 @@
 // QT-138: the pinned keyboard actions are separate from the template keys.
-import { getOperation } from './operation-registry.js'
+import { getOperation, searchOperations } from './operation-registry.js'
 
 const PINNED_ACTION_IDS = Object.freeze([
   'algebra.simplify',
@@ -27,4 +27,10 @@ export function keyboardActionUnavailable(op, isAvailable = () => true) {
   if (!isAvailable(op.pack)) return 'The ' + op.pack + ' pack is not available.'
   if (!op.solveChip && !PINNED_ACTION_IDS.includes(op.id)) return op.label + ' is not available from the keyboard yet.'
   return ''
+}
+
+// Flat registry listing in the keyboard disclosure. Grouped discovery and
+// command-palette integration are tracked separately in QT-147.
+export function keyboardMenuActions(query = '', search = searchOperations) {
+  return search(query).map(op => ({ operation: op, disabledReason: keyboardActionUnavailable(op) }))
 }

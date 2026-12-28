@@ -27,3 +27,18 @@ test('availability distinguishes shipped pinned routes and unsupported menu item
   assert.match(keyboardActionUnavailable(getOperation('calculus.tangent'), pack => pack !== 'calculus'), /calculus pack/)
   assert.match(keyboardActionUnavailable(getOperation('algebra.evaluate')), /not available from the keyboard/)
 })
+
+import { keyboardMenuActions } from '../ui/web/app/keyboard-actions.js'
+
+test('See All lists and searches registry entries, including unavailable items', () => {
+  const entries = keyboardMenuActions()
+  assert.ok(entries.length > 50)
+  assert.strictEqual(entries[0].operation, getOperation('solve.auto'))
+  const tangents = keyboardMenuActions('tangent')
+  assert.equal(tangents[0].operation.id, 'calculus.tangent')
+  assert.equal(tangents[0].disabledReason, '')
+  const inverse = keyboardMenuActions('inverse function')[0]
+  assert.equal(inverse.operation.id, 'functions.inverse')
+  assert.match(inverse.disabledReason, /QT-163/)
+  assert.deepEqual(keyboardMenuActions('not-a-quotient-operation'), [])
+})
