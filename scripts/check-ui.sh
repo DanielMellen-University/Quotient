@@ -34,6 +34,12 @@ node --test ui/web/app/tests/operation-registry.test.mjs
 # QT-125: structured math document model unit tests. The core pack built by
 # check-engine sits next to this output directory and checks parser acceptance.
 core_pack="$(dirname -- "$out")/quotient_core.wasm"
+# QT-133: wire protocol v2 host codec tests, with live core pack round trips.
+if [[ -f "$core_pack" ]]; then
+  QUOTIENT_CORE_WASM="$core_pack" node --test ui/web/app/tests/wire-v2.test.mjs
+else
+  node --test ui/web/app/tests/wire-v2.test.mjs
+fi
 if [[ -f "$core_pack" ]]; then
   QUOTIENT_CORE_WASM="$core_pack" node --test tests/math-doc.test.mjs
 else
