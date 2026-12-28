@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+// QT-120 end-to-end checks for the web pack loader against the built ui.web
+// bundle. Serves the bundle under a /Quotient/ prefix, like GitHub Pages,
+// opens it in headless Chrome, and records every request.
+//
+// Domain packs are not split out yet, so the server answers requests for
+// packs/quotient_algebra.wasm and packs/quotient_calculus.wasm with small
+// fixture modules that speak the pack ABI. The page treats those packs as
+// shipped when the URL has ?packs=algebra or ?packs=calculus.
+//
+// Usage: node scripts/check-pack-loader-e2e.mjs [WEB_DIR]
+import { createServer } from 'node:http'
+import { readFile, stat, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { join, extname, resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { findChrome, openBrowser, connect, Page } from './check-e2e.mjs'
+import { fixturePack } from '../tests/fixtures/pack-fixture.mjs'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const webDir = resolve(process.argv[2] || join(root, 'build/ui-check/web'))
+const PREFIX = '/Quotient/'
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.css': 'text/css; charset=utf-8',
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+function assert(cond, message) { if (!cond) throw new Error(message) }
+
+// mode: 'ok' | '404' | 'drop' | 'hold'
+const fixtures = {
+  'packs/quotient_algebra.wasm': () => fixturePack('algebra'),
+  'packs/quotient_calculus.wasm': () => fixturePack('calculus'),
+}
+
+async function serve(dir) {
+  const state = { requests: [], modes: {}, held: [] }
+  const server = createServer(async (req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+    if (path === '/favicon.ico' || path === PREFIX + 'favicon.ico') { res.writeHead(204); res.end(); return }
+    state.requests.push(path)
+    if (!path.startsWith(PREFIX)) { res.writeHead(404); res.end('outside prefix'); return }
+    const rel = path.slice(PREFIX.length) || 'index.html'
+    const mode = state.modes[rel] || 'ok'
+    if (fixtures[rel]) {
+      if (mode === '404') { res.writeHead(404); res.end('not found'); return }
+      if (mode === 'drop') { req.socket.destroy(); return }
+      if (mode === 'hold') { await new Promise(r => state.held.push(r)) }
+      res.writeHead(200, { 'content-type': 'application/wasm', 'cache-control': 'no-store' })
+      res.end(fixtures[rel]())
+      return
+    }
+    try {
+      const file = resolve(join(dir, rel))
+      if (!file.startsWith(resolve(dir))) throw new Error('bad path')
+      const info = await stat(file)
+      if (!info.isFile()) throw new Error('not a file')
+      res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' })
+      res.end(await readFile(file))
+    } catch {
+      res.writeHead(404)
+      res.end('not found')
+    }
+  })
+  await new Promise(r => server.listen(0, '127.0.0.1', r))
+  state.server = server
+  state.base = 'http://127.0.0.1:' + server.address().port + PREFIX
+  state.release = () => { state.modes = {}; for (const r of state.held.splice(0)) r() }
+  state.packRequests = name => state.requests.filter(p => p.endsWith('/packs/' + name)).length
+  state.domainRequests = () => state.requests.filter(p => /\/packs\/quotient_(?!core)/.test(p))
+  state.rootRequests = () => state.requests.filter(p => !p.startsWith(PREFIX))
+  return state
+}
+
+async function open(site, query) {
+  site.requests.length = 0
+  const page = new Page(site.session, site.base)
+  await site.session.send('Page.navigate', { url: site.base + 'index.html' + query })
+  await page.waitFor(() => page.evaluate("document.getElementById('surface') && document.getElementById('surface').dataset.ready === 'true'"), 15000, 'app did not boot at ' + query)
+  await sleep(300)
+  return page
+}
+
+async function solveText(page, text) {
+  await page.replaceField('Math input', text)
+}
+
+const output = page => page.evaluate("(() => { const o = document.getElementById('solve-output'); return { loading: !!o.querySelector('.pack-loading'), loadingText: (o.querySelector('.pack-loading') || {}).textContent || '', error: !!o.querySelector('.pack-error'), errorText: (o.querySelector('.pack-error') || {}).textContent || '', answer: ((o.querySelector('.answer') || {}).textContent || '').replace(/\\s+/g, ''), retry: !!o.querySelector('[data-act=retry-pack]') } })()")
+
+const scenarios = []
+const scenario = (name, fn) => scenarios.push({ name, fn })
+
+scenario('first paint downloads the core pack and no domain pack', async site => {
+  const page = await open(site, '')
+  assert(site.requests.includes(PREFIX + 'packs/quotient_core.wasm'), 'core pack was not loaded at startup, saw ' + JSON.stringify(site.requests))
+  assert(site.requests.includes(PREFIX + 'surface.wasm'), 'surface.wasm was not loaded')
+  assert(site.domainRequests().length === 0, 'first paint downloaded domain packs: ' + site.domainRequests())
+  assert(site.rootRequests().length === 0, 'requests went to the site root: ' + site.rootRequests())
+  await solveText(page, 'x^2 - 5x + 6 = 0')
+  await sleep(300)
+  const out = await output(page)
+  assert(out.answer === 'x=2,x=3', 'solve without split packs did not answer, saw ' + JSON.stringify(out))
+  assert(site.domainRequests().length === 0, 'a solve fetched a domain pack that is not split out: ' + site.domainRequests())
+  return site.requests.length + ' requests, 0 domain packs'
+})
+
+async function main() {
+  if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
+    console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
+    return 1
+  }
+  const chromeBin = findChrome()
+  if (!chromeBin) { console.error('no Chrome or Chromium binary found'); return 1 }
+  const site = await serve(webDir)
+  const { chrome, page: target, profile } = await openBrowser(chromeBin)
+  let failed = 0
+  try {
+    site.session = await connect(target)
+    for (const sc of scenarios) {
+      const before = { page: site.session.pageErrors.length, console: site.session.consoleErrors.length }
+      const started = Date.now()
+      site.modes = {}
+      site.release()
+      try {
+        const detail = await sc.fn(site)
+        // Failed pack requests log a resource error in the console; only
+        // those expected failures are allowed, and only in failure scenarios.
+        const newConsole = site.session.consoleErrors.slice(before.console)
+        const unexpected = newConsole.filter(e => !(/packs\/quotient_(algebra|calculus)\.wasm/.test(e) && /404|ERR_/.test(e)))
+        const newPage = site.session.pageErrors.slice(before.page)
+        if (unexpected.length || newPage.length) throw new Error('errors: ' + newPage.concat(unexpected).join(' | '))
+        console.log('PASS ' + sc.name + (detail ? ' (' + detail + ')' : '') + ' [' + (Date.now() - started) + ' ms]')
+      } catch (err) {
+        failed++
+        console.log('FAIL ' + sc.name + ': ' + err.message)
+      }
+    }
+    console.log('totals: page errors ' + site.session.pageErrors.length + ', console errors ' + site.session.consoleErrors.length)
+    for (const e of site.session.pageErrors) console.log('  page error: ' + e)
+    for (const e of site.session.consoleErrors) console.log('  console error: ' + e)
+    console.log('pack loader e2e: ' + (scenarios.length - failed) + '/' + scenarios.length + ' scenarios passed')
+  } finally {
+    try { site.session?.ws.close() } catch {}
+    chrome.kill('SIGKILL')
+    site.server.close()
+    await rm(profile, { recursive: true, force: true }).catch(() => {})
+  }
+  return failed ? 1 : 0
+}
+
+process.exit(await main())
