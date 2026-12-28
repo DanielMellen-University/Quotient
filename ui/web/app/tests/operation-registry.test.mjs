@@ -224,12 +224,13 @@ test('the registry is data outside the core pack', () => {
   }
 })
 
-test('no core pack source changed for the registry', () => {
-  // The registry lives in ui/web/app, so packs/core stays as it was on main.
+test('no engine source changed for the registry', () => {
+  // The registry lives in ui/web/app, so engine stays as it was on main.
+  // packs/core is left out because later protocol work (QT-133) changes it.
   let changed = null
   for (const base of ['origin/main', 'main']) {
     try {
-      changed = execFileSync('git', ['diff', '--name-only', base, '--', 'packs', 'engine'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+      changed = execFileSync('git', ['diff', '--name-only', base, '--', 'engine'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
       break
     } catch { /* base ref not present in this checkout */ }
   }
