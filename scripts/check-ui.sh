@@ -245,6 +245,8 @@ node scripts/check-graph-perf.mjs "$out/web"
 node scripts/check-e2e.mjs "$out/web"
 # QT-120: pack loader checks under the /Quotient/ Pages prefix.
 node scripts/check-pack-loader-e2e.mjs "$out/web"
+# QT-134: WYSIWYG math editor browser checks and light/dark goldens.
+node scripts/check-math-editor-e2e.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"
 set +e
 timeout 10 "$out/quotient-ui"
