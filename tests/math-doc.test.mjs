@@ -534,3 +534,76 @@ test('template insertion moves the caret into the first empty slot', () => {
   assert.equal(source(f).source, 'sin(x)')
   assert.equal(buildTemplate('mixed').nodes.length, 2)
 })
+
+import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { getSlot, slotNames as slotsFor } from '../ui/web/app/math-doc.js'
+
+function corePath() {
+  const candidates = [
+    process.env.QUOTIENT_CORE_WASM,
+    fileURLToPath(new URL('../build/engine/quotient_core.wasm', import.meta.url)),
+  ].filter(Boolean)
+  return candidates.find(p => existsSync(p))
+}
+
+async function openCore() {
+  const path = corePath()
+  if (!path) return null
+  const { openEngine } = await import('../engine/tests/wasm-client.mjs')
+  return openEngine(readFileSync(path))
+}
+
+test('round-tripped linear input keeps its meaning in the engine parser', async t => {
+  const core = await openCore()
+  if (!core) { t.skip('quotient_core.wasm not built'); return }
+  for (const text of ROUND_TRIP) {
+    const before = core.call({ v: 1, op: 'parse', input: text })
+    assert.equal(before.ok, true, text + ' should parse')
+    const out = source(fromLinearInput(text).doc).source
+    const after = core.call({ v: 1, op: 'parse', input: out })
+    assert.equal(after.ok, true, text + ' -> ' + out + ' should parse: ' + JSON.stringify(after.error))
+    assert.equal(after.result.text, before.result.text, text + ' -> ' + out)
+  }
+})
+
+function fillSlots(doc) {
+  const fill = node => {
+    if (node.type !== 'row') return
+    if (node.children.length === 1 && node.children[0].type === 'placeholder') {
+      node.children = [id('x')]
+      return
+    }
+    for (const child of node.children) {
+      for (const slot of slotsFor(child).map(name => getSlot(child, name)).filter(Boolean)) fill(slot)
+    }
+  }
+  fill(doc.root)
+}
+
+test('every keyboard template serializes to syntax the parser accepts once filled', async t => {
+  const core = await openCore()
+  const failures = []
+  for (const name of templateNames()) {
+    const doc = createDocument()
+    const bare = buildTemplate(name).nodes
+    const operatorOnly = bare.every(n => n.type === 'token' && (n.kind === 'operator' || n.value === '!'))
+    if (operatorOnly) type(doc, 'x')
+    insertTemplateByName(doc, name, edit)
+    if (operatorOnly && bare[0].value !== '!') type(doc, 'y')
+    valid(doc)
+    if (bare.some(n => slotsFor(n).length > 0)) {
+      assert.equal(source(doc).incomplete, true, name + ' with empty slots should be incomplete')
+    }
+    fillSlots(doc)
+    valid(doc)
+    const out = source(doc)
+    assert.equal(out.ok, true, name + ' filled should serialize')
+    if (core) {
+      const parsed = core.call({ v: 1, op: 'parse', input: out.source })
+      if (!parsed.ok) failures.push(name + ': ' + out.source + ' ' + parsed.error.message)
+    }
+  }
+  assert.deepEqual(failures, [])
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser acceptance not checked')
+})
