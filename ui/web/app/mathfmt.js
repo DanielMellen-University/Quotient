@@ -25,6 +25,28 @@ function closing(s, i) {
   return -1
 }
 
+// End offset of the exponent that starts at i (right after '^'), or -1.
+// Powers are right associative, so a trailing '^...' belongs to the exponent:
+// e^x^2 is e^(x^2). A parenthesized exponent keeps everything inside it.
+function exponentEnd(s, i) {
+  let j = i
+  if (s[j] === '-' || s[j] === '+') j++
+  if (s[j] === '(') {
+    const end = closing(s, j)
+    if (end < 0) return -1
+    j = end + 1
+  } else {
+    const m = /^(?:\d+(?:\.\d+)?|[A-Za-z_]\w*(?:\([^()]*\))?)/.exec(s.slice(j))
+    if (!m) return -1
+    j += m[0].length
+  }
+  if (s[j] === '^') {
+    const nested = exponentEnd(s, j + 1)
+    if (nested > 0) j = nested
+  }
+  return j
+}
+
 function render(s) {
   let out = ''
   let i = 0
@@ -40,16 +62,12 @@ function render(s) {
       }
     }
     if (s[i] === '^') {
-      const next = s.slice(i + 1)
-      if (next[0] === '(' && closing(next, 0) > 0) {
-        const end = closing(next, 0)
-        out += '<sup>' + render(next.slice(1, end)) + '</sup>'
-        i += end + 2
-        continue
-      }
-      if ((m = /^-?(?:\d+(?:\.\d+)?|[A-Za-z_]\w*)/.exec(next))) {
-        out += '<sup>' + render(m[0]) + '</sup>'
-        i += m[0].length + 1
+      const end = exponentEnd(s, i + 1)
+      if (end > 0) {
+        const next = s.slice(i + 1, end)
+        const inner = next[0] === '(' && closing(next, 0) === next.length - 1 ? next.slice(1, -1) : next
+        out += '<sup>' + render(inner) + '</sup>'
+        i = end
         continue
       }
     }
@@ -127,8 +145,24 @@ export function proseHtml(text) {
   const re = /(?:[\w(]+(?:\^[\w(]+\)?)?(?:\s*[-+*/=<>]\s*-?[\w(]+(?:\^[\w(]+\)?)?)+)|[A-Za-z]\^\w+/g
   let out = '', at = 0, m
   while ((m = re.exec(text))) {
-    out += esc(text.slice(at, m.index)) + mathHtml(m[0])
-    at = m.index + m[0].length
+    let end = m.index + m[0].length
+    // Keep balanced parentheses together, so a compound exponent such as
+    // e^((1/2) * x^2) stays one fragment instead of stopping at the inner ')'.
+    let depth = 0
+    for (const ch of m[0]) depth += ch === '(' ? 1 : ch === ')' ? -1 : 0
+    while (depth > 0 && end < text.length) {
+      const ch = text[end]
+      if (ch === ',' || ch === ';' || ch === '\n') break
+      depth += ch === '(' ? 1 : ch === ')' ? -1 : 0
+      end++
+    }
+    if (depth === 0 && text[end] === '^') {
+      const sup = exponentEnd(text, end + 1)
+      if (sup > 0) end = sup
+    }
+    out += esc(text.slice(at, m.index)) + mathHtml(text.slice(m.index, end))
+    at = end
+    re.lastIndex = end
   }
   return out + esc(text.slice(at))
 }

@@ -29,3 +29,29 @@ For defensive use it accepts at most 65,536 input bytes and 16,384 tokens.
 The first character or token that crosses its corresponding limit is
 reported with its original byte span. Run the existing engine check script
 to exercise the native lexer tests and both compiled ABI smokes.
+
+## Unicode glyphs
+
+Glyph normalization is table driven. A glyph table lists every accepted
+scalar, a parallel kind table, and the canonical text of the glyphs that
+rewrite to ASCII. Glyphs without canonical text keep their own source
+spelling as the token text.
+
+- The multiplication dots · and ⋅ are star tokens, like ×.
+- ∞ is the identifier `inf`, which the parser reads as the infinity constant.
+- The lowercase Greek letters α through ω, including final sigma ς, and the
+  keyboard uppercase Greek letters Γ, Δ, Θ, Λ, Ξ, Π, Σ, Φ, Ψ, and Ω are
+  identifiers. Each Greek letter is its own token, so `2αβ` is three tokens
+  joined by implicit multiplication. Only π and `pi` are the constant Pi.
+- Superscript digits and the superscript signs ⁺ and ⁻ are caret tokens
+  whose text is the digit or sign. The parser reads a run of them as a
+  postfix exponent, so `x⁻¹` is `x^(-1)` and `x²³` is `x^23`.
+- Prime marks ′, ″, and ‴ are bang tokens whose text is one to three
+  apostrophes. The parser reads them as postfix derivatives of order 1 to 3.
+- Floor and ceiling brackets ⌊ ⌋ ⌈ ⌉ are parenthesis tokens, so they group.
+- °, ∫, ∑, ∏, ∂, the set and logic symbols, and the arrows are identifier
+  tokens that keep their glyph spelling, so they parse as names until a
+  later syntax gives them meaning.
+
+Every glyph token and every rejected scalar keeps its original UTF-8 byte
+span.

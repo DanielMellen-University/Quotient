@@ -1,21 +1,31 @@
-"""Check that the scaffold keeps the original ordered Quotient ticket IDs."""
+"""Check the complete, ordered Quotient backlog mirror."""
 
 from pathlib import Path
 import re
 import sys
 
 
-FIRST_BATCH_SIZE = 117
-TICKET_LINE = re.compile(r"^- \*\*QT-(\d{3}):\*\* (\S.*)$", re.M)
+MIRROR_SIZE = 255
+TICKET_PREFIX = "- **QT-"
+TICKET_LINE = re.compile(r"- \*\*QT-([0-9]{3}):\*\* (\S.*)")
 
 
 def check(path: Path) -> int:
-    entries = TICKET_LINE.findall(path.read_text(encoding="utf-8"))
-    if len(entries) < FIRST_BATCH_SIZE:
-        raise ValueError(f"backlog must contain at least {FIRST_BATCH_SIZE} titled tickets")
-    for expected, (actual, _) in enumerate(entries, start=1):
+    entries = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.startswith(TICKET_PREFIX):
+            continue
+        match = TICKET_LINE.fullmatch(line)
+        if match is None:
+            raise ValueError(f"line {number}: expected a titled ticket in the form QT-NNN")
+        entries.append(match.group(1))
+    if len(entries) < MIRROR_SIZE:
+        raise ValueError(f"backlog must contain at least {MIRROR_SIZE} titled tickets")
+    for expected, actual in enumerate(entries, start=1):
         if int(actual) != expected:
             raise ValueError(f"expected QT-{expected:03}, found QT-{actual}")
+    if len(entries) > MIRROR_SIZE:
+        raise ValueError(f"backlog must contain exactly {MIRROR_SIZE} titled tickets")
     return len(entries)
 
 

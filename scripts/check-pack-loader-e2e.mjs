@@ -104,7 +104,13 @@ scenario('first paint downloads the core pack and no domain pack', async site =>
   await sleep(300)
   const out = await output(page)
   assert(out.answer === 'x=2,x=3', 'solve without split packs did not answer, saw ' + JSON.stringify(out))
-  assert(site.domainRequests().length === 0, 'a solve fetched a domain pack that is not split out: ' + site.domainRequests())
+  assert(site.packRequests('quotient_algebra.wasm') === 1, 'a solve did not fetch the algebra pack once: ' + site.domainRequests())
+  assert(site.packRequests('quotient_calculus.wasm') === 0, 'a solve fetched the calculus pack')
+  await solveText(page, 'diff(x^3 - 2x, x)')
+  await page.waitFor(async () => (await output(page)).answer.length > 0, 5000, 'calculus solve did not answer')
+  assert(site.packRequests('quotient_calculus.wasm') === 1, 'a calculus solve did not fetch the calculus pack once: ' + site.domainRequests())
+  assert(site.packRequests('quotient_algebra.wasm') === 1, 'a calculus solve fetched the algebra pack again: ' + site.domainRequests())
+  assert(site.rootRequests().length === 0, 'requests went to the site root: ' + site.rootRequests())
   return site.requests.length + ' requests, 0 domain packs'
 })
 
