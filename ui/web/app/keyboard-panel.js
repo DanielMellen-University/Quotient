@@ -71,6 +71,19 @@ export function browserKeyboardStorage(win) {
   try { return win.localStorage } catch { return null }
 }
 
+// Resolve at activation time; graph rows may have been reordered, deleted,
+// or redrawn since the dock opened. Never send a graph key to Solve.
+export function keyboardInput(dock) {
+  const owner = dock.ownerDocument
+  if (dock.id === 'solve-keyboard') return owner.getElementById('solve-input')
+  if (dock.id !== 'graph-keyboard') return null
+  const rows = owner.getElementById('rows')
+  if (!rows) return null
+  const focused = owner.activeElement
+  if (focused?.matches('input.row-input') && rows.contains(focused)) return focused
+  return rows.querySelector('.row.active input.row-input') || rows.querySelector('input.row-input')
+}
+
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
   const doc = dock.ownerDocument
   const key = 'quotient.keyboard.' + dock.id
