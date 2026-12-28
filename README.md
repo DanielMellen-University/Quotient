@@ -39,3 +39,15 @@ The whole app is written in one language, [Blood](https://blood-lang.org): a sym
 
 - **Solve to Graph:** the "Graph this" button on a Solve result opens the Graph tab with the equation plotted, the view framed around the solutions, and the exact solutions pinned.
 - **Graph to Solve:** clicking a curve, or its row in the expression list, opens actions for Derivative, Integral, Roots, Extrema, Taylor, and Overlay derivative. The first five switch to Solve with the answer and its steps. Overlay derivative adds the derivative as a new curve.
+
+## Architecture
+
+```
+Quotient
+  engine/   Blood math engine: lexer, parser, AST, exact arithmetic, CAS, solvers, calculus, samplers
+  ui/       Blood GPU UI: shell, Solve and Graph tabs, math typesetter, graph canvas
+  ui/web/   Browser entry page and the vendored Blood ui.web host
+  bench/    Engine benchmark suite
+  docs/     Design notes, API contract, and demo media
+  scripts/  Build, test, benchmark, and media scripts
+```
