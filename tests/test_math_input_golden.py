@@ -27,7 +27,7 @@ CELL = 14 * 0.55
 STATES = {
     "focused": ("sin(x)/x", "sin(x) / x", "Valid"),
     "valid": ("x^2 + 3x", "x^2 + 3 * x", "Valid"),
-    "error": ("2 + * 3", "Expected expression", "Error"),
+    "error": ("2 + * 3", "Something is missing here. Add a number, variable, or expression.", "Error"),
 }
 
 
@@ -85,7 +85,7 @@ def main():
         error = (GOLDENS / f"math-input-error-{name}.svg").read_text()
         assert "sin(x)/x" in focused and "sin(x) / x" in focused
         assert "x^2 + 3x" in valid and "x^2 + 3 * x" in valid and "Valid" in valid
-        assert "2 + * 3" in error and "Expected expression" in error and "Error" in error
+        assert "2 + * 3" in error and "Something is missing here. Add a number, variable, or expression." in error and "Error" in error
     if failed:
         return 1
     print("math input goldens match ui/design.blood tokens")
