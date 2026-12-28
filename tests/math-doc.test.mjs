@@ -47,3 +47,39 @@ test('constructors build every node kind with row slots', () => {
   assert.throws(() => matrix(0, 2))
   assert.throws(() => bigop('integralish'))
 })
+
+import { validateDocument, rowAt, pathKey } from '../ui/web/app/math-doc.js'
+
+test('validateDocument accepts well formed documents', () => {
+  assert.equal(validateDocument(createDocument()).ok, true)
+  assert.equal(validateDocument(createDocument([frac([token('1', 'number')], null)])).ok, true)
+})
+
+test('validateDocument rejects broken invariants', () => {
+  const doc = createDocument([token('x', 'identifier')])
+  doc.root.children.push({ type: 'placeholder' })
+  assert.equal(validateDocument(doc).ok, false)
+  const empty = createDocument()
+  empty.root.children = []
+  assert.equal(validateDocument(empty).ok, false)
+  const bad = createDocument([frac()])
+  bad.root.children[0].denominator = { type: 'token', kind: 'number', value: '1' }
+  assert.equal(validateDocument(bad).ok, false)
+  const caret = createDocument([token('x', 'identifier')])
+  caret.caret.offset = 5
+  assert.equal(validateDocument(caret).ok, false)
+  const path = createDocument([token('x', 'identifier')])
+  path.caret.path = [{ index: 0, slot: 'body' }]
+  assert.equal(validateDocument(path).ok, false)
+  const ragged = createDocument([matrix(2, 2)])
+  ragged.root.children[0].cells[1].pop()
+  assert.equal(validateDocument(ragged).ok, false)
+})
+
+test('cursor paths resolve to slot rows', () => {
+  const doc = createDocument([sqrt([frac([token('x', 'identifier')], null)])])
+  const path = [{ index: 0, slot: 'radicand' }, { index: 0, slot: 'denominator' }]
+  assert.equal(isEmptyRow(rowAt(doc.root, path)), true)
+  assert.equal(pathKey(path), '0.radicand/0.denominator')
+  assert.equal(rowAt(doc.root, [{ index: 3, slot: 'body' }]), null)
+})

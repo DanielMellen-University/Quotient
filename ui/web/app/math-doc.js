@@ -322,3 +322,19 @@ function checkPos(root, pos, label, errors) {
   const max = isEmptyRow(r) ? 0 : r.children.length
   if (pos.offset < 0 || pos.offset > max) errors.push(label + ': offset ' + pos.offset + ' outside 0..' + max)
 }
+
+// Invariant checker. Returns { ok, errors }.
+export function validateDocument(doc) {
+  const errors = []
+  if (!doc || typeof doc !== 'object') return { ok: false, errors: ['document missing'] }
+  checkRow(doc.root, [], errors, 0)
+  checkPos(doc.root, doc.caret, 'caret', errors)
+  if (doc.anchor !== null && doc.anchor !== undefined) checkPos(doc.root, doc.anchor, 'anchor', errors)
+  return { ok: errors.length === 0, errors }
+}
+
+export function assertValid(doc) {
+  const result = validateDocument(doc)
+  if (!result.ok) throw new Error('invalid math document: ' + result.errors.join('; '))
+  return doc
+}
