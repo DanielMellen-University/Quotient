@@ -56,7 +56,18 @@ async function solveKeys(page, cases) {
 const square = { id: 'square', empty: '^2', slot: 'base', fill: ['3'], full: '3^2' }
 
 const power = { id: 'power', empty: '^', slot: 'base', fill: ['2', '5'], full: '2^5' }
+const roots = [
+  { id: 'sqrt', empty: 'sqrt()', slot: 'radicand', fill: ['9'], full: 'sqrt(9)' },
+  { id: 'nthroot', empty: 'nthroot(, )', slot: 'index', fill: ['3', '8'], full: 'nthroot(3, 8)' },
+]
 export const pinnedTemplateScenarios = [
+  {
+    name: 'QT-137 both radical buttons focus and serialize their slots',
+    async fn(page) {
+      await solveKeys(page, roots)
+      return 'square root starts in its body; nth root starts at its index'
+    },
+  },
   {
     name: 'QT-137 a pinned power supports base and exponent navigation',
     async fn(page) {
