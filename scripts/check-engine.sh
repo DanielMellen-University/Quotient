@@ -30,10 +30,25 @@ cd -- "$root"
 blood check
 
 cd -- "$root/engine"
-BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
+printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output'
+BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output 2>&1 | tee "$out/test-engine-all.log"
+grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-engine-all.log"
+
+require_engine_tests() {
+  local file=$1
+  local namespace name
+  local -a declared=()
+  namespace=$(sed -n 's/^namespace //p' "$file")
+  mapfile -t declared < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
+  test "${#declared[@]}" -ge 1
+  for name in "${declared[@]}"; do
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
+  done
+}
+
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood'
-BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output tests/property_tests.blood | tee "$out/test-properties.log"
-grep -Eq '^ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-properties.log"
+require_engine_tests "tests/property_tests.blood"
 for suite in steps:16 step_api:3 step_wire_tests:4; do
   file="src/${suite%:*}.blood"
   minimum=${suite#*:}
@@ -42,10 +57,9 @@ for suite in steps:16 step_api:3 step_wire_tests:4; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   test "${#names[@]}" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
   done
   printf 'StepLog native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -58,10 +72,9 @@ for suite in simplifier:18 simplify_api:6 radicals:10; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   test "${#names[@]}" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
   done
   printf 'Simplifier native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -74,10 +87,9 @@ for suite in expansion:13 expand_api:5 parser:1; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   test "${#names[@]}" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
   done
   printf 'Expansion native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -91,14 +103,13 @@ for suite in factoring:29 factor_api:5; do
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
   test "${#names[@]}" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
   done
   if [[ ${suite%:*} == factoring ]]; then
-    grep -Fq '.the named cubic keeps an ordered exact trial ledger and continuous deflation steps (depth 0, Direct) native' "$log"
-    grep -Fq '.root search exhaustion is distinct from hitting the endpoint or degree ceiling (depth 0, Direct) native' "$log"
+    grep -Fq '.the named cubic keeps an ordered exact trial ledger and continuous deflation steps (depth 0, Direct) native' "$out/test-engine-all.log"
+    grep -Fq '.root search exhaustion is distinct from hitting the endpoint or degree ceiling (depth 0, Direct) native' "$out/test-engine-all.log"
   fi
   printf 'Factoring native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -112,12 +123,11 @@ for spec in implicit_tests:14; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
   done
   printf 'Implicit native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -131,12 +141,11 @@ for spec in inequality_tests:18 api_tests:10 wire_tests:23; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
   done
   printf 'Inequality native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -150,12 +159,11 @@ for spec in polar_tests:20 api_tests:10 wire_tests:22; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
   done
   printf 'Polar native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -167,12 +175,11 @@ for spec in extrema_tests:21; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
   done
   printf 'Extrema native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -184,12 +191,11 @@ for spec in roots_tests:20; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
   done
   printf 'Roots native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -202,13 +208,12 @@ for spec in rational_expr_tests:37; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Rational expression native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -221,13 +226,12 @@ for spec in quadratic_solver_tests:18; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Quadratic solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -240,13 +244,12 @@ for spec in poly_solver_tests:20; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Polynomial solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -259,18 +262,17 @@ for spec in inequality_solver_tests:22; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Inequality solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood'
-BLOOD_NO_VERDICT_CACHE=1 blood test --engine native src/sampler_tests.blood
+require_engine_tests src/sampler_tests.blood
 # Require every direct parametric sampler test to run and pass (I015).
 for spec in parametric:18; do
   file="src/${spec%:*}.blood"
@@ -279,13 +281,12 @@ for spec in parametric:18; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Parametric native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -298,13 +299,12 @@ for spec in poi_tests:16; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Poi native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -317,13 +317,12 @@ for spec in linear_solver_tests:15; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Linear solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -336,13 +335,12 @@ for spec in linear_system_tests:23; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Linear system native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -355,13 +353,12 @@ for spec in nonlinear_system_tests:22; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Nonlinear system native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -374,13 +371,12 @@ for spec in trig_simplify_tests:29; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Trig simplification native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -393,13 +389,12 @@ for spec in trig_solver_tests:20; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Trig solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -412,13 +407,12 @@ for spec in explog_solver_tests:20; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Exp/log solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -431,13 +425,12 @@ for spec in ratrad_solver_tests:20; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Rational and radical solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -450,13 +443,12 @@ for spec in diff_tests:20 diff_chain_tests:22; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Differentiation native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -469,13 +461,12 @@ for spec in diff_higher_tests:22; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Higher-order derivative native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -488,13 +479,12 @@ for spec in implicit_diff_tests:22; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Implicit differentiation native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -508,13 +498,12 @@ for spec in integrate_tests:20 integrate_rational_tests:20 integrate_usub_tests:
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Integration native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -527,13 +516,12 @@ for spec in integrate_parts_tests:22; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Integration by parts native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -546,13 +534,12 @@ for spec in numeric_solver_tests:20; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Numeric solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -565,13 +552,12 @@ for spec in limits_tests:20; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Limits native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -584,13 +570,12 @@ for spec in partial_diff_tests:25; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Partial derivative native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -603,13 +588,12 @@ for spec in limits_lhopital_tests:24; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'LHopital limits native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -622,13 +606,12 @@ for spec in matrix_algebra_tests:24; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Matrix algebra native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -641,13 +624,12 @@ for spec in stats_regression_tests:24; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Stats and regression native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -660,13 +642,12 @@ for spec in user_fn_tests:17; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'User function native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -679,13 +660,12 @@ for spec in solve_router_tests:32; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Solve router native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -698,13 +678,12 @@ for spec in taylor_tests:20; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Taylor native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -715,8 +694,7 @@ for spec in classifier_tests:10 graph_parser_tests:5; do
   count=$(grep -c '^test "' "$file")
   test "$count" -ge "$minimum"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$out/test-${spec%:*}.log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$out/test-${spec%:*}.log"
+  require_engine_tests "$file"
 done
 # QT-078: run the first-order ODE solver tests by path and require every
 # declared ODE solver test to execute and pass (I015).
@@ -727,13 +705,12 @@ for spec in ode_solver_tests:12; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'ODE solver native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -746,13 +723,12 @@ for spec in calculus_router_tests:19; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Calculus router native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -766,13 +742,12 @@ for spec in golden_algebra_tests:18 golden_calculus_tests:13 golden_matrix_edge_
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Golden suite native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -788,13 +763,12 @@ for spec in memory_audit_tests:16; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Memory audit native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
@@ -807,16 +781,28 @@ for spec in curve_batch_tests:16; do
   test "$count" -ge "$minimum"
   namespace=$(sed -n 's/^namespace //p' "$file")
   mapfile -t names < <(sed -n 's/^test "\([^"]*\)" {$/\1/p' "$file")
-  log="$out/test-${spec%:*}.log"
+  log="$out/test-engine-all.log"
   printf '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output %s\n' "$file"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$file" | tee "$log"
-  grep -Eq "^ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0[[:space:]]*$" "$log"
+  require_engine_tests "$file"
   for name in "${names[@]}"; do
-    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$log"
-    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$log" | grep -Fxq '  pass cases=1'
+    grep -Fxq "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log"
+    grep -A1 -Fx "${namespace}.${name} (depth 0, Direct) native" "$out/test-engine-all.log" | grep -Fxq '  pass cases=1'
   done
   printf 'Curve batch native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
+wasm_fixture_dir="$out/wasm-fixtures"
+mkdir -p -- "$wasm_fixture_dir"
+bash "$root/scripts/check-sampler-wasm.sh" --source-tree > "$wasm_fixture_dir/sampler.log" 2>&1 &
+wasm_sampler_pid=$!
+bash "$root/scripts/check-simplifier-wasm.sh" > "$wasm_fixture_dir/simplifier.log" 2>&1 &
+wasm_simplifier_pid=$!
+bash "$root/scripts/check-radicals-wasm.sh" > "$wasm_fixture_dir/radicals.log" 2>&1 &
+wasm_radicals_pid=$!
+bash "$root/scripts/check-expansion-wasm.sh" > "$wasm_fixture_dir/expansion.log" 2>&1 &
+wasm_expansion_pid=$!
+bash "$root/scripts/check-factoring-wasm.sh" > "$wasm_fixture_dir/factoring.log" 2>&1 &
+wasm_factoring_pid=$!
+
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
 # QT-102: build standalone WASM with Blood 0.0.21's strictest size-opt flag (--opt z).
 # Blood 0.0.21's empty-module WASM floor is 1,776 raw / 1,074 gzip bytes, while the
@@ -854,21 +840,29 @@ node "$root/engine/fuzz/run-wasm-fuzz.mjs" "$out/quotient_engine.wasm" --count 2
 printf '%s\n' '+ bash engine/fuzz/check-native-fuzz.sh'
 bash "$root/engine/fuzz/check-native-fuzz.sh"
 
+# These fixture checks each build in their own temporary directory.
+# They start after the direct engine suites and overlap the ABI, WASM, and fuzz checks.
+# Output and status are replayed below in the original order.
+wasm_fixture_status=0
 printf '%s\n' '+ bash scripts/check-sampler-wasm.sh --source-tree'
-bash "$root/scripts/check-sampler-wasm.sh" --source-tree
-
+wait "$wasm_sampler_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/sampler.log"
 printf '%s\n' '+ bash scripts/check-simplifier-wasm.sh'
-bash "$root/scripts/check-simplifier-wasm.sh"
-
+wait "$wasm_simplifier_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/simplifier.log"
 printf '%s\n' '+ bash scripts/check-radicals-wasm.sh'
-bash "$root/scripts/check-radicals-wasm.sh"
-
+wait "$wasm_radicals_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/radicals.log"
 printf '%s\n' '+ bash scripts/check-expansion-wasm.sh'
-
-bash "$root/scripts/check-expansion-wasm.sh"
-
+wait "$wasm_expansion_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/expansion.log"
 printf '%s\n' '+ bash scripts/check-factoring-wasm.sh'
-bash "$root/scripts/check-factoring-wasm.sh"
+wait "$wasm_factoring_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/factoring.log"
+if [[ $wasm_fixture_status -ne 0 ]]; then
+  printf 'one or more WASM fixture checks failed\n' >&2
+  exit 1
+fi
 
 # QT-103: engine benchmark suite. Builds the separate bench package in release
 # mode, writes benchmarks.json and benchmarks.md under OUTPUT_DIR/bench, and
