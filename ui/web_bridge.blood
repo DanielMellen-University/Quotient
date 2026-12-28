@@ -256,3 +256,258 @@ pub fn action_json(index: u64, source: str) -> str {
     out.push("}")
     move out
 }
+
+/// Viewport for a bridge request, or the home window when bounds are unusable.
+pub fn view_of(x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> quotient_ui.viewport_state.ViewportState {
+    let v = quotient_ui.viewport_state.ViewportState {}
+    v.square = false
+    let ok = x_min.is_finite() && x_max.is_finite() && y_min.is_finite() && y_max.is_finite() && x_max > x_min && y_max > y_min
+    if ok {
+        v.x_min = x_min
+        v.x_max = x_max
+        v.y_min = y_min
+        v.y_max = y_max
+    }
+    v
+}
+
+/// Bindings limited to the free parameters one curve uses.
+fn bindings_for(source: str, all: Map<str, f64>) -> Map<str, f64> {
+    let out = Map.new<str, f64>()
+    for name in quotient_ui.parameter_sliders.free_parameters(source) {
+        if all.lookup_str(name) is .Some(v) { out.insert(name.clone(), v) }
+    }
+    move out
+}
+
+fn point(mut out: str, x: f64, y: f64, first: bool) {
+    if !first { out.push(",") }
+    num(mut out, x)
+    out.push(",")
+    num(mut out, y)
+}
+
+/// Dense explicit samples that break at undefined points and jumps.
+fn explicit_segments(source: str, v: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>, intervals: u64, mut out: str) -> bool {
+    let expr = match (try quotient_engine.api.parse_explicit_curve(source)) {
+        .Ok(e) => e
+        .Err(_) => return false
+    }
+    let program = match (try quotient_engine.numeric.compile_x(expr, bindings, .Rad)) {
+        .Ok(p) => p
+        .Err(_) => return false
+    }
+    let stack: Vec<f64> = []
+    let span = v.x_max - v.x_min
+    let y_span = v.y_max - v.y_min
+    let lo = v.y_min - y_span * 2.0
+    let hi = v.y_max + y_span * 2.0
+    let open = false
+    let any = false
+    let px = 0.0
+    let py = 0.0
+    let i = 0u64
+    while i <= intervals {
+        let x = if i == intervals { v.x_max } else { v.x_min + span * (i.to_f64() / intervals.to_f64()) }
+        let y = quotient_engine.numeric.eval_compiled_one(program, x, mut stack)
+        if !y.is_finite() {
+            if open { out.push("]"); open = false }
+        } else {
+            if open {
+                let jump = (y - py).abs()
+                if jump > y_span * 0.25 {
+                    let mid = quotient_engine.numeric.eval_compiled_one(program, (x + px) * 0.5, mut stack)
+                    let expect = (y + py) * 0.5
+                    if !mid.is_finite() || (mid - expect).abs() > jump * 0.4 || jump > y_span * 4.0 {
+                        out.push("]")
+                        open = false
+                    }
+                }
+            }
+            let cy = if y < lo { lo } else if y > hi { hi } else { y }
+            if !open {
+                if any { out.push(",") }
+                out.push("[")
+                any = true
+                point(mut out, x, cy, true)
+                open = true
+            } else {
+                point(mut out, x, cy, false)
+            }
+            px = x
+            py = y
+        }
+        i += 1u64
+    }
+    if open { out.push("]") }
+    true
+}
+
+fn write_curve(mut out: str, segments: Vec<Vec<quotient_engine.sampler.Point>>) {
+    let first = true
+    for seg in segments {
+        let started = false
+        for p in seg {
+            if !p.x.is_finite() || !p.y.is_finite() {
+                if started { out.push("]"); started = false }
+                continue
+            }
+            if !started {
+                if !first { out.push(",") }
+                out.push("[")
+                first = false
+                started = true
+                point(mut out, p.x, p.y, true)
+            } else {
+                point(mut out, p.x, p.y, false)
+            }
+        }
+        if started { out.push("]") }
+    }
+}
+
+fn write_world(mut out: str, segments: Vec<Vec<quotient_ui.implicit_renderer.WorldPt>>) {
+    let first = true
+    for seg in segments {
+        if seg.is_empty() { continue }
+        if !first { out.push(",") }
+        first = false
+        out.push("[")
+        for i in 0u64..seg.len() {
+            point(mut out, seg[i].x, seg[i].y, i == 0u64)
+        }
+        out.push("]")
+    }
+}
+
+fn plot_head(kind: str) -> str {
+    let out = "{"
+    field_str(mut out, "kind", kind)
+    out.push(",\"segments\":[")
+    move out
+}
+
+fn plot_tail(mut out: str, ok: bool) {
+    out.push("],")
+    field_bool(mut out, "ok", ok)
+    out.push("}")
+}
+
+/// Samples one graph row over a viewport as flat [x, y, x, y, ...] polylines.
+pub fn plot_json(source: str, v: quotient_ui.viewport_state.ViewportState, all: Map<str, f64>, coarse: bool) -> str {
+    let kind = quotient_ui.expression_rail.classify_row(source)
+    let bindings = bindings_for(source, all)
+    let mode = quotient_engine.numeric.AngleMode.Rad
+    let tier = if coarse { quotient_ui.implicit_renderer.ResolutionTier.Coarse } else { quotient_ui.implicit_renderer.ResolutionTier.Fine }
+    let out = plot_head(quotient_ui.expression_rail.kind_name(kind))
+    match kind {
+        quotient_ui.expression_rail.ExpressionKind.Explicit | quotient_ui.expression_rail.ExpressionKind.Constant => {
+            let ok = explicit_segments(source, v, bindings, if coarse { 400u64 } else { 900u64 }, mut out)
+            plot_tail(mut out, ok)
+        }
+        quotient_ui.expression_rail.ExpressionKind.Parametric => {
+            let spec = quotient_ui.curve_renderer.parametric_spec(1u64, source, 0u64)
+            let c = quotient_ui.curve_renderer.sample_parametric(spec, bindings, mode)
+            write_curve(mut out, c.segments)
+            plot_tail(mut out, c.ok)
+        }
+        quotient_ui.expression_rail.ExpressionKind.Polar => {
+            let spec = quotient_ui.curve_renderer.polar_spec(1u64, source, 0u64)
+            let c = quotient_ui.curve_renderer.sample_polar(spec, v, bindings, mode)
+            write_curve(mut out, c.segments)
+            plot_tail(mut out, c.ok)
+        }
+        quotient_ui.expression_rail.ExpressionKind.Implicit => {
+            let spec = quotient_ui.implicit_renderer.implicit_spec(1u64, source, 0u64)
+            let c = quotient_ui.implicit_renderer.sample_implicit(spec, v, bindings, mode, tier)
+            write_world(mut out, c.segments)
+            plot_tail(mut out, c.ok)
+        }
+        quotient_ui.expression_rail.ExpressionKind.Inequality => {
+            let spec = quotient_ui.implicit_renderer.inequality_spec(1u64, source, 0u64)
+            let c = quotient_ui.implicit_renderer.sample_inequality(spec, v, bindings, mode, tier)
+            write_world(mut out, c.segments)
+            out.push("],")
+            field_bool(mut out, "ok", c.ok)
+            out.push(",")
+            field_bool(mut out, "strict", c.strict)
+            out.push(",")
+            let fill = match c.fill {
+                quotient_engine.inequality.Fill.Below => "below"
+                quotient_engine.inequality.Fill.Above => "above"
+                quotient_engine.inequality.Fill.Left => "left"
+                quotient_engine.inequality.Fill.Right => "right"
+                quotient_engine.inequality.Fill.Mask => "mask"
+            }
+            field_str(mut out, "fill", fill)
+            out.push(",")
+            key(mut out, "rects")
+            out.push("[")
+            if c.ok && c.fill == quotient_engine.inequality.Fill.Mask && c.columns > 0u64 && c.rows > 0u64 && c.mask.len() >= c.columns * c.rows {
+                let cw = (v.x_max - v.x_min) / c.columns.to_f64()
+                let ch = (v.y_max - v.y_min) / c.rows.to_f64()
+                let first = true
+                for r in 0u64..c.rows {
+                    let col = 0u64
+                    while col < c.columns {
+                        if c.mask[r * c.columns + col] == quotient_engine.inequality.MASK_INSIDE {
+                            let start = col
+                            while col < c.columns && c.mask[r * c.columns + col] == quotient_engine.inequality.MASK_INSIDE { col += 1u64 }
+                            if !first { out.push(",") }
+                            first = false
+                            num(mut out, v.x_min + start.to_f64() * cw)
+                            out.push(",")
+                            num(mut out, v.y_min + r.to_f64() * ch)
+                            out.push(",")
+                            num(mut out, (col - start).to_f64() * cw)
+                            out.push(",")
+                            num(mut out, ch)
+                        } else {
+                            col += 1u64
+                        }
+                    }
+                }
+            }
+            out.push("]}")
+        }
+        quotient_ui.expression_rail.ExpressionKind.Point => {
+            let ok = false
+            match quotient_engine.parser.parse_graph(source) {
+                .Ok(.Pair(pair)) => {
+                    let x = try { quotient_engine.numeric.evaluate(pair.first, all, .Rad)? } catch { _ => std.f64.NAN }
+                    let y = try { quotient_engine.numeric.evaluate(pair.second, all, .Rad)? } catch { _ => std.f64.NAN }
+                    if x.is_finite() && y.is_finite() {
+                        out.push("[")
+                        point(mut out, x, y, true)
+                        out.push("]")
+                        ok = true
+                    }
+                }
+                _ => {}
+            }
+            plot_tail(mut out, ok)
+        }
+        _ => plot_tail(mut out, false)
+    }
+    move out
+}
+
+/// Roots, intercepts, and extrema of one explicit curve in view.
+pub fn poi_json(source: str, v: quotient_ui.viewport_state.ViewportState, all: Map<str, f64>) -> str {
+    let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [quotient_ui.curve_renderer.explicit_spec(1u64, source, 0u64)]
+    let pts = quotient_ui.poi_overlay.compute_raw_pois(specs, 1u64, v, bindings_for(source, all), quotient_engine.numeric.AngleMode.Rad)
+    let out = "{\"points\":["
+    for i in 0u64..pts.len() {
+        let p = pts[i]
+        if i > 0u64 { out.push(",") }
+        out.push("{")
+        field_str(mut out, "kind", quotient_engine.poi.kind_name(p.kind))
+        out.push(",")
+        field_num(mut out, "x", p.x)
+        out.push(",")
+        field_num(mut out, "y", p.y)
+        out.push("}")
+    }
+    out.push("]}")
+    move out
+}
