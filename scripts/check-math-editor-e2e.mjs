@@ -98,6 +98,21 @@ scenario('keyboard navigation uses visible fraction slots and extends selection'
   return 'Arrows reached numerator and denominator; Shift-arrow selected a subexpression'
 })
 
+scenario('Tab and Shift+Tab visit placeholders without trapping keyboard focus', async page => {
+  await setSolve(page, 'sqrt()+x^')
+  await page.key('a', 2)
+  await page.key('ArrowLeft')
+  await page.key('Tab')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-radicand .mq-caret')")), 'Tab did not visit the radicand')
+  await page.key('Tab')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-upper .mq-caret')")), 'Tab did not visit the exponent')
+  await page.key('Tab', 8)
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-radicand .mq-caret')")), 'Shift+Tab did not return to the radicand')
+  await page.key('Tab', 8)
+  assert(await page.evaluate("document.activeElement !== document.getElementById('solve-input')"), 'Shift+Tab should leave the first placeholder')
+  return 'placeholder order is reversible; normal focus order resumes at the edge'
+})
+
 scenario('pointer drag selects a complete math subtree', async page => {
   await setSolve(page, '1/2+x')
   const b = await page.evaluate(solveView("(() => { const r = v.querySelector('.mq-frac').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom } })()"))
@@ -154,6 +169,12 @@ scenario('copy and paste preserve fabricated math without reading the real clipb
     "i.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true,cancelable:true})); " +
     "return { value:i.value, root:!!v.querySelector('.mq-sqrt') } })()"))
   assert(result.root && result.value === 'sqrt(5)', 'LaTeX-only paste did not build the radical: ' + JSON.stringify(result))
+  const plain = await page.evaluate(solveView(
+    "(() => { const i = document.getElementById('solve-input'); i.value = ''; const clipboardData = new DataTransfer(); " +
+    "clipboardData.setData('text/plain', 'x_3'); " +
+    "i.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true,cancelable:true})); " +
+    "return i.value === 'x_3' && !!v.querySelector('.mq-sub') })()"))
+  assert(plain, 'plain-text-only paste did not build the subscript')
   return 'in-memory clipboard supplied plain, LaTeX, and lossless structured math'
 })
 
