@@ -350,6 +350,7 @@ export function attachRowEditors(container) {
 // Core parser offsets are UTF-8 byte boundaries, while browser input and
 // the editor's source ranges use UTF-16 code units.
 const syntaxEncoder = new TextEncoder()
+const MAX_SYNTAX_BYTES = 8192 // docs/ENGINE_API.md; larger input is not parsed live
 
 export function syntaxCharacterRange(source, span) {
   if (!Number.isSafeInteger(span?.start) || !Number.isSafeInteger(span?.end) ||
@@ -360,7 +361,8 @@ export function syntaxCharacterRange(source, span) {
   for (const scalar of source) {
     if (byte === span.start) start = character
     if (byte === span.end) return start === null ? null : { start, end: character }
-    byte += syntaxEncoder.encode(scalar).length
+    const code = scalar.codePointAt(0)
+    byte += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
     character += scalar.length
   }
   if (byte === span.start) start = character
@@ -409,6 +411,9 @@ export function detectSyntaxIntent(doc, syntax) {
 }
 
 export function localSyntaxState(source, doc) {
+  if (source.length > MAX_SYNTAX_BYTES || syntaxEncoder.encode(source).length > MAX_SYNTAX_BYTES) {
+    return { kind: 'unavailable', message: 'Input is too long for live validation.' }
+  }
   if (!source.trim() && isEmptyRow(doc.root || doc)) return { kind: 'empty' }
   if (emptySlots(doc).length) return { kind: 'incomplete' }
   return null

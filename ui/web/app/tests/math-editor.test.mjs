@@ -625,3 +625,13 @@ test('empty inputs and real structured holes do not require a parser call', () =
   assert.equal(localSyntaxState('2 + * 3', documentFromTyping('2 + * 3')), null)
   assert.equal(localSyntaxState('x/2', documentFromTyping('x/2')), null)
 })
+
+test('live syntax respects the documented UTF-8 parser size allowance', () => {
+  const doc = documentFromTyping('x')
+  assert.equal(localSyntaxState('a'.repeat(8192), doc), null)
+  assert.equal(localSyntaxState('π'.repeat(4096), doc), null)
+  assert.deepEqual(localSyntaxState('π'.repeat(4097), doc), {
+    kind: 'unavailable', message: 'Input is too long for live validation.',
+  })
+  assert.deepEqual(syntaxCharacterRange('\ud800x', { start: 3, end: 4 }), { start: 1, end: 2 })
+})
