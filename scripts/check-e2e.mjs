@@ -376,3 +376,31 @@ export async function graphRect(page) {
   if (!c) throw new Error('graph canvas control not found')
   return { x: c.left, y: c.top, w: c.w, h: c.h }
 }
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message)
+}
+
+function joined(texts) {
+  return texts.join(' ')
+}
+
+// Collects error counts and fails the scenario if anything new appeared.
+async function checkClean(page, before, name) {
+  const s = page.s
+  const banner = await page.errorBanner()
+  const traps = await page.recordedTraps()
+  const problems = []
+  if (s.pageErrors.length > before.page) problems.push('page errors: ' + s.pageErrors.slice(before.page).join(' | '))
+  if (s.consoleErrors.length > before.console) problems.push('console errors: ' + s.consoleErrors.slice(before.console).join(' | '))
+  if (s.traps.length + traps.length > before.traps) problems.push('WASM traps: ' + s.traps.concat(traps).join(' | '))
+  if (banner) problems.push('error banner: ' + banner)
+  if (problems.length) throw new Error(name + ' saw ' + problems.join('; '))
+}
+
+async function errorMark(page) {
+  return { page: page.s.pageErrors.length, console: page.s.consoleErrors.length, traps: page.s.traps.length + (await page.recordedTraps()).length }
+}
+
+export const scenarios = []
+function scenario(name, fn) { scenarios.push({ name, fn }) }
