@@ -29,6 +29,14 @@ python3 tests/test_web_host_shortcuts.py
 python3 tests/test_web_app_theme.py
 node --test tests/web-app.test.mjs
 node --test tests/pack-loader.test.mjs
+# QT-125: structured math document model unit tests. The core pack built by
+# check-engine sits next to this output directory and checks parser acceptance.
+core_pack="$(dirname -- "$out")/quotient_core.wasm"
+if [[ -f "$core_pack" ]]; then
+  QUOTIENT_CORE_WASM="$core_pack" node --test tests/math-doc.test.mjs
+else
+  node --test tests/math-doc.test.mjs
+fi
 python3 scripts/shell_golden.py --check
 python3 scripts/typeset_golden.py --check
 python3 scripts/graph_grid_golden.py --check

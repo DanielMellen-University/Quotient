@@ -1,0 +1,641 @@
+// QT-125: unit tests for the structured math document model.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createDocument, isEmptyRow, row, token } from '../ui/web/app/math-doc.js'
+
+test('an empty document is one placeholder row with the caret inside it', () => {
+  const doc = createDocument()
+  assert.deepEqual(doc.root, { type: 'row', children: [{ type: 'placeholder' }] })
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+  assert.equal(doc.anchor, null)
+})
+
+test('rows copy their children and tokens check their kind', () => {
+  const x = token('x', 'identifier')
+  const r = row([x])
+  x.value = 'y'
+  assert.equal(r.children[0].value, 'x')
+  assert.equal(isEmptyRow(row([])), true)
+  assert.throws(() => token('', 'number'))
+  assert.throws(() => token('x', 'glyph'))
+  const doc = createDocument([token('2', 'number'), token('x', 'identifier')])
+  assert.equal(doc.caret.offset, 2)
+})
+
+import {
+  abs, bigop, bracket, ceil, derivative, emptyRow, floor, frac, logbase, matrix, nthroot,
+  paren, piecewise, sqrt, sub, subsup, sup, slotNames,
+} from '../ui/web/app/math-doc.js'
+
+test('constructors build every node kind with row slots', () => {
+  const nodes = [
+    frac(), sup(), sub(), subsup(), sqrt(), nthroot(), logbase(), paren(), bracket(), abs(), floor(), ceil(),
+    bigop('integral', {}, ['lower', 'upper', 'variable']), bigop('sum'), bigop('product'), bigop('limit', {}, ['lower', 'variable']),
+    derivative('derivative', {}, ['variable', 'order']), derivative('partial', {}, ['variable']),
+    piecewise([{ condition: emptyRow() }, { condition: null }], emptyRow()), matrix(2, 3),
+  ]
+  for (const node of nodes) {
+    const doc = createDocument([node])
+    assert.equal(doc.root.children[0].type, node.type)
+    assert.ok(slotNames(node).length > 0)
+  }
+  assert.deepEqual(slotNames(frac()), ['numerator', 'denominator'])
+  assert.deepEqual(slotNames(nthroot()), ['index', 'radicand'])
+  assert.deepEqual(slotNames(matrix(2, 3)).length, 6)
+  assert.deepEqual(slotNames(piecewise([{ condition: emptyRow() }, { condition: null }], emptyRow())), ['value:0', 'condition:0', 'value:1', 'otherwise'])
+  assert.equal(frac().denominator.children[0].type, 'placeholder')
+  assert.throws(() => matrix(0, 2))
+  assert.throws(() => bigop('integralish'))
+})
+
+import { validateDocument, rowAt, pathKey } from '../ui/web/app/math-doc.js'
+
+test('validateDocument accepts well formed documents', () => {
+  assert.equal(validateDocument(createDocument()).ok, true)
+  assert.equal(validateDocument(createDocument([frac([token('1', 'number')], null)])).ok, true)
+})
+
+test('validateDocument rejects broken invariants', () => {
+  const doc = createDocument([token('x', 'identifier')])
+  doc.root.children.push({ type: 'placeholder' })
+  assert.equal(validateDocument(doc).ok, false)
+  const empty = createDocument()
+  empty.root.children = []
+  assert.equal(validateDocument(empty).ok, false)
+  const bad = createDocument([frac()])
+  bad.root.children[0].denominator = { type: 'token', kind: 'number', value: '1' }
+  assert.equal(validateDocument(bad).ok, false)
+  const caret = createDocument([token('x', 'identifier')])
+  caret.caret.offset = 5
+  assert.equal(validateDocument(caret).ok, false)
+  const path = createDocument([token('x', 'identifier')])
+  path.caret.path = [{ index: 0, slot: 'body' }]
+  assert.equal(validateDocument(path).ok, false)
+  const ragged = createDocument([matrix(2, 2)])
+  ragged.root.children[0].cells[1].pop()
+  assert.equal(validateDocument(ragged).ok, false)
+})
+
+test('cursor paths resolve to slot rows', () => {
+  const doc = createDocument([sqrt([frac([token('x', 'identifier')], null)])])
+  const path = [{ index: 0, slot: 'radicand' }, { index: 0, slot: 'denominator' }]
+  assert.equal(isEmptyRow(rowAt(doc.root, path)), true)
+  assert.equal(pathKey(path), '0.radicand/0.denominator')
+  assert.equal(rowAt(doc.root, [{ index: 3, slot: 'body' }]), null)
+})
+
+import { insertNode, insertTemplate, insertToken, setCaret } from '../ui/web/app/math-edit.js'
+
+const id = name => token(name, 'identifier')
+const num = value => token(String(value), 'number')
+const op = value => token(value, 'operator')
+
+function valid(doc) {
+  const result = validateDocument(doc)
+  assert.ok(result.ok, result.errors.join('; '))
+  return doc
+}
+
+function type(doc, text) {
+  for (const ch of text) {
+    if (/[0-9.]/.test(ch)) insertToken(doc, ch, 'number')
+    else if (/[a-z]/i.test(ch)) insertToken(doc, ch, 'identifier')
+    else insertToken(doc, ch, 'operator')
+    valid(doc)
+  }
+  return doc
+}
+
+test('insert places tokens at the caret and replaces the placeholder', () => {
+  const doc = valid(createDocument())
+  type(doc, '2x')
+  assert.equal(doc.root.children.length, 2)
+  assert.equal(doc.caret.offset, 2)
+  setCaret(doc, [], 1)
+  insertToken(doc, '+', 'operator')
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['2', '+', 'x'])
+})
+
+test('insertNode inserts a structure and leaves the caret after it', () => {
+  const doc = createDocument()
+  insertNode(doc, sqrt([id('x')]))
+  valid(doc)
+  assert.equal(doc.caret.offset, 1)
+  assert.equal(doc.root.children[0].type, 'sqrt')
+})
+
+test('a fraction template puts the caret in the numerator', () => {
+  const doc = createDocument()
+  insertTemplate(doc, frac())
+  valid(doc)
+  assert.deepEqual(doc.caret, { path: [{ index: 0, slot: 'numerator' }], offset: 0 })
+  type(doc, '1')
+  assert.equal(doc.root.children[0].numerator.children[0].value, '1')
+})
+
+test('superscript template takes the previous atom as its base', () => {
+  const doc = type(createDocument(), 'x')
+  insertTemplate(doc, sup(), { baseSlot: 'base' })
+  valid(doc)
+  assert.equal(doc.caret.path[0].slot, 'upper')
+  assert.equal(doc.root.children[0].base.children[0].value, 'x')
+  const empty = createDocument()
+  insertTemplate(empty, sup(), { baseSlot: 'base' })
+  valid(empty)
+  assert.equal(empty.caret.path[0].slot, 'base')
+})
+
+import { deleteBackward, deleteForward } from '../ui/web/app/math-edit.js'
+
+test('delete backward removes tokens and removes empty structures', () => {
+  const doc = type(createDocument(), 'xy')
+  deleteBackward(doc)
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['x'])
+  const f = createDocument()
+  insertTemplate(f, frac())
+  deleteBackward(f)
+  valid(f)
+  assert.equal(f.root.children[0].type, 'placeholder')
+  assert.equal(f.caret.path.length, 0)
+})
+
+test('delete backward after a filled structure enters its last slot', () => {
+  const g = createDocument([frac([id('a')], [id('b')])])
+  setCaret(g, [], 1)
+  deleteBackward(g)
+  valid(g)
+  assert.equal(g.caret.path[0].slot, 'denominator')
+  assert.equal(g.caret.offset, 1)
+  deleteBackward(g)
+  valid(g)
+  assert.equal(g.root.children[0].denominator.children[0].type, 'placeholder')
+})
+
+test('delete forward removes the next token or enters the next structure', () => {
+  const doc = createDocument([id('a'), id('b')])
+  setCaret(doc, [], 0)
+  deleteForward(doc)
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['b'])
+  const s = createDocument([sqrt([id('x')])])
+  setCaret(s, [], 0)
+  deleteForward(s)
+  valid(s)
+  assert.equal(s.caret.path[0].slot, 'radicand')
+})
+
+import { moveLeft, moveRight } from '../ui/web/app/math-edit.js'
+
+test('left and right move into and out of slots', () => {
+  const doc = createDocument([id('a'), frac([id('b')], [id('c')]), id('d')])
+  setCaret(doc, [], 3)
+  moveLeft(doc)
+  valid(doc)
+  moveLeft(doc)
+  valid(doc)
+  assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'denominator' }], offset: 1 })
+  moveLeft(doc)
+  assert.equal(doc.caret.offset, 0)
+  moveLeft(doc)
+  assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'numerator' }], offset: 1 })
+  moveLeft(doc)
+  moveLeft(doc)
+  assert.deepEqual(doc.caret, { path: [], offset: 1 })
+  moveRight(doc)
+  assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'numerator' }], offset: 0 })
+  for (let i = 0; i < 6; i++) { moveRight(doc); valid(doc) }
+  assert.deepEqual(doc.caret, { path: [], offset: 3 })
+  moveRight(doc)
+  assert.deepEqual(doc.caret, { path: [], offset: 3 })
+  setCaret(doc, [], 0)
+  moveLeft(doc)
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+})
+
+test('right walks matrix cells in reading order', () => {
+  const doc = createDocument()
+  insertTemplate(doc, matrix(1, 3))
+  const seen = [doc.caret.path[0].slot]
+  for (let i = 0; i < 3; i++) { moveRight(doc); valid(doc); seen.push(doc.caret.path.length ? doc.caret.path[0].slot : 'out') }
+  assert.deepEqual(seen, ['cell:0:0', 'cell:0:1', 'cell:0:2', 'out'])
+})
+
+import { moveDown, moveUp } from '../ui/web/app/math-edit.js'
+
+test('up and down move between fraction, script, and matrix slots', () => {
+  const doc = createDocument()
+  insertTemplate(doc, frac())
+  type(doc, '1')
+  moveDown(doc)
+  valid(doc)
+  assert.equal(doc.caret.path[0].slot, 'denominator')
+  type(doc, '2')
+  moveUp(doc)
+  valid(doc)
+  assert.equal(doc.caret.path[0].slot, 'numerator')
+  moveUp(doc)
+  assert.equal(doc.caret.path[0].slot, 'numerator')
+
+  const m = createDocument()
+  insertTemplate(m, matrix(2, 2))
+  moveDown(m)
+  valid(m)
+  assert.equal(m.caret.path[0].slot, 'cell:1:0')
+  moveRight(m)
+  moveUp(m)
+  valid(m)
+  assert.equal(m.caret.path[0].slot, 'cell:0:1')
+
+  const s = type(createDocument(), 'x')
+  insertTemplate(s, sup(), { baseSlot: 'base' })
+  moveDown(s)
+  valid(s)
+  assert.equal(s.caret.path[0].slot, 'base')
+  moveUp(s)
+  valid(s)
+  assert.equal(s.caret.path[0].slot, 'upper')
+})
+
+test('up and down move between piecewise branches', () => {
+  const p = createDocument()
+  insertTemplate(p, piecewise([{ condition: emptyRow() }, { condition: emptyRow() }]))
+  assert.equal(p.caret.path[0].slot, 'value:0')
+  moveDown(p)
+  valid(p)
+  assert.equal(p.caret.path[0].slot, 'value:1')
+  moveUp(p)
+  valid(p)
+  assert.equal(p.caret.path[0].slot, 'value:0')
+})
+
+import { deleteSelection, hasSelection, selectAll, selectedNodes, selectionRange, setSelection } from '../ui/web/app/math-edit.js'
+
+test('selection ranges delete and collapse', () => {
+  const doc = type(createDocument(), 'abcd')
+  setSelection(doc, { path: [], offset: 1 }, { path: [], offset: 3 })
+  valid(doc)
+  assert.equal(hasSelection(doc), true)
+  assert.deepEqual(selectedNodes(doc).map(n => n.value), ['b', 'c'])
+  assert.equal(selectionRange(doc).start.offset, 1)
+  deleteSelection(doc)
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['a', 'd'])
+  assert.equal(doc.caret.offset, 1)
+  selectAll(doc)
+  assert.equal(selectedNodes(doc).length, 2)
+  moveLeft(doc)
+  assert.equal(hasSelection(doc), false)
+  assert.equal(doc.caret.offset, 0)
+})
+
+test('a backward selection is ordered and typing replaces it', () => {
+  const doc = type(createDocument(), 'abcd')
+  setSelection(doc, { path: [], offset: 3 }, { path: [], offset: 1 })
+  valid(doc)
+  assert.deepEqual(selectedNodes(doc).map(n => n.value), ['b', 'c'])
+  type(doc, 'z')
+  assert.deepEqual(doc.root.children.map(n => n.value), ['a', 'z', 'd'])
+  assert.equal(hasSelection(doc), false)
+  deleteBackward(doc)
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['a', 'd'])
+})
+
+test('a selection across slots clears both ends', () => {
+  const doc = createDocument([id('a'), frac([id('b'), id('c')], [id('d')]), id('e')])
+  setSelection(doc, { path: [{ index: 1, slot: 'numerator' }], offset: 1 }, { path: [], offset: 2 })
+  valid(doc)
+  assert.equal(hasSelection(doc), true)
+  deleteBackward(doc)
+  valid(doc)
+  assert.equal(doc.root.children[0].value, 'a')
+  assert.equal(doc.root.children[1].numerator.children.length, 1)
+})
+
+import { wrapSelection } from '../ui/web/app/math-edit.js'
+
+test('wrap selection in fraction, radical, superscript, and parentheses', () => {
+  const base = () => {
+    const doc = type(createDocument(), 'x+1')
+    setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 3 })
+    return doc
+  }
+  const f = base()
+  wrapSelection(f, 'frac', picked => frac(picked, undefined))
+  valid(f)
+  assert.equal(f.root.children[0].type, 'frac')
+  assert.equal(f.root.children[0].numerator.children.length, 3)
+  assert.equal(f.caret.path[0].slot, 'denominator')
+  type(f, '2')
+  assert.equal(f.root.children[0].denominator.children[0].value, '2')
+
+  const r = base()
+  wrapSelection(r, 'sqrt', picked => sqrt(picked))
+  valid(r)
+  assert.equal(r.root.children[0].radicand.children.length, 3)
+  assert.equal(r.caret.offset, 1)
+
+  const p = base()
+  wrapSelection(p, 'paren', picked => paren(picked))
+  valid(p)
+  assert.equal(p.root.children[0].type, 'paren')
+  assert.equal(p.root.children[0].body.children.length, 3)
+
+  const s = type(createDocument(), 'x')
+  setSelection(s, { path: [], offset: 0 }, { path: [], offset: 1 })
+  insertTemplate(s, sup(), { baseSlot: 'base' })
+  valid(s)
+  assert.equal(s.root.children[0].base.children[0].value, 'x')
+  assert.equal(s.caret.path[0].slot, 'upper')
+
+  const none = createDocument()
+  wrapSelection(none, 'sqrt', picked => sqrt(picked))
+  valid(none)
+  assert.equal(none.caret.path[0].slot, 'radicand')
+})
+
+import { toEngineSource } from '../ui/web/app/math-serialize.js'
+
+function source(doc) {
+  return toEngineSource(doc)
+}
+
+test('engine source writes fractions, powers, and products unambiguously', () => {
+  assert.equal(source(createDocument([frac([num(1)], [num(2)])])).source, '(1)/(2)')
+  assert.equal(source(createDocument([sup([id('x')], [num(2)])])).source, 'x^2')
+  assert.equal(source(createDocument([sup([paren([id('x'), op('+'), num(1)])], [id('n'), op('+'), num(1)])])).source, '(x + 1)^(n + 1)')
+  assert.equal(source(createDocument([paren([id('a')]), num(2)])).source, '(a)*2')
+  assert.equal(source(createDocument([id('b'), id('c')])).source, 'b c')
+  assert.equal(source(createDocument([id('x'), paren([id('y')])])).source, 'x(y)')
+  assert.equal(source(createDocument([op('-'), sup([id('x')], [num(2)])])).source, '-x^2')
+})
+
+test('nested fractions keep their structure in engine source', () => {
+  const doc = createDocument([frac([num(1)], [frac([num(2)], [num(3)])])])
+  valid(doc)
+  assert.equal(source(doc).source, '(1)/((2)/(3))')
+})
+
+test('exponents inside radicals serialize', () => {
+  const doc = createDocument([sqrt([sup([id('x')], [num(2)]), op('+'), num(1)])])
+  valid(doc)
+  assert.equal(source(doc).source, 'sqrt(x^2 + 1)')
+  const inner = createDocument([sup([sqrt([id('x')])], [frac([num(1)], [num(3)])])])
+  assert.equal(source(inner).source, 'sqrt(x)^((1)/(3))')
+})
+
+test('matrix cells serialize as matrix literals', () => {
+  const doc = createDocument([matrix(2, 2, [[num(1), num(2)], [num(3), num(4)]])])
+  valid(doc)
+  assert.equal(source(doc).source, '[[1, 2], [3, 4]]')
+  assert.equal(source(createDocument([matrix(1, 3, [[num(1), num(2), num(3)]])])).source, '[[1, 2, 3]]')
+  assert.equal(source(createDocument([matrix(2, 1, [[num(1)], [num(2)]])])).source, '[[1], [2]]')
+  const nested = createDocument([matrix(1, 2, [[frac([num(1)], [num(2)]), sup([id('x')], [num(2)])]])])
+  assert.equal(source(nested).source, '[[(1)/(2), x^2]]')
+})
+
+test('piecewise, big operators, derivatives, and delimiters serialize to engine calls', () => {
+  const pw = createDocument([piecewise([
+    { value: [id('x')], condition: [id('x'), op('>'), num(0)] },
+    { value: [op('-'), id('x')], condition: [id('x'), op('<='), num(0)] },
+  ])])
+  assert.equal(source(pw).source, 'piecewise(x, x > 0, -x, x <= 0)')
+  const otherwise = createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }], [num(0)])])
+  assert.equal(source(otherwise).source, 'piecewise(x, x > 0, 0)')
+  assert.equal(source(createDocument([bigop('integral', { body: [sup([id('x')], [num(2)])], variable: [id('x')] }, ['variable'])])).source, 'int(x^2, x)')
+  assert.equal(source(createDocument([bigop('integral', { body: [id('x')], variable: [id('x')], lower: [num(0)], upper: [num(1)] })])).source, 'int(x, x, 0, 1)')
+  assert.equal(source(createDocument([bigop('sum', { body: [id('k')], variable: [id('k')], lower: [num(1)], upper: [id('n')] })])).source, 'sum(k, k, 1, n)')
+  assert.equal(source(createDocument([bigop('product', { body: [id('k')], variable: [id('k')], lower: [num(1)], upper: [id('n')] })])).source, 'product(k, k, 1, n)')
+  assert.equal(source(createDocument([bigop('limit', { body: [frac([id('x')], [num(2)])], variable: [id('x')], lower: [num(0)] })])).source, 'limit((x)/(2), x, 0)')
+  assert.equal(source(createDocument([derivative('derivative', { body: [id('x')], variable: [id('x')], order: [num(2)] })])).source, 'diff(x, x, 2)')
+  assert.equal(source(createDocument([derivative('partial', { body: [id('x')], variable: [id('y')] })])).source, 'partial(x, y)')
+  assert.equal(source(createDocument([abs([id('x')]), floor([id('x')]), ceil([id('x')]), bracket([id('x')]), nthroot([num(3)], [num(8)]), logbase([num(2)], [num(8)])])).source, 'abs(x)floor(x)ceil(x)(x)nthroot(3, 8)log(8, 2)')
+  assert.equal(source(createDocument([sub([id('x')], [num(1)])])).source, 'x_1')
+  assert.equal(source(createDocument([subsup([id('x')], [num(1)], [num(2)])])).source, 'x_1^2')
+})
+
+import { emptySlots } from '../ui/web/app/math-serialize.js'
+
+test('empty slots serialize to an incomplete-input state with slot paths', () => {
+  const doc = createDocument()
+  insertTemplate(doc, frac())
+  type(doc, '1')
+  const result = source(doc)
+  assert.equal(result.ok, false)
+  assert.equal(result.incomplete, true)
+  assert.equal(result.source, '')
+  assert.equal(result.code, 'INCOMPLETE_INPUT')
+  assert.deepEqual(result.emptySlots.map(s => s.path), ['0.denominator'])
+  assert.deepEqual(result.emptySlots[0].steps, [{ index: 0, slot: 'denominator' }])
+  const nested = createDocument([sqrt([frac([id('x')], undefined)])])
+  assert.deepEqual(source(nested).emptySlots.map(s => s.path), ['0.radicand/0.denominator'])
+  assert.equal(source(createDocument()).incomplete, true)
+  assert.equal(emptySlots(createDocument([id('x')])).length, 0)
+  const m = createDocument([matrix(1, 2, [[num(1)], undefined])])
+  assert.deepEqual(source(m).emptySlots.map(s => s.path), ['0.cell:0:1'])
+})
+
+import { toPlainText } from '../ui/web/app/math-serialize.js'
+
+test('plain text is readable and marks empty slots', () => {
+  assert.equal(toPlainText(createDocument([frac([num(1)], [frac([num(2)], [num(3)])])])), '1/(2/3)')
+  assert.equal(toPlainText(createDocument([frac([id('x')], undefined)])), 'x/([])')
+  assert.equal(toPlainText(createDocument()), '')
+  assert.equal(toPlainText(createDocument([abs([id('x')])])), '|x|')
+  assert.equal(toPlainText(createDocument([bracket([id('x')])])), '[x]')
+  assert.equal(toPlainText(createDocument([nthroot([num(3)], [id('x')])])), 'root(3, x)')
+  assert.equal(toPlainText(createDocument([sup([id('x')], [num(2)])])), 'x^2')
+  assert.equal(toPlainText(createDocument([matrix(2, 2, [[num(1), num(2)], [num(3), num(4)]])])), '[[1, 2], [3, 4]]')
+  assert.equal(toPlainText(createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }], [num(0)])])), '{ x if x>0; 0 otherwise }')
+})
+
+import { toLatex, toTree } from '../ui/web/app/math-serialize.js'
+
+test('LaTeX renders structures and draws empty slots as square boxes', () => {
+  assert.equal(toLatex(createDocument([frac([num(1)], [frac([num(2)], [num(3)])])])), '\\frac{1}{\\frac{2}{3}}')
+  assert.equal(toLatex(createDocument([frac([id('x')], undefined)])), '\\frac{x}{\\square}')
+  assert.equal(toLatex(createDocument()), '\\square')
+  assert.equal(toLatex(createDocument([sqrt([sup([id('x')], [num(2)]), op('+'), num(1)])])), '\\sqrt{{x}^{2} + 1}')
+  assert.equal(toLatex(createDocument([nthroot([num(3)], [id('x')])])), '\\sqrt[3]{x}')
+  assert.equal(toLatex(createDocument([matrix(2, 2, [[num(1), num(2)], [num(3), num(4)]])])), '\\begin{bmatrix}1 & 2 \\\\ 3 & 4\\end{bmatrix}')
+  assert.equal(toLatex(createDocument([abs([id('x')])])), '\\left|x\\right|')
+  assert.equal(toLatex(createDocument([id('pi')])), '\\pi')
+  assert.equal(toTree(createDocument([frac()])).children[0].type, 'frac')
+})
+
+import { fromLinearInput } from '../ui/web/app/math-linear.js'
+
+const ROUND_TRIP = [
+  'x^2 - 5x + 6 = 0', '2x + y = 5, x - y = 1', 'x^2 - 4 < 0', 'diff(x^3 - 2x, x)', '1/2x',
+  '(x+1)/(x-1)', 'sqrt(x) + 2', 'int(x^2, x, 0, 1)', '[[1,2],[3,4]]', 'sin(x)^2', '-x^2',
+  'f(x, y)', 'sum(k^2, k, 1, n)', 'limit(sin(x)/x, x, 0)', 'abs(x)', 'x_1^2', 'nthroot(3, 8)',
+  'a/b/c', 'x^(n+1) + 1', '(x + 1)(x - 1)', '2(x + 1)', 'x!', '(x + 1)!', 'e^(2x)', 'pi/2',
+  '-1/2', 'x/2y', 'floor(x)', 'ceil(x)', 'x >= 1', 'cbrt(8)', 'sqrt(x, 3)', 'log(x, 2)',
+  'y = x^2', '3x', 'x^2^3', '(x^2)^3', 'a/(b*c)',
+]
+
+test('linear input round-trips into a structured document', () => {
+  for (const text of ROUND_TRIP) {
+    const parsed = fromLinearInput(text)
+    assert.equal(parsed.ok, true, text + ': ' + JSON.stringify(parsed.error))
+    valid(parsed.doc)
+    assert.equal(source(parsed.doc).ok, true, text)
+  }
+  const bad = fromLinearInput('x +')
+  assert.equal(bad.ok, false)
+  assert.equal(fromLinearInput('x < y < z').ok, false)
+})
+
+test('linear fractions become fraction nodes and powers become superscripts', () => {
+  assert.equal(fromLinearInput('1/2').doc.root.children[0].type, 'frac')
+  assert.equal(fromLinearInput('x^2').doc.root.children[0].type, 'sup')
+  assert.equal(fromLinearInput('sqrt(x)').doc.root.children[0].type, 'sqrt')
+  assert.equal(fromLinearInput('\u221a(x)').doc.root.children[0].type, 'sqrt')
+  assert.equal(source(fromLinearInput('x(x+1)').doc).source, 'x(x + 1)')
+  assert.equal(fromLinearInput('[[1,2],[3,4]]').doc.root.children[0].type, 'matrix')
+  assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
+})
+
+import { buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import * as edit from '../ui/web/app/math-edit.js'
+
+test('keyboard templates cover the Symbolab tabs', () => {
+  const names = templateNames()
+  assert.ok(names.length >= 100, 'template count ' + names.length)
+  for (const name of ['square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi', 'integral', 'ddx', 'piecewise-2', 'matrix-2x2', 'column-vector-7', 'alpha', 'Omega', 'arcsin']) {
+    assert.ok(names.includes(name), name)
+  }
+})
+
+test('template insertion moves the caret into the first empty slot', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'nthroot', edit)
+  valid(doc)
+  assert.equal(doc.caret.path[0].slot, 'index')
+  const m = createDocument()
+  insertTemplateByName(m, 'matrix-3x3', edit)
+  valid(m)
+  assert.equal(m.caret.path[0].slot, 'cell:0:0')
+  const p = createDocument()
+  insertTemplateByName(p, 'piecewise-2', edit)
+  valid(p)
+  assert.equal(p.caret.path[0].slot, 'value:0')
+  const s = type(createDocument(), 'x')
+  insertTemplateByName(s, 'square', edit)
+  valid(s)
+  assert.equal(source(s).source, 'x^2')
+  const f = createDocument()
+  insertTemplateByName(f, 'sin', edit)
+  valid(f)
+  assert.equal(f.caret.path[0].slot, 'body')
+  type(f, 'x')
+  assert.equal(source(f).source, 'sin(x)')
+  assert.equal(buildTemplate('mixed').nodes.length, 2)
+})
+
+import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { getSlot, slotNames as slotsFor } from '../ui/web/app/math-doc.js'
+
+function corePath() {
+  const candidates = [
+    process.env.QUOTIENT_CORE_WASM,
+    fileURLToPath(new URL('../build/engine/quotient_core.wasm', import.meta.url)),
+  ].filter(Boolean)
+  return candidates.find(p => existsSync(p))
+}
+
+async function openCore() {
+  const path = corePath()
+  if (!path) return null
+  const { openEngine } = await import('../engine/tests/wasm-client.mjs')
+  return openEngine(readFileSync(path))
+}
+
+test('round-tripped linear input keeps its meaning in the engine parser', async t => {
+  const core = await openCore()
+  if (!core) { t.skip('quotient_core.wasm not built'); return }
+  for (const text of ROUND_TRIP) {
+    const before = core.call({ v: 1, op: 'parse', input: text })
+    assert.equal(before.ok, true, text + ' should parse')
+    const out = source(fromLinearInput(text).doc).source
+    const after = core.call({ v: 1, op: 'parse', input: out })
+    assert.equal(after.ok, true, text + ' -> ' + out + ' should parse: ' + JSON.stringify(after.error))
+    assert.equal(after.result.text, before.result.text, text + ' -> ' + out)
+  }
+})
+
+function fillSlots(doc) {
+  const fill = node => {
+    if (node.type !== 'row') return
+    if (node.children.length === 1 && node.children[0].type === 'placeholder') {
+      node.children = [id('x')]
+      return
+    }
+    for (const child of node.children) {
+      for (const slot of slotsFor(child).map(name => getSlot(child, name)).filter(Boolean)) fill(slot)
+    }
+  }
+  fill(doc.root)
+}
+
+test('every keyboard template serializes to syntax the parser accepts once filled', async t => {
+  const core = await openCore()
+  const failures = []
+  for (const name of templateNames()) {
+    const doc = createDocument()
+    const bare = buildTemplate(name).nodes
+    const operatorOnly = bare.every(n => n.type === 'token' && (n.kind === 'operator' || n.value === '!'))
+    if (operatorOnly) type(doc, 'x')
+    insertTemplateByName(doc, name, edit)
+    if (operatorOnly && bare[0].value !== '!') type(doc, 'y')
+    valid(doc)
+    if (bare.some(n => slotsFor(n).length > 0)) {
+      assert.equal(source(doc).incomplete, true, name + ' with empty slots should be incomplete')
+    }
+    fillSlots(doc)
+    valid(doc)
+    const out = source(doc)
+    assert.equal(out.ok, true, name + ' filled should serialize')
+    if (core) {
+      const parsed = core.call({ v: 1, op: 'parse', input: out.source })
+      if (!parsed.ok) failures.push(name + ': ' + out.source + ' ' + parsed.error.message)
+    }
+  }
+  assert.deepEqual(failures, [])
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser acceptance not checked')
+})
+
+import { cloneDocument } from '../ui/web/app/math-doc.js'
+
+test('random edit sequences keep the invariants after every edit', () => {
+  let seed = 11
+  const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
+  const structures = [() => frac(), () => sqrt(), () => nthroot(), () => sup(), () => paren(), () => abs(), () => matrix(2, 2), () => piecewise([{ condition: emptyRow() }, { condition: emptyRow() }]), () => bigop('sum', {}, ['lower', 'upper', 'variable'])]
+  for (let run = 0; run < 40; run++) {
+    const doc = createDocument()
+    for (let step = 0; step < 60; step++) {
+      const choice = rnd(12)
+      if (choice < 3) type(doc, String.fromCharCode(97 + rnd(3)))
+      else if (choice === 3) insertToken(doc, '+', 'operator')
+      else if (choice === 4) insertTemplate(doc, structures[rnd(structures.length)](), {})
+      else if (choice === 5) deleteBackward(doc)
+      else if (choice === 6) deleteForward(doc)
+      else if (choice === 7) moveLeft(doc)
+      else if (choice === 8) moveRight(doc)
+      else if (choice === 9) moveUp(doc)
+      else if (choice === 10) moveDown(doc)
+      else {
+        const anchor = cloneDocument(doc).caret
+        moveLeft(doc)
+        setSelection(doc, anchor, doc.caret)
+      }
+      const result = validateDocument(doc)
+      assert.ok(result.ok, 'run ' + run + ' step ' + step + ' choice ' + choice + ': ' + result.errors.join('; '))
+      const out = toEngineSource(doc)
+      if (out.incomplete) assert.ok(out.emptySlots.length > 0)
+    }
+  }
+})
