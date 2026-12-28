@@ -162,3 +162,59 @@ Core exports: `quotient_pack_info` (pack name, pack version, protocol
 version), `quotient_call` (JSON request in, JSON response out), allocation
 helpers `blood_alloc` and `blood_free`, and `quotient_eval_batch` for compiled
 numeric evaluation.
+
+## 4. Algebra pack boundary
+
+The algebra pack owns symbolic rewriting and equation solving for algebra,
+precalculus, and functions.
+
+Responsibilities:
+
+- Simplify, expand, and factor, with recorded steps.
+- Solving linear, quadratic, polynomial, rational, radical, exponential,
+  logarithmic, and trigonometric equations.
+- Linear and nonlinear systems, and polynomial and rational inequalities.
+- Numeric root finding used as a fallback when no closed form is found.
+- Function analysis that is algebraic in nature: inverse, domain and range,
+  composition, and transformations.
+- Planned v2 additions: exponent and radical rules, partial fractions,
+  polynomial division, absolute value and compound inequalities, literal
+  equations, lines and conics, complex forms, and sequences.
+
+Existing modules that move into the algebra pack:
+
+| Module | Source bytes |
+|---|---:|
+| `engine/src/simplifier.blood` | 41,947 |
+| `engine/src/simplify_api.blood` | 5,370 |
+| `engine/src/radicals.blood` | 28,552 |
+| `engine/src/expansion.blood` | 30,178 |
+| `engine/src/expand_api.blood` | 4,066 |
+| `engine/src/factoring.blood` | 53,148 |
+| `engine/src/factor_api.blood` | 4,596 |
+| `engine/src/polynomial.blood` | 32,522 |
+| `engine/src/rational_expr.blood` | 27,870 |
+| `engine/src/trig_simplify.blood` | 37,488 |
+| `engine/src/linear_solver.blood` | 33,197 |
+| `engine/src/quadratic_solver.blood` | 26,997 |
+| `engine/src/poly_solver.blood` | 35,356 |
+| `engine/src/ratrad_solver.blood` | 37,846 |
+| `engine/src/explog_solver.blood` | 78,071 |
+| `engine/src/trig_solver.blood` | 51,999 |
+| `engine/src/numeric_solver.blood` | 22,389 |
+| `engine/src/linear_system.blood` | 29,935 |
+| `engine/src/nonlinear_system.blood` | 41,964 |
+| `engine/src/inequality_solver.blood` | 32,049 |
+| `engine/src/solve_router.blood` | 42,538 |
+
+`simplifier`, `expansion`, `polynomial`, `rational_expr`, and `trig_simplify`
+are also used by calculus modules today. They are compiled into the calculus
+pack as well, following rule 4 in section 2.
+
+`solve_router` currently calls `quotient_engine.api` for simplify, expand,
+factor, and polynomial solving. Inside the pack those calls become direct
+calls to the pack's own modules.
+
+Acceptance for the split: every current solve route returns the same result
+and the same steps as `main`, checked by running the existing solve goldens
+through the pack loader.
