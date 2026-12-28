@@ -253,6 +253,7 @@ function graphThis() {
     const src = tidy(c.source)
     const row = addRow(c.implicit || /^[a-z]\w*\s*=/.test(src) ? src : 'y = ' + src, { dashed: c.dashed, label: tidy(c.label) })
     row.color = state.rows.length - 1
+    row.pinned = true
   }
   if (plan.region) addRow(tidy(plan.region))
   state.active = state.rows[0] ? state.rows[0].id : 0
@@ -408,7 +409,7 @@ function wireRail() {
     if (!r) return
     r.source = e.target.value
     r.label = ''
-    clearPins()
+    if (r.pinned) { r.pinned = false; clearPins() }
     closeCurveMenu()
     renderSub(r)
     renderLegend()
@@ -430,6 +431,7 @@ function wireRail() {
       renderLegend()
     } else if (b.classList.contains('del')) {
       state.rows = state.rows.filter(x => x !== r)
+      if (r.pinned) clearPins()
       if (!state.rows.length) addRow('')
       closeCurveMenu()
       renderRows()
