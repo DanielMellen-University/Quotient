@@ -93,6 +93,41 @@ function renderNthroot(node, path, index, caret) {
     '</span>'
 }
 
+// Stretchy delimiters. Parentheses and brackets are SVG paths stretched to
+// the body height; bars, floors, and ceilings are CSS borders.
+const FENCE_PATHS = {
+  'paren-l': 'M8 2 C3 25 3 75 8 98',
+  'paren-r': 'M2 2 C7 25 7 75 2 98',
+  'bracket-l': 'M8 2 L3 2 L3 98 L8 98',
+  'bracket-r': 'M2 2 L7 2 L7 98 L2 98',
+}
+
+function fence(kind, side) {
+  if (kind === 'abs') return '<span class="mq-fence mq-fence-bar" aria-hidden="true"></span>'
+  if (kind === 'floor' || kind === 'ceil') {
+    return '<span class="mq-fence mq-fence-' + kind + ' mq-fence-' + side + '" aria-hidden="true"></span>'
+  }
+  const d = FENCE_PATHS[kind + '-' + side]
+  return '<svg class="mq-fence mq-fence-' + kind + '" viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">' +
+    '<path d="' + d + '" fill="none" stroke="currentColor" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>'
+}
+
+function renderDelim(node, path, index, caret) {
+  return '<span class="mq-delim mq-delim-' + node.type + '">' + fence(node.type, 'l') +
+    slot(node, 'body', path, index, caret, 'mq-body') +
+    fence(node.type, 'r') + '</span>'
+}
+
+function renderLogbase(node, path, index, caret) {
+  return '<span class="mq-log">' +
+    '<span class="mq-tok mq-fn">log</span>' +
+    slot(node, 'base', path, index, caret, 'mq-log-base') +
+    '<span class="mq-delim mq-delim-paren">' + fence('paren', 'l') +
+    slot(node, 'argument', path, index, caret, 'mq-body') +
+    fence('paren', 'r') + '</span>' +
+    '</span>'
+}
+
 function renderFrac(node, path, index, caret) {
   return '<span class="mq-frac">' +
     slot(node, 'numerator', path, index, caret, 'mq-num-slot') +
@@ -119,6 +154,10 @@ export function renderNode(node, path = [], index = 0, caret = null) {
         slot(node, 'base', path, index, caret, 'mq-base') +
         '<span class="mq-scripts mq-scripts-down">' + slot(node, 'lower', path, index, caret, 'mq-lower') + '</span>' +
         '</span>'
+    case 'paren': case 'bracket': case 'abs': case 'floor': case 'ceil':
+      return renderDelim(node, path, index, caret)
+    case 'logbase':
+      return renderLogbase(node, path, index, caret)
     case 'sqrt':
       return renderSqrt(node, path, index, caret)
     case 'nthroot':
