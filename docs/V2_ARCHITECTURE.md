@@ -959,3 +959,43 @@ goldens pass.
 Rollback: each step is a normal merge, so a bad step is reverted by reverting
 its merge commit. The loader falls back to a clear error if a pack is missing,
 so a partial deploy does not break the rest of the app.
+
+## 23. Verification and parity criteria
+
+The architecture is working when all of the following hold:
+
+1. **Baseline behavior is unchanged.** Every existing engine golden, parser
+   golden, and step golden passes, and the same cases run through the pack
+   loader match `main` byte for byte on results and steps.
+2. **First paint is small.** An E2E test confirms that loading the page does
+   not download any domain pack, and that the first-paint download stays under
+   the ceiling in section 10.
+3. **Loads are deduplicated.** A domain operation triggers exactly one fetch
+   of its pack, including when several requests need it at the same time.
+4. **Failures are contained.** A failed pack load shows a clear error and
+   leaves other operations and the Graph view working.
+5. **Paths are relative.** The bundle served under `/Quotient/` loads every
+   pack with a 200 response, and no asset request goes to the site root.
+6. **Budgets hold.** Every pack is within its raw and gzip ceiling, and the
+   size report prints every pack and the first-paint size.
+7. **Protocol compatibility.** v1 requests get the same v1 responses as
+   before, and v2 responses carry result kind tags and the error fields in
+   section 15.
+8. **Graph performance.** The graph redraw path stays within the 16.6 ms p95
+   frame budget for 20 curves.
+9. **Parity suites.** The Symbolab and Desmos parity suites added in the
+   integration phase pass against the packs.
+
+## 24. Open decisions
+
+- **Shared helpers.** Section 2 compiles shared helpers into each pack that
+  needs them. If measured pack sizes show that duplication is costly, a shared
+  helper pack loaded before its dependents is the alternative. That decision
+  waits for measured sizes.
+- **Budget ceilings.** The ceilings in section 10 are estimates. They are
+  revisited when the first packs are measured.
+- **Bridge migration.** Step 10 in section 22 moves the `surface.wasm` bridge
+  to the pack router. Whether `surface.wasm` keeps a copy of the core for
+  typed UI calls is decided when that step starts.
+- **Binary plot output.** Section 8 proposes typed array output for plot data.
+  The exact export is defined with the graph 2D pack.
