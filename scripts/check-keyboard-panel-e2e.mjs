@@ -86,7 +86,36 @@ async function testNavigation(page) {
   return 'wrap, Home, End, and Escape focus restoration'
 }
 
+async function testPersistence(page) {
+  await toggle(page, solveId, true)
+  await dockClick(page, solveId, '[aria-label="Calculus"]')
+  await page.clickLabel('Graph')
+  assert.equal(await expanded(page, graphId), false)
+  await toggle(page, graphId, true)
+  await dockClick(page, graphId, '[aria-label="Operators"]')
+  await page.clickLabel('Solve')
+  assert.equal(await expanded(page, solveId), true)
+  assert.equal(await selected(page, solveId), 'Calculus')
+
+  await page.load()
+  assert.equal(await expanded(page, solveId), true)
+  assert.equal(await selected(page, solveId), 'Calculus')
+  await page.clickLabel('Graph')
+  assert.equal(await expanded(page, graphId), true)
+  assert.equal(await selected(page, graphId), 'Operators')
+
+  await dockClick(page, graphId, '[aria-label="Basic"]')
+  await toggle(page, graphId, false)
+  await page.clickLabel('Solve')
+  await dockClick(page, solveId, '[aria-label="Basic"]')
+  await toggle(page, solveId, false)
+  await page.load()
+  assert.equal(await expanded(page, solveId), false)
+  return 'independent workspace storage; expanded and collapsed survive reload'
+}
+
 export const keyboardScenarios = [
   { name: 'QT-136 Solve keyboard lists nine linked math groups', fn: testTabs },
   { name: 'QT-136 keyboard-only tab navigation and focus return', fn: testNavigation },
+  { name: 'QT-136 remembers workspace disclosure and selection', fn: testPersistence },
 ]
