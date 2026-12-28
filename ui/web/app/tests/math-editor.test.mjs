@@ -682,3 +682,41 @@ test('syntax range decoration works with a live selection and without focus', ()
   assert.match(focused, /class="mq-child mq-selected mq-syntax-error"/)
   assert.match(focused, /mq-caret/)
 })
+
+import { createSyntaxQueue, SYNTAX_CHECK_DELAY } from '../math-editor.js'
+
+function testSyntaxTimers() {
+  const jobs = new Map()
+  let next = 0
+  return {
+    jobs,
+    schedule(run, delay) { jobs.set(++next, { run, delay }); return next },
+    cancel(id) { jobs.delete(id) },
+    flush() {
+      for (const [id, entry] of [...jobs]) { jobs.delete(id); entry.run() }
+    },
+  }
+}
+
+test('validation waits for a quiet interval and parses only the final source in a burst', () => {
+  const timers = testSyntaxTimers()
+  const parsed = []
+  const seen = []
+  const queue = createSyntaxQueue(source => {
+    parsed.push(source)
+    return { kind: 'valid', matrix: false }
+  }, result => seen.push(result), timers)
+  queue.update('x')
+  queue.update('x +')
+  queue.update('x + 1')
+  queue.update('x + 1')
+  assert.deepEqual(parsed, [])
+  assert.equal(timers.jobs.size, 1)
+  assert.equal([...timers.jobs.values()][0].delay, SYNTAX_CHECK_DELAY)
+  timers.flush()
+  assert.deepEqual(parsed, ['x + 1'])
+  assert.deepEqual(seen.at(-1), { kind: 'valid', matrix: false, source: 'x + 1' })
+  queue.update('x/', { kind: 'incomplete' })
+  assert.equal(seen.at(-1).kind, 'incomplete')
+  assert.equal(timers.jobs.size, 0)
+})

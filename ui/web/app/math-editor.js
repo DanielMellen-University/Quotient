@@ -476,3 +476,33 @@ export function syntaxTargets(source, doc, range) {
   collect(written, visible, [])
   return targets
 }
+
+export const SYNTAX_CHECK_DELAY = 180
+
+// Coalesce edit bursts while keeping each editor's work independent.
+export function createSyntaxQueue(check, report, {
+  delay = SYNTAX_CHECK_DELAY, schedule = setTimeout, cancel = clearTimeout,
+} = {}) {
+  let timer = null
+  let latest
+  function reset() {
+    if (timer !== null) cancel(timer)
+    timer = null
+    latest = undefined
+  }
+  return {
+    update(source, local = null) {
+      if (latest?.source === source && latest.local === local?.kind) return
+      reset()
+      latest = { source, local: local?.kind }
+      const publish = result => report({ ...result, source })
+      if (local) { publish(local); return }
+      publish({ kind: 'pending' })
+      timer = schedule(() => {
+        timer = null
+        publish(check(source))
+      }, delay)
+    },
+    reset,
+  }
+}
