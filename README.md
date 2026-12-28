@@ -98,3 +98,16 @@ Measured on this repository at commit `d5dcb6a` with Blood 0.0.21 on x86-64 Linu
 | 20-curve pan and zoom, p95 frame time | 3.620 ms | 16.6 ms |
 
 The pan and zoom times come from the native 20-curve benchmark in `ui/perf_bench_tests.blood`, which `scripts/check-graph-perf.mjs` gates at a p95 of 16.6 ms. Frame times vary a little between runs and machines. The engine test count is the `quotient_engine` tests in the engine suite, and the UI count is the `ui/` suite including the settings drawer tests.
+
+Engine latency, native release build:
+
+| Case | Median | Budget |
+|---|---:|---:|
+| 100,000-point `x^2` evaluation | 0.623 ms | 2.0 ms |
+| 100,000-point `sin(x)` evaluation | 1.212 ms | 2.0 ms |
+| 20-curve viewport update | 0.119 ms | 8.0 ms |
+| 128x128 marching squares, `x^2 + y^2 = 9` | 8.970 ms | 12.0 ms |
+| Quadratic solve with steps | 0.070 ms | 50.0 ms |
+| Integral of `x^2*e^x` with steps | 0.005 ms | 50.0 ms |
+
+Run `python3 scripts/bench-engine.py` to repeat the engine benchmarks. See the [benchmark notes](docs/BENCHMARKS.md).
