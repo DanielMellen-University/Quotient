@@ -402,5 +402,8 @@ export function detectSyntaxIntent(doc, syntax) {
   while (outer.children.length === 1 && outer.children[0].type === 'paren') outer = outer.children[0].body
   // An '=' inside a function argument is not an outer equation.
   if (outer.children.some(node => node.type === 'token' && node.value === '=')) return 'Equation'
-  return 'Expression'
+  const containsIntegral = row => row.children.some(node =>
+    node.type === 'bigop' && node.op === 'integral' ||
+    slotNames(node).some(slot => containsIntegral(getSlot(node, slot))))
+  return containsIntegral(root) ? 'Integral' : 'Expression'
 }

@@ -606,3 +606,11 @@ test('equation intent follows the outer expression, not a nested argument', () =
   assert.equal(detectSyntaxIntent(documentFromTyping('f(x = 1)'), accepted), 'Expression')
   assert.equal(detectSyntaxIntent(documentFromTyping('x <= 1'), accepted), 'Expression')
 })
+
+test('accepted integral intent uses structured operators, not keyword matching', () => {
+  const accepted = { kind: 'valid', matrix: false }
+  assert.equal(detectSyntaxIntent(documentFromTyping('int(x,x)'), accepted), 'Integral')
+  assert.equal(detectSyntaxIntent(documentFromTyping('2 + int(x,x)'), accepted), 'Integral')
+  assert.equal(detectSyntaxIntent(documentFromTyping('y = int(x,x)'), accepted), 'Equation')
+  assert.equal(detectSyntaxIntent(documentFromTyping('integralVariable'), accepted), 'Expression')
+})
