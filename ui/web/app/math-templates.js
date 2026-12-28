@@ -4,7 +4,7 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
 } from './math-doc.js'
 import { deleteExpressionSelection, setCaret } from './math-edit.js'
 
@@ -15,8 +15,13 @@ const op = value => token(value, 'operator')
 
 const GREEK_LOWER = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'pi', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega']
 const GREEK_UPPER = ['Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega']
-const TRIG = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
-  'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc', 'arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']
+// The same insertion IDs can appear in both Basic and this dedicated group.
+export const TRIG_KEY_FAMILIES = Object.freeze([
+  ['trig', 'Trigonometric functions', ['sin', 'cos', 'tan', 'cot', 'sec', 'csc']],
+  ['hyperbolic', 'Hyperbolic functions', ['sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch']],
+  ['inverse', 'Inverse trigonometric functions', ['arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc']],
+  ['inverse-hyperbolic', 'Inverse hyperbolic functions', ['arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']],
+].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(keys) })))
 
 function fn(name) {
   return { nodes: [id(name), paren(emptyRow())], enter: 'body' }
@@ -118,7 +123,9 @@ for (const name of GREEK_LOWER) add(name, 'greek-lower', () => ({ nodes: [name =
 for (const name of GREEK_UPPER) add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
 
 // sin cos tab
-for (const name of TRIG) add(name, 'sincos', () => fn(name))
+for (const { keys } of TRIG_KEY_FAMILIES) {
+  for (const name of keys) add(name, 'sincos', () => fn(name), { cancelEmptyCall: true })
+}
 
 // Operators tab
 add('piecewise-2', 'operators', () => ({ nodes: [piecewise([{ condition: emptyRow() }, { condition: emptyRow() }])] }))
@@ -183,6 +190,10 @@ export function buildTemplate(name) {
 export function insertTemplateByName(doc, name, edit) {
   const built = buildTemplate(name)
   const nodes = built.nodes
+  if (templates.get(name).cancelEmptyCall) {
+    const pair = Symbol(name)
+    for (const node of nodes) node[KEYBOARD_CALL_PAIR] = pair
+  }
   if (nodes.length === 1) {
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc

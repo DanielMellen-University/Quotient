@@ -550,3 +550,26 @@ test('incremental composite relations become one baseline operator token', async
     assert.equal(toEditorSource(doc), 'x^(x ' + relation + ' 2)')
   }
 })
+
+
+test('QT141 renders all inverse trigonometric arc names upright', () => {
+  for (const name of ['arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc']) {
+    const out = html(documentFromTyping(name + '(x)'))
+    assert.match(out, new RegExp('class="mq-tok mq-fn"[^>]*>' + name + '</span>'))
+  }
+})
+
+
+test('QT141 renders inverse hyperbolic names as operators without rewriting them', () => {
+  for (const name of ['arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']) {
+    const out = html(documentFromTyping(name + '(x)'))
+    assert.match(out, new RegExp('class="mq-tok mq-fn"[^>]*>' + name + '</span>'))
+  }
+  assert.match(html(documentFromTyping('arcsinhx')), /class="mq-tok mq-id"[^>]*>arcsinhx<\/span>/)
+})
+
+
+test('the editor module imports without requiring a global browser input constructor', async () => {
+  const { mathEditorFor } = await import('../math-editor.js')
+  assert.equal(mathEditorFor(null), null)
+})

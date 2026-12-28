@@ -10,7 +10,7 @@ import { gapAtPoint, renderMath } from './math-render.js'
 import { cloneDocument, isEmptyRow } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
-  moveArrow, movePlaceholder, replaceExpression, selectAll, selectedExpression, selectionEnvelope, setSelection,
+  moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
@@ -61,6 +61,13 @@ export class MathEditor {
       const pending = this.pendingNativeEdit
       this.pendingNativeEdit = null
       if (pending && pending.value !== this.value) this.history.record(pending)
+      else if (pending?.replacesWholeValue) {
+        // User-authored replacement is not a selection refresh, even when
+        // its bytes match the previous keyboard-generated source exactly.
+        this.structuredCaret = false
+        this.modelOwned = false
+        this.mirroredSelection = null
+      }
     })
     input.addEventListener('pointerdown', event => this.beginPointer(event))
     input.addEventListener('pointermove', event => this.movePointer(event))
@@ -218,7 +225,11 @@ export class MathEditor {
       edit = doc => deleteExpressionSelection(doc) || deleteForward(doc)
     }
     if (!edit) {
-      this.pendingNativeEdit = { value: this.value, doc: cloneDocument(this.doc) }
+      this.pendingNativeEdit = {
+        value: this.value,
+        doc: cloneDocument(this.doc),
+        replacesWholeValue: typeof text === 'string' && event.inputType.startsWith('insert') && this.wholeSelection(),
+      }
       return
     }
     event.preventDefault()
@@ -300,6 +311,7 @@ export class MathEditor {
     // Prefer that selection when it is no longer the range we mirrored.
     const movedNatively = focused && expected && !this.writingNativeSelection &&
       (current.start !== expected.start || current.end !== expected.end || current.direction !== expected.direction)
+    const unchangedKeyboardTree = movedNatively && text === this.docValue && this.modelOwned ? this.doc.root : null
     if (text !== this.docValue || movedNatively) {
       this.structuredCaret = false
       this.modelOwned = false
@@ -310,6 +322,11 @@ export class MathEditor {
       const end = focused ? current.end : start
       this.doc = documentFromInputSelection(text, start, end, current.direction)
       this.docValue = text
+      if (restoreKeyboardCallPairs(unchangedKeyboardTree, this.doc.root)) {
+        this.structuredCaret = true
+        this.modelOwned = true
+        this.mirroredSelection = current
+      }
     }
     const empty = text.length === 0
     const caret = focused && !empty ? this.doc.caret : null

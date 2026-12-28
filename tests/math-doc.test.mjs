@@ -498,7 +498,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { BASIC_TEMPLATES, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { BASIC_TEMPLATES, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -1023,4 +1023,114 @@ test('multi-node templates replace the whole visible cross-slot expression', () 
     assert.deepEqual(doc.caret, { path, offset: 0 })
     valid(doc)
   }
+})
+
+test('QT141 catalog has 24 distinct callable functions in four keyboard families', () => {
+  assert.deepEqual(TRIG_KEY_FAMILIES.map(({ id, keys }) => [id, keys.join(' ')]), [
+    ['trig', 'sin cos tan cot sec csc'],
+    ['hyperbolic', 'sinh cosh tanh coth sech csch'],
+    ['inverse', 'arcsin arccos arctan arccot arcsec arccsc'],
+    ['inverse-hyperbolic', 'arcsinh arccosh arctanh arccoth arcsech arccsch'],
+  ])
+  const names = TRIG_KEY_FAMILIES.flatMap(({ keys }) => keys)
+  assert.equal(new Set(names).size, 24)
+  assert.ok(Object.isFrozen(TRIG_KEY_FAMILIES))
+  for (const group of TRIG_KEY_FAMILIES) {
+    assert.ok(Object.isFrozen(group) && Object.isFrozen(group.keys))
+    for (const name of group.keys) {
+      const { nodes } = buildTemplate(name)
+      assert.deepEqual(nodes, [id(name), paren(emptyRow())])
+    }
+  }
+})
+
+
+test('QT141 fills each named function body without losing its call or argument caret', () => {
+  for (const { keys } of TRIG_KEY_FAMILIES) for (const name of keys) {
+    const doc = createDocument()
+    insertTemplateByName(doc, name, edit)
+    valid(doc)
+    assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'body' }], offset: 0 })
+    assert.equal(source(doc).incomplete, true)
+    type(doc, 'x')
+    assert.equal(source(doc).source, name + '(x)')
+  }
+})
+
+
+test('QT141 cancels just an untouched generated call after a preceding operator', () => {
+  for (const { keys } of TRIG_KEY_FAMILIES) for (const name of keys) {
+    const doc = type(createDocument(), 'x+')
+    insertTemplateByName(doc, name, edit)
+    const copied = cloneDocument(doc)
+    edit.backspaceExpression(copied)
+    valid(copied)
+    assert.equal(toEditorSource(copied), 'x + ', name)
+    assert.deepEqual(copied.caret, { path: [], offset: 2 }, name)
+    assert.equal(toEditorSource(doc), 'x + ' + name + '()', 'cloning preserves independent history')
+  }
+})
+
+test('QT141 does not cancel typed, edited, or JSON-round-tripped function names', () => {
+  const typed = createDocument([id('sin'), paren(emptyRow())])
+  edit.setCaret(typed, [{ index: 1, slot: 'body' }], 0)
+  edit.backspaceExpression(typed)
+  assert.equal(toEditorSource(typed), 'sin')
+
+  const generated = createDocument()
+  insertTemplateByName(generated, 'sin', edit)
+  const serialized = JSON.parse(JSON.stringify(generated))
+  edit.backspaceExpression(serialized)
+  assert.equal(toEditorSource(serialized), 'sin', 'the wire format must omit editor provenance')
+
+  type(generated, 'x')
+  edit.backspaceExpression(generated)
+  assert.equal(toEditorSource(generated), 'sin()')
+  edit.backspaceExpression(generated)
+  assert.equal(toEditorSource(generated), 'sin', 'a previously populated call is not untouched')
+})
+
+test('QT141 provenance requires the matching generated name, not merely its spelling', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'sin', edit)
+  doc.root.children[0] = id('sin')
+  edit.backspaceExpression(doc)
+  valid(doc)
+  assert.equal(toEditorSource(doc), 'sin')
+})
+
+
+import { documentFromTyping } from '../ui/web/app/math-typing.js'
+
+test('QT141 native span refresh transfers only the matched untouched generated call', () => {
+  const previous = createDocument([id('sin'), paren(emptyRow()), op('+')])
+  insertTemplateByName(previous, 'sin', edit)
+  const text = toEditorSource(previous)
+  const refreshed = documentFromTyping(text)
+  assert.equal(edit.restoreKeyboardCallPairs(previous.root, refreshed.root), true)
+
+  const authored = cloneDocument(refreshed)
+  edit.setCaret(authored, [{ index: 1, slot: 'body' }], 0)
+  edit.backspaceExpression(authored)
+  assert.equal(toEditorSource(authored), 'sin + sin()')
+
+  edit.setCaret(refreshed, [{ index: 4, slot: 'body' }], 0)
+  edit.backspaceExpression(refreshed)
+  assert.equal(toEditorSource(refreshed), 'sin() + ')
+
+  const changed = documentFromTyping('cos() + sin()')
+  assert.equal(edit.restoreKeyboardCallPairs(previous.root, changed.root), false)
+  edit.setCaret(changed, [{ index: 4, slot: 'body' }], 0)
+  edit.backspaceExpression(changed)
+  assert.equal(toEditorSource(changed), 'cos() + sin')
+})
+
+test('QT141 refreshing authored or edited call spans does not create provenance', () => {
+  const authored = documentFromTyping('sin()')
+  assert.equal(edit.restoreKeyboardCallPairs(authored.root, documentFromTyping('sin()').root), false)
+  const edited = createDocument()
+  insertTemplateByName(edited, 'sin', edit)
+  type(edited, 'x')
+  edit.backspaceExpression(edited)
+  assert.equal(edit.restoreKeyboardCallPairs(edited.root, documentFromTyping('sin()').root), false)
 })

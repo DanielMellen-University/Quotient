@@ -32,6 +32,10 @@ export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']
 // out of engine and clipboard JSON but survive ordinary local undo snapshots.
 export const SQUARE_DEFAULT_EXPONENT = Symbol('square default exponent')
 
+// Editor-only pairing between a virtual key's generated name and argument
+// shell. Symbol-keyed provenance stays out of engine and clipboard JSON.
+export const KEYBOARD_CALL_PAIR = Symbol('keyboard call pair')
+
 const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
 
 export function typingWordKind(text) {
@@ -180,6 +184,7 @@ export function cloneNode(node) {
   if (node.type === 'token') {
     const copy = { type: 'token', kind: node.kind, value: node.value }
     if (node[SQUARE_DEFAULT_EXPONENT]) copy[SQUARE_DEFAULT_EXPONENT] = true
+    if (node[KEYBOARD_CALL_PAIR]) copy[KEYBOARD_CALL_PAIR] = node[KEYBOARD_CALL_PAIR]
     return keepRange(node, copy)
   }
   if (node.type === 'placeholder') return { type: 'placeholder' }

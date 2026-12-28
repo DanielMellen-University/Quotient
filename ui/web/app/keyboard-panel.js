@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { BASIC_TEMPLATES, buildTemplate, PINNED_TOP_TEMPLATES } from './math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -123,6 +123,28 @@ function mountBasicKeys(doc, dock, group) {
   }
 }
 
+function mountTrigGroup(dock, contents) {
+  const doc = dock.ownerDocument
+  for (const { id, label, keys } of TRIG_KEY_FAMILIES) {
+    const family = node(doc, 'div', 'keyboard-trig-family')
+    family.dataset.trigFamily = id
+    family.setAttribute('role', 'group')
+    const heading = node(doc, 'span', 'keyboard-trig-family-name', label)
+    heading.id = contents.id + '-family-' + id
+    family.setAttribute('aria-labelledby', heading.id)
+    family.append(heading)
+    for (const name of keys) {
+      const button = node(doc, 'button', 'keyboard-trig-key', name)
+      button.type = 'button'
+      button.dataset.trigKey = name
+      button.setAttribute('aria-label', 'Insert ' + name)
+      connectTemplateButton(button, dock, name)
+      family.append(button)
+    }
+    contents.append(family)
+  }
+}
+
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
   const doc = dock.ownerDocument
   const key = 'quotient.keyboard.' + dock.id
@@ -151,6 +173,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.setAttribute('aria-labelledby', button.id)
     contents.dataset.keyboardGroup = tab.id
     if (tab.id === 'basic') mountBasicKeys(doc, dock, contents)
+    else if (tab.id === 'trig') mountTrigGroup(dock, contents)
     button.setAttribute('aria-controls', contents.id)
     button.addEventListener('click', () => {
       select(tab.id)
