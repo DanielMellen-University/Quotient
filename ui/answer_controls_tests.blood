@@ -1,0 +1,356 @@
+/// Unit and interaction tests for the QT-062 answer controls. The
+/// result card is hosted on its own ui.web surface here, so clicks on
+/// Exact, Decimal, Copy, and the copy menu run through the real Blood
+/// UI event path.
+namespace quotient_ui.answer_controls_tests
+
+enum HostMsg {
+    Controls { msg: quotient_ui.answer_controls.ControlsMsg }
+}
+
+pub struct Host {
+    pub controls: quotient_ui.answer_controls.ControlsState
+    pub dark: bool
+}
+
+fn draw(s: Host, mut v: ui.View<HostMsg>) {
+    let tokens = quotient_ui.design.tokens(s.dark)
+    let root = v.style(ui.Style { bg: .Some(tokens.canvas), pad: ui.Insets.all(24.0) })
+    v.col("host", ui.Box { h: .Fill, align: .Center, style: root }) { mut v =>
+        quotient_ui.answer_controls.draw(s.controls, mut v, s.dark, |m| HostMsg.Controls { msg: m.clone() })
+    }
+}
+
+fn on(mut s: Host, move msg: HostMsg, move c: ui.Cmds<HostMsg>) -> ui.Cmds<HostMsg> {
+    match move msg {
+        HostMsg.Controls { msg } => quotient_ui.answer_controls.update(mut s.controls, move msg)
+    }
+    move c
+}
+
+fn names_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader) -> str {
+    let names: buf<u8> = std.buf.filled<u8>(hdr.name_bytes.to_u64(), 0u8)
+    let dst = std.buf.slice_mut<u8>(mut names, 0u64, hdr.name_bytes.to_u64())
+    assert surf.copy_names(mut dst) == hdr.name_bytes
+    std.bytes.to_str(dst) ?? ""
+}
+
+fn center_of(mut surf: ui.web.Surface<HostMsg>, hdr: ui.web.FrameHeader, label: str, nth: u64) -> (f32, f32) {
+    let text = names_of(mut surf, hdr)
+    let seed = ui.engine.A11yNode { id: 0u64, parent: 0u64, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0u32, label_len: 0u32, value_at: 0u32, value_len: 0u32, pos_in_set: 0u32, set_size: 0u32, role: 0u8, flags: 0u8, reserved: 0u16, pad: 0u32 }
+    let buf: buf<ui.engine.A11yNode> = std.buf.filled<ui.engine.A11yNode>(hdr.controls.to_u64(), seed)
+    let dst = std.buf.slice_mut<ui.engine.A11yNode>(mut buf, 0u64, hdr.controls.to_u64())
+    assert surf.copy_controls(mut dst) == hdr.controls
+    let seen = 0u64
+    for c in dst {
+        let at = c.label_at.to_u64()
+        let len = c.label_len.to_u64()
+        if len == label.len && at + len <= text.len && text[at..at + len] == label {
+            if seen == nth { return (c.x + c.w * 0.5, c.y + c.h * 0.5) }
+            seen += 1u64
+        }
+    }
+    (-1.0, -1.0)
+}
+
+fn click_nth(mut surf: ui.web.Surface<HostMsg>, mut model: Host, label: str, nth: u64, now: u64) {
+    let hdr = surf.step_with(mut model, now, 0u32, 0u32, 0, 0, draw, on)
+    let (cx, cy) = center_of(mut surf, hdr, label, nth)
+    assert cx >= 0.0 && cy >= 0.0
+    let ex = (cx * 16.0).to_i32()
+    let ey = (cy * 16.0).to_i32()
+    let _ = surf.step_with(mut model, now + 100u64, ui.engine.EV_DOWN, 0u32, ex, ey, draw, on)
+    let _ = surf.step_with(mut model, now + 200u64, ui.engine.EV_UP, 0u32, ex, ey, draw, on)
+}
+
+/// Names of the frame drawn by the last pointer event.
+fn frame_names(mut surf: ui.web.Surface<HostMsg>, mut model: Host, now: u64) -> str {
+    let hdr = surf.step_with(mut model, now, ui.engine.EV_MOVE, 0u32, 2, 2, draw, on)
+    names_of(mut surf, hdr)
+}
+
+fn host(source: str, dark: bool) -> Host {
+    Host { controls: quotient_ui.answer_controls.state_for(source, dark), dark }
+}
+
+test "router answers keep exact text, latex, numeric values, and verification" {
+    let a = quotient_ui.answer_controls.answer_for("x^2 - 2x - 1 = 0")
+    assert a.ok
+    assert a.op_label == "solve"
+    assert a.exact_text == "x = 1 + sqrt(2), x = 1 - sqrt(2)"
+    assert a.numeric.len() == 2u64
+    assert a.verified
+    let bad = quotient_ui.answer_controls.answer_for("")
+    assert !bad.ok
+}
+
+test "decimal formatting keeps five places and trims zeros" {
+    assert quotient_ui.answer_controls.format_decimal(2.414213562373095) == "2.41421"
+    assert quotient_ui.answer_controls.format_decimal(-0.41421356237309515) == "-0.41421"
+    assert quotient_ui.answer_controls.format_decimal(2.0) == "2"
+    assert quotient_ui.answer_controls.format_decimal(0.5) == "0.5"
+    assert quotient_ui.answer_controls.format_decimal(-0.000001) == "0"
+    assert quotient_ui.answer_controls.format_decimal(1.0986122886681098) == "1.09861"
+}
+
+test "decimal form names each solution" {
+    let a = quotient_ui.answer_controls.answer_for("x^2 - 2x - 1 = 0")
+    assert quotient_ui.answer_controls.decimal_text(a) == "x = 2.41421, x = -0.41421"
+    let sys = quotient_ui.answer_controls.answer_for("x + y = 3; x - y = 1")
+    assert quotient_ui.answer_controls.solution_names(sys.exact_text).len() == 2u64
+    let e = quotient_ui.answer_controls.answer_for("ln(x) = 1")
+    assert quotient_ui.answer_controls.decimal_text(e) == "x = 2.71828"
+}
+
+test "toggle shows only when both forms differ" {
+    assert quotient_ui.answer_controls.has_both_forms(quotient_ui.answer_controls.answer_for("x^2 - 2x - 1 = 0"))
+    assert quotient_ui.answer_controls.has_both_forms(quotient_ui.answer_controls.answer_for("2^x = 5"))
+    assert !quotient_ui.answer_controls.has_both_forms(quotient_ui.answer_controls.answer_for("x^2 - 5x + 6 = 0"))
+    assert quotient_ui.answer_controls.only_decimal(quotient_ui.answer_controls.answer_for("x^2 - 5x + 6 = 0"))
+    assert !quotient_ui.answer_controls.has_both_forms(quotient_ui.answer_controls.answer_for("x^2 + 1 = 0"))
+    assert !quotient_ui.answer_controls.has_both_forms(quotient_ui.answer_controls.answer_for(""))
+}
+
+test "mode picks switch the shown answer" {
+    let s = quotient_ui.answer_controls.golden_state(false)
+    assert s.mode is quotient_ui.answer_controls.AnswerMode.Exact
+    assert quotient_ui.answer_controls.shown_text(s) == "x = 1 + sqrt(2), x = 1 - sqrt(2)"
+    quotient_ui.answer_controls.update(mut s, quotient_ui.answer_controls.ControlsMsg.PickMode { mode: quotient_ui.answer_controls.AnswerMode.Decimal })
+    assert s.mode is quotient_ui.answer_controls.AnswerMode.Decimal
+    assert quotient_ui.answer_controls.shown_text(s) == "x = 2.41421, x = -0.41421"
+    quotient_ui.answer_controls.update(mut s, quotient_ui.answer_controls.ControlsMsg.ToggleMode {})
+    assert quotient_ui.answer_controls.shown_text(s) == "x = 1 + sqrt(2), x = 1 - sqrt(2)"
+    let same = quotient_ui.answer_controls.state_for("x^2 - 5x + 6 = 0", false)
+    quotient_ui.answer_controls.update(mut same, quotient_ui.answer_controls.ControlsMsg.PickMode { mode: quotient_ui.answer_controls.AnswerMode.Exact })
+    assert same.mode is quotient_ui.answer_controls.AnswerMode.Decimal
+}
+
+test "latex payloads use standard function commands" {
+    let s = quotient_ui.answer_controls.golden_state(false)
+    let latex = quotient_ui.answer_controls.copy_latex(s)
+    assert latex == "x = 1 + \\sqrt{2}, x = 1 - \\sqrt{2}"
+    assert quotient_ui.answer_controls.copy_text(s) == "x = 1 + sqrt(2), x = 1 - sqrt(2)"
+    assert quotient_ui.answer_controls.clean_latex("x = \\frac{\\mathrm{ln}\\left(5\\right)}{\\mathrm{ln}\\left(2\\right)}") == "x = \\frac{\\ln{5}}{\\ln{2}}"
+}
+
+test "copy writes plain text and latex to the sink" {
+    let s = quotient_ui.answer_controls.golden_state(false)
+    let sink = quotient_ui.answer_controls.empty_sink()
+    let text = quotient_ui.answer_controls.copy_to(s, quotient_ui.answer_controls.CopyFormat.Text, mut sink)
+    assert text == "x = 1 + sqrt(2), x = 1 - sqrt(2)"
+    assert sink.text == text
+    assert sink.writes == 1u64
+    let latex = quotient_ui.answer_controls.copy_to(s, quotient_ui.answer_controls.CopyFormat.Latex, mut sink)
+    assert latex == "x = 1 + \\sqrt{2}, x = 1 - \\sqrt{2}"
+    assert sink.text == latex
+    assert sink.format is quotient_ui.answer_controls.CopyFormat.Latex
+    assert sink.writes == 2u64
+    quotient_ui.answer_controls.update(mut s, quotient_ui.answer_controls.ControlsMsg.PickMode { mode: quotient_ui.answer_controls.AnswerMode.Decimal })
+    let dec = quotient_ui.answer_controls.copy_to(s, quotient_ui.answer_controls.CopyFormat.Text, mut sink)
+    assert dec == "x = 2.41421, x = -0.41421"
+    let dec_latex = quotient_ui.answer_controls.copy_to(s, quotient_ui.answer_controls.CopyFormat.Latex, mut sink)
+    assert dec_latex == "x = 2.41421, x = -0.41421"
+    assert sink.writes == 4u64
+}
+
+test "copy message closes the menu and shows the toast" {
+    let s = quotient_ui.answer_controls.golden_state(false)
+    quotient_ui.answer_controls.update(mut s, quotient_ui.answer_controls.ControlsMsg.ToggleMenu {})
+    assert s.menu_open
+    quotient_ui.answer_controls.update(mut s, quotient_ui.answer_controls.ControlsMsg.Copy { format: quotient_ui.answer_controls.CopyFormat.Latex })
+    assert !s.menu_open
+    assert s.toast.visible
+    assert s.toast.message == "Copied as LaTeX"
+    assert s.sink.text == "x = 1 + \\sqrt{2}, x = 1 - \\sqrt{2}"
+    quotient_ui.answer_controls.update(mut s, quotient_ui.answer_controls.ControlsMsg.Tick { dt_ms: 900.0 })
+    assert s.toast.visible
+    quotient_ui.answer_controls.update(mut s, quotient_ui.answer_controls.ControlsMsg.Tick { dt_ms: 900.0 })
+    assert !s.toast.visible
+    quotient_ui.answer_controls.update(mut s, quotient_ui.answer_controls.ControlsMsg.ToggleMenu {})
+    quotient_ui.answer_controls.update(mut s, quotient_ui.answer_controls.ControlsMsg.CloseMenu {})
+    assert !s.menu_open
+}
+
+test "verification badge follows the engine result" {
+    let ok = quotient_ui.answer_controls.answer_for("x^2 - 2x - 1 = 0")
+    assert quotient_ui.answer_controls.badge_for(ok) is quotient_ui.answer_controls.Badge.Verified
+    assert quotient_ui.answer_controls.badge_label(quotient_ui.answer_controls.Badge.Verified) == "✓ Verified"
+    let simp = quotient_ui.answer_controls.answer_for("simplify((x^2 - 1)/(x - 1))")
+    assert simp.ok && !simp.verified
+    assert quotient_ui.answer_controls.badge_for(simp) is quotient_ui.answer_controls.Badge.None
+    let failed = quotient_ui.answer_controls.answer_for("")
+    assert quotient_ui.answer_controls.badge_for(failed) is quotient_ui.answer_controls.Badge.None
+    let unchecked = ok
+    unchecked.verified = false
+    assert quotient_ui.answer_controls.badge_for(unchecked) is quotient_ui.answer_controls.Badge.Unverified
+    assert quotient_ui.answer_controls.badge_label(quotient_ui.answer_controls.Badge.Unverified) == "Not verified"
+}
+
+test "result card header shows toggle, badge, and Copy" {
+    for i in 0u64..2u64 {
+        let dark = i == 1u64
+        let surf = ui.web.Surface.open<HostMsg>(1280.0, 800.0, dark)
+        let model = host("x^2 - 2x - 1 = 0", dark)
+        let names = frame_names(mut surf, mut model, 1000u64)
+        assert names.contains("Answer")
+        assert names.contains("Exact")
+        assert names.contains("Decimal")
+        assert names.contains("Copy")
+        assert names.contains("Verified")
+        assert names.contains("x^2 - 2x - 1 = 0")
+        assert !names.contains("Copy as text")
+    }
+}
+
+test "clicking Decimal and Exact switches the shown answer" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 800.0, false)
+    let model = host("x^2 - 2x - 1 = 0", false)
+    click_nth(mut surf, mut model, "Decimal", 0u64, 1000u64)
+    assert model.controls.mode is quotient_ui.answer_controls.AnswerMode.Decimal
+    assert quotient_ui.answer_controls.shown_text(model.controls) == "x = 2.41421, x = -0.41421"
+    click_nth(mut surf, mut model, "Exact", 0u64, 3000u64)
+    assert model.controls.mode is quotient_ui.answer_controls.AnswerMode.Exact
+    assert quotient_ui.answer_controls.shown_text(model.controls) == "x = 1 + sqrt(2), x = 1 - sqrt(2)"
+    click_nth(mut surf, mut model, "Decimal", 0u64, 5000u64)
+    assert model.controls.mode is quotient_ui.answer_controls.AnswerMode.Decimal
+}
+
+test "toggle is hidden when the answer has one form" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 800.0, true)
+    let model = host("x^2 - 5x + 6 = 0", true)
+    let names = frame_names(mut surf, mut model, 1000u64)
+    assert !names.contains("Exact")
+    assert !names.contains("Decimal")
+    assert names.contains("Copy")
+    assert names.contains("Verified")
+    let complex = host("x^2 + 1 = 0", true)
+    let surf2 = ui.web.Surface.open<HostMsg>(1280.0, 800.0, true)
+    let names2 = frame_names(mut surf2, mut complex, 1000u64)
+    assert !names2.contains("Decimal")
+    assert names2.contains("Copy")
+}
+
+test "copy menu copies plain text and shows a toast that dismisses" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 800.0, false)
+    let model = host("x^2 - 2x - 1 = 0", false)
+    click_nth(mut surf, mut model, "Copy", 0u64, 1000u64)
+    assert model.controls.menu_open
+    let menu = frame_names(mut surf, mut model, 1500u64)
+    assert menu.contains("Copy as text")
+    assert menu.contains("Copy as LaTeX")
+    click_nth(mut surf, mut model, "Copy as text", 0u64, 2000u64)
+    assert !model.controls.menu_open
+    assert model.controls.sink.writes == 1u64
+    assert model.controls.sink.text == "x = 1 + sqrt(2), x = 1 - sqrt(2)"
+    assert model.controls.sink.format is quotient_ui.answer_controls.CopyFormat.Text
+    assert model.controls.toast.visible
+    let shown = frame_names(mut surf, mut model, 2500u64)
+    assert shown.contains("Copied as text")
+    assert !shown.contains("Copy as LaTeX")
+    quotient_ui.answer_controls.update(mut model.controls, quotient_ui.answer_controls.ControlsMsg.Tick { dt_ms: 1000.0 })
+    assert model.controls.toast.visible
+    quotient_ui.answer_controls.update(mut model.controls, quotient_ui.answer_controls.ControlsMsg.Tick { dt_ms: 800.0 })
+    assert !model.controls.toast.visible
+    // A surface keeps the names of nodes removed since its last frame, so
+    // read the dismissed state from a fresh surface.
+    let fresh = ui.web.Surface.open<HostMsg>(1280.0, 800.0, false)
+    let gone = frame_names(mut fresh, mut model, 3000u64)
+    assert !gone.contains("Copied as text")
+    assert gone.contains("Verified")
+}
+
+test "copy menu copies LaTeX of the decimal form" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 800.0, true)
+    let model = host("x^2 - 2x - 1 = 0", true)
+    click_nth(mut surf, mut model, "Copy", 0u64, 1000u64)
+    click_nth(mut surf, mut model, "Copy as LaTeX", 0u64, 2000u64)
+    assert model.controls.sink.text == "x = 1 + \\sqrt{2}, x = 1 - \\sqrt{2}"
+    assert model.controls.toast.message == "Copied as LaTeX"
+    let shown = frame_names(mut surf, mut model, 2500u64)
+    assert shown.contains("Copied as LaTeX")
+    click_nth(mut surf, mut model, "Decimal", 0u64, 3000u64)
+    click_nth(mut surf, mut model, "Copy", 0u64, 4000u64)
+    click_nth(mut surf, mut model, "Copy as text", 0u64, 5000u64)
+    assert model.controls.sink.text == "x = 2.41421, x = -0.41421"
+    assert model.controls.sink.writes == 2u64
+    click_nth(mut surf, mut model, "Copy", 0u64, 6000u64)
+    click_nth(mut surf, mut model, "Copy as LaTeX", 0u64, 7000u64)
+    assert model.controls.sink.text == "x = 2.41421, x = -0.41421"
+    assert model.controls.sink.writes == 3u64
+    assert model.controls.toast.visible
+}
+
+test "clicking Copy twice closes the menu without copying" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 800.0, false)
+    let model = host("x^2 - 2x - 1 = 0", false)
+    click_nth(mut surf, mut model, "Copy", 0u64, 1000u64)
+    assert model.controls.menu_open
+    click_nth(mut surf, mut model, "Copy", 0u64, 2000u64)
+    assert !model.controls.menu_open
+    assert model.controls.sink.writes == 0u64
+    assert !model.controls.toast.visible
+}
+
+test "verified badge is absent for unchecked simplify results" {
+    let surf = ui.web.Surface.open<HostMsg>(1280.0, 800.0, false)
+    let model = host("simplify((x^2 - 1)/(x - 1))", false)
+    let names = frame_names(mut surf, mut model, 1000u64)
+    assert !names.contains("Verified")
+    assert names.contains("Copy")
+    let unverified = host("x^2 - 2x - 1 = 0", false)
+    unverified.controls.answer.verified = false
+    let surf2 = ui.web.Surface.open<HostMsg>(1280.0, 800.0, false)
+    let names2 = frame_names(mut surf2, mut unverified, 1000u64)
+    assert names2.contains("Not verified")
+    assert !names2.contains("✓ Verified")
+}
+
+test "golden controls light snapshot matches" {
+    let golden = r##"light mode=exact scene=1280.00x800.00
+ui_rect 0.00 0.00 1280.00 800.00 0.00 #FAFAFA none
+ui_rect 260.00 120.00 760.00 228.00 12.00 #FFFFFF #E3E3E6
+ui_text 276.00 158.00 12.00 #5A5A60 ui "Answer"
+ui_rect 951.40 136.00 52.60 32.00 8.00 #FFFFFF #E3E3E6
+ui_text 963.40 157.00 13.00 #141416 ui "Copy"
+ui_rect 811.60 136.00 131.80 32.00 16.00 #FAFAFA #E3E3E6
+ui_rect 813.60 138.00 55.75 28.00 14.00 #0072B2 none
+ui_text 823.60 157.00 13.00 #FFFFFF ui "Exact"
+ui_rect 871.35 138.00 70.05 28.00 14.00 #FAFAFA none
+ui_text 881.35 157.00 13.00 #141416 ui "Decimal"
+ui_rect 708.40 141.00 95.20 22.00 11.00 #FFFFFF #E3E3E6
+ui_text 716.40 156.00 12.00 #146C43 ui "✓ Verified"
+ui_rect 887.05 176.00 116.95 72.00 8.00 #FFFFFF #E3E3E6
+ui_text 899.05 200.00 13.00 #141416 ui "Copy as text"
+ui_text 899.05 232.00 13.00 #141416 ui "Copy as LaTeX"
+ui_text 276.00 292.00 30.00 #141416 math "x = 1 + sqrt(2)"
+ui_text 531.50 292.00 30.00 #141416 math ","
+ui_text 556.00 292.00 30.00 #141416 math "x = 1 - sqrt(2)"
+ui_text 276.00 326.00 14.00 #5A5A60 ui "x^2 - 2x - 1 = 0"
+"##
+    assert quotient_ui.answer_controls.golden_controls(false) == golden
+}
+
+test "golden controls dark snapshot matches" {
+    let golden = r##"dark mode=exact scene=1280.00x800.00
+ui_rect 0.00 0.00 1280.00 800.00 0.00 #111214 none
+ui_rect 260.00 120.00 760.00 228.00 12.00 #17181C #2A2C31
+ui_text 276.00 158.00 12.00 #A7ABB3 ui "Answer"
+ui_rect 951.40 136.00 52.60 32.00 8.00 #17181C #2A2C31
+ui_text 963.40 157.00 13.00 #EAECEF ui "Copy"
+ui_rect 811.60 136.00 131.80 32.00 16.00 #111214 #2A2C31
+ui_rect 813.60 138.00 55.75 28.00 14.00 #56B4E9 none
+ui_text 823.60 157.00 13.00 #0B141A ui "Exact"
+ui_rect 871.35 138.00 70.05 28.00 14.00 #111214 none
+ui_text 881.35 157.00 13.00 #EAECEF ui "Decimal"
+ui_rect 708.40 141.00 95.20 22.00 11.00 #17181C #2A2C31
+ui_text 716.40 156.00 12.00 #7FD6A8 ui "✓ Verified"
+ui_rect 887.05 176.00 116.95 72.00 8.00 #1D1F24 #2A2C31
+ui_text 899.05 200.00 13.00 #EAECEF ui "Copy as text"
+ui_text 899.05 232.00 13.00 #EAECEF ui "Copy as LaTeX"
+ui_text 276.00 292.00 30.00 #EAECEF math "x = 1 + sqrt(2)"
+ui_text 531.50 292.00 30.00 #EAECEF math ","
+ui_text 556.00 292.00 30.00 #EAECEF math "x = 1 - sqrt(2)"
+ui_text 276.00 326.00 14.00 #A7ABB3 ui "x^2 - 2x - 1 = 0"
+"##
+    assert quotient_ui.answer_controls.golden_controls(true) == golden
+}

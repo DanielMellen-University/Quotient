@@ -1,0 +1,723 @@
+/// Answer controls for the Solve result card (QT-062): an Exact |
+/// Decimal pill toggle, a Copy menu that copies plain text or LaTeX,
+/// a short copy confirmation toast, and a verification badge. The
+/// module owns its state and messages so the Solve tab can mount it
+/// without changing this file.
+namespace quotient_ui.answer_controls
+
+/// Which form of the answer the card shows.
+@derive(Copy, Eq)
+pub enum AnswerMode { Exact, Decimal }
+
+/// One solved answer as the router reported it.
+pub struct AnswerData {
+    pub problem: str
+    pub op_label: str
+    pub exact_text: str
+    pub exact_latex: str
+    pub numeric: Vec<f64>
+    pub verified: bool
+    pub ok: bool
+}
+
+/// Solve a problem through the QT-059 router and keep every field the
+/// controls need. A failed solve comes back with ok = false.
+pub fn answer_for(source: str) -> AnswerData {
+    try {
+        let res = quotient_engine.api.solve_auto(source)?
+        AnswerData {
+            problem: source.clone()
+            op_label: quotient_engine.solve_router.op_key(res.op)
+            exact_text: res.text.clone()
+            exact_latex: res.latex.clone()
+            numeric: res.numeric.clone()
+            verified: res.verified
+            ok: true
+        }
+    } catch {
+        _ => AnswerData {
+            problem: source.clone()
+            op_label: ""
+            exact_text: ""
+            exact_latex: ""
+            numeric: []
+            verified: false
+            ok: false
+        }
+    }
+}
+
+/// Decimal places kept in a decimal approximation, so 1 + sqrt(2)
+/// reads 2.41421.
+pub const DECIMAL_PLACES: u8 = 5u8
+
+/// Format one number with up to DECIMAL_PLACES decimals, dropping
+/// trailing zeros so 2.0 reads 2 and 0.5 reads 0.5.
+pub fn format_decimal(v: f64) -> str {
+    if !v.is_finite() { return "undefined" }
+    let clean = if v.abs() < 1.0e-12 { 0.0 } else { v }
+    let s: str = ""
+    s.push_f64(clean, DECIMAL_PLACES)
+    let has_dot = false
+    for i in 0u64..s.len() {
+        if s.byte(i) == 46u8 { has_dot = true }
+    }
+    let end = s.len()
+    if has_dot {
+        while end > 1u64 && s.byte(end - 1u64) == 48u8 { end -= 1u64 }
+        if end > 1u64 && s.byte(end - 1u64) == 46u8 { end -= 1u64 }
+    }
+    let out: str = ""
+    for i in 0u64..end { out.push_byte(s.byte(i)) }
+    if out == "-0" { return "0" }
+    move out
+}
+
+fn trim_space(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+/// Split on a separator that sits outside brackets and parentheses.
+fn split_top(text: str, sep: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let depth: i64 = 0
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 40u8 || b == 91u8 { depth += 1 }
+        else if b == 41u8 || b == 93u8 { if depth > 0 { depth -= 1 } }
+        if depth == 0 && i + sep.len() <= text.len() && text[i..i + sep.len()] == sep {
+            parts.push(trim_space(text[start..i]))
+            i += sep.len()
+            start = i
+            continue
+        }
+        i += 1u64
+    }
+    parts.push(trim_space(text[start..text.len()]))
+    move parts
+}
+
+/// Left side of a "name = value" solution, or empty when the part is
+/// not an assignment.
+fn lhs_of(part: str) -> str {
+    let i: u64 = 0u64
+    while i + 3u64 <= part.len() {
+        if part[i..i + 3u64] == " = " { return trim_space(part[0u64..i]) }
+        i += 1u64
+    }
+    ""
+}
+
+/// Variable names of the exact solutions, in order, when the exact
+/// answer is a comma separated list of assignments such as
+/// "x = 1 + sqrt(2), x = 1 - sqrt(2)" or "x = 2, y = 1". Empty when
+/// the answer has another shape (intervals, families, prose).
+pub fn solution_names(exact: str) -> Vec<str> {
+    let names: Vec<str> = []
+    if exact.contains(";") || exact.contains(" U ") { return move names }
+    let parts = split_top(exact, ",")
+    for p in parts {
+        let lhs = lhs_of(p)
+        if lhs.is_empty() { return [] }
+        names.push(move lhs)
+    }
+    move names
+}
+
+/// Decimal form of the answer: each numeric value written as
+/// "name = value" when the exact answer names its solutions, otherwise
+/// the bare values joined by commas. Empty when there is no numeric
+/// form.
+pub fn decimal_text(a: AnswerData) -> str {
+    if a.numeric.is_empty() { return "" }
+    let names = solution_names(a.exact_text)
+    let named = names.len() == a.numeric.len()
+    let out: str = ""
+    for i in 0u64..a.numeric.len() {
+        if i > 0u64 { out.push(", ") }
+        if named {
+            out.push(names[i])
+            out.push(" = ")
+        }
+        out.push(format_decimal(a.numeric[i]))
+    }
+    move out
+}
+
+/// True when the answer has both a symbolic form and a numeric form
+/// that reads differently, so switching between them is useful. An
+/// answer such as "x = 2, x = 3" is already decimal, and complex or
+/// "all real" answers have no numeric form.
+pub fn has_both_forms(a: AnswerData) -> bool {
+    if !a.ok || a.exact_text.is_empty() || a.numeric.is_empty() { return false }
+    let dec = decimal_text(a)
+    !dec.is_empty() && dec != a.exact_text
+}
+
+/// True when the exact answer is already written as decimals, so the
+/// only form is numeric.
+pub fn only_decimal(a: AnswerData) -> bool {
+    if a.numeric.is_empty() { return false }
+    decimal_text(a) == a.exact_text
+}
+
+/// Controls state: the answer, the chosen form, and the appearance.
+pub struct ControlsState {
+    pub answer: AnswerData
+    pub mode: AnswerMode
+    pub dark: bool
+    pub menu_open: bool
+    pub toast: Toast
+    pub sink: ClipboardSink
+}
+
+/// Controls for one problem, starting in the exact form.
+pub fn state_for(source: str, dark: bool) -> ControlsState {
+    let answer = answer_for(source)
+    let mode = if only_decimal(answer) { AnswerMode.Decimal } else { AnswerMode.Exact }
+    ControlsState { answer, mode, dark, menu_open: false, toast: hidden_toast(), sink: empty_sink() }
+}
+
+/// The golden problem: x^2 - 2x - 1 = 0, whose roots are 1 +/- sqrt(2).
+pub const GOLDEN_PROBLEM: str = "x^2 - 2x - 1 = 0"
+
+pub fn golden_state(dark: bool) -> ControlsState {
+    state_for(GOLDEN_PROBLEM, dark)
+}
+
+/// Messages the controls raise.
+pub enum ControlsMsg {
+    PickMode { mode: AnswerMode }
+    ToggleMode
+    ToggleMenu
+    CloseMenu
+    Copy { format: CopyFormat }
+    Tick { dt_ms: f32 }
+}
+
+/// Apply one controls message. Mode picks are ignored when the answer
+/// does not offer both forms.
+pub fn update(mut s: ControlsState, move msg: ControlsMsg) {
+    match move msg {
+        ControlsMsg.PickMode { mode } => {
+            if has_both_forms(s.answer) { s.mode = mode }
+        }
+        ControlsMsg.ToggleMode => {
+            if has_both_forms(s.answer) {
+                s.mode = if s.mode is AnswerMode.Exact { AnswerMode.Decimal } else { AnswerMode.Exact }
+            }
+        }
+        ControlsMsg.ToggleMenu => { s.menu_open = !s.menu_open }
+        ControlsMsg.CloseMenu => { s.menu_open = false }
+        ControlsMsg.Copy { format } => {
+            let current = s.clone()
+            let _ = copy_to(current, format, mut s.sink)
+            s.menu_open = false
+            s.toast = Toast { visible: true, message: toast_message(format), elapsed_ms: 0.0 }
+        }
+        ControlsMsg.Tick { dt_ms } => {
+            if s.toast.visible && dt_ms > 0.0 {
+                s.toast.elapsed_ms += dt_ms
+                if s.toast.elapsed_ms >= TOAST_MS {
+                    s.toast.visible = false
+                    s.toast.elapsed_ms = TOAST_MS
+                }
+            }
+        }
+    }
+}
+
+/// Text of the answer in the chosen form.
+pub fn shown_text(s: ControlsState) -> str {
+    if s.mode is AnswerMode.Decimal {
+        let dec = decimal_text(s.answer)
+        if !dec.is_empty() { return dec }
+    }
+    s.answer.exact_text.clone()
+}
+
+/// Clipboard format picked from the Copy menu.
+@derive(Copy, Eq)
+pub enum CopyFormat { Text, Latex }
+
+/// Clipboard sink. The host owns one and forwards `text` to the
+/// platform clipboard after each write; tests read it directly. Each
+/// write bumps `writes` and records the format that was copied.
+pub struct ClipboardSink {
+    pub text: str
+    pub format: CopyFormat
+    pub writes: u64
+}
+
+pub fn empty_sink() -> ClipboardSink {
+    ClipboardSink { text: "", format: CopyFormat.Text, writes: 0u64 }
+}
+
+/// Write one payload to the sink.
+pub fn sink_write(mut sink: ClipboardSink, payload: str, format: CopyFormat) {
+    sink.text = payload.clone()
+    sink.format = format
+    sink.writes += 1u64
+}
+
+/// Replace every occurrence of `from` with `to`.
+fn replace_all(text: str, from: str, to: str) -> str {
+    if from.is_empty() { return text.clone() }
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < text.len() {
+        if i + from.len() <= text.len() && text[i..i + from.len()] == from {
+            out.push(to)
+            i += from.len()
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1u64
+        }
+    }
+    move out
+}
+
+/// The router writes function calls as \\mathrm{sqrt}\\left(2\\right).
+/// Copy-ready LaTeX uses the standard \\sqrt{2} form instead.
+pub fn clean_latex(latex: str) -> str {
+    let out = latex.clone()
+    for name in ["sqrt", "ln", "log", "exp", "sin", "cos", "tan"] {
+        let from = "\\mathrm{"
+        from.push(name)
+        from.push("}")
+        let to = "\\"
+        to.push(name)
+        out = replace_all(out, from, to)
+    }
+    out = replace_all(out, "\\left(", "{")
+    out = replace_all(out, "\\right)", "}")
+    out = replace_all(out, "+ -", "- ")
+    out = replace_all(out, "+-", "-")
+    move out
+}
+
+/// LaTeX for a decimal answer: the decimal text is already valid
+/// LaTeX apart from a leading minus, which becomes a math minus.
+pub fn decimal_latex(a: AnswerData) -> str {
+    decimal_text(a)
+}
+
+/// Plain-text clipboard payload for the form on screen.
+pub fn copy_text(s: ControlsState) -> str {
+    shown_text(s)
+}
+
+/// LaTeX clipboard payload for the form on screen.
+pub fn copy_latex(s: ControlsState) -> str {
+    if s.mode is AnswerMode.Decimal {
+        let dec = decimal_latex(s.answer)
+        if !dec.is_empty() { return dec }
+    }
+    if s.answer.exact_latex.is_empty() { return s.answer.exact_text.clone() }
+    clean_latex(s.answer.exact_latex)
+}
+
+/// Payload for one copy format.
+pub fn copy_payload(s: ControlsState, format: CopyFormat) -> str {
+    match format {
+        CopyFormat.Text => copy_text(s)
+        CopyFormat.Latex => copy_latex(s)
+    }
+}
+
+/// Copy the answer in one format to the sink. Returns the payload.
+pub fn copy_to(s: ControlsState, format: CopyFormat, mut sink: ClipboardSink) -> str {
+    let payload = copy_payload(s, format)
+    sink_write(mut sink, payload.clone(), format)
+    move payload
+}
+
+/// How long the copy confirmation stays visible.
+pub const TOAST_MS: f32 = 1800.0
+
+/// Short confirmation shown after a copy.
+pub struct Toast {
+    pub visible: bool
+    pub message: str
+    pub elapsed_ms: f32
+}
+
+pub fn hidden_toast() -> Toast {
+    Toast { visible: false, message: "", elapsed_ms: TOAST_MS }
+}
+
+/// Confirmation text for a copy format.
+pub fn toast_message(format: CopyFormat) -> str {
+    match format {
+        CopyFormat.Text => "Copied as text"
+        CopyFormat.Latex => "Copied as LaTeX"
+    }
+}
+
+/// Verification badge shown on the result card.
+@derive(Copy, Eq)
+pub enum Badge { Verified, Unverified, None }
+
+pub const VERIFIED_LABEL: str = "Verified"
+pub const UNVERIFIED_LABEL: str = "Not verified"
+pub const CHECK_MARK: str = "✓"
+
+/// The engine sets verified when every solution satisfies the original
+/// equation. Simplify, factor, and expand results are not checked
+/// against an equation, so they carry no badge.
+pub fn badge_for(a: AnswerData) -> Badge {
+    if !a.ok { return Badge.None }
+    if a.verified { return Badge.Verified }
+    if a.op_label == "solve" || a.op_label == "system" || a.op_label == "inequality" { return Badge.Unverified }
+    Badge.None
+}
+
+/// Badge label, empty when there is no badge.
+pub fn badge_label(b: Badge) -> str {
+    match b {
+        Badge.Verified => "${CHECK_MARK} ${VERIFIED_LABEL}"
+        Badge.Unverified => UNVERIFIED_LABEL
+        Badge.None => ""
+    }
+}
+
+/// Labels of the toggle and the Copy menu.
+pub const EXACT_LABEL: str = "Exact"
+pub const DECIMAL_LABEL: str = "Decimal"
+pub const COPY_LABEL: str = "Copy"
+pub const COPY_TEXT_LABEL: str = "Copy as text"
+pub const COPY_LATEX_LABEL: str = "Copy as LaTeX"
+
+fn ui_font(pt: f32) -> ui.Font {
+    quotient_ui.design.font(quotient_ui.design.FontRole.Ui, pt)
+}
+
+/// Exact | Decimal pill toggle. Drawn only when both forms exist.
+pub fn draw_toggle<Msg>(s: ControlsState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(ControlsMsg) -> Msg) {
+    if !has_both_forms(s.answer) { return }
+    v.row("answer-toggle", ui.Box { gap: 2.0, align: .Center, pad: ui.Insets.all(2.0) }) { mut v =>
+        quotient_ui.components.q_action_chip(mut v, "answer-mode-exact", EXACT_LABEL, s.mode is AnswerMode.Exact, tokens, map(ControlsMsg.PickMode { mode: AnswerMode.Exact }))
+        quotient_ui.components.q_action_chip(mut v, "answer-mode-decimal", DECIMAL_LABEL, s.mode is AnswerMode.Decimal, tokens, map(ControlsMsg.PickMode { mode: AnswerMode.Decimal }))
+    }
+}
+
+/// Subtle verification badge: a success chip when the engine confirmed
+/// the solution, a neutral "Not verified" chip when a solve could not
+/// be confirmed, and nothing otherwise.
+pub fn draw_badge<Msg>(s: ControlsState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens) {
+    let badge = badge_for(s.answer)
+    match badge {
+        Badge.Verified => quotient_ui.components.q_chip(mut v, "answer-badge", badge_label(badge), quotient_ui.components.QChipTone.Success, tokens)
+        Badge.Unverified => quotient_ui.components.q_chip(mut v, "answer-badge", badge_label(badge), quotient_ui.components.QChipTone.Neutral, tokens)
+        Badge.None => {}
+    }
+}
+
+/// Copy button that opens the copy menu.
+pub fn draw_copy_button<Msg>(s: ControlsState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(ControlsMsg) -> Msg) {
+    let kind = if s.menu_open { quotient_ui.components.QButtonKind.Secondary } else { quotient_ui.components.QButtonKind.Ghost }
+    quotient_ui.components.q_button(mut v, "answer-copy", COPY_LABEL, kind, tokens, map(ControlsMsg.ToggleMenu {}))
+}
+
+/// Copy menu with the plain text and LaTeX choices, shown under the
+/// header while it is open.
+pub fn draw_copy_menu<Msg>(s: ControlsState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(ControlsMsg) -> Msg) {
+    if !s.menu_open { return }
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.raised)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CONTROL
+        pad: ui.Insets.all(quotient_ui.design.SPACE_1)
+    })
+    v.col("answer-copy-menu", ui.Box { h: .Hug, gap: 2.0, style: st }) { mut v =>
+        quotient_ui.components.q_button(mut v, "answer-copy-text", COPY_TEXT_LABEL, quotient_ui.components.QButtonKind.Ghost, tokens, map(ControlsMsg.Copy { format: CopyFormat.Text }))
+        quotient_ui.components.q_button(mut v, "answer-copy-latex", COPY_LATEX_LABEL, quotient_ui.components.QButtonKind.Ghost, tokens, map(ControlsMsg.Copy { format: CopyFormat.Latex }))
+    }
+}
+
+/// Result card header: "Answer" on the left, then the verification
+/// badge, the Exact | Decimal toggle, and the Copy button on the right.
+pub fn draw_header<Msg>(s: ControlsState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens, map: fn(ControlsMsg) -> Msg) {
+    v.row("answer-header", ui.Box { w: .Fill, gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        v.text("answer-title", "Answer", v.style(ui.Style {
+            color: .Some(tokens.muted)
+            font: ui_font(quotient_ui.design.TEXT_CAPTION)
+        }))
+        v.spacer("answer-header-spacer", .Fill, .Fixed { pt: 1.0 })
+        draw_badge(s, mut v, tokens)
+        draw_toggle(s, mut v, tokens, map)
+        draw_copy_button(s, mut v, tokens, map)
+    }
+}
+
+/// Answer size, matching the Solve hero answer.
+pub const ANSWER_PT: f32 = 30.0
+
+/// Draw the answer in the chosen form through the typesetter, falling
+/// back to plain math text when a piece does not typeset.
+pub fn draw_answer<Msg>(s: ControlsState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens) {
+    let text = shown_text(s)
+    let cfg = if tokens.dark { quotient_ui.typeset.config_dark(ANSWER_PT) } else { quotient_ui.typeset.config_light(ANSWER_PT) }
+    let pieces = quotient_ui.solve_tab.answer_pieces(text)
+    v.row("answer-value", ui.Box { gap: quotient_ui.design.SPACE_2, align: .Center }) { mut v =>
+        for i in 0u64..pieces.len() {
+            let p = pieces[i]
+            let id = "answer-value-${i}"
+            if p.literal {
+                v.text(id, p.text, v.style(ui.Style {
+                    color: .Some(tokens.ink)
+                    font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, ANSWER_PT)
+                }))
+            } else {
+                match quotient_ui.typeset.typeset_source(p.text, cfg) {
+                    .Some(res) => quotient_ui.typeset.render_view(res, mut v, id, 2.0)
+                    .None => v.text(id, p.text, v.style(ui.Style {
+                        color: .Some(tokens.ink)
+                        font: quotient_ui.design.font(quotient_ui.design.FontRole.Math, ANSWER_PT)
+                    }))
+                }
+            }
+        }
+    }
+}
+
+/// Copy confirmation toast: a small raised pill with the message.
+pub fn draw_toast<Msg>(s: ControlsState, mut v: ui.View<Msg>, tokens: quotient_ui.design.ThemeTokens) {
+    if !s.toast.visible { return }
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.raised)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_PILL
+        pad: ui.Insets.xy(quotient_ui.design.SPACE_3, quotient_ui.design.SPACE_1)
+    })
+    v.row("answer-toast", ui.Box { h: .Hug, align: .Center, style: st }) { mut v =>
+        v.text("answer-toast-text", s.toast.message.clone(), v.style(ui.Style {
+            color: .Some(tokens.ink)
+            font: ui_font(quotient_ui.design.TEXT_CAPTION)
+        }))
+    }
+}
+
+/// The result card with its header controls, the typeset answer, the
+/// problem it answered, the open copy menu, and the copy toast.
+pub fn draw<Msg>(s: ControlsState, mut v: ui.View<Msg>, dark: bool, map: fn(ControlsMsg) -> Msg) {
+    let tokens = quotient_ui.design.tokens(dark)
+    let st = v.style(ui.Style {
+        bg: .Some(tokens.surface)
+        border: .Some(tokens.hairline)
+        border_w: quotient_ui.design.HAIRLINE
+        radius: quotient_ui.design.RADIUS_CARD
+        pad: ui.Insets.all(quotient_ui.design.SPACE_4)
+    })
+    v.col("answer-card", ui.Box { w: .Fill, h: .Hug, gap: quotient_ui.design.SPACE_2, max_w: quotient_ui.solve_tab.MAX_COLUMN_W, style: st }) { mut v =>
+        if !s.answer.ok {
+            v.text("answer-title", "Could not solve that", v.style(ui.Style {
+                color: .Some(tokens.muted)
+                font: ui_font(quotient_ui.design.TEXT_CAPTION)
+            }))
+            v.text("answer-problem", s.answer.problem.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+            return
+        }
+        draw_header(s, mut v, tokens, map)
+        if s.menu_open {
+            v.row("answer-menu-row", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                v.spacer("answer-menu-spacer", .Fill, .Fixed { pt: 1.0 })
+                draw_copy_menu(s, mut v, tokens, map)
+            }
+        }
+        draw_answer(s, mut v, tokens)
+        v.text("answer-problem", s.answer.problem.clone(), v.style(ui.Style { color: .Some(tokens.muted), font: ui_font(quotient_ui.design.TEXT_BODY) }))
+        if s.toast.visible {
+            v.row("answer-toast-row", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                v.spacer("answer-toast-spacer", .Fill, .Fixed { pt: 1.0 })
+                draw_toast(s, mut v, tokens)
+            }
+        }
+    }
+}
+
+/// Golden scene size: the desktop shell frame.
+pub const SCENE_W: f32 = 1280.0
+pub const SCENE_H: f32 = 800.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+priv fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+/// Rough advance of one character at a size, for snapshot placement.
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+priv struct Palette {
+    canvas: str
+    surface: str
+    raised: str
+    ink: str
+    muted: str
+    hairline: str
+    accent: str
+    accent_ink: str
+    success: str
+}
+
+priv fn palette(dark: bool) -> Palette {
+    let t = quotient_ui.design.tokens(dark)
+    Palette {
+        canvas: hex_color(t.canvas)
+        surface: hex_color(t.surface)
+        raised: hex_color(t.raised)
+        ink: hex_color(t.ink)
+        muted: hex_color(t.muted)
+        hairline: hex_color(t.hairline)
+        accent: hex_color(t.accent)
+        accent_ink: hex_color(t.accent_ink)
+        success: hex_color(t.success)
+    }
+}
+
+/// Snapshot the header controls at the right edge of the card, ending
+/// at right. Order from the right: Copy, toggle, badge.
+fn snap_header(mut out: str, s: ControlsState, x: f32, right: f32, y: f32, p: Palette) {
+    push_text(mut out, x, y + 22.0, 12.0, p.muted, "ui", "Answer")
+    let copy_w = 24.0 + advance(COPY_LABEL, 13.0)
+    let cx = right - copy_w
+    push_rect(mut out, cx, y, copy_w, 32.0, 8.0, p.surface, p.hairline)
+    push_text(mut out, cx + 12.0, y + 21.0, 13.0, p.ink, "ui", COPY_LABEL)
+    let edge = cx - 8.0
+    if has_both_forms(s.answer) {
+        let ew = 20.0 + advance(EXACT_LABEL, 13.0)
+        let dw = 20.0 + advance(DECIMAL_LABEL, 13.0)
+        let tw = ew + dw + 6.0
+        let tx = edge - tw
+        push_rect(mut out, tx, y, tw, 32.0, 16.0, p.canvas, p.hairline)
+        let exact = s.mode is AnswerMode.Exact
+        push_rect(mut out, tx + 2.0, y + 2.0, ew, 28.0, 14.0, if exact { p.accent } else { p.canvas }, "none")
+        push_text(mut out, tx + 12.0, y + 21.0, 13.0, if exact { p.accent_ink } else { p.ink }, "ui", EXACT_LABEL)
+        push_rect(mut out, tx + ew + 4.0, y + 2.0, dw, 28.0, 14.0, if exact { p.canvas } else { p.accent }, "none")
+        push_text(mut out, tx + ew + 14.0, y + 21.0, 13.0, if exact { p.ink } else { p.accent_ink }, "ui", DECIMAL_LABEL)
+        edge = tx - 8.0
+    }
+    let badge = badge_for(s.answer)
+    if !(badge is Badge.None) {
+        let label = badge_label(badge)
+        let bw = 16.0 + advance(label, 12.0)
+        let bx = edge - bw
+        push_rect(mut out, bx, y + 5.0, bw, 22.0, 11.0, p.surface, p.hairline)
+        push_text(mut out, bx + 8.0, y + 20.0, 12.0, if badge is Badge.Verified { p.success } else { p.muted }, "ui", label)
+    }
+}
+
+/// Snapshot the open copy menu, right aligned at right.
+fn snap_menu(mut out: str, right: f32, y: f32, p: Palette) -> f32 {
+    let w = 24.0 + advance(COPY_LATEX_LABEL, 13.0)
+    let h = 72.0
+    let x = right - w
+    push_rect(mut out, x, y, w, h, 8.0, p.raised, p.hairline)
+    push_text(mut out, x + 12.0, y + 24.0, 13.0, p.ink, "ui", COPY_TEXT_LABEL)
+    push_text(mut out, x + 12.0, y + 56.0, 13.0, p.ink, "ui", COPY_LATEX_LABEL)
+    h
+}
+
+/// Snapshot the typeset answer pieces on one row.
+fn snap_answer(mut out: str, s: ControlsState, x: f32, baseline: f32, p: Palette) {
+    let pieces = quotient_ui.solve_tab.answer_pieces(shown_text(s))
+    let px = x
+    for piece in pieces {
+        push_text(mut out, px, baseline, ANSWER_PT, p.ink, "math", piece.text.clone())
+        px += advance(piece.text, ANSWER_PT) + 8.0
+    }
+}
+
+/// Deterministic draw-command snapshot of the result card with its
+/// header controls, centered in the Solve column. The copy menu is
+/// drawn open so the golden shows both copy choices. The first line
+/// carries the theme and scene size; the Python verifier renders it.
+pub fn scene_snapshot(s: ControlsState, dark: bool) -> str {
+    let p = palette(dark)
+    let column = quotient_ui.solve_tab.MAX_COLUMN_W
+    let x = (SCENE_W - column) * 0.5
+    let body: str = ""
+    let top = 120.0
+    let pad = 16.0
+    let menu_h = if s.menu_open { 72.0 + 8.0 } else { 0.0 }
+    let card_h = pad + 32.0 + menu_h + 8.0 + 48.0 + 8.0 + 20.0 + pad
+    push_rect(mut body, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, p.canvas, "none")
+    push_rect(mut body, x, top, column, card_h, 12.0, p.surface, p.hairline)
+    let ix = x + pad
+    let right = x + column - pad
+    snap_header(mut body, s, ix, right, top + pad, p)
+    let y = top + pad + 32.0 + 8.0
+    if s.menu_open {
+        let _ = snap_menu(mut body, right, y, p)
+        y += menu_h
+    }
+    snap_answer(mut body, s, ix, y + 36.0, p)
+    y += 48.0 + 8.0
+    push_text(mut body, ix, y + 14.0, 14.0, p.muted, "ui", s.answer.problem.clone())
+    if s.toast.visible {
+        let tw = 24.0 + advance(s.toast.message, 12.0)
+        let tx = right - tw
+        let ty = top + card_h + 12.0
+        push_rect(mut body, tx, ty, tw, 26.0, 13.0, p.raised, p.hairline)
+        push_text(mut body, tx + 12.0, ty + 17.0, 12.0, p.ink, "ui", s.toast.message.clone())
+    }
+    let mode = if s.mode is AnswerMode.Exact { "exact" } else { "decimal" }
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" mode=${mode} scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    out.push(body)
+    move out
+}
+
+/// Golden: the result card for x^2 - 2x - 1 = 0 with the copy menu open.
+pub fn golden_controls(dark: bool) -> str {
+    let s = golden_state(dark)
+    s.menu_open = true
+    scene_snapshot(s, dark)
+}
