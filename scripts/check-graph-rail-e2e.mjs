@@ -110,6 +110,7 @@ async function testReorder(page) {
   await key(page, 'ArrowUp', 'ArrowUp', 38, 1)
   assert.deepEqual(await rows(page), [before[1], before[0], before[2]])
   await key(page, 'Enter', 'Enter', 13)
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-pressed")'), 'true')
   await key(page, 'ArrowUp', 'ArrowUp', 38)
   assert.deepEqual(await rows(page), before)
   await key(page, 'ArrowDown', 'ArrowDown', 40)

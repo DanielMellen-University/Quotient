@@ -664,6 +664,11 @@ function wireKeyboardReorder(rows, rowOf) {
     if (!handle || event.ctrlKey || event.metaKey || event.isComposing) return
     const row = rowOf(handle)
     if (!row) return
+    if ((event.key === 'Enter' || event.key === ' ') && !event.altKey) {
+      event.preventDefault()
+      if (!event.repeat) setKeyboardMove(keyboardMoveId === row.id ? null : row.id)
+      return
+    }
     if (event.key === 'Escape' && keyboardMoveId === row.id) {
       event.preventDefault()
       event.stopPropagation()
