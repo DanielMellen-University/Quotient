@@ -101,3 +101,64 @@ engine sources it uses today through the Blood package dependency on
 `quotient_engine`. Moving the bridge calls in `ui/web_bridge.blood` to the pack
 router is part of the rollout in section 21, not a prerequisite for the first
 pack split.
+
+## 3. Core pack boundary
+
+The core pack owns everything needed to turn input into a checked AST, render
+it, evaluate it numerically, and encode requests and responses. It owns no
+solver, no symbolic rewrite beyond canonical ordering, and no sampler.
+
+Responsibilities:
+
+- Lexing and parsing of source text, including the v2 syntax additions
+  (Unicode glyphs, Greek identifiers, piecewise, matrices, sets, sums, and
+  limits) as they land.
+- Decoding structured input trees sent by the editor (section 19) into the
+  same AST that the parser produces.
+- The AST definition, validation limits, tree utilities, and plain text and
+  LaTeX formatting.
+- Exact rational arithmetic and the numeric evaluator, including compiled
+  evaluation of one expression over many points.
+- Canonical ordering used to compare expressions for equality.
+- Classification of a graph row (explicit, implicit, parametric, polar,
+  inequality, point).
+- Step record types and their JSON encoding.
+- The wire codec: envelope parsing, version checks, request size limits, and
+  error envelopes.
+
+Existing modules that belong in the core:
+
+| Module | Source bytes | Why core |
+|---|---:|---|
+| `engine/lexer.blood` | 6,485 | Tokenizer |
+| `engine/src/parser.blood` | 23,951 | Parser |
+| `engine/src/ast.blood` | 5,679 | AST definition and validation |
+| `engine/src/ast_ops.blood` | 6,934 | Tree utilities |
+| `engine/src/ast_format.blood` | 12,595 | Plain text and LaTeX formatting |
+| `engine/src/canonical.blood` | 36,320 | Canonical form |
+| `engine/src/rational.blood` | 9,267 | Exact arithmetic |
+| `engine/src/numeric.blood` | 11,223 | Numeric evaluator |
+| `engine/src/classifier.blood` | 9,248 | Graph row classification |
+| `engine/src/steps.blood` | 27,443 | Step records |
+| `engine/src/json.blood` | 34,012 | JSON codec |
+| `engine/src/wire.blood` | 34,736 | Wire envelope and dispatch |
+| `engine/src/abi.blood` | 1,433 | WASM exports |
+| `engine/lib.blood` | 1,876 | Package root and version |
+
+Two couplings must be broken before the core can be built alone:
+
+- `engine/src/json.blood` references `quotient_engine.api` for
+  `PROTOCOL_VERSION`, `StepAction`, and request limits, and references the
+  graph modules `implicit`, `parametric`, `poi`, and `sampler` for plot input
+  types. Those constants and types move into the codec or a small shared types
+  module in the core.
+- `engine/src/wire.blood` dispatches every v1 operation, including plot and
+  solve operations. In v2 the core handles `version`, `parse`, `format`,
+  `classify`, and numeric evaluation, and the host sends other operations to
+  their domain pack. The v1 standalone `quotient_engine.wasm` keeps its current
+  dispatch so existing callers see no change.
+
+Core exports: `quotient_pack_info` (pack name, pack version, protocol
+version), `quotient_call` (JSON request in, JSON response out), allocation
+helpers `blood_alloc` and `blood_free`, and `quotient_eval_batch` for compiled
+numeric evaluation.
