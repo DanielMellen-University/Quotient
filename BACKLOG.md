@@ -143,3 +143,13 @@ rules. A completion marker links the merged work by PR number.
 - **QT-137:** Pinned top row: square, power, square root, nth root, fraction, log base, pi, theta, infinity, integral, d/dx
 - **QT-138:** Pinned bottom action bar: simplify, solve for, inverse, tangent, line, See All
 - **QT-139:** Basic tab: relations, multiplication dot, division, degrees, parentheses, absolute value, composition, f(x), ln, e^x, prime, partial, definite integral, limit, sum, trig
+- **QT-140:** Greek tabs: lowercase (alpha to omega) and uppercase
+- **QT-141:** sin cos tab: trig, hyperbolic, inverse trig, and inverse hyperbolic functions
+- **QT-142:** Operators tab: piecewise templates, relations, brackets, long division, mixed numbers, factorial, degrees, arrow, floor, ceiling
+- **QT-143:** Logic, sets, vectors, number sets, and bars tab
+- **QT-144:** Calculus tab: single, double, and triple integrals, sums, products, limits, derivatives, partials
+- **QT-145:** Matrix tab: preset sizes, custom m x n picker, row and column vectors, and grid editing
+- **QT-146:** Scientific numeric keypad tab with radians and degrees toggle
+- **QT-147:** See All operations menu grouped by subject, and command palette integration
+- **QT-148:** Keyboard and editor responsive, touch, and accessibility pass
+- **QT-149:** Live input validation and preview for structured input
