@@ -910,6 +910,19 @@ for spec in curve_batch_tests:16; do
   done
   printf 'Curve batch native direct coverage: %s %s/%s\n' "$file" "${#names[@]}" "${#names[@]}"
 done
+wasm_fixture_dir="$out/wasm-fixtures"
+mkdir -p -- "$wasm_fixture_dir"
+bash "$root/scripts/check-sampler-wasm.sh" --source-tree > "$wasm_fixture_dir/sampler.log" 2>&1 &
+wasm_sampler_pid=$!
+bash "$root/scripts/check-simplifier-wasm.sh" > "$wasm_fixture_dir/simplifier.log" 2>&1 &
+wasm_simplifier_pid=$!
+bash "$root/scripts/check-radicals-wasm.sh" > "$wasm_fixture_dir/radicals.log" 2>&1 &
+wasm_radicals_pid=$!
+bash "$root/scripts/check-expansion-wasm.sh" > "$wasm_fixture_dir/expansion.log" 2>&1 &
+wasm_expansion_pid=$!
+bash "$root/scripts/check-factoring-wasm.sh" > "$wasm_fixture_dir/factoring.log" 2>&1 &
+wasm_factoring_pid=$!
+
 blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
 # QT-102: build standalone WASM with Blood 0.0.21's strictest size-opt flag (--opt z).
 # Blood 0.0.21's empty-module WASM floor is 1,776 raw / 1,074 gzip bytes, while the
@@ -947,21 +960,29 @@ node "$root/engine/fuzz/run-wasm-fuzz.mjs" "$out/quotient_engine.wasm" --count 2
 printf '%s\n' '+ bash engine/fuzz/check-native-fuzz.sh'
 bash "$root/engine/fuzz/check-native-fuzz.sh"
 
+# These fixture checks each build in their own temporary directory.
+# They start after the direct engine suites and overlap the ABI, WASM, and fuzz checks.
+# Output and status are replayed below in the original order.
+wasm_fixture_status=0
 printf '%s\n' '+ bash scripts/check-sampler-wasm.sh --source-tree'
-bash "$root/scripts/check-sampler-wasm.sh" --source-tree
-
+wait "$wasm_sampler_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/sampler.log"
 printf '%s\n' '+ bash scripts/check-simplifier-wasm.sh'
-bash "$root/scripts/check-simplifier-wasm.sh"
-
+wait "$wasm_simplifier_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/simplifier.log"
 printf '%s\n' '+ bash scripts/check-radicals-wasm.sh'
-bash "$root/scripts/check-radicals-wasm.sh"
-
+wait "$wasm_radicals_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/radicals.log"
 printf '%s\n' '+ bash scripts/check-expansion-wasm.sh'
-
-bash "$root/scripts/check-expansion-wasm.sh"
-
+wait "$wasm_expansion_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/expansion.log"
 printf '%s\n' '+ bash scripts/check-factoring-wasm.sh'
-bash "$root/scripts/check-factoring-wasm.sh"
+wait "$wasm_factoring_pid" || wasm_fixture_status=1
+cat "$wasm_fixture_dir/factoring.log"
+if [[ $wasm_fixture_status -ne 0 ]]; then
+  printf 'one or more WASM fixture checks failed\n' >&2
+  exit 1
+fi
 
 # QT-103: engine benchmark suite. Builds the separate bench package in release
 # mode, writes benchmarks.json and benchmarks.md under OUTPUT_DIR/bench, and
