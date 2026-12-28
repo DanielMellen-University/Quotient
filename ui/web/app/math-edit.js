@@ -167,12 +167,10 @@ export function insertTemplate(doc, node, options = {}) {
       }
     }
   }
-  if (baseSlot && hasSelection(doc) && samePath(doc.anchor.path, doc.caret.path)) {
-    const range = selectionRange(doc)
-    const r = rowAt(doc.root, range.start.path)
-    const picked = r.children.slice(range.start.offset, range.end.offset).map(cloneNode)
-    deleteSelection(doc)
-    copy[baseSlot] = { type: 'row', children: picked }
+  if (hasSelection(doc)) {
+    const picked = baseSlot && selectedExpression(doc)
+    deleteExpressionSelection(doc)
+    if (picked) copy[baseSlot] = picked
   }
   const path = clonePath(doc.caret.path)
   insertNodes(doc, [copy])

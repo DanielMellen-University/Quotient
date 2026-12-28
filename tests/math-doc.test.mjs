@@ -557,6 +557,26 @@ test('a filled square leaves the caret after the power instead of inside its bas
   assert.equal(source(filled).source, 'x^2')
 })
 
+test('a template applied across fraction slots uses the displayed whole selection', () => {
+  const selected = () => {
+    const doc = createDocument([frac([id('a')], [id('b')])])
+    edit.setSelection(doc,
+      { path: [{ index: 0, slot: 'numerator' }], offset: 0 },
+      { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+    return doc
+  }
+  const wrapped = selected()
+  insertTemplateByName(wrapped, 'power', edit)
+  valid(wrapped)
+  assert.equal(wrapped.root.children[0].base.children[0].type, 'frac')
+  assert.deepEqual(wrapped.caret, { path: [{ index: 0, slot: 'upper' }], offset: 0 })
+  const replaced = selected()
+  insertTemplateByName(replaced, 'sqrt', edit)
+  valid(replaced)
+  assert.deepEqual(replaced.caret, { path: [{ index: 0, slot: 'radicand' }], offset: 0 })
+  assert.equal(replaced.root.children[0].type, 'sqrt')
+})
+
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { getSlot, slotNames as slotsFor } from '../ui/web/app/math-doc.js'
