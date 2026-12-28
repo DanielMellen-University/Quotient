@@ -716,3 +716,11 @@ test('Basic Natural log has an editable argument', () => {
   type(doc, 'x')
   assert.equal(source(doc).source, 'ln(x)')
 })
+
+test('Basic Exponential preserves e and enters its exponent', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'exp', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'upper')
+  type(doc, 'x')
+  assert.equal(source(doc).source, '(e)^x')
+})
