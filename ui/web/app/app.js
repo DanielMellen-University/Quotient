@@ -1,0 +1,590 @@
+// Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
+import { loadEngine } from './engine.js'
+import { GraphView, curveColor, fmt } from './graph.js'
+import { esc, mathHtml, tidy } from './mathfmt.js'
+import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
+
+const $ = id => document.getElementById(id)
+const root = $('surface')
+const PRESETS = [
+  { name: 'Quadratic roots', view: 'solve', solve: 'x^2 - 5x + 6 = 0' },
+  { name: 'Polar rose', view: 'graph', rows: ['r = 2*cos(3*theta)'] },
+  { name: 'Wave family', view: 'graph', rows: ['y = a*sin(x)', 'y = cos(x)', 'y = x/4'], sliders: { a: 2 } },
+  { name: 'Circles and lines', view: 'graph', rows: ['x^2 + y^2 = 9', 'y = x^2 - 4', '(3*cos(t), 2*sin(t))'] },
+  { name: 'Linear system', view: 'split', solve: '2x + y = 5, x - y = 1' },
+]
+const CURVE_ACTIONS = [['Derivative', 0], ['Integral', 1], ['Roots', 2], ['Extrema', 3], ['Taylor', 4]]
+
+const state = {
+  view: 'solve', theme: 'dark', action: 0, solved: null,
+  rows: [], nextId: 1, sliders: {}, active: 0, trace: true,
+}
+let engine
+const graph = new GraphView($('graph-canvas'))
+let frameQueued = false
+let settleTimer = 0
+let toastTimer = 0
+
+function fail(err) {
+  const box = $('error')
+  box.textContent = 'Quotient ran into a problem: ' + (err && err.message ? err.message : String(err))
+  box.hidden = false
+  $('loading').hidden = true
+}
+
+function guard(fn) {
+  return (...args) => { try { return fn(...args) } catch (err) { fail(err) } }
+}
+
+/* Theme and views */
+function setTheme(theme) {
+  state.theme = theme
+  document.documentElement.dataset.theme = theme
+  const dark = theme === 'dark'
+  const btn = $('theme-btn')
+  btn.setAttribute('aria-label', dark ? 'Dark mode: on' : 'Dark mode: off')
+  btn.setAttribute('aria-checked', String(dark))
+  $('theme-text').textContent = dark ? 'Dark' : 'Light'
+  graph.theme = theme
+  for (const el of document.querySelectorAll('[data-color]')) el.style.setProperty('--c', curveColor(theme, Number(el.dataset.color)))
+  redraw()
+}
+
+function setView(view) {
+  state.view = view
+  root.dataset.view = view
+  for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-pressed', String(t.dataset.view === view))
+  closeCurveMenu()
+  if (view !== 'solve') layoutGraph()
+}
+
+/* Solve */
+function renderActions() {
+  $('action-chips').innerHTML = ACTIONS.map((a, i) => '<button type="button" class="chip" data-i="' + i + '" aria-pressed="' + (i === state.action) + '">' + a + '</button>').join('')
+}
+
+function updateHint() {
+  const text = $('solve-input').value
+  const inner = text.trim().replace(/^(factor|simplify|expand|solve)\((.*)\)$/, '$2')
+  const a = engine.analyze(inner)
+  const hint = $('solve-hint')
+  const bad = a.state === 'invalid'
+  $('solve-form').classList.toggle('invalid', bad)
+  hint.classList.toggle('error', bad)
+  hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
+}
+
+function solve() {
+  const text = $('solve-input').value.trim()
+  const r = engine.solve(text, state.action)
+  state.solved = { text, r }
+  $('solve-output').innerHTML = resultHtml(text, r)
+  if (state.view === 'split' && r.ok && r.plottable) graphThis()
+}
+
+function useExample(ex) {
+  $('solve-input').value = ex.text
+  state.action = ex.action
+  renderActions()
+  updateHint()
+  solve()
+}
+
+/* Rows */
+function addRow(source = '', opts = {}) {
+  const used = new Set(state.rows.map(r => r.color))
+  let color = 0
+  while (used.has(color) && color < 64) color++
+  const row = { id: state.nextId++, source, color: opts.color ?? color, visible: true, dashed: !!opts.dashed, label: opts.label || '', cache: null, key: '' }
+  state.rows.push(row)
+  return row
+}
+
+function bindings() {
+  const out = {}
+  for (const [k, v] of Object.entries(state.sliders)) out[k] = v
+  for (const r of state.rows) {
+    const m = /^\s*([A-Za-z_]\w*)\s*=\s*(-?\d*\.?\d+)\s*$/.exec(r.source)
+    if (m && engine.analyze(r.source).kind === 'slider') out[m[1]] = Number(m[2])
+  }
+  return out
+}
+
+const WAVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c3-8 6-8 9 0s6 8 9 0"/></svg>'
+const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+
+function renderRows() {
+  $('rows').innerHTML = state.rows.map((r, i) =>
+    '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id + '" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '">' +
+    '<button type="button" class="swatch" aria-pressed="' + r.visible + '" aria-label="Show curve ' + (i + 1) + '" title="Show or hide">' + WAVE + '</button>' +
+    '<div><input class="row-input" type="text" aria-label="Math input ' + (i + 1) + '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) + '"><div class="row-sub"></div></div>' +
+    '<button type="button" class="icon-only del" aria-label="Delete expression ' + (i + 1) + '" title="Delete">' + CROSS + '</button></div>').join('')
+  for (const r of state.rows) renderSub(r)
+  renderSliders()
+  renderLegend()
+}
+
+function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
+
+function renderSub(r) {
+  const el = rowEl(r)
+  if (!el) return
+  const a = engine.analyze(r.source)
+  const sub = el.querySelector('.row-sub')
+  if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>'; return }
+  if (a.state === 'invalid') { sub.innerHTML = '<span class="err">' + esc(a.hint) + '</span>'; return }
+  const bound = bindings()
+  const missing = a.params.filter(p => !(p in bound))
+  let html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint)
+  if (a.kind && a.kind !== 'explicit') html += '<span class="tag">' + esc(a.kind) + '</span>'
+  for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
+  if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
+  sub.innerHTML = html
+}
+
+function renderLegend() {
+  $('legend').innerHTML = state.rows.filter(r => r.visible && r.source.trim()).map(r =>
+    '<div class="legend-item" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '"><i class="dot"></i>' + mathHtml(r.label || r.source) + '</div>').join('')
+}
+
+function renderSliders() {
+  const names = Object.keys(state.sliders)
+  $('sliders').innerHTML = names.length ? '<span class="eyebrow">Parameters</span>' + names.map(n => {
+    const v = state.sliders[n]
+    const lo = Math.min(-10, Math.floor(v)), hi = Math.max(10, Math.ceil(v))
+    return '<div class="slider" data-param="' + esc(n) + '"><div class="slider-top"><span class="slider-name">' + esc(n) + '</span><span class="muted">=</span>' +
+      '<input class="slider-value" type="text" inputmode="decimal" aria-label="Slider value-' + esc(n) + '" value="' + fmt(v, 2) + '"><span class="spacer"></span>' +
+      '<button type="button" class="icon-only play" aria-label="Animate ' + esc(n) + '" aria-pressed="false" title="Animate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg></button>' +
+      '<button type="button" class="icon-only drop" aria-label="Remove slider ' + esc(n) + '" title="Remove">' + CROSS + '</button></div>' +
+      '<div class="slider-track"><span>' + lo + '</span><input type="range" min="' + lo + '" max="' + hi + '" step="0.1" value="' + v + '" aria-label="Slider ' + esc(n) + '"><span>' + hi + '</span></div></div>'
+  }).join('') : ''
+}
+
+function setParam(name, value, from) {
+  if (!Number.isFinite(value)) return
+  state.sliders[name] = value
+  const el = $('sliders').querySelector('.slider[data-param="' + CSS.escape(name) + '"]')
+  if (el) {
+    const range = el.querySelector('input[type=range]'), field = el.querySelector('.slider-value')
+    if (from !== range) range.value = value
+    if (from !== field) field.value = fmt(value, 2)
+  }
+  resample(true)
+}
+
+const playing = new Map()
+function togglePlay(name, btn) {
+  if (playing.has(name)) { cancelAnimationFrame(playing.get(name)); playing.delete(name); btn.setAttribute('aria-pressed', 'false'); return }
+  btn.setAttribute('aria-pressed', 'true')
+  let dir = 1, last = performance.now()
+  const tick = now => {
+    if (!(name in state.sliders)) { playing.delete(name); return }
+    let v = state.sliders[name] + dir * (now - last) / 1000 * 4
+    last = now
+    if (v > 10 || v < -10) { dir = -dir; v = Math.max(-10, Math.min(10, v)) }
+    setParam(name, v)
+    playing.set(name, requestAnimationFrame(guard(tick)))
+  }
+  playing.set(name, requestAnimationFrame(guard(tick)))
+}
+
+/* Graph sampling */
+function layoutGraph() {
+  if (graph.resize()) resample(false)
+}
+
+function covers(outer, inner) {
+  return outer && outer.x0 <= inner.x0 && outer.x1 >= inner.x1 && outer.y0 <= inner.y0 && outer.y1 >= inner.y1
+}
+
+function resample(coarse) {
+  if (state.view === 'solve' || graph.w <= 1) return
+  const b = bindings()
+  engine.bind(b)
+  const view = graph.bounds()
+  const wide = graph.bounds(0.5)
+  const curves = []
+  for (const r of state.rows) {
+    if (!r.visible || !r.source.trim()) continue
+    const a = engine.analyze(r.source)
+    if (a.state !== 'valid' || a.kind === 'slider') continue
+    const params = a.params.map(p => p + '=' + b[p]).join(',')
+    const key = r.source + '|' + params + '|' + (a.kind === 'point' ? JSON.stringify(b) : '')
+    const c = r.cache
+    const stale = !c || r.key !== key || !covers(c.view, view) || Math.abs(Math.log(c.scale / graph.scale)) > 0.35 || (c.coarse && !coarse)
+    if (stale) {
+      const heavy = a.kind === 'implicit' || a.kind === 'inequality'
+      const useCoarse = coarse && heavy
+      const res = engine.plot(r.source, wide, useCoarse)
+      r.cache = { ...res, view: wide, scale: graph.scale, coarse: useCoarse }
+      r.key = key
+      if (!c || c.ok !== res.ok) renderSub(r)
+    }
+    if (r.cache.ok) curves.push({ id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments, fill: r.cache.fill, rects: r.cache.rects, dashed: r.dashed || r.cache.strict })
+  }
+  graph.curves = curves
+  if (coarse) {
+    clearTimeout(settleTimer)
+    settleTimer = setTimeout(guard(() => resample(false)), 160)
+  }
+  redraw()
+}
+
+function redraw() {
+  if (frameQueued) return
+  frameQueued = true
+  requestAnimationFrame(guard(() => { frameQueued = false; if (state.view !== 'solve') graph.draw() }))
+}
+
+function clearPins() {
+  graph.pins = []
+  graph.bands = []
+}
+
+function graphThis() {
+  if (!state.solved) return
+  const { text } = state.solved
+  const inner = text.replace(/^(factor|simplify|expand|solve)\((.*)\)$/, '$2')
+  const plan = engine.plan(inner)
+  if (!plan.ok) { toast(plan.reason || 'That result cannot be graphed.'); return }
+  state.rows = []
+  const list = plan.curves.filter((c, i) => !(i > 0 && c.source.trim() === '0' && plan.kind !== 'system'))
+  for (const c of list) {
+    const src = tidy(c.source)
+    const row = addRow(c.implicit || /^[a-z]\w*\s*=/.test(src) ? src : 'y = ' + src, { dashed: c.dashed, label: tidy(c.label) })
+    row.color = state.rows.length - 1
+  }
+  if (plan.region) addRow(tidy(plan.region))
+  state.active = state.rows[0] ? state.rows[0].id : 0
+  graph.pins = plan.pins.map(p => ({ ...p }))
+  graph.bands = plan.bands.map(([x0, x1]) => ({ x0: x0 ?? -Infinity, x1: x1 ?? Infinity, toAxis: plan.bandsToAxis }))
+  renderRows()
+  if (state.view !== 'split') setView('graph')
+  else layoutGraph()
+  graph.frame(graph.pins)
+  resample(false)
+}
+
+/* Curve actions */
+function closeCurveMenu() {
+  $('curve-menu').hidden = true
+  graph.selected = 0
+  graph.pois = []
+  redraw()
+}
+
+function openCurveMenu(row, px, py) {
+  graph.selected = row.id
+  state.active = row.id
+  for (const el of document.querySelectorAll('.row')) el.classList.toggle('active', Number(el.dataset.id) === row.id)
+  const a = engine.analyze(row.source)
+  engine.bind(bindings())
+  graph.pois = a.kind === 'explicit' ? engine.poi(row.source, graph.bounds()).points.filter(p => !graph.pins.some(q => Math.hypot(graph.sx(q.x) - graph.sx(p.x), graph.sy(q.y) - graph.sy(p.y)) < 6)) : []
+  const menu = $('curve-menu')
+  menu.dataset.id = row.id
+  menu.innerHTML = CURVE_ACTIONS.map(([label, i]) => '<button type="button" data-i="' + i + '">' + label + '</button>').join('')
+  menu.hidden = false
+  const w = menu.offsetWidth, h = menu.offsetHeight
+  menu.style.left = Math.max(12, Math.min(graph.w - w - 12, px - w / 2)) + 'px'
+  menu.style.top = Math.max(12, Math.min(graph.h - h - 12, py + 18)) + 'px'
+  redraw()
+}
+
+function toast(html, ms = 5000) {
+  const t = $('toast')
+  t.innerHTML = html
+  t.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { t.hidden = true }, ms)
+}
+
+function runCurveAction(index) {
+  const row = state.rows.find(r => r.id === Number($('curve-menu').dataset.id))
+  if (!row) return
+  const res = engine.action(row.source, index)
+  closeCurveMenu()
+  if (!res.ok) { toast(esc(res.error)); return }
+  const answer = tidy(res.answer)
+  if (index === 0 || index === 1 || index === 4) {
+    const body = answer.replace(/\s*\+\s*C$/, '')
+    const prefix = index === 0 ? "y' = " : index === 1 ? 'F(x) = ' : 'T(x) = '
+    addRow(body, { dashed: true, label: prefix + body })
+    renderRows()
+    resample(false)
+    const lead = index === 0 ? 'd/dx = ' : index === 1 ? '\u222b = ' : 'Taylor: '
+    toast('<span class="toast-lead">' + lead + '</span>' + mathHtml(answer))
+    return
+  }
+  state.solved = { text: res.problem, r: { ok: true, text: answer, op: res.action, verified: false, meta: res.steps.length + ' steps recorded', plottable: false, steps: res.steps } }
+  $('solve-input').value = res.problem
+  updateHint()
+  $('solve-output').innerHTML = resultHtml(res.problem, state.solved.r)
+  if (state.view !== 'split') setView('solve')
+}
+
+/* Pointer handling */
+function wireGraph() {
+  const cv = graph.canvas
+  const pointers = new Map()
+  let drag = null
+  const local = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
+  cv.addEventListener('pointerdown', guard(e => {
+    cv.setPointerCapture(e.pointerId)
+    const [x, y] = local(e)
+    pointers.set(e.pointerId, [x, y])
+    drag = { x, y, sx: x, sy: y, moved: false }
+  }))
+  cv.addEventListener('pointermove', guard(e => {
+    const [x, y] = local(e)
+    const readout = $('readout')
+    readout.hidden = false
+    readout.textContent = '(' + fmt(graph.wx(x), 2) + ', ' + fmt(graph.wy(y), 2) + ')'
+    if (pointers.has(e.pointerId) && pointers.size === 2) {
+      const other = [...pointers.entries()].find(([id]) => id !== e.pointerId)[1]
+      const prev = pointers.get(e.pointerId)
+      const d0 = Math.hypot(prev[0] - other[0], prev[1] - other[1]), d1 = Math.hypot(x - other[0], y - other[1])
+      pointers.set(e.pointerId, [x, y])
+      if (d0 > 0) { graph.zoomAt((x + other[0]) / 2, (y + other[1]) / 2, d1 / d0); resample(true) }
+      if (drag) drag.moved = true
+      return
+    }
+    if (drag && pointers.has(e.pointerId)) {
+      pointers.set(e.pointerId, [x, y])
+      if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) > 4) { drag.moved = true; cv.classList.add('dragging'); closeCurveMenu(); graph.hover = null }
+      if (drag.moved) { graph.pan(x - drag.x, y - drag.y); resample(true) }
+      drag.x = x; drag.y = y
+      return
+    }
+    const poi = graph.hitPoi(x, y)
+    const hit = state.trace ? graph.hit(x, y) : null
+    const sel = graph.curves.find(c => c.id === graph.selected)
+    const next = poi ? { x: poi.x, y: poi.y, color: sel ? sel.color : 0 } : hit ? { x: hit.x, y: hit.y, color: hit.color } : null
+    cv.classList.toggle('on-curve', !!next)
+    if (next || graph.hover) { graph.hover = next; redraw() }
+  }))
+  const up = guard(e => {
+    const [x, y] = local(e)
+    pointers.delete(e.pointerId)
+    cv.classList.remove('dragging')
+    if (!drag) return
+    const moved = drag.moved
+    drag = null
+    if (moved || e.type === 'pointercancel') return
+    const poi = graph.hitPoi(x, y)
+    if (poi) {
+      graph.pins.push({ x: poi.x, y: poi.y, label: '(' + fmt(poi.x, 3) + ', ' + fmt(poi.y, 3) + ')', closed: true })
+      graph.pois = graph.pois.filter(q => q !== poi)
+      redraw()
+      return
+    }
+    const hit = graph.hit(x, y, 14)
+    const row = hit && state.rows.find(r => r.id === hit.curve.id)
+    if (row) { graph.hover = null; openCurveMenu(row, x, y) } else closeCurveMenu()
+  })
+  cv.addEventListener('pointerup', up)
+  cv.addEventListener('pointercancel', up)
+  cv.addEventListener('pointerleave', () => { $('readout').hidden = true; if (graph.hover) { graph.hover = null; redraw() } })
+  cv.addEventListener('wheel', guard(e => {
+    e.preventDefault()
+    const [x, y] = local(e)
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
+    graph.zoomAt(x, y, Math.exp(-dy * 0.0015))
+    closeCurveMenu()
+    resample(true)
+  }), { passive: false })
+  const zoom = f => guard(() => { closeCurveMenu(); graph.zoomAt(graph.w / 2, graph.h / 2, f); resample(false) })
+  $('zoom-in').addEventListener('click', zoom(1.5))
+  $('zoom-out').addEventListener('click', zoom(1 / 1.5))
+  $('zoom-reset').addEventListener('click', guard(() => { closeCurveMenu(); graph.reset(); resample(false) }))
+  $('curve-menu').addEventListener('click', guard(e => { const b = e.target.closest('button'); if (b) runCurveAction(Number(b.dataset.i)) }))
+  new ResizeObserver(guard(() => { if (state.view !== 'solve') layoutGraph() })).observe($('plane'))
+}
+
+function wireRail() {
+  const rows = $('rows')
+  const rowOf = el => { const r = el.closest('.row'); return r && state.rows.find(x => x.id === Number(r.dataset.id)) }
+  rows.addEventListener('input', guard(e => {
+    const r = rowOf(e.target)
+    if (!r) return
+    r.source = e.target.value
+    r.label = ''
+    clearPins()
+    closeCurveMenu()
+    renderSub(r)
+    renderLegend()
+    resample(true)
+  }))
+  rows.addEventListener('focusin', e => {
+    const r = rowOf(e.target)
+    if (!r) return
+    state.active = r.id
+    for (const el of rows.children) el.classList.toggle('active', Number(el.dataset.id) === r.id)
+  })
+  rows.addEventListener('click', guard(e => {
+    const b = e.target.closest('button')
+    const r = b && rowOf(b)
+    if (!r) return
+    if (b.classList.contains('swatch')) {
+      r.visible = !r.visible
+      b.setAttribute('aria-pressed', String(r.visible))
+      renderLegend()
+    } else if (b.classList.contains('del')) {
+      state.rows = state.rows.filter(x => x !== r)
+      if (!state.rows.length) addRow('')
+      closeCurveMenu()
+      renderRows()
+    } else if (b.classList.contains('offer')) {
+      state.sliders[b.dataset.param] = 1
+      renderSliders()
+      for (const x of state.rows) renderSub(x)
+    }
+    resample(false)
+  }))
+  $('add-row').addEventListener('click', guard(() => {
+    const r = addRow('')
+    state.active = r.id
+    renderRows()
+    rowEl(r).querySelector('input').focus()
+  }))
+  const sl = $('sliders')
+  sl.addEventListener('input', guard(e => {
+    const name = e.target.closest('.slider').dataset.param
+    if (e.target.type === 'range') setParam(name, Number(e.target.value), e.target)
+  }))
+  sl.addEventListener('change', guard(e => {
+    if (!e.target.classList.contains('slider-value')) return
+    const name = e.target.closest('.slider').dataset.param
+    const v = Number(e.target.value)
+    if (Number.isFinite(v)) { setParam(name, v); e.target.value = fmt(v, 2) }
+  }))
+  sl.addEventListener('click', guard(e => {
+    const b = e.target.closest('button')
+    if (!b) return
+    const name = b.closest('.slider').dataset.param
+    if (b.classList.contains('play')) togglePlay(name, b)
+    if (b.classList.contains('drop')) {
+      delete state.sliders[name]
+      renderSliders()
+      for (const x of state.rows) renderSub(x)
+      resample(false)
+    }
+  }))
+  const collapse = on => guard(() => { $('graph-pane').classList.toggle('collapsed', on); $('rail-open').hidden = !on; layoutGraph() })
+  $('rail-toggle').addEventListener('click', collapse(true))
+  $('rail-open').addEventListener('click', collapse(false))
+}
+
+function applyPreset(p) {
+  if (p.rows) {
+    state.rows = []
+    state.sliders = { ...(p.sliders || {}) }
+    for (const s of p.rows) addRow(s)
+    clearPins()
+    renderRows()
+    setView(p.view)
+    graph.reset()
+    resample(false)
+    return
+  }
+  setView(p.view)
+  $('solve-input').value = p.solve
+  state.action = 0
+  renderActions()
+  updateHint()
+  solve()
+}
+
+function wireShell() {
+  for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', guard(() => setView(t.dataset.view)))
+  $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
+  $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solve() }))
+  $('solve-input').addEventListener('input', guard(updateHint))
+  $('clear-btn').addEventListener('click', guard(() => {
+    $('solve-input').value = ''
+    state.solved = null
+    $('solve-output').innerHTML = emptyHtml()
+    updateHint()
+    $('solve-input').focus()
+  }))
+  $('action-chips').addEventListener('click', guard(e => {
+    const b = e.target.closest('button')
+    if (!b) return
+    state.action = Number(b.dataset.i)
+    renderActions()
+    if (state.solved) solve()
+  }))
+  $('example-chips').innerHTML = EXAMPLES.map((ex, i) => '<button type="button" class="chip" data-i="' + i + '">' + esc(ex.text) + '</button>').join('')
+  $('example-chips').addEventListener('click', guard(e => { const b = e.target.closest('button'); if (b) useExample(EXAMPLES[Number(b.dataset.i)]) }))
+  $('solve-output').addEventListener('click', guard(e => {
+    const b = e.target.closest('[data-act]')
+    if (!b) return
+    if (b.dataset.act === 'graph') graphThis()
+    if (b.dataset.act === 'copy' && state.solved) {
+      const done = () => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy' }, 1200) }
+      if (navigator.clipboard) navigator.clipboard.writeText(tidy(state.solved.r.text)).then(done, () => {})
+    }
+  }))
+  const menu = $('examples-menu'), mbtn = $('examples-btn')
+  menu.innerHTML = PRESETS.map((p, i) => '<button type="button" role="menuitem" data-i="' + i + '">' + esc(p.name) + '<small>' + esc(p.solve || p.rows.join(', ')) + '</small></button>').join('')
+  const showMenu = on => { menu.hidden = !on; mbtn.setAttribute('aria-expanded', String(on)) }
+  mbtn.addEventListener('click', () => showMenu(menu.hidden))
+  menu.addEventListener('click', guard(e => { const b = e.target.closest('button'); if (b) { showMenu(false); applyPreset(PRESETS[Number(b.dataset.i)]) } }))
+  document.addEventListener('pointerdown', e => { if (!menu.hidden && !e.target.closest('.menu-wrap')) showMenu(false) })
+  const panel = $('settings'), sbtn = $('settings-btn')
+  const showSettings = on => { panel.hidden = !on; sbtn.setAttribute('aria-expanded', String(on)) }
+  sbtn.addEventListener('click', () => showSettings(panel.hidden))
+  $('settings-close').addEventListener('click', () => showSettings(false))
+  $('opt-grid').addEventListener('change', e => { graph.showGrid = e.target.checked; redraw() })
+  $('opt-polar').addEventListener('change', e => { graph.polarGrid = e.target.checked; redraw() })
+  $('opt-trace').addEventListener('change', e => { state.trace = e.target.checked; graph.hover = null; redraw() })
+  document.addEventListener('keydown', guard(e => {
+    if (e.key === 'Escape') { showMenu(false); showSettings(false); closeCurveMenu(); return }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const n = /^(?:Digit|Numpad)([123])$/.exec(e.code)
+      if (n) { e.preventDefault(); setView(['solve', 'graph', 'split'][Number(n[1]) - 1]) }
+    }
+    if (e.ctrlKey && e.shiftKey && e.code === 'KeyP') { e.preventDefault(); toggleHud() }
+  }))
+}
+
+/* Frame timing HUD */
+const frames = []
+let hudOn = false
+function toggleHud(force) {
+  hudOn = force ?? !hudOn
+  $('perf-hud').hidden = !hudOn
+  if (!hudOn) return
+  let last = 0
+  const loop = t => {
+    if (!hudOn) return
+    if (last) { frames.push(t - last); if (frames.length > 120) frames.shift() }
+    last = t
+    const s = frames.slice().sort((a, b) => a - b)
+    const at = q => s.length ? s[Math.max(0, Math.ceil(q * s.length) - 1)] : 0
+    $('perf-hud').textContent = 'frame p50 ' + at(0.5).toFixed(2) + ' ms  p95 ' + at(0.95).toFixed(2) + ' ms\ncurves ' + graph.curves.length
+    requestAnimationFrame(loop)
+  }
+  $('perf-hud').textContent = 'frame p50 0.00 ms  p95 0.00 ms'
+  requestAnimationFrame(loop)
+}
+
+async function boot() {
+  engine = await loadEngine()
+  wireShell()
+  wireRail()
+  wireGraph()
+  renderActions()
+  updateHint()
+  $('solve-output').innerHTML = emptyHtml()
+  addRow('y = sin(x)')
+  addRow('y = x^2/4 - 2')
+  renderRows()
+  const q = new URLSearchParams(location.search)
+  if (q.get('theme') === 'light') setTheme('light')
+  if (['graph', 'split'].includes(q.get('view'))) setView(q.get('view'))
+  if (q.get('perf') === '1') toggleHud(true)
+  $('loading').hidden = true
+  root.dataset.ready = 'true'
+}
+
+boot().catch(fail)
