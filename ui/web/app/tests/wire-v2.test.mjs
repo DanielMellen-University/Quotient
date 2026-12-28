@@ -66,3 +66,51 @@ test('normalizes v1 and v2 errors with span, slot, and pack', () => {
 test('lists the nine result kinds', () => {
   assert.deepEqual([...RESULT_KINDS], ['expression', 'equation_set', 'interval', 'matrix', 'vector', 'set', 'truth_table', 'plot', 'text'])
 })
+
+test('live round trip against the core pack', async t => {
+  const core = await openCore()
+  if (!core) { t.skip('quotient_core.wasm not built'); return }
+
+  const legacy = normalizeResponse(core.call({ v: 1, op: 'parse', input: 'x^2 + 1' }), 'parse')
+  assert.equal(legacy.v, 1)
+  assert.equal(legacy.result.kind, 'expression')
+
+  const source = callV2(core, 'core.parse', { source: 'x^2 + 1' }, { id: 'r-1' })
+  assert.equal(source.v, 2)
+  assert.equal(source.id, 'r-1')
+  assert.equal(source.result.kind, 'expression')
+  assert.equal(source.result.text, legacy.result.text)
+
+  const doc = fromLinearInput('x^2 + 1').doc
+  const tree = callV2(core, 'parse', { doc })
+  assert.equal(tree.result.kind, 'expression')
+  assert.equal(tree.result.text, source.result.text)
+
+  const matrix = callV2(core, 'core.parse', { source: '[[1, 2], [3, 4]]' })
+  assert.equal(matrix.result.kind, 'matrix')
+  assert.equal(matrix.result.rows, 2)
+  assert.equal(matrix.result.cols, 2)
+
+  const bad = callV2(core, 'core.parse', { source: '2 + * 3' })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error.code, 'PARSE_ERROR')
+  assert.equal(bad.error.pack, 'core')
+  assert.ok(bad.error.span.end >= bad.error.span.start)
+})
+
+function corePath() {
+  const candidates = [
+    process.env.QUOTIENT_CORE_WASM,
+    fileURLToPath(new URL('../../../../build/engine/quotient_core.wasm', import.meta.url)),
+    fileURLToPath(new URL('../../../../build/ui/quotient_core.wasm', import.meta.url)),
+  ].filter(Boolean)
+  return candidates.find(p => existsSync(p))
+}
+
+async function openCore() {
+  const path = corePath()
+  if (!path) return null
+  const { openEngine } = await import('../../../../engine/tests/wasm-client.mjs')
+  return openEngine(readFileSync(path))
+}
+
