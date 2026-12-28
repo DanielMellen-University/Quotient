@@ -70,3 +70,31 @@ scientificKeypadScenarios.push({
     return 'real x/y, equals, parentheses and four arithmetic buttons target only the selected Graph row'
   },
 })
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 scientific functions keep exact source and move into their intended slots',
+  async fn(page) {
+    await reveal(page, solve)
+    for (const [id, initial, slot, entered, source] of [
+      ['sqrt', '', '0.radicand', ['9'], 'sqrt(9)'],
+      ['absolute', '', '0.body', ['4'], '|4|'],
+      ['root', '', '0.index', ['3', 'Tab', '8'], 'nthroot(3, 8)'],
+      ['log', '', '0.base', ['2', 'Tab', '8'], 'log(8, 2)'],
+      ['square', '5', '', [], '5^2'],
+      ['power', '2', '0.upper', ['6'], '2^6'],
+      ['factorial', '4', '', [], '4!'],
+      ['inverse', '5', '', [], '1/5'],
+      ['pi', '', '', [], 'pi'],
+    ]) {
+      await setSource(page, solve, initial)
+      await keys(page, solve, id)
+      assert.equal((await editorState(page, solve)).path, slot, id + ' caret')
+      for (const input of entered) {
+        if (input === 'Tab') await page.key('Tab')
+        else await keys(page, solve, input)
+      }
+      assert.equal((await editorState(page, solve)).source, source, id + ' source')
+    }
+    return 'nine common function/constant actions preserve template arguments, slot order and source'
+  },
+})
