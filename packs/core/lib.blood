@@ -27,3 +27,25 @@ test "core wire rejects malformed envelopes like the engine" {
     let big = " ".repeat(32769u64)
     assert quotient_core.wire.handle_request(big) == quotient_engine.wire.handle_request(big)
 }
+
+extern service HostAlloc {
+    fn alloc(n: u32, align: u32) -> u32 = "blood_alloc";
+    fn copy(dst: u32, src: [u8]) -> u32 = "memcpy";
+}
+
+/// Copy a response string into a host buffer and pack its location as
+/// `(response_ptr << 32) | response_len`, or 0 when allocation fails.
+priv fn pack_response(response: str) -> u64 needs { HostAlloc } {
+    let length = response.len().to_u32()
+    let ptr = HostAlloc.alloc(length, 1u32)
+    if ptr == 0u32 { return 0u64 }
+    let _ = HostAlloc.copy(ptr, response)
+    (ptr.to_u64() << 32u64) | length.to_u64()
+}
+
+/// Run one JSON request and return the packed response location. The host
+/// owns both buffers and frees each with `blood_free(ptr, len)`.
+@export("quotient_call")
+pub fn quotient_call(request: [u8]) -> u64 needs { HostAlloc } {
+    pack_response(quotient_core.wire.handle_request(request))
+}
