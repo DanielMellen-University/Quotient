@@ -290,6 +290,24 @@ async function testGraphRedraw(page) {
   return 'deleted row is never a target; the live graph editor takes the insertion'
 }
 
+async function testArcCaptions(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  for (const theme of ['dark', 'light']) {
+    const current = await inspect(page, 'return document.documentElement.dataset.theme')
+    if (current !== theme) await page.clickLabel(current === 'dark' ? 'Dark mode: on' : 'Dark mode: off')
+    const labels = await inspect(page, `
+      return [...document.querySelectorAll('#solve-keyboard [data-trig-key^=arc]')]
+        .map(button => [button.textContent, button.getAttribute('aria-label'), !button.disabled && button.getClientRects().length > 0])
+    `)
+    assert.deepEqual(labels, allFunctions.slice(12).map(name => [name, 'Insert ' + name, true]))
+  }
+  await page.clickLabel('Dark mode: off')
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return '12 visible inverse arc names and their accessible actions in both palettes'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -304,4 +322,5 @@ export const trigScenarios = [
   { name: 'QT-141 Enter and Space insert instead of submitting the Solve form', fn: testActivation },
   { name: 'QT-141 390px touch Graph keys stay reachable and insert within parentheses', fn: testTouch },
   { name: 'QT-141 uses the surviving graph input after a row was removed', fn: testGraphRedraw },
+  { name: 'QT-141 shows exact arc names and available inverse keys in both themes', fn: testArcCaptions },
 ]
