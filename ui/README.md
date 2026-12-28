@@ -11,6 +11,7 @@ all-Blood.
 - `lib.blood`: model, messages, draw and update shared by both targets,
   plus the Linux desktop entry point (`quotient_ui.main`).
 - `web_frame.blood`: `ui.web` browser surface exports (`open_surface`
+- `version.blood`, `version_tests.blood`: release version reported by the UI, read from the engine identity.
   and friends) driven by the Blood JavaScript host.
 - `viewport.blood`, `graph.blood`, `input.blood`: pure pan and zoom
   math, curve sampling and input validation, each with unit tests.
