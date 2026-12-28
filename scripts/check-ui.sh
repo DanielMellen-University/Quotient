@@ -28,6 +28,7 @@ python3 tests/test_design_golden.py
 python3 tests/test_web_host_shortcuts.py
 python3 tests/test_web_app_theme.py
 node --test tests/web-app.test.mjs
+node --test tests/pack-loader.test.mjs
 python3 scripts/shell_golden.py --check
 python3 scripts/typeset_golden.py --check
 python3 scripts/graph_grid_golden.py --check
@@ -224,6 +225,8 @@ node scripts/check-graph-perf.mjs "$out/web"
 # production ui.web bundle, failing on any page error, console error, or
 # WASM trap.
 node scripts/check-e2e.mjs "$out/web"
+# QT-120: pack loader checks under the /Quotient/ Pages prefix.
+node scripts/check-pack-loader-e2e.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"
 set +e
 timeout 10 "$out/quotient-ui"
