@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
+import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
 test('keyboard panel has the nine approved tab names in order', () => {
   assert.deepEqual(KEYBOARD_TABS.map(tab => tab.label), [
@@ -36,4 +36,10 @@ test('keyboard tab navigation wraps and supports Home and End', () => {
   assert.equal(keyboardTabForKey('missing', 'ArrowRight'), 'greek-lower')
   assert.equal(keyboardTabForKey('basic', 'Tab'), null)
   assert.equal(keyboardTabForKey('basic', 'constructor'), null)
+})
+
+test('inaccessible localStorage is treated as ephemeral mode', () => {
+  const win = { get localStorage() { throw new Error('denied') } }
+  assert.equal(browserKeyboardStorage(win), null)
+  assert.doesNotThrow(() => writeKeyboardPreference(null, 'solve', { open: true, tab: 'basic' }))
 })

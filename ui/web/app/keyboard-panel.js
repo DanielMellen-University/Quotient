@@ -53,8 +53,14 @@ function node(doc, name, className, text) {
   return el
 }
 
-export function mountMathKeyboard(dock) {
+export function browserKeyboardStorage(win) {
+  try { return win.localStorage } catch { return null }
+}
+
+export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
   const doc = dock.ownerDocument
+  const key = 'quotient.keyboard.' + dock.id
+  const prefs = readKeyboardPreference(storage, key)
   const toggle = node(doc, 'button', 'keyboard-toggle', 'Math keyboard')
   toggle.type = 'button'
   const panel = node(doc, 'section', 'keyboard-panel')
@@ -62,10 +68,14 @@ export function mountMathKeyboard(dock) {
   panel.setAttribute('aria-label', 'Math keyboard')
   toggle.setAttribute('aria-controls', panel.id)
   function setOpen(open) {
+    prefs.open = open
     panel.hidden = !open
     toggle.setAttribute('aria-expanded', String(open))
   }
-  setOpen(false)
-  toggle.addEventListener('click', () => setOpen(panel.hidden))
+  setOpen(prefs.open)
+  toggle.addEventListener('click', () => {
+    setOpen(panel.hidden)
+    writeKeyboardPreference(storage, key, prefs)
+  })
   dock.replaceChildren(toggle, panel)
 }
