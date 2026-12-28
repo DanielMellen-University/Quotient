@@ -827,3 +827,9 @@ test('scientific x and y are separate variable tokens, not one fused name', () =
   assert.deepEqual(valid(doc).root.children, [num(2), id('x'), id('y')])
   assert.equal(toEditorSource(doc), '2x y')
 })
+
+test('scientific arithmetic operators use the parser spellings', () => {
+  const doc = createDocument()
+  for (const key of ['minus', '2', 'plus', '3', 'multiply', '4', 'minus', '1']) insertScientificKey(doc, key)
+  assert.deepEqual(valid(doc).root.children, [op('-'), num(2), op('+'), num(3), op('*'), num(4), op('-'), num(1)])
+})

@@ -147,6 +147,13 @@ for (const name of ['x', 'y']) {
   scientificKey(name, name, name, doc => insertTemplate(doc, id(name)))
 }
 
+for (const [key, caption, label, value] of [
+  ['plus', '+', 'Add', '+'], ['minus', '−', 'Subtract', '-'],
+  ['multiply', '×', 'Multiply', '*'],
+]) {
+  scientificKey(key, caption, label, doc => insertTemplate(doc, op(value)))
+}
+
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false
 }
