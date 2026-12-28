@@ -222,3 +222,18 @@ test('Tab order visits nested empty slots without trapping focus at either end',
   assert.deepEqual(doc.caret, positions[0])
   assert.deepEqual(placeholderPositions(documentFromTyping('')), [])
 })
+
+test('Shift arrows extend and retract across structure boundaries without losing the anchor', async () => {
+  const { moveArrow } = await import('../math-navigation.js')
+  const doc = documentFromTyping('1/2+3')
+  doc.caret = { path: [], offset: 0 }
+  assert.equal(moveArrow(doc, 'ArrowRight', true), true)
+  assert.deepEqual(doc.anchor, { path: [], offset: 0 })
+  assert.deepEqual(doc.caret, { path: [{ index: 0, slot: 'numerator' }], offset: 0 })
+  moveArrow(doc, 'ArrowRight', true)
+  assert.equal(doc.caret.offset, 1)
+  moveArrow(doc, 'ArrowLeft', true)
+  moveArrow(doc, 'ArrowLeft', true)
+  assert.equal(doc.anchor, null)
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+})
