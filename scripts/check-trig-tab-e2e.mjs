@@ -208,6 +208,34 @@ async function testSelection(page) {
   return 'pointer preserves the selection; Ctrl+Z and redo restore whole edits'
 }
 
+async function testActivation(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  await inspect(page, `
+    window.__qt141Submissions = 0
+    document.querySelector('#solve-form').addEventListener('submit', () => window.__qt141Submissions++)
+  `)
+  for (const mode of ['Enter', 'Space']) {
+    await prepare(page, solve)
+    await click(page, solveDock + ' [role=tab][aria-label="sin cos"]')
+    await page.key('Tab')
+    assert.equal(await inspect(page, "return document.activeElement.dataset.trigKey"), 'sin')
+    const enter = mode === 'Enter'
+    const text = enter ? '\r' : ' '
+    const key = enter ? 'Enter' : ' '
+    const code = enter ? 'Enter' : 'Space'
+    const vk = enter ? 13 : 32
+    const event = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk }
+    await page.s.send('Input.dispatchKeyEvent', { type: 'keyDown', text, unmodifiedText: text, ...event })
+    await page.s.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
+    assert.deepEqual(await editorState(page, solve), { value: 'sin()', focused: true, inside: true, offset: 4 })
+  }
+  assert.equal(await inspect(page, 'return window.__qt141Submissions'), 0)
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'both native activation keys insert and keep the cursor, with zero submissions'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -219,4 +247,5 @@ export const trigScenarios = [
   { name: 'QT-141 all 24 real keys target the active Graph expression only', fn: testGraph },
   { name: 'QT-141 preserves the argument slot when nesting one arc function in another', fn: testNested },
   { name: 'QT-141 replaces an editor selection in one history step', fn: testSelection },
+  { name: 'QT-141 Enter and Space insert instead of submitting the Solve form', fn: testActivation },
 ]
