@@ -63,8 +63,10 @@ export function renderRow(r, path = [], caret = null) {
       inner += caretHtml(caret, path, index)
       const selection = caret?.selection
       const chosen = selection && samePath(selection.path, path) && index >= selection.from && index < selection.to
-      const decoration = chosen ? ' mq-selected" style="background:var(--accent-soft);border-radius:2px' : ''
-      inner += '<span class="mq-child' + decoration + '" data-index="' + index + '">' + renderNode(child, path, index, caret) + '</span>'
+      const marked = caret?.syntax?.has(pathKey(path) + '#' + index)
+      const classes = 'mq-child' + (chosen ? ' mq-selected' : '') + (marked ? ' mq-syntax-error' : '')
+      const paint = chosen ? ' style="background:var(--accent-soft);border-radius:2px"' : ''
+      inner += '<span class="' + classes + '"' + paint + ' data-index="' + index + '">' + renderNode(child, path, index, caret) + '</span>'
     })
     inner += caretHtml(caret, path, r.children.length)
   }
@@ -266,9 +268,9 @@ export function renderNode(node, path = [], index = 0, caret = null) {
 }
 
 // Renders a whole document. caret is { path, offset } or null.
-export function renderMath(doc, caret = null, selection = null) {
+export function renderMath(doc, caret = null, selection = null, syntax = null) {
   const root = doc.root ? doc.root : doc
-  const decoration = caret && selection ? { ...caret, selection } : caret
+  const decoration = caret && selection || syntax?.size ? { ...caret, selection: caret ? selection : null, syntax } : caret
   return '<span class="mq-math">' + renderRow(root, [], decoration) + '</span>'
 }
 

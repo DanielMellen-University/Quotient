@@ -669,3 +669,16 @@ test('a serializer-added grouping does not hide the matching numerator or denomi
   const visual = createDocument([frac([num(1)], [id('x'), op('+'), token('@')])])
   assert.deepEqual([...syntaxTargets(source, visual, { start: 7, end: 8 })], ['0.denominator#2'])
 })
+
+test('syntax range decoration works with a live selection and without focus', () => {
+  const doc = documentFromTyping('1/(x + @)')
+  const path = [{ index: 0, slot: 'denominator' }, { index: 0, slot: 'body' }]
+  const targets = new Set(['0.denominator/0.body#2'])
+  const blurred = renderMath(doc, null, null, targets)
+  assert.match(blurred, /class="mq-child mq-syntax-error" data-index="2"/)
+  assert.equal(count(blurred, 'mq-syntax-error'), 1)
+  assert.equal(count(blurred, 'mq-caret'), 0)
+  const focused = renderMath(doc, { path, offset: 2 }, { path, from: 2, to: 3 }, targets)
+  assert.match(focused, /class="mq-child mq-selected mq-syntax-error"/)
+  assert.match(focused, /mq-caret/)
+})
