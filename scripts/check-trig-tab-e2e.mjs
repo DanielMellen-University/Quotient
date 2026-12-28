@@ -273,6 +273,23 @@ async function testTouch(page) {
   return '24 touch-sized targets and trusted touch on the last arc key'
 }
 
+async function testGraphRedraw(page) {
+  await page.clickLabel('Graph')
+  await showTrig(page, graphDock)
+  await prepare(page, graphFirst, 'x')
+  await page.key('a', 2)
+  await page.key('Backspace')
+  await prepare(page, graphSecond, 'discarded')
+  await click(page, '#rows .row:nth-child(2) [aria-label="Delete expression 2"]')
+  assert.equal((await editorState(page, graphFirst)).value, '', 'the surviving row must be empty after redraw')
+  await click(page, graphDock + ' ' + key('cosh'))
+  assert.deepEqual(await editorState(page, graphFirst), { value: 'cosh()', focused: true, inside: true, offset: 5 })
+  await click(page, graphDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, graphDock + ' .keyboard-toggle')
+  await page.clickLabel('Solve')
+  return 'deleted row is never a target; the live graph editor takes the insertion'
+}
+
 export const trigScenarios = [
   { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
   { name: 'QT-141 hyperbolic keys insert in Solve', fn: testHyperbolic },
@@ -286,4 +303,5 @@ export const trigScenarios = [
   { name: 'QT-141 replaces an editor selection in one history step', fn: testSelection },
   { name: 'QT-141 Enter and Space insert instead of submitting the Solve form', fn: testActivation },
   { name: 'QT-141 390px touch Graph keys stay reachable and insert within parentheses', fn: testTouch },
+  { name: 'QT-141 uses the surviving graph input after a row was removed', fn: testGraphRedraw },
 ]
