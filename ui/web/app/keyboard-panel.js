@@ -12,3 +12,24 @@ export const KEYBOARD_TABS = Object.freeze([
 ].map(([id, label, caption]) => Object.freeze({ id, label, caption })))
 
 export const DEFAULT_KEYBOARD_TAB = KEYBOARD_TABS[0].id
+
+export function keyboardTab(id) {
+  return KEYBOARD_TABS.find(tab => tab.id === id)?.id ?? DEFAULT_KEYBOARD_TAB
+}
+
+export function readKeyboardPreference(storage, key) {
+  try {
+    const saved = JSON.parse(storage?.getItem(key) ?? 'null')
+    return { open: saved?.open === true, tab: keyboardTab(saved?.tab) }
+  } catch {
+    return { open: false, tab: DEFAULT_KEYBOARD_TAB }
+  }
+}
+
+export function writeKeyboardPreference(storage, key, { open, tab }) {
+  try {
+    storage?.setItem(key, JSON.stringify({ open: open === true, tab: keyboardTab(tab) }))
+  } catch {
+    // Storage can be disabled or full. Ephemeral keyboard state still works.
+  }
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS } from '../ui/web/app/keyboard-panel.js'
+import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
 test('keyboard panel has the nine approved tab names in order', () => {
   assert.deepEqual(KEYBOARD_TABS.map(tab => tab.label), [
@@ -10,4 +10,19 @@ test('keyboard panel has the nine approved tab names in order', () => {
   assert.equal(new Set(KEYBOARD_TABS.map(tab => tab.id)).size, 9)
   assert.equal(DEFAULT_KEYBOARD_TAB, 'basic')
   assert.equal(KEYBOARD_TABS.find(tab => tab.id === 'numeric').caption, '')
+})
+
+test('keyboard preferences keep each surface separate and survive invalid storage', () => {
+  const values = new Map()
+  const store = { getItem: k => values.get(k), setItem: (k, v) => values.set(k, v) }
+  writeKeyboardPreference(store, 'solve', { open: true, tab: 'calculus' })
+  assert.deepEqual(readKeyboardPreference(store, 'solve'), { open: true, tab: 'calculus' })
+  assert.deepEqual(readKeyboardPreference(store, 'graph'), { open: false, tab: 'basic' })
+  values.set('graph', '{')
+  assert.deepEqual(readKeyboardPreference(store, 'graph'), { open: false, tab: 'basic' })
+  values.set('graph', '{"open":"true","tab":"chemistry"}')
+  assert.deepEqual(readKeyboardPreference(store, 'graph'), { open: false, tab: 'basic' })
+  const disabled = { getItem() { throw new Error('denied') }, setItem() { throw new Error('denied') } }
+  assert.doesNotThrow(() => writeKeyboardPreference(disabled, 'graph', { open: true, tab: 'matrix' }))
+  assert.deepEqual(readKeyboardPreference(disabled, 'graph'), { open: false, tab: 'basic' })
 })
