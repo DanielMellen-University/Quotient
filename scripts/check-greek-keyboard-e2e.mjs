@@ -170,4 +170,22 @@ export const greekKeyboardScenarios = [
       return 'exactly one source event per insertion, undo and redo'
     },
   },
+  {
+    name: 'QT-140 Greek mouse presses keep and replace the live editor selection',
+    async fn(page) {
+      await openGroup(page, solve, upper)
+      await setSource(page, solve, 'x+1')
+      await page.key('a', 2)
+      const [x, y] = await position(page, keySelector(solve, upper, 'Gamma'))
+      await page.s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+      assert.equal((await editState(page, solve)).focused, true)
+      await page.s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+      assert.equal((await editState(page, solve)).source, 'Gamma')
+      assert.equal((await editState(page, solve)).caretOffset, 5)
+      await page.key('z', 2)
+      assert.equal((await editState(page, solve)).source, 'x+1')
+      await resetGroup(page, solve)
+      return 'pointer preserves selected expression until activation; undo restores it'
+    },
+  },
 ]
