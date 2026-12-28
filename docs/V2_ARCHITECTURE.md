@@ -763,3 +763,61 @@ sizes are measured when each pack is built.
 calls directly. Its functions are grouped by the pack that owns the operation, and
 the v1 standalone engine keeps the full facade so the Blood UI and existing tests
 keep working during the split.
+
+## 18. Blood UI modules not wired into the live web app
+
+The live web app is the HTML and Canvas 2D front end in `ui/web/app/`
+(`app.js`, `graph.js`, `solve.js`, `mathfmt.js`, `engine.js`). It loads
+`surface.wasm`, which is built from the Blood UI package `quotient_ui`. Many
+Blood UI modules are compiled and tested on their own but are not referenced by
+the shell (`ui/lib.blood`) or by the web frame and bridge (`ui/web_frame.blood`,
+`ui/web_bridge.blood`).
+
+Reachability was computed from `quotient_ui.<module>` references, starting at
+`ui/lib.blood`, `ui/web_frame.blood`, and `ui/web_bridge.blood`.
+
+Reachable from the shell and bridge: `components`, `curve_renderer`, `design`, `error_messages`, `expression_rail`, `geometry_cache`, `graph`, `graph_grid`, `graph_interaction`, `graph_to_solve`, `implicit_renderer`, `lib`, `math_input`, `parameter_sliders`, `poi_overlay`, `polar_grid`, `shell`, `solve_calculus`, `solve_tab`, `solve_to_graph`, `step_viewer`, `typeset`, `viewport`, `viewport_controls`, `viewport_state`, `web_bridge`, `web_frame`, `workspace_state`.
+
+Not reachable:
+
+| Module | Source bytes | Plan |
+|---|---:|---|
+| `ui/a11y.blood` | 35,850 | Apply accessibility helpers to the live app |
+| `ui/answer_controls.blood` | 27,164 | Wire exact and decimal answer toggles |
+| `ui/area_overlay.blood` | 36,245 | Wire area shading into the Graph view |
+| `ui/calculus_step_cards.blood` | 22,266 | Compare with the step cards in solve.js and reuse or retire |
+| `ui/command_palette.blood` | 38,168 | Wire and drive it from the operation registry |
+| `ui/data_tables.blood` | 32,011 | Wire into the Graph expression list as table items |
+| `ui/domain_piecewise.blood` | 27,813 | Wire domain restrictions and piecewise plotting |
+| `ui/example_gallery.blood` | 33,217 | Compare with the example presets in solve.js and reuse or retire |
+| `ui/graph_export.blood` | 37,293 | Wire PNG and SVG export into the Graph view |
+| `ui/half_shim.blood` | 2,487 | Half float helper for the UI runtime, not a user feature |
+| `ui/hover_crosshair.blood` | 26,437 | Compare with the hover trace in graph.js and reuse or retire |
+| `ui/input.blood` | 1,241 | Input helper, not a user feature |
+| `ui/interval_visualizer.blood` | 37,144 | Wire interval display for inequality results |
+| `ui/math_keypad.blood` | 13,936 | Phase 8 keyboard work replaces it with the nine-tab Symbolab keyboard |
+| `ui/matrix_editor.blood` | 39,644 | Wire into the Solve view through the linear algebra pack |
+| `ui/mobile_responsive.blood` | 23,488 | Apply mobile layout rules to the live app |
+| `ui/onboarding.blood` | 29,439 | Wire first-run hints if kept |
+| `ui/perf_hud.blood` | 11,088 | Compare with the perf HUD in app.js and reuse or retire |
+| `ui/settings_drawer.blood` | 27,107 | Compare with the settings panel in app.js and reuse or retire |
+| `ui/showcase.blood` | 4,448 | Component showcase, not a user feature |
+| `ui/split_screen.blood` | 39,154 | Compare with the split view in app.js and reuse or retire |
+| `ui/table_regression.blood` | 23,478 | Wire into table items through the discrete and stats pack |
+| `ui/tangent_explorer.blood` | 32,277 | Wire the tangent and secant explorer into the Graph view |
+| `ui/taylor_slider.blood` | 31,052 | Wire the Taylor slider into the Graph view |
+| `ui/url_json_share.blood` | 17,254 | Wire share links and JSON import and export |
+| `ui/version.blood` | 282 | UI version constant, not a user feature |
+| `ui/visual_polish.blood` | 17,631 | Apply visual polish rules to the live app |
+| `ui/workspace_persistence.blood` | 48,981 | Wire local saves and history |
+
+Total: 28 modules, 716,595 source bytes.
+
+Some of these features exist in the live app as JavaScript reimplementations,
+for example the split view, settings panel, hover trace, and perf HUD in
+`ui/web/app/`. For those, the wiring step first compares the Blood module with
+the JavaScript version and then reuses one of them. The features confirmed
+missing from the live app are matrices, data tables, regressions, piecewise and
+domain restrictions, local save and URL share, PNG and SVG export, the command
+palette, and the tangent and secant explorer. The live web app wiring ticket
+brings those into `ui/web/app/`.
