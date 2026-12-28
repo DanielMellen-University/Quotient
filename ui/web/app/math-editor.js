@@ -7,8 +7,13 @@
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
 import { gapAtPoint, renderMath } from './math-render.js'
-import { moveArrow, movePlaceholder, selectAll, selectionEnvelope, setSelection } from './math-edit.js'
-import { documentFromInputSelection, offsetForPosition } from './math-typing.js'
+import { cloneDocument, isEmptyRow } from './math-doc.js'
+import {
+  backspaceExpression, deleteExpressionSelection, deleteForward, insertNotation, insertTypedExpression,
+  moveArrow, movePlaceholder, selectAll, selectionEnvelope, setSelection,
+} from './math-edit.js'
+import { toEditorSource } from './math-serialize.js'
+import { documentFromInputSelection, documentFromTyping, offsetForPosition } from './math-typing.js'
 
 const VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
 
@@ -29,8 +34,10 @@ export class MathEditor {
     this.doc = null
     this.docValue = null
     this.structuredCaret = false
+    this.modelOwned = false
     this.watchValue()
     input.addEventListener('keydown', event => this.handleNavigation(event))
+    input.addEventListener('beforeinput', event => this.handleEdit(event))
     input.addEventListener('pointerdown', event => this.beginPointer(event))
     input.addEventListener('pointermove', event => this.movePointer(event))
     for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
@@ -55,7 +62,7 @@ export class MathEditor {
     Object.defineProperty(this.input, 'value', {
       configurable: true,
       get() { return VALUE.get.call(this) },
-      set(v) { VALUE.set.call(this, v); editor.structuredCaret = false; editor.sync() },
+      set(v) { VALUE.set.call(this, v); editor.structuredCaret = false; editor.modelOwned = false; editor.sync() },
     })
   }
 
@@ -86,6 +93,51 @@ export class MathEditor {
     this.sync()
   }
 
+  wholeSelection() {
+    const range = selectionEnvelope(this.doc)
+    return !!range && range.path.length === 0 && range.from === 0 && range.to === this.doc.root.children.length
+  }
+
+  applyEdit(change) {
+    const before = this.doc
+    const next = cloneDocument(before)
+    if (change(next) === false) return
+    const changed = JSON.stringify(next.root) !== JSON.stringify(before.root)
+    this.doc = next
+    this.structuredCaret = true
+    if (changed) {
+      this.modelOwned = true
+      this.docValue = toEditorSource(next)
+      VALUE.set.call(this.input, this.docValue)
+    }
+    this.mirrorCaret()
+    this.sync()
+    if (changed) this.input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  handleEdit(event) {
+    if (!event.cancelable || event.defaultPrevented || event.isComposing) return
+    this.sync()
+    const text = event.data
+    const selection = selectionEnvelope(this.doc)
+    const structured = this.structuredCaret && (this.modelOwned || this.doc.caret.path.length > 0 || selection)
+    let edit
+    if (event.inputType === 'insertText' && typeof text === 'string') {
+      if (['/', '^', '_'].includes(text)) edit = doc => insertNotation(doc, text)
+      else if (structured && !this.wholeSelection()) {
+        const inserted = documentFromTyping(text).root
+        if (!isEmptyRow(inserted)) edit = doc => insertTypedExpression(doc, inserted, [...text].length === 1)
+      }
+    } else if (event.inputType === 'deleteContentBackward' && (structured || this.doc.caret.path.length > 0)) {
+      edit = backspaceExpression
+    } else if (event.inputType === 'deleteContentForward' && structured) {
+      edit = doc => deleteExpressionSelection(doc) || deleteForward(doc)
+    }
+    if (!edit) return
+    event.preventDefault()
+    this.applyEdit(edit)
+  }
+
   handleNavigation(event) {
     if (event.isComposing || event.defaultPrevented || event.altKey) return
     this.sync()
@@ -110,9 +162,7 @@ export class MathEditor {
     const focus = offsetForPosition(this.doc, this.doc.caret, length)
     const anchor = this.doc.anchor ? offsetForPosition(this.doc, this.doc.anchor, length) : focus
     // Whole-document selection includes leading/trailing whitespace too.
-    const all = this.doc.anchor && this.doc.anchor.path.length === 0 && this.doc.caret.path.length === 0 &&
-      Math.min(this.doc.anchor.offset, this.doc.caret.offset) === 0 &&
-      Math.max(this.doc.anchor.offset, this.doc.caret.offset) === this.doc.root.children.length
+    const all = this.wholeSelection()
     this.input.setSelectionRange(all ? 0 : Math.min(anchor, focus), all ? length : Math.max(anchor, focus),
       anchor > focus ? 'backward' : 'forward')
   }
@@ -120,7 +170,10 @@ export class MathEditor {
   sync() {
     const text = this.value
     const focused = document.activeElement === this.input
-    if (text !== this.docValue) this.structuredCaret = false
+    if (text !== this.docValue) {
+      this.structuredCaret = false
+      this.modelOwned = false
+    }
     if (!this.structuredCaret) {
       const start = focused ? this.input.selectionStart ?? text.length : text.length
       const end = focused ? this.input.selectionEnd ?? start : start

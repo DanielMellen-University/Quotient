@@ -107,6 +107,16 @@ scenario('pointer drag selects a complete math subtree', async page => {
   return 'real pointer drag selected the whole fraction'
 })
 
+scenario('slash opens a slot and Backspace keeps the numerator', async page => {
+  await setSolve(page, '2')
+  await typeText(page, '/')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-den-slot .mq-ph')")), 'slash did not open denominator')
+  await page.key('Backspace')
+  assert(await page.evaluate(solveView("!v.querySelector('.mq-frac')")), 'Backspace should unwrap the empty fraction')
+  assert(await page.evaluate("document.getElementById('solve-input').value === '2'"), 'Backspace dropped the numerator')
+  return 'slash opened denominator and Backspace restored 2'
+})
+
 scenario('typed pi and relations render as symbols', async page => {
   await setSolve(page, 'pi <= x >= 2, x != 3')
   const text = await page.evaluate(solveView('v.textContent'))
