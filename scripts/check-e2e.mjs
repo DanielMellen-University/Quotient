@@ -205,3 +205,144 @@ export async function connect(page) {
   return session
 }
 
+const CONTROLS = '[...document.querySelectorAll("#access button, #access-overlay button, #access input, #access-overlay input")]'
+
+export class Page {
+  constructor(session, baseUrl) {
+    this.s = session
+    this.baseUrl = baseUrl
+  this.state = {}
+  }
+
+  evaluate(expr) { return this.s.evaluate(expr) }
+
+  async load() {
+    await this.s.send('Page.navigate', { url: this.baseUrl + '/index.html' })
+    await this.waitFor(() => this.evaluate(`document.querySelectorAll('#access button').length > 0`), 15000, 'app did not boot')
+    await sleep(400)
+  }
+
+  async waitFor(fn, timeout, message) {
+    const end = Date.now() + timeout
+    while (Date.now() < end) {
+      if (await fn()) return
+      await sleep(100)
+    }
+    throw new Error(message)
+  }
+
+  // Lists accessibility mirror controls with labels and viewport centers.
+  controls() {
+    return this.evaluate(`(() => ${CONTROLS}.map(el => {
+      const r = el.getBoundingClientRect()
+      return {
+        tag: el.tagName,
+        label: ((el.getAttribute('aria-label') || '') || (el.tagName === 'INPUT' ? '' : el.textContent) || '').trim(),
+        value: el.tagName === 'INPUT' ? el.value : null,
+        pressed: el.getAttribute('aria-pressed'),
+        checked: el.getAttribute('aria-checked'),
+        role: el.getAttribute('role'),
+        x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height,
+        left: r.left, top: r.top,
+      }
+    }))()`)
+  }
+
+  async find(label, nth = 0) {
+    const all = await this.controls()
+    const hits = all.filter(c => c.label === label)
+    return hits[nth] || null
+  }
+
+  async labels() {
+    return (await this.controls()).map(c => c.label)
+  }
+
+  async clickAt(x, y) {
+    await this.s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    await this.s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+    await this.s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+    await sleep(350)
+  }
+
+  async clickLabel(label, nth = 0) {
+    const c = await this.find(label, nth)
+    if (!c) throw new Error('control not found: ' + label)
+    await this.clickAt(c.x, c.y)
+    return c
+  }
+
+  async drag(x1, y1, x2, y2, steps = 12) {
+    await this.s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 })
+    await this.s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 })
+    for (let i = 1; i <= steps; i++) {
+      await this.s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1 + (x2 - x1) * i / steps, y: y1 + (y2 - y1) * i / steps, button: 'left' })
+      await sleep(16)
+    }
+    await this.s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 })
+    await sleep(350)
+  }
+
+  async key(key, modifiers = 0) {
+    const named = {
+      Enter: ['Enter', 13], Escape: ['Escape', 27], Tab: ['Tab', 9], Backspace: ['Backspace', 8],
+      ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39],
+    }
+    const [code, vk] = named[key] || ['Key' + key.toUpperCase(), key.toUpperCase().charCodeAt(0)]
+    const text = key.length === 1 && !(modifiers & 2) && !(modifiers & 1) ? key : undefined
+    await this.s.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, modifiers, text })
+    await this.s.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, modifiers })
+    await sleep(80)
+  }
+
+  // Replaces the focused field contents: select all, then insert text.
+  async replaceField(label, text) {
+    await this.clickLabel(label)
+    await this.key('a', 2)
+    await this.s.send('Input.insertText', { text })
+    await sleep(250)
+    await this.key('Enter')
+    await sleep(350)
+  }
+
+  // Text painted since the last reset, in paint order.
+  paintedTexts() {
+    return this.evaluate('window.__e2eTexts.map(t => t.text)')
+  }
+
+  resetPainted() {
+    return this.evaluate('window.__e2eTexts.length = 0')
+  }
+
+  // Text from the most recent frame only: the tail after the last repeat
+  // of the first label of a frame is not reliable, so callers compare the
+  // full list or use paintedSince.
+  async paintedSince(mark) {
+    const all = await this.paintedTexts()
+    return all.slice(mark)
+  }
+
+  paintedCount() {
+    return this.evaluate('window.__e2eTexts.length')
+  }
+
+  errorBanner() {
+    return this.evaluate(`(() => { const e = document.getElementById('error'); return e && !e.hidden ? e.textContent : '' })()`)
+  }
+
+  canvasInfo() {
+    return this.evaluate(`[...document.querySelectorAll('canvas')].map(c => ({ id: c.id, w: c.width, h: c.height }))`)
+  }
+
+  // Samples pixels of the composited page inside a rectangle.
+  async screenshot() {
+    const r = await this.s.send('Page.captureScreenshot', { format: 'png' })
+    return Buffer.from(r.result.data, 'base64')
+  }
+
+  recordedTraps() {
+    return this.evaluate('window.__e2eTraps || []')
+  }
+}
+
+// Reads pixels of the label canvas region covering a viewport rectangle.
