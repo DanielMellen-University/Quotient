@@ -1796,3 +1796,22 @@ for `INCOMPLETE_INPUT` and is `null` otherwise. `pack` names the producer
 (`core`, or `host` for errors raised by the JS codec). `retryable` is false
 for pack errors. Version 2 adds `INCOMPLETE_INPUT` to the version 1 codes.
 
+### Golden pairs
+
+These pairs are checked against the compiled core pack by
+`ui/web/app/tests/wire-v2.test.mjs` from
+`ui/web/app/tests/wire-v2.golden.json`.
+
+| Case | Request | Response |
+| --- | --- | --- |
+| v1 parse stays v1 | `{"v":1,"op":"parse","input":"x^2 + 1"}` | `{"v":1,"ok":true,"result":{"statements":1,"text":"x^2 + 1","latex":"x^{2} + 1"},"steps":[],"error":null}` |
+| v2 parse from source | `{"v":2,"id":"r-17","op":"core.parse","input":{"source":"x^2 + 1"}}` | `{"v":2,"id":"r-17","ok":true,"result":{"kind":"expression","statements":1,"text":"x^2 + 1","latex":"x^{2} + 1"},"steps":[],"error":null}` |
+| v2 parse from tree | `{"v":2,"op":"parse","input":{"tree":{"type":"row","children":[{"type":"sup","base":{"type":"row","children":[{"type":"token","kind":"identifier","value":"x"}]},"upper":{"type":"row","children":[{"type":"token","kind":"number","value":"2"}]}},{"type":"token","kind":"operator","value":"+"},{"type":"token","kind":"number","value":"1"}]}}}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"expression","statements":1,"text":"x^2 + 1","latex":"x^{2} + 1"},"steps":[],"error":null}` |
+| v2 matrix literal | `{"v":2,"op":"core.parse","input":{"source":"[[1, 2], [3, 4]]"}}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"matrix","rows":2,"cols":2,"entries":[[{"text":"1","latex":"1"},{"text":"2","latex":"2"}],[{"text":"3","latex":"3"},{"text":"4","latex":"4"}]],"text":"[[1, 2], [3, 4]]","latex":"\\begin{bmatrix}1 & 2 \\\\ 3 & 4\\end{bmatrix}"},"steps":[],"error":null}` |
+| v2 format alias | `{"v":2,"op":"format","input":"(x+1)/2"}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"expression","text":"(x + 1) / 2","latex":"\\frac{x + 1}{2}"},"steps":[],"error":null}` |
+| v2 classify | `{"v":2,"op":"core.classify","input":{"source":"y = a*x^2 + b"}}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"text","shape":"explicit","dependentVar":"y","independentVar":"x","freeParams":["a","b"]},"steps":[],"error":null}` |
+| v2 version | `{"v":2,"op":"version","input":{"source":""}}` | `{"v":2,"id":null,"ok":true,"result":{"kind":"text","engine":"1.0.0","protocol":1},"steps":[],"error":null}` |
+| v2 parse error | `{"v":2,"id":"r-18","op":"core.parse","input":{"source":"2 + * 3"}}` | `{"v":2,"id":"r-18","ok":false,"result":null,"steps":[],"error":{"code":"PARSE_ERROR","kind":"UnexpectedToken","message":"Expected expression","start":4,"end":5,"span":{"start":4,"end":5},"slot":null,"pack":"core","retryable":false}}` |
+| v2 unknown operation | `{"v":2,"op":"algebra.solve","input":{"source":"x = 1"}}` | `{"v":2,"id":null,"ok":false,"result":null,"steps":[],"error":{"code":"UNKNOWN_OP","kind":"","message":"Unknown operation","start":0,"end":0,"span":{"start":0,"end":0},"slot":null,"pack":"core","retryable":false}}` |
+| v2 incomplete tree | `{"v":2,"op":"core.parse","input":{"tree":{"type":"row","children":[{"type":"frac","numerator":{"type":"row","children":[{"type":"placeholder"}]},"denominator":{"type":"row","children":[{"type":"token","kind":"number","value":"2"}]}}]}}}` | `{"v":2,"id":null,"ok":false,"result":null,"steps":[],"error":{"code":"INCOMPLETE_INPUT","kind":"","message":"Structured input has an empty slot","start":0,"end":0,"span":{"start":0,"end":0},"slot":"0.numerator","pack":"core","retryable":false}}` |
+| v2 source and tree together | `{"v":2,"op":"core.parse","input":{"source":"x","tree":{"type":"row","children":[]}}}` | `{"v":2,"id":null,"ok":false,"result":null,"steps":[],"error":{"code":"INVALID_REQUEST","kind":"","message":"Input holds source or tree, not both","start":0,"end":0,"span":{"start":0,"end":0},"slot":null,"pack":"core","retryable":false}}` |
