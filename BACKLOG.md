@@ -179,3 +179,12 @@ rules. A completion marker links the merged work by PR number.
 - **QT-173:** Piecewise and step function analysis, floor and ceiling equations
 - **QT-174:** Proof by induction for sums, divisibility, and inequalities
 - **QT-175:** Plane and solid geometry: triangles, quadrilaterals, circles, and common solids
+- **QT-176:** Sigma sums and Pi products, finite and infinite
+- **QT-177:** Limit methods: factoring, rationalizing, squeeze, one-sided, infinite, sequences, and multivariable limits
+- **QT-178:** Derivative from the definition, difference quotient, and second implicit derivatives
+- **QT-179:** Tangent and normal lines, horizontal tangents, tangents to conics, and linear approximation
+- **QT-180:** Trigonometric substitution and Weierstrass substitution integrals
+- **QT-181:** Improper integrals with convergence checks
+- **QT-182:** Double and triple integrals, including polar, cylindrical, and spherical coordinates
+- **QT-183:** Area, arc length, and surfaces and solids of revolution
+- **QT-184:** Numerical methods: Riemann, midpoint, trapezoidal, and Simpson integration, and Newton-Raphson
