@@ -828,6 +828,16 @@ grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]
 printf '%s\n' '+ node scripts/check-core-pack.mjs QUOTIENT_CORE.WASM QUOTIENT_ENGINE.WASM'
 node "$root/scripts/check-core-pack.mjs" "$out/quotient_core.wasm" "$out/quotient_engine.wasm"
 
+# QT-121: build the algebra WASM pack, run its Blood unit tests, and check
+# its size budget, ABI, and solve parity against the standalone engine.
+printf '%s\n' '+ blood build quotient_algebra --target wasm32-unknown-unknown --emit cdylib --opt z -o OUTPUT_DIR/quotient_algebra.wasm'
+(cd -- "$root" && BLOOD_WASM_LD="$root/scripts/wasm-ld-algebra.sh" blood build quotient_algebra --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_algebra.wasm")
+printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/algebra'
+(cd -- "$root" && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/algebra) 2>&1 | tee "$out/test-algebra-pack.log"
+grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-algebra-pack.log"
+printf '%s\n' '+ node scripts/check-algebra-pack.mjs QUOTIENT_ALGEBRA.WASM QUOTIENT_ENGINE.WASM QUOTIENT_CORE.WASM'
+node "$root/scripts/check-algebra-pack.mjs" "$out/quotient_algebra.wasm" "$out/quotient_engine.wasm" "$out/quotient_core.wasm"
+
 printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"
 printf '%s\n' '+ node engine/tests/run-goldens.mjs QUOTIENT_ENGINE.WASM'
