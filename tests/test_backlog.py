@@ -45,5 +45,15 @@ class BacklogTest(unittest.TestCase):
         self.assertIn("expected a titled ticket", result.stderr)
 
 
+    def test_out_of_order_tickets_are_rejected_without_count_drift(self) -> None:
+        lines = CURRENT.splitlines()
+        first = next(i for i, line in enumerate(lines) if line.startswith("- **QT-002:"))
+        second = next(i for i, line in enumerate(lines) if line.startswith("- **QT-003:"))
+        lines[first], lines[second] = lines[second], lines[first]
+        result = self.run_checker("\n".join(lines))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("expected QT-002, found QT-003", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
