@@ -446,3 +446,25 @@ test('unsupported or malformed clipboard LaTeX falls back instead of being parti
   assert.equal(documentFromClipboardLatex('\\left(x\\right]'), null)
   assert.equal(documentFromClipboardLatex('{'.repeat(26) + 'x' + '}'.repeat(26)), null)
 })
+
+test('inserting within a structured slot keeps typed digits in one token', async () => {
+  const { insertTypedExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  const doc = documentFromTyping('2/3')
+  setCaret(doc, [{ index: 0, slot: 'denominator' }], 1)
+  assert.equal(insertTypedExpression(doc, documentFromTyping('4').root, true), true)
+  assert.equal(toEditorSource(doc), '2/34')
+  assert.equal(doc.caret.offset, 1)
+  assert.equal(validateDocument(doc).ok, true)
+})
+
+test('pasted subexpressions keep tree boundaries and cross-slot selection is replaced as shown', async () => {
+  const { replaceExpression, setSelection } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+x')
+  setSelection(doc, { path: [{ index: 0, slot: 'numerator' }], offset: 0 },
+    { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+  assert.equal(replaceExpression(doc, documentFromTyping('sqrt(y)').root), true)
+  assert.deepEqual(doc.root.children.map(n => n.type), ['sqrt', 'token', 'token'])
+  assert.equal(doc.anchor, null)
+  assert.equal(validateDocument(doc).ok, true)
+})

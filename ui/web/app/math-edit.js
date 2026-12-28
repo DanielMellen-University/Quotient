@@ -669,3 +669,39 @@ export class EditorHistory {
     this.future.length = 0
   }
 }
+
+export function replaceExpression(doc, source) {
+  if (!source || isEmptyRow(source)) return false
+  deleteExpressionSelection(doc)
+  insertNodes(doc, source.children)
+  return true
+}
+
+function mergeableToken(left, right) {
+  if (left?.type !== 'token' || right?.type !== 'token' || left.kind !== right.kind) return false
+  const combined = left.value + right.value
+  return left.kind === 'identifier' ? /^[A-Za-z]+$/.test(combined)
+    : left.kind === 'number' && /^\d*(?:\.\d*)?$/.test(combined)
+}
+
+// Merge ordinary keystrokes within a typed word or number; pasting a
+// structured expression uses replaceExpression and preserves its boundaries.
+export function insertTypedExpression(doc, source, singleCharacter = false) {
+  if (!replaceExpression(doc, source)) return false
+  if (!singleCharacter || source.children.length !== 1 || source.children[0].type !== 'token') return true
+  const r = caretRow(doc)
+  let index = doc.caret.offset - 1
+  const left = r.children[index - 1]
+  const inserted = r.children[index]
+  if (mergeableToken(left, inserted)) {
+    r.children.splice(index - 1, 2, token(left.value + inserted.value, left.kind))
+    index--
+    doc.caret.offset--
+  }
+  const focus = r.children[index]
+  const right = r.children[index + 1]
+  if (mergeableToken(focus, right)) {
+    r.children.splice(index, 2, token(focus.value + right.value, focus.kind))
+  }
+  return true
+}
