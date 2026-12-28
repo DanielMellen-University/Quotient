@@ -1,0 +1,472 @@
+/// Visual polish pass (QT-108): shared spacing rhythm, 1px hairline
+/// borders, button hover and active feedback, step-card expand and
+/// collapse motion, and calm empty and error states for every panel.
+/// The module reads the QT-010 design tokens and adds the small rules
+/// that keep each screen on the same grid and the same motion curve.
+namespace quotient_ui.visual_polish
+
+/// True when a spacing value sits on the 4px base grid.
+pub fn on_grid(px: f32) -> bool {
+    if !(px >= 0.0) { return false }
+    let steps = (px / quotient_ui.design.SPACE_1).round()
+    (steps * quotient_ui.design.SPACE_1 - px).abs() < 0.001
+}
+
+/// Nearest spacing step on the design scale.
+pub fn rhythm(px: f32) -> f32 {
+    quotient_ui.design.snap_space(px)
+}
+
+/// Inner padding of cards and panels.
+pub const PANEL_PAD: f32 = 16.0
+
+/// Gap between stacked rows inside a panel.
+pub const ROW_GAP: f32 = 8.0
+
+/// Gap between neighbouring panels.
+pub const PANEL_GAP: f32 = 24.0
+
+/// Inset from the window edge to the content.
+pub const EDGE_INSET: f32 = 24.0
+
+/// Hairline border width, always 1px.
+pub const BORDER: f32 = 1.0
+
+/// True when a border width is the 1px hairline.
+pub fn is_hairline(width: f32) -> bool {
+    (width - quotient_ui.design.HAIRLINE).abs() < 0.001
+}
+
+/// Typographic roles used by polished panels.
+@derive(Copy, Eq)
+pub enum TypeStep { Caption, Body, Title, Display }
+
+/// Point size for a type step, from the design type scale.
+pub fn type_size(step: TypeStep) -> f32 {
+    match step {
+        TypeStep.Caption => quotient_ui.design.TEXT_CAPTION
+        TypeStep.Body => quotient_ui.design.TEXT_BODY
+        TypeStep.Title => quotient_ui.design.TEXT_TITLE
+        TypeStep.Display => quotient_ui.design.TEXT_DISPLAY
+    }
+}
+
+/// Line height for a type step: the size plus one 4px grid step,
+/// rounded to the grid so stacked lines stay aligned.
+pub fn line_height(step: TypeStep) -> f32 {
+    let raw = type_size(step) + quotient_ui.design.SPACE_1
+    (raw / quotient_ui.design.SPACE_1).ceil() * quotient_ui.design.SPACE_1
+}
+
+/// Baseline offset from the top of a line box for a type step.
+pub fn baseline(step: TypeStep) -> f32 {
+    line_height(step) - quotient_ui.design.SPACE_1
+}
+
+/// Pointer state of a button.
+@derive(Copy, Eq)
+pub enum ButtonState { Rest, Hover, Pressed, Disabled }
+
+/// Visual treatment of a button: primary actions fill with the accent,
+/// secondary actions sit on the surface behind a hairline.
+@derive(Copy, Eq)
+pub enum ButtonKind { Primary, Secondary }
+
+/// Colors a button paints in one state.
+pub struct ButtonLook {
+    pub fill: ui.Color
+    pub border: ui.Color
+    pub label: ui.Color
+    pub border_width: f32
+}
+
+/// Look of a button in a given state and appearance. Hover and press
+/// feedback stays on palette tokens: a secondary button lifts to the
+/// raised surface on hover and settles onto the canvas while pressed,
+/// and a primary button marks hover with an accent-ink edge and the
+/// press with a hairline ink edge.
+pub fn button_look(kind: ButtonKind, state: ButtonState, dark: bool) -> ButtonLook {
+    let t = quotient_ui.design.tokens(dark)
+    match kind {
+        ButtonKind.Primary => {
+            let fill = if state is ButtonState.Disabled { t.muted } else { t.accent }
+            let border = if state is ButtonState.Pressed { t.ink } else if state is ButtonState.Hover { t.accent_ink } else { fill }
+            ButtonLook { fill, border, label: t.accent_ink, border_width: BORDER }
+        }
+        ButtonKind.Secondary => {
+            let fill = match state {
+                ButtonState.Rest => t.surface
+                ButtonState.Hover => t.raised
+                ButtonState.Pressed => t.canvas
+                ButtonState.Disabled => t.surface
+            }
+            let border = if state is ButtonState.Hover { t.subtle } else { t.hairline }
+            let label = if state is ButtonState.Disabled { t.subtle } else { t.ink }
+            ButtonLook { fill, border, label, border_width: BORDER }
+        }
+    }
+}
+
+/// Expand and collapse motion of one step card. `from` is the progress
+/// where the current transition started, so a toggle mid-flight turns
+/// around from where the card is instead of jumping.
+pub struct CardMotion {
+    pub open: bool
+    pub from: f32
+    pub elapsed_ms: f32
+    pub reduced_motion: bool
+}
+
+/// A settled card, open or closed.
+pub fn card_motion(open: bool, reduced_motion: bool) -> CardMotion {
+    CardMotion {
+        open
+        from: if open { 1.0 } else { 0.0 }
+        elapsed_ms: quotient_ui.design.MOTION_MS
+        reduced_motion
+    }
+}
+
+/// Eased progress, 0 collapsed to 1 expanded, on the 180 ms ease-out curve.
+pub fn card_progress(m: CardMotion) -> f32 {
+    let target = if m.open { 1.0 } else { 0.0 }
+    quotient_ui.design.animate(m.from, target, m.elapsed_ms, m.reduced_motion)
+}
+
+/// Retarget a card toward open or closed from its current progress.
+pub fn card_retarget(m: CardMotion, open: bool) -> CardMotion {
+    if m.open == open { return m }
+    CardMotion {
+        open
+        from: card_progress(m)
+        elapsed_ms: if m.reduced_motion { quotient_ui.design.MOTION_MS } else { 0.0 }
+        reduced_motion: m.reduced_motion
+    }
+}
+
+/// Advance a card transition by dt_ms, clamped at the motion duration.
+pub fn card_tick(m: CardMotion, dt_ms: f32) -> CardMotion {
+    if !(dt_ms > 0.0) { return m }
+    let e = m.elapsed_ms + dt_ms
+    CardMotion {
+        open: m.open
+        from: m.from
+        elapsed_ms: if e > quotient_ui.design.MOTION_MS { quotient_ui.design.MOTION_MS } else { e }
+        reduced_motion: m.reduced_motion
+    }
+}
+
+/// True while the card is still moving.
+pub fn card_moving(m: CardMotion) -> bool {
+    m.elapsed_ms < quotient_ui.design.MOTION_MS && (m.from - (if m.open { 1.0 } else { 0.0 })).abs() > 0.0001
+}
+
+/// Height of a card body between its collapsed and expanded heights.
+pub fn card_height(m: CardMotion, collapsed: f32, expanded: f32) -> f32 {
+    collapsed + (expanded - collapsed) * card_progress(m)
+}
+
+/// Opacity of card details, which fade in with the same curve.
+pub fn card_detail_opacity(m: CardMotion) -> f32 {
+    card_progress(m)
+}
+
+/// Panels that can show an empty or error state.
+@derive(Copy, Eq)
+pub enum Panel { Solve, Steps, Graph, Rail, Table, History, Gallery }
+
+pub const PANEL_COUNT: u64 = 7u64
+
+pub fn panel_at(index: u64) -> Panel {
+    match index {
+        0u64 => Panel.Solve
+        1u64 => Panel.Steps
+        2u64 => Panel.Graph
+        3u64 => Panel.Rail
+        4u64 => Panel.Table
+        5u64 => Panel.History
+        _ => Panel.Gallery
+    }
+}
+
+/// Short, calm title for an empty panel.
+pub fn empty_title(p: Panel) -> str {
+    match p {
+        Panel.Solve => "Nothing solved yet"
+        Panel.Steps => "No steps to show"
+        Panel.Graph => "Nothing plotted yet"
+        Panel.Rail => "No expressions yet"
+        Panel.Table => "No table yet"
+        Panel.History => "No saved work yet"
+        Panel.Gallery => "No examples in this category"
+    }
+}
+
+/// One line of guidance under the empty title.
+pub fn empty_hint(p: Panel) -> str {
+    match p {
+        Panel.Solve => "Type a problem above, or pick a starter example."
+        Panel.Steps => "Solve a problem to see how the answer is reached."
+        Panel.Graph => "Add an expression in the rail to plot it."
+        Panel.Rail => "Press Enter on an empty row to add an expression."
+        Panel.Table => "Choose a function to list its values."
+        Panel.History => "Solved problems and saved notebooks appear here."
+        Panel.Gallery => "Pick another category to see its examples."
+    }
+}
+
+/// Kinds of failure a panel can report.
+@derive(Copy, Eq)
+pub enum Failure { Parse, Unsupported, Domain, Overflow, Load }
+
+/// Calm error title. Errors name the problem without alarm words.
+pub fn error_title(f: Failure) -> str {
+    match f {
+        Failure.Parse => "Could not read that input"
+        Failure.Unsupported => "Not supported yet"
+        Failure.Domain => "No result in this range"
+        Failure.Overflow => "The numbers grew too large"
+        Failure.Load => "Could not load saved work"
+    }
+}
+
+/// One line telling the user what to try next.
+pub fn error_hint(f: Failure) -> str {
+    match f {
+        Failure.Parse => "Check the brackets and operators, then try again."
+        Failure.Unsupported => "Try rewriting the problem in a simpler form."
+        Failure.Domain => "Widen the range or check the restrictions."
+        Failure.Overflow => "Use smaller values or fewer terms."
+        Failure.Load => "The saved data may be from an older version."
+    }
+}
+
+/// Title color for an error state: the danger token, used only for
+/// the title so the card stays quiet.
+pub fn error_title_color(dark: bool) -> ui.Color {
+    quotient_ui.design.tokens(dark).danger
+}
+
+/// Hint color for empty and error states.
+pub fn hint_color(dark: bool) -> ui.Color {
+    quotient_ui.design.tokens(dark).muted
+}
+
+/// Golden scene size: the desktop shell frame.
+pub const SCENE_W: f32 = 1280.0
+pub const SCENE_H: f32 = 800.0
+
+priv fn hex_digit(n: u32) -> str {
+    match n & 15u32 {
+        0u32 => "0", 1u32 => "1", 2u32 => "2", 3u32 => "3"
+        4u32 => "4", 5u32 => "5", 6u32 => "6", 7u32 => "7"
+        8u32 => "8", 9u32 => "9", 10u32 => "A", 11u32 => "B"
+        12u32 => "C", 13u32 => "D", 14u32 => "E", _ => "F"
+    }
+}
+
+/// Packed hex for a token color, as snapshot lines write it.
+pub fn hex_color(c: ui.Color) -> str {
+    let rgb = quotient_ui.design.rgb_u32(c)
+    let out: str = "#"
+    out.push(hex_digit(rgb >> 20u32))
+    out.push(hex_digit(rgb >> 16u32))
+    out.push(hex_digit(rgb >> 12u32))
+    out.push(hex_digit(rgb >> 8u32))
+    out.push(hex_digit(rgb >> 4u32))
+    out.push(hex_digit(rgb))
+    move out
+}
+
+priv fn push_px(mut out: str, v: f32) {
+    out.push_f64(v.to_f64(), 2u8)
+}
+
+priv fn push_rect(mut out: str, x: f32, y: f32, w: f32, h: f32, r: f32, fill: str, stroke: str) {
+    out.push("ui_rect ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, w); out.push(" ")
+    push_px(mut out, h); out.push(" ")
+    push_px(mut out, r); out.push(" ")
+    out.push(fill); out.push(" "); out.push(stroke); out.push("\n")
+}
+
+priv fn push_text(mut out: str, x: f32, y: f32, size: f32, fill: str, role: str, text: str) {
+    out.push("ui_text ")
+    push_px(mut out, x); out.push(" ")
+    push_px(mut out, y); out.push(" ")
+    push_px(mut out, size); out.push(" ")
+    out.push(fill); out.push(" "); out.push(role)
+    out.push(" \""); out.push(text); out.push("\"\n")
+}
+
+/// Rough advance of one character at a size, for snapshot placement.
+fn advance(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.55 }
+
+priv struct Palette {
+    canvas: str
+    surface: str
+    raised: str
+    ink: str
+    muted: str
+    subtle: str
+    hairline: str
+    accent: str
+    accent_ink: str
+    danger: str
+}
+
+priv fn palette(dark: bool) -> Palette {
+    let t = quotient_ui.design.tokens(dark)
+    Palette {
+        canvas: hex_color(t.canvas)
+        surface: hex_color(t.surface)
+        raised: hex_color(t.raised)
+        ink: hex_color(t.ink)
+        muted: hex_color(t.muted)
+        subtle: hex_color(t.subtle)
+        hairline: hex_color(t.hairline)
+        accent: hex_color(t.accent)
+        accent_ink: hex_color(t.accent_ink)
+        danger: hex_color(t.danger)
+    }
+}
+
+/// Button height and horizontal padding.
+pub const BUTTON_H: f32 = 32.0
+pub const BUTTON_PAD_X: f32 = 12.0
+
+fn button_label(state: ButtonState) -> str {
+    match state {
+        ButtonState.Rest => "Rest"
+        ButtonState.Hover => "Hover"
+        ButtonState.Pressed => "Pressed"
+        ButtonState.Disabled => "Disabled"
+    }
+}
+
+fn button_width(state: ButtonState) -> f32 {
+    BUTTON_PAD_X * 2.0 + advance(button_label(state), 13.0)
+}
+
+/// Snapshot one button at x, y and return its width.
+fn snap_button(mut out: str, kind: ButtonKind, state: ButtonState, x: f32, y: f32, dark: bool) -> f32 {
+    let look = button_look(kind, state, dark)
+    let w = button_width(state)
+    push_rect(mut out, x, y, w, BUTTON_H, quotient_ui.design.RADIUS_CONTROL, hex_color(look.fill), hex_color(look.border))
+    push_text(mut out, x + BUTTON_PAD_X, y + 21.0, 13.0, hex_color(look.label), "ui", button_label(state))
+    w
+}
+
+/// Snapshot a row of the four states for one button kind.
+fn snap_button_row(mut out: str, kind: ButtonKind, x: f32, y: f32, dark: bool, p: Palette) {
+    let caption = if kind is ButtonKind.Primary { "Primary" } else { "Secondary" }
+    push_text(mut out, x, y + 20.0, 12.0, p.muted, "ui", caption)
+    let bx = x + 96.0
+    for i in 0u64..4u64 {
+        let state = match i {
+            0u64 => ButtonState.Rest
+            1u64 => ButtonState.Hover
+            2u64 => ButtonState.Pressed
+            _ => ButtonState.Disabled
+        }
+        bx += snap_button(mut out, kind, state, bx, y, dark) + ROW_GAP
+    }
+}
+
+/// Height of an empty or error state card.
+pub const STATE_CARD_H: f32 = 168.0
+
+/// Snapshot a calm empty state card: a hairline card with a muted
+/// title and one hint line, centered.
+fn snap_empty(mut out: str, panel: Panel, x: f32, y: f32, w: f32, p: Palette) {
+    push_rect(mut out, x, y, w, STATE_CARD_H, quotient_ui.design.RADIUS_CARD, p.surface, p.hairline)
+    let title = empty_title(panel)
+    let hint = empty_hint(panel)
+    let cx = x + w * 0.5
+    push_rect(mut out, cx - 16.0, y + 36.0, 32.0, 32.0, 16.0, p.canvas, p.hairline)
+    push_text(mut out, cx - advance(title, 14.0) * 0.5, y + 100.0, 14.0, p.ink, "ui", title)
+    push_text(mut out, cx - advance(hint, 12.0) * 0.5, y + 124.0, 12.0, p.muted, "ui", hint)
+}
+
+/// Snapshot a calm error state card: the title in the danger token,
+/// the hint muted, on the same card and hairline as the empty state.
+fn snap_error(mut out: str, failure: Failure, x: f32, y: f32, w: f32, p: Palette) {
+    push_rect(mut out, x, y, w, STATE_CARD_H, quotient_ui.design.RADIUS_CARD, p.surface, p.hairline)
+    let title = error_title(failure)
+    let hint = error_hint(failure)
+    let cx = x + w * 0.5
+    push_rect(mut out, cx - 16.0, y + 36.0, 32.0, 32.0, 16.0, p.canvas, p.danger)
+    push_text(mut out, cx - 4.0, y + 58.0, 16.0, p.danger, "ui", "!")
+    push_text(mut out, cx - advance(title, 14.0) * 0.5, y + 100.0, 14.0, p.danger, "ui", title)
+    push_text(mut out, cx - advance(hint, 12.0) * 0.5, y + 124.0, 12.0, p.muted, "ui", hint)
+}
+
+/// Collapsed and expanded heights of a step card.
+pub const STEP_COLLAPSED_H: f32 = 56.0
+pub const STEP_EXPANDED_H: f32 = 128.0
+
+/// A card frozen part way through its transition, for snapshots.
+pub fn card_at(open: bool, elapsed_ms: f32) -> CardMotion {
+    CardMotion { open, from: if open { 0.0 } else { 1.0 }, elapsed_ms, reduced_motion: false }
+}
+
+/// Snapshot a step card at its current motion progress. The details
+/// area grows with the eased height, and the chevron marks the target.
+fn snap_step_card(mut out: str, m: CardMotion, index: u64, x: f32, y: f32, w: f32, p: Palette) -> f32 {
+    let h = card_height(m, STEP_COLLAPSED_H, STEP_EXPANDED_H)
+    push_rect(mut out, x, y, w, h, quotient_ui.design.RADIUS_CARD, p.surface, p.hairline)
+    let n: str = ""
+    n.push_u64(index)
+    push_rect(mut out, x + PANEL_PAD, y + 16.0, 24.0, 24.0, 12.0, p.canvas, p.hairline)
+    push_text(mut out, x + PANEL_PAD + 8.0, y + 33.0, 12.0, p.muted, "ui", n)
+    let title = match index {
+        1u64 => "Move the constant to the other side"
+        2u64 => "Divide both sides by 2"
+        _ => "Subtract 1 from both sides"
+    }
+    push_text(mut out, x + PANEL_PAD + 36.0, y + 33.0, 14.0, p.ink, "ui", title)
+    push_text(mut out, x + w - PANEL_PAD - 12.0, y + 33.0, 14.0, p.muted, "ui", if m.open { "-" } else { "+" })
+    if card_progress(m) > 0.5 {
+        push_rect(mut out, x + PANEL_PAD, y + STEP_COLLAPSED_H, w - PANEL_PAD * 2.0, BORDER, 0.0, p.hairline, "none")
+        push_text(mut out, x + PANEL_PAD + 36.0, y + 84.0, 16.0, p.ink, "math", "2x + 1 - 1 = 5 - 1")
+        push_text(mut out, x + PANEL_PAD + 36.0, y + 110.0, 12.0, p.muted, "ui", "Subtracting the same value keeps both sides equal.")
+    }
+    h
+}
+
+/// Deterministic draw-command snapshot of the polish board: button
+/// feedback rows, the calm empty and error cards, and three step cards
+/// at collapsed, mid-transition, and expanded progress.
+pub fn scene_snapshot(dark: bool) -> str {
+    let p = palette(dark)
+    let body: str = ""
+    let x = 160.0
+    let w = 960.0
+    push_rect(mut body, 0.0, 0.0, SCENE_W, SCENE_H, 0.0, p.canvas, "none")
+    push_text(mut body, x, 56.0, 20.0, p.ink, "ui", "Visual polish")
+    push_rect(mut body, x, 72.0, w, BORDER, 0.0, p.hairline, "none")
+    snap_button_row(mut body, ButtonKind.Primary, x, 96.0, dark, p)
+    snap_button_row(mut body, ButtonKind.Secondary, x, 144.0, dark, p)
+    let half = (w - PANEL_GAP) * 0.5
+    snap_empty(mut body, Panel.Graph, x, 208.0, half, p)
+    snap_error(mut body, Failure.Parse, x + half + PANEL_GAP, 208.0, half, p)
+    let y = 208.0 + STATE_CARD_H + PANEL_GAP
+    y += snap_step_card(mut body, card_motion(false, false), 1u64, x, y, w, p) + ROW_GAP
+    y += snap_step_card(mut body, card_at(true, 90.0), 2u64, x, y, w, p) + ROW_GAP
+    let _ = snap_step_card(mut body, card_motion(true, false), 3u64, x, y, w, p)
+    let out: str = if dark { "dark" } else { "light" }
+    out.push(" polish scene=")
+    push_px(mut out, SCENE_W)
+    out.push("x")
+    push_px(mut out, SCENE_H)
+    out.push("\n")
+    out.push(body)
+    move out
+}
+
+/// Golden: the polish board in one appearance.
+pub fn golden_polish(dark: bool) -> str {
+    scene_snapshot(dark)
+}
