@@ -94,4 +94,21 @@ export const ROWS = [
   ['calculus.multiple_integral', 'Multiple integral', 'Calculus', 'calculus', 'multiple_integral', null, [[E, E, true], ['list', 'variables', true]], '', ['double integral', 'triple integral', 'multiple integral'], 'expression', 'pack_pending'],
   ['calculus.gradient', 'Gradient', 'Calculus', 'calculus', 'gradient', null, [[E, E, true], ['list', 'variables', false]], '', ['gradient', 'nabla', 'partial derivatives'], 'vector', 'pack_pending'],
   ['calculus.partial_derivative', 'Partial derivative', 'Calculus', 'calculus', 'partial', null, [[E, E, true], [V, V, true]], '', ['partial derivative', 'partial'], 'expression', 'pack_pending'],
+
+  // ODEs and transforms.
+  ['ode.solve', 'Solve ODE', 'ODEs & Transforms', 'calculus', 'dsolve', null, [[EQ, EQ, true], ['expression', 'function', false], [V, V, false]], 'dsolve([])', ['ode', 'differential equation', 'dsolve'], 'equation', 'ready'],
+  ['ode.second_order', 'Second order ODE', 'ODEs & Transforms', 'calculus', 'dsolve', null, [[EQ, EQ, true], ['expression', 'function', false]], '', ['second order ode', 'characteristic equation', 'cauchy euler'], 'equation', 'pack_pending'],
+  ['ode.system', 'System of ODEs', 'ODEs & Transforms', 'calculus', 'dsolve_system', null, [['list', 'equations', true]], '', ['ode system', 'coupled differential equations'], 'equations', 'pack_pending'],
+  ['ode.initial_value', 'Initial value problem', 'ODEs & Transforms', 'calculus', 'ivp', null, [[EQ, EQ, true], ['list', 'conditions', true]], '', ['initial value problem', 'ivp', 'initial condition'], 'equation', 'pack_pending'],
+  ['transform.laplace', 'Laplace transform', 'ODEs & Transforms', 'calculus', 'laplace', null, [[E, E, true], [V, V, false], ['variable', 's', false]], '', ['laplace', 'laplace transform'], 'expression', 'pack_pending'],
+  ['transform.inverse_laplace', 'Inverse Laplace transform', 'ODEs & Transforms', 'calculus', 'inverse_laplace', null, [[E, E, true], ['variable', 's', false], [V, V, false]], '', ['inverse laplace'], 'expression', 'pack_pending'],
+  ['transform.fourier', 'Fourier transform', 'ODEs & Transforms', 'calculus', 'fourier', null, [[E, E, true], [V, V, false]], '', ['fourier', 'fourier transform'], 'expression', 'pack_pending'],
+
+  // Series.
+  ['series.taylor', 'Taylor series', 'Series', 'calculus', 'taylor', null, [[E, E, true], [V, V, false], ['expression', 'point', false], ['integer', 'order', false]], 'taylor([], x, [], [])', ['taylor', 'maclaurin', 'taylor series'], 'expression', 'ready'],
+  ['series.power_series', 'Power series', 'Series', 'calculus', 'power_series', null, [[E, E, true], [V, V, false], ['expression', 'point', false]], '', ['power series', 'series expansion'], 'expression', 'pack_pending'],
+  ['series.convergence', 'Convergence test', 'Series', 'calculus', 'convergence', null, [[E, 'term', true], [V, 'index', false]], '', ['convergence', 'ratio test', 'root test', 'integral test'], 'text', 'pack_pending'],
+  ['series.sum', 'Summation', 'Series', 'calculus', 'sum', null, [[E, 'term', true], [V, 'index', false], ['expression', 'lower', false], ['expression', 'upper', false]], 'sum([], [], [], [])', ['sum', 'summation', 'sigma', 'series sum'], 'expression', 'pack_pending'],
+  ['series.product', 'Product', 'Series', 'calculus', 'product', null, [[E, 'term', true], [V, 'index', false], ['expression', 'lower', false], ['expression', 'upper', false]], '', ['product', 'pi notation'], 'expression', 'pack_pending'],
+  ['series.radius', 'Radius of convergence', 'Series', 'calculus', 'radius', null, [[E, 'term', true], [V, V, false]], '', ['radius of convergence', 'interval of convergence'], 'interval', 'pack_pending'],
 ]
