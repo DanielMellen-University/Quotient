@@ -497,3 +497,40 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('[[1,2],[3,4]]').doc.root.children[0].type, 'matrix')
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
+
+import { buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import * as edit from '../ui/web/app/math-edit.js'
+
+test('keyboard templates cover the Symbolab tabs', () => {
+  const names = templateNames()
+  assert.ok(names.length >= 100, 'template count ' + names.length)
+  for (const name of ['square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi', 'integral', 'ddx', 'piecewise-2', 'matrix-2x2', 'column-vector-7', 'alpha', 'Omega', 'arcsin']) {
+    assert.ok(names.includes(name), name)
+  }
+})
+
+test('template insertion moves the caret into the first empty slot', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'nthroot', edit)
+  valid(doc)
+  assert.equal(doc.caret.path[0].slot, 'index')
+  const m = createDocument()
+  insertTemplateByName(m, 'matrix-3x3', edit)
+  valid(m)
+  assert.equal(m.caret.path[0].slot, 'cell:0:0')
+  const p = createDocument()
+  insertTemplateByName(p, 'piecewise-2', edit)
+  valid(p)
+  assert.equal(p.caret.path[0].slot, 'value:0')
+  const s = type(createDocument(), 'x')
+  insertTemplateByName(s, 'square', edit)
+  valid(s)
+  assert.equal(source(s).source, 'x^2')
+  const f = createDocument()
+  insertTemplateByName(f, 'sin', edit)
+  valid(f)
+  assert.equal(f.caret.path[0].slot, 'body')
+  type(f, 'x')
+  assert.equal(source(f).source, 'sin(x)')
+  assert.equal(buildTemplate('mixed').nodes.length, 2)
+})
