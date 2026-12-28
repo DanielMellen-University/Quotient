@@ -7,12 +7,12 @@ export const PALETTE = {
   dark: {
     bg: '#111318', minor: '#1a1d24', major: '#272b35', axis: '#8b93a3', label: '#a9b0be',
     pill: '#1f232c', pillBorder: '#3a404d', pillText: '#eef0f4', hover: 'rgba(255,255,255,0.18)',
-    curves: ['#ff6b6b', '#4da3ff', '#3ecf8e', '#b18cff', '#ffa94d', '#2ec4d6', '#f783ac', '#e3c84a'],
+    curves: ['#ff6b6b', '#4da3ff', '#3ecf8e', '#b18cff', '#ffa94d', '#f783ac', '#e3c84a', '#2ec4d6'],
   },
   light: {
     bg: '#ffffff', minor: '#f0f2f5', major: '#dfe3e9', axis: '#4a5160', label: '#4f5766',
     pill: '#ffffff', pillBorder: '#cfd5de', pillText: '#161a22', hover: 'rgba(0,0,0,0.14)',
-    curves: ['#d63a3a', '#2d70b3', '#2f8f46', '#7a4fd0', '#d9730d', '#0e8a9a', '#c2417f', '#8a7400'],
+    curves: ['#d63a3a', '#2d70b3', '#2f8f46', '#7a4fd0', '#d9730d', '#c2417f', '#8a7400', '#0e8a9a'],
   },
 }
 
