@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Builds the ui.web prototype into build/ui-web (or $1): Blood Wasm surface
-# plus the vendored Blood 0.0.21 browser host files in ui/web/host.
+# Builds the ui.web app into build/ui-web (or $1): the Blood Wasm module
+# with the engine bridge plus the web app files in ui/web/app.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 out=${1:-"$root/build/ui-web"}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
-# Host files are vendored under ui/web/host at the pinned Blood revision.
-cp -- "$root/ui/web/host/"{abi.js,trap.js,host.js,window.js,render.js,editor.js,ui.wgsl} "$out/"
+cp -- "$root/ui/web/app/"{app.js,engine.js,graph.js,mathfmt.js,solve.js,app.css} "$out/"
 
 cd -- "$root"
 export UI_WASM_LD=${UI_WASM_LD:-${BLOOD_WASM_LD:-$(command -v wasm-ld)}}
