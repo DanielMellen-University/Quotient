@@ -1,0 +1,56 @@
+namespace quotient_core.wire
+
+/// Render a success envelope around an already-rendered result object.
+pub fn success(result: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"v\":1,\"ok\":true,\"result\":")
+    out.push_str(result)
+    out.push_str(",\"steps\":[],\"error\":null}")
+    std.bytes.Bytes.into_str(move out) ?? output_limit_fallback()
+}
+
+priv fn output_limit_fallback() -> str {
+    "{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":\"OUTPUT_LIMIT\",\"message\":\"Response could not be rendered\",\"start\":0,\"end\":0}}"
+}
+
+/// Render a failure envelope with the v1 error fields.
+pub fn failure(error: quotient_engine.json.RequestError) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":")
+    quotient_engine.json.write_string(mut out, error.code)
+    out.push_str(",\"kind\":")
+    quotient_engine.json.write_string(mut out, error.kind)
+    out.push_str(",\"message\":")
+    quotient_engine.json.write_string(mut out, error.message)
+    out.push_str(",\"start\":")
+    out.push_u64(error.start)
+    out.push_str(",\"end\":")
+    out.push_u64(error.end)
+    out.push_str("}}")
+    std.bytes.Bytes.into_str(move out) ?? output_limit_fallback()
+}
+
+pub fn fail_req(code: str, msg: str) -> str {
+    failure(quotient_engine.json.request_error(code, msg))
+}
+
+/// Run one JSON request and return the JSON response. Malformed input
+/// becomes an error envelope instead of a trap.
+pub fn handle_request(request: [u8]) -> str {
+    if request.len() > quotient_engine.api.MAX_REQUEST_BYTES {
+        return fail_req("REQUEST_TOO_LARGE", "Request exceeds the 32768 byte limit")
+    }
+    if !std.bytes.is_valid_utf8(request) {
+        return failure(quotient_engine.json.syntax_error("Request is not valid UTF-8"))
+    }
+    let source = std.text.from_utf8_slice(request) ?? ""
+    let envelope = match quotient_engine.json.parse_envelope(source) {
+        .Ok(env) => env,
+        .Err(error) => return failure(error),
+    }
+    let response = fail_req("UNKNOWN_OP", "Unknown operation")
+    if response.len() > quotient_engine.api.MAX_RESPONSE_BYTES {
+        return fail_req("OUTPUT_LIMIT", "Response exceeds the 262144 byte limit")
+    }
+    response
+}
