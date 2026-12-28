@@ -145,3 +145,43 @@ test('superscript template takes the previous atom as its base', () => {
   valid(empty)
   assert.equal(empty.caret.path[0].slot, 'base')
 })
+
+import { deleteBackward, deleteForward } from '../ui/web/app/math-edit.js'
+
+test('delete backward removes tokens and removes empty structures', () => {
+  const doc = type(createDocument(), 'xy')
+  deleteBackward(doc)
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['x'])
+  const f = createDocument()
+  insertTemplate(f, frac())
+  deleteBackward(f)
+  valid(f)
+  assert.equal(f.root.children[0].type, 'placeholder')
+  assert.equal(f.caret.path.length, 0)
+})
+
+test('delete backward after a filled structure enters its last slot', () => {
+  const g = createDocument([frac([id('a')], [id('b')])])
+  setCaret(g, [], 1)
+  deleteBackward(g)
+  valid(g)
+  assert.equal(g.caret.path[0].slot, 'denominator')
+  assert.equal(g.caret.offset, 1)
+  deleteBackward(g)
+  valid(g)
+  assert.equal(g.root.children[0].denominator.children[0].type, 'placeholder')
+})
+
+test('delete forward removes the next token or enters the next structure', () => {
+  const doc = createDocument([id('a'), id('b')])
+  setCaret(doc, [], 0)
+  deleteForward(doc)
+  valid(doc)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['b'])
+  const s = createDocument([sqrt([id('x')])])
+  setCaret(s, [], 0)
+  deleteForward(s)
+  valid(s)
+  assert.equal(s.caret.path[0].slot, 'radicand')
+})

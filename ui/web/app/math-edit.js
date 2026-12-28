@@ -157,6 +157,85 @@ export function insertTemplate(doc, node, options = {}) {
   return doc
 }
 
+function structureIsEmpty(node) {
+  return slotNames(node).every(name => {
+    const slot = getSlot(node, name)
+    return !slot || isEmptyRow(slot)
+  })
+}
+
+function lastSlot(node) {
+  const names = slotNames(node)
+  return names[names.length - 1]
+}
+
+function firstSlot(node) {
+  return slotNames(node)[0]
+}
+
+export function deleteBackward(doc) {
+  if (deleteSelection(doc)) return doc
+  const r = caretRow(doc)
+  const path = doc.caret.path
+  if (doc.caret.offset > 0 && !isEmptyRow(r)) {
+    const prev = r.children[doc.caret.offset - 1]
+    if (prev.type === 'token') {
+      r.children.splice(doc.caret.offset - 1, 1)
+      doc.caret.offset -= 1
+      normalize(r)
+      if (isEmptyRow(r)) doc.caret.offset = 0
+    } else if (structureIsEmpty(prev)) {
+      r.children.splice(doc.caret.offset - 1, 1)
+      doc.caret.offset -= 1
+      normalize(r)
+      if (isEmptyRow(r)) doc.caret.offset = 0
+    } else {
+      enterSlot(doc, path, doc.caret.offset - 1, lastSlot(prev), true)
+    }
+    return doc
+  }
+  if (path.length === 0) return doc
+  const parent = parentOf(doc.root, path)
+  if (isEmptyRow(r) && structureIsEmpty(parent.node)) {
+    parent.row.children.splice(parent.index, 1)
+    normalize(parent.row)
+    doc.caret = pos(path.slice(0, -1), parent.index)
+    if (isEmptyRow(parent.row)) doc.caret.offset = 0
+    return doc
+  }
+  // Leave the slot to just before the structure.
+  doc.caret = pos(path.slice(0, -1), parent.index)
+  return doc
+}
+
+export function deleteForward(doc) {
+  if (deleteSelection(doc)) return doc
+  const r = caretRow(doc)
+  const path = doc.caret.path
+  if (!isEmptyRow(r) && doc.caret.offset < r.children.length) {
+    const next = r.children[doc.caret.offset]
+    if (next.type === 'token' || structureIsEmpty(next)) {
+      r.children.splice(doc.caret.offset, 1)
+      normalize(r)
+      if (isEmptyRow(r)) doc.caret.offset = 0
+    } else {
+      enterSlot(doc, path, doc.caret.offset, firstSlot(next))
+    }
+    return doc
+  }
+  if (path.length === 0) return doc
+  const parent = parentOf(doc.root, path)
+  if (isEmptyRow(r) && structureIsEmpty(parent.node)) {
+    parent.row.children.splice(parent.index, 1)
+    normalize(parent.row)
+    doc.caret = pos(path.slice(0, -1), parent.index)
+    if (isEmptyRow(parent.row)) doc.caret.offset = 0
+    return doc
+  }
+  doc.caret = pos(path.slice(0, -1), parent.index + 1)
+  return doc
+}
+
 
 export function setCaret(doc, path, offset) {
   const r = rowAt(doc.root, path)
