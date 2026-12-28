@@ -55,7 +55,20 @@ async function solveKeys(page, cases) {
 
 const square = { id: 'square', empty: '^2', slot: 'base', fill: ['3'], full: '3^2' }
 
+const power = { id: 'power', empty: '^', slot: 'base', fill: ['2', '5'], full: '2^5' }
 export const pinnedTemplateScenarios = [
+  {
+    name: 'QT-137 a pinned power supports base and exponent navigation',
+    async fn(page) {
+      await solveKeys(page, [power])
+      await setSource(page, solve, 'x')
+      await click(page, keyButton(solve, 'power'))
+      assert.deepEqual(await editState(page, solve), { source: 'x^', path: '0.upper', focused: true })
+      await page.s.send('Input.insertText', { text: '4' })
+      assert.equal((await editState(page, solve)).source, 'x^4')
+      return 'Tab fills a blank power; an existing base lands directly in the exponent'
+    },
+  },
   {
     name: 'QT-137 a pinned square focuses and fills the first Solve slot',
     async fn(page) {
