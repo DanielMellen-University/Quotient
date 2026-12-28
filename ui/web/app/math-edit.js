@@ -517,9 +517,10 @@ const ARROWS = new Map([
 export function moveArrow(doc, key, extend = false) {
   const move = ARROWS.get(key)
   if (!move) return false
-  const anchor = extend ? doc.anchor || doc.caret : null
+  const start = doc.anchor || doc.caret
+  const anchor = extend ? pos(start.path, start.offset) : null
   if (extend) doc.anchor = null
-  const before = doc.caret
+  const before = pos(doc.caret.path, doc.caret.offset)
   move(doc)
   if (samePos(doc.caret, before) && (key === 'ArrowUp' || key === 'ArrowDown')) {
     moveVerticalEdge(doc, key === 'ArrowUp' ? -1 : 1)

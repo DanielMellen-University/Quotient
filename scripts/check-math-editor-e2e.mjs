@@ -83,6 +83,21 @@ scenario('typing x^2, /, sqrt(, and _ builds structure', async page => {
   return 'superscript, fraction with caret in denominator, radical, subscript'
 })
 
+scenario('keyboard navigation uses visible fraction slots and extends selection', async page => {
+  await setSolve(page, '1/2+x')
+  await page.key('a', 2)
+  await page.key('ArrowLeft')
+  await page.key('ArrowRight')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-num-slot .mq-caret')")), 'right arrow did not enter numerator')
+  await page.key('ArrowDown')
+  assert(await page.evaluate(solveView("!!v.querySelector('.mq-den-slot .mq-caret')")), 'down arrow did not enter denominator')
+  await page.key('ArrowRight', 8)
+  assert(await page.evaluate(solveView("v.querySelectorAll('.mq-selected').length === 1")), 'Shift-arrow did not paint structural selection')
+  const value = await page.evaluate("document.getElementById('solve-input').value")
+  assert(value === '1/2+x', 'navigation changed the source: ' + value)
+  return 'Arrows reached numerator and denominator; Shift-arrow selected a subexpression'
+})
+
 scenario('typed pi and relations render as symbols', async page => {
   await setSolve(page, 'pi <= x >= 2, x != 3')
   const text = await page.evaluate(solveView('v.textContent'))

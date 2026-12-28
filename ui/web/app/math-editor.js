@@ -7,7 +7,8 @@
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
 import { renderMath } from './math-render.js'
-import { documentFromTypingAt } from './math-typing.js'
+import { moveArrow, movePlaceholder, selectAll, selectionEnvelope } from './math-edit.js'
+import { documentFromInputSelection, offsetForPosition } from './math-typing.js'
 
 const VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
 
@@ -26,7 +27,10 @@ export class MathEditor {
     input.classList.add('mq-source')
     input.dataset.mathEditor = 'true'
     this.doc = null
+    this.docValue = null
+    this.structuredCaret = false
     this.watchValue()
+    input.addEventListener('keydown', event => this.handleNavigation(event))
     const sync = () => this.sync()
     for (const name of ['input', 'keyup', 'keydown', 'click', 'select', 'focus', 'blur', 'scroll']) {
       input.addEventListener(name, sync)
@@ -44,7 +48,7 @@ export class MathEditor {
     Object.defineProperty(this.input, 'value', {
       configurable: true,
       get() { return VALUE.get.call(this) },
-      set(v) { VALUE.set.call(this, v); editor.sync() },
+      set(v) { VALUE.set.call(this, v); editor.structuredCaret = false; editor.sync() },
     })
   }
 
@@ -52,15 +56,50 @@ export class MathEditor {
     return VALUE.get.call(this.input)
   }
 
+  handleNavigation(event) {
+    if (event.isComposing || event.defaultPrevented || event.altKey) return
+    this.sync()
+    let handled
+    if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) {
+      handled = movePlaceholder(this.doc, event.shiftKey ? -1 : 1)
+    } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'a') {
+      selectAll(this.doc)
+      handled = true
+    } else if (!event.ctrlKey && !event.metaKey) {
+      handled = moveArrow(this.doc, event.key, event.shiftKey)
+    }
+    if (!handled) return
+    event.preventDefault()
+    this.structuredCaret = true
+    this.mirrorCaret()
+    this.sync()
+  }
+
+  mirrorCaret() {
+    const length = this.value.length
+    const focus = offsetForPosition(this.doc, this.doc.caret, length)
+    const anchor = this.doc.anchor ? offsetForPosition(this.doc, this.doc.anchor, length) : focus
+    // Whole-document selection includes leading/trailing whitespace too.
+    const all = this.doc.anchor && this.doc.anchor.path.length === 0 && this.doc.caret.path.length === 0 &&
+      Math.min(this.doc.anchor.offset, this.doc.caret.offset) === 0 &&
+      Math.max(this.doc.anchor.offset, this.doc.caret.offset) === this.doc.root.children.length
+    this.input.setSelectionRange(all ? 0 : Math.min(anchor, focus), all ? length : Math.max(anchor, focus),
+      anchor > focus ? 'backward' : 'forward')
+  }
+
   sync() {
     const text = this.value
     const focused = document.activeElement === this.input
-    let caretOffset = text.length
-    if (focused && this.input.selectionStart != null) caretOffset = this.input.selectionStart
-    this.doc = documentFromTypingAt(text, caretOffset)
+    if (text !== this.docValue) this.structuredCaret = false
+    if (!this.structuredCaret) {
+      const start = focused ? this.input.selectionStart ?? text.length : text.length
+      const end = focused ? this.input.selectionEnd ?? start : start
+      this.doc = documentFromInputSelection(text, start, end, this.input.selectionDirection)
+      this.docValue = text
+    }
     const empty = text.length === 0
     const caret = focused && !empty ? this.doc.caret : null
-    this.view.innerHTML = empty ? '' : renderMath(this.doc, caret)
+    this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, caret ? selectionEnvelope(this.doc) : null)
     this.view.classList.toggle('mq-empty', empty)
     this.host.classList.toggle('mq-focused', focused)
     this.view.scrollLeft = this.input.scrollLeft
