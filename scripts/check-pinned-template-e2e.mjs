@@ -75,6 +75,21 @@ const calculus = [
 ]
 export const pinnedTemplateScenarios = [
   {
+    name: 'QT-137 all eleven pinned keys target the focused graph expression',
+    async fn(page) {
+      await page.clickLabel('Graph')
+      await reveal(page, graph)
+      const firstSelector = '#rows .row:first-child input.row-input'
+      const first = await page.evaluate("document.querySelector(" + JSON.stringify(firstSelector) + ").value")
+      const solveBefore = (await editState(page, solve)).source
+      for (const test of [square, power, ...roots, ...ratios, ...constants, ...calculus]) await checkInsert(page, graph, test)
+      assert.equal(await page.evaluate("document.querySelector(" + JSON.stringify(firstSelector) + ").value"), first)
+      assert.equal((await editState(page, solve)).source, solveBefore)
+      await page.clickLabel('Solve')
+      return '11 real graph clicks and matched source strings; neighbor and Solve unchanged'
+    },
+  },
+  {
     name: 'QT-137 calculus buttons place the caret in the expression body',
     async fn(page) {
       await solveKeys(page, calculus)
