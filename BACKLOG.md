@@ -249,3 +249,13 @@ rules. A completion marker links the merged work by PR number.
 - **QT-243:** 3D tables and lists of points
 - **QT-244:** Sliders and animation in 3D
 - **QT-245:** 3D save, share, PNG export, and folders, notes, and images in the 3D list
+- **QT-246:** Bring v1 features missing from the live web app into ui/web/app and keep the desktop build aligned
+- **QT-247:** Symbolab parity suite: golden cases for every keyboard key and See All operation
+- **QT-248:** Desmos 2D and 3D parity suite: Playwright scenarios and screenshot goldens
+- **QT-249:** v2 performance and size benchmarks
+- **QT-250:** Fuzzing campaign for new syntax, packs, and wire protocol v2
+- **QT-251:** Accessibility audit for v2 editor, keyboard, graph items, and 3D
+- **QT-252:** README, CHANGELOG, and docs/media refresh for v2
+- **QT-253:** v2 bug bash and error message polish
+- **QT-254:** Release prep v2.0.0 (version bump, CHANGELOG, verified bundles, READY FOR PUBLISH)
+- **QT-255:** Fix ODE answer exponent parentheses in formatting and LaTeX typesetting
