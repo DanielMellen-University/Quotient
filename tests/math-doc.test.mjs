@@ -21,3 +21,29 @@ test('rows copy their children and tokens check their kind', () => {
   const doc = createDocument([token('2', 'number'), token('x', 'identifier')])
   assert.equal(doc.caret.offset, 2)
 })
+
+import {
+  abs, bigop, bracket, ceil, derivative, emptyRow, floor, frac, logbase, matrix, nthroot,
+  paren, piecewise, sqrt, sub, subsup, sup, slotNames,
+} from '../ui/web/app/math-doc.js'
+
+test('constructors build every node kind with row slots', () => {
+  const nodes = [
+    frac(), sup(), sub(), subsup(), sqrt(), nthroot(), logbase(), paren(), bracket(), abs(), floor(), ceil(),
+    bigop('integral', {}, ['lower', 'upper', 'variable']), bigop('sum'), bigop('product'), bigop('limit', {}, ['lower', 'variable']),
+    derivative('derivative', {}, ['variable', 'order']), derivative('partial', {}, ['variable']),
+    piecewise([{ condition: emptyRow() }, { condition: null }], emptyRow()), matrix(2, 3),
+  ]
+  for (const node of nodes) {
+    const doc = createDocument([node])
+    assert.equal(doc.root.children[0].type, node.type)
+    assert.ok(slotNames(node).length > 0)
+  }
+  assert.deepEqual(slotNames(frac()), ['numerator', 'denominator'])
+  assert.deepEqual(slotNames(nthroot()), ['index', 'radicand'])
+  assert.deepEqual(slotNames(matrix(2, 3)).length, 6)
+  assert.deepEqual(slotNames(piecewise([{ condition: emptyRow() }, { condition: null }], emptyRow())), ['value:0', 'condition:0', 'value:1', 'otherwise'])
+  assert.equal(frac().denominator.children[0].type, 'placeholder')
+  assert.throws(() => matrix(0, 2))
+  assert.throws(() => bigop('integralish'))
+})
