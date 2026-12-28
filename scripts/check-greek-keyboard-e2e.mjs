@@ -331,4 +331,24 @@ export const greekKeyboardScenarios = [
       return 'keyboard focus remains named and visibly outlined in high contrast'
     },
   },
+  {
+    name: 'QT-140 each workspace remembers its own Greek tab after reload',
+    async fn(page) {
+      await openGroup(page, solve, lower)
+      await openGroup(page, graph, upper)
+      await page.load()
+      for (const [surface, group] of [[solve, lower], [graph, upper]]) {
+        await page.clickLabel(surface.view)
+        const observed = await page.evaluate(`(() => {
+          const dock = document.querySelector(${JSON.stringify(surface.dock)})
+          const active = dock.querySelector('[role=tabpanel]:not([hidden])')
+          return { hidden: dock.querySelector('.keyboard-panel').hidden, group: active?.dataset.keyboardGroup }
+        })()`)
+        assert.deepEqual(observed, { hidden: false, group: group.tab })
+        await resetGroup(page, surface)
+      }
+      await page.clickLabel('Solve')
+      return 'both expanded states and different Greek alphabets persist independently'
+    },
+  },
 ]
