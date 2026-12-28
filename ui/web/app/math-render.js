@@ -89,6 +89,23 @@ export function renderNode(node, path = [], index = 0, caret = null) {
       return renderPlaceholder()
     case 'frac':
       return renderFrac(node, path, index, caret)
+    case 'sup':
+      return '<span class="mq-script mq-sup">' +
+        slot(node, 'base', path, index, caret, 'mq-base') +
+        '<span class="mq-scripts mq-scripts-up">' + slot(node, 'upper', path, index, caret, 'mq-upper') + '</span>' +
+        '</span>'
+    case 'sub':
+      return '<span class="mq-script mq-sub">' +
+        slot(node, 'base', path, index, caret, 'mq-base') +
+        '<span class="mq-scripts mq-scripts-down">' + slot(node, 'lower', path, index, caret, 'mq-lower') + '</span>' +
+        '</span>'
+    case 'subsup':
+      return '<span class="mq-script mq-subsup">' +
+        slot(node, 'base', path, index, caret, 'mq-base') +
+        '<span class="mq-scripts mq-scripts-both">' +
+        slot(node, 'upper', path, index, caret, 'mq-upper') +
+        slot(node, 'lower', path, index, caret, 'mq-lower') +
+        '</span></span>'
     default:
       return '<span class="mq-unknown">' + escapeHtml(node.type) + '</span>'
   }
