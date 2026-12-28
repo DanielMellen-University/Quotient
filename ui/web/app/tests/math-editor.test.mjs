@@ -426,3 +426,23 @@ test('structured clipboard rejects unknown versions and oversized or malformed m
   assert.equal(expressionFromClipboardJson(encode({ type: 'token', kind: 'html', value: '<b>' })), null)
   assert.equal(expressionFromClipboardJson(encode({ type: 'surprise' })), null)
 })
+
+test('LaTeX clipboard parses nested fractions, roots, Greek, scripts, and fences', async () => {
+  const { documentFromClipboardLatex } = await import('../math-typing.js')
+  const doc = documentFromClipboardLatex('$\\frac{{x}_{1}^{2}+\\pi}{\\sqrt[3]{\\left(y+1\\right)}}$')
+  assert.equal(doc.root.children[0].type, 'frac')
+  const f = doc.root.children[0]
+  assert.equal(f.numerator.children[0].type, 'subsup')
+  assert.equal(f.numerator.children[2].value, 'pi')
+  assert.equal(f.denominator.children[0].type, 'nthroot')
+  assert.equal(f.denominator.children[0].radicand.children[0].type, 'paren')
+  assert.equal(validateDocument(doc).ok, true)
+})
+
+test('unsupported or malformed clipboard LaTeX falls back instead of being partially applied', async () => {
+  const { documentFromClipboardLatex } = await import('../math-typing.js')
+  assert.equal(documentFromClipboardLatex('\\frac{1}'), null)
+  assert.equal(documentFromClipboardLatex('\\unfamiliar{a}'), null)
+  assert.equal(documentFromClipboardLatex('\\left(x\\right]'), null)
+  assert.equal(documentFromClipboardLatex('{'.repeat(26) + 'x' + '}'.repeat(26)), null)
+})
