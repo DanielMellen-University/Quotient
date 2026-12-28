@@ -212,3 +212,60 @@ export function toEngineSource(doc) {
   }
 }
 
+// Plain text
+
+function plainRow(r) {
+  if (isEmptyRow(r)) return '[]'
+  return r.children.map(plainNode).join('')
+}
+
+function group(text) {
+  return /^[A-Za-z0-9_.]+$/.test(text) ? text : '(' + text + ')'
+}
+
+function plainNode(node) {
+  switch (node.type) {
+    case 'token': return node.value
+    case 'placeholder': return '[]'
+    case 'frac': return group(plainRow(node.numerator)) + '/' + group(plainRow(node.denominator))
+    case 'sqrt': return 'sqrt(' + plainRow(node.radicand) + ')'
+    case 'nthroot': return 'root(' + plainRow(node.index) + ', ' + plainRow(node.radicand) + ')'
+    case 'logbase': return 'log_' + group(plainRow(node.base)) + '(' + plainRow(node.argument) + ')'
+    case 'abs': return '|' + plainRow(node.body) + '|'
+    case 'floor': return 'floor(' + plainRow(node.body) + ')'
+    case 'ceil': return 'ceil(' + plainRow(node.body) + ')'
+    case 'paren': return '(' + plainRow(node.body) + ')'
+    case 'bracket': return '[' + plainRow(node.body) + ']'
+    case 'sup': return group(plainRow(node.base)) + '^' + group(plainRow(node.upper))
+    case 'sub': return plainRow(node.base) + '_' + group(plainRow(node.lower))
+    case 'subsup': return plainRow(node.base) + '_' + group(plainRow(node.lower)) + '^' + group(plainRow(node.upper))
+    case 'matrix': return '[' + node.cells.map(line => '[' + line.map(plainRow).join(', ') + ']').join(', ') + ']'
+    case 'piecewise': {
+      const parts = node.branches.map(b => plainRow(b.value) + (b.condition === null ? '' : ' if ' + plainRow(b.condition)))
+      if (node.otherwise !== undefined) parts.push(plainRow(node.otherwise) + ' otherwise')
+      return '{ ' + parts.join('; ') + ' }'
+    }
+    case 'bigop': {
+      let text = node.op
+      if (node.lower !== undefined || node.variable !== undefined) {
+        text += '[' + (node.variable !== undefined ? plainRow(node.variable) + (node.lower !== undefined ? ' = ' : '') : '') + (node.lower !== undefined ? plainRow(node.lower) : '') + ']'
+      }
+      if (node.upper !== undefined) text += ' to ' + plainRow(node.upper)
+      return text + '(' + plainRow(node.body) + ')'
+    }
+    case 'derivative': {
+      let text = node.kind === 'partial' ? 'partial' : 'd/d' + (node.variable !== undefined ? plainRow(node.variable) : 'x')
+      if (node.order !== undefined) text += '^' + group(plainRow(node.order))
+      if (node.kind === 'partial' && node.variable !== undefined) text += '/partial ' + plainRow(node.variable)
+      return text + '(' + plainRow(node.body) + ')'
+    }
+    default: return ''
+  }
+}
+
+export function toPlainText(doc) {
+  const root = doc.root ? doc.root : doc
+  if (isEmptyRow(root)) return ''
+  return root.children.map(plainNode).join('')
+}
+

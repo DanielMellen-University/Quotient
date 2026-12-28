@@ -436,3 +436,17 @@ test('empty slots serialize to an incomplete-input state with slot paths', () =>
   const m = createDocument([matrix(1, 2, [[num(1)], undefined])])
   assert.deepEqual(source(m).emptySlots.map(s => s.path), ['0.cell:0:1'])
 })
+
+import { toPlainText } from '../ui/web/app/math-serialize.js'
+
+test('plain text is readable and marks empty slots', () => {
+  assert.equal(toPlainText(createDocument([frac([num(1)], [frac([num(2)], [num(3)])])])), '1/(2/3)')
+  assert.equal(toPlainText(createDocument([frac([id('x')], undefined)])), 'x/([])')
+  assert.equal(toPlainText(createDocument()), '')
+  assert.equal(toPlainText(createDocument([abs([id('x')])])), '|x|')
+  assert.equal(toPlainText(createDocument([bracket([id('x')])])), '[x]')
+  assert.equal(toPlainText(createDocument([nthroot([num(3)], [id('x')])])), 'root(3, x)')
+  assert.equal(toPlainText(createDocument([sup([id('x')], [num(2)])])), 'x^2')
+  assert.equal(toPlainText(createDocument([matrix(2, 2, [[num(1), num(2)], [num(3), num(4)]])])), '[[1, 2], [3, 4]]')
+  assert.equal(toPlainText(createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }], [num(0)])])), '{ x if x>0; 0 otherwise }')
+})
