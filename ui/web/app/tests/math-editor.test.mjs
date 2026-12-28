@@ -279,3 +279,14 @@ test('native offsets bridge the visible slots without using synthetic root spans
   assert.equal(offsetForPosition(documentFromTyping('2/'), { path: [{ index: 0, slot: 'denominator' }], offset: 0 }, 2), 2)
   assert.equal(offsetForPosition(documentFromTyping(''), { path: [], offset: 0 }, 0), 0)
 })
+
+test('native full-field selection includes an entire fraction in either direction', async () => {
+  const { documentFromInputSelection } = await import('../math-typing.js')
+  const { selectedExpression } = await import('../math-edit.js')
+  for (const direction of ['forward', 'backward']) {
+    const doc = documentFromInputSelection('2/3', 0, 3, direction)
+    assert.deepEqual(doc.anchor.path, [])
+    assert.deepEqual(doc.caret.path, [])
+    assert.equal(selectedExpression(doc).children[0].type, 'frac')
+  }
+})

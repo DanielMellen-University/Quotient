@@ -502,3 +502,20 @@ export function offsetForPosition(doc, position, textLength) {
   const value = left?.end ?? right?.start ?? range?.start ?? fallback
   return Math.max(0, Math.min(textLength, value))
 }
+
+export function documentFromInputSelection(value, start, end = start, direction = 'none') {
+  const doc = documentFromTyping(value)
+  const length = String(value ?? '').length
+  function edge(offset) {
+    if (offset <= 0) return { path: [], offset: 0 }
+    if (offset >= length) return { path: [], offset: isEmptyRow(doc.root) ? 0 : doc.root.children.length }
+    return caretForOffset(doc, offset)
+  }
+  if (start === end) {
+    doc.caret = caretForOffset(doc, start ?? length)
+  } else {
+    doc.anchor = edge(direction === 'backward' ? end : start)
+    doc.caret = edge(direction === 'backward' ? start : end)
+  }
+  return doc
+}
