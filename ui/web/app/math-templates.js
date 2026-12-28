@@ -61,6 +61,7 @@ export const BASIC_TEMPLATES = Object.freeze([
   ['prime', 'Prime derivative mark', '□′', true],
   ['partial', 'Partial derivative', '∂/∂□', true],
   ['definite-integral', 'Definite integral', '∫', true],
+  ['limit', 'Limit', 'lim', true],
 ].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
 
 // Basic tab

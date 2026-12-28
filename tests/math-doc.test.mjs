@@ -752,3 +752,14 @@ test('Basic Definite integral enters lower then upper bound', () => {
   }
   assert.equal(source(doc).source, 'int(x, t, 0, 1)')
 })
+
+test('Basic Limit enters its destination and keeps a variable slot', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'limit', edit)
+  for (const [slot, text] of [['lower', '0'], ['body', 'f'], ['variable', 'x']]) {
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    type(doc, text)
+    if (slot !== 'variable') assert.ok(edit.movePlaceholder(doc, 1))
+  }
+  assert.equal(source(doc).source, 'limit(f, x, 0)')
+})
