@@ -332,7 +332,7 @@ function wireGraph() {
   let drag = null
   const local = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
   cv.addEventListener('pointerdown', guard(e => {
-    cv.setPointerCapture(e.pointerId)
+    if (e.isTrusted) cv.setPointerCapture(e.pointerId)
     const [x, y] = local(e)
     pointers.set(e.pointerId, [x, y])
     drag = { x, y, sx: x, sy: y, moved: false }
