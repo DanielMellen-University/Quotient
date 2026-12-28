@@ -1,0 +1,351 @@
+/// Direct native accessibility tests (QT-107): focus rings, Tab order,
+/// traps, skip links, focus restoration, labels, and spoken math.
+namespace quotient_ui.a11y_tests
+
+fn spoken(source: str) -> str {
+    match quotient_engine.parser.parse(source) {
+        .Ok(p) => {
+            if p.statements.len() == 0u64 { return "unparsed" }
+            quotient_ui.a11y.speak_expr(p.statements[0u64].expression)
+        }
+        .Err(_) => "unparsed"
+    }
+}
+
+fn navigator() -> quotient_ui.a11y.Navigator {
+    quotient_ui.a11y.new_navigator(quotient_ui.a11y.default_registry())
+}
+
+fn joined(ids: Vec<str>) -> str {
+    let out = ""
+    for i in 0u64..ids.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push(ids[i])
+    }
+    move out
+}
+
+fn ratio(a: ui.Color, b: ui.Color) -> f32 {
+    quotient_ui.design.contrast_ratio(a, b)
+}
+
+test "focus ring is a crisp 2px accent ring offset outside the control" {
+    let light = quotient_ui.a11y.focus_ring_spec(quotient_ui.design.light())
+    let dark = quotient_ui.a11y.focus_ring_spec(quotient_ui.design.dark())
+    assert light.width == 2.0 && dark.width == 2.0
+    assert light.offset == 2.0
+    assert light.radius > quotient_ui.design.RADIUS_CONTROL
+    assert quotient_ui.design.rgb_u32(light.color) == quotient_ui.design.rgb_u32(quotient_ui.design.light().accent)
+    assert quotient_ui.design.rgb_u32(dark.color) == quotient_ui.design.rgb_u32(quotient_ui.design.dark().accent)
+}
+
+test "focus rings clear 3:1 non-text contrast in every palette" {
+    let hc_light = quotient_ui.settings_drawer.high_contrast_light()
+    let hc_dark = quotient_ui.settings_drawer.high_contrast_dark()
+    for t in [quotient_ui.design.light(), quotient_ui.design.dark(), hc_light, hc_dark] {
+        assert quotient_ui.a11y.focus_ring_visible(t, t.canvas)
+        assert quotient_ui.a11y.focus_ring_visible(t, t.surface)
+        assert quotient_ui.a11y.focus_ring_visible(t, t.raised)
+    }
+}
+
+test "accessible palettes lift secondary text to WCAG AA" {
+    let l = quotient_ui.a11y.accessible_light()
+    let d = quotient_ui.a11y.accessible_dark()
+    assert ratio(l.subtle, l.canvas) >= 4.5
+    assert ratio(l.subtle, l.surface) >= 4.5
+    assert ratio(d.subtle, d.canvas) >= 4.5
+    assert ratio(d.subtle, d.surface) >= 4.5
+    assert ratio(d.subtle, d.raised) >= 4.5
+    assert quotient_ui.design.rgb_u32(l.ink) == quotient_ui.design.rgb_u32(quotient_ui.design.light().ink)
+    assert quotient_ui.design.rgb_u32(d.accent) == quotient_ui.design.rgb_u32(quotient_ui.design.dark().accent)
+}
+
+test "accessible tokens follow theme and keep high-contrast palettes" {
+    let p = quotient_ui.settings_drawer.defaults()
+    let light = quotient_ui.a11y.accessible_tokens(p, false)
+    assert !light.dark
+    let hc = quotient_ui.settings_drawer.defaults()
+    hc.high_contrast = true
+    let t = quotient_ui.a11y.accessible_tokens(hc, true)
+    assert quotient_ui.design.rgb_u32(t.canvas) == 0u32
+    assert ratio(t.subtle, t.canvas) >= 7.0
+}
+
+test "default Tab order starts with skip links and follows the layout" {
+    let order = quotient_ui.a11y.tab_order(quotient_ui.a11y.default_registry())
+    assert joined(order) == "skip-to-input skip-to-results skip-to-graph tab-solve tab-graph toggle-theme open-settings open-palette expression-rail math-input open-keypad solve-results graph-canvas"
+}
+
+test "registering a repeated id replaces it without moving it" {
+    let r = quotient_ui.a11y.new_registry()
+    quotient_ui.a11y.register(mut r, quotient_ui.a11y.control("a", "A", quotient_ui.a11y.ControlRole.Button, "g"))
+    quotient_ui.a11y.register(mut r, quotient_ui.a11y.control("b", "B", quotient_ui.a11y.ControlRole.Button, "g"))
+    quotient_ui.a11y.register(mut r, quotient_ui.a11y.control("a", "Alpha", quotient_ui.a11y.ControlRole.Button, "g"))
+    assert joined(quotient_ui.a11y.tab_order(r)) == "a b"
+    if quotient_ui.a11y.lookup(r, "a") is .Some(c) { assert c.label == "Alpha" } else { assert false }
+    quotient_ui.a11y.unregister(mut r, "a")
+    assert joined(quotient_ui.a11y.tab_order(r)) == "b"
+    assert quotient_ui.a11y.lookup(r, "a") is .None
+}
+
+test "Tab moves forward through the order and wraps" {
+    let n = navigator()
+    assert quotient_ui.a11y.tab(mut n) == "skip-to-input"
+    assert quotient_ui.a11y.tab(mut n) == "skip-to-results"
+    n.focused = "graph-canvas"
+    assert quotient_ui.a11y.tab(mut n) == "skip-to-input"
+}
+
+test "Shift+Tab moves backward and wraps to the end" {
+    let n = navigator()
+    assert quotient_ui.a11y.shift_tab(mut n) == "graph-canvas"
+    assert quotient_ui.a11y.shift_tab(mut n) == "solve-results"
+    n.focused = "skip-to-input"
+    assert quotient_ui.a11y.shift_tab(mut n) == "graph-canvas"
+}
+
+test "Tab skips disabled controls" {
+    let n = navigator()
+    let at = quotient_ui.a11y.index_of(n.registry, "tab-graph")
+    n.registry.items[at].disabled = true
+    n.focused = "tab-solve"
+    assert quotient_ui.a11y.tab(mut n) == "toggle-theme"
+    assert quotient_ui.a11y.shift_tab(mut n) == "tab-solve"
+    assert !quotient_ui.a11y.focus(mut n, "tab-graph")
+}
+
+test "focusable order lists only reachable controls" {
+    let n = navigator()
+    let before = quotient_ui.a11y.focusable_order(n).len()
+    let at = quotient_ui.a11y.index_of(n.registry, "open-keypad")
+    n.registry.items[at].disabled = true
+    assert quotient_ui.a11y.focusable_order(n).len() + 1u64 == before
+}
+fn with_palette() -> quotient_ui.a11y.Navigator {
+    let n = navigator()
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("palette-query", "Search commands", quotient_ui.a11y.ControlRole.TextField, "palette"))
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("palette-first", "Switch to Solve", quotient_ui.a11y.ControlRole.ListItem, "palette"))
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("palette-last", "Keyboard Shortcuts", quotient_ui.a11y.ControlRole.ListItem, "palette"))
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("settings-close", "Close settings", quotient_ui.a11y.ControlRole.Button, "settings"))
+    quotient_ui.a11y.register(mut n.registry, quotient_ui.a11y.control("settings-theme", "Theme", quotient_ui.a11y.ControlRole.Switch, "settings"))
+    move n
+}
+
+test "opening a modal traps Tab inside it and wraps" {
+    let n = with_palette()
+    n.focused = "math-input"
+    quotient_ui.a11y.open_trap(mut n, "palette", "")
+    assert quotient_ui.a11y.trap_active(n)
+    assert n.focused == "palette-query"
+    assert quotient_ui.a11y.tab(mut n) == "palette-first"
+    assert quotient_ui.a11y.tab(mut n) == "palette-last"
+    assert quotient_ui.a11y.tab(mut n) == "palette-query"
+    assert quotient_ui.a11y.shift_tab(mut n) == "palette-last"
+    assert joined(quotient_ui.a11y.focusable_order(n)) == "palette-query palette-first palette-last"
+}
+
+test "focus outside the trap cannot be set while a modal is open" {
+    let n = with_palette()
+    quotient_ui.a11y.open_trap(mut n, "palette", "palette-first")
+    assert n.focused == "palette-first"
+    assert !quotient_ui.a11y.focus(mut n, "tab-solve")
+    assert n.focused == "palette-first"
+}
+
+test "closing a modal restores the focus from before it opened" {
+    let n = with_palette()
+    n.focused = "math-input"
+    quotient_ui.a11y.open_trap(mut n, "palette", "")
+    quotient_ui.a11y.tab(mut n)
+    quotient_ui.a11y.close_trap(mut n)
+    assert !quotient_ui.a11y.trap_active(n)
+    assert n.focused == "math-input"
+    assert quotient_ui.a11y.tab(mut n) == "open-keypad"
+}
+
+test "nested drawers restore the outer trap and then the page focus" {
+    let n = with_palette()
+    n.focused = "open-settings"
+    quotient_ui.a11y.open_trap(mut n, "settings", "settings-theme")
+    assert n.focused == "settings-theme"
+    quotient_ui.a11y.open_trap(mut n, "palette", "")
+    assert n.trap == "palette"
+    quotient_ui.a11y.close_trap(mut n)
+    assert n.trap == "settings"
+    assert n.focused == "settings-theme"
+    assert quotient_ui.a11y.tab(mut n) == "settings-close"
+    quotient_ui.a11y.close_trap(mut n)
+    assert !quotient_ui.a11y.trap_active(n)
+    assert n.focused == "open-settings"
+}
+
+test "closing a trap with nothing saved clears the trap" {
+    let n = navigator()
+    n.focused = "tab-solve"
+    quotient_ui.a11y.close_trap(mut n)
+    assert n.focused == "tab-solve"
+    assert !quotient_ui.a11y.trap_active(n)
+}
+
+test "skip links jump focus to the math input, results, and graph" {
+    let n = navigator()
+    let links = quotient_ui.a11y.skip_links()
+    assert links.len() == 3u64
+    assert links[0u64].label == "Skip to math input"
+    assert quotient_ui.a11y.tab(mut n) == "skip-to-input"
+    assert quotient_ui.a11y.activate_skip_link(mut n, "skip-to-input") == "math-input"
+    assert quotient_ui.a11y.activate_skip_link(mut n, "skip-to-results") == "solve-results"
+    assert quotient_ui.a11y.activate_skip_link(mut n, "skip-to-graph") == "graph-canvas"
+    assert quotient_ui.a11y.activate_skip_link(mut n, "missing") == "graph-canvas"
+}
+
+test "controls carry descriptive labels and roles" {
+    let r = quotient_ui.a11y.default_registry()
+    if quotient_ui.a11y.lookup(r, "math-input") is .Some(c) {
+        assert c.label == "Math input"
+        assert quotient_ui.a11y.role_name(c.role) == "text field"
+        assert quotient_ui.a11y.engine_role(c.role) == ui.engine.Role.TextField
+    } else { assert false }
+    if quotient_ui.a11y.lookup(r, "toggle-theme") is .Some(c) {
+        assert quotient_ui.a11y.describe_control(c) == "Dark mode, switch"
+        assert quotient_ui.a11y.engine_role(c.role) == ui.engine.Role.Switch
+    } else { assert false }
+    let tab = quotient_ui.a11y.control("tab-solve", "Solve", quotient_ui.a11y.ControlRole.Tab, "header")
+    tab.flags = ui.SELECTED
+    assert quotient_ui.a11y.describe_control(tab) == "Solve, tab, selected"
+    let slider = quotient_ui.a11y.control("slider-a", "Parameter a", quotient_ui.a11y.ControlRole.Slider, "graph")
+    slider.value = "2.5"
+    slider.disabled = true
+    assert quotient_ui.a11y.describe_control(slider) == "Parameter a, slider, 2.5, dimmed"
+}
+
+test "quadratic equation is spoken in plain English" {
+    assert spoken("x^2 - 5x + 6 = 0") == "x squared minus 5 x plus 6 equals 0"
+}
+
+test "sums, products, negatives, and fractions are spoken" {
+    assert spoken("a/b") == "a over b"
+    assert spoken("2x + 3") == "2 x plus 3"
+    assert spoken("-x") == "minus x"
+    assert spoken("2*3") == "2 times 3"
+    assert spoken("1/2") == "1 over 2"
+}
+
+test "powers, superscripts, and grouped bases are spoken" {
+    assert spoken("x^3") == "x cubed"
+    assert spoken("x^4") == "x to the power of 4"
+    assert spoken("(x+1)^2") == "open parenthesis x plus 1 close parenthesis squared"
+    assert spoken("x_1^2") == "x sub 1 squared"
+    assert spoken("pi r^2") == "pi r squared"
+}
+
+test "radicals are spoken" {
+    assert spoken("sqrt(x)") == "square root of x"
+    assert spoken("cbrt(x)") == "cube root of x"
+    assert spoken("root(4, x)") == "fourth root of x"
+}
+
+test "trig, log, and absolute value functions are spoken" {
+    assert spoken("sin(x)") == "sine of x"
+    assert spoken("cos(x)") == "cosine of x"
+    assert spoken("tan(x)") == "tangent of x"
+    assert spoken("ln(x)") == "natural log of x"
+    assert spoken("log(x)") == "log of x"
+    assert spoken("abs(x)") == "absolute value of x"
+}
+
+test "Greek letters and subscripts are spoken" {
+    assert spoken("alpha + beta") == "alpha plus beta"
+    assert spoken("theta^2") == "theta squared"
+    assert spoken("x_1") == "x sub 1"
+    assert spoken("sub(a, n)") == "a sub n"
+}
+
+test "inequalities and equalities are spoken" {
+    assert spoken("x < 3") == "x is less than 3"
+    assert spoken("x <= 3") == "x is less than or equal to 3"
+    assert spoken("x > 3") == "x is greater than 3"
+    assert spoken("x >= 3") == "x is greater than or equal to 3"
+}
+
+test "plus or minus is spoken" {
+    assert spoken("a pm b") == "a plus or minus b"
+}
+
+test "derivatives are spoken" {
+    assert spoken("diff(x^2, x)") == "the derivative of x squared with respect to x"
+    assert spoken("diff(x^3, x, 2)") == "the second derivative of x cubed with respect to x"
+    assert spoken("partial(x y, y)") == "the partial derivative of x y with respect to y"
+}
+
+test "integrals are spoken" {
+    assert spoken("int(x^2, x)") == "integral of x squared d x"
+    assert spoken("int(x, x, 0, 1)") == "integral from 0 to 1 of x d x"
+    assert spoken("integrate(x, x)") == "integral of x d x"
+}
+
+test "limits are spoken" {
+    assert spoken("lim(1/x, x, 0)") == "limit as x approaches 0 of 1 over x"
+}
+
+test "sums are spoken" {
+    assert spoken("sum(k, k, 1, n)") == "sum from k equals 1 to n of k"
+    assert spoken("sum(k^2, k, 1, n)") == "sum from k equals 1 to n of k squared"
+}
+
+test "matrices are spoken row by row" {
+    assert spoken("[[1, 2], [3, 4]]") == "2 by 2 matrix with rows 1, 2 and 3, 4"
+}
+
+test "speak_source joins statements and rejects bad input" {
+    if quotient_ui.a11y.speak_source("sqrt(x) = 2") is .Some(s) {
+        assert s == "square root of x equals 2"
+    } else { assert false }
+    assert quotient_ui.a11y.speak_source("(((") is .None
+}
+
+test "screen reader tree labels math with spoken English" {
+    let t = quotient_ui.a11y.new_tree()
+    quotient_ui.a11y.push_math_source(mut t, "eq", "solve-results", "x^2 - 5x + 6 = 0")
+    quotient_ui.a11y.push_math_source(mut t, "bad", "solve-results", "(((")
+    if quotient_ui.a11y.find_node(t, "eq") is .Some(node) {
+        assert node.label == "x squared minus 5 x plus 6 equals 0"
+        assert node.parent == "solve-results"
+        assert node.role == ui.engine.Role.Label
+        assert quotient_ui.a11y.speak_node(node) == "x squared minus 5 x plus 6 equals 0, text, read-only"
+    } else { assert false }
+    if quotient_ui.a11y.find_node(t, "bad") is .Some(node) { assert node.label == "(((" } else { assert false }
+    assert quotient_ui.a11y.find_node(t, "none") is .None
+}
+
+test "push_math speaks an AST expression" {
+    let t = quotient_ui.a11y.new_tree()
+    match quotient_engine.parser.parse("a/b") {
+        .Ok(p) => quotient_ui.a11y.push_math(mut t, "frac", "", p.statements[0u64].expression)
+        .Err(_) => assert false
+    }
+    if quotient_ui.a11y.find_node(t, "frac") is .Some(node) { assert node.label == "a over b" } else { assert false }
+}
+
+test "control tree mirrors the registry and marks keyboard focus" {
+    let n = navigator()
+    n.focused = "tab-solve"
+    let at = quotient_ui.a11y.index_of(n.registry, "tab-graph")
+    n.registry.items[at].disabled = true
+    let t = quotient_ui.a11y.control_tree(n)
+    assert t.nodes.len() == n.registry.items.len()
+    if quotient_ui.a11y.find_node(t, "tab-solve") is .Some(node) {
+        assert node.focused
+        assert node.role == ui.engine.Role.Button
+        assert node.parent == "header"
+        assert quotient_ui.a11y.speak_node(node) == "Solve, button"
+    } else { assert false }
+    if quotient_ui.a11y.find_node(t, "tab-graph") is .Some(node) {
+        assert !node.focused
+        assert quotient_ui.a11y.speak_node(node) == "Graph, button, dimmed"
+    } else { assert false }
+    if quotient_ui.a11y.find_node(t, "math-input") is .Some(node) {
+        assert quotient_ui.a11y.speak_node(node) == "Math input, text field"
+    } else { assert false }
+}
