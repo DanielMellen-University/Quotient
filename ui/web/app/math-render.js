@@ -1,0 +1,103 @@
+// QT-134: renders a structured math document (math-doc.js) as typeset HTML
+// for the WYSIWYG editor. The output is a string, so it can be unit tested
+// in Node and dropped into the editor view in the browser.
+//
+// Every row is wrapped in <span class="mq-row" data-path="..."> and every
+// child carries data-index, so the caret can be placed at a gap between
+// children. Empty slots render a dashed placeholder box.
+
+import { DELIMITERS, getSlot, isEmptyRow, pathKey } from './math-doc.js'
+
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+
+export function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, ch => ESCAPES[ch])
+}
+
+const GLYPHS = {
+  pi: '\u03c0', inf: '\u221e', infinity: '\u221e',
+  '<=': '\u2264', '>=': '\u2265', '!=': '\u2260',
+  '*': '\u22c5', '-': '\u2212',
+  alpha: '\u03b1', beta: '\u03b2', gamma: '\u03b3', delta: '\u03b4', epsilon: '\u03b5',
+  zeta: '\u03b6', eta: '\u03b7', theta: '\u03b8', iota: '\u03b9', kappa: '\u03ba',
+  lambda: '\u03bb', mu: '\u03bc', nu: '\u03bd', xi: '\u03be', rho: '\u03c1',
+  sigma: '\u03c3', tau: '\u03c4', upsilon: '\u03c5', phi: '\u03c6', chi: '\u03c7',
+  psi: '\u03c8', omega: '\u03c9',
+}
+
+const UPRIGHT_FUNCTIONS = new Set([
+  'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
+  'arcsin', 'arccos', 'arctan', 'ln', 'log', 'exp', 'lim', 'max', 'min', 'gcd', 'lcm', 'det',
+])
+
+export function tokenGlyph(node) {
+  if (GLYPHS[node.value] !== undefined && (node.kind !== 'identifier' || node.value.length > 1)) return GLYPHS[node.value]
+  return node.value
+}
+
+function tokenClass(node) {
+  if (node.kind === 'number') return 'mq-tok mq-num'
+  if (node.kind === 'operator') return 'mq-tok mq-op'
+  if (node.kind === 'identifier') return UPRIGHT_FUNCTIONS.has(node.value) ? 'mq-tok mq-fn' : 'mq-tok mq-id'
+  if (GLYPHS[node.value] !== undefined && node.value.length > 1) return 'mq-tok mq-sym'
+  return 'mq-tok mq-sym'
+}
+
+function caretHtml(caret, path, offset) {
+  if (!caret || caret.offset !== offset || pathKey(caret.path) !== pathKey(path)) return ''
+  return '<span class="mq-caret" aria-hidden="true"></span>'
+}
+
+export function renderPlaceholder() {
+  return '<span class="mq-ph" aria-hidden="true"></span>'
+}
+
+// Renders a row and its children. path is the cursor path of this row.
+export function renderRow(r, path = [], caret = null) {
+  const key = escapeHtml(pathKey(path))
+  let inner = ''
+  if (isEmptyRow(r)) {
+    inner = caretHtml(caret, path, 0) + renderPlaceholder()
+  } else {
+    r.children.forEach((child, index) => {
+      inner += caretHtml(caret, path, index)
+      inner += '<span class="mq-child" data-index="' + index + '">' + renderNode(child, path, index, caret) + '</span>'
+    })
+    inner += caretHtml(caret, path, r.children.length)
+  }
+  return '<span class="mq-row" data-path="' + key + '">' + inner + '</span>'
+}
+
+function slot(node, name, path, index, caret, cls) {
+  const childPath = path.concat([{ index, slot: name }])
+  return '<span class="mq-slot ' + cls + '" data-slot="' + escapeHtml(name) + '">' + renderRow(getSlot(node, name), childPath, caret) + '</span>'
+}
+
+function renderFrac(node, path, index, caret) {
+  return '<span class="mq-frac">' +
+    slot(node, 'numerator', path, index, caret, 'mq-num-slot') +
+    '<span class="mq-bar" aria-hidden="true"></span>' +
+    slot(node, 'denominator', path, index, caret, 'mq-den-slot') +
+    '</span>'
+}
+
+export function renderNode(node, path = [], index = 0, caret = null) {
+  switch (node.type) {
+    case 'token':
+      return '<span class="' + tokenClass(node) + '">' + escapeHtml(tokenGlyph(node)) + '</span>'
+    case 'placeholder':
+      return renderPlaceholder()
+    case 'frac':
+      return renderFrac(node, path, index, caret)
+    default:
+      return '<span class="mq-unknown">' + escapeHtml(node.type) + '</span>'
+  }
+}
+
+// Renders a whole document. caret is { path, offset } or null.
+export function renderMath(doc, caret = null) {
+  const root = doc.root ? doc.root : doc
+  return '<span class="mq-math">' + renderRow(root, [], caret) + '</span>'
+}
+
+export { DELIMITERS }
