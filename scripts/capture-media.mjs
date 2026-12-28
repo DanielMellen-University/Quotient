@@ -163,3 +163,51 @@ class Page {
   }
 }
 
+async function main() {
+  if (!existsSync(join(webDir, 'surface.wasm'))) {
+    throw new Error('no ui.web bundle at ' + webDir + '; run scripts/build-ui-web.sh first')
+  }
+  await mkdir(outDir, { recursive: true })
+  const server = await serveBundle(webDir)
+  const { chrome, page: target, profile } = await launchChrome(findChrome())
+  let session = null
+  try {
+    const ws = new WebSocket(target.webSocketDebuggerUrl)
+    session = new Session(ws)
+    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej })
+    await session.send('Page.enable')
+    await session.send('Runtime.enable')
+    const page = new Page(session, 'http://127.0.0.1:' + server.address().port)
+
+    // Solve tab, solved quadratic, dark then light.
+    await page.load()
+    await page.setDark(true)
+    await page.click('x^2 - 5x + 6 = 0')
+    await page.click('Solve now')
+    await page.shotSurface('live-solve-dark')
+    await page.setDark(false)
+    await page.shotSurface('live-solve-light')
+
+    // Graph tab, y = sin(x), light then dark, plus zoom steps in dark.
+    await page.click('Graph')
+    await page.shotSurface('live-graph-light')
+    await page.setDark(true)
+    await page.shotSurface('live-graph-dark')
+    await page.shotSurface('live-graph-zoom-0')
+    for (let i = 1; i <= 3; i++) {
+      await page.click('Zoom in')
+      await page.shotSurface('live-graph-zoom-' + i)
+    }
+    for (let i = 2; i >= 0; i--) {
+      await page.click('Zoom out')
+      await page.shotSurface('live-graph-zoom-back-' + i)
+    }
+    ws.close()
+  } finally {
+    chrome.kill('SIGKILL')
+    server.close()
+    await rm(profile, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+main().catch(err => { console.error(err.message || err); process.exit(1) })
