@@ -1,0 +1,139 @@
+// QT-119: check the core WASM pack against the standalone engine.
+// usage: node scripts/check-core-pack.mjs QUOTIENT_CORE_WASM QUOTIENT_ENGINE_WASM
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { readGoldens } from "../engine/tests/golden.mjs";
+import { CASE_COUNT, parserCorpus } from "../engine/tests/parser-corpus.mjs";
+import { openEngine } from "../engine/tests/wasm-client.mjs";
+
+if (process.argv.length !== 4) {
+  throw new Error("usage: node scripts/check-core-pack.mjs QUOTIENT_CORE_WASM QUOTIENT_ENGINE_WASM");
+}
+
+const coreBytes = readFileSync(process.argv[2]);
+const engineBytes = readFileSync(process.argv[3]);
+const budgets = JSON.parse(readFileSync(new URL("../packs/budgets.json", import.meta.url), "utf8"));
+const budget = budgets.packs.core;
+
+// Size budget: raw bytes and Node zlib gzip bytes, the size gate method.
+const raw = coreBytes.length;
+const gzip = gzipSync(coreBytes).length;
+console.log(`core pack quotient_core.wasm: ${raw} raw / ${gzip} gzip bytes (budget ${budget.raw} raw / ${budget.gzip} gzip, node zlib.gzipSync)`);
+assert.ok(raw <= budget.raw, `core pack is ${raw - budget.raw} raw bytes over budget`);
+assert.ok(gzip <= budget.gzip, `core pack is ${gzip - budget.gzip} gzip bytes over budget`);
+
+// ABI: the pack ABI exports, and no host imports.
+const coreModule = new WebAssembly.Module(coreBytes);
+assert.deepEqual(WebAssembly.Module.imports(coreModule), [], "core pack must have no host imports");
+const exportNames = new Set(WebAssembly.Module.exports(coreModule).map(({ name }) => name));
+for (const name of ["memory", "blood_alloc", "blood_free", "quotient_version", "quotient_call",
+  "quotient_pack_info", "quotient_eval_batch"]) {
+  assert.ok(exportNames.has(name), `missing core pack export ${name}`);
+}
+
+const coreInstance = new WebAssembly.Instance(coreModule, {}).exports;
+if (coreInstance.__wasm_call_ctors) coreInstance.__wasm_call_ctors();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+function readPacked(instance, packed) {
+  const ptr = Number(BigInt.asUintN(64, packed) >> 32n);
+  const len = Number(packed & 0xffffffffn);
+  assert.notEqual(ptr, 0, "packed buffer pointer is null");
+  try {
+    return decoder.decode(new Uint8Array(instance.memory.buffer, ptr, len));
+  } finally {
+    instance.blood_free(ptr, len);
+  }
+}
+
+const info = JSON.parse(readPacked(coreInstance, coreInstance.quotient_pack_info()));
+assert.deepEqual(info, { pack: "core", version: "1.0.0", protocol: 1 });
+assert.equal(coreInstance.quotient_version(), info.protocol, "quotient_version must match pack info");
+console.log(`core pack info: ${JSON.stringify(info)}`);
+
+const core = openEngine(coreBytes);
+const engine = openEngine(engineBytes);
+const coreOps = new Set(["version", "parse", "format", "classify", "record_steps"]);
+
+function rawText(client, text) {
+  return JSON.stringify(client.callRaw(new TextEncoder().encode(text)));
+}
+
+// Goldens: every core operation golden must match its expected envelope, and
+// the core pack must answer byte for byte like the standalone engine.
+const directory = fileURLToPath(new URL("../engine/tests/goldens/", import.meta.url));
+const goldens = readGoldens(directory).filter(({ op }) => coreOps.has(op));
+assert.ok(goldens.length >= 20, `core golden coverage below 20 cases: ${goldens.length}`);
+for (const { label, op, input, expected } of goldens) {
+  const request = { v: 1, op, input };
+  try {
+    assert.deepEqual(core.call(request), expected);
+    assert.equal(rawText(core, JSON.stringify(request)), rawText(engine, JSON.stringify(request)));
+  } catch (error) {
+    throw new Error(`${label} ${op} ${JSON.stringify(input)}: ${error.message}`, { cause: error });
+  }
+}
+console.log(`core pack goldens: ${goldens.length} passed (parse, format, classify, version, record_steps)`);
+
+// Parser corpus: 5,000 generated inputs, accepted and rejected, through parse
+// and format. The core pack must match the standalone engine byte for byte.
+let compared = 0;
+let accepted = 0;
+for (const { index, family, input } of parserCorpus()) {
+  for (const op of ["parse", "format"]) {
+    const text = JSON.stringify({ v: 1, op, input });
+    const fromCore = rawText(core, text);
+    const fromEngine = rawText(engine, text);
+    if (fromCore !== fromEngine) {
+      throw new Error(`corpus case ${index} (${family}) ${op} ${JSON.stringify(input)}:
+core:   ${fromCore}
+engine: ${fromEngine}`);
+    }
+    if (op === "parse" && JSON.parse(fromCore).ok) accepted++;
+    compared++;
+  }
+}
+assert.equal(compared, CASE_COUNT * 2);
+console.log(`core pack parser corpus: ${compared} parse/format responses match the standalone engine (${accepted} accepted parses)`);
+
+// Domain operations stay with their domain packs; the core reports UNKNOWN_OP.
+for (const op of ["plot_explicit", "plot_implicit", "solve_linear", "solve_quadratic", "auto"]) {
+  const response = core.call({ v: 1, op, input: "x" });
+  assert.equal(response.ok, false);
+  assert.equal(response.error.code, "UNKNOWN_OP");
+}
+
+// Numeric evaluation: quotient_eval_batch agrees with the standalone engine.
+function evalBatch(bytes, source, xs) {
+  const module = new WebAssembly.Module(bytes);
+  const ex = new WebAssembly.Instance(module, {}).exports;
+  if (ex.__wasm_call_ctors) ex.__wasm_call_ctors();
+  const expr = new TextEncoder().encode(source);
+  const exprPtr = ex.blood_alloc(Math.max(expr.length, 1), 1) >>> 0;
+  new Uint8Array(ex.memory.buffer).set(expr, exprPtr);
+  const xsPtr = ex.blood_alloc(Math.max(xs.length * 8, 8), 8) >>> 0;
+  new Float64Array(ex.memory.buffer, xsPtr, xs.length).set(xs);
+  const outPtr = ex.blood_alloc(Math.max(xs.length * 8, 8), 8) >>> 0;
+  const rc = ex.quotient_eval_batch(exprPtr, expr.length, xsPtr, xs.length, outPtr);
+  const values = Array.from(new Float64Array(ex.memory.buffer.slice(outPtr, outPtr + xs.length * 8)));
+  return { rc, values };
+}
+
+const xs = [-3, -1, -0.25, 0, 0.5, 1, 2.5, 10];
+let batchCases = 0;
+for (const source of ["x^2 + 1", "y = sin(x)", "x^2 = y", "1/x", "sqrt(x)", "ln(x)", "y = x {x > 0}",
+  "x + * 2", "", "y = x + y", "(1, 2)", "2^x", "x!", "|x|", "tan(x)"]) {
+  const a = evalBatch(coreBytes, source, xs);
+  const b = evalBatch(engineBytes, source, xs);
+  assert.equal(a.rc, b.rc, `eval_batch status differs for ${JSON.stringify(source)}`);
+  if (a.rc === 0) {
+    for (let i = 0; i < xs.length; i++) {
+      assert.ok(Object.is(a.values[i], b.values[i]) || (Number.isNaN(a.values[i]) && Number.isNaN(b.values[i])),
+        `eval_batch value differs for ${JSON.stringify(source)} at x=${xs[i]}`);
+    }
+  }
+  batchCases++;
+}
+console.log(`core pack eval_batch: ${batchCases} expressions match the standalone engine`);
