@@ -62,3 +62,24 @@ the six phases of the project.
   row reduction, with steps.
 - Summary statistics and linear, polynomial, and exponential regression
   fits.
+
+### 2D graphing, sliders, regressions, and interactive canvas
+
+- Adaptive sampling for explicit curves, with asymptote splitting, plus
+  parametric and polar curve samplers.
+- Implicit curves traced with marching squares, and shaded inequality
+  regions.
+- Viewport root, extrema, and intersection finders, shown as clickable
+  points of interest.
+- A GPU graph canvas with adaptive gridlines and labeled axes, polar
+  grid mode, smooth pan, cursor-centered wheel zoom, pinch zoom, and
+  inertia.
+- An expression list with reordering, visibility, and colors, parameter
+  sliders with animation, domain restrictions, and piecewise plots.
+- A hover crosshair with a live coordinate trace, a tangent and secant
+  explorer, a shaded area overlay with draggable bounds, and a Taylor
+  polynomial slider.
+- Function data tables with inline editing, and regression fits drawn
+  over table points with the equation, R^2, and residuals.
+- Graph export as high-DPI PNG or standalone SVG.
+- 3D graphing is not part of 1.0.0.
