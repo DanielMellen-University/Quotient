@@ -67,4 +67,17 @@ export const ROWS = [
   ['algebra.solve_inequality', 'Solve inequality', 'Algebra', 'algebra', 'solve_inequality', null, [[EQ, 'inequality', true], [V, V, false]], '[] < []', ['inequality', 'solve inequality', 'interval'], 'solutions', 'ready'],
   ['algebra.solve_system', 'Solve system', 'Algebra', 'algebra', 'solve_system', null, [['list', 'equations', true]], '[], []', ['system', 'simultaneous equations', 'linear system'], 'solutions', 'ready'],
   ['algebra.absolute_value', 'Absolute value equations', 'Algebra', 'algebra', 'solve', null, EQ_VAR, 'abs([]) = []', ['absolute value', 'abs equation'], 'solutions', 'ready'],
+
+  // Pre-Calculus and Functions.
+  ['functions.domain', 'Domain', 'Pre-Calculus & Functions', 'algebra', 'domain', null, EXPR_VAR, '', ['domain', 'defined'], 'set', 'pack_pending'],
+  ['functions.range', 'Range', 'Pre-Calculus & Functions', 'algebra', 'range', null, EXPR_VAR, '', ['range', 'image'], 'set', 'pack_pending'],
+  ['functions.asymptotes', 'Asymptotes', 'Pre-Calculus & Functions', 'algebra', 'asymptotes', null, EXPR_VAR, '', ['asymptotes', 'vertical asymptote', 'horizontal asymptote'], 'equations', 'pack_pending'],
+  ['functions.intercepts', 'Intercepts', 'Pre-Calculus & Functions', 'algebra', 'intercepts', null, EXPR_VAR, '', ['intercepts', 'x intercept', 'y intercept', 'zeros'], 'points', 'ready'],
+  ['functions.composition', 'Composition', 'Pre-Calculus & Functions', 'algebra', 'composition', null, [['expression', 'outer', true], ['expression', 'inner', true], [V, V, false]], '([]) compose ([])', ['composition', 'f of g', 'compose'], 'expression', 'pack_pending'],
+  ['functions.parity', 'Even or odd', 'Pre-Calculus & Functions', 'algebra', 'parity', null, EXPR_VAR, '', ['even', 'odd', 'symmetry', 'parity'], 'text', 'pack_pending'],
+  ['precalc.slope', 'Slope', 'Pre-Calculus & Functions', 'algebra', 'slope', null, [['point', 'point1', true], ['point', 'point2', true]], '', ['slope', 'gradient', 'rise over run'], 'number', 'pack_pending'],
+  ['precalc.conic_properties', 'Conic properties', 'Pre-Calculus & Functions', 'algebra', 'conic_properties', null, [[EQ, EQ, true]], '', ['circle', 'parabola', 'ellipse', 'hyperbola', 'conic'], 'properties', 'pack_pending'],
+  ['precalc.complex_form', 'Complex number forms', 'Pre-Calculus & Functions', 'algebra', 'complex_form', null, [[E, 'complex', true]], '', ['complex', 'polar form', 'rectangular form', 'modulus', 'argument'], 'expression', 'pack_pending'],
+  ['precalc.sequence', 'Sequences', 'Pre-Calculus & Functions', 'algebra', 'sequence', null, [[E, 'term', true], ['integer', 'count', false]], '', ['sequence', 'arithmetic sequence', 'geometric sequence', 'nth term'], 'list', 'pack_pending'],
+  ['precalc.trig_identity', 'Trigonometric identities', 'Pre-Calculus & Functions', 'algebra', 'simplify', null, EXPR, '', ['trig identity', 'simplify trig', 'trigonometric'], 'expression', 'ready'],
 ]
