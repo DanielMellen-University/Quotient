@@ -231,3 +231,10 @@ rules. A completion marker links the merged work by PR number.
 - **QT-225:** Polygons, segments, and 2D geometry helpers
 - **QT-226:** Restrictions with and/or, shading between curves, and dashed strict inequalities
 - **QT-227:** Style menu: line styles, thickness, opacity, point styles, fills, and custom colors
+- **QT-228:** Graph settings: bounds, log axes, grids, labels, angle mode, and parametric domain controls
+- **QT-229:** Complex mode: complex arithmetic and plotting complex values
+- **QT-230:** Recursion, actions (->), clickable objects, and ticker
+- **QT-231:** Audio Trace, reverse contrast, enlarged display, projector mode, and braille options
+- **QT-232:** Workspace save, shareable URL state, JSON import and export, PNG and SVG export in the live app
+- **QT-233:** Desmos keyboard shortcuts and graph keypad layout
+- **QT-234:** Inference items in the expression list
