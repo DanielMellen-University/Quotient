@@ -269,3 +269,80 @@ export function toPlainText(doc) {
   return root.children.map(plainNode).join('')
 }
 
+// LaTeX
+
+const BS = String.fromCharCode(92)
+const LATEX_SYMBOLS = {
+  pi: BS + 'pi', theta: BS + 'theta', inf: BS + 'infty', infinity: BS + 'infty', '*': BS + 'cdot ', '<=': BS + 'le ', '>=': BS + 'ge ',
+}
+
+function latexToken(node) {
+  const v = node.value
+  if (LATEX_SYMBOLS[v]) return LATEX_SYMBOLS[v]
+  if (GREEK.includes(v)) return BS + v
+  if (node.kind === 'identifier' && v.length > 1) return BS + 'mathrm{' + v.replace(/_/g, BS + '_') + '}'
+  return v
+}
+
+function latexRow(r) {
+  if (isEmptyRow(r)) return BS + 'square'
+  return r.children.map(latexNode).join(' ')
+}
+
+function latexNode(node) {
+  switch (node.type) {
+    case 'token': return latexToken(node)
+    case 'placeholder': return BS + 'square'
+    case 'frac': return BS + 'frac{' + latexRow(node.numerator) + '}{' + latexRow(node.denominator) + '}'
+    case 'sqrt': return BS + 'sqrt{' + latexRow(node.radicand) + '}'
+    case 'nthroot': return BS + 'sqrt[' + latexRow(node.index) + ']{' + latexRow(node.radicand) + '}'
+    case 'logbase': return BS + 'log_{' + latexRow(node.base) + '}' + BS + 'left(' + latexRow(node.argument) + BS + 'right)'
+    case 'abs': return BS + 'left|' + latexRow(node.body) + BS + 'right|'
+    case 'floor': return BS + 'left' + BS + 'lfloor ' + latexRow(node.body) + BS + 'right' + BS + 'rfloor'
+    case 'ceil': return BS + 'left' + BS + 'lceil ' + latexRow(node.body) + BS + 'right' + BS + 'rceil'
+    case 'paren': return BS + 'left(' + latexRow(node.body) + BS + 'right)'
+    case 'bracket': return BS + 'left[' + latexRow(node.body) + BS + 'right]'
+    case 'sup': return '{' + latexRow(node.base) + '}^{' + latexRow(node.upper) + '}'
+    case 'sub': return '{' + latexRow(node.base) + '}_{' + latexRow(node.lower) + '}'
+    case 'subsup': return '{' + latexRow(node.base) + '}_{' + latexRow(node.lower) + '}^{' + latexRow(node.upper) + '}'
+    case 'matrix': return BS + 'begin{bmatrix}' + node.cells.map(line => line.map(latexRow).join(' & ')).join(' ' + BS + BS + ' ') + BS + 'end{bmatrix}'
+    case 'piecewise': {
+      const lines = node.branches.map(b => latexRow(b.value) + (b.condition === null ? '' : ' & ' + latexRow(b.condition)))
+      if (node.otherwise !== undefined) lines.push(latexRow(node.otherwise) + ' & ' + BS + 'text{otherwise}')
+      return BS + 'begin{cases}' + lines.join(' ' + BS + BS + ' ') + BS + 'end{cases}'
+    }
+    case 'bigop': {
+      const symbol = { integral: BS + 'int', sum: BS + 'sum', product: BS + 'prod', limit: BS + 'lim' }[node.op]
+      let text = symbol
+      if (node.op === 'limit') {
+        if (node.variable !== undefined || node.lower !== undefined) {
+          text += '_{' + (node.variable !== undefined ? latexRow(node.variable) : '') + (node.lower !== undefined ? BS + 'to ' + latexRow(node.lower) : '') + '}'
+        }
+      } else if (node.lower !== undefined || (node.op !== 'integral' && node.variable !== undefined)) {
+        text += '_{' + (node.op !== 'integral' && node.variable !== undefined ? latexRow(node.variable) + (node.lower !== undefined ? ' = ' : '') : '') + (node.lower !== undefined ? latexRow(node.lower) : '') + '}'
+      }
+      if (node.upper !== undefined) text += '^{' + latexRow(node.upper) + '}'
+      text += ' ' + latexRow(node.body)
+      if (node.op === 'integral') text += ' ' + BS + ', d' + (node.variable !== undefined ? latexRow(node.variable) : '')
+      return text
+    }
+    case 'derivative': {
+      const d = node.kind === 'partial' ? BS + 'partial' : 'd'
+      const order = node.order !== undefined ? '^{' + latexRow(node.order) + '}' : ''
+      const variable = node.variable !== undefined ? latexRow(node.variable) : ''
+      return BS + 'frac{' + d + order + '}{' + d + ' ' + variable + order + '} ' + BS + 'left(' + latexRow(node.body) + BS + 'right)'
+    }
+    default: return ''
+  }
+}
+
+export function toLatex(doc) {
+  const root = doc.root ? doc.root : doc
+  if (isEmptyRow(root)) return BS + 'square'
+  return root.children.map(latexNode).join(' ')
+}
+
+// JSON tree form, the shape sent as input.tree in a v2 request.
+export function toTree(doc) {
+  return JSON.parse(JSON.stringify(doc.root ? doc.root : doc))
+}

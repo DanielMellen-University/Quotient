@@ -450,3 +450,17 @@ test('plain text is readable and marks empty slots', () => {
   assert.equal(toPlainText(createDocument([matrix(2, 2, [[num(1), num(2)], [num(3), num(4)]])])), '[[1, 2], [3, 4]]')
   assert.equal(toPlainText(createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }], [num(0)])])), '{ x if x>0; 0 otherwise }')
 })
+
+import { toLatex, toTree } from '../ui/web/app/math-serialize.js'
+
+test('LaTeX renders structures and draws empty slots as square boxes', () => {
+  assert.equal(toLatex(createDocument([frac([num(1)], [frac([num(2)], [num(3)])])])), '\\frac{1}{\\frac{2}{3}}')
+  assert.equal(toLatex(createDocument([frac([id('x')], undefined)])), '\\frac{x}{\\square}')
+  assert.equal(toLatex(createDocument()), '\\square')
+  assert.equal(toLatex(createDocument([sqrt([sup([id('x')], [num(2)]), op('+'), num(1)])])), '\\sqrt{{x}^{2} + 1}')
+  assert.equal(toLatex(createDocument([nthroot([num(3)], [id('x')])])), '\\sqrt[3]{x}')
+  assert.equal(toLatex(createDocument([matrix(2, 2, [[num(1), num(2)], [num(3), num(4)]])])), '\\begin{bmatrix}1 & 2 \\\\ 3 & 4\\end{bmatrix}')
+  assert.equal(toLatex(createDocument([abs([id('x')])])), '\\left|x\\right|')
+  assert.equal(toLatex(createDocument([id('pi')])), '\\pi')
+  assert.equal(toTree(createDocument([frac()])).children[0].type, 'frac')
+})
