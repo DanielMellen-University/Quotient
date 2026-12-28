@@ -180,12 +180,65 @@ def build_screenshots():
         save_png(img, MEDIA / f"quotient-graph-{theme}.png")
 
 
+def camera(img, zoom, cx, cy):
+    """Crop img around (cx, cy) in source pixels at the given zoom and
+    scale the crop to the GIF frame. zoom 1 shows the whole image."""
+    cw = img.width / zoom
+    ch = cw * GIF_H / GIF_W
+    if ch > img.height:
+        ch = img.height / zoom
+        cw = ch * GIF_W / GIF_H
+    left = min(max(cx - cw / 2, 0), img.width - cw)
+    top = min(max(cy - ch / 2, 0), img.height - ch)
+    crop = img.crop((round(left), round(top), round(left + cw), round(top + ch)))
+    return crop.resize((GIF_W, GIF_H), Image.LANCZOS)
+
+
+def build_solve_gif(steps_img, roots_img):
+    bg = (17, 18, 20)
+    solve = fit(Image.open(FRAMES / "live-solve-dark.png").convert("RGB"), GIF_W, GIF_H, bg)
+    frames, durations = [], []
+
+    def add(items, ms):
+        for f in items:
+            frames.append(f)
+            durations.append(ms)
+
+    add(hold(solve, 1), 1500)
+    top = scroll_window(steps_img, GIF_W, GIF_H, 0.0, bg)
+    add([top], 1000)
+    scroll_steps = 8
+    for i in range(1, scroll_steps + 1):
+        add([scroll_window(steps_img, GIF_W, GIF_H, i / scroll_steps, bg)], 140)
+    add([scroll_window(steps_img, GIF_W, GIF_H, 1.0, bg)], 1000)
+    # Roots sit near the middle of the pinned-roots view.
+    cx, cy = roots_img.width * 0.50, roots_img.height * 0.52
+    roots = fit(roots_img, GIF_W, GIF_H, bg)
+    add([roots], 1800)
+    for z in (1.25, 1.5, 1.8, 2.1):
+        add([camera(roots_img, z, cx, cy)], 260)
+    add([camera(roots_img, 2.1, cx, cy)], 900)
+    # Pan right, then back, while zoomed in.
+    for dx in (60, 120, 180):
+        add([camera(roots_img, 2.1, cx + dx, cy)], 260)
+    add([camera(roots_img, 2.1, cx + 180, cy)], 700)
+    for dx in (120, 60, 0):
+        add([camera(roots_img, 2.1, cx + dx, cy)], 260)
+    for z in (1.8, 1.5, 1.25):
+        add([camera(roots_img, z, cx, cy)], 260)
+    add([roots], 1200)
+    save_gif(frames, durations, MEDIA / "demo-solve-to-graph.gif")
+
+
 def main():
     MEDIA.mkdir(parents=True, exist_ok=True)
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
     build_screenshots()
+    steps = rasterize(GOLDENS / "step-viewer-dark.svg", WORK / "step-viewer-dark.png")
+    roots = rasterize(GOLDENS / "solve-to-graph-dark.svg", WORK / "solve-to-graph-dark.png")
+    build_solve_gif(steps, roots)
 
 
 if __name__ == "__main__":
