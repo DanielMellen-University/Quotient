@@ -90,7 +90,15 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     tabList.append(button)
     groups.set(tab.id, { button, contents })
   }
-  panel.append(tabList, ...Array.from(groups.values(), group => group.contents))
+  const top = node(doc, 'div', 'keyboard-pinned')
+  top.dataset.keyboardRegion = 'top'
+  top.setAttribute('role', 'group')
+  top.setAttribute('aria-label', 'Pinned templates')
+  const bottom = node(doc, 'div', 'keyboard-pinned')
+  bottom.dataset.keyboardRegion = 'bottom'
+  bottom.setAttribute('role', 'group')
+  bottom.setAttribute('aria-label', 'Pinned actions')
+  panel.append(top, tabList, ...Array.from(groups.values(), group => group.contents), bottom)
   function select(id) {
     prefs.tab = id
     for (const [groupId, { button, contents }] of groups) {
