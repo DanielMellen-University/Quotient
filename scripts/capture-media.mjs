@@ -32,3 +32,46 @@ function findChrome() {
   throw new Error('no Chrome or Chromium binary found')
 }
 
+async function serveBundle(dir) {
+  const server = createServer(async (req, res) => {
+    try {
+      const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+      if (path === '/favicon.ico') { res.writeHead(204); res.end(); return }
+      const file = resolve(join(dir, path === '/' ? 'index.html' : path))
+      if (!file.startsWith(resolve(dir))) throw new Error('bad path')
+      const info = await stat(file)
+      if (!info.isFile()) throw new Error('not a file')
+      res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' })
+      res.end(await readFile(file))
+    } catch {
+      res.writeHead(404)
+      res.end('not found')
+    }
+  })
+  await new Promise(r => server.listen(0, '127.0.0.1', r))
+  return server
+}
+
+async function launchChrome(bin) {
+  const port = 9400 + Math.floor(Math.random() * 400)
+  const profile = await mkdtemp(join(tmpdir(), 'quotient-media-'))
+  const chrome = spawn(bin, [
+    '--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--hide-scrollbars',
+    '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+    '--user-data-dir=' + profile, '--remote-debugging-port=' + port,
+    '--window-size=1280,900', 'about:blank',
+  ], { stdio: 'ignore' })
+  for (let i = 0; i < 150; i++) {
+    try {
+      const targets = await (await fetch('http://127.0.0.1:' + port + '/json')).json()
+      const page = targets.find(t => t.type === 'page')
+      if (page) return { chrome, page, profile }
+    } catch {}
+    if (chrome.exitCode !== null) break
+    await sleep(200)
+  }
+  chrome.kill('SIGKILL')
+  await rm(profile, { recursive: true, force: true })
+  throw new Error('Chrome DevTools endpoint never came up')
+}
+
