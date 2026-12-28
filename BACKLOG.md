@@ -121,3 +121,10 @@ rules. A completion marker links the merged work by PR number.
 - **QT-115:** Plain-English interview walkthrough (docs/WALKTHROUGH.md)
 - **QT-116:** Pre-release bug bash, error-message polish, and clean-checkout verification
 - **QT-117:** Release prep v1.0.0 (version bump, CHANGELOG.md, verified web bundle, READY FOR PUBLISH)
+- **QT-118:** v2 architecture plan: modular WASM packs, tiered size budgets, and shared wire protocol
+- **QT-119:** Split the engine into a core WASM pack (lexer, parser, AST, exact arithmetic, wire codec)
+- **QT-120:** Web pack loader: lazy-load domain WASM packs on demand with caching and fallback
+- **QT-121:** Algebra and solve domain pack extracted behind the shared wire protocol
+- **QT-122:** Calculus domain pack (differentiation, integration, limits, series, ODEs)
+- **QT-123:** Graph analysis pack (sampling, implicit, polar, parametric, POI, inequalities)
+- **QT-124:** Tiered WASM size gates and per-pack size report in CI scripts
