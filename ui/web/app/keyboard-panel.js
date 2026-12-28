@@ -1,4 +1,7 @@
 // QT-136: the web math keyboard shell. Key definitions belong to follow-up tickets.
+import { mathEditorFor } from './math-editor.js'
+import { TRIG_KEY_FAMILIES } from './math-templates.js'
+
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
   ['greek-lower', 'Lowercase Greek', 'α–ω'],
@@ -84,6 +87,31 @@ export function keyboardInput(dock) {
   return rows.querySelector('.row.active input.row-input') || rows.querySelector('input.row-input')
 }
 
+function mountTrigGroup(dock, contents) {
+  const doc = dock.ownerDocument
+  for (const { id, label, keys } of TRIG_KEY_FAMILIES.slice(0, 1)) {
+    const family = node(doc, 'div', 'keyboard-trig-family')
+    family.dataset.trigFamily = id
+    family.setAttribute('role', 'group')
+    family.setAttribute('aria-label', label)
+    for (const name of keys) {
+      const button = node(doc, 'button', 'keyboard-trig-key', name)
+      button.type = 'button'
+      button.dataset.trigKey = name
+      button.setAttribute('aria-label', 'Insert ' + name)
+      button.addEventListener('pointerdown', event => {
+        if (event.pointerType === 'mouse' && event.button === 0 &&
+            doc.activeElement === keyboardInput(dock)) event.preventDefault()
+      })
+      button.addEventListener('click', () => {
+        mathEditorFor(keyboardInput(dock))?.insertKeyboardTemplate(name)
+      })
+      family.append(button)
+    }
+    contents.append(family)
+  }
+}
+
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
   const doc = dock.ownerDocument
   const key = 'quotient.keyboard.' + dock.id
@@ -111,6 +139,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.setAttribute('role', 'tabpanel')
     contents.setAttribute('aria-labelledby', button.id)
     contents.dataset.keyboardGroup = tab.id
+    if (tab.id === 'trig') mountTrigGroup(dock, contents)
     button.setAttribute('aria-controls', contents.id)
     button.addEventListener('click', () => {
       select(tab.id)

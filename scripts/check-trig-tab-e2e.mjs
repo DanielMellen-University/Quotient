@@ -1,0 +1,75 @@
+// QT-141 interaction checks run against the same app as the existing keyboard suite.
+import assert from 'node:assert/strict'
+
+const ordinary = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc']
+const solve = '#solve-input'
+const solveDock = '#solve-keyboard'
+const trig = '[data-keyboard-group="trig"]'
+const key = name => trig + ' [data-trig-key="' + name + '"]'
+
+const inspect = (page, expression) => page.evaluate('(() => { ' + expression + ' })()')
+
+async function click(page, selector) {
+  const point = await inspect(page, `
+    const element = document.querySelector(${JSON.stringify(selector)})
+    if (!element || !element.getClientRects().length) return null
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const { left, top, width, height } = element.getBoundingClientRect()
+    return { x: left + width / 2, y: top + height / 2 }
+  `)
+  assert.ok(point, 'No visible keyboard target: ' + selector)
+  await page.s.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point })
+  await page.s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point })
+}
+
+async function showTrig(page, dock) {
+  if (!await inspect(page, `return document.querySelector(${JSON.stringify(dock + ' .keyboard-toggle')}).getAttribute('aria-expanded') === 'true'`)) {
+    await click(page, dock + ' .keyboard-toggle')
+  }
+  await click(page, dock + ' [role=tab][aria-label="sin cos"]')
+}
+
+async function prepare(page, selector, source = '') {
+  await inspect(page, `
+    const input = document.querySelector(${JSON.stringify(selector)})
+    input.value = ${JSON.stringify(source)}
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+  `)
+}
+
+async function editorState(page, selector) {
+  return inspect(page, `
+    const input = document.querySelector(${JSON.stringify(selector)})
+    return {
+      value: input.value,
+      focused: document.activeElement === input,
+      inside: Boolean(input.parentElement.querySelector('.mq-delim-paren .mq-caret')),
+      offset: input.selectionStart,
+    }
+  `)
+}
+
+async function exercise(page, dock, input, names, prefix = '') {
+  for (const name of names) {
+    await prepare(page, input, prefix)
+    await click(page, dock + ' ' + key(name))
+    const state = await editorState(page, input)
+    assert.deepEqual(state, { value: prefix + name + '()', focused: true, inside: true, offset: prefix.length + name.length + 1 }, name)
+    await page.s.send('Input.insertText', { text: 'x' })
+    assert.equal((await editorState(page, input)).value, prefix + name + '(x)', name)
+  }
+}
+
+async function testOrdinary(page) {
+  await page.clickLabel('Solve')
+  await showTrig(page, solveDock)
+  await exercise(page, solveDock, solve, ordinary)
+  await click(page, solveDock + ' [role=tab][aria-label="Basic"]')
+  await click(page, solveDock + ' .keyboard-toggle')
+  return 'six direct clicks, six filled parentheses; caret starts inside'
+}
+
+export const trigScenarios = [
+  { name: 'QT-141 direct trigonometric keys insert in Solve', fn: testOrdinary },
+]

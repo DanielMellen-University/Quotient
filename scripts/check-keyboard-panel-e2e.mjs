@@ -1,5 +1,6 @@
 // Browser checks for QT-136. The regular E2E suite passes the production page.
 import assert from 'node:assert/strict'
+import { trigScenarios } from './check-trig-tab-e2e.mjs'
 import { readFile, writeFile } from 'node:fs/promises'
 
 const labels = [
@@ -254,4 +255,5 @@ export const keyboardScenarios = [
   { name: 'QT-136 keyboard does not cover a rendered answer', fn: testResultFlow },
   { name: 'QT-136 mobile rail wraps without shrinking the graph', fn: testMobileGraph },
   { name: 'QT-136 open keyboard matches dark and light visual goldens', fn: testGoldens },
+  ...trigScenarios,
 ]
