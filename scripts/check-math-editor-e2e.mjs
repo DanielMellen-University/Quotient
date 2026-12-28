@@ -233,6 +233,71 @@ function decodePng(buf) {
   return { width, height, bpp, data: out }
 }
 
+function luminance(img) {
+  const out = new Float32Array(img.width * img.height)
+  for (let i = 0; i < out.length; i++) {
+    const k = i * img.bpp
+    out[i] = (img.data[k] * 299 + img.data[k + 1] * 587 + img.data[k + 2] * 114) / 1000
+  }
+  return out
+}
+
+// Counts pixels whose luminance differs by more than 24 and that have no
+// pixel of similar luminance within RADIUS pixels in the other image.
+// Glyph rasterization differs slightly between Chrome builds and platforms,
+// so edge pixels may shift by a pixel or two; a missing or moved structure
+// leaves a solid patch of unmatched pixels.
+const RADIUS = 2
+const TILE = 12
+const TILE_LIMIT = 0.04
+
+function unmatched(a, b, width, height) {
+  let count = 0
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const v = a[y * width + x]
+      if (Math.abs(v - b[y * width + x]) <= 24) continue
+      let found = false
+      for (let dy = -RADIUS; dy <= RADIUS && !found; dy++) {
+        const yy = y + dy
+        if (yy < 0 || yy >= height) continue
+        for (let dx = -RADIUS; dx <= RADIUS; dx++) {
+          const xx = x + dx
+          if (xx < 0 || xx >= width) continue
+          if (Math.abs(v - b[yy * width + xx]) <= 24) { found = true; break }
+        }
+      }
+      if (!found) count++
+    }
+  }
+  return count
+}
+
+
+function tileMax(a, b, width, height, T) {
+  const cols = Math.ceil(width / T)
+  const rows = Math.ceil(height / T)
+  const counts = new Array(cols * rows).fill(0)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const v = a[y * width + x]
+      if (Math.abs(v - b[y * width + x]) <= 24) continue
+      let found = false
+      for (let dy = -RADIUS; dy <= RADIUS && !found; dy++) {
+        const yy = y + dy
+        if (yy < 0 || yy >= height) continue
+        for (let dx = -RADIUS; dx <= RADIUS; dx++) {
+          const xx = x + dx
+          if (xx < 0 || xx >= width) continue
+          if (Math.abs(v - b[yy * width + xx]) <= 24) { found = true; break }
+        }
+      }
+      if (!found) counts[Math.floor(y / T) * cols + Math.floor(x / T)]++
+    }
+  }
+  return Math.max(...counts) / (T * T)
+}
+
 function comparePng(actualPath, goldenPath) {
   try {
     const a = decodePng(readFileSync(actualPath))
@@ -240,15 +305,13 @@ function comparePng(actualPath, goldenPath) {
     if (a.width !== g.width || a.height !== g.height) {
       return { ok: false, detail: 'size ' + a.width + 'x' + a.height + ' vs golden ' + g.width + 'x' + g.height }
     }
-    let changed = 0
-    for (let i = 0; i < a.width * a.height; i++) {
-      const ai = i * a.bpp, gi = i * g.bpp
-      const la = (a.data[ai] * 299 + a.data[ai + 1] * 587 + a.data[ai + 2] * 114) / 1000
-      const lg = (g.data[gi] * 299 + g.data[gi + 1] * 587 + g.data[gi + 2] * 114) / 1000
-      if (Math.abs(la - lg) > 24) changed++
-    }
-    const ratio = changed / (a.width * a.height)
-    return { ok: ratio <= 0.002, detail: 'changed ' + (ratio * 100).toFixed(4) + '%' }
+    const la = luminance(a)
+    const lg = luminance(g)
+    // Score the worst TILE x TILE block, so a small missing piece such as one
+    // fraction bar or one matrix still fails while thin rasterization drift
+    // between Chrome builds stays under the limit.
+    const worst = Math.max(tileMax(la, lg, a.width, a.height, TILE), tileMax(lg, la, a.width, a.height, TILE))
+    return { ok: worst <= TILE_LIMIT, detail: 'worst tile unmatched ' + (worst * 100).toFixed(4) + '%' }
   } catch (err) {
     return { ok: false, detail: String(err.message || err) }
   }
