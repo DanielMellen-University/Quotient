@@ -21,3 +21,14 @@ The whole app is written in one language, [Blood](https://blood-lang.org): a sym
 - **Step-by-step explanations:** each solve records its steps in plain English, shown as typeset step cards.
 - **Verification:** answers are checked by substitution or by comparing the result with the original expression, and antiderivatives are checked by differentiating them.
 - **Answer controls:** switch between exact and decimal answers, and copy the result as plain text or LaTeX.
+
+### Graph
+
+- **Curve types:** explicit `y = f(x)`, implicit equations, parametric curves, polar curves, and shaded inequalities.
+- **Implicit curves and conics:** equations such as `x^2 + y^2 = 9` or `x^2 - y^2 = 1` are traced with marching squares, so circles, ellipses, and hyperbolas plot directly.
+- **Sliders:** free parameters are detected automatically and get sliders with play and pause animation. A Taylor slider compares a curve with its Taylor polynomial as you change the order and center.
+- **Tables and regressions:** generate `(x, f(x))` tables, edit values inline, and fit linear, quadratic, cubic, or exponential curves with the equation, `R^2`, and residual lines.
+- **Statistics:** mean, median, variance, standard deviation, and correlation for table data.
+- **Analysis on the canvas:** roots, extrema, and intersections are marked as clickable points, a hover crosshair traces curves, and a draggable tangent and secant explorer shows `f'(x0)` live.
+- **Navigation:** cursor-centered wheel zoom, drag pan, pinch zoom, keyboard controls, and adaptive Cartesian or polar grids.
+- **Workspace:** light and dark themes, split-screen Solve and Graph on wide screens, saved workspaces, shareable URLs, JSON import and export, PNG and SVG graph export, a command palette, and keyboard shortcuts.
