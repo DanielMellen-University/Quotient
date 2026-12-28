@@ -677,3 +677,10 @@ test('Basic composition enters the innermost argument of nested function calls',
   valid(doc)
   assert.equal(source(doc).source, 'f(g(x))')
 })
+
+test('Basic Degrees attach to the selected angle', () => {
+  const doc = createDocument([num(90)])
+  insertTemplateByName(doc, 'degrees', edit)
+  assert.equal(doc.root.children[0].base.children[0].value, '90')
+  assert.equal(doc.root.children[0].upper.children[0].value, 'deg')
+})
