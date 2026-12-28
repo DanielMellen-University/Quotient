@@ -579,6 +579,14 @@ async function testRetainAuthoredAfterNativeNavigation(page) {
 
     await prepare(page, input)
     await click(page, dock + ' ' + key('sin'))
+    await page.key('a', 2)
+    await page.s.send('Input.insertText', { text: 'sin()' })
+    await nativeArgumentRoundTrip(page, input, 'sin()')
+    await page.key('Backspace')
+    assert.equal((await editorState(page, input)).value, 'sin', view + ' identical authored replacement')
+
+    await prepare(page, input)
+    await click(page, dock + ' ' + key('sin'))
     await page.s.send('Input.insertText', { text: 'x' })
     await page.key('Backspace')
     await nativeArgumentRoundTrip(page, input, 'sin()')
@@ -596,7 +604,7 @@ async function testRetainAuthoredAfterNativeNavigation(page) {
     await click(page, dock + ' .keyboard-toggle')
   }
   await page.clickLabel('Solve')
-  return 'authored, edited and identical neighboring names never acquire generated-call provenance'
+  return 'authored replacements, edited calls and identical neighboring names never acquire generated-call provenance'
 }
 
 export const trigScenarios = [

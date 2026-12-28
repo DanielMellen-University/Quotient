@@ -61,6 +61,13 @@ export class MathEditor {
       const pending = this.pendingNativeEdit
       this.pendingNativeEdit = null
       if (pending && pending.value !== this.value) this.history.record(pending)
+      else if (pending?.replacesWholeValue) {
+        // User-authored replacement is not a selection refresh, even when
+        // its bytes match the previous keyboard-generated source exactly.
+        this.structuredCaret = false
+        this.modelOwned = false
+        this.mirroredSelection = null
+      }
     })
     input.addEventListener('pointerdown', event => this.beginPointer(event))
     input.addEventListener('pointermove', event => this.movePointer(event))
@@ -218,7 +225,11 @@ export class MathEditor {
       edit = doc => deleteExpressionSelection(doc) || deleteForward(doc)
     }
     if (!edit) {
-      this.pendingNativeEdit = { value: this.value, doc: cloneDocument(this.doc) }
+      this.pendingNativeEdit = {
+        value: this.value,
+        doc: cloneDocument(this.doc),
+        replacesWholeValue: typeof text === 'string' && event.inputType.startsWith('insert') && this.wholeSelection(),
+      }
       return
     }
     event.preventDefault()
