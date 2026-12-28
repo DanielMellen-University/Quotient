@@ -1,0 +1,123 @@
+// Readable math text for the web shell: tidies engine sign spellings and
+// renders powers, products, and Greek names as HTML.
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+export { esc }
+
+// Rewrites "x^2 + -(5 * x) + 6" as "x^2 - 5 * x + 6" without changing its value.
+export function tidy(text) {
+  let s = String(text)
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/ \+ -\(([^()+\-]+)\)/g, ' - $1')
+    s = s.replace(/ \+ -(?=[\w(.])/g, ' - ')
+  }
+  return s
+}
+
+const NAMES = { pi: '\u03c0', theta: '\u03b8', inf: '\u221e', infinity: '\u221e', tau: '\u03c4' }
+
+function closing(s, i) {
+  let depth = 0
+  for (let j = i; j < s.length; j++) {
+    if (s[j] === '(') depth++
+    else if (s[j] === ')' && --depth === 0) return j
+  }
+  return -1
+}
+
+function render(s) {
+  let out = ''
+  let i = 0
+  while (i < s.length) {
+    const rest = s.slice(i)
+    let m
+    if ((m = /^sqrt\(/.exec(rest))) {
+      const end = closing(s, i + 4)
+      if (end > 0) {
+        out += '<span class="m-root">\u221a<span class="m-radicand">' + render(s.slice(i + 5, end)) + '</span></span>'
+        i = end + 1
+        continue
+      }
+    }
+    if (s[i] === '^') {
+      const next = s.slice(i + 1)
+      if (next[0] === '(' && closing(next, 0) > 0) {
+        const end = closing(next, 0)
+        out += '<sup>' + render(next.slice(1, end)) + '</sup>'
+        i += end + 2
+        continue
+      }
+      if ((m = /^-?(?:\d+(?:\.\d+)?|[A-Za-z_]\w*)/.exec(next))) {
+        out += '<sup>' + render(m[0]) + '</sup>'
+        i += m[0].length + 1
+        continue
+      }
+    }
+    if ((m = /^[A-Za-z_]\w*/.exec(rest))) {
+      const w = m[0]
+      if (NAMES[w]) out += '<i>' + NAMES[w] + '</i>'
+      else if (w.length === 1) out += '<i>' + w + '</i>'
+      else out += esc(w)
+      i += w.length
+      continue
+    }
+    if ((m = /^\d+(?:\.\d+)?/.exec(rest))) {
+      out += m[0]
+      i += m[0].length
+      continue
+    }
+    if ((m = /^\s*\*\s*/.exec(rest))) {
+      const before = s.slice(0, i)
+      const after = s.slice(i + m[0].length)
+      const juxtapose = /\d$/.test(before) && /^[A-Za-z(]/.test(after)
+      out += juxtapose ? '' : '<span class="m-op">\u00b7</span>'
+      i += m[0].length
+      continue
+    }
+    if (rest.startsWith('<=')) { out += '\u2264'; i += 2; continue }
+    if (rest.startsWith('>=')) { out += '\u2265'; i += 2; continue }
+    if (rest.startsWith('!=')) { out += '\u2260'; i += 2; continue }
+    out += esc(s[i])
+    i++
+  }
+  return out
+}
+
+export function mathHtml(text) {
+  return '<span class="math">' + render(tidy(text)) + '</span>'
+}
+
+// Plain-text form for canvas labels.
+export function mathPlain(text) {
+  return tidy(text).replace(/\bpi\b/g, '\u03c0').replace(/\btheta\b/g, '\u03b8').replace(/\s*\*\s*/g, '')
+}
+
+// Splits a recorded step into a heading, a rule tag, and an optional formula.
+const RULES = [
+  [/standard form/i, 'Standard form'],
+  [/coefficient/i, 'Coefficients'],
+  [/discriminant/i, 'Discriminant'],
+  [/factor/i, 'Factoring'],
+  [/product is zero|zero product/i, 'Zero product'],
+  [/solving each|gives|solution/i, 'Solution'],
+  [/substitut/i, 'Substitution'],
+  [/eliminat/i, 'Elimination'],
+  [/expand/i, 'Expansion'],
+  [/simplif/i, 'Simplify'],
+  [/interval|sign/i, 'Intervals'],
+]
+
+export function describeStep(step) {
+  const generic = step.title === 'Calculate the result'
+  const after = step.after || ''
+  if (generic) {
+    const tag = (RULES.find(([re]) => re.test(after)) || [null, 'Evaluate'])[1]
+    const colon = after.indexOf(': ')
+    if (colon > 0 && colon < after.length - 3) {
+      return { title: after.slice(0, colon), body: '', formula: after.slice(colon + 2).replace(/\.$/, ''), tag }
+    }
+    return { title: after || step.title, body: '', formula: '', tag }
+  }
+  const tag = (step.rule || 'step').replace(/[_-]+/g, ' ').replace(/^./, c => c.toUpperCase())
+  return { title: step.title, body: step.explanation || '', formula: after, tag }
+}
