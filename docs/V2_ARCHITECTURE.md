@@ -268,3 +268,60 @@ neither pack calls the other.
 
 Acceptance for the split: the existing calculus goldens match `main`, and
 Solve routes calculus intents to this pack through the loader.
+
+## 6. Linear algebra pack boundary
+
+The linear algebra pack owns matrix and vector operations. It is separate from
+algebra because decompositions and eigenanalysis add a large amount of code
+that most calculator sessions never use.
+
+Responsibilities:
+
+- Matrix arithmetic, transpose, determinant, inverse, rank, and row reduction,
+  with recorded steps.
+- Planned v2 additions: LU, QR, and SVD decompositions, eigenvalues and
+  eigenvectors, diagonalization, vector operations, and matrix input syntax
+  evaluation for the matrix keyboard tab.
+
+Existing modules that move into the linear algebra pack:
+
+| Module | Source bytes |
+|---|---:|
+| `engine/src/matrix_algebra.blood` | 27,065 |
+
+`matrix_algebra` depends only on `ast`, `parser`, and `rational`, all of which
+are in the core, so it moves without pulling in algebra solvers. Systems of
+linear equations stay in the algebra pack, because `linear_system` is part of
+the solve routes and records solve steps. If a later ticket needs row
+reduction in both places, the shared routine is compiled into both packs.
+
+The Blood UI module `ui/matrix_editor.blood` (39,644 source bytes) calls
+`matrix_algebra` directly today and is not wired into the live web app. Its
+web wiring goes through the pack router like any other operation.
+
+## 7. Discrete math, logic, and statistics pack boundary
+
+The discrete pack owns finite and combinatorial mathematics, logic, sets, and
+statistics.
+
+Responsibilities:
+
+- Planned v2 additions: propositional logic and truth tables, set operations
+  and membership, number theory (factors, primes, GCD, LCM, modular
+  arithmetic, base conversion), combinatorics, probability distributions, and
+  descriptive statistics.
+- Regression fits for data tables.
+
+Existing modules that move into the discrete pack:
+
+| Module | Source bytes |
+|---|---:|
+| `engine/src/stats_regression.blood` | 13,492 |
+
+`stats_regression` references no other engine module, so it moves cleanly. The
+Blood UI modules `ui/data_tables.blood` (32,011 source bytes) and
+`ui/table_regression.blood` (23,478 source bytes) use it and are not wired
+into the live web app today.
+
+Logic and set syntax is parsed by the core (the AST gains set, logic, and
+quantifier nodes), and evaluation of those nodes happens in this pack.
