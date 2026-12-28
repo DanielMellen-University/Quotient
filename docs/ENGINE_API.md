@@ -172,7 +172,7 @@ trap the WASM module.
 `version` returns the engine identity and protocol version:
 
 ```json
-{ "engine": "0.1.0-dev", "protocol": 1 }
+{ "engine": "1.0.0", "protocol": 1 }
 ```
 
 `parse` accepts one or more statements and returns their count plus the plain
