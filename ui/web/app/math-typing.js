@@ -15,8 +15,8 @@
 //   pi       shown as the symbol, <= >= != shown as single glyphs
 
 import {
-  abs, bigop, bracket, createDocument, derivative, emptyRow, frac, matrix,
-  nthroot, paren, row, sqrt, sub, subsup, sup, token,
+  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, matrix,
+  floor, nthroot, paren, row, sqrt, sub, subsup, sup, token,
 } from './math-doc.js'
 
 const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
@@ -353,6 +353,8 @@ class TypingParser {
     if (name === 'sqrt' && args.length <= 1) return done(sqrt(arg(0)))
     if ((name === 'nthroot' || name === 'root') && args.length <= 2) return done(nthroot(arg(0), arg(1)))
     if (name === 'abs' && args.length <= 1) return done(abs(arg(0)))
+    if (name === 'floor' && args.length <= 1) return done(floor(arg(0)))
+    if (name === 'ceil' && args.length <= 1) return done(ceil(arg(0)))
     if ((name === 'int' || name === 'integral') && args.length >= 1) {
       const slots = { body: arg(0) }
       const present = []
