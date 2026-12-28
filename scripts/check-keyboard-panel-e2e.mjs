@@ -1,0 +1,71 @@
+// Browser checks for QT-136. The regular E2E suite passes the production page.
+import assert from 'node:assert/strict'
+
+const labels = [
+  'Basic', 'Lowercase Greek', 'Uppercase Greek', 'sin cos', 'Operators',
+  'Logic and sets', 'Calculus', 'Matrix', 'Numeric keypad',
+]
+
+function inDock(page, id, expression) {
+  return page.evaluate(`((dock) => ${expression})(document.getElementById(${JSON.stringify(id)}))`)
+}
+
+async function selected(page, id) {
+  return inDock(page, id, "dock.querySelector('[role=tab][aria-selected=true]').getAttribute('aria-label')")
+}
+
+async function expanded(page, id) {
+  const result = await inDock(page, id, `({
+    value: dock.querySelector('.keyboard-toggle').getAttribute('aria-expanded'),
+    hidden: dock.querySelector('.keyboard-panel').hidden
+  })`)
+  assert.equal(result.hidden, result.value === 'false', 'disclosure disagrees with its controlled panel')
+  return !result.hidden
+}
+
+async function dockClick(page, id, selector) {
+  const pos = await inDock(page, id, `(() => {
+    const el = dock.querySelector(${JSON.stringify(selector)})
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const r = el.getBoundingClientRect()
+    return [r.x + r.width / 2, r.y + r.height / 2]
+  })()`)
+  await page.clickAt(...pos)
+}
+
+async function toggle(page, id, open) {
+  if ((await expanded(page, id)) !== open) await dockClick(page, id, '.keyboard-toggle')
+  assert.equal(await expanded(page, id), open)
+}
+
+const solveId = 'solve-keyboard'
+const graphId = 'graph-keyboard'
+
+async function testTabs(page) {
+  assert.equal(await expanded(page, solveId), false)
+  await toggle(page, solveId, true)
+  const pairs = await inDock(page, solveId, `[...dock.querySelectorAll('[role=tab]')].map(tab => {
+    const panel = document.getElementById(tab.getAttribute('aria-controls'))
+    return {
+      label: tab.getAttribute('aria-label'), panelRole: panel.getAttribute('role'),
+      paired: panel.getAttribute('aria-labelledby') === tab.id,
+      tabIndex: tab.tabIndex, hidden: panel.hidden,
+    }
+  })`)
+  assert.deepEqual(pairs.map(p => p.label), labels)
+  assert.ok(pairs.every(p => p.paired && p.panelRole === 'tabpanel'))
+  assert.deepEqual(pairs.filter(p => !p.hidden || p.tabIndex === 0).map(p => p.label), ['Basic'])
+  const regions = await inDock(page, solveId, `[...dock.querySelector('.keyboard-panel').children]
+    .filter(child => child.hasAttribute('data-keyboard-region'))
+    .map(child => child.dataset.keyboardRegion)`)
+  assert.deepEqual(regions, ['top', 'bottom'])
+  await dockClick(page, solveId, '[aria-label="Matrix"]')
+  assert.equal(await selected(page, solveId), 'Matrix')
+  await dockClick(page, solveId, '[aria-label="Basic"]')
+  await toggle(page, solveId, false)
+  return '9 linked groups, 2 pinned regions, no chemistry tab'
+}
+
+export const keyboardScenarios = [
+  { name: 'QT-136 Solve keyboard lists nine linked math groups', fn: testTabs },
+]
