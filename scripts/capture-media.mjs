@@ -103,3 +103,50 @@ class Session {
   }
 }
 
+const CONTROLS = '[...document.querySelectorAll("#access button, #access-overlay button, #access input, #access-overlay input")]'
+
+class Page {
+  constructor(session, baseUrl) { this.s = session; this.baseUrl = baseUrl }
+
+  async load() {
+    await this.s.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 2, mobile: false })
+    await this.s.send('Page.navigate', { url: this.baseUrl + '/index.html' })
+    const end = Date.now() + 15000
+    while (Date.now() < end) {
+      if (await this.s.evaluate("document.querySelectorAll('#access button').length > 0")) break
+      await sleep(100)
+    }
+    await sleep(600)
+  }
+
+  controls() {
+    return this.s.evaluate(`(() => ${CONTROLS}.map(el => {
+      const r = el.getBoundingClientRect()
+      return { label: ((el.getAttribute('aria-label') || '') || (el.tagName === 'INPUT' ? '' : el.textContent) || '').trim(),
+               x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    }))()`)
+  }
+
+  async clickAt(x, y) {
+    await this.s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    await this.s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+    await this.s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+    await sleep(400)
+  }
+
+  async click(label) {
+    const c = (await this.controls()).find(c => c.label === label)
+    if (!c) throw new Error('control not found: ' + label)
+    await this.clickAt(c.x, c.y)
+  }
+
+  async has(label) {
+    return (await this.controls()).some(c => c.label === label)
+  }
+
+  async setDark(dark) {
+    if (dark && await this.has('Dark mode: off')) await this.click('Dark mode: off')
+    if (!dark && await this.has('Dark mode: on')) await this.click('Dark mode: on')
+  }
+
+  // Saves the app surface (#surface) at the emulated 2x device scale.
