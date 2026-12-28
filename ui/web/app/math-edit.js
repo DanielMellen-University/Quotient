@@ -454,3 +454,76 @@ export function wrapSelection(doc, kind, make) {
   clearSelection(doc)
   return doc
 }
+
+// Tab follows reading order and releases native focus at either end.
+export function placeholderPositions(doc) {
+  const out = []
+  function visit(row, path) {
+    if (isEmptyRow(row)) {
+      if (path.length) out.push({ path, offset: 0 })
+      return
+    }
+    for (const [index, node] of row.children.entries()) {
+      for (const slot of slotNames(node)) {
+        visit(getSlot(node, slot), [...path, { index, slot }])
+      }
+    }
+  }
+  visit(doc.root, [])
+  return out
+}
+
+export function movePlaceholder(doc, direction) {
+  const positions = placeholderPositions(doc)
+  if (direction < 0) positions.reverse()
+  const next = positions.find(pos => direction * comparePositions(doc, pos, doc.caret) > 0)
+  if (!next) return false
+  setCaret(doc, next.path, next.offset)
+  return true
+}
+
+function moveVerticalEdge(doc, dir) {
+  // Outward movement crosses the edge of a fraction or script rather
+  // than trapping the caret in the last vertical slot.
+  if (doc.caret.path.length) {
+    const parent = parentOf(doc.root, doc.caret.path)
+    if (['frac', 'sup', 'sub', 'subsup'].includes(parent.node.type)) {
+      const before = dir < 0
+      doc.caret = pos(doc.caret.path.slice(0, -1), parent.index + (before ? 0 : 1))
+      return doc
+    }
+  }
+  const r = caretRow(doc)
+  const candidates = dir < 0 ? [doc.caret.offset, doc.caret.offset - 1] : [doc.caret.offset - 1, doc.caret.offset]
+  for (const index of candidates) {
+    const node = r.children[index]
+    if (!node) continue
+    const slot = node.type === 'frac' ? (dir < 0 ? 'numerator' : 'denominator')
+      : node.type === 'sup' || node.type === 'subsup' ? (dir < 0 ? 'upper' : node.type === 'subsup' ? 'lower' : null)
+      : node.type === 'sub' && dir > 0 ? 'lower' : null
+    if (slot) {
+      enterSlot(doc, doc.caret.path, index, slot, index < doc.caret.offset)
+      break
+    }
+  }
+  return doc
+}
+
+const ARROWS = new Map([
+  ['ArrowLeft', moveLeft], ['ArrowRight', moveRight],
+  ['ArrowUp', moveUp], ['ArrowDown', moveDown],
+])
+
+export function moveArrow(doc, key, extend = false) {
+  const move = ARROWS.get(key)
+  if (!move) return false
+  const anchor = extend ? doc.anchor || doc.caret : null
+  if (extend) doc.anchor = null
+  const before = doc.caret
+  move(doc)
+  if (samePos(doc.caret, before) && (key === 'ArrowUp' || key === 'ArrowDown')) {
+    moveVerticalEdge(doc, key === 'ArrowUp' ? -1 : 1)
+  }
+  if (anchor) setSelection(doc, anchor, doc.caret)
+  return true
+}

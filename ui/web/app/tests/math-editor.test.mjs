@@ -207,7 +207,7 @@ test('structured position ordering distinguishes parent gaps and fraction slots'
 })
 
 test('Tab order visits nested empty slots without trapping focus at either end', async () => {
-  const { movePlaceholder, placeholderPositions } = await import('../math-navigation.js')
+  const { movePlaceholder, placeholderPositions } = await import('../math-edit.js')
   const doc = documentFromTyping('sqrt()+x^')
   doc.caret = { path: [], offset: 0 }
   const positions = placeholderPositions(doc)
@@ -224,7 +224,7 @@ test('Tab order visits nested empty slots without trapping focus at either end',
 })
 
 test('Shift arrows extend and retract across structure boundaries without losing the anchor', async () => {
-  const { moveArrow } = await import('../math-navigation.js')
+  const { moveArrow } = await import('../math-edit.js')
   const doc = documentFromTyping('1/2+3')
   doc.caret = { path: [], offset: 0 }
   assert.equal(moveArrow(doc, 'ArrowRight', true), true)
@@ -236,4 +236,23 @@ test('Shift arrows extend and retract across structure boundaries without losing
   moveArrow(doc, 'ArrowLeft', true)
   assert.equal(doc.anchor, null)
   assert.deepEqual(doc.caret, { path: [], offset: 0 })
+})
+
+test('vertical arrows enter adjacent fractions and scripts and exit at the outer edge', async () => {
+  const { moveArrow } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+x^3')
+  doc.caret = { path: [], offset: 1 }
+  moveArrow(doc, 'ArrowDown')
+  assert.equal(doc.caret.path[0].slot, 'denominator')
+  moveArrow(doc, 'ArrowUp')
+  assert.equal(doc.caret.path[0].slot, 'numerator')
+  moveArrow(doc, 'ArrowUp')
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+  doc.caret = { path: [], offset: 3 }
+  moveArrow(doc, 'ArrowUp')
+  assert.equal(doc.caret.path[0].slot, 'upper')
+  moveArrow(doc, 'ArrowDown')
+  assert.equal(doc.caret.path[0].slot, 'base')
+  moveArrow(doc, 'ArrowDown')
+  assert.deepEqual(doc.caret, { path: [], offset: 3 })
 })
