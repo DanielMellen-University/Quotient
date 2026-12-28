@@ -172,3 +172,21 @@ scientificKeypadScenarios.push({
     return 'the active radians status and associated unavailable explanation are honest in both workspaces'
   },
 })
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 native Enter and Space activate named controls without submitting the Solve form',
+  async fn(page) {
+    await reveal(page, solve)
+    await setSource(page, solve)
+    await page.evaluate("document.querySelector('#solve-form').addEventListener('submit',()=>{document.body.dataset.scientificSubmit='yes'});delete document.body.dataset.scientificSubmit")
+    for (const [digit, name, code, vk, text] of [['2','Enter','Enter',13,'\r'], ['5',' ','Space',32,' ']]) {
+      await page.evaluate('document.querySelector(' + JSON.stringify(key(solve,digit)) + ').focus()')
+      const event = {key:name,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk}
+      await page.s.send('Input.dispatchKeyEvent', {type:'keyDown',text,unmodifiedText:text,...event})
+      await page.s.send('Input.dispatchKeyEvent', {type:'keyUp',...event})
+    }
+    assert.deepEqual(await editorState(page, solve), {source:'25',focused:true,path:''})
+    assert.equal(await page.evaluate('document.body.dataset.scientificSubmit ?? null'), null)
+    return 'native Enter/Space both transfer focus to the editor without triggering Solve'
+  },
+})
