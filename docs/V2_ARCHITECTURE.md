@@ -932,3 +932,30 @@ scripts or to scripts they call.
   envelopes.
 - Parity goldens: existing solve, calculus, and plot goldens run through the
   pack loader and compared with `main`.
+
+## 22. Migration and rollout
+
+The split happens in steps that each keep `main` working. The standalone
+engine and the current web app stay available until the packs replace them.
+
+| Step | Change | Done when |
+|---|---|---|
+| 1 | This plan | Pack layout, budgets, protocol, and migration tables are agreed |
+| 2 | Core pack built as its own cdylib | Core parses and formats everything the current engine accepts, and reports its protocol version |
+| 3 | Web pack loader | First paint downloads no domain pack, and a domain operation triggers exactly one pack fetch |
+| 4 | Algebra pack | Existing solve goldens match `main` through the loader, and the core no longer links algebra solvers |
+| 5 | Calculus pack | Existing calculus goldens match `main`, and Solve routes calculus intents to the pack |
+| 6 | Graph 2D pack | Existing plot goldens match `main`, and redraw stays within the frame budget |
+| 7 | Per-pack size gates | Each pack has a budget, and the report prints pack and first-paint sizes |
+| 8 | Structured math tree, syntax upgrades, operation registry, protocol v2 | v1 requests still work, and results carry kind tags |
+| 9 | Linear algebra, discrete and stats, and graph 3D packs | Added as their parity phases need them |
+| 10 | Bridge in `surface.wasm` moves to the pack router | The UI runtime no longer links domain engines it does not need |
+
+During steps 2 to 7 the v1 standalone `quotient_engine.wasm` is still built
+and tested, so a regression in the split cannot hide behind a removed build.
+It is retired only after every v1 operation is served by a pack and the parity
+goldens pass.
+
+Rollback: each step is a normal merge, so a bad step is reverted by reverting
+its merge commit. The loader falls back to a clear error if a pack is missing,
+so a partial deploy does not break the rest of the app.
