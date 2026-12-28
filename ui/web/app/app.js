@@ -106,12 +106,16 @@ async function solve() {
   if (state.view === 'split' && r.ok && r.plottable) graphThis()
 }
 
+function solveSafely() {
+  solve().catch(fail)
+}
+
 function useExample(ex) {
   $('solve-input').value = ex.text
   state.action = ex.action
   renderActions()
   updateHint()
-  solve().catch(fail)
+  solveSafely()
 }
 
 /* Rows */
@@ -520,16 +524,16 @@ function applyPreset(p) {
   state.action = 0
   renderActions()
   updateHint()
-  solve().catch(fail)
+  solveSafely()
 }
 
 function wireShell() {
   for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', guard(() => setView(t.dataset.view)))
   $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
-  $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solve().catch(fail) }))
+  $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solveSafely() }))
   $('solve-input').addEventListener('input', guard(updateHint))
   $('solve-input').addEventListener('keydown', guard(e => {
-    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solve().catch(fail) }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solveSafely() }
   }))
   $('clear-btn').addEventListener('click', guard(() => {
     $('solve-input').value = ''
@@ -543,7 +547,7 @@ function wireShell() {
     if (!b) return
     state.action = Number(b.dataset.i)
     renderActions()
-    if (state.solved) solve().catch(fail)
+    if (state.solved) solveSafely()
   }))
   $('example-chips').innerHTML = EXAMPLES.map((ex, i) => '<button type="button" class="chip" data-i="' + i + '">' + esc(ex.text) + '</button>').join('')
   $('example-chips').addEventListener('click', guard(e => { const b = e.target.closest('button'); if (b) useExample(EXAMPLES[Number(b.dataset.i)]) }))
@@ -551,7 +555,7 @@ function wireShell() {
     const b = e.target.closest('[data-act]')
     if (!b) return
     if (b.dataset.act === 'graph') graphThis()
-    if (b.dataset.act === 'retry-pack') solve().catch(fail)
+    if (b.dataset.act === 'retry-pack') solveSafely()
     if (b.dataset.act === 'copy' && state.solved) {
       const done = () => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy' }, 1200) }
       if (navigator.clipboard) navigator.clipboard.writeText(tidy(state.solved.r.text)).then(done, () => {})
