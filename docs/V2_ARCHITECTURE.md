@@ -680,3 +680,86 @@ The registry is data, so adding an operation does not grow the core pack.
 Auto mode keeps the current behavior: the host asks the core to classify the
 input, then picks the registry entry that matches, for example a calculus
 intent goes to the calculus pack and an equation goes to the algebra pack.
+
+## 17. Existing engine module migration table
+
+Every non-test Blood source file under `engine/` at `b7d1627a`, with its size in
+source bytes and the pack it moves to. Test files stay with the modules they test.
+
+| Module | Source bytes | Target |
+|---|---:|---|
+| `engine/lexer.blood` | 6,485 | Core |
+| `engine/lib.blood` | 1,876 | Core |
+| `engine/package.blood` | 332 | Build config, one package per pack |
+| `engine/src/abi.blood` | 1,433 | Core |
+| `engine/src/api.blood` | 44,134 | Split by operation across packs; v1 facade stays in the standalone engine |
+| `engine/src/ast.blood` | 5,679 | Core |
+| `engine/src/ast_format.blood` | 12,595 | Core |
+| `engine/src/ast_ops.blood` | 6,934 | Core |
+| `engine/src/calculus_router.blood` | 50,684 | Calculus |
+| `engine/src/canonical.blood` | 36,320 | Core |
+| `engine/src/classifier.blood` | 9,248 | Core |
+| `engine/src/definite_integral.blood` | 35,544 | Calculus |
+| `engine/src/diff.blood` | 20,702 | Calculus |
+| `engine/src/diff_higher.blood` | 24,345 | Calculus |
+| `engine/src/expand_api.blood` | 4,066 | Algebra |
+| `engine/src/expansion.blood` | 30,178 | Algebra |
+| `engine/src/explog_solver.blood` | 78,071 | Algebra |
+| `engine/src/extrema.blood` | 24,453 | Graph 2D analysis |
+| `engine/src/factor_api.blood` | 4,596 | Algebra |
+| `engine/src/factoring.blood` | 53,148 | Algebra |
+| `engine/src/implicit.blood` | 32,076 | Graph 2D analysis |
+| `engine/src/implicit_diff.blood` | 46,641 | Calculus |
+| `engine/src/implicit_wire.blood` | 1,267 | Graph 2D analysis |
+| `engine/src/inequality.blood` | 36,845 | Graph 2D analysis |
+| `engine/src/inequality_solver.blood` | 32,049 | Algebra |
+| `engine/src/integrate.blood` | 42,188 | Calculus |
+| `engine/src/integrate_parts.blood` | 31,005 | Calculus |
+| `engine/src/integrate_rational.blood` | 33,051 | Calculus |
+| `engine/src/integrate_usub.blood` | 18,123 | Calculus |
+| `engine/src/json.blood` | 34,012 | Core |
+| `engine/src/limits.blood` | 46,849 | Calculus |
+| `engine/src/limits_lhopital.blood` | 26,291 | Calculus |
+| `engine/src/linear_solver.blood` | 33,197 | Algebra |
+| `engine/src/linear_system.blood` | 29,935 | Algebra |
+| `engine/src/matrix_algebra.blood` | 27,065 | Linear algebra |
+| `engine/src/nonlinear_system.blood` | 41,964 | Algebra |
+| `engine/src/numeric.blood` | 11,223 | Core |
+| `engine/src/numeric_solver.blood` | 22,389 | Algebra |
+| `engine/src/ode_solver.blood` | 44,665 | Calculus |
+| `engine/src/parametric.blood` | 26,741 | Graph 2D analysis |
+| `engine/src/parser.blood` | 23,951 | Core |
+| `engine/src/partial_diff.blood` | 18,313 | Calculus |
+| `engine/src/poi.blood` | 24,073 | Graph 2D analysis |
+| `engine/src/polar.blood` | 15,354 | Graph 2D analysis |
+| `engine/src/poly_solver.blood` | 35,356 | Algebra |
+| `engine/src/polynomial.blood` | 32,522 | Algebra |
+| `engine/src/quadratic_solver.blood` | 26,997 | Algebra |
+| `engine/src/radicals.blood` | 28,552 | Algebra |
+| `engine/src/rational.blood` | 9,267 | Core |
+| `engine/src/rational_expr.blood` | 27,870 | Algebra |
+| `engine/src/ratrad_solver.blood` | 37,846 | Algebra |
+| `engine/src/roots.blood` | 11,014 | Graph 2D analysis |
+| `engine/src/roots_wire.blood` | 820 | Graph 2D analysis |
+| `engine/src/sampler.blood` | 12,151 | Graph 2D analysis |
+| `engine/src/simplifier.blood` | 41,947 | Algebra |
+| `engine/src/simplify_api.blood` | 5,370 | Algebra |
+| `engine/src/solve_router.blood` | 42,538 | Algebra |
+| `engine/src/stats_regression.blood` | 13,492 | Discrete and stats |
+| `engine/src/step_api.blood` | 3,695 | Core (step record entry point) |
+| `engine/src/steps.blood` | 27,443 | Core |
+| `engine/src/taylor.blood` | 40,588 | Calculus |
+| `engine/src/trig_simplify.blood` | 37,488 | Algebra |
+| `engine/src/trig_solver.blood` | 51,999 | Algebra |
+| `engine/src/user_fn.blood` | 29,319 | Calculus |
+| `engine/src/wire.blood` | 34,736 | Core |
+
+Source bytes by target: Algebra 698,078, Build 332, Calculus 508,308, Core 224,897, Discrete 13,492, Graph 184,794, Linear 27,065, Split 44,134.
+
+Source size is not WASM size. It shows relative weight only, and compiled pack
+sizes are measured when each pack is built.
+
+`engine/src/api.blood` (44,134 source bytes) is the typed facade that the Blood UI
+calls directly. Its functions are grouped by the pack that owns the operation, and
+the v1 standalone engine keeps the full facade so the Blood UI and existing tests
+keep working during the split.
