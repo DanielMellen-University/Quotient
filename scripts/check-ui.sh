@@ -85,6 +85,8 @@ python3 scripts/taylor_slider_golden.py --check
 python3 tests/test_mobile_responsive_golden.py
 # QT-109: onboarding hint bar and shortcut sheet goldens in light and dark modes.
 python3 tests/test_onboarding_golden.py
+# QT-108: visual polish board goldens and the 12 key screens in light and dark modes.
+python3 tests/test_visual_polish_golden.py
 # QT-107: WCAG 2.1 AA contrast audit of the light, dark, and high-contrast palettes.
 python3 scripts/check-contrast.py
 python3 tests/test_contrast_audit.py
@@ -132,7 +134,7 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-direct_specs="design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 matrix_editor_tests:14 interval_visualizer_tests:31 solve_to_graph_tests:22 calculus_step_cards_tests:24 graph_to_solve_tests:28 workspace_persistence_tests:24 url_json_share_tests:25 example_gallery_tests:23 split_screen_tests:29 settings_drawer_tests:31 command_palette_tests:33 taylor_slider_tests:23 mobile_responsive_tests:23 answer_controls_tests:18 onboarding_tests:29 a11y_tests:34"
+direct_specs="design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 matrix_editor_tests:14 interval_visualizer_tests:31 solve_to_graph_tests:22 calculus_step_cards_tests:24 graph_to_solve_tests:28 workspace_persistence_tests:24 url_json_share_tests:25 example_gallery_tests:23 split_screen_tests:29 settings_drawer_tests:31 command_palette_tests:33 taylor_slider_tests:23 mobile_responsive_tests:23 answer_controls_tests:18 onboarding_tests:29 visual_polish_tests:20 a11y_tests:34"
 # Direct native UI specs are already executed by the single ui/ run above.
 # Check each declared test in that log. perf_bench_tests runs alone so its
 # wall-clock p95 measurement is not competing with the rest of the suite.
@@ -198,6 +200,7 @@ for spec in $direct_specs; do
   if [[ "$file" == mobile_responsive_tests.blood ]]; then label='Mobile responsive'; fi
   if [[ "$file" == answer_controls_tests.blood ]]; then label='Answer controls'; fi
   if [[ "$file" == onboarding_tests.blood ]]; then label='Onboarding'; fi
+  if [[ "$file" == visual_polish_tests.blood ]]; then label='Visual polish'; fi
   if [[ "$file" == a11y_tests.blood ]]; then label='Accessibility'; fi
   printf '%s native direct coverage: %s %s/%s\n' "$label" "$file" "${#names[@]}" "${#names[@]}"
 done
