@@ -161,6 +161,8 @@ scientificKey('equals', '=', 'Equals sign', doc => insertTemplate(doc, op('=')))
 scientificKey('open', '(', 'Open parentheses', doc => insertExpressionDelimiter(doc, '('))
 scientificKey('close', ')', 'Close parentheses', doc => insertExpressionDelimiter(doc, ')'))
 
+scientificKey('divide', '÷', 'Divide', doc => insertTemplate(doc, frac(), { baseSlot: 'numerator' }))
+
 export function insertScientificKey(doc, key) {
   return scientificKeys.get(key)?.apply(doc) ?? false
 }

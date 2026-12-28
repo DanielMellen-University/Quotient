@@ -849,3 +849,11 @@ test('scientific parentheses enter and leave the nearest structural group', () =
   assert.equal(doc.caret.path.length, 0)
   assert.equal(toEditorSource(valid(doc)), '(2 + (3))')
 })
+
+test('scientific Divide wraps the previous operand and enters the denominator', () => {
+  const doc = createDocument()
+  for (const key of ['x', 'plus', '2', 'divide']) insertScientificKey(doc, key)
+  assert.deepEqual(doc.caret.path, [{ index: 2, slot: 'denominator' }])
+  insertScientificKey(doc, '3')
+  assert.equal(toEditorSource(valid(doc)), 'x + 2/3')
+})
