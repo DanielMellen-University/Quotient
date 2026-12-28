@@ -1,0 +1,94 @@
+// QT-140: real pointer/keyboard inputs drive the shared editor and docks.
+import assert from 'node:assert/strict'
+
+const solve = { view: 'Solve', dock: '#solve-keyboard', input: '#solve-input' }
+const graph = { view: 'Graph', dock: '#graph-keyboard', input: '#rows .row:nth-child(2) input.row-input' }
+const lower = {
+  tab: 'greek-lower',
+  ids: 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega'.split(' '),
+  glyphs: [...'αβγδεζηθικλμνξοπρστυφχψω'],
+}
+
+async function position(page, selector) {
+  const point = await page.evaluate(`(() => {
+    const element = document.querySelector(${JSON.stringify(selector)})
+    if (!element || !element.getClientRects().length) return null
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const bounds = element.getBoundingClientRect()
+    return [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2]
+  })()`)
+  assert.ok(point, 'visible Greek control missing: ' + selector)
+  return point
+}
+
+async function click(page, selector) {
+  await page.clickAt(...await position(page, selector))
+}
+
+async function openGroup(page, surface, group) {
+  await page.clickLabel(surface.view)
+  const hidden = await page.evaluate(`document.querySelector(${JSON.stringify(surface.dock + ' .keyboard-panel')}).hidden`)
+  if (hidden) await click(page, surface.dock + ' .keyboard-toggle')
+  await click(page, surface.dock + ' [aria-controls$="-group-' + group.tab + '"]')
+}
+
+async function resetGroup(page, surface) {
+  await click(page, surface.dock + ' [aria-controls$="-group-basic"]')
+  await click(page, surface.dock + ' .keyboard-toggle')
+}
+
+function keySelector(surface, group, id) {
+  return surface.dock + ' [data-keyboard-group="' + group.tab + '"] [data-greek-template="' + id + '"]'
+}
+
+async function setSource(page, surface, value = '') {
+  await page.evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(surface.input)})
+    input.value = ${JSON.stringify(value)}
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+}
+
+async function editState(page, surface) {
+  return page.evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(surface.input)})
+    const host = input.closest('.mq-host')
+    const token = host.querySelector('.mq-tok:last-of-type')
+    return {
+      source: input.value, focused: document.activeElement === input,
+      caretPath: host.querySelector('.mq-caret')?.closest('.mq-row')?.dataset.path ?? null,
+      caretOffset: input.selectionEnd,
+      glyph: token?.textContent ?? null,
+      style: token ? getComputedStyle(token).fontStyle : null,
+    }
+  })()`)
+}
+
+async function checkLetters(page, surface, group) {
+  await openGroup(page, surface, group)
+  const labels = await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(
+    surface.dock + ' [data-keyboard-group="' + group.tab + '"] [data-greek-template]')})]
+    .map(key => [key.dataset.greekTemplate, key.textContent])`)
+  assert.deepEqual(labels, group.ids.map((id, i) => [id, group.glyphs[i]]))
+  for (const [i, id] of group.ids.entries()) {
+    await setSource(page, surface)
+    await click(page, keySelector(surface, group, id))
+    assert.deepEqual(await editState(page, surface), {
+      source: id, focused: true, caretPath: '', caretOffset: id.length,
+      glyph: group.glyphs[i], style: id === 'pi' ? 'normal' : 'italic',
+    }, surface.view + ' ' + id)
+  }
+  await resetGroup(page, surface)
+}
+
+export const greekKeyboardScenarios = [
+  {
+    name: 'QT-140 lowercase Greek clicks insert every letter in Solve',
+    async fn(page) {
+      await checkLetters(page, solve, lower)
+      return '24 ordered source keys, glyphs, styles and carets'
+    },
+  },
+]

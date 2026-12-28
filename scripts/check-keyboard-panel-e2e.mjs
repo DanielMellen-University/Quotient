@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { pinnedTemplateScenarios } from './check-pinned-template-e2e.mjs'
+import { greekKeyboardScenarios } from './check-greek-keyboard-e2e.mjs'
 
 const labels = [
   'Basic', 'Lowercase Greek', 'Uppercase Greek', 'sin cos', 'Operators',
@@ -256,4 +257,5 @@ export const keyboardScenarios = [
   { name: 'QT-136 mobile rail wraps without shrinking the graph', fn: testMobileGraph },
   { name: 'QT-136 open keyboard matches dark and light visual goldens', fn: testGoldens },
   ...pinnedTemplateScenarios,
+  ...greekKeyboardScenarios,
 ]
