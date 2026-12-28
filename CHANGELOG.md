@@ -23,3 +23,23 @@ the six phases of the project.
   elementary functions.
 - Custom user-defined functions such as `f(x) = ...`, with a guard
   against recursive definitions.
+
+### Symbolic algebra and solvers
+
+- A deterministic canonical form, and a simplifier that records each
+  rewrite as a plain-English step.
+- Exact radical simplification, denominator rationalization, expansion,
+  and polynomial algebra with Euclidean division and polynomial GCD.
+- Factoring over the rationals: common factors, difference of squares,
+  quadratics, grouping, sum and difference of cubes, and the rational
+  root theorem.
+- Rational expression simplification with common denominators and
+  partial fractions, plus trigonometric simplification with exact
+  special-angle identities.
+- Equation solvers for linear, quadratic, higher-degree polynomial,
+  rational, radical, trigonometric, exponential, and logarithmic
+  equations. Radical and rational solutions are checked for extraneous
+  roots, and a numeric fallback handles transcendental equations.
+- Systems of linear equations solved by exact rational row reduction,
+  nonlinear 2x2 systems, and inequalities shown in interval notation.
+- A Solve router that detects the intent of the input automatically.
