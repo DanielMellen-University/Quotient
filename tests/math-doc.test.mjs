@@ -607,3 +607,35 @@ test('every keyboard template serializes to syntax the parser accepts once fille
   assert.deepEqual(failures, [])
   if (!core) t.diagnostic('quotient_core.wasm not built; parser acceptance not checked')
 })
+
+import { cloneDocument } from '../ui/web/app/math-doc.js'
+
+test('random edit sequences keep the invariants after every edit', () => {
+  let seed = 11
+  const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
+  const structures = [() => frac(), () => sqrt(), () => nthroot(), () => sup(), () => paren(), () => abs(), () => matrix(2, 2), () => piecewise([{ condition: emptyRow() }, { condition: emptyRow() }]), () => bigop('sum', {}, ['lower', 'upper', 'variable'])]
+  for (let run = 0; run < 40; run++) {
+    const doc = createDocument()
+    for (let step = 0; step < 60; step++) {
+      const choice = rnd(12)
+      if (choice < 3) type(doc, String.fromCharCode(97 + rnd(3)))
+      else if (choice === 3) insertToken(doc, '+', 'operator')
+      else if (choice === 4) insertTemplate(doc, structures[rnd(structures.length)](), {})
+      else if (choice === 5) deleteBackward(doc)
+      else if (choice === 6) deleteForward(doc)
+      else if (choice === 7) moveLeft(doc)
+      else if (choice === 8) moveRight(doc)
+      else if (choice === 9) moveUp(doc)
+      else if (choice === 10) moveDown(doc)
+      else {
+        const anchor = cloneDocument(doc).caret
+        moveLeft(doc)
+        setSelection(doc, anchor, doc.caret)
+      }
+      const result = validateDocument(doc)
+      assert.ok(result.ok, 'run ' + run + ' step ' + step + ' choice ' + choice + ': ' + result.errors.join('; '))
+      const out = toEngineSource(doc)
+      if (out.incomplete) assert.ok(out.emptySlots.length > 0)
+    }
+  }
+})
