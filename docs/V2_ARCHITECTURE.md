@@ -708,6 +708,24 @@ Auto mode keeps the current behavior: the host asks the core to classify the
 input, then picks the registry entry that matches, for example a calculus
 intent goes to the calculus pack and an equation goes to the algebra pack.
 
+### Implementation
+
+The registry lives in `ui/web/app/operations-data.js` (the rows) and
+`ui/web/app/operation-registry.js` (lookups, `validateOperationInputs`,
+category grouping, search, and `packForOperation`). Besides the fields above,
+each entry carries `shortLabel`, `pinned`, `engineCommand`, the v1 chip index
+`legacyMode`, search `keywords`, and `status`. The status is `ready` when the
+current engine answers the operation and `pack_pending` when it waits for its
+domain pack.
+
+The Solve action chips, the See All picker next to them, and the command
+palette (Ctrl+K or Cmd+K) all read this registry. `operations-ui.js` renders
+the See All menu and the palette list. See All groups every entry under the
+nine math categories: Algebra, Pre-Calculus & Functions, Calculus, ODEs &
+Transforms, Series, Linear Algebra & Matrices, Logic & Sets, Probability &
+Statistics, and Number Theory. Auto keeps the text classifier for pack
+routing. Any other chosen operation routes to the pack named in its entry.
+
 ## 17. Existing engine module migration table
 
 Every non-test Blood source file under `engine/` at `b7d1627a`, with its size in
