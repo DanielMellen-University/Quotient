@@ -254,6 +254,10 @@ if [[ ! -f "$engine_wasm" ]]; then
     blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt z -o "$engine_wasm"
 fi
 node "$root/scripts/check-algebra-pack.mjs" "$out/web/packs/quotient_algebra.wasm" "$engine_wasm" "$out/web/packs/quotient_core.wasm"
+
+# QT-122: calculus pack parity through the pack loader, served from packs/.
+printf '%s\n' '+ node scripts/check-calculus-pack.mjs WEB/packs/quotient_calculus.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
+node "$root/scripts/check-calculus-pack.mjs" "$out/web/packs/quotient_calculus.wasm" "$engine_wasm" "$out/web/packs/quotient_core.wasm"
 # QT-134: WYSIWYG math editor browser checks and light/dark goldens.
 node scripts/check-math-editor-e2e.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"

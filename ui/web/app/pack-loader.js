@@ -14,10 +14,10 @@ export const PACKS = Object.freeze({
   graph3d: Object.freeze({ id: 'graph3d', file: 'quotient_graph3d.wasm', label: '3D graphing', domain: true }),
 })
 
-// Packs that the web bundle contains today. The algebra pack is split out
-// and loads on the first algebra solve; other domain packs join the list
-// when they are split out.
-export const SHIPPED = Object.freeze(['core', 'algebra'])
+// Packs that the web bundle contains today. The algebra and calculus packs
+// are split out and load on the first solve of their kind; other domain
+// packs join the list when they are split out.
+export const SHIPPED = Object.freeze(['core', 'algebra', 'calculus'])
 
 export const DOMAIN_PACKS = Object.freeze(Object.values(PACKS).filter(p => p.domain).map(p => p.id))
 
@@ -30,10 +30,10 @@ export function packUrl(id, base = import.meta.url) {
 }
 
 
-// The algebra pack decodes v2 source input only, because the structured tree
-// decoder does not fit its size budget. The loader turns input.tree into the
+// The algebra and calculus packs decode v2 source input only, because the
+// structured tree decoder does not fit their size budgets. The loader turns input.tree into the
 // same engine source the editor serializes, so tree requests still work.
-function callAlgebra(exports, request) {
+function callDomainPack(id, exports, request) {
   let parsed = request
   if (typeof request === 'string') {
     try { parsed = JSON.parse(request) } catch { parsed = null }
@@ -51,7 +51,7 @@ function callAlgebra(exports, request) {
   const bytes = encoder.encode(typeof outgoing === 'string' ? outgoing : JSON.stringify(outgoing))
   const size = Math.max(1, bytes.length)
   const ptr = exports.blood_alloc(size, 1) >>> 0
-  if (!ptr) throw new Error('Out of memory in the algebra pack')
+  if (!ptr) throw new Error('Out of memory in the ' + id + ' pack')
   try {
     new Uint8Array(exports.memory.buffer, ptr, bytes.length).set(bytes)
     const packed = exports.quotient_call(ptr, bytes.length)
@@ -108,7 +108,7 @@ export function wrapPack(id, exports) {
       return typeof exports.quotient_version === 'function' ? exports.quotient_version() : null
     },
     call(request) {
-      if (id === 'algebra') return callAlgebra(exports, request)
+      if (id === 'algebra' || id === 'calculus') return callDomainPack(id, exports, request)
       const bytes = encoder.encode(typeof request === 'string' ? request : JSON.stringify(request))
       const size = Math.max(1, bytes.length)
       const ptr = exports.blood_alloc(size, 1) >>> 0

@@ -37,7 +37,7 @@ test('the catalog matches the architecture pack names', () => {
     'quotient_core.wasm', 'quotient_algebra.wasm', 'quotient_calculus.wasm', 'quotient_linalg.wasm',
     'quotient_discrete.wasm', 'quotient_graph2d.wasm', 'quotient_graph3d.wasm',
   ])
-  assert.deepEqual([...SHIPPED], ['core', 'algebra'])
+  assert.deepEqual([...SHIPPED], ['core', 'algebra', 'calculus'])
   assert.deepEqual([...DOMAIN_PACKS], ['algebra', 'calculus', 'linalg', 'discrete', 'graph2d', 'graph3d'])
 })
 
