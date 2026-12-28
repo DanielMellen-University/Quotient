@@ -365,3 +365,14 @@ export function syntaxCharacterRange(source, span) {
   if (byte === span.start) start = character
   return byte === span.end && start !== null ? { start, end: character } : null
 }
+
+export function normalizeSyntaxCheck(source, response) {
+  if (response?.ok === true) return { kind: 'valid', matrix: response.result?.kind === 'matrix' }
+  if (response?.error?.code !== 'PARSE_ERROR') return { kind: 'unavailable' }
+  const error = response.error
+  return {
+    kind: 'invalid',
+    message: typeof error.message === 'string' && error.message ? error.message : 'Check the expression.',
+    range: syntaxCharacterRange(source, error.span ?? error),
+  }
+}

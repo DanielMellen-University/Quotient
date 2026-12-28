@@ -561,3 +561,16 @@ test('validation maps engine UTF-8 boundaries to editor UTF-16 positions', () =>
   assert.equal(syntaxCharacterRange('π', { start: 1, end: 2 }), null)
   assert.equal(syntaxCharacterRange('π', { start: 0, end: 3 }), null)
 })
+
+import { normalizeSyntaxCheck } from '../math-editor.js'
+
+test('only real parser failures produce validation errors and ranges', () => {
+  assert.deepEqual(normalizeSyntaxCheck('π + @', {
+    ok: false, error: { code: 'PARSE_ERROR', message: 'Unexpected character', span: { start: 5, end: 6 } },
+  }), { kind: 'invalid', message: 'Unexpected character', range: { start: 4, end: 5 } })
+  assert.deepEqual(normalizeSyntaxCheck('x', { ok: false, error: { code: 'UNKNOWN_OP', start: 0, end: 0 } }), { kind: 'unavailable' })
+  assert.deepEqual(normalizeSyntaxCheck('x', {
+    ok: false, error: { code: 'PARSE_ERROR', message: '', start: 9, end: 9 },
+  }), { kind: 'invalid', message: 'Check the expression.', range: null })
+  assert.deepEqual(normalizeSyntaxCheck('[[1]]', { ok: true, result: { kind: 'matrix' } }), { kind: 'valid', matrix: true })
+})
