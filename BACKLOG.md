@@ -224,3 +224,10 @@ rules. A completion marker links the merged work by PR number.
 - **QT-218:** Tables with computed columns, drag to edit, zoom fit, and connected points
 - **QT-219:** Lists: literals, ranges, elementwise operations, and list comprehensions
 - **QT-220:** List operations and statistics functions
+- **QT-221:** Regression suite with built-in models and custom tilde regressions
+- **QT-222:** Slider bounds, step, animation modes, and speed
+- **QT-223:** Histogram, dot plot, and box plot
+- **QT-224:** Distribution plots and distribution functions
+- **QT-225:** Polygons, segments, and 2D geometry helpers
+- **QT-226:** Restrictions with and/or, shading between curves, and dashed strict inequalities
+- **QT-227:** Style menu: line styles, thickness, opacity, point styles, fills, and custom colors
