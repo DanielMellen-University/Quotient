@@ -71,3 +71,13 @@ test('proseHtml keeps nested power exponents with their base', () => {
   assert.equal(proseHtml('(x + 1)^2 = 4'), '<span class="math">(<i>x</i> + 1)<sup>2</sup></span> = 4')
   assert.equal(proseHtml('f(x, y) = 1'), 'f(x, y) = 1')
 })
+
+test('resultHtml shows an ODE answer with its compound exponent grouped', () => {
+  const r = { ok: true, text: 'y = C * e^((1/2) * x^2)', op: 'solve', verified: true, meta: 'Separable', plottable: false, steps: [
+    { rule: 'simplify', title: 'Solve for y', explanation: 'Exponentiate both sides.', after: 'y = C * e^((1/2) * x^2)' },
+  ] }
+  const h = resultHtml("y' = x*y", r)
+  assert.ok(h.includes('<div class="answer" data-answer="y = C * e^((1/2) * x^2)">'))
+  assert.ok(h.includes('<i>e</i><sup>(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup>'))
+  assert.ok(!h.includes('e</i>^'))
+})
