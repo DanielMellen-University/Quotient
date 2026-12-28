@@ -64,11 +64,13 @@ function engineBase(base) {
 
 function notationSuffix(node) {
   const top = singleToken(node.upper)
-  return top?.kind === 'symbol' && top.value === 'deg' ? '°' : null
+  if (top?.kind !== 'symbol') return null
+  return top.value === 'deg' ? '°' : top.value === 'prime' ? '′' : null
 }
 
 function serializedPower(node, base, exponent) {
   if (notationSuffix(node) === '°') return base ? '(' + base + ' * pi / 180)' : '°'
+  if (notationSuffix(node) === '′') return base + '′'
   return base + '^' + exponent
 }
 
@@ -312,7 +314,7 @@ export function toPlainText(doc) {
 
 const BS = String.fromCharCode(92)
 const LATEX_SYMBOLS = {
-  pi: BS + 'pi', theta: BS + 'theta', inf: BS + 'infty', infinity: BS + 'infty', deg: BS + 'circ', '*': BS + 'cdot ', '<=': BS + 'le ', '>=': BS + 'ge ',
+  pi: BS + 'pi', theta: BS + 'theta', inf: BS + 'infty', infinity: BS + 'infty', deg: BS + 'circ', prime: BS + 'prime', '*': BS + 'cdot ', '<=': BS + 'le ', '>=': BS + 'ge ',
 }
 
 function latexToken(node) {

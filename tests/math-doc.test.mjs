@@ -812,3 +812,16 @@ test('Basic degrees displays a degree mark but serializes an actual radian conve
 
 import { toEditorSource } from '../ui/web/app/math-serialize.js'
 import { renderMath } from '../ui/web/app/math-render.js'
+
+test('Basic prime serializes the supported postfix derivative notation, not a power', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'prime', edit)
+  assert.equal(source(doc).incomplete, true)
+  assert.equal(toEditorSource(doc), '′')
+  type(doc, 'x')
+  assert.equal(toEditorSource(doc), 'x′')
+  assert.equal(source(doc).source, 'x′')
+  assert.equal(toPlainText(doc), 'x′')
+  assert.match(renderMath(doc), /′/)
+  assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'prime'))
+})
