@@ -98,6 +98,23 @@ engine: ${fromEngine}`);
 assert.equal(compared, CASE_COUNT * 2);
 console.log(`core pack parser corpus: ${compared} parse/format responses match the standalone engine (${accepted} accepted parses)`);
 
+// Classification: every accepted corpus input is classified by the core pack
+// and compared byte for byte with the standalone engine.
+let classified = 0;
+for (const { index, family, input, expected } of parserCorpus()) {
+  if (!("statements" in expected)) continue;
+  const text = JSON.stringify({ v: 1, op: "classify", input });
+  const fromCore = rawText(core, text);
+  const fromEngine = rawText(engine, text);
+  if (fromCore !== fromEngine) {
+    throw new Error(`corpus case ${index} (${family}) classify ${JSON.stringify(input)}:
+core:   ${fromCore}
+engine: ${fromEngine}`);
+  }
+  classified++;
+}
+console.log(`core pack classify corpus: ${classified} responses match the standalone engine`);
+
 // Domain operations stay with their domain packs; the core reports UNKNOWN_OP.
 for (const op of ["plot_explicit", "plot_implicit", "solve_linear", "solve_quadratic", "auto"]) {
   const response = core.call({ v: 1, op, input: "x" });
