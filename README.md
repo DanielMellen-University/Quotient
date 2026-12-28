@@ -129,3 +129,11 @@ export BLOOD_WASM_LD="$(command -v wasm-ld-19 || command -v wasm-ld)"
 ```
 
 If Clang or `wasm-ld` is not on your PATH, set `BLOOD_CC` and `BLOOD_WASM_LD` to their full paths. The installer will not overwrite an existing directory, so reuse the installed compiler on later runs.
+
+### Run all checks
+
+```sh
+bash scripts/check-engine.sh
+```
+
+This runs the engine and UI tests, builds the native library and the engine WASM module, checks the WASM size and memory budgets, runs the golden, corpus, and fuzz checks, runs the engine benchmarks, builds the web bundle, runs the graph performance and browser smoke checks, and builds the desktop binary.
