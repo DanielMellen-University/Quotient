@@ -81,3 +81,20 @@ Variables are set in italic and named functions such as `sin` and `ln` upright, 
 5. A per-curve geometry cache keeps sampled curves between frames, so panning or zooming only re-samples the curves that need it.
 
 The Linux desktop build uses the same UI and engine code through Blood's native `pkg/ui` entry point.
+
+## Benchmarks
+
+Measured on this repository at commit `d5dcb6a` with Blood 0.0.21 on x86-64 Linux.
+
+| Measure | Result | Budget |
+|---|---:|---:|
+| Engine native tests | 1,447 passed | all pass |
+| UI native tests | 1,094 passed | all pass |
+| End-to-end browser smoke scenarios | 7 of 7 passed | all pass |
+| Engine WASM size, raw | 954,633 bytes | 955,000 bytes |
+| Engine WASM size, gzip | 343,329 bytes | 345,000 bytes |
+| Web bundle size, gzip | 998,471 bytes | 4,194,304 bytes |
+| 20-curve pan and zoom, p50 frame time | 3.425 ms | 16.6 ms |
+| 20-curve pan and zoom, p95 frame time | 3.620 ms | 16.6 ms |
+
+The pan and zoom times come from the native 20-curve benchmark in `ui/perf_bench_tests.blood`, which `scripts/check-graph-perf.mjs` gates at a p95 of 16.6 ms. Frame times vary a little between runs and machines. The engine test count is the `quotient_engine` tests in the engine suite, and the UI count is the `ui/` suite including the settings drawer tests.
