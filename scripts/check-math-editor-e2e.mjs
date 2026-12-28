@@ -16,7 +16,10 @@ import { existsSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { inflateSync } from 'node:zlib'
+import { createServer } from 'node:http'
+import { stat } from 'node:fs/promises'
 import { findChrome, serveBundle, openBrowser, connect, Page } from './check-e2e.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -132,7 +135,7 @@ const GALLERY_SCRIPT = `(async () => {
   const doc = await import('./math-doc.js')
   document.body.innerHTML = ''
   const fontStyle = document.createElement('style')
-  fontStyle.textContent = "@font-face{font-family:'Gallery Serif';src:url('./fonts/LiberationSerif-Regular.ttf') format('truetype');font-style:normal}@font-face{font-family:'Gallery Serif';src:url('./fonts/LiberationSerif-Italic.ttf') format('truetype');font-style:italic}"
+  fontStyle.textContent = ".mq-gallery-label,.mq-case-if{font-family:'Gallery Serif',serif!important}@font-face{font-family:'Gallery Serif';src:url('./fonts/LiberationSerif-Regular.ttf') format('truetype');font-style:normal}@font-face{font-family:'Gallery Serif';src:url('./fonts/LiberationSerif-Italic.ttf') format('truetype');font-style:italic}"
   document.head.appendChild(fontStyle)
   await Promise.all([document.fonts.load("26px 'Gallery Serif'"), document.fonts.load("italic 26px 'Gallery Serif'")])
   document.body.style.overflow = 'hidden'
@@ -142,16 +145,18 @@ const GALLERY_SCRIPT = `(async () => {
   const items = ${JSON.stringify(GALLERY)}
   for (const [label, text] of items) {
     const tag = document.createElement('div')
+    tag.className = 'mq-gallery-label'
     tag.textContent = label
-    tag.style.cssText = 'font:14px var(--font);color:var(--muted);'
+    tag.style.cssText = 'font:14px "Gallery Serif",serif;color:var(--muted);'
     const cell = document.createElement('div')
     cell.style.cssText = 'padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden;height:150px;display:flex;align-items:center;'
     cell.innerHTML = render.renderMath(typing.documentFromTyping(text))
     panel.append(tag, cell)
   }
   const tag = document.createElement('div')
+    tag.className = 'mq-gallery-label'
   tag.textContent = 'Piecewise and font sizes'
-  tag.style.cssText = 'font:14px var(--font);color:var(--muted);'
+  tag.style.cssText = 'font:14px "Gallery Serif",serif;color:var(--muted);'
   const cell = document.createElement('div')
   cell.style.cssText = 'padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);display:flex;gap:24px;align-items:center;height:150px;'
   const id = n => doc.token(n, 'identifier')
@@ -338,6 +343,39 @@ function comparePng(actualPath, goldenPath) {
   }
 }
 
+
+// Serves the built bundle plus the test-only fonts in ui/web/e2e/fonts under
+// /fonts/, so the golden gallery uses one known font on every machine while
+// the shipped bundle stays free of test fonts.
+async function serveWithFonts(dir) {
+  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.css': 'text/css; charset=utf-8', '.ttf': 'font/ttf' }
+  const fontDir = join(root, 'ui/web/e2e/fonts')
+  const server = createServer(async (req, res) => {
+    try {
+      const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+      if (path === '/favicon.ico') { res.writeHead(204); res.end(); return }
+      let file
+      if (path.startsWith('/fonts/')) {
+        file = resolve(join(fontDir, path.slice('/fonts/'.length)))
+        if (!file.startsWith(resolve(fontDir))) throw new Error('bad path')
+      } else {
+        file = resolve(join(dir, path === '/' ? 'index.html' : path))
+        if (!file.startsWith(resolve(dir))) throw new Error('bad path')
+      }
+      const info = await stat(file)
+      if (!info.isFile()) throw new Error('not a file')
+      const ext = file.slice(file.lastIndexOf('.'))
+      res.writeHead(200, { 'content-type': types[ext] || 'application/octet-stream', 'cache-control': 'no-store' })
+      res.end(await readFile(file))
+    } catch {
+      res.writeHead(404)
+      res.end('not found')
+    }
+  })
+  await new Promise(r => server.listen(0, '127.0.0.1', r))
+  return server
+}
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html'))) {
     console.error('no ui.web bundle at ' + webDir + '; run scripts/build-ui-web.sh first')
@@ -348,7 +386,7 @@ async function main() {
     console.error('no Chrome or Chromium binary found for the math editor e2e checks')
     return false
   }
-  const server = await serveBundle(webDir)
+  const server = await serveWithFonts(webDir)
   const baseUrl = 'http://127.0.0.1:' + server.address().port
   const { chrome, page: target, profile } = await openBrowser(chromeBin)
   let failed = 0
