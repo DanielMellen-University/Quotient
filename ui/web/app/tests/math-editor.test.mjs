@@ -489,3 +489,17 @@ test('Shift-arrow within one row snapshots the gap before in-place movement', as
   moveArrow(doc, 'ArrowLeft', true)
   assert.equal(doc.anchor, null)
 })
+
+test('Backspace in a populated slot removes a single digit before removing a structure', async () => {
+  const { backspaceExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  const doc = documentFromTyping('2/34')
+  setCaret(doc, [{ index: 0, slot: 'denominator' }], 1)
+  backspaceExpression(doc)
+  assert.equal(toEditorSource(doc), '2/3')
+  backspaceExpression(doc)
+  assert.equal(toEditorSource(doc), '2/')
+  backspaceExpression(doc)
+  assert.equal(toEditorSource(doc), '2')
+  assert.equal(validateDocument(doc).ok, true)
+})

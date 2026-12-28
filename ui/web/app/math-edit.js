@@ -567,8 +567,20 @@ export function deleteExpressionSelection(doc) {
 export function backspaceExpression(doc) {
   if (deleteExpressionSelection(doc)) return doc
   const path = doc.caret.path
-  if (doc.caret.offset !== 0 || path.length === 0) return deleteBackward(doc)
   const active = caretRow(doc)
+  if (doc.caret.offset > 0) {
+    const index = doc.caret.offset - 1
+    const previous = active.children[index]
+    if (previous?.type === 'token' && ['identifier', 'number'].includes(previous.kind)) {
+      const glyphs = [...previous.value]
+      if (glyphs.length > 1) {
+        active.children[index] = token(glyphs.slice(0, -1).join(''), previous.kind)
+        return doc
+      }
+    }
+    return deleteBackward(doc)
+  }
+  if (path.length === 0) return doc
   const parent = parentOf(doc.root, path)
   const peel = ['frac', 'sub', 'sup', 'subsup'].includes(parent.node.type) && isEmptyRow(active) ||
     ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil'].includes(parent.node.type)
