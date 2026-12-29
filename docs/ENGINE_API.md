@@ -110,7 +110,7 @@ A request is one JSON object with exactly three keys, each appearing once:
 ```
 
 - `v` is the integer protocol version. Only `1` is supported.
-- `op` is one of `version`, `parse`, `format`, `classify`, `record_steps`,
+- `op` is one of `version`, `parse`, `format`, `classify`, `record_steps`, `matrix`,
   `plot_implicit`, `plot_inequality`, `plot_parametric`, `plot_polar`, or
   `find_extrema`.
 - `input` is a string. It must be empty for `version`. For `parse`,
@@ -1464,6 +1464,18 @@ Failures are returned as `MatrixError` values instead of panics.
 means the source is not one matrix literal, `Parse` carries a parser error,
 and `Limit` means an exact value grew past the rational size limit.
 
+### Matrix expression wire operation
+
+`{"v":1,"op":"matrix","input":"[[1, 2], [3, 4]]^T"}` evaluates matrix,
+vector, index, transpose, and inverse syntax and returns `text` and
+`latex`. The core pack also accepts `core.matrix` in v2.
+`quotient_engine.matrix_syntax.evaluate_document(doc)` performs the same
+evaluation on a parsed document. See [PARSER.md](PARSER.md) for the syntax.
+Errors return `INVALID_REQUEST` with a `kind` such as
+`DimensionMismatch`, `IndexOutOfRange`, `InvalidIndex`, `NotSquare`,
+or `SingularMatrix`. This operation's index base is 1;
+`matrix_get` above remains zero based.
+
 ## Statistics and regression (typed engine)
 
 ```blood
@@ -1727,8 +1739,8 @@ only. The contract follows [V2_ARCHITECTURE.md](V2_ARCHITECTURE.md), sections
 An empty slot returns `INCOMPLETE_INPUT`, and `error.slot` names the slot
 with the editor path key, for example `0.numerator`.
 
-The core pack answers `version`, `parse`, `format`, `classify`, and
-`record_steps`, with or without the `core.` prefix. Other operation ids
+The core pack answers `version`, `parse`, `format`, `classify`, `record_steps`,
+and `matrix`, with or without the `core.` prefix. Other operation ids
 return `UNKNOWN_OP` from the core pack until their domain pack exists.
 
 ### Response

@@ -291,9 +291,22 @@ priv fn name_or_call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails {
     let name = symbol(cursor.tokens[token].text)
     if name is .Var(_) && peek(cursor) is .Some(.LParen) &&
         cursor.tokens[token].end == cursor.tokens[cursor.at].start && !algebra_group(cursor, token) {
-        return call(mut cursor, token, depth)?
+        let node = call(mut cursor, token, depth)?
+        return vector_call(move node)?
     }
     leaf(move name)
+}
+
+priv fn vector_call(move node: Node) -> Node fails { ParseError } {
+    let .Call(name, args) = node.expr else { return move node }
+    if (name != "row" && name != "column") || args.is_empty() { return move node }
+    let rows: Vec<Vec<quotient_engine.ast.Expr>> = []
+    if name == "row" {
+        rows.push(args.clone())
+    } else {
+        for arg in args { rows.push([arg.clone()]) }
+    }
+    Node { expr: .Matrix(move rows), height: node.height }
 }
 
 priv struct Row {
@@ -694,6 +707,51 @@ priv fn can_chain(left: Node, right_op: quotient_engine.lexer.TokenKind, active:
     left.expr is .Call("and", _)
 }
 
+priv fn element_access(mut cursor: Cursor, move left: Node, depth: u64) -> Node fails { ParseError } {
+    let opener = cursor.at
+    cursor.at += 1u64
+    let args: Vec<quotient_engine.ast.Expr> = []
+    let maximum = left.height
+    args.push(move left.expr)
+    let name = "at"
+    if peek(cursor) is .Some(.Semicolon) {
+        cursor.at += 1u64
+        name = "at_column"
+    }
+    loop {
+        if peek(cursor) is .Some(.RBracket) || peek(cursor) is .Some(.Comma) || peek(cursor) is .Some(.Semicolon) {
+            fail cursor_error(cursor, .UnexpectedToken, "Expected a matrix index")
+        }
+        let index = try {
+            parse_bp(mut cursor, 0u64, depth + 1u64)?
+        } catch {
+            error => {
+                if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+                fail move error
+            },
+        }
+        if index.height > maximum { maximum = index.height }
+        args.push(move index.expr)
+        if peek(cursor) is .Some(.Comma) || peek(cursor) is .Some(.Semicolon) {
+            if args.len() >= 3u64 || name == "at_column" {
+                fail cursor_error(cursor, .UnexpectedToken, "Matrix indexing takes one or two indexes")
+            }
+            if peek(cursor) is .Some(.Semicolon) && cursor.at + 1u64 < cursor.tokens.len() {
+                if cursor.tokens[cursor.at + 1u64].kind == .RBracket {
+                    cursor.at += 1u64
+                    name = "at_row"
+                    break
+                }
+            }
+            cursor.at += 1u64
+        } else { break }
+    }
+    expect_close(mut cursor, .RBracket, opener)?
+    let height = maximum + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Call(name, move args), height: height }
+}
+
 priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { ParseError } {
     if depth > MAX_PARSE_DEPTH {
         fail cursor_error(cursor, .DepthLimit, "Expression nesting is too deep")
@@ -733,6 +791,11 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
             left = Node { expr: .Pow(quotient_engine.ast.boxed(move left.expr), quotient_engine.ast.boxed(move exponent.expr)), height: height }
             continue
         }
+        if op == .LBracket && 50u64 >= min_bp {
+            left = element_access(mut cursor, move left, depth)?
+            chain_active = false
+            continue
+        }
         if op == .Bang && 50u64 >= min_bp {
             let at = cursor.at
             if cursor.tokens[at].text != "!" {
@@ -763,7 +826,15 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
             if lbp < min_bp { break }
             let at = cursor.at
             cursor.at += 1u64
-            let right = parse_bp(mut cursor, rbp, depth + 1u64)?
+            let right = if op == .Caret && word(cursor, "T") && at + 2u64 < cursor.tokens.len() && cursor.tokens[at + 2u64].kind == .LBracket {
+                cursor.at += 1u64
+                leaf(.Var("T"))
+            } else if op == .Caret && at + 3u64 < cursor.tokens.len() &&
+                cursor.tokens[at + 1u64].kind == .Minus && cursor.tokens[at + 2u64].kind == .Num &&
+                cursor.tokens[at + 2u64].text == "1" && cursor.tokens[at + 3u64].kind == .LBracket {
+                cursor.at += 2u64
+                Node { expr: .Neg(quotient_engine.ast.boxed(.Num(quotient_engine.rational.Rational.one()))), height: 2u64 }
+            } else { parse_bp(mut cursor, rbp, depth + 1u64)? }
             if can_chain(left, op, chain_active) {
                 let .Some(relation) = relation_op(op) else { fail at_end(cursor.source_end) }
                 left = chain(move left, move right, relation, cursor, at)?

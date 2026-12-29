@@ -280,6 +280,30 @@ class TypingParser {
     return span(make(this.slotRow(body, start, end)), openTok.start, this.behind())
   }
 
+  // Braces around piecewise cases, sets, and restrictions are displayed.
+  // Plain grouping braces, like those of scripts and radicals, stay hidden.
+  literalBraces() {
+    let depth = 0
+    let nested = 0
+    for (let k = 0; ; k++) {
+      const t = this.peek(k)
+      if (t.type === 'eof') return false
+      if (t.type === '{') { nested++; depth++; continue }
+      if (t.type === '}') {
+        if (nested === 0) return k === 0
+        nested--
+        depth--
+        continue
+      }
+      if (t.type === '(' || t.type === '[') { depth++; continue }
+      if (t.type === ')' || t.type === ']') { if (depth > 0) depth--; continue }
+      if (depth !== 0) continue
+      if (t.type === 'relation' || t.type === ',') return true
+      if (t.type === 'symbol' && (t.text === ';' || t.text === ':')) return true
+      if (t.type === 'identifier' && (t.text === 'if' || t.text === 'otherwise')) return true
+    }
+  }
+
   primary(closers) {
     const t = this.peek()
     if (closers.includes(t.type)) return []
@@ -299,9 +323,26 @@ class TypingParser {
     if (t.type === '{') {
       this.next()
       const start = this.here()
-      const body = this.sequence(['}'])
+      const literal = this.literalBraces()
+      let body = this.sequence(['}'])
+      if (literal) {
+        // Piecewise cases are separated by semicolons or introduce a value
+        // after a colon. Keep reading until the matching closing brace.
+        while (this.peek().type === 'symbol' && (this.peek().text === ';' || this.peek().text === ':')) {
+          const sep = this.next()
+          body.push(span(token(sep.text, 'symbol'), sep.start, sep.end))
+          body.push(...this.sequence(['}']))
+        }
+      }
       const end = this.peek().type === '}' ? this.peek().start : this.behind()
-      if (this.peek().type === '}') this.next()
+      const closed = this.peek().type === '}'
+      const close = this.peek()
+      if (closed) this.next()
+      if (literal) {
+        body = [span(token('{', 'symbol'), t.start, t.end), ...body]
+        if (closed) body.push(span(token('}', 'symbol'), close.start, close.end))
+        return body
+      }
       if (body.length === 0) return [span(paren(this.slotRow([], start, end)), t.start, this.behind())]
       return body
     }
