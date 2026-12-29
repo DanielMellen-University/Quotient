@@ -180,3 +180,74 @@ test "matrix wire operation returns results and structured errors" {
     let syntax = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"matrix\",\"input\":\"[[1, 2], [3]]\"}")
     assert syntax.contains("\"code\":\"PARSE_ERROR\"") && syntax.contains("\"kind\":\"RaggedMatrix\"")
 }
+
+test "generated matrix expressions keep formatter round trips" {
+    let entries = ["a", "b + b", "2 / 4", "-3", "sin(x)", "0"]
+    let seed = 128u64
+    for n in 0u64..240u64 {
+        seed = (seed * 1103515245u64 + 12345u64) % 2147483648u64
+        let rows = 1u64 + (seed / 16u64) % 3u64
+        let cols = 1u64 + (seed / 64u64) % 3u64
+        let source = "["
+        for i in 0u64..rows {
+            if i > 0u64 { source.push(", ") }
+            source.push("[")
+            for j in 0u64..cols {
+                if j > 0u64 { source.push(", ") }
+                source.push(entries[(seed / 256u64 + i * 3u64 + j) % 6u64].clone())
+            }
+            source.push("]")
+        }
+        source.push("]")
+        let i = (seed / 1024u64) % 4u64
+        let j = (seed / 4096u64) % 4u64
+        let selected = source.clone()
+        selected.push("[")
+        selected.push(std.text.show(i + 1u64))
+        selected.push(if n % 2u64 == 0u64 { ", " } else { "; " })
+        selected.push(std.text.show(j + 1u64))
+        selected.push("]")
+        if i < rows && j < cols {
+            assert evaluated(selected) == entries[(seed / 256u64 + i * 3u64 + j) % 6u64]
+        } else {
+            assert evaluated(selected).contains("out of range")
+        }
+        let transposed = source.clone()
+        transposed.push("^T")
+        let inversed = source.clone()
+        inversed.push("^-1")
+        for candidate in [source.clone(), selected.clone(), transposed.clone(), inversed.clone()] {
+            assert quotient_engine.parser.parse(candidate) is .Ok(_)
+            assert quotient_engine.ast.expr_eq(parsed(candidate)?, parsed(text(candidate))?)?
+        }
+        assert evaluated(text(transposed)) == evaluated(transposed)
+    }
+}
+
+test "generated malformed matrix input never loses error boundaries" {
+    let parts = ["[", "]", "[[", "]]", ",", ";", "^T", "^-1", "A", "1", "0", "-1", "1/2", "(", ")", "row", "column", "T", " "]
+    let seed = 2026u64
+    for n in 0u64..500u64 {
+        let source = ""
+        let length = 1u64 + n % 12u64
+        for k in 0u64..length {
+            seed = (seed * 1103515245u64 + 12345u64) % 2147483648u64
+            source.push(parts[(seed / 16u64) % 19u64].clone())
+        }
+        match quotient_engine.parser.parse(source) {
+            .Err(error) => {
+                assert error.start <= error.end
+                assert error.end <= source.len()
+            },
+            .Ok(doc) => {
+                let first = doc.statements[0u64].expression.clone()
+                let formatted = quotient_engine.ast.to_text(first)?
+                let _ = quotient_engine.ast.to_latex(first)?
+                let _ = try { quotient_engine.matrix_syntax.evaluate_document(doc)?; true } catch { _ => false }
+                if doc.statements.len() == 1u64 && !formatted.is_empty() {
+                    assert quotient_engine.parser.parse(formatted) is .Ok(_)
+                }
+            },
+        }
+    }
+}
