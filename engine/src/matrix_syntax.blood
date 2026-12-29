@@ -163,6 +163,73 @@ priv fn transpose(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr f
     .Matrix(move out)
 }
 
+priv fn inverse(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    let rows = rows_of(value, "Inverse")?
+    let n = rows.len()
+    if n != rows[0u64].len() {
+        fail problem("NotSquare", join(["Inverse requires a square matrix, got ", shape(rows)]))
+    }
+    let work: Vec<Vec<quotient_engine.rational.Rational>> = []
+    let symbolic = false
+    for i in 0u64..n {
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for j in 0u64..n {
+            if constant(rows[i][j]) is .Some(v) {
+                row.push(move v)
+            } else {
+                symbolic = true
+            }
+        }
+        work.push(move row)
+    }
+    // Leave symbolic and non-rational entries for later symbolic matrix work.
+    if symbolic {
+        return .Pow(box(value.clone()), box(.Neg(box(.Num(quotient_engine.rational.Rational.one())))))
+    }
+    if n > 16u64 { fail problem("Limit", join(["Inverse supports at most 16x16 matrices, got ", shape(rows)])) }
+    for i in 0u64..n {
+        for j in 0u64..n {
+            work[i].push(if i == j { quotient_engine.rational.Rational.one() } else { quotient_engine.rational.Rational.zero() })
+        }
+    }
+    for col in 0u64..n {
+        let pivot = col
+        while pivot < n && work[pivot][col].is_zero() { pivot += 1u64 }
+        if pivot == n {
+            fail problem("SingularMatrix", join(["Cannot invert a singular ", shape(rows), " matrix"]))
+        }
+        if pivot != col {
+            let saved = work[pivot].clone()
+            work[pivot] = work[col].clone()
+            work[col] = move saved
+        }
+        let divisor = work[col][col].clone()
+        for j in 0u64..(2u64 * n) {
+            work[col][j] = try { work[col][j].div(divisor)? } catch { _ => fail problem("Limit", "Matrix inverse exceeds the exact arithmetic limit") }
+        }
+        for i in 0u64..n {
+            if i != col {
+                let factor = work[i][col].clone()
+                if !factor.is_zero() {
+                    for j in 0u64..(2u64 * n) {
+                        work[i][j] = try {
+                            let product = factor.mul(work[col][j])?
+                            work[i][j].sub(product)?
+                        } catch { _ => fail problem("Limit", "Matrix inverse exceeds the exact arithmetic limit") }
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+    for i in 0u64..n {
+        let row: Vec<quotient_engine.ast.Expr> = []
+        for j in n..(2u64 * n) { row.push(.Num(work[i][j].clone())) }
+        out.push(move row)
+    }
+    .Matrix(move out)
+}
+
 priv fn evaluate(expr: quotient_engine.ast.Expr, bindings: Vec<Binding>, depth: u64) -> quotient_engine.ast.Expr fails { Error } {
     if depth > 64u64 { fail problem("Limit", "Matrix expression is too deep") }
     let d = depth + 1u64
@@ -209,6 +276,16 @@ priv fn evaluate(expr: quotient_engine.ast.Expr, bindings: Vec<Binding>, depth: 
                 if original is .Var(name) && name == "T" { return transpose(base)? }
             }
             let exponent = evaluate(original, bindings, d)?
+            if base is .Matrix(_) {
+                if exponent is .Neg(inner) {
+                    if std.Box.view(inner) is .Num(power) && power == quotient_engine.rational.Rational.one() {
+                        return inverse(base)?
+                    }
+                }
+                if exponent is .Num(power) && power == quotient_engine.rational.Rational.from_i64(-1) {
+                    return inverse(base)?
+                }
+            }
             .Pow(box(move base), box(move exponent))
         },
         .Rel(op, a, b) => .Rel(op, box(evaluate(child(a)?, bindings, d)?), box(evaluate(child(b)?, bindings, d)?)),
