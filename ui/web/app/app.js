@@ -34,6 +34,7 @@ let frameQueued = false
 let settleTimer = 0
 let toastTimer = 0
 let keyboardMoveId = null
+let cancelRailDrag = () => {}
 
 function fail(err) {
   const box = $('error')
@@ -63,6 +64,7 @@ function setTheme(theme) {
 function setView(view) {
   state.view = view
   showAddGraphItem(false)
+  cancelRailDrag()
   setKeyboardMove(null)
   root.dataset.view = view
   for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-pressed', String(t.dataset.view === view))
@@ -379,6 +381,7 @@ function graphItemBody(r) {
 }
 
 function renderRows() {
+  cancelRailDrag()
   keyboardMoveId = null
   $('rows').innerHTML = state.rows.map(r =>
     '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id +
@@ -780,8 +783,11 @@ function placeGraphRow(row, index) {
   const moving = rowEl(row)
   if (!moving || !moveGraphRow(state.rows, row.id, index)) return false
   const after = state.rows[index + 1]
+  const keepKeyboardMode = keyboardMoveId === row.id
   $('rows').insertBefore(moving, after ? rowEl(after) : null)
   moving.querySelector('.row-reorder').focus({ preventScroll: true })
+  if (keepKeyboardMode) setKeyboardMove(row.id)
+  moving.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   renderLegend()
   resample(false)
   return true
@@ -885,17 +891,34 @@ function wirePointerReorder(rows, rowOf) {
     if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollDuringDrag)
   }))
 
-  function finish(event, commit) {
-    if (!drag || event.pointerId !== drag.id) return
-    const { row, active } = drag
-    const to = active && commit ? showDrop(event) : null
+  cancelRailDrag = () => {
+    if (!drag) return
+    const { row, handle, id } = drag
     drag = null
     cancelAnimationFrame(scrollFrame)
     scrollFrame = 0
     clearMarker()
     rowEl(row)?.classList.remove('row-moving')
+    if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id)
+  }
+
+  function finish(event, commit) {
+    if (!drag || event.pointerId !== drag.id) return
+    const { row, active } = drag
+    const to = active && commit ? showDrop(event) : null
+    cancelRailDrag()
     if (to !== null) placeGraphRow(row, to)
   }
+
+  document.addEventListener('keydown', guard(event => {
+    if (event.key !== 'Escape' || !drag) return
+    event.preventDefault()
+    event.stopPropagation()
+    const { handle } = drag
+    cancelRailDrag()
+    handle.focus({ preventScroll: true })
+  }), true)
+  window.addEventListener('blur', cancelRailDrag)
 
   rows.addEventListener('pointerup', guard(event => finish(event, true)))
   rows.addEventListener('pointercancel', guard(event => finish(event, false)))
@@ -982,7 +1005,7 @@ function wireRail() {
       resample(false)
     }
   }))
-  const collapse = on => guard(() => { if (on) showAddGraphItem(false); $('graph-pane').classList.toggle('collapsed', on); $('rail-open').hidden = !on; layoutGraph() })
+  const collapse = on => guard(() => { if (on) { showAddGraphItem(false); cancelRailDrag(); setKeyboardMove(null) } $('graph-pane').classList.toggle('collapsed', on); $('rail-open').hidden = !on; layoutGraph() })
   $('rail-toggle').addEventListener('click', collapse(true))
   $('rail-open').addEventListener('click', collapse(false))
 }
