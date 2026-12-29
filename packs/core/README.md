@@ -35,7 +35,7 @@ belong to their domain packs.
 
 ## Size
 
-The core budget is 450,000 raw bytes and 170,000 gzip bytes, recorded in
+The core raw and gzip budget is recorded in
 [packs/budgets.json](../budgets.json). Gzip is measured with Node
 `zlib.gzipSync`. `scripts/check-engine.sh` builds the pack, runs its unit
 tests, and runs `scripts/check-core-pack.mjs`, which checks the budget and
