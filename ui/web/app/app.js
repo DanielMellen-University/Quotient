@@ -352,6 +352,11 @@ function graphItemShell(r, preview) {
 }
 
 function graphItemBody(r) {
+  if (r.type === 'table') {
+    return graphItemShell(r, '<table class="row-table-preview" aria-label="Empty x and y table">' +
+      '<thead><tr><th scope="col">x</th><th scope="col">y</th></tr></thead>' +
+      '<tbody><tr><td>—</td><td>—</td></tr></tbody></table>')
+  }
   if (!isGraphExpression(r)) {
     return graphItemShell(r, r.type === 'note' ? '<span class="row-kind-empty">Empty note</span>' : '')
   }
