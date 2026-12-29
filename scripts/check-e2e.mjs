@@ -26,6 +26,7 @@ import { keyboardScenarios } from './check-keyboard-panel-e2e.mjs'
 import { greekKeyboardScenarios } from './check-greek-keyboard-e2e.mjs'
 import { basicKeyboardScenarios } from './check-basic-keyboard-e2e.mjs'
 import { scientificKeypadScenarios } from './check-scientific-keypad-e2e.mjs'
+import { graphRailScenarios } from './check-graph-rail-e2e.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const webDir = resolve(process.argv[2] || join(root, 'build/ui-check/web'))
@@ -548,7 +549,7 @@ scenario('toggle dark mode', async page => {
   return 'dark ' + dark.luminance.toFixed(1) + ' -> light ' + light.luminance.toFixed(1) + ' -> dark'
 })
 
-scenarios.push(...keyboardScenarios)
+scenarios.push(...keyboardScenarios, ...graphRailScenarios)
 
 export async function runSuite(webDirPath, chromeBin, selected = scenarios) {
   const server = await serveBundle(webDirPath)
@@ -614,6 +615,7 @@ if (isMain) {
       ['greek-basic', scenarios.indexOf(greekKeyboardScenarios[0])],
       ['greek-advanced', scenarios.findIndex(sc => sc.name === 'QT-140 the Split-Screen Solve dock does not write into a focused Graph row')],
       ['scientific', scenarios.indexOf(scientificKeypadScenarios[0])],
+      ['graph-rail', scenarios.indexOf(graphRailScenarios[0])],
     ]
     for (let i = 1; i < entries.length; i++) {
       if (entries[i][1] <= entries[i - 1][1]) throw new Error('invalid browser partition ' + entries[i][0])
