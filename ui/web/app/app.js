@@ -384,7 +384,7 @@ function renderRows() {
   cancelRailDrag()
   keyboardMoveId = null
   $('rows').innerHTML = state.rows.map(r =>
-    '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id +
+    '<div role="listitem" class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id +
     '" data-type="' + r.type + '" data-number="' + r.number + '" data-color="' + r.color +
     '" style="--c:' + curveColor(state.theme, r.color) + '">' +
     '<div class="row-badge"><span class="row-number" aria-hidden="true">' + r.number +
@@ -704,12 +704,17 @@ function showAddGraphItem(open, focusIndex = 0) {
   if (open) menu.children[focusIndex]?.focus()
 }
 
+function announceGraphItem(row, detail) {
+  $('graph-list-status').textContent = graphItemType(row.type).label + ' ' + row.number + ' ' + detail
+}
+
 function addGraphItem(type) {
   const row = addRow('', { type })
   state.active = row.id
   showAddGraphItem(false)
   renderRows()
   rowEl(row).querySelector('.row-input, .row-kind').focus()
+  announceGraphItem(row, 'added')
 }
 
 function wireAddGraphItem() {
@@ -788,6 +793,7 @@ function placeGraphRow(row, index) {
   moving.querySelector('.row-reorder').focus({ preventScroll: true })
   if (keepKeyboardMode) setKeyboardMove(row.id)
   moving.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  announceGraphItem(row, 'moved to position ' + (index + 1) + ' of ' + state.rows.length)
   renderLegend()
   resample(false)
   return true
@@ -956,6 +962,7 @@ function wireRail() {
       b.setAttribute('aria-pressed', String(toggleGraphRow(r)))
       b.setAttribute('aria-label', visibilityLabel(r))
       b.title = visibilityLabel(r)
+      announceGraphItem(r, r.visible ? 'shown' : 'hidden')
       const preview = rowEl(r).querySelector('.row-item-preview')
       if (preview) {
         preview.hidden = !r.visible
@@ -974,6 +981,7 @@ function wireRail() {
       closeCurveMenu()
       renderRows()
       rowEl(next).querySelector('.row-input, .row-kind').focus()
+      announceGraphItem(r, 'deleted')
     } else if (b.classList.contains('offer')) {
       state.sliders[b.dataset.param] = 1
       renderSliders()
