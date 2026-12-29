@@ -480,6 +480,43 @@ async function testCrossTabSelection(page) {
   return 'the merged selection envelope, generated-call cancellation, history and neighboring row all remain intact'
 }
 
+function trigGoldenDetails(sources) {
+  return Promise.all(sources.map(async src => {
+    const image = new Image()
+    image.src = src
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(image, 0, 0)
+    return { width: image.width, height: image.height, data: ctx.getImageData(0, 0, image.width, image.height).data }
+  })).then(([a, b]) => {
+    const bands = []
+    if (a.width === b.width && a.height === b.height) {
+      for (let top = 0; top < a.height; top += 50) {
+        let sum = 0
+        const bottom = Math.min(a.height, top + 50)
+        for (let n = top * a.width * 4; n < bottom * a.width * 4; n += 4) {
+          for (let k = 0; k < 3; k++) sum += Math.abs(a.data[n + k] - b.data[n + k])
+        }
+        bands.push(top + ':' + (sum / ((bottom - top) * a.width * 3)).toFixed(2))
+      }
+    }
+    return JSON.stringify({
+      bands,
+      active: document.activeElement?.outerHTML.slice(0, 160),
+      hover: [...document.querySelectorAll('#solve-keyboard :hover')].map(e => e.className),
+      theme: document.documentElement.dataset.theme,
+    })
+  })
+}
+
+async function trigGoldenDifference(page, actual, golden) {
+  const sources = [actual, golden].map(image => 'data:image/png;base64,' + image.toString('base64'))
+  return page.evaluate('(' + trigGoldenDetails.toString() + ')(' + JSON.stringify(sources) + ')')
+}
+
 export async function testCombinedTrigGoldens(page, visualDifference) {
   await page.load()
   await page.clickLabel('Solve')
@@ -495,6 +532,8 @@ export async function testCombinedTrigGoldens(page, visualDifference) {
       for (const theme of ['dark', 'light']) {
         const current = await page.evaluate('document.documentElement.dataset.theme')
         if (current !== theme) await page.clickLabel(current === 'dark' ? 'Dark mode: on' : 'Dark mode: off')
+        await page.s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
+        await page.evaluate('(async () => { await document.fonts.ready; for (const a of document.getAnimations()) { if (a.effect?.getTiming().iterations !== Infinity) a.finish() } await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))) })()')
         const clip = await inspect(page, `
           const panel = document.querySelector('#solve-keyboard .keyboard-panel')
           panel.scrollIntoView({ block: 'end', inline: 'nearest' })
@@ -510,7 +549,11 @@ export async function testCombinedTrigGoldens(page, visualDifference) {
           await writeFile(path, png)
         } else {
           const score = await visualDifference(page, png, await readFile(path))
-          assert.ok(score !== null && score <= 6, viewport + ' ' + theme + ' trig keyboard golden changed: ' + score)
+          let detail = ''
+          if (score === null || score > 6) {
+            detail = await trigGoldenDifference(page, png, await readFile(path))
+          }
+          assert.ok(score !== null && score <= 6, viewport + ' ' + theme + ' trig keyboard golden changed: ' + score + (detail ? ' ' + detail : ''))
         }
         snapshots.push(png)
       }
