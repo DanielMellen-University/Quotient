@@ -431,6 +431,61 @@ scenario('Domain restrictions are not dropped by pinned actions', async () => {
   }
 })
 
+scenario('Matrix inputs and literal braces do not produce misleading results', async () => {
+  await open()
+  for (const text of ['[[1, 2], [3, 4]]', '[[x + x]]', 'row(x)', 'column(x)', 'A[1, 2]']) {
+    for (const id of ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']) {
+      await input(text)
+      if (id === 'calculus.tangent') {
+        await wait(q(action(id)) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for ' + text)
+        assert.match(await ev(q(action(id)) + '.title'), /matrices are not supported/)
+        await ev(q(action(id)) + '.click()')
+        assert.equal(await ev("document.getElementById('solve-output').textContent"), '')
+      } else if (id === 'algebra.simplify' && text === 'A[1, 2]') {
+        await click(action(id))
+        await answer(id, 'A[1, 2]')
+      } else {
+        await click(action(id))
+        await failure(id, /.+\S/)
+      }
+    }
+  }
+
+  for (const [text, ids] of [
+    ['x^2 {x > 0}', ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']],
+    ['{x if x < 0; 2 otherwise}', ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']],
+  ]) {
+    await input('')
+    await call(() => document.getElementById('solve-input').focus())
+    for (const ch of text) {
+      if (ch === '{' || ch === '}') {
+        const code = ch === '{' ? 'BracketLeft' : 'BracketRight'
+        await session.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, code, text: ch, unmodifiedText: ch, modifiers: 8 })
+        await session.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch, code, modifiers: 8 })
+      } else {
+        await session.send('Input.insertText', { text: ch })
+      }
+    }
+    assert.equal(await ev("document.getElementById('solve-input').value"), text)
+    const shown = await ev("[document.querySelector('#solve-input').parentElement.textContent]")
+    assert(shown[0].includes('{') && shown[0].includes('}'), 'literal braces are not visible: ' + J(shown))
+    for (const id of ids) {
+      await ev("document.getElementById('solve-output').replaceChildren()")
+      await ev(q(action(id)) + '.click()')
+      if (id === 'calculus.tangent') {
+        await wait(q(action(id)) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for literal braces')
+        assert.equal(await ev("document.getElementById('solve-output').textContent"), '')
+      } else {
+        await failure(id, /domain restrictions/)
+      }
+    }
+  }
+
+  await input('x^2 + 2*x^2')
+  await click(action('algebra.simplify'))
+  await answer('algebra.simplify', '3 * x^2')
+})
+
 scenario('A failed pack download can be retried', async () => {
   await open()
   missing.add('packs/quotient_algebra.wasm')
