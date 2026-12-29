@@ -221,12 +221,21 @@ scenario('Tangent shows only valid tangent lines', async () => {
   await tangent('y^2 = x^3', '0', '0')
   await failure(id, /singular point/)
 
-  for (const text of ['(1, 2)', '[1, 2]', 'y^2', 'x + y']) {
+  for (const text of ['(1, 2)', '[1, 2]', 'y^2', 'x + y', 'x > 2']) {
     await input(text)
+    const tangentButton = q(action(id))
+    await wait(tangentButton + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for ' + text)
+    assert.match(await ev(tangentButton + '.title'), /Tangent|single equation/)
     await click(action(id))
-    await failure(id, /Tangent/)
+    assert.equal(await ev('document.getElementById("solve-output").textContent'), '')
     assert.equal(await ev('document.querySelectorAll(".keyboard-action-dialog").length'), 0)
   }
+  await input('π × x')
+  await wait(q(action(id)) + '.getAttribute("aria-disabled") === "false"', 'Tangent stayed disabled for a supported function')
+  await input('(1, 2)')
+  await click('#see-all-btn')
+  await click('#see-all-menu [data-op="calculus.tangent"]')
+  await failure(id, /Tangent/)
 
   await input('x^3')
   await click(action(id))

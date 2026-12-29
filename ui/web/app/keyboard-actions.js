@@ -158,6 +158,39 @@ export function mountKeyboardActions(dock, actions) {
   const panel = bottom.parentElement
   const buttons = new Map()
   let dialog = null
+  let coreInstance = null
+  let checkedInput = null
+  let inputReason = ''
+
+  function tangentInputReason() {
+    if (!coreInstance) return ''
+    const text = actions.readInput().trim()
+    if (text === checkedInput) return inputReason
+    checkedInput = text
+    inputReason = ''
+    if (!text) return ''
+    try {
+      const parsed = coreInstance.call({ v: 1, op: 'parse', input: text })
+      if (parsed.ok) {
+        if (parsed.result.statements !== 1) inputReason = 'Tangent needs one expression or equation.'
+        else tangentCurve(parsed.result.text)
+      } else {
+        tangentCurve(text)
+      }
+    } catch (error) {
+      // Syntax errors are reported when the user submits; unsupported curve
+      // types disable the button before it is pressed.
+      const parsed = coreInstance.call({ v: 1, op: 'parse', input: text })
+      if (parsed.ok || /[,\[\]{}<>≤≥≠]/.test(text)) inputReason = error.message
+    }
+    return inputReason
+  }
+
+  function unavailable(id, withInput = true) {
+    const reason = keyboardActionUnavailable(getOperation(id), actions.isAvailable)
+    if (!reason && withInput && id === 'calculus.tangent') return tangentInputReason()
+    return reason
+  }
 
   function button(label, className = '') {
     const b = el(doc, 'button', ('keyboard-action ' + className).trim(), label)
@@ -168,7 +201,7 @@ export function mountKeyboardActions(dock, actions) {
   function refresh() {
     for (const [id, b] of buttons) {
       const op = getOperation(id)
-      const reason = keyboardActionUnavailable(op, actions.isAvailable)
+      const reason = unavailable(id)
       b.setAttribute('aria-disabled', String(Boolean(reason)))
       b.title = reason || (id === 'calculus.tangent'
         ? 'Tangent line to a function of x or an equation in x and y'
@@ -369,7 +402,8 @@ export function mountKeyboardActions(dock, actions) {
     tip.hidden = true
     b.setAttribute('aria-describedby', tip.id)
     b.addEventListener('click', () => {
-      if (keyboardActionUnavailable(getOperation(op.id), actions.isAvailable)) return
+      refresh()
+      if (unavailable(op.id)) return
       actions.activate(op.id, b)
     })
     bottom.append(b, tip)
@@ -399,6 +433,19 @@ export function mountKeyboardActions(dock, actions) {
   })
   refresh()
   actions.onChange?.(refresh)
+  const schedule = () => queueMicrotask(refresh)
+  for (const name of ['input', 'change', 'focusin', 'pointerover']) doc.addEventListener(name, schedule)
+  const observer = new doc.defaultView.MutationObserver(schedule)
+  const watched = dock.id === 'graph-keyboard'
+    ? doc.getElementById('rows')
+    : doc.getElementById('solve-input')?.parentElement
+  if (watched) observer.observe(watched, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class'] })
+  actions.load('core').then(got => {
+    if (got.status === 'ready') {
+      coreInstance = got.instance
+      refresh()
+    }
+  })
   return {
     refresh,
     run(id, trigger) {
