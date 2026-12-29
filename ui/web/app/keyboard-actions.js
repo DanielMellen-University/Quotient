@@ -144,3 +144,266 @@ export function keyboardActionRequest(op, payload) {
   }
   return { op, pack: packForOperation(op.id, text), request: { v: 2, op: op.engineCommand, input: { source } }, restore }
 }
+
+function el(doc, tag, className = '', text = '') {
+  const n = doc.createElement(tag)
+  if (className) n.className = className
+  if (text) n.textContent = text
+  return n
+}
+
+export function mountKeyboardActions(dock, actions) {
+  const doc = dock.ownerDocument
+  const bottom = dock.querySelector('[data-keyboard-region="bottom"]')
+  const panel = bottom.parentElement
+  const buttons = new Map()
+  let dialog = null
+
+  function button(label, className = '') {
+    const b = el(doc, 'button', ('keyboard-action ' + className).trim(), label)
+    b.type = 'button'
+    return b
+  }
+
+  function refresh() {
+    for (const [id, b] of buttons) {
+      const op = getOperation(id)
+      const reason = keyboardActionUnavailable(op, actions.isAvailable)
+      b.setAttribute('aria-disabled', String(Boolean(reason)))
+      b.title = reason || (id === 'calculus.tangent'
+        ? 'Tangent line to a function of x or an equation in x and y'
+        : op.label + ' for the current input')
+      const tip = doc.getElementById(b.getAttribute('aria-describedby'))
+      if (tip) tip.textContent = reason
+      if (!reason) b.removeAttribute('data-unavailable')
+      else b.dataset.unavailable = 'true'
+    }
+  }
+
+  function closeDialog(restore = true) {
+    if (!dialog) return
+    const old = dialog
+    dialog = null
+    if (old.element.open) old.element.close()
+    old.element.remove()
+    if (restore && old.trigger.isConnected) old.trigger.focus()
+  }
+
+  function openDialog(op, trigger, title) {
+    closeDialog(false)
+    const box = el(doc, 'dialog', 'keyboard-action-dialog')
+    const form = el(doc, 'form')
+    const heading = el(doc, 'h2', '', title)
+    heading.id = dock.id + '-action-dialog-title'
+    box.setAttribute('aria-labelledby', heading.id)
+    const error = el(doc, 'p', 'keyboard-action-error')
+    error.setAttribute('role', 'alert')
+    error.hidden = true
+    form.append(heading)
+    box.append(form)
+    dialog = { element: box, trigger }
+    box.addEventListener('cancel', event => {
+      event.preventDefault()
+      closeDialog()
+    })
+    box.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeDialog()
+      }
+    })
+    return {
+      form,
+      showError(message) { error.textContent = message; error.hidden = false },
+      finish(submitLabel = op.shortLabel) {
+        const controls = el(doc, 'div', 'keyboard-action-controls')
+        const cancel = button('Cancel')
+        cancel.addEventListener('click', () => closeDialog())
+        controls.append(cancel)
+        if (submitLabel) {
+          const submit = button(submitLabel, 'keyboard-action-submit')
+          submit.type = 'submit'
+          controls.append(submit)
+        }
+        form.append(error, controls)
+        panel.append(box)
+        box.showModal()
+        const first = form.querySelector('input, select, [data-variable], button')
+        first?.focus()
+      },
+    }
+  }
+
+  panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && dialog) {
+      event.preventDefault()
+      event.stopPropagation()
+      closeDialog()
+    }
+  }, true)
+
+  let generation = 0
+  async function start(id, trigger) {
+    const index = ++generation
+    const op = getOperation(id)
+    const reason = op ? keyboardActionUnavailable(op, actions.isAvailable) : 'This operation is not available.'
+    if (reason) return
+    closeDialog(false)
+    const ticket = actions.begin()
+    let text = actions.readInput().trim()
+    const original = text
+    const current = () => index === generation && actions.isCurrent(ticket)
+    if (!text) { actions.fail(op, 'Enter an expression or an equation.'); return }
+
+    async function execute(extra = {}, prompt = null) {
+      try {
+        const active = getOperation(id)
+        const why = keyboardActionUnavailable(active, actions.isAvailable)
+        if (why) throw new Error(why)
+        let prepared
+        try { prepared = keyboardActionRequest(active, { text, ...extra }) }
+        catch (error) {
+          if (prompt) { prompt.showError(error.message); return }
+          throw error
+        }
+        if (prompt) closeDialog()
+        actions.loading(prepared.pack)
+        const got = await actions.load(prepared.pack)
+        if (!current()) return
+        if (got.status !== 'ready') throw new Error(got.message || 'Could not load the ' + prepared.pack + ' pack.')
+        const response = got.instance.call(prepared.request)
+        if (!response.ok) throw new Error(response.error?.message || 'The operation could not be completed.')
+        const result = response.result || {}
+        let answer = String(result.text ?? '')
+        let steps = response.steps || []
+        if (id === 'algebra.solve_for') {
+          answer = prepared.restore(answer)
+          const solutions = answer.split(',').map(s => s.trim())
+          const solved = solutions.every(s => s.startsWith(extra.variable + ' = '))
+          if (!solved && answer !== 'All real numbers' && answer !== 'No real solution' && answer !== 'No solution') {
+            throw new Error('The algebra pack could not solve this equation for ' + extra.variable + '.')
+          }
+          // Steps from a renamed equation would show the swapped names.
+          steps = extra.variable === 'x' ? steps : []
+        }
+        actions.show(active, original, { text: answer, verified: result.verified === true, steps }, () => execute(extra))
+      } catch (error) {
+        if (current()) actions.fail(op, error.message || String(error), () => execute(extra))
+      }
+    }
+
+    try {
+      if (id === 'algebra.solve_for' || id === 'calculus.tangent') {
+        const core = await actions.load('core')
+        if (!current()) return
+        if (core.status !== 'ready') throw new Error(core.message || 'Could not load the core pack.')
+        if (id === 'calculus.tangent') {
+          // Check the original spelling before parsing so tuples get a clear message.
+          if (/^tangent\s*\(/.test(text)) throw new Error('Enter only the curve. Tangent will ask for the point.')
+        }
+        const parsed = core.instance.call({ v: 1, op: 'parse', input: text })
+        if (!parsed.ok) {
+          // Keep the tangent explanation for unsupported tuple input.
+          if (id === 'calculus.tangent') tangentCurve(text)
+          throw new Error(parsed.error?.message || 'The input could not be parsed.')
+        }
+        if (parsed.result.statements !== 1) throw new Error('Enter one expression or equation.')
+        text = parsed.result.text
+      }
+
+      if (id === 'algebra.solve_for') {
+        const vars = expressionVariables(text)
+        if (!vars.length) throw new Error('Solve for needs an equation or expression with a variable.')
+        if (vars.length === 1) { await execute({ variable: vars[0] }); return }
+        const prompt = openDialog(op, trigger, 'Solve for which variable?')
+        const choices = el(doc, 'div', 'keyboard-action-choices')
+        for (const variable of vars) {
+          const choice = button(variable)
+          choice.dataset.variable = variable
+          choice.setAttribute('aria-label', 'Solve for ' + variable)
+          choice.addEventListener('click', () => { if (current()) execute({ variable }, prompt) })
+          choices.append(choice)
+        }
+        prompt.form.addEventListener('submit', event => event.preventDefault())
+        prompt.form.append(choices)
+        prompt.finish(null)
+        return
+      }
+
+      if (id === 'calculus.tangent') {
+        const { implicit } = tangentCurve(text)
+        const prompt = openDialog(op, trigger, 'Tangent line')
+        const fields = el(doc, 'div', 'keyboard-action-fields')
+        const inputs = {}
+        for (const name of implicit ? ['x', 'y'] : ['x']) {
+          const label = el(doc, 'label', '', 'Value of ' + name)
+          const input = el(doc, 'input')
+          input.type = 'text'
+          input.name = name
+          input.autocomplete = 'off'
+          input.spellcheck = false
+          label.append(input)
+          fields.append(label)
+          inputs[name] = input
+        }
+        prompt.form.append(fields)
+        prompt.form.addEventListener('submit', event => {
+          event.preventDefault()
+          if (current()) execute({ x: inputs.x.value, y: inputs.y?.value }, prompt)
+        })
+        prompt.finish()
+        return
+      }
+      await execute()
+    } catch (error) {
+      if (current()) actions.fail(op, error.message || String(error))
+    }
+  }
+
+  for (const op of pinnedKeyboardActions()) {
+    const b = button(op.shortLabel)
+    b.dataset.keyboardAction = op.id
+    const tip = el(doc, 'span', 'keyboard-action-tip')
+    tip.id = dock.id + '-tip-' + op.id.replace('.', '-')
+    tip.hidden = true
+    b.setAttribute('aria-describedby', tip.id)
+    b.addEventListener('click', () => {
+      if (keyboardActionUnavailable(getOperation(op.id), actions.isAvailable)) return
+      actions.activate(op.id, b)
+    })
+    bottom.append(b, tip)
+    buttons.set(op.id, b)
+  }
+  const all = button('See All')
+  all.dataset.keyboardAction = 'see-all'
+  all.setAttribute('aria-haspopup', 'true')
+  all.setAttribute('aria-controls', 'see-all-menu')
+  all.addEventListener('click', () => actions.seeAll(all))
+  bottom.append(all)
+
+  const order = [...buttons.values(), all]
+  bottom.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
+    const i = order.indexOf(event.target)
+    if (i < 0) return
+    let next = -1
+    if (event.key === 'ArrowRight') next = (i + 1) % order.length
+    else if (event.key === 'ArrowLeft') next = (i + order.length - 1) % order.length
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = order.length - 1
+    if (next >= 0) {
+      event.preventDefault()
+      order[next].focus()
+    }
+  })
+  refresh()
+  actions.onChange?.(refresh)
+  return {
+    refresh,
+    run(id) {
+      const b = buttons.get(id)
+      if (b) return start(id, b)
+    },
+  }
+}
