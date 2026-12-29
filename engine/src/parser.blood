@@ -172,9 +172,60 @@ priv fn group(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { Parse
     move expression
 }
 
+priv fn positional_piecewise(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    let cases: Vec<quotient_engine.ast.Piece> = []
+    let fallback: Option<Box<quotient_engine.ast.Expr>> = .None
+    let maximum = 0u64
+    loop {
+        let value = inner(mut cursor, opener, depth, 0u64)?
+        if value.height > maximum { maximum = value.height }
+        if peek(cursor) is .Some(.RParen) {
+            fallback = .Some(quotient_engine.ast.boxed(move value.expr))
+            break
+        }
+        if !(peek(cursor) is .Some(.Comma)) { fail cursor_error(cursor, .UnexpectedToken, "Expected comma before piecewise condition") }
+        cursor.at += 1u64
+        let cond = condition(mut cursor, opener, depth)?
+        if cond.height > maximum { maximum = cond.height }
+        cases.push(quotient_engine.ast.Piece { value: quotient_engine.ast.boxed(move value.expr), condition: quotient_engine.ast.boxed(move cond.expr) })
+        if !(peek(cursor) is .Some(.Comma)) { break }
+        cursor.at += 1u64
+    }
+    expect_close(mut cursor, .RParen, opener)?
+    let height = maximum + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Piecewise(move cases, move fallback), height: height }
+}
+
 priv fn call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseError } {
     let opener = cursor.at
     cursor.at += 1u64
+    if cursor.tokens[token].text == "piecewise" {
+        // Convert only recognizable piecewise forms; generic opaque calls
+        // keep their previous meaning.
+        let depth_count = 0u64
+        let commas = 0u64
+        let i = cursor.at
+        let form = 0u64
+        while i < cursor.tokens.len() {
+            let t = cursor.tokens[i]
+            match t.kind {
+                .LParen | .LBracket | .LBrace => depth_count += 1u64,
+                .RParen | .RBracket | .RBrace => {
+                    if depth_count == 0u64 { break }
+                    depth_count -= 1u64
+                },
+                .Comma => if depth_count == 0u64 { commas += 1u64 },
+                .Semicolon | .Colon => if depth_count == 0u64 { form = 1u64 },
+                .Eq | .Lt | .Le | .Gt | .Ge => if depth_count == 0u64 && commas == 1u64 && form == 0u64 { form = 2u64 },
+                .Ident => if depth_count == 0u64 && commas == 0u64 && (t.text == "if" || t.text == "otherwise") { form = 1u64 },
+                _ => (),
+            }
+            i += 1u64
+        }
+        if form == 1u64 { return piecewise(mut cursor, opener, depth)? }
+        if form == 2u64 { return positional_piecewise(mut cursor, opener, depth)? }
+    }
     let args: Vec<quotient_engine.ast.Expr> = []
     let max_child: u64 = 0u64
     if !(peek(cursor) is .Some(.RParen)) {
