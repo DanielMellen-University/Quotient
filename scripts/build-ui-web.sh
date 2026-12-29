@@ -34,6 +34,12 @@ if [[ -f "$root/build/engine/quotient_calculus.wasm" ]]; then
 else
     BLOOD_WASM_LD="$root/scripts/wasm-ld-calculus.sh" blood build quotient_calculus --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/packs/quotient_calculus.wasm"
 fi
+# The graph 2D analysis pack is served from the same relative packs/ directory.
+if [[ -f "$root/build/engine/quotient_graph2d.wasm" ]]; then
+    cp -- "$root/build/engine/quotient_graph2d.wasm" "$out/packs/quotient_graph2d.wasm"
+else
+    BLOOD_WASM_LD="$root/scripts/wasm-ld-graph2d.sh" blood build quotient_graph2d --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/packs/quotient_graph2d.wasm"
+fi
 
 total=0
 for f in "$out"/* "$out"/packs/*; do

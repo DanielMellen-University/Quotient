@@ -15,9 +15,10 @@ export const PACKS = Object.freeze({
 })
 
 // Packs that the web bundle contains today. The algebra and calculus packs
-// are split out and load on the first solve of their kind; other domain
-// packs join the list when they are split out.
-export const SHIPPED = Object.freeze(['core', 'algebra', 'calculus'])
+// are split out and load on the first solve of their kind, and the graph
+// analysis pack loads on the first graph plot; other domain packs join the
+// list when they are split out.
+export const SHIPPED = Object.freeze(['core', 'algebra', 'calculus', 'graph2d'])
 
 export const DOMAIN_PACKS = Object.freeze(Object.values(PACKS).filter(p => p.domain).map(p => p.id))
 
@@ -30,7 +31,7 @@ export function packUrl(id, base = import.meta.url) {
 }
 
 
-// The algebra and calculus packs decode v2 source input only, because the
+// The algebra, calculus, and graph packs decode v2 source input only, because the
 // structured tree decoder does not fit their size budgets. The loader turns input.tree into the
 // same engine source the editor serializes, so tree requests still work.
 function callDomainPack(id, exports, request) {
@@ -108,7 +109,7 @@ export function wrapPack(id, exports) {
       return typeof exports.quotient_version === 'function' ? exports.quotient_version() : null
     },
     call(request) {
-      if (id === 'algebra' || id === 'calculus') return callDomainPack(id, exports, request)
+      if (id === 'algebra' || id === 'calculus' || id === 'graph2d') return callDomainPack(id, exports, request)
       const bytes = encoder.encode(typeof request === 'string' ? request : JSON.stringify(request))
       const size = Math.max(1, bytes.length)
       const ptr = exports.blood_alloc(size, 1) >>> 0
