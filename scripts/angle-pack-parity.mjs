@@ -127,3 +127,81 @@ export function checkCoreAngles(coreBytes, engineBytes) {
   }
   console.log("core pack angle modes: " + count + " wire and binary checks passed");
 }
+
+const curves = [
+  ["plot_explicit", "y = sin(x)"],
+  ["plot_explicit", "y = {x < 3: sin(x), cos(x)}"],
+  ["plot_implicit", "y + sin(x) = 0"],
+  ["plot_parametric", "(cos(t), sin(t))"],
+  ["plot_polar", "r = sin(theta)"],
+  ["plot_inequality", "y < sin(x)"],
+  ["find_roots", "y = sin(x * 20)"],
+  ["find_extrema", "y = cos(x * 20)"],
+];
+
+function graphV1(op, input, angleMode) {
+  if (angleMode === undefined) return { v: 1, op, input };
+  const legacy = op === "plot_inequality" || op === "find_extrema";
+  const object = typeof input === "string" ? { [legacy ? "expr" : "expression"]: input } : { ...input };
+  object[legacy ? "mode" : "angleMode"] = angleMode;
+  return { v: 1, op, input: legacy || op === "plot_polar" ? JSON.stringify(object) : object };
+}
+
+export function checkGraphAngles(graphBytes, engineBytes) {
+  const graph = client(graphBytes), engine = client(engineBytes);
+  let count = 0;
+  for (const [op, expression] of curves) {
+    const piecewise = expression.includes("{");
+    const check = request => {
+      count++;
+      if (piecewise) {
+        required(engine, request);
+        return required(graph, request);
+      }
+      return same(graph, engine, request);
+    };
+    const base = check(graphV1(op, expression));
+    const rad = check(graphV1(op, expression, "rad"));
+    const deg = check(graphV1(op, expression, "deg"));
+    assert.deepEqual(rad, base, op + " default radians: " + expression);
+    assert.notDeepEqual(deg, rad, op + " degrees: " + expression);
+    for (const field of ["options", "args"]) {
+      for (const angleMode of ["rad", "deg"]) {
+        const response = required(graph, { v: 2, op: "graph2d." + op, input: expression, [field]: { angleMode } });
+        count++;
+        const { kind, ...result } = response.result;
+        const expected = angleMode === "deg" ? deg.result : rad.result;
+        if (expected && Object.hasOwn(expected, "kind")) result.kind = kind;
+        assert.deepEqual(result, expected,
+          "v2 " + field + " " + op + " " + angleMode);
+      }
+    }
+  }
+  const parametric = (range, mode) => same(graph, engine, graphV1("plot_parametric",
+    { expression: "(cos(t), sin(t))", ...range }, mode)).result;
+  assert.deepEqual(parametric({}, "deg"), parametric({ tMin: 0, tMax: 360 }, "deg"));
+  count += 2;
+
+  for (const mode of ["rad", "deg"]) {
+    const marked = same(graph, engine, graphV1("plot_explicit", "y = sin(30°)", mode));
+    const equivalent = same(graph, engine, graphV1("plot_explicit", mode === "deg" ? "y = sin(30)" : "y = sin(30 * pi / 180)", mode));
+    assert.deepEqual(marked.result, equivalent.result, "explicit degree sign in " + mode);
+    count += 2;
+  }
+
+  const poi = { expressions: [{ id: "a", expression: "y = sin(x)" }], xMin: 10, xMax: 350 };
+  const points = same(graph, engine, graphV1("poi", poi, "deg")).result.points;
+  near(points.find(p => p.kind === "root")?.x, 180, "degree root point of interest");
+  assert.deepEqual(same(graph, engine, graphV1("poi", poi)), same(graph, engine, graphV1("poi", poi, "rad")));
+  count += 3;
+
+  for (const [op, expression] of curves.filter(([, e]) => !e.includes("{"))) {
+    const request = graphV1(op, expression, "grad");
+    assert.equal(graph.call(request).ok, false, JSON.stringify(request));
+    assert.equal(engine.call(request).ok, false, JSON.stringify(request));
+    const v2 = { v: 2, op: "graph2d." + op, input: expression, options: { angleMode: "grad" } };
+    assert.equal(graph.call(v2).ok, false, JSON.stringify(v2));
+    count += 2;
+  }
+  console.log("graph2d pack angle modes: " + count + " wire checks passed");
+}

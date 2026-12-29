@@ -3,6 +3,7 @@
 // usage: node scripts/check-graph2d-pack.mjs QUOTIENT_GRAPH2D_WASM QUOTIENT_ENGINE_WASM QUOTIENT_CORE_WASM
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { checkGraphAngles } from "./angle-pack-parity.mjs";
 import { loadBudgets, readBinary, checkBinary } from "./size-budget.mjs";
 import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -197,3 +198,5 @@ const pct = (p) => frames[Math.max(0, Math.ceil((p / 100) * frames.length) - 1)]
 const p95 = pct(95);
 console.log(`graph pack 20-curve redraw: p50 ${pct(50).toFixed(3)} ms, p95 ${p95.toFixed(3)} ms over ${frames.length} frames (budget 16.6 ms)`);
 assert.ok(p95 <= 16.6, `graph pack 20-curve redraw p95 ${p95.toFixed(3)} ms exceeds 16.6 ms`);
+
+checkGraphAngles(graphBytes, engineBytes);
