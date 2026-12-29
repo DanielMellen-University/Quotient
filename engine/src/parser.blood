@@ -707,6 +707,39 @@ priv fn can_chain(left: Node, right_op: quotient_engine.lexer.TokenKind, active:
     left.expr is .Call("and", _)
 }
 
+priv fn element_access(mut cursor: Cursor, move left: Node, depth: u64) -> Node fails { ParseError } {
+    let opener = cursor.at
+    cursor.at += 1u64
+    let args: Vec<quotient_engine.ast.Expr> = []
+    let maximum = left.height
+    args.push(move left.expr)
+    loop {
+        if peek(cursor) is .Some(.RBracket) || peek(cursor) is .Some(.Comma) || peek(cursor) is .Some(.Semicolon) {
+            fail cursor_error(cursor, .UnexpectedToken, "Expected a matrix index")
+        }
+        let index = try {
+            parse_bp(mut cursor, 0u64, depth + 1u64)?
+        } catch {
+            error => {
+                if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+                fail move error
+            },
+        }
+        if index.height > maximum { maximum = index.height }
+        args.push(move index.expr)
+        if peek(cursor) is .Some(.Comma) || peek(cursor) is .Some(.Semicolon) {
+            if args.len() >= 3u64 {
+                fail cursor_error(cursor, .UnexpectedToken, "Matrix indexing takes one or two indexes")
+            }
+            cursor.at += 1u64
+        } else { break }
+    }
+    expect_close(mut cursor, .RBracket, opener)?
+    let height = maximum + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Call("at", move args), height: height }
+}
+
 priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { ParseError } {
     if depth > MAX_PARSE_DEPTH {
         fail cursor_error(cursor, .DepthLimit, "Expression nesting is too deep")
@@ -744,6 +777,11 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
             let height = joined_height(left, exponent)
             check_height(height, cursor, at)?
             left = Node { expr: .Pow(quotient_engine.ast.boxed(move left.expr), quotient_engine.ast.boxed(move exponent.expr)), height: height }
+            continue
+        }
+        if op == .LBracket && 50u64 >= min_bp {
+            left = element_access(mut cursor, move left, depth)?
+            chain_active = false
             continue
         }
         if op == .Bang && 50u64 >= min_bp {
