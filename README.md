@@ -37,6 +37,7 @@ The math engine and the native UI are written in [Blood](https://blood-lang.org)
 
 ### Solve and Graph together
 
+- **Radians and degrees:** the numeric keypad switches angle units for calculations and plots. See [angle modes](docs/ANGLE_MODES.md).
 - **Solve to Graph:** the "Graph this" button on a Solve result opens the Graph tab with the equation plotted, the view framed around the solutions, and the exact solutions pinned.
 - **Graph to Solve:** clicking a curve, or its row in the expression list, opens actions for Derivative, Integral, Roots, Extrema, Taylor, and Overlay derivative. The first five switch to Solve with the answer and its steps. Overlay derivative adds the derivative as a new curve.
 
@@ -171,6 +172,7 @@ The desktop build uses `scripts/clang-ui.py` as the C compiler wrapper, because 
 - [Changelog](CHANGELOG.md): release notes for each version
 - [Design plan](docs/DESIGN.md): goals, architecture, and performance budgets
 - [Engine API](docs/ENGINE_API.md): typed Blood API and the JSON interface over WASM
+- [Angle modes](docs/ANGLE_MODES.md): radians and degrees in the browser and the wire protocol
 - [v2 architecture](docs/V2_ARCHITECTURE.md): modular WASM packs, budgets, and wire protocol
 - [Core pack](packs/core/README.md): core pack build, exports, and size budget
 - [App shell](docs/APP_SHELL.md) and [design system](docs/DESIGN_SYSTEM.md): layout, themes, and components

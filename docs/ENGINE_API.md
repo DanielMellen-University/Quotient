@@ -290,6 +290,14 @@ The result is `{ "points": [ { "kind": ..., "x": ..., "y": ...,
 | `POI_BINDING_ERROR` | A slider name or value is invalid. |
 | `POI_EVALUATION_ERROR` | A curve cannot be evaluated, for example an unbound slider. |
 
+### Angle modes
+
+Numerical evaluation, batch evaluation, plotting, and curve analysis use radians
+unless the request selects degrees. See [angle modes](ANGLE_MODES.md) for the
+version 1 and version 2 request fields and for the browser's symbolic policy.
+The core pack and the standalone engine also provide the numerical operations
+\`evaluate\` and \`eval_batch\` documented there.
+
 ## WASM ABI
 
 Build the standalone module with no host imports:
@@ -1688,6 +1696,11 @@ Return codes:
 | `-2` | Expression parse error. |
 | `-3` | Expression is not a single explicit curve `f(x)` or `y = f(x)`. |
 | `-4` | Evaluation error (unbound variable, unknown function, wrong arity, or unsupported AST node). |
+
+\`quotient_eval_batch_angle(expr_ptr, expr_len, xs_ptr, count, out_ptr, angle) -> i32\`
+uses the same buffers and return codes. The final argument is a \`u32\`: \`0\` for
+radians and \`1\` for degrees. Other values return \`-1\`. Both the core pack and
+the standalone engine export this function.
 
 ## JSON contract, version 2
 
