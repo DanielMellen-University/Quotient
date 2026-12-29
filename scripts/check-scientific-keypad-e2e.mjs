@@ -364,3 +364,28 @@ scientificKeypadScenarios.push({
     }
   },
 })
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 Basic degree key enters a degree value once in either mode',
+  async fn(page) {
+    try {
+      for (const mode of ['rad', 'deg']) {
+        await setAngle(page, mode)
+        await click(page, '#solve-keyboard [role=tab][aria-label="Basic"]')
+        await setSource(page, solve)
+        await click(page, '#solve-keyboard [data-basic-template="degrees"]')
+        await page.s.send('Input.insertText', { text: '90' })
+        await page.waitFor(() => page.evaluate("document.getElementById('solve-input').value.includes('90')"), 3000, 'degree value was not entered')
+        await page.evaluate("document.getElementById('solve-output').replaceChildren()")
+        await page.clickLabel('Solve now')
+        await page.waitFor(() => page.evaluate("!!document.querySelector('#solve-output .answer')"), 5000, 'no degree-key result')
+        const result = await resultState(page)
+        if (mode === 'deg') assert.equal(result.answer, '90')
+        else assert.match(result.answer, /pi|π|1\.570/)
+      }
+      return 'the Basic degree key keeps its value in degrees and converts once in radians'
+    } finally {
+      await resetAngle(page)
+    }
+  },
+})
