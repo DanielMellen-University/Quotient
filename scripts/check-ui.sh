@@ -247,6 +247,8 @@ node scripts/check-graph-perf.mjs "$out/web"
 node scripts/check-e2e.mjs "$out/web"
 # QT-120: pack loader checks under the /Quotient/ Pages prefix.
 node scripts/check-pack-loader-e2e.mjs "$out/web"
+# QT-138: pinned actions against the shipped WASM packs.
+node scripts/check-keyboard-actions-e2e.mjs "$out/web"
 
 # QT-121: algebra pack parity through the pack loader, served from packs/.
 printf '%s\n' '+ node scripts/check-algebra-pack.mjs WEB/packs/quotient_algebra.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
