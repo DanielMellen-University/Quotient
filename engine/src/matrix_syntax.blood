@@ -230,6 +230,91 @@ priv fn inverse(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fai
     .Matrix(move out)
 }
 
+priv fn scalar_combine(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr, multiply: bool) -> quotient_engine.ast.Expr fails { Error } {
+    if a is .Num(x) {
+        if b is .Num(y) {
+            let value = try {
+                if multiply { x.mul(y)? } else { x.add(y)? }
+            } catch { _ => fail problem("Limit", "Matrix arithmetic exceeds the exact arithmetic limit") }
+            return .Num(move value)
+        }
+    }
+    if multiply { .Mul([a.clone(), b.clone()]) } else { .Add([a.clone(), b.clone()]) }
+}
+
+priv fn negate(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if value is .Num(n) { return .Num(n.neg()) }
+    if value is .Matrix(rows) {
+        let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+        for row in rows {
+            let cells: Vec<quotient_engine.ast.Expr> = []
+            for cell in row { cells.push(negate(cell)) }
+            out.push(move cells)
+        }
+        return .Matrix(move out)
+    }
+    .Neg(box(value.clone()))
+}
+
+priv fn add_values(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    if a is .Matrix(_) || b is .Matrix(_) {
+        if !(a is .Matrix(_)) || !(b is .Matrix(_)) {
+            fail problem("DimensionMismatch", "Matrix addition and subtraction require two matrices of the same size; cannot combine a matrix and a scalar")
+        }
+        let x = rows_of(a, "Addition")?
+        let y = rows_of(b, "Addition")?
+        if x.len() != y.len() || x[0u64].len() != y[0u64].len() {
+            fail problem("DimensionMismatch", join(["Cannot add or subtract ", shape(x), " and ", shape(y), " matrices; dimensions must be equal"]))
+        }
+        let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+        for i in 0u64..x.len() {
+            let row: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..x[i].len() { row.push(scalar_combine(x[i][j], y[i][j], false)?) }
+            out.push(move row)
+        }
+        return .Matrix(move out)
+    }
+    scalar_combine(a, b, false)?
+}
+
+priv fn scale(a: quotient_engine.ast.Expr, m: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    let rows = rows_of(m, "Scaling")?
+    let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+    for row in rows {
+        let cells: Vec<quotient_engine.ast.Expr> = []
+        for cell in row { cells.push(scalar_combine(a, cell, true)?) }
+        out.push(move cells)
+    }
+    .Matrix(move out)
+}
+
+priv fn multiply_values(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    if a is .Matrix(_) && b is .Matrix(_) {
+        let x = rows_of(a, "Multiplication")?
+        let y = rows_of(b, "Multiplication")?
+        let inner = x[0u64].len()
+        if inner != y.len() {
+            fail problem("DimensionMismatch", join(["Cannot multiply ", shape(x), " and ", shape(y), " matrices; left columns (", count(inner), ") must equal right rows (", count(y.len()), ")"]))
+        }
+        let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+        for i in 0u64..x.len() {
+            let row: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..y[0u64].len() {
+                let sum = scalar_combine(x[i][0u64], y[0u64][j], true)?
+                for k in 1u64..inner {
+                    sum = scalar_combine(sum, scalar_combine(x[i][k], y[k][j], true)?, false)?
+                }
+                row.push(move sum)
+            }
+            out.push(move row)
+        }
+        return .Matrix(move out)
+    }
+    if a is .Matrix(_) { return scale(b, a)? }
+    if b is .Matrix(_) { return scale(a, b)? }
+    scalar_combine(a, b, true)?
+}
+
 priv fn evaluate(expr: quotient_engine.ast.Expr, bindings: Vec<Binding>, depth: u64) -> quotient_engine.ast.Expr fails { Error } {
     if depth > 64u64 { fail problem("Limit", "Matrix expression is too deep") }
     let d = depth + 1u64
@@ -257,16 +342,35 @@ priv fn evaluate(expr: quotient_engine.ast.Expr, bindings: Vec<Binding>, depth: 
             }
             .Call(name.clone(), move values)
         },
-        .Neg(a) => .Neg(box(evaluate(child(a)?, bindings, d)?)),
+        .Neg(a) => {
+            let value = evaluate(child(a)?, bindings, d)?
+            if value is .Matrix(_) { negate(value) } else { .Neg(box(move value)) }
+        },
         .Add(items) => {
             let out: Vec<quotient_engine.ast.Expr> = []
             for item in items { out.push(evaluate(item, bindings, d)?) }
-            .Add(move out)
+            let has_matrix = false
+            for item in out { if item is .Matrix(_) { has_matrix = true } }
+            if has_matrix {
+                if out.is_empty() { return .Add(move out) }
+                let result = out[0u64].clone()
+                for i in 1u64..out.len() { result = add_values(result, out[i])? }
+                checked(move result)?
+            } else { .Add(move out) }
         },
         .Mul(items) => {
             let out: Vec<quotient_engine.ast.Expr> = []
             for item in items { out.push(evaluate(item, bindings, d)?) }
-            .Mul(move out)
+            let has_matrix = false
+            for item in out { if item is .Matrix(_) { has_matrix = true } }
+            if has_matrix && !out.is_empty() {
+                let result = out[0u64].clone()
+                for i in 1u64..out.len() {
+                    // Apply adjacent scalars before combining them.
+                    result = multiply_values(result, out[i])?
+                }
+                checked(move result)?
+            } else { .Mul(move out) }
         },
         .Div(a, b) => .Div(box(evaluate(child(a)?, bindings, d)?), box(evaluate(child(b)?, bindings, d)?)),
         .Pow(a, b) => {
