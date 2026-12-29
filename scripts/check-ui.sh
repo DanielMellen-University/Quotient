@@ -255,7 +255,8 @@ printf '%s\n' '+ node scripts/check-algebra-pack.mjs WEB/packs/quotient_algebra.
 engine_wasm="$(dirname -- "$out")/quotient_engine.wasm"
 if [[ ! -f "$engine_wasm" ]]; then
     engine_wasm="$out/quotient_engine.wasm"
-    blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt z -o "$engine_wasm"
+    BLOOD_WASM_LD="$root/scripts/wasm-ld-algebra.sh" blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt z -o "$engine_wasm"
+    python3 "$root/scripts/optimize-wasm.py" "$engine_wasm"
 fi
 node "$root/scripts/check-algebra-pack.mjs" "$out/web/packs/quotient_algebra.wasm" "$engine_wasm" "$out/web/packs/quotient_core.wasm"
 

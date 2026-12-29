@@ -41,6 +41,41 @@ priv fn var_value(name: str, variables: Map<str, f64>) -> f64 fails { EvalError 
     value
 }
 
+pub fn compare(op: quotient_engine.ast.RelOp, left: f64, right: f64) -> bool {
+    if left != left || right != right { return false }
+    match op {
+        .Eq => left == right,
+        .Ne => left != right,
+        .Lt => left < right,
+        .Le => left <= right,
+        .Gt => left > right,
+        .Ge => left >= right,
+    }
+}
+
+pub fn condition_holds(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angle_mode: AngleMode) -> bool fails { EvalError } {
+    match expr {
+        .Rel(op, left, right) => {
+            let l = eval_node(std.Box.view(left), variables, angle_mode)?
+            let r = eval_node(std.Box.view(right), variables, angle_mode)?
+            compare(op, l, r)
+        },
+        .Call(name, args) => {
+            if (name != "and" && name != "or") || args.len() < 2u64 { fail .UnsupportedExpression }
+            for arg in args {
+                let holds = condition_holds(arg, variables, angle_mode)?
+                if name == "and" && !holds { return false }
+                if name == "or" && holds { return true }
+            }
+            name == "and"
+        },
+        _ => {
+            let value = eval_node(expr, variables, angle_mode)?
+            value.is_finite() && value != 0.0
+        },
+    }
+}
+
 priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angle_mode: AngleMode) -> f64 fails { EvalError } {
     match expr {
         .Num(number) => number.to_f64(),
@@ -69,7 +104,20 @@ priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angl
         .Pow(left, right) => {
             eval_node(std.Box.view(left), variables, angle_mode)?.pow(eval_node(std.Box.view(right), variables, angle_mode)?)
         },
-        .Call(name, args) => eval_call(name, args, variables, angle_mode)?,
+        .Call(name, args) => {
+            if (name == "and" || name == "or") && args.len() >= 2u64 {
+                if condition_holds(expr, variables, angle_mode)? { 1.0 } else { 0.0 }
+            } else { eval_call(name, args, variables, angle_mode)? }
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                if condition_holds(std.Box.view(piece.condition), variables, angle_mode)? {
+                    return eval_node(std.Box.view(piece.value), variables, angle_mode)?
+                }
+            }
+            if otherwise is .Some(fallback) { eval_node(std.Box.view(fallback), variables, angle_mode)? }
+            else { std.f64.NAN }
+        },
         _ => fail .UnsupportedExpression,
     }
 }
@@ -158,6 +206,8 @@ pub struct CompiledExpr {
     priv ops: Vec<u8>,
     priv consts: Vec<f64>,
     priv mode: AngleMode,
+    priv conditional: Option<quotient_engine.ast.Expr>,
+    priv bindings: Map<str, f64>,
 }
 
 priv fn compile_nary(parts: Vec<quotient_engine.ast.Expr>, op: u8, empty: f64, variables: Map<str, f64>, mut ops: Vec<u8>, mut consts: Vec<f64>) fails { EvalError } {
@@ -195,8 +245,19 @@ priv fn compile_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, m
             else if rv == 3.0 { ops.push(8u8) }
             else { compile_node(std.Box.view(r), variables, mut ops, mut consts)?; ops.push(6u8) }
         },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                compile_condition(std.Box.view(piece.condition), variables, mut ops, mut consts)?;
+                compile_node(std.Box.view(piece.value), variables, mut ops, mut consts)?;
+            }
+            if otherwise is .Some(fallback) { compile_node(std.Box.view(fallback), variables, mut ops, mut consts)? }
+            ops.push(255u8)
+        },
         .Call(name, args) => {
-            if name == "min" || name == "max" {
+            if (name == "and" || name == "or") && args.len() >= 2u64 {
+                for arg in args { compile_condition(arg, variables, mut ops, mut consts)? }
+                ops.push(255u8)
+            } else if name == "min" || name == "max" {
                 if args.len() == 0u64 { fail .WrongArity }
                 compile_nary(args, if name == "min" { 9u8 } else { 10u8 }, 0.0, variables, mut ops, mut consts)?
             } else {
@@ -210,6 +271,16 @@ priv fn compile_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, m
     }
 }
 
+// Conditional programs use the tree evaluator after all branches are checked.
+priv fn compile_condition(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mut ops: Vec<u8>, mut consts: Vec<f64>) fails { EvalError } {
+    if expr is .Rel(_, left, right) {
+        compile_node(std.Box.view(left), variables, mut ops, mut consts)?;
+        compile_node(std.Box.view(right), variables, mut ops, mut consts)?;
+    } else {
+        compile_node(expr, variables, mut ops, mut consts)?;
+    }
+}
+
 /// Validate and compile a single-variable expression in x with fixed slider bindings.
 pub fn compile_x(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode: AngleMode) -> CompiledExpr fails { EvalError } {
     if variables.len() > MAX_BINDINGS || variables.capacity() > MAX_BINDING_CAPACITY { fail .BindingLimit }
@@ -217,13 +288,21 @@ pub fn compile_x(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, mode:
     let ops: Vec<u8> = []
     let consts: Vec<f64> = []
     compile_node(expr, variables, mut ops, mut consts)?
-    CompiledExpr { ops: move ops, consts: move consts, mode: mode }
+    let conditional = ops.contains(255u8)
+    let tree: Option<quotient_engine.ast.Expr> = if conditional { .Some(expr.clone()) } else { .None }
+    let bindings = if conditional { variables.clone() } else { Map.new<str, f64>() }
+    CompiledExpr { ops: move ops, consts: move consts, mode: mode, conditional: move tree, bindings: move bindings }
 }
 
 priv fn pop_f64(mut s: Vec<f64>) -> f64 { s.pop() ?? 0.0 }
 
 /// Evaluate a compiled expression at a single x using a reusable f64 stack.
 pub fn eval_compiled_one(program: CompiledExpr, x: f64, mut stack: Vec<f64>) -> f64 {
+    if program.conditional is .Some(tree) {
+        let vars = program.bindings.clone()
+        vars.insert("x", x)
+        return try { eval_node(tree, vars, program.mode)? } catch { _ => std.f64.NAN }
+    }
     stack.clear()
     let pc = 0u64
     let ci = 0u64

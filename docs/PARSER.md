@@ -28,11 +28,34 @@ canonical exact rationals, including decimal and scientific forms.
 
 A trailing brace list is one domain restriction, e.g.
 `x^2 {0 <= x <= 3}`. The two ordered bound comparisons have separately
-owned AST operands. Chains outside a restriction are rejected. Top-level
+owned AST operands. Restrictions can combine comparisons with `and` and `or`,
+as in `x^2 {x > 0 and y > 0}`. Top-level
 commas separate statements, as in `x + y = 3, x - y = 1`; commas inside a
 call or matrix stay in their nesting level. Matrices are nonempty,
 rectangular lists of nonempty rows, as in `[[1, 2], [3, 4]]`, and each
 cell is an expression.
+
+## Piecewise expressions and conditions
+
+An ordered chain such as `1 < x <= 3` is the conjunction of its adjacent
+comparisons. Equality chains and comparisons applied to parenthesized
+relations are rejected. `and` binds more tightly than `or`; the symbols
+`∧` and `∨` are also accepted. A standalone braced condition such as
+`{x > 0 and y > 0}` returns that condition as the expression.
+
+Brace cases list a value followed by `if` and a condition, with an optional
+final `otherwise` value:
+`{-1 if x < 0; 0 if x = 0; 1 otherwise}`. Branches may be separated by
+semicolons or commas. Desmos syntax puts the condition first, followed by a
+colon and the value. Its final fallback has no condition:
+`{x < -1: -1, -1 <= x <= 1: x, 1}`.
+
+The same nodes are produced by the formatted form
+`piecewise(-x if x < 0; x otherwise)` and the editor form
+`piecewise(-x, x < 0, x)`. The first matching branch is evaluated; unused
+branches are not evaluated. Without a matching branch or fallback, the value
+is undefined. `plot_explicit` splits piecewise and restricted curves at their
+boundaries and returns `endpoints`, each with a `closed` flag.
 
 ## Errors and resource limits
 

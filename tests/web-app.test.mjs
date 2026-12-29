@@ -3,7 +3,7 @@ import './keyboard-panel.test.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
-import { gridStep, fmt } from '../ui/web/app/graph.js'
+import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
 import { resultHtml } from '../ui/web/app/solve.js'
 
 test('tidy rewrites engine sign spellings', () => {
@@ -82,3 +82,30 @@ test('resultHtml shows an ODE answer with its compound exponent grouped', () => 
   assert.ok(h.includes('<i>e</i><sup>(1/2)<span class="m-op">\u00b7</span><i>x</i><sup>2</sup></sup>'))
   assert.ok(!h.includes('e</i>^'))
 })
+
+test('graph draws hollow open endpoints before filled closed endpoints', () => {
+  const graph = Object.create(GraphView.prototype)
+  Object.assign(graph, { theme: 'dark', w: 100, h: 100, sx: x => x, sy: y => y })
+  graph.curves = [{ color: 0, segments: [], endpoints: [
+    { x: 20, y: 30, closed: true },
+    { x: 20, y: 30, closed: false },
+    { x: 80, y: 10, closed: false },
+    { x: 300, y: 10, closed: true },
+    { x: NaN, y: 10, closed: true },
+  ] }]
+  const drawn = []
+  let arc
+  const c = {
+    beginPath() {},
+    arc(...args) { arc = args.slice(0, 3) },
+    fill() { drawn.push({ arc, fill: this.fillStyle }) },
+    stroke() { drawn[drawn.length - 1].stroke = this.strokeStyle },
+  }
+  graph.drawEndpoints(c, PALETTE.dark)
+  const color = curveColor('dark', 0)
+  assert.deepEqual(drawn, [
+    { arc: [20, 30, 5.5], fill: PALETTE.dark.bg, stroke: color },
+    { arc: [80, 10, 5.5], fill: PALETTE.dark.bg, stroke: color },
+    { arc: [20, 30, 5.5], fill: color, stroke: color },
+  ])
+});

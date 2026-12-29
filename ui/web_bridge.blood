@@ -393,10 +393,52 @@ fn plot_tail(mut out: str, ok: bool) {
     out.push("}")
 }
 
+fn piecewise_plot_json(source: str, kind: str, v: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>, coarse: bool) -> str {
+    let options = quotient_engine.sampler.Options.new(v.x_min, v.x_max)
+    options.y_min = v.y_min
+    options.y_max = v.y_max
+    options.base_intervals = if coarse { 256u64 } else { 512u64 }
+    options.max_points = 4096u64
+    let out = plot_head(kind)
+    let p = try {
+        quotient_engine.piecewise_plot.plot(source, bindings, options)?
+    } catch {
+        _ => {
+            plot_tail(mut out, false)
+            return move out
+        }
+    }
+    write_curve(mut out, p.segments)
+    out.push("],")
+    field_bool(mut out, "ok", true)
+    out.push(",")
+    key(mut out, "endpoints")
+    out.push("[")
+    let first = true
+    for end in p.endpoints {
+        if !first { out.push(",") }
+        first = false
+        out.push("{")
+        field_num(mut out, "x", end.x)
+        out.push(",")
+        field_num(mut out, "y", end.y)
+        out.push(",")
+        field_bool(mut out, "closed", end.closed)
+        out.push("}")
+    }
+    out.push("]}")
+    move out
+}
+
 /// Samples one graph row over a viewport as flat [x, y, x, y, ...] polylines.
 pub fn plot_json(source: str, v: quotient_ui.viewport_state.ViewportState, all: Map<str, f64>, coarse: bool) -> str {
     let kind = quotient_ui.expression_rail.classify_row(source)
     let bindings = bindings_for(source, all)
+    if kind == quotient_ui.expression_rail.ExpressionKind.Explicit || kind == quotient_ui.expression_rail.ExpressionKind.Constant {
+        if quotient_engine.piecewise_plot.applies(source) {
+            return piecewise_plot_json(source, quotient_ui.expression_rail.kind_name(kind), v, bindings, coarse)
+        }
+    }
     let mode = quotient_engine.numeric.AngleMode.Rad
     let tier = if coarse { quotient_ui.implicit_renderer.ResolutionTier.Coarse } else { quotient_ui.implicit_renderer.ResolutionTier.Fine }
     let out = plot_head(quotient_ui.expression_rail.kind_name(kind))
