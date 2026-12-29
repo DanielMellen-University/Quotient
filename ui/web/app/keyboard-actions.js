@@ -306,7 +306,12 @@ export function mountKeyboardActions(dock, actions) {
         if (!current()) return
         if (got.status !== 'ready') throw new Error(got.message || 'Could not load the ' + prepared.pack + ' pack.')
         const response = got.instance.call(prepared.request)
-        if (!response.ok) throw new Error(response.error?.message || 'The operation could not be completed.')
+        if (!response.ok) {
+          const message = response.error?.message || 'The operation could not be completed.'
+          if (id === 'calculus.tangent' && message === 'undef') throw new Error('The curve or its derivative is undefined at this point.')
+          if (id === 'calculus.tangent' && message === 'fn') throw new Error('Tangent does not support this function at the selected point.')
+          throw new Error(message)
+        }
         const result = response.result || {}
         let answer = String(result.text ?? '')
         let steps = response.steps || []

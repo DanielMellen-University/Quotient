@@ -221,6 +221,11 @@ scenario('Tangent shows only valid tangent lines', async () => {
   await tangent('y^2 = x^3', '0', '0')
   await failure(id, /singular point/)
 
+  await tangent('1/x', '0')
+  await failure(id, /undefined at this point/)
+  await tangent('abs(x)', '0')
+  await failure(id, /Tangent does not support/)
+
   for (const text of ['(1, 2)', '[1, 2]', 'y^2', 'x + y', 'x > 2']) {
     await input(text)
     const tangentButton = q(action(id))
