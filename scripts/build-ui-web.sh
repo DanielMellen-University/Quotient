@@ -41,15 +41,4 @@ else
     BLOOD_WASM_LD="$root/scripts/wasm-ld-graph2d.sh" blood build quotient_graph2d --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/packs/quotient_graph2d.wasm"
 fi
 
-total=0
-for f in "$out"/* "$out"/packs/*; do
-    [[ -f "$f" ]] || continue
-    size=$(gzip -c -- "$f" | wc -c)
-    printf 'gzip %s %s\n' "$size" "${f#$out/}"
-    total=$((total + size))
-done
-printf 'gzip total %s bytes (budget 4194304)\n' "$total"
-if [[ $total -gt 4194304 ]]; then
-    printf 'ui.web bundle exceeds the 4 MB gzipped budget\n' >&2
-    exit 1
-fi
+node "$root/scripts/web-size.mjs" "$out"
