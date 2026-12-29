@@ -507,7 +507,11 @@ test('linear input round-trips into a structured document', () => {
   }
   const bad = fromLinearInput('x +')
   assert.equal(bad.ok, false)
-  assert.equal(fromLinearInput('x < y < z').ok, false)
+  const chain = fromLinearInput('x < y <= z')
+  assert.equal(chain.ok, true)
+  assert.equal(source(chain.doc).source, 'x < y <= z')
+  assert.equal(fromLinearInput('x = y = z').ok, false)
+  assert.equal(fromLinearInput('x < y = z').ok, false)
 })
 
 test('linear fractions become fraction nodes and powers become superscripts', () => {

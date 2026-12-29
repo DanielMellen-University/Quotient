@@ -110,9 +110,16 @@ class Parser {
     if (t.type === 'relation') {
       this.next()
       const right = this.sum()
-      const after = this.peek()
-      if (after.type === 'relation') throw new LinearInputError('A chained comparison belongs in a domain restriction', after.start, after.end)
-      return [...left, token(t.text, 'operator'), ...right]
+      const out = [...left, token(t.text, 'operator'), ...right]
+      let previous = t.text
+      while (this.peek().type === 'relation') {
+        const after = this.peek()
+        if (previous === '=' || after.text === '=') throw new LinearInputError('A chained comparison belongs in a domain restriction', after.start, after.end)
+        this.next()
+        out.push(token(after.text, 'operator'), ...this.sum())
+        previous = after.text
+      }
+      return out
     }
     return left
   }
