@@ -60,26 +60,26 @@ pub fn success(id: Option<str>, result: str, steps: str) -> str {
 }
 
 /// True when the request is a JSON object whose v member is the integer 2.
-fn is_v2(value: quotient_core.json_value.Json) -> bool {
-    if quotient_core.json_value.member(value, "v") is .Some(v) {
+fn is_v2(value: quotient_engine.json_value.Json) -> bool {
+    if quotient_engine.json_value.member(value, "v") is .Some(v) {
         if v is .Num(text) { return text == "2" }
     }
     false
 }
 
-fn members_of(value: quotient_core.json_value.Json) -> Vec<quotient_core.json_value.Member> {
+fn members_of(value: quotient_engine.json_value.Json) -> Vec<quotient_engine.json_value.Member> {
     match value {
         .Obj(members) => members.clone(),
         _ => [],
     }
 }
 
-fn handle_v2(root: quotient_core.json_value.Json) -> str {
+fn handle_v2(root: quotient_engine.json_value.Json) -> str {
     let id: Option<str> = .None
     let op: Option<str> = .None
-    let input: Option<quotient_core.json_value.Json> = .None
-    let options: Option<quotient_core.json_value.Json> = .None
-    let args: Option<quotient_core.json_value.Json> = .None
+    let input: Option<quotient_engine.json_value.Json> = .None
+    let options: Option<quotient_engine.json_value.Json> = .None
+    let args: Option<quotient_engine.json_value.Json> = .None
     for m in members_of(root) {
         if m.key == "v" {
         } else if m.key == "id" {
@@ -111,17 +111,36 @@ fn handle_v2(root: quotient_core.json_value.Json) -> str {
         .Ok(text) => text,
         .Err(error) => return failure(id, error),
     }
+    if settings is .Some(value) {
+        if quotient_engine.json_value.member(value, "angleMode") is .Some(mode) {
+            let name = text_angle(mode)
+            if name != "rad" && name != "deg" {
+                return failure(id, v2_error("INVALID_REQUEST", "angleMode must be rad or deg"))
+            }
+            let mapped = core_operation(op_name) ?? ""
+            if mapped != "evaluate" && mapped != "eval_batch" {
+                return failure(id, v2_error("UNSUPPORTED_ANGLE_MODE", "The selected angle mode is not supported for this operation"))
+            }
+            return run_operation_selected(id, op_name, source, name)
+        }
+    }
     run_operation(id, op_name, source)
 }
 
+fn text_angle(value: quotient_engine.json_value.Json) -> str {
+    if value is .Str(text) { return text.clone() }
+    ""
+}
+
+
 /// Read the math source from a v2 input: a string, or an object with
 /// exactly one of source or tree.
-fn read_input(input: quotient_core.json_value.Json) -> Result<str, V2Error> {
+fn read_input(input: quotient_engine.json_value.Json) -> Result<str, V2Error> {
     match input {
         .Str(text) => .Ok(text.clone()),
         .Obj(_) => {
-            let source = quotient_core.json_value.member(input, "source")
-            let tree = quotient_core.json_value.member(input, "tree")
+            let source = quotient_engine.json_value.member(input, "source")
+            let tree = quotient_engine.json_value.member(input, "tree")
             for m in members_of(input) {
                 if m.key != "source" && m.key != "tree" {
                     return .Err(v2_error("INVALID_REQUEST", "Unknown input key"))
@@ -157,6 +176,8 @@ pub fn core_operation(op: str) -> Option<str> {
     if op == "format" || op == "core.format" { return .Some("format") }
     if op == "classify" || op == "core.classify" { return .Some("classify") }
     if op == "matrix" || op == "core.matrix" { return .Some("matrix") }
+    if op == "evaluate" || op == "core.evaluate" { return .Some("evaluate") }
+    if op == "eval_batch" || op == "core.eval_batch" { return .Some("eval_batch") }
     if op == "record_steps" || op == "core.record_steps" { return .Some("record_steps") }
     .None
 }
@@ -180,7 +201,7 @@ fn typed_result(op: str, source: str, result: str) -> str {
         return quotient_core.results.tag("expression", result)
     }
     if op == "matrix" {
-        let parsed = quotient_core.json_value.parse(result)
+        let parsed = quotient_engine.json_value.parse(result)
         if parsed is .Ok(value) {
             let text = text_member(value, "text")
             if let_matrix(text) is .Some(matrix) { return matrix }
@@ -205,22 +226,33 @@ fn let_matrix(source: str) -> Option<str> {
 }
 
 fn run_operation(id: Option<str>, op: str, source: str) -> str {
+    run_operation_selected(id, op, source, "")
+}
+
+fn run_operation_selected(id: Option<str>, op: str, source: str, selected: str) -> str {
     let .Some(v1_op) = core_operation(op) else {
         return failure(id, v2_error("UNKNOWN_OP", "Unknown operation"))
     }
-    let response = quotient_core.wire.handle_v1(v1_request(v1_op, source))
+    let response = if selected.is_empty() {
+        quotient_core.wire.handle_v1(v1_request(v1_op, source))
+    } else {
+        let evaluated = quotient_engine.evaluate_wire.handle_selected(source, v1_op == "eval_batch", selected)
+        if evaluated.len() > quotient_engine.api.MAX_RESPONSE_BYTES {
+            quotient_core.wire.fail_req("OUTPUT_LIMIT", "Response exceeds the 262144 byte limit")
+        } else { evaluated }
+    }
     let typed_source = source
-    let parsed = match quotient_core.json_value.parse(response) {
+    let parsed = match quotient_engine.json_value.parse(response) {
         .Ok(value) => value,
         .Err(_) => return failure(id, v2_error("FORMAT_ERROR", "Response could not be rendered")),
     }
-    let ok = quotient_core.json_value.member(parsed, "ok")
+    let ok = quotient_engine.json_value.member(parsed, "ok")
     if ok is .Some(.Bool(true)) {
-        let result = quotient_core.json_value.member(parsed, "result") ?? .Null
-        let steps = quotient_core.json_value.member(parsed, "steps") ?? .Arr([])
+        let result = quotient_engine.json_value.member(parsed, "result") ?? .Null
+        let steps = quotient_engine.json_value.member(parsed, "steps") ?? .Arr([])
         return success(id, typed_result(v1_op, typed_source, render(result)), render(steps))
     }
-    let error = quotient_core.json_value.member(parsed, "error") ?? .Null
+    let error = quotient_engine.json_value.member(parsed, "error") ?? .Null
     let failure_error = v2_error(text_member(error, "code"), text_member(error, "message"))
     failure_error.kind = text_member(error, "kind")
     failure_error.start = int_member(error, "start")
@@ -228,26 +260,26 @@ fn run_operation(id: Option<str>, op: str, source: str) -> str {
     failure(id, failure_error)
 }
 
-fn text_member(value: quotient_core.json_value.Json, key: str) -> str {
-    if quotient_core.json_value.member(value, key) is .Some(.Str(text)) { return text }
+fn text_member(value: quotient_engine.json_value.Json, key: str) -> str {
+    if quotient_engine.json_value.member(value, key) is .Some(.Str(text)) { return text }
     ""
 }
 
-fn int_member(value: quotient_core.json_value.Json, key: str) -> u64 {
-    if quotient_core.json_value.member(value, key) is .Some(.Num(text)) {
+fn int_member(value: quotient_engine.json_value.Json, key: str) -> u64 {
+    if quotient_engine.json_value.member(value, key) is .Some(.Num(text)) {
         return std.num.parse_u64(text) ?? 0u64
     }
     0u64
 }
 
 /// Serialize a parsed JSON value back to compact JSON.
-pub fn render(value: quotient_core.json_value.Json) -> str {
+pub fn render(value: quotient_engine.json_value.Json) -> str {
     let out = std.bytes.Bytes.new()
     write_value(mut out, value)
     std.bytes.Bytes.into_str(move out) ?? "null"
 }
 
-fn write_value(mut out: std.bytes.Bytes, value: quotient_core.json_value.Json) {
+fn write_value(mut out: std.bytes.Bytes, value: quotient_engine.json_value.Json) {
     match value {
         .Null => out.push_str("null"),
         .Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
@@ -285,7 +317,7 @@ pub fn try_handle(request: [u8]) -> Option<str> {
     if request.len() > quotient_engine.api.MAX_REQUEST_BYTES { return .None }
     if !std.bytes.is_valid_utf8(request) { return .None }
     let source = std.text.from_utf8_slice(request) ?? return .None
-    let root = match quotient_core.json_value.parse(source) {
+    let root = match quotient_engine.json_value.parse(source) {
         .Ok(value) => value,
         .Err(_) => return .None,
     }

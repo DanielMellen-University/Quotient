@@ -1,0 +1,181 @@
+/// Numeric calculator and batch operations shared by the standalone engine and core pack.
+namespace quotient_engine.evaluate_wire
+
+pub struct Input {
+    pub expression: str,
+    pub bindings: Map<str, f64>,
+    pub mode: quotient_engine.numeric.AngleMode,
+    pub xs: Vec<f64>,
+}
+
+fn bad(code: str, message: str) -> quotient_engine.json.RequestError {
+    quotient_engine.json.request_error(code, message)
+}
+
+fn ws(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+/// Decode a bare expression, or an encoded object with expression, bindings,
+/// angleMode, and, for batch evaluation, xs.
+pub fn decode(input: str, batch: bool) -> Input fails { quotient_engine.json.RequestError } {
+    decode_selected(input, batch, "")?
+}
+
+fn decode_selected(input: str, batch: bool, selected: str) -> Input fails { quotient_engine.json.RequestError } {
+    let source = input.trim()
+    let result = Input { expression: source.clone(), bindings: Map.new<str, f64>(), mode: .Rad, xs: [] }
+    let open = source.starts_with("{")
+    let second = 1u64
+    while open && second < source.len() && ws(source.byte(second)) { second += 1u64 }
+    if !(open && second < source.len() && source.byte(second) == 34u8) {
+        if batch { fail bad("INVALID_REQUEST", "eval_batch input must be an object with expression and xs") }
+        if !selected.is_empty() {
+            result.mode = if selected == "deg" { .Deg } else { .Rad }
+            result.expression = quotient_engine.angle_wire.degrees(result.expression, result.mode)
+        }
+        return move result
+    }
+    let root = match quotient_engine.json_value.parse(source) {
+        .Ok(value) => value,
+        .Err(error) => fail bad("INVALID_JSON", error.message),
+    }
+    let has_expression = false
+    let has_xs = false
+    let nested_mode = false
+    match root {
+        .Obj(members) => {
+            for m in members {
+                if m.key == "expression" {
+                    let .Str(text) = m.value else { fail bad("INVALID_REQUEST", "expression must be a string") }
+                    result.expression = text.clone()
+                    has_expression = true
+                } else if m.key == "angleMode" {
+                    nested_mode = true
+                    if m.value is .Str("deg") { result.mode = .Deg }
+                    else if m.value is .Str("rad") { result.mode = .Rad }
+                    else { fail bad("INVALID_REQUEST", "angleMode must be rad or deg") }
+                } else if m.key == "bindings" {
+                    let .Obj(bindings) = m.value else { fail bad("INVALID_REQUEST", "bindings must be an object") }
+                    if bindings.len() > 64u64 { fail bad("INVALID_REQUEST", "Provide at most 64 slider bindings") }
+                    for b in bindings {
+                        result.bindings.insert(b.key.clone(), number(b.value)?)
+                    }
+                } else if batch && m.key == "xs" {
+                    let .Arr(values) = m.value else { fail bad("INVALID_REQUEST", "xs must be an array of numbers") }
+                    if values.len() > 10000u64 { fail bad("INVALID_REQUEST", "eval_batch takes at most 10000 values") }
+                    for v in values { result.xs.push(number(v)?) }
+                    has_xs = true
+                } else {
+                    fail bad("INVALID_REQUEST", "Unknown evaluation input key")
+                }
+            }
+        },
+        _ => fail bad("INVALID_REQUEST", "Evaluation input must be an object"),
+    }
+    if !has_expression { fail bad("INVALID_REQUEST", "Provide one expression") }
+    if batch && !has_xs { fail bad("INVALID_REQUEST", "eval_batch requires xs") }
+    if !selected.is_empty() {
+        let mode: quotient_engine.numeric.AngleMode = if selected == "deg" { .Deg } else { .Rad }
+        if nested_mode && result.mode != mode { fail bad("INVALID_REQUEST", "Conflicting angle modes") }
+        result.mode = mode
+    }
+    result.expression = quotient_engine.angle_wire.degrees(result.expression, result.mode)
+    move result
+}
+
+fn number(value: quotient_engine.json_value.Json) -> f64 fails { quotient_engine.json.RequestError } {
+    if value is .Num(text) {
+        let parsed = match quotient_engine.api.parse(text) {
+            .Ok(doc) => doc,
+            .Err(_) => fail bad("INVALID_REQUEST", "Expected a finite number"),
+        }
+        if parsed.statements.len() == 1u64 {
+            let result = try { quotient_engine.numeric.evaluate(parsed.statements[0u64].expression, Map.new<str, f64>(), .Rad)? } catch { _ => fail bad("INVALID_REQUEST", "Expected a finite number") }
+            if result.is_finite() { return result }
+        }
+    }
+    fail bad("INVALID_REQUEST", "Expected a finite number")
+}
+
+/// Round away floating point noise for displayed calculator results.
+pub fn clean(value: f64) -> f64 {
+    if !value.is_finite() || value == 0.0 { return value }
+    let magnitude = value.abs()
+    let scale = 1.0
+    let count = 0u64
+    while magnitude * scale < 100000000000.0 && count < 300u64 { scale *= 10.0; count += 1u64 }
+    while magnitude * scale >= 1000000000000.0 && count < 600u64 { scale /= 10.0; count += 1u64 }
+    let scaled = value * scale
+    if !scaled.is_finite() || scale == 0.0 { return value }
+    let rounded = if scaled < 0.0 { -((-scaled + 0.5).floor()) } else { (scaled + 0.5).floor() }
+    let out = rounded / scale
+    if out.is_finite() { out } else { value }
+}
+
+fn append(mut out: str, value: f64) {
+    if value.is_finite() { std.text.push_f64_shortest_compact(mut out, value) }
+    else { out.push("null") }
+}
+
+/// Evaluate one closed expression with optional slider bindings.
+pub fn scalar(source: str, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { quotient_engine.json.RequestError } {
+    let parsed = match quotient_engine.api.parse(source) {
+        .Ok(doc) => doc,
+        .Err(error) => fail quotient_engine.json.RequestError {
+            code: "PARSE_ERROR", kind: "", message: error.message.clone(), start: error.start, end: error.end,
+        },
+    }
+    if parsed.statements.len() != 1u64 { fail bad("INVALID_REQUEST", "Evaluate one expression at a time") }
+    let statement = parsed.statements[0u64]
+    for restriction in statement.restrictions {
+        let holds = try { quotient_engine.numeric.condition_holds(restriction, bindings, mode)? } catch { _ => false }
+        if !holds { fail bad("EVALUATION_ERROR", "The expression restriction does not hold") }
+    }
+    let value = try {
+        quotient_engine.numeric.evaluate(statement.expression, bindings, mode)?
+    } catch {
+        _ => fail bad("EVALUATION_ERROR", "The expression cannot be evaluated numerically"),
+    }
+    if !value.is_finite() { fail bad("EVALUATION_ERROR", "The expression has no finite real value") }
+    clean(value)
+}
+
+fn evaluate(input: str, batch: bool, selected: str) -> str fails { quotient_engine.json.RequestError } {
+    let request = decode_selected(input, batch, selected)?
+    if !batch {
+        let value = scalar(request.expression, request.bindings, request.mode)?
+        let out = "{\"value\":"
+        append(mut out, value)
+        out.push("}")
+        return move out
+    }
+    let parsed = match (try quotient_engine.api.parse_explicit_curve(request.expression)) {
+        .Ok(expr) => expr,
+        .Err(.Parse(error)) => fail bad("PARSE_ERROR", error.message),
+        .Err(_) => fail bad("INVALID_REQUEST", "Evaluate a function of x or y = f(x)"),
+    }
+    let program = try {
+        quotient_engine.numeric.compile_x(parsed, request.bindings, request.mode)?
+    } catch {
+        _ => fail bad("EVALUATION_ERROR", "The expression cannot be evaluated numerically"),
+    }
+    let stack: Vec<f64> = []
+    let out = "{\"values\":["
+    for i in 0u64..request.xs.len() {
+        if i > 0u64 { out.push(",") }
+        append(mut out, clean(quotient_engine.numeric.eval_compiled_one(program, request.xs[i], mut stack)))
+    }
+    out.push("]}")
+    move out
+}
+
+pub fn handle(input: str, batch: bool) -> str {
+    handle_selected(input, batch, "")
+}
+
+pub fn handle_selected(input: str, batch: bool, selected: str) -> str {
+    try {
+        quotient_engine.wire.success(evaluate(input, batch, selected)?)
+    } catch {
+        error => quotient_engine.wire.failure(error),
+    }
+}
