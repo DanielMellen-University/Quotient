@@ -143,6 +143,26 @@ for (const op of ops) {
   }
 }
 
+
+// QT-138: rejected tangent points must fail in both the pack and the full engine.
+for (const [source, expected] of [
+  ["tangent(x^2 + y^2 = 25, 3, 4)", "y = -0.75*x + 6.25"],
+  ["tangent(x^2 + y^2 = 25, 5, 0)", "x = 5"],
+  ["tangent(x^2 + y^2 = 25, 3, 3)", null],
+  ["tangent(x^2 + y^2 = 25, (3, 3))", null],
+  ["tangent(y^2 = x^3, 0, 0)", null],
+  ["tangent(x/x = y, 0, 1)", null],
+  ["tangent(x^2, 3, 4)", null],
+]) {
+  const pack = loaded.instance.call({ v: 2, op: "tangent", input: { source } });
+  const base = JSON.parse(callText(engineExports, { v: 1, op: "tangent", input: source }));
+  for (const response of [pack, base]) {
+    assert.equal(response.ok, expected !== null, source + ": " + JSON.stringify(response));
+    if (expected !== null) assert.equal(response.result.text, expected, source);
+  }
+}
+console.log("calculus tangent checks: valid points answered, off-curve and singular points rejected");
+
 // Core pack still rejects calculus routes, so it does not answer calculus.
 for (const op of ["diff", "integrate", "limit", "ode"]) {
   const response = JSON.parse(callText(coreExports, { v: 1, op, input: "x^2 - 1" }));

@@ -7,7 +7,8 @@ import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-lo
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
-import { mountMathKeyboard } from './keyboard-panel.js'
+import { mountMathKeyboard, keyboardInput } from './keyboard-panel.js'
+import { mountKeyboardActions } from './keyboard-actions.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -72,6 +73,8 @@ function getOperationSafe(id) {
 
 /* See All operation picker (QT-132) */
 let seeAllQuery = ''
+let seeAllReturn = null
+let keyboardRetry = null
 
 function renderSeeAll() {
   $('see-all-menu').innerHTML = seeAllHtml(seeAllQuery)
@@ -82,13 +85,31 @@ function showSeeAll(open, focusSearch = true) {
   if (open) { seeAllQuery = ''; renderSeeAll() }
   menu.hidden = !open
   $('see-all-btn').setAttribute('aria-expanded', String(open))
+  const trigger = open ? seeAllReturn : null
+  menu.classList.toggle('from-keyboard', Boolean(trigger))
+  if (trigger) trigger.setAttribute('aria-expanded', 'true')
+  if (!open && seeAllReturn) {
+    seeAllReturn.setAttribute('aria-expanded', 'false')
+    seeAllReturn = null
+  }
   if (open && focusSearch) $('see-all-search').focus()
 }
+
+let keyboardActions = null
 
 function chooseOperation(id) {
   const op = getOperation(id)
   if (!op) return
+  const returnTo = seeAllReturn || $('see-all-btn')
   showSeeAll(false)
+  if (keyboardActions && (id === 'algebra.solve_for' || id === 'calculus.tangent') && $('solve-input').value.trim()) {
+    state.operation = null
+    state.action = 0
+    renderActions()
+    returnTo.focus()
+    keyboardActions.run(id, returnTo)
+    return
+  }
   if (op.solveChip) {
     state.operation = null
     state.action = op.legacyMode
@@ -121,6 +142,86 @@ function runRegistryOperation(op) {
   solveSafely()
 }
 
+
+/* Pinned keyboard actions (QT-138) */
+function mountActionBars() {
+  const solveDock = $('solve-keyboard')
+  const graphDock = $('graph-keyboard')
+  const base = {
+    isAvailable: id => packs.isAvailable(id),
+    load: id => packs.load(id),
+    onChange: fn => packs.onChange(fn),
+    begin: () => { keyboardRetry = null; return ++solveSeq },
+    isCurrent: ticket => ticket === solveSeq,
+    loading(pack) {
+      state.solved = null
+      $('solve-output').innerHTML = packLoadingHtml(pack)
+    },
+    show(op, text, result, retry) {
+      const r = { ok: true, op: op.label, text: result.text, verified: result.verified, steps: result.steps, meta: op.label, plottable: false }
+      state.solved = { text, r }
+      keyboardRetry = retry
+      $('solve-output').innerHTML = resultHtml(text, r)
+      $('solve-output').firstElementChild?.setAttribute('data-keyboard-result', op.id)
+      $('solve-output').scrollIntoView({ block: 'nearest' })
+    },
+    fail(op, message, retry) {
+      state.solved = null
+      keyboardRetry = retry || null
+      $('solve-output').innerHTML = '<div class="card error-card" role="alert" data-keyboard-result="' + esc(op.id) + '"><strong>' + esc(op.label) + '</strong><p>' + esc(message) + '</p>' +
+        (retry ? '<div class="result-actions"><button type="button" class="secondary" data-act="retry-pack">Try again</button></div>' : '') + '</div>'
+      $('solve-output').scrollIntoView({ block: 'nearest' })
+    },
+  }
+  function openMenu(trigger) {
+    if (state.view === 'graph') setView('solve')
+    if (seeAllReturn) seeAllReturn.setAttribute('aria-expanded', 'false')
+    seeAllReturn = trigger
+    showSeeAll(true)
+  }
+  let solveActions
+  keyboardActions = solveActions = mountKeyboardActions(solveDock, {
+    ...base,
+    readInput: () => $('solve-input').value,
+    cancelled: () => {
+      solveSeq++
+      state.solved = null
+      keyboardRetry = null
+      $('solve-output').innerHTML = emptyHtml()
+    },
+    activate: id => solveActions.run(id),
+    seeAll: openMenu,
+  })
+  mountKeyboardActions(graphDock, {
+    ...base,
+    readInput: () => keyboardInput(graphDock)?.value || '',
+    activate: id => {
+      $('solve-input').value = keyboardInput(graphDock)?.value || ''
+      state.action = 0
+      state.operation = null
+      renderActions()
+      updateHint()
+      if (state.view === 'graph') setView('solve')
+      const panel = $('solve-keyboard-panel')
+      if (panel.hidden) solveDock.querySelector('.keyboard-toggle').click()
+      const trigger = solveDock.querySelector('[data-keyboard-action="' + id + '"]')
+      trigger?.focus()
+      solveActions.run(id)
+    },
+    seeAll: trigger => {
+      if (state.view === 'graph') setView('solve')
+      openMenu($('see-all-btn'))
+    },
+  })
+  $('see-all-menu').addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !seeAllReturn) return
+    const trigger = seeAllReturn
+    event.preventDefault()
+    event.stopPropagation()
+    showSeeAll(false)
+    trigger.focus()
+  })
+}
 
 /* Command palette (QT-132), Ctrl+K or Cmd+K */
 let paletteQuery = ''
@@ -163,6 +264,7 @@ function packErrorHtml(message) {
 }
 
 async function solve() {
+  keyboardRetry = null
   const text = $('solve-input').value.trim()
   const seq = ++solveSeq
   const op = state.operation ? getOperationSafe(state.operation) : operationForChip(state.action)
@@ -629,6 +731,9 @@ function wireShell() {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solveSafely() }
   }))
   $('clear-btn').addEventListener('click', guard(() => {
+    keyboardActions?.cancel()
+    solveSeq++
+    keyboardRetry = null
     $('solve-input').value = ''
     state.solved = null
     $('solve-output').innerHTML = emptyHtml()
@@ -658,7 +763,7 @@ function wireShell() {
     box.setSelectionRange(box.value.length, box.value.length)
   }))
   document.addEventListener('click', guard(e => {
-    if (!$('see-all-menu').hidden && !e.target.closest('.see-all-wrap')) showSeeAll(false)
+    if (!$('see-all-menu').hidden && !e.target.closest('.see-all-wrap') && e.target !== seeAllReturn && !e.target.closest('[data-keyboard-action="see-all"]')) showSeeAll(false)
   }))
 
   $('palette-search').addEventListener('input', guard(e => { paletteQuery = e.target.value; renderPalette() }))
@@ -679,7 +784,7 @@ function wireShell() {
     const b = e.target.closest('[data-act]')
     if (!b) return
     if (b.dataset.act === 'graph') graphThis()
-    if (b.dataset.act === 'retry-pack') solveSafely()
+    if (b.dataset.act === 'retry-pack') { if (keyboardRetry) keyboardRetry(); else solveSafely() }
     if (b.dataset.act === 'copy' && state.solved) {
       const done = () => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy' }, 1200) }
       if (navigator.clipboard) navigator.clipboard.writeText(tidy(state.solved.r.text)).then(done, () => {})
@@ -738,6 +843,7 @@ async function boot() {
   attachMathEditor($('solve-input'))
   mountMathKeyboard($('solve-keyboard'))
   mountMathKeyboard($('graph-keyboard'))
+  mountActionBars()
   wireShell()
   wireRail()
   wireGraph()

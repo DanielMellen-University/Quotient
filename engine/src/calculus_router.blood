@@ -875,26 +875,44 @@ priv fn wasm_route_series(s: str) -> CalculusResult fails { CalculusError } {
     mk_expr(.Series, poly, e_str)
 }
 
+priv fn tangent_value(expr: quotient_engine.ast.Expr, x: f64, y: f64) -> f64 fails { CalculusError } {
+    let vars: Map<str, f64> = Map.new(); vars.insert("x", x); vars.insert("y", y)
+    let value = try { quotient_engine.numeric.evaluate(expr, vars, .Rad)? } catch { _ => fail .InvalidRequest("The curve is undefined at this point") }
+    if !value.is_finite() { fail .InvalidRequest("The curve is undefined at this point") }
+    value
+}
+
 priv fn wasm_route_tangent(s: str) -> CalculusResult fails { CalculusError } {
     let args = split_top_level(wasm_strip_fn(s), 44u8)
-    if args.len() < 2u64 { fail .InvalidRequest("tangent") }
+    if args.len() < 2u64 || args.len() > 3u64 { fail .InvalidRequest("Invalid tangent arguments") }
     let e_str = args[0u64].clone(); let x0 = 0.0; let y0 = 0.0; let m = 0.0
     if has_top_level_byte(e_str, 61u8) {
         if args.len() >= 3u64 { x0 = eval_constant_f64(strip_var_eq(args[1u64].clone()))?; y0 = eval_constant_f64(strip_var_eq(args[2u64].clone()))? }
         else { let cs = split_top_level(strip_outer_parens(args[1u64].clone()), 44u8); if cs.len() != 2u64 { fail .InvalidRequest("point") }; x0 = eval_constant_f64(cs[0u64].clone())?; y0 = eval_constant_f64(cs[1u64].clone())? }
         let f = implicit_res(e_str)?
         let vars: Map<str, f64> = Map.new(); vars.insert("x", x0); vars.insert("y", y0)
+        let sides = split_top_level(e_str, 61u8)
+        if sides.len() != 2u64 { fail .InvalidRequest("Expected equation") }
+        let left = tangent_value(parse_one_expr(sides[0u64].clone())?, x0, y0)?
+        let right = tangent_value(parse_one_expr(sides[1u64].clone())?, x0, y0)?
+        if abs_f64(left - right) > 1e-9 { fail .InvalidRequest("The point does not lie on the curve") }
         let fx = try { quotient_engine.numeric.evaluate(wasm_diff(f.clone(), "x")?, vars.clone(), .Rad)? } catch { _ => fail .InvalidRequest("undef") }
         let fy = try { quotient_engine.numeric.evaluate(wasm_diff(f, "y")?, vars, .Rad)? } catch { _ => fail .InvalidRequest("undef") }
+        if !fx.is_finite() || !fy.is_finite() { fail .InvalidRequest("The derivative is undefined at this point") }
+        if abs_f64(fx) < 1e-9 && abs_f64(fy) < 1e-9 { fail .InvalidRequest("The curve has no unique tangent at this singular point") }
         if abs_f64(fy) < 1e-9 { return mk_txt(.Tangent, "x = ${fmt_num(x0)}", [x0, y0], e_str) }
         m = -fx / fy
     } else {
+        if args.len() == 3u64 && trim_ws(args[1u64].clone()) != "x" { fail .InvalidRequest("Tangent needs a function of x and one value of x") }
+        let point = split_top_level(args[args.len() - 1u64].clone(), 61u8)
+        if point.len() == 2u64 && trim_ws(point[0u64].clone()) != "x" { fail .InvalidRequest("Tangent needs a value of x") }
         x0 = eval_constant_f64(strip_var_eq(args[args.len() - 1u64].clone()))?
         let expr = parse_one_expr(e_str)?
         y0 = eval_at(expr.clone(), "x", x0) ?? fail .InvalidRequest("undef")
         m = eval_at(wasm_diff(expr, "x")?, "x", x0) ?? fail .InvalidRequest("undef")
     }
     let b = y0 - m * x0
+    if !m.is_finite() || !b.is_finite() { fail .InvalidRequest("The tangent line is undefined at this point") }
     let t = if abs_f64(m) < 1e-9 { "y = ${fmt_num(b)}" } else { "y = ${fmt_num(m)}*x${fmt_signed(b)}" }
     mk_txt(.Tangent, t, [x0, y0, m], e_str)
 }
