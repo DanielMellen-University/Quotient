@@ -860,6 +860,8 @@ node "$root/scripts/check-graph2d-pack.mjs" "$out/quotient_graph2d.wasm" "$out/q
 
 printf '%s\n' '+ node --test tests/size-budget.test.mjs'
 node --test "$root/tests/size-budget.test.mjs"
+printf '%s\n' '+ node --test tests/size-budget-docs.test.mjs'
+node --test "$root/tests/size-budget-docs.test.mjs"
 # QT-124: offline report of every pack and the standalone engine.
 printf '%s\n' '+ node scripts/size-report.mjs --engine OUTPUT_DIR'
 node "$root/scripts/size-report.mjs" --engine "$out"
