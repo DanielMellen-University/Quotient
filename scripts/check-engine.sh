@@ -858,6 +858,8 @@ grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]
 printf '%s\n' '+ node scripts/check-graph2d-pack.mjs QUOTIENT_GRAPH2D.WASM QUOTIENT_ENGINE.WASM QUOTIENT_CORE.WASM'
 node "$root/scripts/check-graph2d-pack.mjs" "$out/quotient_graph2d.wasm" "$out/quotient_engine.wasm" "$out/quotient_core.wasm"
 
+printf '%s\n' '+ node --test tests/size-budget.test.mjs'
+node --test "$root/tests/size-budget.test.mjs"
 # QT-124: offline report of every pack and the standalone engine.
 printf '%s\n' '+ node scripts/size-report.mjs --engine OUTPUT_DIR'
 node "$root/scripts/size-report.mjs" --engine "$out"
