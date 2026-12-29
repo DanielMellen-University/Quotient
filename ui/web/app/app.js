@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -390,7 +390,7 @@ function renderRows() {
     graphItemBody(r) +
     '<div class="row-actions"><button type="button" class="icon-only row-reorder" aria-label="Move ' +
     graphItemType(r.type).label.toLowerCase() + ' ' + r.number +
-    '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-pressed="false" title="Move item with Alt + Up or Down">' + REORDER + '</button>' +
+    '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-pressed="false" title="Drag, or use Alt + Up or Down">' + REORDER + '</button>' +
     '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
     ' ' + r.number + '" title="Delete">' + CROSS + '</button></div></div>').join('')
   for (const r of state.rows) renderSub(r)
@@ -816,10 +816,76 @@ function wireKeyboardReorder(rows, rowOf) {
   })
 }
 
+function wirePointerReorder(rows, rowOf) {
+  let drag = null
+  let marker = null
+
+  function clearMarker() {
+    marker?.classList.remove('drop-before', 'drop-after')
+    marker = null
+  }
+
+  function showDrop(event) {
+    clearMarker()
+    const rect = $('rail').getBoundingClientRect()
+    if (event.clientX < rect.left || event.clientX >= rect.right ||
+        event.clientY < rect.top || event.clientY >= rect.bottom) return null
+    const regions = [...rows.children].map(el => {
+      const { top, bottom } = el.getBoundingClientRect()
+      return { id: Number(el.dataset.id), top, bottom }
+    })
+    const to = graphDropIndex(regions, drag.row.id, event.clientY)
+    if (to === null || to === state.rows.indexOf(drag.row)) return to
+    const others = state.rows.filter(row => row !== drag.row)
+    marker = rowEl(others[to] ?? others.at(-1))
+    marker?.classList.add(to < others.length ? 'drop-before' : 'drop-after')
+    return to
+  }
+
+  rows.addEventListener('pointerdown', guard(event => {
+    const handle = event.target.closest('.row-reorder')
+    if (!handle || !event.isPrimary || event.button !== 0 || drag) return
+    const row = rowOf(handle)
+    if (!row) return
+    // Capture first: on a cancelled or stale pointer there is no drag to track.
+    try {
+      handle.setPointerCapture(event.pointerId)
+    } catch (error) {
+      if (error.name === 'NotFoundError') return
+      throw error
+    }
+    setKeyboardMove(null)
+    drag = { row, handle, id: event.pointerId, start: event.clientY, active: false, to: null }
+  }))
+
+  rows.addEventListener('pointermove', guard(event => {
+    if (!drag || event.pointerId !== drag.id) return
+    if (!drag.active && Math.abs(event.clientY - drag.start) < 5) return
+    drag.active = true
+    rowEl(drag.row)?.classList.add('row-moving')
+    drag.to = showDrop(event)
+  }))
+
+  function finish(event, commit) {
+    if (!drag || event.pointerId !== drag.id) return
+    const { row, active } = drag
+    const to = active && commit ? showDrop(event) : null
+    drag = null
+    clearMarker()
+    rowEl(row)?.classList.remove('row-moving')
+    if (to !== null) placeGraphRow(row, to)
+  }
+
+  rows.addEventListener('pointerup', guard(event => finish(event, true)))
+  rows.addEventListener('pointercancel', guard(event => finish(event, false)))
+  rows.addEventListener('lostpointercapture', guard(event => finish(event, false)))
+}
+
 function wireRail() {
   const rows = $('rows')
   const rowOf = el => { const r = el.closest('.row'); return r && state.rows.find(x => x.id === Number(r.dataset.id)) }
   wireKeyboardReorder(rows, rowOf)
+  wirePointerReorder(rows, rowOf)
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
     if (!r || !isGraphExpression(r) || !e.target.matches('.row-input')) return
