@@ -290,6 +290,7 @@ export function mountKeyboardActions(dock, actions) {
     if (!text) { actions.fail(op, 'Enter an expression or an equation.'); return }
 
     async function execute(extra = {}, prompt = null) {
+      let loadFailed = false
       try {
         const active = getOperation(id)
         const why = keyboardActionUnavailable(active, actions.isAvailable)
@@ -304,7 +305,10 @@ export function mountKeyboardActions(dock, actions) {
         actions.loading(prepared.pack)
         const got = await actions.load(prepared.pack)
         if (!current()) return
-        if (got.status !== 'ready') throw new Error(got.message || 'Could not load the ' + prepared.pack + ' pack.')
+        if (got.status !== 'ready') {
+          loadFailed = true
+          throw new Error(got.message || 'Could not load the ' + prepared.pack + ' pack.')
+        }
         const response = got.instance.call(prepared.request)
         if (!response.ok) {
           const message = response.error?.message || 'The operation could not be completed.'
@@ -327,7 +331,7 @@ export function mountKeyboardActions(dock, actions) {
         }
         actions.show(active, original, { text: answer, verified: result.verified === true, steps }, () => execute(extra))
       } catch (error) {
-        if (current()) actions.fail(op, error.message || String(error), () => execute(extra))
+        if (current()) actions.fail(op, error.message || String(error), loadFailed ? () => execute(extra) : null)
       }
     }
 

@@ -218,6 +218,7 @@ scenario('Tangent shows only valid tangent lines', async () => {
 
   await tangent('x^2 + y^2 = 25', '3', '3')
   await failure(id, /does not lie on the curve/)
+  assert.equal(await ev("Boolean(document.querySelector('#solve-output [data-act=retry-pack]'))"), false)
   await tangent('y^2 = x^3', '0', '0')
   await failure(id, /singular point/)
 
