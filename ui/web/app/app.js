@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, isGraphExpression, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, graphItemType, isGraphExpression, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -329,12 +329,26 @@ function bindings() {
 const WAVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c3-8 6-8 9 0s6 8 9 0"/></svg>'
 const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 
+function graphItemBody(r) {
+  if (!isGraphExpression(r)) {
+    return '<div class="row-kind" tabindex="-1">' + graphItemType(r.type).label + '</div>'
+  }
+  return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
+    '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
+    '"><div class="row-sub"></div></div>'
+}
+
 function renderRows() {
   $('rows').innerHTML = state.rows.map(r =>
-    '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id + '" data-number="' + r.number + '" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '">' +
-    '<div class="row-badge"><span class="row-number" aria-hidden="true">' + r.number + '</span><button type="button" class="swatch" aria-pressed="' + r.visible + '" aria-label="' + visibilityLabel(r) + '" title="' + visibilityLabel(r) + '">' + WAVE + '</button></div>' +
-    '<div><input class="row-input" type="text" aria-label="Math input ' + r.number + '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) + '"><div class="row-sub"></div></div>' +
-    '<button type="button" class="icon-only del" aria-label="Delete expression ' + r.number + '" title="Delete">' + CROSS + '</button></div>').join('')
+    '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id +
+    '" data-type="' + r.type + '" data-number="' + r.number + '" data-color="' + r.color +
+    '" style="--c:' + curveColor(state.theme, r.color) + '">' +
+    '<div class="row-badge"><span class="row-number" aria-hidden="true">' + r.number +
+    '</span><button type="button" class="swatch" aria-pressed="' + r.visible +
+    '" aria-label="' + visibilityLabel(r) + '" title="' + visibilityLabel(r) + '">' + WAVE + '</button></div>' +
+    graphItemBody(r) +
+    '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
+    ' ' + r.number + '" title="Delete">' + CROSS + '</button></div>').join('')
   for (const r of state.rows) renderSub(r)
   attachRowEditors($('rows'))
   renderSliders()
@@ -344,6 +358,7 @@ function renderRows() {
 function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
 
 function renderSub(r) {
+  if (!isGraphExpression(r)) return
   const el = rowEl(r)
   if (!el) return
   const a = engine.analyze(r.source)
@@ -640,7 +655,7 @@ function wireRail() {
   const rowOf = el => { const r = el.closest('.row'); return r && state.rows.find(x => x.id === Number(r.dataset.id)) }
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
-    if (!r) return
+    if (!r || !isGraphExpression(r) || !e.target.matches('.row-input')) return
     r.source = e.target.value
     r.label = ''
     r.dashed = false
