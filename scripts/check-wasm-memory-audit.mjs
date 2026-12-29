@@ -7,7 +7,6 @@
 // (blood_alloc -> quotient_call -> blood_free) and verifies WASM linear
 // memory stays completely flat across 10,000 calls after warm-up.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { loadBudgets, readBinary, measureBinary } from "./size-budget.mjs";
 import { openEngine } from "../engine/tests/wasm-client.mjs";
 
@@ -22,6 +21,7 @@ const { raw: rawBytes, gzip: gzipBytes, errors: sizeFailures } = measureBinary(b
 const MAX_RAW_BYTES = budgets.standalone.raw;
 const MAX_GZIP_BYTES = budgets.standalone.gzip;
 assert.ok(sizeFailures.length === 0, sizeFailures.join("\n"));
+
 const { call, callRaw, memoryBytes } = openEngine(bytes);
 const encoder = new TextEncoder();
 

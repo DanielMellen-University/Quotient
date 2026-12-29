@@ -1,7 +1,6 @@
 // QT-119: check the core WASM pack against the standalone engine.
 // usage: node scripts/check-core-pack.mjs QUOTIENT_CORE_WASM QUOTIENT_ENGINE_WASM
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadBudgets, readBinary, checkBinary } from "./size-budget.mjs";
 import { readGoldens } from "../engine/tests/golden.mjs";

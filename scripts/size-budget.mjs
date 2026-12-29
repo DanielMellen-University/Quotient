@@ -1,7 +1,7 @@
 // Shared size budgets and gates (docs/V2_ARCHITECTURE.md sections 10 and 21).
 // packs/budgets.json is the only place the ceiling values are set for scripts.
 import assert from "node:assert/strict";
-import { readFileSync, statSync, existsSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 

@@ -8,7 +8,6 @@
 // an INVALID_JSON error envelope, never a trap. The gzipped module must
 // stay at or below the standalone budget in packs/budgets.json (docs/ENGINE_API.md).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { loadBudgets, readBinary, measureBinary } from "./size-budget.mjs";
 import { openEngine } from "../engine/tests/wasm-client.mjs";
 
