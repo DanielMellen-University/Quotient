@@ -47,7 +47,7 @@ console.log(`core pack info: ${JSON.stringify(info)}`);
 
 const core = openEngine(coreBytes);
 const engine = openEngine(engineBytes);
-const coreOps = new Set(["version", "parse", "format", "classify", "record_steps"]);
+const coreOps = new Set(["version", "parse", "format", "classify", "record_steps", "matrix"]);
 
 function rawText(client, text) {
   return JSON.stringify(client.callRaw(new TextEncoder().encode(text)));
@@ -67,7 +67,7 @@ for (const { label, op, input, expected } of goldens) {
     throw new Error(`${label} ${op} ${JSON.stringify(input)}: ${error.message}`, { cause: error });
   }
 }
-console.log(`core pack goldens: ${goldens.length} passed (parse, format, classify, version, record_steps)`);
+console.log(`core pack goldens: ${goldens.length} passed (parse, format, classify, version, record_steps, matrix)`);
 
 // Parser corpus: 5,000 generated inputs, accepted and rejected, through parse
 // and format. The core pack must match the standalone engine byte for byte.

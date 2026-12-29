@@ -131,7 +131,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-125:** Structured math document model with serialization to engine source, plain text, and LaTeX
 - **QT-126:** Lexer and parser upgrade for Unicode glyphs and Greek letter identifiers
 - **QT-127:** Piecewise and condition syntax: brace cases, Desmos {cond: value}, and chained comparisons (done, #143)
-- **QT-128:** Matrix, row and column vector, and indexing syntax
+- **QT-128:** Matrix, row and column vector, and indexing syntax (done, #145)
 - **QT-129:** Logic, set, membership, and number-set syntax
 - **QT-130:** Sums, products, multiple integrals, and one-sided and infinite limit syntax
 - **QT-131:** Mixed numbers, long division layout, degrees, factorial, floor, ceiling, and arrow notation

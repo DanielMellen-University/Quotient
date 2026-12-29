@@ -1,0 +1,470 @@
+namespace quotient_engine.matrix_syntax
+
+pub struct Error {
+    pub kind: str,
+    pub message: str,
+}
+
+pub struct Binding {
+    pub name: str,
+    pub value: quotient_engine.ast.Expr,
+}
+
+priv fn problem(kind: str, message: str) -> Error { Error { kind: kind.clone(), message: message.clone() } }
+
+priv fn join(parts: Vec<str>) -> str {
+    let out = ""
+    for part in parts { out.push(part) }
+    out
+}
+
+priv fn count(n: u64) -> str { std.text.show(n) }
+
+priv fn child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { Error } {
+    if value.is_empty() { fail problem("InvalidExpression", "Invalid matrix expression") }
+    std.Box.get(value)
+}
+
+priv fn box(move value: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    quotient_engine.ast.boxed(move value)
+}
+
+priv fn rows_of(value: quotient_engine.ast.Expr, operation: str) -> Vec<Vec<quotient_engine.ast.Expr>> fails { Error } {
+    let .Matrix(rows) = value else {
+        if value is .Num(_) || value is .Float(_) || value is .Const(_) {
+            fail problem("NotMatrix", join([operation.clone(), " requires a matrix, got a scalar"]))
+        }
+        fail problem("NotMatrix", join([operation.clone(), " requires a matrix"]))
+    }
+    if rows.is_empty() { fail problem("EmptyMatrix", "A matrix must contain at least one row") }
+    let width = rows[0u64].len()
+    if width == 0u64 { fail problem("EmptyMatrix", "Matrix rows must contain at least one entry") }
+    for i in 0u64..rows.len() {
+        if rows[i].len() != width {
+            fail problem("DimensionMismatch", join(["Matrix row ", count(i + 1u64), " has ", count(rows[i].len()), " entries; expected ", count(width)]))
+        }
+    }
+    rows.clone()
+}
+
+priv fn shape(rows: Vec<Vec<quotient_engine.ast.Expr>>) -> str {
+    join([count(rows.len()), "x", count(rows[0u64].len())])
+}
+
+priv fn constant(value: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> {
+    try {
+        let result: Option<quotient_engine.rational.Rational> = match value {
+            .Num(n) => .Some(n.clone()),
+            .Neg(a) => if constant(std.Box.view(a)) is .Some(n) { .Some(n.neg()) } else { .None },
+            .Add(items) => {
+                let total = quotient_engine.rational.Rational.zero()
+                for item in items {
+                    let .Some(n) = constant(item) else { return .None }
+                    total = total.add(n)?
+                }
+                .Some(total)
+            },
+            .Mul(items) => {
+                let total = quotient_engine.rational.Rational.one()
+                for item in items {
+                    let .Some(n) = constant(item) else { return .None }
+                    total = total.mul(n)?
+                }
+                .Some(total)
+            },
+            .Div(a, b) => {
+                let .Some(x) = constant(std.Box.view(a)) else { return .None }
+                let .Some(y) = constant(std.Box.view(b)) else { return .None }
+                if y.is_zero() { return .None }
+                .Some(x.div(y)?)
+            },
+            _ => .None,
+        }
+        result
+    } catch { _ => .None }
+}
+
+priv fn rendered(value: quotient_engine.ast.Expr) -> str {
+    try { quotient_engine.ast.to_text(value)? } catch { _ => "?" }
+}
+
+priv fn zero_based(index: quotient_engine.rational.Rational, limit: u64, label: str, rows: Vec<Vec<quotient_engine.ast.Expr>>) -> u64 fails { Error } {
+    let n = try { index.numerator().to_i64_checked()? } catch {
+        _ => fail problem("IndexOutOfRange", join([label.clone(), " index ", index.to_str(), " is out of range for a ", shape(rows), " matrix; valid indexes are 1 to ", count(limit)]))
+    }
+    if n < 1 || n > limit.to_i64() {
+        fail problem("IndexOutOfRange", join([label.clone(), " index ", index.to_str(), " is out of range for a ", shape(rows), " matrix; valid indexes are 1 to ", count(limit)]))
+    }
+    n.to_u64() - 1u64
+}
+
+priv fn checked_index(index: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> fails { Error } {
+    if index is .Matrix(_) { fail problem("InvalidIndex", "Matrix index must be an integer, got a matrix") }
+    if constant(index) is .Some(n) {
+        if n.denominator() != std.bigint.BigInt.one() {
+            fail problem("InvalidIndex", join(["Matrix index must be an integer, got ", n.to_str()]))
+        }
+        return .Some(n)
+    }
+    if index is .Float(_) || index is .Const(_) || index is .Div(_, _) {
+        fail problem("InvalidIndex", join(["Matrix index must be an integer, got ", rendered(index)]))
+    }
+    .None
+}
+
+priv fn access(name: str, args: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { Error } {
+    let base = args[0u64].clone()
+    if !(base is .Matrix(_)) {
+        if base is .Var(_) || base is .Call(_, _) || base is .Pow(_, _) {
+            for i in 1u64..args.len() { let _ = checked_index(args[i])? }
+            return .Call(name.clone(), args.clone())
+        }
+        fail problem("NotMatrix", join(["Indexing requires a matrix or vector, got ", rendered(base)]))
+    }
+    let rows = rows_of(base, "Indexing")?
+    let m = rows.len()
+    let n = rows[0u64].len()
+    let first = checked_index(args[1u64])?
+    if name == "at_row" || name == "at_column" {
+        let is_row = name == "at_row"
+        let .Some(k) = first else { return .Call(name.clone(), args.clone()) }
+        let at = zero_based(k, if is_row { m } else { n }, if is_row { "Row" } else { "Column" }, rows)?
+        if is_row { return .Matrix([rows[at].clone()]) }
+        let column: Vec<Vec<quotient_engine.ast.Expr>> = []
+        for row in rows { column.push([row[at].clone()]) }
+        return .Matrix(move column)
+    }
+    if args.len() == 2u64 {
+        if m != 1u64 && n != 1u64 {
+            fail problem("DimensionMismatch", join(["A single index requires a row or column vector, got a ", shape(rows), " matrix; use two indexes"]))
+        }
+        let .Some(k) = first else { return .Call(name.clone(), args.clone()) }
+        let limit = if m == 1u64 { n } else { m }
+        let at = zero_based(k, limit, "Vector", rows)?
+        return if m == 1u64 { rows[0u64][at].clone() } else { rows[at][0u64].clone() }
+    }
+    let second = checked_index(args[2u64])?
+    let r: Option<u64> = if first is .Some(k) { .Some(zero_based(k, m, "Row", rows)?) } else { .None }
+    let c: Option<u64> = if second is .Some(k) { .Some(zero_based(k, n, "Column", rows)?) } else { .None }
+    if r is .Some(i) {
+        if c is .Some(j) { return rows[i][j].clone() }
+    }
+    .Call(name.clone(), args.clone())
+}
+
+priv fn transpose(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    let rows = rows_of(value, "Transpose")?
+    let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+    for j in 0u64..rows[0u64].len() {
+        let row: Vec<quotient_engine.ast.Expr> = []
+        for i in 0u64..rows.len() { row.push(rows[i][j].clone()) }
+        out.push(move row)
+    }
+    .Matrix(move out)
+}
+
+priv fn inverse(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    let rows = rows_of(value, "Inverse")?
+    let n = rows.len()
+    if n != rows[0u64].len() {
+        fail problem("NotSquare", join(["Inverse requires a square matrix, got ", shape(rows)]))
+    }
+    let work: Vec<Vec<quotient_engine.rational.Rational>> = []
+    let symbolic = false
+    for i in 0u64..n {
+        let row: Vec<quotient_engine.rational.Rational> = []
+        for j in 0u64..n {
+            if constant(rows[i][j]) is .Some(v) {
+                row.push(move v)
+            } else {
+                symbolic = true
+            }
+        }
+        work.push(move row)
+    }
+    // Leave symbolic and non-rational entries for later symbolic matrix work.
+    if symbolic {
+        return .Pow(box(value.clone()), box(.Neg(box(.Num(quotient_engine.rational.Rational.one())))))
+    }
+    if n > 16u64 { fail problem("Limit", join(["Inverse supports at most 16x16 matrices, got ", shape(rows)])) }
+    for i in 0u64..n {
+        for j in 0u64..n {
+            work[i].push(if i == j { quotient_engine.rational.Rational.one() } else { quotient_engine.rational.Rational.zero() })
+        }
+    }
+    for col in 0u64..n {
+        let pivot = col
+        while pivot < n && work[pivot][col].is_zero() { pivot += 1u64 }
+        if pivot == n {
+            fail problem("SingularMatrix", join(["Cannot invert a singular ", shape(rows), " matrix"]))
+        }
+        if pivot != col {
+            let saved = work[pivot].clone()
+            work[pivot] = work[col].clone()
+            work[col] = move saved
+        }
+        let divisor = work[col][col].clone()
+        for j in 0u64..(2u64 * n) {
+            work[col][j] = try { work[col][j].div(divisor)? } catch { _ => fail problem("Limit", "Matrix inverse exceeds the exact arithmetic limit") }
+        }
+        for i in 0u64..n {
+            if i != col {
+                let factor = work[i][col].clone()
+                if !factor.is_zero() {
+                    for j in 0u64..(2u64 * n) {
+                        work[i][j] = try {
+                            let product = factor.mul(work[col][j])?
+                            work[i][j].sub(product)?
+                        } catch { _ => fail problem("Limit", "Matrix inverse exceeds the exact arithmetic limit") }
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+    for i in 0u64..n {
+        let row: Vec<quotient_engine.ast.Expr> = []
+        for j in n..(2u64 * n) { row.push(.Num(work[i][j].clone())) }
+        out.push(move row)
+    }
+    .Matrix(move out)
+}
+
+priv fn scalar_combine(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr, multiply: bool) -> quotient_engine.ast.Expr fails { Error } {
+    if a is .Num(x) {
+        if b is .Num(y) {
+            let value = try {
+                if multiply { x.mul(y)? } else { x.add(y)? }
+            } catch { _ => fail problem("Limit", "Matrix arithmetic exceeds the exact arithmetic limit") }
+            return .Num(move value)
+        }
+    }
+    if multiply { .Mul([a.clone(), b.clone()]) } else { .Add([a.clone(), b.clone()]) }
+}
+
+priv fn negate(value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if value is .Num(n) { return .Num(n.neg()) }
+    if value is .Matrix(rows) {
+        let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+        for row in rows {
+            let cells: Vec<quotient_engine.ast.Expr> = []
+            for cell in row { cells.push(negate(cell)) }
+            out.push(move cells)
+        }
+        return .Matrix(move out)
+    }
+    .Neg(box(value.clone()))
+}
+
+priv fn add_values(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    if a is .Matrix(_) || b is .Matrix(_) {
+        if !(a is .Matrix(_)) || !(b is .Matrix(_)) {
+            fail problem("DimensionMismatch", "Matrix addition and subtraction require two matrices of the same size; cannot combine a matrix and a scalar")
+        }
+        let x = rows_of(a, "Addition")?
+        let y = rows_of(b, "Addition")?
+        if x.len() != y.len() || x[0u64].len() != y[0u64].len() {
+            fail problem("DimensionMismatch", join(["Cannot add or subtract ", shape(x), " and ", shape(y), " matrices; dimensions must be equal"]))
+        }
+        let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+        for i in 0u64..x.len() {
+            let row: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..x[i].len() { row.push(scalar_combine(x[i][j], y[i][j], false)?) }
+            out.push(move row)
+        }
+        return .Matrix(move out)
+    }
+    scalar_combine(a, b, false)?
+}
+
+priv fn scale(a: quotient_engine.ast.Expr, m: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    let rows = rows_of(m, "Scaling")?
+    let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+    for row in rows {
+        let cells: Vec<quotient_engine.ast.Expr> = []
+        for cell in row { cells.push(scalar_combine(a, cell, true)?) }
+        out.push(move cells)
+    }
+    .Matrix(move out)
+}
+
+priv fn multiply_values(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    if a is .Matrix(_) && b is .Matrix(_) {
+        let x = rows_of(a, "Multiplication")?
+        let y = rows_of(b, "Multiplication")?
+        let inner = x[0u64].len()
+        if inner != y.len() {
+            fail problem("DimensionMismatch", join(["Cannot multiply ", shape(x), " and ", shape(y), " matrices; left columns (", count(inner), ") must equal right rows (", count(y.len()), ")"]))
+        }
+        let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+        for i in 0u64..x.len() {
+            let row: Vec<quotient_engine.ast.Expr> = []
+            for j in 0u64..y[0u64].len() {
+                let sum = scalar_combine(x[i][0u64], y[0u64][j], true)?
+                for k in 1u64..inner {
+                    sum = scalar_combine(sum, scalar_combine(x[i][k], y[k][j], true)?, false)?
+                }
+                row.push(move sum)
+            }
+            out.push(move row)
+        }
+        return .Matrix(move out)
+    }
+    if a is .Matrix(_) { return scale(b, a)? }
+    if b is .Matrix(_) { return scale(a, b)? }
+    scalar_combine(a, b, true)?
+}
+
+priv fn evaluate(expr: quotient_engine.ast.Expr, bindings: Vec<Binding>, depth: u64) -> quotient_engine.ast.Expr fails { Error } {
+    if depth > 64u64 { fail problem("Limit", "Matrix expression is too deep") }
+    let d = depth + 1u64
+    match expr {
+        .Var(name) => {
+            for b in bindings { if b.name == name { return b.value.clone() } }
+            expr.clone()
+        },
+        .Num(_) | .Float(_) | .Const(_) => expr.clone(),
+        .Matrix(rows) => {
+            let out: Vec<Vec<quotient_engine.ast.Expr>> = []
+            for row in rows {
+                let cells: Vec<quotient_engine.ast.Expr> = []
+                for cell in row { cells.push(evaluate(cell, bindings, d)?) }
+                out.push(move cells)
+            }
+            .Matrix(move out)
+        },
+        .Call(name, args) => {
+            let values: Vec<quotient_engine.ast.Expr> = []
+            for arg in args { values.push(evaluate(arg, bindings, d)?) }
+            if (name == "at" && (values.len() == 2u64 || values.len() == 3u64)) ||
+                ((name == "at_row" || name == "at_column") && values.len() == 2u64) {
+                return access(name, values)?
+            }
+            .Call(name.clone(), move values)
+        },
+        .Neg(a) => {
+            let value = evaluate(child(a)?, bindings, d)?
+            if value is .Matrix(_) { negate(value) } else { .Neg(box(move value)) }
+        },
+        .Add(items) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for item in items { out.push(evaluate(item, bindings, d)?) }
+            let has_matrix = false
+            for item in out { if item is .Matrix(_) { has_matrix = true } }
+            if has_matrix {
+                if out.is_empty() { return .Add(move out) }
+                let result = out[0u64].clone()
+                for i in 1u64..out.len() { result = add_values(result, out[i])? }
+                checked(move result)?
+            } else { .Add(move out) }
+        },
+        .Mul(items) => {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for item in items { out.push(evaluate(item, bindings, d)?) }
+            let has_matrix = false
+            for item in out { if item is .Matrix(_) { has_matrix = true } }
+            if has_matrix && !out.is_empty() {
+                let result = out[0u64].clone()
+                for i in 1u64..out.len() {
+                    // Apply adjacent scalars before combining them.
+                    result = multiply_values(result, out[i])?
+                }
+                checked(move result)?
+            } else { .Mul(move out) }
+        },
+        .Div(a, b) => {
+            let numerator = evaluate(child(a)?, bindings, d)?
+            let denominator = evaluate(child(b)?, bindings, d)?
+            if denominator is .Matrix(_) {
+                fail problem("DimensionMismatch", join(["Cannot divide by a ", shape(rows_of(denominator, "Division")?), " matrix; multiply by its inverse instead"]))
+            }
+            if numerator is .Matrix(_) {
+                if constant(denominator) is .Some(n) {
+                    if n.is_zero() { fail problem("DivisionByZero", "Cannot divide a matrix by zero") }
+                }
+            }
+            .Div(box(move numerator), box(move denominator))
+        },
+        .Pow(a, b) => {
+            let base = evaluate(child(a)?, bindings, d)?
+            let original = child(b)?
+            if base is .Matrix(_) {
+                if original is .Var(name) && name == "T" { return transpose(base)? }
+            }
+            let exponent = evaluate(original, bindings, d)?
+            if base is .Matrix(_) {
+                if exponent is .Neg(inner) {
+                    if std.Box.view(inner) is .Num(power) && power == quotient_engine.rational.Rational.one() {
+                        return inverse(base)?
+                    }
+                }
+                if exponent is .Num(power) && power == quotient_engine.rational.Rational.from_i64(-1) {
+                    return inverse(base)?
+                }
+            }
+            .Pow(box(move base), box(move exponent))
+        },
+        .Rel(op, a, b) => .Rel(op, box(evaluate(child(a)?, bindings, d)?), box(evaluate(child(b)?, bindings, d)?)),
+        // Bound calculus variables keep their own scope; preserve these nodes.
+        .Deriv(_, _, _) | .Integral(_, _, _) | .Limit(_, _, _, _) | .Piecewise(_, _) => expr.clone(),
+    }
+}
+
+priv fn checked(move expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { Error } {
+    try { quotient_engine.ast.validate(expr)? } catch { _ => fail problem("Limit", "Matrix expression exceeds AST limits") }
+    move expr
+}
+
+/// Evaluate matrix operations. Leading definitions such as A = [[1, 2]]
+/// apply to the statements that follow; the last statement is the result.
+pub fn evaluate_document(doc: quotient_engine.parser.Parsed) -> quotient_engine.ast.Expr fails { Error } {
+    let bindings: Vec<Binding> = []
+    let last = doc.statements.len() - 1u64
+    for i in 0u64..doc.statements.len() {
+        if !doc.statements[i].restrictions.is_empty() {
+            fail problem("InvalidExpression", "Matrix evaluation does not take domain restrictions")
+        }
+    }
+    for i in 0u64..last {
+        let .Rel(op, left, right) = doc.statements[i].expression else {
+            fail problem("InvalidExpression", "Statements before the matrix result must be definitions such as A = [[1, 2]]")
+        }
+        if op != .Eq { fail problem("InvalidExpression", "Statements before the matrix result must be definitions such as A = [[1, 2]]") }
+        let target = child(left)?
+        let .Var(name) = target else { fail problem("InvalidExpression", "A matrix definition must assign to a variable") }
+        let value = checked(evaluate(child(right)?, bindings, 0u64)?)?
+        let found = false
+        for j in 0u64..bindings.len() {
+            if bindings[j].name == name {
+                bindings[j] = Binding { name: name.clone(), value: value.clone() }
+                found = true
+            }
+        }
+        if !found { bindings.push(Binding { name: name.clone(), value: move value }) }
+    }
+    checked(evaluate(doc.statements[last].expression, bindings, 0u64)?)?
+}
+
+
+/// Render the result of the matrix operation for the standalone engine and core pack.
+pub fn response(doc: quotient_engine.parser.Parsed) -> Result<str, quotient_engine.json.RequestError> {
+    let value = try { evaluate_document(doc)? } catch {
+        error => {
+            let code = if error.kind == "Limit" { "LIMIT_EXCEEDED" } else { "INVALID_REQUEST" }
+            let failure = quotient_engine.json.request_error(code, error.message)
+            failure.kind = error.kind.clone()
+            return .Err(move failure)
+        },
+    }
+    try {
+        let text = quotient_engine.ast.to_text(value)?
+        let latex = quotient_engine.ast.to_latex(value)?
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"text\":")
+        quotient_engine.json.write_string(mut out, text)
+        out.push_str(",\"latex\":")
+        quotient_engine.json.write_string(mut out, latex)
+        out.push_byte(125u8)
+        .Ok(std.bytes.Bytes.into_str(move out) ?? "{}")
+    } catch { _ => .Err(quotient_engine.json.request_error("FORMAT_ERROR", "Expression could not be rendered within limits")) }
+}
