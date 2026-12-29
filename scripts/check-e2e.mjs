@@ -107,7 +107,10 @@ async function launchChrome(chromeBin, attempt) {
     '--no-first-run', '--no-default-browser-check', '--disable-extensions',
     '--user-data-dir=' + profile,
     '--remote-debugging-port=0', '--window-size=1280,900', 'about:blank',
-  ], { stdio: 'ignore' })
+  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+  let stderr = ''
+  chrome.stderr.setEncoding('utf8')
+  chrome.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000) })
   // DevTools startup can be slow on a loaded CI runner, so poll for up to
   // 30 seconds and let the caller relaunch if it never answers.
   const tries = 150
@@ -129,7 +132,7 @@ async function launchChrome(chromeBin, attempt) {
   }
   chrome.kill('SIGKILL')
   await rm(profile, { recursive: true, force: true })
-  throw new Error('Chrome DevTools endpoint never came up (attempt ' + attempt + ')')
+  throw new Error('Chrome DevTools endpoint never came up (attempt ' + attempt + ')' + (stderr.trim() ? ': ' + stderr.trim() : ''))
 }
 
 export async function openBrowser(chromeBin) {

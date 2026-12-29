@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createWriteStream, readFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { availableParallelism } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const web = resolve(process.argv[2] || join(root, 'build/ui-check/web'))
@@ -54,7 +54,8 @@ function run(job) {
   return new Promise(done => {
     const dir = join(outputRoot, job.name)
     mkdirSync(dir, { recursive: true })
-    const temp = mkdtempSync(join(dir, 'run-'))
+    // Chrome creates Unix sockets under TMPDIR, whose paths have a short limit.
+    const temp = mkdtempSync(join(tmpdir(), 'qb-'))
     const logPath = join(dir, 'output.log')
     const log = createWriteStream(logPath)
     const started = Date.now()
