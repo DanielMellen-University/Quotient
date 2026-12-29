@@ -101,3 +101,69 @@ export function loadBudgets(path = BUDGET_PATH) {
   }
   return parseBudgets(text, String(path));
 }
+
+export function budgetFor(budgets, id) {
+  if (id === "standalone") return budgets.standalone;
+  if (typeof id === "string" && Object.hasOwn(budgets.packs, id)) return budgets.packs[id];
+  if (typeof id === "string" && Object.hasOwn(budgets.planned_packs, id)) {
+    throw new Error("Unknown pack " + id + ": it is planned and has no build yet");
+  }
+  throw new Error("Unknown pack " + id);
+}
+
+export function readArtifact(path, id) {
+  let info;
+  try {
+    info = statSync(path);
+  } catch (error) {
+    throw new Error("Missing " + labelFor(id) + ": " + path + " (" + error.code + ")");
+  }
+  if (!info.isFile()) throw new Error("Missing " + labelFor(id) + ": " + path + " is not a file");
+  const bytes = readFileSync(path);
+  if (bytes.length === 0) throw new Error("Empty " + labelFor(id) + ": " + path);
+  return bytes;
+}
+
+function labelFor(id) {
+  if (id === "standalone") return "standalone engine";
+  return id + " pack";
+}
+
+export function readBinary(budgets, id, path) {
+  budgetFor(budgets, id);
+  return readArtifact(path, id);
+}
+
+export function sizeErrors(name, sizes, budget) {
+  const errors = [];
+  for (const kind of ["raw", "gzip"]) {
+    if (budget[kind] === undefined) continue;
+    const size = sizes[kind];
+    if (!Number.isSafeInteger(size) || size < 0) {
+      errors.push(name + " has an invalid " + kind + " size: " + size);
+    } else if (size > budget[kind]) {
+      errors.push(name + " is " + (size - budget[kind]) + " " + kind + " bytes over budget (" +
+        size + " bytes, ceiling " + budget[kind] + ")");
+    }
+  }
+  return errors;
+}
+
+export function measureBinary(budgets, id, bytes) {
+  const budget = budgetFor(budgets, id);
+  const raw = bytes.length;
+  const gzip = gzipSync(bytes).length;
+  return {
+    id, file: budget.file, raw, gzip,
+    rawBudget: budget.raw, gzipBudget: budget.gzip,
+    errors: sizeErrors(labelFor(id), { raw, gzip }, budget),
+  };
+}
+
+export function checkBinary(budgets, id, bytes) {
+  const result = measureBinary(budgets, id, bytes);
+  console.log(labelFor(id) + " " + result.file + ": " + result.raw + " raw / " + result.gzip +
+    " gzip bytes (budget " + result.rawBudget + " raw / " + result.gzipBudget + " gzip, node zlib.gzipSync)");
+  assert.ok(result.errors.length === 0, result.errors.join("\n"));
+  return result;
+}
