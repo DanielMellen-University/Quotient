@@ -7,6 +7,7 @@ import {
   CATEGORIES, OPERATIONS, getOperation, solveChips, pinnedOperations,
 } from '../operation-registry.js'
 import { PACKS } from '../pack-loader.js'
+import { loadBudgets } from '../../../../scripts/size-budget.mjs'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
 const FIELDS = ['id', 'label', 'shortLabel', 'category', 'pinned', 'pack', 'engineCommand', 'legacyMode', 'inputs', 'template', 'keywords', 'status', 'result']
@@ -218,7 +219,8 @@ test('the registry is data outside the core pack', () => {
   const core = process.env.QUOTIENT_CORE_WASM
   if (core && existsSync(core)) {
     const size = statSync(core).size
-    assert.ok(size <= 450000, 'core pack is ' + size + ' bytes')
+    const cap = loadBudgets().packs.core.raw
+    assert.ok(size <= cap, 'core pack is ' + (size - cap) + ' raw bytes over budget')
     assert.equal(size, 273248, 'core pack size changed: ' + size + ' bytes, expected 273248')
   }
 })

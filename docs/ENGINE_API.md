@@ -335,8 +335,8 @@ rather than `quotient_call`; a small C shim (`engine/blood_alloc_shim.c`)
 provides the allocation names the native link needs, because the Blood
 runtime only exports them on wasm32.
 
-The standalone module must stay at or below 955,000 raw bytes and 345,000
-gzipped bytes. `scripts/check-engine-api-wasm.mjs` and
+The standalone module must stay at or below the raw and gzipped ceilings
+in the `standalone` entry of [packs/budgets.json](../packs/budgets.json). `scripts/check-engine-api-wasm.mjs` and
 `scripts/check-wasm-memory-audit.mjs` enforce both raw and gzipped budgets,
 exercise the allocation, call, and free cycle end to end, and verify zero
 WASM linear memory growth across 10,000 `quotient_call` iterations. CI runs

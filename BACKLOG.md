@@ -127,7 +127,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-121:** Algebra and solve domain pack extracted behind the shared wire protocol
 - **QT-122:** Calculus domain pack (differentiation, integration, limits, series, ODEs)
 - **QT-123:** Graph analysis pack (sampling, implicit, polar, parametric, POI, inequalities) (done, #132)
-- **QT-124:** Tiered WASM size gates and per-pack size report in CI scripts
+- **QT-124:** Tiered WASM size gates and per-pack size report in CI scripts (done, #142)
 - **QT-125:** Structured math document model with serialization to engine source, plain text, and LaTeX
 - **QT-126:** Lexer and parser upgrade for Unicode glyphs and Greek letter identifiers
 - **QT-127:** Piecewise and condition syntax: brace cases, Desmos {cond: value}, and chained comparisons (done, #143)

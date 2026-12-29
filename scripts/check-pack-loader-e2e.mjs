@@ -16,6 +16,8 @@ import { join, extname, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findChrome, openBrowser, connect, Page } from './check-e2e.mjs'
 import { fixturePack } from '../tests/fixtures/pack-fixture.mjs'
+import { loadBudgets } from './size-budget.mjs'
+import { measureFirstPaint } from './first-paint.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const webDir = resolve(process.argv[2] || join(root, 'build/ui-check/web'))
@@ -100,6 +102,13 @@ scenario('first paint downloads the core pack and no domain pack', async site =>
   assert(site.requests.includes(PREFIX + 'surface.wasm'), 'surface.wasm was not loaded')
   assert(site.domainRequests().length === 0, 'first paint downloaded domain packs: ' + site.domainRequests())
   assert(site.rootRequests().length === 0, 'requests went to the site root: ' + site.rootRequests())
+  const firstPaint = measureFirstPaint(webDir, loadBudgets())
+  const requested = [...new Set(site.requests.map(p => p.slice(PREFIX.length) || 'index.html'))].sort()
+  const measured = firstPaint.files.map(f => f.path).sort()
+  assert(JSON.stringify(requested) === JSON.stringify(measured),
+    'first-paint report does not match browser requests: browser ' + JSON.stringify(requested) + ', report ' + JSON.stringify(measured))
+  assert(firstPaint.errors.length === 0, firstPaint.errors.join('; '))
+  console.log('Browser first paint: ' + requested.length + ' files, ' + firstPaint.gzip + ' gzip bytes (budget ' + firstPaint.budget + ')')
   await solveText(page, 'x^2 - 5x + 6 = 0')
   await sleep(300)
   const out = await output(page)
