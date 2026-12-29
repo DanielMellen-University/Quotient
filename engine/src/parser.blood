@@ -757,7 +757,8 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
 }
 
 priv fn domain_operand(mut cursor: Cursor, opener: u64) -> Node fails { ParseError } {
-    try {
+    cursor.context = 2u64
+    let node = try {
         parse_bp(mut cursor, 6u64, 1u64)?
     } catch {
         error => {
@@ -765,10 +766,59 @@ priv fn domain_operand(mut cursor: Cursor, opener: u64) -> Node fails { ParseErr
             fail move error
         },
     }
+    cursor.context = 0u64
+    move node
+}
+
+priv fn compound_restriction(cursor: Cursor) -> bool {
+    let start = cursor.at + 1u64
+    if start < cursor.tokens.len() && cursor.tokens[start].kind == .LParen {
+        // A parenthesized condition differs from a parenthesized arithmetic operand.
+        let depth = 0u64
+        let i = start
+        let relation = false
+        while i < cursor.tokens.len() {
+            match cursor.tokens[i].kind {
+                .LParen => depth += 1u64,
+                .RParen => {
+                    depth -= 1u64
+                    if depth == 0u64 { if relation { return true }; break }
+                },
+                .Eq | .Lt | .Le | .Gt | .Ge => if depth == 1u64 { relation = true },
+                _ => (),
+            }
+            i += 1u64
+        }
+    }
+    let depth = 0u64
+    let i = start
+    while i < cursor.tokens.len() {
+        let t = cursor.tokens[i]
+        match t.kind {
+            .LParen | .LBracket | .LBrace => depth += 1u64,
+            .RParen | .RBracket | .RBrace => {
+                if depth == 0u64 { return false }
+                depth -= 1u64
+            },
+            .Ident => if t.text == "or" || t.text == "∨" { return true },
+            _ => (),
+        }
+        i += 1u64
+    }
+    false
 }
 
 priv fn domain(mut cursor: Cursor) -> Vec<quotient_engine.ast.Expr> fails { ParseError } {
     let opener = cursor.at
+    if compound_restriction(cursor) {
+        cursor.at += 1u64
+        let cond = condition(mut cursor, opener, 0u64)?
+        expect_close(mut cursor, .RBrace, opener)?
+        if cond.expr is .Call(name, args) {
+            if name == "and" { return args.clone() }
+        }
+        return [move cond.expr]
+    }
     cursor.at += 1u64
     let left = domain_operand(mut cursor, opener)?
     let restrictions: Vec<quotient_engine.ast.Expr> = []
@@ -791,6 +841,13 @@ priv fn domain(mut cursor: Cursor) -> Vec<quotient_engine.ast.Expr> fails { Pars
             } else {
                 let bound = assemble(kind, move left, move right, cursor, at)?
                 restrictions.push(move bound.expr)
+                if logic_word(cursor) == "and" {
+                    cursor.at += 1u64
+                    if cursor.at == cursor.tokens.len() { fail unclosed(cursor, opener) }
+                    if logic_word(cursor) != "" { fail cursor_error(cursor, .UnexpectedToken, "Expected a restriction after and") }
+                    left = domain_operand(mut cursor, opener)?
+                    continue
+                }
                 expect_close(mut cursor, .RBrace, opener)?
                 return move restrictions
             }
