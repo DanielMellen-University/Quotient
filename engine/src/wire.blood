@@ -726,20 +726,30 @@ pub const BATCH_ERR_EVAL: i32 = -4
 /// Evaluate an explicit UTF-8 expression across xs into little-endian f64 bytes.
 /// Returns a structured negative error code on invalid input instead of trapping.
 pub fn eval_batch_to_bytes(expr: [u8], xs: [f64]) -> Result<std.bytes.Bytes, i32> {
+    eval_batch_with_mode(expr, xs, .Rad, false)
+}
+
+/// Evaluate a batch in the selected angle unit, converting explicit degree signs once.
+pub fn eval_batch_angle(expr: [u8], xs: [f64], mode: quotient_engine.numeric.AngleMode) -> Result<std.bytes.Bytes, i32> {
+    eval_batch_with_mode(expr, xs, mode, true)
+}
+
+fn eval_batch_with_mode(expr: [u8], xs: [f64], mode: quotient_engine.numeric.AngleMode, explicit: bool) -> Result<std.bytes.Bytes, i32> {
     if expr.len() == 0u64 || expr.len() > MAX_BATCH_EXPR_BYTES || xs.len() > MAX_BATCH_POINTS {
         return .Err(BATCH_ERR_INVALID_ARGS)
     }
     if !std.bytes.is_valid_utf8(expr) {
         return .Err(BATCH_ERR_INVALID_ARGS)
     }
-    let source = std.text.from_utf8_slice(expr) ?? ""
+    let original = std.text.from_utf8_slice(expr) ?? ""
+    let source = if explicit { quotient_engine.angle_wire.degrees(original, mode) } else { original.clone() }
     let parsed = match (try quotient_engine.api.parse_explicit_curve(source)) {
         .Ok(ast_expr) => ast_expr,
         .Err(.Parse(_)) => return .Err(BATCH_ERR_PARSE),
         .Err(.Shape) => return .Err(BATCH_ERR_SHAPE),
         .Err(_) => return .Err(BATCH_ERR_EVAL),
     }
-    let program = match (try quotient_engine.numeric.compile_x(parsed, Map.new<str, f64>(), .Rad)) {
+    let program = match (try quotient_engine.numeric.compile_x(parsed, Map.new<str, f64>(), mode)) {
         .Ok(prog) => prog,
         .Err(_) => return .Err(BATCH_ERR_EVAL),
     }
@@ -761,6 +771,20 @@ pub fn quotient_eval_batch(expr: [u8], xs: [f64], out_ptr: u32) -> i32 needs { B
         return BATCH_ERR_INVALID_ARGS
     }
     let bytes = match eval_batch_to_bytes(expr, xs) { .Ok(b) => b, .Err(code) => return code }
+    if count > 0u64 { let _ = BatchMem.copy(out_ptr, bytes.view_of()) }
+    BATCH_OK
+}
+
+/// Batch evaluation with angle 0 for radians or 1 for degrees.
+@export("quotient_eval_batch_angle")
+pub fn quotient_eval_batch_angle(expr: [u8], xs: [f64], out_ptr: u32, angle: u32) -> i32 needs { BatchMem } {
+    if angle > 1u32 { return BATCH_ERR_INVALID_ARGS }
+    let mode: quotient_engine.numeric.AngleMode = if angle == 1u32 { .Deg } else { .Rad }
+    let count = xs.len()
+    if count > MAX_BATCH_POINTS || (count > 0u64 && (out_ptr == 0u32 || out_ptr.to_u64() + count * 8u64 > 0xFFFF_FFFFu64)) {
+        return BATCH_ERR_INVALID_ARGS
+    }
+    let bytes = match eval_batch_angle(expr, xs, mode) { .Ok(b) => b, .Err(code) => return code }
     if count > 0u64 { let _ = BatchMem.copy(out_ptr, bytes.view_of()) }
     BATCH_OK
 }
