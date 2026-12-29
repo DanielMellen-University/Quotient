@@ -115,6 +115,43 @@ fn add_degree_meta(response: str) -> str {
     move out
 }
 
+/// Exact quarter turns in degrees where a trigonometric function is undefined.
+fn degree_pole(expr: quotient_engine.ast.Expr, bindings: Map<str, f64>) -> bool {
+    match expr {
+        .Add(args) | .Mul(args) => pole_list(args, bindings),
+        .Div(left, right) | .Pow(left, right) | .Rel(_, left, right) =>
+            degree_pole(std.Box.view(left), bindings) || degree_pole(std.Box.view(right), bindings),
+        .Neg(child) => degree_pole(std.Box.view(child), bindings),
+        .Call(name, args) => {
+            if pole_list(args, bindings) { return true }
+            if args.len() != 1u64 { return false }
+            let cosine = name == "tan" || name == "sec"
+            let sine = name == "cot" || name == "csc"
+            if !cosine && !sine { return false }
+            let value = try { quotient_engine.numeric.evaluate(args[0u64], bindings, .Deg)? } catch { _ => return false }
+            if !value.is_finite() { return false }
+            let turn = value.abs().rem_euclid(180.0)
+            if cosine { turn == 90.0 } else { turn == 0.0 }
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                let holds = try { quotient_engine.numeric.condition_holds(std.Box.view(piece.condition), bindings, .Deg)? } catch { _ => return false }
+                if holds { return degree_pole(std.Box.view(piece.value), bindings) }
+            }
+            if otherwise is .Some(default_value) { return degree_pole(std.Box.view(default_value), bindings) }
+            false
+        },
+        _ => false,
+    }
+}
+
+fn pole_list(args: Vec<quotient_engine.ast.Expr>, bindings: Map<str, f64>) -> bool {
+    for arg in args {
+        if degree_pole(arg, bindings) { return true }
+    }
+    false
+}
+
 pub fn solve(action_index: u64, source: str, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> str {
     if mode == .Rad {
         return quotient_ui.web_bridge.solve_json(action_index, normalized(source, mode))
@@ -134,6 +171,12 @@ pub fn solve(action_index: u64, source: str, bindings: Map<str, f64>, mode: quot
             let request = quotient_engine.angle_wire.envelope("evaluate", quotient_engine.json.quoted(input))
             let root = parse_response(quotient_engine.wire.handle_request(request))
             if member(root, "ok") is .Bool(true) {
+                let checked = quotient_engine.api.parse(normalized(inner, mode))
+                if checked is .Ok(doc) {
+                    if doc.statements.len() == 1u64 && degree_pole(doc.statements[0u64].expression, bindings) {
+                        return solve_result(false, "", "", "", "The expression has no finite real value in degrees.", false)
+                    }
+                }
                 let answer = text(member(member(root, "result"), "value"))
                 return solve_result(true, answer, "Evaluate", "Degrees", "", quotient_ui.solve_to_graph.shows_button(normalized(source, mode), true))
             }
