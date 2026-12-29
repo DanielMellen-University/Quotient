@@ -207,7 +207,7 @@ export function mountKeyboardActions(dock, actions) {
         ? 'Tangent line to a function of x or an equation in x and y'
         : op.label + ' for the current input')
       const tip = doc.getElementById(b.getAttribute('aria-describedby'))
-      if (tip) tip.textContent = reason
+      if (tip && tip.textContent !== reason) tip.textContent = reason
       if (!reason) b.removeAttribute('data-unavailable')
       else b.dataset.unavailable = 'true'
     }
@@ -435,12 +435,37 @@ export function mountKeyboardActions(dock, actions) {
     bottom.append(b, tip)
     buttons.set(op.id, b)
   }
+  const notice = el(doc, 'div', 'keyboard-action-notice')
+  notice.hidden = true
+  notice.setAttribute('aria-hidden', 'true')
+  function showNotice(b) {
+    const reason = b?.dataset?.keyboardAction && buttons.has(b.dataset.keyboardAction)
+      ? unavailable(b.dataset.keyboardAction) : ''
+    notice.textContent = reason
+    notice.hidden = !reason
+  }
+  bottom.addEventListener('focusin', event => {
+    showNotice(event.target.matches(':focus-visible') ? event.target : null)
+  })
+  bottom.addEventListener('focusout', () => showNotice(null))
+  bottom.addEventListener('mouseover', event => {
+    const b = event.target.closest('[data-keyboard-action]')
+    if (b) showNotice(b)
+  })
+  bottom.addEventListener('mouseleave', () => {
+    showNotice(bottom.contains(doc.activeElement) && doc.activeElement.matches(':focus-visible') ? doc.activeElement : null)
+  })
+  bottom.addEventListener('click', event => {
+    const b = event.target.closest('[data-keyboard-action]')
+    if (b) showNotice(b)
+  })
+
   const all = button('See All')
   all.dataset.keyboardAction = 'see-all'
   all.setAttribute('aria-haspopup', 'true')
   all.setAttribute('aria-controls', 'see-all-menu')
   all.addEventListener('click', () => actions.seeAll(all))
-  bottom.append(all)
+  bottom.append(all, notice)
 
   const order = [...buttons.values(), all]
   bottom.addEventListener('keydown', event => {
@@ -460,7 +485,11 @@ export function mountKeyboardActions(dock, actions) {
   refresh()
   actions.onChange?.(refresh)
   const schedule = () => queueMicrotask(refresh)
-  for (const name of ['input', 'change', 'focusin', 'pointerover']) doc.addEventListener(name, schedule)
+  for (const name of ['input', 'change']) doc.addEventListener(name, () => queueMicrotask(() => {
+    refresh()
+    showNotice(bottom.contains(doc.activeElement) && doc.activeElement.matches(':focus-visible') ? doc.activeElement : null)
+  }))
+  for (const name of ['focusin', 'pointerover']) doc.addEventListener(name, schedule)
   const observer = new doc.defaultView.MutationObserver(schedule)
   const watched = dock.id === 'graph-keyboard'
     ? doc.getElementById('rows')

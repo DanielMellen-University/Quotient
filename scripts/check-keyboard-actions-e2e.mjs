@@ -272,6 +272,12 @@ scenario('Unavailable actions stay disabled and explain why', async () => {
     assert.equal(info.description, info.title)
     await click(action(id))
     await focused(action(id))
+    await ev(q(action(id)) + '.blur()')
+    await ev(q(action(id === 'functions.inverse' ? 'algebra.solve_for' : 'calculus.tangent')) + '.focus()')
+    await page.key('ArrowRight')
+    await focused(action(id))
+    assert.equal(await ev("document.querySelector('#solve-keyboard .keyboard-action-notice').hidden"), false)
+    assert.equal(await ev("document.querySelector('#solve-keyboard .keyboard-action-notice').textContent"), info.title)
     await activate()
     assert.equal(await ev("document.getElementById('solve-output').textContent"), '')
   }
