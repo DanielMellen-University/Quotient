@@ -487,7 +487,8 @@ export async function testCombinedTrigGoldens(page, visualDifference) {
   assert.equal(await inspect(page, "return document.querySelectorAll('#solve-keyboard [data-keyboard-template]').length"), 11)
   assert.equal(await inspect(page, "return document.querySelectorAll('#solve-keyboard [data-basic-template]').length"), 22)
   try {
-    for (const [viewport, width, height] of [['desktop', 1280, 900], ['mobile', 390, 844]]) {
+    // A taller mobile capture keeps the whole panel below the navigation.
+    for (const [viewport, width, height] of [['desktop', 1280, 900], ['mobile', 390, 1200]]) {
       await page.s.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: viewport === 'mobile' })
       await page.waitFor(() => page.evaluate('innerWidth === ' + width), 3000, 'combined keyboard viewport did not apply')
       const snapshots = []
