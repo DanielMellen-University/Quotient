@@ -1,4 +1,5 @@
 // Loads surface.wasm and calls the engine bridge exported by ui/web_frame.blood.
+import { degreeMarkedSource } from './math-serialize.js'
 
 // Half float helpers for wasm-ld 19 links, matching host/window.js.
 const f32view = new DataView(new ArrayBuffer(4))
@@ -85,22 +86,46 @@ export async function createEngine(bytes) {
     return JSON.parse(decoder.decode(new Uint8Array(e.memory.buffer, out, n)))
   }
   const analyzed = new Map()
+  let angleMode = 'rad'
+  const prepared = text => angleMode === 'deg' ? degreeMarkedSource(text) : text
+  function angled(op, text, arg = 0, v = undefined) {
+    if (e.bridge_angle_mode) {
+      const ok = e.bridge_angle_mode(handle, angleMode === 'deg' ? 1 : 0)
+      if (!ok) throw new Error('Could not set the angle mode')
+    } else if (angleMode === 'deg') {
+      throw new Error('This engine does not support degrees')
+    }
+    return call(op, prepared(text), arg, v)
+  }
   return {
+    get angleMode() { return angleMode },
+    setAngleMode(mode) {
+      if (mode !== 'rad' && mode !== 'deg') throw new Error('Angle mode must be rad or deg')
+      if (mode === angleMode) return
+      if (e.bridge_angle_mode) {
+        if (!e.bridge_angle_mode(handle, mode === 'deg' ? 1 : 0)) throw new Error('Could not set the angle mode')
+      } else if (mode === 'deg') {
+        throw new Error('This engine does not support degrees')
+      }
+      angleMode = mode
+      analyzed.clear()
+    },
     analyze(text) {
-      let hit = analyzed.get(text)
+      const key = angleMode + ':' + prepared(text)
+      let hit = analyzed.get(key)
       if (!hit) {
-        hit = call(OP.analyze, text)
+        hit = angled(OP.analyze, text)
         if (analyzed.size > 256) analyzed.clear()
-        analyzed.set(text, hit)
+        analyzed.set(key, hit)
       }
       return hit
     },
-    hint: text => call(OP.hint, text),
-    solve: (text, action = 0) => call(OP.solve, text, action),
-    plan: text => call(OP.plan, text),
-    plot: (text, view, coarse = false) => call(OP.plot, text, coarse ? 1 : 0, view),
-    action: (text, index = 0) => call(OP.action, text, index),
-    poi: (text, view) => call(OP.poi, text, 0, view),
+    hint: text => angled(OP.hint, text),
+    solve: (text, action = 0) => angled(OP.solve, text, action),
+    plan: text => angled(OP.plan, text),
+    plot: (text, view, coarse = false) => angled(OP.plot, text, coarse ? 1 : 0, view),
+    action: (text, index = 0, view = undefined) => angled(OP.action, text, index, view),
+    poi: (text, view) => angled(OP.poi, text, 0, view),
     bind(params) {
       const [p0] = write('')
       e.bridge_bind(handle, p0, 0, 0)

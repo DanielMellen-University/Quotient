@@ -12,7 +12,7 @@ import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
   moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
-import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
+import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertScientificKey, insertTemplateByName } from './math-templates.js'
 import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
@@ -261,6 +261,7 @@ export class MathEditor {
       this.modelOwned = true
       this.docValue = toEditorSource(next)
       this.nativeValue.set.call(this.input, this.docValue)
+      rememberDegrees(next, this.docValue)
     }
     this.mirrorCaret()
     this.sync()
