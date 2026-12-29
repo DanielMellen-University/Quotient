@@ -14,11 +14,17 @@ compiled entry points. Blood and its archive are the exact pins. The engine
 has no downloaded package dependencies, and its checks disable automatic
 compiler downloads.
 
-Release WASM builds use Binaryen 120. `scripts/optimize-wasm.py --fetch`
-downloads the pinned Node distribution and verifies its SHA-256 before
-extracting it into `build/tools/`. The engine checks fetch it before switching
-to offline mode, and the cache is reused by later builds. The optimizer runs
-with `-Os --converge`.
+Release WASM builds need an additional build tool, Binaryen 120, run through
+Node.js. The first build needs one download before the offline checks can run.
+`python3 scripts/optimize-wasm.py --fetch` downloads the pinned release archive
+and verifies its SHA-256 before extracting it into `build/tools/`.
+`scripts/check-engine.sh` does this automatically before switching to offline
+mode. Later builds reuse the cached copy. If the cache is empty, run the fetch
+command manually before running an optimization step offline.
+
+The optimizer tries `-Os --converge` and `-Oz --converge` and keeps the
+smaller gzip output. The size and pack parity checks run on the optimized
+modules.
 
 When upgrading Blood, verify that the official tag, installer blob, and
 release archive digest are for the same version. Update the pins together
