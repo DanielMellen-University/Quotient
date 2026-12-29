@@ -25,11 +25,12 @@ function sizes(bytes) {
 
 const graphSize = sizes(graphBytes);
 const graphBudget = budgets.packs.graph2d;
+// Approved graph 2D ceiling from docs/V2_ARCHITECTURE.md section 10.
+assert.deepEqual([graphBudget.raw, graphBudget.gzip], [450000, 175000], "graph pack budget differs from the recorded ceiling");
 console.log(`graph pack quotient_graph2d.wasm: ${graphSize.raw} raw / ${graphSize.gzip} gzip bytes (budget ${graphBudget.raw} raw / ${graphBudget.gzip} gzip, node zlib.gzipSync)`);
 assert.ok(graphSize.raw < graphBudget.raw, `graph pack is ${graphSize.raw - graphBudget.raw} raw bytes over budget`);
 assert.ok(graphSize.gzip < graphBudget.gzip, `graph pack is ${graphSize.gzip - graphBudget.gzip} gzip bytes over budget`);
 
-for (const [name, bytes, key] of [["algebra", null, "algebra"], ["calculus", null, "calculus"]]) void name, bytes, key;
 const coreSize = sizes(coreBytes);
 console.log(`core pack quotient_core.wasm: ${coreSize.raw} raw / ${coreSize.gzip} gzip bytes (budget ${budgets.packs.core.raw} raw / ${budgets.packs.core.gzip} gzip, node zlib.gzipSync)`);
 assert.ok(coreSize.raw < budgets.packs.core.raw && coreSize.gzip < budgets.packs.core.gzip, "core pack is over its budget");
@@ -51,9 +52,6 @@ const graphText = graphBytes.toString("latin1");
 for (const marker of ["Plot explicit curves as f(x)", "POLAR_ERROR", "POI_EXPRESSION_SHAPE", "plot_inequality takes one inequality", "Plot one parametric curve"]) {
   assert.ok(!coreText.includes(marker), `core pack links a sampler string: ${marker}`);
   assert.ok(graphText.includes(marker), `graph pack is missing sampler string: ${marker}`);
-}
-for (const op of ["plot_explicit", "plot_implicit", "plot_polar"]) {
-  assert.ok(coreText.length > 0 && op.length > 0);
 }
 
 const { createPackLoader, packUrl } = await import(new URL("../ui/web/app/pack-loader.js", import.meta.url).href);
