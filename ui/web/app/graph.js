@@ -130,6 +130,7 @@ export class GraphView {
     this.drawFills(c, p)
     this.drawAxes(c, p, b, step)
     for (const curve of this.curves) this.drawCurve(c, p, curve)
+    this.drawEndpoints(c, p)
     this.drawPois(c, p)
     this.drawPins(c, p)
     if (this.hover) this.drawHover(c, p)
@@ -290,6 +291,26 @@ export class GraphView {
     if (curve.dashed) c.setLineDash([9, 7])
     c.stroke()
     c.setLineDash([])
+  }
+
+  drawEndpoints(c, p) {
+    for (const closed of [false, true]) {
+      for (const curve of this.curves) {
+        for (const end of curve.endpoints || []) {
+          if ((end.closed === true) !== closed || !Number.isFinite(end.x) || !Number.isFinite(end.y)) continue
+          const x = this.sx(end.x), y = this.sy(end.y)
+          if (!this.visible(x, y)) continue
+          c.beginPath()
+          c.arc(x, y, 5.5, 0, Math.PI * 2)
+          const color = curveColor(this.theme, curve.color)
+          c.fillStyle = closed ? color : p.bg
+          c.fill()
+          c.lineWidth = 2
+          c.strokeStyle = color
+          c.stroke()
+        }
+      }
+    }
   }
 
   pill(c, p, label, x, y, color, placed) {

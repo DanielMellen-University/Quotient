@@ -1,0 +1,165 @@
+namespace quotient_engine.piecewise_syntax_tests
+
+priv fn parsed(source: str) -> quotient_engine.ast.Expr fails { quotient_engine.parser.ParseError } {
+    let doc = quotient_engine.parser.parse(source)?
+    try {
+        quotient_engine.ast.expr_clone(doc.statements[0u64].expression)?
+    } catch {
+        _ => fail quotient_engine.parser.ParseError { kind: .DepthLimit, message: "Invalid AST", start: 0u64, end: 0u64 },
+    }
+}
+
+test "chained inequalities become flat conjunctions" {
+    assert parsed("1 < x <= 3")? is .Call(name, parts) && name == "and" && parts.len() == 2u64
+    let .Call(_, chain) = parsed("5 > y ≥ x > -1")? else { assert false; return }
+    assert chain.len() == 3u64
+    assert chain[0u64] is .Rel(.Gt, _, _)
+    assert chain[1u64] is .Rel(.Ge, _, _)
+    assert chain[2u64] is .Rel(.Gt, _, _)
+    assert quotient_engine.ast.to_text(chain[1u64])? == "y >= x"
+}
+
+test "equality chains and parenthesized relations remain rejected" {
+    for source in ["x = 1 = 2", "x < 1 = 2", "(1 < x) < 3"] {
+        assert quotient_engine.parser.parse(source) is .Err(_)
+    }
+    assert quotient_engine.parser.parse("1 < x <") is .Err(error) && error.start == 7u64 && error.end == 7u64
+    assert quotient_engine.parser.parse("x^2 {0 <= x <= 3}") is .Ok(doc) && doc.statements[0u64].restrictions.len() == 2u64
+}
+
+test "Desmos branches parse into piecewise nodes" {
+    let .Piecewise(two, fallback) = parsed("{x < 0: -x, x}")? else { assert false; return }
+    assert two.len() == 1u64 && fallback is .Some(_)
+    let .Piecewise(three, none) = parsed("{x < -1: -1, -1 <= x <= 1: x, x > 1: 1}")? else { assert false; return }
+    assert three.len() == 3u64 && none is .None
+    let .Piecewise(one, absent) = parsed("{(x > 0 or y > 0) and x < 4: x + y}")? else { assert false; return }
+    assert one.len() == 1u64 && absent is .None
+    assert quotient_engine.ast.to_text(std.Box.view(one[0u64].condition))? == "and(or(x > 0, y > 0), x < 4)"
+}
+
+test "brace cases and piecewise calls share one syntax tree" {
+    let expected = parsed("{-x if x < 0; 0 if x = 0; x otherwise}")?
+    assert expected is .Piecewise(cases, fallback) && cases.len() == 2u64 && fallback is .Some(_)
+    for source in ["piecewise(-x if x < 0; 0 if x = 0; x otherwise)", "piecewise(-x, x < 0, 0, x = 0, x)", "{-x if x < 0, 0 if x = 0, x otherwise}"] {
+        assert quotient_engine.ast.expr_eq(expected, parsed(source)?)?
+    }
+    assert quotient_engine.ast.expr_eq(expected, parsed(quotient_engine.ast.to_text(expected)?)?)?
+    assert parsed("piecewise(1, 2)")? is .Call("piecewise", _)
+}
+
+test "restrictions accept conjunctions chains and grouped alternatives" {
+    let .Ok(doc) = quotient_engine.parser.parse("x^2 {x > 0 and 0 < y <= 3}") else { assert false; return }
+    assert doc.statements[0u64].restrictions.len() == 3u64
+    assert quotient_engine.ast.to_text(doc.statements[0u64].restrictions[2u64])? == "y <= 3"
+    let .Ok(alt) = quotient_engine.parser.parse("x {(x < -1) or x > 1}") else { assert false; return }
+    assert alt.statements[0u64].restrictions.len() == 1u64
+    assert quotient_engine.ast.to_text(alt.statements[0u64].restrictions[0u64])? == "or(x < -1, x > 1)"
+    assert quotient_engine.parser.parse_graph("(t, t^2) {t >= 0 and t < 2}") is .Ok(.Pair(pair)) && pair.restrictions.len() == 2u64
+    assert quotient_engine.parser.parse("x {x > 0 and}") is .Err(_)
+    assert quotient_engine.parser.parse("x {x > 0 and and y > 0}") is .Err(_)
+    assert quotient_engine.parser.parse("x {x > 0 or}") is .Err(_)
+    assert quotient_engine.parser.parse("x {x > 0 and y}") is .Err(_)
+}
+
+test "standalone restrictions parse while brace sets keep their existing error" {
+    assert quotient_engine.ast.to_text(parsed("{x > 0 and y > 0}")?)? == "and(x > 0, y > 0)"
+    assert parsed("{1 < x <= 3}")? is .Call("and", _)
+    assert quotient_engine.parser.parse("{1, 2}") is .Err(error) && error.kind == .ExpectedRelation && error.start == 1u64
+    assert parsed("set(1, 2)")? is .Call("set", _)
+    assert parsed("list(1, 2, 3)")? is .Call("list", _)
+}
+
+priv fn at_x(source: str, x: f64) -> f64 {
+    let vars = Map.new<str, f64>()
+    vars.insert("x", x)
+    try {
+        quotient_engine.numeric.evaluate(parsed(source)?, vars, .Rad)?
+    } catch { _ => std.f64.NAN }
+}
+
+test "piecewise evaluation respects open and closed boundaries and skips unused branches" {
+    let source = "{1 < x <= 3: 10, 3 < x < 5: 20, -1}"
+    assert at_x(source, 1.0) == -1.0
+    assert at_x(source, 1.000001) == 10.0
+    assert at_x(source, 3.0) == 10.0
+    assert at_x(source, 4.0) == 20.0
+    assert at_x(source, 5.0) == -1.0
+    assert at_x("{sqrt(x) if x >= 0; 7 otherwise}", -1.0) == 7.0
+    assert at_x("{x >= 0: 4}", -1.0).is_nan()
+    assert at_x("{x = 0: 1, x <= 0: 2, 3}", 0.0) == 1.0
+    assert at_x("1 < x <= 3", 3.0) == 1.0
+    assert at_x("1 < x <= 3", 1.0) == 0.0
+}
+
+test "compiled piecewise curves agree with direct evaluation" {
+    let source = "2 * {-x if x < 0; x^2 if 0 <= x < 2; 3 otherwise} + 1"
+    let program = quotient_engine.numeric.compile_x(parsed(source)?, Map.new<str, f64>(), .Rad)?
+    let stack: Vec<f64> = []
+    for x in [-2.0f64, 0.0, 1.0, 2.0, 4.0] {
+        assert quotient_engine.numeric.eval_compiled_one(program, x, mut stack) == at_x(source, x)
+    }
+    assert (try quotient_engine.numeric.compile_x(parsed("{x < 0: 1, unknown}")?, Map.new<str, f64>(), .Rad)) is .Err(_)
+    assert (try quotient_engine.numeric.compile_x(parsed("x < 1")?, Map.new<str, f64>(), .Rad)) is .Err(_)
+}
+
+priv fn simplified(source: str) -> str {
+    try {
+        quotient_engine.ast.to_text(quotient_engine.simplifier.simplify(parsed(source)?)?.expression)?
+    } catch { _ => "<simplify error>" }
+}
+
+test "simplification rewrites piecewise branches and removes false constant conditions" {
+    assert simplified("{x + 0 + 2x if x < 0; 3 + 4 otherwise}") == "piecewise(3 * x if x < 0; 7 otherwise)" ||
+           simplified("{x + 0 + 2x if x < 0; 3 + 4 otherwise}") == "piecewise(3x if x < 0; 7 otherwise)"
+    assert simplified("{2 < 1: 1 / 0, -1 <= -1: 4 + 5, 9}") == "9"
+    assert simplified("{x > 0: x * 3 + x, 1 < 2: 8 / 2, 1 / 0}") == "piecewise(4 * x if x > 0; 4 otherwise)" ||
+           simplified("{x > 0: x * 3 + x, 1 < 2: 8 / 2, 1 / 0}") == "piecewise(4x if x > 0; 4 otherwise)"
+    assert simplified("1 + 1 < 2 < 3") == "0"
+    assert simplified("-2 < -1 <= -1") == "1"
+    assert simplified("-2 < -1 < -1") == "0"
+    assert simplified("-2 < -1 < 1") == "1"
+}
+
+test "classify piecewise curves compound restrictions and chained inequalities" {
+    let .Ok(a) = quotient_engine.api.classify("y = {x < 0: -x, x}") else { assert false; return }
+    assert a.kind == .Explicit
+    let .Ok(b) = quotient_engine.api.classify("x^2 {(x < -1) or x > 1}") else { assert false; return }
+    assert b.kind == .Explicit
+    let .Ok(c) = quotient_engine.api.classify("1 < x <= 3") else { assert false; return }
+    assert c.kind == .Inequality
+}
+
+test "wire plot returns piecewise segments and endpoint kinds" {
+    let request = "{\"v\":1,\"op\":\"plot_explicit\",\"input\":\"{x < 1: -1, 2}\"}"
+    let response = quotient_engine.wire.handle_request(request)
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"endpoints\":[{\"x\":1,\"y\":-1,\"closed\":false},{\"x\":1,\"y\":2,\"closed\":true}]")
+}
+
+test "malformed piecewise input reports exact error spans" {
+    let cases: Vec<(str, u64, u64)> = [
+        ("{}", 1u64, 2u64),
+        ("{x < 0:, 1}", 7u64, 8u64),
+        ("{x < 0: 1,", 0u64, 1u64),
+        ("{x < 0: 1; x > 0: 2}", 9u64, 10u64),
+        ("{β > 0 and β < 3: , 1}", 20u64, 21u64),
+    ]
+    for (source, start, end) in cases {
+        match quotient_engine.parser.parse(source) {
+            .Ok(_) => assert false,
+            .Err(error) => {
+                assert error.start == start
+                assert error.end == end
+            },
+        }
+    }
+}
+
+test "solver rejects compound conditions instead of returning unrelated roots" {
+    for source in ["x^2 > 1 > 0", "1 < x <= 3", "{x < 0 or x > 2}"] {
+        let compact = try { quotient_engine.solve_router.route_wasm(.Solve, source)?; false } catch { _ => true }
+        assert compact
+        let native = try { quotient_engine.solve_router.route(.Solve, source)?; false } catch { _ => true }
+        assert native
+    }
+}

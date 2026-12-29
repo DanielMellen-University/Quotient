@@ -98,6 +98,7 @@ priv struct Cursor {
     at: u64,
     source_end: u64,
     expansion_juxtaposition: bool,
+    context: u64,
 }
 
 priv struct Node {
@@ -155,6 +156,7 @@ priv fn expect_close(mut cursor: Cursor, close: quotient_engine.lexer.TokenKind,
 }
 
 priv fn group(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    let start = cursor.at
     let expression = try {
         parse_bp(mut cursor, 0u64, depth + 1u64)?
     } catch {
@@ -163,13 +165,67 @@ priv fn group(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { Parse
             fail move error
         },
     }
+    if cursor.context == 2u64 && condition_expr(expression.expr) && logic_word(cursor) != "" {
+        expression = join_conditions(mut cursor, opener, depth, start, move expression)?
+    }
     expect_close(mut cursor, .RParen, opener)?
     move expression
+}
+
+priv fn positional_piecewise(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    let cases: Vec<quotient_engine.ast.Piece> = []
+    let fallback: Option<Box<quotient_engine.ast.Expr>> = .None
+    let maximum = 0u64
+    loop {
+        let value = inner(mut cursor, opener, depth, 0u64)?
+        if value.height > maximum { maximum = value.height }
+        if peek(cursor) is .Some(.RParen) {
+            fallback = .Some(quotient_engine.ast.boxed(move value.expr))
+            break
+        }
+        if !(peek(cursor) is .Some(.Comma)) { fail cursor_error(cursor, .UnexpectedToken, "Expected comma before piecewise condition") }
+        cursor.at += 1u64
+        let cond = condition(mut cursor, opener, depth)?
+        if cond.height > maximum { maximum = cond.height }
+        cases.push(quotient_engine.ast.Piece { value: quotient_engine.ast.boxed(move value.expr), condition: quotient_engine.ast.boxed(move cond.expr) })
+        if !(peek(cursor) is .Some(.Comma)) { break }
+        cursor.at += 1u64
+    }
+    expect_close(mut cursor, .RParen, opener)?
+    let height = maximum + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Piecewise(move cases, move fallback), height: height }
 }
 
 priv fn call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseError } {
     let opener = cursor.at
     cursor.at += 1u64
+    if cursor.tokens[token].text == "piecewise" {
+        // Convert only recognizable piecewise forms; generic opaque calls
+        // keep their previous meaning.
+        let depth_count = 0u64
+        let commas = 0u64
+        let i = cursor.at
+        let form = 0u64
+        while i < cursor.tokens.len() {
+            let t = cursor.tokens[i]
+            match t.kind {
+                .LParen | .LBracket | .LBrace => depth_count += 1u64,
+                .RParen | .RBracket | .RBrace => {
+                    if depth_count == 0u64 { break }
+                    depth_count -= 1u64
+                },
+                .Comma => if depth_count == 0u64 { commas += 1u64 },
+                .Semicolon | .Colon => if depth_count == 0u64 { form = 1u64 },
+                .Eq | .Lt | .Le | .Gt | .Ge => if depth_count == 0u64 && commas == 1u64 && form == 0u64 { form = 2u64 },
+                .Ident => if depth_count == 0u64 && commas == 0u64 && (t.text == "if" || t.text == "otherwise") { form = 1u64 },
+                _ => (),
+            }
+            i += 1u64
+        }
+        if form == 1u64 { return piecewise(mut cursor, opener, depth)? }
+        if form == 2u64 { return positional_piecewise(mut cursor, opener, depth)? }
+    }
     let args: Vec<quotient_engine.ast.Expr> = []
     let max_child: u64 = 0u64
     if !(peek(cursor) is .Some(.RParen)) {
@@ -305,6 +361,226 @@ priv fn matrix(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { Pars
     Node { expr: .Matrix(move rows), height: height }
 }
 
+priv fn word(cursor: Cursor, text: str) -> bool {
+    if cursor.at < cursor.tokens.len() {
+        let token = cursor.tokens[cursor.at]
+        return token.kind == .Ident && token.text == text
+    }
+    false
+}
+
+priv fn logic_word(cursor: Cursor) -> str {
+    if word(cursor, "and") || word(cursor, "∧") { return "and" }
+    if word(cursor, "or") || word(cursor, "∨") { return "or" }
+    ""
+}
+
+priv fn stops_juxtaposition(cursor: Cursor) -> bool {
+    if cursor.context == 0u64 { return false }
+    if (cursor.context & 2u64) != 0u64 && logic_word(cursor) != "" { return true }
+    (cursor.context & 1u64) != 0u64 && (word(cursor, "if") || word(cursor, "otherwise"))
+}
+
+priv fn condition_expr(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Rel(_, _, _) { return true }
+    if expr is .Call(name, args) {
+        if (name == "and" || name == "or") && args.len() >= 2u64 {
+            for arg in args { if !condition_expr(arg) { return false } }
+            return true
+        }
+    }
+    false
+}
+
+priv fn inner(mut cursor: Cursor, opener: u64, depth: u64, context: u64) -> Node fails { ParseError } {
+    let saved = cursor.context
+    cursor.context = context
+    let node = try {
+        parse_bp(mut cursor, 0u64, depth + 1u64)?
+    } catch {
+        error => {
+            if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+            fail move error
+        },
+    }
+    cursor.context = saved
+    move node
+}
+
+priv fn condition(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    let start = cursor.at
+    let first = inner(mut cursor, opener, depth, 2u64)?
+    join_conditions(mut cursor, opener, depth, start, move first)?
+}
+
+priv fn check_condition(node: Node, cursor: Cursor, opener: u64, start: u64) fails { ParseError } {
+    if !condition_expr(node.expr) {
+        if start < cursor.tokens.len() {
+            fail at_token(.ExpectedRelation, "Expected a comparison in the condition", cursor.tokens[start])
+        }
+        fail unclosed(cursor, opener)
+    }
+}
+
+priv fn conjunction_atom(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    let start = cursor.at
+    if cursor.at == cursor.tokens.len() { fail unclosed(cursor, opener) }
+    let node = inner(mut cursor, opener, depth, 2u64)?
+    check_condition(node, cursor, opener, start)?
+    move node
+}
+
+// and binds more tightly than or; repeated operators form one flat node.
+priv fn join_conditions(mut cursor: Cursor, opener: u64, depth: u64, start: u64, move first: Node) -> Node fails { ParseError } {
+    check_condition(first, cursor, opener, start)?
+    let left = move first
+    if logic_word(cursor) == "and" {
+        left = join_same(mut cursor, opener, depth, move left, "and", false)?
+    }
+    if logic_word(cursor) == "or" {
+        left = join_same(mut cursor, opener, depth, move left, "or", true)?
+    }
+    move left
+}
+
+priv fn join_same(mut cursor: Cursor, opener: u64, depth: u64, move first: Node, name: str, disjunction: bool) -> Node fails { ParseError } {
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    let height = first.height + 1u64
+    parts.push(move first.expr)
+    let operator = cursor.at
+    while logic_word(cursor) == name {
+        operator = cursor.at
+        cursor.at += 1u64
+        let next = conjunction_atom(mut cursor, opener, depth)?
+        if disjunction && logic_word(cursor) == "and" {
+            next = join_same(mut cursor, opener, depth, move next, "and", false)?
+        }
+        if next.height + 1u64 > height { height = next.height + 1u64 }
+        parts.push(move next.expr)
+    }
+    check_height(height, cursor, operator)?
+    Node { expr: .Call(name.clone(), move parts), height: height }
+}
+
+// Look within the current branch without crossing a nested delimiter.
+priv fn branch_marker(cursor: Cursor) -> u64 {
+    let depth = 0u64
+    let i = cursor.at
+    let marker = 0u64
+    while i < cursor.tokens.len() {
+        let token = cursor.tokens[i]
+        match token.kind {
+            .LParen | .LBracket | .LBrace => depth += 1u64,
+            .RParen | .RBracket | .RBrace => {
+                if depth == 0u64 { return marker }
+                depth -= 1u64
+            },
+            .Colon => if depth == 0u64 && marker == 0u64 { marker = 1u64 },
+            .Comma | .Semicolon => if depth == 0u64 { return marker },
+            .Ident => if depth == 0u64 && marker == 0u64 && (token.text == "if" || token.text == "otherwise") {
+                if token.text == "if" { marker = 2u64 } else { marker = 3u64 }
+            },
+            _ => (),
+        }
+        i += 1u64
+    }
+    marker
+}
+
+priv fn piecewise(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    let close: quotient_engine.lexer.TokenKind = if cursor.tokens[opener].kind == .LBrace { .RBrace } else { .RParen }
+    if close == .RBrace {
+        let depth = 0u64
+        let i = cursor.at
+        let relation = false
+        let other = false
+        while i < cursor.tokens.len() {
+            let t = cursor.tokens[i]
+            match t.kind {
+                .LParen | .LBracket | .LBrace => depth += 1u64,
+                .RParen | .RBracket | .RBrace => {
+                    if depth == 0u64 { break }
+                    depth -= 1u64
+                },
+                .Colon => if depth == 0u64 { other = true },
+                .Eq | .Lt | .Le | .Gt | .Ge => if depth == 0u64 { relation = true },
+                .Ident => if depth == 0u64 && i > cursor.at && (t.text == "if" || t.text == "otherwise") { other = true },
+                _ => (),
+            }
+            i += 1u64
+        }
+        if relation && !other {
+            let cond = condition(mut cursor, opener, depth)?
+            expect_close(mut cursor, .RBrace, opener)?
+            return move cond
+        }
+    }
+    let cases: Vec<quotient_engine.ast.Piece> = []
+    let fallback: Option<Box<quotient_engine.ast.Expr>> = .None
+    let maximum = 0u64
+    let desmos = false
+    let first = true
+    loop {
+        if cursor.at == cursor.tokens.len() { fail unclosed(cursor, opener) }
+        if peek(cursor) is .Some(kind) && (kind == .Comma || kind == .Semicolon || kind == close) {
+            if first && peek(cursor) is .Some(k) && k == close {
+                fail cursor_error(cursor, .MissingEntry, "A piecewise expression needs at least one conditional branch")
+            }
+            fail cursor_error(cursor, .MissingEntry, "Expected a piecewise branch")
+        }
+        let marker = branch_marker(cursor)
+        if marker == 1u64 {
+            if first { desmos = true }
+            if !desmos { fail cursor_error(cursor, .UnexpectedToken, "Cannot mix piecewise branch forms") }
+            let cond = condition(mut cursor, opener, depth)?
+            if !(peek(cursor) is .Some(.Colon)) {
+                fail cursor_error(cursor, .UnexpectedToken, "Expected colon after condition")
+            }
+            cursor.at += 1u64
+            let value = inner(mut cursor, opener, depth, 0u64)?
+            if cond.height > maximum { maximum = cond.height }
+            if value.height > maximum { maximum = value.height }
+            cases.push(quotient_engine.ast.Piece { value: quotient_engine.ast.boxed(move value.expr), condition: quotient_engine.ast.boxed(move cond.expr) })
+        } else if marker == 2u64 && !desmos {
+            let value = inner(mut cursor, opener, depth, 1u64)?
+            if !word(cursor, "if") { fail cursor_error(cursor, .UnexpectedToken, "Expected if before piecewise condition") }
+            cursor.at += 1u64
+            let cond = condition(mut cursor, opener, depth)?
+            if cond.height > maximum { maximum = cond.height }
+            if value.height > maximum { maximum = value.height }
+            cases.push(quotient_engine.ast.Piece { value: quotient_engine.ast.boxed(move value.expr), condition: quotient_engine.ast.boxed(move cond.expr) })
+        } else {
+            if cases.is_empty() {
+                fail cursor_error(cursor, .ExpectedRelation, "Expected a conditional piecewise branch")
+            }
+            let value = inner(mut cursor, opener, depth, 1u64)?
+            if !desmos {
+                if !word(cursor, "otherwise") {
+                    fail cursor_error(cursor, .UnexpectedToken, "Expected otherwise after the final piecewise value")
+                }
+                cursor.at += 1u64
+            }
+            if value.height > maximum { maximum = value.height }
+            fallback = .Some(quotient_engine.ast.boxed(move value.expr))
+            expect_close(mut cursor, close, opener)?
+            break
+        }
+        first = false
+        if peek(cursor) is .Some(sep) && (sep == .Comma || sep == .Semicolon) {
+            if desmos && peek(cursor) is .Some(.Semicolon) {
+                fail cursor_error(cursor, .UnexpectedToken, "Expected comma between Desmos branches")
+            }
+            cursor.at += 1u64
+            continue
+        }
+        expect_close(mut cursor, close, opener)?
+        break
+    }
+    let height = maximum + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Piecewise(move cases, move fallback), height: height }
+}
+
 priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     if cursor.at == cursor.tokens.len() { fail at_end(cursor.source_end) }
     let at = cursor.at
@@ -321,6 +597,7 @@ priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
         .Plus => parse_bp(mut cursor, 30u64, depth + 1u64)?,
         .LParen => group(mut cursor, at, depth)?,
         .LBracket => matrix(mut cursor, at, depth)?,
+        .LBrace => piecewise(mut cursor, at, depth)?,
         _ => fail at_token(.UnexpectedToken, "Expected expression", cursor.tokens[at]),
     }
 }
@@ -376,11 +653,53 @@ priv fn assemble(op: quotient_engine.lexer.TokenKind, move left: Node, move righ
     Node { expr: move expr, height: height }
 }
 
+priv fn ordered_op(op: quotient_engine.ast.RelOp) -> bool {
+    match op {
+        .Lt | .Le | .Gt | .Ge => true,
+        _ => false,
+    }
+}
+
+priv fn copy_node(expr: quotient_engine.ast.Expr, cursor: Cursor, at: u64) -> quotient_engine.ast.Expr fails { ParseError } {
+    try {
+        quotient_engine.ast.expr_clone(expr)?
+    } catch {
+        _ => fail at_token(.DepthLimit, "Comparison operand exceeds AST limits", cursor.tokens[at]),
+    }
+}
+
+priv fn chain(move left: Node, move right: Node, relation: quotient_engine.ast.RelOp, cursor: Cursor, at: u64) -> Node fails { ParseError } {
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    if left.expr is .Call(_, existing) {
+        parts = existing.clone()
+    } else {
+        parts.push(copy_node(left.expr, cursor, at)?)
+    }
+    let last = parts.len() - 1u64
+    let middle = match parts[last] {
+        .Rel(_, _, rhs) => copy_node(std.Box.view(rhs), cursor, at)?,
+        _ => fail at_token(.UnexpectedToken, "Expected an inequality", cursor.tokens[at]),
+    }
+    let bounded = if left.expr is .Call(_, _) { left.height } else { left.height + 1u64 }
+    let final_height = if right.height + 2u64 > bounded { right.height + 2u64 } else { bounded }
+    check_height(final_height, cursor, at)?
+    parts.push(.Rel(relation, quotient_engine.ast.boxed(move middle), quotient_engine.ast.boxed(move right.expr)))
+    Node { expr: .Call("and", move parts), height: final_height }
+}
+
+priv fn can_chain(left: Node, right_op: quotient_engine.lexer.TokenKind, active: bool) -> bool {
+    if !active { return false }
+    if !(relation_op(right_op) is .Some(next) && ordered_op(next)) { return false }
+    if left.expr is .Rel(op, _, _) { return ordered_op(op) }
+    left.expr is .Call("and", _)
+}
+
 priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { ParseError } {
     if depth > MAX_PARSE_DEPTH {
         fail cursor_error(cursor, .DepthLimit, "Expression nesting is too deep")
     }
     let left = prefix(mut cursor, depth)?
+    let chain_active = false
     while peek(cursor) is .Some(op) {
         if op == .Caret && 50u64 >= min_bp && cursor.tokens[cursor.at].text != "^" {
             let at = cursor.at
@@ -445,8 +764,14 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
             let at = cursor.at
             cursor.at += 1u64
             let right = parse_bp(mut cursor, rbp, depth + 1u64)?
-            left = assemble(op, move left, move right, cursor, at)?
-        } else if (op == .Ident || op == .LParen) && 20u64 >= min_bp {
+            if can_chain(left, op, chain_active) {
+                let .Some(relation) = relation_op(op) else { fail at_end(cursor.source_end) }
+                left = chain(move left, move right, relation, cursor, at)?
+            } else {
+                left = assemble(op, move left, move right, cursor, at)?
+            }
+            chain_active = relation_op(op) is .Some(_)
+        } else if (op == .Ident || op == .LParen) && 20u64 >= min_bp && !(op == .Ident && stops_juxtaposition(cursor)) {
             let at = cursor.at
             // Juxtaposition has the same binding as an explicit star. Its operand
             // consumes the next token; no synthetic token changes source spans.
@@ -458,7 +783,8 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
 }
 
 priv fn domain_operand(mut cursor: Cursor, opener: u64) -> Node fails { ParseError } {
-    try {
+    cursor.context = 2u64
+    let node = try {
         parse_bp(mut cursor, 6u64, 1u64)?
     } catch {
         error => {
@@ -466,10 +792,59 @@ priv fn domain_operand(mut cursor: Cursor, opener: u64) -> Node fails { ParseErr
             fail move error
         },
     }
+    cursor.context = 0u64
+    move node
+}
+
+priv fn compound_restriction(cursor: Cursor) -> bool {
+    let start = cursor.at + 1u64
+    if start < cursor.tokens.len() && cursor.tokens[start].kind == .LParen {
+        // A parenthesized condition differs from a parenthesized arithmetic operand.
+        let depth = 0u64
+        let i = start
+        let relation = false
+        while i < cursor.tokens.len() {
+            match cursor.tokens[i].kind {
+                .LParen => depth += 1u64,
+                .RParen => {
+                    depth -= 1u64
+                    if depth == 0u64 { if relation { return true }; break }
+                },
+                .Eq | .Lt | .Le | .Gt | .Ge => if depth == 1u64 { relation = true },
+                _ => (),
+            }
+            i += 1u64
+        }
+    }
+    let depth = 0u64
+    let i = start
+    while i < cursor.tokens.len() {
+        let t = cursor.tokens[i]
+        match t.kind {
+            .LParen | .LBracket | .LBrace => depth += 1u64,
+            .RParen | .RBracket | .RBrace => {
+                if depth == 0u64 { return false }
+                depth -= 1u64
+            },
+            .Ident => if t.text == "or" || t.text == "∨" { return true },
+            _ => (),
+        }
+        i += 1u64
+    }
+    false
 }
 
 priv fn domain(mut cursor: Cursor) -> Vec<quotient_engine.ast.Expr> fails { ParseError } {
     let opener = cursor.at
+    if compound_restriction(cursor) {
+        cursor.at += 1u64
+        let cond = condition(mut cursor, opener, 0u64)?
+        expect_close(mut cursor, .RBrace, opener)?
+        if cond.expr is .Call(name, args) {
+            if name == "and" { return args.clone() }
+        }
+        return [move cond.expr]
+    }
     cursor.at += 1u64
     let left = domain_operand(mut cursor, opener)?
     let restrictions: Vec<quotient_engine.ast.Expr> = []
@@ -492,6 +867,13 @@ priv fn domain(mut cursor: Cursor) -> Vec<quotient_engine.ast.Expr> fails { Pars
             } else {
                 let bound = assemble(kind, move left, move right, cursor, at)?
                 restrictions.push(move bound.expr)
+                if logic_word(cursor) == "and" {
+                    cursor.at += 1u64
+                    if cursor.at == cursor.tokens.len() { fail unclosed(cursor, opener) }
+                    if logic_word(cursor) != "" { fail cursor_error(cursor, .UnexpectedToken, "Expected a restriction after and") }
+                    left = domain_operand(mut cursor, opener)?
+                    continue
+                }
                 expect_close(mut cursor, .RBrace, opener)?
                 return move restrictions
             }
@@ -513,7 +895,7 @@ priv fn statement(mut cursor: Cursor) -> Statement fails { ParseError } {
 }
 
 priv fn parse_tokens(move tokens: Vec<quotient_engine.lexer.Token>, source_end: u64, expansion_juxtaposition: bool) -> Parsed fails { ParseError } {
-    let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source_end, expansion_juxtaposition: expansion_juxtaposition }
+    let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source_end, expansion_juxtaposition: expansion_juxtaposition, context: 0u64 }
     let entries: Vec<Statement> = []
     entries.push(statement(mut cursor)?)
     while peek(cursor) is .Some(.Comma) {
@@ -626,7 +1008,7 @@ priv fn coordinate_pair(mut cursor: Cursor) -> CoordinatePair fails { ParseError
 pub fn parse_graph(source: str) -> Result<GraphInput, ParseError> {
     try {
         let tokens = bounded_tokens(source)?
-        let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source.len(), expansion_juxtaposition: false }
+        let cursor = Cursor { tokens: move tokens, at: 0u64, source_end: source.len(), expansion_juxtaposition: false, context: 0u64 }
         let item: GraphInput = if has_coordinate_comma(cursor) {
             .Pair(coordinate_pair(mut cursor)?)
         } else { .Single(statement(mut cursor)?) }

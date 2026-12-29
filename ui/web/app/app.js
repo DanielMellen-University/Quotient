@@ -343,7 +343,7 @@ function resample(coarse) {
       r.key = key
       if (!c || c.ok !== res.ok) renderSub(r)
     }
-    if (r.cache.ok) curves.push({ id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments, fill: r.cache.fill, rects: r.cache.rects, dashed: r.dashed || r.cache.strict })
+    if (r.cache.ok) curves.push({ id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments, fill: r.cache.fill, rects: r.cache.rects, endpoints: r.cache.endpoints, dashed: r.dashed || r.cache.strict })
   }
   graph.curves = curves
   if (coarse) {

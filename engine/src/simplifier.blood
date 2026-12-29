@@ -547,8 +547,156 @@ priv fn rewrite_root_args(name: str, args: Vec<quotient_engine.ast.Expr>) -> Opt
     .None
 }
 
+priv fn conditional_scalar(tree: quotient_engine.ast.Expr) -> bool {
+    match tree {
+        .Rel(_, a, b) => scalar(std.Box.view(a)) && scalar(std.Box.view(b)),
+        .Call(name, args) => {
+            if (name == "and" || name == "or") && args.len() >= 2u64 {
+                for arg in args { if !conditional_scalar(arg) { return false } }
+                return true
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+priv fn exact_number(tree: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> {
+    if tree is .Num(n) { return .Some(n.clone()) }
+    if tree is .Neg(child) {
+        if std.Box.view(child) is .Num(n) { return .Some(n.neg()) }
+    }
+    .None
+}
+
+priv fn exact_truth(tree: quotient_engine.ast.Expr) -> Option<bool> fails { SimplifyError } {
+    match tree {
+        .Rel(op, a, b) => {
+            if exact_number(std.Box.view(a)) is .Some(l) {
+                if exact_number(std.Box.view(b)) is .Some(r) {
+                    let d = try { l.sub(r)? } catch { error => fail .Arithmetic(error) }
+                    return .Some(match op {
+                        .Eq => d.is_zero(),
+                        .Ne => !d.is_zero(),
+                        .Lt => d.is_negative(),
+                        .Le => d.is_negative() || d.is_zero(),
+                        .Gt => !d.is_negative() && !d.is_zero(),
+                        .Ge => !d.is_negative(),
+                    })
+                }
+            }
+            .None
+        },
+        .Call(name, args) => {
+            if (name != "and" && name != "or") || args.len() < 2u64 { return .None }
+            let unknown = false
+            for arg in args {
+                if exact_truth(arg)? is .Some(value) {
+                    if name == "and" && !value { return .Some(false) }
+                    if name == "or" && value { return .Some(true) }
+                } else { unknown = true }
+            }
+            if unknown { .None } else { .Some(name == "and") }
+        },
+        _ => .None,
+    }
+}
+
+priv fn rewrite_condition(tree: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
+    if tree is .Call(logic, _) {
+        if logic == "and" || logic == "or" {
+            if exact_truth(tree)? is .Some(value) {
+                // Fold standalone constant logical expressions to zero or one.
+                return changed(integer(if value { 1 } else { 0 }), .Simplify)
+            }
+        }
+    }
+    match tree {
+        .Rel(op, a, b) => {
+            if exact_truth(tree)? is .Some(value) {
+                return changed(integer(if value { 1 } else { 0 }), .Simplify)
+            }
+            if rewrite_once(std.Box.view(a))? is .Some(found) {
+                return lift(.Rel(op, quotient_engine.ast.boxed(found.next.clone()), b.clone()), found)
+            }
+            if rewrite_once(std.Box.view(b))? is .Some(found) {
+                return lift(.Rel(op, a.clone(), quotient_engine.ast.boxed(found.next.clone())), found)
+            }
+            let none: Option<Rewrite> = .None
+            none
+        },
+        .Call(name, args) => {
+            if (name != "and" && name != "or") || args.len() < 2u64 { return rewrite_once(tree)? }
+            let remaining: Vec<quotient_engine.ast.Expr> = []
+            let removed = false
+            for arg in args {
+                if exact_truth(arg)? is .Some(value) {
+                    if (name == "and" && value) || (name == "or" && !value) {
+                        removed = true
+                        continue
+                    }
+                }
+                remaining.push(arg.clone())
+            }
+            if removed && !remaining.is_empty() {
+                if remaining.len() == 1u64 { return changed(remaining[0u64].clone(), .Simplify) }
+                return changed(.Call(name.clone(), move remaining), .Simplify)
+            }
+            for i in 0u64..args.len() {
+                if rewrite_condition(args[i])? is .Some(found) {
+                    let next: Vec<quotient_engine.ast.Expr> = []
+                    for j in 0u64..args.len() {
+                        next.push(if i == j { found.next.clone() } else { args[j].clone() })
+                    }
+                    return lift(.Call(name.clone(), move next), found)
+                }
+            }
+            let none: Option<Rewrite> = .None
+            none
+        },
+        _ => rewrite_once(tree)?,
+    }
+}
+
+priv fn rewrite_piecewise(cases: Vec<quotient_engine.ast.Piece>, otherwise: Option<Box<quotient_engine.ast.Expr>>) -> Option<Rewrite> fails { SimplifyError } {
+    let out: Vec<quotient_engine.ast.Piece> = cases.clone()
+    for i in 0u64..cases.len() {
+        let cond = std.Box.view(cases[i].condition)
+        if exact_truth(cond)? is .Some(truth) {
+            if truth {
+                if i == 0u64 { return changed(std.Box.get(cases[i].value), .Simplify) }
+                let kept: Vec<quotient_engine.ast.Piece> = []
+                for j in 0u64..i { kept.push(cases[j].clone()) }
+                return changed(.Piecewise(move kept, .Some(quotient_engine.ast.boxed(std.Box.get(cases[i].value)))), .Simplify)
+            }
+            let kept: Vec<quotient_engine.ast.Piece> = []
+            for j in 0u64..cases.len() { if i != j { kept.push(cases[j].clone()) } }
+            if kept.is_empty() {
+                if otherwise is .Some(fallback) { return changed(std.Box.get(fallback), .Simplify) }
+            }
+            return changed(.Piecewise(move kept, otherwise.clone()), .Simplify)
+        }
+        if rewrite_condition(cond)? is .Some(found) {
+            out[i].condition = quotient_engine.ast.boxed(found.next.clone())
+            return lift(.Piecewise(move out, otherwise.clone()), found)
+        }
+        if rewrite_once(std.Box.view(cases[i].value))? is .Some(found) {
+            out[i].value = quotient_engine.ast.boxed(found.next.clone())
+            return lift(.Piecewise(move out, otherwise.clone()), found)
+        }
+    }
+    if otherwise is .Some(fallback) {
+        if cases.is_empty() { return changed(std.Box.get(fallback), .Simplify) }
+        if rewrite_once(std.Box.view(fallback))? is .Some(found) {
+            return lift(.Piecewise(move out, .Some(quotient_engine.ast.boxed(found.next.clone()))), found)
+        }
+    }
+    .None
+}
+
 priv fn rewrite_once(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { SimplifyError } {
     let child: Option<Rewrite> = match expr {
+        .Piecewise(cases, otherwise) => rewrite_piecewise(cases, otherwise)?,
         .Add(args) => rewrite_list(args, false)?,
         .Mul(args) => rewrite_list(args, true)?,
         .Call(name, args) => rewrite_root_args(name, args)?,
@@ -575,6 +723,21 @@ priv fn scalar(tree: quotient_engine.ast.Expr) -> bool {
         },
         .Div(a, b) | .Pow(a, b) => scalar(std.Box.view(a)) && scalar(std.Box.view(b)),
         .Neg(x) => scalar(std.Box.view(x)),
+        .Piecewise(cases, otherwise) => {
+            for i in 0u64..cases.len() {
+                let piece = cases[i]
+                if !conditional_scalar(std.Box.view(piece.condition)) { return false }
+                // Unreachable branches do not need to satisfy the simplifier.
+                let truth = try { exact_truth(std.Box.view(piece.condition))? } catch { _ => .None }
+                if truth is .Some(known) {
+                    if !known { continue }
+                    if !scalar(std.Box.view(piece.value)) { return false }
+                    return true
+                }
+                if !scalar(std.Box.view(piece.value)) { return false }
+            }
+            if otherwise is .Some(fallback) { scalar(std.Box.view(fallback)) } else { true }
+        },
         _ => false,
     }
 }
@@ -600,6 +763,20 @@ priv fn check_work(tree: quotient_engine.ast.Expr) fails { SimplifyError } {
             check_work(std.Box.view(b))?
         },
         .Neg(x) => check_work(std.Box.view(x))?,
+        .Rel(_, a, b) => {
+            check_work(std.Box.view(a))?;
+            check_work(std.Box.view(b))?;
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                check_work(std.Box.view(piece.condition))?;
+                let truth = try { exact_truth(std.Box.view(piece.condition))? } catch { _ => .None }
+                if truth is .Some(false) { continue }
+                check_work(std.Box.view(piece.value))?;
+                if truth is .Some(true) { return }
+            }
+            if otherwise is .Some(fallback) { check_work(std.Box.view(fallback))? }
+        },
         _ => (),
     }
 }
@@ -630,14 +807,18 @@ pub fn simplify(tree: quotient_engine.ast.Expr) -> Simplified fails { SimplifyEr
 
 priv fn simplify_with_limit(tree: quotient_engine.ast.Expr, max_rewrites: u64) -> Simplified fails { SimplifyError } {
     checked(tree)?
-    if !scalar(tree) { fail .UnsupportedExpression }
+    let logical = if tree is .Call(name, _) { name == "and" || name == "or" } else { false }
+    if !(if logical { conditional_scalar(tree) } else { scalar(tree) }) { fail .UnsupportedExpression }
     check_work(tree)?
     let current = tree.clone()
     let steps = quotient_engine.steps.StepLog.new()
     let restrictions: Vec<quotient_engine.ast.Expr> = []
     for count in 0u64..max_rewrites + 1u64 {
         try { quotient_engine.radicals.check_work(current)? } catch { error => fail .Radical(error) }
-        match rewrite_once(current)? {
+        let next: Option<Rewrite> = if logical && conditional_scalar(current) {
+            rewrite_condition(current)?
+        } else { rewrite_once(current)? }
+        match next {
             .None => return Simplified { expression: move current, steps: move steps, required_nonzero: move restrictions },
             .Some(rewrite) => {
                 if count == max_rewrites { fail .RewriteLimit }

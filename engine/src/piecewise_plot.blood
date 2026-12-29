@@ -1,0 +1,440 @@
+/// Sampling for piecewise and restricted explicit curves.
+namespace quotient_engine.piecewise_plot
+
+@derive(Copy)
+pub struct Endpoint {
+    pub x: f64,
+    pub y: f64,
+    pub closed: bool,
+}
+
+pub struct Plot {
+    pub segments: Vec<Vec<quotient_engine.sampler.Point>>,
+    pub endpoints: Vec<Endpoint>,
+    pub point_count: u64,
+}
+
+pub enum PlotError {
+    Parse(quotient_engine.parser.ParseError),
+    Shape,
+    Evaluation,
+}
+
+pub struct Curve {
+    pub expression: quotient_engine.ast.Expr,
+    pub restrictions: Vec<quotient_engine.ast.Expr>,
+}
+
+priv fn has_piecewise(expr: quotient_engine.ast.Expr) -> bool {
+    match expr {
+        .Piecewise(_, _) => true,
+        .Add(args) | .Mul(args) | .Call(_, args) => {
+            for arg in args { if has_piecewise(arg) { return true } }
+            false
+        },
+        .Div(a, b) | .Pow(a, b) | .Rel(_, a, b) => has_piecewise(std.Box.view(a)) || has_piecewise(std.Box.view(b)),
+        .Neg(a) => has_piecewise(std.Box.view(a)),
+        _ => false,
+    }
+}
+
+fn curve(source: str) -> Curve fails { PlotError } {
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(g) => g,
+        .Err(e) => fail .Parse(e),
+    }
+    let .Single(row) = graph else { fail .Shape }
+    let expr = row.expression
+    if expr is .Rel(op, a, b) {
+        if !(op is .Eq) { fail .Shape }
+        let left = std.Box.view(a)
+        let right = std.Box.view(b)
+        if left is .Var(name) && name == "y" {
+            let chosen = try { quotient_engine.ast.expr_clone(right)? } catch { _ => fail .Shape }
+            return Curve { expression: move chosen, restrictions: row.restrictions.clone() }
+        }
+        if right is .Var(name) && name == "y" {
+            let chosen = try { quotient_engine.ast.expr_clone(left)? } catch { _ => fail .Shape }
+            return Curve { expression: move chosen, restrictions: row.restrictions.clone() }
+        }
+        fail .Shape
+    }
+    try {
+        quotient_engine.ast.validate(expr)?
+    } catch { _ => fail .Shape }
+    Curve { expression: expr.clone(), restrictions: row.restrictions.clone() }
+}
+
+/// True when the live explicit plotter should split this curve into pieces.
+pub fn applies(source: str) -> bool {
+    let c = try { curve(source)? } catch { _ => return false }
+    !c.restrictions.is_empty() || has_piecewise(c.expression)
+}
+
+priv struct Bounds {
+    values: Vec<f64>,
+    general: bool,
+}
+
+priv fn add_bound(mut bounds: Bounds, value: f64) {
+    if !value.is_finite() { return }
+    let i = 0u64
+    while i < bounds.values.len() {
+        if bounds.values[i] == value { return }
+        if bounds.values[i] > value {
+            bounds.values.push(value)
+            let j = bounds.values.len() - 1u64
+            while j > i {
+                bounds.values[j] = bounds.values[j - 1u64]
+                j -= 1u64
+            }
+            bounds.values[i] = value
+            return
+        }
+        i += 1u64
+    }
+    bounds.values.push(value)
+}
+
+priv fn is_x(expr: quotient_engine.ast.Expr) -> bool {
+    expr is .Var(name) && name == "x"
+}
+
+// Coefficients of a linear expression in x, or None for other expressions.
+priv struct Linear { a: f64, b: f64 }
+
+priv fn linear(expr: quotient_engine.ast.Expr, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> Option<Linear> fails { PlotError } {
+    let none: Option<Linear> = .None
+    if is_x(expr) { return .Some(Linear { a: 1.0, b: 0.0 }) }
+    let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Evaluation }
+    if !names.contains("x") {
+        let value = try { quotient_engine.numeric.evaluate(expr, vars, mode)? } catch { _ => return none }
+        if value.is_finite() { return .Some(Linear { a: 0.0, b: value }) }
+        return none
+    }
+    match expr {
+        .Neg(child) => {
+            if linear(std.Box.view(child), vars, mode)? is .Some(l) {
+                return .Some(Linear { a: -l.a, b: -l.b })
+            }
+        },
+        .Add(args) => {
+            let sum = Linear { a: 0.0, b: 0.0 }
+            for arg in args {
+                let .Some(l) = linear(arg, vars, mode)? else { return none }
+                sum.a += l.a
+                sum.b += l.b
+            }
+            return .Some(sum)
+        },
+        .Mul(args) => {
+            let product = Linear { a: 0.0, b: 1.0 }
+            for arg in args {
+                let .Some(l) = linear(arg, vars, mode)? else { return none }
+                if product.a != 0.0 && l.a != 0.0 { return none }
+                product = Linear { a: product.a * l.b + product.b * l.a, b: product.b * l.b }
+            }
+            return .Some(product)
+        },
+        .Div(a, b) => {
+            if linear(std.Box.view(a), vars, mode)? is .Some(l) {
+                if linear(std.Box.view(b), vars, mode)? is .Some(r) {
+                    if r.a == 0.0 && r.b != 0.0 { return .Some(Linear { a: l.a / r.b, b: l.b / r.b }) }
+                }
+            }
+        },
+        _ => (),
+    }
+    none
+}
+
+priv fn collect_condition(expr: quotient_engine.ast.Expr, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode, mut bounds: Bounds) fails { PlotError } {
+    match expr {
+        .Rel(_, a, b) => {
+            let left = linear(std.Box.view(a), vars, mode)?
+            let right = linear(std.Box.view(b), vars, mode)?
+            if left is .Some(l) {
+                if right is .Some(r) {
+                    let slope = l.a - r.a
+                    if slope != 0.0 { add_bound(mut bounds, (r.b - l.b) / slope) }
+                    return
+                }
+            }
+            bounds.general = true
+        },
+        .Call(name, args) => {
+            if name == "and" || name == "or" {
+                for arg in args { collect_condition(arg, vars, mode, mut bounds)? }
+            } else { bounds.general = true }
+        },
+        _ => {
+            let names = try { quotient_engine.ast.free_vars(expr)? } catch { _ => fail .Evaluation }
+            if names.contains("x") { bounds.general = true }
+        },
+    }
+}
+
+priv fn collect_list(args: Vec<quotient_engine.ast.Expr>, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode, mut bounds: Bounds) fails { PlotError } {
+    for arg in args { collect(arg, vars, mode, mut bounds)? }
+}
+
+priv fn collect(expr: quotient_engine.ast.Expr, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode, mut bounds: Bounds) fails { PlotError } {
+    match expr {
+        .Piecewise(cases, otherwise) => {
+            for p in cases {
+                collect_condition(std.Box.view(p.condition), vars, mode, mut bounds)?
+                collect(std.Box.view(p.value), vars, mode, mut bounds)?
+            }
+            if otherwise is .Some(fallback) { collect(std.Box.view(fallback), vars, mode, mut bounds)? }
+        },
+        .Add(args) | .Mul(args) | .Call(_, args) => collect_list(args, vars, mode, mut bounds)?,
+        .Div(a, b) | .Pow(a, b) => {
+            collect(std.Box.view(a), vars, mode, mut bounds)?
+            collect(std.Box.view(b), vars, mode, mut bounds)?
+        },
+        .Neg(a) => collect(std.Box.view(a), vars, mode, mut bounds)?,
+        .Rel(_, _, _) => collect_condition(expr, vars, mode, mut bounds)?,
+        _ => (),
+    }
+}
+
+priv fn copy(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { PlotError } {
+    try { quotient_engine.ast.expr_clone(expr)? } catch { _ => fail .Evaluation }
+}
+
+priv fn holds(expr: quotient_engine.ast.Expr, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> bool {
+    try { quotient_engine.numeric.condition_holds(expr, vars, mode)? } catch { _ => false }
+}
+
+priv fn select_list(args: Vec<quotient_engine.ast.Expr>, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> Vec<quotient_engine.ast.Expr> fails { PlotError } {
+    let out: Vec<quotient_engine.ast.Expr> = []
+    for arg in args { out.push(select(arg, vars, mode)?) }
+    move out
+}
+
+// Fix every branch at x so endpoint limits can be evaluated on that branch.
+priv fn select(expr: quotient_engine.ast.Expr, vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> quotient_engine.ast.Expr fails { PlotError } {
+    if !has_piecewise(expr) { return copy(expr)? }
+    match expr {
+        .Piecewise(cases, otherwise) => {
+            for p in cases {
+                if holds(std.Box.view(p.condition), vars, mode) {
+                    return select(std.Box.view(p.value), vars, mode)?
+                }
+            }
+            if otherwise is .Some(fallback) { return select(std.Box.view(fallback), vars, mode)? }
+            .Float(std.f64.NAN)
+        },
+        .Add(args) => .Add(select_list(args, vars, mode)?),
+        .Mul(args) => .Mul(select_list(args, vars, mode)?),
+        .Call(name, args) => .Call(name.clone(), select_list(args, vars, mode)?),
+        .Div(a, b) => .Div(quotient_engine.ast.boxed(select(std.Box.view(a), vars, mode)?), quotient_engine.ast.boxed(select(std.Box.view(b), vars, mode)?)),
+        .Pow(a, b) => .Pow(quotient_engine.ast.boxed(select(std.Box.view(a), vars, mode)?), quotient_engine.ast.boxed(select(std.Box.view(b), vars, mode)?)),
+        .Neg(a) => .Neg(quotient_engine.ast.boxed(select(std.Box.view(a), vars, mode)?)),
+        _ => copy(expr)?,
+    }
+}
+
+priv fn chosen(c: Curve, x: f64, mut vars: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> quotient_engine.ast.Expr fails { PlotError } {
+    vars.insert("x", x)
+    for restriction in c.restrictions {
+        if !holds(restriction, vars, mode) { return .Float(std.f64.NAN) }
+    }
+    select(c.expression, vars, mode)?
+}
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool {
+    try { quotient_engine.ast.expr_eq(a, b)? } catch { _ => false }
+}
+
+priv fn undefined(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Float(v) { return v != v }
+    false
+}
+
+priv fn endpoint(expr: quotient_engine.ast.Expr, exact: quotient_engine.ast.Expr, x: f64, options: quotient_engine.sampler.Options, mut vars: Map<str, f64>, mut out: Vec<Endpoint>) {
+    if undefined(expr) { return }
+    vars.insert("x", x)
+    let y = try { quotient_engine.numeric.evaluate(expr, vars, options.mode)? } catch { _ => std.f64.NAN }
+    if !y.is_finite() { return }
+    let closed = same(expr, exact)
+    for i in 0u64..out.len() {
+        if out[i].x == x && out[i].y == y {
+            if closed { out[i].closed = true }
+            return
+        }
+    }
+    out.push(Endpoint { x: x, y: y, closed: closed })
+}
+
+priv fn signature(expr: quotient_engine.ast.Expr) -> str {
+    try { quotient_engine.ast.to_text(expr)? } catch { _ => "" }
+}
+
+/// Sample an explicit piecewise or restricted curve and mark its endpoints.
+pub fn plot(source: str, bindings: Map<str, f64>, options: quotient_engine.sampler.Options) -> Plot fails { PlotError } {
+    let c = curve(source)?
+    let names = try { quotient_engine.ast.free_vars(c.expression)? } catch { _ => fail .Shape }
+    if names.contains("y") { fail .Shape }
+    if !options.x_min.is_finite() || !options.x_max.is_finite() || options.x_max <= options.x_min ||
+        options.base_intervals == 0u64 || options.max_points == 0u64 { fail .Shape }
+    let vars = bindings.clone()
+    let bounds = Bounds { values: [], general: false }
+    collect(c.expression, vars, options.mode, mut bounds)?
+    for r in c.restrictions { collect_condition(r, vars, options.mode, mut bounds)? }
+
+    if bounds.general {
+        // Nonlinear conditions have no direct boundary calculation. Locate
+        // changes on a grid and bisect each transition.
+        let steps = 256u64
+        let previous_x = options.x_min
+        let previous = signature(chosen(c, previous_x, mut vars, options.mode)?)
+        for i in 1u64..steps + 1u64 {
+            let x = if i == steps { options.x_max } else { options.x_min + (options.x_max - options.x_min) * i.to_f64() / steps.to_f64() }
+            let current = signature(chosen(c, x, mut vars, options.mode)?)
+            if current != previous {
+                let lo = previous_x
+                let hi = x
+                for _ in 0u64..48u64 {
+                    let mid = lo + (hi - lo) * 0.5
+                    if signature(chosen(c, mid, mut vars, options.mode)?) == previous { lo = mid } else { hi = mid }
+                }
+                add_bound(mut bounds, hi)
+            }
+            previous_x = x
+            previous = move current
+        }
+    }
+
+    if bounds.values.len() > 256u64 { fail .Evaluation }
+    let cuts: Vec<f64> = [options.x_min]
+    for b in bounds.values {
+        if b > options.x_min && b < options.x_max { cuts.push(b) }
+    }
+    cuts.push(options.x_max)
+
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    for i in 0u64..cuts.len() - 1u64 {
+        let mid = cuts[i] + (cuts[i + 1u64] - cuts[i]) * 0.5
+        parts.push(chosen(c, mid, mut vars, options.mode)?)
+    }
+
+    let segments: Vec<Vec<quotient_engine.sampler.Point>> = []
+    let active: Vec<quotient_engine.sampler.Point> = []
+    let count = 0u64
+    let stack: Vec<f64> = []
+    let span_y = options.y_max - options.y_min
+    for i in 0u64..parts.len() {
+        let expr = parts[i].clone()
+        let continues = i > 0u64 && same(parts[i - 1u64], expr)
+        let continuous = false
+        if continues {
+            let exact = chosen(c, cuts[i], mut vars, options.mode)?
+            continuous = same(exact, expr)
+        }
+        if !continuous && !active.is_empty() {
+            segments.push(move active)
+            active = []
+        }
+        if undefined(expr) { continue }
+        let compile_vars = bindings.clone()
+        let program = try { quotient_engine.numeric.compile_x(expr, compile_vars, options.mode)? } catch { _ => fail .Evaluation }
+
+        let width = (cuts[i + 1u64] - cuts[i]) / (options.x_max - options.x_min)
+        let fraction = (options.base_intervals.to_f64() * width) + 1.0
+        let limited = if fraction > options.base_intervals.to_f64() { options.base_intervals.to_f64() } else { fraction }
+        let steps = limited.to_u64()
+        let max_steps = options.max_points / parts.len()
+        let limit = if max_steps > 2u64 { max_steps - 1u64 } else { 1u64 }
+        if steps > limit { steps = limit }
+        if steps == 0u64 { steps = 1u64 }
+        let j = if continuous { 1u64 } else { 0u64 }
+        while j <= steps {
+            if count >= options.max_points { break }
+            let x = if j == steps { cuts[i + 1u64] } else { cuts[i] + (cuts[i + 1u64] - cuts[i]) * j.to_f64() / steps.to_f64() }
+            let y = quotient_engine.numeric.eval_compiled_one(program, x, mut stack)
+            if !y.is_finite() {
+                if !active.is_empty() { segments.push(move active); active = [] }
+            } else {
+                if !active.is_empty() {
+                    let previous = active[active.len() - 1u64]
+                    let jump = (y - previous.y).abs()
+                    if jump > span_y * 0.25 {
+                        let middle = quotient_engine.numeric.eval_compiled_one(program, previous.x + (x - previous.x) * 0.5, mut stack)
+                        if !middle.is_finite() || (middle - (y + previous.y) * 0.5).abs() > jump * 0.4 || jump > span_y * 4.0 {
+                            segments.push(move active)
+                            active = []
+                        }
+                    }
+                }
+                active.push(quotient_engine.sampler.Point { x: x, y: y })
+                count += 1u64
+            }
+            j += 1u64
+        }
+    }
+    if !active.is_empty() { segments.push(move active) }
+
+    let endpoints: Vec<Endpoint> = []
+    for b in bounds.values {
+        if b < options.x_min || b > options.x_max { continue }
+        let exact = chosen(c, b, mut vars, options.mode)?
+        let left = -1
+        let right = -1
+        for i in 0u64..parts.len() {
+            if cuts[i + 1u64] == b { left = i.to_i64() }
+            if cuts[i] == b { right = i.to_i64() }
+        }
+        if left >= 0 && right >= 0 {
+            if same(parts[left.to_u64()], parts[right.to_u64()]) && same(parts[left.to_u64()], exact) { continue }
+        }
+        let represented = false
+        if left >= 0 {
+            let e = parts[left.to_u64()].clone()
+            if same(e, exact) { represented = true }
+            endpoint(e, exact, b, options, mut vars, mut endpoints)
+        }
+        if right >= 0 {
+            let e = parts[right.to_u64()].clone()
+            if same(e, exact) { represented = true }
+            endpoint(e, exact, b, options, mut vars, mut endpoints)
+        }
+        if !represented && !undefined(exact) {
+            endpoint(exact, exact, b, options, mut vars, mut endpoints)
+        }
+    }
+    Plot { segments: move segments, endpoints: move endpoints, point_count: count }
+}
+
+test "piecewise plot marks open closed and isolated endpoints" {
+    let options = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    let bindings = Map.new<str, f64>()
+    let p = plot("y = {-1 if x < 0; x if 0 <= x < 2; 3 otherwise}", bindings, options)?
+    assert p.segments.len() == 3u64
+    assert p.endpoints.len() == 4u64
+    assert p.endpoints[0u64].x == 0.0 && p.endpoints[0u64].y == -1.0 && !p.endpoints[0u64].closed
+    assert p.endpoints[1u64].x == 0.0 && p.endpoints[1u64].y == 0.0 && p.endpoints[1u64].closed
+    assert p.endpoints[2u64].x == 2.0 && p.endpoints[2u64].y == 2.0 && !p.endpoints[2u64].closed
+    assert p.endpoints[3u64].x == 2.0 && p.endpoints[3u64].y == 3.0 && p.endpoints[3u64].closed
+    let isolated = plot("{x = 1: 4}", bindings, options)?
+    assert isolated.segments.is_empty()
+    assert isolated.endpoints.len() == 1u64 && isolated.endpoints[0u64].closed && isolated.endpoints[0u64].y == 4.0
+    let restricted = try { plot("{x < 0: 1,}", bindings, options)?; false } catch { _ => true }
+    assert restricted
+}
+
+test "restricted and nested piecewise plots separate domains" {
+    let options = quotient_engine.sampler.Options.new(-5.0, 5.0)
+    let bindings = Map.new<str, f64>()
+    bindings.insert("a", 2.0)
+    let p = plot("x + 1 {2x < a and x >= -2}", bindings, options)?
+    assert p.segments.len() == 1u64
+    assert p.segments[0u64][0u64].x == -2.0
+    assert p.endpoints.len() == 2u64
+    assert p.endpoints[0u64].closed && !p.endpoints[1u64].closed && p.endpoints[1u64].x == 1.0
+    let nested = plot("{x < 0: {-2 < x: 1, 2}, x}", bindings, options)?
+    assert nested.segments.len() == 3u64
+    let nonlinear = plot("{x^2 < 4: 1, 3}", bindings, options)?
+    assert nonlinear.segments.len() == 3u64 && nonlinear.endpoints.len() == 4u64
+    assert !applies("x^2 + 1") && applies("y = {x > 0: x}")
+}

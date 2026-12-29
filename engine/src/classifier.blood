@@ -126,6 +126,11 @@ priv fn inequality(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Ex
 /// Classify an expression in the ordinary Cartesian graph context.
 pub fn classify_expression(expr: quotient_engine.ast.Expr) -> Classification fails { quotient_engine.ast.ExprError } {
     let names = quotient_engine.ast.free_vars(expr)?
+    if logical_condition(expr) {
+        let params: Vec<str> = []
+        append_names(names, ["x", "y"], mut params)
+        return Classification { kind: .Inequality, dependent_var: .None, independent_var: .None, free_params: move params }
+    }
     if expr is .Rel(op, left, right) {
         if op == .Eq { return equality(std.Box.view(left), std.Box.view(right))? }
         return inequality(std.Box.view(left), std.Box.view(right))?
@@ -194,12 +199,30 @@ priv fn scalar_value(expr: quotient_engine.ast.Expr) -> bool {
         },
         .Div(left, right) | .Pow(left, right) => scalar_value(std.Box.view(left)) && scalar_value(std.Box.view(right)),
         .Neg(child) => scalar_value(std.Box.view(child)),
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                if !graph_value(std.Box.view(piece.condition)) || !scalar_value(std.Box.view(piece.value)) { return false }
+            }
+            if otherwise is .Some(fallback) { return scalar_value(std.Box.view(fallback)) }
+            true
+        },
         _ => false,
     }
 }
 
+priv fn logical_condition(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Call(name, args) { return (name == "and" || name == "or") && args.len() >= 2u64 }
+    false
+}
+
 priv fn graph_value(expr: quotient_engine.ast.Expr) -> bool {
     if expr is .Rel(_, left, right) { return scalar_value(std.Box.view(left)) && scalar_value(std.Box.view(right)) }
+    if logical_condition(expr) {
+        if expr is .Call(_, args) {
+            for arg in args { if !graph_value(arg) { return false } }
+        }
+        return true
+    }
     scalar_value(expr)
 }
 
