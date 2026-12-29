@@ -330,3 +330,37 @@ scientificKeypadScenarios.push({
     }
   },
 })
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 switching angle mode redraws the plot and survives a reload in the same session',
+  async fn(page) {
+    try {
+      await setAngle(page, 'rad')
+      await reveal(page, graph)
+      const first = { ...graph, input: '#rows .row:nth-child(1) input.row-input' }
+      await setSource(page, first, 'y = sin(x)')
+      await setSource(page, graph, '')
+      const before = await canvasData(page)
+      await setAngle(page, 'deg', graph)
+      const degrees = await canvasData(page)
+      assert.notEqual(degrees, before, 'the plot is redrawn in degrees')
+      assert.equal(await page.evaluate("document.getElementById('surface').dataset.angleMode"), 'deg')
+      assert.equal(await page.evaluate("sessionStorage.getItem('quotient.angleMode')"), 'deg')
+      await setAngle(page, 'rad', graph)
+      assert.equal(await canvasData(page), before, 'returning to radians restores the radian plot')
+      await setAngle(page, 'deg', graph)
+
+      await page.evaluate("window.__angleReload = true; setTimeout(() => location.reload(), 0); true")
+      await page.waitFor(() => page.evaluate("!window.__angleReload && document.getElementById('surface')?.dataset.ready === 'true'"), 15000, 'app did not reload')
+      assert.equal(await page.evaluate("document.getElementById('graph-angle-mode').hidden"), false)
+      assert.equal(await page.evaluate("[...document.querySelectorAll('.keyboard-angle-badge')].every(e => !e.hidden && e.textContent === 'Degrees')"), true)
+      for (const dock of [solve.dock, graph.dock]) {
+        assert.equal(await page.evaluate("document.querySelector(" + JSON.stringify(dock + ' [data-angle-mode="deg"]') + ").getAttribute('aria-pressed')"), 'true')
+      }
+      assert.equal((await submitSolve(page, 'sin(30)')).answer, '0.5')
+      return 'plot redraws in both directions and the chosen mode is restored after reloading'
+    } finally {
+      await resetAngle(page)
+    }
+  },
+})
