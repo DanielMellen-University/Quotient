@@ -49,7 +49,7 @@ export const ROWS = [
   ['algebra.factor', 'Factor', 'Algebra', 'algebra', 'factor', 2, EXPR, 'factor([])', ['factor', 'factorize', 'factorise'], 'expression', 'ready'],
   ['algebra.expand', 'Expand', 'Algebra', 'algebra', 'expand', 3, EXPR, 'expand([])', ['expand', 'distribute', 'multiply out'], 'expression', 'ready'],
   ['algebra.solve', 'Solve', 'Algebra', 'algebra', 'solve', 4, EQ_VAR, '', ['solve', 'roots', 'equation', 'zeros'], 'solutions', 'ready'],
-  ['algebra.solve_for', 'Solve for', 'Algebra', 'algebra', 'solve_for', null, [[EQ, EQ, true], [V, V, true]], 'solve([], [])', ['solve for', 'literal equation', 'rearrange', 'isolate'], 'solutions', 'pack_pending'],
+  ['algebra.solve_for', 'Solve for', 'Algebra', 'algebra', 'solve', null, [[EQ, EQ, true], [V, V, true]], 'solve([], [])', ['solve for', 'literal equation', 'rearrange', 'isolate'], 'solutions', 'ready'],
   ['functions.inverse', 'Inverse', 'Pre-Calculus & Functions', 'algebra', 'inverse', null, EXPR_VAR, 'inverse([])', ['inverse', 'inverse function', 'f^-1'], 'expression', 'pack_pending'],
   ['calculus.tangent', 'Tangent line', 'Calculus', 'calculus', 'tangent', null, [[E, E, true], ['point', 'point', true], [V, V, false]], 'tangent([], [])', ['tangent', 'tangent line', 'slope'], 'equation', 'ready'],
   ['precalc.line', 'Line', 'Pre-Calculus & Functions', 'algebra', 'line', null, [['point', 'point1', true], ['point', 'point2', false], ['number', 'slope', false]], '', ['line', 'slope', 'linear equation', 'two points'], 'equation', 'pack_pending'],

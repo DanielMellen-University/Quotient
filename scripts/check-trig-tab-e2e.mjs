@@ -480,20 +480,42 @@ async function testCrossTabSelection(page) {
   return 'the merged selection envelope, generated-call cancellation, history and neighboring row all remain intact'
 }
 
+async function installKeyboardGoldenFonts(fonts) {
+  for (const font of fonts) {
+    const bytes = Uint8Array.from(atob(font.data), c => c.charCodeAt(0))
+    const face = new FontFace('KeyboardGolden', bytes, { weight: font.weight })
+    await face.load()
+    document.fonts.add(face)
+  }
+  const style = document.createElement('style')
+  style.id = 'keyboard-golden-font'
+  style.textContent = '#solve-keyboard { --font: KeyboardGolden, sans-serif; }'
+  document.head.append(style)
+}
+
 export async function testCombinedTrigGoldens(page, visualDifference) {
   await page.load()
   await page.clickLabel('Solve')
   await showTrig(page, solveDock)
   assert.equal(await inspect(page, "return document.querySelectorAll('#solve-keyboard [data-keyboard-template]').length"), 11)
   assert.equal(await inspect(page, "return document.querySelectorAll('#solve-keyboard [data-basic-template]').length"), 22)
+  // The same bundled font keeps local and CI captures independent of installed fonts.
+  const fonts = await Promise.all([['Regular', '400'], ['Bold', '600']].map(async ([name, weight]) => ({
+    weight,
+    data: (await readFile(new URL('../ui/web/e2e/fonts/LiberationSans-' + name + '.ttf', import.meta.url))).toString('base64'),
+  })))
   try {
-    for (const [viewport, width, height] of [['desktop', 1280, 900], ['mobile', 390, 844]]) {
+    await page.evaluate('(' + installKeyboardGoldenFonts.toString() + ')(' + JSON.stringify(fonts) + ')')
+    // A taller mobile capture keeps the whole panel below the navigation.
+    for (const [viewport, width, height] of [['desktop', 1280, 900], ['mobile', 390, 1200]]) {
       await page.s.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: viewport === 'mobile' })
       await page.waitFor(() => page.evaluate('innerWidth === ' + width), 3000, 'combined keyboard viewport did not apply')
       const snapshots = []
       for (const theme of ['dark', 'light']) {
         const current = await page.evaluate('document.documentElement.dataset.theme')
         if (current !== theme) await page.clickLabel(current === 'dark' ? 'Dark mode: on' : 'Dark mode: off')
+        await page.s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
+        await page.evaluate('(async () => { await document.fonts.ready; for (const a of document.getAnimations()) { if (a.effect?.getTiming().iterations !== Infinity) a.finish() } await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))) })()')
         const clip = await inspect(page, `
           const panel = document.querySelector('#solve-keyboard .keyboard-panel')
           panel.scrollIntoView({ block: 'end', inline: 'nearest' })
@@ -517,6 +539,7 @@ export async function testCombinedTrigGoldens(page, visualDifference) {
       assert.ok(contrast !== null && contrast >= 90, viewport + ' dark and light keyboard captures must be distinct')
     }
   } finally {
+    await page.evaluate("(() => { document.querySelector('#keyboard-golden-font')?.remove(); for (const face of document.fonts) { if (face.family === 'KeyboardGolden') document.fonts.delete(face) } })()")
     await page.s.send('Emulation.clearDeviceMetricsOverride')
   }
   await page.clickLabel('Dark mode: off')
