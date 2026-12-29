@@ -6,6 +6,7 @@ import { loadBudgets, readBinary, checkBinary } from "./size-budget.mjs";
 import { readGoldens } from "../engine/tests/golden.mjs";
 import { CASE_COUNT, parserCorpus } from "../engine/tests/parser-corpus.mjs";
 import { openEngine } from "../engine/tests/wasm-client.mjs";
+import { checkCoreAngles } from "./angle-pack-parity.mjs";
 
 if (process.argv.length !== 4) {
   throw new Error("usage: node scripts/check-core-pack.mjs QUOTIENT_CORE_WASM QUOTIENT_ENGINE_WASM");
@@ -178,3 +179,5 @@ for (const source of ["x^2 + 1", "y = sin(x)", "x^2 = y", "1/x", "sqrt(x)", "ln(
   batchCases++;
 }
 console.log(`core pack eval_batch: ${batchCases} expressions match the standalone engine`);
+
+checkCoreAngles(coreBytes, engineBytes);
