@@ -28,6 +28,30 @@ export const BIGOPS = ['integral', 'sum', 'product', 'limit']
 export const DERIVATIVES = ['derivative', 'partial']
 export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']
 
+// Editor-only provenance for the Square button's automatic 2. Symbols stay
+// out of engine and clipboard JSON but survive ordinary local undo snapshots.
+export const SQUARE_DEFAULT_EXPONENT = Symbol('square default exponent')
+
+// A Greek keyboard key is one visible glyph, even when its source is a name.
+export const GREEK_KEY_TOKEN = Symbol('Greek keyboard glyph')
+
+// Editor-only pairing between a virtual key's generated name and argument
+// shell. Symbol-keyed provenance stays out of engine and clipboard JSON.
+export const KEYBOARD_CALL_PAIR = Symbol('keyboard call pair')
+
+const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
+
+export function typingWordKind(text) {
+  return SYMBOL_WORDS.has(text) ? 'symbol' : 'identifier'
+}
+
+// A call-shaped editor operand is a same-row identifier and argument group.
+// Insertion and serialization must agree about which groups belong to it.
+export function isCallPair(head, argumentGroup) {
+  return head?.type === 'token' && head.kind === 'identifier' &&
+    (argumentGroup?.type === 'paren' || argumentGroup?.type === 'bracket')
+}
+
 export function placeholder() {
   return { type: 'placeholder' }
 }
@@ -60,6 +84,22 @@ export function frac(numerator, denominator) {
 
 export function sup(base, upper) {
   return { type: 'sup', base: slotRow(base), upper: slotRow(upper) }
+}
+
+// The Basic buttons carry a fixed postfix mark, not a user-entered
+// exponent. A typed identifier such as "deg" is not a preset.
+export function presetPostfix(node) {
+  if (node?.type !== 'sup' || node.upper.children.length !== 1) return null
+  const mark = node.upper.children[0]
+  return mark.type === 'token' && mark.kind === 'symbol' &&
+    (mark.value === 'deg' || mark.value === 'prime') ? mark.value : null
+}
+
+// Editor rendering and clipboard text must show the same mathematical
+// grouping for a postfix applied to compound selections.
+export function postfixBaseIsAtomic(base) {
+  return base.children.length === 1 &&
+    ['token', 'placeholder', 'paren', 'bracket', 'abs', 'floor', 'ceil', 'sqrt', 'nthroot'].includes(base.children[0].type)
 }
 
 export function sub(base, lower) {
@@ -144,7 +184,13 @@ function keepRange(node, copy) {
 
 export function cloneNode(node) {
   if (node.type === 'row') return keepRange(node, { type: 'row', children: node.children.map(cloneNode) })
-  if (node.type === 'token') return keepRange(node, { type: 'token', kind: node.kind, value: node.value })
+  if (node.type === 'token') {
+    const copy = { type: 'token', kind: node.kind, value: node.value }
+    if (node[SQUARE_DEFAULT_EXPONENT]) copy[SQUARE_DEFAULT_EXPONENT] = true
+    if (node[GREEK_KEY_TOKEN]) copy[GREEK_KEY_TOKEN] = true
+    if (node[KEYBOARD_CALL_PAIR]) copy[KEYBOARD_CALL_PAIR] = node[KEYBOARD_CALL_PAIR]
+    return keepRange(node, copy)
+  }
   if (node.type === 'placeholder') return { type: 'placeholder' }
   const copy = { ...node }
   for (const name of slotNames(node)) setSlot(copy, name, cloneNode(getSlot(node, name)))

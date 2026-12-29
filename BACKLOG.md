@@ -121,3 +121,141 @@ rules. A completion marker links the merged work by PR number.
 - **QT-115:** Plain-English interview walkthrough (docs/WALKTHROUGH.md)
 - **QT-116:** Pre-release bug bash, error-message polish, and clean-checkout verification
 - **QT-117:** Release prep v1.0.0 (version bump, CHANGELOG.md, verified web bundle, READY FOR PUBLISH)
+- **QT-118:** v2 architecture plan: modular WASM packs, tiered size budgets, and shared wire protocol
+- **QT-119:** Split the engine into a core WASM pack (lexer, parser, AST, exact arithmetic, wire codec)
+- **QT-120:** Web pack loader: lazy-load domain WASM packs on demand with caching and fallback
+- **QT-121:** Algebra and solve domain pack extracted behind the shared wire protocol
+- **QT-122:** Calculus domain pack (differentiation, integration, limits, series, ODEs)
+- **QT-123:** Graph analysis pack (sampling, implicit, polar, parametric, POI, inequalities)
+- **QT-124:** Tiered WASM size gates and per-pack size report in CI scripts
+- **QT-125:** Structured math document model with serialization to engine source, plain text, and LaTeX
+- **QT-126:** Lexer and parser upgrade for Unicode glyphs and Greek letter identifiers
+- **QT-127:** Piecewise and condition syntax: brace cases, Desmos {cond: value}, and chained comparisons
+- **QT-128:** Matrix, row and column vector, and indexing syntax
+- **QT-129:** Logic, set, membership, and number-set syntax
+- **QT-130:** Sums, products, multiple integrals, and one-sided and infinite limit syntax
+- **QT-131:** Mixed numbers, long division layout, degrees, factorial, floor, ceiling, and arrow notation
+- **QT-132:** Operation registry: named operations with categories, input templates, and pack routing
+- **QT-133:** Wire protocol v2: structured input trees, operation ids, and typed results
+- **QT-134:** WYSIWYG structured math editor rendering in the live web app
+- **QT-135:** Math editor cursor, placeholder navigation, selection, clipboard, undo, and redo (done, #126)
+- **QT-136:** Symbolab-style keyboard panel shell with tab strip, pinned rows, and collapse (done, #127)
+- **QT-137:** Pinned top row: square, power, square root, nth root, fraction, log base, pi, theta, infinity, integral, d/dx (done, #135)
+- **QT-138:** Pinned bottom action bar: simplify, solve for, inverse, tangent, line, See All
+- **QT-139:** Basic tab: relations, multiplication dot, division, degrees, parentheses, absolute value, composition, f(x), ln, e^x, prime, partial, definite integral, limit, sum, trig (done, #138)
+- **QT-140:** Greek tabs: lowercase (alpha to omega) and uppercase (done, #140)
+- **QT-141:** sin cos tab: trig, hyperbolic, inverse trig, and inverse hyperbolic functions (done, #137)
+- **QT-142:** Operators tab: piecewise templates, relations, brackets, long division, mixed numbers, factorial, degrees, arrow, floor, ceiling
+- **QT-143:** Logic, sets, vectors, number sets, and bars tab
+- **QT-144:** Calculus tab: single, double, and triple integrals, sums, products, limits, derivatives, partials
+- **QT-145:** Matrix tab: preset sizes, custom m x n picker, row and column vectors, and grid editing
+- **QT-146:** Scientific numeric keypad tab with radians and degrees toggle
+- **QT-147:** See All operations menu grouped by subject, and command palette integration
+- **QT-148:** Keyboard and editor responsive, touch, and accessibility pass
+- **QT-149:** Live input validation and preview for structured input
+- **QT-150:** Arithmetic with steps: order of operations, fractions, mixed numbers, rounding, ratios, percents, and interest
+- **QT-151:** Factors, primes, GCD, LCM, modular arithmetic, and number base conversion with steps
+- **QT-152:** Exponent rules with steps, negative and fractional exponents, scientific notation
+- **QT-153:** Radical operations: simplify, multiply, divide, rationalize numerator and denominator, nth roots
+- **QT-154:** Logarithm properties: expand, condense, change of base, log equations and forms
+- **QT-155:** Completing the square and vertex form with steps
+- **QT-156:** Polynomial long division, synthetic division, Ruffini, and polynomial properties
+- **QT-157:** Partial fraction decomposition with steps
+- **QT-158:** Absolute value equations with steps
+- **QT-159:** Absolute value and compound inequalities with steps
+- **QT-160:** Exponential, logarithmic, radical, and trigonometric inequalities with steps
+- **QT-161:** Systems of inequalities with solution region
+- **QT-162:** Solve for a chosen variable, literal equations, and named solving methods
+- **QT-163:** Inverse functions with steps and domain restrictions
+- **QT-164:** Function domain and range with steps
+- **QT-165:** Intercepts, asymptotes, holes, end behavior, and continuity
+- **QT-166:** Critical points, extrema, monotonicity, concavity, inflection, parity, symmetry, and periodicity
+- **QT-167:** Function arithmetic, composition, values, and transformations
+- **QT-168:** Lines: slope, intercepts, forms, parallel and perpendicular lines, intersections, angles
+- **QT-169:** Conic sections: circles, parabolas, ellipses, hyperbolas
+- **QT-170:** Complex numbers: arithmetic, forms, powers, equations, and nth roots
+- **QT-171:** Sequences and finite sequence sums
+- **QT-172:** Trig identities, proofs, exact evaluation, and angle conversions
+- **QT-173:** Piecewise and step function analysis, floor and ceiling equations
+- **QT-174:** Proof by induction for sums, divisibility, and inequalities
+- **QT-175:** Plane and solid geometry: triangles, quadrilaterals, circles, and common solids
+- **QT-176:** Sigma sums and Pi products, finite and infinite
+- **QT-177:** Limit methods: factoring, rationalizing, squeeze, one-sided, infinite, sequences, and multivariable limits
+- **QT-178:** Derivative from the definition, difference quotient, and second implicit derivatives
+- **QT-179:** Tangent and normal lines, horizontal tangents, tangents to conics, and linear approximation
+- **QT-180:** Trigonometric substitution and Weierstrass substitution integrals
+- **QT-181:** Improper integrals with convergence checks
+- **QT-182:** Double and triple integrals, including polar, cylindrical, and spherical coordinates
+- **QT-183:** Area, arc length, and surfaces and solids of revolution
+- **QT-184:** Numerical methods: Riemann, midpoint, trapezoidal, and Simpson integration, and Newton-Raphson
+- **QT-185:** Gradient and directional derivatives with steps
+- **QT-186:** Divergence, curl, Laplacian, and vector field checks
+- **QT-187:** Jacobian matrix and determinant, Hessian, and Wronskian
+- **QT-188:** Multivariable extrema and tangent planes
+- **QT-189:** Series convergence tests with steps
+- **QT-190:** Power series radius and interval of convergence, and Taylor series extensions
+- **QT-191:** Laplace transforms with steps
+- **QT-192:** Inverse Laplace transforms and solving IVPs with Laplace transforms
+- **QT-193:** Fourier series and Fourier transforms
+- **QT-194:** Second-order and higher-order linear ODEs, including Cauchy-Euler equations
+- **QT-195:** First-order ODE types: exact, homogeneous, Bernoulli, and substitution
+- **QT-196:** Systems of linear differential equations
+- **QT-197:** Series solutions of ODEs and Frobenius method
+- **QT-198:** Matrix trace, rank, minors, cofactors, adjoint, and row echelon form
+- **QT-199:** Eigenvalues, eigenvectors, characteristic polynomial, and diagonalization
+- **QT-200:** LU decomposition with steps
+- **QT-201:** Gram-Schmidt orthogonalization and QR decomposition
+- **QT-202:** Singular value decomposition
+- **QT-203:** Null space, column space, row space, linear independence, span, and basis
+- **QT-204:** Matrix equations, matrix inverse method, and matrix exponential
+- **QT-205:** Vector operations, projections, and orthogonality
+- **QT-206:** Propositional logic, truth tables, and boolean algebra simplification
+- **QT-207:** Set operations: union, intersection, difference, complement, cardinality, power set, Cartesian product
+- **QT-208:** Factorials, permutations, combinations, binomial expansion, and basic probability
+- **QT-209:** Descriptive statistics: mode, quartiles, IQR, range, midrange, geometric and harmonic means
+- **QT-210:** Probability distributions: normal, binomial, Poisson, t, chi-square, uniform
+- **QT-211:** Confidence intervals and hypothesis tests
+- **QT-212:** Regression statistics: least squares steps, correlation, residuals, and prediction
+- **QT-213:** Desmos-style expression list with item types, add item menu, hide and show, drag reorder
+- **QT-214:** Folders and note items in the expression list
+- **QT-215:** Image items on the graph with position, size, rotation, and opacity
+- **QT-216:** Plot points and lists of points with static and dynamic labels
+- **QT-217:** Draggable movable points bound to variables
+- **QT-218:** Tables with computed columns, drag to edit, zoom fit, and connected points
+- **QT-219:** Lists: literals, ranges, elementwise operations, and list comprehensions
+- **QT-220:** List operations and statistics functions
+- **QT-221:** Regression suite with built-in models and custom tilde regressions
+- **QT-222:** Slider bounds, step, animation modes, and speed
+- **QT-223:** Histogram, dot plot, and box plot
+- **QT-224:** Distribution plots and distribution functions
+- **QT-225:** Polygons, segments, and 2D geometry helpers
+- **QT-226:** Restrictions with and/or, shading between curves, and dashed strict inequalities
+- **QT-227:** Style menu: line styles, thickness, opacity, point styles, fills, and custom colors
+- **QT-228:** Graph settings: bounds, log axes, grids, labels, angle mode, and parametric domain controls
+- **QT-229:** Complex mode: complex arithmetic and plotting complex values
+- **QT-230:** Recursion, actions (->), clickable objects, and ticker
+- **QT-231:** Audio Trace, reverse contrast, enlarged display, projector mode, and braille options
+- **QT-232:** Workspace save, shareable URL state, JSON import and export, PNG and SVG export in the live app
+- **QT-233:** Desmos keyboard shortcuts and graph keypad layout
+- **QT-234:** Inference items in the expression list
+- **QT-235:** 3D viewport: WebGL renderer, cube, axes, grid planes, and camera orbit, zoom, and pan
+- **QT-236:** Explicit surfaces z = f(x, y) and y = f(x, z) meshing
+- **QT-237:** Implicit surfaces F(x, y, z) = c by marching cubes
+- **QT-238:** 3D parametric curves (t) and parametric surfaces (u, v)
+- **QT-239:** Spherical and cylindrical coordinates in 3D
+- **QT-240:** 3D points, segments, vectors, triangles, spheres, planes, and point operations
+- **QT-241:** 3D inequalities, regions, and restrictions including surface slices
+- **QT-242:** 3D rendering options and graph settings
+- **QT-243:** 3D tables and lists of points
+- **QT-244:** Sliders and animation in 3D
+- **QT-245:** 3D save, share, PNG export, and folders, notes, and images in the 3D list
+- **QT-246:** Bring v1 features missing from the live web app into ui/web/app and keep the desktop build aligned
+- **QT-247:** Symbolab parity suite: golden cases for every keyboard key and See All operation
+- **QT-248:** Desmos 2D and 3D parity suite: Playwright scenarios and screenshot goldens
+- **QT-249:** v2 performance and size benchmarks
+- **QT-250:** Fuzzing campaign for new syntax, packs, and wire protocol v2
+- **QT-251:** Accessibility audit for v2 editor, keyboard, graph items, and 3D
+- **QT-252:** README, CHANGELOG, and docs/media refresh for v2
+- **QT-253:** v2 bug bash and error message polish
+- **QT-254:** Release prep v2.0.0 (version bump, CHANGELOG, verified bundles, READY FOR PUBLISH)
+- **QT-255:** Fix ODE answer exponent parentheses in formatting and LaTeX typesetting

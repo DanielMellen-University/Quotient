@@ -22,6 +22,7 @@ import { existsSync } from 'node:fs'
 import { join, extname, resolve, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { keyboardScenarios } from './check-keyboard-panel-e2e.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const webDir = resolve(process.argv[2] || join(root, 'build/ui-check/web'))
@@ -288,6 +289,7 @@ export class Page {
     const named = {
       Enter: ['Enter', 13], Escape: ['Escape', 27], Tab: ['Tab', 9], Backspace: ['Backspace', 8],
       ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39],
+      Home: ["Home", 36], End: ["End", 35],
     }
     const [code, vk] = named[key] || ['Key' + key.toUpperCase(), key.toUpperCase().charCodeAt(0)]
     const text = key.length === 1 && !(modifiers & 2) && !(modifiers & 1) ? key : undefined
@@ -535,6 +537,8 @@ scenario('toggle dark mode', async page => {
   assert(await page.find('Dark mode: on'), 'toggle did not switch back to dark')
   return 'dark ' + dark.luminance.toFixed(1) + ' -> light ' + light.luminance.toFixed(1) + ' -> dark'
 })
+
+scenarios.push(...keyboardScenarios)
 
 export async function runSuite(webDirPath, chromeBin) {
   const server = await serveBundle(webDirPath)

@@ -16,10 +16,10 @@
 
 import {
   abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, matrix,
-  floor, nthroot, paren, row, sqrt, sub, subsup, sup, token,
+  floor, nthroot, paren, row, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
-const SYMBOL_WORDS = new Set(['pi', 'inf', 'infinity', 'e', 'i'])
+import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT } from './math-serialize.js'
 
 function lex(source) {
   const tokens = []
@@ -288,7 +288,7 @@ class TypingParser {
       this.next()
       const after = this.peek()
       if (after.type === '(') return this.call(t.text)
-      return [span(token(t.text, SYMBOL_WORDS.has(t.text) ? 'symbol' : 'identifier'), t.start, t.end)]
+      return [span(token(t.text, typingWordKind(t.text)), t.start, t.end)]
     }
     if (t.type === '(') return [this.group('(', ')')]
     if (t.type === '[') {
@@ -441,7 +441,7 @@ export function documentFromTyping(text) {
   return doc
 }
 
-import { getSlot, isEmptyRow, slotNames } from './math-doc.js'
+import { getSlot, isEmptyRow, rowAt, slotNames } from './math-doc.js'
 
 // Finds the caret position { path, offset } for a linear caret offset.
 // Picks the deepest slot whose source span contains the offset, then the
@@ -486,4 +486,172 @@ export function documentFromTypingAt(text, offset) {
   const at = offset == null ? String(text == null ? '' : text).length : offset
   doc.caret = caretForOffset(doc, at)
   return doc
+}
+
+// Best native-input offset for a gap in the typeset tree. Adjacent slots
+// can share an offset, so the editor retains the structured path separately.
+export function offsetForPosition(doc, position, textLength) {
+  const r = rowAt(doc.root, position.path)
+  if (!r) return Math.max(0, textLength)
+  const left = position.offset > 0 ? sourceRange(r.children[position.offset - 1]) : null
+  const right = sourceRange(r.children[position.offset])
+  const range = position.path.length ? sourceRange(r) : null
+  const fallback = position.path.length
+    ? offsetForPosition(doc, { path: position.path.slice(0, -1), offset: position.path.at(-1).index + 1 }, textLength)
+    : position.offset === 0 ? 0 : textLength
+  const value = left?.end ?? right?.start ?? range?.start ?? fallback
+  return Math.max(0, Math.min(textLength, value))
+}
+
+export function documentFromInputSelection(value, start, end = start, direction = 'none', parsed = null) {
+  const doc = parsed || documentFromTyping(value)
+  const length = String(value ?? '').length
+  function edge(offset) {
+    if (offset <= 0) return { path: [], offset: 0 }
+    if (offset >= length) return { path: [], offset: isEmptyRow(doc.root) ? 0 : doc.root.children.length }
+    return caretForOffset(doc, offset)
+  }
+  if (start === end) {
+    doc.caret = caretForOffset(doc, start ?? length)
+  } else {
+    doc.anchor = edge(direction === 'backward' ? end : start)
+    doc.caret = edge(direction === 'backward' ? start : end)
+  }
+  return doc
+}
+
+const LATEX_WORDS = new Set(('alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega').split(' '))
+const LATEX_OPERATORS = new Map([
+  ['cdot', '*'], ['times', '*'], ['div', '/'], ['le', '<='], ['leq', '<='],
+  ['ge', '>='], ['geq', '>='], ['ne', '!='], ['neq', '!='], ['infty', 'inf'],
+])
+
+// Parse math notation copied by a calculator, not general TeX. Accepted
+// commands create existing expression nodes rather than generating markup.
+export function documentFromClipboardLatex(text) {
+  if (typeof text !== 'string' || text.length > 16384) return null
+  let source = text.trim()
+  if (source.startsWith('$$') && source.endsWith('$$')) source = source.slice(2, -2)
+  else if (source.startsWith('$') && source.endsWith('$')) source = source.slice(1, -1)
+  else if ((source.startsWith('\\(') && source.endsWith('\\)')) ||
+    (source.startsWith('\\[') && source.endsWith('\\]'))) source = source.slice(2, -2)
+  let i = 0
+  const skip = () => { while (i < source.length && /\s/.test(source[i])) i++ }
+  const fail = () => { throw new TypeError('Unsupported or incomplete math LaTeX') }
+  const nodes = r => isEmptyRow(r) ? [] : r.children
+  function command() {
+    if (source[i++] !== '\\') fail()
+    const n = /^[A-Za-z]+/.exec(source.slice(i))
+    if (!n) return source[i++] || fail()
+    i += n[0].length
+    return n[0]
+  }
+  function group(open, close, depth) {
+    skip()
+    if (source[i++] !== open) fail()
+    const content = read(close, depth)
+    if (source[i++] !== close) fail()
+    return row(content)
+  }
+  function script(depth) {
+    skip()
+    if (source[i] === '{') return group('{', '}', depth)
+    if (source[i] === '\\') return row(macro(depth))
+    if (i === source.length || !/[A-Za-z0-9+-]/.test(source[i])) fail()
+    return documentFromTyping(source[i++]).root
+  }
+  function macro(depth) {
+    const name = command()
+    if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
+      return [frac(group('{', '}', depth), group('{', '}', depth))]
+    }
+    if (name === 'sqrt') {
+      skip()
+      const index = source[i] === '[' ? group('[', ']', depth) : null
+      const content = group('{', '}', depth)
+      return [index ? nthroot(index, content) : sqrt(content)]
+    }
+    if (name === 'mathrm' || name === 'operatorname' || name === 'mathit') return nodes(group('{', '}', depth))
+    if (name === 'square') return []
+    if (name === 'left') {
+      skip()
+      const opening = source[i] === '\\' ? command() : source[i++]
+      const pairs = { '(': [')', paren], '[': [']', bracket], '|': ['|', abs], lfloor: ['rfloor', floor], lceil: ['rceil', ceil] }
+      const pair = pairs[opening]
+      if (!Array.isArray(pair)) fail()
+      const content = read('\\right', depth)
+      if (command() !== 'right') fail()
+      skip()
+      const closing = source[i] === '\\' ? command() : source[i++]
+      if (closing !== pair[0]) fail()
+      return [pair[1](content)]
+    }
+    if (LATEX_WORDS.has(name)) return [token(name, 'identifier')]
+    if (LATEX_OPERATORS.has(name)) return [token(LATEX_OPERATORS.get(name), name === 'infty' ? 'symbol' : 'operator')]
+    if (name === ',' || name === '!' || name === ';' || name === ' ') return []
+    if (['{', '}', '%', '#', '&', '_', '$'].includes(name)) return [token(name)]
+    fail()
+  }
+  function read(stop, depth) {
+    if (depth > 24) fail()
+    const out = []
+    let raw = ''
+    const flush = () => {
+      if (!raw) return
+      out.push(...nodes(documentFromTyping(raw).root))
+      raw = ''
+    }
+    while (i < source.length && (!stop || !source.startsWith(stop, i))) {
+      const ch = source[i]
+      if (ch === '\\') { flush(); out.push(...macro(depth + 1)); continue }
+      if (ch === '{') {
+        flush()
+        const grp = group('{', '}', depth + 1)
+        skip()
+        if ((source[i] === '^' || source[i] === '_') && !isEmptyRow(grp)) out.push(grp)
+        else out.push(...nodes(grp))
+        continue
+      }
+      if (ch === '^' || ch === '_') {
+        flush()
+        i++
+        const base = out.pop()
+        const body = script(depth + 1)
+        if (base?.type === 'sub' && ch === '^') out.push(subsup(base.base, base.lower, body))
+        else if (base?.type === 'sup' && ch === '_') out.push(subsup(base.base, body, base.upper))
+        else out.push(ch === '^' ? sup(base, body) : sub(base, body))
+        continue
+      }
+      if (ch === '}' || ch === '$') fail()
+      raw += ch
+      i++
+    }
+    flush()
+    return out
+  }
+  try {
+    const content = read('', 0)
+    return i === source.length && content.length ? createDocument(content) : null
+  } catch {
+    return null
+  }
+}
+
+export function documentFromMathClipboard({ structure = '', latex = '', plain = '' } = {}) {
+  const exact = expressionFromClipboardJson(structure)
+  if (exact && !isEmptyRow(exact)) return createDocument(exact)
+  const parsed = documentFromClipboardLatex(latex)
+  if (parsed) return parsed
+  if (typeof plain !== 'string' || !plain.trim() || plain.length > MATH_CLIPBOARD_LIMIT) return null
+  if (/\\[A-Za-z]|^\s*\$/.test(plain)) {
+    const formatted = documentFromClipboardLatex(plain)
+    if (formatted) return formatted
+  }
+  try {
+    const doc = documentFromTyping(plain.replace(/[\r\n]+/g, ' '))
+    return isEmptyRow(doc.root) ? null : doc
+  } catch {
+    // Extremely deep or malformed input should not affect the active editor.
+    return null
+  }
 }

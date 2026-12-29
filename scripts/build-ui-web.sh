@@ -7,7 +7,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 out=${1:-"$root/build/ui-web"}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
-cp -- "$root/ui/web/app/"{app.js,engine.js,graph.js,mathfmt.js,solve.js,pack-loader.js,operation-registry.js,operations-data.js,operations-ui.js,math-doc.js,math-edit.js,math-serialize.js,math-linear.js,math-templates.js,math-render.js,math-typing.js,math-editor.js,app.css} "$out/"
+cp -- "$root/ui/web/app/"{app.js,engine.js,graph.js,mathfmt.js,solve.js,pack-loader.js,operation-registry.js,operations-data.js,operations-ui.js,math-doc.js,math-edit.js,math-serialize.js,math-linear.js,math-templates.js,math-render.js,math-typing.js,math-editor.js,keyboard-panel.js,app.css} "$out/"
 
 cd -- "$root"
 export UI_WASM_LD=${UI_WASM_LD:-${BLOOD_WASM_LD:-$(command -v wasm-ld)}}

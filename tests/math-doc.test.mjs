@@ -1,3 +1,4 @@
+import { documentFromMathClipboard } from '../ui/web/app/math-typing.js'
 // QT-125: unit tests for the structured math document model.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -356,7 +357,7 @@ test('wrap selection in fraction, radical, superscript, and parentheses', () => 
   assert.equal(none.caret.path[0].slot, 'radicand')
 })
 
-import { toEngineSource } from '../ui/web/app/math-serialize.js'
+import { toEditorSource, toEngineSource } from '../ui/web/app/math-serialize.js'
 
 function source(doc) {
   return toEngineSource(doc)
@@ -451,6 +452,27 @@ test('plain text is readable and marks empty slots', () => {
   assert.equal(toPlainText(createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }], [num(0)])])), '{ x if x>0; 0 otherwise }')
 })
 
+test('plain text preserves the boundaries of adjacent Greek factors and authored names', () => {
+  const constant = token('pi', 'symbol')
+  for (const [factors, spelling] of [
+    [[id('alpha'), id('beta')], 'alpha beta'],
+    [[id('A'), id('B')], 'A B'],
+    [[constant, id('Pi')], 'pi Pi'],
+    [[id('Pi'), constant], 'Pi pi'],
+  ]) {
+    const doc = createDocument(factors)
+    assert.equal(toPlainText(doc), spelling)
+    assert.equal(source(doc).source, spelling)
+    const pasted = documentFromMathClipboard({ plain: toPlainText(doc) })
+    assert.deepEqual(pasted.root.children.map(({ kind, value }) => [kind, value]),
+      factors.map(({ kind, value }) => [kind, value]))
+  }
+  assert.equal(toPlainText(createDocument([id('alphabeta')])), 'alphabeta')
+  assert.equal(toPlainText(createDocument([num(2), id('alpha'), id('beta')])), '2alpha beta')
+  assert.equal(toPlainText(createDocument([frac([id('alpha'), id('beta')], [constant, id('Pi')])])), '(alpha beta)/(pi Pi)')
+  assert.equal(toPlainText(createDocument([id('sin'), paren([id('alpha')])])), 'sin(alpha)')
+})
+
 import { toLatex, toTree } from '../ui/web/app/math-serialize.js'
 
 test('LaTeX renders structures and draws empty slots as square boxes', () => {
@@ -498,7 +520,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { buildTemplate, insertTemplateByName, templateNames } from '../ui/web/app/math-templates.js'
+import { BASIC_TEMPLATES, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -506,6 +528,73 @@ test('keyboard templates cover the Symbolab tabs', () => {
   assert.ok(names.length >= 100, 'template count ' + names.length)
   for (const name of ['square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi', 'integral', 'ddx', 'piecewise-2', 'matrix-2x2', 'column-vector-7', 'alpha', 'Omega', 'arcsin']) {
     assert.ok(names.includes(name), name)
+  }
+})
+
+test('lowercase Greek keyboard follows the whole alphabet with pi as a constant', () => {
+  assert.equal(GREEK_LOWER_KEYS.map(key => key.caption).join(''), 'αβγδεζηθικλμνξοπρστυφχψω')
+  assert.equal(new Set(GREEK_LOWER_KEYS.map(key => key.id)).size, 24)
+  for (const key of GREEK_LOWER_KEYS) {
+    assert.equal(key.label, 'Lowercase Greek ' + key.id)
+    assert.deepEqual(buildTemplate(key.id).nodes, [
+      token(key.id, key.id === 'pi' ? 'symbol' : 'identifier'),
+    ])
+  }
+})
+
+test('all lowercase Greek names render as their mathematical glyphs and pi stays upright', () => {
+  for (const key of GREEK_LOWER_KEYS) {
+    const doc = createDocument(buildTemplate(key.id).nodes)
+    const kind = key.id === 'pi' ? 'sym' : 'id'
+    assert.ok(renderMath(doc).includes('mq-tok mq-' + kind + '">' + key.caption + '</span>'), key.id)
+  }
+})
+
+test('uppercase Greek keyboard follows the design and keeps capital Pi an identifier', () => {
+  assert.equal(GREEK_UPPER_KEYS.map(key => key.caption).join(''), 'ABΓΔEZHΘKΛMNΞΠPΣTΥΦXΨΩ')
+  assert.equal(new Set(GREEK_UPPER_KEYS.map(key => key.id)).size, 22)
+  assert.equal(new Set(GREEK_UPPER_KEYS.map(key => key.label)).size, 22)
+  for (const key of GREEK_UPPER_KEYS) {
+    assert.match(key.label, /^Uppercase Greek /)
+    assert.deepEqual(buildTemplate(key.id).nodes, [token(key.id, 'identifier')])
+  }
+  assert.equal(buildTemplate('Pi').nodes[0].kind, 'identifier')
+  assert.equal(buildTemplate('pi').nodes[0].kind, 'symbol')
+})
+
+test('uppercase Greek glyphs use italic identifier styling, including Pi and Upsilon', () => {
+  for (const key of GREEK_UPPER_KEYS) {
+    const doc = createDocument(buildTemplate(key.id).nodes)
+    assert.ok(renderMath(doc).includes('mq-tok mq-id">' + key.caption + '</span>'), key.id)
+  }
+})
+
+test('Greek key glyphs edit atomically without changing authored names or wire data', () => {
+  const original = createDocument()
+  insertTemplateByName(original, 'beta', edit)
+  assert.deepEqual(JSON.parse(JSON.stringify(original.root)).children, [id('beta')])
+
+  const fresh = createDocument(original.root.children)
+  edit.insertTypedExpression(fresh, row([id('x')]), true)
+  assert.equal(source(fresh).source, 'beta x')
+  edit.backspaceExpression(fresh)
+  edit.backspaceExpression(fresh)
+  assert.ok(isEmptyRow(fresh.root))
+
+  const typed = createDocument([id('beta')])
+  edit.backspaceExpression(typed)
+  assert.equal(source(typed).source, 'bet')
+})
+
+test('pinned top templates have exact order, labels and independently buildable IDs', () => {
+  assert.deepEqual(PINNED_TOP_TEMPLATES.map(key => key.id), [
+    'square', 'power', 'sqrt', 'nthroot', 'fraction', 'logbase', 'pi',
+    'theta', 'infinity', 'integral', 'ddx',
+  ])
+  assert.equal(new Set(PINNED_TOP_TEMPLATES.map(key => key.label)).size, 11)
+  for (const key of PINNED_TOP_TEMPLATES) {
+    assert.ok(key.caption && Object.isFrozen(key))
+    valid(createDocument(buildTemplate(key.id).nodes))
   }
 })
 
@@ -533,6 +622,135 @@ test('template insertion moves the caret into the first empty slot', () => {
   type(f, 'x')
   assert.equal(source(f).source, 'sin(x)')
   assert.equal(buildTemplate('mixed').nodes.length, 2)
+})
+
+test('a filled square leaves the caret after the power instead of inside its base', () => {
+  const blank = createDocument()
+  insertTemplateByName(blank, 'square', edit)
+  assert.deepEqual(blank.caret, { path: [{ index: 0, slot: 'base' }], offset: 0 })
+  const filled = type(createDocument(), 'x')
+  insertTemplateByName(filled, 'square', edit)
+  assert.deepEqual(filled.caret, { path: [], offset: 1 })
+  assert.equal(source(filled).source, 'x^2')
+})
+
+test('pinned powers preserve operator and punctuation boundaries before a fresh base', () => {
+  for (const [boundary, name, recipe, wanted] of [
+    ['=', 'square', '^2', 'x = ^2'],
+    ['+', 'square', '^2', 'x + ^2'],
+    ['*', 'power', '^', 'x * ^'],
+    ['>=', 'power', '^', 'x >= ^'],
+    [',', 'power', '^', 'x, ^'],
+  ]) {
+    const kind = boundary === ',' ? 'symbol' : 'operator'
+    const doc = createDocument([id('x'), token(boundary, kind)])
+    insertTemplateByName(doc, name, edit)
+    valid(doc)
+    assert.equal(toEditorSource(doc), wanted)
+    assert.equal(doc.root.children[1].value, boundary)
+    assert.ok(isEmptyRow(doc.root.children[2].base))
+    assert.deepEqual(doc.caret, { path: [{ index: 2, slot: 'base' }], offset: 0 }, recipe)
+  }
+  const mid = createDocument([id('x'), op('+'), id('y')])
+  edit.setCaret(mid, [], 2)
+  insertTemplateByName(mid, 'square', edit)
+  valid(mid)
+  assert.equal(mid.root.children[3].value, 'y')
+  assert.ok(isEmptyRow(mid.root.children[2].base))
+})
+
+test('pinned powers wrap complete factorial operands and intact function calls', () => {
+  for (const [base, key, expected, caret] of [
+    [[id('x'), token('!', 'symbol')], 'square', '(x!)^2', []],
+    [[id('x'), token('!', 'symbol'), token('!', 'symbol')], 'power', '(x!!)^', [{ index: 0, slot: 'upper' }]],
+    [[id('sin'), paren([id('x')])], 'power', '(sin(x))^', [{ index: 0, slot: 'upper' }]],
+    [[id('sin'), paren([id('x')]), token('!', 'symbol')], 'square', '(sin(x)!)^2', []],
+  ]) {
+    const doc = createDocument(base)
+    insertTemplateByName(doc, key, edit)
+    valid(doc)
+    assert.equal(toEditorSource(doc), expected)
+    assert.equal(doc.root.children.length, 1)
+    assert.equal(doc.root.children[0].base.children.length, base.length)
+    assert.deepEqual(doc.caret.path, caret)
+  }
+})
+
+test('pinned powers preserve the serializer’s bracketed call operand, including its postfix', () => {
+  for (const [nodes, before, display, serialized] of [
+    [[id('sin'), bracket([id('x')])], 'sin(x)', '(sin[x])^2', '(sin(x))^2'],
+    [[id('cos'), bracket([id('sin'), bracket([id('x')])]), token('!', 'symbol')],
+      'cos(sin(x))!', '(cos[sin[x]]!)^2', '(cos(sin(x))!)^2'],
+  ]) {
+    const doc = createDocument(nodes)
+    assert.equal(source(doc).source, before)
+    insertTemplateByName(doc, 'square', edit)
+    valid(doc)
+    assert.equal(toEditorSource(doc), display)
+    assert.equal(source(doc).source, serialized)
+    assert.equal(doc.root.children[0].base.children.length, nodes.length)
+    assert.deepEqual(doc.caret, { path: [], offset: 1 })
+  }
+
+  const coefficient = createDocument([num(2), bracket([id('x')])])
+  insertTemplateByName(coefficient, 'square', edit)
+  valid(coefficient)
+  assert.equal(coefficient.root.children[0].value, '2', 'numeric coefficients are not call heads')
+  assert.equal(coefficient.root.children[1].base.children[0].type, 'bracket')
+})
+
+test('cancelling a blank square removes its automatic exponent but preserves edits', () => {
+  const square = () => {
+    const doc = createDocument([id('x'), op('+')])
+    insertTemplateByName(doc, 'square', edit)
+    return doc
+  }
+  const untouched = square()
+  assert.deepEqual(toTree(untouched).children[2].upper.children, [{ type: 'token', kind: 'number', value: '2' }])
+  edit.backspaceExpression(untouched)
+  valid(untouched)
+  assert.equal(toEditorSource(untouched), 'x + ')
+  assert.deepEqual(untouched.caret, { path: [], offset: 2 })
+
+  const edited = square()
+  edit.setCaret(edited, [{ index: 2, slot: 'upper' }], 1)
+  edit.backspaceExpression(edited)
+  edit.insertTypedExpression(edited, row([num(2)]))
+  edit.setCaret(edited, [{ index: 2, slot: 'base' }], 0)
+  edit.backspaceExpression(edited)
+  valid(edited)
+  assert.equal(toEditorSource(edited), 'x + 2', 'an explicitly retyped 2 is user input')
+})
+
+test('symbol template insertion replaces a selected expression across slots', () => {
+  const doc = createDocument([frac([id('a')], [id('b')])])
+  edit.setSelection(doc,
+    { path: [{ index: 0, slot: 'numerator' }], offset: 0 },
+    { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+  insertTemplateByName(doc, 'pi', edit)
+  valid(doc)
+  assert.equal(source(doc).source, 'pi')
+  assert.deepEqual(doc.caret, { path: [], offset: 1 })
+})
+
+test('a template applied across fraction slots uses the displayed whole selection', () => {
+  const selected = () => {
+    const doc = createDocument([frac([id('a')], [id('b')])])
+    edit.setSelection(doc,
+      { path: [{ index: 0, slot: 'numerator' }], offset: 0 },
+      { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+    return doc
+  }
+  const wrapped = selected()
+  insertTemplateByName(wrapped, 'power', edit)
+  valid(wrapped)
+  assert.equal(wrapped.root.children[0].base.children[0].type, 'frac')
+  assert.deepEqual(wrapped.caret, { path: [{ index: 0, slot: 'upper' }], offset: 0 })
+  const replaced = selected()
+  insertTemplateByName(replaced, 'sqrt', edit)
+  valid(replaced)
+  assert.deepEqual(replaced.caret, { path: [{ index: 0, slot: 'radicand' }], offset: 0 })
+  assert.equal(replaced.root.children[0].type, 'sqrt')
 })
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -638,4 +856,358 @@ test('random edit sequences keep the invariants after every edit', () => {
       if (out.incomplete) assert.ok(out.emptySlots.length > 0)
     }
   }
+})
+
+test('Basic relations keep their order and write canonical operators', () => {
+  assert.deepEqual(BASIC_TEMPLATES.slice(0, 2).map(({ id, caption }) => [id, caption]), [
+    ['>=', '≥'], ['<=', '≤'],
+  ])
+  for (const { id } of BASIC_TEMPLATES.slice(0, 2)) {
+    const doc = type(createDocument(), 'x')
+    insertTemplateByName(doc, id, edit)
+    type(doc, 'y')
+    assert.equal(source(doc).source, 'x ' + id + ' y')
+  }
+})
+
+test('Basic multiplication and division preserve symbol and fraction semantics', () => {
+  const product = type(createDocument(), 'x')
+  insertTemplateByName(product, 'cdot', edit)
+  type(product, 'y')
+  assert.equal(source(product).source, 'x * y')
+  const quotient = createDocument()
+  insertTemplateByName(quotient, 'divide', edit)
+  assert.deepEqual(quotient.caret.path, [{ index: 0, slot: 'numerator' }])
+  type(quotient, 'x')
+  assert.ok(edit.movePlaceholder(quotient, 1))
+  type(quotient, 'y')
+  assert.equal(source(quotient).source, '(x)/(y)')
+})
+
+test('Basic composition enters the innermost argument of nested function calls', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'compose', edit)
+  assert.deepEqual(doc.caret, {
+    path: [{ index: 1, slot: 'body' }, { index: 1, slot: 'body' }], offset: 0,
+  })
+  assert.equal(source(doc).incomplete, true)
+  type(doc, 'x')
+  valid(doc)
+  assert.equal(source(doc).source, 'f(g(x))')
+})
+
+test('Basic Degrees attach to the selected angle', () => {
+  const doc = createDocument([num(90)])
+  insertTemplateByName(doc, 'degrees', edit)
+  assert.equal(doc.root.children[0].base.children[0].value, '90')
+  assert.equal(doc.root.children[0].upper.children[0].value, 'deg')
+})
+
+test('Basic Parentheses focus their grouped expression', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'paren', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'x')
+  assert.equal(source(doc).source, '(x)')
+})
+
+test('Basic Absolute value focuses inside its bars', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'abs', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'abs(x)')
+})
+
+test('Basic f of x focuses the function argument', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'fx', edit)
+  assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'body' }], offset: 0 })
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'f(x)')
+})
+
+test('Basic Natural log has an editable argument', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'ln', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'ln(x)')
+})
+
+test('Basic Exponential preserves e and enters its exponent', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'exp', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'upper')
+  type(doc, 'x')
+  assert.equal(source(doc).source, '(e)^x')
+})
+
+test('Basic Prime stays with its operand', () => {
+  const doc = type(createDocument(), 'x')
+  insertTemplateByName(doc, 'prime', edit)
+  assert.equal(doc.root.children[0].base.children[0].value, 'x')
+  assert.equal(doc.root.children[0].upper.children[0].value, 'prime')
+})
+
+test('Basic Partial derivative retains body and variable slots', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'partial', edit)
+  assert.equal(doc.caret.path.at(-1).slot, 'body')
+  type(doc, 'f')
+  assert.ok(edit.movePlaceholder(doc, 1))
+  type(doc, 'x')
+  assert.equal(source(doc).source, 'partial(f, x)')
+})
+
+test('Basic Definite integral enters lower then upper bound', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'definite-integral', edit)
+  for (const [slot, text] of [['lower', '0'], ['upper', '1'], ['body', 'x'], ['variable', 't']]) {
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    type(doc, text)
+    if (slot !== 'variable') assert.ok(edit.movePlaceholder(doc, 1))
+  }
+  assert.equal(source(doc).source, 'int(x, t, 0, 1)')
+})
+
+test('Basic Limit enters its destination and keeps a variable slot', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'limit', edit)
+  for (const [slot, text] of [['lower', '0'], ['body', 'f'], ['variable', 'x']]) {
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    type(doc, text)
+    if (slot !== 'variable') assert.ok(edit.movePlaceholder(doc, 1))
+  }
+  assert.equal(source(doc).source, 'limit(f, x, 0)')
+})
+
+test('Basic Summation retains bounds body and index', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'sum', edit)
+  for (const [slot, text] of [['lower', '1'], ['upper', '4'], ['body', 'k'], ['variable', 'k']]) {
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    type(doc, text)
+    if (slot !== 'variable') assert.ok(edit.movePlaceholder(doc, 1))
+  }
+  assert.equal(source(doc).source, 'sum(k, k, 1, 4)')
+})
+
+test('Basic direct trig keys share their call templates', () => {
+  for (const name of ['sin', 'cos', 'tan']) {
+    assert.equal(BASIC_TEMPLATES.filter(key => key.id === name).length, 1)
+    const doc = createDocument()
+    insertTemplateByName(doc, name, edit)
+    assert.equal(doc.caret.path.at(-1).slot, 'body')
+    type(doc, 'x')
+    assert.equal(source(doc).source, name + '(x)')
+  }
+})
+
+test('Basic reciprocal trig keys share their call templates', () => {
+  for (const name of ['cot', 'csc', 'sec']) {
+    assert.equal(BASIC_TEMPLATES.filter(key => key.id === name).length, 1)
+    const doc = createDocument()
+    insertTemplateByName(doc, name, edit)
+    assert.equal(doc.caret.path.at(-1).slot, 'body')
+    type(doc, 'x')
+    assert.equal(source(doc).source, name + '(x)')
+  }
+})
+
+test('Basic degrees displays a degree mark but serializes an actual radian conversion', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'degrees', edit)
+  assert.equal(source(doc).incomplete, true)
+  assert.equal(toEditorSource(doc), '°')
+  insertToken(doc, '90', 'number')
+  assert.equal(toEditorSource(doc), '(90 * pi / 180)')
+  assert.equal(source(doc).source, '(90 * pi / 180)')
+  assert.equal(toPlainText(doc), '90°')
+  assert.match(renderMath(doc), /°/)
+  assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'circ'))
+})
+
+import { renderMath } from '../ui/web/app/math-render.js'
+
+test('Basic prime serializes the supported postfix derivative notation, not a power', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'prime', edit)
+  assert.equal(source(doc).incomplete, true)
+  assert.equal(toEditorSource(doc), '′')
+  type(doc, 'x')
+  assert.equal(toEditorSource(doc), 'x′')
+  assert.equal(source(doc).source, 'x′')
+  assert.equal(toPlainText(doc), 'x′')
+  assert.match(renderMath(doc), /′/)
+  assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'prime'))
+})
+
+test('empty Basic postfix templates cancel without leaving synthetic exponent text', () => {
+  for (const id of ['degrees', 'prime']) {
+    const doc = createDocument()
+    insertTemplateByName(doc, id, edit)
+    edit.backspaceExpression(doc)
+    assert.equal(toEditorSource(doc), '')
+    assert.deepEqual(doc.caret, { path: [], offset: 0 })
+    valid(doc)
+  }
+  const explicit = createDocument([sup(emptyRow(), row([id('prime')]))])
+  setCaret(explicit, [{ index: 0, slot: 'base' }], 0)
+  edit.backspaceExpression(explicit)
+  assert.equal(toEditorSource(explicit), 'prime', 'preserve a user-authored exponent')
+})
+
+test('authored deg and prime identifiers do not render or copy as Basic suffix marks', () => {
+  for (const ident of ['deg', 'prime']) {
+    for (const doc of [createDocument([id(ident)]), createDocument([sup(row([id('x')]), row([id(ident)]))])]) {
+      assert.match(renderMath(doc), new RegExp('>' + ident + '<'))
+      assert.doesNotMatch(renderMath(doc), /[°′]/)
+      assert.ok(toLatex(doc).includes(String.fromCharCode(92) + 'mathrm{' + ident + '}'))
+    }
+    assert.equal(source(createDocument([sup(row([id('x')]), row([id(ident)]))])).source, 'x^' + ident)
+  }
+})
+
+test('copy preserves visible grouping of a compound Basic postfix operand', () => {
+  const bs = String.fromCharCode(92)
+  for (const [key, mark, latex] of [['degrees', '°', 'circ'], ['prime', '′', 'prime']]) {
+    const doc = createDocument([id('x'), op('+'), num(1)])
+    edit.selectAll(doc)
+    insertTemplateByName(doc, key, edit)
+    assert.equal(toPlainText(doc), '(x+1)' + mark)
+    assert.match(renderMath(doc), /mq-postfix-group/)
+    assert.equal((renderMath(doc).match(/mq-fence-paren/g) || []).length, 2)
+    const atom = createDocument([id('x')])
+    insertTemplateByName(atom, key, edit)
+    assert.doesNotMatch(renderMath(atom), /mq-postfix-group/)
+    assert.equal(toLatex(doc), '{' + bs + 'left(x + 1' + bs + 'right)}^{' + bs + latex + '}')
+  }
+})
+
+test('multi-node templates replace the whole visible cross-slot expression', () => {
+  for (const [name, want, path] of [
+    ['compose', 'f(g()) + z', [{ index: 1, slot: 'body' }, { index: 1, slot: 'body' }]],
+    ['fx', 'f() + z', [{ index: 1, slot: 'body' }]],
+    ['sin', 'sin() + z', [{ index: 1, slot: 'body' }]],
+  ]) {
+    const doc = fromLinearInput('(a+b)/(c+d) + z').doc
+    edit.setSelection(doc, { path: [{ index: 0, slot: 'numerator' }], offset: 1 },
+      { path: [{ index: 0, slot: 'denominator' }], offset: 0 })
+    assert.deepEqual(edit.selectionEnvelope(doc), { path: [], from: 0, to: 1 })
+    insertTemplateByName(doc, name, edit)
+    assert.equal(toEditorSource(doc), want)
+    assert.deepEqual(doc.caret, { path, offset: 0 })
+    valid(doc)
+  }
+})
+
+test('QT141 catalog has 24 distinct callable functions in four keyboard families', () => {
+  assert.deepEqual(TRIG_KEY_FAMILIES.map(({ id, keys }) => [id, keys.join(' ')]), [
+    ['trig', 'sin cos tan cot sec csc'],
+    ['hyperbolic', 'sinh cosh tanh coth sech csch'],
+    ['inverse', 'arcsin arccos arctan arccot arcsec arccsc'],
+    ['inverse-hyperbolic', 'arcsinh arccosh arctanh arccoth arcsech arccsch'],
+  ])
+  const names = TRIG_KEY_FAMILIES.flatMap(({ keys }) => keys)
+  assert.equal(new Set(names).size, 24)
+  assert.ok(Object.isFrozen(TRIG_KEY_FAMILIES))
+  for (const group of TRIG_KEY_FAMILIES) {
+    assert.ok(Object.isFrozen(group) && Object.isFrozen(group.keys))
+    for (const name of group.keys) {
+      const { nodes } = buildTemplate(name)
+      assert.deepEqual(nodes, [id(name), paren(emptyRow())])
+    }
+  }
+})
+
+
+test('QT141 fills each named function body without losing its call or argument caret', () => {
+  for (const { keys } of TRIG_KEY_FAMILIES) for (const name of keys) {
+    const doc = createDocument()
+    insertTemplateByName(doc, name, edit)
+    valid(doc)
+    assert.deepEqual(doc.caret, { path: [{ index: 1, slot: 'body' }], offset: 0 })
+    assert.equal(source(doc).incomplete, true)
+    type(doc, 'x')
+    assert.equal(source(doc).source, name + '(x)')
+  }
+})
+
+
+test('QT141 cancels just an untouched generated call after a preceding operator', () => {
+  for (const { keys } of TRIG_KEY_FAMILIES) for (const name of keys) {
+    const doc = type(createDocument(), 'x+')
+    insertTemplateByName(doc, name, edit)
+    const copied = cloneDocument(doc)
+    edit.backspaceExpression(copied)
+    valid(copied)
+    assert.equal(toEditorSource(copied), 'x + ', name)
+    assert.deepEqual(copied.caret, { path: [], offset: 2 }, name)
+    assert.equal(toEditorSource(doc), 'x + ' + name + '()', 'cloning preserves independent history')
+  }
+})
+
+test('QT141 does not cancel typed, edited, or JSON-round-tripped function names', () => {
+  const typed = createDocument([id('sin'), paren(emptyRow())])
+  edit.setCaret(typed, [{ index: 1, slot: 'body' }], 0)
+  edit.backspaceExpression(typed)
+  assert.equal(toEditorSource(typed), 'sin')
+
+  const generated = createDocument()
+  insertTemplateByName(generated, 'sin', edit)
+  const serialized = JSON.parse(JSON.stringify(generated))
+  edit.backspaceExpression(serialized)
+  assert.equal(toEditorSource(serialized), 'sin', 'the wire format must omit editor provenance')
+
+  type(generated, 'x')
+  edit.backspaceExpression(generated)
+  assert.equal(toEditorSource(generated), 'sin()')
+  edit.backspaceExpression(generated)
+  assert.equal(toEditorSource(generated), 'sin', 'a previously populated call is not untouched')
+})
+
+test('QT141 provenance requires the matching generated name, not merely its spelling', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'sin', edit)
+  doc.root.children[0] = id('sin')
+  edit.backspaceExpression(doc)
+  valid(doc)
+  assert.equal(toEditorSource(doc), 'sin')
+})
+
+
+import { documentFromTyping } from '../ui/web/app/math-typing.js'
+
+test('QT141 native span refresh transfers only the matched untouched generated call', () => {
+  const previous = createDocument([id('sin'), paren(emptyRow()), op('+')])
+  insertTemplateByName(previous, 'sin', edit)
+  const text = toEditorSource(previous)
+  const refreshed = documentFromTyping(text)
+  assert.equal(edit.restoreKeyboardCallPairs(previous.root, refreshed.root), true)
+
+  const authored = cloneDocument(refreshed)
+  edit.setCaret(authored, [{ index: 1, slot: 'body' }], 0)
+  edit.backspaceExpression(authored)
+  assert.equal(toEditorSource(authored), 'sin + sin()')
+
+  edit.setCaret(refreshed, [{ index: 4, slot: 'body' }], 0)
+  edit.backspaceExpression(refreshed)
+  assert.equal(toEditorSource(refreshed), 'sin() + ')
+
+  const changed = documentFromTyping('cos() + sin()')
+  assert.equal(edit.restoreKeyboardCallPairs(previous.root, changed.root), false)
+  edit.setCaret(changed, [{ index: 4, slot: 'body' }], 0)
+  edit.backspaceExpression(changed)
+  assert.equal(toEditorSource(changed), 'cos() + sin')
+})
+
+test('QT141 refreshing authored or edited call spans does not create provenance', () => {
+  const authored = documentFromTyping('sin()')
+  assert.equal(edit.restoreKeyboardCallPairs(authored.root, documentFromTyping('sin()').root), false)
+  const edited = createDocument()
+  insertTemplateByName(edited, 'sin', edit)
+  type(edited, 'x')
+  edit.backspaceExpression(edited)
+  assert.equal(edit.restoreKeyboardCallPairs(edited.root, documentFromTyping('sin()').root), false)
 })

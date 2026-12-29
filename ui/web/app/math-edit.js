@@ -3,8 +3,8 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  cloneNode, clonePath, emptyRow, getSlot, isEmptyRow, parentOf, placeholder,
-  rowAt, samePath, samePos, slotNames, token,
+  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -36,12 +36,12 @@ export function selectionRange(doc) {
   if (!hasSelection(doc)) return null
   const a = doc.anchor
   const f = doc.caret
-  const before = samePath(a.path, f.path) ? a.offset <= f.offset : comparePaths(doc, a, f) <= 0
+  const before = comparePositions(doc, a, f) <= 0
   return before ? { start: a, end: f } : { start: f, end: a }
 }
 
 // Document order comparison of two positions by walking both paths.
-function comparePaths(doc, a, b) {
+export function comparePositions(doc, a, b) {
   const n = Math.min(a.path.length, b.path.length)
   for (let i = 0; i < n; i++) {
     const sa = a.path[i]
@@ -113,10 +113,59 @@ export function deleteSelection(doc) {
   return true
 }
 
+function keyboardCallHead(parent) {
+  const pair = parent.node[KEYBOARD_CALL_PAIR]
+  const head = parent.row.children[parent.index - 1]
+  return pair && head?.[KEYBOARD_CALL_PAIR] === pair ? head : null
+}
+
+// Native selection refreshes rebuild source spans, not the expression.
+// Retain an untouched pair only if the whole unspanned tree still matches;
+// two call heads with the same spelling are not interchangeable.
+export function restoreKeyboardCallPairs(previous, current) {
+  const restorations = []
+  function collect(oldNode, freshNode) {
+    if (!oldNode || !freshNode || oldNode.type !== freshNode.type) return
+    if (oldNode.type === 'row') {
+      if (oldNode.children.length !== freshNode.children.length) return
+      oldNode.children.forEach((node, index) => {
+        const fresh = freshNode.children[index]
+        if (node?.type === 'paren' && fresh?.type === 'paren' &&
+            isEmptyRow(node.body) && isEmptyRow(fresh.body) &&
+            keyboardCallHead({ node, row: oldNode, index })) {
+          restorations.push([freshNode.children[index - 1], fresh, node[KEYBOARD_CALL_PAIR]])
+        }
+        collect(node, fresh)
+      })
+    } else {
+      for (const slot of slotNames(oldNode)) collect(getSlot(oldNode, slot), getSlot(freshNode, slot))
+    }
+  }
+  collect(previous, current)
+  if (!restorations.length) return false
+  const skipSpans = (key, value) => key === 'start' || key === 'end' ? undefined : value
+  if (JSON.stringify(previous, skipSpans) !== JSON.stringify(current, skipSpans)) return false
+  for (const [head, shell, pair] of restorations) {
+    head[KEYBOARD_CALL_PAIR] = pair
+    shell[KEYBOARD_CALL_PAIR] = pair
+  }
+  return true
+}
+
 function insertNodes(doc, nodes) {
   if (nodes.length === 0) return
   deleteSelection(doc)
   const r = caretRow(doc)
+  if (doc.caret.path.length) {
+    const parent = parentOf(doc.root, doc.caret.path)
+    const head = keyboardCallHead(parent)
+    if (head) {
+      // Once an argument is entered the call is no longer untouched, even
+      // if the user later erases that argument.
+      delete head[KEYBOARD_CALL_PAIR]
+      delete parent.node[KEYBOARD_CALL_PAIR]
+    }
+  }
   if (isEmptyRow(r)) r.children.splice(0, 1)
   const copies = nodes.map(cloneNode)
   r.children.splice(doc.caret.offset, 0, ...copies)
@@ -133,14 +182,14 @@ export function insertNode(doc, node) {
   return doc
 }
 
-// First slot of a node that is still a placeholder, else its first slot.
+// First slot of a node that is still a placeholder.
 export function firstEmptySlot(node) {
   const names = slotNames(node)
   for (const name of names) {
     const slot = getSlot(node, name)
     if (slot && isEmptyRow(slot)) return name
   }
-  return names[0] || null
+  return null
 }
 
 function enterSlot(doc, path, index, slot, atEnd = false) {
@@ -149,30 +198,40 @@ function enterSlot(doc, path, index, slot, atEnd = false) {
   doc.caret = pos(childPath, atEnd ? endOffset(r) : 0)
 }
 
+function precedingTemplateBase(r, end) {
+  let start = end - 1
+  // Postfix marks are part of their operand, never the operand themselves.
+  while (start >= 0 && r.children[start].type === 'token' && r.children[start].value === '!') start--
+  const atom = r.children[start]
+  if (!atom || atom.type === 'placeholder') return end
+  if (atom.type === 'token' && atom.kind !== 'identifier' && atom.kind !== 'number' &&
+      !(atom.kind === 'symbol' && (typingWordKind(atom.value) === 'symbol' || /^[\p{L}∞]$/u.test(atom.value)))) return end
+  // The editor stores calls as an identifier and its arguments side by side.
+  // Preserve that pair rather than turning sin(x)^ into sin*(x)^.
+  if (isCallPair(r.children[start - 1], atom)) start--
+  return start
+}
+
 // Keyboard template: inserts the node and moves the caret into its first
 // empty slot. When the template takes a base (superscript, subscript) and the
 // caret follows content, that content moves into the base.
 export function insertTemplate(doc, node, options = {}) {
   const copy = cloneNode(node)
   const baseSlot = options.baseSlot
-  if (baseSlot && !hasSelection(doc)) {
+  if (baseSlot && !hasSelection(doc) && isEmptyRow(getSlot(copy, baseSlot))) {
     const r = caretRow(doc)
-    if (doc.caret.offset > 0 && !isEmptyRow(r)) {
-      const prev = r.children[doc.caret.offset - 1]
-      if (prev.type !== 'placeholder' && isEmptyRow(getSlot(copy, baseSlot))) {
-        copy[baseSlot] = { type: 'row', children: [cloneNode(prev)] }
-        r.children.splice(doc.caret.offset - 1, 1)
-        doc.caret.offset -= 1
-        normalize(r)
-      }
+    const end = doc.caret.offset
+    const start = precedingTemplateBase(r, end)
+    if (start < end) {
+      copy[baseSlot] = { type: 'row', children: r.children.splice(start, end - start) }
+      doc.caret.offset = start
+      normalize(r)
     }
   }
-  if (baseSlot && hasSelection(doc) && samePath(doc.anchor.path, doc.caret.path)) {
-    const range = selectionRange(doc)
-    const r = rowAt(doc.root, range.start.path)
-    const picked = r.children.slice(range.start.offset, range.end.offset).map(cloneNode)
-    deleteSelection(doc)
-    copy[baseSlot] = { type: 'row', children: picked }
+  if (hasSelection(doc)) {
+    const picked = baseSlot && selectedExpression(doc)
+    deleteExpressionSelection(doc)
+    if (picked) copy[baseSlot] = picked
   }
   const path = clonePath(doc.caret.path)
   insertNodes(doc, [copy])
@@ -450,7 +509,336 @@ export function wrapSelection(doc, kind, make) {
   insertNodes(doc, [wrapper])
   const index = doc.caret.offset - 1
   const slot = firstEmptySlot(wrapper)
-  if (slot && isEmptyRow(getSlot(wrapper, slot))) enterSlot(doc, path, index, slot)
+  if (slot) enterSlot(doc, path, index, slot)
   clearSelection(doc)
   return doc
+}
+
+// Tab follows reading order and releases native focus at either end.
+export function placeholderPositions(doc) {
+  const out = []
+  function visit(row, path) {
+    if (isEmptyRow(row)) {
+      if (path.length) out.push({ path, offset: 0 })
+      return
+    }
+    for (const [index, node] of row.children.entries()) {
+      for (const slot of slotNames(node)) {
+        visit(getSlot(node, slot), [...path, { index, slot }])
+      }
+    }
+  }
+  visit(doc.root, [])
+  return out
+}
+
+export function movePlaceholder(doc, direction) {
+  const positions = placeholderPositions(doc)
+  if (direction < 0) positions.reverse()
+  const next = positions.find(pos => direction * comparePositions(doc, pos, doc.caret) > 0)
+  if (!next) return false
+  setCaret(doc, next.path, next.offset)
+  return true
+}
+
+function moveVerticalEdge(doc, dir) {
+  // Outward movement crosses the edge of a fraction or script rather
+  // than trapping the caret in the last vertical slot.
+  if (doc.caret.path.length) {
+    const parent = parentOf(doc.root, doc.caret.path)
+    if (['frac', 'sup', 'sub', 'subsup'].includes(parent.node.type)) {
+      const before = dir < 0
+      doc.caret = pos(doc.caret.path.slice(0, -1), parent.index + (before ? 0 : 1))
+      return doc
+    }
+  }
+  const r = caretRow(doc)
+  const candidates = dir < 0 ? [doc.caret.offset, doc.caret.offset - 1] : [doc.caret.offset - 1, doc.caret.offset]
+  for (const index of candidates) {
+    const node = r.children[index]
+    if (!node) continue
+    const slot = node.type === 'frac' ? (dir < 0 ? 'numerator' : 'denominator')
+      : node.type === 'sup' || node.type === 'subsup' ? (dir < 0 ? 'upper' : node.type === 'subsup' ? 'lower' : null)
+      : node.type === 'sub' && dir > 0 ? 'lower' : null
+    if (slot) {
+      enterSlot(doc, doc.caret.path, index, slot, index < doc.caret.offset)
+      break
+    }
+  }
+  return doc
+}
+
+const ARROWS = new Map([
+  ['ArrowLeft', moveLeft], ['ArrowRight', moveRight],
+  ['ArrowUp', moveUp], ['ArrowDown', moveDown],
+])
+
+export function moveArrow(doc, key, extend = false) {
+  const move = ARROWS.get(key)
+  if (!move) return false
+  const start = doc.anchor || doc.caret
+  const anchor = extend ? pos(start.path, start.offset) : null
+  if (extend) doc.anchor = null
+  const before = pos(doc.caret.path, doc.caret.offset)
+  move(doc)
+  if (samePos(doc.caret, before) && (key === 'ArrowUp' || key === 'ArrowDown')) {
+    moveVerticalEdge(doc, key === 'ArrowUp' ? -1 : 1)
+  }
+  if (anchor) setSelection(doc, anchor, doc.caret)
+  return true
+}
+
+// For a selection spanning different slots, the shared containing expression
+// is the atomic unit. The live anchor/focus remain fine-grained so reversing
+// the drag or Shift-arrow can shrink back into the original slot.
+export function selectionEnvelope(doc) {
+  const range = selectionRange(doc)
+  if (!range) return null
+  const { start, end } = range
+  let depth = 0
+  while (depth < start.path.length && depth < end.path.length &&
+    start.path[depth].index === end.path[depth].index && start.path[depth].slot === end.path[depth].slot) depth++
+  return {
+    path: start.path.slice(0, depth),
+    from: depth < start.path.length ? start.path[depth].index : start.offset,
+    to: depth < end.path.length ? end.path[depth].index + 1 : end.offset,
+  }
+}
+
+export function selectedExpression(doc) {
+  const range = selectionEnvelope(doc)
+  if (!range || range.from === range.to) return null
+  const source = rowAt(doc.root, range.path)
+  return { type: 'row', children: source.children.slice(range.from, range.to).map(cloneNode) }
+}
+
+// Unlike the low-level partial-slot delete, editor selections display and
+// delete the same whole expression when crossing between slots.
+export function deleteExpressionSelection(doc) {
+  const range = selectionEnvelope(doc)
+  if (!range || range.from === range.to) return false
+  const r = rowAt(doc.root, range.path)
+  removeRange(r, range.from, range.to)
+  setCaret(doc, range.path, range.from)
+  return true
+}
+
+export function backspaceExpression(doc) {
+  if (deleteExpressionSelection(doc)) return doc
+  const path = doc.caret.path
+  const active = caretRow(doc)
+  if (doc.caret.offset > 0) {
+    const index = doc.caret.offset - 1
+    const previous = active.children[index]
+    if (previous?.type === 'token' && !previous[GREEK_KEY_TOKEN] && ['identifier', 'number'].includes(previous.kind)) {
+      const glyphs = [...previous.value]
+      if (glyphs.length > 1) {
+        active.children[index] = token(glyphs.slice(0, -1).join(''), previous.kind)
+        return doc
+      }
+    }
+    return deleteBackward(doc)
+  }
+  if (path.length === 0) return doc
+  const parent = parentOf(doc.root, path)
+  if (parent.slot === 'body' && isEmptyRow(active) && keyboardCallHead(parent)) {
+    removeRange(parent.row, parent.index - 1, parent.index + 1)
+    setCaret(doc, path.slice(0, -1), parent.index - 1)
+    return doc
+  }
+  // Cancel empty bases without exporting the keyboard's preset mark.
+  // A user-edited exponent is still ordinary content.
+  const upper = parent.node.type === 'sup' ? parent.node.upper.children : null
+  if (parent.slot === 'base' && isEmptyRow(active) && (presetPostfix(parent.node) || (upper?.length === 1 && upper[0][SQUARE_DEFAULT_EXPONENT]))) {
+    removeRange(parent.row, parent.index, parent.index + 1)
+    setCaret(doc, path.slice(0, -1), parent.index)
+    return doc
+  }
+  const peel = ['frac', 'sub', 'sup', 'subsup'].includes(parent.node.type) && isEmptyRow(active) ||
+    ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil'].includes(parent.node.type)
+  if (!peel || structureIsEmpty(parent.node)) return deleteBackward(doc)
+  const nodes = []
+  let offset = 0
+  for (const name of slotNames(parent.node)) {
+    if (name === parent.slot) offset = nodes.length
+    const slot = getSlot(parent.node, name)
+    if (!isEmptyRow(slot)) nodes.push(...slot.children)
+  }
+  parent.row.children.splice(parent.index, 1, ...nodes)
+  normalize(parent.row)
+  setCaret(doc, path.slice(0, -1), parent.index + offset)
+  return doc
+}
+
+const TERM_BOUNDARIES = new Set(['+', '-', '=', '<', '>', '<=', '>=', '!=', ',', ';'])
+
+export function insertNotation(doc, key) {
+  if (!['/', '^', '_'].includes(key)) return false
+  const selected = selectedExpression(doc)
+  if (selected) deleteExpressionSelection(doc)
+  const r = caretRow(doc)
+  const end = doc.caret.offset
+  let start = end
+  if (!selected && end > 0) {
+    start--
+    if (key === '/') {
+      while (start > 0 && !TERM_BOUNDARIES.has(r.children[start - 1].value)) start--
+      const previous = r.children[start - 1]
+      const before = r.children[start - 2]
+      if (previous && ['+', '-'].includes(previous.value) &&
+        (!before || before.kind === 'operator' || before.value === ',')) start--
+    } else if (r.children[start].value === '!' && start > 0) {
+      start--
+    }
+  }
+  const picked = selected ? selected.children : r.children.slice(start, end)
+  const base = picked.length ? { type: 'row', children: picked } : undefined
+  let node
+  let slot
+  if (key === '/') {
+    node = frac(base)
+    slot = base ? 'denominator' : 'numerator'
+  } else if (key === '^' && picked.length === 1 && picked[0].type === 'sub') {
+    node = subsup(picked[0].base, picked[0].lower)
+    slot = 'upper'
+  } else if (key === '_' && picked.length === 1 && picked[0].type === 'sup') {
+    node = subsup(picked[0].base, undefined, picked[0].upper)
+    slot = 'lower'
+  } else {
+    node = key === '^' ? sup(base) : sub(base)
+    slot = base ? key === '^' ? 'upper' : 'lower' : 'base'
+  }
+  if (isEmptyRow(r)) r.children.splice(0, 1, node)
+  else r.children.splice(start, end - start, node)
+  enterSlot(doc, doc.caret.path, start, slot)
+  clearSelection(doc)
+  return true
+}
+
+export class EditorHistory {
+  constructor(limit = 80) {
+    this.limit = limit
+    this.past = []
+    this.future = []
+  }
+
+  snapshot(state) {
+    return { value: state.value, doc: cloneDocument(state.doc) }
+  }
+
+  record(state) {
+    this.future.length = 0
+    this.push(this.past, state)
+  }
+
+  push(stack, state) {
+    stack.push(this.snapshot(state))
+    if (stack.length > this.limit) stack.shift()
+  }
+
+  undo(current) {
+    if (!this.past.length) return null
+    this.push(this.future, current)
+    return this.past.pop()
+  }
+
+  redo(current) {
+    if (!this.future.length) return null
+    this.push(this.past, current)
+    return this.future.pop()
+  }
+
+  reset() {
+    this.past.length = 0
+    this.future.length = 0
+  }
+}
+
+export function replaceExpression(doc, source) {
+  if (!source || isEmptyRow(source)) return false
+  deleteExpressionSelection(doc)
+  insertNodes(doc, source.children)
+  return true
+}
+
+function joinedTypedToken(left, right) {
+  if (left?.type !== 'token' || right?.type !== 'token' || left[GREEK_KEY_TOKEN] || right[GREEK_KEY_TOKEN]) return null
+  const combined = left.value + right.value
+  if (['<=', '>=', '!='].includes(combined)) return token(combined, 'operator')
+  const isWord = kind => kind === 'identifier' || kind === 'symbol'
+  if (isWord(left.kind) && isWord(right.kind) && /^[A-Za-z]+$/.test(combined)) {
+    return token(combined, typingWordKind(combined))
+  }
+  if (left.kind === 'number' && right.kind === 'number' && /^\d*(?:\.\d*)?$/.test(combined)) {
+    return token(combined, 'number')
+  }
+  return null
+}
+
+// Merge ordinary keystrokes within a typed word or number; pasting a
+// structured expression uses replaceExpression and preserves its boundaries.
+export function insertTypedExpression(doc, source, singleCharacter = false) {
+  if (!replaceExpression(doc, source)) return false
+  if (!singleCharacter || source.children.length !== 1 || source.children[0].type !== 'token') return true
+  const r = caretRow(doc)
+  let index = doc.caret.offset - 1
+  const left = r.children[index - 1]
+  const inserted = r.children[index]
+  const combined = joinedTypedToken(left, inserted)
+  if (combined) {
+    r.children.splice(index - 1, 2, combined)
+    index--
+    doc.caret.offset--
+  }
+  const focus = r.children[index]
+  const right = r.children[index + 1]
+  const next = joinedTypedToken(focus, right)
+  if (next) r.children.splice(index, 2, next)
+  return true
+}
+
+const DELIMITER_OPENERS = new Map([['(', paren], ['[', bracket], ['|', abs], ['√', sqrt]])
+const PAREN_FUNCTIONS = new Map([['sqrt', sqrt], ['floor', floor], ['ceil', ceil]])
+const DELIMITER_ENDS = new Map([
+  [')', new Set(['paren', 'sqrt', 'floor', 'ceil'])],
+  [']', new Set(['bracket'])],
+  ['|', new Set(['abs'])],
+])
+
+export function insertExpressionDelimiter(doc, key) {
+  const closing = DELIMITER_ENDS.get(key)
+  if (closing && !hasSelection(doc)) {
+    // A closer leaves the nearest matching wrapper even when the caret
+    // inside it has descended into a fraction or an exponent.
+    for (let depth = doc.caret.path.length; depth > 0; depth--) {
+      const path = doc.caret.path.slice(0, depth)
+      const parent = parentOf(doc.root, path)
+      if (closing.has(parent.node.type)) {
+        setCaret(doc, path.slice(0, -1), parent.index + 1)
+        return true
+      }
+    }
+  }
+  const opener = DELIMITER_OPENERS.get(key)
+  if (!opener) return false
+  const selected = selectedExpression(doc)
+  if (selected) deleteExpressionSelection(doc)
+  const path = doc.caret.path
+  const target = caretRow(doc)
+  let index = doc.caret.offset
+  let make = opener
+  const previous = target.children[index - 1]
+  if (key === '(' && !selected && previous?.type === 'token' && previous.kind === 'identifier') {
+    const specialized = PAREN_FUNCTIONS.get(previous.value)
+    if (specialized) {
+      target.children.splice(--index, 1)
+      doc.caret.offset = index
+      normalize(target)
+      make = specialized
+    }
+  }
+  const node = make(selected || undefined)
+  insertNodes(doc, [node])
+  enterSlot(doc, path, index, slotNames(node)[0], !!selected)
+  return true
 }

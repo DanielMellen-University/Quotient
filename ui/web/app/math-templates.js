@@ -4,18 +4,42 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
 } from './math-doc.js'
+import { deleteExpressionSelection, setCaret } from './math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
 const sym = value => token(value, 'symbol')
 const op = value => token(value, 'operator')
 
-const GREEK_LOWER = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'pi', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega']
-const GREEK_UPPER = ['Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega']
-const TRIG = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
-  'arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc', 'arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']
+// Keep the mathematical source name separate from the visual Greek letter.
+export const GREEK_LOWER_KEYS = Object.freeze([
+  ['alpha', 'α'], ['beta', 'β'], ['gamma', 'γ'], ['delta', 'δ'],
+  ['epsilon', 'ε'], ['zeta', 'ζ'], ['eta', 'η'], ['theta', 'θ'],
+  ['iota', 'ι'], ['kappa', 'κ'], ['lambda', 'λ'], ['mu', 'μ'],
+  ['nu', 'ν'], ['xi', 'ξ'], ['omicron', 'ο'], ['pi', 'π'],
+  ['rho', 'ρ'], ['sigma', 'σ'], ['tau', 'τ'], ['upsilon', 'υ'],
+  ['phi', 'φ'], ['chi', 'χ'], ['psi', 'ψ'], ['omega', 'ω'],
+].map(([id, caption]) => Object.freeze({ id, caption, label: 'Lowercase Greek ' + id })))
+// The screenshot uses eleven Latin-shaped capitals as literal letters.
+// Keep the distinct capitals as named identifiers accepted by the lexer.
+export const GREEK_UPPER_KEYS = Object.freeze([
+  ['A', 'A', 'Alpha'], ['B', 'B', 'Beta'], ['Gamma', 'Γ'], ['Delta', 'Δ'],
+  ['E', 'E', 'Epsilon'], ['Z', 'Z', 'Zeta'], ['H', 'H', 'Eta'], ['Theta', 'Θ'],
+  ['K', 'K', 'Kappa'], ['Lambda', 'Λ'], ['M', 'M', 'Mu'], ['N', 'N', 'Nu'],
+  ['Xi', 'Ξ'], ['Pi', 'Π'], ['P', 'P', 'Rho'], ['Sigma', 'Σ'],
+  ['T', 'T', 'Tau'], ['Upsilon', 'Υ'], ['Phi', 'Φ'], ['X', 'X', 'Chi'],
+  ['Psi', 'Ψ'], ['Omega', 'Ω'],
+].map(([id, caption, name = id]) => Object.freeze({ id, caption, label: 'Uppercase Greek ' + name })))
+const GREEK_KEY_IDS = new Set([...GREEK_LOWER_KEYS, ...GREEK_UPPER_KEYS].map(key => key.id))
+// The same insertion IDs can appear in both Basic and this dedicated group.
+export const TRIG_KEY_FAMILIES = Object.freeze([
+  ['trig', 'Trigonometric functions', ['sin', 'cos', 'tan', 'cot', 'sec', 'csc']],
+  ['hyperbolic', 'Hyperbolic functions', ['sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch']],
+  ['inverse', 'Inverse trigonometric functions', ['arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc']],
+  ['inverse-hyperbolic', 'Inverse hyperbolic functions', ['arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']],
+].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(keys) })))
 
 function fn(name) {
   return { nodes: [id(name), paren(emptyRow())], enter: 'body' }
@@ -31,8 +55,28 @@ function add(name, tab, build, options = {}) {
   templates.set(name, { name, tab, build, ...options })
 }
 
+// Shared insertion IDs are independent of a template's primary tab: Greek
+// pi and theta are also present in their alphabetical group.
+export const PINNED_TOP_TEMPLATES = Object.freeze([
+  ['square', 'Square', '□²', true],
+  ['power', 'Power', '□^□', true],
+  ['sqrt', 'Square root', '√□', true],
+  ['nthroot', 'Nth root', 'ⁿ√□', true],
+  ['fraction', 'Fraction', '□/□', true],
+  ['logbase', 'Log with base', 'logᵦ', true],
+  ['pi', 'Pi', 'π'],
+  ['theta', 'Theta', 'θ'],
+  ['infinity', 'Infinity', '∞'],
+  ['integral', 'Integral', '∫'],
+  ['ddx', 'Derivative d/dx', 'd/dx'],
+].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
+
 // Pinned top row
-add('square', 'pinned', () => ({ nodes: [sup(emptyRow(), row([num(2)]))], baseSlot: 'base' }))
+add('square', 'pinned', () => {
+  const exponent = num(2)
+  exponent[SQUARE_DEFAULT_EXPONENT] = true
+  return { nodes: [sup(emptyRow(), row([exponent]))], baseSlot: 'base' }
+})
 add('power', 'pinned', () => ({ nodes: [sup(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('sqrt', 'pinned', () => ({ nodes: [sqrt(emptyRow())] }))
 add('nthroot', 'pinned', () => ({ nodes: [nthroot(emptyRow(), emptyRow())] }))
@@ -44,6 +88,32 @@ add('infinity', 'pinned', () => ({ nodes: [sym('inf')] }))
 add('integral', 'pinned', () => ({ nodes: [bigop('integral', {}, ['variable'])] }))
 add('ddx', 'pinned', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]) }, ['variable'])] }))
 
+// Basic order is explicit because some keys (like sin) are shared by tabs.
+export const BASIC_TEMPLATES = Object.freeze([
+  ['>=', 'Greater than or equal to', '≥'],
+  ['<=', 'Less than or equal to', '≤'],
+  ['cdot', 'Multiplication dot', '⋅'],
+  ['divide', 'Division fraction', '□/□', true],
+  ['degrees', 'Degrees', '□°', true],
+  ['paren', 'Parentheses', '(□)', true],
+  ['abs', 'Absolute value', '|□|', true],
+  ['compose', 'Function composition', 'f ∘ g', true],
+  ['fx', 'Function f of x', 'f(□)', true],
+  ['ln', 'Natural logarithm', 'ln(□)', true],
+  ['exp', 'Exponential e to a power', 'e^□', true],
+  ['prime', 'Prime derivative mark', '□′', true],
+  ['partial', 'Partial derivative', '∂/∂□', true],
+  ['definite-integral', 'Definite integral', '∫', true],
+  ['limit', 'Limit', 'lim', true],
+  ['sum', 'Sum', '∑', true],
+  ['sin', 'Sine', 'sin(□)', true],
+  ['cos', 'Cosine', 'cos(□)', true],
+  ['tan', 'Tangent', 'tan(□)', true],
+  ['cot', 'Cotangent', 'cot(□)', true],
+  ['csc', 'Cosecant', 'csc(□)', true],
+  ['sec', 'Secant', 'sec(□)', true],
+].map(([id, label, caption, structured = false]) => Object.freeze({ id, label, caption, structured })))
+
 // Basic tab
 for (const rel of ['>=', '<=']) add(rel, 'basic', () => ({ nodes: [op(rel)] }))
 add('cdot', 'basic', () => ({ nodes: [op('*')] }))
@@ -51,7 +121,11 @@ add('divide', 'basic', () => ({ nodes: [frac(emptyRow(), emptyRow())] }))
 add('degrees', 'basic', () => ({ nodes: [sup(emptyRow(), row([sym('deg')]))], baseSlot: 'base' }))
 add('paren', 'basic', () => ({ nodes: [paren(emptyRow())] }))
 add('abs', 'basic', () => ({ nodes: [abs(emptyRow())] }))
-add('compose', 'basic', () => ({ nodes: [sym('compose')] }))
+// f(g(□)) preserves composition as nested calls in engine source.
+add('compose', 'basic', () => ({
+  nodes: [id('f'), paren(row([id('g'), paren(emptyRow())]))],
+  focusPath: [{ index: 1, slot: 'body' }],
+}))
 add('fx', 'basic', () => fn('f'))
 add('ln', 'basic', () => fn('ln'))
 add('exp', 'basic', () => ({ nodes: [sup(row([sym('e')]), emptyRow())] }))
@@ -63,11 +137,17 @@ add('sum', 'basic', () => ({ nodes: [bigop('sum', {}, ['lower', 'upper', 'variab
 for (const name of ['sin', 'cos', 'tan', 'cot', 'csc', 'sec']) add(name, 'basic', () => fn(name))
 
 // Greek tabs
-for (const name of GREEK_LOWER) add(name, 'greek-lower', () => ({ nodes: [name === 'pi' ? sym('pi') : id(name)] }))
-for (const name of GREEK_UPPER) add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
+for (const { id: name } of GREEK_LOWER_KEYS) {
+  if (!templates.has(name)) add(name, 'greek-lower', () => ({ nodes: [id(name)] }))
+}
+for (const { id: name } of GREEK_UPPER_KEYS) {
+  add(name, 'greek-upper', () => ({ nodes: [id(name)] }))
+}
 
 // sin cos tab
-for (const name of TRIG) add(name, 'sincos', () => fn(name))
+for (const { keys } of TRIG_KEY_FAMILIES) {
+  for (const name of keys) add(name, 'sincos', () => fn(name), { cancelEmptyCall: true })
+}
 
 // Operators tab
 add('piecewise-2', 'operators', () => ({ nodes: [piecewise([{ condition: emptyRow() }, { condition: emptyRow() }])] }))
@@ -124,7 +204,7 @@ export function buildTemplate(name) {
   const t = templates.get(name)
   if (!t) throw new Error('unknown template ' + name)
   const built = t.build()
-  return { nodes: built.nodes, baseSlot: built.baseSlot || null }
+  return { nodes: built.nodes, baseSlot: built.baseSlot || null, ...(built.focusPath ? { focusPath: built.focusPath } : {}) }
 }
 
 // Inserts a keyboard template at the caret. Multi-node templates insert each
@@ -132,15 +212,26 @@ export function buildTemplate(name) {
 export function insertTemplateByName(doc, name, edit) {
   const built = buildTemplate(name)
   const nodes = built.nodes
-  if (nodes.length === 1 && slotCount(nodes[0]) > 0) {
+  if (templates.get(name).cancelEmptyCall) {
+    const pair = Symbol(name)
+    for (const node of nodes) node[KEYBOARD_CALL_PAIR] = pair
+  }
+  if (nodes.length === 1) {
+    if (GREEK_KEY_IDS.has(name)) nodes[0][GREEK_KEY_TOKEN] = true
     edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
     return doc
   }
+  // Calls are multiple adjacent nodes, but one editor action. Remove the
+  // same visible selection envelope as a single-node template before
+  // inserting any of the call, including selections spanning two slots.
+  deleteExpressionSelection(doc)
   let structured = null
   for (const node of nodes) {
     if (slotCount(node) > 0 && !structured) {
       structured = node
+      const wrapper = built.focusPath && [...doc.caret.path, { index: doc.caret.offset, slot: 'body' }]
       edit.insertTemplate(doc, node, { baseSlot: built.baseSlot })
+      if (wrapper) setCaret(doc, wrapper.concat(built.focusPath), 0)
     } else {
       edit.insertNode(doc, node)
     }

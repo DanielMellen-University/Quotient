@@ -6,33 +6,144 @@
 // before. The input's glyphs are made transparent and a typeset view of the
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
-import { renderMath } from './math-render.js'
-import { documentFromTypingAt } from './math-typing.js'
+import { gapAtPoint, renderMath } from './math-render.js'
+import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, slotNames } from './math-doc.js'
+import {
+  EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
+  moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
+} from './math-edit.js'
+import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
+import { insertNode, insertTemplate } from './math-edit.js'
+import { insertTemplateByName } from './math-templates.js'
+import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
 
-const VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+// A same-source selection refresh rebuilds spans, not user input. Carry
+// over keyboard-glyph provenance only at an unchanged matching token path.
+function restoreGreekKeyTokens(previous, current) {
+  if (!previous || !current || previous.type !== current.type) return false
+  if (previous.type === 'token') {
+    if (!previous[GREEK_KEY_TOKEN] || previous.kind !== current.kind || previous.value !== current.value) return false
+    current[GREEK_KEY_TOKEN] = true
+    return true
+  }
+  let restored = false
+  if (previous.type === 'row') {
+    if (previous.children.length !== current.children.length) return false
+    previous.children.forEach((node, i) => {
+      restored = restoreGreekKeyTokens(node, current.children[i]) || restored
+    })
+  } else {
+    for (const slot of slotNames(previous)) {
+      restored = restoreGreekKeyTokens(getSlot(previous, slot), getSlot(current, slot)) || restored
+    }
+  }
+  return restored
+}
+
+// The source serializer may spell an implicit product as '*'. The native
+// parser then sees an extra operator. Match the original model first, and
+// remove only extra separators in the scratch parse; explicit operators
+// remain matched one-to-one. No mutation occurs on a mismatched tree.
+function reconcileGreekKeySource(previous, current) {
+  const glyphs = []
+  const separators = []
+  const isProduct = node => node?.type === 'token' && node.kind === 'operator' && node.value === '*'
+
+  function match(before, after) {
+    if (!before || !after || before.type !== after.type) return false
+    if (before.type === 'token') {
+      if (before.kind !== after.kind || before.value !== after.value) return false
+      if (before[GREEK_KEY_TOKEN]) glyphs.push(after)
+      return true
+    }
+    if (before.type === 'row') {
+      let index = 0
+      for (const node of before.children) {
+        if (!isProduct(node) && isProduct(after.children[index])) {
+          separators.push([after.children, index++])
+        }
+        if (!match(node, after.children[index++])) return false
+      }
+      return index === after.children.length
+    }
+    if (before.op !== after.op || before.kind !== after.kind) return false
+    const slots = slotNames(before)
+    const freshSlots = slotNames(after)
+    return slots.length === freshSlots.length && slots.every((slot, index) =>
+      slot === freshSlots[index] && match(getSlot(before, slot), getSlot(after, slot)))
+  }
+
+  if (!match(previous, current) || !glyphs.length) return false
+  for (const [children, index] of separators.reverse()) children.splice(index, 1)
+  for (const node of glyphs) node[GREEK_KEY_TOKEN] = true
+  return true
+}
+
+const selectionStyles = new WeakSet()
+function installSelectionStyle(owner) {
+  if (selectionStyles.has(owner)) return
+  const style = owner.createElement('style')
+  style.textContent = '.mq-host.mq-struct-selected > input.mq-source::selection { background: transparent; }'
+  owner.head.appendChild(style)
+  selectionStyles.add(owner)
+}
 
 export class MathEditor {
   constructor(input, options = {}) {
     this.input = input
+    const owner = input.ownerDocument
+    this.nativeValue = Object.getOwnPropertyDescriptor(owner.defaultView.HTMLInputElement.prototype, 'value')
+    installSelectionStyle(owner)
     this.compact = !!options.compact
-    this.host = document.createElement('span')
+    this.host = owner.createElement('span')
     this.host.className = 'mq-host' + (this.compact ? ' mq-host-compact' : '')
     input.parentNode.insertBefore(this.host, input)
     this.host.appendChild(input)
-    this.view = document.createElement('span')
+    this.view = owner.createElement('span')
     this.view.className = 'mq-view'
     this.view.setAttribute('aria-hidden', 'true')
     this.host.appendChild(this.view)
     input.classList.add('mq-source')
     input.dataset.mathEditor = 'true'
     this.doc = null
+    this.docValue = null
+    this.structuredCaret = false
+    this.modelOwned = false
+    this.mirroredSelection = null
+    this.writingNativeSelection = false
+    this.history = new EditorHistory()
+    this.pendingNativeEdit = null
     this.watchValue()
+    input.addEventListener('keydown', event => this.handleNavigation(event))
+    input.addEventListener('beforeinput', event => this.handleEdit(event))
+    input.addEventListener('copy', event => this.copyExpression(event))
+    input.addEventListener('cut', event => this.copyExpression(event, true))
+    input.addEventListener('paste', event => this.pasteExpression(event))
+    input.addEventListener('input', () => {
+      const pending = this.pendingNativeEdit
+      this.pendingNativeEdit = null
+      if (pending && pending.value !== this.value) this.history.record(pending)
+      else if (pending?.replacesWholeValue) {
+        // User-authored replacement is not a selection refresh, even when
+        // its bytes match the previous keyboard-generated source exactly.
+        this.structuredCaret = false
+        this.modelOwned = false
+        this.mirroredSelection = null
+      }
+    })
+    input.addEventListener('pointerdown', event => this.beginPointer(event))
+    input.addEventListener('pointermove', event => this.movePointer(event))
+    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      input.addEventListener(name, event => {
+        if (this.pointer?.id === event.pointerId) this.pointer = null
+      })
+    }
     const sync = () => this.sync()
     for (const name of ['input', 'keyup', 'keydown', 'click', 'select', 'focus', 'blur', 'scroll']) {
       input.addEventListener(name, sync)
     }
-    document.addEventListener('selectionchange', () => {
-      if (document.activeElement === input) this.sync()
+    owner.addEventListener('selectionchange', () => {
+      if (owner.activeElement === input) this.sync()
     })
     this.sync()
   }
@@ -43,24 +154,254 @@ export class MathEditor {
     const editor = this
     Object.defineProperty(this.input, 'value', {
       configurable: true,
-      get() { return VALUE.get.call(this) },
-      set(v) { VALUE.set.call(this, v); editor.sync() },
+      get() { return editor.nativeValue.get.call(this) },
+      set(v) {
+        const changed = String(v) !== editor.value
+        editor.nativeValue.set.call(this, v)
+        if (changed) {
+          editor.history.reset()
+          editor.pendingNativeEdit = null
+          editor.structuredCaret = false
+          editor.modelOwned = false
+        }
+        editor.sync()
+      },
     })
   }
 
   get value() {
-    return VALUE.get.call(this.input)
+    return this.nativeValue.get.call(this.input)
+  }
+
+  // Only handle the clipboard data explicitly delivered with the user's
+  // copy/cut/paste event. Never ask for browser clipboard permissions.
+  copyExpression(event, cut = false) {
+    const transfer = event.clipboardData
+    if (!transfer || event.defaultPrevented) return
+    this.sync()
+    const data = expressionClipboard(selectedExpression(this.doc))
+    if (!data) return
+    try { transfer.setData('text/plain', data.plain) } catch { return }
+    try { transfer.setData('text/latex', data.latex) } catch {}
+    if (data.structure) {
+      try { transfer.setData(MATH_CLIPBOARD_TYPE, data.structure) } catch {}
+    }
+    event.preventDefault()
+    if (cut) this.applyEdit(deleteExpressionSelection)
+  }
+
+  pasteExpression(event) {
+    const transfer = event.clipboardData
+    if (!transfer || event.defaultPrevented) return
+    const plain = transfer.getData('text/plain')
+    const latex = transfer.getData('text/latex') || transfer.getData('text/x-latex')
+    const structure = transfer.getData(MATH_CLIPBOARD_TYPE)
+    const pasted = documentFromMathClipboard({ plain, latex, structure })
+    if (!pasted) {
+      if (plain.length > MATH_CLIPBOARD_LIMIT) event.preventDefault()
+      return
+    }
+    event.preventDefault()
+    this.sync()
+    this.applyEdit(doc => replaceExpression(doc, pasted.root))
+  }
+
+  beginPointer(event) {
+    if (event.button !== 0 || event.pointerType === 'touch' || event.ctrlKey || event.metaKey) return
+    this.input.focus()
+    this.sync()
+    const focus = gapAtPoint(this.view, event.clientX, event.clientY)
+    const anchor = event.shiftKey ? this.doc.anchor || this.doc.caret : focus
+    setSelection(this.doc, anchor, focus)
+    this.pointer = { id: event.pointerId, anchor }
+    this.input.setPointerCapture?.(event.pointerId)
+    event.preventDefault()
+    this.structuredCaret = true
+    this.mirrorCaret()
+    this.sync()
+  }
+
+  movePointer(event) {
+    if (this.pointer?.id !== event.pointerId) return
+    const focus = gapAtPoint(this.view, event.clientX, event.clientY)
+    setSelection(this.doc, this.pointer.anchor, focus)
+    this.mirrorCaret()
+    this.sync()
+  }
+
+  wholeSelection() {
+    const range = selectionEnvelope(this.doc)
+    return !!range && range.path.length === 0 && range.from === 0 && range.to === this.doc.root.children.length
+  }
+
+  // A pinned key is one normal editor edit: one history entry, one source
+  // notification and the same visible caret as ordinary keyboard typing.
+  insertKeyboardTemplate(name) {
+    this.input.focus({ preventScroll: true })
+    this.sync()
+    this.applyEdit(doc => insertTemplateByName(doc, name, { insertNode, insertTemplate }))
+  }
+
+  applyEdit(change) {
+    const before = this.doc
+    const next = cloneDocument(before)
+    if (change(next) === false) return
+    const changed = JSON.stringify(next.root) !== JSON.stringify(before.root)
+    this.doc = next
+    this.structuredCaret = true
+    if (changed) {
+      this.history.record({ value: this.value, doc: before })
+      this.pendingNativeEdit = null
+      this.modelOwned = true
+      this.docValue = toEditorSource(next)
+      this.nativeValue.set.call(this.input, this.docValue)
+    }
+    this.mirrorCaret()
+    this.sync()
+    if (changed) this.input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  handleEdit(event) {
+    if (!event.cancelable || event.defaultPrevented || event.isComposing) return
+    this.sync()
+    this.pendingNativeEdit = null
+    if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
+      event.preventDefault()
+      this.restoreEdit(event.inputType === 'historyRedo')
+      return
+    }
+    const text = event.data
+    const selection = selectionEnvelope(this.doc)
+    const structured = this.structuredCaret && (this.modelOwned || this.doc.caret.path.length > 0 || selection)
+    let edit
+    if (event.inputType === 'insertText' && typeof text === 'string') {
+      if (['/', '^', '_'].includes(text)) edit = doc => insertNotation(doc, text)
+      else if (structured && !this.wholeSelection()) {
+        const inserted = documentFromTyping(text).root
+        if (!isEmptyRow(inserted)) edit = doc => insertExpressionDelimiter(doc, text) ||
+          insertTypedExpression(doc, inserted, [...text].length === 1)
+      }
+    } else if (event.inputType === 'deleteContentBackward' && (structured || this.doc.caret.path.length > 0)) {
+      edit = backspaceExpression
+    } else if (event.inputType === 'deleteContentForward' && structured) {
+      edit = doc => deleteExpressionSelection(doc) || deleteForward(doc)
+    }
+    if (!edit) {
+      this.pendingNativeEdit = {
+        value: this.value,
+        doc: cloneDocument(this.doc),
+        replacesWholeValue: typeof text === 'string' && event.inputType.startsWith('insert') && this.wholeSelection(),
+      }
+      return
+    }
+    event.preventDefault()
+    this.applyEdit(edit)
+  }
+
+  restoreEdit(redo) {
+    this.sync()
+    const state = this.history[redo ? 'redo' : 'undo']({ value: this.value, doc: this.doc })
+    if (!state) return
+    this.pendingNativeEdit = null
+    this.doc = state.doc
+    this.docValue = state.value
+    this.structuredCaret = true
+    this.modelOwned = true
+    this.nativeValue.set.call(this.input, state.value)
+    this.mirrorCaret()
+    this.sync()
+    this.input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  handleNavigation(event) {
+    if (event.isComposing || event.defaultPrevented || event.altKey) return
+    this.sync()
+    const key = event.key.toLowerCase()
+    if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
+      event.preventDefault()
+      this.restoreEdit(key === 'y' || event.shiftKey)
+      return
+    }
+    let handled
+    if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) {
+      handled = movePlaceholder(this.doc, event.shiftKey ? -1 : 1)
+    } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'a') {
+      selectAll(this.doc)
+      handled = true
+    } else if (!event.ctrlKey && !event.metaKey) {
+      handled = moveArrow(this.doc, event.key, event.shiftKey)
+    }
+    if (!handled) return
+    event.preventDefault()
+    this.structuredCaret = true
+    this.mirrorCaret()
+    this.sync()
+  }
+
+  nativeSelection() {
+    const length = this.value.length
+    const start = this.input.selectionStart ?? length
+    const end = this.input.selectionEnd ?? start
+    return { start, end, direction: this.input.selectionDirection || 'none' }
+  }
+
+  mirrorCaret() {
+    const length = this.value.length
+    // Fresh spans reflect the current serialized value. An edited tree can
+    // retain stale source spans from the expression it was built from.
+    const source = this.modelOwned ? documentFromTyping(this.value) : this.doc
+    if (this.modelOwned) reconcileGreekKeySource(this.doc.root, source.root)
+    const focus = offsetForPosition(source, this.doc.caret, length)
+    const anchor = this.doc.anchor ? offsetForPosition(source, this.doc.anchor, length) : focus
+    const all = this.wholeSelection()
+    this.writingNativeSelection = true
+    try {
+      this.input.setSelectionRange(all ? 0 : Math.min(anchor, focus), all ? length : Math.max(anchor, focus),
+        anchor > focus ? 'backward' : 'forward')
+      this.mirroredSelection = this.nativeSelection()
+    } finally {
+      this.writingNativeSelection = false
+    }
   }
 
   sync() {
     const text = this.value
-    const focused = document.activeElement === this.input
-    let caretOffset = text.length
-    if (focused && this.input.selectionStart != null) caretOffset = this.input.selectionStart
-    this.doc = documentFromTypingAt(text, caretOffset)
+    const focused = this.input.ownerDocument.activeElement === this.input
+    const current = this.nativeSelection()
+    const expected = this.mirroredSelection
+    // Home/End, platform word-navigation, touch and assistive software can
+    // change native selection without a corresponding structured command.
+    // Prefer that selection when it is no longer the range we mirrored.
+    const movedNatively = focused && expected && !this.writingNativeSelection &&
+      (current.start !== expected.start || current.end !== expected.end || current.direction !== expected.direction)
+    const unchangedKeyboardTree = movedNatively && text === this.docValue && this.modelOwned ? this.doc.root : null
+    if (text !== this.docValue || movedNatively) {
+      this.structuredCaret = false
+      this.modelOwned = false
+      this.mirroredSelection = null
+    }
+    if (!this.structuredCaret) {
+      const start = focused ? current.start : text.length
+      const end = focused ? current.end : start
+      const parsed = unchangedKeyboardTree ? documentFromTyping(text) : null
+      const reconciledGreekKeys = parsed && reconcileGreekKeySource(unchangedKeyboardTree, parsed.root)
+      this.doc = documentFromInputSelection(text, start, end, current.direction, parsed)
+      this.docValue = text
+      const restoredGreekKeys = reconciledGreekKeys || restoreGreekKeyTokens(unchangedKeyboardTree, this.doc.root)
+      const restoredCalls = restoreKeyboardCallPairs(unchangedKeyboardTree, this.doc.root)
+      if (restoredGreekKeys || restoredCalls) {
+        this.structuredCaret = true
+        this.modelOwned = true
+        this.mirroredSelection = current
+      }
+    }
     const empty = text.length === 0
     const caret = focused && !empty ? this.doc.caret : null
-    this.view.innerHTML = empty ? '' : renderMath(this.doc, caret)
+    const selection = caret ? selectionEnvelope(this.doc) : null
+    this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, selection)
+    // The native input keeps its selection for platform integration, but
+    // only the typeset range should be painted when that range is visible.
+    this.host.classList.toggle('mq-struct-selected', !!selection && selection.from < selection.to)
     this.view.classList.toggle('mq-empty', empty)
     this.host.classList.toggle('mq-focused', focused)
     this.view.scrollLeft = this.input.scrollLeft

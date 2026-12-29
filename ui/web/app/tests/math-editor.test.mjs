@@ -190,3 +190,386 @@ test('typed matrices, integrals, and delimiters become structures', () => {
   assert.equal(latex('|x|'), '\\left|x\\right|')
   assert.equal(latex('[x]'), '\\left[x\\right]')
 })
+
+test('structured position ordering distinguishes parent gaps and fraction slots', async () => {
+  const { comparePositions } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+3')
+  const start = { path: [], offset: 0 }
+  const numerator = { path: [{ index: 0, slot: 'numerator' }], offset: 1 }
+  const denominator = { path: [{ index: 0, slot: 'denominator' }], offset: 0 }
+  const after = { path: [], offset: 1 }
+  const positions = [start, numerator, denominator, after]
+  for (const [i, a] of positions.entries()) {
+    for (const [j, b] of positions.entries()) {
+      assert.equal(Math.sign(comparePositions(doc, a, b)), Math.sign(i - j))
+    }
+  }
+})
+
+test('Tab order visits nested empty slots without trapping focus at either end', async () => {
+  const { movePlaceholder, placeholderPositions } = await import('../math-edit.js')
+  const doc = documentFromTyping('sqrt()+x^')
+  doc.caret = { path: [], offset: 0 }
+  const positions = placeholderPositions(doc)
+  assert.deepEqual(positions.map(p => p.path.at(-1).slot), ['radicand', 'upper'])
+  assert.equal(movePlaceholder(doc, -1), false)
+  assert.equal(movePlaceholder(doc, 1), true)
+  assert.deepEqual(doc.caret, positions[0])
+  assert.equal(movePlaceholder(doc, 1), true)
+  assert.deepEqual(doc.caret, positions[1])
+  assert.equal(movePlaceholder(doc, 1), false)
+  assert.equal(movePlaceholder(doc, -1), true)
+  assert.deepEqual(doc.caret, positions[0])
+  assert.deepEqual(placeholderPositions(documentFromTyping('')), [])
+})
+
+test('Shift arrows extend and retract across structure boundaries without losing the anchor', async () => {
+  const { moveArrow } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+3')
+  doc.caret = { path: [], offset: 0 }
+  assert.equal(moveArrow(doc, 'ArrowRight', true), true)
+  assert.deepEqual(doc.anchor, { path: [], offset: 0 })
+  assert.deepEqual(doc.caret, { path: [{ index: 0, slot: 'numerator' }], offset: 0 })
+  moveArrow(doc, 'ArrowRight', true)
+  assert.equal(doc.caret.offset, 1)
+  moveArrow(doc, 'ArrowLeft', true)
+  moveArrow(doc, 'ArrowLeft', true)
+  assert.equal(doc.anchor, null)
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+})
+
+test('vertical arrows enter adjacent fractions and scripts and exit at the outer edge', async () => {
+  const { moveArrow } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+x^3')
+  doc.caret = { path: [], offset: 1 }
+  moveArrow(doc, 'ArrowDown')
+  assert.equal(doc.caret.path[0].slot, 'denominator')
+  moveArrow(doc, 'ArrowUp')
+  assert.equal(doc.caret.path[0].slot, 'numerator')
+  moveArrow(doc, 'ArrowUp')
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+  doc.caret = { path: [], offset: 3 }
+  moveArrow(doc, 'ArrowUp')
+  assert.equal(doc.caret.path[0].slot, 'upper')
+  moveArrow(doc, 'ArrowDown')
+  assert.equal(doc.caret.path[0].slot, 'base')
+  moveArrow(doc, 'ArrowDown')
+  assert.deepEqual(doc.caret, { path: [], offset: 3 })
+})
+
+test('selection crossing sibling slots yields a complete subexpression for copying', async () => {
+  const { selectedExpression, selectionEnvelope, setSelection } = await import('../math-edit.js')
+  const doc = documentFromTyping('(x+1)/(x-1)+z')
+  const den = { path: [{ index: 0, slot: 'denominator' }], offset: 1 }
+  const num = { path: [{ index: 0, slot: 'numerator' }], offset: 0 }
+  setSelection(doc, den, num)
+  assert.deepEqual(selectionEnvelope(doc), { path: [], from: 0, to: 1 })
+  assert.equal(selectedExpression(doc).children[0].type, 'frac')
+  assert.notEqual(selectedExpression(doc).children[0], doc.root.children[0])
+  assert.deepEqual(doc.anchor, den)
+})
+
+test('native offsets bridge the visible slots without using synthetic root spans', async () => {
+  const { offsetForPosition } = await import('../math-typing.js')
+  const text = ' 42/5 '
+  const doc = documentFromTyping(text)
+  assert.equal(offsetForPosition(doc, { path: [{ index: 0, slot: 'numerator' }], offset: 1 }, text.length), 3)
+  assert.equal(offsetForPosition(doc, { path: [{ index: 0, slot: 'denominator' }], offset: 0 }, text.length), 4)
+  assert.equal(offsetForPosition(doc, { path: [{ index: 0, slot: 'denominator' }], offset: 1 }, text.length), 5)
+  assert.equal(offsetForPosition(documentFromTyping('2/'), { path: [{ index: 0, slot: 'denominator' }], offset: 0 }, 2), 2)
+  assert.equal(offsetForPosition(documentFromTyping(''), { path: [], offset: 0 }, 0), 0)
+})
+
+test('native full-field selection includes an entire fraction in either direction', async () => {
+  const { documentFromInputSelection } = await import('../math-typing.js')
+  const { selectedExpression } = await import('../math-edit.js')
+  for (const direction of ['forward', 'backward']) {
+    const doc = documentFromInputSelection('2/3', 0, 3, direction)
+    assert.deepEqual(doc.anchor.path, [])
+    assert.deepEqual(doc.caret.path, [])
+    assert.equal(selectedExpression(doc).children[0].type, 'frac')
+  }
+})
+
+test('selection paint highlights a whole fraction without styling its descendants independently', async () => {
+  const { selectionEnvelope, setSelection } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+x')
+  setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 1 })
+  const result = renderMath(doc, doc.caret, selectionEnvelope(doc))
+  assert.equal(count(result, 'mq-selected'), 1)
+  assert.match(result, /mq-selected" style="[^"]+" data-index="0"><span class="mq-frac"/)
+  assert.equal(count(result, 'mq-caret'), 1)
+})
+
+test('Backspace unwraps an empty denominator or script without losing the base', async () => {
+  const { backspaceExpression } = await import('../math-edit.js')
+  for (const [input, expected] of [['2/', '2'], ['x^', 'x'], ['n_', 'n']]) {
+    const doc = documentFromTypingAt(input, input.length)
+    backspaceExpression(doc)
+    assert.equal(doc.root.children[0].value, expected)
+    assert.deepEqual(doc.caret, { path: [], offset: 1 })
+    assert.equal(validateDocument(doc).ok, true)
+  }
+  const doc = documentFromTypingAt('sqrt(x)', 5)
+  backspaceExpression(doc)
+  assert.equal(doc.root.children[0].value, 'x')
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+})
+
+test('deleting a selection across slots removes exactly the highlighted expression', async () => {
+  const { deleteExpressionSelection, setSelection } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+x')
+  setSelection(doc, { path: [{ index: 0, slot: 'numerator' }], offset: 0 },
+    { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+  assert.equal(deleteExpressionSelection(doc), true)
+  assert.deepEqual(doc.root.children.map(n => n.value), ['+', 'x'])
+  assert.deepEqual(doc.caret, { path: [], offset: 0 })
+})
+
+test('slash wraps the preceding term and focuses the denominator', async () => {
+  const { insertNotation, setCaret } = await import('../math-edit.js')
+  const doc = documentFromTyping('a+2*x')
+  setCaret(doc, [], doc.root.children.length)
+  assert.equal(insertNotation(doc, '/'), true)
+  const node = doc.root.children[2]
+  assert.equal(node.type, 'frac')
+  assert.deepEqual(node.numerator.children.map(n => n.value), ['2', '*', 'x'])
+  assert.deepEqual(doc.caret, { path: [{ index: 2, slot: 'denominator' }], offset: 0 })
+})
+
+test('selected base becomes an exponent base and a second script preserves the first', async () => {
+  const { insertNotation, setSelection, setCaret } = await import('../math-edit.js')
+  const doc = documentFromTyping('a+b')
+  setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 3 })
+  insertNotation(doc, '^')
+  assert.equal(doc.root.children[0].type, 'sup')
+  assert.equal(doc.root.children[0].base.children.length, 3)
+  assert.equal(doc.caret.path.at(-1).slot, 'upper')
+  setCaret(doc, [], 1)
+  insertNotation(doc, '_')
+  assert.equal(doc.root.children[0].type, 'subsup')
+  assert.equal(doc.caret.path.at(-1).slot, 'lower')
+  assert.equal(validateDocument(doc).ok, true)
+})
+
+test('edited tree mirrors unambiguous engine source without placeholder tokens', async () => {
+  const { toEditorSource } = await import('../math-serialize.js')
+  assert.equal(toEditorSource(createDocument([frac([num(2)])])), '2/')
+  assert.equal(toEditorSource(createDocument([sub([id('x')], [num(1)])])), 'x_1')
+  assert.equal(toEditorSource(createDocument([sup([id('x')])])), 'x^')
+  assert.equal(toEditorSource(createDocument([frac([id('x'), op('+'), num(1)], [frac([num(2)], [id('a')])])])), '(x + 1)/(2/a)')
+  assert.equal(toEditorSource(createDocument()), '')
+})
+
+test('typed-layout hit testing prefers the targeted fraction slot', async () => {
+  const { gapAtPoint } = await import('../math-render.js')
+  const makeRect = (left, top, right, bottom) => () => ({ left, right, top, bottom })
+  const makeChild = (left, right) => ({ classList: { contains: () => true }, getBoundingClientRect: makeRect(left, 0, right, 45) })
+  const root = { dataset: { path: '' }, children: [makeChild(10, 30), makeChild(30, 50)], getBoundingClientRect: makeRect(10, 0, 50, 45) }
+  const denominator = { dataset: { path: '0.denominator' }, children: [makeChild(13, 25)], getBoundingClientRect: makeRect(12, 26, 26, 44) }
+  const view = { querySelectorAll: () => [root, denominator] }
+  assert.deepEqual(gapAtPoint(view, 15, 34), { path: [{ index: 0, slot: 'denominator' }], offset: 0 })
+  assert.deepEqual(gapAtPoint(view, 23, 34), { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+  assert.deepEqual(gapAtPoint(view, 46, 34), { path: [], offset: 2 })
+})
+
+test('undo snapshots preserve exact value, slot and selection independent of mutation', async () => {
+  const { EditorHistory, setSelection, insertNotation } = await import('../math-edit.js')
+  const doc = documentFromTyping('x+y')
+  setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 3 })
+  const history = new EditorHistory(2)
+  history.record({ value: 'x + y', doc })
+  insertNotation(doc, '/')
+  const past = history.undo({ value: '(x+y)/', doc })
+  assert.equal(past.value, 'x + y')
+  assert.equal(past.doc.root.children.length, 3)
+  assert.deepEqual(past.doc.anchor, { path: [], offset: 0 })
+  const next = history.redo(past)
+  assert.equal(next.doc.caret.path[0].slot, 'denominator')
+  assert.equal(next.value, '(x+y)/')
+  history.record(next)
+  assert.equal(history.redo(next), null)
+  history.reset()
+  assert.equal(history.undo(next), null)
+})
+
+test('the editor history bounds old snapshots and drops redo after a new edit', async () => {
+  const { EditorHistory } = await import('../math-edit.js')
+  const history = new EditorHistory(2)
+  const state = value => ({ value, doc: documentFromTyping(value) })
+  for (const value of ['1', '2', '3']) history.record(state(value))
+  assert.equal(history.undo(state('4')).value, '3')
+  assert.equal(history.undo(state('3')).value, '2')
+  assert.equal(history.undo(state('2')), null)
+  history.record(state('2'))
+  assert.equal(history.redo(state('5')), null)
+})
+
+test('structured clipboard round trips nested slots and strips arbitrary fields', async () => {
+  const { expressionClipboard, expressionFromClipboardJson } = await import('../math-serialize.js')
+  const doc = createDocument([frac([num(2)], [sqrt([id('x')])])])
+  const data = expressionClipboard(doc.root)
+  assert.equal(data.plain, '2/(sqrt(x))')
+  assert.equal(data.latex, '\\frac{2}{\\sqrt{x}}')
+  const payload = JSON.parse(data.structure)
+  payload.root.children[0].url = 'not a math field'
+  assert.deepEqual(expressionFromClipboardJson(JSON.stringify(payload)), doc.root)
+})
+
+test('structured clipboard rejects unknown versions and oversized or malformed math', async () => {
+  const { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT } = await import('../math-serialize.js')
+  const encode = node => JSON.stringify({ version: 1, root: { type: 'row', children: [node] } })
+  assert.equal(expressionFromClipboardJson('x'.repeat(MATH_CLIPBOARD_LIMIT + 1)), null)
+  assert.equal(expressionFromClipboardJson('{"version":2}'), null)
+  assert.equal(expressionFromClipboardJson(encode({ type: 'matrix', rows: 1e8, cols: 1, cells: [] })), null)
+  assert.equal(expressionFromClipboardJson(encode({ type: 'piecewise', branches: [null] })), null)
+  assert.equal(expressionFromClipboardJson(encode({ type: 'token', kind: 'html', value: '<b>' })), null)
+  assert.equal(expressionFromClipboardJson(encode({ type: 'surprise' })), null)
+})
+
+test('LaTeX clipboard parses nested fractions, roots, Greek, scripts, and fences', async () => {
+  const { documentFromClipboardLatex } = await import('../math-typing.js')
+  const doc = documentFromClipboardLatex('$\\frac{{x}_{1}^{2}+\\pi}{\\sqrt[3]{\\left(y+1\\right)}}$')
+  assert.equal(doc.root.children[0].type, 'frac')
+  const f = doc.root.children[0]
+  assert.equal(f.numerator.children[0].type, 'subsup')
+  assert.equal(f.numerator.children[2].value, 'pi')
+  assert.equal(f.denominator.children[0].type, 'nthroot')
+  assert.equal(f.denominator.children[0].radicand.children[0].type, 'paren')
+  assert.equal(validateDocument(doc).ok, true)
+})
+
+test('unsupported or malformed clipboard LaTeX falls back instead of being partially applied', async () => {
+  const { documentFromClipboardLatex } = await import('../math-typing.js')
+  assert.equal(documentFromClipboardLatex('\\frac{1}'), null)
+  assert.equal(documentFromClipboardLatex('\\unfamiliar{a}'), null)
+  assert.equal(documentFromClipboardLatex('\\left(x\\right]'), null)
+  assert.equal(documentFromClipboardLatex('{'.repeat(26) + 'x' + '}'.repeat(26)), null)
+})
+
+test('inserting within a structured slot keeps typed digits in one token', async () => {
+  const { insertTypedExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  const doc = documentFromTyping('2/3')
+  setCaret(doc, [{ index: 0, slot: 'denominator' }], 1)
+  assert.equal(insertTypedExpression(doc, documentFromTyping('4').root, true), true)
+  assert.equal(toEditorSource(doc), '2/34')
+  assert.equal(doc.caret.offset, 1)
+  assert.equal(validateDocument(doc).ok, true)
+})
+
+test('pasted subexpressions keep tree boundaries and cross-slot selection is replaced as shown', async () => {
+  const { replaceExpression, setSelection } = await import('../math-edit.js')
+  const doc = documentFromTyping('1/2+x')
+  setSelection(doc, { path: [{ index: 0, slot: 'numerator' }], offset: 0 },
+    { path: [{ index: 0, slot: 'denominator' }], offset: 1 })
+  assert.equal(replaceExpression(doc, documentFromTyping('sqrt(y)').root), true)
+  assert.deepEqual(doc.root.children.map(n => n.type), ['sqrt', 'token', 'token'])
+  assert.equal(doc.anchor, null)
+  assert.equal(validateDocument(doc).ok, true)
+})
+
+test('clipboard format preference is structure, then LaTeX, then linear math', async () => {
+  const { documentFromMathClipboard } = await import('../math-typing.js')
+  const { expressionClipboard } = await import('../math-serialize.js')
+  const source = createDocument([frac([num(1)], [id('v')])])
+  const data = expressionClipboard(source.root)
+  assert.deepEqual(documentFromMathClipboard({ structure: data.structure, latex: '\\sqrt{2}', plain: 'x' }).root, source.root)
+  assert.equal(documentFromMathClipboard({ structure: 'malformed', latex: '\\sqrt{2}', plain: 'x' }).root.children[0].type, 'sqrt')
+  assert.equal(documentFromMathClipboard({ latex: '\\unsupported{a}', plain: 'x^2' }).root.children[0].type, 'sup')
+  assert.equal(documentFromMathClipboard({ plain: '\\frac{2}{3}' }).root.children[0].type, 'frac')
+  assert.equal(documentFromMathClipboard({ plain: '  ' }), null)
+})
+
+test('Shift-arrow within one row snapshots the gap before in-place movement', async () => {
+  const { moveArrow, selectionEnvelope } = await import('../math-edit.js')
+  const doc = documentFromTypingAt('1/2', 2)
+  moveArrow(doc, 'ArrowRight', true)
+  assert.deepEqual(selectionEnvelope(doc), { path: [{ index: 0, slot: 'denominator' }], from: 0, to: 1 })
+  moveArrow(doc, 'ArrowLeft', true)
+  assert.equal(doc.anchor, null)
+})
+
+test('Backspace in a populated slot removes a single digit before removing a structure', async () => {
+  const { backspaceExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  const doc = documentFromTyping('2/34')
+  setCaret(doc, [{ index: 0, slot: 'denominator' }], 1)
+  backspaceExpression(doc)
+  assert.equal(toEditorSource(doc), '2/3')
+  backspaceExpression(doc)
+  assert.equal(toEditorSource(doc), '2/')
+  backspaceExpression(doc)
+  assert.equal(toEditorSource(doc), '2')
+  assert.equal(validateDocument(doc).ok, true)
+})
+
+test('nested keypad delimiters enter and leave the correct wrapper without leaving literal closers', async () => {
+  const { insertExpressionDelimiter, insertTypedExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  for (const [start, slot, prefix, body, expected] of [
+    ['2/', 'denominator', 'sqrt', '9', '2/sqrt(9)'],
+    ['2/', 'denominator', '', '3+4', '2/(3 + 4)'],
+    ['x^', 'upper', 'sqrt', '9', 'x^sqrt(9)'],
+  ]) {
+    const doc = documentFromTyping(start)
+    setCaret(doc, [{ index: 0, slot }], 0)
+    if (prefix) insertTypedExpression(doc, documentFromTyping(prefix).root)
+    assert.equal(insertExpressionDelimiter(doc, '('), true)
+    assert.equal(doc.caret.path.at(-1).slot, prefix ? 'radicand' : 'body')
+    insertTypedExpression(doc, documentFromTyping(body).root)
+    assert.equal(insertExpressionDelimiter(doc, ')'), true)
+    assert.equal(doc.caret.path.at(-1).slot, slot)
+    assert.equal(toEditorSource(doc), expected)
+    assert.equal(validateDocument(doc).ok, true)
+  }
+})
+
+test('incremental words classify full function and constant tokens like linear typing', async () => {
+  const { insertTypedExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  for (const [word, expectedKind] of [['sin', 'identifier'], ['ceil', 'identifier'], ['exp', 'identifier'], ['pi', 'symbol'], ['e', 'symbol'], ['i', 'symbol']]) {
+    const doc = documentFromTyping('2/')
+    setCaret(doc, [{ index: 0, slot: 'denominator' }], 0)
+    for (const ch of word) insertTypedExpression(doc, documentFromTyping(ch).root, true)
+    assert.deepEqual(doc.root.children[0].denominator.children.map(({ type, kind, value }) => ({ type, kind, value })), [{ type: 'token', kind: expectedKind, value: word }])
+    assert.equal(toEditorSource(doc), '2/' + word)
+  }
+})
+
+test('incremental composite relations become one baseline operator token', async () => {
+  const { insertTypedExpression, setCaret } = await import('../math-edit.js')
+  const { toEditorSource } = await import('../math-serialize.js')
+  for (const relation of ['<=', '>=', '!=']) {
+    const doc = documentFromTyping('x^(x)')
+    setCaret(doc, [{ index: 0, slot: 'upper' }, { index: 0, slot: 'body' }], 1)
+    for (const ch of relation + '2') insertTypedExpression(doc, documentFromTyping(ch).root, true)
+    const parts = doc.root.children[0].upper.children[0].body.children
+    assert.deepEqual(parts.map(node => node.value), ['x', relation, '2'])
+    assert.equal(parts[1].kind, 'operator')
+    assert.equal(toEditorSource(doc), 'x^(x ' + relation + ' 2)')
+  }
+})
+
+
+test('QT141 renders all inverse trigonometric arc names upright', () => {
+  for (const name of ['arcsin', 'arccos', 'arctan', 'arccot', 'arcsec', 'arccsc']) {
+    const out = html(documentFromTyping(name + '(x)'))
+    assert.match(out, new RegExp('class="mq-tok mq-fn"[^>]*>' + name + '</span>'))
+  }
+})
+
+
+test('QT141 renders inverse hyperbolic names as operators without rewriting them', () => {
+  for (const name of ['arcsinh', 'arccosh', 'arctanh', 'arccoth', 'arcsech', 'arccsch']) {
+    const out = html(documentFromTyping(name + '(x)'))
+    assert.match(out, new RegExp('class="mq-tok mq-fn"[^>]*>' + name + '</span>'))
+  }
+  assert.match(html(documentFromTyping('arcsinhx')), /class="mq-tok mq-id"[^>]*>arcsinhx<\/span>/)
+})
+
+
+test('the editor module imports without requiring a global browser input constructor', async () => {
+  const { mathEditorFor } = await import('../math-editor.js')
+  assert.equal(mathEditorFor(null), null)
+})
