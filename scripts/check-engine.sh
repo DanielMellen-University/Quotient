@@ -857,6 +857,7 @@ node "$root/scripts/check-calculus-pack.mjs" "$out/quotient_calculus.wasm" "$out
 # and check its size budget, ABI, plot parity, and 20-curve redraw p95.
 printf '%s\n' '+ blood build quotient_graph2d --target wasm32-unknown-unknown --emit cdylib --opt z -o OUTPUT_DIR/quotient_graph2d.wasm'
 (cd -- "$root" && BLOOD_WASM_LD="$root/scripts/wasm-ld-graph2d.sh" blood build quotient_graph2d --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_graph2d.wasm")
+python3 "$root/scripts/optimize-wasm.py" "$out/quotient_graph2d.wasm"
 printf '%s\n' '+ blood test --engine native --show-output packs/graph2d'
 (cd -- "$root" && blood test --engine native --show-output packs/graph2d) 2>&1 | tee "$out/test-graph2d-pack.log"
 grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-graph2d-pack.log"

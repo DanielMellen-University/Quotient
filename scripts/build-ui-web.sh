@@ -42,6 +42,7 @@ if [[ -f "$root/build/engine/quotient_graph2d.wasm" ]]; then
     cp -- "$root/build/engine/quotient_graph2d.wasm" "$out/packs/quotient_graph2d.wasm"
 else
     BLOOD_WASM_LD="$root/scripts/wasm-ld-graph2d.sh" blood build quotient_graph2d --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/packs/quotient_graph2d.wasm"
+    python3 "$root/scripts/optimize-wasm.py" "$out/packs/quotient_graph2d.wasm"
 fi
 
 total=0
