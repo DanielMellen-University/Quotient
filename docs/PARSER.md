@@ -57,6 +57,51 @@ branches are not evaluated. Without a matching branch or fallback, the value
 is undefined. `plot_explicit` splits piecewise and restricted curves at their
 boundaries and returns `endpoints`, each with a `closed` flag.
 
+## Vectors, matrix indexes, transpose, and inverse
+
+A row vector is a 1 by n matrix and a column vector is an n by 1 matrix.
+`row(a, b, c)` and `[[a, b, c]]` both make a row vector.
+`column(a, b, c)` and `[[a], [b], [c]]` both make a column vector.
+Formatting writes all of these as nested bracketed matrices. Vector
+constructors need at least one entry; `row()` and `column()` remain
+empty generic calls. Matrix entries are kept as written, including symbolic
+expressions such as `x + x` and fractions such as `2/4`, so later
+symbolic matrix operations receive the original entries.
+
+A flat bracketed expression such as `[a, b]` is not a vector. The
+expression parser still rejects it, as it did before. Write a list as the
+generic call `list(a, b)` and an interval as `interval(a, b)`. Inequality
+solutions may still display closed intervals as `[a, b]`.
+
+Indexes start at 1. `A[1, 2]` is the first row and second column.
+`v[i]` reads one entry of a row or column vector. Desmos-style
+`A[i; j]` is the same as `A[i, j]`. `A[i;]` returns row i as a row
+vector, and `A[; j]` returns column j as a column vector. Indexing binds
+more tightly than a following power, so `A[1, 2]^2` squares the selected
+entry. It also follows a transpose or inverse, so `A^T[1, 2]` and
+`A^-1[1, 2]` index the result. Write `A^(T[1])` to index `T` itself
+in an exponent.
+
+When the base is a matrix, an uppercase `T` exponent always means
+transpose, even if `T` has a defined value. Parentheses do not change
+this: `A^(T)` is also a transpose. If the base is a scalar,
+`x^T` is ordinary exponentiation and uses the value of `T`.
+Lowercase `t` is always an ordinary exponent. `A^-1` and `A⁻¹`
+invert a matrix. When the base is an undefined variable, these expressions
+remain unchanged.
+
+The parser keeps transpose and inverse as power nodes and stores indexing
+as calls named `at`, `at_row`, and `at_column`, which it formats back
+into bracket notation. The `matrix` operation, available in the standalone
+engine and the core pack as `matrix` or `core.matrix`, evaluates these
+operations. Its input is one expression, optionally preceded by
+comma-separated definitions:
+`A = [[1, 2], [3, 4]], A^-1`.
+Symbolic indexes and the inverses of matrices with symbolic entries remain
+unevaluated. Inverses are computed exactly for rational matrices up to
+16 by 16. Dimension, index, non-square, and singular-matrix errors include
+the dimensions or index values involved in the error message.
+
 ## Errors and resource limits
 
 `ParseError` carries a typed kind, a short message, and

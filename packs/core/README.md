@@ -29,7 +29,7 @@ blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z 
 | `quotient_eval_batch` | Evaluate one explicit expression over many points |
 
 `quotient_call` handles the v1 operations `version`, `parse`, `format`,
-`classify`, and `record_steps`. Responses match the standalone engine byte
+`classify`, `record_steps`, and `matrix`. Responses match the standalone engine byte
 for byte. Any other operation returns `UNKNOWN_OP`, because domain operations
 belong to their domain packs.
 
