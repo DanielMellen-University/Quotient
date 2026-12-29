@@ -162,19 +162,47 @@ function mountGreekKeys(dock, group, keys) {
 
 }
 
+const ANGLE_KEY = 'quotient.angleMode'
+
+export function savedAngleMode(win = globalThis) {
+  try { return win.sessionStorage.getItem(ANGLE_KEY) === 'deg' ? 'deg' : 'rad' }
+  catch { return 'rad' }
+}
+
+export function chooseAngleMode(mode, win = globalThis) {
+  if (mode !== 'rad' && mode !== 'deg') return
+  try { win.sessionStorage.setItem(ANGLE_KEY, mode) } catch { /* Keep the choice in memory. */ }
+  win.document.dispatchEvent(new win.CustomEvent('quotient-angle-mode', { detail: mode }))
+}
+
 function scientificAngleStatus(dock) {
   const doc = dock.ownerDocument
+  const win = doc.defaultView
   const status = node(doc, 'div', 'scientific-angle')
   status.setAttribute('role', 'group')
   status.setAttribute('aria-label', 'Angle mode')
-  const current = node(doc, 'span', 'scientific-radians', 'Radians active')
-  const unavailable = node(doc, 'button', 'scientific-degrees', 'Degrees')
-  unavailable.type = 'button'
-  unavailable.disabled = true
-  const reason = node(doc, 'small', 'scientific-angle-note', 'Degrees is not available for web evaluation yet.')
-  reason.id = dock.id + '-scientific-angle-note'
-  unavailable.setAttribute('aria-describedby', reason.id)
-  status.append(current, unavailable, reason)
+  const note = node(doc, 'small', 'scientific-angle-note', '')
+  note.setAttribute('aria-live', 'polite')
+  const buttons = []
+  for (const [mode, label, cls] of [['rad', 'Radians', 'scientific-radians'], ['deg', 'Degrees', 'scientific-degrees']]) {
+    const button = node(doc, 'button', cls, label)
+    button.type = 'button'
+    button.dataset.angleMode = mode
+    button.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button === 0 &&
+          doc.activeElement === keyboardInput(dock)) event.preventDefault()
+    })
+    button.addEventListener('click', () => chooseAngleMode(mode, win))
+    buttons.push(button)
+    status.append(button)
+  }
+  function show(mode) {
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.angleMode === mode))
+    note.textContent = mode === 'deg' ? 'Degrees active' : 'Radians active'
+  }
+  show(savedAngleMode(win))
+  doc.addEventListener('quotient-angle-mode', event => show(event.detail))
+  status.append(note)
   return status
 }
 
@@ -215,6 +243,10 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   const toggle = node(doc, 'button', 'keyboard-toggle', 'Math keyboard')
   toggle.type = 'button'
   toggle.prepend(keyboardIcon(doc))
+  const angleBadge = node(doc, 'span', 'keyboard-angle-badge', 'Degrees')
+  angleBadge.hidden = savedAngleMode(doc.defaultView) !== 'deg'
+  toggle.append(angleBadge)
+  doc.addEventListener('quotient-angle-mode', event => { angleBadge.hidden = event.detail !== 'deg' })
   const panel = node(doc, 'section', 'keyboard-panel')
   panel.id = dock.id + '-panel'
   panel.setAttribute('aria-label', 'Math keyboard')
