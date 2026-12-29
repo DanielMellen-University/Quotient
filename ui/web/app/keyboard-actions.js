@@ -401,9 +401,9 @@ export function mountKeyboardActions(dock, actions) {
   actions.onChange?.(refresh)
   return {
     refresh,
-    run(id) {
+    run(id, trigger) {
       const b = buttons.get(id)
-      if (b) return start(id, b)
+      if (b) return start(id, trigger || b)
     },
   }
 }

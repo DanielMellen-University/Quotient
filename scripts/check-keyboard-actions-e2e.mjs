@@ -277,6 +277,26 @@ scenario('See All opens the operations menu and returns focus', async () => {
   assert.equal(await hidden(), true)
 })
 
+scenario('Operations menu prompts for the same Solve for and Tangent inputs', async () => {
+  await open()
+  await input('x + 2*y = 5')
+  await click('#see-all-btn')
+  await click('#see-all-menu [data-op="algebra.solve_for"]')
+  await prompt()
+  await click('.keyboard-action-dialog [data-variable="x"]')
+  await answer('algebra.solve_for', 'x = 5 + -(2 * y)')
+  await focused('#see-all-btn')
+
+  await input('x^2')
+  await click(action('see-all'))
+  await click('#see-all-menu [data-op="calculus.tangent"]')
+  await prompt()
+  await field('x', '1')
+  await activate()
+  await answer('calculus.tangent', 'y = 2*x - 1')
+  await focused(action('see-all'))
+})
+
 scenario('Arrow keys, Tab, and Enter operate the action bar', async () => {
   await open()
   await input('x + x')

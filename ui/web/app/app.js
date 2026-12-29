@@ -95,10 +95,21 @@ function showSeeAll(open, focusSearch = true) {
   if (open && focusSearch) $('see-all-search').focus()
 }
 
+let keyboardActions = null
+
 function chooseOperation(id) {
   const op = getOperation(id)
   if (!op) return
+  const returnTo = seeAllReturn || $('see-all-btn')
   showSeeAll(false)
+  if (keyboardActions && (id === 'algebra.solve_for' || id === 'calculus.tangent') && $('solve-input').value.trim()) {
+    state.operation = null
+    state.action = 0
+    renderActions()
+    returnTo.focus()
+    keyboardActions.run(id, returnTo)
+    return
+  }
   if (op.solveChip) {
     state.operation = null
     state.action = op.legacyMode
@@ -169,7 +180,7 @@ function mountActionBars() {
     showSeeAll(true)
   }
   let solveActions
-  solveActions = mountKeyboardActions(solveDock, {
+  keyboardActions = solveActions = mountKeyboardActions(solveDock, {
     ...base,
     readInput: () => $('solve-input').value,
     activate: id => solveActions.run(id),
