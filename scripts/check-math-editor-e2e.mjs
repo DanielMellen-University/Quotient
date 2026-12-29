@@ -269,6 +269,43 @@ scenario('example chip, Enter to solve, and clear still work', async page => {
   return 'chip typeset, Enter solved x = 2, x = 3, clear emptied the view'
 })
 
+scenario('literal braces are visible for piecewise expressions, sets, and restrictions', async page => {
+  const inputs = [
+    '{1 if x > 0; 0 otherwise}',
+    '{x < 0: -1, 1}',
+    '{1, 2, 3}',
+    'x^2 {x > 0}',
+  ]
+  for (const input of inputs) {
+    await setSolve(page, input)
+    const state = await page.evaluate(solveView("(() => { const braces = [...v.querySelectorAll('*')].filter(e => e.children.length === 0 && (e.textContent === '{' || e.textContent === '}')); return { text: v.textContent, value: document.getElementById('solve-input').value, braces: braces.map(e => ({ text: e.textContent, visible: e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && e.getBoundingClientRect().width > 0 })) } })()"))
+    const braces = state.braces.map(b => b.text).join('')
+    assert(braces === '{}' && state.braces.every(b => b.visible), 'literal braces missing for ' + input + ': ' + JSON.stringify(state))
+    assert(state.value === input, 'literal brace input changed: ' + JSON.stringify(state))
+  }
+  await setSolve(page, '')
+  const steps = []
+  for (const ch of '{1, 2}') {
+    await typeText(page, ch)
+    steps.push(await page.evaluate(solveView("({ value: document.getElementById('solve-input').value, text: v.textContent })")))
+  }
+  const typed = steps[steps.length - 1].text
+  assert(typed.startsWith('{') && typed.endsWith('}'), 'typed set lost its braces: ' + JSON.stringify(steps))
+  return 'piecewise, set, and restriction braces visible; source unchanged'
+})
+
+scenario('grouping braces stay hidden around exponents, subscripts, and radicals', async page => {
+  await setSolve(page, 'x^{n+1} + y_{12} + \\sqrt{z+1} + 2{x+3}')
+  const state = await page.evaluate(solveView("({ text: v.textContent, sup: v.querySelectorAll('.mq-sup').length, sub: v.querySelectorAll('.mq-sub').length, sqrt: v.querySelectorAll('.mq-sqrt').length, value: document.getElementById('solve-input').value })"))
+  assert(!state.text.includes('{') && !state.text.includes('}'), 'grouping braces became visible: ' + JSON.stringify(state))
+  assert(state.sup === 1 && state.sub === 1 && state.sqrt === 1, 'grouping did not build math structure: ' + JSON.stringify(state))
+  assert(state.value === 'x^{n+1} + y_{12} + \\sqrt{z+1} + 2{x+3}', 'grouping input changed: ' + state.value)
+  await setSolve(page, '{x^{2}, y_{3}}')
+  const mixed = await page.evaluate(solveView("({ text: v.textContent, sup: v.querySelectorAll('.mq-sup').length, sub: v.querySelectorAll('.mq-sub').length })"))
+  assert(mixed.text.startsWith('{') && mixed.text.endsWith('}') && mixed.text.split('{').length === 2 && mixed.text.split('}').length === 2 && mixed.sup === 1 && mixed.sub === 1, 'mixed literal and grouping braces incorrect: ' + JSON.stringify(mixed))
+  return 'grouping braces hidden; nested set kept its outer braces'
+})
+
 scenario('graph rail rows render typeset expressions', async page => {
   await page.clickLabel('Graph')
   await sleep(300)
