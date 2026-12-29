@@ -389,3 +389,64 @@ scientificKeypadScenarios.push({
     }
   },
 })
+
+function angleGeometry(id) {
+  const dock = document.getElementById(id)
+  const controls = [...dock.querySelectorAll('.scientific-angle button, .scientific-grid button')]
+  const bad = controls.flatMap(el => {
+    const r = el.getBoundingClientRect()
+    return r.width < 43.99 || r.height < 43.99 || r.left < -0.5 || r.right > innerWidth + 0.5
+      ? [(el.dataset.scientificKey || el.dataset.angleMode || el.id) + ':' + [r.left,r.width,r.height].map(Math.round).join(',')] : []
+  })
+  const rgba = value => {
+    const m = value.match(/[0-9.]+/g)
+    return m ? m.map(Number) : [0,0,0,0]
+  }
+  const background = el => {
+    const layers = []
+    for (let n = el; n; n = n.parentElement) layers.push(rgba(getComputedStyle(n).backgroundColor))
+    let color = [255,255,255]
+    for (const layer of layers.reverse()) {
+      const a = layer.length > 3 ? layer[3] : 1
+      color = color.map((c,i) => layer[i]*a + c*(1-a))
+    }
+    return color
+  }
+  const lum = c => c.map(v => { v/=255; return v<=0.04045 ? v/12.92 : ((v+0.055)/1.055)**2.4 }).reduce((s,v,i)=>s+v*[0.2126,0.7152,0.0722][i],0)
+  const contrast = [...dock.querySelectorAll('.scientific-angle button, .scientific-angle-note, .keyboard-angle-badge')].map(el => {
+    const a = lum(rgba(getComputedStyle(el).color)), b = lum(background(el))
+    return (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05)
+  })
+  return {bad, contrast, theme:document.documentElement.dataset.theme,
+    active:dock.querySelector('.scientific-angle-note').textContent,
+    overflow:document.documentElement.scrollWidth > innerWidth + 1 || document.querySelector('.workspace').getBoundingClientRect().right > innerWidth + 1}
+}
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 angle controls are touch sized and readable in light and dark on 320px and 390px screens',
+  async fn(page) {
+    try {
+      for (const theme of ['dark', 'light']) {
+        await page.evaluate("(() => { if (document.documentElement.dataset.theme !== " + JSON.stringify(theme) + ") document.getElementById('theme-btn').click() })()")
+        for (const width of [320, 390]) {
+          await page.s.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true })
+          await page.waitFor(() => page.evaluate('innerWidth === ' + width), 3000, 'mobile width was not applied')
+          for (const surface of [solve, graph]) {
+            await setAngle(page, 'deg', surface)
+            const info = await page.evaluate('(' + angleGeometry.toString() + ')(' + JSON.stringify(surface.dock.slice(1)) + ')')
+            const label = theme + ' ' + width + 'px ' + surface.view
+            assert.deepEqual(info.bad, [], label + ' touch targets')
+            assert.equal(info.theme, theme, label)
+            assert.equal(info.active, 'Degrees active', label)
+            assert.ok(info.contrast.every(c => c >= 4.5), label + ' contrast ' + JSON.stringify(info.contrast))
+            assert.equal(info.overflow, false, label + ' horizontal overflow')
+          }
+        }
+      }
+      return 'keypad keys and angle controls are at least 44×44 px with readable light and dark colors'
+    } finally {
+      await page.s.send('Emulation.clearDeviceMetricsOverride')
+      await resetAngle(page)
+    }
+  },
+})
