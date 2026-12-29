@@ -61,10 +61,12 @@ test('keyboard targeting resolves the currently focused or active graph input wi
   const first = { matches: selector => selector === 'input.row-input' }
   const active = { matches: first.matches }
   const detached = { matches: first.matches }
-  let selected = active
+  const expressionRow = { querySelector: () => active }
+  const typedRow = { querySelector: () => null }
+  let selected = expressionRow
   const rows = {
     contains: el => [first, active].includes(el),
-    querySelector: selector => selector === '.row.active input.row-input' ? selected : first,
+    querySelector: selector => selector === '.row.active' ? selected : first,
   }
   const ownerDocument = {
     activeElement: first,
@@ -75,6 +77,8 @@ test('keyboard targeting resolves the currently focused or active graph input wi
   assert.equal(keyboardInput(dock('graph-keyboard')), first)
   ownerDocument.activeElement = detached
   assert.equal(keyboardInput(dock('graph-keyboard')), active)
+  selected = typedRow
+  assert.equal(keyboardInput(dock('graph-keyboard')), null)
   selected = null
   assert.equal(keyboardInput(dock('graph-keyboard')), first)
   assert.equal(keyboardInput(dock('unknown')), null)
