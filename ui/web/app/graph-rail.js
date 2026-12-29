@@ -27,3 +27,13 @@ export function appendGraphRow(state, source = '', opts = {}) {
   state.rows.push(row)
   return row
 }
+
+export function visibilityLabel(row) {
+  const label = isGraphExpression(row) ? 'curve' : graphItemType(row.type).label.toLowerCase()
+  return (row.visible ? 'Hide ' : 'Show ') + label + ' ' + row.number
+}
+
+export function toggleGraphRow(row) {
+  row.visible = !row.visible
+  return row.visible
+}
