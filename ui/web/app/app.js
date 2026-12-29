@@ -553,7 +553,8 @@ function graphThis() {
   }
   if (plan.region) addRow(tidy(plan.region))
   state.active = state.rows[0] ? state.rows[0].id : 0
-  graph.pins = plan.pins.map(p => ({ ...p }))
+  const pinnedRows = state.rows.filter(row => row.pinned).map(row => row.id)
+  graph.pins = plan.pins.map(p => ({ ...p, rowIds: pinnedRows }))
   graph.bands = plan.bands.map(([x0, x1]) => ({ x0: x0 ?? -Infinity, x1: x1 ?? Infinity, toAxis: plan.bandsToAxis }))
   renderRows()
   if (state.view !== 'split') setView('graph')
@@ -670,7 +671,7 @@ function wireGraph() {
     if (moved || e.type === 'pointercancel') return
     const poi = graph.hitPoi(x, y)
     if (poi) {
-      graph.pins.push({ x: poi.x, y: poi.y, label: '(' + fmt(poi.x, 3) + ', ' + fmt(poi.y, 3) + ')', closed: true })
+      graph.pins.push({ x: poi.x, y: poi.y, label: '(' + fmt(poi.x, 3) + ', ' + fmt(poi.y, 3) + ')', closed: true, rowIds: [graph.selected] })
       graph.pois = graph.pois.filter(q => q !== poi)
       redraw()
       return
@@ -988,6 +989,7 @@ function wireRail() {
       const removedAt = state.rows.indexOf(r)
       state.rows = state.rows.filter(x => x !== r)
       if (r.pinned) clearPins()
+      else graph.pins = graph.pins.filter(pin => !pin.rowIds?.includes(r.id))
       if (!state.rows.length) addRow('')
       const next = state.rows[Math.min(removedAt, state.rows.length - 1)]
       state.active = next.id

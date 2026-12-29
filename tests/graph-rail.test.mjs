@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { GraphView, curveColor } from '../ui/web/app/graph.js'
 import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
@@ -94,4 +95,28 @@ test('drag auto-scroll uses bounded edge zones even in a short mobile rail', () 
   assert.ok(graphRailScrollStep(50, 70, 51) < 0)
   assert.ok(graphRailScrollStep(50, 70, 69) > 0)
   assert.equal(graphRailScrollStep(50, 70, 60), 0)
+})
+
+test('owned pins follow visibility, restore on show, and keep their original curve color after reorder', () => {
+  const plot = Object.create(GraphView.prototype)
+  const first = { id: 10, color: 2 }
+  const second = { id: 20, color: 4 }
+  const painted = []
+  Object.assign(plot, {
+    theme: 'dark', w: 200, h: 200, sx: x => x, sy: y => y,
+    pins: [{ x: 50, y: 50, label: 'root', rowIds: [10, 20] }, { x: 75, y: 75, label: 'point', rowIds: [10] }],
+    dot() {},
+    pill(_c, _p, text, _x, _y, color) { painted.push([text, color]) },
+  })
+  const draw = curves => {
+    plot.curves = curves
+    painted.length = 0
+    plot.drawPins({}, {})
+    return [...painted]
+  }
+  assert.deepEqual(draw([second, first]), [['root', curveColor('dark', 2)], ['point', curveColor('dark', 2)]])
+  assert.deepEqual(draw([second]), [['root', curveColor('dark', 4)]])
+  assert.deepEqual(draw([]), [])
+  assert.deepEqual(draw([first]), [['root', curveColor('dark', 2)], ['point', curveColor('dark', 2)]])
+  assert.equal(plot.pins.length, 2)
 })
