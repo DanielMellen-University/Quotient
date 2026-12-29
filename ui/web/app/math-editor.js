@@ -276,7 +276,9 @@ export class MathEditor {
     let edit
     if (event.inputType === 'insertText' && typeof text === 'string') {
       if (['/', '^', '_'].includes(text)) edit = doc => insertNotation(doc, text)
-      else if (structured && !this.wholeSelection()) {
+      // Brace characters use native input so the source keeps them and the
+      // reparsed view can distinguish literal braces from grouping braces.
+      else if (structured && !this.wholeSelection() && text !== '{' && text !== '}') {
         const inserted = documentFromTyping(text).root
         if (!isEmptyRow(inserted)) edit = doc => insertExpressionDelimiter(doc, text) ||
           insertTypedExpression(doc, inserted, [...text].length === 1)

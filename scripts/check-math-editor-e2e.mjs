@@ -294,6 +294,29 @@ scenario('literal braces are visible for piecewise expressions, sets, and restri
   return 'piecewise, set, and restriction braces visible; source unchanged'
 })
 
+scenario('typing braces after clearing or moving the caret keeps the source', async page => {
+  await setSolve(page, 'x')
+  await page.clickLabel('Math input')
+  await page.key('a', 2)
+  await page.key('Backspace')
+  for (const ch of '{1, 2}') await typeText(page, ch)
+  const state = await page.evaluate(solveView("({ value: document.getElementById('solve-input').value, text: v.textContent })"))
+  assert(state.value === '{1, 2}' && state.text.startsWith('{') && state.text.endsWith('}'), 'typing after clearing lost braces: ' + JSON.stringify(state))
+
+  await setSolve(page, 'x + 1, 2')
+  await page.key('End')
+  await page.key('Home')
+  await page.key('ArrowRight')
+  await page.key('ArrowRight')
+  await typeText(page, '{')
+  await page.key('End')
+  await typeText(page, '}')
+  const middle = await page.evaluate(solveView("({ value: document.getElementById('solve-input').value, text: v.textContent })"))
+  assert(middle.value.replace(/ /g, '') === 'x+{1,2}', 'inserting braces moved the caret: ' + JSON.stringify(middle))
+  assert(middle.text.includes('{') && middle.text.endsWith('}'), 'inserted braces are hidden: ' + JSON.stringify(middle))
+  return 'braces typed after clearing and in the middle of an expression'
+})
+
 scenario('grouping braces stay hidden around exponents, subscripts, and radicals', async page => {
   await setSolve(page, 'x^{n+1} + y_{12} + \\sqrt{z+1} + 2{x+3}')
   const state = await page.evaluate(solveView("({ text: v.textContent, sup: v.querySelectorAll('.mq-sup').length, sub: v.querySelectorAll('.mq-sub').length, sqrt: v.querySelectorAll('.mq-sqrt').length, value: document.getElementById('solve-input').value })"))
