@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createDocument, frac, matrix, nthroot, piecewise, row, sqrt, sub, subsup, sup, token, validateDocument, paren, abs, floor, ceil, bracket, bigop, derivative, logbase } from '../math-doc.js'
 import { renderMath, tokenGlyph, escapeHtml } from '../math-render.js'
 import { caretForOffset, documentFromTyping, documentFromTypingAt } from '../math-typing.js'
-import { toLatex } from '../math-serialize.js'
+import { toLatex, toPlainText, toEngineSource } from '../math-serialize.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -572,4 +572,43 @@ test('QT141 renders inverse hyperbolic names as operators without rewriting them
 test('the editor module imports without requiring a global browser input constructor', async () => {
   const { mathEditorFor } = await import('../math-editor.js')
   assert.equal(mathEditorFor(null), null)
+})
+
+test('literal braces show around piecewise expressions, sets, and restrictions', () => {
+  const cases = [
+    ['{1 if x > 0; 0 otherwise}', '{', '}'],
+    ['{x < 0: -1, 1}', '{', '}'],
+    ['{1, 2, 3}', '{', '}'],
+    ['{}', '{', '}'],
+    ['x^2 {x > 0}', '{', '}'],
+  ]
+  for (const [input] of cases) {
+    const doc = documentFromTyping(input)
+    const values = doc.root.children.filter(n => n.type === 'token').map(n => n.value)
+    assert.equal(values.filter(v => v === '{').length, 1, input)
+    assert.equal(values.filter(v => v === '}').length, 1, input)
+    const plain = toPlainText(doc)
+    assert.ok(plain.indexOf('{') < plain.lastIndexOf('}'), input + ': ' + plain)
+    assert.ok(html(doc).includes('{') && html(doc).includes('}'), input)
+    const engine = toEngineSource(doc)
+    assert.ok(engine.ok, input + ': ' + JSON.stringify(engine))
+    assert.ok(engine.source.includes('{') && engine.source.includes('}'), input + ': ' + engine.source)
+  }
+  const partial = documentFromTyping('{1, 2')
+  assert.equal(partial.root.children[0].value, '{')
+  const nested = documentFromTyping('{{1, 2}, {3, 4}}')
+  assert.equal(nested.root.children.filter(n => n.value === '{').length, 3)
+  assert.equal(nested.root.children.filter(n => n.value === '}').length, 3)
+})
+
+test('grouping braces remain hidden in scripts, radicals, and grouped expressions', () => {
+  assert.equal(latex('x^{n+1}'), '{x}^{n + 1}')
+  assert.equal(latex('x_{12}'), '{x}_{12}')
+  assert.equal(latex('\\sqrt{x+1}'), '\\sqrt{x + 1}')
+  assert.equal(toPlainText(documentFromTyping('{x+1}')), toPlainText(documentFromTyping('x+1')))
+  assert.equal(documentFromTyping('2{x+1}').root.children.some(n => n.value === '{' || n.value === '}'), false)
+  assert.equal(documentFromTyping('{f(1, 2)}').root.children.some(n => n.value === '{'), false)
+  const nested = documentFromTyping('x^{y_{2}}')
+  assert.equal(nested.root.children[0].type, 'sup')
+  assert.equal(nested.root.children[0].upper.children[0].type, 'sub')
 })
