@@ -183,6 +183,12 @@ function mountActionBars() {
   keyboardActions = solveActions = mountKeyboardActions(solveDock, {
     ...base,
     readInput: () => $('solve-input').value,
+    cancelled: () => {
+      solveSeq++
+      state.solved = null
+      keyboardRetry = null
+      $('solve-output').innerHTML = emptyHtml()
+    },
     activate: id => solveActions.run(id),
     seeAll: openMenu,
   })
@@ -725,6 +731,7 @@ function wireShell() {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solveSafely() }
   }))
   $('clear-btn').addEventListener('click', guard(() => {
+    keyboardActions?.cancel()
     solveSeq++
     keyboardRetry = null
     $('solve-input').value = ''

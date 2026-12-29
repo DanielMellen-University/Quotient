@@ -213,8 +213,9 @@ export function mountKeyboardActions(dock, actions) {
     }
   }
 
-  function closeDialog(restore = true) {
+  function closeDialog(restore = true, cancelPending = restore) {
     if (!dialog) return
+    if (cancelPending) pendingInput = null
     const old = dialog
     dialog = null
     if (old.element.open) old.element.close()
@@ -277,6 +278,18 @@ export function mountKeyboardActions(dock, actions) {
   }, true)
 
   let generation = 0
+  let pendingInput = null
+  let pendingTicket = null
+
+  function cancel() {
+    if (pendingInput === null) return false
+    const active = actions.isCurrent(pendingTicket)
+    generation++
+    pendingInput = null
+    closeDialog(false)
+    return active
+  }
+
   async function start(id, trigger) {
     const index = ++generation
     const op = getOperation(id)
@@ -286,11 +299,14 @@ export function mountKeyboardActions(dock, actions) {
     const ticket = actions.begin()
     let text = actions.readInput().trim()
     const original = text
+    pendingInput = text
+    pendingTicket = ticket
     const current = () => index === generation && actions.isCurrent(ticket)
-    if (!text) { actions.fail(op, 'Enter an expression or an equation.'); return }
+    if (!text) { pendingInput = null; actions.fail(op, 'Enter an expression or an equation.'); return }
 
     async function execute(extra = {}, prompt = null) {
       let loadFailed = false
+      pendingInput = original
       try {
         const active = getOperation(id)
         const why = keyboardActionUnavailable(active, actions.isAvailable)
@@ -301,7 +317,7 @@ export function mountKeyboardActions(dock, actions) {
           if (prompt) { prompt.showError(error.message); return }
           throw error
         }
-        if (prompt) closeDialog()
+        if (prompt) closeDialog(true, false)
         actions.loading(prepared.pack)
         const got = await actions.load(prepared.pack)
         if (!current()) return
@@ -329,9 +345,10 @@ export function mountKeyboardActions(dock, actions) {
           // Steps from a renamed equation would show the swapped names.
           steps = extra.variable === 'x' ? steps : []
         }
+        pendingInput = null
         actions.show(active, original, { text: answer, verified: result.verified === true, steps }, () => execute(extra))
       } catch (error) {
-        if (current()) actions.fail(op, error.message || String(error), loadFailed ? () => execute(extra) : null)
+        if (current()) { pendingInput = null; actions.fail(op, error.message || String(error), loadFailed ? () => execute(extra) : null) }
       }
     }
 
@@ -399,7 +416,7 @@ export function mountKeyboardActions(dock, actions) {
       }
       await execute()
     } catch (error) {
-      if (current()) actions.fail(op, error.message || String(error))
+      if (current()) { pendingInput = null; actions.fail(op, error.message || String(error)) }
     }
   }
 
@@ -455,8 +472,16 @@ export function mountKeyboardActions(dock, actions) {
       refresh()
     }
   })
+  doc.addEventListener('input', event => {
+    if (dock.id !== 'solve-keyboard' || event.target !== doc.getElementById('solve-input')) return
+    if (pendingInput !== null && actions.readInput().trim() !== pendingInput) {
+      if (cancel()) actions.cancelled?.()
+    }
+  })
+
   return {
     refresh,
+    cancel,
     run(id, trigger) {
       const b = buttons.get(id)
       if (b) return start(id, trigger || b)

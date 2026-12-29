@@ -23,6 +23,8 @@ let session
 let page
 const requests = []
 const missing = new Set()
+const hold = new Set()
+const held = []
 
 async function serve() {
   const server = createServer(async (req, res) => {
@@ -33,6 +35,7 @@ async function serve() {
       requests.push(rel)
       const file = resolve(webDir, rel)
       if (!path.startsWith(PREFIX) || !file.startsWith(webDir + sep) || missing.has(rel)) throw new Error('not found')
+      if (hold.has(rel)) await new Promise(r => held.push(r))
       const data = await readFile(file)
       res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' })
       res.end(data)
@@ -374,6 +377,36 @@ scenario('Graph keyboard acts on the active graph row', async () => {
   await click('.tab[data-view="graph"]')
   await click('#graph-keyboard .keyboard-toggle')
   await click('.tab[data-view="solve"]')
+})
+
+scenario('Changing the input discards an unfinished action', async () => {
+  await open()
+  hold.add('packs/quotient_algebra.wasm')
+  try {
+    await input('x + x')
+    await click(action('algebra.simplify'))
+    await wait("Boolean(document.querySelector('#solve-output .pack-loading'))", 'action did not start loading')
+    await input('3*x')
+    hold.clear()
+    for (const release of held.splice(0)) release()
+    await wait("window.__quotientPacks.isLoaded('algebra')", 'algebra pack did not finish loading')
+    await new Promise(r => setTimeout(r, 150))
+    assert.equal(await ev("document.querySelector('#solve-output .answer')?.dataset.answer || null"), null)
+    assert.equal(await ev("Boolean(document.querySelector('#solve-output .pack-loading'))"), false)
+  } finally {
+    hold.clear()
+    for (const release of held.splice(0)) release()
+  }
+
+  await input('x + y = 2')
+  await click(action('algebra.solve_for'))
+  await prompt()
+  await input('x + y = 8')
+  assert.equal(await ev("document.querySelectorAll('.keyboard-action-dialog').length"), 0)
+  await click(action('algebra.solve_for'))
+  await prompt()
+  await click('.keyboard-action-dialog [data-variable="x"]')
+  await answer('algebra.solve_for', 'x = 8 + -y')
 })
 
 scenario('A failed pack download can be retried', async () => {
