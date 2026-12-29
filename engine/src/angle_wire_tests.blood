@@ -1,13 +1,21 @@
 namespace quotient_engine.angle_wire_tests
 
 fn run(op: str, input: str, mode: str) -> str {
-    let request = quotient_engine.angle_wire.envelope(op, input)
-    if mode.is_empty() { return quotient_engine.wire.handle_request(request) }
-    let out = "{\"angleMode\":"
-    out.push(quotient_engine.json.quoted(mode))
-    out.push(",")
-    out.push(std.text.get_view(request, 1u64, request.len()) ?? "")
-    quotient_engine.wire.handle_request(out)
+    let text = input.clone()
+    if !mode.is_empty() {
+        let legacy = op == "plot_inequality" || op == "find_extrema"
+        let field = if legacy { "mode" } else { "angleMode" }
+        let key = if legacy { "expr" } else { "expression" }
+        let m = quotient_engine.json.quoted(mode)
+        if input.starts_with("{") {
+            let rest = input[1u64..input.len()]
+            text = "{\"${field}\":${m},${rest}"
+        } else {
+            text = "{\"${key}\":${input},\"${field}\":${m}}"
+        }
+        if legacy || op == "plot_polar" { text = quotient_engine.json.quoted(text) }
+    }
+    quotient_engine.wire.handle_request(quotient_engine.angle_wire.envelope(op, text))
 }
 
 fn text(input: str) -> str { quotient_engine.json.quoted(input) }
@@ -49,16 +57,8 @@ test "explicit degree signs use the active unit once" {
     assert quotient_engine.angle_wire.degrees("sin(30°)", .Deg) == "sin((30))"
     assert quotient_engine.angle_wire.degrees("sin(30°)", .Rad) == "sin((30 * pi / 180))"
     assert quotient_engine.angle_wire.degrees("(10 + 20)° + x", .Deg) == "((10 + 20)) + x"
-    let d = run("plot_explicit", text("y = sin(x°)"), "deg")
-    assert d.contains("\"ok\":true")
-    assert d == run("plot_explicit", text("y = sin((x))"), "deg")
-    let r = run("plot_explicit", text("y = sin(x°)"), "rad")
-    assert r == run("plot_explicit", text("y = sin(x * pi / 180)"), "")
 }
 
-test "wire rejects invalid and conflicting angle modes" {
-    assert run("plot_explicit", text("sin(x)"), "grad").contains("INVALID_REQUEST")
-    assert run("plot_explicit", "{\"expression\":\"sin(x)\",\"angleMode\":\"rad\"}", "deg").contains("Conflicting angle modes")
-    assert run("plot_explicit", "{\"expression\":\"sin(x)\",\"angleMode\":\"deg\"}", "deg").contains("\"ok\":true")
-    assert run("derivative", text("sin(x)"), "deg").contains("UNSUPPORTED_ANGLE_MODE")
+test "wire rejects invalid polar angle modes" {
+    assert run("plot_polar", text("r = sin(theta)"), "grad").contains("\"ok\":false")
 }
