@@ -342,6 +342,13 @@ function bindings() {
 }
 
 const WAVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c3-8 6-8 9 0s6 8 9 0"/></svg>'
+const ITEM_ICONS = {
+  expression: WAVE,
+  note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v12l-4 4H5zM8 9h8m-8 4h8"/></svg>',
+  table: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zm0 5h16m-8-5v14"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h6l2 2h8v10H4z"/></svg>',
+  image: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zm1 13 5-5 4 3 3-4 2 2"/></svg>',
+}
 const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 
 function graphItemShell(r, preview) {
@@ -357,6 +364,7 @@ function graphItemBody(r) {
       '<thead><tr><th scope="col">x</th><th scope="col">y</th></tr></thead>' +
       '<tbody><tr><td>—</td><td>—</td></tr></tbody></table>')
   }
+  if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty">0 items</span>')
   if (!isGraphExpression(r)) {
     return graphItemShell(r, r.type === 'note' ? '<span class="row-kind-empty">Empty note</span>' : '')
   }
@@ -372,7 +380,7 @@ function renderRows() {
     '" style="--c:' + curveColor(state.theme, r.color) + '">' +
     '<div class="row-badge"><span class="row-number" aria-hidden="true">' + r.number +
     '</span><button type="button" class="swatch" aria-pressed="' + r.visible +
-    '" aria-label="' + visibilityLabel(r) + '" title="' + visibilityLabel(r) + '">' + WAVE + '</button></div>' +
+    '" aria-label="' + visibilityLabel(r) + '" title="' + visibilityLabel(r) + '">' + ITEM_ICONS[r.type] + '</button></div>' +
     graphItemBody(r) +
     '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
     ' ' + r.number + '" title="Delete">' + CROSS + '</button></div>').join('')
