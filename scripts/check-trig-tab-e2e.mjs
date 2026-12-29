@@ -480,41 +480,17 @@ async function testCrossTabSelection(page) {
   return 'the merged selection envelope, generated-call cancellation, history and neighboring row all remain intact'
 }
 
-function trigGoldenDetails(sources) {
-  return Promise.all(sources.map(async src => {
-    const image = new Image()
-    image.src = src
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = image.width
-    canvas.height = image.height
-    const ctx = canvas.getContext('2d')
-    ctx.drawImage(image, 0, 0)
-    return { width: image.width, height: image.height, data: ctx.getImageData(0, 0, image.width, image.height).data }
-  })).then(([a, b]) => {
-    const bands = []
-    if (a.width === b.width && a.height === b.height) {
-      for (let top = 0; top < a.height; top += 50) {
-        let sum = 0
-        const bottom = Math.min(a.height, top + 50)
-        for (let n = top * a.width * 4; n < bottom * a.width * 4; n += 4) {
-          for (let k = 0; k < 3; k++) sum += Math.abs(a.data[n + k] - b.data[n + k])
-        }
-        bands.push(top + ':' + (sum / ((bottom - top) * a.width * 3)).toFixed(2))
-      }
-    }
-    return JSON.stringify({
-      bands,
-      active: document.activeElement?.outerHTML.slice(0, 160),
-      hover: [...document.querySelectorAll('#solve-keyboard :hover')].map(e => e.className),
-      theme: document.documentElement.dataset.theme,
-    })
-  })
-}
-
-async function trigGoldenDifference(page, actual, golden) {
-  const sources = [actual, golden].map(image => 'data:image/png;base64,' + image.toString('base64'))
-  return page.evaluate('(' + trigGoldenDetails.toString() + ')(' + JSON.stringify(sources) + ')')
+async function installKeyboardGoldenFonts(fonts) {
+  for (const font of fonts) {
+    const bytes = Uint8Array.from(atob(font.data), c => c.charCodeAt(0))
+    const face = new FontFace('KeyboardGolden', bytes, { weight: font.weight })
+    await face.load()
+    document.fonts.add(face)
+  }
+  const style = document.createElement('style')
+  style.id = 'keyboard-golden-font'
+  style.textContent = '#solve-keyboard { --font: KeyboardGolden, sans-serif; }'
+  document.head.append(style)
 }
 
 export async function testCombinedTrigGoldens(page, visualDifference) {
@@ -523,7 +499,13 @@ export async function testCombinedTrigGoldens(page, visualDifference) {
   await showTrig(page, solveDock)
   assert.equal(await inspect(page, "return document.querySelectorAll('#solve-keyboard [data-keyboard-template]').length"), 11)
   assert.equal(await inspect(page, "return document.querySelectorAll('#solve-keyboard [data-basic-template]').length"), 22)
+  // The same bundled font keeps local and CI captures independent of installed fonts.
+  const fonts = await Promise.all([['Regular', '400'], ['Bold', '600']].map(async ([name, weight]) => ({
+    weight,
+    data: (await readFile(new URL('../ui/web/e2e/fonts/LiberationSans-' + name + '.ttf', import.meta.url))).toString('base64'),
+  })))
   try {
+    await page.evaluate('(' + installKeyboardGoldenFonts.toString() + ')(' + JSON.stringify(fonts) + ')')
     // A taller mobile capture keeps the whole panel below the navigation.
     for (const [viewport, width, height] of [['desktop', 1280, 900], ['mobile', 390, 1200]]) {
       await page.s.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: viewport === 'mobile' })
@@ -549,11 +531,7 @@ export async function testCombinedTrigGoldens(page, visualDifference) {
           await writeFile(path, png)
         } else {
           const score = await visualDifference(page, png, await readFile(path))
-          let detail = ''
-          if (score === null || score > 6) {
-            detail = await trigGoldenDifference(page, png, await readFile(path))
-          }
-          assert.ok(score !== null && score <= 6, viewport + ' ' + theme + ' trig keyboard golden changed: ' + score + (detail ? ' ' + detail : ''))
+          assert.ok(score !== null && score <= 6, viewport + ' ' + theme + ' trig keyboard golden changed: ' + score)
         }
         snapshots.push(png)
       }
@@ -561,6 +539,7 @@ export async function testCombinedTrigGoldens(page, visualDifference) {
       assert.ok(contrast !== null && contrast >= 90, viewport + ' dark and light keyboard captures must be distinct')
     }
   } finally {
+    await page.evaluate("(() => { document.querySelector('#keyboard-golden-font')?.remove(); for (const face of document.fonts) { if (face.family === 'KeyboardGolden') document.fonts.delete(face) } })()")
     await page.s.send('Emulation.clearDeviceMetricsOverride')
   }
   await page.clickLabel('Dark mode: off')
