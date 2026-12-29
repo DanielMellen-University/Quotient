@@ -23,6 +23,9 @@ import { join, extname, resolve, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { keyboardScenarios } from './check-keyboard-panel-e2e.mjs'
+import { greekKeyboardScenarios } from './check-greek-keyboard-e2e.mjs'
+import { basicKeyboardScenarios } from './check-basic-keyboard-e2e.mjs'
+import { scientificKeypadScenarios } from './check-scientific-keypad-e2e.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const webDir = resolve(process.argv[2] || join(root, 'build/ui-check/web'))
@@ -97,19 +100,26 @@ export const RECORDER = `(() => {
 })()`
 
 async function launchChrome(chromeBin, attempt) {
-  const dbgPort = 9300 + Math.floor(Math.random() * 500)
+  let dbgPort = 0
   const profile = await mkdtemp(join(tmpdir(), 'quotient-e2e-'))
   const chrome = spawn(chromeBin, [
     '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
     '--no-first-run', '--no-default-browser-check', '--disable-extensions',
     '--user-data-dir=' + profile,
-    '--remote-debugging-port=' + dbgPort, '--window-size=1280,900', 'about:blank',
-  ], { stdio: 'ignore' })
+    '--remote-debugging-port=0', '--window-size=1280,900', 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+  let stderr = ''
+  chrome.stderr.setEncoding('utf8')
+  chrome.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000) })
   // DevTools startup can be slow on a loaded CI runner, so poll for up to
   // 30 seconds and let the caller relaunch if it never answers.
   const tries = 150
   for (let i = 0; i < tries; i++) {
     try {
+      if (!dbgPort) {
+        const active = await readFile(join(profile, 'DevToolsActivePort'), 'utf8')
+        dbgPort = Number(active.split(String.fromCharCode(10))[0])
+      }
       const r = await fetch('http://127.0.0.1:' + dbgPort + '/json')
       if (r.ok) {
         const targets = await r.json()
@@ -122,7 +132,7 @@ async function launchChrome(chromeBin, attempt) {
   }
   chrome.kill('SIGKILL')
   await rm(profile, { recursive: true, force: true })
-  throw new Error('Chrome DevTools endpoint never came up (attempt ' + attempt + ')')
+  throw new Error('Chrome DevTools endpoint never came up (attempt ' + attempt + ')' + (stderr.trim() ? ': ' + stderr.trim() : ''))
 }
 
 export async function openBrowser(chromeBin) {
@@ -540,7 +550,7 @@ scenario('toggle dark mode', async page => {
 
 scenarios.push(...keyboardScenarios)
 
-export async function runSuite(webDirPath, chromeBin) {
+export async function runSuite(webDirPath, chromeBin, selected = scenarios) {
   const server = await serveBundle(webDirPath)
   const baseUrl = 'http://127.0.0.1:' + server.address().port
   const { chrome, page: target, profile } = await openBrowser(chromeBin)
@@ -550,7 +560,7 @@ export async function runSuite(webDirPath, chromeBin) {
     session = await connect(target)
     const page = new Page(session, baseUrl)
     await page.load()
-    for (const sc of scenarios) {
+    for (const sc of selected) {
       const before = await errorMark(page)
       const started = Date.now()
       try {
@@ -595,6 +605,32 @@ if (isMain) {
     process.exit(1)
   }
   console.log('e2e browser smoke using ' + chromeBin + ' against ' + webDir)
-  const ok = await runSuite(webDir, chromeBin)
+  const part = process.argv[3]
+  let selected = scenarios
+  if (part !== undefined) {
+    const entries = [
+      ['main-and-pinned', 0],
+      ['basic-and-trig', scenarios.indexOf(basicKeyboardScenarios[0])],
+      ['greek-basic', scenarios.indexOf(greekKeyboardScenarios[0])],
+      ['greek-advanced', scenarios.findIndex(sc => sc.name === 'QT-140 the Split-Screen Solve dock does not write into a focused Graph row')],
+      ['scientific', scenarios.indexOf(scientificKeypadScenarios[0])],
+    ]
+    for (let i = 1; i < entries.length; i++) {
+      if (entries[i][1] <= entries[i - 1][1]) throw new Error('invalid browser partition ' + entries[i][0])
+    }
+    const parts = Object.fromEntries(entries.map(([name, start], i) =>
+      [name, scenarios.slice(start, i + 1 < entries.length ? entries[i + 1][1] : scenarios.length)]))
+    if (part === '--list-parts') {
+      console.log(JSON.stringify({ total: scenarios.length, parts: Object.fromEntries(Object.entries(parts).map(([name, list]) => [name, list.length])) }))
+      process.exit(0)
+    }
+    const name = part.startsWith('--part=') ? part.slice('--part='.length) : ''
+    if (!Object.hasOwn(parts, name)) {
+      console.error('unknown browser partition: ' + part)
+      process.exit(1)
+    }
+    selected = parts[name]
+  }
+  const ok = await runSuite(webDir, chromeBin, selected)
   process.exit(ok ? 0 : 1)
 }

@@ -67,8 +67,12 @@ function notationSuffix(node) {
   return preset === 'deg' ? '°' : preset === 'prime' ? '′' : null
 }
 
+let preserveDegreeMarks = false
 function serializedPower(node, base, exponent) {
-  if (notationSuffix(node) === '°') return base ? '(' + base + ' * pi / 180)' : '°'
+  if (notationSuffix(node) === '°') {
+    if (!base) return '°'
+    return preserveDegreeMarks ? '(' + base + ')°' : '(' + base + ' * pi / 180)'
+  }
   if (notationSuffix(node) === '′') return base + '′'
   return base + '^' + exponent
 }
@@ -406,6 +410,31 @@ export function toLatex(doc) {
 // JSON tree form, the shape sent as input.tree in a v2 request.
 export function toTree(doc) {
   return JSON.parse(JSON.stringify(doc.root ? doc.root : doc))
+}
+
+// Keep the Basic degree mark distinct from a conversion the user typed.
+export function toDegreeMarkedSource(doc) {
+  preserveDegreeMarks = true
+  try { return toEditorSource(doc) }
+  finally { preserveDegreeMarks = false }
+}
+
+const degreeSources = new Map()
+
+export function rememberDegrees(doc, source) {
+  if (!doc || !source.includes(' * pi / 180)')) return
+  try {
+    const marked = toDegreeMarkedSource(doc)
+    if (marked !== source) {
+      if (degreeSources.size > 256) degreeSources.clear()
+      degreeSources.set(source, marked)
+      degreeSources.set(source.trim(), marked.trim())
+    }
+  } catch { /* An incomplete draft has no engine source yet. */ }
+}
+
+export function degreeMarkedSource(source) {
+  return degreeSources.get(source) ?? source
 }
 
 export const MATH_CLIPBOARD_TYPE = 'application/x-quotient-math+json'

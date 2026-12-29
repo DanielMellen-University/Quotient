@@ -4,9 +4,11 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
+  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 import { deleteExpressionSelection, setCaret } from './math-edit.js'
+
+import { clearScientificExpression, insertExpressionDelimiter, insertNode, insertScientificDecimal, insertScientificDigit, insertScientificFactorial, insertTemplate } from './math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -183,9 +185,81 @@ for (let n = 2; n <= 7; n++) add('column-vector-' + n, 'matrix', () => matrixTem
 add('matrix-custom', 'matrix', () => matrixTemplate(2, 3))
 
 // Numeric keypad
+// Physical calculator order, separate from the internal template inventory.
+export const SCIENTIFIC_DIGITS = Object.freeze([
+  '7', '8', '9', '4', '5', '6', '1', '2', '3', '0',
+])
+
 for (let d = 0; d <= 9; d++) add(String(d), 'numeric', () => ({ nodes: [num(d)] }))
 add('decimal', 'numeric', () => ({ nodes: [num('0.')] }))
 for (const o of ['+', '-']) add(o, 'numeric', () => ({ nodes: [op(o)] }))
+
+const scientificKeys = new Map()
+function scientificKey(key, caption, label, apply) {
+  scientificKeys.set(key, Object.freeze({ key, caption, label, apply }))
+}
+for (const digit of SCIENTIFIC_DIGITS) {
+  scientificKey(digit, digit, digit, doc => insertScientificDigit(doc, digit))
+}
+scientificKey('decimal', '.', 'Decimal point', insertScientificDecimal)
+
+for (const name of ['x', 'y']) {
+  scientificKey(name, name, name, doc => insertTemplate(doc, id(name)))
+}
+
+for (const [key, caption, label, value] of [
+  ['plus', '+', 'Add', '+'], ['minus', '−', 'Subtract', '-'],
+  ['multiply', '×', 'Multiply', '*'],
+]) {
+  scientificKey(key, caption, label, doc => insertTemplate(doc, op(value)))
+}
+
+// The keypad can construct an equation in either workspace; the existing
+// Solve submit control evaluates the completed expression.
+scientificKey('equals', '=', 'Equals sign', doc => insertTemplate(doc, op('=')))
+
+scientificKey('open', '(', 'Open parentheses', doc => insertExpressionDelimiter(doc, '('))
+scientificKey('close', ')', 'Close parentheses', doc => insertExpressionDelimiter(doc, ')'))
+
+scientificKey('divide', '÷', 'Divide', doc => insertTemplate(doc, frac(), { baseSlot: 'numerator' }))
+
+function scientificTemplate(key, caption, label, template = key) {
+  scientificKey(key, caption, label, doc => insertTemplateByName(doc, template, { insertNode, insertTemplate }))
+}
+scientificTemplate('power', 'xʸ', 'Power')
+scientificTemplate('square', 'x²', 'Square')
+
+scientificTemplate('sqrt', '√x', 'Square root')
+scientificTemplate('root', 'ⁿ√x', 'Nth root', 'nthroot')
+scientificTemplate('absolute', '|x|', 'Absolute value', 'abs')
+
+scientificTemplate('pi', 'π', 'Pi')
+scientificTemplate('log', 'logᵦ', 'Log with base', 'logbase')
+scientificKey('factorial', 'x!', 'Factorial', insertScientificFactorial)
+scientificKey('inverse', '1/x', 'Reciprocal', doc => {
+  const one = num(1)
+  one[RECIPROCAL_DEFAULT_NUMERATOR] = true
+  const value = frac([one])
+  return insertTemplate(doc, value, { baseSlot: 'denominator' })
+})
+
+scientificKey('clear', 'C', 'Clear expression', clearScientificExpression)
+
+export const SCIENTIFIC_KEYS = Object.freeze([
+  ['7', '8', '9', 'divide', 'clear'],
+  ['4', '5', '6', 'multiply', 'power'],
+  ['1', '2', '3', 'minus', 'sqrt'],
+  ['0', 'decimal', 'equals', 'plus', 'pi'],
+  ['open', 'close', 'x', 'y', 'absolute'],
+  ['square', 'root', 'log', 'factorial', 'inverse'],
+].flat().map(key => {
+  const { caption, label } = scientificKeys.get(key)
+  return Object.freeze({ key, caption, label })
+}))
+
+export function insertScientificKey(doc, key) {
+  return scientificKeys.get(key)?.apply(doc) ?? false
+}
 
 export const TEMPLATES = templates
 

@@ -226,9 +226,8 @@ Matrices and nested relations are not graphable scalar values.
 `[0, 2*pi]`, or an object. The object requires `expression`. Optional
 `bindings` is an object of at most 64 slider names and finite values.
 Optional `tMin` and `tMax` default to `0` and `2*pi` and must be finite
-with `tMin < tMax`. Optional `angleMode` is `rad` or `deg`. An object
-`input` on any operation other than `plot_parametric` or
-`plot_implicit` is rejected as `INVALID_REQUEST`.
+with `tMin < tMax`. In degrees the default `tMax` is `360`. Optional `angleMode` is `rad` or `deg`. See
+[angle modes](ANGLE_MODES.md) for the operations that accept object input.
 
 ```json
 {
@@ -289,6 +288,14 @@ The result is `{ "points": [ { "kind": ..., "x": ..., "y": ...,
 | `POI_RANGE_ERROR` | Viewport bounds are not finite and strictly increasing. |
 | `POI_BINDING_ERROR` | A slider name or value is invalid. |
 | `POI_EVALUATION_ERROR` | A curve cannot be evaluated, for example an unbound slider. |
+
+### Angle modes
+
+Numerical evaluation, batch evaluation, plotting, and curve analysis use radians
+unless the request selects degrees. See [angle modes](ANGLE_MODES.md) for the
+version 1 and version 2 request fields and for the browser's symbolic policy.
+The core pack and the standalone engine also provide the numerical operations
+`evaluate` and `eval_batch` documented there.
 
 ## WASM ABI
 
@@ -1689,6 +1696,11 @@ Return codes:
 | `-3` | Expression is not a single explicit curve `f(x)` or `y = f(x)`. |
 | `-4` | Evaluation error (unbound variable, unknown function, wrong arity, or unsupported AST node). |
 
+`quotient_eval_batch_angle(expr_ptr, expr_len, xs_ptr, count, out_ptr, angle) -> i32`
+uses the same buffers and return codes. The final argument is a `u32`: `0` for
+radians and `1` for degrees. Other values return `-1`. Both the core pack and
+the standalone engine export this function.
+
 ## JSON contract, version 2
 
 Wire protocol v2 is implemented by the core pack (`packs/core`) and the host
@@ -1740,7 +1752,7 @@ An empty slot returns `INCOMPLETE_INPUT`, and `error.slot` names the slot
 with the editor path key, for example `0.numerator`.
 
 The core pack answers `version`, `parse`, `format`, `classify`, `record_steps`,
-and `matrix`, with or without the `core.` prefix. Other operation ids
+`evaluate`, `eval_batch`, and `matrix`, with or without the `core.` prefix. Other operation ids
 return `UNKNOWN_OP` from the core pack until their domain pack exists.
 
 ### Response

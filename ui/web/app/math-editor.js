@@ -12,9 +12,9 @@ import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
   moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
-import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource } from './math-serialize.js'
+import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
-import { insertTemplateByName } from './math-templates.js'
+import { insertScientificKey, insertTemplateByName } from './math-templates.js'
 import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
 
 // A same-source selection refresh rebuilds spans, not user input. Carry
@@ -242,6 +242,12 @@ export class MathEditor {
     this.applyEdit(doc => insertTemplateByName(doc, name, { insertNode, insertTemplate }))
   }
 
+  pressScientificKey(key) {
+    this.input.focus({ preventScroll: true })
+    this.sync()
+    this.applyEdit(doc => insertScientificKey(doc, key))
+  }
+
   applyEdit(change) {
     const before = this.doc
     const next = cloneDocument(before)
@@ -255,6 +261,7 @@ export class MathEditor {
       this.modelOwned = true
       this.docValue = toEditorSource(next)
       this.nativeValue.set.call(this.input, this.docValue)
+      rememberDegrees(next, this.docValue)
     }
     this.mirrorCaret()
     this.sync()

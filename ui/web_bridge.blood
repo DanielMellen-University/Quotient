@@ -288,12 +288,12 @@ fn point(mut out: str, x: f64, y: f64, first: bool) {
 }
 
 /// Dense explicit samples that break at undefined points and jumps.
-fn explicit_segments(source: str, v: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>, intervals: u64, mut out: str) -> bool {
+fn explicit_segments(source: str, v: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>, intervals: u64, mode: quotient_engine.numeric.AngleMode, mut out: str) -> bool {
     let expr = match (try quotient_engine.api.parse_explicit_curve(source)) {
         .Ok(e) => e
         .Err(_) => return false
     }
-    let program = match (try quotient_engine.numeric.compile_x(expr, bindings, .Rad)) {
+    let program = match (try quotient_engine.numeric.compile_x(expr, bindings, mode)) {
         .Ok(p) => p
         .Err(_) => return false
     }
@@ -393,12 +393,13 @@ fn plot_tail(mut out: str, ok: bool) {
     out.push("}")
 }
 
-fn piecewise_plot_json(source: str, kind: str, v: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>, coarse: bool) -> str {
+fn piecewise_plot_json(source: str, kind: str, v: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>, coarse: bool, mode: quotient_engine.numeric.AngleMode) -> str {
     let options = quotient_engine.sampler.Options.new(v.x_min, v.x_max)
     options.y_min = v.y_min
     options.y_max = v.y_max
     options.base_intervals = if coarse { 256u64 } else { 512u64 }
     options.max_points = 4096u64
+    options.mode = mode
     let out = plot_head(kind)
     let p = try {
         quotient_engine.piecewise_plot.plot(source, bindings, options)?
@@ -432,23 +433,28 @@ fn piecewise_plot_json(source: str, kind: str, v: quotient_ui.viewport_state.Vie
 
 /// Samples one graph row over a viewport as flat [x, y, x, y, ...] polylines.
 pub fn plot_json(source: str, v: quotient_ui.viewport_state.ViewportState, all: Map<str, f64>, coarse: bool) -> str {
+    plot_json_with_mode(source, v, all, coarse, .Rad)
+}
+
+/// Samples one graph row using the selected angle unit.
+pub fn plot_json_with_mode(source: str, v: quotient_ui.viewport_state.ViewportState, all: Map<str, f64>, coarse: bool, mode: quotient_engine.numeric.AngleMode) -> str {
     let kind = quotient_ui.expression_rail.classify_row(source)
     let bindings = bindings_for(source, all)
     if kind == quotient_ui.expression_rail.ExpressionKind.Explicit || kind == quotient_ui.expression_rail.ExpressionKind.Constant {
         if quotient_engine.piecewise_plot.applies(source) {
-            return piecewise_plot_json(source, quotient_ui.expression_rail.kind_name(kind), v, bindings, coarse)
+            return piecewise_plot_json(source, quotient_ui.expression_rail.kind_name(kind), v, bindings, coarse, mode)
         }
     }
-    let mode = quotient_engine.numeric.AngleMode.Rad
     let tier = if coarse { quotient_ui.implicit_renderer.ResolutionTier.Coarse } else { quotient_ui.implicit_renderer.ResolutionTier.Fine }
     let out = plot_head(quotient_ui.expression_rail.kind_name(kind))
     match kind {
         quotient_ui.expression_rail.ExpressionKind.Explicit | quotient_ui.expression_rail.ExpressionKind.Constant => {
-            let ok = explicit_segments(source, v, bindings, if coarse { 400u64 } else { 900u64 }, mut out)
+            let ok = explicit_segments(source, v, bindings, if coarse { 400u64 } else { 900u64 }, mode, mut out)
             plot_tail(mut out, ok)
         }
         quotient_ui.expression_rail.ExpressionKind.Parametric => {
             let spec = quotient_ui.curve_renderer.parametric_spec(1u64, source, 0u64)
+            if mode == .Deg { spec.t_max = 360.0 }
             let c = quotient_ui.curve_renderer.sample_parametric(spec, bindings, mode)
             write_curve(mut out, c.segments)
             plot_tail(mut out, c.ok)
@@ -516,8 +522,8 @@ pub fn plot_json(source: str, v: quotient_ui.viewport_state.ViewportState, all: 
             let ok = false
             match quotient_engine.parser.parse_graph(source) {
                 .Ok(.Pair(pair)) => {
-                    let x = try { quotient_engine.numeric.evaluate(pair.first, all, .Rad)? } catch { _ => std.f64.NAN }
-                    let y = try { quotient_engine.numeric.evaluate(pair.second, all, .Rad)? } catch { _ => std.f64.NAN }
+                    let x = try { quotient_engine.numeric.evaluate(pair.first, all, mode)? } catch { _ => std.f64.NAN }
+                    let y = try { quotient_engine.numeric.evaluate(pair.second, all, mode)? } catch { _ => std.f64.NAN }
                     if x.is_finite() && y.is_finite() {
                         out.push("[")
                         point(mut out, x, y, true)
@@ -536,8 +542,13 @@ pub fn plot_json(source: str, v: quotient_ui.viewport_state.ViewportState, all: 
 
 /// Roots, intercepts, and extrema of one explicit curve in view.
 pub fn poi_json(source: str, v: quotient_ui.viewport_state.ViewportState, all: Map<str, f64>) -> str {
+    poi_json_with_mode(source, v, all, .Rad)
+}
+
+/// Points of interest using the selected angle unit.
+pub fn poi_json_with_mode(source: str, v: quotient_ui.viewport_state.ViewportState, all: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> str {
     let specs: Vec<quotient_ui.curve_renderer.CurveSpec> = [quotient_ui.curve_renderer.explicit_spec(1u64, source, 0u64)]
-    let pts = quotient_ui.poi_overlay.compute_raw_pois(specs, 1u64, v, bindings_for(source, all), quotient_engine.numeric.AngleMode.Rad)
+    let pts = quotient_ui.poi_overlay.compute_raw_pois(specs, 1u64, v, bindings_for(source, all), mode)
     let out = "{\"points\":["
     for i in 0u64..pts.len() {
         let p = pts[i]

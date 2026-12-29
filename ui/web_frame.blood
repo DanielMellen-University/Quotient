@@ -138,6 +138,7 @@ pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 
 
 struct BridgeState {
     bindings: Map<str, f64>
+    mode: quotient_engine.numeric.AngleMode
     response: str
 }
 
@@ -148,7 +149,7 @@ fn bridge_text(data: [u8]) -> str {
 
 @export("open_bridge")
 pub fn open_bridge() -> u64 {
-    std.hot.box_new<BridgeState>(BridgeState { bindings: Map.new<str, f64>(), response: "" })
+    std.hot.box_new<BridgeState>(BridgeState { bindings: Map.new<str, f64>(), mode: .Rad, response: "" })
 }
 
 @export("close_bridge")
@@ -171,6 +172,16 @@ pub fn bridge_bind(handle: u64, name: [u8], value: f64) -> bool {
     true
 }
 
+/// Select the angle unit: 0 for radians, 1 for degrees.
+@export("bridge_angle_mode")
+pub fn bridge_angle_mode(handle: u64, mode: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<BridgeState>(handle) else { return false }
+    defer { std.hot.box_put<BridgeState>(handle, move s) }
+    if mode > 1u32 { return false }
+    s.mode = if mode == 1u32 { .Deg } else { .Rad }
+    true
+}
+
 /// Runs one bridge operation and returns the response length in bytes.
 @export("bridge_call")
 pub fn bridge_call(handle: u64, op: u32, arg: u32, data: [u8], x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> u32 {
@@ -179,13 +190,13 @@ pub fn bridge_call(handle: u64, op: u32, arg: u32, data: [u8], x_min: f64, x_max
     let source = bridge_text(data)
     let view = quotient_ui.web_bridge.view_of(x_min, x_max, y_min, y_max)
     s.response = match op {
-        0u32 => quotient_ui.web_bridge.analyze_json(source)
-        1u32 => quotient_ui.web_bridge.solve_json(arg.to_u64(), source)
-        2u32 => quotient_ui.web_bridge.plan_json(source)
-        3u32 => quotient_ui.web_bridge.plot_json(source, view, s.bindings, arg == 1u32)
-        4u32 => quotient_ui.web_bridge.action_json(arg.to_u64(), source)
-        5u32 => quotient_ui.web_bridge.poi_json(source, view, s.bindings)
-        6u32 => quotient_ui.web_bridge.solve_hint_json(source)
+        0u32 => quotient_ui.web_bridge.analyze_json(quotient_ui.web_angle.normalized(source, s.mode))
+        1u32 => quotient_ui.web_angle.solve(arg.to_u64(), source, s.bindings, s.mode)
+        2u32 => quotient_ui.web_angle.plan(source, s.mode)
+        3u32 => quotient_ui.web_bridge.plot_json_with_mode(quotient_ui.web_angle.normalized(source, s.mode), view, s.bindings, arg == 1u32, s.mode)
+        4u32 => quotient_ui.web_angle.action(arg.to_u64(), source, view, s.bindings, s.mode)
+        5u32 => quotient_ui.web_bridge.poi_json_with_mode(quotient_ui.web_angle.normalized(source, s.mode), view, s.bindings, s.mode)
+        6u32 => quotient_ui.web_bridge.solve_hint_json(quotient_ui.web_angle.normalized(source, s.mode))
         _ => "{}"
     }
     s.response.len().to_u32()

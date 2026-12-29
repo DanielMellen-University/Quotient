@@ -3,6 +3,7 @@ import { documentFromMathClipboard } from '../ui/web/app/math-typing.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDocument, isEmptyRow, row, token } from '../ui/web/app/math-doc.js'
+import { documentFromTyping } from '../ui/web/app/math-typing.js'
 
 test('an empty document is one placeholder row with the caret inside it', () => {
   const doc = createDocument()
@@ -85,7 +86,7 @@ test('cursor paths resolve to slot rows', () => {
   assert.equal(rowAt(doc.root, [{ index: 3, slot: 'body' }]), null)
 })
 
-import { insertNode, insertTemplate, insertToken, setCaret } from '../ui/web/app/math-edit.js'
+import { insertNode, insertScientificDecimal, insertScientificDigit, insertTemplate, insertToken, setCaret } from '../ui/web/app/math-edit.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -524,7 +525,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { BASIC_TEMPLATES, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, buildTemplate, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
+import { BASIC_TEMPLATES, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, SCIENTIFIC_KEYS, buildTemplate, insertScientificKey, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -1181,7 +1182,6 @@ test('QT141 provenance requires the matching generated name, not merely its spel
 })
 
 
-import { documentFromTyping } from '../ui/web/app/math-typing.js'
 
 test('QT141 native span refresh transfers only the matched untouched generated call', () => {
   const previous = createDocument([id('sin'), paren(emptyRow()), op('+')])
@@ -1214,4 +1214,180 @@ test('QT141 refreshing authored or edited call spans does not create provenance'
   type(edited, 'x')
   edit.backspaceExpression(edited)
   assert.equal(edit.restoreKeyboardCallPairs(edited.root, documentFromTyping('sin()').root), false)
+
+})
+test('scientific digit keys follow calculator order and use exact number nodes', () => {
+  assert.deepEqual(SCIENTIFIC_DIGITS, ['7', '8', '9', '4', '5', '6', '1', '2', '3', '0'])
+  for (const digit of SCIENTIFIC_DIGITS) {
+    assert.deepEqual(buildTemplate(digit).nodes, [num(digit)])
+  }
+})
+
+
+test('scientific digits combine with typed digits into one literal in any slot', () => {
+  const doc = createDocument([sqrt([num(1)])])
+  setCaret(doc, [{ index: 0, slot: 'radicand' }], 1)
+  for (const digit of ['2', '0', '3']) assert.equal(insertScientificDigit(doc, digit), true)
+  assert.equal(insertScientificDigit(doc, '12'), false)
+  assert.deepEqual(valid(doc).root.children[0].radicand.children, [num(1203)])
+  assert.equal(toEditorSource(doc), 'sqrt(1203)')
+})
+
+
+test('scientific decimal starts at zero, joins digits, and rejects a repeated point', () => {
+  const doc = createDocument()
+  assert.equal(insertScientificDecimal(doc), true)
+  assert.equal(toEditorSource(valid(doc)), '0.')
+  insertScientificDigit(doc, '5')
+  assert.equal(insertScientificDecimal(doc), false)
+  assert.equal(toEditorSource(valid(doc)), '0.5')
+  const other = createDocument([num(12)])
+  assert.equal(insertScientificDecimal(other), true)
+  insertScientificDigit(other, '3')
+  assert.equal(toEditorSource(valid(other)), '12.3')
+})
+
+test('scientific key IDs dispatch digits and decimal only to the live model', () => {
+  const doc = createDocument()
+  for (const key of ['1', '2', 'decimal', '5']) assert.equal(insertScientificKey(doc, key), true)
+  assert.equal(insertScientificKey(doc, 'not-a-key'), false)
+  assert.equal(toEditorSource(valid(doc)), '12.5')
+})
+
+test('scientific x and y are separate variable tokens, not one fused name', () => {
+  const doc = createDocument([num(2)])
+  insertScientificKey(doc, 'x')
+  insertScientificKey(doc, 'y')
+  assert.deepEqual(valid(doc).root.children, [num(2), id('x'), id('y')])
+  assert.equal(toEditorSource(doc), '2x y')
+})
+
+test('scientific arithmetic operators use the parser spellings', () => {
+  const doc = createDocument()
+  for (const key of ['minus', '2', 'plus', '3', 'multiply', '4', 'minus', '1']) insertScientificKey(doc, key)
+  assert.deepEqual(valid(doc).root.children, [op('-'), num(2), op('+'), num(3), op('*'), num(4), op('-'), num(1)])
+})
+
+test('scientific Equals inserts a relation suitable for a graph law or equation', () => {
+  const doc = createDocument()
+  for (const key of ['y', 'equals', '2', 'x']) insertScientificKey(doc, key)
+  assert.equal(toEditorSource(valid(doc)), 'y = 2x')
+})
+
+test('scientific parentheses enter and leave the nearest structural group', () => {
+  const doc = createDocument()
+  assert.equal(insertScientificKey(doc, 'close'), false)
+  for (const key of ['open', '2', 'plus', 'open', '3', 'close']) insertScientificKey(doc, key)
+  assert.equal(doc.caret.path.length, 1)
+  insertScientificKey(doc, 'close')
+  assert.equal(doc.caret.path.length, 0)
+  assert.equal(toEditorSource(valid(doc)), '(2 + (3))')
+})
+
+test('scientific Divide wraps the previous operand and enters the denominator', () => {
+  const doc = createDocument()
+  for (const key of ['x', 'plus', '2', 'divide']) insertScientificKey(doc, key)
+  assert.deepEqual(doc.caret.path, [{ index: 2, slot: 'denominator' }])
+  insertScientificKey(doc, '3')
+  assert.equal(toEditorSource(valid(doc)), 'x + 2/3')
+})
+
+test('scientific powers reuse the pinned operand and exponent behavior', () => {
+  const doc = createDocument()
+  for (const key of ['x', 'plus', 'square', '3']) insertScientificKey(doc, key)
+  assert.equal(toEditorSource(valid(doc)), 'x + 3^2')
+  const powered = createDocument([num(2)])
+  insertScientificKey(powered, 'power')
+  assert.deepEqual(powered.caret.path, [{ index: 0, slot: 'upper' }])
+  insertScientificKey(powered, '5')
+  assert.equal(toEditorSource(valid(powered)), '2^5')
+})
+
+test('scientific radicals and absolute value focus the correct input slot', () => {
+  for (const [key, slot, value] of [['sqrt', 'radicand', 'sqrt(9)'], ['absolute', 'body', '|9|']]) {
+    const doc = createDocument()
+    insertScientificKey(doc, key)
+    assert.deepEqual(doc.caret.path, [{ index: 0, slot }])
+    insertScientificKey(doc, '9')
+    assert.equal(toEditorSource(valid(doc)), value)
+  }
+  const doc = createDocument()
+  insertScientificKey(doc, 'root')
+  assert.deepEqual(doc.caret.path, [{ index: 0, slot: 'index' }])
+})
+
+test('scientific constants and remaining functions retain their math semantics', () => {
+  const angle = createDocument()
+  insertScientificKey(angle, 'pi')
+  assert.equal(toEditorSource(valid(angle)), 'pi')
+  const fac = createDocument([num(4)])
+  insertScientificKey(fac, 'factorial')
+  assert.equal(toEditorSource(valid(fac)), '4!')
+  const log = createDocument()
+  insertScientificKey(log, 'log')
+  assert.deepEqual(log.caret.path, [{ index: 0, slot: 'base' }])
+  const rec = createDocument([num(5)])
+  insertScientificKey(rec, 'inverse')
+  assert.equal(toEditorSource(valid(rec)), '1/5')
+})
+
+test('scientific Clear resets the whole expression and nested caret without leaving a selection', () => {
+  const doc = createDocument([sqrt([num(25)]), op('+'), num(4)])
+  setCaret(doc, [{ index: 0, slot: 'radicand' }], 1)
+  assert.equal(insertScientificKey(doc, 'clear'), true)
+  assert.deepEqual(valid(doc), createDocument())
+  assert.equal(insertScientificKey(doc, 'clear'), false)
+})
+
+test('scientific keypad exposes six complete rows with unique IDs and names', () => {
+  assert.equal(SCIENTIFIC_KEYS.length, 30)
+  const keys = SCIENTIFIC_KEYS.map(key => key.key)
+  assert.equal(new Set(keys).size, keys.length)
+  assert.deepEqual(keys.filter(key => /[0-9]/.test(key)), SCIENTIFIC_DIGITS)
+  assert.deepEqual(keys.slice(0, 5), ['7', '8', '9', 'divide', 'clear'])
+  assert.ok(SCIENTIFIC_KEYS.every(({ label, caption }) => label && caption))
+  assert.ok(Object.isFrozen(SCIENTIFIC_KEYS) && SCIENTIFIC_KEYS.every(Object.isFrozen))
+})
+
+
+test('cancelling a blank keypad reciprocal drops only its automatic numerator', () => {
+  const typed = createDocument([num(1)])
+  insertScientificKey(typed, 'divide')
+  edit.backspaceExpression(typed)
+  assert.equal(toEditorSource(valid(typed)), '1')
+  const preset = createDocument([id('x'), op('+')])
+  insertScientificKey(preset, 'inverse')
+  edit.backspaceExpression(preset)
+  assert.equal(toEditorSource(valid(preset)), 'x + ')
+})
+
+
+test('scientific factorial groups complete power/fraction operands in editor and clipboard source', () => {
+  for (const [value, template, expected, latex] of [
+    [3, 'square', '(3^2)!', '\\left({3}^{2}\\right) !'],
+    [4, 'inverse', '(1/4)!', '\\left(\\frac{1}{4}\\right) !'],
+  ]) {
+    const doc = createDocument([num(value)])
+    insertScientificKey(doc, template)
+    insertScientificKey(doc, 'factorial')
+    assert.equal(toEditorSource(valid(doc)), expected)
+    assert.equal(toEngineSource(doc).source, template === 'inverse' ? '((1)/(4))!' : expected)
+    assert.equal(toPlainText(doc), expected)
+    assert.equal(toLatex(doc), latex)
+    assert.equal(doc.root.children[0].type, 'paren')
+  }
+  const doc = createDocument([id('x'), op('+')])
+  assert.equal(insertScientificKey(doc, 'factorial'), false)
+  assert.equal(toEditorSource(doc), 'x + ')
+})
+
+test('scientific factorial groups a selected expression and leaves ordinary calls and typed factorial alone', () => {
+  const selected = createDocument([num(2), op('+'), num(3)])
+  edit.selectAll(selected)
+  assert.equal(insertScientificKey(selected, 'factorial'), true)
+  assert.equal(toEditorSource(valid(selected)), '(2 + 3)!')
+  const call = createDocument([id('sin'), paren([id('x')])])
+  assert.equal(insertScientificKey(call, 'factorial'), true)
+  assert.equal(toEditorSource(valid(call)), 'sin(x)!')
+  assert.equal(toEditorSource(documentFromTyping('3^2!')), '3^(2!)')
 })

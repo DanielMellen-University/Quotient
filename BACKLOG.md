@@ -149,7 +149,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-143:** Logic, sets, vectors, number sets, and bars tab
 - **QT-144:** Calculus tab: single, double, and triple integrals, sums, products, limits, derivatives, partials
 - **QT-145:** Matrix tab: preset sizes, custom m x n picker, row and column vectors, and grid editing
-- **QT-146:** Scientific numeric keypad tab with radians and degrees toggle
+- **QT-146:** Scientific numeric keypad tab with radians and degrees toggle (done, #146)
 - **QT-147:** See All operations menu grouped by subject, and command palette integration
 - **QT-148:** Keyboard and editor responsive, touch, and accessibility pass
 - **QT-149:** Live input validation and preview for structured input

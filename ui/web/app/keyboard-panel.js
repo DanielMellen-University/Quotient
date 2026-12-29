@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES } from './math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -159,6 +159,81 @@ function mountGreekKeys(dock, group, keys) {
     connectTemplateButton(button, dock, id)
     group.append(button)
   }
+
+}
+
+const ANGLE_KEY = 'quotient.angleMode'
+
+export function savedAngleMode(win = globalThis) {
+  try { return win.sessionStorage.getItem(ANGLE_KEY) === 'deg' ? 'deg' : 'rad' }
+  catch { return 'rad' }
+}
+
+export function chooseAngleMode(mode, win = globalThis) {
+  if (mode !== 'rad' && mode !== 'deg') return
+  try { win.sessionStorage.setItem(ANGLE_KEY, mode) } catch { /* Keep the choice in memory. */ }
+  win.document.dispatchEvent(new win.CustomEvent('quotient-angle-mode', { detail: mode }))
+}
+
+function scientificAngleStatus(dock) {
+  const doc = dock.ownerDocument
+  const win = doc.defaultView
+  const status = node(doc, 'div', 'scientific-angle')
+  status.setAttribute('role', 'group')
+  status.setAttribute('aria-label', 'Angle mode')
+  const note = node(doc, 'small', 'scientific-angle-note', '')
+  note.setAttribute('aria-live', 'polite')
+  const buttons = []
+  for (const [mode, label, cls] of [['rad', 'Radians', 'scientific-radians'], ['deg', 'Degrees', 'scientific-degrees']]) {
+    const button = node(doc, 'button', cls, label)
+    button.type = 'button'
+    button.dataset.angleMode = mode
+    button.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button === 0 &&
+          doc.activeElement === keyboardInput(dock)) event.preventDefault()
+    })
+    button.addEventListener('click', () => chooseAngleMode(mode, win))
+    buttons.push(button)
+    status.append(button)
+  }
+  function show(mode) {
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.angleMode === mode))
+    note.textContent = mode === 'deg' ? 'Degrees active' : 'Radians active'
+  }
+  show(savedAngleMode(win))
+  doc.addEventListener('quotient-angle-mode', event => show(event.detail))
+  status.append(note)
+  return status
+}
+
+function mountScientificKeys(dock, contents) {
+  const doc = dock.ownerDocument
+  const grid = node(doc, 'div', 'scientific-grid')
+  grid.setAttribute('role', 'group')
+  grid.setAttribute('aria-label', 'Scientific keys')
+  for (const { key, caption, label } of SCIENTIFIC_KEYS) {
+    const button = node(doc, 'button', 'keyboard-template', caption)
+    if (key === 'sqrt' || key === 'root') {
+      const preview = node(doc, 'span', 'keyboard-key-preview')
+      // Use the shipped, fixed radical template, not content from the editor.
+      preview.innerHTML = renderMath(createDocument(buildTemplate(key === 'sqrt' ? 'sqrt' : 'nthroot').nodes))
+      preview.setAttribute('aria-hidden', 'true')
+      button.replaceChildren(preview)
+    }
+    button.type = 'button'
+    button.dataset.scientificKey = key
+    button.setAttribute('aria-label', label)
+    button.title = label
+    button.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button === 0 &&
+          doc.activeElement === keyboardInput(dock)) event.preventDefault()
+    })
+    button.addEventListener('click', () => {
+      mathEditorFor(keyboardInput(dock))?.pressScientificKey(key)
+    })
+    grid.append(button)
+  }
+  contents.append(scientificAngleStatus(dock), grid)
 }
 
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
@@ -168,6 +243,10 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   const toggle = node(doc, 'button', 'keyboard-toggle', 'Math keyboard')
   toggle.type = 'button'
   toggle.prepend(keyboardIcon(doc))
+  const angleBadge = node(doc, 'span', 'keyboard-angle-badge', 'Degrees')
+  angleBadge.hidden = savedAngleMode(doc.defaultView) !== 'deg'
+  toggle.append(angleBadge)
+  doc.addEventListener('quotient-angle-mode', event => { angleBadge.hidden = event.detail !== 'deg' })
   const panel = node(doc, 'section', 'keyboard-panel')
   panel.id = dock.id + '-panel'
   panel.setAttribute('aria-label', 'Math keyboard')
@@ -192,6 +271,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     else if (tab.id === 'trig') mountTrigGroup(dock, contents)
     else if (tab.id === 'greek-lower') mountGreekKeys(dock, contents, GREEK_LOWER_KEYS)
     else if (tab.id === 'greek-upper') mountGreekKeys(dock, contents, GREEK_UPPER_KEYS)
+    if (tab.id === 'numeric') mountScientificKeys(dock, contents)
     button.setAttribute('aria-controls', contents.id)
     button.addEventListener('click', () => {
       select(tab.id)

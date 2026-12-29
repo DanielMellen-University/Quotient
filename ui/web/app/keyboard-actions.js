@@ -308,6 +308,8 @@ export function mountKeyboardActions(dock, actions) {
     pendingTicket = ticket
     const current = () => index === generation && actions.isCurrent(ticket)
     if (!text) { pendingInput = null; actions.fail(op, 'Enter an expression or an equation.'); return }
+    const angleProblem = actions.checkAngle?.(text)
+    if (angleProblem) { pendingInput = null; actions.fail(op, angleProblem); return }
     if (text.includes('{') || text.includes('}')) {
       pendingInput = null
       actions.fail(op, id === 'calculus.tangent'
@@ -328,6 +330,8 @@ export function mountKeyboardActions(dock, actions) {
         const active = getOperation(id)
         const why = keyboardActionUnavailable(active, actions.isAvailable)
         if (why) throw new Error(why)
+        const blocked = actions.checkAngle?.([text, ...Object.values(extra).map(String)].join(' '))
+        if (blocked) throw new Error(blocked)
         let prepared
         try { prepared = keyboardActionRequest(active, { text, ...extra }) }
         catch (error) {

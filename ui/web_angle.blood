@@ -1,0 +1,334 @@
+/// Calculator, symbolic and curve-action rules for the browser angle mode.
+namespace quotient_ui.web_angle
+
+pub const UNSUPPORTED: str = "Symbolic trigonometry and calculus with trigonometric functions are not supported in degrees. Switch to radians, where d/dx sin(x) = cos(x)."
+
+fn letter(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b >= 128u8
+}
+
+/// True when the text names a trigonometric or inverse trigonometric function.
+/// Hyperbolic functions are not affected by the angle mode.
+pub fn has_trig(source: str) -> bool {
+    let names = ["sin", "cos", "tan", "csc", "sec", "cot", "asin", "acos", "atan", "acsc", "asec", "acot", "arctan2", "atan2", "arcsin", "arccos", "arctan", "arccsc", "arcsec", "arccot"]
+    let i = 0u64
+    while i < source.len() {
+        if !letter(source.byte(i)) { i += 1u64; continue }
+        let start = i
+        while i < source.len() && (letter(source.byte(i)) || (source.byte(i) >= 48u8 && source.byte(i) <= 57u8)) { i += 1u64 }
+        let token = source[start..i]
+        for name in names {
+            if token == name { return true }
+        }
+    }
+    false
+}
+
+pub fn normalized(source: str, mode: quotient_engine.numeric.AngleMode) -> str {
+    quotient_engine.angle_wire.degrees(source, mode)
+}
+
+fn member(value: quotient_engine.json_value.Json, key: str) -> quotient_engine.json_value.Json {
+    quotient_engine.json_value.member(value, key) ?? .Null
+}
+
+fn text(value: quotient_engine.json_value.Json) -> str {
+    match value {
+        .Str(s) => s.clone(),
+        .Num(s) => s.clone(),
+        _ => "",
+    }
+}
+
+pub fn number(value: f64) -> str {
+    let out = ""
+    std.text.push_f64_shortest_compact(mut out, value)
+    move out
+}
+
+fn solve_result(ok: bool, answer: str, op: str, meta: str, error: str, plottable: bool) -> str {
+    let out = "{\"ok\":"
+    out.push(if ok { "true" } else { "false" })
+    out.push(",\"text\":")
+    out.push(quotient_engine.json.quoted(answer))
+    out.push(",\"latex\":")
+    out.push(quotient_engine.json.quoted(answer))
+    out.push(",\"op\":")
+    out.push(quotient_engine.json.quoted(op))
+    out.push(",\"verified\":false,\"meta\":")
+    out.push(quotient_engine.json.quoted(meta))
+    out.push(",\"stepCount\":0,\"error\":")
+    out.push(quotient_engine.json.quoted(error))
+    out.push(",\"plottable\":")
+    out.push(if plottable { "true" } else { "false" })
+    out.push(",\"steps\":[]}")
+    move out
+}
+
+fn unsupported() -> str { solve_result(false, "", "", "", UNSUPPORTED, false) }
+
+fn bindings_json(source: str, bindings: Map<str, f64>) -> str {
+    let out = "{"
+    let first = true
+    for name in quotient_ui.parameter_sliders.free_parameters(source) {
+        if bindings.lookup_str(name) is .Some(value) {
+            if !first { out.push(",") }
+            first = false
+            out.push(quotient_engine.json.quoted(name))
+            out.push(":")
+            out.push(number(value))
+        }
+    }
+    out.push("}")
+    move out
+}
+
+fn parse_response(response: str) -> quotient_engine.json_value.Json {
+    match quotient_engine.json_value.parse(response) {
+        .Ok(value) => value,
+        .Err(_) => .Null,
+    }
+}
+
+fn add_degree_meta(response: str) -> str {
+    let root = parse_response(response)
+    let .Obj(members) = root else { return response.clone() }
+    let out = "{"
+    for i in 0u64..members.len() {
+        if i > 0u64 { out.push(",") }
+        let m = members[i]
+        out.push(quotient_engine.json.quoted(m.key))
+        out.push(":")
+        if m.key == "meta" {
+            let old = text(m.value)
+            let combined = "Degrees"
+            if !old.is_empty() {
+                combined.push(". ")
+                combined.push(old)
+            }
+            out.push(quotient_engine.json.quoted(combined))
+        } else {
+            out.push(quotient_engine.graph_angle.render_plain(m.value))
+        }
+    }
+    out.push("}")
+    move out
+}
+
+/// Exact quarter turns in degrees where a trigonometric function is undefined.
+fn degree_pole(expr: quotient_engine.ast.Expr, bindings: Map<str, f64>) -> bool {
+    match expr {
+        .Add(args) | .Mul(args) => pole_list(args, bindings),
+        .Div(left, right) | .Pow(left, right) | .Rel(_, left, right) =>
+            degree_pole(std.Box.view(left), bindings) || degree_pole(std.Box.view(right), bindings),
+        .Neg(child) => degree_pole(std.Box.view(child), bindings),
+        .Call(name, args) => {
+            if pole_list(args, bindings) { return true }
+            if args.len() != 1u64 { return false }
+            let cosine = name == "tan" || name == "sec"
+            let sine = name == "cot" || name == "csc"
+            if !cosine && !sine { return false }
+            let value = try { quotient_engine.numeric.evaluate(args[0u64], bindings, .Deg)? } catch { _ => return false }
+            if !value.is_finite() { return false }
+            let turn = value.abs().rem_euclid(180.0)
+            if cosine { turn == 90.0 } else { turn == 0.0 }
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                let holds = try { quotient_engine.numeric.condition_holds(std.Box.view(piece.condition), bindings, .Deg)? } catch { _ => return false }
+                if holds { return degree_pole(std.Box.view(piece.value), bindings) }
+            }
+            if otherwise is .Some(default_value) { return degree_pole(std.Box.view(default_value), bindings) }
+            false
+        },
+        _ => false,
+    }
+}
+
+fn pole_list(args: Vec<quotient_engine.ast.Expr>, bindings: Map<str, f64>) -> bool {
+    for arg in args {
+        if degree_pole(arg, bindings) { return true }
+    }
+    false
+}
+
+pub fn solve(action_index: u64, source: str, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> str {
+    if mode == .Rad {
+        return quotient_ui.web_bridge.solve_json(action_index, normalized(source, mode))
+    }
+    let action = quotient_ui.solve_tab.action_for_index(action_index)
+    let (inner, pinned) = quotient_ui.solve_tab.unwrap_call(source, action)
+    let trig = has_trig(source)
+    if trig || source.contains("°") {
+        let calculus = quotient_engine.api.detect_calculus_intent(inner) is .Some(_)
+        let numeric = pinned is quotient_ui.solve_tab.SolveAction.Auto || pinned is quotient_ui.solve_tab.SolveAction.Simplify
+        if numeric && !calculus {
+            let input = "{\"expression\":"
+            input.push(quotient_engine.json.quoted(inner))
+            input.push(",\"angleMode\":\"deg\",\"bindings\":")
+            input.push(bindings_json(normalized(inner, mode), bindings))
+            input.push("}")
+            let request = quotient_engine.angle_wire.envelope("evaluate", quotient_engine.json.quoted(input))
+            let root = parse_response(quotient_engine.wire.handle_request(request))
+            if member(root, "ok") is .Bool(true) {
+                let checked = quotient_engine.api.parse(normalized(inner, mode))
+                if checked is .Ok(doc) {
+                    if doc.statements.len() == 1u64 && degree_pole(doc.statements[0u64].expression, bindings) {
+                        return solve_result(false, "", "", "", "The expression has no finite real value in degrees.", false)
+                    }
+                }
+                let answer = text(member(member(root, "result"), "value"))
+                return solve_result(true, answer, "Evaluate", "Degrees", "", quotient_ui.solve_to_graph.shows_button(normalized(source, mode), true))
+            }
+            if has_trig(inner) || !trig {
+                let normalized_inner = normalized(inner, mode)
+                let parsed = quotient_engine.api.parse(normalized_inner)
+                let free: Vec<str> = match parsed {
+                    .Ok(doc) => if doc.statements.len() == 1u64 { try { quotient_engine.ast.free_vars(doc.statements[0u64].expression)? } catch { _ => [] } } else { [] },
+                    .Err(_) => [],
+                }
+                let unbound = false
+                for name in free {
+                    if bindings.lookup_str(name) is .None { unbound = true }
+                }
+                let error = member(root, "error")
+                let relation = inner.contains("=") || inner.contains("<") || inner.contains(">")
+                if !relation && !unbound && text(member(error, "code")) == "EVALUATION_ERROR" {
+                    return solve_result(false, "", "", "", "The expression has no finite real value in degrees.", false)
+                }
+            }
+        }
+        if trig { return unsupported() }
+    }
+    let response = quotient_ui.web_bridge.solve_json(action_index, normalized(source, mode))
+    let root = parse_response(response)
+    if member(root, "ok") is .Bool(true) {
+        if has_trig(text(member(root, "text"))) { return unsupported() }
+        // Recorded steps may contain trigonometric intermediates.
+        let positions = member(root, "steps")
+        let rendered = quotient_engine.graph_angle.render_plain(positions)
+        if has_trig(rendered) { return unsupported() }
+        return add_degree_meta(response)
+    }
+    response
+}
+
+pub fn plan(source: str, mode: quotient_engine.numeric.AngleMode) -> str {
+    let input = normalized(source, mode)
+    if mode == .Rad || !has_trig(source) {
+        return quotient_ui.web_bridge.plan_json(input)
+    }
+    let out = ""
+    if quotient_engine.api.detect_calculus_intent(input) is .Some(_) {
+        out = "{\"ok\":false,\"kind\":\"none\",\"reason\":"
+        out.push(quotient_engine.json.quoted(UNSUPPORTED))
+        out.push(",\"curves\":[],\"pins\":[],\"bands\":[],\"bandsToAxis\":false,\"region\":\"\"}")
+        return move out
+    }
+    // Plot the user's expression itself; symbolic rearrangement and exact
+    // solution marks are computed with radian identities.
+    let relation = input.contains("=") || input.contains("<") || input.contains(">")
+    let explicit_y = input.starts_with("y") && input.contains("=")
+    let cleaned_source = input.clone()
+    let implicit = relation && !explicit_y
+    out = "{\"ok\":true,\"kind\":\"expression\",\"reason\":\"\",\"curves\":[{\"source\":"
+    out.push(quotient_engine.json.quoted(cleaned_source))
+    out.push(",\"label\":")
+    out.push(quotient_engine.json.quoted(cleaned_source))
+    out.push(",\"implicit\":")
+    out.push(if implicit { "true" } else { "false" })
+    out.push(",\"dashed\":false}],\"pins\":[],\"bands\":[],\"bandsToAxis\":false,\"region\":")
+    let inequality = input.contains("<") || input.contains(">")
+    out.push(quotient_engine.json.quoted(if inequality { input } else { "" }))
+    out.push("}")
+    move out
+}
+
+fn action_result(ok: bool, action: str, problem: str, answer: str, error: str) -> str {
+    let out = "{\"ok\":"
+    out.push(if ok { "true" } else { "false" })
+    out.push(",\"action\":")
+    out.push(quotient_engine.json.quoted(action))
+    out.push(",\"problem\":")
+    out.push(quotient_engine.json.quoted(problem))
+    out.push(",\"answer\":")
+    out.push(quotient_engine.json.quoted(answer))
+    out.push(",\"error\":")
+    out.push(quotient_engine.json.quoted(error))
+    out.push(",\"steps\":[]}")
+    move out
+}
+
+pub fn action(index: u64, source: str, view: quotient_ui.viewport_state.ViewportState, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> str {
+    let input = normalized(source, mode)
+    if mode == .Rad {
+        return quotient_ui.web_bridge.action_json(index, input)
+    }
+    if has_trig(source) && (index == 2u64 || index == 3u64) {
+        let roots = index == 2u64
+        let body = "{\"expr\":"
+        let request_body = if roots { "{\"expression\":" } else { "{\"expr\":" }
+        body = request_body.clone()
+        body.push(quotient_engine.json.quoted(input))
+        if roots {
+            body.push(",\"angleMode\":\"deg\",\"bindings\":")
+            body.push(bindings_json(input, bindings))
+        } else {
+            body.push(",\"mode\":\"deg\"")
+        }
+        body.push(",\"xMin\":")
+        body.push(number(view.x_min))
+        body.push(",\"xMax\":")
+        body.push(number(view.x_max))
+        body.push("}")
+        let op = if roots { "find_roots" } else { "find_extrema" }
+        let encoded = if roots { body.clone() } else { quotient_engine.json.quoted(body) }
+        let root = parse_response(quotient_engine.wire.handle_request(quotient_engine.angle_wire.envelope(op, encoded)))
+        let label = if roots { "Roots" } else { "Extrema" }
+        if !(member(root, "ok") is .Bool(true)) {
+            return action_result(false, label, source, "", text(member(member(root, "error"), "message")))
+        }
+        let points = member(member(root, "result"), if roots { "roots" } else { "extrema" })
+        let answer = ""
+        if points is .Arr(items) {
+            for i in 0u64..items.len() {
+                if i > 0u64 { answer.push(", ") }
+                let item = items[i]
+                if item is .Arr(pair) {
+                    if pair.len() > 0u64 {
+                        answer.push("x = ")
+                        answer.push(rounded(pair[0u64]))
+                    }
+                } else {
+                    answer.push("(")
+                    answer.push(rounded(member(item, "x")))
+                    answer.push(", ")
+                    answer.push(rounded(member(item, "y")))
+                    answer.push(")")
+                }
+            }
+        }
+        if answer.is_empty() { answer = if roots { "No roots in view" } else { "No extrema in view" } }
+        return action_result(true, label, source, answer, "")
+    }
+    if has_trig(source) {
+        return action_result(false, "", source, "", UNSUPPORTED)
+    }
+    let response = quotient_ui.web_bridge.action_json(index, input)
+    let root = parse_response(response)
+    if member(root, "ok") is .Bool(true) && has_trig(text(member(root, "answer"))) {
+        return action_result(false, "", source, "", UNSUPPORTED)
+    }
+    response
+}
+
+fn rounded(value: quotient_engine.json_value.Json) -> str {
+    let raw = text(value)
+    let parsed = match quotient_engine.api.parse(raw) {
+        .Ok(doc) => doc,
+        .Err(_) => return raw,
+    }
+    if parsed.statements.len() != 1u64 { return raw }
+    let n = try { quotient_engine.numeric.evaluate(parsed.statements[0u64].expression, Map.new<str, f64>(), .Rad)? } catch { _ => return raw }
+    quotient_ui.solve_to_graph.format_coord(n)
+}

@@ -158,7 +158,7 @@ done
 # QT-028, QT-029 and QT-030: run the viewport state, graph grid and graph interaction tests by path and require every
 # declared test to execute and pass (I015).
 cd -- "$root/ui"
-direct_specs="design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 matrix_editor_tests:14 interval_visualizer_tests:31 solve_to_graph_tests:22 calculus_step_cards_tests:24 graph_to_solve_tests:28 workspace_persistence_tests:24 url_json_share_tests:25 example_gallery_tests:23 split_screen_tests:29 settings_drawer_tests:31 command_palette_tests:33 taylor_slider_tests:23 mobile_responsive_tests:23 answer_controls_tests:18 onboarding_tests:29 visual_polish_tests:20 a11y_tests:34 error_messages_tests:17 web_bridge_tests:7"
+direct_specs="design_tests:14 shell_tests:11 model_tests:4 showcase_tests:2 components_tests:4 viewport_state_tests:20 graph_grid_tests:25 graph_interaction_tests:30 polar_controls_tests:28 curve_renderer_tests:22 poi_overlay_tests:23 hover_crosshair_tests:27 implicit_renderer_tests:20 area_overlay_tests:26 geometry_cache_tests:10 perf_hud_tests:12 perf_bench_tests:2 tangent_explorer_tests:30 graph_export_tests:29 math_input_tests:26 expression_rail_tests:26 data_tables_tests:18 domain_piecewise_tests:25 table_regression_tests:17 parameter_sliders_tests:27 solve_tab_tests:24 solve_calculus_tests:23 step_viewer_tests:16 math_keypad_tests:12 workspace_state_tests:26 matrix_editor_tests:14 interval_visualizer_tests:31 solve_to_graph_tests:22 calculus_step_cards_tests:24 graph_to_solve_tests:28 workspace_persistence_tests:24 url_json_share_tests:25 example_gallery_tests:23 split_screen_tests:29 settings_drawer_tests:31 command_palette_tests:33 taylor_slider_tests:23 mobile_responsive_tests:23 answer_controls_tests:18 onboarding_tests:29 visual_polish_tests:20 a11y_tests:34 error_messages_tests:17 web_bridge_tests:11"
 # Direct native UI specs are already executed by the single ui/ run above.
 # Check each declared test in that log. perf_bench_tests runs alone so its
 # wall-clock p95 measurement is not competing with the rest of the suite.
@@ -244,11 +244,9 @@ node scripts/check-graph-perf.mjs "$out/web"
 # QT-112: headless Chrome end-to-end smoke journey against the built
 # production ui.web bundle, failing on any page error, console error, or
 # WASM trap.
-node scripts/check-e2e.mjs "$out/web"
-# QT-120: pack loader checks under the /Quotient/ Pages prefix.
-node scripts/check-pack-loader-e2e.mjs "$out/web"
-# QT-138: pinned actions against the shipped WASM packs.
-node scripts/check-keyboard-actions-e2e.mjs "$out/web"
+# QT-120 covers the /Quotient/ Pages prefix, QT-134 the math editor, and
+# QT-138 the pinned actions. Every suite runs against the same production bundle.
+node scripts/check-browser-parallel.mjs "$out/web" "$out/browser-checks"
 
 # QT-121: algebra pack parity through the pack loader, served from packs/.
 printf '%s\n' '+ node scripts/check-algebra-pack.mjs WEB/packs/quotient_algebra.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
@@ -271,8 +269,6 @@ node "$root/scripts/check-graph2d-pack.mjs" "$out/web/packs/quotient_graph2d.was
 # QT-124: report the shipped packs, first-paint download, and whole web bundle.
 printf '%s\n' '+ node scripts/size-report.mjs --web WEB QUOTIENT_ENGINE.WASM'
 node "$root/scripts/size-report.mjs" --web "$out/web" "$engine_wasm"
-# QT-134: WYSIWYG math editor browser checks and light/dark goldens.
-node scripts/check-math-editor-e2e.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"
 set +e
 timeout 10 "$out/quotient-ui"

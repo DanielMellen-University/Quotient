@@ -7,7 +7,7 @@ import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-lo
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
-import { mountMathKeyboard, keyboardInput } from './keyboard-panel.js'
+import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
 
 const $ = id => document.getElementById(id)
@@ -148,6 +148,7 @@ function mountActionBars() {
   const solveDock = $('solve-keyboard')
   const graphDock = $('graph-keyboard')
   const base = {
+    checkAngle: text => engine.angleMode === 'deg' && (TRIG.test(text) || text.includes('°')) ? UNSUPPORTED_DEGREES : '',
     isAvailable: id => packs.isAvailable(id),
     load: id => packs.load(id),
     onChange: fn => packs.onChange(fn),
@@ -159,7 +160,15 @@ function mountActionBars() {
     },
     show(op, text, result, retry) {
       const r = { ok: true, op: op.label, text: result.text, verified: result.verified, steps: result.steps, meta: op.label, plottable: false }
-      state.solved = { text, r }
+      if (engine.angleMode === 'deg') {
+        if (TRIG.test(result.text)) {
+          state.solved = null
+          $('solve-output').innerHTML = '<div class="card error-card" role="alert" data-keyboard-result="' + esc(op.id) + '"><strong>' + esc(op.label) + '</strong><p>' + esc(UNSUPPORTED_DEGREES) + '</p></div>'
+          return
+        }
+        r.meta = 'Degrees. ' + r.meta
+      }
+      state.solved = { text, r, angleMode: engine.angleMode }
       keyboardRetry = retry
       $('solve-output').innerHTML = resultHtml(text, r)
       $('solve-output').firstElementChild?.setAttribute('data-keyboard-result', op.id)
@@ -280,8 +289,9 @@ async function solve() {
   }
   // Domain packs that are not split out yet, and loaded packs whose
   // operations are not routed yet, are answered by the loaded engine.
+  if (engine.angleMode === 'deg') engine.bind(bindings())
   const r = engine.solve(text, state.action)
-  state.solved = { text, r }
+  state.solved = { text, r, action: state.action, angleMode: engine.angleMode }
   $('solve-output').innerHTML = resultHtml(text, r)
   if (state.view === 'split' && r.ok && r.plottable) graphThis()
 }
@@ -433,15 +443,15 @@ function resample(coarse) {
     const a = engine.analyze(r.source)
     if (a.state !== 'valid' || a.kind === 'slider') continue
     const params = a.params.map(p => p + '=' + b[p]).join(',')
-    const key = r.source + '|' + params + '|' + (a.kind === 'point' ? JSON.stringify(b) : '')
+    const key = engine.angleMode + '|' + r.source + '|' + params + '|' + (a.kind === 'point' ? JSON.stringify(b) : '')
     const c = r.cache
-    const stale = !c || r.key !== key || !covers(c.view, view) || Math.abs(Math.log(c.scale / graph.scale)) > 0.35 || (c.coarse && !coarse)
+    const stale = !c || c.angleMode !== engine.angleMode || r.key !== key || !covers(c.view, view) || Math.abs(Math.log(c.scale / graph.scale)) > 0.35 || (c.coarse && !coarse)
     if (stale) {
       const heavy = a.kind === 'implicit' || a.kind === 'inequality'
       const useCoarse = coarse && heavy
       const area = heavy ? graph.bounds(0.1) : wide
       const res = engine.plot(r.source, area, useCoarse)
-      r.cache = { ...res, view: area, scale: graph.scale, coarse: useCoarse }
+      r.cache = { ...res, view: area, scale: graph.scale, coarse: useCoarse, angleMode: engine.angleMode }
       r.key = key
       if (!c || c.ok !== res.ok) renderSub(r)
     }
@@ -527,7 +537,8 @@ function toast(html, ms = 5000) {
 function runCurveAction(index) {
   const row = state.rows.find(r => r.id === Number($('curve-menu').dataset.id))
   if (!row) return
-  const res = engine.action(row.source, index)
+  if (engine.angleMode === 'deg') engine.bind(bindings())
+  const res = engine.action(row.source, index, graph.bounds())
   closeCurveMenu()
   if (!res.ok) { toast(esc(res.error)); return }
   const answer = tidy(res.answer)
@@ -541,7 +552,7 @@ function runCurveAction(index) {
     toast('<span class="toast-lead">' + lead + '</span>' + mathHtml(answer))
     return
   }
-  state.solved = { text: res.problem, r: { ok: true, text: answer, op: res.action, verified: false, meta: res.steps.length + ' steps recorded', plottable: false, steps: res.steps } }
+  state.solved = { text: res.problem, angleMode: engine.angleMode, curve: { id: row.id, index }, r: { ok: true, text: answer, op: res.action, verified: false, meta: res.steps.length + ' steps recorded', plottable: false, steps: res.steps } }
   $('solve-input').value = res.problem
   updateHint()
   $('solve-output').innerHTML = resultHtml(res.problem, state.solved.r)
@@ -835,12 +846,73 @@ function toggleHud(force) {
   requestAnimationFrame(loop)
 }
 
+/* Angle mode */
+const TRIG = /(?:^|[^A-Za-z_])(?:a|arc)?(?:sin|cos|tan|csc|sec|cot)(?:2)?(?![A-Za-z_])/
+const UNSUPPORTED_DEGREES = 'Symbolic trigonometry and calculus with trigonometric functions are not supported in degrees. Switch to radians, where d/dx sin(x) = cos(x).'
+
+function angleModeLabel(mode) {
+  $('graph-angle-mode').hidden = mode !== 'deg'
+  root.dataset.angleMode = mode
+}
+
+function wireAngleMode() {
+  engine.setAngleMode(savedAngleMode(window))
+  angleModeLabel(engine.angleMode)
+  document.addEventListener('quotient-angle-mode', guard(event => {
+    const mode = event.detail === 'deg' ? 'deg' : 'rad'
+    if (mode === engine.angleMode) return
+    const previous = state.solved
+    const displayed = $('solve-output').querySelector('.result, .error-card, .pack-loading')
+    const keyboardResult = !!$('solve-output').querySelector('[data-keyboard-result]')
+    engine.setAngleMode(mode)
+    angleModeLabel(mode)
+    solveSeq++
+    keyboardRetry = null
+    for (const r of state.rows) { r.cache = null; r.key = '' }
+    // Remove overlays derived in the previous mode before computing new ones.
+    clearPins()
+    graph.hover = null
+    graph.curves = []
+    closeCurveMenu()
+    $('toast').hidden = true
+    for (const r of state.rows) renderSub(r)
+    resample(false)
+    redraw()
+    updateHint()
+    if (!previous && !displayed) return
+    state.solved = null
+    if (previous && !keyboardResult) {
+      engine.bind(bindings())
+      if (engine.angleMode === 'deg' || previous.action !== undefined || previous.curve) {
+        if (previous.curve) {
+          const row = state.rows.find(r => r.id === previous.curve.id)
+          const source = row ? row.source : previous.text
+          const res = engine.action(source, previous.curve.index, graph.bounds())
+          const r = res.ok
+            ? { ok: true, text: tidy(res.answer), op: res.action, verified: false, meta: (mode === 'deg' ? 'Degrees' : 'Radians'), plottable: false, steps: res.steps }
+            : { ok: false, error: res.error }
+          state.solved = { text: previous.text, r, angleMode: mode, curve: previous.curve }
+        } else {
+          const action = previous.action ?? state.action
+          const r = engine.solve(previous.text, action)
+          state.solved = { text: previous.text, r, action, angleMode: mode }
+        }
+        $('solve-output').innerHTML = resultHtml(state.solved.text, state.solved.r)
+        return
+      }
+    }
+    // A previous pinned action or an unfinished request cannot be reused.
+    $('solve-output').innerHTML = emptyHtml()
+  }))
+}
+
 async function boot() {
   engine = await loadEngine()
   for (const id of packsFromQuery(location.search)) packs.setAvailable(id, true)
   globalThis.__quotientPacks = packs
   await packs.load('core')
   attachMathEditor($('solve-input'))
+  wireAngleMode()
   mountMathKeyboard($('solve-keyboard'))
   mountMathKeyboard($('graph-keyboard'))
   mountActionBars()
