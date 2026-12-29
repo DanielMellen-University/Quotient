@@ -853,6 +853,16 @@ grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]
 printf '%s\n' '+ node scripts/check-calculus-pack.mjs QUOTIENT_CALCULUS.WASM QUOTIENT_ENGINE.WASM QUOTIENT_CORE.WASM'
 node "$root/scripts/check-calculus-pack.mjs" "$out/quotient_calculus.wasm" "$out/quotient_engine.wasm" "$out/quotient_core.wasm"
 
+# QT-123: build the graph 2D analysis WASM pack, run its Blood unit tests,
+# and check its size budget, ABI, plot parity, and 20-curve redraw p95.
+printf '%s\n' '+ blood build quotient_graph2d --target wasm32-unknown-unknown --emit cdylib --opt z -o OUTPUT_DIR/quotient_graph2d.wasm'
+(cd -- "$root" && BLOOD_WASM_LD="$root/scripts/wasm-ld-graph2d.sh" blood build quotient_graph2d --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_graph2d.wasm")
+printf '%s\n' '+ blood test --engine native --show-output packs/graph2d'
+(cd -- "$root" && blood test --engine native --show-output packs/graph2d) 2>&1 | tee "$out/test-graph2d-pack.log"
+grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-graph2d-pack.log"
+printf '%s\n' '+ node scripts/check-graph2d-pack.mjs QUOTIENT_GRAPH2D.WASM QUOTIENT_ENGINE.WASM QUOTIENT_CORE.WASM'
+node "$root/scripts/check-graph2d-pack.mjs" "$out/quotient_graph2d.wasm" "$out/quotient_engine.wasm" "$out/quotient_core.wasm"
+
 printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"
 printf '%s\n' '+ node engine/tests/run-goldens.mjs QUOTIENT_ENGINE.WASM'

@@ -1,0 +1,174 @@
+namespace quotient_graph2d
+
+/// Name of this pack, reported by `quotient_pack_info`.
+pub fn pack_name() -> str { "graph2d" }
+
+/// Pack version. The graph pack ships with the engine it is built from.
+pub fn pack_version() -> str { quotient_engine.engine_version() }
+
+test "graph pack reports its name and the engine version" {
+    assert pack_name() == "graph2d"
+    assert pack_version() == quotient_engine.engine_version()
+}
+
+/// JSON protocol version for hosts that cannot call the typed API.
+@export("quotient_version")
+pub fn quotient_version() -> u32 {
+    quotient_engine.api.protocol_version()
+}
+
+test "graph pack reports protocol version 1" {
+    assert quotient_version() == 1u32
+}
+
+
+priv fn same_as_engine(request: str) -> bool {
+    quotient_graph2d.wire.handle_request(request) == quotient_engine.wire.handle_request(request)
+}
+
+priv fn op_request(op: str, input: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    quotient_engine.json.write_string(mut bytes, input)
+    let quoted = std.bytes.Bytes.into_str(move bytes) ?? "\"\""
+    "{\"v\":1,\"op\":\"${op}\",\"input\":${quoted}}"
+}
+
+test "graph wire rejects malformed envelopes like the engine" {
+    assert same_as_engine("{")
+    assert same_as_engine("not json")
+    let big = " ".repeat(32769u64)
+    assert same_as_engine(big)
+}
+
+test "graph version operation matches the standalone engine" {
+    assert same_as_engine("{\"v\":1,\"op\":\"version\",\"input\":\"\"}")
+    assert same_as_engine("{\"v\":1,\"op\":\"version\",\"input\":\"x\"}")
+}
+
+test "explicit curve sampling matches the standalone engine" {
+    let cases = ["x^2", "y = sin(x)", "1/x", "tan(x)", "sqrt(x)", "ln(x)", "abs(x - 1)", "floor(x)", "e^(-x^2)", "2 +"]
+    for input in cases {
+        assert same_as_engine(op_request("plot_explicit", input))
+    }
+    assert same_as_engine("{\"v\":1,\"op\":\"plot_explicit\",\"input\":{\"expressions\":[\"x^2\",\"sin(x)\",\"a*x\"],\"bindings\":{\"a\":2},\"xMin\":-5,\"xMax\":5}}")
+}
+
+test "implicit contour tracing matches the standalone engine" {
+    let cases = ["x^2 + y^2 = 1", "x^2 - y^2 = 1", "sin(x) = cos(y)", "x*y = 1"]
+    for input in cases {
+        assert same_as_engine(op_request("plot_implicit", input))
+    }
+    assert same_as_engine("{\"v\":1,\"op\":\"plot_implicit\",\"input\":{\"expression\":\"x^2 + y^2 = a\",\"bindings\":{\"a\":4},\"xMin\":-3,\"xMax\":3,\"yMin\":-3,\"yMax\":3}}")
+}
+
+test "parametric and polar sampling match the standalone engine" {
+    assert same_as_engine(op_request("plot_parametric", "(cos(t), sin(t))"))
+    assert same_as_engine(op_request("plot_parametric", "(t, t^2)"))
+    assert same_as_engine(op_request("plot_parametric", "sin(t)"))
+    assert same_as_engine("{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(a*cos(t), b*sin(t))\",\"bindings\":{\"a\":3,\"b\":2},\"tMin\":0,\"tMax\":6.283185307179586}}")
+    assert same_as_engine(op_request("plot_polar", "r = 2*cos(theta)"))
+    assert same_as_engine(op_request("plot_polar", "1 + cos(theta)"))
+    assert same_as_engine(op_request("plot_polar", "theta"))
+    assert same_as_engine(op_request("plot_polar", "x^2"))
+}
+
+test "inequality shading matches the standalone engine" {
+    let cases = ["y < x^2", "y >= sin(x)", "x^2 + y^2 <= 4", "x > 1"]
+    for input in cases {
+        assert same_as_engine(op_request("plot_inequality", input))
+    }
+}
+
+test "roots, extrema, and points of interest match the standalone engine" {
+    assert same_as_engine(op_request("find_roots", "x^2 - 4"))
+    assert same_as_engine(op_request("find_roots", "sin(x)"))
+    assert same_as_engine(op_request("find_extrema", "x^3 - 3x"))
+    assert same_as_engine(op_request("find_extrema", "x^2"))
+    assert same_as_engine("{\"v\":1,\"op\":\"poi\",\"input\":{\"curves\":[{\"id\":\"a\",\"expr\":\"x^2 - 1\"},{\"id\":\"b\",\"expr\":\"x\"}]}}")
+    assert same_as_engine(op_request("poi", "x^2"))
+}
+
+test "graph pack rejects core, solver, and unknown operations" {
+    let ops = ["parse", "format", "classify", "record_steps", "simplify", "factor", "solve", "diff", "integrate", "auto", "nope"]
+    for op in ops {
+        let response = quotient_graph2d.wire.handle_request(op_request(op, "x"))
+        assert response == quotient_graph2d.wire.fail_req("UNKNOWN_OP", "Unknown operation")
+    }
+}
+
+test "graph envelope errors match the standalone engine" {
+    let requests = ["{\"v\":0,\"op\":\"plot_explicit\",\"input\":\"x\"}",
+        "{\"v\":1.5,\"op\":\"plot_explicit\",\"input\":\"x\"}", "{\"v\":1,\"op\":\"plot_explicit\"}",
+        "{\"v\":1,\"op\":\"plot_explicit\",\"input\":\"x\",\"extra\":1}", "{\"v\":1,\"v\":1,\"op\":\"plot_explicit\",\"input\":\"x\"}",
+        "{\"v\":1,\"op\":\"plot_explicit\",\"input\":5}", "[]", "{\"v\":1,\"op\":\"plot_explicit\",\"input\":\"x\"} trailing",
+        "{\"op\":\"plot_explicit\",\"input\":\"x\"}"]
+    for request in requests {
+        assert same_as_engine(request)
+    }
+    let bad: Vec<u8> = [123u8, 255u8, 125u8]
+    assert quotient_graph2d.wire.handle_request(bad) == quotient_engine.wire.handle_request(bad)
+}
+
+test "graph v2 requests answer with the plot kind tag and echo the id" {
+    let plotted = quotient_graph2d.wire.handle_request("{\"v\":2,\"id\":\"r1\",\"op\":\"graph2d.plot_explicit\",\"input\":{\"source\":\"x^2\"}}")
+    assert plotted.starts_with("{\"v\":2,\"id\":\"r1\",\"ok\":true,\"result\":{\"kind\":\"plot\"")
+    let alias = quotient_graph2d.wire.handle_request("{\"v\":2,\"op\":\"plot_implicit\",\"input\":\"x^2 + y^2 = 1\"}")
+    assert alias.starts_with("{\"v\":2,\"id\":null,\"ok\":true,\"result\":{\"kind\":\"plot\"")
+    let object = quotient_graph2d.wire.handle_request("{\"v\":2,\"op\":\"graph2d.plot_parametric\",\"input\":{\"expression\":\"(cos(t), sin(t))\"}}")
+    let v1 = quotient_engine.wire.handle_request("{\"v\":1,\"op\":\"plot_parametric\",\"input\":{\"expression\":\"(cos(t), sin(t))\"}}")
+    assert object.contains("\"kind\":\"plot\"") && v1.contains("\"ok\":true")
+    let unknown = quotient_graph2d.wire.handle_request("{\"v\":2,\"op\":\"core.parse\",\"input\":\"x\"}")
+    assert unknown.contains("\"code\":\"UNKNOWN_OP\"") && unknown.contains("\"pack\":\"graph2d\"")
+    let broken = quotient_graph2d.wire.handle_request("{\"v\":2,\"op\":\"graph2d.plot_explicit\",\"input\":{\"source\":\"2 + * 3\"}}")
+    assert broken.contains("\"ok\":false") && broken.contains("\"pack\":\"graph2d\"")
+}
+
+
+extern service HostAlloc {
+    fn alloc(n: u32, align: u32) -> u32 = "blood_alloc";
+    fn copy(dst: u32, src: [u8]) -> u32 = "memcpy";
+}
+
+/// Copy a response string into a host buffer and pack its location as
+/// `(response_ptr << 32) | response_len`, or 0 when allocation fails.
+priv fn pack_response(response: str) -> u64 needs { HostAlloc } {
+    let length = response.len().to_u32()
+    let ptr = HostAlloc.alloc(length, 1u32)
+    if ptr == 0u32 { return 0u64 }
+    let _ = HostAlloc.copy(ptr, response)
+    (ptr.to_u64() << 32u64) | length.to_u64()
+}
+
+/// Run one JSON request and return the packed response location. The host
+/// owns both buffers and frees each with `blood_free(ptr, len)`.
+@export("quotient_call")
+pub fn quotient_call(request: [u8]) -> u64 needs { HostAlloc } {
+    pack_response(quotient_graph2d.wire.handle_request(request))
+}
+
+
+/// Pack description returned by `quotient_pack_info`: pack name, pack
+/// version, and the wire protocol version the pack speaks.
+pub fn pack_info_json() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"pack\":")
+    quotient_engine.json.write_string(mut out, pack_name())
+    out.push_str(",\"version\":")
+    quotient_engine.json.write_string(mut out, pack_version())
+    out.push_str(",\"protocol\":")
+    out.push_u64(quotient_engine.api.protocol_version().to_u64())
+    out.push_byte(125u8)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
+
+/// Return the packed location of the pack description JSON, shaped like
+/// the `quotient_call` return value. The host frees it with `blood_free`.
+@export("quotient_pack_info")
+pub fn quotient_pack_info() -> u64 needs { HostAlloc } {
+    pack_response(pack_info_json())
+}
+
+test "graph pack info names the graph pack and its protocol version" {
+    assert pack_info_json() == "{\"pack\":\"graph2d\",\"version\":\"1.0.0\",\"protocol\":1}"
+}
+

@@ -426,13 +426,18 @@ script described in section 20. A budget is raised only with a recorded reason.
 | Calculus | 600,000 | 230,000 | Current calculus engines, plus ODEs, transforms, series |
 | Linear algebra | 300,000 | 120,000 | Matrix algebra plus decompositions and eigenanalysis |
 | Discrete and stats | 350,000 | 140,000 | Logic, sets, number theory, probability, statistics |
-| Graph 2D analysis | 300,000 | 120,000 | Samplers, contours, regions, POIs |
+| Graph 2D analysis | 450,000 | 175,000 | Samplers, contours, regions, POIs |
 | Graph 3D meshing | 350,000 | 140,000 | New meshing code |
 
 These ceilings are not measurements. No pack exists yet, so no pack size can
 be measured at the baseline. The first measured pack sizes are recorded when
 the core pack and the domain packs are built, and the ceilings are revisited
 then if a pack lands far from its estimate.
+
+The graph 2D analysis budget was raised from 300,000 raw / 120,000 gzip bytes
+to 450,000 raw / 175,000 gzip bytes. The measured pack is 388,015 raw /
+160,046 gzip bytes, and the original estimate was made before measuring any
+pack. Only the graph 2D analysis budget changed.
 
 ### First-paint budget
 
