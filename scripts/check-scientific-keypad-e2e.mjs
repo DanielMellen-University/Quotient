@@ -157,26 +157,6 @@ scientificKeypadScenarios.push({
 })
 
 scientificKeypadScenarios.push({
-  name: 'QT-146 Degrees is explicitly unavailable rather than a misleading input-only toggle',
-  async fn(page) {
-    for (const surface of [solve, graph]) {
-      await reveal(page, surface)
-      await setSource(page, surface, 'sin(90)')
-      const select = surface.dock + ' .scientific-degrees'
-      const mode = () => page.evaluate("(() => {const b=document.querySelector(" + JSON.stringify(select) +
-        ");const group=b.closest('[role=group]');return {disabled:b.disabled,name:group.getAttribute('aria-label')," +
-        "value:group.querySelector('.scientific-radians').textContent,note:document.getElementById(b.getAttribute('aria-describedby')).textContent};})()")
-      const before = await mode()
-      assert.deepEqual(before, {disabled:true,name:'Angle mode',value:'Radians active',note:'Degrees is not available for web evaluation yet.'})
-      await click(page, select)
-      assert.deepEqual(await mode(), before)
-      assert.equal((await editorState(page, surface)).source, 'sin(90)')
-    }
-    return 'the active radians status and associated unavailable explanation are honest in both workspaces'
-  },
-})
-
-scientificKeypadScenarios.push({
   name: 'QT-146 native Enter and Space activate named controls without submitting the Solve form',
   async fn(page) {
     await reveal(page, solve)
@@ -240,5 +220,113 @@ scientificKeypadScenarios.push({
       assert.equal((await editorState(page,surface)).source,'sin(x)!')
     }
     return 'powers and fractions use explicit grouped source, visible parentheses, single undo/redo and grouped plain/LaTeX copy'
+  },
+})
+
+
+async function setAngle(page, mode, surface = solve) {
+  await reveal(page, surface)
+  await click(page, surface.dock + ' .scientific-angle [data-angle-mode="' + mode + '"]')
+}
+
+function resultState(page) {
+  return page.evaluate("(() => {const o=document.getElementById('solve-output'),a=o.querySelector('.answer');return {answer:a?a.dataset.answer:null,text:o.textContent,meta:o.querySelector('.meta')?.textContent||'',steps:o.querySelectorAll('.step-n').length};})()")
+}
+
+async function submitSolve(page, text) {
+  await page.clickLabel('Solve')
+  await setSource(page, solve, text)
+  await page.evaluate("document.getElementById('solve-output').replaceChildren()")
+  await page.clickLabel('Solve now')
+  await page.waitFor(() => page.evaluate("!!document.querySelector('#solve-output .answer, #solve-output .error-card')"), 5000, 'no result for ' + text)
+  return resultState(page)
+}
+
+function resetAngle(page) {
+  return page.evaluate("import('./keyboard-panel.js').then(k => { k.chooseAngleMode('rad'); if(document.documentElement.dataset.theme!=='dark') document.getElementById('theme-btn').click(); })")
+}
+
+function canvasData(page) {
+  return page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.getElementById('graph-canvas').toDataURL()))))")
+}
+
+async function packChecks() {
+  const loader = globalThis.__quotientPacks
+  const core = await loader.load('core'), graph = await loader.load('graph2d')
+  if (core.status !== 'ready' || graph.status !== 'ready') return { error: 'packs did not load' }
+  const c = core.instance, g = graph.instance
+  const scalar = (expression, angleMode) => c.call({v:1,op:'evaluate',input:JSON.stringify({expression,angleMode})}).result.value
+  const v2 = expression => c.call({v:2,op:'core.evaluate',input:expression,options:{angleMode:'deg'}}).result.value
+  const batch = angleMode => c.call({v:1,op:'eval_batch',input:JSON.stringify({expression:'sin(x)',xs:[0,30,90],angleMode})}).result.values
+  const curves = {}
+  for (const [op, expression] of [
+    ['plot_explicit','y = sin(x)'], ['plot_explicit','y = {x < 3: sin(x), cos(x)}'],
+    ['plot_implicit','y + sin(x) = 0'], ['plot_parametric','(cos(t), sin(t))'],
+    ['plot_polar','r = sin(theta)'], ['plot_inequality','y < sin(x)'],
+    ['find_roots','y = sin(x*20)'], ['find_extrema','y = cos(x*20)'],
+  ]) {
+    const d = g.call({v:2,op:'graph2d.'+op,input:expression,options:{angleMode:'deg'}})
+    const r = g.call({v:2,op:'graph2d.'+op,input:expression})
+    curves[op+':'+expression] = {ok:d.ok && r.ok, different:JSON.stringify(d.result)!==JSON.stringify(r.result), err:d.ok && r.ok ? null : JSON.stringify([d,r]).slice(0,400)}
+  }
+  const poi = g.call({v:1,op:'poi',input:{expressions:[{id:'a',expression:'y = sin(x)'}],xMin:10,xMax:350,angleMode:'deg'}}).result
+  return {
+    sin:scalar('sin(30)','deg'), asin:scalar('asin(0.5)','deg'),
+    sinRad:scalar('sin(30)','rad'), asinRad:scalar('asin(0.5)','rad'),
+    v2:v2('sin(30)'), batch:batch('deg'), batchRad:batch('rad'), curves,
+    roots:poi.points.filter(p=>p.kind==='root').map(p=>Math.round(p.x)),
+  }
+}
+
+scientificKeypadScenarios.push({
+  name: 'QT-146 calculator and real packs agree in radians and degrees',
+  async fn(page) {
+    try {
+      await setAngle(page, 'rad')
+      const radSin = await submitSolve(page, 'sin(30)')
+      const radAsin = await submitSolve(page, 'asin(0.5)')
+      assert.notEqual(radSin.answer, null)
+      assert.notEqual(radSin.answer, '0.5')
+      assert.notEqual(radAsin.answer, '30')
+
+      await setAngle(page, 'deg')
+      assert.equal((await submitSolve(page, 'sin(30)')).answer, '0.5')
+      const inverse = await submitSolve(page, 'asin(0.5)')
+      assert.equal(inverse.answer, '30')
+      assert.match(inverse.meta, /Degrees/)
+      assert.equal((await submitSolve(page, 'sin(30°)')).answer, '0.5')
+      const hyperbolicDeg = await submitSolve(page, 'sinh(2)')
+
+      await submitSolve(page, 'sin(30)')
+      await setAngle(page, 'rad')
+      assert.equal((await resultState(page)).answer, radSin.answer, 'toggling re-evaluates the displayed result')
+      assert.equal((await submitSolve(page, 'asin(0.5)')).answer, radAsin.answer)
+      assert.equal((await submitSolve(page, 'sinh(2)')).answer, hyperbolicDeg.answer)
+
+      await setAngle(page, 'deg')
+      const derivative = await submitSolve(page, 'diff(sin(x), x)')
+      assert.equal(derivative.answer, null)
+      assert.match(derivative.text, /Switch to radians/)
+      const equation = await submitSolve(page, 'sin(x) = 0')
+      assert.equal(equation.answer, null)
+      assert.match(equation.text, /Switch to radians/)
+
+      const packs = await page.evaluate('(' + packChecks.toString() + ')()')
+      assert.equal(packs.error, undefined)
+      assert.equal(packs.sin, 0.5)
+      assert.equal(packs.asin, 30)
+      assert.equal(packs.v2, 0.5)
+      assert.ok(Math.abs(packs.sinRad - Math.sin(30)) < 1e-9)
+      assert.ok(Math.abs(packs.asinRad - Math.asin(0.5)) < 1e-9)
+      assert.deepEqual(packs.batch, [0, 0.5, 1])
+      assert.ok(Math.abs(packs.batchRad[1] - Math.sin(30)) < 1e-9)
+      for (const [name, curve] of Object.entries(packs.curves)) {
+        assert.ok(curve.ok && curve.different, name + ' ' + JSON.stringify(curve))
+      }
+      assert.deepEqual(packs.roots, [180])
+      return 'calculator and real core and graph packs use the selected angle mode'
+    } finally {
+      await resetAngle(page)
+    }
   },
 })
