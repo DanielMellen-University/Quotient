@@ -250,6 +250,7 @@ function showPalette(open) {
   const box = $('command-palette')
   const wasOpen = !box.hidden
   if (open) {
+    cancelRailDrag()
     const focused = document.activeElement
     paletteReturn = $('add-item-menu').contains(focused) ? $('add-row') : focused
     showAddGraphItem(false)
@@ -838,6 +839,13 @@ function wirePointerReorder(rows, rowOf) {
   let marker = null
   let scrollFrame = 0
   const rail = $('rail')
+  const railHeader = rail.querySelector('.rail-head')
+
+  function railDropBounds() {
+    const rect = rail.getBoundingClientRect()
+    const top = Math.max(rect.top, railHeader.getBoundingClientRect().bottom)
+    return { left: rect.left, right: rect.right, top, bottom: rect.bottom }
+  }
 
   function clearMarker() {
     marker?.classList.remove('drop-before', 'drop-after')
@@ -846,7 +854,7 @@ function wirePointerReorder(rows, rowOf) {
 
   function showDrop(event) {
     clearMarker()
-    const rect = rail.getBoundingClientRect()
+    const rect = railDropBounds()
     if (event.clientX < rect.left || event.clientX >= rect.right ||
         event.clientY < rect.top || event.clientY >= rect.bottom) return null
     const regions = [...rows.children].map(el => {
@@ -865,10 +873,9 @@ function wirePointerReorder(rows, rowOf) {
     scrollFrame = 0
     if (!drag?.active || !drag.point) return
     const { clientX, clientY } = drag.point
-    const rect = rail.getBoundingClientRect()
+    const rect = railDropBounds()
     if (clientX < rect.left || clientX >= rect.right) return
-    const edgeTop = $('rail').querySelector('.rail-head').getBoundingClientRect().bottom
-    const step = graphRailScrollStep(Math.max(rect.top, edgeTop), rect.bottom, clientY)
+    const step = graphRailScrollStep(rect.top, rect.bottom, clientY)
     if (!step) return
     const before = rail.scrollTop
     rail.scrollTop += step
@@ -885,9 +892,10 @@ function wirePointerReorder(rows, rowOf) {
     try {
       handle.setPointerCapture(event.pointerId)
     } catch (error) {
-      if (error.name === 'NotFoundError') return
+      if (error.name === 'NotFoundError' || error.name === 'InvalidStateError') return
       throw error
     }
+    if (!handle.hasPointerCapture(event.pointerId)) return
     setKeyboardMove(null)
     drag = { row, handle, id: event.pointerId, start: event.clientY, active: false, point: null }
   }))
