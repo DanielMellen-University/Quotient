@@ -8,7 +8,7 @@
 // memory stays completely flat across 10,000 calls after warm-up.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { loadBudgets, readBinary, measureBinary } from "./size-budget.mjs";
 import { openEngine } from "../engine/tests/wasm-client.mjs";
 
 const path = process.argv[2];
@@ -16,20 +16,12 @@ if (!path || process.argv.length !== 3) {
   throw new Error("usage: node scripts/check-wasm-memory-audit.mjs QUOTIENT_ENGINE.WASM");
 }
 
-const MAX_RAW_BYTES = 955_000;
-const MAX_GZIP_BYTES = 345_000;
-
-const bytes = readFileSync(path);
-const rawBytes = bytes.length;
-const gzipBytes = gzipSync(bytes).length;
-assert.ok(
-  rawBytes <= MAX_RAW_BYTES,
-  `quotient_engine.wasm raw size is ${rawBytes} bytes, over the ${MAX_RAW_BYTES} byte regression budget`,
-);
-assert.ok(
-  gzipBytes <= MAX_GZIP_BYTES,
-  `quotient_engine.wasm gzip size is ${gzipBytes} bytes, over the ${MAX_GZIP_BYTES} byte regression budget`,
-);
+const budgets = loadBudgets();
+const bytes = readBinary(budgets, "standalone", path);
+const { raw: rawBytes, gzip: gzipBytes, errors: sizeFailures } = measureBinary(budgets, "standalone", bytes);
+const MAX_RAW_BYTES = budgets.standalone.raw;
+const MAX_GZIP_BYTES = budgets.standalone.gzip;
+assert.ok(sizeFailures.length === 0, sizeFailures.join("\n"));
 const { call, callRaw, memoryBytes } = openEngine(bytes);
 const encoder = new TextEncoder();
 
