@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES } from './math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -159,6 +159,53 @@ function mountGreekKeys(dock, group, keys) {
     connectTemplateButton(button, dock, id)
     group.append(button)
   }
+
+}
+
+function scientificAngleStatus(dock) {
+  const doc = dock.ownerDocument
+  const status = node(doc, 'div', 'scientific-angle')
+  status.setAttribute('role', 'group')
+  status.setAttribute('aria-label', 'Angle mode')
+  const current = node(doc, 'span', 'scientific-radians', 'Radians active')
+  const unavailable = node(doc, 'button', 'scientific-degrees', 'Degrees')
+  unavailable.type = 'button'
+  unavailable.disabled = true
+  const reason = node(doc, 'small', 'scientific-angle-note', 'Degrees is not available for web evaluation yet.')
+  reason.id = dock.id + '-scientific-angle-note'
+  unavailable.setAttribute('aria-describedby', reason.id)
+  status.append(current, unavailable, reason)
+  return status
+}
+
+function mountScientificKeys(dock, contents) {
+  const doc = dock.ownerDocument
+  const grid = node(doc, 'div', 'scientific-grid')
+  grid.setAttribute('role', 'group')
+  grid.setAttribute('aria-label', 'Scientific keys')
+  for (const { key, caption, label } of SCIENTIFIC_KEYS) {
+    const button = node(doc, 'button', 'keyboard-template', caption)
+    if (key === 'sqrt' || key === 'root') {
+      const preview = node(doc, 'span', 'keyboard-key-preview')
+      // Use the shipped, fixed radical template, not content from the editor.
+      preview.innerHTML = renderMath(createDocument(buildTemplate(key === 'sqrt' ? 'sqrt' : 'nthroot').nodes))
+      preview.setAttribute('aria-hidden', 'true')
+      button.replaceChildren(preview)
+    }
+    button.type = 'button'
+    button.dataset.scientificKey = key
+    button.setAttribute('aria-label', label)
+    button.title = label
+    button.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button === 0 &&
+          doc.activeElement === keyboardInput(dock)) event.preventDefault()
+    })
+    button.addEventListener('click', () => {
+      mathEditorFor(keyboardInput(dock))?.pressScientificKey(key)
+    })
+    grid.append(button)
+  }
+  contents.append(scientificAngleStatus(dock), grid)
 }
 
 export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ownerDocument.defaultView)) {
@@ -192,6 +239,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     else if (tab.id === 'trig') mountTrigGroup(dock, contents)
     else if (tab.id === 'greek-lower') mountGreekKeys(dock, contents, GREEK_LOWER_KEYS)
     else if (tab.id === 'greek-upper') mountGreekKeys(dock, contents, GREEK_UPPER_KEYS)
+    if (tab.id === 'numeric') mountScientificKeys(dock, contents)
     button.setAttribute('aria-controls', contents.id)
     button.addEventListener('click', () => {
       select(tab.id)

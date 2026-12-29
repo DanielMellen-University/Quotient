@@ -4,7 +4,7 @@
 
 import {
   abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -654,6 +654,13 @@ export function backspaceExpression(doc) {
     setCaret(doc, path.slice(0, -1), parent.index)
     return doc
   }
+  const numerator = parent.node.type === 'frac' ? parent.node.numerator.children : null
+  if (parent.slot === 'denominator' && isEmptyRow(active) && numerator?.length === 1 &&
+      numerator[0][RECIPROCAL_DEFAULT_NUMERATOR]) {
+    removeRange(parent.row, parent.index, parent.index + 1)
+    setCaret(doc, path.slice(0, -1), parent.index)
+    return doc
+  }
   const peel = ['frac', 'sub', 'sup', 'subsup'].includes(parent.node.type) && isEmptyRow(active) ||
     ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil'].includes(parent.node.type)
   if (!peel || structureIsEmpty(parent.node)) return deleteBackward(doc)
@@ -794,6 +801,75 @@ export function insertTypedExpression(doc, source, singleCharacter = false) {
   const right = r.children[index + 1]
   const next = joinedTypedToken(focus, right)
   if (next) r.children.splice(index, 2, next)
+  return true
+}
+
+// Keypad digits take the same typed-token path as physical entry; repeated
+// clicks form a single literal, not adjacent number operands.
+export function insertScientificDigit(doc, digit) {
+  if (typeof digit !== 'string' || !/^[0-9]$/.test(digit)) return false
+  return insertTypedExpression(doc, { children: [token(digit, 'number')] }, true)
+}
+
+// A standalone decimal starts at 0.; an active number can only have
+// one decimal separator. Look after removing a selection so replacement of
+// a whole number can still start a new literal.
+export function insertScientificDecimal(doc) {
+  const next = cloneDocument(doc)
+  deleteExpressionSelection(next)
+  const r = caretRow(next)
+  const left = r.children[next.caret.offset - 1]
+  const right = r.children[next.caret.offset]
+  const leftNumber = left?.type === 'token' && left.kind === 'number'
+  const rightNumber = right?.type === 'token' && right.kind === 'number'
+  if ((leftNumber && left.value.includes('.')) || (rightNumber && right.value.includes('.'))) return false
+  const literal = leftNumber ? '.' : '0.'
+  insertTypedExpression(next, { children: [token(literal, 'number')] }, true)
+  Object.assign(doc, next)
+  return true
+}
+
+const FACTORIAL_GROUPED_OPERANDS = new Set(['frac', 'sup', 'sub', 'subsup'])
+
+function factorialBaseNeedsGroup(nodes) {
+  let end = nodes.length
+  while (end > 0 && nodes[end - 1].type === 'token' && nodes[end - 1].value === '!') end--
+  if (end === 1) return FACTORIAL_GROUPED_OPERANDS.has(nodes[0].type)
+  return !(end === 2 && isCallPair(nodes[0], nodes[1]))
+}
+
+// The parser binds postfix factorial before powers and division. A keypad
+// press after a completed structured operand must therefore group that
+// operand; do not change the serialization of ordinary typed keystrokes.
+export function insertScientificFactorial(doc) {
+  const mark = token('!', 'symbol')
+  const selection = selectedExpression(doc)
+  if (selection) {
+    const nodes = selection.children
+    deleteExpressionSelection(doc)
+    insertNodes(doc, [...(factorialBaseNeedsGroup(nodes) ? [paren(nodes)] : nodes), mark])
+    return true
+  }
+  const r = caretRow(doc)
+  const end = doc.caret.offset
+  const start = precedingTemplateBase(r, end)
+  if (start === end) return false
+  const nodes = r.children.slice(start, end)
+  if (factorialBaseNeedsGroup(nodes)) {
+    r.children.splice(start, end - start)
+    normalize(r)
+    doc.caret.offset = start
+    insertNodes(doc, [paren(nodes), mark])
+  } else {
+    insertNodes(doc, [mark])
+  }
+  return true
+}
+
+export function clearScientificExpression(doc) {
+  if (isEmptyRow(doc.root)) return false
+  doc.root = emptyRow()
+  setCaret(doc, [], 0)
   return true
 }
 

@@ -31,6 +31,7 @@ export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']
 // Editor-only provenance for the Square button's automatic 2. Symbols stay
 // out of engine and clipboard JSON but survive ordinary local undo snapshots.
 export const SQUARE_DEFAULT_EXPONENT = Symbol('square default exponent')
+export const RECIPROCAL_DEFAULT_NUMERATOR = Symbol('reciprocal default numerator')
 
 // A Greek keyboard key is one visible glyph, even when its source is a name.
 export const GREEK_KEY_TOKEN = Symbol('Greek keyboard glyph')
@@ -189,6 +190,7 @@ export function cloneNode(node) {
     if (node[SQUARE_DEFAULT_EXPONENT]) copy[SQUARE_DEFAULT_EXPONENT] = true
     if (node[GREEK_KEY_TOKEN]) copy[GREEK_KEY_TOKEN] = true
     if (node[KEYBOARD_CALL_PAIR]) copy[KEYBOARD_CALL_PAIR] = node[KEYBOARD_CALL_PAIR]
+    if (node[RECIPROCAL_DEFAULT_NUMERATOR]) copy[RECIPROCAL_DEFAULT_NUMERATOR] = true
     return keepRange(node, copy)
   }
   if (node.type === 'placeholder') return { type: 'placeholder' }
