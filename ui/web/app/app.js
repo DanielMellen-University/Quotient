@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -33,6 +33,7 @@ const graph = new GraphView($('graph-canvas'))
 let frameQueued = false
 let settleTimer = 0
 let toastTimer = 0
+let keyboardMoveId = null
 
 function fail(err) {
   const box = $('error')
@@ -62,6 +63,7 @@ function setTheme(theme) {
 function setView(view) {
   state.view = view
   showAddGraphItem(false)
+  setKeyboardMove(null)
   root.dataset.view = view
   for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-pressed', String(t.dataset.view === view))
   closeCurveMenu()
@@ -333,7 +335,8 @@ function addRow(source = '', opts = {}) {
 function bindings() {
   const out = {}
   for (const [k, v] of Object.entries(state.sliders)) out[k] = v
-  for (const r of state.rows) {
+  // A reorder must not change which duplicate slider definition wins.
+  for (const r of [...state.rows].sort((a, b) => a.number - b.number)) {
     if (!isGraphExpression(r)) continue
     const m = /^\s*([A-Za-z_]\w*)\s*=\s*(-?\d*\.?\d+)\s*$/.exec(r.source)
     if (m && engine.analyze(r.source).kind === 'slider') out[m[1]] = Number(m[2])
@@ -349,6 +352,7 @@ const ITEM_ICONS = {
   folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h6l2 2h8v10H4z"/></svg>',
   image: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zm1 13 5-5 4 3 3-4 2 2"/></svg>',
 }
+const REORDER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"/></svg>'
 const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 
 function graphItemShell(r, preview) {
@@ -375,6 +379,7 @@ function graphItemBody(r) {
 }
 
 function renderRows() {
+  keyboardMoveId = null
   $('rows').innerHTML = state.rows.map(r =>
     '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id +
     '" data-type="' + r.type + '" data-number="' + r.number + '" data-color="' + r.color +
@@ -383,8 +388,11 @@ function renderRows() {
     '</span><button type="button" class="swatch" aria-pressed="' + r.visible +
     '" aria-label="' + visibilityLabel(r) + '" title="' + visibilityLabel(r) + '">' + ITEM_ICONS[r.type] + '</button></div>' +
     graphItemBody(r) +
+    '<div class="row-actions"><button type="button" class="icon-only row-reorder" aria-label="Move ' +
+    graphItemType(r.type).label.toLowerCase() + ' ' + r.number +
+    '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-pressed="false" title="Move item with Alt + Up or Down">' + REORDER + '</button>' +
     '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
-    ' ' + r.number + '" title="Delete">' + CROSS + '</button></div>').join('')
+    ' ' + r.number + '" title="Delete">' + CROSS + '</button></div></div>').join('')
   for (const r of state.rows) renderSub(r)
   attachRowEditors($('rows'))
   renderSliders()
@@ -761,9 +769,57 @@ function wireAddGraphItem() {
   }))
 }
 
+function setKeyboardMove(id) {
+  keyboardMoveId = id
+  for (const el of $('rows').children) {
+    el.querySelector('.row-reorder').setAttribute('aria-pressed', String(Number(el.dataset.id) === id))
+  }
+}
+
+function placeGraphRow(row, index) {
+  const moving = rowEl(row)
+  if (!moving || !moveGraphRow(state.rows, row.id, index)) return false
+  const after = state.rows[index + 1]
+  $('rows').insertBefore(moving, after ? rowEl(after) : null)
+  moving.querySelector('.row-reorder').focus({ preventScroll: true })
+  renderLegend()
+  resample(false)
+  return true
+}
+
+function wireKeyboardReorder(rows, rowOf) {
+  rows.addEventListener('click', guard(event => {
+    const handle = event.target.closest('.row-reorder')
+    if (!handle || event.detail !== 0) return
+    const row = rowOf(handle)
+    if (row) setKeyboardMove(keyboardMoveId === row.id ? null : row.id)
+  }))
+  rows.addEventListener('keydown', guard(event => {
+    const handle = event.target.closest('.row-reorder')
+    if (!handle || event.ctrlKey || event.metaKey || event.isComposing) return
+    const row = rowOf(handle)
+    if (!row) return
+    if (event.key === 'Escape' && keyboardMoveId === row.id) {
+      event.preventDefault()
+      event.stopPropagation()
+      setKeyboardMove(null)
+      return
+    }
+    const delta = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0
+    if (delta === 0 || (!event.altKey && keyboardMoveId !== row.id)) return
+    event.preventDefault()
+    placeGraphRow(row, state.rows.indexOf(row) + delta)
+  }))
+  rows.addEventListener('focusout', event => {
+    if (event.relatedTarget?.closest('.row-reorder') === event.target) return
+    if (keyboardMoveId !== null && event.target.closest('.row-reorder')) setKeyboardMove(null)
+  })
+}
+
 function wireRail() {
   const rows = $('rows')
   const rowOf = el => { const r = el.closest('.row'); return r && state.rows.find(x => x.id === Number(r.dataset.id)) }
+  wireKeyboardReorder(rows, rowOf)
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
     if (!r || !isGraphExpression(r) || !e.target.matches('.row-input')) return
