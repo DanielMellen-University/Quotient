@@ -36,6 +36,14 @@ async function click(page, selector, touch = false) {
   await page.s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point })
 }
 
+async function ensureGraphInput(page, selector) {
+  const present = () => inspect(page, `return Boolean(document.querySelector(${JSON.stringify(selector)}))`)
+  if (await present()) return
+  await click(page, '#add-row')
+  await click(page, '#add-item-menu [data-type="expression"]')
+  assert.ok(await present(), 'Add Item did not create the required Graph expression input: ' + selector)
+}
+
 async function showTrig(page, dock) {
   if (!await inspect(page, `return document.querySelector(${JSON.stringify(dock + ' .keyboard-toggle')}).getAttribute('aria-expanded') === 'true'`)) {
     await click(page, dock + ' .keyboard-toggle')
@@ -379,7 +387,7 @@ async function testCancelEmptyCalls(page) {
 
   await page.clickLabel('Graph')
   await showTrig(page, graphDock)
-  if (!await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(graphSecond)}))`)) await click(page, '#add-row')
+  await ensureGraphInput(page, graphSecond)
   const neighbor = (await editorState(page, graphFirst)).value
   for (const prefix of ['', 'y = ']) {
     await prepare(page, graphSecond, prefix)
@@ -432,7 +440,7 @@ async function testKeepTypedAndEditedCalls(page) {
   await click(page, solveDock + ' .keyboard-toggle')
   await page.clickLabel('Graph')
   await showTrig(page, graphDock)
-  if (!await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(graphSecond)}))`)) await click(page, '#add-row')
+  await ensureGraphInput(page, graphSecond)
   await prepare(page, graphSecond)
   await page.s.send('Input.insertText', { text: 'sin()' })
   await inspect(page, `document.querySelector(${JSON.stringify(graphSecond)}).setSelectionRange(4, 4)`)
@@ -449,7 +457,7 @@ async function testCrossTabSelection(page) {
   for (const [view, dock, input] of [['Solve', solveDock, solve], ['Graph', graphDock, graphSecond]]) {
     await page.clickLabel(view)
     await showTrig(page, dock)
-    if (view === 'Graph' && !await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(input)}))`)) await click(page, '#add-row')
+    if (view === 'Graph') await ensureGraphInput(page, input)
     const other = graphFirst
     const before = (await editorState(page, other)).value
     await prepare(page, input, startingSource)
@@ -564,7 +572,7 @@ async function testCancelAfterNativeNavigation(page) {
   ]) {
     await page.clickLabel(view)
     await showTrig(page, dock)
-    if (view === 'Graph' && !await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(input)}))`)) await click(page, '#add-row')
+    if (view === 'Graph') await ensureGraphInput(page, input)
     for (const [tab, selector] of [['Basic', '[data-basic-template="sin"]'], ['sin cos', key('sin')]]) {
       await click(page, dock + ' [role=tab][aria-label="' + tab + '"]')
       for (const initial of ['', prefix]) {
@@ -593,7 +601,7 @@ async function testRetainAuthoredAfterNativeNavigation(page) {
   for (const [view, dock, input] of [['Solve', solveDock, solve], ['Graph', graphDock, graphSecond]]) {
     await page.clickLabel(view)
     await showTrig(page, dock)
-    if (view === 'Graph' && !await inspect(page, `return Boolean(document.querySelector(${JSON.stringify(input)}))`)) await click(page, '#add-row')
+    if (view === 'Graph') await ensureGraphInput(page, input)
     await prepare(page, input)
     await page.s.send('Input.insertText', { text: 'sin()' })
     await nativeArgumentRoundTrip(page, input, 'sin()')

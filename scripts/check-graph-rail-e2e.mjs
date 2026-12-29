@@ -342,22 +342,35 @@ async function testEditorTargets(page) {
   await click(page, '.row[data-number="3"] .del')
   assert.deepEqual(await rows(page), before.slice(0, 2))
 
-  await page.replaceField('Math input 1', 'x+234+5')
+  const selector = '#rows .row[data-id="' + before[0].id + '"] .row-input'
+  const field = `document.querySelector(${JSON.stringify(selector)})`
+  // Deleting the typed row and focusing its surviving neighbor can scroll
+  // the first input behind the rail header. Bring the same editor into view
+  // before driving native pointer/keyboard input.
+  await page.evaluate(`${field}.scrollIntoView({ block: 'center', inline: 'nearest' })`)
+  await click(page, selector)
+  assert.equal(await page.evaluate(`document.activeElement === ${field}`), true, 'the visible first editor must take focus')
+  await page.key('a', 2)
+  await page.s.send('Input.insertText', { text: 'x+234+5' })
+  await page.waitFor(async () => (await page.evaluate(`${field}.value`)).replace(/\s/g, '') === 'x+234+5',
+    3000, 'the edited source must contain the entire token before testing its selection')
   const previousSolve = await page.evaluate('document.querySelector("#solve-input").value')
-  await page.evaluate(`(() => {
-    const field = document.querySelector('.row[data-number="1"] .row-input')
-    field.focus()
+  const selected = await page.evaluate(`(() => {
+    const field = ${field}
     // Select a complete token at supported structured-editor boundaries.
     const start = field.value.indexOf('234')
     field.setSelectionRange(start, start + 3)
     window.__qt213Field = field
     window.__qt213Range = [start, start + 3, field.value]
+    return [start, field.value.slice(field.selectionStart, field.selectionEnd)]
   })()`)
+  assert.ok(selected[0] >= 0, 'the selected token must exist in the edited source')
+  assert.equal(selected[1], '234')
   await waitForFrame(page)
   const [x, y, otherY] = await gripPoints(page, 1, 2)
   await page.drag(x, y, x, otherY)
   const exact = await page.evaluate(`(() => {
-    const field = document.querySelector('.row[data-number="1"] .row-input')
+    const field = ${field}
     return [field === window.__qt213Field, field.selectionStart, field.selectionEnd, field.value]
   })()`)
   assert.deepEqual(exact, [true, ...await page.evaluate('window.__qt213Range')])
