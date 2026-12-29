@@ -61,6 +61,7 @@ function setTheme(theme) {
 
 function setView(view) {
   state.view = view
+  showAddGraphItem(false)
   root.dataset.view = view
   for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-pressed', String(t.dataset.view === view))
   closeCurveMenu()
@@ -235,6 +236,7 @@ function mountActionBars() {
 
 /* Command palette (QT-132), Ctrl+K or Cmd+K */
 let paletteQuery = ''
+let paletteReturn = null
 
 function renderPalette() {
   $('palette-results').innerHTML = paletteHtml(paletteQuery)
@@ -242,11 +244,24 @@ function renderPalette() {
 
 function showPalette(open) {
   const box = $('command-palette')
-  if (open) { paletteQuery = ''; $('palette-search').value = ''; renderPalette(); showSeeAll(false) }
   const wasOpen = !box.hidden
+  if (open) {
+    const focused = document.activeElement
+    paletteReturn = $('add-item-menu').contains(focused) ? $('add-row') : focused
+    showAddGraphItem(false)
+    paletteQuery = ''
+    $('palette-search').value = ''
+    renderPalette()
+    showSeeAll(false)
+  }
   box.hidden = !open
   if (open) $('palette-search').focus()
-  else if (wasOpen) $('solve-input').focus()
+  else if (wasOpen) {
+    const fallback = state.view === 'graph' ? document.querySelector('.tab[data-view="graph"]') : $('solve-input')
+    const target = paletteReturn?.getClientRects().length ? paletteReturn : fallback
+    paletteReturn = null
+    target?.focus()
+  }
 }
 
 /* Solve */
@@ -679,6 +694,18 @@ function wireAddGraphItem() {
     showAddGraphItem(true, event.key === 'ArrowUp' ? menu.children.length - 1 : 0)
   }))
   menu.addEventListener('keydown', guard(event => {
+    if (event.key === 'Tab') {
+      showAddGraphItem(false)
+      trigger.focus()
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      showAddGraphItem(false)
+      trigger.focus()
+      return
+    }
     const options = [...menu.children]
     const index = graphMenuIndex(options.indexOf(event.target), event.key, options.length)
     if (index !== null) {
@@ -695,6 +722,21 @@ function wireAddGraphItem() {
   menu.addEventListener('click', guard(event => {
     const option = event.target.closest('[role=menuitem]')
     if (option) addGraphItem(option.dataset.type)
+  }))
+  const dismissOutside = event => {
+    if (!menu.hidden && !$('rail-add').contains(event.target)) showAddGraphItem(false)
+  }
+  document.addEventListener('pointerdown', dismissOutside)
+  document.addEventListener('focusin', dismissOutside)
+  document.addEventListener('keydown', guard(event => {
+    if (event.defaultPrevented || event.repeat || event.isComposing || state.view !== 'graph') return
+    // A hidden rail or active modal must never take focus off the visible control.
+    if ($('graph-pane').classList.contains('collapsed') ||
+        !$('command-palette').hidden || document.querySelector('dialog[open]')) return
+    if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.code === 'KeyA') {
+      event.preventDefault()
+      showAddGraphItem(true)
+    }
   }))
 }
 
@@ -765,7 +807,7 @@ function wireRail() {
       resample(false)
     }
   }))
-  const collapse = on => guard(() => { $('graph-pane').classList.toggle('collapsed', on); $('rail-open').hidden = !on; layoutGraph() })
+  const collapse = on => guard(() => { if (on) showAddGraphItem(false); $('graph-pane').classList.toggle('collapsed', on); $('rail-open').hidden = !on; layoutGraph() })
   $('rail-toggle').addEventListener('click', collapse(true))
   $('rail-open').addEventListener('click', collapse(false))
 }
