@@ -808,7 +808,7 @@ blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
 # Blood 0.0.21's empty-module WASM floor is 1,776 raw / 1,074 gzip bytes, while the
 # full 16-op symbolic/calculus/plotting engine compiles to ~945 KB raw / ~339 KB gzip
 # (vs the early 150 KB raw / 60 KB gzip target predating the full CAS/router suite).
-# check-wasm-memory-audit.mjs enforces <= 955,000 raw / <= 345,000 gzip bytes and
+# check-wasm-memory-audit.mjs enforces the standalone budget in packs/budgets.json and
 # verifies zero linear memory growth across 10,000 quotient_call iterations.
 blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_engine.wasm"
 python3 "$root/scripts/check-native.py" "$out/libquotient.so"
@@ -857,6 +857,14 @@ printf '%s\n' '+ blood test --engine native --show-output packs/graph2d'
 grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-graph2d-pack.log"
 printf '%s\n' '+ node scripts/check-graph2d-pack.mjs QUOTIENT_GRAPH2D.WASM QUOTIENT_ENGINE.WASM QUOTIENT_CORE.WASM'
 node "$root/scripts/check-graph2d-pack.mjs" "$out/quotient_graph2d.wasm" "$out/quotient_engine.wasm" "$out/quotient_core.wasm"
+
+printf '%s\n' '+ node --test tests/size-budget.test.mjs'
+node --test "$root/tests/size-budget.test.mjs"
+printf '%s\n' '+ node --test tests/size-budget-docs.test.mjs'
+node --test "$root/tests/size-budget-docs.test.mjs"
+# QT-124: offline report of every pack and the standalone engine.
+printf '%s\n' '+ node scripts/size-report.mjs --engine OUTPUT_DIR'
+node "$root/scripts/size-report.mjs" --engine "$out"
 
 printf '%s\n' '+ node --test engine/tests/harness.test.mjs'
 node --test "$root/engine/tests/harness.test.mjs"

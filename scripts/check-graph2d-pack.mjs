@@ -3,7 +3,7 @@
 // usage: node scripts/check-graph2d-pack.mjs QUOTIENT_GRAPH2D_WASM QUOTIENT_ENGINE_WASM QUOTIENT_CORE_WASM
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { loadBudgets, readBinary, checkBinary } from "./size-budget.mjs";
 import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
@@ -14,30 +14,13 @@ if (process.argv.length !== 5) {
 const graphPath = resolve(process.argv[2]);
 const enginePath = resolve(process.argv[3]);
 const corePath = resolve(process.argv[4]);
-const graphBytes = readFileSync(graphPath);
-const engineBytes = readFileSync(enginePath);
-const coreBytes = readFileSync(corePath);
-const budgets = JSON.parse(readFileSync(new URL("../packs/budgets.json", import.meta.url), "utf8"));
-
-function sizes(bytes) {
-  return { raw: bytes.length, gzip: gzipSync(bytes).length };
-}
-
-const graphSize = sizes(graphBytes);
-const graphBudget = budgets.packs.graph2d;
-// Approved graph 2D ceiling from docs/V2_ARCHITECTURE.md section 10.
-assert.deepEqual([graphBudget.raw, graphBudget.gzip], [450000, 175000], "graph pack budget differs from the recorded ceiling");
-console.log(`graph pack quotient_graph2d.wasm: ${graphSize.raw} raw / ${graphSize.gzip} gzip bytes (budget ${graphBudget.raw} raw / ${graphBudget.gzip} gzip, node zlib.gzipSync)`);
-assert.ok(graphSize.raw < graphBudget.raw, `graph pack is ${graphSize.raw - graphBudget.raw} raw bytes over budget`);
-assert.ok(graphSize.gzip < graphBudget.gzip, `graph pack is ${graphSize.gzip - graphBudget.gzip} gzip bytes over budget`);
-
-const coreSize = sizes(coreBytes);
-console.log(`core pack quotient_core.wasm: ${coreSize.raw} raw / ${coreSize.gzip} gzip bytes (budget ${budgets.packs.core.raw} raw / ${budgets.packs.core.gzip} gzip, node zlib.gzipSync)`);
-assert.ok(coreSize.raw < budgets.packs.core.raw && coreSize.gzip < budgets.packs.core.gzip, "core pack is over its budget");
-
-const engineSize = sizes(engineBytes);
-console.log(`standalone quotient_engine.wasm: ${engineSize.raw} raw / ${engineSize.gzip} gzip bytes (budget 955000 raw / 345000 gzip, node zlib.gzipSync)`);
-assert.ok(engineSize.raw < 955000 && engineSize.gzip < 345000, "standalone engine is over its budget");
+const budgets = loadBudgets();
+const graphBytes = readBinary(budgets, "graph2d", graphPath);
+const engineBytes = readBinary(budgets, "standalone", enginePath);
+const coreBytes = readBinary(budgets, "core", corePath);
+checkBinary(budgets, "graph2d", graphBytes);
+checkBinary(budgets, "core", coreBytes);
+checkBinary(budgets, "standalone", engineBytes);
 
 const graphModule = new WebAssembly.Module(graphBytes);
 assert.deepEqual(WebAssembly.Module.imports(graphModule), [], "graph pack must have no host imports");

@@ -3,7 +3,7 @@
 // usage: node scripts/check-algebra-pack.mjs QUOTIENT_ALGEBRA_WASM QUOTIENT_ENGINE_WASM QUOTIENT_CORE_WASM
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { loadBudgets, readBinary, checkBinary } from "./size-budget.mjs";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
@@ -14,31 +14,13 @@ if (process.argv.length !== 5) {
 const algebraPath = resolve(process.argv[2]);
 const enginePath = resolve(process.argv[3]);
 const corePath = resolve(process.argv[4]);
-const algebraBytes = readFileSync(algebraPath);
-const engineBytes = readFileSync(enginePath);
-const coreBytes = readFileSync(corePath);
-const budgets = JSON.parse(readFileSync(new URL("../packs/budgets.json", import.meta.url), "utf8"));
-
-function sizes(bytes) {
-  return { raw: bytes.length, gzip: gzipSync(bytes).length };
-}
-
-const algebraSize = sizes(algebraBytes);
-const algebraBudget = budgets.packs.algebra;
-console.log(`algebra pack quotient_algebra.wasm: ${algebraSize.raw} raw / ${algebraSize.gzip} gzip bytes (budget ${algebraBudget.raw} raw / ${algebraBudget.gzip} gzip, node zlib.gzipSync)`);
-assert.ok(algebraSize.raw < algebraBudget.raw, `algebra pack is ${algebraSize.raw - algebraBudget.raw} raw bytes over budget`);
-assert.ok(algebraSize.gzip < algebraBudget.gzip, `algebra pack is ${algebraSize.gzip - algebraBudget.gzip} gzip bytes over budget`);
-
-const coreSize = sizes(coreBytes);
-const coreBudget = budgets.packs.core;
-console.log(`core pack quotient_core.wasm: ${coreSize.raw} raw / ${coreSize.gzip} gzip bytes (budget ${coreBudget.raw} raw / ${coreBudget.gzip} gzip, node zlib.gzipSync)`);
-assert.ok(coreSize.raw < coreBudget.raw, "core pack is over its raw budget");
-assert.ok(coreSize.gzip < coreBudget.gzip, "core pack is over its gzip budget");
-
-const engineSize = sizes(engineBytes);
-console.log(`standalone quotient_engine.wasm: ${engineSize.raw} raw / ${engineSize.gzip} gzip bytes (budget 955000 raw / 345000 gzip, node zlib.gzipSync)`);
-assert.ok(engineSize.raw < 955000, "standalone engine is over its raw budget");
-assert.ok(engineSize.gzip < 345000, "standalone engine is over its gzip budget");
+const budgets = loadBudgets();
+const algebraBytes = readBinary(budgets, "algebra", process.argv[2]);
+const engineBytes = readBinary(budgets, "standalone", process.argv[3]);
+const coreBytes = readBinary(budgets, "core", process.argv[4]);
+checkBinary(budgets, "algebra", algebraBytes);
+checkBinary(budgets, "core", coreBytes);
+checkBinary(budgets, "standalone", engineBytes);
 
 const algebraModule = new WebAssembly.Module(algebraBytes);
 assert.deepEqual(WebAssembly.Module.imports(algebraModule), [], "algebra pack must have no host imports");

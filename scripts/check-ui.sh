@@ -263,6 +263,9 @@ node "$root/scripts/check-calculus-pack.mjs" "$out/web/packs/quotient_calculus.w
 # loader, served from packs/.
 printf '%s\n' '+ node scripts/check-graph2d-pack.mjs WEB/packs/quotient_graph2d.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
 node "$root/scripts/check-graph2d-pack.mjs" "$out/web/packs/quotient_graph2d.wasm" "$engine_wasm" "$out/web/packs/quotient_core.wasm"
+# QT-124: report the shipped packs, first-paint download, and whole web bundle.
+printf '%s\n' '+ node scripts/size-report.mjs --web WEB QUOTIENT_ENGINE.WASM'
+node "$root/scripts/size-report.mjs" --web "$out/web" "$engine_wasm"
 # QT-134: WYSIWYG math editor browser checks and light/dark goldens.
 node scripts/check-math-editor-e2e.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"

@@ -27,8 +27,8 @@ Measured sizes on Blood 0.0.21 (`wasm32-unknown-unknown --emit cdylib`):
 
 Enforced CI regression gates:
 
-- Standalone engine (`scripts/check-wasm-memory-audit.mjs` and `scripts/check-engine-api-wasm.mjs`): **`<= 955,000` raw bytes** and **`<= 345,000` gzip bytes**. Any size regression fails `scripts/check-engine.sh`.
-- Web UI bundle (`scripts/build-ui-web.sh` via `scripts/check-ui.sh`): **`<= 4,194,304` gzip bytes (4 MB)**.
+- Standalone engine (`scripts/check-wasm-memory-audit.mjs` and `scripts/check-engine-api-wasm.mjs`): raw and gzip ceilings from `standalone` in [packs/budgets.json](../packs/budgets.json). Any size regression fails `scripts/check-engine.sh`.
+- Web UI bundle (`scripts/build-ui-web.sh` via `scripts/check-ui.sh`): first-paint and whole-bundle gzip ceilings from `download` in [packs/budgets.json](../packs/budgets.json).
 
 ## Memory Audit and Leak Verification
 

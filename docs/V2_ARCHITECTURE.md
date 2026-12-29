@@ -414,10 +414,12 @@ host may pass the differentiated expression in, keeping rule 3 in section 2.
 
 ## 10. Tiered size budgets
 
-The single engine gate (955,000 raw / 345,000 gzip) is replaced by one budget
-per pack plus a first-paint download budget. The budgets below are planning
-ceilings for v2. They are checked in as data and enforced by the size gate
-script described in section 20. A budget is raised only with a recorded reason.
+Each pack has its own budget, and the web page has a first-paint download
+budget. The single source for these ceilings is `packs/budgets.json`; every size
+check reads that file. This section must list the same values, which
+`tests/size-budget-docs.test.mjs` verifies. The scripts are described in
+section 21. A size equal to its ceiling passes. A budget is raised only with a
+recorded reason.
 
 | Pack | Raw ceiling | Gzip ceiling | Basis |
 |---|---:|---:|---|
@@ -429,10 +431,17 @@ script described in section 20. A budget is raised only with a recorded reason.
 | Graph 2D analysis | 450,000 | 175,000 | Samplers, contours, regions, POIs |
 | Graph 3D meshing | 350,000 | 140,000 | New meshing code |
 
-These ceilings are not measurements. No pack exists yet, so no pack size can
-be measured at the baseline. The first measured pack sizes are recorded when
-the core pack and the domain packs are built, and the ceilings are revisited
-then if a pack lands far from its estimate.
+The standalone engine keeps its own ceiling while `quotient_engine.wasm` is
+still built.
+
+| Standalone binary | Raw ceiling | Gzip ceiling |
+|---|---:|---:|
+| `quotient_engine.wasm` | 955,000 | 345,000 |
+
+These ceilings are not measurements. Core, algebra, calculus, and graph 2D
+analysis are built and checked now. Linear algebra, discrete and stats, and
+graph 3D meshing are planned and are listed under `planned_packs` until they
+are built.
 
 The graph 2D analysis budget was raised from 300,000 raw / 120,000 gzip bytes
 to 450,000 raw / 175,000 gzip bytes. The measured pack is 388,015 raw /
@@ -960,13 +969,18 @@ scripts or to scripts they call.
 
 ### Size gates
 
-- A checked-in budget file lists each pack's raw and gzip ceiling and the
-  first-paint ceiling from section 10.
-- A size report script builds every pack with `--opt z`, measures raw bytes
-  and Node `zlib` gzip bytes, and prints one line per pack with its size,
-  budget, and headroom.
-- The report prints the first-paint download size: the HTML, CSS, and JS
-  files, `surface.wasm`, and the core pack.
+- `packs/budgets.json` lists each pack's raw and gzip ceiling, the standalone
+  engine ceilings, and the first-paint and whole web bundle ceilings from
+  section 10.
+- `scripts/check-engine.sh` builds every pack with `--opt z`.
+  `scripts/size-report.mjs` then measures raw bytes and Node `zlib` gzip bytes,
+  and prints one line per pack with its size, budget, and headroom. This run is
+  offline and reads only local files.
+- `scripts/check-ui.sh` runs the same report against the built web bundle. It
+  prints the first-paint download size, found by starting at `index.html` and
+  following its stylesheets and static module imports, then adding
+  `surface.wasm` and the core pack loaded by `boot()`. The pack loader end to
+  end test compares this file list with the requests a browser makes.
 - The check fails with the pack name and the overage when a pack or the
   first-paint total is over budget.
 - The existing standalone engine gate (955,000 raw / 345,000 gzip) stays in
