@@ -41,6 +41,41 @@ priv fn var_value(name: str, variables: Map<str, f64>) -> f64 fails { EvalError 
     value
 }
 
+pub fn compare(op: quotient_engine.ast.RelOp, left: f64, right: f64) -> bool {
+    if left != left || right != right { return false }
+    match op {
+        .Eq => left == right,
+        .Ne => left != right,
+        .Lt => left < right,
+        .Le => left <= right,
+        .Gt => left > right,
+        .Ge => left >= right,
+    }
+}
+
+pub fn condition_holds(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angle_mode: AngleMode) -> bool fails { EvalError } {
+    match expr {
+        .Rel(op, left, right) => {
+            let l = eval_node(std.Box.view(left), variables, angle_mode)?
+            let r = eval_node(std.Box.view(right), variables, angle_mode)?
+            compare(op, l, r)
+        },
+        .Call(name, args) => {
+            if (name != "and" && name != "or") || args.len() < 2u64 { fail .UnsupportedExpression }
+            for arg in args {
+                let holds = condition_holds(arg, variables, angle_mode)?
+                if name == "and" && !holds { return false }
+                if name == "or" && holds { return true }
+            }
+            name == "and"
+        },
+        _ => {
+            let value = eval_node(expr, variables, angle_mode)?
+            value.is_finite() && value != 0.0
+        },
+    }
+}
+
 priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angle_mode: AngleMode) -> f64 fails { EvalError } {
     match expr {
         .Num(number) => number.to_f64(),
@@ -69,7 +104,20 @@ priv fn eval_node(expr: quotient_engine.ast.Expr, variables: Map<str, f64>, angl
         .Pow(left, right) => {
             eval_node(std.Box.view(left), variables, angle_mode)?.pow(eval_node(std.Box.view(right), variables, angle_mode)?)
         },
-        .Call(name, args) => eval_call(name, args, variables, angle_mode)?,
+        .Call(name, args) => {
+            if (name == "and" || name == "or") && args.len() >= 2u64 {
+                if condition_holds(expr, variables, angle_mode)? { 1.0 } else { 0.0 }
+            } else { eval_call(name, args, variables, angle_mode)? }
+        },
+        .Piecewise(cases, otherwise) => {
+            for piece in cases {
+                if condition_holds(std.Box.view(piece.condition), variables, angle_mode)? {
+                    return eval_node(std.Box.view(piece.value), variables, angle_mode)?
+                }
+            }
+            if otherwise is .Some(fallback) { eval_node(std.Box.view(fallback), variables, angle_mode)? }
+            else { std.f64.NAN }
+        },
         _ => fail .UnsupportedExpression,
     }
 }
