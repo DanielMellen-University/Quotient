@@ -244,11 +244,9 @@ node scripts/check-graph-perf.mjs "$out/web"
 # QT-112: headless Chrome end-to-end smoke journey against the built
 # production ui.web bundle, failing on any page error, console error, or
 # WASM trap.
-node scripts/check-e2e.mjs "$out/web"
-# QT-120: pack loader checks under the /Quotient/ Pages prefix.
-node scripts/check-pack-loader-e2e.mjs "$out/web"
-# QT-138: pinned actions against the shipped WASM packs.
-node scripts/check-keyboard-actions-e2e.mjs "$out/web"
+# QT-120 covers the /Quotient/ Pages prefix, QT-134 the math editor, and
+# QT-138 the pinned actions. Every suite runs against the same production bundle.
+node scripts/check-browser-parallel.mjs "$out/web" "$out/browser-checks"
 
 # QT-121: algebra pack parity through the pack loader, served from packs/.
 printf '%s\n' '+ node scripts/check-algebra-pack.mjs WEB/packs/quotient_algebra.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
@@ -271,8 +269,6 @@ node "$root/scripts/check-graph2d-pack.mjs" "$out/web/packs/quotient_graph2d.was
 # QT-124: report the shipped packs, first-paint download, and whole web bundle.
 printf '%s\n' '+ node scripts/size-report.mjs --web WEB QUOTIENT_ENGINE.WASM'
 node "$root/scripts/size-report.mjs" --web "$out/web" "$engine_wasm"
-# QT-134: WYSIWYG math editor browser checks and light/dark goldens.
-node scripts/check-math-editor-e2e.mjs "$out/web"
 blood build quotient_ui.main -o "$out/quotient-ui"
 set +e
 timeout 10 "$out/quotient-ui"

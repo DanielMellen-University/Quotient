@@ -634,7 +634,7 @@ async function main() {
       }
     }
     await mkdir(goldenDir, { recursive: true })
-    const outDir = join(root, 'build', 'math-editor-goldens')
+    const outDir = process.env.QUOTIENT_BROWSER_OUTPUT || join(root, 'build', 'math-editor-goldens')
     await mkdir(outDir, { recursive: true })
     for (const theme of ['light', 'dark']) {
       const png = await galleryShot(page, baseUrl, theme)
