@@ -376,11 +376,53 @@ priv fn assemble(op: quotient_engine.lexer.TokenKind, move left: Node, move righ
     Node { expr: move expr, height: height }
 }
 
+priv fn ordered_op(op: quotient_engine.ast.RelOp) -> bool {
+    match op {
+        .Lt | .Le | .Gt | .Ge => true,
+        _ => false,
+    }
+}
+
+priv fn copy_node(expr: quotient_engine.ast.Expr, cursor: Cursor, at: u64) -> quotient_engine.ast.Expr fails { ParseError } {
+    try {
+        quotient_engine.ast.expr_clone(expr)?
+    } catch {
+        _ => fail at_token(.DepthLimit, "Comparison operand exceeds AST limits", cursor.tokens[at]),
+    }
+}
+
+priv fn chain(move left: Node, move right: Node, relation: quotient_engine.ast.RelOp, cursor: Cursor, at: u64) -> Node fails { ParseError } {
+    let parts: Vec<quotient_engine.ast.Expr> = []
+    if left.expr is .Call(_, existing) {
+        parts = existing.clone()
+    } else {
+        parts.push(copy_node(left.expr, cursor, at)?)
+    }
+    let last = parts.len() - 1u64
+    let middle = match parts[last] {
+        .Rel(_, _, rhs) => copy_node(std.Box.view(rhs), cursor, at)?,
+        _ => fail at_token(.UnexpectedToken, "Expected an inequality", cursor.tokens[at]),
+    }
+    let bounded = if left.expr is .Call(_, _) { left.height } else { left.height + 1u64 }
+    let final_height = if right.height + 2u64 > bounded { right.height + 2u64 } else { bounded }
+    check_height(final_height, cursor, at)?
+    parts.push(.Rel(relation, quotient_engine.ast.boxed(move middle), quotient_engine.ast.boxed(move right.expr)))
+    Node { expr: .Call("and", move parts), height: final_height }
+}
+
+priv fn can_chain(left: Node, right_op: quotient_engine.lexer.TokenKind, active: bool) -> bool {
+    if !active { return false }
+    if !(relation_op(right_op) is .Some(next) && ordered_op(next)) { return false }
+    if left.expr is .Rel(op, _, _) { return ordered_op(op) }
+    left.expr is .Call("and", _)
+}
+
 priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { ParseError } {
     if depth > MAX_PARSE_DEPTH {
         fail cursor_error(cursor, .DepthLimit, "Expression nesting is too deep")
     }
     let left = prefix(mut cursor, depth)?
+    let chain_active = false
     while peek(cursor) is .Some(op) {
         if op == .Caret && 50u64 >= min_bp && cursor.tokens[cursor.at].text != "^" {
             let at = cursor.at
@@ -445,7 +487,13 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
             let at = cursor.at
             cursor.at += 1u64
             let right = parse_bp(mut cursor, rbp, depth + 1u64)?
-            left = assemble(op, move left, move right, cursor, at)?
+            if can_chain(left, op, chain_active) {
+                let .Some(relation) = relation_op(op) else { fail at_end(cursor.source_end) }
+                left = chain(move left, move right, relation, cursor, at)?
+            } else {
+                left = assemble(op, move left, move right, cursor, at)?
+            }
+            chain_active = relation_op(op) is .Some(_)
         } else if (op == .Ident || op == .LParen) && 20u64 >= min_bp {
             let at = cursor.at
             // Juxtaposition has the same binding as an explicit star. Its operand
