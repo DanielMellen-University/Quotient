@@ -51,17 +51,39 @@ def install():
                 raise
 
 
+def compressed_sizes(paths):
+    # Use the same compressor as the size gates.
+    code = (
+        "const fs=require('fs'),z=require('zlib');"
+        "for(const p of process.argv.slice(1))"
+        "console.log(z.gzipSync(fs.readFileSync(p)).length)"
+    )
+    result = subprocess.run(
+        ["node", "-e", code, *[str(p) for p in paths]],
+        check=True, capture_output=True, text=True,
+    )
+    return [int(line) for line in result.stdout.splitlines()]
+
+
 def optimize(path):
     path = Path(path).resolve()
     with tempfile.TemporaryDirectory(prefix="quotient-wasm-", dir=path.parent) as tmp:
-        output = Path(tmp) / path.name
-        subprocess.run([
-            "node", str(SCRIPT), str(path), "--all-features", "-Os",
-            "--converge", "-o", str(output),
-        ], check=True)
-        if output.stat().st_size < path.stat().st_size:
-            shutil.copymode(path, output)
-            os.replace(output, path)
+        candidates = []
+        for level in ("-Os", "-Oz"):
+            output = Path(tmp) / (level[1:] + "-" + path.name)
+            subprocess.run([
+                "node", str(SCRIPT), str(path), "--all-features", level,
+                "--converge", "-o", str(output),
+            ], check=True)
+            if output.stat().st_size < path.stat().st_size:
+                candidates.append(output)
+        if not candidates:
+            return
+        sizes = compressed_sizes([path, *candidates])
+        best = min(range(len(candidates)), key=lambda i: (sizes[i + 1], candidates[i].stat().st_size))
+        output = candidates[best]
+        shutil.copymode(path, output)
+        os.replace(output, path)
 
 
 def main():
