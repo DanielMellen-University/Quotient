@@ -1,0 +1,64 @@
+namespace quotient_engine.angle_wire_tests
+
+fn run(op: str, input: str, mode: str) -> str {
+    let request = quotient_engine.angle_wire.envelope(op, input)
+    if mode.is_empty() { return quotient_engine.wire.handle_request(request) }
+    let out = "{\"angleMode\":"
+    out.push(quotient_engine.json.quoted(mode))
+    out.push(",")
+    out.push(std.text.get_view(request, 1u64, request.len()) ?? "")
+    quotient_engine.wire.handle_request(out)
+}
+
+fn text(input: str) -> str { quotient_engine.json.quoted(input) }
+
+test "wire plots carry the requested angle mode" {
+    let ops = ["plot_explicit", "plot_implicit", "plot_parametric", "plot_polar", "plot_inequality"]
+    let inputs = [
+        text("y = sin(x)"),
+        text("y + sin(x) = 0"),
+        text("(t, sin(t))"),
+        text("r = sin(theta)"),
+        text("y < sin(x)")
+    ]
+    for i in 0u64..ops.len() {
+        let d = run(ops[i], inputs[i], "deg")
+        let r = run(ops[i], inputs[i], "rad")
+        if !d.contains("\"ok\":true") { assert d == ops[i] }
+        assert r == run(ops[i], inputs[i], "")
+        assert d != r
+    }
+}
+
+test "wire piecewise curves and points of interest use degrees" {
+    let p = run("plot_explicit", text("y = {x < 3: sin(x), cos(x)}"), "deg")
+    assert p.contains("\"ok\":true")
+    assert p != run("plot_explicit", text("y = {x < 3: sin(x), cos(x)}"), "")
+    let poi = run("poi", "{\"expressions\":[{\"id\":\"a\",\"expression\":\"y = sin(x)\"}],\"xMin\":10,\"xMax\":350}", "deg")
+    if !poi.contains("\"x\":180") { assert poi == "roots at 180" }
+    for op in ["find_roots", "find_extrema"] {
+        let input = text("y = cos(x * 20)")
+        let d = run(op, input, "deg")
+        assert d.contains("\"ok\":true")
+        assert d != run(op, input, "")
+        assert run(op, input, "rad") == run(op, input, "")
+    }
+}
+
+test "explicit degree signs use the active unit once" {
+    assert quotient_engine.angle_wire.degrees("sin(30°)", .Deg) == "sin((30))"
+    assert quotient_engine.angle_wire.degrees("sin(30°)", .Rad) == "sin((30 * pi / 180))"
+    assert quotient_engine.angle_wire.degrees("(10 + 20)° + x", .Deg) == "((10 + 20)) + x"
+    let d = run("plot_explicit", text("y = sin(x°)"), "deg")
+    assert d.contains("\"ok\":true")
+    assert d == run("plot_explicit", text("y = sin((x))"), "deg")
+    let r = run("plot_explicit", text("y = sin(x°)"), "rad")
+    assert r == run("plot_explicit", text("y = sin(x * pi / 180)"), "")
+}
+
+test "wire rejects invalid and conflicting angle modes" {
+    assert run("plot_explicit", text("sin(x)"), "grad").contains("INVALID_REQUEST")
+    assert run("plot_explicit", "{\"expression\":\"sin(x)\",\"angleMode\":\"rad\"}", "deg").contains("Conflicting angle modes")
+    assert run("plot_explicit", "{\"expression\":\"sin(x)\",\"angleMode\":\"deg\"}", "deg").contains("\"ok\":true")
+    assert run("derivative", text("sin(x)"), "deg").contains("UNSUPPORTED_ANGLE_MODE")
+}

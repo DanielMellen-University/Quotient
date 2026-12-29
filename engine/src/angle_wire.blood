@@ -1,0 +1,355 @@
+/// Optional angle mode on wire requests (docs/ANGLE_MODE.md).
+/// Only the standalone engine, core and graph packs, and the web bridge use
+/// this module. Requests without an angle mode are not changed.
+namespace quotient_engine.angle_wire
+
+pub struct Field {
+    pub key: str,
+    pub raw: str,
+}
+
+pub struct Rewrite {
+    pub op: str,
+    pub input: str,
+    pub object_input: Option<str>,
+    pub mode: quotient_engine.numeric.AngleMode,
+    /// Rewritten version 1 request for a graph operation.
+    pub request: str,
+}
+
+fn bad(message: str) -> quotient_engine.json.RequestError {
+    quotient_engine.json.request_error("INVALID_REQUEST", message)
+}
+
+pub fn join(parts: Vec<str>) -> str {
+    let out = ""
+    for p in parts { out.push(p) }
+    move out
+}
+
+fn part(source: str, start: u64, end: u64) -> str {
+    if start > end || end > source.len() { return "" }
+    match std.text.get_view(source, start, end) {
+        .Some(view) => view.to_owned(),
+        .None => "",
+    }
+}
+
+fn space(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+fn at(source: str, i: u64) -> u8 {
+    if i < source.len() { source.byte(i) } else { 0u8 }
+}
+
+fn skip(source: str, start: u64) -> u64 {
+    let i = start
+    while i < source.len() && space(source.byte(i)) { i += 1u64 }
+    i
+}
+
+fn string_end(source: str, start: u64) -> u64 fails { quotient_engine.json.RequestError } {
+    if at(source, start) != 34u8 { fail quotient_engine.json.syntax_error("Expected a JSON string") }
+    let i = start + 1u64
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == 92u8 { i += 2u64; continue }
+        if b == 34u8 { return i + 1u64 }
+        i += 1u64
+    }
+    fail quotient_engine.json.syntax_error("Unterminated JSON string")
+}
+
+pub fn decode(raw: str) -> str fails { quotient_engine.json.RequestError } {
+    match quotient_engine.json.decode_string(raw) {
+        .Ok(value) => value,
+        .Err(error) => fail error,
+    }
+}
+
+/// Split one JSON object into decoded keys and raw value text.
+pub fn fields(source: str) -> Vec<Field> fails { quotient_engine.json.RequestError } {
+    let out: Vec<Field> = []
+    let i = skip(source, 0u64)
+    if at(source, i) != 123u8 { fail quotient_engine.json.syntax_error("Expected a JSON object") }
+    i = skip(source, i + 1u64)
+    if at(source, i) == 125u8 {
+        i += 1u64
+    } else {
+        while true {
+            i = skip(source, i)
+            let end = string_end(source, i)?
+            let key = decode(part(source, i, end))?
+            for f in out {
+                if f.key == key { fail bad("Duplicate key in angle mode request") }
+            }
+            i = skip(source, end)
+            if at(source, i) != 58u8 { fail quotient_engine.json.syntax_error("Expected ':' after key") }
+            i = skip(source, i + 1u64)
+            let start = i
+            let depth = 0u64
+            while i < source.len() {
+                let b = source.byte(i)
+                if b == 34u8 { i = string_end(source, i)?; continue }
+                if depth == 0u64 && (b == 44u8 || b == 125u8 || b == 93u8) { break }
+                if b == 123u8 || b == 91u8 { depth += 1u64 }
+                if b == 125u8 || b == 93u8 { depth -= 1u64 }
+                i += 1u64
+            }
+            if i == start { fail quotient_engine.json.syntax_error("Expected a JSON value") }
+            let last = i
+            while last > start && space(source.byte(last - 1u64)) { last -= 1u64 }
+            out.push(Field { key: move key, raw: part(source, start, last) })
+            if at(source, i) == 44u8 { i += 1u64; continue }
+            if at(source, i) == 125u8 { i += 1u64; break }
+            fail quotient_engine.json.syntax_error("Malformed JSON object")
+        }
+    }
+    if skip(source, i) != source.len() { fail quotient_engine.json.syntax_error("Trailing content after JSON object") }
+    move out
+}
+
+pub fn get(items: Vec<Field>, key: str) -> Option<str> {
+    for f in items {
+        if f.key == key { return .Some(f.raw.clone()) }
+    }
+    .None
+}
+
+pub fn mode_name(mode: quotient_engine.numeric.AngleMode) -> str {
+    if mode == .Deg { "deg" } else { "rad" }
+}
+
+pub fn parse_mode(raw: str) -> quotient_engine.numeric.AngleMode fails { quotient_engine.json.RequestError } {
+    if raw.starts_with("\"") {
+        let value = decode(raw)?
+        if value == "rad" { return .Rad }
+        if value == "deg" { return .Deg }
+    }
+    fail bad("angleMode must be rad or deg")
+}
+
+fn word(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 46u8 || b >= 128u8
+}
+
+fn digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+/// Express postfix degree signs in the active angle unit.
+/// In degrees the value is unchanged; in radians it becomes a multiple of pi/180.
+pub fn degrees(source: str, mode: quotient_engine.numeric.AngleMode) -> str {
+    if !source.contains("°") { return source.clone() }
+    let out = ""
+    let from = 0u64
+    let i = 0u64
+    while i + 1u64 < source.len() {
+        if source.byte(i) != 194u8 || source.byte(i + 1u64) != 176u8 {
+            i += 1u64
+            continue
+        }
+        out.push(part(source, from, i))
+        let end = out.len()
+        while end > 0u64 && space(out.byte(end - 1u64)) { end -= 1u64 }
+        let start = end
+        if end > 0u64 {
+            let last = out.byte(end - 1u64)
+            if last == 41u8 || last == 93u8 {
+                let depth = 0u64
+                while start > 0u64 {
+                    let b = out.byte(start - 1u64)
+                    start -= 1u64
+                    if b == 41u8 || b == 93u8 { depth += 1u64 }
+                    if b == 40u8 || b == 91u8 {
+                        depth -= 1u64
+                        if depth == 0u64 { break }
+                    }
+                }
+                if depth != 0u64 { start = end }
+                else if last == 41u8 {
+                    while start > 0u64 && word(out.byte(start - 1u64)) && !digit(out.byte(start - 1u64)) { start -= 1u64 }
+                }
+            } else {
+                while start > 0u64 && word(out.byte(start - 1u64)) {
+                    start -= 1u64
+                    // A signed exponent belongs to its numeric literal.
+                    if start >= 2u64 && digit(out.byte(start)) {
+                        let sign = out.byte(start - 1u64)
+                        let e = out.byte(start - 2u64)
+                        if (sign == 43u8 || sign == 45u8) && (e == 101u8 || e == 69u8) && start >= 3u64 && digit(out.byte(start - 3u64)) {
+                            start -= 2u64
+                        }
+                    }
+                }
+            }
+        }
+        if start < end {
+            let operand = part(out, start, end)
+            let next = part(out, 0u64, start)
+            next.push("(")
+            next.push(operand)
+            if mode == .Rad { next.push(" * pi / 180") }
+            next.push(")")
+            out = move next
+        } else {
+            out.push("°")
+        }
+        i += 2u64
+        from = i
+    }
+    out.push(part(source, from, source.len()))
+    move out
+}
+
+fn plural_degrees(raw: str, mode: quotient_engine.numeric.AngleMode) -> str fails { quotient_engine.json.RequestError } {
+    if !raw.starts_with("[") { return raw.clone() }
+    // Parse arrays by wrapping the elements as object values.
+    let out = "["
+    let i = skip(raw, 1u64)
+    let first = true
+    while i < raw.len() && at(raw, i) != 93u8 {
+        let start = i
+        let depth = 0u64
+        while i < raw.len() {
+            let b = raw.byte(i)
+            if b == 34u8 { i = string_end(raw, i)?; continue }
+            if depth == 0u64 && (b == 44u8 || b == 93u8) { break }
+            if b == 123u8 || b == 91u8 { depth += 1u64 }
+            if b == 125u8 || b == 93u8 { depth -= 1u64 }
+            i += 1u64
+        }
+        let item = part(raw, start, i)
+        if !first { out.push(",") }
+        first = false
+        if item.starts_with("\"") {
+            let value = decode(std.text.trim_bytes(item, space))?
+            out.push(quotient_engine.json.quoted(degrees(value, mode)))
+        } else if item.starts_with("{") {
+            out.push(object_degrees(item, mode))
+        } else {
+            out.push(item)
+        }
+        if at(raw, i) == 44u8 { i = skip(raw, i + 1u64) }
+        else { break }
+    }
+    out.push("]")
+    move out
+}
+
+fn object_degrees(raw: str, mode: quotient_engine.numeric.AngleMode) -> str {
+    try {
+        let items = fields(raw)?
+        rewrite_fields(items, mode)?
+    } catch { _ => raw.clone() }
+}
+
+fn rewrite_fields(items: Vec<Field>, mode: quotient_engine.numeric.AngleMode) -> str fails { quotient_engine.json.RequestError } {
+    let out = "{"
+    let first = true
+    for f in items {
+        if !first { out.push(",") }
+        first = false
+        out.push(quotient_engine.json.quoted(f.key))
+        out.push(":")
+        let value = f.raw.clone()
+        if (f.key == "expression" || f.key == "expr") && value.starts_with("\"") {
+            out.push(quotient_engine.json.quoted(degrees(decode(value)?, mode)))
+        } else if (f.key == "expressions" || f.key == "curves") && value.starts_with("[") {
+            out.push(plural_degrees(value, mode)?)
+        } else {
+            out.push(value)
+        }
+    }
+    out.push("}")
+    move out
+}
+
+pub fn is_graph(op: str) -> bool {
+    let ops = ["plot_explicit", "plot_parametric", "plot_inequality", "plot_implicit", "find_roots", "plot_polar", "poi", "find_extrema"]
+    for name in ops { if name == op { return true } }
+    false
+}
+
+pub fn envelope(op: str, raw_input: str) -> str {
+    join(["{\"v\":1,\"op\":", quotient_engine.json.quoted(op), ",\"input\":", raw_input.clone(), "}"])
+}
+
+fn graph_input(op: str, raw: str, mode: quotient_engine.numeric.AngleMode) -> str fails { quotient_engine.json.RequestError } {
+    let legacy = op == "plot_inequality" || op == "find_extrema"
+    let mode_key = if legacy { "mode" } else { "angleMode" }
+    let object = if raw.starts_with("{") {
+        raw.clone()
+    } else {
+        let input = decode(raw)?
+        let start = skip(input, 0u64)
+        if legacy && at(input, start) == 123u8 {
+            part(input, start, input.len())
+        } else {
+            let key = if legacy || op == "plot_polar" { "expr" } else { "expression" }
+            if op == "poi" { fail bad("Poi input must be an object") }
+            join(["{", quotient_engine.json.quoted(key), ":", raw.clone(), "}"])
+        }
+    }
+    let items = fields(object)?
+    let existing = get(items, mode_key)
+    if existing is .Some(value) {
+        if parse_mode(value)? != mode { fail bad("Conflicting angle modes in request") }
+    }
+    let rewritten = rewrite_fields(items, mode)?
+    let out = part(rewritten, 0u64, rewritten.len() - 1u64)
+    let count = items.len()
+    if existing is .None {
+        if count > 0u64 { out.push(",") }
+        out.push(quotient_engine.json.quoted(mode_key))
+        out.push(":")
+        out.push(quotient_engine.json.quoted(mode_name(mode)))
+    }
+    if op == "plot_parametric" && mode == .Deg && get(items, "tMax") is .None {
+        out.push(",\"tMax\":360")
+    }
+    out.push("}")
+    if legacy || op == "plot_polar" { return quotient_engine.json.quoted(out) }
+    move out
+}
+
+/// Read an optional top-level angleMode. Returns none when it is absent.
+pub fn prepare(request: [u8]) -> Option<Rewrite> fails { quotient_engine.json.RequestError } {
+    if request.len() > quotient_engine.api.MAX_REQUEST_BYTES || !std.bytes.is_valid_utf8(request) { return .None }
+    let source = std.text.from_utf8_slice(request) ?? return .None
+    if !source.contains("angleMode") && !source.contains("\\u") { return .None }
+    let items = try { fields(source)? } catch { _ => return .None }
+    let .Some(raw_mode) = get(items, "angleMode") else { return .None }
+    if get(items, "v") is .Some("2") { return .None }
+    let mode = parse_mode(raw_mode)?
+    for f in items {
+        if f.key != "v" && f.key != "op" && f.key != "input" && f.key != "angleMode" {
+            fail bad("Unknown envelope key")
+        }
+    }
+    let .Some(op_raw) = get(items, "op") else { fail bad("Envelope requires v, op, and input") }
+    let .Some(input_raw) = get(items, "input") else { fail bad("Envelope requires v, op, and input") }
+    let op = decode(op_raw)?
+    // Validate the remaining envelope with the original parser.
+    let version = quotient_engine.json.parse_envelope(join(["{\"v\":", get(items, "v") ?? "null", ",\"op\":\"version\",\"input\":\"\"}"]))
+    if get(items, "v") is .None { fail bad("Envelope requires v, op, and input") }
+    if version is .Err(error) { fail error }
+    let input = if input_raw.starts_with("\"") { decode(input_raw)? } else { "" }
+    if !input_raw.starts_with("\"") && !input_raw.starts_with("{") { fail bad("Envelope input must be a string") }
+    let object_input: Option<str> = if input_raw.starts_with("{") { .Some(input_raw.clone()) } else { .None }
+    if is_graph(op) {
+        return .Some(Rewrite { op: op.clone(), input: move input, object_input: move object_input, mode: mode, request: envelope(op, graph_input(op, input_raw, mode)?) })
+    }
+    .Some(Rewrite { op: move op, input: move input, object_input: move object_input, mode: mode, request: "" })
+}
+
+/// Decode the polar input produced for an angle mode request, if it is one.
+pub fn polar_request(input: str) -> Option<quotient_engine.polar.Request> {
+    if !input.starts_with("{\"expr\":") || !input.contains("\"angleMode\":") { return .None }
+    try {
+        let items = fields(input)?
+        if items.len() != 2u64 { return .None }
+        let expression = decode(get(items, "expr") ?? "")?
+        let mode = parse_mode(get(items, "angleMode") ?? "")?
+        let options = quotient_engine.polar.Options.new()
+        options.mode = mode
+        .Some(quotient_engine.polar.Request { source: move expression, options: move options })
+    } catch { _ => .None }
+}
