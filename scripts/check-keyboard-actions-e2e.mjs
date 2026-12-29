@@ -415,6 +415,22 @@ scenario('Changing the input discards an unfinished action', async () => {
   await answer('algebra.solve_for', 'x = 8 + -y')
 })
 
+scenario('Domain restrictions are not dropped by pinned actions', async () => {
+  await open()
+  for (const id of ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']) {
+    await input('x^2 {x > 0}')
+    if (id === 'calculus.tangent') {
+      await wait(q(action(id)) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for a restricted domain')
+      assert.match(await ev(q(action(id)) + '.title'), /domain restrictions/)
+      await click('#see-all-btn')
+      await click('#see-all-menu [data-op="calculus.tangent"]')
+    } else {
+      await click(action(id))
+    }
+    await failure(id, /domain restrictions/)
+  }
+})
+
 scenario('A failed pack download can be retried', async () => {
   await open()
   missing.add('packs/quotient_algebra.wasm')

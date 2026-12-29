@@ -79,3 +79,9 @@ test('tangent builds explicit scalar and implicit coordinate requests', () => {
   assert.throws(() => keyboardActionRequest(op, { text: 'x^2', x: '(2, 4)' }), /not a tuple/)
   assert.throws(() => keyboardActionRequest(op, { text: 'x^2 + y^2 = 25', x: '3' }), /Enter a value for y/)
 })
+
+test('tangent rejects piecewise functions and domain restrictions', () => {
+  for (const text of ['x^2 {x > 0}', '{x if x < 0; 2 otherwise}', 'piecewise(-x if x < 0; x otherwise)']) {
+    assert.throws(() => tangentCurve(text), /does not support piecewise/)
+  }
+})

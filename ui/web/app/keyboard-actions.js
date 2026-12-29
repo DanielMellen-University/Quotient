@@ -72,6 +72,9 @@ function ungroup(text) {
 // Tangent input accepted by the calculus pack: a scalar function of x, or an
 // implicit equation in x and y.
 export function tangentCurve(text) {
+  if (text.includes('{') || text.includes('}') || text.includes('piecewise')) {
+    throw new Error('Tangent does not support piecewise functions or domain restrictions yet.')
+  }
   let curve = ungroup(text)
   if (!curve) throw new Error('Enter an expression or an equation.')
   if (curve.includes(',') || /[\[\]{}]/.test(curve)) {
@@ -170,6 +173,7 @@ export function mountKeyboardActions(dock, actions) {
     inputReason = ''
     if (!text) return ''
     try {
+      if (text.includes('{') || text.includes('}') || text.includes('piecewise')) tangentCurve(text)
       const parsed = coreInstance.call({ v: 1, op: 'parse', input: text })
       if (parsed.ok) {
         if (parsed.result.statements !== 1) inputReason = 'Tangent needs one expression or equation.'
@@ -181,7 +185,8 @@ export function mountKeyboardActions(dock, actions) {
       // Syntax errors are reported when the user submits; unsupported curve
       // types disable the button before it is pressed.
       const parsed = coreInstance.call({ v: 1, op: 'parse', input: text })
-      if (parsed.ok || /[,\[\]{}<>≤≥≠]/.test(text)) inputReason = error.message
+      if (text.includes('{') || text.includes('}') || text.includes('piecewise')) inputReason = error.message
+      else if (parsed.ok || /[,\[\]{}<>≤≥≠]/.test(text)) inputReason = error.message
     }
     return inputReason
   }
@@ -303,6 +308,18 @@ export function mountKeyboardActions(dock, actions) {
     pendingTicket = ticket
     const current = () => index === generation && actions.isCurrent(ticket)
     if (!text) { pendingInput = null; actions.fail(op, 'Enter an expression or an equation.'); return }
+    if (text.includes('{') || text.includes('}')) {
+      pendingInput = null
+      actions.fail(op, id === 'calculus.tangent'
+        ? 'Tangent does not support piecewise functions or domain restrictions yet.'
+        : op.label + ' does not support piecewise functions or domain restrictions yet.')
+      return
+    }
+    if (id === 'calculus.tangent' && text.includes('piecewise')) {
+      pendingInput = null
+      actions.fail(op, 'Tangent does not support piecewise functions or domain restrictions yet.')
+      return
+    }
 
     async function execute(extra = {}, prompt = null) {
       let loadFailed = false
