@@ -19,6 +19,7 @@ export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
 export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
 export BLOOD_CC="$root/scripts/clang-ui.py"
 (cd -- "$root" && blood pkg fetch)
+python3 "$root/scripts/optimize-wasm.py" --fetch
 export BLOOD_OFFLINE=1
 version=$(blood --version)
 case "$version" in
@@ -810,7 +811,8 @@ blood build quotient_engine --emit cdylib --opt s -o "$out/libquotient.so"
 # (vs the early 150 KB raw / 60 KB gzip target predating the full CAS/router suite).
 # check-wasm-memory-audit.mjs enforces <= 955,000 raw / <= 345,000 gzip bytes and
 # verifies zero linear memory growth across 10,000 quotient_call iterations.
-blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_engine.wasm"
+BLOOD_WASM_LD="$root/scripts/wasm-ld-algebra.sh" blood build quotient_engine --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_engine.wasm"
+python3 "$root/scripts/optimize-wasm.py" "$out/quotient_engine.wasm"
 python3 "$root/scripts/check-native.py" "$out/libquotient.so"
 node "$root/scripts/check-wasm.mjs" "$out/quotient_engine.wasm"
 node "$root/scripts/check-engine-api-wasm.mjs" "$out/quotient_engine.wasm"
@@ -821,7 +823,8 @@ node "$root/scripts/check-curve-batch-wasm.mjs" "$out/quotient_engine.wasm"
 # check its size budget, pack info, goldens, parser corpus, and batch
 # evaluation against the standalone engine.
 printf '%s\n' '+ blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z -o OUTPUT_DIR/quotient_core.wasm'
-(cd -- "$root" && blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_core.wasm")
+(cd -- "$root" && BLOOD_WASM_LD="$root/scripts/wasm-ld-algebra.sh" blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_core.wasm")
+python3 "$root/scripts/optimize-wasm.py" "$out/quotient_core.wasm"
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/core'
 (cd -- "$root" && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/core) 2>&1 | tee "$out/test-core-pack.log"
 grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-core-pack.log"
@@ -832,6 +835,7 @@ node "$root/scripts/check-core-pack.mjs" "$out/quotient_core.wasm" "$out/quotien
 # its size budget, ABI, and solve parity against the standalone engine.
 printf '%s\n' '+ blood build quotient_algebra --target wasm32-unknown-unknown --emit cdylib --opt z -o OUTPUT_DIR/quotient_algebra.wasm'
 (cd -- "$root" && BLOOD_WASM_LD="$root/scripts/wasm-ld-algebra.sh" blood build quotient_algebra --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_algebra.wasm")
+python3 "$root/scripts/optimize-wasm.py" "$out/quotient_algebra.wasm"
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/algebra'
 (cd -- "$root" && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/algebra) 2>&1 | tee "$out/test-algebra-pack.log"
 grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-algebra-pack.log"
@@ -842,6 +846,7 @@ node "$root/scripts/check-algebra-pack.mjs" "$out/quotient_algebra.wasm" "$out/q
 # its size budget, ABI, and calculus parity against the standalone engine.
 printf '%s\n' '+ blood build quotient_calculus --target wasm32-unknown-unknown --emit cdylib --opt z -o OUTPUT_DIR/quotient_calculus.wasm'
 (cd -- "$root" && BLOOD_WASM_LD="$root/scripts/wasm-ld-calculus.sh" blood build quotient_calculus --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_calculus.wasm")
+python3 "$root/scripts/optimize-wasm.py" "$out/quotient_calculus.wasm"
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/calculus'
 (cd -- "$root" && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/calculus) 2>&1 | tee "$out/test-calculus-pack.log"
 grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-calculus-pack.log"
