@@ -29,6 +29,8 @@ python3 tests/test_web_host_shortcuts.py
 python3 tests/test_web_app_theme.py
 node --test tests/web-app.test.mjs
 node --test tests/pack-loader.test.mjs
+# QT-138: pinned bottom action bar.
+node --test tests/keyboard-actions.test.mjs
 # QT-132: operation registry unit tests.
 node --test ui/web/app/tests/operation-registry.test.mjs
 # QT-125: structured math document model unit tests. The core pack built by
