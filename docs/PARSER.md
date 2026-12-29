@@ -102,6 +102,9 @@ unevaluated. Inverses are computed exactly for rational matrices up to
 16 by 16. Dimension, index, non-square, and singular-matrix errors include
 the dimensions or index values involved in the error message.
 
+Dividing by a matrix is a `DimensionMismatch`; multiply by the inverse instead.
+Dividing a matrix by zero is a `DivisionByZero` error.
+
 ## Errors and resource limits
 
 `ParseError` carries a typed kind, a short message, and
