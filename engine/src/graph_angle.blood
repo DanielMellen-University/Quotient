@@ -1,0 +1,124 @@
+/// Angle mode for graph requests, including v2 options.
+namespace quotient_engine.graph_angle
+
+pub fn is_graph(op: str) -> bool {
+    op == "plot_explicit" || op == "plot_parametric" || op == "plot_inequality" ||
+    op == "plot_implicit" || op == "plot_polar" || op == "find_roots" ||
+    op == "find_extrema" || op == "poi"
+}
+
+fn legacy(op: str) -> bool { op == "plot_inequality" || op == "find_extrema" }
+fn bad(message: str) -> quotient_engine.json.RequestError {
+    quotient_engine.json.request_error("INVALID_REQUEST", message)
+}
+
+fn render(value: quotient_engine.json_value.Json, key: str, op: str, mode: quotient_engine.numeric.AngleMode) -> str {
+    match value {
+        .Null => "null",
+        .Bool(flag) => if flag { "true" } else { "false" },
+        .Num(text) => text.clone(),
+        .Str(text) => {
+            if key == "expression" || key == "expressions" || key == "expr" {
+                quotient_engine.json.quoted(quotient_engine.angle_wire.degrees(text, mode))
+            } else { quotient_engine.json.quoted(text) }
+        },
+        .Arr(items) => {
+            let out = "["
+            for i in 0u64..items.len() {
+                if i > 0u64 { out.push(",") }
+                out.push(render(items[i], if key == "expressions" { "expressions" } else { "" }, op, mode))
+            }
+            out.push("]")
+            move out
+        },
+        .Obj(members) => {
+            let out = "{"
+            for i in 0u64..members.len() {
+                if i > 0u64 { out.push(",") }
+                out.push(quotient_engine.json.quoted(members[i].key))
+                out.push(":")
+                let k = members[i].key
+                out.push(render(members[i].value, if key == "bindings" { "" } else { k }, op, mode))
+            }
+            out.push("}")
+            move out
+        },
+    }
+}
+
+fn object_start(text: str) -> bool {
+    let s = text.trim()
+    if !s.starts_with("{") { return false }
+    let i = 1u64
+    while i < s.len() && (s.byte(i) == 32u8 || s.byte(i) == 9u8 || s.byte(i) == 10u8 || s.byte(i) == 13u8) { i += 1u64 }
+    i < s.len() && s.byte(i) == 34u8
+}
+
+/// Rebuild an envelope with the selected mode. selected is empty when the
+/// mode, if any, is already inside the input. None leaves the request alone.
+pub fn prepare(envelope: quotient_engine.json.Envelope, selected: str) -> Option<str> fails { quotient_engine.json.RequestError } {
+    let op = envelope.op
+    if !is_graph(op) {
+        if !selected.is_empty() { fail bad("Angle mode is not supported for this operation") }
+        return .None
+    }
+    let direct = envelope.object_input is .Some(_)
+    let input = envelope.object_input ?? envelope.input.clone()
+    let encoded_object = legacy(op) || op == "plot_polar"
+    let is_object = direct || (encoded_object && object_start(input))
+    if selected.is_empty() {
+        if !is_object { return .None }
+        if legacy(op) {
+            if !input.contains("mode") { return .None }
+        } else if !input.contains("angleMode") { return .None }
+    }
+    let field = if legacy(op) { "mode" } else { "angleMode" }
+    let root: quotient_engine.json_value.Json = if is_object {
+        match quotient_engine.json_value.parse(input) {
+            .Ok(value) => value,
+            .Err(error) => {
+                if selected.is_empty() { return .None }
+                fail bad(error.message)
+            },
+        }
+    } else {
+        if op == "poi" { fail bad("Poi input must be an object") }
+        let key = if legacy(op) { "expr" } else { "expression" }
+        .Obj([quotient_engine.json_value.Member { key: key.clone(), value: .Str(input.clone()) }])
+    }
+    let nested = quotient_engine.json_value.member(root, field)
+    let chosen = if nested is .Some(value) {
+        if value is .Str("deg") { "deg".clone() }
+        else if value is .Str("rad") { "rad".clone() }
+        else {
+            if selected.is_empty() { return .None }
+            fail bad("angleMode must be rad or deg")
+        }
+    } else { "".clone() }
+    if chosen.is_empty() && selected.is_empty() { return .None }
+    if !chosen.is_empty() && !selected.is_empty() && chosen != selected {
+        fail bad("Conflicting angle modes")
+    }
+    let name = if selected.is_empty() { chosen.clone() } else { selected.clone() }
+    let mode: quotient_engine.numeric.AngleMode = if name == "deg" { .Deg } else { .Rad }
+
+    let needs_default = op == "plot_parametric" && mode == .Deg && quotient_engine.json_value.member(root, "tMax") is .None
+    if selected.is_empty() && !needs_default && !input.contains("°") && !input.contains("\\u00") { return .None }
+
+    let rendered = render(root, "", op, mode)
+    let out = "{"
+    if chosen.is_empty() {
+        out.push(quotient_engine.json.quoted(field))
+        out.push(":")
+        out.push(quotient_engine.json.quoted(name))
+    }
+    if needs_default {
+        if out.len() > 1u64 { out.push(",") }
+        out.push("\"tMax\":360")
+    }
+    let rest = rendered[1u64..rendered.len()]
+    if out.len() > 1u64 && rest != "}" { out.push(",") }
+    out.push(rest)
+    if encoded_object { return .Some(quotient_engine.angle_wire.envelope(op, quotient_engine.json.quoted(out))) }
+    .Some(quotient_engine.angle_wire.envelope(op, out))
+}
