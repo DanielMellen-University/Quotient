@@ -1,0 +1,26 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { appendGraphRow } from '../ui/web/app/graph-rail.js'
+
+const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
+
+test('graph row IDs, numbers and curve colors survive deletion', () => {
+  const state = createState()
+  const first = appendGraphRow(state, 'x')
+  const second = appendGraphRow(state, 'x^2')
+  assert.deepEqual([first.id, first.number, first.color], [1, 1, 0])
+  assert.deepEqual([second.id, second.number, second.color], [2, 2, 1])
+  state.rows.shift()
+  const third = appendGraphRow(state, 'x^3')
+  assert.deepEqual([third.id, third.number, third.color], [3, 3, 0])
+  assert.deepEqual([second.id, second.number, second.color], [2, 2, 1])
+})
+
+test('a new workspace can restart names without reusing graph IDs', () => {
+  const state = createState()
+  appendGraphRow(state, 'x')
+  state.rows = []
+  state.nextNumber = 1
+  const row = appendGraphRow(state, 'x^2', { color: 4, dashed: true, label: 'Curve' })
+  assert.deepEqual([row.id, row.number, row.color, row.dashed, row.label], [2, 1, 4, true, 'Curve'])
+})

@@ -9,6 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
+import { appendGraphRow } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -23,7 +24,7 @@ const CURVE_ACTIONS = [['Derivative', 0], ['Integral', 1], ['Roots', 2], ['Extre
 
 const state = {
   view: 'solve', theme: 'dark', action: 0, solved: null,
-  rows: [], nextId: 1, sliders: {}, active: 0, trace: true,
+  rows: [], nextId: 1, nextNumber: 1, sliders: {}, active: 0, trace: true,
 }
 let engine
 const packs = createPackLoader()
@@ -311,12 +312,7 @@ function useExample(ex) {
 
 /* Rows */
 function addRow(source = '', opts = {}) {
-  const used = new Set(state.rows.map(r => r.color))
-  let color = 0
-  while (used.has(color) && color < 64) color++
-  const row = { id: state.nextId++, source, color: opts.color ?? color, visible: true, dashed: !!opts.dashed, label: opts.label || '', cache: null, key: '' }
-  state.rows.push(row)
-  return row
+  return appendGraphRow(state, source, opts)
 }
 
 function bindings() {
@@ -483,6 +479,7 @@ function graphThis() {
   const plan = engine.plan(inner)
   if (!plan.ok) { toast(plan.reason || 'That result cannot be graphed.'); return }
   state.rows = []
+  state.nextNumber = 1
   const list = plan.curves.filter((c, i) => !(i > 0 && c.source.trim() === '0' && plan.kind !== 'system'))
   for (const c of list) {
     const src = tidy(c.source)
@@ -716,6 +713,7 @@ function wireRail() {
 function applyPreset(p) {
   if (p.rows) {
     state.rows = []
+    state.nextNumber = 1
     state.sliders = { ...(p.sliders || {}) }
     for (const s of p.rows) addRow(s)
     clearPins()
