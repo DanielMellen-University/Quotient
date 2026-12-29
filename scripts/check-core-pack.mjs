@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
+import { loadBudgets, readBinary, checkBinary } from "./size-budget.mjs";
 import { readGoldens } from "../engine/tests/golden.mjs";
 import { CASE_COUNT, parserCorpus } from "../engine/tests/parser-corpus.mjs";
 import { openEngine } from "../engine/tests/wasm-client.mjs";
@@ -12,17 +12,10 @@ if (process.argv.length !== 4) {
   throw new Error("usage: node scripts/check-core-pack.mjs QUOTIENT_CORE_WASM QUOTIENT_ENGINE_WASM");
 }
 
-const coreBytes = readFileSync(process.argv[2]);
-const engineBytes = readFileSync(process.argv[3]);
-const budgets = JSON.parse(readFileSync(new URL("../packs/budgets.json", import.meta.url), "utf8"));
-const budget = budgets.packs.core;
-
-// Size budget: raw bytes and Node zlib gzip bytes, the size gate method.
-const raw = coreBytes.length;
-const gzip = gzipSync(coreBytes).length;
-console.log(`core pack quotient_core.wasm: ${raw} raw / ${gzip} gzip bytes (budget ${budget.raw} raw / ${budget.gzip} gzip, node zlib.gzipSync)`);
-assert.ok(raw <= budget.raw, `core pack is ${raw - budget.raw} raw bytes over budget`);
-assert.ok(gzip <= budget.gzip, `core pack is ${gzip - budget.gzip} gzip bytes over budget`);
+const budgets = loadBudgets();
+const coreBytes = readBinary(budgets, "core", process.argv[2]);
+const engineBytes = readBinary(budgets, "standalone", process.argv[3]);
+checkBinary(budgets, "core", coreBytes);
 
 // ABI: the pack ABI exports, and no host imports.
 const coreModule = new WebAssembly.Module(coreBytes);
