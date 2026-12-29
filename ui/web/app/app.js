@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, graphItemType, isGraphExpression, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemType, isGraphExpression, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -650,6 +650,31 @@ function wireGraph() {
   new ResizeObserver(guard(() => { if (state.view !== 'solve') layoutGraph() })).observe($('plane'))
 }
 
+function showAddGraphItem(open) {
+  const menu = $('add-item-menu')
+  menu.hidden = !open
+  $('add-row').setAttribute('aria-expanded', String(open))
+}
+
+function addGraphItem(type) {
+  const row = addRow('', { type })
+  state.active = row.id
+  showAddGraphItem(false)
+  renderRows()
+  rowEl(row).querySelector('.row-input, .row-kind').focus()
+}
+
+function wireAddGraphItem() {
+  const menu = $('add-item-menu')
+  menu.innerHTML = GRAPH_ITEM_TYPES.map(type =>
+    '<button type="button" role="menuitem" data-type="' + type.id + '">' + type.label + '</button>').join('')
+  $('add-row').addEventListener('click', guard(() => showAddGraphItem(menu.hidden)))
+  menu.addEventListener('click', guard(event => {
+    const option = event.target.closest('[role=menuitem]')
+    if (option) addGraphItem(option.dataset.type)
+  }))
+}
+
 function wireRail() {
   const rows = $('rows')
   const rowOf = el => { const r = el.closest('.row'); return r && state.rows.find(x => x.id === Number(r.dataset.id)) }
@@ -693,12 +718,7 @@ function wireRail() {
     }
     resample(false)
   }))
-  $('add-row').addEventListener('click', guard(() => {
-    const r = addRow('')
-    state.active = r.id
-    renderRows()
-    rowEl(r).querySelector('input').focus()
-  }))
+  wireAddGraphItem()
   const sl = $('sliders')
   sl.addEventListener('input', guard(e => {
     const name = e.target.closest('.slider').dataset.param
