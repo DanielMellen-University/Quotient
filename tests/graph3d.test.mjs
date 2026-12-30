@@ -3,6 +3,7 @@ import test from 'node:test'
 import { cameraAxes, cameraMatrix, projectPoint, createCamera, cameraPreset, orbit, pan, zoom, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
 import { AXES, axisTip, makeScene, sceneColors } from "../ui/web/app/graph3d-scene.js"
 import { backingSize, createRenderer, sizeCanvas } from "../ui/web/app/graph3d-render.js"
+import { axisMarkers } from "../ui/web/app/graph3d-labels.js"
 
 const nearly = (a, b, eps = 1e-9) => assert(Math.abs(a - b) <= eps, `${a} ≉ ${b}`)
 const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0)
@@ -203,4 +204,16 @@ test('QT-235 XY is aligned to +X right and +Y up without discarding pan or zoom'
   nearly(pY.x, center.x)
   assert.deepEqual(cameraPreset(xy, 'home'), createCamera())
   assert.equal(cameraPreset(xy, 'unknown'), xy)
+})
+
+test('QT-235 label positions work in 3D and cull the end-on Z label in XY', () => {
+  const initial = createCamera()
+  const normal = cameraMatrix(initial, 4 / 3)
+  const markers = axisMarkers(normal, 800, 600)
+  assert.deepEqual(markers.map(({ axis }) => axis), ['x', 'y', 'z'])
+  assert(markers.every(({ point }) => point))
+  const [x, y, z] = axisMarkers(cameraMatrix(cameraPreset(initial, 'xy'), 4 / 3), 800, 600)
+  assert(x.point.x > 400 && y.point.y < 300)
+  assert.equal(z.point, null)
+  assert(axisMarkers(cameraMatrix(pan(initial, 1000, 1000, 600), 4 / 3), 800, 600).every(m => m.point === null))
 })
