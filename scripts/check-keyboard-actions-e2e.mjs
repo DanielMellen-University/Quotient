@@ -318,23 +318,23 @@ scenario('Operations menu prompts for the same Solve for and Tangent inputs', as
 
 scenario('Arrow keys, Tab, and Enter operate the action bar', async () => {
   await open()
-  await input('x + x')
-  await ev(q(action('algebra.simplify')) + '.focus()')
+  await input('2*x = 6')
+  await ev(q(action('algebra.solve_for')) + '.focus()')
   const steps = [
-    ['ArrowRight', 'algebra.solve_for'], ['ArrowRight', 'functions.inverse'],
-    ['End', 'see-all'], ['ArrowRight', 'algebra.simplify'],
-    ['ArrowLeft', 'see-all'], ['Home', 'algebra.simplify'],
-    ['Tab', 'algebra.solve_for'],
+    ['ArrowRight', 'functions.inverse'], ['ArrowRight', 'calculus.tangent'],
+    ['End', 'precalc.line'], ['ArrowRight', 'algebra.solve_for'],
+    ['ArrowLeft', 'precalc.line'], ['Home', 'algebra.solve_for'],
+    ['Tab', 'functions.inverse'],
   ]
   for (const [key, id] of steps) {
     await page.key(key)
     await focused(action(id))
   }
   await page.key('Tab', 8)
-  await focused(action('algebra.simplify'))
+  await focused(action('algebra.solve_for'))
   await activate()
-  await answer('algebra.simplify', '2 * x')
-  await focused(action('algebra.simplify'))
+  await answer('algebra.solve_for', 'x = 3')
+  await focused(action('algebra.solve_for'))
 
   await input('x + y = 3')
   await ev(q(action('algebra.solve_for')) + '.focus()')
@@ -347,8 +347,8 @@ scenario('Arrow keys, Tab, and Enter operate the action bar', async () => {
   await focused(action('algebra.solve_for'))
 
   await click('#solve-keyboard [role=tab][aria-label="Calculus"]')
-  assert.equal(await ev(q(action('see-all')) + '.getClientRects().length > 0'), true)
-  await ev(q(action('see-all')) + '.focus()')
+  assert.equal(await ev(q(action('algebra.solve_for')) + '.getClientRects().length > 0'), true)
+  await ev(q(action('algebra.solve_for')) + '.focus()')
   await page.key('Escape')
   await focused('#solve-keyboard .keyboard-toggle')
   await click('#solve-keyboard .keyboard-toggle')
