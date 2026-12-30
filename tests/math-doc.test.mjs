@@ -1448,3 +1448,13 @@ test('remove row retains the same column and refuses a zero-height matrix', () =
   assert.deepEqual(doc, before)
   valid(doc)
 })
+
+test('remove column preserves the other column across every row', () => {
+  const doc = filledGrid()
+  setCaret(doc, cellPath(1, 0), 0)
+  resizeMatrix(doc, 'column', -1)
+  assert.deepEqual(doc.caret.path, cellPath(1, 0))
+  assert.deepEqual(doc.root.children[0].cells.map(line => line.map(slot => slot.children[0].value)), [['2'], ['4']])
+  assert.equal(resizeMatrix(doc, 'column', -1), false)
+  valid(doc)
+})

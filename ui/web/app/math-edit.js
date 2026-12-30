@@ -533,7 +533,7 @@ export function matrixCellAt(doc, position = doc.caret) {
 
 export function resizeMatrix(doc, axis, delta) {
   const cell = matrixCellAt(doc)
-  if (!cell || !['row', 'column'].includes(axis) || (delta !== 1 && (axis !== 'row' || delta !== -1))) return false
+  if (!cell || !['row', 'column'].includes(axis) || ![1, -1].includes(delta)) return false
   const { value, r, c, depth, index } = cell
   let nextR = r, nextC = c
   if (axis === 'row') {
@@ -547,10 +547,16 @@ export function resizeMatrix(doc, axis, delta) {
     }
     value.rows += delta
   } else {
-    if (value.cols >= MATRIX_EDIT_LIMIT) return false
-    nextC++
-    for (const line of value.cells) line.splice(nextC, 0, emptyRow())
-    value.cols++
+    if (delta > 0) {
+      if (value.cols >= MATRIX_EDIT_LIMIT) return false
+      nextC++
+      for (const line of value.cells) line.splice(nextC, 0, emptyRow())
+    } else {
+      if (value.cols === 1) return false
+      for (const line of value.cells) line.splice(c, 1)
+      nextC = Math.min(c, value.cols - 2)
+    }
+    value.cols += delta
   }
   return setCaret(doc, [...doc.caret.path.slice(0, depth), { index, slot: `cell:${nextR}:${nextC}` }], 0)
 }
