@@ -310,6 +310,19 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   bottom.setAttribute('role', 'group')
   bottom.setAttribute('aria-label', 'Pinned actions')
   panel.append(top, tabList, ...Array.from(groups.values(), group => group.contents), bottom)
+  const phone = doc.defaultView.matchMedia?.('(max-width: 760px)')
+  function revealSelectedTab() {
+    if (!phone?.matches || panel.hidden || !tabList.clientWidth) return
+    const tab = groups.get(prefs.tab)?.button
+    if (!tab) return
+    const row = tabList.getBoundingClientRect()
+    const box = tab.getBoundingClientRect()
+    const start = row.left + tabList.clientLeft
+    const end = start + tabList.clientWidth
+    const fade = tabList.scrollWidth > tabList.clientWidth + 1 ? 28 : 0
+    if (box.left < start + 3) tabList.scrollLeft -= start + 3 - box.left
+    else if (box.right > end - fade) tabList.scrollLeft += box.right - (end - fade)
+  }
   function select(id) {
     prefs.tab = id
     for (const [groupId, { button, contents }] of groups) {
@@ -318,6 +331,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
       button.tabIndex = active ? 0 : -1
       contents.hidden = !active
     }
+    revealSelectedTab()
   }
   select(prefs.tab)
   tabList.addEventListener('keydown', event => {
