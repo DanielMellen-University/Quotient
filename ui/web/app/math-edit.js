@@ -533,12 +533,20 @@ export function matrixCellAt(doc, position = doc.caret) {
 
 export function resizeMatrix(doc, axis, delta) {
   const cell = matrixCellAt(doc)
-  if (!cell || axis !== 'row' || delta !== 1) return false
+  if (!cell || !['row', 'column'].includes(axis) || delta !== 1) return false
   const { value, r, c, depth, index } = cell
-  if (value.rows >= MATRIX_EDIT_LIMIT) return false
-  value.cells.splice(r + 1, 0, Array.from({ length: value.cols }, () => emptyRow()))
-  value.rows++
-  return setCaret(doc, [...doc.caret.path.slice(0, depth), { index, slot: `cell:${r + 1}:${c}` }], 0)
+  let nextR = r, nextC = c
+  if (axis === 'row') {
+    if (value.rows >= MATRIX_EDIT_LIMIT) return false
+    value.cells.splice(++nextR, 0, Array.from({ length: value.cols }, () => emptyRow()))
+    value.rows++
+  } else {
+    if (value.cols >= MATRIX_EDIT_LIMIT) return false
+    nextC++
+    for (const line of value.cells) line.splice(nextC, 0, emptyRow())
+    value.cols++
+  }
+  return setCaret(doc, [...doc.caret.path.slice(0, depth), { index, slot: `cell:${nextR}:${nextC}` }], 0)
 }
 
 // Tab follows reading order and releases native focus at either end.

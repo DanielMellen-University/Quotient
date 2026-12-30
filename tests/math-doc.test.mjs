@@ -1426,3 +1426,13 @@ test('add row inserts empty cells below the active cell and preserves remaining 
   assert.equal(matrixCellAt(doc).r, 1)
   valid(doc)
 })
+
+test('add column keeps every row rectangular and enters the new column', () => {
+  const doc = filledGrid()
+  setCaret(doc, cellPath(1, 0), 0)
+  resizeMatrix(doc, 'column', 1)
+  const [value] = doc.root.children
+  assert.deepEqual(value.cells.map(line => line.map(slot => slot.children[0].value)), [['1', undefined, '2'], ['3', undefined, '4']])
+  assert.deepEqual(doc.caret.path, cellPath(1, 1))
+  valid(doc)
+})
