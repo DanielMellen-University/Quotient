@@ -362,20 +362,18 @@ scenario('Graph keyboard acts on the active graph row', async () => {
   await call(() => {
     const i = document.querySelector('#rows .row.active input.row-input') || document.querySelector('#rows input.row-input')
     i.focus()
-    i.value = 'x + 4*x'
+    i.value = 'x + 4*x = 10'
     i.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await click(action('functions.inverse', 'graph-keyboard'))
   assert.equal(await ev("document.getElementById('surface').dataset.view"), 'graph')
-  await click(action('algebra.simplify', 'graph-keyboard'))
-  await answer('algebra.simplify', '5 * x')
+  await click(action('algebra.solve_for', 'graph-keyboard'))
+  await answer('algebra.solve_for', 'x = 2')
   assert.equal(await ev("document.getElementById('surface').dataset.view"), 'solve')
 
   await click('.tab[data-view="graph"]')
-  await click(action('see-all', 'graph-keyboard'))
-  assert.equal(await ev("document.getElementById('see-all-menu').hidden"), false)
-  await page.key('Escape')
-  await click('.tab[data-view="graph"]')
+  assert.deepEqual(await ev("[...document.querySelectorAll('#graph-keyboard [data-keyboard-region=bottom] button')].map(b => b.dataset.keyboardAction)"),
+    ['algebra.solve_for', 'functions.inverse', 'calculus.tangent', 'precalc.line'])
   await click('#graph-keyboard .keyboard-toggle')
   await click('.tab[data-view="solve"]')
 })
