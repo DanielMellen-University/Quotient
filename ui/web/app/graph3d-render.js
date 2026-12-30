@@ -92,3 +92,20 @@ export function createRenderer(canvas) {
 
   return { draw, dispose }
 }
+
+// Keep the first viewport bounded on high-DPI phones and large windows.
+// CSS coordinates (pointer, overlay) stay independent of backing pixels.
+export function backingSize(width, height, pixelRatio) {
+  if (![width, height].every(n => Number.isFinite(n) && n > 0)) return null
+  const requested = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1
+  const scale = Math.min(requested, 2, 2560 / Math.max(width, height), Math.sqrt(3_200_000 / (width * height)))
+  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) }
+}
+
+export function sizeCanvas(canvas, width, height, pixelRatio) {
+  const size = backingSize(width, height, pixelRatio)
+  if (!size) return false
+  if (canvas.width !== size.width) canvas.width = size.width
+  if (canvas.height !== size.height) canvas.height = size.height
+  return true
+}

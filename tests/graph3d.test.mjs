@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { cameraAxes, cameraMatrix, projectPoint, createCamera, orbit, pan, zoom, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
 import { AXES, axisTip, makeScene, sceneColors } from "../ui/web/app/graph3d-scene.js"
-import { createRenderer } from "../ui/web/app/graph3d-render.js"
+import { backingSize, createRenderer, sizeCanvas } from "../ui/web/app/graph3d-render.js"
 
 const nearly = (a, b, eps = 1e-9) => assert(Math.abs(a - b) <= eps, `${a} ≉ ${b}`)
 const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0)
@@ -166,4 +166,23 @@ test('QT-235 renderer rejects unavailable WebGL and frees shaders on setup failu
   assert.equal(calls.filter(([name]) => name === 'deleteShader').length, 2)
   assert.equal(calls.filter(([name]) => name === 'deleteProgram').length, 1)
   assert.equal(calls.filter(([name]) => name === 'createBuffer').length, 0)
+})
+
+test('QT-235 canvas sizing caps DPR, dimensions and total backing pixels', () => {
+  assert.deepEqual(backingSize(320, 240, 3), { width: 640, height: 480 })
+  assert.deepEqual(backingSize(5000, 1000, 2), { width: 2560, height: 512 })
+  const large = backingSize(9000, 8000, 4)
+  assert(large.width * large.height <= 3_200_000)
+  nearly(large.width / large.height, 9 / 8, 0.002)
+  assert.equal(backingSize(0, 320, 1), null)
+  assert.deepEqual(backingSize(480, 640, NaN), { width: 480, height: 640 })
+  const writes = []
+  const c = new Proxy({ width: 960, height: 1280 }, {
+    set(o, k, v) { o[k] = v; writes.push(k); return true },
+  })
+  assert.equal(sizeCanvas(c, 480, 640, 2), true)
+  assert.deepEqual(writes, [])
+  assert.equal(sizeCanvas(c, 480, 600, 2), true)
+  assert.deepEqual(writes, ['height'])
+  assert.equal(sizeCanvas(c, 480, 0, 2), false)
 })
