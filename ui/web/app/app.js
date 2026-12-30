@@ -6,7 +6,7 @@ import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
-import { attachMathEditor, attachRowEditors, createCoreSyntaxCheck, mathEditorFor } from './math-editor.js'
+import { attachMathEditor, attachRowEditors, createCoreSyntaxCheck, createGraphSyntaxCheck, mathEditorFor } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
 import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
@@ -27,7 +27,7 @@ const state = {
   rows: [], nextId: 1, nextNumber: 1, sliders: {}, active: 0, trace: true,
 }
 let engine
-let checkSyntax
+let checkSyntax, checkGraphSyntax
 const packs = createPackLoader()
 let solveSeq = 0
 const graph = new GraphView($('graph-canvas'))
@@ -391,7 +391,7 @@ function renderRows() {
     const item = state.rows.find(row => row.id === id && isGraphExpression(row))
     if (!item) continue
     editor.enableSyntaxValidation({
-      check: checkSyntax, descriptionId: 'row-hint-' + id,
+      check: checkGraphSyntax, descriptionId: 'row-hint-' + id,
       report: () => {
         if (rowEl(item)?.querySelector('.row-input') === editor.input) renderSub(item)
       },
@@ -1248,6 +1248,7 @@ async function boot() {
   globalThis.__quotientPacks = packs
   const core = await packs.load('core')
   checkSyntax = createCoreSyntaxCheck(core.status === 'ready' ? core.instance : null)
+  checkGraphSyntax = createGraphSyntaxCheck(checkSyntax, source => engine.analyze(source))
   attachMathEditor($('solve-input')).enableSyntaxValidation({ check: checkSyntax, report: renderSolveSyntax, descriptionId: 'solve-hint' })
   wireAngleMode()
   mountMathKeyboard($('solve-keyboard'))

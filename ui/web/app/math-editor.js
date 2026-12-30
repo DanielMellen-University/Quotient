@@ -539,6 +539,26 @@ export function createCoreSyntaxCheck(pack) {
   }
 }
 
+// The general core parser treats an outer coordinate pair as a parenthesized
+// scalar and rejects its comma. Only the existing Graph analyzer can confirm
+// the complete pair, including any restriction. Keep every other diagnostic.
+export function createGraphSyntaxCheck(checkCore, analyzeGraph) {
+  return source => {
+    const result = checkCore(source)
+    if (result.kind !== 'invalid' || result.parserKind !== 'UnexpectedToken' || !result.range ||
+        !source.trimStart().startsWith('(') || source.slice(result.range.start, result.range.end) !== ',') return result
+    try {
+      const graph = analyzeGraph(source)
+      if (graph?.state === 'valid' && (graph.kind === 'point' || graph.kind === 'parametric')) {
+        return { kind: 'valid', graphPair: true }
+      }
+    } catch {
+      // No positive Graph verdict: preserve the original core diagnostic.
+    }
+    return result
+  }
+}
+
 // The parser reports UTF-8 byte boundaries; the editor uses UTF-16 offsets.
 // Reject spans inside a scalar instead of guessing a neighboring glyph.
 export function syntaxCharacterRange(source, span) {
@@ -619,7 +639,8 @@ export function createSyntaxQueue(check, report, {
 // A successful parse confirms syntax, not whether Graph can plot the input.
 // Detect editor intent only after success and honor the typed matrix result.
 export function detectSyntaxIntent(doc, syntax) {
-  if (syntax?.kind !== 'valid') return null
+  // A Graph pair displays its plot tag rather than a duplicate scalar intent.
+  if (syntax?.kind !== 'valid' || syntax.graphPair) return null
   if (syntax.matrix) return 'Matrix'
   const root = doc.root || doc
   let outer = root

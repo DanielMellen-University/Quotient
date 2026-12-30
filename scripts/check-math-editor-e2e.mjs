@@ -616,6 +616,79 @@ scenario('QT-149 keeps Graph plot classification separate from parser-confirmed 
   return 'plot tag preserved independently of validated equation intent'
 })
 
+function graphPairStatus(page) {
+  return syntaxEval(page, () => {
+    const hint = document.querySelector('.row[data-number="1"] .row-sub')
+    return {
+      tags: [...hint.querySelectorAll('.tag')].map(tag => tag.textContent),
+      intent: hint.querySelector('.validation-intent')?.textContent || null,
+      error: hint.querySelector('.err')?.textContent || null,
+    }
+  })
+}
+
+scenario('QT-149 accepts a Graph point without treating it as a Solve expression', async page => {
+  await page.load()
+  await page.clickLabel('Graph')
+  const point = ' (2, 3) '
+  await syntaxWrite(page, 'Math input 1', point)
+  const good = await syntaxSettled(page, graphSyntaxField(1), 'valid')
+  const status = await graphPairStatus(page)
+  assert(good.value === point && good.invalid === null && !good.marks.length && !good.openers.length,
+    'Graph point received a false syntax diagnostic: ' + JSON.stringify(good))
+  assert(JSON.stringify(status.tags) === '["point"]' && !status.intent && !status.error,
+    'Graph point must keep its point tag without a redundant intent: ' + JSON.stringify(status))
+  await page.clickLabel('Solve')
+  await syntaxWrite(page, 'Math input', point)
+  const solve = await syntaxSettled(page, solveSyntaxField, 'invalid')
+  assert(solve.value === point && solve.invalid === 'true' && solve.marks.some(mark => mark.glyph === ','),
+    'Graph-only syntax must not change the Solve parser result: ' + JSON.stringify(solve))
+  return 'Graph point stays valid and tagged; Solve keeps its comma error'
+})
+
+scenario('QT-149 accepts a Graph parametric curve and preserves domain syntax failures', async page => {
+  await page.load()
+  await page.clickLabel('Graph')
+  for (const source of ['(cos(t), sin(t))', '(cos(t), sin(t)){t > 0}']) {
+    await syntaxWrite(page, 'Math input 1', source)
+    const good = await syntaxSettled(page, graphSyntaxField(1), 'valid')
+    const status = await graphPairStatus(page)
+    assert(good.value === source && good.invalid === null && !good.marks.length && !good.openers.length,
+      'valid parametric curve received a false syntax diagnostic: ' + JSON.stringify(good))
+    assert(JSON.stringify(status.tags) === '["parametric"]' && !status.intent,
+      'Graph curve must keep its parametric tag: ' + JSON.stringify(status))
+  }
+  const source = '(cos(t), sin(t)){t > }'
+  await syntaxWrite(page, 'Math input 1', source)
+  const bad = await syntaxSettled(page, graphSyntaxField(1), 'invalid')
+  const status = await graphPairStatus(page)
+  assert(bad.value === source && bad.invalid === 'true' && bad.marks.length && status.error && !status.tags.length,
+    'malformed restriction must retain a syntax error, not a parametric tag: ' + JSON.stringify({ bad, status }))
+  return 'plain and restricted parametric curves keep their tag; malformed restriction remains invalid'
+})
+
+scenario('QT-149 keeps malformed coordinate pairs invalid and preserves plot failures', async page => {
+  await page.load()
+  await page.clickLabel('Graph')
+  const malformed = '(2,,3)'
+  await syntaxWrite(page, 'Math input 1', malformed)
+  const bad = await syntaxSettled(page, graphSyntaxField(1), 'invalid')
+  const invalid = await graphPairStatus(page)
+  assert(bad.value === malformed && bad.invalid === 'true' && bad.marks.length &&
+    invalid.error && !invalid.tags.length, 'malformed pair lost its syntax error: ' + JSON.stringify({ bad, invalid }))
+
+  const unplottable = '(sqrt(-1), 3)'
+  await syntaxWrite(page, 'Math input 1', unplottable)
+  const parsed = await syntaxSettled(page, graphSyntaxField(1), 'valid')
+  await page.waitFor(async () => (await graphPairStatus(page)).error === 'Nothing to plot here', 3500,
+    'valid pair with non-finite coordinates lost its plot failure')
+  const status = await graphPairStatus(page)
+  assert(parsed.value === unplottable && parsed.invalid === null && !parsed.marks.length &&
+    JSON.stringify(status.tags) === '["point"]' && !status.intent,
+  'unplottable point must be a plotting failure, not a syntax failure: ' + JSON.stringify({ parsed, status }))
+  return 'malformed pair stays invalid; valid non-finite pair keeps its separate plot error'
+})
+
 // END QT149 LIVE SYNTAX
 
 const GALLERY = [

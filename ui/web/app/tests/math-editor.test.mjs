@@ -613,7 +613,7 @@ test('grouping braces remain hidden in scripts, radicals, and grouped expression
   assert.equal(nested.root.children[0].upper.children[0].type, 'sub')
 })
 
-import { createCoreSyntaxCheck } from '../math-editor.js'
+import { createCoreSyntaxCheck, createGraphSyntaxCheck } from '../math-editor.js'
 
 test('live syntax uses shipped core.parse v2 with the exact untrimmed source', () => {
   const requests = []
@@ -634,6 +634,53 @@ test('live syntax distinguishes typed matrix results and neutral pack absence', 
     { call: () => ({ ok: true, result: { kind: 'expression' } }) },
     { call: () => ({ v: 2, ok: true, result: { kind: 'text' } }) }]) {
     assert.deepEqual(createCoreSyntaxCheck(pack)('x'), { kind: 'unavailable' })
+  }
+})
+
+test('Graph confirms a complete pair only through its own analyzer, preserving exact source', () => {
+  const core = createCoreSyntaxCheck({ call({ input: { source } }) {
+    const start = new TextEncoder().encode(source.slice(0, source.indexOf(','))).length
+    return { v: 2, ok: false, error: {
+      code: 'PARSE_ERROR', kind: 'UnexpectedToken', message: 'Expected closing parenthesis',
+      span: { start, end: start + 1 },
+    } }
+  } })
+  for (const [source, kind] of [[' (π, 3) ', 'point'], ['(cos(t), sin(t)){t > 0}', 'parametric']]) {
+    const seen = []
+    const check = createGraphSyntaxCheck(core, input => {
+      seen.push(input)
+      return { state: 'valid', kind }
+    })
+    const parsed = check(source)
+    assert.deepEqual(seen, [source])
+    assert.deepEqual(parsed, { kind: 'valid', graphPair: true })
+    assert.equal(detectSyntaxIntent(documentFromTyping(source), parsed), null)
+    assert.equal(core(source).kind, 'invalid')
+  }
+})
+
+test('Graph preserves core diagnostics unless the analyzer verifies the whole coordinate pair', () => {
+  const source = '(2,,3)'
+  const result = { kind: 'invalid', parserKind: 'UnexpectedToken', range: { start: 2, end: 3 }, message: 'Check the expression.' }
+  for (const analyzer of [
+    () => ({ state: 'invalid', kind: 'error' }),
+    () => ({ state: 'invalid', kind: 'point' }),
+    () => ({ state: 'valid', kind: 'explicit' }),
+    () => null,
+    () => { throw new Error('Graph analyzer unavailable') },
+  ]) {
+    assert.equal(createGraphSyntaxCheck(() => result, analyzer)(source), result)
+  }
+  for (const [input, diagnostic] of [
+    [source, { kind: 'unavailable' }],
+    [source, { kind: 'valid', matrix: true }],
+    [source, { ...result, range: { start: 4, end: 5 } }],
+    [source, { ...result, range: null }],
+    [source, { ...result, parserKind: 'MismatchedDelimiter' }],
+    ['f(2,3)', { ...result, range: { start: 3, end: 4 } }],
+  ]) {
+    const check = createGraphSyntaxCheck(() => diagnostic, () => assert.fail('non-pair diagnosis called Graph analyzer'))
+    assert.equal(check(input), diagnostic)
   }
 })
 
