@@ -456,3 +456,23 @@ export function createCoreSyntaxCheck(pack) {
     return { kind: 'unavailable' }
   }
 }
+
+// The parser reports UTF-8 byte boundaries; the editor uses UTF-16 offsets.
+// Reject spans inside a scalar instead of guessing a neighboring glyph.
+export function syntaxCharacterRange(source, span) {
+  if (!Number.isSafeInteger(span?.start) || !Number.isSafeInteger(span?.end) ||
+      span.start < 0 || span.end < span.start) return null
+  let byte = 0
+  let offset = 0
+  let start = null
+  for (const scalar of source) {
+    if (byte === span.start) start = offset
+    if (byte === span.end) return start === null ? null : { start, end: offset }
+    if (byte > span.end) return null
+    const point = scalar.codePointAt(0)
+    byte += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4
+    offset += scalar.length
+  }
+  if (byte === span.start) start = offset
+  return byte === span.end && start !== null ? { start, end: offset } : null
+}

@@ -636,3 +636,17 @@ test('live syntax distinguishes typed matrix results and neutral pack absence', 
     assert.deepEqual(createCoreSyntaxCheck(pack)('x'), { kind: 'unavailable' })
   }
 })
+
+import { syntaxCharacterRange } from '../math-editor.js'
+
+test('syntax spans map leading whitespace and Unicode scalars exactly to editor offsets', () => {
+  const text = ' π😀*'
+  assert.deepEqual(syntaxCharacterRange(text, { start: 1, end: 3 }), { start: 1, end: 2 })
+  assert.deepEqual(syntaxCharacterRange(text, { start: 3, end: 7 }), { start: 2, end: 4 })
+  assert.deepEqual(syntaxCharacterRange(text, { start: 7, end: 8 }), { start: 4, end: 5 })
+  assert.deepEqual(syntaxCharacterRange(text, { start: 8, end: 8 }), { start: 5, end: 5 })
+  for (const span of [undefined, { start: 2, end: 3 }, { start: 3, end: 6 }, { start: 8, end: 9 },
+    { start: -1, end: 0 }, { start: 4, end: 3 }, { start: 0.5, end: 1 }]) {
+    assert.equal(syntaxCharacterRange(text, span), null)
+  }
+})
