@@ -187,9 +187,10 @@ function mountMatrixPicker(dock, group) {
   toggle.dataset.matrixCustom = ''
   toggle.setAttribute('aria-expanded', 'false')
   toggle.setAttribute('aria-label', 'Custom matrix size')
+  toggle.setAttribute('aria-controls', group.id + '-picker')
   let picker
   function close() {
-    picker?.remove()
+    picker?.parentElement.remove()
     picker = null
     toggle.setAttribute('aria-expanded', 'false')
   }
@@ -197,8 +198,9 @@ function mountMatrixPicker(dock, group) {
     if (picker) { close(); return }
     const editor = mathEditorFor(keyboardInput(dock))
     if (!editor) return
-    picker = node(doc, 'div', 'matrix-picker')
-    picker.setAttribute('role', 'group')
+    picker = node(doc, 'div')
+    picker.id = group.id + '-picker'
+    picker.setAttribute('role', 'grid')
     picker.setAttribute('aria-label', 'Choose matrix dimensions')
     const preview = node(doc, 'div', 'matrix-picker-preview')
     const buttons = []
@@ -209,31 +211,58 @@ function mountMatrixPicker(dock, group) {
           i % MATRIX_PICKER_EDGE < cols)
       }
     }
-    picker.append(preview)
+    preview.id = picker.id + '-preview'
+    picker.setAttribute('aria-describedby', preview.id)
+    const wrapper = node(doc, 'div', 'matrix-picker')
+    wrapper.append(preview, picker)
     for (let rows = 1; rows <= MATRIX_PICKER_EDGE; rows++) {
       const line = node(doc, 'div', 'matrix-picker-row')
+      line.setAttribute('role', 'row')
       for (let cols = 1; cols <= MATRIX_PICKER_EDGE; cols++) {
         const size = `${rows}×${cols}`
         const button = node(doc, 'button', 'keyboard-template', size)
         button.type = 'button'
+        button.tabIndex = -1
         button.dataset.matrixSize = size
         button.setAttribute('aria-label', `Insert ${rows} by ${cols} matrix`)
         button.addEventListener('pointerenter', event => {
           if (event.pointerType !== 'touch') show(rows, cols)
         })
-        button.addEventListener('focus', () => show(rows, cols))
+        button.addEventListener('focus', () => {
+          for (const key of buttons) key.tabIndex = key === button ? 0 : -1
+          show(rows, cols)
+        })
         buttons.push(button)
         button.addEventListener('click', () => {
           close()
           if (editor === mathEditorFor(keyboardInput(dock))) editor.insertKeyboardMatrix(rows, cols)
         })
-        line.append(button)
+        const cell = node(doc, 'div')
+        cell.setAttribute('role', 'gridcell')
+        cell.append(button)
+        line.append(cell)
       }
       picker.append(line)
     }
     toggle.setAttribute('aria-expanded', 'true')
-    group.append(picker)
-    show(1, 1)
+    group.append(wrapper)
+    picker.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
+      const index = buttons.indexOf(event.target)
+      if (index < 0) return
+      const row = Math.floor(index / MATRIX_PICKER_EDGE)
+      const col = index % MATRIX_PICKER_EDGE
+      const target = {
+        ArrowUp: [row - 1, col], ArrowDown: [row + 1, col],
+        ArrowLeft: [row, col - 1], ArrowRight: [row, col + 1],
+        Home: [row, 0], End: [row, MATRIX_PICKER_EDGE - 1],
+      }[event.key]
+      if (!Array.isArray(target)) return
+      event.preventDefault()
+      const within = n => Math.max(0, Math.min(MATRIX_PICKER_EDGE - 1, n))
+      buttons[within(target[0]) * MATRIX_PICKER_EDGE + within(target[1])].focus()
+    })
+    buttons[0].focus()
   })
   group.append(toggle)
 }
