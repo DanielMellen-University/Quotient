@@ -48,6 +48,79 @@ function solveView(expr) {
 const scenarios = []
 const scenario = (name, fn) => scenarios.push({ name, fn })
 
+// BEGIN QT149 LIVE SYNTAX
+const syntaxEval = (page, fn, ...args) =>
+  page.evaluate('(' + fn.toString() + ')(...' + JSON.stringify(args) + ')')
+
+const solveSyntaxField = '#solve-input'
+const graphSyntaxField = number => '#rows .row[data-number="' + number + '"] .row-input'
+
+async function syntaxWrite(page, label, text) {
+  await page.clickLabel(label)
+  await page.key('a', 2)
+  await page.s.send('Input.insertText', { text })
+}
+
+async function syntaxRead(page, selector) {
+  return syntaxEval(page, name => {
+    const input = document.querySelector(name)
+    const hint = document.getElementById(input.getAttribute('aria-describedby'))
+    const host = input.closest('.mq-host')
+    return {
+      value: input.value, focused: document.activeElement === input,
+      state: hint?.dataset.validation, message: hint?.textContent,
+      invalid: input.getAttribute('aria-invalid'),
+      marks: [...host.querySelectorAll('.mq-syntax-error')].map(node => ({
+        glyph: node.textContent, path: node.parentElement.dataset.path,
+        underline: getComputedStyle(node, '::after').borderBottomStyle,
+      })),
+      openers: [...host.querySelectorAll('.mq-syntax-opening')].map(node => ({
+        paren: node.matches('svg.mq-fence-paren'),
+        visible: getComputedStyle(node).boxShadow !== 'none',
+        narrow: node.getBoundingClientRect().width < node.closest('.mq-child').getBoundingClientRect().width,
+      })),
+    }
+  }, selector)
+}
+
+async function syntaxSettled(page, selector, state) {
+  await page.waitFor(async () => (await syntaxRead(page, selector)).state === state,
+    3500, 'live syntax did not reach ' + state + ' for ' + selector)
+  return syntaxRead(page, selector)
+}
+
+async function observeSyntaxCore(page) {
+  await syntaxEval(page, async () => {
+    const { instance } = await globalThis.__quotientPacks.load('core')
+    const call = instance.call.bind(instance)
+    globalThis.__qt149Requests = []
+    instance.call = request => {
+      if (request?.op === 'core.parse') globalThis.__qt149Requests.push(request)
+      return call(request)
+    }
+  })
+}
+
+scenario('QT-149 Solve uses untrimmed v2 source and precisely underlines a Unicode-offset error', async page => {
+  await page.load()
+  await observeSyntaxCore(page)
+  const source = '  π + * 3  '
+  await syntaxWrite(page, 'Math input', source)
+  const bad = await syntaxSettled(page, solveSyntaxField, 'invalid')
+  assert(bad.value === source && bad.focused && bad.invalid === 'true' && bad.message, 'missing associated Solve error')
+  assert(JSON.stringify(bad.marks) === JSON.stringify([{ glyph: '⋅', path: '', underline: 'dotted' }]),
+    'diagnostic marked more than the unexpected operator')
+  const request = (await page.evaluate('globalThis.__qt149Requests')).at(-1)
+  assert(JSON.stringify(request) === JSON.stringify({ v: 2, op: 'core.parse', input: { source }, options: { steps: false } }),
+    'live request was trimmed or used the wrong options')
+  await syntaxWrite(page, 'Math input', 'π + 3')
+  const fixed = await syntaxSettled(page, solveSyntaxField, 'valid')
+  assert(fixed.invalid === null && !fixed.marks.length && fixed.focused, 'correcting the source did not clear the diagnostic')
+  return 'real core contract, exact span, focus and accessibility'
+})
+
+// END QT149 LIVE SYNTAX
+
 scenario('solve input shows a typeset view and keeps its value', async page => {
   const state = await page.evaluate("(() => { const i = document.getElementById('solve-input'); const h = i.closest('.mq-host'); return { host: !!h, view: !!(h && h.querySelector('.mq-view .mq-math')), value: i.value, label: i.getAttribute('aria-label'), visible: i.getClientRects().length > 0, color: getComputedStyle(i).color } })()")
   assert(state.host && state.view, 'solve input has no typeset view: ' + JSON.stringify(state))
