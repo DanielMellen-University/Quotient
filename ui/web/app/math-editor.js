@@ -438,3 +438,21 @@ export function attachRowEditors(container) {
   for (const input of container.querySelectorAll('input.row-input')) out.push(attachMathEditor(input, { compact: true }))
   return out
 }
+
+// Live feedback uses the same core pack as the shipped application. Do not
+// trim the snapshot: its leading bytes are part of every diagnostic span.
+export function createCoreSyntaxCheck(pack) {
+  return source => {
+    if (!pack || typeof pack.call !== 'function') return { kind: 'unavailable' }
+    try {
+      const response = pack.call({ v: 2, op: 'core.parse', input: { source }, options: { steps: false } })
+      if (response?.v === 2 && response.ok === true &&
+          ['expression', 'matrix'].includes(response.result?.kind)) {
+        return { kind: 'valid', matrix: response.result.kind === 'matrix' }
+      }
+    } catch {
+      // A missing or incompatible parser is not a mistake in the user's math.
+    }
+    return { kind: 'unavailable' }
+  }
+}

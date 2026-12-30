@@ -612,3 +612,27 @@ test('grouping braces remain hidden in scripts, radicals, and grouped expression
   assert.equal(nested.root.children[0].type, 'sup')
   assert.equal(nested.root.children[0].upper.children[0].type, 'sub')
 })
+
+import { createCoreSyntaxCheck } from '../math-editor.js'
+
+test('live syntax uses shipped core.parse v2 with the exact untrimmed source', () => {
+  const requests = []
+  const check = createCoreSyntaxCheck({
+    call(request) {
+      requests.push(request)
+      return { v: 2, ok: true, result: { kind: 'expression' } }
+    },
+  })
+  assert.deepEqual(check('  π + 1  '), { kind: 'valid', matrix: false })
+  assert.deepEqual(requests, [{ v: 2, op: 'core.parse', input: { source: '  π + 1  ' }, options: { steps: false } }])
+})
+
+test('live syntax distinguishes typed matrix results and neutral pack absence', () => {
+  assert.deepEqual(createCoreSyntaxCheck({ call: () => ({ v: 2, ok: true, result: { kind: 'matrix' } }) })('[[1]]'),
+    { kind: 'valid', matrix: true })
+  for (const pack of [null, { call() { throw Error('Unavailable') } },
+    { call: () => ({ ok: true, result: { kind: 'expression' } }) },
+    { call: () => ({ v: 2, ok: true, result: { kind: 'text' } }) }]) {
+    assert.deepEqual(createCoreSyntaxCheck(pack)('x'), { kind: 'unavailable' })
+  }
+})
