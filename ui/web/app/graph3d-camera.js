@@ -117,3 +117,18 @@ export function keyboardCamera(camera, key, shift, height) {
   if (key === '-' || key === '−') return zoom(camera, 1.25, 0, 0, height)
   return null
 }
+
+// Exact exponential integration keeps damping stable when frame cadence
+// changes. Limit a single elapsed step after backgrounding the tab.
+export function advanceOrbit(camera, velocity, elapsed) {
+  const dt = clamp(elapsed, 0, 64)
+  const decay = 0.010
+  const retention = Math.exp(-dt * decay)
+  const displacement = (1 - retention) / decay
+  const next = orbit(camera, velocity.yaw * displacement, velocity.pitch * displacement)
+  const speed = { yaw: velocity.yaw * retention, pitch: velocity.pitch * retention }
+  return {
+    camera: next,
+    velocity: Math.hypot(speed.yaw, speed.pitch) > 0.00005 ? speed : null,
+  }
+}

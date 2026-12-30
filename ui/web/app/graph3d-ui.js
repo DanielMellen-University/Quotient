@@ -1,4 +1,4 @@
-import { cameraMatrix, cameraPreset, createCamera, keyboardCamera, orbit, pan, wheelScale, zoom } from './graph3d-camera.js'
+import { advanceOrbit, cameraMatrix, cameraPreset, createCamera, keyboardCamera, orbit, pan, wheelScale, zoom } from './graph3d-camera.js'
 import { createRenderer, sizeCanvas } from './graph3d-render.js'
 
 export function mountViewport(dialog) {
@@ -9,7 +9,7 @@ export function mountViewport(dialog) {
   const abort = new AbortController()
   const listen = { signal: abort.signal }
   let camera = createCamera()
-  let renderer, frame = 0, gesture = null
+  let renderer, frame = 0, gesture = null, inertia = null
   const panTool = controls.querySelector('[data-graph3d-pan]')
   let panMode = false
 
@@ -25,24 +25,32 @@ export function mountViewport(dialog) {
   controls.hidden = false
   instructions.hidden = false
   dialog.dataset.state = 'ready'
-  function render() {
+  function render(now) {
     frame = 0
+    if (inertia) {
+      const step = advanceOrbit(camera, inertia, now - inertia.at)
+      camera = step.camera
+      inertia = step.velocity ? { ...step.velocity, at: now } : null
+    }
     const { width, height } = canvas.getBoundingClientRect()
     if (!sizeCanvas(canvas, width, height, devicePixelRatio)) return
     const clip = cameraMatrix(camera, width / height)
     renderer.draw(clip, document.documentElement.dataset.theme)
+    if (inertia) schedule()
   }
   function schedule() {
     if (!frame) frame = requestAnimationFrame(render)
   }
   for (const button of controls.querySelectorAll('[data-graph3d-view]')) {
     button.addEventListener('click', () => {
+      inertia = null
       camera = cameraPreset(camera, button.dataset.graph3dView)
       schedule()
     }, listen)
   }
   for (const button of controls.querySelectorAll('[data-graph3d-zoom]')) {
     button.addEventListener('click', () => {
+      inertia = null
       camera = zoom(camera, button.dataset.graph3dZoom === 'in' ? 0.8 : 1.25, 0, 0, canvas.getBoundingClientRect().height)
       schedule()
     }, listen)
@@ -53,6 +61,7 @@ export function mountViewport(dialog) {
     const scale = wheelScale(event.deltaY, event.deltaMode, rect.height)
     if (scale === 1) return
     event.preventDefault()
+    inertia = null
     camera = zoom(camera, scale, event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2, rect.height)
     schedule()
   }, { ...listen, passive: false })
@@ -62,6 +71,7 @@ export function mountViewport(dialog) {
     const next = keyboardCamera(camera, event.key, event.shiftKey, canvas.getBoundingClientRect().height)
     if (!next) return
     event.preventDefault()
+    inertia = null
     camera = next
     schedule()
   }, listen)
@@ -76,7 +86,8 @@ export function mountViewport(dialog) {
   // Capture this pointer so a drag can finish outside the canvas.
   canvas.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0 || gesture) return
-    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: panMode || event.shiftKey }
+    inertia = null
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: panMode || event.shiftKey, at: event.timeStamp, motion: null }
     canvas.setPointerCapture(event.pointerId)
     canvas.dataset.dragging = 'true'
     if (gesture.pan) canvas.dataset.tool = 'pan'
@@ -89,11 +100,24 @@ export function mountViewport(dialog) {
     const dy = event.clientY - gesture.y
     gesture.x = event.clientX
     gesture.y = event.clientY
-    camera = gesture.pan ? pan(camera, dx, dy, canvas.getBoundingClientRect().height) : orbit(camera, -dx * 0.009, dy * 0.009)
+    if (gesture.pan) {
+      camera = pan(camera, dx, dy, canvas.getBoundingClientRect().height)
+    } else {
+      const yaw = -dx * 0.009, pitch = dy * 0.009
+      const elapsed = Math.max(10, event.timeStamp - gesture.at)
+      const limit = speed => Math.max(-0.004, Math.min(0.004, speed))
+      gesture.motion = { yaw: limit(yaw / elapsed), pitch: limit(pitch / elapsed) }
+      camera = orbit(camera, yaw, pitch)
+    }
+    gesture.at = event.timeStamp
     schedule()
   }, listen)
   function endGesture(event) {
     if (gesture?.id !== event.pointerId) return
+    if (event.type === 'pointerup' && gesture.motion && event.timeStamp - gesture.at < 90) {
+      inertia = { ...gesture.motion, at: event.timeStamp }
+      schedule()
+    }
     gesture = null
     canvas.dataset.tool = panMode ? 'pan' : 'orbit'
     delete canvas.dataset.dragging

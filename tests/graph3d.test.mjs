@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { cameraAxes, cameraMatrix, projectPoint, createCamera, cameraPreset, keyboardCamera, orbit, pan, zoom, wheelScale, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
+import { advanceOrbit, cameraAxes, cameraMatrix, projectPoint, createCamera, cameraPreset, keyboardCamera, orbit, pan, zoom, wheelScale, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
 import { AXES, axisTip, makeScene, sceneColors } from "../ui/web/app/graph3d-scene.js"
 import { backingSize, createRenderer, sizeCanvas } from "../ui/web/app/graph3d-render.js"
 import { axisMarkers } from "../ui/web/app/graph3d-labels.js"
@@ -252,4 +252,17 @@ test('QT-235 keyboard steering stays on the camera and leaves unrelated keys alo
   assert(keyboardCamera(c, '-', false, 400).distance > c.distance)
   assert.equal(keyboardCamera(c, 'Tab', false, 400), null)
   assert.equal(keyboardCamera(c, 'toString', false, 400), null)
+})
+
+test('QT-235 orbit inertia decays independently of ordinary frame cadence', () => {
+  const c = createCamera(), velocity = { yaw: 0.003, pitch: -0.001 }
+  const whole = advanceOrbit(c, velocity, 60)
+  const half = advanceOrbit(c, velocity, 30)
+  const pieces = advanceOrbit(half.camera, half.velocity, 30)
+  nearly(pieces.camera.yaw, whole.camera.yaw)
+  nearly(pieces.camera.pitch, whole.camera.pitch)
+  nearly(pieces.velocity.yaw, whole.velocity.yaw)
+  const late = advanceOrbit(c, velocity, 3000)
+  assert.deepEqual(late, advanceOrbit(c, velocity, 64))
+  assert.equal(advanceOrbit(c, { yaw: 0.00004, pitch: 0 }, 10).velocity, null)
 })
