@@ -166,11 +166,12 @@ async function testMobileGraph(page) {
       const tabs = [...dock.querySelectorAll('[role=tab]')].map(t => t.getBoundingClientRect())
       return {
         fits: panel.right <= rail.right && panel.left >= rail.left,
-        wraps: new Set(tabs.map(t => t.y)).size > 1,
+        scrolls: new Set(tabs.map(t => Math.round(t.y))).size === 1 &&
+          dock.querySelector('.keyboard-tabs').scrollWidth > dock.querySelector('.keyboard-tabs').clientWidth,
         reachableSizes: tabs.every(t => t.width >= 44 && t.height >= 44),
       }
     })()`)
-    assert.deepEqual(geometry, { fits: true, wraps: true, reachableSizes: true })
+    assert.deepEqual(geometry, { fits: true, scrolls: true, reachableSizes: true })
     assert.deepEqual(await graphSize(), before, 'keyboard changed the graph canvas layout')
     await dockClick(page, graphId, '[aria-label="Basic"]')
     await toggle(page, graphId, false)
@@ -178,7 +179,7 @@ async function testMobileGraph(page) {
     await page.s.send('Emulation.clearDeviceMetricsOverride')
   }
   await page.clickLabel('Solve')
-  return '390px layout wraps nine tabs without overlapping the graph'
+  return '390px layout scrolls nine tabs sideways without overlapping the graph'
 }
 
 async function visualDifference(page, actual, golden) {
@@ -257,7 +258,7 @@ export const keyboardScenarios = [
   { name: 'QT-136 keyboard-only tab navigation and focus return', fn: testNavigation },
   { name: 'QT-136 remembers workspace disclosure and selection', fn: testPersistence },
   { name: 'QT-136 keyboard does not cover a rendered answer', fn: testResultFlow },
-  { name: 'QT-136 mobile rail wraps without shrinking the graph', fn: testMobileGraph },
+  { name: 'QT-136 mobile rail scrolls without shrinking the graph', fn: testMobileGraph },
   { name: 'QT-136 open keyboard matches dark and light visual goldens', fn: testGoldens },
   ...pinnedTemplateScenarios,
   ...basicKeyboardScenarios,
