@@ -263,6 +263,26 @@ scenario('QT-149 defers IME feedback until the composed edit is committed', asyn
   return 'composing text never parsed; committed Unicode text validated once'
 })
 
+scenario('QT-149 keeps incompatible parser replies neutral and accepts non-plottable syntax', async page => {
+  await page.load()
+  await syntaxEval(page, async () => {
+    const { instance } = await globalThis.__quotientPacks.load('core')
+    const call = instance.call.bind(instance)
+    instance.call = request => request?.op === 'core.parse' && request.input.source === 'fallbackProbe'
+      ? { v: 1, ok: true, result: { kind: 'expression' } } : call(request)
+  })
+  await syntaxWrite(page, 'Math input', 'fallbackProbe')
+  const unavailable = await syntaxSettled(page, solveSyntaxField, 'unavailable')
+  assert(unavailable.invalid === null && !unavailable.marks.length && /unavailable/.test(unavailable.message),
+    'legacy response made a false syntax assertion')
+  await page.clickLabel('Graph')
+  await syntaxWrite(page, 'Math input 1', '[[1,2],[3,4]]')
+  const valid = await syntaxSettled(page, graphSyntaxField(1), 'valid')
+  assert(valid.invalid === null && !valid.marks.length && valid.message.includes('Detected: Matrix'),
+    'plot capability was conflated with parser validity')
+  return 'legacy response is neutral; a matrix can be valid without being a curve'
+})
+
 // END QT149 LIVE SYNTAX
 
 scenario('solve input shows a typeset view and keeps its value', async page => {
