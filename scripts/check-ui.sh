@@ -42,6 +42,8 @@ node --test tests/pack-loader.test.mjs
 node --test tests/keyboard-actions.test.mjs
 # QT-132: operation registry unit tests.
 node --test ui/web/app/tests/operation-registry.test.mjs
+# QT-147: See All subjects, applicability, and palette commands.
+node --test ui/web/app/tests/see-all-menu.test.mjs
 # QT-125: structured math document model unit tests. The core pack built by
 # check-engine sits next to this output directory and checks parser acceptance.
 core_pack="$(dirname -- "$out")/quotient_core.wasm"
