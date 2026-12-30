@@ -10,6 +10,9 @@ root = Path(sys.argv[1]).resolve()
 out = Path(sys.argv[2]).resolve()
 stage = out / "engine-stage"
 
+if stage == root or stage in root.parents:
+    raise SystemExit("output directory would replace the repository with the engine stage")
+
 if stage.exists():
     shutil.rmtree(stage)
 
