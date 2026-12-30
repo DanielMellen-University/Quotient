@@ -3,15 +3,23 @@
 // the same operations as the Solve chips.
 
 import { esc } from './mathfmt.js'
-import { commandPaletteItems, groupByCategory, searchOperations } from './operation-registry.js'
+import { commandPaletteItems, groupBySubject, searchOperations, validateOperationInputs } from './operation-registry.js'
 
 function statusNote(op) {
   return op.status === 'pack_pending' ? '<small>Coming soon</small>' : ''
 }
 
-function itemButton(op, role) {
-  return '<button type="button" role="' + role + '" data-op="' + esc(op.id) + '" data-status="' + esc(op.status) + '">' +
+function itemButton(op, role, applies) {
+  const mark = applies === undefined ? '' : ' data-applies="' + (applies ? 'true' : 'false') + '"'
+  return '<button type="button" role="' + role + '" data-op="' + esc(op.id) + '" data-status="' + esc(op.status) + '"' + mark + '>' +
     '<span>' + esc(op.label) + '</span>' + statusNote(op) + '</button>'
+}
+
+// An operation applies when it is ready and the current input satisfies its inputs.
+export function operationApplies(op, text) {
+  const value = String(text || '').trim()
+  if (!value || op.status !== 'ready') return false
+  return validateOperationInputs(op.id, value).ok
 }
 
 // Grouped See All menu. A non-empty query switches to a flat ranked list.
