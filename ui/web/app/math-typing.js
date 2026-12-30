@@ -15,11 +15,11 @@
 //   pi       shown as the symbol, <= >= != shown as single glyphs
 
 import {
-  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, matrix, MATRIX_EDIT_LIMIT,
+  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
   floor, nthroot, paren, row, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
-import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT } from './math-serialize.js'
+import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT, toEditorSource } from './math-serialize.js'
 
 function lex(source) {
   const tokens = []
@@ -755,14 +755,30 @@ export function matrixClipboardRows(plain) {
   try {
     const cells = data.map(line => line.map(field => {
       const source = field.trim()
-      return documentFromMathClipboard({ plain: source })?.root ?? emptyRow()
+      const parsed = documentFromMathClipboard({ plain: source })
+      if (!parsed && source) throw new Error('Invalid matrix cell')
+      return parsed?.root ?? emptyRow()
     }))
-    // Matrix source uses commas between cells. A bare comma token inside
-    // one cell would serialize as an extra column on the next parse.
-    if (cells.some(line => line.some(cell => cell.children.some(node =>
-      node.type === 'token' && node.value === ',')))) return null
+    if (cells.some(line => line.some(hasMatrixCellSeparator))) return null
     return cells
   } catch {
     return null
+  }
+}
+
+// A single edit may introduce a nested matrix or change token boundaries.
+// Confirm exact dimensions and cell nesting when the visible source is
+// parsed again, before committing a clipboard edit into the editor history.
+export function matrixSourceKeepsShape(doc) {
+  function shape(row) {
+    return row.children.flatMap(node => node.type === 'matrix'
+      ? [[node.rows, node.cols, node.cells.map(line => line.map(shape))]]
+      : slotNames(node).flatMap(slot => shape(getSlot(node, slot))))
+  }
+  try {
+    const reparsed = documentFromTyping(toEditorSource(doc))
+    return JSON.stringify(shape(doc.root)) === JSON.stringify(shape(reparsed.root))
+  } catch {
+    return false
   }
 }

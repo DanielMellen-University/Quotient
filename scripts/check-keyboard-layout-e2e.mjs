@@ -527,6 +527,17 @@ async function matrixCsvAndMathPaste(page) {
     assert.equal(await pasteCells(page, csv), true)
     assert.equal(await matrixSource(page), blank, 'a bare comma in a cell must not invent a column')
   }
+  for (const [text, latex] of [
+    ['"a;b",2\n3,4', ''], ['a;b\t2\n3\t4', ''],
+    [String.raw`\(x,y\)`, ''], [String.raw`$\alpha,2$`, ''],
+    ['safe plain fallback', String.raw`\alpha,2`],
+  ]) {
+    assert.equal(await pasteCells(page, text, latex), true)
+    assert.equal(await matrixSource(page), blank, 'a clipboard format must not reshape the matrix')
+  }
+  assert.equal(await pasteCells(page, String.raw`\(\frac{2}{3}\)`), true)
+  assert.equal(await run(page, () => document.querySelectorAll('#solve-form .mq-cell .mq-frac').length), 1)
+  await page.key('z', 2)
   assert.deepEqual(await solveMatrix(page), [2, 2])
   assert.equal(await solveCaretCell(page), 'cell:0:0')
   assert.equal(await pasteCells(page, '8,9\n10,11', '\\frac{2}{3}'), true)

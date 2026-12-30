@@ -7,7 +7,7 @@
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
 import { gapAtPoint, renderMath } from './math-render.js'
-import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, slotNames } from './math-doc.js'
+import { cloneDocument, getSlot, GREEK_KEY_TOKEN, hasMatrixCellSeparator, isEmptyRow, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
   matrixCellAt, moveArrow, moveMatrixCellByTab, movePlaceholder, pasteMatrixCells, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
@@ -15,7 +15,7 @@ import {
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertScientificKey, insertSizedMatrix, insertTemplateByName } from './math-templates.js'
-import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, matrixClipboardRows, offsetForPosition } from './math-typing.js'
+import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, matrixClipboardRows, matrixSourceKeepsShape, offsetForPosition } from './math-typing.js'
 
 // A same-source selection refresh rebuilds spans, not user input. Carry
 // over keyboard-glyph provenance only at an unchanged matching token path.
@@ -202,7 +202,7 @@ export class MathEditor {
       const cells = matrixClipboardRows(plain)
       if (cells !== undefined) {
         event.preventDefault()
-        if (cells) this.applyEdit(doc => pasteMatrixCells(doc, cells))
+        if (cells) this.applyEdit(doc => pasteMatrixCells(doc, cells) && matrixSourceKeepsShape(doc))
         return
       }
     }
@@ -212,7 +212,12 @@ export class MathEditor {
       return
     }
     event.preventDefault()
-    this.applyEdit(doc => replaceExpression(doc, pasted.root))
+    this.applyEdit(doc => {
+      const position = selectionEnvelope(doc) ?? doc.caret
+      const cell = matrixCellAt(doc, position)
+      if (cell && position.path.length === cell.depth + 1 && hasMatrixCellSeparator(pasted.root)) return false
+      return replaceExpression(doc, pasted.root) && (!cell || matrixSourceKeepsShape(doc))
+    })
   }
 
   beginPointer(event) {

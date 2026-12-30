@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDocument, frac, matrix, nthroot, piecewise, row, sqrt, sub, subsup, sup, token, validateDocument, paren, abs, floor, ceil, bracket, bigop, derivative, logbase } from '../math-doc.js'
 import { renderMath, tokenGlyph, escapeHtml } from '../math-render.js'
-import { caretForOffset, documentFromTyping, documentFromTypingAt, matrixClipboardRows } from '../math-typing.js'
+import { caretForOffset, documentFromTyping, documentFromTypingAt, matrixClipboardRows, matrixSourceKeepsShape } from '../math-typing.js'
 import { toLatex, toPlainText, toEngineSource, toEditorSource } from '../math-serialize.js'
 
 const id = name => token(name, 'identifier')
@@ -658,4 +658,15 @@ test('grid cells with nested commas round-trip without inventing matrix columns'
   assert.equal(reparsed.cells[0][0].children[1].type, 'paren')
   assert.equal(reparsed.cells[0][1].children[0].type, 'paren')
   assert.equal(reparsed.cells[1][0].children[0].type, 'matrix')
+})
+
+test('matrix paste rejects bare semicolons and detects topology loss after reparsing', () => {
+  assert.equal(matrixClipboardRows('"a;b",2\n3,4'), null)
+  assert.equal(matrixClipboardRows('a;b\t2\n3\t4'), null)
+  for (const separator of [',', ';']) {
+    const doc = createDocument([matrix(2, 2, [[row([id('a'), op(separator), id('b')]), num(2)], [num(3), num(4)]])])
+    assert.equal(matrixSourceKeepsShape(doc), false)
+  }
+  const valid = createDocument([matrix(2, 2, matrixClipboardRows('min(x,y),2\n[[1,2]],4'))])
+  assert.equal(matrixSourceKeepsShape(valid), true)
 })

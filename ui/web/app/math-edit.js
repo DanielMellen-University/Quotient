@@ -3,7 +3,7 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
+  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, hasMatrixCellSeparator, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
   rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, MATRIX_EDIT_LIMIT, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 
@@ -573,7 +573,7 @@ export function pasteMatrixCells(doc, cells) {
   const cell = matrixCellAt(doc)
   const width = cells[0]?.length
   if (!cell || !hasMatrixCellSelection(doc, cell) || !width ||
-      cells.some(line => line.length !== width)) return false
+      cells.some(line => line.length !== width || line.some(hasMatrixCellSeparator))) return false
   const { value, r, c, depth, index } = cell
   if (r + cells.length > value.rows || c + width > value.cols) return false
   for (const [dr, line] of cells.entries()) {

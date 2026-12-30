@@ -264,6 +264,12 @@ export function setSlot(node, name, value) {
   node[name] = value
 }
 
+// Direct matrix cell source cannot distinguish these bare tokens from
+// delimiters. Commas inside an actual argument/list node are not bare.
+export function hasMatrixCellSeparator(row) {
+  return row.children.some(node => node.type === 'token' && /[,;]/.test(node.value))
+}
+
 export function isEmptyRow(r) {
   return r.children.length === 1 && r.children[0].type === 'placeholder'
 }
