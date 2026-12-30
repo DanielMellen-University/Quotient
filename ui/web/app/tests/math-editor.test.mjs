@@ -650,3 +650,17 @@ test('syntax spans map leading whitespace and Unicode scalars exactly to editor 
     assert.equal(syntaxCharacterRange(text, span), null)
   }
 })
+
+test('live syntax reports v2 syntax diagnostics but not parser capacities or stale protocol', () => {
+  const bad = { code: 'PARSE_ERROR', kind: 'UnexpectedToken', message: 'Expected an expression.', span: { start: 5, end: 6 } }
+  const result = (error, v = 2) => createCoreSyntaxCheck({ call: () => ({ v, ok: false, error }) })(' π +*')
+  assert.deepEqual(result(bad), {
+    kind: 'invalid', message: bad.message, range: { start: 4, end: 5 }, parserKind: 'UnexpectedToken',
+  })
+  for (const kind of ['InputLimit', 'TokenLimit', 'DepthLimit', 'NumberLimit']) {
+    assert.deepEqual(result({ ...bad, kind }), { kind: 'unavailable', message: 'This input exceeds the live parser limits.' })
+  }
+  assert.deepEqual(result(bad, 1), { kind: 'unavailable' })
+  assert.deepEqual(result({ ...bad, code: 'OUTPUT_LIMIT' }), { kind: 'unavailable' })
+  assert.equal(result({ ...bad, span: { start: 2, end: 3 } }).range, null)
+})

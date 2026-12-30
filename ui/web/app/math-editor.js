@@ -446,10 +446,7 @@ export function createCoreSyntaxCheck(pack) {
     if (!pack || typeof pack.call !== 'function') return { kind: 'unavailable' }
     try {
       const response = pack.call({ v: 2, op: 'core.parse', input: { source }, options: { steps: false } })
-      if (response?.v === 2 && response.ok === true &&
-          ['expression', 'matrix'].includes(response.result?.kind)) {
-        return { kind: 'valid', matrix: response.result.kind === 'matrix' }
-      }
+      return normalizeSyntaxCheck(source, response)
     } catch {
       // A missing or incompatible parser is not a mistake in the user's math.
     }
@@ -475,4 +472,22 @@ export function syntaxCharacterRange(source, span) {
   }
   if (byte === span.start) start = offset
   return byte === span.end && start !== null ? { start, end: offset } : null
+}
+
+const syntaxLimits = new Set(['InputLimit', 'TokenLimit', 'DepthLimit', 'NumberLimit'])
+
+export function normalizeSyntaxCheck(source, response) {
+  if (response?.v !== 2) return { kind: 'unavailable' }
+  if (response.ok === true && ['expression', 'matrix'].includes(response.result?.kind)) {
+    return { kind: 'valid', matrix: response.result.kind === 'matrix' }
+  }
+  const error = response.error
+  if (response.ok !== false || error?.code !== 'PARSE_ERROR') return { kind: 'unavailable' }
+  if (syntaxLimits.has(error.kind)) return { kind: 'unavailable', message: 'This input exceeds the live parser limits.' }
+  return {
+    kind: 'invalid',
+    message: typeof error.message === 'string' && error.message ? error.message : 'Check the expression.',
+    range: syntaxCharacterRange(source, error.span),
+    parserKind: error.kind,
+  }
 }
