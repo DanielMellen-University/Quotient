@@ -544,6 +544,43 @@ async function testFolderTitle(page) {
   return 'rename, counted keyboard entry and exit, original row identities'
 }
 
+async function dragRowTo(page, fromNumber, targetNumber, fraction) {
+  const [x, y, to] = await page.evaluate(`(() => {
+    const grip = document.querySelector('${numberRow(fromNumber)} .row-reorder')
+    grip.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const a = grip.getBoundingClientRect()
+    const b = document.querySelector('${numberRow(targetNumber)}').getBoundingClientRect()
+    return [a.x + a.width / 2, a.y + a.height / 2, b.top + b.height * ${fraction}]
+  })()`)
+  await page.drag(x, y, x, to)
+  await safeRail(page)
+}
+
+async function testFolderDrag(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await page.replaceField('Math input 1', 'x+234+5')
+  await page.evaluate(`(() => {
+    const field = document.querySelector('.row[data-number="1"] .row-input')
+    const start = field.value.indexOf('234')
+    field.setSelectionRange(start, start + 3)
+    window.__qt214Selection = [field, start, start + 3]
+  })()`)
+  await waitForFrame(page)
+  const folder = (await folderTree(page)).find(r => r.number === 3)
+  await dragRowTo(page, 1, 3, .5)
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent]), [[2, 0], [3, 0], [1, folder.id]])
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Move expression 1')
+  await dragRowTo(page, 1, 3, .08)
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent]), [[2, 0], [1, 0], [3, 0]])
+  assert.equal(await page.evaluate(`(() => {
+    const [field, start, end] = window.__qt214Selection
+    return field === document.querySelector('.row[data-number="1"] .row-input') &&
+      field.selectionStart === start && field.selectionEnd === end
+  })()`), true)
+  return 'pointer header entry and edge exit preserve actual input node and native selection'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -558,4 +595,5 @@ export const graphRailScenarios = [
   ['QT-213 hidden graph rows hide their plot pins without losing them', testOwnedPins],
   ['QT-213 typed rows preserve angle settings and the graph pack', testAngleAndPackIntegration],
   ["QT-214 folder title and counts follow keyboard membership", testFolderTitle],
+  ["QT-214 pointer enters and exits a folder with the same editor node", testFolderDrag],
 ].map(([name, fn]) => ({ name, fn }))
