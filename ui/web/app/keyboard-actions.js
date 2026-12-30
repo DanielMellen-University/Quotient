@@ -2,7 +2,6 @@
 import { getOperation, packForOperation, searchOperations, validateOperationInputs } from './operation-registry.js'
 
 const PINNED_ACTION_IDS = Object.freeze([
-  'algebra.simplify',
   'algebra.solve_for',
   'functions.inverse',
   'calculus.tangent',

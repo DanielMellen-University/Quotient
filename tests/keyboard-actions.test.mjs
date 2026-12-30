@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { getOperation } from '../ui/web/app/operation-registry.js'
 import { pinnedKeyboardActions } from '../ui/web/app/keyboard-actions.js'
 
-test('pinned actions use the five registry entries in keyboard order', () => {
+test('pinned actions use the four registry entries in keyboard order', () => {
   const actions = pinnedKeyboardActions()
-  assert.deepEqual(actions.map(op => op.shortLabel), ['Simplify', 'Solve for', 'Inverse', 'Tangent', 'Line'])
+  assert.deepEqual(actions.map(op => op.shortLabel), ['Solve for', 'Inverse', 'Tangent', 'Line'])
   for (const op of actions) assert.strictEqual(op, getOperation(op.id))
 })
 
