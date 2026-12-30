@@ -166,13 +166,29 @@ export class MathEditor {
     this.onSyntaxInput = event => {
       if (!event.isComposing) this.refreshSyntaxValidation()
     }
+    this.onSyntaxStart = () => {
+      this.syntaxComposing = true
+      queue.reset()
+      this.syntaxResult = { source: this.value, kind: 'pending' }
+      this.sync()
+      report?.(this.syntaxResult)
+    }
+    this.onSyntaxEnd = () => {
+      this.syntaxComposing = false
+      this.refreshSyntaxValidation()
+    }
     this.input.addEventListener('input', this.onSyntaxInput)
+    this.input.addEventListener('compositionstart', this.onSyntaxStart)
+    this.input.addEventListener('compositionend', this.onSyntaxEnd)
     this.refreshSyntaxValidation()
   }
 
   disableSyntaxValidation() {
     if (!this.syntaxQueue) return
     this.input.removeEventListener('input', this.onSyntaxInput)
+    this.input.removeEventListener('compositionstart', this.onSyntaxStart)
+    this.input.removeEventListener('compositionend', this.onSyntaxEnd)
+    this.syntaxComposing = false
     this.syntaxQueue.reset()
     this.syntaxQueue = null
     this.syntaxResult = null
@@ -187,7 +203,7 @@ export class MathEditor {
   }
 
   refreshSyntaxValidation() {
-    if (this.syntaxQueue) this.syntaxQueue.update(this.value, localSyntaxState(this.value, this.doc))
+    if (this.syntaxQueue && !this.syntaxComposing) this.syntaxQueue.update(this.value, localSyntaxState(this.value, this.doc))
   }
 
   // Programmatic writes to input.value do not fire input events, so wrap the
