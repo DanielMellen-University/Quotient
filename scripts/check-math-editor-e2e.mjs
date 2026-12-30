@@ -200,6 +200,37 @@ scenario('QT-149 Graph diagnostics keep stable expression identity across a type
   return 'real keyboard reorder, stable editor identity, typed-row and neighbor isolation'
 })
 
+scenario('QT-149 cancels deleted Graph rows and validates only the newest burst snapshot', async page => {
+  await page.load()
+  await page.clickLabel('Graph')
+  await observeSyntaxCore(page)
+  const detached = await syntaxEval(page, () => {
+    const row = document.querySelector('.row[data-number="1"]')
+    const field = row.querySelector('.row-input')
+    field.value = 'retired + @'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    row.querySelector('button.del').click()
+    return !field.isConnected
+  })
+  assert(detached, 'test did not detach the expression under validation')
+  await syntaxSettled(page, graphSyntaxField(2), 'valid')
+  await page.clickLabel('Solve')
+  const pending = await syntaxEval(page, () => {
+    const field = document.querySelector('#solve-input')
+    field.value = 'q + * 4'
+    field.value = 'q + * 5'
+    field.value = 'q + 6'
+    return document.querySelector('#solve-hint').dataset.validation
+  })
+  assert(pending === 'pending', 'programmatic burst synchronously parsed or painted a stale error')
+  await syntaxSettled(page, solveSyntaxField, 'valid')
+  const requests = (await page.evaluate('globalThis.__qt149Requests')).map(req => req.input.source)
+  assert(!requests.includes('retired + @') &&
+    JSON.stringify(requests.filter(source => source.startsWith('q'))) === JSON.stringify(['q + 6']),
+    'parser received a retired or superseded draft')
+  return 'queued work canceled on delete; one final source from a rapid burst'
+})
+
 // END QT149 LIVE SYNTAX
 
 scenario('solve input shows a typeset view and keeps its value', async page => {
