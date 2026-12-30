@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderOf, graphFolderMembers, graphRowInRail, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -410,6 +410,13 @@ function refreshFolderRail() {
     el.hidden = !graphRowInRail(state.rows, row)
     if (folder) el.dataset.parentId = folder.id
     else delete el.dataset.parentId
+    const inherited = folder?.visible === false
+    el.toggleAttribute('data-folder-hidden', inherited)
+    const badge = el.querySelector('.swatch')
+    if (inherited) badge.setAttribute('aria-description', 'Hidden by folder ' + folder.number)
+    else badge.removeAttribute('aria-description')
+    const preview = el.querySelector('.row-item-preview')
+    if (preview) preview.hidden = !graphRowShown(state.rows, row)
     if (el.hidden) {
       if (state.active === row.id) state.active = folder.id
       if (el.contains(focused)) focusFolder = folder
@@ -444,7 +451,7 @@ function renderSub(r) {
 }
 
 function renderLegend() {
-  $('legend').innerHTML = state.rows.filter(r => isGraphExpression(r) && r.visible && r.source.trim()).map(r =>
+  $('legend').innerHTML = state.rows.filter(r => isGraphExpression(r) && graphRowShown(state.rows, r) && r.source.trim()).map(r =>
     '<div class="legend-item" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '"><i class="dot"></i>' + mathHtml(r.label || r.source) + '</div>').join('')
 }
 
@@ -520,7 +527,7 @@ function resample(coarse) {
   const wide = graph.bounds(0.5)
   const curves = []
   for (const r of state.rows) {
-    if (!isGraphExpression(r) || !r.visible || !r.source.trim()) continue
+    if (!isGraphExpression(r) || !graphRowShown(state.rows, r) || !r.source.trim()) continue
     const a = engine.analyze(r.source)
     if (a.state !== 'valid' || a.kind === 'slider') continue
     const params = a.params.map(p => p + '=' + b[p]).join(',')
@@ -537,6 +544,11 @@ function resample(coarse) {
       if (!c || c.ok !== res.ok) renderSub(r)
     }
     if (r.cache.ok) curves.push({ id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments, fill: r.cache.fill, rects: r.cache.rects, endpoints: r.cache.endpoints, dashed: r.dashed || r.cache.strict })
+  }
+  if (graph.selected && !curves.some(curve => curve.id === graph.selected)) closeCurveMenu()
+  if (graph.hover && graph.curves.some(old => !curves.some(curve => curve.id === old.id))) {
+    graph.hover = null
+    graph.canvas.classList.remove('on-curve')
   }
   graph.curves = curves
   if (coarse) {
@@ -1015,13 +1027,8 @@ function wireRail() {
       b.setAttribute('aria-label', visibilityLabel(r))
       b.title = visibilityLabel(r)
       announceGraphItem(r, r.visible ? 'shown' : 'hidden')
-      const preview = rowEl(r).querySelector('.row-item-preview')
-      if (preview) {
-        preview.hidden = !r.visible
-        return
-      }
-      if (!r.visible && graph.selected === r.id) closeCurveMenu()
-      if (!r.visible) graph.hover = null
+      refreshFolderRail()
+      if (!isGraphExpression(r) && r.type !== 'folder') return
       renderLegend()
     } else if (b.classList.contains('del')) {
       const removedAt = state.rows.indexOf(r)
