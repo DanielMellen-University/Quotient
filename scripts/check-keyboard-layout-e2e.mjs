@@ -461,6 +461,7 @@ async function matrixGraphTarget(page) {
   const result = await capture()
   assert.equal(result[0][0], before[1][0])
   assert.equal(result[0][1].replaceAll(/\s/g, ''), '[[,,]]')
+  assert.equal(await run(page, s => getComputedStyle(document.querySelector(s + ' .mq-grid')).display, second), 'grid')
   assert.deepEqual(result[1], before[0])
   assert.equal(await matrixSource(page), solve, 'Graph Matrix keys never write to Solve')
   return 'stale picker and typed note are inert; a reordered expression keeps its own editor'
@@ -566,19 +567,55 @@ async function matrixColumnAlignment(page) {
   await openMatrix(page)
   await click(page, matrixGroup + ' [data-matrix-template="matrix-2x2"]')
   assert.equal(await pasteCells(page, '10001,2\n3,40004'), true)
-  const [a, b, c, d, left, right, grid] = await run(page, () => {
+  const geometry = () => run(page, () => {
     const matrix = document.querySelector('#solve-form .mq-matrix')
-    const boxes = matrix.querySelectorAll('.mq-cell, .mq-matrix-bracket, .mq-grid')
-    const rect = el => {
-      const { x, width, height } = el.getBoundingClientRect()
-      return { center: x + width / 2, height }
+    const grid = matrix.querySelector('.mq-grid')
+    const cells = [...matrix.querySelectorAll('.mq-cell')].map(el => {
+      const { x, width } = el.getBoundingClientRect()
+      return x + width / 2
+    })
+    return {
+      cells, display: getComputedStyle(grid).display,
+      grid: grid.getBoundingClientRect().height,
+      left: parseFloat(getComputedStyle(matrix, '::before').height),
+      right: parseFloat(getComputedStyle(matrix, '::after').height),
+      svg: getComputedStyle(matrix.querySelector('svg')).display,
     }
-    return [...boxes].map(rect).slice(2, 6).concat([rect(boxes[0]), rect(boxes[6]), rect(boxes[1])])
   })
-  assert.ok(Math.abs(a.center - c.center) <= 1 && Math.abs(b.center - d.center) <= 1,
-    'unequal cell content must stay in aligned columns')
-  assert.ok(left.height >= grid.height - 1 && right.height >= grid.height - 1,
-    'both brackets must fence every row')
+  const aligned = await geometry()
+  const [a, b, c, d] = aligned.cells
+  assert.equal(aligned.display, 'grid')
+  assert.ok(Math.abs(a - c) <= 1 && Math.abs(b - d) <= 1,
+    'unequal cell content must stay in aligned editing columns')
+  assert.equal(aligned.svg, 'none')
+  assert.ok(aligned.left >= aligned.grid - 1 && aligned.right >= aligned.grid - 1,
+    'both editing brackets must fence every row')
+
+  await click(page, panel + '-tab-basic')
+  await run(page, () => document.getElementById('solve-input').focus())
+  const ordinary = await geometry()
+  assert.equal(ordinary.display, 'flex')
+  assert.notEqual(ordinary.svg, 'none', 'other tabs keep the regular matrix renderer')
+
+  await click(page, panel + '-tab-matrix')
+  await run(page, () => document.getElementById('solve-input').focus())
+  assert.equal((await geometry()).display, 'grid')
+  await run(page, () => document.getElementById('solve-input').blur())
+  const unfocused = await geometry()
+  assert.equal(unfocused.display, 'flex')
+  assert.notEqual(unfocused.svg, 'none', 'a non-edited matrix keeps its default renderer')
+
+  await setInput(page, '[[[[1,2],[3,4]],5],[6,7]]')
+  await run(page, () => {
+    const input = document.getElementById('solve-input')
+    const offset = input.value.indexOf('1')
+    input.focus()
+    input.setSelectionRange(offset, offset)
+    input.dispatchEvent(new Event('select'))
+  })
+  assert.deepEqual(await run(page, () => [...document.querySelectorAll('#solve-form .mq-matrix')]
+    .map(matrix => getComputedStyle(matrix.querySelector(':scope > .mq-grid')).display)), ['flex', 'grid'],
+  'only the innermost matrix being edited is aligned')
   return 'shared column widths and full-height matrix brackets'
 }
 

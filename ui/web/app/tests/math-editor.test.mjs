@@ -80,6 +80,16 @@ test('renders matrices as a bracketed grid', () => {
   assert.equal(count(out, 'mq-fence-bracket'), 2)
 })
 
+test('matrix editing marks only the matrix owning the live caret', () => {
+  const doc = createDocument([matrix(2, 3), matrix(3, 4)])
+  const caret = { path: [{ index: 1, slot: 'cell:0:0' }], offset: 0 }
+  assert.ok(!html(doc).includes('mq-matrix-live'))
+  const active = renderMath(doc, caret)
+  assert.equal(count(active, 'mq-matrix-live'), 1)
+  assert.equal(count(active, '--mq-cols:4'), 1)
+  assert.ok(!active.includes('--mq-cols:3'))
+})
+
 test('renders piecewise cases with conditions and otherwise', () => {
   const out = html(createDocument([piecewise([{ value: [id('x')], condition: [id('x'), op('>'), num(0)] }, { value: [num(1)], condition: null }], row([num(0)]))]))
   assert.ok(out.includes('mq-piecewise') && out.includes('mq-fence-brace'))

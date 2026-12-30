@@ -147,9 +147,13 @@ function renderMatrix(node, path, index, caret) {
     }
     cells += '</span>'
   }
-  const bracket = '<span class="mq-fence mq-fence-bracket mq-matrix-bracket" aria-hidden="true"></span>'
-  return '<span class="mq-matrix" data-rows="' + node.rows + '" data-cols="' + node.cols + '">' +
-    bracket + '<span class="mq-grid" style="--mq-cols:' + node.cols + '">' + cells + '</span>' + bracket + '</span>'
+  const cell = caret?.path[path.length]
+  const editing = cell?.index === index && cell.slot.startsWith('cell:') &&
+    samePath(caret.path.slice(0, path.length), path)
+  const className = editing ? 'mq-matrix mq-matrix-live' : 'mq-matrix'
+  const style = editing ? ' style="--mq-cols:' + node.cols + '"' : ''
+  return '<span class="' + className + '" data-rows="' + node.rows + '" data-cols="' + node.cols + '"' + style + '>' +
+    fence('bracket', 'l') + '<span class="mq-grid">' + cells + '</span>' + fence('bracket', 'r') + '</span>'
 }
 
 function renderPiecewise(node, path, index, caret) {
