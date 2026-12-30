@@ -635,6 +635,35 @@ async function testFolderBlocks(page) {
   return 'root folder blocks do not nest; deleting a collapsed folder retains its actual editable child'
 }
 
+async function testFolderNotes(page) {
+  await graph(page)
+  const before = await rows(page)
+  await add(page, 'note')
+  const text = 'Raw x^2 <b>safe</b>\nInline \\(x^2 + 1\\), then \\(unfinished'
+  await editRowField(page, '.note-input', text)
+  const preview = await page.evaluate(`(() => {
+    const box = document.querySelector('.note-preview')
+    return { value: document.querySelector('.note-input').value, text: box.textContent, power: box.querySelector('sup').textContent,
+      unsafe: !!box.querySelector('b'), active: document.activeElement.className, curveCount: document.querySelectorAll('#legend .legend-item').length }
+  })()`)
+  assert.equal(preview.value, text)
+  assert.ok(preview.text.includes('Raw x^2 <b>safe</b>\nInline '))
+  assert.ok(preview.text.endsWith('then \\(unfinished'))
+  assert.equal(preview.power, '2')
+  assert.equal(preview.unsafe, false)
+  assert.equal(preview.active, 'note-input')
+  assert.equal(preview.curveCount, 2)
+  assert.deepEqual((await rows(page)).slice(0, 2), before)
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowRight')
+  await click(page, numberRow(4) + ' .swatch')
+  assert.equal(await page.evaluate('document.querySelector(".note-preview").closest(".row-item-preview").hidden'), true)
+  await click(page, numberRow(4) + ' .swatch')
+  assert.equal(await page.evaluate('document.querySelector(".note-input").value'), text)
+  assert.equal(await page.evaluate('document.querySelector(".note-preview").closest(".row-item-preview").hidden'), false)
+  return 'local note editing, escaped markup, delimited exponent, no expression/legend mutation'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -652,4 +681,5 @@ export const graphRailScenarios = [
   ["QT-214 pointer enters and exits a folder with the same editor node", testFolderDrag],
   ["QT-214 collapse only changes rail projection; hidden folders preserve child toggles", testFolderVisibility],
   ["QT-214 folder blocks move together and deletion retains their children", testFolderBlocks],
+  ["QT-214 notes escape markup and typeset explicit inline math without plotting", testFolderNotes],
 ].map(([name, fn]) => ({ name, fn }))
