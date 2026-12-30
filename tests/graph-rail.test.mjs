@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -186,4 +186,26 @@ test('moving out keeps the folder block contiguous and puts the item directly af
   assert.equal(y.parentId, f.id)
   assert.equal(moveOutOfGraphFolder(state.rows, x.id), false)
   assert.equal(moveOutOfGraphFolder(state.rows, 99), false)
+})
+
+test('anchored placement moves whole folders and adopts only explicit shallow membership', () => {
+  const state = createState()
+  const x = appendGraphRow(state, 'x')
+  const f = appendGraphRow(state, '', { type: 'folder' })
+  const y = appendGraphRow(state, 'y')
+  const g = appendGraphRow(state, '', { type: 'folder' })
+  const n = appendGraphRow(state, '', { type: 'note' })
+  moveIntoGraphFolder(state.rows, x.id, f.id)
+  moveIntoGraphFolder(state.rows, n.id, g.id)
+  assert.equal(placeGraphItem(state.rows, f.id, n.id, 'after'), true)
+  assert.deepEqual(state.rows, [y, g, n, f, x])
+  assert.equal(placeGraphItem(state.rows, f.id, x.id, 'before'), false)
+  assert.equal(placeGraphItem(state.rows, x.id, n.id, 'before'), true)
+  assert.deepEqual(state.rows, [y, g, x, n, f])
+  assert.equal(x.parentId, g.id)
+  assert.equal(placeGraphItem(state.rows, x.id, g.id, 'after'), true)
+  assert.deepEqual(state.rows, [y, g, n, x, f])
+  assert.equal(x.parentId, null)
+  assert.equal(placeGraphItem(state.rows, x.id, f.id, 'before'), false)
+  assert.equal(placeGraphItem(state.rows, x.id, f.id, 'invalid'), false)
 })

@@ -114,3 +114,28 @@ export function moveOutOfGraphFolder(rows, id) {
   rows.splice(graphFolderEnd(rows, folder), 0, row)
   return true
 }
+
+// Before/after a root folder means outside the entire folder; next to a
+// child means inside its folder unless the moving item is itself a folder.
+export function placeGraphItem(rows, id, targetId, where) {
+  if (where === 'inside') return moveIntoGraphFolder(rows, id, targetId)
+  const row = rows.find(item => item.id === id)
+  const target = rows.find(item => item.id === targetId)
+  if (!row || !target || row === target || !['before', 'after'].includes(where)) return false
+
+  const movingFolder = row.type === 'folder'
+  const targetFolder = graphFolderOf(rows, target)
+  if (movingFolder && targetFolder === row) return false
+  const anchor = movingFolder && targetFolder ? targetFolder : target
+  const from = rows.indexOf(row)
+  const end = movingFolder ? graphFolderEnd(rows, row) : from + 1
+  const to = where === 'before' ? rows.indexOf(anchor)
+    : anchor.type === 'folder' ? graphFolderEnd(rows, anchor) : rows.indexOf(anchor) + 1
+  const scope = movingFolder ? null : targetFolder?.id ?? null
+  if ((to === from || to === end) && row.parentId === scope) return false
+
+  const moving = rows.splice(from, end - from)
+  row.parentId = scope
+  rows.splice(to <= from ? to : to - moving.length, 0, ...moving)
+  return true
+}
