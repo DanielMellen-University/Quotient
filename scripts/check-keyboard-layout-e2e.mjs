@@ -467,3 +467,48 @@ async function matrixGraphTarget(page) {
 }
 
 keyboardLayoutScenarios.push({ name: 'QT-145 matrix controls respect typed and reordered Graph rows', fn: matrixGraphTarget })
+
+async function matrixTouch(page, width) {
+  await openMatrix(page, width)
+  await click(page, matrixGroup + ' [data-matrix-custom]')
+  await run(page, () => window.scrollTo(0, 0))
+  const state = await run(page, s => {
+    const group = document.querySelector(s)
+    const bounds = document.querySelector('#solve-btn').getBoundingClientRect()
+    return {
+      width: document.documentElement.scrollWidth,
+      viewport: innerWidth,
+      solve: bounds.top >= 0 && bounds.bottom <= innerHeight,
+      height: group.clientHeight,
+      buttons: [...group.querySelectorAll('[data-matrix-size]')].map(el => {
+        const { width, height } = el.getBoundingClientRect()
+        return [width, height]
+      }),
+    }
+  }, matrixGroup)
+  assert.equal(state.viewport, width)
+  assert.equal(state.width, width, 'choosing dimensions must not scroll the page horizontally')
+  assert.equal(state.solve, true, 'Solve stays in the viewport above the picker')
+  assert.ok(state.height <= 168)
+  assert.equal(state.buttons.length, 49)
+  assert.ok(state.buttons.every(([w, h]) => w >= 44 && h >= 44), 'all grid cells meet touch target size')
+  const target = await run(page, s => {
+    const el = document.querySelector(s + ' [data-matrix-size="7×7"]')
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const { x, y, width, height } = el.getBoundingClientRect()
+    return { x: x + width / 2, y: y + height / 2 }
+  }, matrixPicker)
+  await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  try {
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [target] })
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.waitFor(async () => J(await solveMatrix(page)) === '[7,7]', 3000, 'last grid cell is not reachable by touch')
+  } finally {
+    await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+  }
+  return '44px cells, reachable last size, bounded local scrolling, Solve visible'
+}
+
+for (const width of [320, 390]) {
+  keyboardLayoutScenarios.push({ name: 'QT-145 custom matrix touch at ' + width + 'px', fn: page => matrixTouch(page, width) })
+}
