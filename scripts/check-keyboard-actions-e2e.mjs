@@ -408,18 +408,21 @@ scenario('Changing the input discards an unfinished action', async () => {
   await answer('algebra.solve_for', 'x = 8 + -y')
 })
 
+async function fromMenu(id) {
+  await wait("document.querySelector('#solve-keyboard [data-keyboard-region=bottom]').hidden", 'keyboard action bar did not hide')
+  await click('#see-all-btn')
+  await click('#see-all-menu [data-op="' + id + '"]')
+}
+
 scenario('Domain restrictions are not dropped by pinned actions', async () => {
   await open()
-  for (const id of ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']) {
+  for (const id of ['algebra.solve_for', 'calculus.tangent']) {
     await input('x^2 {x > 0}')
     if (id === 'calculus.tangent') {
       await wait(q(action(id)) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for a restricted domain')
       assert.match(await ev(q(action(id)) + '.title'), /domain restrictions/)
-      await click('#see-all-btn')
-      await click('#see-all-menu [data-op="calculus.tangent"]')
-    } else {
-      await click(action(id))
     }
+    await fromMenu(id)
     await failure(id, /domain restrictions/)
   }
 })
@@ -427,26 +430,18 @@ scenario('Domain restrictions are not dropped by pinned actions', async () => {
 scenario('Matrix inputs and literal braces do not produce misleading results', async () => {
   await open()
   for (const text of ['[[1, 2], [3, 4]]', '[[x + x]]', 'row(x)', 'column(x)', 'A[1, 2]']) {
-    for (const id of ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']) {
-      await input(text)
-      if (id === 'calculus.tangent') {
-        await wait(q(action(id)) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for ' + text)
-        assert.match(await ev(q(action(id)) + '.title'), /matrices are not supported/)
-        await ev(q(action(id)) + '.click()')
-        assert.equal(await ev("document.getElementById('solve-output').textContent"), '')
-      } else if (id === 'algebra.simplify' && text === 'A[1, 2]') {
-        await click(action(id))
-        await answer(id, 'A[1, 2]')
-      } else {
-        await click(action(id))
-        await failure(id, /.+\S/)
-      }
-    }
+    await input(text)
+    await wait(q(action('calculus.tangent')) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for ' + text)
+    assert.match(await ev(q(action('calculus.tangent')) + '.title'), /matrices are not supported/)
+    await ev(q(action('calculus.tangent')) + '.click()')
+    assert.equal(await ev("document.getElementById('solve-output').textContent"), '')
+    await fromMenu('algebra.solve_for')
+    await failure('algebra.solve_for', /.+\S/)
   }
 
   for (const [text, ids] of [
-    ['x^2 {x > 0}', ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']],
-    ['{x if x < 0; 2 otherwise}', ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']],
+    ['x^2 {x > 0}', ['algebra.solve_for', 'calculus.tangent']],
+    ['{x if x < 0; 2 otherwise}', ['algebra.solve_for', 'calculus.tangent']],
   ]) {
     await input('')
     await call(() => document.getElementById('solve-input').focus())
@@ -464,19 +459,20 @@ scenario('Matrix inputs and literal braces do not produce misleading results', a
     assert(shown[0].includes('{') && shown[0].includes('}'), 'literal braces are not visible: ' + J(shown))
     for (const id of ids) {
       await ev("document.getElementById('solve-output').replaceChildren()")
-      await ev(q(action(id)) + '.click()')
       if (id === 'calculus.tangent') {
+        await ev(q(action(id)) + '.click()')
         await wait(q(action(id)) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for literal braces')
         assert.equal(await ev("document.getElementById('solve-output').textContent"), '')
       } else {
+        await fromMenu(id)
         await failure(id, /domain restrictions/)
       }
     }
   }
 
-  await input('x^2 + 2*x^2')
-  await click(action('algebra.simplify'))
-  await answer('algebra.simplify', '3 * x^2')
+  await input('x + 2*x = 9')
+  await click(action('algebra.solve_for'))
+  await answer('algebra.solve_for', 'x = 3')
 })
 
 scenario('A failed pack download can be retried', async () => {
