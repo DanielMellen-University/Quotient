@@ -1436,3 +1436,15 @@ test('add column keeps every row rectangular and enters the new column', () => {
   assert.deepEqual(doc.caret.path, cellPath(1, 1))
   valid(doc)
 })
+
+test('remove row retains the same column and refuses a zero-height matrix', () => {
+  const doc = filledGrid()
+  setCaret(doc, cellPath(1, 1), 0)
+  resizeMatrix(doc, 'row', -1)
+  assert.deepEqual(doc.caret.path, cellPath(0, 1))
+  assert.deepEqual(doc.root.children[0].cells.map(line => line.map(slot => slot.children[0].value)), [['1', '2']])
+  const before = structuredClone(doc)
+  assert.equal(resizeMatrix(doc, 'row', -1), false)
+  assert.deepEqual(doc, before)
+  valid(doc)
+})

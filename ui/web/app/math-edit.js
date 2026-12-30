@@ -533,13 +533,19 @@ export function matrixCellAt(doc, position = doc.caret) {
 
 export function resizeMatrix(doc, axis, delta) {
   const cell = matrixCellAt(doc)
-  if (!cell || !['row', 'column'].includes(axis) || delta !== 1) return false
+  if (!cell || !['row', 'column'].includes(axis) || (delta !== 1 && (axis !== 'row' || delta !== -1))) return false
   const { value, r, c, depth, index } = cell
   let nextR = r, nextC = c
   if (axis === 'row') {
-    if (value.rows >= MATRIX_EDIT_LIMIT) return false
-    value.cells.splice(++nextR, 0, Array.from({ length: value.cols }, () => emptyRow()))
-    value.rows++
+    if (delta > 0) {
+      if (value.rows >= MATRIX_EDIT_LIMIT) return false
+      value.cells.splice(++nextR, 0, Array.from({ length: value.cols }, () => emptyRow()))
+    } else {
+      if (value.rows === 1) return false
+      value.cells.splice(r, 1)
+      nextR = Math.min(r, value.rows - 2)
+    }
+    value.rows += delta
   } else {
     if (value.cols >= MATRIX_EDIT_LIMIT) return false
     nextC++
