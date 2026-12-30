@@ -212,7 +212,7 @@ export const pinnedTemplateScenarios = [
     },
   },
   {
-    name: 'QT-137 touch keys wrap and remain usable in the 390px graph rail',
+    name: 'QT-137 touch keys scroll and remain usable in the 390px graph rail',
     async fn(page) {
       await page.s.send('Emulation.setDeviceMetricsOverride', {
         width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
@@ -225,11 +225,15 @@ export const pinnedTemplateScenarios = [
           const group = document.querySelector('#graph-keyboard [data-keyboard-region=top]')
           const frame = group.getBoundingClientRect()
           const keys = [...group.querySelectorAll('button')].map(button => button.getBoundingClientRect())
+          group.scrollLeft = group.scrollWidth
+          const last = group.querySelector('button:last-child').getBoundingClientRect()
+          const end = last.left >= frame.left && last.right <= frame.right + 0.5
+          group.scrollLeft = 0
           return { count: keys.length, rows: new Set(keys.map(key => key.y)).size,
-            fits: keys.every(key => key.width >= 44 && key.height >= 44 && key.left >= frame.left && key.right <= frame.right) }
+            fits: end && frame.right <= innerWidth && keys.every(key => key.width >= 44 && key.height >= 44) }
         })()`)
         assert.equal(geometry.count, 11)
-        assert.ok(geometry.rows > 1 && geometry.fits)
+        assert.ok(geometry.rows === 1 && geometry.fits)
         await setSource(page, graph)
         const [x, y] = await position(page, keyButton(graph, 'pi'))
         await page.s.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
@@ -239,7 +243,7 @@ export const pinnedTemplateScenarios = [
         await page.s.send('Emulation.clearDeviceMetricsOverride')
       }
       await page.clickLabel('Solve')
-      return 'all 11 touch targets wrap inside the rail; a real tap inserts pi'
+      return 'all 11 touch targets scroll inside the rail; a real tap inserts pi'
     },
   },
   {
