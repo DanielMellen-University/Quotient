@@ -178,8 +178,11 @@ add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', {
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('subsup', 'calculus', () => ({ nodes: [subsup(emptyRow(), emptyRow(), emptyRow())], baseSlot: 'base' }))
 
-// Matrix tab
-for (let n = 2; n <= 5; n++) add('matrix-' + n + 'x' + n, 'matrix', () => matrixTemplate(n, n))
+// Matrix tab: use the same dimensions for the keys and their insertions.
+export const MATRIX_PRESETS = Object.freeze([
+  ...Array.from({ length: 4 }, (_, i) => ['matrix-' + (i + 2) + 'x' + (i + 2), i + 2, i + 2, 'Matrix']),
+].map(([id, rows, cols, family]) => Object.freeze({ id, rows, cols, family })))
+for (const { id, rows, cols } of MATRIX_PRESETS) add(id, 'matrix', () => matrixTemplate(rows, cols))
 for (let n = 2; n <= 6; n++) add('row-vector-' + n, 'matrix', () => matrixTemplate(1, n))
 for (let n = 2; n <= 7; n++) add('column-vector-' + n, 'matrix', () => matrixTemplate(n, 1))
 add('matrix-custom', 'matrix', () => matrixTemplate(2, 3))

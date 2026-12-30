@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, MATRIX_PRESETS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -165,6 +165,18 @@ function mountGreekKeys(dock, group, keys) {
 
 }
 
+function mountMatrixKeys(dock, group) {
+  for (const { id, rows, cols, family } of MATRIX_PRESETS) {
+    const size = `${rows}×${cols}`
+    const button = node(dock.ownerDocument, 'button', 'keyboard-template', size)
+    button.type = 'button'
+    button.dataset.matrixTemplate = id
+    button.setAttribute('aria-label', family + ' ' + size)
+    connectTemplateButton(button, dock, id)
+    group.append(button)
+  }
+}
+
 const ANGLE_KEY = 'quotient.angleMode'
 
 export function savedAngleMode(win = globalThis) {
@@ -272,6 +284,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.dataset.keyboardGroup = tab.id
     if (tab.id === 'basic') mountBasicKeys(doc, dock, contents)
     else if (tab.id === 'trig') mountTrigGroup(dock, contents)
+    else if (tab.id === 'matrix') mountMatrixKeys(dock, contents)
     else if (tab.id === 'greek-lower') mountGreekKeys(dock, contents, GREEK_LOWER_KEYS)
     else if (tab.id === 'greek-upper') mountGreekKeys(dock, contents, GREEK_UPPER_KEYS)
     if (tab.id === 'numeric') mountScientificKeys(dock, contents)
