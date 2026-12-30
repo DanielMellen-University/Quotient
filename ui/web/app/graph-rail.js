@@ -178,3 +178,21 @@ export function graphDropTarget(rows, rects, id, y) {
   if (!last) return null
   return { id: (graphFolderOf(rows, last) ?? last).id, where: 'after' }
 }
+
+export function graphKeyboardTarget(rows, row, key) {
+  const siblings = rows.filter(item => item.parentId === row.parentId)
+  const index = siblings.indexOf(row)
+  if (index < 0) return null
+  if (key === 'ArrowLeft') {
+    const folder = graphFolderOf(rows, row)
+    return folder ? { id: folder.id, where: 'after' } : null
+  }
+  if (key === 'ArrowRight') {
+    if (row.type === 'folder' || row.parentId !== null) return null
+    const folder = [siblings[index - 1], siblings[index + 1]].find(item => item?.type === 'folder')
+    return folder ? { id: folder.id, where: 'inside' } : null
+  }
+  const offset = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0
+  const target = offset && siblings[index + offset]
+  return target ? { id: target.id, where: offset < 0 ? 'before' : 'after' } : null
+}

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem, graphRowInRail, graphRowShown, graphDropTarget } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem, graphRowInRail, graphRowShown, graphDropTarget, graphKeyboardTarget } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -277,4 +277,20 @@ test('drop hit testing distinguishes header entry, root edges, collapsed childre
   f.collapsed = true
   assert.deepEqual(graphDropTarget(state.rows, rects, a.id, 125), { id: g.id, where: 'before' })
   assert.equal(graphDropTarget(state.rows, rects, null, 50), null)
+})
+
+test('keyboard moves remain in the current group until a horizontal container move', () => {
+  const state = createState()
+  const f = appendGraphRow(state, '', { type: 'folder' })
+  const g = appendGraphRow(state, '', { type: 'folder' })
+  const a = appendGraphRow(state, 'x')
+  const b = appendGraphRow(state, 'y')
+  assert.deepEqual(graphKeyboardTarget(state.rows, a, 'ArrowRight'), { id: g.id, where: 'inside' })
+  moveIntoGraphFolder(state.rows, a.id, f.id)
+  moveIntoGraphFolder(state.rows, b.id, f.id)
+  assert.equal(graphKeyboardTarget(state.rows, a, 'ArrowUp'), null)
+  assert.deepEqual(graphKeyboardTarget(state.rows, a, 'ArrowDown'), { id: b.id, where: 'after' })
+  assert.deepEqual(graphKeyboardTarget(state.rows, a, 'ArrowLeft'), { id: f.id, where: 'after' })
+  assert.deepEqual(graphKeyboardTarget(state.rows, f, 'ArrowDown'), { id: g.id, where: 'after' })
+  assert.equal(graphKeyboardTarget(state.rows, f, 'ArrowRight'), null)
 })
