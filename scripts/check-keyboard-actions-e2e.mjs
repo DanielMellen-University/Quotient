@@ -525,8 +525,11 @@ for (const width of [320, 390]) {
       }
 
       const bar = await layout('#solve-keyboard [data-keyboard-region="bottom"] button')
-      assert.equal(bar.length, 6)
-      within(bar, 'action button')
+      assert.equal(bar.length, 4)
+      for (const b of bar) {
+        assert(b.width >= 44 && b.height >= 44 && b.visibility === 'visible', 'action button is not visible: ' + J(b))
+        assert(Math.abs(b.top - bar[0].top) < 1, 'action buttons are not in one row')
+      }
       for (const b of bar) assert(contrast(b) >= 4.5, 'low contrast in ' + theme + ': ' + J(b))
       for (let i = 0; i < bar.length; i++) for (let j = i + 1; j < bar.length; j++) {
         const a = bar[i], b = bar[j]
@@ -554,7 +557,7 @@ for (const width of [320, 390]) {
       await click('.keyboard-action-dialog [data-variable="x"]')
       await answer('algebra.solve_for', 'x = 2 + -y')
 
-      await click(action('see-all'))
+      await click('#see-all-btn')
       const menu = await layout('#see-all-menu')
       within(menu, 'operations menu')
       assert(menu[0].top >= 0 && menu[0].bottom <= 780.5, 'operations menu is outside the viewport: ' + J(menu))
@@ -566,7 +569,22 @@ for (const width of [320, 390]) {
 
       await click('.tab[data-view="graph"]')
       if (await ev("document.getElementById('graph-keyboard-panel').hidden")) await click('#graph-keyboard .keyboard-toggle')
-      within(await layout('#graph-keyboard [data-keyboard-region="bottom"] button'), 'graph action button')
+      await call(() => {
+        const i = document.querySelector('#rows .row.active input.row-input') || document.querySelector('#rows input.row-input')
+        i.value = 'x^2'
+        i.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await ev("document.querySelector('#graph-keyboard [data-keyboard-region=bottom] button:last-of-type').scrollIntoView({block: 'nearest', inline: 'end'})")
+      const graphBar = await layout('#graph-keyboard [data-keyboard-region="bottom"]')
+      assert.equal(graphBar.length, 1)
+      await ev("new Promise(r => setTimeout(r, 50))")
+      const graphButtons = await layout('#graph-keyboard [data-keyboard-region="bottom"] button')
+      assert.equal(graphButtons.length, 4)
+      for (const b of graphButtons) {
+        assert(b.width >= 44 && b.height >= 44 && b.visibility === 'visible')
+        assert(Math.abs(b.top - graphButtons[0].top) < 1)
+      }
+      within(graphBar, 'graph action bar')
       await click('#graph-keyboard .keyboard-toggle')
       await click('.tab[data-view="solve"]')
       if (theme === 'light') await click('#theme-btn')
