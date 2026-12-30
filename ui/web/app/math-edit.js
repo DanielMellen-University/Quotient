@@ -567,6 +567,23 @@ export function resizeMatrix(doc, axis, delta) {
   return setCaret(doc, [...doc.caret.path.slice(0, depth), { index, slot: `cell:${nextR}:${nextC}` }], 0)
 }
 
+// All rows are prepared before editing. An out-of-bounds grid is never
+// clipped and never rewrites the surrounding expression.
+export function pasteMatrixCells(doc, cells) {
+  const cell = matrixCellAt(doc)
+  const width = cells[0]?.length
+  if (!cell || !hasMatrixCellSelection(doc, cell) || !width ||
+      cells.some(line => line.length !== width)) return false
+  const { value, r, c, depth, index } = cell
+  if (r + cells.length > value.rows || c + width > value.cols) return false
+  for (const [dr, line] of cells.entries()) {
+    for (const [dc, row] of line.entries()) value.cells[r + dr][c + dc] = cloneNode(row)
+  }
+  const lastR = r + cells.length - 1, lastC = c + width - 1
+  const path = [...doc.caret.path.slice(0, depth), { index, slot: `cell:${lastR}:${lastC}` }]
+  return setCaret(doc, path, endOffset(value.cells[lastR][lastC]))
+}
+
 // Matrix tabs visit filled as well as empty cells. A null result means
 // the caret is outside a matrix; false lets the browser move focus at edges.
 export function moveMatrixCellByTab(doc, direction) {

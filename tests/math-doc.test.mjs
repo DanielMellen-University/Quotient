@@ -1410,7 +1410,7 @@ test('custom matrix inserts exact bounded dimensions at the current slot', () =>
   }
 })
 
-import { matrixCellAt, moveMatrixCellByTab, resizeMatrix } from '../ui/web/app/math-edit.js'
+import { matrixCellAt, moveMatrixCellByTab, pasteMatrixCells, resizeMatrix } from '../ui/web/app/math-edit.js'
 
 const cellPath = (r, c, index = 0) => [{ index, slot: `cell:${r}:${c}` }]
 const filledGrid = () => createDocument([matrix(2, 2, [[[num(1)], [num(2)]], [[num(3)], [num(4)]]])])
@@ -1488,5 +1488,20 @@ test('matrix Tab visits filled cells in order and releases at both edges', () =>
   assert.equal(moveMatrixCellByTab(doc, 1), false)
   assert.equal(moveMatrixCellByTab(doc, -1), true)
   assert.deepEqual(doc.caret.path, cellPath(1, 0))
+  valid(doc)
+})
+
+test('grid paste is an atomic rectangle at the active cell', () => {
+  const doc = filledGrid()
+  const cells = [[row([num(5)]), emptyRow()]]
+  setCaret(doc, cellPath(1, 1), 1)
+  const before = structuredClone(doc)
+  assert.equal(pasteMatrixCells(doc, cells), false)
+  assert.deepEqual(doc, before)
+  setCaret(doc, cellPath(1, 0), 1)
+  assert.equal(pasteMatrixCells(doc, cells), doc)
+  assert.deepEqual(doc.root.children[0].cells.map(line => line.map(slot => slot.children[0].value)), [['1', '2'], ['5', undefined]])
+  assert.deepEqual(doc.caret, { path: cellPath(1, 1), offset: 0 })
+  assert.notEqual(doc.root.children[0].cells[1][0], cells[0][0])
   valid(doc)
 })
