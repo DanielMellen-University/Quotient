@@ -701,6 +701,37 @@ async function testFolderBinding(page) {
   return 'moving and hiding a slider definition does not change its binding precedence or editability'
 }
 
+async function testFolderCancel(page) {
+  await graph(page)
+  await page.s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 980, deviceScaleFactor: 1, mobile: false })
+  try {
+    await add(page, 'folder')
+    const expected = await folderTree(page)
+    const coords = await page.evaluate(`(() => {
+      const rail = document.querySelector('#rail')
+      const header = rail.querySelector('.rail-head').getBoundingClientRect()
+      const row = document.querySelector('.row[data-number="3"]')
+      const grip = document.querySelector('.row[data-number="2"] .row-reorder')
+      const a = grip.getBoundingClientRect(), b = row.getBoundingClientRect()
+      return [a.left + a.width / 2, a.top + a.height / 2, b.top + b.height / 2, header.bottom, rail.getBoundingClientRect().bottom]
+    })()`)
+    const [x, y, to, top, bottom] = coords
+    assert.ok(y > top && to < bottom && Math.abs(y - to) >= 5)
+    await mouse(page, 'mousePressed', x, y)
+    await mouse(page, 'mouseMoved', x, to)
+    assert.equal(await page.evaluate('document.querySelectorAll(".drop-inside").length'), 1)
+    await page.key('Escape')
+    await mouse(page, 'mouseReleased', x, to)
+    await safeRail(page)
+    assert.equal(await page.evaluate('document.querySelectorAll(".drop-inside").length'), 0)
+    assert.deepEqual(await folderTree(page), expected)
+    assert.equal(await page.evaluate('document.querySelector("#rail").scrollWidth === document.querySelector("#rail").clientWidth'), true)
+  } finally {
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  return 'phone-sized rail keeps pointer cancellation and consumes no horizontal space'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -721,4 +752,5 @@ export const graphRailScenarios = [
   ["QT-214 notes escape markup and typeset explicit inline math without plotting", testFolderNotes],
   ["QT-214 folder hide removes owned plot pins and restores them on show", testFolderPins],
   ["QT-214 folder-hidden slider definitions still bind external curves", testFolderBinding],
+  ["QT-214 mobile folder-target cancellation clears the inside marker", testFolderCancel],
 ].map(([name, fn]) => ({ name, fn }))
