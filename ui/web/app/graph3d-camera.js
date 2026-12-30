@@ -32,3 +32,33 @@ export function cameraAxes(camera) {
     back: [s * h, -c * h, p],
   }
 }
+
+export const FIELD_OF_VIEW = Math.PI / 4
+export const MIN_DISTANCE = 2.4
+export const MAX_DISTANCE = 54
+
+function targetShift(camera, pixelX, pixelY, height, deltaDistance) {
+  const scale = 2 * Math.tan(FIELD_OF_VIEW / 2) * deltaDistance / height
+  const { right, up } = cameraAxes(camera)
+  return camera.target.map((value, i) => value + scale * (pixelX * right[i] - pixelY * up[i]))
+}
+
+function validScreenInput(x, y, height) {
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(height) && height > 0
+}
+
+// Width is unnecessary: perspective uses the same world units per CSS pixel
+// on both axes. Move the target opposite the drag to move the scene with it.
+export function pan(camera, deltaX, deltaY, height) {
+  if (!validScreenInput(deltaX, deltaY, height)) return camera
+  return { ...camera, target: targetShift(camera, -deltaX, -deltaY, height, camera.distance) }
+}
+
+// Anchor the point under the cursor on the plane through the orbit target.
+// The ray's depth relative to other terrain may change as perspective changes.
+export function zoom(camera, scale, cursorX, cursorY, height) {
+  if (!Number.isFinite(scale) || scale <= 0 || !validScreenInput(cursorX, cursorY, height)) return camera
+  const distance = clamp(camera.distance * scale, MIN_DISTANCE, MAX_DISTANCE)
+  if (distance === camera.distance) return camera
+  return { ...camera, distance, target: targetShift(camera, cursorX, cursorY, height, camera.distance - distance) }
+}
