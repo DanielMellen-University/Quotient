@@ -12,6 +12,7 @@ export function mountViewport(dialog) {
   let renderer, frame = 0, gesture = null, inertia = null
   const panTool = controls.querySelector('[data-graph3d-pan]')
   let panMode = false
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
   status.hidden = true
   try { renderer = createRenderer(canvas) } catch { renderer = null }
@@ -27,6 +28,7 @@ export function mountViewport(dialog) {
   dialog.dataset.state = 'ready'
   function render(now) {
     frame = 0
+    if (inertia && reducedMotion.matches) inertia = null
     if (inertia) {
       const step = advanceOrbit(camera, inertia, now - inertia.at)
       camera = step.camera
@@ -77,6 +79,7 @@ export function mountViewport(dialog) {
   }, listen)
 
   panTool.addEventListener('click', () => {
+    cancelGesture()
     panMode = !panMode
     panTool.setAttribute('aria-pressed', String(panMode))
     canvas.dataset.tool = panMode ? 'pan' : 'orbit'
@@ -114,7 +117,7 @@ export function mountViewport(dialog) {
   }, listen)
   function endGesture(event) {
     if (gesture?.id !== event.pointerId) return
-    if (event.type === 'pointerup' && gesture.motion && event.timeStamp - gesture.at < 90) {
+    if (event.type === 'pointerup' && !reducedMotion.matches && gesture.motion && event.timeStamp - gesture.at < 90) {
       inertia = { ...gesture.motion, at: event.timeStamp }
       schedule()
     }
@@ -125,13 +128,24 @@ export function mountViewport(dialog) {
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     canvas.addEventListener(name, endGesture, listen)
   }
+  function cancelGesture() {
+    const id = gesture?.id
+    gesture = null
+    inertia = null
+    if (id !== undefined && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id)
+    delete canvas.dataset.dragging
+    canvas.dataset.tool = panMode ? 'pan' : 'orbit'
+  }
+  window.addEventListener('blur', cancelGesture, listen)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancelGesture()
+  }, listen)
   const resize = new ResizeObserver(schedule)
   resize.observe(canvas)
   schedule()
   return () => {
     abort.abort()
-    if (gesture && canvas.hasPointerCapture(gesture.id)) canvas.releasePointerCapture(gesture.id)
-    delete canvas.dataset.dragging
+    cancelGesture()
     resize.disconnect()
     cancelAnimationFrame(frame)
     renderer.dispose()
