@@ -1,4 +1,4 @@
-import { cameraMatrix, cameraPreset, createCamera, orbit } from './graph3d-camera.js'
+import { cameraMatrix, cameraPreset, createCamera, orbit, pan } from './graph3d-camera.js'
 import { createRenderer, sizeCanvas } from './graph3d-render.js'
 
 export function mountViewport(dialog) {
@@ -9,6 +9,8 @@ export function mountViewport(dialog) {
   const listen = { signal: abort.signal }
   let camera = createCamera()
   let renderer, frame = 0, gesture = null
+  const panTool = controls.querySelector('[data-graph3d-pan]')
+  let panMode = false
 
   status.hidden = true
   try { renderer = createRenderer(canvas) } catch { renderer = null }
@@ -37,12 +39,20 @@ export function mountViewport(dialog) {
       schedule()
     }, listen)
   }
+  panTool.addEventListener('click', () => {
+    panMode = !panMode
+    panTool.setAttribute('aria-pressed', String(panMode))
+    canvas.dataset.tool = panMode ? 'pan' : 'orbit'
+    canvas.focus({ preventScroll: true })
+  }, listen)
+
   // Capture this pointer so a drag can finish outside the canvas.
   canvas.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0 || gesture) return
-    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: panMode || event.shiftKey }
     canvas.setPointerCapture(event.pointerId)
     canvas.dataset.dragging = 'true'
+    if (gesture.pan) canvas.dataset.tool = 'pan'
     canvas.focus({ preventScroll: true })
     event.preventDefault()
   }, listen)
@@ -52,12 +62,13 @@ export function mountViewport(dialog) {
     const dy = event.clientY - gesture.y
     gesture.x = event.clientX
     gesture.y = event.clientY
-    camera = orbit(camera, -dx * 0.009, dy * 0.009)
+    camera = gesture.pan ? pan(camera, dx, dy, canvas.getBoundingClientRect().height) : orbit(camera, -dx * 0.009, dy * 0.009)
     schedule()
   }, listen)
   function endGesture(event) {
     if (gesture?.id !== event.pointerId) return
     gesture = null
+    canvas.dataset.tool = panMode ? 'pan' : 'orbit'
     delete canvas.dataset.dragging
   }
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
@@ -73,6 +84,8 @@ export function mountViewport(dialog) {
     resize.disconnect()
     cancelAnimationFrame(frame)
     renderer.dispose()
+    panTool.setAttribute('aria-pressed', 'false')
+    delete canvas.dataset.tool
     controls.hidden = true
     status.hidden = true
     delete dialog.dataset.state
