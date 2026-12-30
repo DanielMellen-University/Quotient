@@ -538,3 +538,18 @@ export function createSyntaxQueue(check, report, {
     reset,
   }
 }
+
+// A successful parse confirms syntax, not whether Graph can plot the input.
+// Detect editor intent only after success and honor the typed matrix result.
+export function detectSyntaxIntent(doc, syntax) {
+  if (syntax?.kind !== 'valid') return null
+  if (syntax.matrix) return 'Matrix'
+  const root = doc.root || doc
+  let outer = root
+  while (outer.children.length === 1 && outer.children[0].type === 'paren') outer = outer.children[0].body
+  if (outer.children.some(node => node.type === 'token' && node.value === '=')) return 'Equation'
+  const containsIntegral = row => row.children.some(node =>
+    node.type === 'bigop' && node.op === 'integral' ||
+    slotNames(node).some(slot => containsIntegral(getSlot(node, slot))))
+  return containsIntegral(root) ? 'Integral' : 'Expression'
+}

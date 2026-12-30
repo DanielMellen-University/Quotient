@@ -736,3 +736,16 @@ test('late results cannot paint an earlier request or an editor that was retired
   await Promise.resolve()
   assert.deepEqual(states.at(-1), { kind: 'pending', source: 'retired' })
 })
+
+import { detectSyntaxIntent } from '../math-editor.js'
+
+test('intent comes from successful syntax and distinguishes outer equations, integrals and matrices', () => {
+  const intent = text => detectSyntaxIntent(documentFromTyping(text), { kind: 'valid' })
+  assert.equal(intent('((y=x^2))'), 'Equation')
+  assert.equal(intent('int(x,x)+2'), 'Integral')
+  assert.equal(intent('f(y=x)'), 'Expression')
+  assert.equal(intent('x<3'), 'Expression')
+  const matrixDoc = documentFromTyping('[[1,2],[3,4]]')
+  assert.equal(detectSyntaxIntent(matrixDoc, { kind: 'valid', matrix: true }), 'Matrix')
+  assert.equal(detectSyntaxIntent(matrixDoc, { kind: 'invalid', matrix: true }), null)
+})
