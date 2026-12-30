@@ -143,6 +143,19 @@ scenario('QT-149 leaves incomplete fraction and matrix cells neutral without sup
   return 'neutral structured placeholders, ragged matrix error, and three intents'
 })
 
+scenario('QT-149 marks visible unclosed openers only and does not underline hidden radical source', async page => {
+  await page.load()
+  for (const [source, visible] of [['(x+y', true], ['sqrt(3', false], ['√(3', false]]) {
+    await syntaxWrite(page, 'Math input', source)
+    const bad = await syntaxSettled(page, solveSyntaxField, 'invalid')
+    assert(bad.invalid === 'true' && /unclosed parenthesis/i.test(bad.message) && !bad.marks.length,
+      'an unclosed delimiter lacks a diagnostic or marked unrelated body content')
+    assert(visible ? bad.openers.length === 1 && bad.openers[0].paren && bad.openers[0].visible && bad.openers[0].narrow :
+      !bad.openers.length, 'incorrect visible opening mark: ' + source)
+  }
+  return 'unclosed literal fence is precise; source-only glyph stays message-only'
+})
+
 // END QT149 LIVE SYNTAX
 
 scenario('solve input shows a typeset view and keeps its value', async page => {
