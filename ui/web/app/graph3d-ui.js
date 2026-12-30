@@ -1,4 +1,4 @@
-import { cameraMatrix, cameraPreset, createCamera } from './graph3d-camera.js'
+import { cameraMatrix, cameraPreset, createCamera, orbit } from './graph3d-camera.js'
 import { createRenderer, sizeCanvas } from './graph3d-render.js'
 
 export function mountViewport(dialog) {
@@ -8,7 +8,7 @@ export function mountViewport(dialog) {
   const abort = new AbortController()
   const listen = { signal: abort.signal }
   let camera = createCamera()
-  let renderer, frame = 0
+  let renderer, frame = 0, gesture = null
 
   status.hidden = true
   try { renderer = createRenderer(canvas) } catch { renderer = null }
@@ -37,11 +37,39 @@ export function mountViewport(dialog) {
       schedule()
     }, listen)
   }
+  // Capture this pointer so a drag can finish outside the canvas.
+  canvas.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0 || gesture) return
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    canvas.setPointerCapture(event.pointerId)
+    canvas.dataset.dragging = 'true'
+    canvas.focus({ preventScroll: true })
+    event.preventDefault()
+  }, listen)
+  canvas.addEventListener('pointermove', event => {
+    if (gesture?.id !== event.pointerId) return
+    const dx = event.clientX - gesture.x
+    const dy = event.clientY - gesture.y
+    gesture.x = event.clientX
+    gesture.y = event.clientY
+    camera = orbit(camera, -dx * 0.009, dy * 0.009)
+    schedule()
+  }, listen)
+  function endGesture(event) {
+    if (gesture?.id !== event.pointerId) return
+    gesture = null
+    delete canvas.dataset.dragging
+  }
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(name, endGesture, listen)
+  }
   const resize = new ResizeObserver(schedule)
   resize.observe(canvas)
   schedule()
   return () => {
     abort.abort()
+    if (gesture && canvas.hasPointerCapture(gesture.id)) canvas.releasePointerCapture(gesture.id)
+    delete canvas.dataset.dragging
     resize.disconnect()
     cancelAnimationFrame(frame)
     renderer.dispose()
