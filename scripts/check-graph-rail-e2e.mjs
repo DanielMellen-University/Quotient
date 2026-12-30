@@ -614,6 +614,27 @@ async function testFolderVisibility(page) {
   return 'collapse preserves curves; inherited hide restores only individually enabled children'
 }
 
+async function testFolderBlocks(page) {
+  await graph(page)
+  await add(page, 'note')
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowRight')
+  await keyboardRowMove(page, 4, 'ArrowUp')
+  const group = (await folderTree(page)).find(r => r.number === 4)
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent]), [[1, 0], [4, 0], [3, group.id], [2, 0]])
+  await add(page, 'folder')
+  await dragRowTo(page, 4, 5, .5)
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent]), [[1, 0], [2, 0], [5, 0], [4, 0], [3, group.id]])
+  await editRowField(page, '.note-input', 'Keep me')
+  await page.evaluate('window.__qt214Note = document.querySelector(".note-input")')
+  await click(page, numberRow(4) + ' .folder-collapse')
+  await click(page, numberRow(4) + ' .del')
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent, r.hidden]), [[1, 0, false], [2, 0, false], [5, 0, false], [3, 0, false]])
+  assert.equal(await page.evaluate('window.__qt214Note === document.querySelector(".note-input") && window.__qt214Note.value === "Keep me"'), true)
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Note 3')
+  return 'root folder blocks do not nest; deleting a collapsed folder retains its actual editable child'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -630,4 +651,5 @@ export const graphRailScenarios = [
   ["QT-214 folder title and counts follow keyboard membership", testFolderTitle],
   ["QT-214 pointer enters and exits a folder with the same editor node", testFolderDrag],
   ["QT-214 collapse only changes rail projection; hidden folders preserve child toggles", testFolderVisibility],
+  ["QT-214 folder blocks move together and deletion retains their children", testFolderBlocks],
 ].map(([name, fn]) => ({ name, fn }))
