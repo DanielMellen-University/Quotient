@@ -48,258 +48,6 @@ function solveView(expr) {
 const scenarios = []
 const scenario = (name, fn) => scenarios.push({ name, fn })
 
-// BEGIN QT149 LIVE SYNTAX
-const syntaxEval = (page, fn, ...args) =>
-  page.evaluate('(' + fn.toString() + ')(...' + JSON.stringify(args) + ')')
-
-const solveSyntaxField = '#solve-input'
-const graphSyntaxField = number => '#rows .row[data-number="' + number + '"] .row-input'
-
-async function syntaxWrite(page, label, text) {
-  await page.clickLabel(label)
-  await page.key('a', 2)
-  await page.s.send('Input.insertText', { text })
-}
-
-async function syntaxRead(page, selector) {
-  return syntaxEval(page, name => {
-    const input = document.querySelector(name)
-    const hint = document.getElementById(input.getAttribute('aria-describedby'))
-    const host = input.closest('.mq-host')
-    return {
-      value: input.value, focused: document.activeElement === input,
-      state: hint?.dataset.validation, message: hint?.textContent,
-      invalid: input.getAttribute('aria-invalid'),
-      marks: [...host.querySelectorAll('.mq-syntax-error')].map(node => ({
-        glyph: node.textContent, path: node.parentElement.dataset.path,
-        underline: getComputedStyle(node, '::after').borderBottomStyle,
-      })),
-      openers: [...host.querySelectorAll('.mq-syntax-opening')].map(node => ({
-        paren: node.matches('svg.mq-fence-paren'),
-        visible: getComputedStyle(node).boxShadow !== 'none',
-        narrow: node.getBoundingClientRect().width < node.closest('.mq-child').getBoundingClientRect().width,
-      })),
-    }
-  }, selector)
-}
-
-async function syntaxSettled(page, selector, state) {
-  await page.waitFor(async () => (await syntaxRead(page, selector)).state === state,
-    3500, 'live syntax did not reach ' + state + ' for ' + selector)
-  return syntaxRead(page, selector)
-}
-
-async function observeSyntaxCore(page) {
-  await syntaxEval(page, async () => {
-    const { instance } = await globalThis.__quotientPacks.load('core')
-    const call = instance.call.bind(instance)
-    globalThis.__qt149Requests = []
-    instance.call = request => {
-      if (request?.op === 'core.parse') globalThis.__qt149Requests.push(request)
-      return call(request)
-    }
-  })
-}
-
-scenario('QT-149 Solve uses untrimmed v2 source and precisely underlines a Unicode-offset error', async page => {
-  await page.load()
-  await observeSyntaxCore(page)
-  const source = '  π + * 3  '
-  await syntaxWrite(page, 'Math input', source)
-  const bad = await syntaxSettled(page, solveSyntaxField, 'invalid')
-  assert(bad.value === source && bad.focused && bad.invalid === 'true' && bad.message, 'missing associated Solve error')
-  assert(JSON.stringify(bad.marks) === JSON.stringify([{ glyph: '⋅', path: '', underline: 'dotted' }]),
-    'diagnostic marked more than the unexpected operator')
-  const request = (await page.evaluate('globalThis.__qt149Requests')).at(-1)
-  assert(JSON.stringify(request) === JSON.stringify({ v: 2, op: 'core.parse', input: { source }, options: { steps: false } }),
-    'live request was trimmed or used the wrong options')
-  await syntaxWrite(page, 'Math input', 'π + 3')
-  const fixed = await syntaxSettled(page, solveSyntaxField, 'valid')
-  assert(fixed.invalid === null && !fixed.marks.length && fixed.focused, 'correcting the source did not clear the diagnostic')
-  return 'shipped request contract, exact span, focus and accessibility'
-})
-
-scenario('QT-149 leaves incomplete fraction and matrix cells neutral without suppressing ragged matrix errors', async page => {
-  await page.load()
-  await observeSyntaxCore(page)
-  for (const source of ['2/', '[[1,],[2,3]]']) {
-    await syntaxWrite(page, 'Math input', source)
-    const incomplete = await syntaxSettled(page, solveSyntaxField, 'incomplete')
-    assert(incomplete.invalid === null && !incomplete.marks.length && incomplete.message === 'Fill the empty math slots.',
-      'a real empty slot was painted as invalid')
-  }
-  const ragged = '[[1],[2,3]]'
-  await syntaxWrite(page, 'Math input', ragged)
-  const invalid = await syntaxSettled(page, solveSyntaxField, 'invalid')
-  assert(invalid.invalid === 'true' && /same width/i.test(invalid.message), 'artificial empty padding suppressed RaggedMatrix')
-  const requests = (await page.evaluate('globalThis.__qt149Requests')).map(req => req.input.source)
-  assert(!requests.includes('2/') && !requests.includes('[[1,],[2,3]]') && requests.includes(ragged),
-    'only the real malformed source should go to core')
-  for (const [text, intent] of [['y=x^2', 'Equation'], ['int(x,x)', 'Integral'], ['[[1,2],[3,4]]', 'Matrix']]) {
-    await syntaxWrite(page, 'Math input', text)
-    const valid = await syntaxSettled(page, solveSyntaxField, 'valid')
-    assert(valid.message === 'Detected: ' + intent && valid.invalid === null, 'incorrect parser-confirmed intent: ' + text)
-  }
-  return 'neutral structured placeholders, ragged matrix error, and three intents'
-})
-
-scenario('QT-149 marks visible unclosed openers only and does not underline hidden radical source', async page => {
-  await page.load()
-  for (const [source, visible] of [['(x+y', true], ['sqrt(3', false], ['√(3', false]]) {
-    await syntaxWrite(page, 'Math input', source)
-    const bad = await syntaxSettled(page, solveSyntaxField, 'invalid')
-    assert(bad.invalid === 'true' && /unclosed parenthesis/i.test(bad.message) && !bad.marks.length,
-      'an unclosed delimiter lacks a diagnostic or marked unrelated body content')
-    assert(visible ? bad.openers.length === 1 && bad.openers[0].paren && bad.openers[0].visible && bad.openers[0].narrow :
-      !bad.openers.length, 'incorrect visible opening mark: ' + source)
-  }
-  return 'unclosed literal fence is precise; source-only glyph stays message-only'
-})
-
-async function syntaxClick(page, selector) {
-  const point = await syntaxEval(page, selected => {
-    const element = document.querySelector(selected)
-    element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    const { x, y, width, height } = element.getBoundingClientRect()
-    return [x + width / 2, y + height / 2]
-  }, selector)
-  await page.clickAt(...point)
-}
-
-scenario('QT-149 Graph diagnostics keep stable expression identity across a typed row and reorder', async page => {
-  await page.load()
-  await page.clickLabel('Graph')
-  await syntaxClick(page, '#add-row')
-  await syntaxClick(page, '#add-item-menu [data-type="note"]')
-  await syntaxWrite(page, 'Math input 1', '1/(x + @)')
-  const first = await syntaxSettled(page, graphSyntaxField(1), 'invalid')
-  assert(first.focused && first.invalid === 'true' &&
-    JSON.stringify(first.marks) === JSON.stringify([{ glyph: '@', path: '0.denominator/0.body', underline: 'dotted' }]),
-    'Graph did not isolate the denominator token')
-  const idBefore = await syntaxEval(page, () => {
-    const row = document.querySelector('.row[data-number="1"]')
-    globalThis.__qt149GraphField = row.querySelector('input')
-    return row.dataset.id
-  })
-  await syntaxClick(page, '.row[data-number="1"] .row-reorder')
-  for (const type of ['rawKeyDown', 'keyUp']) {
-    await page.s.send('Input.dispatchKeyEvent', { type, key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, modifiers: 1 })
-  }
-  const after = await syntaxEval(page, () => {
-    const row = document.querySelector('.row[data-number="1"]')
-    return {
-      id: row.dataset.id, position: [...row.parentElement.children].indexOf(row),
-      same: row.querySelector('input') === globalThis.__qt149GraphField,
-      noteValidation: document.querySelector('.row[data-type="note"] [aria-invalid], .row[data-type="note"] [data-validation]') !== null,
-    }
-  })
-  assert(after.same && after.id === idBefore && after.position === 1 && !after.noteValidation, 'syntax state followed an index or typed note')
-  const neighbor = await syntaxSettled(page, graphSyntaxField(2), 'valid')
-  assert(neighbor.value === 'y = x^2/4 - 2' && neighbor.invalid === null && !neighbor.marks.length,
-    'unrelated Graph expression received a diagnostic')
-  return 'real keyboard reorder, stable editor identity, typed-row and neighbor isolation'
-})
-
-scenario('QT-149 cancels deleted Graph rows and validates only the newest burst snapshot', async page => {
-  await page.load()
-  await page.clickLabel('Graph')
-  await observeSyntaxCore(page)
-  const detached = await syntaxEval(page, () => {
-    const row = document.querySelector('.row[data-number="1"]')
-    const field = row.querySelector('.row-input')
-    field.value = 'retired + @'
-    field.dispatchEvent(new Event('input', { bubbles: true }))
-    row.querySelector('button.del').click()
-    return !field.isConnected
-  })
-  assert(detached, 'test did not detach the expression under validation')
-  await syntaxSettled(page, graphSyntaxField(2), 'valid')
-  await page.clickLabel('Solve')
-  const pending = await syntaxEval(page, () => {
-    const field = document.querySelector('#solve-input')
-    field.value = 'q + * 4'
-    field.value = 'q + * 5'
-    field.value = 'q + 6'
-    return document.querySelector('#solve-hint').dataset.validation
-  })
-  assert(pending === 'pending', 'programmatic burst synchronously parsed or painted a stale error')
-  await syntaxSettled(page, solveSyntaxField, 'valid')
-  const requests = (await page.evaluate('globalThis.__qt149Requests')).map(req => req.input.source)
-  assert(!requests.includes('retired + @') &&
-    JSON.stringify(requests.filter(source => source.startsWith('q'))) === JSON.stringify(['q + 6']),
-    'parser received a retired or superseded draft')
-  return 'queued work canceled on delete; one final source from a rapid burst'
-})
-
-scenario('QT-149 defers IME feedback until the composed edit is committed', async page => {
-  await page.load()
-  await syntaxWrite(page, 'Math input', 'π + * 3')
-  await syntaxSettled(page, solveSyntaxField, 'invalid')
-  await observeSyntaxCore(page)
-  const paused = await syntaxEval(page, () => {
-    const field = document.querySelector('#solve-input')
-    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
-    field.value = 'ime + @'
-    field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, data: '@', inputType: 'insertCompositionText' }))
-    return {
-      state: document.querySelector('#solve-hint').dataset.validation,
-      marked: !!field.closest('.mq-host').querySelector('.mq-syntax-error'),
-      invalid: field.getAttribute('aria-invalid'),
-    }
-  })
-  assert(paused.state === 'pending' && !paused.marked && paused.invalid === null, 'stale styling remained while composing')
-  await new Promise(resolve => setTimeout(resolve, 350))
-  assert(!(await page.evaluate('globalThis.__qt149Requests')).length, 'in-progress composition reached the parser')
-  await syntaxEval(page, () => {
-    const field = document.querySelector('#solve-input')
-    field.value = 'π + 6'
-    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'π' }))
-    field.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  const valid = await syntaxSettled(page, solveSyntaxField, 'valid')
-  const requests = await page.evaluate('globalThis.__qt149Requests')
-  assert(valid.value === 'π + 6' && requests.length === 1 && requests[0].input.source === valid.value,
-    'committed composition should validate exactly once')
-  return 'composing text never parsed; committed Unicode text validated once'
-})
-
-scenario('QT-149 keeps incompatible parser replies neutral and accepts non-plottable syntax', async page => {
-  await page.load()
-  await syntaxEval(page, async () => {
-    const { instance } = await globalThis.__quotientPacks.load('core')
-    const call = instance.call.bind(instance)
-    instance.call = request => request?.op === 'core.parse' && request.input.source === 'fallbackProbe'
-      ? { v: 1, ok: true, result: { kind: 'expression' } } : call(request)
-  })
-  await syntaxWrite(page, 'Math input', 'fallbackProbe')
-  const unavailable = await syntaxSettled(page, solveSyntaxField, 'unavailable')
-  assert(unavailable.invalid === null && !unavailable.marks.length && /unavailable/.test(unavailable.message),
-    'legacy response made a false syntax assertion')
-  await page.clickLabel('Graph')
-  await syntaxWrite(page, 'Math input 1', '[[1,2],[3,4]]')
-  const valid = await syntaxSettled(page, graphSyntaxField(1), 'valid')
-  assert(valid.invalid === null && !valid.marks.length && valid.message.includes('Detected: Matrix'),
-    'plot capability was conflated with parser validity')
-  return 'legacy response is neutral; a matrix can be valid without being a curve'
-})
-
-scenario('QT-149 undo and redo validate restored editor snapshots instead of restoring stale marks', async page => {
-  await page.load()
-  await syntaxWrite(page, 'Math input', 'π + * 3')
-  await syntaxSettled(page, solveSyntaxField, 'invalid')
-  await syntaxWrite(page, 'Math input', 'π + 3')
-  await syntaxSettled(page, solveSyntaxField, 'valid')
-  await page.key('z', 2)
-  const undone = await syntaxSettled(page, solveSyntaxField, 'invalid')
-  assert(undone.value === 'π + * 3' && undone.marks.length === 1 && undone.focused, 'undo did not revalidate the restored text')
-  await page.key('y', 2)
-  const redone = await syntaxSettled(page, solveSyntaxField, 'valid')
-  assert(redone.value === 'π + 3' && !redone.marks.length && redone.invalid === null, 'redo retained an invalid source mark')
-  return 'undo restores only source and caret; redo clears the new parser result'
-})
-
-// END QT149 LIVE SYNTAX
-
 scenario('solve input shows a typeset view and keeps its value', async page => {
   const state = await page.evaluate("(() => { const i = document.getElementById('solve-input'); const h = i.closest('.mq-host'); return { host: !!h, view: !!(h && h.querySelector('.mq-view .mq-math')), value: i.value, label: i.getAttribute('aria-label'), visible: i.getClientRects().length > 0, color: getComputedStyle(i).color } })()")
   assert(state.host && state.view, 'solve input has no typeset view: ' + JSON.stringify(state))
@@ -593,6 +341,259 @@ scenario('graph rail rows render typeset expressions', async page => {
   assert(view.frac === 1 && view.sup === 1, 'rail row did not typeset the fraction and square: ' + JSON.stringify(view))
   return 'rail rows typeset, row 1 shows a fraction and a square'
 })
+
+// Existing startup scenarios run before these isolated reload-and-edit cases.
+// BEGIN QT149 LIVE SYNTAX
+const syntaxEval = (page, fn, ...args) =>
+  page.evaluate('(' + fn.toString() + ')(...' + JSON.stringify(args) + ')')
+
+const solveSyntaxField = '#solve-input'
+const graphSyntaxField = number => '#rows .row[data-number="' + number + '"] .row-input'
+
+async function syntaxWrite(page, label, text) {
+  await page.clickLabel(label)
+  await page.key('a', 2)
+  await page.s.send('Input.insertText', { text })
+}
+
+async function syntaxRead(page, selector) {
+  return syntaxEval(page, name => {
+    const input = document.querySelector(name)
+    const hint = document.getElementById(input.getAttribute('aria-describedby'))
+    const host = input.closest('.mq-host')
+    return {
+      value: input.value, focused: document.activeElement === input,
+      state: hint?.dataset.validation, message: hint?.textContent,
+      invalid: input.getAttribute('aria-invalid'),
+      marks: [...host.querySelectorAll('.mq-syntax-error')].map(node => ({
+        glyph: node.textContent, path: node.parentElement.dataset.path,
+        underline: getComputedStyle(node, '::after').borderBottomStyle,
+      })),
+      openers: [...host.querySelectorAll('.mq-syntax-opening')].map(node => ({
+        paren: node.matches('svg.mq-fence-paren'),
+        visible: getComputedStyle(node).boxShadow !== 'none',
+        narrow: node.getBoundingClientRect().width < node.closest('.mq-child').getBoundingClientRect().width,
+      })),
+    }
+  }, selector)
+}
+
+async function syntaxSettled(page, selector, state) {
+  await page.waitFor(async () => (await syntaxRead(page, selector)).state === state,
+    3500, 'live syntax did not reach ' + state + ' for ' + selector)
+  return syntaxRead(page, selector)
+}
+
+async function observeSyntaxCore(page) {
+  await syntaxEval(page, async () => {
+    const { instance } = await globalThis.__quotientPacks.load('core')
+    const call = instance.call.bind(instance)
+    globalThis.__qt149Requests = []
+    instance.call = request => {
+      if (request?.op === 'core.parse') globalThis.__qt149Requests.push(request)
+      return call(request)
+    }
+  })
+}
+
+scenario('QT-149 Solve uses untrimmed v2 source and precisely underlines a Unicode-offset error', async page => {
+  await page.load()
+  await observeSyntaxCore(page)
+  const source = '  π + * 3  '
+  await syntaxWrite(page, 'Math input', source)
+  const bad = await syntaxSettled(page, solveSyntaxField, 'invalid')
+  assert(bad.value === source && bad.focused && bad.invalid === 'true' && bad.message, 'missing associated Solve error')
+  assert(JSON.stringify(bad.marks) === JSON.stringify([{ glyph: '⋅', path: '', underline: 'dotted' }]),
+    'diagnostic marked more than the unexpected operator')
+  const request = (await page.evaluate('globalThis.__qt149Requests')).at(-1)
+  assert(JSON.stringify(request) === JSON.stringify({ v: 2, op: 'core.parse', input: { source }, options: { steps: false } }),
+    'live request was trimmed or used the wrong options')
+  await syntaxWrite(page, 'Math input', 'π + 3')
+  const fixed = await syntaxSettled(page, solveSyntaxField, 'valid')
+  assert(fixed.invalid === null && !fixed.marks.length && fixed.focused, 'correcting the source did not clear the diagnostic')
+  return 'shipped request contract, exact span, focus and accessibility'
+})
+
+scenario('QT-149 leaves incomplete fraction and matrix cells neutral without suppressing ragged matrix errors', async page => {
+  await page.load()
+  await observeSyntaxCore(page)
+  for (const source of ['2/', '[[1,],[2,3]]']) {
+    await syntaxWrite(page, 'Math input', source)
+    const incomplete = await syntaxSettled(page, solveSyntaxField, 'incomplete')
+    assert(incomplete.invalid === null && !incomplete.marks.length && incomplete.message === 'Fill the empty math slots.',
+      'a real empty slot was painted as invalid')
+  }
+  const ragged = '[[1],[2,3]]'
+  await syntaxWrite(page, 'Math input', ragged)
+  const invalid = await syntaxSettled(page, solveSyntaxField, 'invalid')
+  assert(invalid.invalid === 'true' && /same width/i.test(invalid.message), 'artificial empty padding suppressed RaggedMatrix')
+  const requests = (await page.evaluate('globalThis.__qt149Requests')).map(req => req.input.source)
+  assert(!requests.includes('2/') && !requests.includes('[[1,],[2,3]]') && requests.includes(ragged),
+    'only the real malformed source should go to core')
+  for (const [text, intent] of [['y=x^2', 'Equation'], ['int(x,x)', 'Integral'], ['[[1,2],[3,4]]', 'Matrix']]) {
+    await syntaxWrite(page, 'Math input', text)
+    const valid = await syntaxSettled(page, solveSyntaxField, 'valid')
+    assert(valid.message === 'Detected: ' + intent && valid.invalid === null, 'incorrect parser-confirmed intent: ' + text)
+  }
+  return 'neutral structured placeholders, ragged matrix error, and three intents'
+})
+
+scenario('QT-149 marks visible unclosed openers only and does not underline hidden radical source', async page => {
+  await page.load()
+  for (const [source, visible] of [['(x+y', true], ['sqrt(3', false], ['√(3', false]]) {
+    await syntaxWrite(page, 'Math input', source)
+    const bad = await syntaxSettled(page, solveSyntaxField, 'invalid')
+    assert(bad.invalid === 'true' && /unclosed parenthesis/i.test(bad.message) && !bad.marks.length,
+      'an unclosed delimiter lacks a diagnostic or marked unrelated body content')
+    assert(visible ? bad.openers.length === 1 && bad.openers[0].paren && bad.openers[0].visible && bad.openers[0].narrow :
+      !bad.openers.length, 'incorrect visible opening mark: ' + source)
+  }
+  return 'unclosed literal fence is precise; source-only glyph stays message-only'
+})
+
+async function syntaxClick(page, selector) {
+  const point = await syntaxEval(page, selected => {
+    const element = document.querySelector(selected)
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const { x, y, width, height } = element.getBoundingClientRect()
+    return [x + width / 2, y + height / 2]
+  }, selector)
+  await page.clickAt(...point)
+}
+
+scenario('QT-149 Graph diagnostics keep stable expression identity across a typed row and reorder', async page => {
+  await page.load()
+  await page.clickLabel('Graph')
+  await syntaxClick(page, '#add-row')
+  await syntaxClick(page, '#add-item-menu [data-type="note"]')
+  await syntaxWrite(page, 'Math input 1', '1/(x + @)')
+  const first = await syntaxSettled(page, graphSyntaxField(1), 'invalid')
+  assert(first.focused && first.invalid === 'true' &&
+    JSON.stringify(first.marks) === JSON.stringify([{ glyph: '@', path: '0.denominator/0.body', underline: 'dotted' }]),
+    'Graph did not isolate the denominator token')
+  const idBefore = await syntaxEval(page, () => {
+    const row = document.querySelector('.row[data-number="1"]')
+    globalThis.__qt149GraphField = row.querySelector('input')
+    return row.dataset.id
+  })
+  await syntaxClick(page, '.row[data-number="1"] .row-reorder')
+  for (const type of ['rawKeyDown', 'keyUp']) {
+    await page.s.send('Input.dispatchKeyEvent', { type, key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, modifiers: 1 })
+  }
+  const after = await syntaxEval(page, () => {
+    const row = document.querySelector('.row[data-number="1"]')
+    return {
+      id: row.dataset.id, position: [...row.parentElement.children].indexOf(row),
+      same: row.querySelector('input') === globalThis.__qt149GraphField,
+      noteValidation: document.querySelector('.row[data-type="note"] [aria-invalid], .row[data-type="note"] [data-validation]') !== null,
+    }
+  })
+  assert(after.same && after.id === idBefore && after.position === 1 && !after.noteValidation, 'syntax state followed an index or typed note')
+  const neighbor = await syntaxSettled(page, graphSyntaxField(2), 'valid')
+  assert(neighbor.value === 'y = x^2/4 - 2' && neighbor.invalid === null && !neighbor.marks.length,
+    'unrelated Graph expression received a diagnostic')
+  return 'real keyboard reorder, stable editor identity, typed-row and neighbor isolation'
+})
+
+scenario('QT-149 cancels deleted Graph rows and validates only the newest burst snapshot', async page => {
+  await page.load()
+  await page.clickLabel('Graph')
+  await observeSyntaxCore(page)
+  const detached = await syntaxEval(page, () => {
+    const row = document.querySelector('.row[data-number="1"]')
+    const field = row.querySelector('.row-input')
+    field.value = 'retired + @'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    row.querySelector('button.del').click()
+    return !field.isConnected
+  })
+  assert(detached, 'test did not detach the expression under validation')
+  await syntaxSettled(page, graphSyntaxField(2), 'valid')
+  await page.clickLabel('Solve')
+  const pending = await syntaxEval(page, () => {
+    const field = document.querySelector('#solve-input')
+    field.value = 'q + * 4'
+    field.value = 'q + * 5'
+    field.value = 'q + 6'
+    return document.querySelector('#solve-hint').dataset.validation
+  })
+  assert(pending === 'pending', 'programmatic burst synchronously parsed or painted a stale error')
+  await syntaxSettled(page, solveSyntaxField, 'valid')
+  const requests = (await page.evaluate('globalThis.__qt149Requests')).map(req => req.input.source)
+  assert(!requests.includes('retired + @') &&
+    JSON.stringify(requests.filter(source => source.startsWith('q'))) === JSON.stringify(['q + 6']),
+    'parser received a retired or superseded draft')
+  return 'queued work canceled on delete; one final source from a rapid burst'
+})
+
+scenario('QT-149 defers IME feedback until the composed edit is committed', async page => {
+  await page.load()
+  await syntaxWrite(page, 'Math input', 'π + * 3')
+  await syntaxSettled(page, solveSyntaxField, 'invalid')
+  await observeSyntaxCore(page)
+  const paused = await syntaxEval(page, () => {
+    const field = document.querySelector('#solve-input')
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    field.value = 'ime + @'
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, data: '@', inputType: 'insertCompositionText' }))
+    return {
+      state: document.querySelector('#solve-hint').dataset.validation,
+      marked: !!field.closest('.mq-host').querySelector('.mq-syntax-error'),
+      invalid: field.getAttribute('aria-invalid'),
+    }
+  })
+  assert(paused.state === 'pending' && !paused.marked && paused.invalid === null, 'stale styling remained while composing')
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert(!(await page.evaluate('globalThis.__qt149Requests')).length, 'in-progress composition reached the parser')
+  await syntaxEval(page, () => {
+    const field = document.querySelector('#solve-input')
+    field.value = 'π + 6'
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'π' }))
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const valid = await syntaxSettled(page, solveSyntaxField, 'valid')
+  const requests = await page.evaluate('globalThis.__qt149Requests')
+  assert(valid.value === 'π + 6' && requests.length === 1 && requests[0].input.source === valid.value,
+    'committed composition should validate exactly once')
+  return 'composing text never parsed; committed Unicode text validated once'
+})
+
+scenario('QT-149 keeps incompatible parser replies neutral and accepts non-plottable syntax', async page => {
+  await page.load()
+  await syntaxEval(page, async () => {
+    const { instance } = await globalThis.__quotientPacks.load('core')
+    const call = instance.call.bind(instance)
+    instance.call = request => request?.op === 'core.parse' && request.input.source === 'fallbackProbe'
+      ? { v: 1, ok: true, result: { kind: 'expression' } } : call(request)
+  })
+  await syntaxWrite(page, 'Math input', 'fallbackProbe')
+  const unavailable = await syntaxSettled(page, solveSyntaxField, 'unavailable')
+  assert(unavailable.invalid === null && !unavailable.marks.length && /unavailable/.test(unavailable.message),
+    'legacy response made a false syntax assertion')
+  await page.clickLabel('Graph')
+  await syntaxWrite(page, 'Math input 1', '[[1,2],[3,4]]')
+  const valid = await syntaxSettled(page, graphSyntaxField(1), 'valid')
+  assert(valid.invalid === null && !valid.marks.length && valid.message.includes('Detected: Matrix'),
+    'plot capability was conflated with parser validity')
+  return 'legacy response is neutral; a matrix can be valid without being a curve'
+})
+
+scenario('QT-149 undo and redo validate restored editor snapshots instead of restoring stale marks', async page => {
+  await page.load()
+  await syntaxWrite(page, 'Math input', 'π + * 3')
+  await syntaxSettled(page, solveSyntaxField, 'invalid')
+  await syntaxWrite(page, 'Math input', 'π + 3')
+  await syntaxSettled(page, solveSyntaxField, 'valid')
+  await page.key('z', 2)
+  const undone = await syntaxSettled(page, solveSyntaxField, 'invalid')
+  assert(undone.value === 'π + * 3' && undone.marks.length === 1 && undone.focused, 'undo did not revalidate the restored text')
+  await page.key('y', 2)
+  const redone = await syntaxSettled(page, solveSyntaxField, 'valid')
+  assert(redone.value === 'π + 3' && !redone.marks.length && redone.invalid === null, 'redo retained an invalid source mark')
+  return 'undo restores only source and caret; redo clears the new parser result'
+})
+
+// END QT149 LIVE SYNTAX
 
 const GALLERY = [
   ['Nested fractions', '(1+(x^2)/(1+1/x))/(sqrt(x^2+1)+pi)'],
