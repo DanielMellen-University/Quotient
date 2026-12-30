@@ -82,7 +82,7 @@ let seeAllQuery = ''
 let keyboardRetry = null
 
 function renderSeeAll() {
-  $('see-all-menu').innerHTML = seeAllHtml(seeAllQuery)
+  $('see-all-menu').innerHTML = seeAllHtml(seeAllQuery, $('solve-input').value)
 }
 
 function showSeeAll(open, focusSearch = true) {
