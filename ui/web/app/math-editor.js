@@ -193,6 +193,7 @@ export class MathEditor {
           editor.modelOwned = false
         }
         editor.sync()
+        if (changed) editor.refreshSyntaxValidation()
       },
     })
   }
