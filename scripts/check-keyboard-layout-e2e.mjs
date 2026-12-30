@@ -106,3 +106,99 @@ for (const [name, width] of [['desktop', 1280], ['phone', 390]]) {
     fn: page => actions(page, width),
   })
 }
+async function rows(page, width) {
+  await open(page, width)
+  const phone = width <= 760
+  const read = () => run(page, () => {
+    const p = document.getElementById('solve-keyboard-panel')
+    return [...p.querySelectorAll(':scope > .keyboard-pinned, :scope > .keyboard-tabs')].map(row => {
+      const style = getComputedStyle(row)
+      row.scrollLeft = row.scrollWidth
+      const end = row.scrollLeft
+      row.scrollLeft = 0
+      const buttons = [...row.querySelectorAll('button')]
+      return {
+        name: row.dataset.keyboardRegion || row.className,
+        wrap: style.flexWrap,
+        overflow: style.overflowX,
+        mask: style.maskImage,
+        lines: new Set(buttons.map(b => Math.round(b.getBoundingClientRect().top))).size,
+        width: row.clientWidth,
+        scroll: row.scrollWidth,
+        end,
+        max: style.maxHeight,
+      }
+    })
+  })
+  const result = await read()
+  assert.deepEqual(result.map(r => r.name), ['top', 'keyboard-tabs', 'bottom'])
+  if (phone) {
+    for (const r of result) {
+      assert.equal(r.lines, 1, r.name + ' is not one row')
+      assert.equal(r.wrap, 'nowrap')
+      assert.equal(r.overflow, 'auto')
+      assert.match(r.mask, /linear-gradient/)
+      if (r.name !== 'bottom' || width === 320) {
+        assert(r.scroll > r.width, r.name + ' does not overflow')
+        assert(r.end > 0, r.name + ' did not scroll')
+      }
+    }
+  } else {
+    for (const r of result) {
+      assert.equal(r.wrap, 'wrap')
+      assert.equal(r.overflow, 'visible')
+      assert.equal(r.mask, 'none')
+    }
+  }
+
+  const tabs = await run(page, () => [...document.querySelectorAll('#solve-keyboard [role=tab]')].map(t => t.getAttribute('aria-label')))
+  assert.deepEqual(tabs, ['Basic', 'Lowercase Greek', 'Uppercase Greek', 'sin cos', 'Operators', 'Logic and sets', 'Calculus', 'Matrix', 'Numeric keypad'])
+
+  await run(page, () => document.querySelector('#solve-keyboard [role=tab][aria-selected=true]').focus({ preventScroll: true }))
+  for (const key of ['End', 'Home', 'ArrowLeft', 'ArrowLeft', 'ArrowRight']) {
+    await page.key(key)
+    await sleep(50)
+    const state = await run(page, () => {
+      const list = document.querySelector('#solve-keyboard .keyboard-tabs')
+      const tab = list.querySelector('[aria-selected=true]')
+      const a = list.getBoundingClientRect(), b = tab.getBoundingClientRect()
+      return {
+        label: tab.getAttribute('aria-label'),
+        focused: document.activeElement === tab,
+        visible: b.left >= a.left - 1 && b.right <= a.right + 1,
+      }
+    })
+    assert(state.focused, 'selected tab lost focus after ' + key)
+    assert(state.visible, state.label + ' is outside the tab row after ' + key)
+  }
+
+  for (const id of ['matrix', 'basic', 'numeric']) {
+    await run(page, tab => document.getElementById('solve-keyboard-panel-tab-' + tab).click(), id)
+    await sleep(50)
+    assert(await run(page, () => {
+      const list = document.querySelector('#solve-keyboard .keyboard-tabs')
+      const a = list.getBoundingClientRect()
+      const b = list.querySelector('[aria-selected=true]').getBoundingClientRect()
+      return b.left >= a.left - 1 && b.right <= a.right + 1
+    }), id + ' is not visible after selection')
+  }
+
+  await click(page, dock + ' .keyboard-toggle')
+  await page.load()
+  await sleep(150)
+  assert(await run(page, () => {
+    const list = document.querySelector('#solve-keyboard .keyboard-tabs')
+    const tab = list.querySelector('[aria-selected=true]')
+    const a = list.getBoundingClientRect(), b = tab.getBoundingClientRect()
+    return tab.id.endsWith('-numeric') && b.left >= a.left - 1 && b.right <= a.right + 1
+  }), 'restored tab is not visible')
+  assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'page scrolls horizontally')
+  return phone ? 'three sideways rows and visible selected tabs' : 'desktop wrapping layout preserved'
+}
+
+for (const [name, width] of [['desktop', 1280], ['phone', 390], ['narrow phone', 320]]) {
+  keyboardLayoutScenarios.push({
+    name: 'QT-257 ' + name + ' keyboard control rows and selected tabs',
+    fn: page => rows(page, width),
+  })
+}
