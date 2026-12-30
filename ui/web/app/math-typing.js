@@ -72,8 +72,9 @@ function lex(source) {
     }
     if (ch === '=' || ch === '<' || ch === '>') { tokens.push({ type: 'relation', text: ch, start, end: i + 1 }); i++; continue }
     if ('+-*/^_()!,[]{}|'.includes(ch)) { tokens.push({ type: ch, text: ch, start, end: i + 1 }); i++; continue }
-    tokens.push({ type: 'symbol', text: ch, start, end: i + 1 })
-    i++
+    const scalar = String.fromCodePoint(source.codePointAt(i))
+    tokens.push({ type: 'symbol', text: scalar, start, end: i + scalar.length })
+    i += scalar.length
   }
   tokens.push({ type: 'eof', text: '', start: source.length, end: source.length })
   return tokens

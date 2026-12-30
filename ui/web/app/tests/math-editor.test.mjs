@@ -765,3 +765,11 @@ test('real empty slots are neutral but the typing parser’s artificial ragged p
   assert.equal(localSyntaxState(toPlainText(blank), blank)?.kind, 'incomplete')
   assert.equal(state('π'.repeat(4097)), 'unavailable')
 })
+
+test('unknown astral input stays one glyph with one complete source span', () => {
+  const [left, operator, glyph] = documentFromTyping('x+😀').root.children
+  assert.equal(left.value, 'x')
+  assert.equal(glyph.value, '😀')
+  assert.equal(operator.value, '+')
+  assert.deepEqual([glyph.start, glyph.end], [2, 4])
+})
