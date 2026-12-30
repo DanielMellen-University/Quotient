@@ -200,6 +200,16 @@ function mountMatrixPicker(dock, group) {
     picker = node(doc, 'div', 'matrix-picker')
     picker.setAttribute('role', 'group')
     picker.setAttribute('aria-label', 'Choose matrix dimensions')
+    const preview = node(doc, 'div', 'matrix-picker-preview')
+    const buttons = []
+    function show(rows, cols) {
+      preview.textContent = rows + ' × ' + cols + ' matrix'
+      for (const [i, button] of buttons.entries()) {
+        button.toggleAttribute('data-matrix-highlight', Math.floor(i / MATRIX_PICKER_EDGE) < rows &&
+          i % MATRIX_PICKER_EDGE < cols)
+      }
+    }
+    picker.append(preview)
     for (let rows = 1; rows <= MATRIX_PICKER_EDGE; rows++) {
       const line = node(doc, 'div', 'matrix-picker-row')
       for (let cols = 1; cols <= MATRIX_PICKER_EDGE; cols++) {
@@ -208,6 +218,11 @@ function mountMatrixPicker(dock, group) {
         button.type = 'button'
         button.dataset.matrixSize = size
         button.setAttribute('aria-label', `Insert ${rows} by ${cols} matrix`)
+        button.addEventListener('pointerenter', event => {
+          if (event.pointerType !== 'touch') show(rows, cols)
+        })
+        button.addEventListener('focus', () => show(rows, cols))
+        buttons.push(button)
         button.addEventListener('click', () => {
           close()
           if (editor === mathEditorFor(keyboardInput(dock))) editor.insertKeyboardMatrix(rows, cols)
@@ -218,6 +233,7 @@ function mountMatrixPicker(dock, group) {
     }
     toggle.setAttribute('aria-expanded', 'true')
     group.append(picker)
+    show(1, 1)
   })
   group.append(toggle)
 }
