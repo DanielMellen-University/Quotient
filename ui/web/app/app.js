@@ -6,7 +6,7 @@ import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
-import { attachMathEditor, attachRowEditors, createCoreSyntaxCheck } from './math-editor.js'
+import { attachMathEditor, attachRowEditors, createCoreSyntaxCheck, mathEditorFor } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
 import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
@@ -27,6 +27,7 @@ const state = {
   rows: [], nextId: 1, nextNumber: 1, sliders: {}, active: 0, trace: true,
 }
 let engine
+let checkSyntax
 const packs = createPackLoader()
 let solveSeq = 0
 const graph = new GraphView($('graph-canvas'))
@@ -365,12 +366,13 @@ function graphItemBody(r) {
   if (r.type === 'note') return graphItemShell(r, '<span class="row-kind-empty">Empty note</span>')
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
-    '"><div class="row-sub"></div></div>'
+    '"><div class="row-sub" id="row-hint-' + r.id + '" aria-live="polite"></div></div>'
 }
 
 function renderRows() {
   cancelRailDrag()
   keyboardMoveId = null
+  for (const field of $('rows').querySelectorAll('.row-input')) mathEditorFor(field)?.disableSyntaxValidation()
   $('rows').innerHTML = state.rows.map(r =>
     '<div role="listitem" class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id +
     '" data-type="' + r.type + '" data-number="' + r.number + '" data-color="' + r.color +
@@ -384,8 +386,17 @@ function renderRows() {
     '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-pressed="false" title="Drag, or use Alt + Up or Down">' + REORDER + '</button>' +
     '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
     ' ' + r.number + '" title="Delete">' + CROSS + '</button></div></div>').join('')
-  for (const r of state.rows) renderSub(r)
-  attachRowEditors($('rows'))
+  for (const editor of attachRowEditors($('rows'))) {
+    const id = Number(editor.input.closest('.row').dataset.id)
+    const item = state.rows.find(row => row.id === id && isGraphExpression(row))
+    if (!item) continue
+    editor.enableSyntaxValidation({
+      check: checkSyntax, descriptionId: 'row-hint-' + id,
+      report: () => {
+        if (rowEl(item)?.querySelector('.row-input') === editor.input) renderSub(item)
+      },
+    })
+  }
   renderSliders()
   renderLegend()
 }
@@ -396,13 +407,31 @@ function renderSub(r) {
   if (!isGraphExpression(r)) return
   const el = rowEl(r)
   if (!el) return
-  const a = engine.analyze(r.source)
   const sub = el.querySelector('.row-sub')
-  if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>'; return }
-  if (a.state === 'invalid') { sub.innerHTML = '<span class="err">' + esc(a.hint) + '</span>'; return }
+  const result = mathEditorFor(el.querySelector('.row-input'))?.syntaxResult
+  const syntax = result?.source === r.source ? result : null
+  sub.dataset.validation = syntax?.kind || 'pending'
+  if (!syntax || syntax.kind === 'pending') { sub.textContent = ''; return }
+  if (['empty', 'incomplete', 'invalid'].includes(syntax.kind)) {
+    const status = sub.ownerDocument.createElement('span')
+    if (syntax.kind === 'invalid') status.className = 'err'
+    status.textContent = syntaxStatusText(syntax, 'Enter an equation')
+    sub.replaceChildren(status)
+    return
+  }
+  const a = engine.analyze(r.source)
+  const intent = syntax.kind === 'valid'
+    ? '<span class="tag validation-intent">' + esc(syntaxStatusText(syntax)) + '</span>' : ''
+  const availability = syntax.kind === 'unavailable' ? '<span>' + esc(syntaxStatusText(syntax)) + '</span>' : ''
+  if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>' + availability; return }
+  // Syntactically valid non-plottable input is not itself a syntax error.
+  if (a.state === 'invalid') {
+    sub.innerHTML = intent + availability + '<span>' + esc(a.hint) + '</span>'
+    return
+  }
   const bound = bindings()
   const missing = a.params.filter(p => !(p in bound))
-  let html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint)
+  let html = intent + availability + mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint)
   if (a.kind && a.kind !== 'explicit') html += '<span class="tag">' + esc(a.kind) + '</span>'
   for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
   if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
@@ -1219,7 +1248,7 @@ async function boot() {
   for (const id of packsFromQuery(location.search)) packs.setAvailable(id, true)
   globalThis.__quotientPacks = packs
   const core = await packs.load('core')
-  const checkSyntax = createCoreSyntaxCheck(core.status === 'ready' ? core.instance : null)
+  checkSyntax = createCoreSyntaxCheck(core.status === 'ready' ? core.instance : null)
   attachMathEditor($('solve-input')).enableSyntaxValidation({ check: checkSyntax, report: renderSolveSyntax, descriptionId: 'solve-hint' })
   wireAngleMode()
   mountMathKeyboard($('solve-keyboard'))
