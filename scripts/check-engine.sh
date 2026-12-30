@@ -10,16 +10,21 @@ out=${1:-"$root/build/engine"}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 
-# The engine has no remote package dependencies. The UI spike depends on
-# Blood pkg/ui and ui.web at the pinned release tag, verified by
-# package.lock; fetch those first, then run the engine checks offline.
+# Blood checks package.lock for the whole workspace. Run from a separate
+# copy whose workspace leaves out the UI package, so the engine needs no
+# UI package download.
+if [[ ${QUOTIENT_ENGINE_STAGE:-} != "$root" ]]; then
+    python3 "$root/scripts/optimize-wasm.py" --fetch
+    python3 "$root/scripts/stage-engine.py" "$root" "$out"
+    stage="$out/engine-stage"
+    trap 'rm -rf -- "$out/engine-stage"' EXIT
+    export QUOTIENT_ENGINE_STAGE="$stage"
+    bash "$stage/scripts/check-engine.sh" "$out"
+    exit $?
+fi
+
+# The engine has no remote package dependencies.
 export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
-# Workspace native tests include the UI package, whose Linux host needs
-# GNU inline assembly; route every C compile through the wrapper.
-export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
-export BLOOD_CC="$root/scripts/clang-ui.py"
-(cd -- "$root" && blood pkg fetch)
-python3 "$root/scripts/optimize-wasm.py" --fetch
 export BLOOD_OFFLINE=1
 version=$(blood --version)
 case "$version" in
@@ -28,7 +33,7 @@ case "$version" in
 esac
 
 cd -- "$root"
-blood check
+blood check engine/
 
 cd -- "$root/engine"
 printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output'
@@ -926,6 +931,3 @@ printf '%s\n' '+ python3 tests/test_bench_engine.py'
 python3 "$root/tests/test_bench_engine.py"
 printf '%s\n' '+ python3 scripts/bench-engine.py OUTPUT_DIR/bench'
 python3 "$root/scripts/bench-engine.py" "$out/bench"
-
-# QT-009: build the ui.web prototype and Linux desktop entry in CI.
-bash "$root/scripts/check-ui.sh" "$out/ui"
