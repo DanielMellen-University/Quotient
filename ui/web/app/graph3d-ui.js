@@ -1,11 +1,13 @@
 import { advanceOrbit, cameraMatrix, cameraPreset, createCamera, keyboardCamera, orbit, pan, wheelScale, zoom } from './graph3d-camera.js'
 import { createRenderer, sizeCanvas } from './graph3d-render.js'
+import { axisMarkers } from './graph3d-labels.js'
 
 export function mountViewport(dialog) {
   const canvas = dialog.querySelector('#graph3d-canvas')
   const controls = dialog.querySelector('[data-graph3d-controls]')
   const status = dialog.querySelector('[data-graph3d-status]')
   const instructions = dialog.querySelector('#graph3d-instructions')
+  const labels = [...dialog.querySelectorAll('[data-graph3d-labels] span')]
   const abort = new AbortController()
   const listen = { signal: abort.signal }
   let camera = createCamera()
@@ -37,7 +39,12 @@ export function mountViewport(dialog) {
     const { width, height } = canvas.getBoundingClientRect()
     if (!sizeCanvas(canvas, width, height, devicePixelRatio)) return
     const clip = cameraMatrix(camera, width / height)
-    renderer.draw(clip, document.documentElement.dataset.theme)
+    if (renderer.draw(clip, document.documentElement.dataset.theme)) {
+      for (const [i, { point }] of axisMarkers(clip, width, height).entries()) {
+        labels[i].hidden = !point
+        if (point) labels[i].style.transform = `translate(${point.x}px, ${point.y}px) translate(-50%, -50%)`
+      }
+    }
     if (inertia) schedule()
   }
   function schedule() {
@@ -153,6 +160,7 @@ export function mountViewport(dialog) {
     delete canvas.dataset.tool
     controls.hidden = true
     instructions.hidden = true
+    for (const label of labels) label.hidden = true
     status.hidden = true
     delete dialog.dataset.state
   }
