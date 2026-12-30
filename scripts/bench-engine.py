@@ -117,10 +117,11 @@ def combine_sin_runs(docs):
             return base
         runs.append(match[0])
     target = [c for c in base["cases"] if c.get("id") == SIN_CASE][0]
-    target["median_ms"] = median([float(c["median_ms"]) for c in runs])
+    medians = [float(c["median_ms"]) for c in runs]
+    target["median_ms"] = median(medians)
     target["min_ms"] = min(float(target["min_ms"]), min(float(c["min_ms"]) for c in runs))
     target["p95_ms"] = max(float(target["median_ms"]), median([float(c["p95_ms"]) for c in runs]))
-    base["sin_runs_ms"] = [float(c["median_ms"]) for c in runs]
+    base["sin_runs_ms"] = medians
     return base
 
 
