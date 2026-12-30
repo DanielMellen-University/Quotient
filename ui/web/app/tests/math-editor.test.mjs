@@ -712,3 +712,27 @@ test('each editor debounces bursts, publishes neutral local state, and cancels r
   clock.flush()
   assert.deepEqual(calls, ['x+1'])
 })
+
+test('late results cannot paint an earlier request or an editor that was retired', async () => {
+  const clock = manualSyntaxClock()
+  const results = []
+  const states = []
+  const queue = createSyntaxQueue(() => new Promise((resolve, reject) => results.push({ resolve, reject })),
+    value => states.push(value), clock)
+  queue.update('first')
+  clock.flush()
+  queue.update('second')
+  clock.flush()
+  results[0].resolve({ kind: 'invalid' })
+  results[1].reject(Error('No pack'))
+  await Promise.resolve()
+  assert.deepEqual(states.map(result => [result.source, result.kind]), [
+    ['first', 'pending'], ['second', 'pending'], ['second', 'unavailable'],
+  ])
+  queue.update('retired')
+  clock.flush()
+  queue.reset()
+  results[2].resolve({ kind: 'valid' })
+  await Promise.resolve()
+  assert.deepEqual(states.at(-1), { kind: 'pending', source: 'retired' })
+})

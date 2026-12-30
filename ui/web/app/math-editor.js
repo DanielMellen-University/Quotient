@@ -527,8 +527,12 @@ export function createSyntaxQueue(check, report, {
       timer = schedule(() => {
         if (latest !== request) return
         timer = null
-        try { publish(check(source)) }
-        catch { publish({ kind: 'unavailable' }) }
+        const unavailable = () => publish({ kind: 'unavailable' })
+        try {
+          const result = check(source)
+          if (typeof result?.then === 'function') Promise.resolve(result).then(publish, unavailable)
+          else publish(result)
+        } catch { unavailable() }
       }, delay)
     },
     reset,
