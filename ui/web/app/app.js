@@ -413,10 +413,10 @@ function refreshFolderRail() {
     const inherited = folder?.visible === false
     el.toggleAttribute('data-folder-hidden', inherited)
     const badge = el.querySelector('.swatch')
-    if (inherited) badge.setAttribute('aria-description', 'Hidden by folder ' + folder.number)
+    if (folder) badge.setAttribute('aria-description', (inherited ? 'Hidden by folder ' : 'In folder ') + folder.number)
     else badge.removeAttribute('aria-description')
     const preview = el.querySelector('.row-item-preview')
-    if (preview) preview.hidden = !graphRowShown(state.rows, row)
+    if (preview) preview.hidden = row.type !== 'folder' && !graphRowShown(state.rows, row)
     if (el.hidden) {
       if (state.active === row.id) state.active = folder.id
       if (el.contains(focused)) focusFolder = folder

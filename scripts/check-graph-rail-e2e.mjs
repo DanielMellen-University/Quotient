@@ -605,10 +605,12 @@ async function testFolderVisibility(page) {
   assert.equal(await countLegend(), 1)
   await click(page, numberRow(3) + ' .swatch')
   assert.equal(await countLegend(), 0)
+  assert.equal(await page.evaluate('document.querySelector(".folder-count").parentElement.hidden'), false)
   assert.notEqual(await graphPixels(page), pixels)
   assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(numberRow(1) + ' .swatch') + ').getAttribute("aria-description")'), 'Hidden by folder 3')
   await click(page, numberRow(3) + ' .swatch')
   assert.equal(await countLegend(), 1)
+  assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(numberRow(1) + ' .swatch') + ').getAttribute("aria-description")'), 'In folder 3')
   const restored = await rows(page)
   assert.deepEqual(restored.map(r => [r.number, r.visible]), [[3, true], [2, false], [1, true]])
   return 'collapse preserves curves; inherited hide restores only individually enabled children'
