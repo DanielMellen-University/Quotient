@@ -248,6 +248,9 @@ export function mountKeyboardActions(dock, actions) {
       if (!reason) b.removeAttribute('data-unavailable')
       else b.dataset.unavailable = 'true'
     }
+    if (!applies && bottom.contains(doc.activeElement)) {
+      panel.querySelector('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
+    }
     bottom.hidden = !applies
   }
 
@@ -258,7 +261,11 @@ export function mountKeyboardActions(dock, actions) {
     dialog = null
     if (old.element.open) old.element.close()
     old.element.remove()
-    if (restore && old.trigger.isConnected) old.trigger.focus()
+    if (restore && old.trigger.isConnected) {
+      if (bottom.hidden && bottom.contains(old.trigger)) {
+        if (!panel.hidden) panel.querySelector('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
+      } else old.trigger.focus()
+    }
   }
 
   function openDialog(op, trigger, title) {
