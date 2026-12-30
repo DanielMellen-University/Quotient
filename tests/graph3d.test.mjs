@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { cameraAxes, cameraMatrix, projectPoint, createCamera, cameraPreset, orbit, pan, zoom, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
+import { cameraAxes, cameraMatrix, projectPoint, createCamera, cameraPreset, orbit, pan, zoom, wheelScale, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
 import { AXES, axisTip, makeScene, sceneColors } from "../ui/web/app/graph3d-scene.js"
 import { backingSize, createRenderer, sizeCanvas } from "../ui/web/app/graph3d-render.js"
 import { axisMarkers } from "../ui/web/app/graph3d-labels.js"
@@ -231,4 +231,12 @@ test('QT-235 production asset copy list explicitly includes every viewport asset
   assert.match(html, /<dialog id="graph3d-dialog"[^>]*aria-labelledby="graph3d-title"/)
   assert.match(html, /<script type="module" src="graph3d-entry.js"><\/script>/)
   assert.equal(html.match(/id="graph3d-canvas"/g).length, 1)
+})
+
+test('QT-235 wheel normalizes pixels, lines and pages without runaway scaling', () => {
+  nearly(wheelScale(-48, 0, 480), wheelScale(-3, 1, 480))
+  nearly(wheelScale(480, 0, 480), wheelScale(1, 2, 480))
+  assert(wheelScale(-15, 0, 480) < 1)
+  assert(wheelScale(1e10, 0, 480) <= Math.exp(1.5))
+  assert.equal(wheelScale(NaN, 0, 480), 1)
 })

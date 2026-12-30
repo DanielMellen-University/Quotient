@@ -1,4 +1,4 @@
-import { cameraMatrix, cameraPreset, createCamera, orbit, pan } from './graph3d-camera.js'
+import { cameraMatrix, cameraPreset, createCamera, orbit, pan, wheelScale, zoom } from './graph3d-camera.js'
 import { createRenderer, sizeCanvas } from './graph3d-render.js'
 
 export function mountViewport(dialog) {
@@ -39,6 +39,22 @@ export function mountViewport(dialog) {
       schedule()
     }, listen)
   }
+  for (const button of controls.querySelectorAll('[data-graph3d-zoom]')) {
+    button.addEventListener('click', () => {
+      camera = zoom(camera, button.dataset.graph3dZoom === 'in' ? 0.8 : 1.25, 0, 0, canvas.getBoundingClientRect().height)
+      schedule()
+    }, listen)
+  }
+  canvas.addEventListener('wheel', event => {
+    if (event.ctrlKey || event.metaKey) return
+    const rect = canvas.getBoundingClientRect()
+    const scale = wheelScale(event.deltaY, event.deltaMode, rect.height)
+    if (scale === 1) return
+    event.preventDefault()
+    camera = zoom(camera, scale, event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2, rect.height)
+    schedule()
+  }, { ...listen, passive: false })
+
   panTool.addEventListener('click', () => {
     panMode = !panMode
     panTool.setAttribute('aria-pressed', String(panMode))

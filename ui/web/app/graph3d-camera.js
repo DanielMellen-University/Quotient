@@ -95,3 +95,9 @@ export function cameraPreset(camera, name) {
   if (name === 'xy') return { ...camera, yaw: 0, pitch: HALF_PI }
   return camera
 }
+
+export function wheelScale(deltaY, deltaMode, height) {
+  if (!Number.isFinite(deltaY) || !Number.isFinite(height) || height <= 0) return 1
+  const pixels = deltaY * (deltaMode === 1 ? 16 : deltaMode === 2 ? height : 1)
+  return Math.exp(clamp(pixels * 0.0018, -1.5, 1.5))
+}
