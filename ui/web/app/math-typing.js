@@ -476,7 +476,7 @@ export function documentFromTyping(text) {
   // Anything left (unbalanced closers) is appended as symbols.
   while (parser.peek().type !== 'eof') {
     const t = parser.next()
-    children.push(token(t.text || t.type, 'symbol'))
+    children.push(span(token(t.text || t.type, 'symbol'), t.start, t.end))
   }
   const doc = createDocument(children.length ? children : undefined)
   doc.caret = { path: [], offset: children.length }

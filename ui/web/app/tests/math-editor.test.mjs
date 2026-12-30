@@ -773,3 +773,10 @@ test('unknown astral input stays one glyph with one complete source span', () =>
   assert.equal(operator.value, '+')
   assert.deepEqual([glyph.start, glyph.end], [2, 4])
 })
+
+test('unmatched closing delimiters and trailing symbols retain exact source spans', () => {
+  const bracket = documentFromTyping(' x ]').root.children.at(-1)
+  assert.deepEqual([bracket.value, bracket.start, bracket.end], [']', 3, 4])
+  const [, glyph, right] = documentFromTyping('x😀y').root.children
+  assert.deepEqual([glyph.start, glyph.end, right.start], [1, 3, 3])
+})
