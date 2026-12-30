@@ -92,7 +92,7 @@ export function keyboardInput(dock) {
   return active ? active.querySelector('input.row-input') : rows.querySelector('input.row-input')
 }
 
-function connectTemplateButton(button, dock, id) {
+function connectEditorButton(button, dock, activate) {
   const doc = dock.ownerDocument
   // Don't blur an active editor on mouse-down. Its live structured
   // selection remains intact until click; touch still scrolls naturally.
@@ -101,8 +101,13 @@ function connectTemplateButton(button, dock, id) {
         doc.activeElement === keyboardInput(dock)) event.preventDefault()
   })
   button.addEventListener('click', () => {
-    mathEditorFor(keyboardInput(dock))?.insertKeyboardTemplate(id)
+    const editor = mathEditorFor(keyboardInput(dock))
+    if (editor) activate(editor)
   })
+}
+
+function connectTemplateButton(button, dock, id) {
+  connectEditorButton(button, dock, editor => editor.insertKeyboardTemplate(id))
 }
 
 function mountBasicKeys(doc, dock, group) {
@@ -175,6 +180,21 @@ function mountMatrixKeys(dock, group) {
     connectTemplateButton(button, dock, id)
     group.append(button)
   }
+  const tools = node(dock.ownerDocument, 'div', 'matrix-tools')
+  tools.setAttribute('role', 'group')
+  tools.setAttribute('aria-label', 'Edit matrix at the caret')
+  for (const axis of ['row', 'column']) {
+    for (const [verb, delta, sign] of [['Add', 1, '+'], ['Remove', -1, '−']]) {
+      const button = node(dock.ownerDocument, 'button', 'keyboard-template', sign + ' ' + axis)
+      button.type = 'button'
+      button.dataset.matrixResize = axis + ':' + delta
+      button.setAttribute('aria-label', verb + ' matrix ' + axis)
+      button.title = verb + ' matrix ' + axis + ' at the caret'
+      connectEditorButton(button, dock, editor => editor.resizeKeyboardMatrix(axis, delta))
+      tools.append(button)
+    }
+  }
+  group.append(tools)
   return mountMatrixPicker(dock, group)
 }
 
