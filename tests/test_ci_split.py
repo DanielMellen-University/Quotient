@@ -195,5 +195,17 @@ class CICompatibilityTest(unittest.TestCase):
             self.assertIn("python3 tests/test_native_smoke.py", workflow)
             self.assertIn('CHECKER.parent / "check-ci-ui.py"', native)
 
+
+class DocumentationTest(unittest.TestCase):
+    def test_readme_documents_both_checks(self):
+        readme = read("README.md")
+        self.assertIn("bash scripts/check-engine.sh", readme)
+        self.assertIn("bash scripts/check-ui.sh", readme)
+        self.assertIn("offline and engine-only", readme)
+
+    def test_engine_runs_split_tests(self):
+        self.assertIn("python3", commands("scripts/check-engine.sh"))
+        self.assertIn('tests/test_ci_split.py', commands("scripts/check-engine.sh"))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
