@@ -780,3 +780,15 @@ test('unmatched closing delimiters and trailing symbols retain exact source span
   const [, glyph, right] = documentFromTyping('x😀y').root.children
   assert.deepEqual([glyph.start, glyph.end, right.start], [1, 3, 3])
 })
+
+import { syntaxTargets } from '../math-editor.js'
+
+test('syntax targets mark only the nested bad token and do not guess at zero-length input', () => {
+  const source = '1/(x + @)'
+  const doc = documentFromTyping(source)
+  assert.deepEqual([...syntaxTargets(source, doc, { start: 7, end: 8 })], ['0.denominator/0.body#2'])
+  assert.deepEqual([...syntaxTargets(source, doc, { start: 9, end: 9 })], [])
+  assert.deepEqual([...syntaxTargets(source, documentFromTyping('y'), { start: 7, end: 8 })], [])
+  const glyph = 'π+😀'
+  assert.deepEqual([...syntaxTargets(glyph, documentFromTyping(glyph), { start: 2, end: 4 })], ['#2'])
+})

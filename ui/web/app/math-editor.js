@@ -7,7 +7,7 @@
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
 import { gapAtPoint, renderMath } from './math-render.js'
-import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, slotNames } from './math-doc.js'
+import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, pathKey, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
   moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
@@ -566,4 +566,46 @@ export function localSyntaxState(source, doc) {
     slotNames(node).some(slot => ragged(getSlot(node, slot))))
   if (ragged(documentFromTyping(source).root)) return null
   return { kind: 'incomplete' }
+}
+
+function sameSyntaxNode(parsed, visible) {
+  if (!visible || parsed.type !== visible.type) return false
+  if (parsed.type === 'token') return parsed.value === visible.value
+  if (parsed.type === 'matrix') return parsed.rows === visible.rows && parsed.cols === visible.cols
+  if (parsed.type === 'bigop') return parsed.op === visible.op
+  if (parsed.type === 'derivative') return parsed.kind === visible.kind
+  return true
+}
+
+// Resolve parser spans against freshly parsed source, never against source
+// ranges left on the visible tree by a structured edit or an undo.
+export function syntaxTargets(source, doc, range) {
+  const targets = new Set()
+  if (!range || range.start === range.end) return targets
+  const written = documentFromTyping(source).root
+  const displayed = doc.root || doc
+  const matches = (row, shown) => row.children.length === shown.children.length &&
+    row.children.every((node, i) => sameSyntaxNode(node, shown.children[i]))
+  function collect(parsed, visible, path) {
+    if (!matches(parsed, visible)) {
+      // Serialization may add parentheses around a structured slot, without
+      // showing those parentheses in the editor's owned model.
+      const group = parsed.children.length === 1 && parsed.children[0]
+      if (group?.type === 'paren' && matches(group.body, visible)) collect(group.body, visible, path)
+      return
+    }
+    parsed.children.forEach((node, index) => {
+      const span = sourceRange(node)
+      if (!span || span.start >= range.end || span.end <= range.start) return
+      const shown = visible.children[index]
+      const inner = slotNames(node).find(name => {
+        const slot = sourceRange(getSlot(node, name))
+        return slot && slot.start <= range.start && slot.end >= range.end && slotNames(shown).includes(name)
+      })
+      if (inner) collect(getSlot(node, inner), getSlot(shown, inner), path.concat({ index, slot: inner }))
+      else targets.add(pathKey(path) + '#' + index)
+    })
+  }
+  collect(written, displayed, [])
+  return targets
 }
