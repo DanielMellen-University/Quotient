@@ -163,6 +163,15 @@ export function graphDropTarget(rows, rects, id, y) {
   if (!Number.isFinite(y)) return null
   const moving = rows.find(row => row.id === id)
   if (!moving) return null
+  // A small drag inside the grabbed row is not a request to cross a
+  // folder boundary. Its visible children are part of a grabbed folder.
+  const inMovingBlock = rects.some(rect => {
+    if (y < rect.top || y >= rect.bottom) return false
+    if (rect.id === id) return true
+    const item = moving.type === 'folder' && rows.find(row => row.id === rect.id)
+    return item && item.parentId === id && graphRowInRail(rows, item)
+  })
+  if (inMovingBlock) return null
   let last
   for (const rect of rects) {
     const item = rows.find(row => row.id === rect.id)

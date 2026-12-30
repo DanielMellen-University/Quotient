@@ -753,6 +753,35 @@ async function testFolderSession(page) {
   return 'same-page view switching preserves membership and text; a fresh page starts with its default rows'
 }
 
+async function testFolderShortDrag(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await keyboardRowMove(page, 2, 'ArrowRight')
+  const simulate = async () => {
+    const expected = await folderTree(page)
+    assert.notEqual(expected.find(r => r.number === 2).parent, 0)
+    const [x, y, bottom] = await page.evaluate(`(() => {
+      const row = document.querySelector('.row[data-number="2"]')
+      const grip = row.querySelector('.row-reorder')
+      grip.scrollIntoView({ block: 'center' })
+      const rect = grip.getBoundingClientRect()
+      return [rect.left + rect.width / 2, rect.top + rect.height / 2, row.getBoundingClientRect().bottom]
+    })()`)
+    assert.ok(y + 6 < bottom)
+    await mouse(page, 'mousePressed', x, y)
+    await mouse(page, 'mouseMoved', x, y + 6)
+    assert.equal(await page.evaluate('document.querySelectorAll(".row-moving").length'), 1)
+    assert.equal(await page.evaluate('document.querySelectorAll(".drop-before, .drop-after, .drop-inside").length'), 0)
+    await mouse(page, 'mouseReleased', x, y + 6)
+    await safeRail(page)
+    assert.deepEqual(await folderTree(page), expected)
+  }
+  await simulate()
+  await add(page, 'expression')
+  await simulate()
+  return 'native 6px drag inside the child stays in its folder, at the rail end and before another root row'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -775,4 +804,5 @@ export const graphRailScenarios = [
   ["QT-214 folder-hidden slider definitions still bind external curves", testFolderBinding],
   ["QT-214 mobile folder-target cancellation clears the inside marker", testFolderCancel],
   ['QT-214 folders and notes stay in memory during a workspace session', testFolderSession],
+  ['QT-214 short in-row drag does not leave a folder', testFolderShortDrag],
 ].map(([name, fn]) => ({ name, fn }))

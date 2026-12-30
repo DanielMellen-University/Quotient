@@ -304,3 +304,24 @@ test('note preview is escaped prose except for bounded explicit inline math', ()
   assert.equal(graphNoteHtml('\\(' + 'a'.repeat(121) + '\\)'), '\\(' + 'a'.repeat(121) + '\\)')
   assert.equal(graphNoteHtml('a'.repeat(GRAPH_NOTE_LIMIT + 1)).length, GRAPH_NOTE_LIMIT)
 })
+
+
+test('pointer movement inside its own row or folder block is not a membership change', () => {
+  const state = createState()
+  const folder = appendGraphRow(state, '', { type: 'folder' })
+  const child = appendGraphRow(state, 'x')
+  const root = appendGraphRow(state, 'x^2')
+  moveIntoGraphFolder(state.rows, child.id, folder.id)
+  const rects = [
+    { id: folder.id, top: 0, bottom: 48 },
+    { id: child.id, top: 48, bottom: 96 },
+    { id: root.id, top: 96, bottom: 144 },
+  ]
+  assert.equal(graphDropTarget(state.rows, rects.slice(0, 2), child.id, 76), null)
+  assert.equal(graphDropTarget(state.rows, rects, child.id, 76), null)
+  assert.equal(graphDropTarget(state.rows, rects, folder.id, 30), null)
+  assert.equal(graphDropTarget(state.rows, rects, folder.id, 76), null)
+  assert.deepEqual(graphDropTarget(state.rows, rects, child.id, 10), { id: folder.id, where: 'before' })
+  assert.deepEqual(graphDropTarget(state.rows, rects, folder.id, 121), { id: root.id, where: 'after' })
+  assert.equal(child.parentId, folder.id)
+})
