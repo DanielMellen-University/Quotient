@@ -480,14 +480,9 @@ export function mountKeyboardActions(dock, actions) {
     if (b) showNotice(b)
   })
 
-  const all = button('See All')
-  all.dataset.keyboardAction = 'see-all'
-  all.setAttribute('aria-haspopup', 'true')
-  all.setAttribute('aria-controls', 'see-all-menu')
-  all.addEventListener('click', () => actions.seeAll(all))
-  bottom.append(all, notice)
+  bottom.append(notice)
 
-  const order = [...buttons.values(), all]
+  const order = [...buttons.values()]
   bottom.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
     const i = order.indexOf(event.target)
