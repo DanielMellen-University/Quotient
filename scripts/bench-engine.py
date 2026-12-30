@@ -18,6 +18,10 @@ import subprocess
 import sys
 
 SCHEMA = "quotient.engine.benchmarks.v1"
+# The sin evaluation sits close to its budget on shared runners, so its
+# result is the median of several whole benchmark runs.
+SIN_CASE = "eval_sin_100k"
+SIN_RUNS = 5
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Budgets from docs/DESIGN.md section 9, keyed by case id.
