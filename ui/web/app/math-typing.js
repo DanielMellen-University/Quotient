@@ -15,7 +15,7 @@
 //   pi       shown as the symbol, <= >= != shown as single glyphs
 
 import {
-  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, matrix,
+  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, matrix, MATRIX_EDIT_LIMIT,
   floor, nthroot, paren, row, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
@@ -693,6 +693,23 @@ export function documentFromMathClipboard({ structure = '', latex = '', plain = 
     return isEmptyRow(doc.root) ? null : doc
   } catch {
     // Extremely deep or malformed input should not affect the active editor.
+    return null
+  }
+}
+
+// undefined means ordinary expression text, null means an invalid grid.
+export function matrixClipboardRows(plain) {
+  if (!/[\t\r\n]/.test(plain)) return undefined
+  if (plain.length > MATH_CLIPBOARD_LIMIT) return null
+  const text = plain.replace(/\r\n?/g, '\n').replace(/\n$/, '')
+  const data = text.split('\n').map(line => line.split('\t'))
+  if (data.length === 1 && data[0].length === 1) return undefined
+  const width = data[0].length
+  if (data.length > MATRIX_EDIT_LIMIT || width > MATRIX_EDIT_LIMIT ||
+      data.some(line => line.length !== width)) return null
+  try {
+    return data.map(line => line.map(field => documentFromTyping(field.trim()).root))
+  } catch {
     return null
   }
 }

@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDocument, frac, matrix, nthroot, piecewise, row, sqrt, sub, subsup, sup, token, validateDocument, paren, abs, floor, ceil, bracket, bigop, derivative, logbase } from '../math-doc.js'
 import { renderMath, tokenGlyph, escapeHtml } from '../math-render.js'
-import { caretForOffset, documentFromTyping, documentFromTypingAt } from '../math-typing.js'
+import { caretForOffset, documentFromTyping, documentFromTypingAt, matrixClipboardRows } from '../math-typing.js'
 import { toLatex, toPlainText, toEngineSource } from '../math-serialize.js'
 
 const id = name => token(name, 'identifier')
@@ -611,4 +611,13 @@ test('grouping braces remain hidden in scripts, radicals, and grouped expression
   const nested = documentFromTyping('x^{y_{2}}')
   assert.equal(nested.root.children[0].type, 'sup')
   assert.equal(nested.root.children[0].upper.children[0].type, 'sub')
+})
+
+test('matrix clipboard parses CRLF TSV, including empty fields and vector rows', () => {
+  const fields = matrixClipboardRows('1\t2\r\n\t4\r\n')
+  assert.deepEqual(fields.map(line => line.map(cell => cell.children[0].value)), [['1', '2'], [undefined, '4']])
+  assert.deepEqual(matrixClipboardRows('1\n2').map(line => line.length), [1, 1])
+  assert.equal(matrixClipboardRows('1\t2\n3'), null)
+  assert.equal(matrixClipboardRows('1\n'), undefined)
+  assert.equal(matrixClipboardRows(Array(17).fill('1').join('\t')), null)
 })
