@@ -134,6 +134,43 @@ export function groupByCategory(operations = OPERATIONS) {
     .filter(group => group.operations.length > 0)
 }
 
+// QT-147: the See All menu groups operations by subject.
+export const SUBJECTS = Object.freeze([
+  'Pre-Algebra', 'Algebra', 'Pre-Calculus', 'Calculus', 'Functions',
+  'Matrices and Vectors', 'Trigonometry', 'Statistics', 'Discrete Math',
+])
+
+const PRE_ALGEBRA = new Set([
+  'algebra.evaluate', 'algebra.order_of_operations', 'algebra.fractions',
+  'algebra.exponent_rules', 'algebra.rationalize',
+])
+
+const BY_CATEGORY = Object.freeze({
+  'Algebra': 'Algebra',
+  'Pre-Calculus & Functions': 'Pre-Calculus',
+  'Calculus': 'Calculus',
+  'ODEs & Transforms': 'Calculus',
+  'Series': 'Calculus',
+  'Linear Algebra & Matrices': 'Matrices and Vectors',
+  'Logic & Sets': 'Discrete Math',
+  'Probability & Statistics': 'Statistics',
+  'Number Theory': 'Discrete Math',
+})
+
+export function subjectOf(op) {
+  if (PRE_ALGEBRA.has(op.id)) return 'Pre-Algebra'
+  if (op.id.startsWith('functions.')) return 'Functions'
+  if (op.id === 'precalc.trig_identity') return 'Trigonometry'
+  if (op.id.startsWith('probability.')) return 'Statistics'
+  return BY_CATEGORY[op.category] || op.category
+}
+
+export function groupBySubject(operations = OPERATIONS) {
+  return SUBJECTS
+    .map(subject => ({ subject, operations: operations.filter(op => subjectOf(op) === subject) }))
+    .filter(group => group.operations.length > 0)
+}
+
 export function operationsInCategory(category) {
   return OPERATIONS.filter(op => op.category === category)
 }
