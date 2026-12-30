@@ -185,9 +185,14 @@ def main(argv):
     build(binary)
     if os.path.exists(raw):
         os.remove(raw)
-    subprocess.run([binary, raw], cwd=ROOT, check=True)
-    with open(raw, encoding="utf-8") as f:
-        doc = json.load(f)
+    docs = []
+    for _ in range(SIN_RUNS):
+        if os.path.exists(raw):
+            os.remove(raw)
+        subprocess.run([binary, raw], cwd=ROOT, check=True)
+        with open(raw, encoding="utf-8") as f:
+            docs.append(json.load(f))
+    doc = combine_sin_runs(docs)
     errors = validate(doc)
     if errors:
         for e in errors:
