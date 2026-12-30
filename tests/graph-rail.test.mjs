@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -148,4 +148,26 @@ test('folder lookup uses stable IDs rather than label, color or position', () =>
   assert.equal(graphFolderOf(state.rows, first), undefined)
   assert.deepEqual(graphFolderMembers(state.rows, f), [])
   assert.deepEqual(graphFolderMembers(state.rows, other), [])
+})
+
+
+test('entering a folder appends within its block, preserves row state, and rejects nesting', () => {
+  const state = createState()
+  const x = appendGraphRow(state, 'x')
+  const f = appendGraphRow(state, '', { type: 'folder' })
+  const y = appendGraphRow(state, 'y')
+  const g = appendGraphRow(state, '', { type: 'folder' })
+  const n = appendGraphRow(state, 'label', { type: 'note' })
+  x.visible = false
+  x.cache = { ok: true }
+  assert.equal(moveIntoGraphFolder(state.rows, x.id, f.id), true)
+  assert.equal(moveIntoGraphFolder(state.rows, n.id, f.id), true)
+  assert.deepEqual(state.rows, [f, x, n, y, g])
+  assert.deepEqual([x.parentId, x.visible, x.cache.ok, n.source], [f.id, false, true, 'label'])
+  assert.equal(moveIntoGraphFolder(state.rows, f.id, g.id), false)
+  assert.equal(moveIntoGraphFolder(state.rows, x.id, f.id), false)
+  assert.equal(moveIntoGraphFolder(state.rows, y.id, x.id), false)
+  assert.equal(moveIntoGraphFolder(state.rows, 999, g.id), false)
+  assert.equal(moveIntoGraphFolder(state.rows, x.id, g.id), true)
+  assert.deepEqual(state.rows, [f, n, y, g, x])
 })

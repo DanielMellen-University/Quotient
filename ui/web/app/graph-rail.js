@@ -85,3 +85,22 @@ export function graphFolderOf(rows, row) {
 export function graphFolderMembers(rows, folder) {
   return folder.type === 'folder' ? rows.filter(row => row.parentId === folder.id) : []
 }
+
+
+// Root-level folder rows and their shallow children are one contiguous block.
+function graphFolderEnd(rows, folder) {
+  let end = rows.indexOf(folder) + 1
+  while (rows[end]?.parentId === folder.id) end++
+  return end
+}
+
+export function moveIntoGraphFolder(rows, id, folderId) {
+  const row = rows.find(item => item.id === id)
+  const folder = rows.find(item => item.id === folderId)
+  if (!row || row.type === 'folder' || folder?.type !== 'folder' ||
+      folder.parentId != null || row.parentId === folderId) return false
+  rows.splice(rows.indexOf(row), 1)
+  row.parentId = folder.id
+  rows.splice(graphFolderEnd(rows, folder), 0, row)
+  return true
+}
