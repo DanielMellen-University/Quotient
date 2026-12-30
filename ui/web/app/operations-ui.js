@@ -23,17 +23,19 @@ export function operationApplies(op, text) {
 }
 
 // Grouped See All menu. A non-empty query switches to a flat ranked list.
-export function seeAllHtml(query = '') {
+// input is the current Solve input; operations that apply to it are marked.
+export function seeAllHtml(query = '', input) {
   const q = String(query || '').trim()
+  const applies = input === undefined ? () => undefined : op => operationApplies(op, input)
   const search = '<input type="search" id="see-all-search" aria-label="Search operations" placeholder="Search operations" value="' + esc(query) + '" autocomplete="off" spellcheck="false">'
   if (q) {
     const hits = searchOperations(q)
     if (!hits.length) return search + '<p class="see-all-empty">No operations match "' + esc(q) + '".</p>'
-    return search + '<div class="see-all-grid" role="listbox" aria-label="Matching operations">' + hits.map(op => itemButton(op, 'option')).join('') + '</div>'
+    return search + '<div class="see-all-grid" role="listbox" aria-label="Matching operations">' + hits.map(op => itemButton(op, 'option', applies(op))).join('') + '</div>'
   }
-  return search + groupByCategory().map(group =>
-    '<section class="see-all-group" aria-label="' + esc(group.category) + '"><h3>' + esc(group.category) + '</h3>' +
-    '<div class="see-all-grid">' + group.operations.map(op => itemButton(op, 'menuitem')).join('') + '</div></section>'
+  return search + groupBySubject().map(group =>
+    '<section class="see-all-group" aria-label="' + esc(group.subject) + '"><h3>' + esc(group.subject) + '</h3>' +
+    '<div class="see-all-grid">' + group.operations.map(op => itemButton(op, 'menuitem', applies(op))).join('') + '</div></section>'
   ).join('')
 }
 
