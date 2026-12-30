@@ -522,6 +522,12 @@ async function matrixCsvAndMathPaste(page) {
   assert.equal(await pasteCells(page, '1,2\n3'), true)
   assert.equal(await matrixSource(page), before, 'reject a ragged CSV without changing any cell')
   await page.key('z', 2)
+  const blank = await matrixSource(page)
+  for (const csv of ['"a,b",2\n3,4', 'a,b\t2\n3\t4']) {
+    assert.equal(await pasteCells(page, csv), true)
+    assert.equal(await matrixSource(page), blank, 'a bare comma in a cell must not invent a column')
+  }
+  assert.deepEqual(await solveMatrix(page), [2, 2])
   assert.equal(await solveCaretCell(page), 'cell:0:0')
   assert.equal(await pasteCells(page, '8,9\n10,11', '\\frac{2}{3}'), true)
   assert.equal(await run(page, () => document.querySelectorAll('#solve-form .mq-cell .mq-frac').length), 1)

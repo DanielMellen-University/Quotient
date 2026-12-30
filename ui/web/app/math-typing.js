@@ -753,10 +753,15 @@ export function matrixClipboardRows(plain) {
   if (data.length > MATRIX_EDIT_LIMIT || width > MATRIX_EDIT_LIMIT ||
       data.some(line => line.length !== width)) return null
   try {
-    return data.map(line => line.map(field => {
+    const cells = data.map(line => line.map(field => {
       const source = field.trim()
       return documentFromMathClipboard({ plain: source })?.root ?? emptyRow()
     }))
+    // Matrix source uses commas between cells. A bare comma token inside
+    // one cell would serialize as an extra column on the next parse.
+    if (cells.some(line => line.some(cell => cell.children.some(node =>
+      node.type === 'token' && node.value === ',')))) return null
+    return cells
   } catch {
     return null
   }

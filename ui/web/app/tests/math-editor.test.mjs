@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createDocument, frac, matrix, nthroot, piecewise, row, sqrt, sub, subsup, sup, token, validateDocument, paren, abs, floor, ceil, bracket, bigop, derivative, logbase } from '../math-doc.js'
 import { renderMath, tokenGlyph, escapeHtml } from '../math-render.js'
 import { caretForOffset, documentFromTyping, documentFromTypingAt, matrixClipboardRows } from '../math-typing.js'
-import { toLatex, toPlainText, toEngineSource } from '../math-serialize.js'
+import { toLatex, toPlainText, toEngineSource, toEditorSource } from '../math-serialize.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -645,4 +645,17 @@ test('plain spreadsheet rectangles may include independent TeX math cells', () =
   assert.equal(matrixClipboardRows(String.raw`$\alpha,2$`), undefined)
   assert.equal(matrixClipboardRows(String.raw`\(x,y\)`), undefined)
   assert.equal(matrixClipboardRows(String.raw`\[x,y\]`), undefined)
+})
+
+test('grid cells with nested commas round-trip without inventing matrix columns', () => {
+  for (const source of ['"a,b",2\n3,4', 'a,b\t2\n3\t4']) {
+    assert.equal(matrixClipboardRows(source), null)
+  }
+  const cells = matrixClipboardRows('"sin(x,y)","(a,b)"\n[[1,2]],7')
+  const value = createDocument([matrix(2, 2, cells)])
+  const reparsed = documentFromTyping(toEditorSource(value)).root.children[0]
+  assert.deepEqual([reparsed.rows, reparsed.cols], [2, 2])
+  assert.equal(reparsed.cells[0][0].children[1].type, 'paren')
+  assert.equal(reparsed.cells[0][1].children[0].type, 'paren')
+  assert.equal(reparsed.cells[1][0].children[0].type, 'matrix')
 })
