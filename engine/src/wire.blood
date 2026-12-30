@@ -132,6 +132,43 @@ pub fn handle_request(request: [u8]) -> str {
     response
 }
 
+/// Run one evaluate, find_roots, or find_extrema request exactly as
+/// handle_request does, without linking the other wire operations.
+pub fn handle_angle_request(request: [u8]) -> str {
+    if request.len() > quotient_engine.api.MAX_REQUEST_BYTES {
+        return fail_req(
+            "REQUEST_TOO_LARGE", "Request exceeds the 32768 byte limit")
+    }
+    if !std.bytes.is_valid_utf8(request) {
+        return failure(quotient_engine.json.syntax_error("Request is not valid UTF-8"))
+    }
+    let source = std.text.from_utf8_slice(request) ?? ""
+    let envelope = match quotient_engine.json.parse_envelope(source) {
+        .Ok(env) => env,
+        .Err(error) => return failure(error),
+    }
+    if quotient_engine.graph_angle.is_graph(envelope.op) {
+        let prepared = try { quotient_engine.graph_angle.prepare(envelope, "")? } catch { error => return failure(error) }
+        if prepared is .Some(next) {
+            let changed = match quotient_engine.json.parse_envelope(next) {
+                .Ok(env) => env,
+                .Err(error) => return failure(error),
+            }
+            envelope = move changed
+        }
+    }
+    let response = if envelope.op == "evaluate" {
+        quotient_engine.evaluate_wire.handle(envelope.input, false)
+    } else {
+        fail_req("UNKNOWN_OP", "Unknown operation")
+    }
+    if response.len() > quotient_engine.api.MAX_RESPONSE_BYTES {
+        return fail_req(
+            "OUTPUT_LIMIT", "Response exceeds the 262144 byte limit")
+    }
+    response
+}
+
 priv fn render_statements(parsed: quotient_engine.parser.Parsed, style: quotient_engine.api.FormatStyle) -> Result<str, quotient_engine.json.RequestError> {
     let out = std.bytes.Bytes.new()
     let at: u64 = 0
