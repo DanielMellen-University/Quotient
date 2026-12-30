@@ -116,7 +116,7 @@ scenario('QT-149 Solve uses untrimmed v2 source and precisely underlines a Unico
   await syntaxWrite(page, 'Math input', 'π + 3')
   const fixed = await syntaxSettled(page, solveSyntaxField, 'valid')
   assert(fixed.invalid === null && !fixed.marks.length && fixed.focused, 'correcting the source did not clear the diagnostic')
-  return 'real core contract, exact span, focus and accessibility'
+  return 'shipped request contract, exact span, focus and accessibility'
 })
 
 scenario('QT-149 leaves incomplete fraction and matrix cells neutral without suppressing ragged matrix errors', async page => {
@@ -281,6 +281,21 @@ scenario('QT-149 keeps incompatible parser replies neutral and accepts non-plott
   assert(valid.invalid === null && !valid.marks.length && valid.message.includes('Detected: Matrix'),
     'plot capability was conflated with parser validity')
   return 'legacy response is neutral; a matrix can be valid without being a curve'
+})
+
+scenario('QT-149 undo and redo validate restored editor snapshots instead of restoring stale marks', async page => {
+  await page.load()
+  await syntaxWrite(page, 'Math input', 'π + * 3')
+  await syntaxSettled(page, solveSyntaxField, 'invalid')
+  await syntaxWrite(page, 'Math input', 'π + 3')
+  await syntaxSettled(page, solveSyntaxField, 'valid')
+  await page.key('z', 2)
+  const undone = await syntaxSettled(page, solveSyntaxField, 'invalid')
+  assert(undone.value === 'π + * 3' && undone.marks.length === 1 && undone.focused, 'undo did not revalidate the restored text')
+  await page.key('y', 2)
+  const redone = await syntaxSettled(page, solveSyntaxField, 'valid')
+  assert(redone.value === 'π + 3' && !redone.marks.length && redone.invalid === null, 'redo retained an invalid source mark')
+  return 'undo restores only source and caret; redo clears the new parser result'
 })
 
 // END QT149 LIVE SYNTAX
