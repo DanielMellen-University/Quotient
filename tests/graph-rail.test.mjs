@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem, graphRowInRail } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -223,4 +223,18 @@ test('folder deletion releases rather than deletes its ordered children', () => 
   assert.deepEqual(state.rows, [a, n, b])
   assert.deepEqual([a.parentId, n.parentId, a.visible, n.source], [null, null, false, 'notes'])
   assert.equal(removeGraphItem(state.rows, f.id), -1)
+})
+
+test('collapsed folders remove descendants from the rail projection only', () => {
+  const state = createState()
+  const f = appendGraphRow(state, '', { type: 'folder' })
+  const a = appendGraphRow(state, 'x')
+  const b = appendGraphRow(state, 'x^2')
+  moveIntoGraphFolder(state.rows, a.id, f.id)
+  f.collapsed = true
+  assert.deepEqual(state.rows.filter(row => graphRowInRail(state.rows, row)), [f, b])
+  assert.equal(a.visible, true)
+  assert.equal(a.parentId, f.id)
+  f.collapsed = false
+  assert.deepEqual(state.rows.filter(row => graphRowInRail(state.rows, row)), [f, a, b])
 })

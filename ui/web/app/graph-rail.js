@@ -147,3 +147,7 @@ export function removeGraphItem(rows, id) {
   for (const child of graphFolderMembers(rows, row)) child.parentId = null
   return index
 }
+
+export function graphRowInRail(rows, row) {
+  return !graphFolderOf(rows, row)?.collapsed
+}
