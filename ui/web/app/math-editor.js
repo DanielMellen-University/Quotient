@@ -10,7 +10,7 @@ import { gapAtPoint, renderMath } from './math-render.js'
 import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
-  firstEmptySlot, hasSelection, moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
+  hasSelection, moveArrow, movePlaceholder, placeholderPositions, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
@@ -254,9 +254,9 @@ export class MathEditor {
       const atEnd = doc.caret.path.length === 0 && doc.caret.offset === start && !hasSelection(doc)
       if (!replaceExpression(doc, parsed.root)) return false
       const index = atEnd ? start : doc.caret.offset - parsed.root.children.length
-      const node = doc.root.children[index]
-      const slot = node && firstEmptySlot(node)
-      if (slot) doc.caret = { path: [{ index, slot }], offset: 0 }
+      const last = index + parsed.root.children.length
+      const slot = placeholderPositions(doc).find(p => p.path.length && p.path[0].index >= index && p.path[0].index < last)
+      if (slot) doc.caret = { path: slot.path, offset: 0 }
       return true
     })
   }
