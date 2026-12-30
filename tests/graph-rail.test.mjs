@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem, graphRowInRail, graphRowShown, graphDropTarget, graphKeyboardTarget } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem, graphRowInRail, graphRowShown, graphDropTarget, graphKeyboardTarget, graphNoteHtml, GRAPH_NOTE_LIMIT } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -293,4 +293,14 @@ test('keyboard moves remain in the current group until a horizontal container mo
   assert.deepEqual(graphKeyboardTarget(state.rows, a, 'ArrowLeft'), { id: f.id, where: 'after' })
   assert.deepEqual(graphKeyboardTarget(state.rows, f, 'ArrowDown'), { id: g.id, where: 'after' })
   assert.equal(graphKeyboardTarget(state.rows, f, 'ArrowRight'), null)
+})
+
+test('note preview is escaped prose except for bounded explicit inline math', () => {
+  const text = graphNoteHtml(String.raw`Plain x^2 <b>hello</b> \(y^2 + <em>z</em>\) \\).`)
+  assert.ok(text.startsWith('Plain x^2 &lt;b&gt;hello&lt;/b&gt; '))
+  assert.equal(text.match(/<sup>/g).length, 1)
+  assert.ok(!text.includes('<em>') && !text.includes('<b>'))
+  assert.equal(graphNoteHtml('\\(x and line\n\\)'), '\\(x and line\n\\)')
+  assert.equal(graphNoteHtml('\\(' + 'a'.repeat(121) + '\\)'), '\\(' + 'a'.repeat(121) + '\\)')
+  assert.equal(graphNoteHtml('a'.repeat(GRAPH_NOTE_LIMIT + 1)).length, GRAPH_NOTE_LIMIT)
 })

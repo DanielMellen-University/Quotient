@@ -1,4 +1,5 @@
 // Model helpers for the graph expression list. No DOM or engine calls here.
+import { esc, mathHtml } from './mathfmt.js'
 export const GRAPH_ITEM_TYPES = Object.freeze([
   Object.freeze({ id: 'expression', label: 'Expression', key: 'e' }),
   Object.freeze({ id: 'note', label: 'Note', key: 'n' }),
@@ -177,6 +178,20 @@ export function graphDropTarget(rows, rects, id, y) {
   }
   if (!last) return null
   return { id: (graphFolderOf(rows, last) ?? last).id, where: 'after' }
+}
+
+export const GRAPH_NOTE_LIMIT = 2000
+
+// Notes are always prose except for explicitly paired \( and \) markers.
+export function graphNoteHtml(source) {
+  const text = String(source).slice(0, GRAPH_NOTE_LIMIT)
+  const inline = /\\\(([^\\\r\n]{1,120})\\\)/g
+  let out = '', offset = 0
+  for (const match of text.matchAll(inline)) {
+    out += esc(text.slice(offset, match.index)) + mathHtml(match[1])
+    offset = match.index + match[0].length
+  }
+  return out + esc(text.slice(offset))
 }
 
 export function graphKeyboardTarget(rows, row, key) {
