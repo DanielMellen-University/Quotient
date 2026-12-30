@@ -1391,3 +1391,21 @@ test('scientific factorial groups a selected expression and leaves ordinary call
   assert.equal(toEditorSource(valid(call)), 'sin(x)!')
   assert.equal(toEditorSource(documentFromTyping('3^2!')), '3^(2!)')
 })
+
+import { insertSizedMatrix } from '../ui/web/app/math-templates.js'
+
+test('custom matrix inserts exact bounded dimensions at the current slot', () => {
+  const doc = createDocument([frac()])
+  const parent = [{ index: 0, slot: 'numerator' }]
+  setCaret(doc, parent, 0)
+  assert.equal(insertSizedMatrix(doc, 7, 4), doc)
+  assert.deepEqual(doc.caret.path, [...parent, { index: 0, slot: 'cell:0:0' }])
+  const value = doc.root.children[0].numerator.children[0]
+  assert.deepEqual([value.rows, value.cols], [7, 4])
+  assert.ok(valid(doc))
+  const before = structuredClone(doc)
+  for (const [r, c] of [[0, 3], [3, -1], [1.5, 3], [3, 17], ['2', 3]]) {
+    assert.equal(insertSizedMatrix(doc, r, c), false)
+    assert.deepEqual(doc, before)
+  }
+})

@@ -4,7 +4,7 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
+  matrix, MATRIX_EDIT_LIMIT, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 import { deleteExpressionSelection, setCaret } from './math-edit.js'
 
@@ -185,7 +185,10 @@ export const MATRIX_PRESETS = Object.freeze([
   ...Array.from({ length: 6 }, (_, i) => ['column-vector-' + (i + 2), i + 2, 1, 'Column vector']),
 ].map(([id, rows, cols, family]) => Object.freeze({ id, rows, cols, family })))
 for (const { id, rows, cols } of MATRIX_PRESETS) add(id, 'matrix', () => matrixTemplate(rows, cols))
-add('matrix-custom', 'matrix', () => matrixTemplate(2, 3))
+export function insertSizedMatrix(doc, rows, cols) {
+  if (![rows, cols].every(n => Number.isInteger(n) && n >= 1 && n <= MATRIX_EDIT_LIMIT)) return false
+  return insertTemplate(doc, matrix(rows, cols))
+}
 
 // Numeric keypad
 // Physical calculator order, separate from the internal template inventory.

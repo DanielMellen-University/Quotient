@@ -26,6 +26,7 @@
 export const DELIMITERS = ['paren', 'bracket', 'abs', 'floor', 'ceil']
 export const BIGOPS = ['integral', 'sum', 'product', 'limit']
 export const DERIVATIVES = ['derivative', 'partial']
+export const MATRIX_EDIT_LIMIT = 16
 export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']
 
 // Editor-only provenance for the Square button's automatic 2. Symbols stay
