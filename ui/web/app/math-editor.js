@@ -148,6 +148,34 @@ export class MathEditor {
     this.sync()
   }
 
+  enableSyntaxValidation({ check, report }) {
+    this.disableSyntaxValidation()
+    const queue = createSyntaxQueue(check, result => {
+      if (this.syntaxQueue !== queue || !this.input.isConnected || this.value !== result.source) return
+      this.syntaxResult = result.kind === 'valid' ? { ...result, intent: detectSyntaxIntent(this.doc, result) } : result
+      this.sync()
+      report?.(this.syntaxResult)
+    })
+    this.syntaxQueue = queue
+    this.onSyntaxInput = event => {
+      if (!event.isComposing) this.refreshSyntaxValidation()
+    }
+    this.input.addEventListener('input', this.onSyntaxInput)
+    this.refreshSyntaxValidation()
+  }
+
+  disableSyntaxValidation() {
+    if (!this.syntaxQueue) return
+    this.input.removeEventListener('input', this.onSyntaxInput)
+    this.syntaxQueue.reset()
+    this.syntaxQueue = null
+    this.syntaxResult = null
+  }
+
+  refreshSyntaxValidation() {
+    if (this.syntaxQueue) this.syntaxQueue.update(this.value, localSyntaxState(this.value, this.doc))
+  }
+
   // Programmatic writes to input.value do not fire input events, so wrap the
   // setter and redraw after each write.
   watchValue() {

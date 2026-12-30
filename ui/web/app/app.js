@@ -6,7 +6,7 @@ import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
-import { attachMathEditor, attachRowEditors } from './math-editor.js'
+import { attachMathEditor, attachRowEditors, createCoreSyntaxCheck } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
 import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
@@ -247,14 +247,27 @@ function renderActions() {
   $('action-chips').innerHTML = ACTIONS.map((a, i) => '<button type="button" class="chip" data-i="' + i + '" aria-pressed="' + (i === state.action) + '">' + a + '</button>').join('')
 }
 
-function updateHint() {
-  const text = $('solve-input').value
-  const a = engine.hint(text)
+function syntaxStatusText(result, empty = 'Enter an expression') {
+  if (result.kind === 'empty') return empty
+  if (result.kind === 'incomplete') return 'Fill the empty math slots.'
+  if (result.kind === 'invalid') return result.message
+  if (result.kind === 'unavailable') return result.message || 'Live syntax check unavailable.'
+  if (result.kind === 'valid') return 'Detected: ' + result.intent
+  return ''
+}
+
+function renderSolveSyntax(result) {
   const hint = $('solve-hint')
-  const bad = a.state === 'invalid'
+  const bad = result.kind === 'invalid'
   $('solve-form').classList.toggle('invalid', bad)
   hint.classList.toggle('error', bad)
-  hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
+  hint.dataset.validation = result.kind
+  hint.textContent = syntaxStatusText(result)
+}
+
+// The action bar still uses its existing applicability checks. Live syntax
+// is driven by editor snapshots, not by action, angle, or Solve state.
+function updateHint() {
   queueMicrotask(() => keyboardActions?.refresh())
 }
 
@@ -1205,8 +1218,9 @@ async function boot() {
   engine = await loadEngine()
   for (const id of packsFromQuery(location.search)) packs.setAvailable(id, true)
   globalThis.__quotientPacks = packs
-  await packs.load('core')
-  attachMathEditor($('solve-input'))
+  const core = await packs.load('core')
+  const checkSyntax = createCoreSyntaxCheck(core.status === 'ready' ? core.instance : null)
+  attachMathEditor($('solve-input')).enableSyntaxValidation({ check: checkSyntax, report: renderSolveSyntax })
   wireAngleMode()
   mountMathKeyboard($('solve-keyboard'))
   mountMathKeyboard($('graph-keyboard'))
