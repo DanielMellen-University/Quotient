@@ -223,6 +223,18 @@ let paletteReturn = null
 
 function activatePaletteItem(button) {
   showPalette(false)
+  const command = button.dataset.command
+  if (command === 'view.solve' || command === 'view.graph' || command === 'view.split') {
+    setView(command.slice(5))
+    const tab = document.querySelector('.tab[data-view="' + command.slice(5) + '"]')
+    tab?.focus()
+    return
+  }
+  if (command === 'theme.toggle') {
+    setTheme(state.theme === 'dark' ? 'light' : 'dark')
+    $('theme-btn').focus()
+    return
+  }
   if (button.dataset.op) chooseOperation(button.dataset.op)
 }
 
