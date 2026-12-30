@@ -101,9 +101,9 @@ function chooseOperation(id) {
   const returnTo = $('see-all-btn')
   showSeeAll(false)
   // QT-147: with an empty input, an operation with a template fills it in.
-  if (op.template && !$('solve-input').value.trim() && mathEditorFor($('solve-input'))) {
+  if (op.template.text && !$('solve-input').value.trim() && mathEditorFor($('solve-input'))) {
     state.operation = null
-    mathEditorFor($('solve-input')).insertOperationTemplate(op.template)
+    mathEditorFor($('solve-input')).insertOperationTemplate(op.template.text)
     return
   }
   if (keyboardActions && (id === 'algebra.solve_for' || id === 'calculus.tangent') && $('solve-input').value.trim()) {
