@@ -6,7 +6,7 @@ import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
-import { attachMathEditor, attachRowEditors } from './math-editor.js'
+import { attachMathEditor, attachRowEditors, mathEditorFor } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
 import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
@@ -100,6 +100,12 @@ function chooseOperation(id) {
   if (!op) return
   const returnTo = $('see-all-btn')
   showSeeAll(false)
+  // QT-147: with an empty input, an operation with a template fills it in.
+  if (op.template && !$('solve-input').value.trim() && mathEditorFor($('solve-input'))) {
+    state.operation = null
+    mathEditorFor($('solve-input')).insertOperationTemplate(op.template)
+    return
+  }
   if (keyboardActions && (id === 'algebra.solve_for' || id === 'calculus.tangent') && $('solve-input').value.trim()) {
     state.operation = null
     state.action = 0
