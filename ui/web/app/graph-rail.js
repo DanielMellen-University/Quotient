@@ -22,8 +22,9 @@ export function appendGraphRow(state, source = '', opts = {}) {
   while (used.has(color) && color < 64) color++
   const row = {
     id: state.nextId++, number: state.nextNumber++, type, source, color: opts.color ?? color,
-    visible: true, dashed: !!opts.dashed, label: opts.label || '', cache: null, key: '',
+    parentId: null, visible: true, dashed: !!opts.dashed, label: opts.label || '', cache: null, key: '',
   }
+  if (type === 'folder') Object.assign(row, { title: '', collapsed: false })
   state.rows.push(row)
   return row
 }

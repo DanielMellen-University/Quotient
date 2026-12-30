@@ -120,3 +120,14 @@ test('owned pins follow visibility, restore on show, and keep their original cur
   assert.deepEqual(draw([first]), [['root', curveColor('dark', 2)], ['point', curveColor('dark', 2)]])
   assert.equal(plot.pins.length, 2)
 })
+
+
+test('folders start expanded and all new graph items start at the root', () => {
+  const state = createState()
+  const folder = appendGraphRow(state, '', { type: 'folder' })
+  const expression = appendGraphRow(state, 'x')
+  const note = appendGraphRow(state, '', { type: 'note' })
+  assert.deepEqual([folder.parentId, folder.title, folder.collapsed], [null, '', false])
+  assert.deepEqual([expression.parentId, note.parentId], [null, null])
+  assert.equal('collapsed' in note, false)
+})
