@@ -175,6 +175,51 @@ function mountMatrixKeys(dock, group) {
     connectTemplateButton(button, dock, id)
     group.append(button)
   }
+  mountMatrixPicker(dock, group)
+}
+
+const MATRIX_PICKER_EDGE = 7
+
+function mountMatrixPicker(dock, group) {
+  const doc = dock.ownerDocument
+  const toggle = node(doc, 'button', 'keyboard-template', 'Custom')
+  toggle.type = 'button'
+  toggle.dataset.matrixCustom = ''
+  toggle.setAttribute('aria-expanded', 'false')
+  toggle.setAttribute('aria-label', 'Custom matrix size')
+  let picker
+  function close() {
+    picker?.remove()
+    picker = null
+    toggle.setAttribute('aria-expanded', 'false')
+  }
+  toggle.addEventListener('click', () => {
+    if (picker) { close(); return }
+    const editor = mathEditorFor(keyboardInput(dock))
+    if (!editor) return
+    picker = node(doc, 'div', 'matrix-picker')
+    picker.setAttribute('role', 'group')
+    picker.setAttribute('aria-label', 'Choose matrix dimensions')
+    for (let rows = 1; rows <= MATRIX_PICKER_EDGE; rows++) {
+      const line = node(doc, 'div', 'matrix-picker-row')
+      for (let cols = 1; cols <= MATRIX_PICKER_EDGE; cols++) {
+        const size = `${rows}×${cols}`
+        const button = node(doc, 'button', 'keyboard-template', size)
+        button.type = 'button'
+        button.dataset.matrixSize = size
+        button.setAttribute('aria-label', `Insert ${rows} by ${cols} matrix`)
+        button.addEventListener('click', () => {
+          close()
+          if (editor === mathEditorFor(keyboardInput(dock))) editor.insertKeyboardMatrix(rows, cols)
+        })
+        line.append(button)
+      }
+      picker.append(line)
+    }
+    toggle.setAttribute('aria-expanded', 'true')
+    group.append(picker)
+  })
+  group.append(toggle)
 }
 
 const ANGLE_KEY = 'quotient.angleMode'
