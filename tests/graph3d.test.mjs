@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { cameraAxes, cameraMatrix, projectPoint, createCamera, cameraPreset, orbit, pan, zoom, wheelScale, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
+import { cameraAxes, cameraMatrix, projectPoint, createCamera, cameraPreset, keyboardCamera, orbit, pan, zoom, wheelScale, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
 import { AXES, axisTip, makeScene, sceneColors } from "../ui/web/app/graph3d-scene.js"
 import { backingSize, createRenderer, sizeCanvas } from "../ui/web/app/graph3d-render.js"
 import { axisMarkers } from "../ui/web/app/graph3d-labels.js"
@@ -239,4 +239,17 @@ test('QT-235 wheel normalizes pixels, lines and pages without runaway scaling', 
   assert(wheelScale(-15, 0, 480) < 1)
   assert(wheelScale(1e10, 0, 480) <= Math.exp(1.5))
   assert.equal(wheelScale(NaN, 0, 480), 1)
+})
+
+test('QT-235 keyboard steering stays on the camera and leaves unrelated keys alone', () => {
+  const c = createCamera()
+  const r = keyboardCamera(c, 'ArrowRight', false, 400)
+  nearly(r.yaw, c.yaw - 0.12)
+  const p = keyboardCamera(r, 'ArrowUp', true, 400)
+  assert.equal(p.pitch, r.pitch)
+  assert.notDeepEqual(p.target, r.target)
+  assert(keyboardCamera(c, '+', true, 400).distance < c.distance)
+  assert(keyboardCamera(c, '-', false, 400).distance > c.distance)
+  assert.equal(keyboardCamera(c, 'Tab', false, 400), null)
+  assert.equal(keyboardCamera(c, 'toString', false, 400), null)
 })

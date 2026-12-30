@@ -101,3 +101,19 @@ export function wheelScale(deltaY, deltaMode, height) {
   const pixels = deltaY * (deltaMode === 1 ? 16 : deltaMode === 2 ? height : 1)
   return Math.exp(clamp(pixels * 0.0018, -1.5, 1.5))
 }
+
+const ARROWS = new Map([
+  ['ArrowLeft', [-1, 0]], ['ArrowRight', [1, 0]],
+  ['ArrowUp', [0, -1]], ['ArrowDown', [0, 1]],
+])
+
+export function keyboardCamera(camera, key, shift, height) {
+  const direction = ARROWS.get(key)
+  if (direction) {
+    const [x, y] = direction
+    return shift ? pan(camera, x * 24, y * 24, height) : orbit(camera, -x * 0.12, y * 0.12)
+  }
+  if (key === '+' || key === '=') return zoom(camera, 0.8, 0, 0, height)
+  if (key === '-' || key === '−') return zoom(camera, 1.25, 0, 0, height)
+  return null
+}

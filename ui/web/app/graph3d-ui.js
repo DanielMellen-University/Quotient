@@ -1,10 +1,11 @@
-import { cameraMatrix, cameraPreset, createCamera, orbit, pan, wheelScale, zoom } from './graph3d-camera.js'
+import { cameraMatrix, cameraPreset, createCamera, keyboardCamera, orbit, pan, wheelScale, zoom } from './graph3d-camera.js'
 import { createRenderer, sizeCanvas } from './graph3d-render.js'
 
 export function mountViewport(dialog) {
   const canvas = dialog.querySelector('#graph3d-canvas')
   const controls = dialog.querySelector('[data-graph3d-controls]')
   const status = dialog.querySelector('[data-graph3d-status]')
+  const instructions = dialog.querySelector('#graph3d-instructions')
   const abort = new AbortController()
   const listen = { signal: abort.signal }
   let camera = createCamera()
@@ -22,6 +23,7 @@ export function mountViewport(dialog) {
   }
 
   controls.hidden = false
+  instructions.hidden = false
   dialog.dataset.state = 'ready'
   function render() {
     frame = 0
@@ -54,6 +56,15 @@ export function mountViewport(dialog) {
     camera = zoom(camera, scale, event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2, rect.height)
     schedule()
   }, { ...listen, passive: false })
+
+  canvas.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const next = keyboardCamera(camera, event.key, event.shiftKey, canvas.getBoundingClientRect().height)
+    if (!next) return
+    event.preventDefault()
+    camera = next
+    schedule()
+  }, listen)
 
   panTool.addEventListener('click', () => {
     panMode = !panMode
@@ -103,6 +114,7 @@ export function mountViewport(dialog) {
     panTool.setAttribute('aria-pressed', 'false')
     delete canvas.dataset.tool
     controls.hidden = true
+    instructions.hidden = true
     status.hidden = true
     delete dialog.dataset.state
   }
