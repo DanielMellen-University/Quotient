@@ -62,3 +62,30 @@ export function zoom(camera, scale, cursorX, cursorY, height) {
   if (distance === camera.distance) return camera
   return { ...camera, distance, target: targetShift(camera, cursorX, cursorY, height, camera.distance - distance) }
 }
+
+const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0)
+
+// Column-major perspective × view, ready for uniformMatrix4fv(false).
+export function cameraMatrix(camera, aspect) {
+  const { right, up, back } = cameraAxes(camera)
+  const f = 1 / Math.tan(FIELD_OF_VIEW / 2)
+  const near = 0.08, far = 128
+  const a = (near + far) / (near - far), b = 2 * near * far / (near - far)
+  const out = new Float32Array(16)
+  for (let i = 0; i < 4; i++) {
+    const x = i < 3 ? right[i] : -dot(right, camera.target)
+    const y = i < 3 ? up[i] : -dot(up, camera.target)
+    const z = i < 3 ? back[i] : -dot(back, camera.target) - camera.distance
+    out.set([x * f / aspect, y * f, a * z + (i === 3 ? b : 0), -z], i * 4)
+  }
+  return out
+}
+
+export function projectPoint(clip, point, width, height) {
+  const row = i => point[0] * clip[i] + point[1] * clip[i + 4] + point[2] * clip[i + 8] + clip[i + 12]
+  const w = row(3)
+  if (!(w > 0)) return null
+  const depth = row(2) / w
+  if (depth < -1 || depth > 1) return null
+  return { x: (1 + row(0) / w) * width / 2, y: (1 - row(1) / w) * height / 2 }
+}

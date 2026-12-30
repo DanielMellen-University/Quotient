@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cameraAxes, createCamera, orbit, pan, zoom, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
+import { cameraAxes, cameraMatrix, projectPoint, createCamera, orbit, pan, zoom, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
 import { AXES, axisTip, makeScene, sceneColors } from "../ui/web/app/graph3d-scene.js"
 
 const nearly = (a, b, eps = 1e-9) => assert(Math.abs(a - b) <= eps, `${a} ≉ ${b}`)
@@ -97,4 +97,20 @@ test('QT-235 light palette preserves every line location', () => {
     if (i % 6 < 3) assert.equal(dark[i], light[i])
   }
   assert.notDeepEqual(light, dark)
+})
+
+test('QT-235 perspective matrix follows the target and clips behind the eye', () => {
+  const c = { ...createCamera(), target: [3, -4, 1] }
+  for (const [w, h] of [[1000, 500], [320, 480]]) {
+    const clip = cameraMatrix(c, w / h)
+    const center = projectPoint(clip, c.target, w, h)
+    nearly(center.x, w / 2, 1e-4)
+    nearly(center.y, h / 2, 1e-4)
+    const { right, up, back } = cameraAxes(c)
+    const offset = c.target.map((x, i) => x + right[i] + up[i])
+    const p = projectPoint(clip, offset, w, h)
+    nearly(p.x - center.x, center.y - p.y, 1e-4)
+    assert(p.x > center.x && p.y < center.y)
+    assert.equal(projectPoint(clip, c.target.map((x, i) => x + back[i] * 20), w, h), null)
+  }
 })
