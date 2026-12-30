@@ -39,3 +39,22 @@ test('operations that fit the current input are marked as applying', () => {
   const searched = seeAllHtml('factor', '')
   assert.match(searched, /data-op="algebra.factor"[^>]*data-applies="false"/)
 })
+
+test('the palette lists view commands and still lists operations', () => {
+  assert.deepEqual(PALETTE_COMMANDS.map(c => c.id), ['view.solve', 'view.graph', 'view.split', 'theme.toggle'])
+  const all = paletteHtml('')
+  for (const c of PALETTE_COMMANDS) assert.ok(all.includes('data-command="' + c.id + '"'), c.id)
+  assert.equal((all.match(/aria-selected="true"/g) || []).length, 1)
+  const graph = paletteHtml('switch graph')
+  assert.ok(graph.includes('data-command="view.graph"'))
+  assert.ok(!graph.includes('data-command="view.solve"'))
+  const factor = paletteHtml('factor')
+  assert.ok(factor.includes('data-op="algebra.factor"'))
+  assert.ok(paletteHtml('zzzzqqq').includes('No commands match'))
+})
+
+test('every keyboard action is reachable by name in the palette', () => {
+  for (const [query, id] of [['solve for', 'algebra.solve_for'], ['inverse', 'functions.inverse'], ['tangent', 'calculus.tangent'], ['line', 'precalc.line']]) {
+    assert.ok(paletteHtml(query).includes('data-op="' + id + '"'), id)
+  }
+})
