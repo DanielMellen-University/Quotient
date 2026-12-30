@@ -4,7 +4,7 @@
 
 import {
   abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, MATRIX_EDIT_LIMIT, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -512,6 +512,33 @@ export function wrapSelection(doc, kind, make) {
   if (slot) enterSlot(doc, path, index, slot)
   clearSelection(doc)
   return doc
+}
+
+// A matrix action belongs to the innermost matrix that actually owns a
+// cell in the caret path, not a sibling or a matrix enclosing that one.
+export function matrixCellAt(doc, position = doc.caret) {
+  let row = doc.root, cell = null
+  for (const [depth, { index, slot }] of position.path.entries()) {
+    const value = row.children[index]
+    if (!value) return null
+    row = getSlot(value, slot)
+    if (!row) return null
+    if (value.type === 'matrix') {
+      const [, r, c] = slot.split(':')
+      cell = { value, r: Number(r), c: Number(c), depth, index }
+    }
+  }
+  return cell
+}
+
+export function resizeMatrix(doc, axis, delta) {
+  const cell = matrixCellAt(doc)
+  if (!cell || axis !== 'row' || delta !== 1) return false
+  const { value, r, c, depth, index } = cell
+  if (value.rows >= MATRIX_EDIT_LIMIT) return false
+  value.cells.splice(r + 1, 0, Array.from({ length: value.cols }, () => emptyRow()))
+  value.rows++
+  return setCaret(doc, [...doc.caret.path.slice(0, depth), { index, slot: `cell:${r + 1}:${c}` }], 0)
 }
 
 // Tab follows reading order and releases native focus at either end.

@@ -1409,3 +1409,20 @@ test('custom matrix inserts exact bounded dimensions at the current slot', () =>
     assert.deepEqual(doc, before)
   }
 })
+
+import { matrixCellAt, resizeMatrix } from '../ui/web/app/math-edit.js'
+
+const cellPath = (r, c, index = 0) => [{ index, slot: `cell:${r}:${c}` }]
+const filledGrid = () => createDocument([matrix(2, 2, [[[num(1)], [num(2)]], [[num(3)], [num(4)]]])])
+
+test('add row inserts empty cells below the active cell and preserves remaining values', () => {
+  const doc = filledGrid()
+  setCaret(doc, cellPath(0, 1), 1)
+  assert.equal(resizeMatrix(doc, 'row', 1), doc)
+  const [value] = doc.root.children
+  assert.deepEqual([value.rows, value.cols], [3, 2])
+  assert.deepEqual(value.cells.map(line => line.map(slot => slot.children[0].value)), [['1', '2'], [undefined, undefined], ['3', '4']])
+  assert.deepEqual(doc.caret, { path: cellPath(1, 1), offset: 0 })
+  assert.equal(matrixCellAt(doc).r, 1)
+  valid(doc)
+})
