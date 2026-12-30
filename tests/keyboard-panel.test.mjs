@@ -107,3 +107,8 @@ test('keyboard targeting resolves the currently focused or active graph input wi
 test('Matrix exposes row vector widths two through six', () => {
   verifyMatrixPresets('Row vector', [[1, 2], [1, 3], [1, 4], [1, 5], [1, 6]])
 })
+
+test('Matrix exposes column vector heights two through seven', () => {
+  verifyMatrixPresets('Column vector', [[2, 1], [3, 1], [4, 1], [5, 1], [6, 1], [7, 1]])
+  assert.equal(new Set(MATRIX_PRESETS.map(key => key.id)).size, 15)
+})
