@@ -10,7 +10,7 @@ import { gapAtPoint, renderMath } from './math-render.js'
 import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
-  moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
+  firstEmptySlot, hasSelection, moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
@@ -240,6 +240,25 @@ export class MathEditor {
     this.input.focus({ preventScroll: true })
     this.sync()
     this.applyEdit(doc => insertTemplateByName(doc, name, { insertNode, insertTemplate }))
+  }
+
+  // QT-147: insert an operation template such as factor([]) and put the
+  // caret in its first empty slot.
+  insertOperationTemplate(source) {
+    this.input.focus({ preventScroll: true })
+    this.sync()
+    this.applyEdit(doc => {
+      const parsed = documentFromTyping(source)
+      if (isEmptyRow(parsed.root)) return false
+      const start = doc.root.children.length
+      const atEnd = doc.caret.path.length === 0 && doc.caret.offset === start && !hasSelection(doc)
+      if (!replaceExpression(doc, parsed.root)) return false
+      const index = atEnd ? start : doc.caret.offset - parsed.root.children.length
+      const node = doc.root.children[index]
+      const slot = node && firstEmptySlot(node)
+      if (slot) doc.caret = { path: [{ index, slot }], offset: 0 }
+      return true
+    })
   }
 
   pressScientificKey(key) {
