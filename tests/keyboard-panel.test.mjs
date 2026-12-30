@@ -103,3 +103,7 @@ test('keyboard targeting resolves the currently focused or active graph input wi
   assert.equal(keyboardInput(dock('graph-keyboard')), first)
   assert.equal(keyboardInput(dock('unknown')), null)
 })
+
+test('Matrix exposes row vector widths two through six', () => {
+  verifyMatrixPresets('Row vector', [[1, 2], [1, 3], [1, 4], [1, 5], [1, 6]])
+})

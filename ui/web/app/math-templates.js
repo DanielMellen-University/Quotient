@@ -181,9 +181,9 @@ add('subsup', 'calculus', () => ({ nodes: [subsup(emptyRow(), emptyRow(), emptyR
 // Matrix tab: use the same dimensions for the keys and their insertions.
 export const MATRIX_PRESETS = Object.freeze([
   ...Array.from({ length: 4 }, (_, i) => ['matrix-' + (i + 2) + 'x' + (i + 2), i + 2, i + 2, 'Matrix']),
+  ...Array.from({ length: 5 }, (_, i) => ['row-vector-' + (i + 2), 1, i + 2, 'Row vector']),
 ].map(([id, rows, cols, family]) => Object.freeze({ id, rows, cols, family })))
 for (const { id, rows, cols } of MATRIX_PRESETS) add(id, 'matrix', () => matrixTemplate(rows, cols))
-for (let n = 2; n <= 6; n++) add('row-vector-' + n, 'matrix', () => matrixTemplate(1, n))
 for (let n = 2; n <= 7; n++) add('column-vector-' + n, 'matrix', () => matrixTemplate(n, 1))
 add('matrix-custom', 'matrix', () => matrixTemplate(2, 3))
 
