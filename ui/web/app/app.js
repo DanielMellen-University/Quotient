@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, graphKeyboardTarget, isGraphExpression, moveGraphRow, placeGraphItem, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -388,7 +388,7 @@ function renderRows() {
     graphItemBody(r) +
     '<div class="row-actions"><button type="button" class="icon-only row-reorder" aria-label="Move ' +
     graphItemType(r.type).label.toLowerCase() + ' ' + r.number +
-    '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-pressed="false" title="Drag, or use Alt + Up or Down">' + REORDER + '</button>' +
+    '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight" aria-pressed="false" title="Drag, or use Alt + arrows to move in, out, up or down">' + REORDER + '</button>' +
     '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
     ' ' + r.number + '" title="Delete">' + CROSS + '</button></div></div>').join('')
   for (const r of state.rows) renderSub(r)
@@ -819,6 +819,41 @@ function setKeyboardMove(id) {
   }
 }
 
+function placeGraphItemAt(row, target) {
+  const el = rowEl(row)
+  const oldParent = row.parentId
+  if (!el || !target || !placeGraphItem(state.rows, row.id, target.id, target.where)) return false
+  const members = graphFolderMembers(state.rows, row)
+  const position = state.rows.indexOf(row)
+  const related = [el, ...members.map(rowEl)]
+  const following = state.rows[position + related.length]
+  let before = following ? rowEl(following) : null
+  const list = $('rows')
+  const keepKeyboardMode = keyboardMoveId === row.id
+  for (let i = related.length - 1; i >= 0; i--) {
+    const node = related[i]
+    if (node.nextElementSibling !== before) {
+      if (list.moveBefore) list.moveBefore(node, before)
+      else list.insertBefore(node, before)
+    }
+    before = node
+  }
+  refreshFolderRail()
+  const folder = graphFolderOf(state.rows, row)
+  const focus = el.hidden ? rowEl(folder).querySelector('.folder-collapse') : el.querySelector('.row-reorder')
+  focus.focus({ preventScroll: true })
+  if (!el.hidden && keepKeyboardMode) setKeyboardMove(row.id)
+  else setKeyboardMove(null)
+  focus.closest('.row').scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  const detail = oldParent !== row.parentId && folder ? 'moved into folder ' + folder.number
+    : oldParent !== row.parentId ? 'moved out of its folder'
+    : 'moved to position ' + (position + 1) + ' of ' + state.rows.length
+  announceGraphItem(row, detail)
+  renderLegend()
+  resample(false)
+  return true
+}
+
 function placeGraphRow(row, index) {
   const moving = rowEl(row)
   if (!moving || !moveGraphRow(state.rows, row.id, index)) return false
@@ -857,10 +892,10 @@ function wireKeyboardReorder(rows, rowOf) {
       setKeyboardMove(null)
       return
     }
-    const delta = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0
-    if (delta === 0 || (!event.altKey && keyboardMoveId !== row.id)) return
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key) ||
+        (!event.altKey && keyboardMoveId !== row.id)) return
     event.preventDefault()
-    placeGraphRow(row, state.rows.indexOf(row) + delta)
+    placeGraphItemAt(row, graphKeyboardTarget(state.rows, row, event.key))
   }))
   rows.addEventListener('focusout', event => {
     if (event.relatedTarget?.closest('.row-reorder') === event.target) return
