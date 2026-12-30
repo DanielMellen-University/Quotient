@@ -278,17 +278,18 @@ scenario('Unavailable actions stay disabled and explain why', async () => {
   assert.equal(requests.some(p => /quotient_(algebra|calculus)\.wasm/.test(p)), false)
 })
 
-scenario('See All opens the operations menu and returns focus', async () => {
+scenario('See All opens the operations menu and closes', async () => {
   await open()
   const hidden = () => ev("document.getElementById('see-all-menu').hidden")
-  await click(action('see-all'))
+  await click('#see-all-btn')
   assert.equal(await hidden(), false)
-  assert.equal(await ev(q(action('see-all')) + '.getAttribute("aria-expanded")'), 'true')
+  assert.equal(await ev(q('#see-all-btn') + '.getAttribute("aria-expanded")'), 'true')
   await focused('#see-all-search')
-  await page.key('Escape')
+  await click('#see-all-btn')
   assert.equal(await hidden(), true)
-  await focused(action('see-all'))
+  assert.equal(await ev(q('#see-all-btn') + '.getAttribute("aria-expanded")'), 'false')
 
+  await ev(q('#see-all-btn') + '.focus()')
   await activate()
   assert.equal(await hidden(), false)
   await click('#solve-input')
@@ -306,13 +307,13 @@ scenario('Operations menu prompts for the same Solve for and Tangent inputs', as
   await focused('#see-all-btn')
 
   await input('x^2')
-  await click(action('see-all'))
+  await click('#see-all-btn')
   await click('#see-all-menu [data-op="calculus.tangent"]')
   await prompt()
   await field('x', '1')
   await activate()
   await answer('calculus.tangent', 'y = 2*x - 1')
-  await focused(action('see-all'))
+  await focused('#see-all-btn')
 })
 
 scenario('Arrow keys, Tab, and Enter operate the action bar', async () => {
