@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -170,4 +170,20 @@ test('entering a folder appends within its block, preserves row state, and rejec
   assert.equal(moveIntoGraphFolder(state.rows, 999, g.id), false)
   assert.equal(moveIntoGraphFolder(state.rows, x.id, g.id), true)
   assert.deepEqual(state.rows, [f, n, y, g, x])
+})
+
+test('moving out keeps the folder block contiguous and puts the item directly after it', () => {
+  const state = createState()
+  const f = appendGraphRow(state, '', { type: 'folder' })
+  const x = appendGraphRow(state, 'x')
+  const y = appendGraphRow(state, 'y')
+  const n = appendGraphRow(state, 'note', { type: 'note' })
+  moveIntoGraphFolder(state.rows, x.id, f.id)
+  moveIntoGraphFolder(state.rows, y.id, f.id)
+  assert.equal(moveOutOfGraphFolder(state.rows, x.id), true)
+  assert.deepEqual(state.rows, [f, y, x, n])
+  assert.equal(x.parentId, null)
+  assert.equal(y.parentId, f.id)
+  assert.equal(moveOutOfGraphFolder(state.rows, x.id), false)
+  assert.equal(moveOutOfGraphFolder(state.rows, 99), false)
 })

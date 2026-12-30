@@ -104,3 +104,13 @@ export function moveIntoGraphFolder(rows, id, folderId) {
   rows.splice(graphFolderEnd(rows, folder), 0, row)
   return true
 }
+
+export function moveOutOfGraphFolder(rows, id) {
+  const row = rows.find(item => item.id === id)
+  const folder = row && graphFolderOf(rows, row)
+  if (!folder || row.type === 'folder') return false
+  rows.splice(rows.indexOf(row), 1)
+  row.parentId = null
+  rows.splice(graphFolderEnd(rows, folder), 0, row)
+  return true
+}
