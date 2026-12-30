@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Check that engine and UI verification can run independently."""
+import importlib.util
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -114,6 +117,83 @@ class StageTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("would replace the repository", result.stderr)
         self.assertEqual(self.snapshot(), before)
+
+
+class CICompatibilityTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="quotient-ci-")
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "repo"
+        (self.root / "scripts").mkdir(parents=True)
+        (self.root / ".github" / "workflows").mkdir(parents=True)
+        self.workflow = self.root / ".github" / "workflows" / "ci.yml"
+        shutil.copyfile(ROOT / ".github" / "workflows" / "ci.yml", self.workflow)
+        script = self.root / "scripts" / "check-ci-ui.py"
+        shutil.copyfile(ROOT / "scripts" / "check-ci-ui.py", script)
+        self.record = self.base / "record"
+        (self.root / "scripts" / "check-ui.sh").write_text(
+            'offline=unset\n'
+            'if [[ -n "$BLOOD_OFFLINE" ]]; then offline="$BLOOD_OFFLINE"; fi\n'
+            'printf "%s|%s" "$1" "$offline" > "$SPLIT_RECORD"\n'
+            'exit "$SPLIT_EXIT"\n',
+            encoding="utf-8",
+        )
+        spec = importlib.util.spec_from_file_location("check_ci_ui", script)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def run_ci(self, code=0):
+        env = os.environ.copy()
+        env.update({
+            "RUNNER_TEMP": str(self.base),
+            "SPLIT_RECORD": str(self.record),
+            "SPLIT_EXIT": str(code),
+            "BLOOD_OFFLINE": "1",
+        })
+        return subprocess.run(
+            [sys.executable, str(self.root / "scripts" / "check-ci-ui.py")],
+            env=env, capture_output=True, text=True, check=False,
+        )
+
+    def test_ci_runs_ui_checks_once(self):
+        result = self.run_ci()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if self.module.workflow_runs_ui():
+            self.assertFalse(self.record.exists())
+        else:
+            expected = str(self.base / "quotient-engine" / "ui") + "|unset"
+            self.assertEqual(self.record.read_text(), expected)
+
+    def test_ui_failure_fails_ci(self):
+        self.workflow.write_text("jobs: {}\n", encoding="utf-8")
+        self.assertEqual(self.run_ci(code=7).returncode, 7)
+        self.assertTrue(self.record.exists())
+
+    def test_separate_workflow_step_disables_fallback(self):
+        for step in (
+            '      - name: Run UI checks\n        run: bash scripts/check-ui.sh "$RUNNER_TEMP/quotient-ui"\n',
+            '      - run: bash scripts/check-ui.sh build/ui-check\n',
+            '      - name: Run UI checks\n        run: |\n          bash scripts/check-ui.sh build/ui-check\n',
+        ):
+            with self.subTest(step=step):
+                self.workflow.write_text(step, encoding="utf-8")
+                result = self.run_ci()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(self.record.exists())
+
+    def test_commented_workflow_step_keeps_fallback(self):
+        self.workflow.write_text("      # - run: bash scripts/check-ui.sh\n", encoding="utf-8")
+        self.assertFalse(self.module.workflow_runs_ui())
+        self.assertEqual(self.run_ci().returncode, 0)
+        self.assertTrue(self.record.exists())
+
+    def test_existing_workflow_still_reaches_ui_checks(self):
+        workflow = read(".github/workflows/ci.yml")
+        native = read("tests/test_native_smoke.py")
+        if not self.module.workflow_runs_ui():
+            self.assertIn("python3 tests/test_native_smoke.py", workflow)
+            self.assertIn('CHECKER.parent / "check-ci-ui.py"', native)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
