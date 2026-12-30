@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -130,4 +130,22 @@ test('folders start expanded and all new graph items start at the root', () => {
   assert.deepEqual([folder.parentId, folder.title, folder.collapsed], [null, '', false])
   assert.deepEqual([expression.parentId, note.parentId], [null, null])
   assert.equal('collapsed' in note, false)
+})
+
+
+test('folder lookup uses stable IDs rather than label, color or position', () => {
+  const state = createState()
+  const f = appendGraphRow(state, '', { type: 'folder' })
+  const g = appendGraphRow(state, '', { type: 'folder' })
+  const first = appendGraphRow(state, '', { type: 'note' })
+  const other = appendGraphRow(state, 'x')
+  first.parentId = f.id
+  other.parentId = g.id
+  assert.equal(graphFolderOf(state.rows, first), f)
+  assert.deepEqual(graphFolderMembers(state.rows, f), [first])
+  assert.deepEqual(graphFolderMembers(state.rows, g), [other])
+  first.parentId = other.id
+  assert.equal(graphFolderOf(state.rows, first), undefined)
+  assert.deepEqual(graphFolderMembers(state.rows, f), [])
+  assert.deepEqual(graphFolderMembers(state.rows, other), [])
 })

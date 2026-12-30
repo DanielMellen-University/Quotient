@@ -75,3 +75,13 @@ export function graphRailScrollStep(top, bottom, y) {
   if (y > bottom - edge) return Math.ceil((1 - (bottom - y) / edge) * 14)
   return 0
 }
+
+
+export function graphFolderOf(rows, row) {
+  return row.parentId == null ? undefined
+    : rows.find(parent => parent.id === row.parentId && parent.type === 'folder')
+}
+
+export function graphFolderMembers(rows, folder) {
+  return folder.type === 'folder' ? rows.filter(row => row.parentId === folder.id) : []
+}
