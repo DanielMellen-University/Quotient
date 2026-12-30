@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { cameraAxes, cameraMatrix, projectPoint, createCamera, orbit, pan, zoom, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
 import { AXES, axisTip, makeScene, sceneColors } from "../ui/web/app/graph3d-scene.js"
+import { createRenderer } from "../ui/web/app/graph3d-render.js"
 
 const nearly = (a, b, eps = 1e-9) => assert(Math.abs(a - b) <= eps, `${a} ≉ ${b}`)
 const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0)
@@ -113,4 +114,56 @@ test('QT-235 perspective matrix follows the target and clips behind the eye', ()
     assert(p.x > center.x && p.y < center.y)
     assert.equal(projectPoint(clip, c.target.map((x, i) => x + back[i] * 20), w, h), null)
   }
+})
+
+function fakeGL(overrides = {}) {
+  const calls = []
+  const recorded = (name, value) => (...args) => { calls.push([name, ...args]); return value }
+  const gl = Object.fromEntries(['VERTEX_SHADER', 'FRAGMENT_SHADER', 'COMPILE_STATUS', 'LINK_STATUS',
+    'COLOR_BUFFER_BIT', 'DEPTH_BUFFER_BIT', 'DEPTH_TEST', 'LEQUAL', 'ARRAY_BUFFER', 'STATIC_DRAW', 'FLOAT', 'LINES']
+    .map((key, i) => [key, 1 << i]))
+  for (const name of ['shaderSource', 'compileShader', 'deleteShader', 'attachShader', 'linkProgram',
+    'deleteProgram', 'deleteBuffer', 'viewport', 'clearColor', 'clear', 'enable', 'depthFunc',
+    'useProgram', 'bindBuffer', 'bufferData', 'enableVertexAttribArray', 'vertexAttribPointer',
+    'uniformMatrix4fv', 'drawArrays']) gl[name] = recorded(name)
+  gl.createShader = kind => (calls.push(['createShader', kind]), { kind })
+  gl.createProgram = recorded('createProgram', { program: true })
+  gl.createBuffer = recorded('createBuffer', { buffer: true })
+  gl.getShaderParameter = recorded('getShaderParameter', true)
+  gl.getProgramParameter = recorded('getProgramParameter', true)
+  gl.getAttribLocation = (_p, name) => name === 'a_position' ? 0 : 1
+  gl.getUniformLocation = recorded('getUniformLocation', { uniform: true })
+  gl.isContextLost = () => false
+  return [Object.assign(gl, overrides), calls]
+}
+
+test('QT-235 renderer draws the exact scene, reuses geometry and cleans up once', () => {
+  const [gl, calls] = fakeGL()
+  const c = { width: 920, height: 520, getContext: (kind, opts) => {
+    assert.equal(kind, 'webgl')
+    assert.deepEqual(opts, { alpha: false, antialias: true, depth: true })
+    return gl
+  } }
+  const renderer = createRenderer(c)
+  const clip = cameraMatrix(createCamera(), 920 / 520)
+  assert(renderer.draw(clip))
+  assert(renderer.draw(clip))
+  assert(renderer.draw(clip, 'light'))
+  assert.deepEqual(calls.filter(([name]) => name === 'drawArrays'), Array.from({ length: 3 }, () => ['drawArrays', gl.LINES, 0, 86]))
+  assert.deepEqual(calls.filter(([name]) => name === 'bufferData').map(row => row[2]), [makeScene('dark'), makeScene('light')])
+  assert(calls.some(row => row[0] === 'uniformMatrix4fv' && row[2] === false && row[3] === clip))
+  renderer.dispose()
+  renderer.dispose()
+  assert.equal(renderer.draw(clip), false)
+  assert.equal(calls.filter(([name]) => name === 'deleteBuffer').length, 1)
+  assert.equal(calls.filter(([name]) => name === 'deleteProgram').length, 1)
+})
+
+test('QT-235 renderer rejects unavailable WebGL and frees shaders on setup failure', () => {
+  assert.equal(createRenderer({ getContext: () => null }), null)
+  const [gl, calls] = fakeGL({ getProgramParameter: () => false })
+  assert.throws(() => createRenderer({ getContext: () => gl }), /could not link/)
+  assert.equal(calls.filter(([name]) => name === 'deleteShader').length, 2)
+  assert.equal(calls.filter(([name]) => name === 'deleteProgram').length, 1)
+  assert.equal(calls.filter(([name]) => name === 'createBuffer').length, 0)
 })
