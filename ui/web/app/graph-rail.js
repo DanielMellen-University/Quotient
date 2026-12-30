@@ -155,3 +155,26 @@ export function graphRowInRail(rows, row) {
 export function graphRowShown(rows, row) {
   return row.visible && graphFolderOf(rows, row)?.visible !== false
 }
+
+// Rectangles carry only visible rows. The middle half of a folder header
+// accepts a child; its edges still allow a root-level reorder.
+export function graphDropTarget(rows, rects, id, y) {
+  if (!Number.isFinite(y)) return null
+  const moving = rows.find(row => row.id === id)
+  if (!moving) return null
+  let last
+  for (const rect of rects) {
+    const item = rows.find(row => row.id === rect.id)
+    if (!item || item === moving || rect.top >= rect.bottom || !graphRowInRail(rows, item) ||
+        (moving.type === 'folder' && item.parentId === id)) continue
+    if (y < rect.bottom) {
+      const ratio = (y - rect.top) / (rect.bottom - rect.top)
+      const where = moving.type !== 'folder' && item.type === 'folder' && ratio >= .25 && ratio < .75
+        ? 'inside' : ratio < .5 ? 'before' : 'after'
+      return { id: item.id, where }
+    }
+    last = item
+  }
+  if (!last) return null
+  return { id: (graphFolderOf(rows, last) ?? last).id, where: 'after' }
+}

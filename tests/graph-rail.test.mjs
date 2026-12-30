@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem, graphRowInRail, graphRowShown } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem, graphRowInRail, graphRowShown, graphDropTarget } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -255,4 +255,26 @@ test('inherited hide preserves each child visibility and is independent of colla
   assert.equal(graphRowShown(state.rows, a), true)
   assert.equal(graphRowShown(state.rows, b), false)
   assert.equal(graphRowInRail(state.rows, a), false)
+})
+
+test('drop hit testing distinguishes header entry, root edges, collapsed children and gutter', () => {
+  const state = createState()
+  const a = appendGraphRow(state, 'x')
+  const f = appendGraphRow(state, '', { type: 'folder' })
+  const n = appendGraphRow(state, 'n', { type: 'note' })
+  const g = appendGraphRow(state, '', { type: 'folder' })
+  moveIntoGraphFolder(state.rows, n.id, f.id)
+  const rects = [
+    { id: a.id, top: 0, bottom: 30 }, { id: f.id, top: 30, bottom: 70 },
+    { id: n.id, top: 70, bottom: 150 }, { id: g.id, top: 150, bottom: 190 },
+  ]
+  assert.deepEqual(graphDropTarget(state.rows, rects, a.id, 35), { id: f.id, where: 'before' })
+  assert.deepEqual(graphDropTarget(state.rows, rects, a.id, 50), { id: f.id, where: 'inside' })
+  assert.deepEqual(graphDropTarget(state.rows, rects, a.id, 65), { id: f.id, where: 'after' })
+  assert.deepEqual(graphDropTarget(state.rows, rects, a.id, 125), { id: n.id, where: 'after' })
+  assert.deepEqual(graphDropTarget(state.rows, rects.slice(0, 3), a.id, 151), { id: f.id, where: 'after' })
+  assert.notEqual(graphDropTarget(state.rows, rects, g.id, 50).where, 'inside')
+  f.collapsed = true
+  assert.deepEqual(graphDropTarget(state.rows, rects, a.id, 125), { id: g.id, where: 'before' })
+  assert.equal(graphDropTarget(state.rows, rects, null, 50), null)
 })
