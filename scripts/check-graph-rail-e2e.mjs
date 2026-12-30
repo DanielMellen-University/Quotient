@@ -664,6 +664,28 @@ async function testFolderNotes(page) {
   return 'local note editing, escaped markup, delimited exponent, no expression/legend mutation'
 }
 
+async function testFolderPins(page) {
+  await page.load()
+  await page.clickLabel('x^2 - 5x + 6 = 0')
+  await page.clickLabel('Graph this')
+  await add(page, 'folder')
+  await keyboardRowMove(page, 1, 'ArrowRight')
+  const rootTexts = async () => {
+    await page.resetPainted()
+    await click(page, '#zoom-in')
+    await click(page, '#zoom-out')
+    await waitForFrame(page)
+    const seen = await page.paintedTexts()
+    return [seen.includes('(2, 0)'), seen.includes('(3, 0)')]
+  }
+  assert.deepEqual(await rootTexts(), [true, true])
+  await click(page, numberRow(2) + ' .swatch')
+  assert.deepEqual(await rootTexts(), [false, false])
+  await click(page, numberRow(2) + ' .swatch')
+  assert.deepEqual(await rootTexts(), [true, true])
+  return 'inherited hide suppresses drawn pins without erasing their ownership'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -682,4 +704,5 @@ export const graphRailScenarios = [
   ["QT-214 collapse only changes rail projection; hidden folders preserve child toggles", testFolderVisibility],
   ["QT-214 folder blocks move together and deletion retains their children", testFolderBlocks],
   ["QT-214 notes escape markup and typeset explicit inline math without plotting", testFolderNotes],
+  ["QT-214 folder hide removes owned plot pins and restores them on show", testFolderPins],
 ].map(([name, fn]) => ({ name, fn }))
