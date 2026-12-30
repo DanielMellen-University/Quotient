@@ -349,6 +349,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     prefs.open = open
     panel.hidden = !open
     toggle.setAttribute('aria-expanded', String(open))
+    if (open) revealSelectedTab()
   }
   setOpen(prefs.open)
   const updateOpen = open => {
@@ -364,4 +365,13 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     toggle.focus()
   })
   dock.replaceChildren(toggle, panel)
+  const Observer = doc.defaultView.ResizeObserver
+  if (Observer && phone) {
+    let previousWidth = 0
+    new Observer(() => {
+      const width = tabList.clientWidth
+      if (width && width !== previousWidth) revealSelectedTab()
+      previousWidth = width
+    }).observe(tabList)
+  }
 }
