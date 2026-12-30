@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropTarget, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, graphKeyboardTarget, isGraphExpression, placeGraphItem, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropTarget, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, graphKeyboardTarget, isGraphExpression, placeGraphItem, removeGraphItem, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -1055,16 +1055,28 @@ function wireRail() {
       if (!isGraphExpression(r) && r.type !== 'folder') return
       renderLegend()
     } else if (b.classList.contains('del')) {
-      const removedAt = state.rows.indexOf(r)
-      state.rows = state.rows.filter(x => x !== r)
+      const removedEl = rowEl(r)
+      cancelRailDrag()
+      setKeyboardMove(null)
+      const removedAt = removeGraphItem(state.rows, r.id)
       if (r.pinned) clearPins()
       else graph.pins = graph.pins.filter(pin => !pin.rowIds?.includes(r.id))
-      if (!state.rows.length) addRow('')
-      const next = state.rows[Math.min(removedAt, state.rows.length - 1)]
-      state.active = next.id
+      if (!state.rows.length) {
+        const next = addRow('')
+        state.active = next.id
+        renderRows()
+        rowEl(next).querySelector('.row-input').focus()
+      } else {
+        removedEl.remove()
+        const next = state.rows.slice(removedAt).find(row => graphRowInRail(state.rows, row))
+          ?? state.rows.findLast(row => graphRowInRail(state.rows, row))
+        state.active = next.id
+        refreshFolderRail()
+        rowEl(next).querySelector('.row-input, .row-kind').focus()
+        renderLegend()
+        for (const row of state.rows) renderSub(row)
+      }
       closeCurveMenu()
-      renderRows()
-      rowEl(next).querySelector('.row-input, .row-kind').focus()
       announceGraphItem(r, 'deleted')
     } else if (b.classList.contains('offer')) {
       state.sliders[b.dataset.param] = 1
