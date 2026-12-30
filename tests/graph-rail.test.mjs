@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -208,4 +208,19 @@ test('anchored placement moves whole folders and adopts only explicit shallow me
   assert.equal(x.parentId, null)
   assert.equal(placeGraphItem(state.rows, x.id, f.id, 'before'), false)
   assert.equal(placeGraphItem(state.rows, x.id, f.id, 'invalid'), false)
+})
+
+test('folder deletion releases rather than deletes its ordered children', () => {
+  const state = createState()
+  const f = appendGraphRow(state, '', { type: 'folder' })
+  const a = appendGraphRow(state, 'x')
+  const n = appendGraphRow(state, 'notes', { type: 'note' })
+  const b = appendGraphRow(state, 'x^2')
+  moveIntoGraphFolder(state.rows, a.id, f.id)
+  moveIntoGraphFolder(state.rows, n.id, f.id)
+  a.visible = false
+  assert.equal(removeGraphItem(state.rows, f.id), 0)
+  assert.deepEqual(state.rows, [a, n, b])
+  assert.deepEqual([a.parentId, n.parentId, a.visible, n.source], [null, null, false, 'notes'])
+  assert.equal(removeGraphItem(state.rows, f.id), -1)
 })

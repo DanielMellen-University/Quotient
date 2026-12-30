@@ -139,3 +139,11 @@ export function placeGraphItem(rows, id, targetId, where) {
   rows.splice(to <= from ? to : to - moving.length, 0, ...moving)
   return true
 }
+
+export function removeGraphItem(rows, id) {
+  const index = rows.findIndex(row => row.id === id)
+  if (index < 0) return -1
+  const [row] = rows.splice(index, 1)
+  for (const child of graphFolderMembers(rows, row)) child.parentId = null
+  return index
+}
