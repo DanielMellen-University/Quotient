@@ -593,6 +593,29 @@ scenario('QT-149 undo and redo validate restored editor snapshots instead of res
   return 'undo restores only source and caret; redo clears the new parser result'
 })
 
+scenario('QT-149 keeps Graph plot classification separate from parser-confirmed intent', async page => {
+  await page.load()
+  await page.clickLabel('Graph')
+  const badges = () => syntaxEval(page, () => {
+    const row = document.querySelector('.row[data-number="1"] .row-sub')
+    return {
+      classes: [...row.querySelectorAll('.tag')].map(tag => tag.textContent),
+      intent: row.querySelector('.validation-intent')?.textContent,
+    }
+  })
+  await syntaxWrite(page, 'Math input 1', 'r = 2*cos(3*theta)')
+  await syntaxSettled(page, graphSyntaxField(1), 'valid')
+  const polar = await badges()
+  assert(JSON.stringify(polar.classes) === '["polar"]' && polar.intent === 'Detected: Equation',
+    'polar plot kind and equation syntax intent must coexist as separate badges')
+  await syntaxWrite(page, 'Math input 1', 'y=x^2')
+  await syntaxSettled(page, graphSyntaxField(1), 'valid')
+  const explicit = await badges()
+  assert(!explicit.classes.length && explicit.intent === 'Detected: Equation',
+    'replacing a polar row with an explicit equation must clear only the plot tag')
+  return 'plot tag preserved independently of validated equation intent'
+})
+
 // END QT149 LIVE SYNTAX
 
 const GALLERY = [

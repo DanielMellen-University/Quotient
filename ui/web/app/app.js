@@ -1,7 +1,7 @@
 // Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
-import { esc, mathHtml, tidy } from './mathfmt.js'
+import { esc, graphRowBadgesHtml, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
@@ -420,19 +420,18 @@ function renderSub(r) {
     return
   }
   const a = engine.analyze(r.source)
-  const intent = syntax.kind === 'valid'
-    ? '<span class="tag validation-intent">' + esc(syntaxStatusText(syntax)) + '</span>' : ''
+  const intent = syntax.kind === 'valid' ? syntax.intent : ''
   const availability = syntax.kind === 'unavailable' ? '<span>' + esc(syntaxStatusText(syntax)) + '</span>' : ''
   if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>' + availability; return }
   // Syntactically valid non-plottable input is not itself a syntax error.
   if (a.state === 'invalid') {
-    sub.innerHTML = intent + availability + '<span>' + esc(a.hint) + '</span>'
+    sub.innerHTML = graphRowBadgesHtml(null, intent) + availability + '<span>' + esc(a.hint) + '</span>'
     return
   }
   const bound = bindings()
   const missing = a.params.filter(p => !(p in bound))
-  let html = intent + availability + mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint)
-  if (a.kind && a.kind !== 'explicit') html += '<span class="tag">' + esc(a.kind) + '</span>'
+  let html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint) +
+    graphRowBadgesHtml(a.kind, intent) + availability
   for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
   if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
   sub.innerHTML = html
