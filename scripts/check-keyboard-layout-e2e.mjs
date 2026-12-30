@@ -306,3 +306,40 @@ for (const [name, width] of [['desktop', 1280], ['phone', 390]]) {
     fn: page => grid(page, width),
   })
 }
+
+const matrixGroup = panel + ' [data-keyboard-group="matrix"]'
+const matrixPicker = matrixGroup + ' [role="grid"]'
+
+async function openMatrix(page, width = 1280) {
+  await open(page, width)
+  await setInput(page, '')
+  await click(page, panel + '-tab-matrix')
+}
+
+function solveMatrix(page) {
+  return run(page, () => {
+    const input = document.querySelector('#solve-input')
+    const matrix = input.closest('.mq-host').querySelector('.mq-matrix')
+    return matrix ? [Number(matrix.dataset.rows), Number(matrix.dataset.cols)] : null
+  })
+}
+
+async function matrixPresets(page) {
+  await openMatrix(page)
+  const buttons = await run(page, s => [...document.querySelectorAll(s + ' [data-matrix-template]')]
+    .map(button => [button.dataset.matrixTemplate, button.textContent.split('×').map(Number)]), matrixGroup)
+  assert.deepEqual(buttons.map(([, dims]) => dims), [
+    [2, 2], [3, 3], [4, 4], [5, 5],
+    [1, 2], [1, 3], [1, 4], [1, 5], [1, 6],
+    [2, 1], [3, 1], [4, 1], [5, 1], [6, 1], [7, 1],
+  ])
+  for (const [id, dims] of buttons) {
+    await setInput(page, '')
+    await click(page, matrixGroup + ' [data-matrix-template="' + id + '"]')
+    assert.deepEqual(await solveMatrix(page), dims, id)
+    assert.equal(await run(page, () => document.activeElement.id), 'solve-input')
+  }
+  return 'all 15 controls insert the advertised dimensions and focus the editor'
+}
+
+keyboardLayoutScenarios.push({ name: 'QT-145 all fixed matrix and vector presets', fn: matrixPresets })
