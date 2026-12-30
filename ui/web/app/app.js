@@ -255,6 +255,7 @@ function updateHint() {
   $('solve-form').classList.toggle('invalid', bad)
   hint.classList.toggle('error', bad)
   hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
+  queueMicrotask(() => keyboardActions?.refresh())
 }
 
 function packLoadingHtml(id) {
