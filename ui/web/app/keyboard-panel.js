@@ -277,6 +277,11 @@ function mountMatrixPicker(dock, group) {
       }
       const index = buttons.indexOf(event.target)
       if (index < 0) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        buttons[index].click()
+        return
+      }
       const row = Math.floor(index / MATRIX_PICKER_EDGE)
       const col = index % MATRIX_PICKER_EDGE
       const target = {

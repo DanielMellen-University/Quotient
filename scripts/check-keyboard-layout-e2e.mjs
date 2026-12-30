@@ -343,3 +343,27 @@ async function matrixPresets(page) {
 }
 
 keyboardLayoutScenarios.push({ name: 'QT-145 all fixed matrix and vector presets', fn: matrixPresets })
+
+async function pickMatrixByKeys(page) {
+  await openMatrix(page)
+  await click(page, matrixGroup + ' [data-matrix-custom]')
+  assert.equal(await run(page, () => document.activeElement.dataset.matrixSize), '1×1')
+  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowRight', 'ArrowRight']) await page.key(key)
+  assert.equal(await run(page, () => document.activeElement.dataset.matrixSize), '3×4')
+  assert.equal(await run(page, s => document.querySelector(s + ' .matrix-picker-preview').textContent, matrixGroup), '3 × 4 matrix')
+  assert.equal(await run(page, s => document.querySelectorAll(s + ' [data-matrix-highlight]').length, matrixPicker), 12)
+  assert.equal(await run(page, s => document.querySelectorAll(s + ' button[tabindex="0"]').length, matrixPicker), 1)
+  await page.key('Escape')
+  assert.equal(await run(page, s => Boolean(document.querySelector(s)), matrixPicker), false)
+  assert.equal(await run(page, () => document.activeElement.hasAttribute('data-matrix-custom')), true)
+  await click(page, matrixGroup + ' [data-matrix-custom]')
+  await page.key('ArrowDown')
+  await page.key('End')
+  assert.equal(await run(page, () => document.activeElement.dataset.matrixSize), '2×7')
+  await page.key('Enter')
+  assert.deepEqual(await solveMatrix(page), [2, 7])
+  assert.equal(await run(page, () => document.activeElement.id), 'solve-input')
+  return 'roving focus, rectangle preview, Escape, Home/End and Enter'
+}
+
+keyboardLayoutScenarios.push({ name: 'QT-145 custom matrix chooser by keyboard', fn: pickMatrixByKeys })
