@@ -16,6 +16,7 @@ const jobs = [
   { name: 'greek-advanced', args: ['check-e2e.mjs', web, '--part=greek-advanced'] },
   { name: 'main-and-pinned', args: ['check-e2e.mjs', web, '--part=main-and-pinned'] },
   { name: 'scientific', args: ['check-e2e.mjs', web, '--part=scientific'] },
+  { name: 'keyboard-layout', args: ['check-e2e.mjs', web, '--part=keyboard-layout'] },
   { name: 'graph-rail', args: ['check-e2e.mjs', web, '--part=graph-rail'] },
   { name: 'greek-basic', args: ['check-e2e.mjs', web, '--part=greek-basic'] },
   { name: 'keyboard-actions', args: ['check-keyboard-actions-e2e.mjs', web] },
