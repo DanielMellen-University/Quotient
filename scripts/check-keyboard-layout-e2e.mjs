@@ -367,3 +367,61 @@ async function pickMatrixByKeys(page) {
 }
 
 keyboardLayoutScenarios.push({ name: 'QT-145 custom matrix chooser by keyboard', fn: pickMatrixByKeys })
+
+function matrixSource(page) {
+  return run(page, () => document.getElementById('solve-input').value)
+}
+
+function solveCaretCell(page) {
+  return run(page, () => document.querySelector('#solve-form .mq-caret')?.closest('.mq-cell')?.dataset.slot)
+}
+
+function pasteCells(page, plain, latex = '', structure = '') {
+  return run(page, (text, tex, structured) => {
+    const transfer = new DataTransfer()
+    transfer.setData('text/plain', text)
+    if (tex) transfer.setData('text/latex', tex)
+    if (structured) transfer.setData('application/x-quotient-math+json', structured)
+    const event = new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true })
+    document.activeElement.dispatchEvent(event)
+    return event.defaultPrevented
+  }, plain, latex, structure)
+}
+
+async function matrixEditing(page) {
+  await openMatrix(page)
+  await click(page, matrixGroup + ' [data-matrix-template="matrix-2x2"]')
+  const blank = await matrixSource(page)
+  assert.equal(await solveCaretCell(page), 'cell:0:0')
+  assert.equal(await pasteCells(page, '1\t2\r\n3\t4\r\n'), true)
+  const filled = await matrixSource(page)
+  assert.equal(filled.replaceAll(/\s/g, ''), '[[1,2],[3,4]]')
+  assert.equal(await solveCaretCell(page), 'cell:1:1')
+  await page.key('z', 2)
+  assert.equal(await matrixSource(page), blank)
+  await page.key('z', 2 | 8)
+  assert.equal(await matrixSource(page), filled)
+  assert.equal(await pasteCells(page, '8,9\n10,11'), true)
+  assert.equal(await matrixSource(page), filled, 'oversized paste must not partially fill')
+  await page.key('Tab', 8)
+  assert.equal(await solveCaretCell(page), 'cell:1:0')
+  await page.key('ArrowUp')
+  assert.equal(await solveCaretCell(page), 'cell:0:0')
+  await page.key('ArrowRight')
+  await page.key('ArrowRight')
+  assert.equal(await solveCaretCell(page), 'cell:0:1')
+  await click(page, matrixGroup + ' [data-matrix-resize="row:1"]')
+  assert.deepEqual(await solveMatrix(page), [3, 2])
+  assert.equal(await solveCaretCell(page), 'cell:1:1')
+  await click(page, matrixGroup + ' [data-matrix-resize="column:1"]')
+  assert.deepEqual(await solveMatrix(page), [3, 3])
+  await click(page, matrixGroup + ' [data-matrix-resize="column:-1"]')
+  await click(page, matrixGroup + ' [data-matrix-resize="row:-1"]')
+  assert.equal(await matrixSource(page), filled, 'add then remove must preserve all original cells')
+  assert.equal(await solveCaretCell(page), 'cell:1:1', 'resize returns the caret to the nearest surviving cell')
+  await page.key('Tab')
+  assert.notEqual(await run(page, () => document.activeElement.id), 'solve-input')
+  return 'TSV, whole-paste undo/redo, no clipping, resize and filled-cell navigation'
+}
+
+keyboardLayoutScenarios.push({ name: 'QT-145 matrix edit navigation and clipboard in Solve', fn: matrixEditing })
