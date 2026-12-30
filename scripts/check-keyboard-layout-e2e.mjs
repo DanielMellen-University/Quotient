@@ -512,3 +512,21 @@ async function matrixTouch(page, width) {
 for (const width of [320, 390]) {
   keyboardLayoutScenarios.push({ name: 'QT-145 custom matrix touch at ' + width + 'px', fn: page => matrixTouch(page, width) })
 }
+
+async function matrixCsvAndMathPaste(page) {
+  await openMatrix(page)
+  await click(page, matrixGroup + ' [data-matrix-template="matrix-2x2"]')
+  assert.equal(await pasteCells(page, 'sin(x,y),9\n"min(3,4)",7'), true)
+  assert.equal((await matrixSource(page)).replaceAll(/\s/g, ''), '[[sin(x,y),9],[min(3,4),7]]')
+  const before = await matrixSource(page)
+  assert.equal(await pasteCells(page, '1,2\n3'), true)
+  assert.equal(await matrixSource(page), before, 'reject a ragged CSV without changing any cell')
+  await page.key('z', 2)
+  assert.equal(await solveCaretCell(page), 'cell:0:0')
+  assert.equal(await pasteCells(page, '8,9\n10,11', '\\frac{2}{3}'), true)
+  assert.equal(await run(page, () => document.querySelectorAll('#solve-form .mq-cell .mq-frac').length), 1)
+  assert.equal(await run(page, () => document.querySelectorAll('#solve-form .mq-cell').length), 4)
+  return 'nested commas, ragged CSV rejection, and LaTeX precedence'
+}
+
+keyboardLayoutScenarios.push({ name: 'QT-145 nested CSV and structured paste precedence', fn: matrixCsvAndMathPaste })
