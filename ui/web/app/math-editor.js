@@ -148,8 +148,14 @@ export class MathEditor {
     this.sync()
   }
 
-  enableSyntaxValidation({ check, report }) {
+  enableSyntaxValidation({ check, report, descriptionId }) {
     this.disableSyntaxValidation()
+    this.syntaxDescription = null
+    const ids = (this.input.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+    if (descriptionId && !ids.includes(descriptionId)) {
+      this.syntaxDescription = descriptionId
+      this.input.setAttribute('aria-describedby', [...ids, descriptionId].join(' '))
+    }
     const queue = createSyntaxQueue(check, result => {
       if (this.syntaxQueue !== queue || !this.input.isConnected || this.value !== result.source) return
       this.syntaxResult = result.kind === 'valid' ? { ...result, intent: detectSyntaxIntent(this.doc, result) } : result
@@ -170,6 +176,14 @@ export class MathEditor {
     this.syntaxQueue.reset()
     this.syntaxQueue = null
     this.syntaxResult = null
+    this.input.removeAttribute('aria-invalid')
+    if (this.syntaxDescription) {
+      const ids = (this.input.getAttribute('aria-describedby') || '').split(/\s+/)
+        .filter(id => id && id !== this.syntaxDescription)
+      if (ids.length) this.input.setAttribute('aria-describedby', ids.join(' '))
+      else this.input.removeAttribute('aria-describedby')
+      this.syntaxDescription = null
+    }
   }
 
   refreshSyntaxValidation() {
@@ -438,7 +452,12 @@ export class MathEditor {
     const selection = caret ? selectionEnvelope(this.doc) : null
     this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, selection)
     const syntax = this.syntaxResult
-    if (!empty && syntax?.kind === 'invalid' && syntax.source === text) {
+    const invalid = syntax?.kind === 'invalid' && syntax.source === text
+    if (this.syntaxQueue) {
+      if (invalid) this.input.setAttribute('aria-invalid', 'true')
+      else this.input.removeAttribute('aria-invalid')
+    }
+    if (!empty && invalid) {
       const targets = syntaxTargets(text, this.doc, syntax.range, syntax.parserKind)
       if (targets.size) paintSyntaxTargets(this.view, targets)
     }

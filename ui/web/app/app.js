@@ -1220,7 +1220,7 @@ async function boot() {
   globalThis.__quotientPacks = packs
   const core = await packs.load('core')
   const checkSyntax = createCoreSyntaxCheck(core.status === 'ready' ? core.instance : null)
-  attachMathEditor($('solve-input')).enableSyntaxValidation({ check: checkSyntax, report: renderSolveSyntax })
+  attachMathEditor($('solve-input')).enableSyntaxValidation({ check: checkSyntax, report: renderSolveSyntax, descriptionId: 'solve-hint' })
   wireAngleMode()
   mountMathKeyboard($('solve-keyboard'))
   mountMathKeyboard($('graph-keyboard'))
