@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderMembers, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderOf, graphFolderMembers, graphRowInRail, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -339,6 +339,10 @@ function graphItemShell(r, preview, editor = '') {
     '<div class="row-item-preview"' + (r.visible ? '' : ' hidden') + '>' + preview + '</div></div>'
 }
 
+function folderCollapseLabel(row) {
+  return (row.collapsed ? 'Expand' : 'Collapse') + ' folder ' + row.number
+}
+
 function folderCount(row) {
   const count = graphFolderMembers(state.rows, row).length
   return count + (count === 1 ? ' item' : ' items')
@@ -357,7 +361,9 @@ function graphItemBody(r) {
   }
   if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty folder-count">' +
     folderCount(r) + '</span>', '<input class="folder-title" aria-label="Folder name ' +
-      r.number + '" maxlength="80" placeholder="Untitled folder" value="' + esc(r.title) + '">')
+      r.number + '" maxlength="80" placeholder="Untitled folder" value="' + esc(r.title) + '">' +
+      '<button type="button" class="folder-collapse" aria-expanded="' + !r.collapsed + '" aria-label="' +
+      folderCollapseLabel(r) + '">' + (r.collapsed ? 'Show items' : 'Collapse items') + '</button>')
   if (r.type === 'image') {
     return graphItemShell(r, '<span class="row-image-placeholder">' + ITEM_ICONS.image + 'No image</span>')
   }
@@ -387,11 +393,38 @@ function renderRows() {
     ' ' + r.number + '" title="Delete">' + CROSS + '</button></div></div>').join('')
   for (const r of state.rows) renderSub(r)
   attachRowEditors($('rows'))
+  refreshFolderRail()
   renderSliders()
   renderLegend()
 }
 
 function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
+
+function refreshFolderRail() {
+  let focusFolder
+  const focused = document.activeElement
+  for (const row of state.rows) {
+    const el = rowEl(row)
+    if (!el) continue
+    const folder = graphFolderOf(state.rows, row)
+    el.hidden = !graphRowInRail(state.rows, row)
+    if (folder) el.dataset.parentId = folder.id
+    else delete el.dataset.parentId
+    if (el.hidden) {
+      if (state.active === row.id) state.active = folder.id
+      if (el.contains(focused)) focusFolder = folder
+    }
+    if (row.type === 'folder') {
+      const button = el.querySelector('.folder-collapse')
+      button.setAttribute('aria-expanded', String(!row.collapsed))
+      button.setAttribute('aria-label', folderCollapseLabel(row))
+      button.textContent = row.collapsed ? 'Show items' : 'Collapse items'
+      el.querySelector('.folder-count').textContent = folderCount(row)
+    }
+  }
+  for (const el of $('rows').children) el.classList.toggle('active', Number(el.dataset.id) === state.active)
+  if (focusFolder) rowEl(focusFolder)?.querySelector('.folder-collapse').focus({ preventScroll: true })
+}
 
 function renderSub(r) {
   if (!isGraphExpression(r)) return
@@ -969,6 +1002,14 @@ function wireRail() {
     const b = e.target.closest('button')
     const r = b && rowOf(b)
     if (!r) return
+    if (b.classList.contains('folder-collapse') && r.type === 'folder') {
+      cancelRailDrag()
+      setKeyboardMove(null)
+      r.collapsed = !r.collapsed
+      refreshFolderRail()
+      announceGraphItem(r, r.collapsed ? 'collapsed' : 'expanded')
+      return
+    }
     if (b.classList.contains('swatch')) {
       b.setAttribute('aria-pressed', String(toggleGraphRow(r)))
       b.setAttribute('aria-label', visibilityLabel(r))
