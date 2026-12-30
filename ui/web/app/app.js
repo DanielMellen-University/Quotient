@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, graphKeyboardTarget, isGraphExpression, moveGraphRow, placeGraphItem, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropTarget, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, graphKeyboardTarget, isGraphExpression, placeGraphItem, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -854,21 +854,6 @@ function placeGraphItemAt(row, target) {
   return true
 }
 
-function placeGraphRow(row, index) {
-  const moving = rowEl(row)
-  if (!moving || !moveGraphRow(state.rows, row.id, index)) return false
-  const after = state.rows[index + 1]
-  const keepKeyboardMode = keyboardMoveId === row.id
-  $('rows').insertBefore(moving, after ? rowEl(after) : null)
-  moving.querySelector('.row-reorder').focus({ preventScroll: true })
-  if (keepKeyboardMode) setKeyboardMove(row.id)
-  moving.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  announceGraphItem(row, 'moved to position ' + (index + 1) + ' of ' + state.rows.length)
-  renderLegend()
-  resample(false)
-  return true
-}
-
 function wireKeyboardReorder(rows, rowOf) {
   rows.addEventListener('click', guard(event => {
     const handle = event.target.closest('.row-reorder')
@@ -917,7 +902,7 @@ function wirePointerReorder(rows, rowOf) {
   }
 
   function clearMarker() {
-    marker?.classList.remove('drop-before', 'drop-after')
+    marker?.classList.remove('drop-before', 'drop-after', 'drop-inside')
     marker = null
   }
 
@@ -926,15 +911,19 @@ function wirePointerReorder(rows, rowOf) {
     const rect = railDropBounds()
     if (event.clientX < rect.left || event.clientX >= rect.right ||
         event.clientY < rect.top || event.clientY >= rect.bottom) return null
-    const regions = [...rows.children].map(el => {
+    const regions = [...rows.children].filter(el => !el.hidden).map(el => {
       const { top, bottom } = el.getBoundingClientRect()
       return { id: Number(el.dataset.id), top, bottom }
     })
-    const to = graphDropIndex(regions, drag.row.id, event.clientY)
-    if (to === null || to === state.rows.indexOf(drag.row)) return to
-    const others = state.rows.filter(row => row !== drag.row)
-    marker = rowEl(others[to] ?? others.at(-1))
-    marker?.classList.add(to < others.length ? 'drop-before' : 'drop-after')
+    const to = graphDropTarget(state.rows, regions, drag.row.id, event.clientY)
+    if (!to) return null
+    const item = state.rows.find(row => row.id === to.id)
+    const folder = drag.row.type === 'folder' ? graphFolderOf(state.rows, item) : null
+    const target = folder ?? item
+    const edge = to.where === 'after' && target.type === 'folder'
+      ? graphFolderMembers(state.rows, target).filter(row => graphRowInRail(state.rows, row)).at(-1) : null
+    marker = rowEl(edge ?? target)
+    marker?.classList.add('drop-' + to.where)
     return to
   }
 
@@ -995,7 +984,7 @@ function wirePointerReorder(rows, rowOf) {
     const { row, active } = drag
     const to = active && commit ? showDrop(event) : null
     cancelRailDrag()
-    if (to !== null) placeGraphRow(row, to)
+    if (to !== null) placeGraphItemAt(row, to)
   }
 
   document.addEventListener('keydown', guard(event => {
