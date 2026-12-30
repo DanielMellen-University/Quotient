@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GraphView, curveColor } from '../ui/web/app/graph.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem, graphRowInRail } from '../ui/web/app/graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep, graphFolderOf, graphFolderMembers, moveIntoGraphFolder, moveOutOfGraphFolder, placeGraphItem, removeGraphItem, graphRowInRail, graphRowShown } from '../ui/web/app/graph-rail.js'
 
 const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
 
@@ -237,4 +237,22 @@ test('collapsed folders remove descendants from the rail projection only', () =>
   assert.equal(a.parentId, f.id)
   f.collapsed = false
   assert.deepEqual(state.rows.filter(row => graphRowInRail(state.rows, row)), [f, a, b])
+})
+
+test('inherited hide preserves each child visibility and is independent of collapse', () => {
+  const state = createState()
+  const f = appendGraphRow(state, '', { type: 'folder' })
+  const a = appendGraphRow(state, 'x')
+  const b = appendGraphRow(state, 'x^2')
+  moveIntoGraphFolder(state.rows, a.id, f.id)
+  moveIntoGraphFolder(state.rows, b.id, f.id)
+  b.visible = false
+  f.visible = false
+  assert.equal(graphRowShown(state.rows, a), false)
+  assert.equal(graphRowInRail(state.rows, a), true)
+  f.collapsed = true
+  f.visible = true
+  assert.equal(graphRowShown(state.rows, a), true)
+  assert.equal(graphRowShown(state.rows, b), false)
+  assert.equal(graphRowInRail(state.rows, a), false)
 })

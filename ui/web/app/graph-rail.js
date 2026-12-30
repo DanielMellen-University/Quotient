@@ -151,3 +151,7 @@ export function removeGraphItem(rows, id) {
 export function graphRowInRail(rows, row) {
   return !graphFolderOf(rows, row)?.collapsed
 }
+
+export function graphRowShown(rows, row) {
+  return row.visible && graphFolderOf(rows, row)?.visible !== false
+}
