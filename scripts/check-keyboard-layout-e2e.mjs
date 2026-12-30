@@ -550,3 +550,25 @@ async function matrixCsvAndMathPaste(page) {
 }
 
 keyboardLayoutScenarios.push({ name: 'QT-145 nested CSV and structured paste precedence', fn: matrixCsvAndMathPaste })
+
+async function matrixColumnAlignment(page) {
+  await openMatrix(page)
+  await click(page, matrixGroup + ' [data-matrix-template="matrix-2x2"]')
+  assert.equal(await pasteCells(page, '10001,2\n3,40004'), true)
+  const [a, b, c, d, left, right, grid] = await run(page, () => {
+    const matrix = document.querySelector('#solve-form .mq-matrix')
+    const boxes = matrix.querySelectorAll('.mq-cell, .mq-matrix-bracket, .mq-grid')
+    const rect = el => {
+      const { x, width, height } = el.getBoundingClientRect()
+      return { center: x + width / 2, height }
+    }
+    return [...boxes].map(rect).slice(2, 6).concat([rect(boxes[0]), rect(boxes[6]), rect(boxes[1])])
+  })
+  assert.ok(Math.abs(a.center - c.center) <= 1 && Math.abs(b.center - d.center) <= 1,
+    'unequal cell content must stay in aligned columns')
+  assert.ok(left.height >= grid.height - 1 && right.height >= grid.height - 1,
+    'both brackets must fence every row')
+  return 'shared column widths and full-height matrix brackets'
+}
+
+keyboardLayoutScenarios.push({ name: 'QT-145 matrix columns and brackets line up', fn: matrixColumnAlignment })
