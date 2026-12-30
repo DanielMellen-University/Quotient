@@ -98,6 +98,7 @@ test('pinned actions apply according to the current input', () => {
     assert.equal(keyboardActionApplies(id, '2 + *', { ok: false }), false)
   }
   assert.equal(keyboardActionApplies('algebra.solve_for', '42'), false)
+  assert.equal(keyboardActionApplies('algebra.solve_for', 'min(x, 2)'), true)
   assert.equal(keyboardActionApplies('algebra.solve_for', 'row(x)', { ok: true, result: { statements: 1, text: '[[x]]' } }), false)
   assert.equal(keyboardActionApplies('calculus.tangent', 'y^2'), false)
 })

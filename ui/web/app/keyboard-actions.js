@@ -155,7 +155,7 @@ export function keyboardActionApplies(id, source, parsed = null) {
   if (parsed && (!parsed.ok || parsed.result.statements !== 1)) return false
   const current = parsed ? parsed.result.text : text
   if (id === 'algebra.solve_for') {
-    return !/[,\[\]{}<>≤≥≠]/.test(current) && expressionVariables(current).length > 0
+    return !/[\[\]{}]/.test(current) && expressionVariables(current).length > 0
   }
   if (id === 'calculus.tangent') {
     if (text.includes('piecewise')) return false
@@ -166,7 +166,7 @@ export function keyboardActionApplies(id, source, parsed = null) {
       return false
     }
   }
-  return !/[{}]/.test(current)
+  return true
 }
 
 function el(doc, tag, className = '', text = '') {
