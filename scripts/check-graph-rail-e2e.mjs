@@ -734,6 +734,25 @@ async function testFolderCancel(page) {
   return 'phone-sized rail keeps pointer cancellation and consumes no horizontal space'
 }
 
+async function testFolderSession(page) {
+  await graph(page)
+  await add(page, 'note')
+  await editRowField(page, '.note-input', 'Synthetic note for this page')
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowRight')
+  await click(page, '.folder-collapse')
+  await page.clickLabel('Solve')
+  await page.clickLabel('Graph')
+  assert.deepEqual((await folderTree(page)).map(r => [r.kind, r.hidden]), [
+    ['expression', false], ['expression', false], ['folder', false], ['note', true],
+  ])
+  await click(page, '.folder-collapse')
+  assert.equal(await page.evaluate('document.querySelector(".note-input").value'), 'Synthetic note for this page')
+  await graph(page)
+  assert.deepEqual((await folderTree(page)).map(r => r.kind), ['expression', 'expression'])
+  return 'same-page view switching preserves membership and text; a fresh page starts with its default rows'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -755,4 +774,5 @@ export const graphRailScenarios = [
   ["QT-214 folder hide removes owned plot pins and restores them on show", testFolderPins],
   ["QT-214 folder-hidden slider definitions still bind external curves", testFolderBinding],
   ["QT-214 mobile folder-target cancellation clears the inside marker", testFolderCancel],
+  ['QT-214 folders and notes stay in memory during a workspace session', testFolderSession],
 ].map(([name, fn]) => ({ name, fn }))
