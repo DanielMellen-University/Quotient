@@ -151,7 +151,7 @@ bash scripts/build-ui-web.sh build/ui-web
 python3 -m http.server 8931 --directory build/ui-web
 ```
 
-`check-ui.sh` runs the UI tests and builds the bundle into `build/ui-check/web`. `build-ui-web.sh` builds just the bundle into the directory you give it. Open <http://localhost:8931/> to use the app. Browsers do not load WebAssembly from a `file://` page, so serve the folder over HTTP.
+`check-ui.sh` fetches the pinned Blood UI packages, runs the UI tests, and builds the bundle into `build/ui-check/web`. `build-ui-web.sh` builds just the bundle into the directory you give it. Open <http://localhost:8931/> to use the app. Browsers do not load WebAssembly from a `file://` page, so serve the folder over HTTP.
 
 To run the browser checks on their own:
 
