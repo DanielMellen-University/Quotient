@@ -425,3 +425,45 @@ async function matrixEditing(page) {
 }
 
 keyboardLayoutScenarios.push({ name: 'QT-145 matrix edit navigation and clipboard in Solve', fn: matrixEditing })
+
+async function matrixGraphTarget(page) {
+  await page.load()
+  await viewport(page, 1280, 900)
+  await page.clickLabel('Graph')
+  const graphDock = '#graph-keyboard'
+  const group = graphDock + ' [data-keyboard-group="matrix"]'
+  await click(page, graphDock + ' .keyboard-toggle')
+  await click(page, '#graph-keyboard-panel-tab-matrix')
+  const capture = () => run(page, () => [...document.querySelectorAll('#rows > .row[data-type="expression"]')]
+    .map(row => [row.dataset.id, row.querySelector('input').value]))
+  const before = await capture()
+  const solve = await matrixSource(page)
+  assert.equal(before.length, 2)
+  const first = '#rows [data-id="' + before[0][0] + '"]'
+  await click(page, first + ' .row-input')
+  await click(page, group + ' [data-matrix-custom]')
+  await click(page, '#add-row')
+  await click(page, '#add-item-menu [data-type="note"]')
+  assert.equal(await run(page, () => document.querySelector('#rows .row.active')?.dataset.type), 'note')
+  await click(page, group + ' [data-matrix-size="2×2"]')
+  assert.deepEqual(await capture(), before, 'stale custom chooser cannot target a selected note')
+  await click(page, group + ' [data-matrix-template="matrix-2x2"]')
+  assert.deepEqual(await capture(), before, 'fixed presets must not retarget a note')
+  const second = '#rows [data-id="' + before[1][0] + '"]'
+  await click(page, second + ' .row-reorder')
+  await page.key('Enter')
+  await page.key('ArrowUp')
+  await page.key('Escape')
+  assert.deepEqual((await capture()).map(([id]) => id), [before[1][0], before[0][0]])
+  await click(page, second + ' .row-input')
+  await page.key('a', 2)
+  await click(page, group + ' [data-matrix-template="row-vector-3"]')
+  const result = await capture()
+  assert.equal(result[0][0], before[1][0])
+  assert.equal(result[0][1].replaceAll(/\s/g, ''), '[[,,]]')
+  assert.deepEqual(result[1], before[0])
+  assert.equal(await matrixSource(page), solve, 'Graph Matrix keys never write to Solve')
+  return 'stale picker and typed note are inert; a reordered expression keeps its own editor'
+}
+
+keyboardLayoutScenarios.push({ name: 'QT-145 matrix controls respect typed and reordered Graph rows', fn: matrixGraphTarget })
