@@ -591,15 +591,29 @@ async function matrixColumnAlignment(page) {
   assert.ok(aligned.left >= aligned.grid - 1 && aligned.right >= aligned.grid - 1,
     'both editing brackets must fence every row')
 
+  const selection = () => run(page, () => {
+    const input = document.getElementById('solve-input')
+    return [input.value, input.selectionStart, input.selectionEnd, document.activeElement.id]
+  })
+  await run(page, () => {
+    const input = document.getElementById('solve-input')
+    const from = input.value.indexOf('40004')
+    input.setSelectionRange(from, from + 5)
+    input.dispatchEvent(new Event('select'))
+  })
+  const selected = await selection()
+  assert.equal(selected[0].slice(selected[1], selected[2]), '40004')
   await click(page, panel + '-tab-basic')
   await run(page, () => document.getElementById('solve-input').focus())
   const ordinary = await geometry()
   assert.equal(ordinary.display, 'flex')
   assert.notEqual(ordinary.svg, 'none', 'other tabs keep the regular matrix renderer')
+  assert.deepEqual(await selection(), selected, 'switching from Matrix preserves source, range, and restored focus')
 
   await click(page, panel + '-tab-matrix')
   await run(page, () => document.getElementById('solve-input').focus())
   assert.equal((await geometry()).display, 'grid')
+  assert.deepEqual(await selection(), selected, 'switching back to Matrix preserves the native selection')
   await run(page, () => document.getElementById('solve-input').blur())
   const unfocused = await geometry()
   assert.equal(unfocused.display, 'flex')
