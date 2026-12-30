@@ -45,6 +45,12 @@ node --test ui/web/app/tests/operation-registry.test.mjs
 # QT-125: structured math document model unit tests. The core pack built by
 # check-engine sits next to this output directory and checks parser acceptance.
 core_pack="$(dirname -- "$out")/quotient_core.wasm"
+if [[ ! -f "$core_pack" ]]; then
+    core_pack="$out/quotient_core.wasm"
+    printf '%s\n' '+ blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z -o OUTPUT_DIR/quotient_core.wasm'
+    BLOOD_WASM_LD="$root/scripts/wasm-ld-algebra.sh" blood build quotient_core --target wasm32-unknown-unknown --emit cdylib --opt z -o "$core_pack"
+    python3 "$root/scripts/optimize-wasm.py" "$core_pack"
+fi
 # QT-133: wire protocol v2 host codec tests, with live core pack round trips.
 if [[ -f "$core_pack" ]]; then
   QUOTIENT_CORE_WASM="$core_pack" node --test ui/web/app/tests/wire-v2.test.mjs
