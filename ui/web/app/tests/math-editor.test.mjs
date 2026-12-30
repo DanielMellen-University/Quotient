@@ -677,3 +677,38 @@ test('live syntax guards source byte limits and escaped envelope size before cal
   assert.equal(check('x'.repeat(8193)).kind, 'unavailable')
   assert.deepEqual(calls, ['π'.repeat(4096)])
 })
+
+import { createSyntaxQueue, SYNTAX_CHECK_DELAY } from '../math-editor.js'
+
+function manualSyntaxClock() {
+  const jobs = new Map()
+  let id = 0
+  return {
+    schedule(job, delay) { assert.equal(delay, SYNTAX_CHECK_DELAY); jobs.set(++id, job); return id },
+    cancel(key) { jobs.delete(key) },
+    flush() { for (const [key, job] of jobs) { jobs.delete(key); job() } },
+    size() { return jobs.size },
+  }
+}
+
+test('each editor debounces bursts, publishes neutral local state, and cancels retired timers', () => {
+  const clock = manualSyntaxClock()
+  const calls = []
+  const states = []
+  const queue = createSyntaxQueue(source => { calls.push(source); return { kind: 'valid' } }, value => states.push(value), clock)
+  queue.update('x')
+  queue.update('x+')
+  queue.update('x+1')
+  queue.update('x+1')
+  assert.equal(clock.size(), 1)
+  assert.deepEqual(calls, [])
+  clock.flush()
+  assert.deepEqual(calls, ['x+1'])
+  assert.deepEqual(states.at(-1), { source: 'x+1', kind: 'valid' })
+  queue.update('x^', { kind: 'incomplete' })
+  assert.deepEqual(states.at(-1), { source: 'x^', kind: 'incomplete' })
+  queue.update('retired')
+  queue.reset()
+  clock.flush()
+  assert.deepEqual(calls, ['x+1'])
+})

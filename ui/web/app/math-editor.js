@@ -499,3 +499,38 @@ export function normalizeSyntaxCheck(source, response) {
     parserKind: error.kind,
   }
 }
+
+export const SYNTAX_CHECK_DELAY = 180
+
+// A queue is owned by one editor, not shared across the expression rail.
+export function createSyntaxQueue(check, report, {
+  delay = SYNTAX_CHECK_DELAY, schedule = setTimeout, cancel = clearTimeout,
+} = {}) {
+  let timer = null
+  let latest = null
+  function reset() {
+    if (timer !== null) cancel(timer)
+    timer = null
+    latest = null
+  }
+  return {
+    update(source, local = null) {
+      if (latest?.source === source && latest.local === local?.kind) return
+      reset()
+      const request = { source, local: local?.kind }
+      latest = request
+      const publish = result => {
+        if (latest === request) report({ ...result, source })
+      }
+      if (local) { publish(local); return }
+      publish({ kind: 'pending' })
+      timer = schedule(() => {
+        if (latest !== request) return
+        timer = null
+        try { publish(check(source)) }
+        catch { publish({ kind: 'unavailable' }) }
+      }, delay)
+    },
+    reset,
+  }
+}
