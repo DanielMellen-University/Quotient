@@ -531,9 +531,15 @@ export function matrixCellAt(doc, position = doc.caret) {
   return cell
 }
 
+function hasMatrixCellSelection(doc, cell) {
+  if (!hasSelection(doc)) return true
+  const anchor = matrixCellAt(doc, doc.anchor)
+  return anchor?.value === cell.value && anchor.r === cell.r && anchor.c === cell.c
+}
+
 export function resizeMatrix(doc, axis, delta) {
   const cell = matrixCellAt(doc)
-  if (!cell || !['row', 'column'].includes(axis) || ![1, -1].includes(delta)) return false
+  if (!cell || !hasMatrixCellSelection(doc, cell) || !['row', 'column'].includes(axis) || ![1, -1].includes(delta)) return false
   const { value, r, c, depth, index } = cell
   let nextR = r, nextC = c
   if (axis === 'row') {

@@ -1458,3 +1458,20 @@ test('remove column preserves the other column across every row', () => {
   assert.equal(resizeMatrix(doc, 'column', -1), false)
   valid(doc)
 })
+
+test('matrix resize is local to the innermost matrix and rejects spanning selections', () => {
+  const doc = createDocument([id('a'), matrix(1, 1, [[[matrix(2, 2)]]]), id('z')])
+  const nested = (r, c) => [...cellPath(0, 0, 1), ...cellPath(r, c)]
+  setCaret(doc, nested(1, 1), 0)
+  doc.anchor = { path: nested(0, 1), offset: 0 }
+  const before = structuredClone(doc)
+  assert.equal(resizeMatrix(doc, 'row', -1), false)
+  assert.deepEqual(doc, before)
+  setCaret(doc, nested(1, 1), 0)
+  assert.equal(resizeMatrix(doc, 'row', 1), doc)
+  const [a, outer, z] = doc.root.children
+  assert.deepEqual([a.value, outer.rows, outer.cols, z.value], ['a', 1, 1, 'z'])
+  assert.equal(outer.cells[0][0].children[0].rows, 3)
+  assert.deepEqual(doc.caret.path, nested(2, 1))
+  valid(doc)
+})
