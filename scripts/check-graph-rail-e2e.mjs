@@ -686,6 +686,21 @@ async function testFolderPins(page) {
   return 'inherited hide suppresses drawn pins without erasing their ownership'
 }
 
+async function testFolderBinding(page) {
+  await graph(page)
+  await page.replaceField('Math input 1', 'a = 2')
+  await page.replaceField('Math input 2', 'y = a*sin(x)')
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowUp')
+  await keyboardRowMove(page, 1, 'ArrowRight')
+  const pixels = await graphPixels(page)
+  await click(page, numberRow(3) + ' .swatch')
+  assert.equal(await graphPixels(page), pixels)
+  await page.replaceField('Math input 1', 'a = 3')
+  assert.notEqual(await graphPixels(page), pixels)
+  return 'moving and hiding a slider definition does not change its binding precedence or editability'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -705,4 +720,5 @@ export const graphRailScenarios = [
   ["QT-214 folder blocks move together and deletion retains their children", testFolderBlocks],
   ["QT-214 notes escape markup and typeset explicit inline math without plotting", testFolderNotes],
   ["QT-214 folder hide removes owned plot pins and restores them on show", testFolderPins],
+  ["QT-214 folder-hidden slider definitions still bind external curves", testFolderBinding],
 ].map(([name, fn]) => ({ name, fn }))
