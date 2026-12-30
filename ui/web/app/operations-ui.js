@@ -39,12 +39,32 @@ export function seeAllHtml(query = '', input) {
   ).join('')
 }
 
-// Command palette list, built from the same registry search.
+// QT-147: view and display commands the palette can run besides operations.
+export const PALETTE_COMMANDS = Object.freeze([
+  { id: 'view.solve', title: 'Switch to Solve', keywords: ['solve', 'view', 'tab'] },
+  { id: 'view.graph', title: 'Switch to Graph', keywords: ['graph', 'view', 'tab', 'plot'] },
+  { id: 'view.split', title: 'Switch to Split screen', keywords: ['split', 'view', 'both'] },
+  { id: 'theme.toggle', title: 'Toggle Dark Mode', keywords: ['theme', 'dark', 'light', 'mode'] },
+])
+
+function commandMatches(command, query) {
+  const q = String(query || '').toLowerCase().trim()
+  if (!q) return true
+  const hay = [command.title.toLowerCase(), ...command.keywords].join(' ')
+  return q.split(/\s+/).every(word => hay.includes(word))
+}
+
+// Command palette list, built from the same registry search plus view commands.
 export function paletteHtml(query = '') {
+  const commands = PALETTE_COMMANDS.filter(c => commandMatches(c, query))
   const items = commandPaletteItems(query, { limit: 12 })
-  if (!items.length) return '<p class="see-all-empty">No commands match.</p>'
-  return '<ul class="palette-list" role="listbox" aria-label="Commands">' + items.map((item, i) =>
-    '<li role="option" aria-selected="' + (i === 0) + '"><button type="button" data-op="' + esc(item.id) + '">' +
-    '<span>' + esc(item.title) + '</span><small>' + esc(item.subtitle) + '</small></button></li>'
-  ).join('') + '</ul>'
+  if (!items.length && !commands.length) return '<p class="see-all-empty">No commands match.</p>'
+  const rows = commands.map(c =>
+    '<li role="option" aria-selected="false"><button type="button" data-command="' + esc(c.id) + '">' +
+    '<span>' + esc(c.title) + '</span><small>View</small></button></li>')
+  rows.push(...items.map(item =>
+    '<li role="option" aria-selected="false"><button type="button" data-op="' + esc(item.id) + '">' +
+    '<span>' + esc(item.title) + '</span><small>' + esc(item.subtitle) + '</small></button></li>'))
+  rows[0] = rows[0].replace('aria-selected="false"', 'aria-selected="true"')
+  return '<ul class="palette-list" role="listbox" aria-label="Commands">' + rows.join('') + '</ul>'
 }
