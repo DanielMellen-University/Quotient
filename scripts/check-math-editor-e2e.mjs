@@ -231,6 +231,38 @@ scenario('QT-149 cancels deleted Graph rows and validates only the newest burst 
   return 'queued work canceled on delete; one final source from a rapid burst'
 })
 
+scenario('QT-149 defers IME feedback until the composed edit is committed', async page => {
+  await page.load()
+  await syntaxWrite(page, 'Math input', 'π + * 3')
+  await syntaxSettled(page, solveSyntaxField, 'invalid')
+  await observeSyntaxCore(page)
+  const paused = await syntaxEval(page, () => {
+    const field = document.querySelector('#solve-input')
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    field.value = 'ime + @'
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, data: '@', inputType: 'insertCompositionText' }))
+    return {
+      state: document.querySelector('#solve-hint').dataset.validation,
+      marked: !!field.closest('.mq-host').querySelector('.mq-syntax-error'),
+      invalid: field.getAttribute('aria-invalid'),
+    }
+  })
+  assert(paused.state === 'pending' && !paused.marked && paused.invalid === null, 'stale styling remained while composing')
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert(!(await page.evaluate('globalThis.__qt149Requests')).length, 'in-progress composition reached the parser')
+  await syntaxEval(page, () => {
+    const field = document.querySelector('#solve-input')
+    field.value = 'π + 6'
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'π' }))
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const valid = await syntaxSettled(page, solveSyntaxField, 'valid')
+  const requests = await page.evaluate('globalThis.__qt149Requests')
+  assert(valid.value === 'π + 6' && requests.length === 1 && requests[0].input.source === valid.value,
+    'committed composition should validate exactly once')
+  return 'composing text never parsed; committed Unicode text validated once'
+})
+
 // END QT149 LIVE SYNTAX
 
 scenario('solve input shows a typeset view and keeps its value', async page => {
