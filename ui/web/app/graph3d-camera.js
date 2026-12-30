@@ -89,3 +89,9 @@ export function projectPoint(clip, point, width, height) {
   if (depth < -1 || depth > 1) return null
   return { x: (1 + row(0) / w) * width / 2, y: (1 - row(1) / w) * height / 2 }
 }
+
+export function cameraPreset(camera, name) {
+  if (name === 'home') return createCamera()
+  if (name === 'xy') return { ...camera, yaw: 0, pitch: HALF_PI }
+  return camera
+}

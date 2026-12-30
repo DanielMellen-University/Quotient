@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cameraAxes, cameraMatrix, projectPoint, createCamera, orbit, pan, zoom, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
+import { cameraAxes, cameraMatrix, projectPoint, createCamera, cameraPreset, orbit, pan, zoom, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
 import { AXES, axisTip, makeScene, sceneColors } from "../ui/web/app/graph3d-scene.js"
 import { backingSize, createRenderer, sizeCanvas } from "../ui/web/app/graph3d-render.js"
 
@@ -185,4 +185,22 @@ test('QT-235 canvas sizing caps DPR, dimensions and total backing pixels', () =>
   assert.equal(sizeCanvas(c, 480, 600, 2), true)
   assert.deepEqual(writes, ['height'])
   assert.equal(sizeCanvas(c, 480, 0, 2), false)
+})
+
+test('QT-235 XY is aligned to +X right and +Y up without discarding pan or zoom', () => {
+  const c = zoom(pan(createCamera(), 9, 20, 400), 1.25, 22, -8, 400)
+  const xy = cameraPreset(c, 'xy')
+  assert.equal(xy.distance, c.distance)
+  assert.deepEqual(xy.target, c.target)
+  const basis = Object.values(cameraAxes(xy))
+  basis.forEach((axis, i) => axis.forEach((n, j) => nearly(n, i === j ? 1 : 0)))
+  const clip = cameraMatrix(xy, 1.5)
+  const center = projectPoint(clip, xy.target, 600, 400)
+  const pX = projectPoint(clip, xy.target.map((x, i) => x + (i === 0 ? 1 : 0)), 600, 400)
+  const pY = projectPoint(clip, xy.target.map((x, i) => x + (i === 1 ? 1 : 0)), 600, 400)
+  assert(pX.x > center.x && pY.y < center.y)
+  nearly(pX.y, center.y)
+  nearly(pY.x, center.x)
+  assert.deepEqual(cameraPreset(xy, 'home'), createCamera())
+  assert.equal(cameraPreset(xy, 'unknown'), xy)
 })
