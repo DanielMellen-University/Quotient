@@ -25,3 +25,17 @@ test('subjects follow the ticket grouping', () => {
   assert.equal(byId('number.gcd'), 'Discrete Math')
   assert.equal(byId('ode.solve'), 'Calculus')
 })
+
+test('operations that fit the current input are marked as applying', () => {
+  const factor = OPERATIONS.find(op => op.id === 'algebra.factor')
+  assert.equal(operationApplies(factor, 'x^2 - 1'), true)
+  assert.equal(operationApplies(factor, ''), false)
+  const pending = OPERATIONS.find(op => op.status !== 'ready')
+  assert.equal(operationApplies(pending, 'x^2 - 1'), false)
+  const plain = seeAllHtml('')
+  assert.ok(!plain.includes('data-applies='))
+  const marked = seeAllHtml('', 'x^2 - 1')
+  assert.match(marked, /data-op="algebra.factor"[^>]*data-applies="true"/)
+  const searched = seeAllHtml('factor', '')
+  assert.match(searched, /data-op="algebra.factor"[^>]*data-applies="false"/)
+})
