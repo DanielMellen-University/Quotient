@@ -159,7 +159,7 @@ export class MathEditor {
     const queue = createSyntaxQueue(check, result => {
       if (this.syntaxQueue !== queue || !this.input.isConnected || this.value !== result.source) return
       this.syntaxResult = result.kind === 'valid' ? { ...result, intent: detectSyntaxIntent(this.doc, result) } : result
-      this.sync()
+      this.paintSyntaxFeedback()
       report?.(this.syntaxResult)
     })
     this.syntaxQueue = queue
@@ -170,7 +170,7 @@ export class MathEditor {
       this.syntaxComposing = true
       queue.reset()
       this.syntaxResult = { source: this.value, kind: 'pending' }
-      this.sync()
+      this.paintSyntaxFeedback()
       report?.(this.syntaxResult)
     }
     this.onSyntaxEnd = () => {
@@ -204,6 +204,23 @@ export class MathEditor {
 
   refreshSyntaxValidation() {
     if (this.syntaxQueue && !this.syntaxComposing) this.syntaxQueue.update(this.value, localSyntaxState(this.value, this.doc))
+  }
+
+  paintSyntaxFeedback() {
+    if (!this.syntaxQueue) return
+    // Updating a diagnostic does not rebuild the math DOM or disturb the
+    // caret, selection, pointer capture, or scroll position of the editor.
+    for (const mark of this.view.querySelectorAll('.mq-syntax-error, .mq-syntax-opening')) {
+      mark.classList.remove('mq-syntax-error', 'mq-syntax-opening')
+    }
+    const syntax = this.syntaxResult
+    const text = this.value
+    const invalid = syntax?.kind === 'invalid' && syntax.source === text
+    if (invalid) {
+      this.input.setAttribute('aria-invalid', 'true')
+      const targets = syntaxTargets(text, this.doc, syntax.range, syntax.parserKind)
+      if (targets.size) paintSyntaxTargets(this.view, targets)
+    } else this.input.removeAttribute('aria-invalid')
   }
 
   // Programmatic writes to input.value do not fire input events, so wrap the
@@ -467,16 +484,7 @@ export class MathEditor {
     const caret = focused && !empty ? this.doc.caret : null
     const selection = caret ? selectionEnvelope(this.doc) : null
     this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, selection)
-    const syntax = this.syntaxResult
-    const invalid = syntax?.kind === 'invalid' && syntax.source === text
-    if (this.syntaxQueue) {
-      if (invalid) this.input.setAttribute('aria-invalid', 'true')
-      else this.input.removeAttribute('aria-invalid')
-    }
-    if (!empty && invalid) {
-      const targets = syntaxTargets(text, this.doc, syntax.range, syntax.parserKind)
-      if (targets.size) paintSyntaxTargets(this.view, targets)
-    }
+    this.paintSyntaxFeedback()
     // The native input keeps its selection for platform integration, but
     // only the typeset range should be painted when that range is visible.
     this.host.classList.toggle('mq-struct-selected', !!selection && selection.from < selection.to)
