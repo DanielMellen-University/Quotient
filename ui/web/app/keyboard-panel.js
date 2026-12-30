@@ -248,6 +248,12 @@ function mountMatrixPicker(dock, group) {
     group.append(wrapper)
     picker.addEventListener('keydown', event => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        close()
+        toggle.focus({ preventScroll: true })
+        return
+      }
       const index = buttons.indexOf(event.target)
       if (index < 0) return
       const row = Math.floor(index / MATRIX_PICKER_EDGE)
