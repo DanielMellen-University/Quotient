@@ -147,6 +147,28 @@ export function keyboardActionRequest(op, payload) {
   return { op, pack: packForOperation(op.id, text), request: { v: 2, op: op.engineCommand, input: { source } }, restore }
 }
 
+// Decide whether an available pinned action applies to the current input.
+// The core parser normalizes notation such as row(x) into a matrix.
+export function keyboardActionApplies(id, source, parsed = null) {
+  const text = String(source ?? '').trim()
+  if (!text || text.includes('{') || text.includes('}')) return false
+  if (parsed && (!parsed.ok || parsed.result.statements !== 1)) return false
+  const current = parsed ? parsed.result.text : text
+  if (id === 'algebra.solve_for') {
+    return !/[,\[\]{}<>≤≥≠]/.test(current) && expressionVariables(current).length > 0
+  }
+  if (id === 'calculus.tangent') {
+    if (text.includes('piecewise')) return false
+    try {
+      tangentCurve(current)
+      return true
+    } catch {
+      return false
+    }
+  }
+  return !/[{}]/.test(current)
+}
+
 function el(doc, tag, className = '', text = '') {
   const n = doc.createElement(tag)
   if (className) n.className = className

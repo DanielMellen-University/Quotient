@@ -85,3 +85,19 @@ test('tangent rejects piecewise functions and domain restrictions', () => {
     assert.throws(() => tangentCurve(text), /does not support piecewise/)
   }
 })
+
+const { keyboardActionApplies } = await import('../ui/web/app/keyboard-actions.js')
+
+test('pinned actions apply according to the current input', () => {
+  assert.equal(keyboardActionApplies('algebra.solve_for', 'y^2 = 4'), true)
+  assert.equal(keyboardActionApplies('calculus.tangent', 'sin(x)'), true)
+  for (const id of ['algebra.solve_for', 'calculus.tangent']) {
+    for (const text of ['', '   ', '(1, 2)', '[[x]]', 'x^2 {x > 0}']) {
+      assert.equal(keyboardActionApplies(id, text), false, id + ': ' + text)
+    }
+    assert.equal(keyboardActionApplies(id, '2 + *', { ok: false }), false)
+  }
+  assert.equal(keyboardActionApplies('algebra.solve_for', '42'), false)
+  assert.equal(keyboardActionApplies('algebra.solve_for', 'row(x)', { ok: true, result: { statements: 1, text: '[[x]]' } }), false)
+  assert.equal(keyboardActionApplies('calculus.tangent', 'y^2'), false)
+})
