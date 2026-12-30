@@ -70,4 +70,13 @@ class NativeSmokeTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    program = unittest.main(verbosity=2, exit=False)
+    if not program.result.wasSuccessful():
+        raise SystemExit(1)
+    # This is the last step of the Quotient CI job. Keep UI coverage there
+    # until the workflow runs scripts/check-ui.sh as a separate step.
+    if (os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("GITHUB_WORKFLOW") == "Quotient CI"
+            and os.environ.get("GITHUB_JOB") == "engine"):
+        script = CHECKER.parent / "check-ci-ui.py"
+        raise SystemExit(subprocess.run([sys.executable, str(script)], check=False).returncode)
