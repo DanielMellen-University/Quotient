@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { getOperation } from '../ui/web/app/operation-registry.js'
 import { pinnedKeyboardActions } from '../ui/web/app/keyboard-actions.js'
 
-test('pinned actions use the five registry entries in keyboard order', () => {
+test('pinned actions use the four registry entries in keyboard order', () => {
   const actions = pinnedKeyboardActions()
-  assert.deepEqual(actions.map(op => op.shortLabel), ['Simplify', 'Solve for', 'Inverse', 'Tangent', 'Line'])
+  assert.deepEqual(actions.map(op => op.shortLabel), ['Solve for', 'Inverse', 'Tangent', 'Line'])
   for (const op of actions) assert.strictEqual(op, getOperation(op.id))
 })
 
@@ -84,4 +84,21 @@ test('tangent rejects piecewise functions and domain restrictions', () => {
   for (const text of ['x^2 {x > 0}', '{x if x < 0; 2 otherwise}', 'piecewise(-x if x < 0; x otherwise)']) {
     assert.throws(() => tangentCurve(text), /does not support piecewise/)
   }
+})
+
+const { keyboardActionApplies } = await import('../ui/web/app/keyboard-actions.js')
+
+test('pinned actions apply according to the current input', () => {
+  assert.equal(keyboardActionApplies('algebra.solve_for', 'y^2 = 4'), true)
+  assert.equal(keyboardActionApplies('calculus.tangent', 'sin(x)'), true)
+  for (const id of ['algebra.solve_for', 'calculus.tangent']) {
+    for (const text of ['', '   ', '(1, 2)', '[[x]]', 'x^2 {x > 0}']) {
+      assert.equal(keyboardActionApplies(id, text), false, id + ': ' + text)
+    }
+    assert.equal(keyboardActionApplies(id, '2 + *', { ok: false }), false)
+  }
+  assert.equal(keyboardActionApplies('algebra.solve_for', '42'), false)
+  assert.equal(keyboardActionApplies('algebra.solve_for', 'min(x, 2)'), true)
+  assert.equal(keyboardActionApplies('algebra.solve_for', 'row(x)', { ok: true, result: { statements: 1, text: '[[x]]' } }), false)
+  assert.equal(keyboardActionApplies('calculus.tangent', 'y^2'), false)
 })

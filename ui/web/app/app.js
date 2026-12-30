@@ -79,7 +79,6 @@ function getOperationSafe(id) {
 
 /* See All operation picker (QT-132) */
 let seeAllQuery = ''
-let seeAllReturn = null
 let keyboardRetry = null
 
 function renderSeeAll() {
@@ -91,13 +90,6 @@ function showSeeAll(open, focusSearch = true) {
   if (open) { seeAllQuery = ''; renderSeeAll() }
   menu.hidden = !open
   $('see-all-btn').setAttribute('aria-expanded', String(open))
-  const trigger = open ? seeAllReturn : null
-  menu.classList.toggle('from-keyboard', Boolean(trigger))
-  if (trigger) trigger.setAttribute('aria-expanded', 'true')
-  if (!open && seeAllReturn) {
-    seeAllReturn.setAttribute('aria-expanded', 'false')
-    seeAllReturn = null
-  }
   if (open && focusSearch) $('see-all-search').focus()
 }
 
@@ -106,7 +98,7 @@ let keyboardActions = null
 function chooseOperation(id) {
   const op = getOperation(id)
   if (!op) return
-  const returnTo = seeAllReturn || $('see-all-btn')
+  const returnTo = $('see-all-btn')
   showSeeAll(false)
   if (keyboardActions && (id === 'algebra.solve_for' || id === 'calculus.tangent') && $('solve-input').value.trim()) {
     state.operation = null
@@ -188,12 +180,6 @@ function mountActionBars() {
       $('solve-output').scrollIntoView({ block: 'nearest' })
     },
   }
-  function openMenu(trigger) {
-    if (state.view === 'graph') setView('solve')
-    if (seeAllReturn) seeAllReturn.setAttribute('aria-expanded', 'false')
-    seeAllReturn = trigger
-    showSeeAll(true)
-  }
   let solveActions
   keyboardActions = solveActions = mountKeyboardActions(solveDock, {
     ...base,
@@ -205,7 +191,6 @@ function mountActionBars() {
       $('solve-output').innerHTML = emptyHtml()
     },
     activate: id => solveActions.run(id),
-    seeAll: openMenu,
   })
   mountKeyboardActions(graphDock, {
     ...base,
@@ -223,18 +208,6 @@ function mountActionBars() {
       trigger?.focus()
       solveActions.run(id)
     },
-    seeAll: trigger => {
-      if (state.view === 'graph') setView('solve')
-      openMenu($('see-all-btn'))
-    },
-  })
-  $('see-all-menu').addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !seeAllReturn) return
-    const trigger = seeAllReturn
-    event.preventDefault()
-    event.stopPropagation()
-    showSeeAll(false)
-    trigger.focus()
   })
 }
 
@@ -282,6 +255,7 @@ function updateHint() {
   $('solve-form').classList.toggle('invalid', bad)
   hint.classList.toggle('error', bad)
   hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
+  queueMicrotask(() => keyboardActions?.refresh())
 }
 
 function packLoadingHtml(id) {
@@ -1095,7 +1069,7 @@ function wireShell() {
     box.setSelectionRange(box.value.length, box.value.length)
   }))
   document.addEventListener('click', guard(e => {
-    if (!$('see-all-menu').hidden && !e.target.closest('.see-all-wrap') && e.target !== seeAllReturn && !e.target.closest('[data-keyboard-action="see-all"]')) showSeeAll(false)
+    if (!$('see-all-menu').hidden && !e.target.closest('.see-all-wrap')) showSeeAll(false)
   }))
 
   $('palette-search').addEventListener('input', guard(e => { paletteQuery = e.target.value; renderPalette() }))

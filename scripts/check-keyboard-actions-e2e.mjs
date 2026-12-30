@@ -154,25 +154,20 @@ async function tangent(text, x, y) {
 const scenarios = []
 const scenario = (name, fn) => scenarios.push({ name, fn })
 
-scenario('Simplify runs the algebra pack on the current input', async () => {
+scenario('Simplify and See All remain under the input box', async () => {
   await open()
   assert.equal(requests.some(p => /quotient_(algebra|calculus)\.wasm/.test(p)), false, 'opening the keyboard loaded a domain pack')
   assert(requests.includes('keyboard-actions.js'))
   const ids = await ev("[...document.querySelectorAll('#solve-keyboard [data-keyboard-region=bottom] button')].map(b => b.dataset.keyboardAction)")
-  assert.deepEqual(ids, ['algebra.simplify', 'algebra.solve_for', 'functions.inverse', 'calculus.tangent', 'precalc.line', 'see-all'])
+  assert.deepEqual(ids, ['algebra.solve_for', 'functions.inverse', 'calculus.tangent', 'precalc.line'])
+  const chip = '#action-chips [data-i="1"]'
+  assert.equal(await ev(q(chip) + '.textContent'), 'Simplify')
+  assert.equal(await ev("document.querySelectorAll('#solve-form #see-all-btn').length"), 1)
   await input('2*x + 3*x')
-  await click(action('algebra.simplify'))
-  await answer('algebra.simplify', '5 * x')
-  assert(requests.includes('packs/quotient_algebra.wasm'))
-  await input('x + 8*x')
-  await click(action('algebra.simplify'))
-  await answer('algebra.simplify', '9 * x')
-  await input('')
-  await click(action('algebra.simplify'))
-  await failure('algebra.simplify', /Enter an expression/)
-  await input('2 + *')
-  await click(action('algebra.simplify'))
-  await failure('algebra.simplify', /.+/)
+  await click(chip)
+  assert.equal(await ev(q(chip) + '.getAttribute("aria-pressed")'), 'true')
+  await click('#solve-btn')
+  await wait("document.querySelector('#solve-output .answer')?.dataset.answer === '5 * x'", 'Simplify under the input did not produce an answer')
 })
 
 scenario('Solve for asks which variable to use', async () => {
@@ -284,17 +279,18 @@ scenario('Unavailable actions stay disabled and explain why', async () => {
   assert.equal(requests.some(p => /quotient_(algebra|calculus)\.wasm/.test(p)), false)
 })
 
-scenario('See All opens the operations menu and returns focus', async () => {
+scenario('See All opens the operations menu and closes', async () => {
   await open()
   const hidden = () => ev("document.getElementById('see-all-menu').hidden")
-  await click(action('see-all'))
+  await click('#see-all-btn')
   assert.equal(await hidden(), false)
-  assert.equal(await ev(q(action('see-all')) + '.getAttribute("aria-expanded")'), 'true')
+  assert.equal(await ev(q('#see-all-btn') + '.getAttribute("aria-expanded")'), 'true')
   await focused('#see-all-search')
-  await page.key('Escape')
+  await click('#see-all-btn')
   assert.equal(await hidden(), true)
-  await focused(action('see-all'))
+  assert.equal(await ev(q('#see-all-btn') + '.getAttribute("aria-expanded")'), 'false')
 
+  await ev(q('#see-all-btn') + '.focus()')
   await activate()
   assert.equal(await hidden(), false)
   await click('#solve-input')
@@ -312,34 +308,34 @@ scenario('Operations menu prompts for the same Solve for and Tangent inputs', as
   await focused('#see-all-btn')
 
   await input('x^2')
-  await click(action('see-all'))
+  await click('#see-all-btn')
   await click('#see-all-menu [data-op="calculus.tangent"]')
   await prompt()
   await field('x', '1')
   await activate()
   await answer('calculus.tangent', 'y = 2*x - 1')
-  await focused(action('see-all'))
+  await focused('#see-all-btn')
 })
 
 scenario('Arrow keys, Tab, and Enter operate the action bar', async () => {
   await open()
-  await input('x + x')
-  await ev(q(action('algebra.simplify')) + '.focus()')
+  await input('2*x = 6')
+  await ev(q(action('algebra.solve_for')) + '.focus()')
   const steps = [
-    ['ArrowRight', 'algebra.solve_for'], ['ArrowRight', 'functions.inverse'],
-    ['End', 'see-all'], ['ArrowRight', 'algebra.simplify'],
-    ['ArrowLeft', 'see-all'], ['Home', 'algebra.simplify'],
-    ['Tab', 'algebra.solve_for'],
+    ['ArrowRight', 'functions.inverse'], ['ArrowRight', 'calculus.tangent'],
+    ['End', 'precalc.line'], ['ArrowRight', 'algebra.solve_for'],
+    ['ArrowLeft', 'precalc.line'], ['Home', 'algebra.solve_for'],
+    ['Tab', 'functions.inverse'],
   ]
   for (const [key, id] of steps) {
     await page.key(key)
     await focused(action(id))
   }
   await page.key('Tab', 8)
-  await focused(action('algebra.simplify'))
+  await focused(action('algebra.solve_for'))
   await activate()
-  await answer('algebra.simplify', '2 * x')
-  await focused(action('algebra.simplify'))
+  await answer('algebra.solve_for', 'x = 3')
+  await focused(action('algebra.solve_for'))
 
   await input('x + y = 3')
   await ev(q(action('algebra.solve_for')) + '.focus()')
@@ -352,8 +348,8 @@ scenario('Arrow keys, Tab, and Enter operate the action bar', async () => {
   await focused(action('algebra.solve_for'))
 
   await click('#solve-keyboard [role=tab][aria-label="Calculus"]')
-  assert.equal(await ev(q(action('see-all')) + '.getClientRects().length > 0'), true)
-  await ev(q(action('see-all')) + '.focus()')
+  assert.equal(await ev(q(action('algebra.solve_for')) + '.getClientRects().length > 0'), true)
+  await ev(q(action('algebra.solve_for')) + '.focus()')
   await page.key('Escape')
   await focused('#solve-keyboard .keyboard-toggle')
   await click('#solve-keyboard .keyboard-toggle')
@@ -367,20 +363,18 @@ scenario('Graph keyboard acts on the active graph row', async () => {
   await call(() => {
     const i = document.querySelector('#rows .row.active input.row-input') || document.querySelector('#rows input.row-input')
     i.focus()
-    i.value = 'x + 4*x'
+    i.value = 'x + 4*x = 10'
     i.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await click(action('functions.inverse', 'graph-keyboard'))
   assert.equal(await ev("document.getElementById('surface').dataset.view"), 'graph')
-  await click(action('algebra.simplify', 'graph-keyboard'))
-  await answer('algebra.simplify', '5 * x')
+  await click(action('algebra.solve_for', 'graph-keyboard'))
+  await answer('algebra.solve_for', 'x = 2')
   assert.equal(await ev("document.getElementById('surface').dataset.view"), 'solve')
 
   await click('.tab[data-view="graph"]')
-  await click(action('see-all', 'graph-keyboard'))
-  assert.equal(await ev("document.getElementById('see-all-menu').hidden"), false)
-  await page.key('Escape')
-  await click('.tab[data-view="graph"]')
+  assert.deepEqual(await ev("[...document.querySelectorAll('#graph-keyboard [data-keyboard-region=bottom] button')].map(b => b.dataset.keyboardAction)"),
+    ['algebra.solve_for', 'functions.inverse', 'calculus.tangent', 'precalc.line'])
   await click('#graph-keyboard .keyboard-toggle')
   await click('.tab[data-view="solve"]')
 })
@@ -389,8 +383,8 @@ scenario('Changing the input discards an unfinished action', async () => {
   await open()
   hold.add('packs/quotient_algebra.wasm')
   try {
-    await input('x + x')
-    await click(action('algebra.simplify'))
+    await input('x + x = 4')
+    await click(action('algebra.solve_for'))
     await wait("Boolean(document.querySelector('#solve-output .pack-loading'))", 'action did not start loading')
     await input('3*x')
     hold.clear()
@@ -415,18 +409,21 @@ scenario('Changing the input discards an unfinished action', async () => {
   await answer('algebra.solve_for', 'x = 8 + -y')
 })
 
+async function fromMenu(id) {
+  await wait("document.querySelector('#solve-keyboard [data-keyboard-region=bottom]').hidden", 'keyboard action bar did not hide')
+  await click('#see-all-btn')
+  await click('#see-all-menu [data-op="' + id + '"]')
+}
+
 scenario('Domain restrictions are not dropped by pinned actions', async () => {
   await open()
-  for (const id of ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']) {
+  for (const id of ['algebra.solve_for', 'calculus.tangent']) {
     await input('x^2 {x > 0}')
     if (id === 'calculus.tangent') {
       await wait(q(action(id)) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for a restricted domain')
       assert.match(await ev(q(action(id)) + '.title'), /domain restrictions/)
-      await click('#see-all-btn')
-      await click('#see-all-menu [data-op="calculus.tangent"]')
-    } else {
-      await click(action(id))
     }
+    await fromMenu(id)
     await failure(id, /domain restrictions/)
   }
 })
@@ -434,26 +431,18 @@ scenario('Domain restrictions are not dropped by pinned actions', async () => {
 scenario('Matrix inputs and literal braces do not produce misleading results', async () => {
   await open()
   for (const text of ['[[1, 2], [3, 4]]', '[[x + x]]', 'row(x)', 'column(x)', 'A[1, 2]']) {
-    for (const id of ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']) {
-      await input(text)
-      if (id === 'calculus.tangent') {
-        await wait(q(action(id)) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for ' + text)
-        assert.match(await ev(q(action(id)) + '.title'), /matrices are not supported/)
-        await ev(q(action(id)) + '.click()')
-        assert.equal(await ev("document.getElementById('solve-output').textContent"), '')
-      } else if (id === 'algebra.simplify' && text === 'A[1, 2]') {
-        await click(action(id))
-        await answer(id, 'A[1, 2]')
-      } else {
-        await click(action(id))
-        await failure(id, /.+\S/)
-      }
-    }
+    await input(text)
+    await wait(q(action('calculus.tangent')) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for ' + text)
+    assert.match(await ev(q(action('calculus.tangent')) + '.title'), /matrices are not supported/)
+    await ev(q(action('calculus.tangent')) + '.click()')
+    assert.equal(await ev("document.getElementById('solve-output').textContent"), '')
+    await fromMenu('algebra.solve_for')
+    await failure('algebra.solve_for', /.+\S/)
   }
 
   for (const [text, ids] of [
-    ['x^2 {x > 0}', ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']],
-    ['{x if x < 0; 2 otherwise}', ['algebra.simplify', 'algebra.solve_for', 'calculus.tangent']],
+    ['x^2 {x > 0}', ['algebra.solve_for', 'calculus.tangent']],
+    ['{x if x < 0; 2 otherwise}', ['algebra.solve_for', 'calculus.tangent']],
   ]) {
     await input('')
     await call(() => document.getElementById('solve-input').focus())
@@ -471,33 +460,34 @@ scenario('Matrix inputs and literal braces do not produce misleading results', a
     assert(shown[0].includes('{') && shown[0].includes('}'), 'literal braces are not visible: ' + J(shown))
     for (const id of ids) {
       await ev("document.getElementById('solve-output').replaceChildren()")
-      await ev(q(action(id)) + '.click()')
       if (id === 'calculus.tangent') {
+        await ev(q(action(id)) + '.click()')
         await wait(q(action(id)) + '.getAttribute("aria-disabled") === "true"', 'Tangent was not disabled for literal braces')
         assert.equal(await ev("document.getElementById('solve-output').textContent"), '')
       } else {
+        await fromMenu(id)
         await failure(id, /domain restrictions/)
       }
     }
   }
 
-  await input('x^2 + 2*x^2')
-  await click(action('algebra.simplify'))
-  await answer('algebra.simplify', '3 * x^2')
+  await input('x + 2*x = 9')
+  await click(action('algebra.solve_for'))
+  await answer('algebra.solve_for', 'x = 3')
 })
 
 scenario('A failed pack download can be retried', async () => {
   await open()
   missing.add('packs/quotient_algebra.wasm')
   try {
-    await input('3*x + x')
-    await click(action('algebra.simplify'))
-    await failure('algebra.simplify', /Could not load the algebra pack/)
+    await input('3*x + x = 8')
+    await click(action('algebra.solve_for'))
+    await failure('algebra.solve_for', /Could not load the algebra pack/)
   } finally {
     missing.clear()
   }
   await click('#solve-output [data-act="retry-pack"]')
-  await answer('algebra.simplify', '4 * x')
+  await answer('algebra.solve_for', 'x = 2')
 })
 
 for (const width of [320, 390]) {
@@ -536,8 +526,11 @@ for (const width of [320, 390]) {
       }
 
       const bar = await layout('#solve-keyboard [data-keyboard-region="bottom"] button')
-      assert.equal(bar.length, 6)
-      within(bar, 'action button')
+      assert.equal(bar.length, 4)
+      for (const b of bar) {
+        assert(b.width >= 44 && b.height >= 44 && b.visibility === 'visible', 'action button is not visible: ' + J(b))
+        assert(Math.abs(b.top - bar[0].top) < 1, 'action buttons are not in one row')
+      }
       for (const b of bar) assert(contrast(b) >= 4.5, 'low contrast in ' + theme + ': ' + J(b))
       for (let i = 0; i < bar.length; i++) for (let j = i + 1; j < bar.length; j++) {
         const a = bar[i], b = bar[j]
@@ -565,7 +558,7 @@ for (const width of [320, 390]) {
       await click('.keyboard-action-dialog [data-variable="x"]')
       await answer('algebra.solve_for', 'x = 2 + -y')
 
-      await click(action('see-all'))
+      await click('#see-all-btn')
       const menu = await layout('#see-all-menu')
       within(menu, 'operations menu')
       assert(menu[0].top >= 0 && menu[0].bottom <= 780.5, 'operations menu is outside the viewport: ' + J(menu))
@@ -577,7 +570,22 @@ for (const width of [320, 390]) {
 
       await click('.tab[data-view="graph"]')
       if (await ev("document.getElementById('graph-keyboard-panel').hidden")) await click('#graph-keyboard .keyboard-toggle')
-      within(await layout('#graph-keyboard [data-keyboard-region="bottom"] button'), 'graph action button')
+      await call(() => {
+        const i = document.querySelector('#rows .row.active input.row-input') || document.querySelector('#rows input.row-input')
+        i.value = 'x^2'
+        i.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await ev("document.querySelector('#graph-keyboard [data-keyboard-region=bottom] button:last-of-type').scrollIntoView({block: 'nearest', inline: 'end'})")
+      const graphBar = await layout('#graph-keyboard [data-keyboard-region="bottom"]')
+      assert.equal(graphBar.length, 1)
+      await ev("new Promise(r => setTimeout(r, 50))")
+      const graphButtons = await layout('#graph-keyboard [data-keyboard-region="bottom"] button')
+      assert.equal(graphButtons.length, 4)
+      for (const b of graphButtons) {
+        assert(b.width >= 44 && b.height >= 44 && b.visibility === 'visible')
+        assert(Math.abs(b.top - graphButtons[0].top) < 1)
+      }
+      within(graphBar, 'graph action bar')
       await click('#graph-keyboard .keyboard-toggle')
       await click('.tab[data-view="solve"]')
       if (theme === 'light') await click('#theme-btn')

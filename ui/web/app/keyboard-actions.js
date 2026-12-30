@@ -2,7 +2,6 @@
 import { getOperation, packForOperation, searchOperations, validateOperationInputs } from './operation-registry.js'
 
 const PINNED_ACTION_IDS = Object.freeze([
-  'algebra.simplify',
   'algebra.solve_for',
   'functions.inverse',
   'calculus.tangent',
@@ -148,6 +147,28 @@ export function keyboardActionRequest(op, payload) {
   return { op, pack: packForOperation(op.id, text), request: { v: 2, op: op.engineCommand, input: { source } }, restore }
 }
 
+// Decide whether an available pinned action applies to the current input.
+// The core parser normalizes notation such as row(x) into a matrix.
+export function keyboardActionApplies(id, source, parsed = null) {
+  const text = String(source ?? '').trim()
+  if (!text || text.includes('{') || text.includes('}')) return false
+  if (parsed && (!parsed.ok || parsed.result.statements !== 1)) return false
+  const current = parsed ? parsed.result.text : text
+  if (id === 'algebra.solve_for') {
+    return !/[\[\]{}]/.test(current) && expressionVariables(current).length > 0
+  }
+  if (id === 'calculus.tangent') {
+    if (text.includes('piecewise')) return false
+    try {
+      tangentCurve(current)
+      return true
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
 function el(doc, tag, className = '', text = '') {
   const n = doc.createElement(tag)
   if (className) n.className = className
@@ -203,8 +224,19 @@ export function mountKeyboardActions(dock, actions) {
     return b
   }
 
+  let parsedSource = null
+  let parsedInput = null
+
   function refresh() {
+    const source = actions.readInput().trim()
+    if (coreInstance && source && source !== parsedSource) {
+      parsedSource = source
+      parsedInput = coreInstance.call({ v: 1, op: 'parse', input: source })
+    }
+    let applies = false
     for (const [id, b] of buttons) {
+      if (!keyboardActionUnavailable(getOperation(id), actions.isAvailable) &&
+          keyboardActionApplies(id, source, coreInstance && source ? parsedInput : null)) applies = true
       const op = getOperation(id)
       const reason = unavailable(id)
       b.setAttribute('aria-disabled', String(Boolean(reason)))
@@ -216,6 +248,10 @@ export function mountKeyboardActions(dock, actions) {
       if (!reason) b.removeAttribute('data-unavailable')
       else b.dataset.unavailable = 'true'
     }
+    if (!applies && bottom.contains(doc.activeElement)) {
+      panel.querySelector('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
+    }
+    bottom.hidden = !applies
   }
 
   function closeDialog(restore = true, cancelPending = restore) {
@@ -225,7 +261,11 @@ export function mountKeyboardActions(dock, actions) {
     dialog = null
     if (old.element.open) old.element.close()
     old.element.remove()
-    if (restore && old.trigger.isConnected) old.trigger.focus()
+    if (restore && old.trigger.isConnected) {
+      if (bottom.hidden && bottom.contains(old.trigger)) {
+        if (!panel.hidden) panel.querySelector('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
+      } else old.trigger.focus()
+    }
   }
 
   function openDialog(op, trigger, title) {
@@ -481,14 +521,9 @@ export function mountKeyboardActions(dock, actions) {
     if (b) showNotice(b)
   })
 
-  const all = button('See All')
-  all.dataset.keyboardAction = 'see-all'
-  all.setAttribute('aria-haspopup', 'true')
-  all.setAttribute('aria-controls', 'see-all-menu')
-  all.addEventListener('click', () => actions.seeAll(all))
-  bottom.append(all, notice)
+  bottom.append(notice)
 
-  const order = [...buttons.values(), all]
+  const order = [...buttons.values()]
   bottom.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
     const i = order.indexOf(event.target)
