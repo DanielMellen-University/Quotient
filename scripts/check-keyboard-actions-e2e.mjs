@@ -382,8 +382,8 @@ scenario('Changing the input discards an unfinished action', async () => {
   await open()
   hold.add('packs/quotient_algebra.wasm')
   try {
-    await input('x + x')
-    await click(action('algebra.simplify'))
+    await input('x + x = 4')
+    await click(action('algebra.solve_for'))
     await wait("Boolean(document.querySelector('#solve-output .pack-loading'))", 'action did not start loading')
     await input('3*x')
     hold.clear()
