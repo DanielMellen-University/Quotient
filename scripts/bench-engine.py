@@ -99,6 +99,31 @@ def validate(doc):
     return errors
 
 
+def median(values):
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def combine_sin_runs(docs):
+    """Use the median across runs for the sin case, keeping min and p95 consistent."""
+    base = docs[0]
+    runs = []
+    for doc in docs:
+        match = [c for c in doc["cases"] if isinstance(c, dict) and c.get("id") == SIN_CASE]
+        if not match:
+            return base
+        runs.append(match[0])
+    target = [c for c in base["cases"] if c.get("id") == SIN_CASE][0]
+    target["median_ms"] = median([float(c["median_ms"]) for c in runs])
+    target["min_ms"] = min(float(target["min_ms"]), min(float(c["min_ms"]) for c in runs))
+    target["p95_ms"] = max(float(target["median_ms"]), median([float(c["p95_ms"]) for c in runs]))
+    base["sin_runs_ms"] = [float(c["median_ms"]) for c in runs]
+    return base
+
+
 def judge(doc):
     """Mark each case pass/fail on its median and return the gated failures."""
     failures = []
