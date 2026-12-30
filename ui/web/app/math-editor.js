@@ -10,12 +10,12 @@ import { gapAtPoint, renderMath } from './math-render.js'
 import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
-  moveArrow, moveMatrixCellByTab, movePlaceholder, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
+  matrixCellAt, moveArrow, moveMatrixCellByTab, movePlaceholder, pasteMatrixCells, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertScientificKey, insertSizedMatrix, insertTemplateByName } from './math-templates.js'
-import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
+import { documentFromClipboardLatex, documentFromInputSelection, documentFromMathClipboard, documentFromTyping, matrixClipboardRows, offsetForPosition } from './math-typing.js'
 
 // A same-source selection refresh rebuilds spans, not user input. Carry
 // over keyboard-glyph provenance only at an unchanged matching token path.
@@ -196,13 +196,23 @@ export class MathEditor {
     const plain = transfer.getData('text/plain')
     const latex = transfer.getData('text/latex') || transfer.getData('text/x-latex')
     const structure = transfer.getData(MATH_CLIPBOARD_TYPE)
-    const pasted = documentFromMathClipboard({ plain, latex, structure })
+    this.sync()
+    let pasted = documentFromMathClipboard({ latex, structure })
+    if (!pasted && matrixCellAt(this.doc)) {
+      if (/\\[A-Za-z[]|^\s*\$/.test(plain)) pasted = documentFromClipboardLatex(plain)
+      const cells = pasted ? undefined : matrixClipboardRows(plain)
+      if (cells !== undefined) {
+        event.preventDefault()
+        if (cells) this.applyEdit(doc => pasteMatrixCells(doc, cells))
+        return
+      }
+    }
+    pasted ??= documentFromMathClipboard({ plain })
     if (!pasted) {
       if (plain.length > MATH_CLIPBOARD_LIMIT) event.preventDefault()
       return
     }
     event.preventDefault()
-    this.sync()
     this.applyEdit(doc => replaceExpression(doc, pasted.root))
   }
 
