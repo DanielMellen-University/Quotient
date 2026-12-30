@@ -156,6 +156,50 @@ scenario('QT-149 marks visible unclosed openers only and does not underline hidd
   return 'unclosed literal fence is precise; source-only glyph stays message-only'
 })
 
+async function syntaxClick(page, selector) {
+  const point = await syntaxEval(page, selected => {
+    const element = document.querySelector(selected)
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const { x, y, width, height } = element.getBoundingClientRect()
+    return [x + width / 2, y + height / 2]
+  }, selector)
+  await page.clickAt(...point)
+}
+
+scenario('QT-149 Graph diagnostics keep stable expression identity across a typed row and reorder', async page => {
+  await page.load()
+  await page.clickLabel('Graph')
+  await syntaxClick(page, '#add-row')
+  await syntaxClick(page, '#add-item-menu [data-type="note"]')
+  await syntaxWrite(page, 'Math input 1', '1/(x + @)')
+  const first = await syntaxSettled(page, graphSyntaxField(1), 'invalid')
+  assert(first.focused && first.invalid === 'true' &&
+    JSON.stringify(first.marks) === JSON.stringify([{ glyph: '@', path: '0.denominator/0.body', underline: 'dotted' }]),
+    'Graph did not isolate the denominator token')
+  const idBefore = await syntaxEval(page, () => {
+    const row = document.querySelector('.row[data-number="1"]')
+    globalThis.__qt149GraphField = row.querySelector('input')
+    return row.dataset.id
+  })
+  await syntaxClick(page, '.row[data-number="1"] .row-reorder')
+  for (const type of ['rawKeyDown', 'keyUp']) {
+    await page.s.send('Input.dispatchKeyEvent', { type, key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, modifiers: 1 })
+  }
+  const after = await syntaxEval(page, () => {
+    const row = document.querySelector('.row[data-number="1"]')
+    return {
+      id: row.dataset.id, position: [...row.parentElement.children].indexOf(row),
+      same: row.querySelector('input') === globalThis.__qt149GraphField,
+      noteValidation: document.querySelector('.row[data-type="note"] [aria-invalid], .row[data-type="note"] [data-validation]') !== null,
+    }
+  })
+  assert(after.same && after.id === idBefore && after.position === 1 && !after.noteValidation, 'syntax state followed an index or typed note')
+  const neighbor = await syntaxSettled(page, graphSyntaxField(2), 'valid')
+  assert(neighbor.value === 'y = x^2/4 - 2' && neighbor.invalid === null && !neighbor.marks.length,
+    'unrelated Graph expression received a diagnostic')
+  return 'real keyboard reorder, stable editor identity, typed-row and neighbor isolation'
+})
+
 // END QT149 LIVE SYNTAX
 
 scenario('solve input shows a typeset view and keeps its value', async page => {
