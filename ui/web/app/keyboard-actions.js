@@ -224,8 +224,19 @@ export function mountKeyboardActions(dock, actions) {
     return b
   }
 
+  let parsedSource = null
+  let parsedInput = null
+
   function refresh() {
+    const source = actions.readInput().trim()
+    if (coreInstance && source && source !== parsedSource) {
+      parsedSource = source
+      parsedInput = coreInstance.call({ v: 1, op: 'parse', input: source })
+    }
+    let applies = false
     for (const [id, b] of buttons) {
+      if (!keyboardActionUnavailable(getOperation(id), actions.isAvailable) &&
+          keyboardActionApplies(id, source, coreInstance && source ? parsedInput : null)) applies = true
       const op = getOperation(id)
       const reason = unavailable(id)
       b.setAttribute('aria-disabled', String(Boolean(reason)))
@@ -237,6 +248,7 @@ export function mountKeyboardActions(dock, actions) {
       if (!reason) b.removeAttribute('data-unavailable')
       else b.dataset.unavailable = 'true'
     }
+    bottom.hidden = !applies
   }
 
   function closeDialog(restore = true, cancelPending = restore) {
