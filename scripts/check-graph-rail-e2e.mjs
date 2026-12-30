@@ -581,6 +581,39 @@ async function testFolderDrag(page) {
   return 'pointer header entry and edge exit preserve actual input node and native selection'
 }
 
+async function graphPixels(page) {
+  await waitForFrame(page)
+  return page.evaluate('document.querySelector("#graph-canvas").toDataURL()')
+}
+
+async function testFolderVisibility(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await keyboardRowMove(page, 2, 'ArrowRight')
+  await keyboardRowMove(page, 1, 'ArrowRight')
+  const pixels = await graphPixels(page)
+  const countLegend = () => page.evaluate('document.querySelectorAll("#legend .legend-item").length')
+  assert.equal(await countLegend(), 2)
+  await page.clickLabel('Math input 1')
+  await page.evaluate('document.querySelector(".folder-collapse").click()')
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Expand folder 3')
+  assert.deepEqual((await folderTree(page)).map(r => r.hidden), [false, true, true])
+  assert.equal(await countLegend(), 2)
+  assert.equal(await graphPixels(page), pixels)
+  await click(page, '.folder-collapse')
+  await click(page, numberRow(2) + ' .swatch')
+  assert.equal(await countLegend(), 1)
+  await click(page, numberRow(3) + ' .swatch')
+  assert.equal(await countLegend(), 0)
+  assert.notEqual(await graphPixels(page), pixels)
+  assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(numberRow(1) + ' .swatch') + ').getAttribute("aria-description")'), 'Hidden by folder 3')
+  await click(page, numberRow(3) + ' .swatch')
+  assert.equal(await countLegend(), 1)
+  const restored = await rows(page)
+  assert.deepEqual(restored.map(r => [r.number, r.visible]), [[3, true], [2, false], [1, true]])
+  return 'collapse preserves curves; inherited hide restores only individually enabled children'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -596,4 +629,5 @@ export const graphRailScenarios = [
   ['QT-213 typed rows preserve angle settings and the graph pack', testAngleAndPackIntegration],
   ["QT-214 folder title and counts follow keyboard membership", testFolderTitle],
   ["QT-214 pointer enters and exits a folder with the same editor node", testFolderDrag],
+  ["QT-214 collapse only changes rail projection; hidden folders preserve child toggles", testFolderVisibility],
 ].map(([name, fn]) => ({ name, fn }))
