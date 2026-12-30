@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import { cameraAxes, cameraMatrix, projectPoint, createCamera, cameraPreset, orbit, pan, zoom, FIELD_OF_VIEW, MIN_DISTANCE, MAX_DISTANCE } from '../ui/web/app/graph3d-camera.js'
 import { AXES, axisTip, makeScene, sceneColors } from "../ui/web/app/graph3d-scene.js"
 import { backingSize, createRenderer, sizeCanvas } from "../ui/web/app/graph3d-render.js"
@@ -216,4 +217,18 @@ test('QT-235 label positions work in 3D and cull the end-on Z label in XY', () =
   assert(x.point.x > 400 && y.point.y < 300)
   assert.equal(z.point, null)
   assert(axisMarkers(cameraMatrix(pan(initial, 1000, 1000, 600), 4 / 3), 800, 600).every(m => m.point === null))
+})
+
+test('QT-235 production asset copy list explicitly includes every viewport asset', () => {
+  const build = readFileSync(new URL('../scripts/build-ui-web.sh', import.meta.url), 'utf8')
+  const assets = build.match(/cp -- "\$root\/ui\/web\/app\/"\{([^}]+)\}/)[1].split(',')
+  for (const name of ['camera.js', 'entry.js', 'labels.js', 'render.js', 'scene.js', 'ui.js']) {
+    assert(assets.includes('graph3d-' + name), name)
+  }
+  assert(assets.includes('graph3d.css'))
+  const html = readFileSync(new URL('../ui/web/index.html', import.meta.url), 'utf8')
+  assert.match(html, /id="graph3d-open"[^>]*aria-haspopup="dialog"[^>]*aria-controls="graph3d-dialog"/)
+  assert.match(html, /<dialog id="graph3d-dialog"[^>]*aria-labelledby="graph3d-title"/)
+  assert.match(html, /<script type="module" src="graph3d-entry.js"><\/script>/)
+  assert.equal(html.match(/id="graph3d-canvas"/g).length, 1)
 })

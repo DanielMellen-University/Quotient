@@ -10,6 +10,7 @@ void main() {
   gl_Position = u_clip * vec4(a_position, 1.0);
 }`
 const FRAGMENT = `
+precision mediump float;
 varying mediump vec3 v_color;
 void main() {
   gl_FragColor = vec4(v_color, 1.0);
