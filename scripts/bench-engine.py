@@ -208,6 +208,10 @@ def main(argv):
     with open(md_path, "w", encoding="utf-8") as f:
         f.write(table)
     sys.stdout.write(table)
+    if "sin_runs_ms" in doc:
+        print("sin benchmark runs (ms): " + ", ".join("%.3f" % v for v in doc["sin_runs_ms"]) +
+              "; median of %d runs %.3f" % (len(doc["sin_runs_ms"]),
+                                           [c for c in doc["cases"] if c["id"] == SIN_CASE][0]["median_ms"]))
     print("wrote " + os.path.relpath(json_path, ROOT) + " and " + os.path.relpath(md_path, ROOT))
     if failures:
         for c in failures:
