@@ -12,10 +12,10 @@ import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
   moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
-import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
+import { emptySlots, expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertScientificKey, insertTemplateByName } from './math-templates.js'
-import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition } from './math-typing.js'
+import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition, sourceRange } from './math-typing.js'
 
 // A same-source selection refresh rebuilds spans, not user input. Carry
 // over keyboard-glyph provenance only at an unchanged matching token path.
@@ -552,4 +552,18 @@ export function detectSyntaxIntent(doc, syntax) {
     node.type === 'bigop' && node.op === 'integral' ||
     slotNames(node).some(slot => containsIntegral(getSlot(node, slot))))
   return containsIntegral(root) ? 'Integral' : 'Expression'
+}
+
+export function localSyntaxState(source, doc) {
+  if (source.length > MAX_SYNTAX_SOURCE || syntaxEncoder.encode(source).length > MAX_SYNTAX_SOURCE) return syntaxLimit()
+  if (!source.trim() && isEmptyRow(doc.root || doc)) return { kind: 'empty' }
+  if (!emptySlots(doc).length) return null
+  // The typing parser pads short matrix rows for rendering. Do not let
+  // those source-less artificial cells suppress the real ragged-array error.
+  const ragged = row => row.children.some(node =>
+    node.type === 'matrix' && sourceRange(node) &&
+      node.cells.some(line => line.some(cell => !sourceRange(cell))) ||
+    slotNames(node).some(slot => ragged(getSlot(node, slot))))
+  if (ragged(documentFromTyping(source).root)) return null
+  return { kind: 'incomplete' }
 }

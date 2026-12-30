@@ -749,3 +749,19 @@ test('intent comes from successful syntax and distinguishes outer equations, int
   assert.equal(detectSyntaxIntent(matrixDoc, { kind: 'valid', matrix: true }), 'Matrix')
   assert.equal(detectSyntaxIntent(matrixDoc, { kind: 'invalid', matrix: true }), null)
 })
+
+import { localSyntaxState } from '../math-editor.js'
+
+test('real empty slots are neutral but the typing parser’s artificial ragged padding is not', () => {
+  const state = source => localSyntaxState(source, documentFromTyping(source))?.kind ?? null
+  assert.equal(state('  '), 'empty')
+  assert.equal(state('2/'), 'incomplete')
+  assert.equal(state('x^(1/)'), 'incomplete')
+  assert.equal(state('[[1,],[2,3]]'), 'incomplete')
+  assert.equal(state('[[1],[2,3]]'), null)
+  assert.equal(state('([[1],[2,3]])'), null)
+  assert.equal(state('[[1,2],[3,4]]'), null)
+  const blank = createDocument([matrix(2, 2)])
+  assert.equal(localSyntaxState(toPlainText(blank), blank)?.kind, 'incomplete')
+  assert.equal(state('π'.repeat(4097)), 'unavailable')
+})
