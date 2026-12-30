@@ -439,14 +439,22 @@ export function attachRowEditors(container) {
   return out
 }
 
+const syntaxEncoder = new TextEncoder()
+const MAX_SYNTAX_SOURCE = 8192
+const MAX_SYNTAX_REQUEST = 32768
+const syntaxLimit = () => ({ kind: 'unavailable', message: 'This input exceeds the live parser limits.' })
+
 // Live feedback uses the same core pack as the shipped application. Do not
 // trim the snapshot: its leading bytes are part of every diagnostic span.
 export function createCoreSyntaxCheck(pack) {
   return source => {
     if (!pack || typeof pack.call !== 'function') return { kind: 'unavailable' }
     try {
-      const response = pack.call({ v: 2, op: 'core.parse', input: { source }, options: { steps: false } })
-      return normalizeSyntaxCheck(source, response)
+      if (source.length > MAX_SYNTAX_SOURCE || syntaxEncoder.encode(source).length > MAX_SYNTAX_SOURCE) return syntaxLimit()
+      const request = { v: 2, op: 'core.parse', input: { source }, options: { steps: false } }
+      // Escaping control characters may make the envelope larger than the source.
+      if (syntaxEncoder.encode(JSON.stringify(request)).length > MAX_SYNTAX_REQUEST) return syntaxLimit()
+      return normalizeSyntaxCheck(source, pack.call(request))
     } catch {
       // A missing or incompatible parser is not a mistake in the user's math.
     }
@@ -483,7 +491,7 @@ export function normalizeSyntaxCheck(source, response) {
   }
   const error = response.error
   if (response.ok !== false || error?.code !== 'PARSE_ERROR') return { kind: 'unavailable' }
-  if (syntaxLimits.has(error.kind)) return { kind: 'unavailable', message: 'This input exceeds the live parser limits.' }
+  if (syntaxLimits.has(error.kind)) return syntaxLimit()
   return {
     kind: 'invalid',
     message: typeof error.message === 'string' && error.message ? error.message : 'Check the expression.',

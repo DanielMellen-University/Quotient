@@ -664,3 +664,16 @@ test('live syntax reports v2 syntax diagnostics but not parser capacities or sta
   assert.deepEqual(result({ ...bad, code: 'OUTPUT_LIMIT' }), { kind: 'unavailable' })
   assert.equal(result({ ...bad, span: { start: 2, end: 3 } }).range, null)
 })
+
+test('live syntax guards source byte limits and escaped envelope size before calling core', () => {
+  const calls = []
+  const check = createCoreSyntaxCheck({ call(req) {
+    calls.push(req.input.source)
+    return { v: 2, ok: true, result: { kind: 'expression' } }
+  } })
+  assert.equal(check('π'.repeat(4096)).kind, 'valid')
+  assert.equal(check('π'.repeat(4097)).kind, 'unavailable')
+  assert.equal(check('\u0001'.repeat(6000)).kind, 'unavailable')
+  assert.equal(check('x'.repeat(8193)).kind, 'unavailable')
+  assert.deepEqual(calls, ['π'.repeat(4096)])
+})
