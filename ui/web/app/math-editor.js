@@ -10,7 +10,7 @@ import { gapAtPoint, renderMath } from './math-render.js'
 import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
-  moveArrow, movePlaceholder, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
+  moveArrow, moveMatrixCellByTab, movePlaceholder, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
@@ -345,7 +345,8 @@ export class MathEditor {
     }
     let handled
     if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) {
-      handled = movePlaceholder(this.doc, event.shiftKey ? -1 : 1)
+      const direction = event.shiftKey ? -1 : 1
+      handled = moveMatrixCellByTab(this.doc, direction) ?? movePlaceholder(this.doc, direction)
     } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'a') {
       selectAll(this.doc)
       handled = true

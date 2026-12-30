@@ -567,6 +567,19 @@ export function resizeMatrix(doc, axis, delta) {
   return setCaret(doc, [...doc.caret.path.slice(0, depth), { index, slot: `cell:${nextR}:${nextC}` }], 0)
 }
 
+// Matrix tabs visit filled as well as empty cells. A null result means
+// the caret is outside a matrix; false lets the browser move focus at edges.
+export function moveMatrixCellByTab(doc, direction) {
+  const cell = matrixCellAt(doc)
+  if (!cell) return null
+  const { value, r, c, depth, index } = cell
+  const next = r * value.cols + c + direction
+  if (next < 0 || next >= value.rows * value.cols) return false
+  const slot = `cell:${Math.floor(next / value.cols)}:${next % value.cols}`
+  setCaret(doc, [...doc.caret.path.slice(0, depth), { index, slot }], 0)
+  return true
+}
+
 // Tab follows reading order and releases native focus at either end.
 export function placeholderPositions(doc) {
   const out = []

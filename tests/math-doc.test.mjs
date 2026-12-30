@@ -1410,7 +1410,7 @@ test('custom matrix inserts exact bounded dimensions at the current slot', () =>
   }
 })
 
-import { matrixCellAt, resizeMatrix } from '../ui/web/app/math-edit.js'
+import { matrixCellAt, moveMatrixCellByTab, resizeMatrix } from '../ui/web/app/math-edit.js'
 
 const cellPath = (r, c, index = 0) => [{ index, slot: `cell:${r}:${c}` }]
 const filledGrid = () => createDocument([matrix(2, 2, [[[num(1)], [num(2)]], [[num(3)], [num(4)]]])])
@@ -1473,5 +1473,20 @@ test('matrix resize is local to the innermost matrix and rejects spanning select
   assert.deepEqual([a.value, outer.rows, outer.cols, z.value], ['a', 1, 1, 'z'])
   assert.equal(outer.cells[0][0].children[0].rows, 3)
   assert.deepEqual(doc.caret.path, nested(2, 1))
+  valid(doc)
+})
+
+test('matrix Tab visits filled cells in order and releases at both edges', () => {
+  const doc = filledGrid()
+  assert.equal(moveMatrixCellByTab(doc, 1), null)
+  setCaret(doc, cellPath(0, 0), 1)
+  assert.equal(moveMatrixCellByTab(doc, -1), false)
+  for (const [r, c] of [[0, 1], [1, 0], [1, 1]]) {
+    assert.equal(moveMatrixCellByTab(doc, 1), true)
+    assert.deepEqual(doc.caret, { path: cellPath(r, c), offset: 0 })
+  }
+  assert.equal(moveMatrixCellByTab(doc, 1), false)
+  assert.equal(moveMatrixCellByTab(doc, -1), true)
+  assert.deepEqual(doc.caret.path, cellPath(1, 0))
   valid(doc)
 })
