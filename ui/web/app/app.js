@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderMembers, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -339,13 +339,21 @@ function graphItemShell(r, preview) {
     '<div class="row-item-preview"' + (r.visible ? '' : ' hidden') + '>' + preview + '</div></div>'
 }
 
+function folderCount(row) {
+  const count = graphFolderMembers(state.rows, row).length
+  return count + (count === 1 ? ' item' : ' items')
+}
+
 function graphItemBody(r) {
   if (r.type === 'table') {
     return graphItemShell(r, '<table class="row-table-preview" aria-label="Empty x and y table">' +
       '<thead><tr><th scope="col">x</th><th scope="col">y</th></tr></thead>' +
       '<tbody><tr><td>—</td><td>—</td></tr></tbody></table>')
   }
-  if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty">0 items</span>')
+  if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty folder-count">' +
+    folderCount(r) + '</span>').replace('<div class="row-item-preview"', '<input class="folder-title" aria-label="Folder name ' +
+      r.number + '" maxlength="80" placeholder="Untitled folder" value="' + esc(r.title) + '">' +
+      '<div class="row-item-preview"')
   if (r.type === 'image') {
     return graphItemShell(r, '<span class="row-image-placeholder">' + ITEM_ICONS.image + 'No image</span>')
   }
@@ -926,6 +934,10 @@ function wireRail() {
   wirePointerReorder(rows, rowOf)
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
+    if (r?.type === 'folder' && e.target.matches('.folder-title')) {
+      r.title = e.target.value.slice(0, 80)
+      return
+    }
     if (!r || !isGraphExpression(r) || !e.target.matches('.row-input')) return
     r.source = e.target.value
     r.label = ''
