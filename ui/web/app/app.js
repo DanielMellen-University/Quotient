@@ -215,6 +215,11 @@ function mountActionBars() {
 let paletteQuery = ''
 let paletteReturn = null
 
+function activatePaletteItem(button) {
+  showPalette(false)
+  if (button.dataset.op) chooseOperation(button.dataset.op)
+}
+
 function renderPalette() {
   $('palette-results').innerHTML = paletteHtml(paletteQuery)
 }
@@ -1089,14 +1094,25 @@ function wireShell() {
 
   $('palette-search').addEventListener('input', guard(e => { paletteQuery = e.target.value; renderPalette() }))
   $('palette-search').addEventListener('keydown', guard(e => {
-    if (e.key !== 'Enter' || e.isComposing) return
+    if (e.isComposing) return
+    const items = [...$('palette-results').querySelectorAll('button[data-op], button[data-command]')]
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!items.length) return
+      e.preventDefault()
+      const at = items.findIndex(b => b.closest('[aria-selected="true"]'))
+      const next = e.key === 'ArrowDown' ? Math.min(items.length - 1, at + 1) : Math.max(0, at - 1)
+      for (const b of items) b.closest('[role="option"]').setAttribute('aria-selected', String(b === items[next]))
+      items[next].scrollIntoView({ block: 'nearest' })
+      return
+    }
+    if (e.key !== 'Enter') return
     e.preventDefault()
-    const first = $('palette-results').querySelector('button[data-op]')
-    if (first) { showPalette(false); chooseOperation(first.dataset.op) }
+    const picked = $('palette-results').querySelector('[aria-selected="true"] button') || items[0]
+    if (picked) activatePaletteItem(picked)
   }))
   $('palette-results').addEventListener('click', guard(e => {
-    const b = e.target.closest('button[data-op]')
-    if (b) { showPalette(false); chooseOperation(b.dataset.op) }
+    const b = e.target.closest('button[data-op], button[data-command]')
+    if (b) activatePaletteItem(b)
   }))
   $('command-palette').addEventListener('click', guard(e => { if (e.target.id === 'command-palette') showPalette(false) }))
   $('example-chips').innerHTML = EXAMPLES.map((ex, i) => '<button type="button" class="chip" data-i="' + i + '">' + esc(ex.text) + '</button>').join('')
