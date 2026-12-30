@@ -479,14 +479,14 @@ scenario('A failed pack download can be retried', async () => {
   await open()
   missing.add('packs/quotient_algebra.wasm')
   try {
-    await input('3*x + x')
-    await click(action('algebra.simplify'))
-    await failure('algebra.simplify', /Could not load the algebra pack/)
+    await input('3*x + x = 8')
+    await click(action('algebra.solve_for'))
+    await failure('algebra.solve_for', /Could not load the algebra pack/)
   } finally {
     missing.clear()
   }
   await click('#solve-output [data-act="retry-pack"]')
-  await answer('algebra.simplify', '4 * x')
+  await answer('algebra.solve_for', 'x = 2')
 })
 
 for (const width of [320, 390]) {
