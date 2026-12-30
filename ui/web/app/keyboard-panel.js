@@ -175,7 +175,7 @@ function mountMatrixKeys(dock, group) {
     connectTemplateButton(button, dock, id)
     group.append(button)
   }
-  mountMatrixPicker(dock, group)
+  return mountMatrixPicker(dock, group)
 }
 
 const MATRIX_PICKER_EDGE = 7
@@ -236,6 +236,7 @@ function mountMatrixPicker(dock, group) {
         button.addEventListener('click', () => {
           close()
           if (editor === mathEditorFor(keyboardInput(dock))) editor.insertKeyboardMatrix(rows, cols)
+          else toggle.focus({ preventScroll: true })
         })
         const cell = node(doc, 'div')
         cell.setAttribute('role', 'gridcell')
@@ -271,6 +272,7 @@ function mountMatrixPicker(dock, group) {
     buttons[0].focus()
   })
   group.append(toggle)
+  return close
 }
 
 const ANGLE_KEY = 'quotient.angleMode'
@@ -366,6 +368,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   tabList.setAttribute('role', 'tablist')
   tabList.setAttribute('aria-label', 'Math key groups')
   const groups = new Map()
+  let closeMatrixPicker
   for (const tab of KEYBOARD_TABS) {
     const button = node(doc, 'button', 'keyboard-tab', tab.caption || tab.label)
     button.id = panel.id + '-tab-' + tab.id
@@ -380,7 +383,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.dataset.keyboardGroup = tab.id
     if (tab.id === 'basic') mountBasicKeys(doc, dock, contents)
     else if (tab.id === 'trig') mountTrigGroup(dock, contents)
-    else if (tab.id === 'matrix') mountMatrixKeys(dock, contents)
+    else if (tab.id === 'matrix') closeMatrixPicker = mountMatrixKeys(dock, contents)
     else if (tab.id === 'greek-lower') mountGreekKeys(dock, contents, GREEK_LOWER_KEYS)
     else if (tab.id === 'greek-upper') mountGreekKeys(dock, contents, GREEK_UPPER_KEYS)
     if (tab.id === 'numeric') mountScientificKeys(dock, contents)
@@ -434,6 +437,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   }
   function select(id) {
     prefs.tab = id
+    if (id !== 'matrix') closeMatrixPicker?.()
     for (const [groupId, { button, contents }] of groups) {
       const active = groupId === id
       button.setAttribute('aria-selected', String(active))
@@ -457,6 +461,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   function setOpen(open) {
     prefs.open = open
     panel.hidden = !open
+    if (!open) closeMatrixPicker?.()
     toggle.setAttribute('aria-expanded', String(open))
     if (open) revealSelectedTab()
   }
