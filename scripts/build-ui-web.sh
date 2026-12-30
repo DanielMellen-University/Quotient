@@ -14,6 +14,7 @@ export UI_WASM_LD=${UI_WASM_LD:-${BLOOD_WASM_LD:-$(command -v wasm-ld)}}
 export BLOOD_WASM_LD="$root/scripts/wasm-ld-ui.py"
 blood build quotient_ui --target wasm32-unknown-unknown --emit cdylib --opt s \
     -o "$out/surface.wasm"
+python3 "$root/scripts/optimize-wasm.py" "$out/surface.wasm"
 cp -- "$root/ui/web/index.html" "$out/index.html"
 # The core pack is served next to index.html under packs/ (relative paths).
 mkdir -p -- "$out/packs"
