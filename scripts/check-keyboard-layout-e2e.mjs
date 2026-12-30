@@ -202,3 +202,107 @@ for (const [name, width] of [['desktop', 1280], ['phone', 390], ['narrow phone',
     fn: page => rows(page, width),
   })
 }
+async function grid(page, width) {
+  await open(page, width)
+  const phone = width <= 760
+  const ids = await run(page, () => [...document.querySelectorAll('#solve-keyboard [role=tab]')].map(t => t.id))
+  let scrolled = 0
+  for (const id of ids) {
+    await run(page, tab => {
+      document.getElementById(tab).click()
+      window.scrollTo(0, 0)
+    }, id)
+    await sleep(50)
+    const info = await run(page, tabId => {
+      const tab = document.getElementById(tabId)
+      const group = document.getElementById(tab.getAttribute('aria-controls'))
+      const style = getComputedStyle(group)
+      const visible = selector => {
+        const el = document.querySelector(selector)
+        const r = el.getBoundingClientRect()
+        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+        return r.top >= -0.5 && r.bottom <= innerHeight + 0.5 && r.left >= -0.5 && r.right <= innerWidth + 0.5 &&
+          Boolean(hit && (hit === el || el.contains(hit) || hit.contains(el)))
+      }
+      const buttons = [...group.querySelectorAll('button')]
+      const before = { client: group.clientHeight, scroll: group.scrollHeight, overflow: style.overflowY, max: style.maxHeight }
+      const small = [...document.querySelectorAll('#solve-keyboard-panel button')]
+        .filter(b => b.getClientRects().length)
+        .filter(b => {
+          const r = b.getBoundingClientRect()
+          return r.width < 43.9 || r.height < 43.9
+        }).map(b => b.getAttribute('aria-label') || b.textContent)
+      const unnamed = [...document.querySelectorAll('#solve-keyboard-panel button')]
+        .filter(b => !(b.getAttribute('aria-label') || b.textContent.trim()))
+        .map(b => b.outerHTML)
+      const input = document.querySelector('#solve-input')
+      const editor = input.closest('.input-row')
+      const er = editor.getBoundingClientRect()
+      const eh = document.elementFromPoint(er.x + er.width / 2, er.y + er.height / 2)
+      return {
+        ...before,
+        shown: !group.hidden,
+        keys: buttons.length,
+        small,
+        unnamed,
+        solve: visible('#solve-btn'),
+        input: er.top >= 0 && er.bottom <= innerHeight && Boolean(eh && editor.contains(eh)),
+        panel: visible('#solve-keyboard-panel'),
+        panelBottom: document.getElementById('solve-keyboard-panel').getBoundingClientRect().bottom,
+      }
+    }, id)
+    assert(info.shown, id + ' panel is hidden')
+    assert.equal(info.small.length === 0 || !phone, true, id + ' small keys: ' + J(info.small))
+    assert.deepEqual(info.unnamed, [], id + ' has unnamed keys')
+    if (phone) {
+      assert(info.input, id + ': input is not visible')
+      assert(info.solve, id + ': Solve is not visible')
+      assert(info.panelBottom <= 844.5, id + ': keyboard extends below the viewport: ' + info.panelBottom)
+      if (info.keys) {
+        assert.equal(info.overflow, 'auto')
+        assert(info.client <= 168, id + ' grid is too tall')
+      }
+    } else {
+      assert.equal(info.overflow, 'visible')
+      assert.equal(info.max, 'none')
+    }
+    if (info.keys) {
+      const last = await run(page, tabId => {
+        const group = document.getElementById(document.getElementById(tabId).getAttribute('aria-controls'))
+        const buttons = [...group.querySelectorAll('button')]
+        const button = buttons.at(-1)
+        group.scrollTop = group.scrollHeight
+        const a = group.getBoundingClientRect(), b = button.getBoundingClientRect()
+        return { top: group.scrollTop, inGroup: b.top >= a.top - 1 && b.bottom <= a.bottom + 1 }
+      }, id)
+      if (phone) assert(last.inGroup, id + ': last key cannot be reached')
+      if (last.top > 0) scrolled++
+    }
+  }
+  if (phone) assert(scrolled >= 3, 'phone key grids did not scroll internally')
+
+  // Focus the last key of a long group using the keyboard.
+  await run(page, () => {
+    document.getElementById('solve-keyboard-panel-tab-basic').click()
+    const group = document.querySelector('#solve-keyboard [data-keyboard-group=basic]')
+    group.scrollTop = 0
+    const buttons = [...group.querySelectorAll('button')]
+    buttons.at(-2).focus({ preventScroll: true })
+  })
+  await page.key('Tab')
+  assert.equal(await run(page, () => {
+    const group = document.querySelector('#solve-keyboard [data-keyboard-group=basic]')
+    return document.activeElement === [...group.querySelectorAll('button')].at(-1)
+  }), true)
+  await page.key('Escape')
+  assert.equal(await run(page, () => document.getElementById('solve-keyboard-panel').hidden), true)
+  assert.equal(await run(page, () => document.activeElement === document.querySelector('#solve-keyboard .keyboard-toggle')), true)
+  return phone ? 'all tabs keep the input and Solve visible above an internally scrolling grid' : 'desktop key grids keep their natural height'
+}
+
+for (const [name, width] of [['desktop', 1280], ['phone', 390]]) {
+  keyboardLayoutScenarios.push({
+    name: 'QT-257 ' + name + ' keyboard grids and accessibility',
+    fn: page => grid(page, width),
+  })
+}
