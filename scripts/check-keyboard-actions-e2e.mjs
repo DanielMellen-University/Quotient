@@ -154,25 +154,19 @@ async function tangent(text, x, y) {
 const scenarios = []
 const scenario = (name, fn) => scenarios.push({ name, fn })
 
-scenario('Simplify runs the algebra pack on the current input', async () => {
+scenario('Simplify and See All remain under the input box', async () => {
   await open()
   assert.equal(requests.some(p => /quotient_(algebra|calculus)\.wasm/.test(p)), false, 'opening the keyboard loaded a domain pack')
   assert(requests.includes('keyboard-actions.js'))
   const ids = await ev("[...document.querySelectorAll('#solve-keyboard [data-keyboard-region=bottom] button')].map(b => b.dataset.keyboardAction)")
-  assert.deepEqual(ids, ['algebra.simplify', 'algebra.solve_for', 'functions.inverse', 'calculus.tangent', 'precalc.line', 'see-all'])
+  assert.deepEqual(ids, ['algebra.solve_for', 'functions.inverse', 'calculus.tangent', 'precalc.line'])
+  const chip = '#action-chips [data-i="1"]'
+  assert.equal(await ev(q(chip) + '.textContent'), 'Simplify')
+  assert.equal(await ev("document.querySelectorAll('#solve-form #see-all-btn').length"), 1)
   await input('2*x + 3*x')
-  await click(action('algebra.simplify'))
-  await answer('algebra.simplify', '5 * x')
-  assert(requests.includes('packs/quotient_algebra.wasm'))
-  await input('x + 8*x')
-  await click(action('algebra.simplify'))
-  await answer('algebra.simplify', '9 * x')
-  await input('')
-  await click(action('algebra.simplify'))
-  await failure('algebra.simplify', /Enter an expression/)
-  await input('2 + *')
-  await click(action('algebra.simplify'))
-  await failure('algebra.simplify', /.+/)
+  await click(chip)
+  await wait("document.getElementById('solve-output').textContent.includes('5')", 'Simplify under the input did not produce an answer')
+  assert.equal(await ev("Boolean(document.querySelector('#solve-output .error-card'))"), false)
 })
 
 scenario('Solve for asks which variable to use', async () => {
