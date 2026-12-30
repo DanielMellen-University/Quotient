@@ -165,8 +165,9 @@ scenario('Simplify and See All remain under the input box', async () => {
   assert.equal(await ev("document.querySelectorAll('#solve-form #see-all-btn').length"), 1)
   await input('2*x + 3*x')
   await click(chip)
-  await wait("document.getElementById('solve-output').textContent.includes('5')", 'Simplify under the input did not produce an answer')
-  assert.equal(await ev("Boolean(document.querySelector('#solve-output .error-card'))"), false)
+  assert.equal(await ev(q(chip) + '.getAttribute("aria-pressed")'), 'true')
+  await click('#solve-btn')
+  await wait("document.querySelector('#solve-output .answer')?.dataset.answer === '5 * x'", 'Simplify under the input did not produce an answer')
 })
 
 scenario('Solve for asks which variable to use', async () => {
