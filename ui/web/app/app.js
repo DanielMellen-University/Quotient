@@ -1060,6 +1060,21 @@ function wireShell() {
     const b = e.target.closest('button[data-op]')
     if (b) chooseOperation(b.dataset.op)
   }))
+  // QT-147: arrow keys move through the See All operations, Enter picks one.
+  $('see-all-menu').addEventListener('keydown', guard(e => {
+    if (e.isComposing || !['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return
+    const items = [...$('see-all-menu').querySelectorAll('button[data-op]')]
+    if (!items.length) return
+    const at = items.indexOf(document.activeElement)
+    let next = at
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = at < 0 ? 0 : Math.min(items.length - 1, at + 1)
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = at <= 0 ? -1 : at - 1
+    if (e.key === 'Home') next = 0
+    if (e.key === 'End') next = items.length - 1
+    e.preventDefault()
+    if (next < 0) $('see-all-search').focus()
+    else { items[next].focus(); items[next].scrollIntoView({ block: 'nearest' }) }
+  }))
   $('see-all-menu').addEventListener('input', guard(e => {
     if (e.target.id !== 'see-all-search') return
     seeAllQuery = e.target.value
