@@ -506,6 +506,44 @@ async function testAngleAndPackIntegration(page) {
   return 'typed rows survive current Rad/Deg graph invalidation; emitted Graph 2D pack still loads'
 }
 
+const numberRow = number => '.row[data-number="' + number + '"]'
+
+function folderTree(page) {
+  return page.evaluate(`[...document.querySelectorAll('#rows > .row')].map(row => ({
+    number: Number(row.dataset.number), id: Number(row.dataset.id), parent: Number(row.dataset.parentId || 0),
+    hidden: row.hidden, kind: row.dataset.type,
+  }))`)
+}
+
+async function keyboardRowMove(page, number, direction) {
+  const codes = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 }
+  await click(page, numberRow(number) + ' .row-reorder')
+  await key(page, direction, direction, codes[direction], 1)
+}
+
+async function editRowField(page, selector, value) {
+  await click(page, selector)
+  await page.key('a', 2)
+  await page.s.send('Input.insertText', { text: value })
+}
+
+async function testFolderTitle(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await editRowField(page, '.folder-title', '<Angles & roots>')
+  const [a, b, folder] = await folderTree(page)
+  assert.deepEqual([a.parent, b.parent, folder.parent], [0, 0, 0])
+  assert.equal(await page.evaluate('document.querySelector(".folder-count").textContent'), '0 items')
+  await keyboardRowMove(page, 2, 'ArrowRight')
+  assert.deepEqual((await folderTree(page)).map(row => [row.number, row.parent]), [[1, 0], [3, 0], [2, folder.id]])
+  assert.equal(await page.evaluate('document.querySelector(".folder-count").textContent'), '1 item')
+  assert.equal(await page.evaluate('document.querySelector(".folder-title").value'), '<Angles & roots>')
+  await keyboardRowMove(page, 2, 'ArrowLeft')
+  assert.deepEqual((await folderTree(page)).map(row => [row.number, row.parent]), [[1, 0], [3, 0], [2, 0]])
+  assert.equal(await page.evaluate('document.querySelector(".folder-count").textContent'), '0 items')
+  return 'rename, counted keyboard entry and exit, original row identities'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -519,4 +557,5 @@ export const graphRailScenarios = [
   ['QT-213 mixed mobile rows cancel auto-scroll at both edges', testScrollEdges],
   ['QT-213 hidden graph rows hide their plot pins without losing them', testOwnedPins],
   ['QT-213 typed rows preserve angle settings and the graph pack', testAngleAndPackIntegration],
+  ["QT-214 folder title and counts follow keyboard membership", testFolderTitle],
 ].map(([name, fn]) => ({ name, fn }))
