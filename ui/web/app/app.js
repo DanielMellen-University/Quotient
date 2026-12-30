@@ -606,8 +606,11 @@ function closeCurveMenu() {
 
 function openCurveMenu(row, px, py) {
   graph.selected = row.id
-  state.active = row.id
-  for (const el of document.querySelectorAll('.row')) el.classList.toggle('active', Number(el.dataset.id) === row.id)
+  // Collapsing is a list operation: the curve can still be clicked, but
+  // the Graph dock must not target its hidden editor.
+  const railRow = graphRowInRail(state.rows, row) ? row : graphFolderOf(state.rows, row)
+  state.active = railRow.id
+  for (const el of $('rows').children) el.classList.toggle('active', Number(el.dataset.id) === state.active)
   const a = engine.analyze(row.source)
   engine.bind(bindings())
   graph.pois = a.kind === 'explicit' ? engine.poi(row.source, graph.bounds()).points.filter(p => !graph.pins.some(q => Math.hypot(graph.sx(q.x) - graph.sx(p.x), graph.sy(q.y) - graph.sy(p.y)) < 6)) : []

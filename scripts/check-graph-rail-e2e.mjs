@@ -782,6 +782,38 @@ async function testFolderShortDrag(page) {
   return 'native 6px drag inside the child stays in its folder, at the rail end and before another root row'
 }
 
+async function testCollapsedCurveKeyboard(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowUp')
+  await keyboardRowMove(page, 1, 'ArrowRight')
+  await click(page, numberRow(2) + ' .swatch')
+  await click(page, '.folder-collapse')
+  const before = await rows(page)
+  const solve = await page.evaluate('document.querySelector("#solve-input").value')
+  assert.equal(await page.evaluate('document.querySelectorAll("#legend .legend-item").length'), 1)
+  const center = await page.evaluate(`(() => {
+    const r = document.querySelector('#graph-canvas').getBoundingClientRect()
+    return [r.x + r.width / 2, r.y + r.height / 2]
+  })()`)
+  await page.clickAt(...center)
+  assert.equal(await page.evaluate('document.querySelector("#curve-menu").hidden'), false)
+  const owner = before.find(row => row.number === 1)
+  assert.equal(await page.evaluate('Number(document.querySelector("#curve-menu").dataset.id)'), owner.id)
+  assert.equal(await page.evaluate('document.querySelector("#rows .row.active").dataset.number'), '3')
+  if (await page.evaluate('document.querySelector("#graph-keyboard .keyboard-toggle").getAttribute("aria-expanded") !== "true"')) {
+    await click(page, '#graph-keyboard .keyboard-toggle')
+  }
+  await click(page, '#graph-keyboard [role="tab"][aria-label="Numeric keypad"]')
+  await click(page, '#graph-keyboard [data-scientific-key="7"]')
+  assert.deepEqual(await rows(page), before)
+  assert.equal(await page.evaluate('document.querySelector("#solve-input").value'), solve)
+  await click(page, '.folder-collapse')
+  await page.clickLabel('Math input 1')
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Math input 1')
+  return 'clicked curve stays selected, collapsed editor and unrelated inputs remain untouched'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -805,4 +837,5 @@ export const graphRailScenarios = [
   ["QT-214 mobile folder-target cancellation clears the inside marker", testFolderCancel],
   ['QT-214 folders and notes stay in memory during a workspace session', testFolderSession],
   ['QT-214 short in-row drag does not leave a folder', testFolderShortDrag],
+  ['QT-214 clicking a collapsed curve does not activate its hidden editor', testCollapsedCurveKeyboard],
 ].map(([name, fn]) => ({ name, fn }))
