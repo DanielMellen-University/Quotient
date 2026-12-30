@@ -347,8 +347,12 @@ export class GraphView {
 
   drawPins(c, p) {
     const placed = []
-    const color = curveColor(this.theme, this.curves[0] ? this.curves[0].color : 0)
     for (const pin of this.pins) {
+      const owner = pin.rowIds
+        ? pin.rowIds.map(id => this.curves.find(curve => curve.id === id)).find(Boolean)
+        : this.curves[0]
+      if (pin.rowIds && !owner) continue
+      const color = curveColor(this.theme, owner?.color ?? 0)
       const x = this.sx(pin.x), y = this.sy(pin.y)
       if (!this.visible(x, y)) continue
       this.dot(c, p, x, y, color, pin.closed !== false, 6)

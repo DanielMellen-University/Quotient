@@ -1,0 +1,76 @@
+// Model helpers for the graph expression list. No DOM or engine calls here.
+export const GRAPH_ITEM_TYPES = Object.freeze([
+  Object.freeze({ id: 'expression', label: 'Expression', key: 'e' }),
+  Object.freeze({ id: 'note', label: 'Note', key: 'n' }),
+  Object.freeze({ id: 'table', label: 'Table', key: 't' }),
+  Object.freeze({ id: 'folder', label: 'Folder', key: 'f' }),
+  Object.freeze({ id: 'image', label: 'Image', key: 'i' }),
+])
+
+export function graphItemType(id) {
+  return GRAPH_ITEM_TYPES.find(type => type.id === id)
+}
+
+export function isGraphExpression(row) {
+  return row.type === 'expression'
+}
+export function appendGraphRow(state, source = '', opts = {}) {
+  const type = opts.type ?? 'expression'
+  if (!graphItemType(type)) throw new RangeError('Unknown graph item type: ' + type)
+  const used = new Set(state.rows.map(row => row.color))
+  let color = 0
+  while (used.has(color) && color < 64) color++
+  const row = {
+    id: state.nextId++, number: state.nextNumber++, type, source, color: opts.color ?? color,
+    visible: true, dashed: !!opts.dashed, label: opts.label || '', cache: null, key: '',
+  }
+  state.rows.push(row)
+  return row
+}
+
+export function visibilityLabel(row) {
+  const label = isGraphExpression(row) ? 'curve' : graphItemType(row.type).label.toLowerCase()
+  return (row.visible ? 'Hide ' : 'Show ') + label + ' ' + row.number
+}
+
+export function toggleGraphRow(row) {
+  row.visible = !row.visible
+  return row.visible
+}
+
+export function graphMenuIndex(index, key, count) {
+  if (count <= 0) return null
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  if (key === 'ArrowDown') return (index + 1) % count
+  if (key === 'ArrowUp') return index < 0 ? count - 1 : (index + count - 1) % count
+  return null
+}
+
+export function graphItemForKey(key) {
+  return GRAPH_ITEM_TYPES.find(type => type.key === key.toLowerCase())
+}
+
+export function moveGraphRow(rows, id, to) {
+  const from = rows.findIndex(row => row.id === id)
+  if (from < 0 || !Number.isInteger(to) || to < 0 || to >= rows.length || from === to) return false
+  const [row] = rows.splice(from, 1)
+  rows.splice(to, 0, row)
+  return true
+}
+
+// The insertion index is measured after omitting the moving row.
+export function graphDropIndex(rects, id, y) {
+  if (!Number.isFinite(y)) return null
+  const choices = rects.filter(rect => rect.id !== id)
+  const before = choices.findIndex(rect => y < (rect.top + rect.bottom) / 2)
+  return before < 0 ? choices.length : before
+}
+
+export function graphRailScrollStep(top, bottom, y) {
+  if (y < top || y >= bottom || bottom <= top) return 0
+  const edge = Math.min(36, (bottom - top) / 4)
+  if (y < top + edge) return -Math.ceil((1 - (y - top) / edge) * 14)
+  if (y > bottom - edge) return Math.ceil((1 - (bottom - y) / edge) * 14)
+  return 0
+}

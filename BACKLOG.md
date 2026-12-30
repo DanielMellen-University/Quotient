@@ -216,7 +216,7 @@ rules. A completion marker links the merged work by PR number.
 - **QT-210:** Probability distributions: normal, binomial, Poisson, t, chi-square, uniform
 - **QT-211:** Confidence intervals and hypothesis tests
 - **QT-212:** Regression statistics: least squares steps, correlation, residuals, and prediction
-- **QT-213:** Desmos-style expression list with item types, add item menu, hide and show, drag reorder
+- **QT-213:** Desmos-style expression list with item types, add item menu, hide and show, drag reorder (done, #147)
 - **QT-214:** Folders and note items in the expression list
 - **QT-215:** Image items on the graph with position, size, rotation, and opacity
 - **QT-216:** Plot points and lists of points with static and dynamic labels

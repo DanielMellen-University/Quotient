@@ -1,0 +1,122 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { GraphView, curveColor } from '../ui/web/app/graph.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, isGraphExpression, toggleGraphRow, visibilityLabel, moveGraphRow, graphDropIndex, graphRailScrollStep } from '../ui/web/app/graph-rail.js'
+
+const createState = () => ({ rows: [], nextId: 1, nextNumber: 1 })
+
+test('graph row IDs, numbers and curve colors survive deletion', () => {
+  const state = createState()
+  const first = appendGraphRow(state, 'x')
+  const second = appendGraphRow(state, 'x^2')
+  assert.deepEqual([first.id, first.number, first.color], [1, 1, 0])
+  assert.deepEqual([second.id, second.number, second.color], [2, 2, 1])
+  state.rows.shift()
+  const third = appendGraphRow(state, 'x^3')
+  assert.deepEqual([third.id, third.number, third.color], [3, 3, 0])
+  assert.deepEqual([second.id, second.number, second.color], [2, 2, 1])
+})
+
+test('a new workspace can restart names without reusing graph IDs', () => {
+  const state = createState()
+  appendGraphRow(state, 'x')
+  state.rows = []
+  state.nextNumber = 1
+  const row = appendGraphRow(state, 'x^2', { color: 4, dashed: true, label: 'Curve' })
+  assert.deepEqual([row.id, row.number, row.color, row.dashed, row.label], [2, 1, 4, true, 'Curve'])
+})
+
+test('the graph model accepts five distinct item types and rejects unknown ones', () => {
+  const state = createState()
+  assert.deepEqual(GRAPH_ITEM_TYPES.map(type => type.id), ['expression', 'note', 'table', 'folder', 'image'])
+  assert.deepEqual(GRAPH_ITEM_TYPES.map(type => graphItemType(type.id).key), ['e', 'n', 't', 'f', 'i'])
+  const rows = GRAPH_ITEM_TYPES.map(type => appendGraphRow(state, '', { type: type.id }))
+  assert.deepEqual(rows.filter(isGraphExpression), [rows[0]])
+  assert.throws(() => appendGraphRow(state, '', { type: '__proto__' }), RangeError)
+  assert.equal(state.nextId, 6)
+})
+
+test('visibility describes the available action without changing item identity', () => {
+  const state = createState()
+  const row = appendGraphRow(state, 'y = x')
+  assert.equal(visibilityLabel(row), 'Hide curve 1')
+  assert.equal(toggleGraphRow(row), false)
+  assert.equal(visibilityLabel(row), 'Show curve 1')
+  assert.equal(toggleGraphRow(row), true)
+  assert.deepEqual([row.id, row.number, row.color, row.source], [1, 1, 0, 'y = x'])
+  assert.equal(visibilityLabel(appendGraphRow(state, '', { type: 'note' })), 'Hide note 2')
+})
+
+test('Add Item navigation wraps, honors Home and End, and maps displayed keys', () => {
+  assert.equal(graphMenuIndex(4, 'ArrowDown', 5), 0)
+  assert.equal(graphMenuIndex(0, 'ArrowUp', 5), 4)
+  assert.equal(graphMenuIndex(-1, 'ArrowUp', 5), 4)
+  assert.equal(graphMenuIndex(2, 'Home', 5), 0)
+  assert.equal(graphMenuIndex(2, 'End', 5), 4)
+  assert.equal(graphMenuIndex(2, 'Tab', 5), null)
+  assert.equal(graphMenuIndex(0, 'End', 0), null)
+  assert.deepEqual(['E', 'n', 'T', 'f', 'i'].map(key => graphItemForKey(key).id),
+    ['expression', 'note', 'table', 'folder', 'image'])
+  assert.equal(graphItemForKey('x'), undefined)
+})
+
+test('moving a row changes only its place, retaining visibility, color and cached curve', () => {
+  const state = createState()
+  const a = appendGraphRow(state, 'x')
+  const b = appendGraphRow(state, 'x^2')
+  const c = appendGraphRow(state, '', { type: 'note' })
+  b.visible = false
+  b.cache = { ok: true, data: [1, 2, 3] }
+  assert.equal(moveGraphRow(state.rows, b.id, 2), true)
+  assert.deepEqual(state.rows, [a, c, b])
+  assert.equal(state.rows[2], b)
+  assert.deepEqual([b.number, b.color, b.visible, b.cache.data], [2, 1, false, [1, 2, 3]])
+  assert.equal(moveGraphRow(state.rows, b.id, 2), false)
+  assert.equal(moveGraphRow(state.rows, b.id, -1), false)
+  assert.equal(moveGraphRow(state.rows, 99, 0), false)
+  assert.deepEqual(state.rows, [a, c, b])
+})
+
+test('drop indices are stable for unequal rows and moves across the original position', () => {
+  const rects = [{ id: 1, top: 12, bottom: 52 }, { id: 2, top: 52, bottom: 142 }, { id: 3, top: 142, bottom: 166 }]
+  assert.equal(graphDropIndex(rects, 2, 10), 0)
+  assert.equal(graphDropIndex(rects, 2, 110), 1)
+  assert.equal(graphDropIndex(rects, 2, 160), 2)
+  assert.equal(graphDropIndex(rects, 1, 96), 0)
+  assert.equal(graphDropIndex(rects, 1, 97), 1)
+  assert.equal(graphDropIndex(rects, 1, NaN), null)
+})
+
+test('drag auto-scroll uses bounded edge zones even in a short mobile rail', () => {
+  assert.equal(graphRailScrollStep(50, 250, 150), 0)
+  assert.equal(graphRailScrollStep(50, 250, 50), -14)
+  assert.equal(graphRailScrollStep(50, 250, 249), 14)
+  assert.equal(graphRailScrollStep(50, 250, 250), 0)
+  assert.ok(graphRailScrollStep(50, 70, 51) < 0)
+  assert.ok(graphRailScrollStep(50, 70, 69) > 0)
+  assert.equal(graphRailScrollStep(50, 70, 60), 0)
+})
+
+test('owned pins follow visibility, restore on show, and keep their original curve color after reorder', () => {
+  const plot = Object.create(GraphView.prototype)
+  const first = { id: 10, color: 2 }
+  const second = { id: 20, color: 4 }
+  const painted = []
+  Object.assign(plot, {
+    theme: 'dark', w: 200, h: 200, sx: x => x, sy: y => y,
+    pins: [{ x: 50, y: 50, label: 'root', rowIds: [10, 20] }, { x: 75, y: 75, label: 'point', rowIds: [10] }],
+    dot() {},
+    pill(_c, _p, text, _x, _y, color) { painted.push([text, color]) },
+  })
+  const draw = curves => {
+    plot.curves = curves
+    painted.length = 0
+    plot.drawPins({}, {})
+    return [...painted]
+  }
+  assert.deepEqual(draw([second, first]), [['root', curveColor('dark', 2)], ['point', curveColor('dark', 2)]])
+  assert.deepEqual(draw([second]), [['root', curveColor('dark', 4)]])
+  assert.deepEqual(draw([]), [])
+  assert.deepEqual(draw([first]), [['root', curveColor('dark', 2)], ['point', curveColor('dark', 2)]])
+  assert.equal(plot.pins.length, 2)
+})

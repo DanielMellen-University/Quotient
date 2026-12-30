@@ -65,6 +65,26 @@ async function clickOrigin() {
   await page.clickAt(g.x + g.w / 2, g.y + g.h / 2)
 }
 
+async function addExpression(source) {
+  const expressions = `[...document.querySelectorAll('#rows > [data-type="expression"]')]`
+  const before = await page.evaluate(expressions + '.map(row => row.dataset.id)')
+  await page.clickLabel('Add item')
+  const choice = await page.evaluate(`(() => {
+    const option = document.querySelector('#add-item-menu [data-type="expression"]')
+    if (!option || !option.getClientRects().length) return null
+    option.scrollIntoView({ block: 'nearest' })
+    const rect = option.getBoundingClientRect()
+    return [rect.x + rect.width / 2, rect.y + rect.height / 2]
+  })()`)
+  if (!choice) throw new Error('Add Item did not expose the Expression option')
+  await page.clickAt(...choice)
+  const created = await page.evaluate(expressions +
+    '.filter(row => !' + JSON.stringify(before) + '.includes(row.dataset.id))' +
+    '.map(row => row.querySelector(".row-input").getAttribute("aria-label"))')
+  if (created.length !== 1) throw new Error('expected one new graph expression')
+  await page.replaceField(created[0], source)
+}
+
 try {
   await open(1440, 900, 1)
   await page.clickLabel('x^2 - 5x + 6 = 0')
@@ -72,12 +92,10 @@ try {
   await theme(false)
   await shot('live-solve-light')
   await page.clickLabel('Graph this')
-  await page.clickLabel('+ Add expression')
-  await page.replaceField('Math input 2', 'y = a*sin(x) + 3')
+  await addExpression('y = a*sin(x) + 3')
   await page.clickLabel('Add slider: a')
   await page.replaceField('Slider value-a', '1.5')
-  await page.clickLabel('+ Add expression')
-  await page.replaceField('Math input 3', 'r = 2*cos(3*theta)')
+  await addExpression('r = 2*cos(3*theta)')
   await shot('live-graph-light')
   await theme(true)
   await shot('live-graph-dark')
@@ -116,8 +134,7 @@ try {
     await slider('a', v)
     await frame(B, 140)
   }
-  await page.clickLabel('+ Add expression')
-  await page.replaceField('Math input 2', 'x^2 + y^2 = 9')
+  await addExpression('x^2 + y^2 = 9')
   await frame(B, 1300)
   await clickOrigin()
   await frame(B, 1100, true)

@@ -9,6 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -23,7 +24,7 @@ const CURVE_ACTIONS = [['Derivative', 0], ['Integral', 1], ['Roots', 2], ['Extre
 
 const state = {
   view: 'solve', theme: 'dark', action: 0, solved: null,
-  rows: [], nextId: 1, sliders: {}, active: 0, trace: true,
+  rows: [], nextId: 1, nextNumber: 1, sliders: {}, active: 0, trace: true,
 }
 let engine
 const packs = createPackLoader()
@@ -32,6 +33,8 @@ const graph = new GraphView($('graph-canvas'))
 let frameQueued = false
 let settleTimer = 0
 let toastTimer = 0
+let keyboardMoveId = null
+let cancelRailDrag = () => {}
 
 function fail(err) {
   const box = $('error')
@@ -60,6 +63,9 @@ function setTheme(theme) {
 
 function setView(view) {
   state.view = view
+  showAddGraphItem(false)
+  cancelRailDrag()
+  setKeyboardMove(null)
   root.dataset.view = view
   for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-pressed', String(t.dataset.view === view))
   closeCurveMenu()
@@ -234,6 +240,7 @@ function mountActionBars() {
 
 /* Command palette (QT-132), Ctrl+K or Cmd+K */
 let paletteQuery = ''
+let paletteReturn = null
 
 function renderPalette() {
   $('palette-results').innerHTML = paletteHtml(paletteQuery)
@@ -241,11 +248,25 @@ function renderPalette() {
 
 function showPalette(open) {
   const box = $('command-palette')
-  if (open) { paletteQuery = ''; $('palette-search').value = ''; renderPalette(); showSeeAll(false) }
   const wasOpen = !box.hidden
+  if (open) {
+    cancelRailDrag()
+    const focused = document.activeElement
+    paletteReturn = $('add-item-menu').contains(focused) ? $('add-row') : focused
+    showAddGraphItem(false)
+    paletteQuery = ''
+    $('palette-search').value = ''
+    renderPalette()
+    showSeeAll(false)
+  }
   box.hidden = !open
   if (open) $('palette-search').focus()
-  else if (wasOpen) $('solve-input').focus()
+  else if (wasOpen) {
+    const fallback = state.view === 'graph' ? document.querySelector('.tab[data-view="graph"]') : $('solve-input')
+    const target = paletteReturn?.getClientRects().length ? paletteReturn : fallback
+    paletteReturn = null
+    target?.focus()
+  }
 }
 
 /* Solve */
@@ -311,18 +332,15 @@ function useExample(ex) {
 
 /* Rows */
 function addRow(source = '', opts = {}) {
-  const used = new Set(state.rows.map(r => r.color))
-  let color = 0
-  while (used.has(color) && color < 64) color++
-  const row = { id: state.nextId++, source, color: opts.color ?? color, visible: true, dashed: !!opts.dashed, label: opts.label || '', cache: null, key: '' }
-  state.rows.push(row)
-  return row
+  return appendGraphRow(state, source, opts)
 }
 
 function bindings() {
   const out = {}
   for (const [k, v] of Object.entries(state.sliders)) out[k] = v
-  for (const r of state.rows) {
+  // A reorder must not change which duplicate slider definition wins.
+  for (const r of [...state.rows].sort((a, b) => a.number - b.number)) {
+    if (!isGraphExpression(r)) continue
     const m = /^\s*([A-Za-z_]\w*)\s*=\s*(-?\d*\.?\d+)\s*$/.exec(r.source)
     if (m && engine.analyze(r.source).kind === 'slider') out[m[1]] = Number(m[2])
   }
@@ -330,14 +348,55 @@ function bindings() {
 }
 
 const WAVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c3-8 6-8 9 0s6 8 9 0"/></svg>'
+const ITEM_ICONS = {
+  expression: WAVE,
+  note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v12l-4 4H5zM8 9h8m-8 4h8"/></svg>',
+  table: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zm0 5h16m-8-5v14"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h6l2 2h8v10H4z"/></svg>',
+  image: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zm1 13 5-5 4 3 3-4 2 2"/></svg>',
+}
+const REORDER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"/></svg>'
 const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 
+function graphItemShell(r, preview) {
+  const { label } = graphItemType(r.type)
+  return '<div class="row-kind" tabindex="-1" aria-label="' + label + ' ' + r.number +
+    '"><strong class="row-kind-title">' + label + '</strong>' +
+    '<div class="row-item-preview"' + (r.visible ? '' : ' hidden') + '>' + preview + '</div></div>'
+}
+
+function graphItemBody(r) {
+  if (r.type === 'table') {
+    return graphItemShell(r, '<table class="row-table-preview" aria-label="Empty x and y table">' +
+      '<thead><tr><th scope="col">x</th><th scope="col">y</th></tr></thead>' +
+      '<tbody><tr><td>—</td><td>—</td></tr></tbody></table>')
+  }
+  if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty">0 items</span>')
+  if (r.type === 'image') {
+    return graphItemShell(r, '<span class="row-image-placeholder">' + ITEM_ICONS.image + 'No image</span>')
+  }
+  if (r.type === 'note') return graphItemShell(r, '<span class="row-kind-empty">Empty note</span>')
+  return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
+    '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
+    '"><div class="row-sub"></div></div>'
+}
+
 function renderRows() {
-  $('rows').innerHTML = state.rows.map((r, i) =>
-    '<div class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id + '" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '">' +
-    '<button type="button" class="swatch" aria-pressed="' + r.visible + '" aria-label="Show curve ' + (i + 1) + '" title="Show or hide">' + WAVE + '</button>' +
-    '<div><input class="row-input" type="text" aria-label="Math input ' + (i + 1) + '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) + '"><div class="row-sub"></div></div>' +
-    '<button type="button" class="icon-only del" aria-label="Delete expression ' + (i + 1) + '" title="Delete">' + CROSS + '</button></div>').join('')
+  cancelRailDrag()
+  keyboardMoveId = null
+  $('rows').innerHTML = state.rows.map(r =>
+    '<div role="listitem" class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id +
+    '" data-type="' + r.type + '" data-number="' + r.number + '" data-color="' + r.color +
+    '" style="--c:' + curveColor(state.theme, r.color) + '">' +
+    '<div class="row-badge"><span class="row-number" aria-hidden="true">' + r.number +
+    '</span><button type="button" class="swatch" aria-pressed="' + r.visible +
+    '" aria-label="' + visibilityLabel(r) + '" title="' + visibilityLabel(r) + '">' + ITEM_ICONS[r.type] + '</button></div>' +
+    graphItemBody(r) +
+    '<div class="row-actions"><button type="button" class="icon-only row-reorder" aria-label="Move ' +
+    graphItemType(r.type).label.toLowerCase() + ' ' + r.number +
+    '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-pressed="false" title="Drag, or use Alt + Up or Down">' + REORDER + '</button>' +
+    '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
+    ' ' + r.number + '" title="Delete">' + CROSS + '</button></div></div>').join('')
   for (const r of state.rows) renderSub(r)
   attachRowEditors($('rows'))
   renderSliders()
@@ -347,6 +406,7 @@ function renderRows() {
 function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
 
 function renderSub(r) {
+  if (!isGraphExpression(r)) return
   const el = rowEl(r)
   if (!el) return
   const a = engine.analyze(r.source)
@@ -363,7 +423,7 @@ function renderSub(r) {
 }
 
 function renderLegend() {
-  $('legend').innerHTML = state.rows.filter(r => r.visible && r.source.trim()).map(r =>
+  $('legend').innerHTML = state.rows.filter(r => isGraphExpression(r) && r.visible && r.source.trim()).map(r =>
     '<div class="legend-item" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '"><i class="dot"></i>' + mathHtml(r.label || r.source) + '</div>').join('')
 }
 
@@ -439,7 +499,7 @@ function resample(coarse) {
   const wide = graph.bounds(0.5)
   const curves = []
   for (const r of state.rows) {
-    if (!r.visible || !r.source.trim()) continue
+    if (!isGraphExpression(r) || !r.visible || !r.source.trim()) continue
     const a = engine.analyze(r.source)
     if (a.state !== 'valid' || a.kind === 'slider') continue
     const params = a.params.map(p => p + '=' + b[p]).join(',')
@@ -483,6 +543,7 @@ function graphThis() {
   const plan = engine.plan(inner)
   if (!plan.ok) { toast(plan.reason || 'That result cannot be graphed.'); return }
   state.rows = []
+  state.nextNumber = 1
   const list = plan.curves.filter((c, i) => !(i > 0 && c.source.trim() === '0' && plan.kind !== 'system'))
   for (const c of list) {
     const src = tidy(c.source)
@@ -492,7 +553,8 @@ function graphThis() {
   }
   if (plan.region) addRow(tidy(plan.region))
   state.active = state.rows[0] ? state.rows[0].id : 0
-  graph.pins = plan.pins.map(p => ({ ...p }))
+  const pinnedRows = state.rows.filter(row => row.pinned).map(row => row.id)
+  graph.pins = plan.pins.map(p => ({ ...p, rowIds: pinnedRows }))
   graph.bands = plan.bands.map(([x0, x1]) => ({ x0: x0 ?? -Infinity, x1: x1 ?? Infinity, toAxis: plan.bandsToAxis }))
   renderRows()
   if (state.view !== 'split') setView('graph')
@@ -609,7 +671,7 @@ function wireGraph() {
     if (moved || e.type === 'pointercancel') return
     const poi = graph.hitPoi(x, y)
     if (poi) {
-      graph.pins.push({ x: poi.x, y: poi.y, label: '(' + fmt(poi.x, 3) + ', ' + fmt(poi.y, 3) + ')', closed: true })
+      graph.pins.push({ x: poi.x, y: poi.y, label: '(' + fmt(poi.x, 3) + ', ' + fmt(poi.y, 3) + ')', closed: true, rowIds: [graph.selected] })
       graph.pois = graph.pois.filter(q => q !== poi)
       redraw()
       return
@@ -637,12 +699,260 @@ function wireGraph() {
   new ResizeObserver(guard(() => { if (state.view !== 'solve') layoutGraph() })).observe($('plane'))
 }
 
+function showAddGraphItem(open, focusIndex = 0) {
+  const menu = $('add-item-menu')
+  menu.hidden = !open
+  $('add-row').setAttribute('aria-expanded', String(open))
+  if (open) menu.children[focusIndex]?.focus()
+}
+
+function announceGraphItem(row, detail) {
+  $('graph-list-status').textContent = graphItemType(row.type).label + ' ' + row.number + ' ' + detail
+}
+
+function addGraphItem(type) {
+  const row = addRow('', { type })
+  state.active = row.id
+  showAddGraphItem(false)
+  renderRows()
+  rowEl(row).querySelector('.row-input, .row-kind').focus()
+  announceGraphItem(row, 'added')
+}
+
+function wireAddGraphItem() {
+  const menu = $('add-item-menu')
+  menu.innerHTML = GRAPH_ITEM_TYPES.map(type =>
+    '<button type="button" role="menuitem" tabindex="-1" data-type="' + type.id +
+    '" aria-keyshortcuts="' + type.key.toUpperCase() + '">' + type.label + '<kbd aria-hidden="true">' +
+    type.key.toUpperCase() + '</kbd></button>').join('')
+  const trigger = $('add-row')
+  trigger.addEventListener('click', guard(() => showAddGraphItem(menu.hidden)))
+  trigger.addEventListener('keydown', guard(event => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    showAddGraphItem(true, event.key === 'ArrowUp' ? menu.children.length - 1 : 0)
+  }))
+  menu.addEventListener('keydown', guard(event => {
+    if (event.key === 'Tab') {
+      showAddGraphItem(false)
+      trigger.focus()
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      showAddGraphItem(false)
+      trigger.focus()
+      return
+    }
+    const options = [...menu.children]
+    const index = graphMenuIndex(options.indexOf(event.target), event.key, options.length)
+    if (index !== null) {
+      event.preventDefault()
+      options[index].focus()
+      return
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.repeat) return
+    const type = graphItemForKey(event.key)
+    if (!type) return
+    event.preventDefault()
+    addGraphItem(type.id)
+  }))
+  menu.addEventListener('click', guard(event => {
+    const option = event.target.closest('[role=menuitem]')
+    if (option) addGraphItem(option.dataset.type)
+  }))
+  const dismissOutside = event => {
+    if (!menu.hidden && !$('rail-add').contains(event.target)) showAddGraphItem(false)
+  }
+  document.addEventListener('pointerdown', dismissOutside)
+  document.addEventListener('focusin', dismissOutside)
+  document.addEventListener('keydown', guard(event => {
+    if (event.defaultPrevented || event.repeat || event.isComposing || state.view !== 'graph') return
+    // A hidden rail or active modal must never take focus off the visible control.
+    if ($('graph-pane').classList.contains('collapsed') ||
+        !$('command-palette').hidden || document.querySelector('dialog[open]')) return
+    if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.code === 'KeyA') {
+      event.preventDefault()
+      showAddGraphItem(true)
+    }
+  }))
+}
+
+function setKeyboardMove(id) {
+  keyboardMoveId = id
+  for (const el of $('rows').children) {
+    el.querySelector('.row-reorder').setAttribute('aria-pressed', String(Number(el.dataset.id) === id))
+  }
+}
+
+function placeGraphRow(row, index) {
+  const moving = rowEl(row)
+  if (!moving || !moveGraphRow(state.rows, row.id, index)) return false
+  const after = state.rows[index + 1]
+  const keepKeyboardMode = keyboardMoveId === row.id
+  $('rows').insertBefore(moving, after ? rowEl(after) : null)
+  moving.querySelector('.row-reorder').focus({ preventScroll: true })
+  if (keepKeyboardMode) setKeyboardMove(row.id)
+  moving.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  announceGraphItem(row, 'moved to position ' + (index + 1) + ' of ' + state.rows.length)
+  renderLegend()
+  resample(false)
+  return true
+}
+
+function wireKeyboardReorder(rows, rowOf) {
+  rows.addEventListener('click', guard(event => {
+    const handle = event.target.closest('.row-reorder')
+    if (!handle || event.detail !== 0) return
+    const row = rowOf(handle)
+    if (row) setKeyboardMove(keyboardMoveId === row.id ? null : row.id)
+  }))
+  rows.addEventListener('keydown', guard(event => {
+    const handle = event.target.closest('.row-reorder')
+    if (!handle || event.ctrlKey || event.metaKey || event.isComposing) return
+    const row = rowOf(handle)
+    if (!row) return
+    if ((event.key === 'Enter' || event.key === ' ') && !event.altKey) {
+      event.preventDefault()
+      if (!event.repeat) setKeyboardMove(keyboardMoveId === row.id ? null : row.id)
+      return
+    }
+    if (event.key === 'Escape' && keyboardMoveId === row.id) {
+      event.preventDefault()
+      event.stopPropagation()
+      setKeyboardMove(null)
+      return
+    }
+    const delta = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0
+    if (delta === 0 || (!event.altKey && keyboardMoveId !== row.id)) return
+    event.preventDefault()
+    placeGraphRow(row, state.rows.indexOf(row) + delta)
+  }))
+  rows.addEventListener('focusout', event => {
+    if (event.relatedTarget?.closest('.row-reorder') === event.target) return
+    if (keyboardMoveId !== null && event.target.closest('.row-reorder')) setKeyboardMove(null)
+  })
+}
+
+function wirePointerReorder(rows, rowOf) {
+  let drag = null
+  let marker = null
+  let scrollFrame = 0
+  const rail = $('rail')
+  const railHeader = rail.querySelector('.rail-head')
+
+  function railDropBounds() {
+    const rect = rail.getBoundingClientRect()
+    const top = Math.max(rect.top, railHeader.getBoundingClientRect().bottom)
+    return { left: rect.left, right: rect.right, top, bottom: rect.bottom }
+  }
+
+  function clearMarker() {
+    marker?.classList.remove('drop-before', 'drop-after')
+    marker = null
+  }
+
+  function showDrop(event) {
+    clearMarker()
+    const rect = railDropBounds()
+    if (event.clientX < rect.left || event.clientX >= rect.right ||
+        event.clientY < rect.top || event.clientY >= rect.bottom) return null
+    const regions = [...rows.children].map(el => {
+      const { top, bottom } = el.getBoundingClientRect()
+      return { id: Number(el.dataset.id), top, bottom }
+    })
+    const to = graphDropIndex(regions, drag.row.id, event.clientY)
+    if (to === null || to === state.rows.indexOf(drag.row)) return to
+    const others = state.rows.filter(row => row !== drag.row)
+    marker = rowEl(others[to] ?? others.at(-1))
+    marker?.classList.add(to < others.length ? 'drop-before' : 'drop-after')
+    return to
+  }
+
+  function scrollDuringDrag() {
+    scrollFrame = 0
+    if (!drag?.active || !drag.point) return
+    const { clientX, clientY } = drag.point
+    const rect = railDropBounds()
+    if (clientX < rect.left || clientX >= rect.right) return
+    const step = graphRailScrollStep(rect.top, rect.bottom, clientY)
+    if (!step) return
+    const before = rail.scrollTop
+    rail.scrollTop += step
+    showDrop(drag.point)
+    if (rail.scrollTop !== before) scrollFrame = requestAnimationFrame(scrollDuringDrag)
+  }
+
+  rows.addEventListener('pointerdown', guard(event => {
+    const handle = event.target.closest('.row-reorder')
+    if (!handle || !event.isPrimary || event.button !== 0 || drag) return
+    const row = rowOf(handle)
+    if (!row) return
+    // Capture first: on a cancelled or stale pointer there is no drag to track.
+    try {
+      handle.setPointerCapture(event.pointerId)
+    } catch (error) {
+      if (error.name === 'NotFoundError' || error.name === 'InvalidStateError') return
+      throw error
+    }
+    if (!handle.hasPointerCapture(event.pointerId)) return
+    setKeyboardMove(null)
+    drag = { row, handle, id: event.pointerId, start: event.clientY, active: false, point: null }
+  }))
+
+  rows.addEventListener('pointermove', guard(event => {
+    if (!drag || event.pointerId !== drag.id) return
+    if (!drag.active && Math.abs(event.clientY - drag.start) < 5) return
+    drag.active = true
+    rowEl(drag.row)?.classList.add('row-moving')
+    drag.point = { clientX: event.clientX, clientY: event.clientY }
+    showDrop(drag.point)
+    if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollDuringDrag)
+  }))
+
+  cancelRailDrag = () => {
+    if (!drag) return
+    const { row, handle, id } = drag
+    drag = null
+    cancelAnimationFrame(scrollFrame)
+    scrollFrame = 0
+    clearMarker()
+    rowEl(row)?.classList.remove('row-moving')
+    if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id)
+  }
+
+  function finish(event, commit) {
+    if (!drag || event.pointerId !== drag.id) return
+    const { row, active } = drag
+    const to = active && commit ? showDrop(event) : null
+    cancelRailDrag()
+    if (to !== null) placeGraphRow(row, to)
+  }
+
+  document.addEventListener('keydown', guard(event => {
+    if (event.key !== 'Escape' || !drag) return
+    event.preventDefault()
+    event.stopPropagation()
+    const { handle } = drag
+    cancelRailDrag()
+    handle.focus({ preventScroll: true })
+  }), true)
+  window.addEventListener('blur', cancelRailDrag)
+
+  rows.addEventListener('pointerup', guard(event => finish(event, true)))
+  rows.addEventListener('pointercancel', guard(event => finish(event, false)))
+  rows.addEventListener('lostpointercapture', guard(event => finish(event, false)))
+}
+
 function wireRail() {
   const rows = $('rows')
   const rowOf = el => { const r = el.closest('.row'); return r && state.rows.find(x => x.id === Number(r.dataset.id)) }
+  wireKeyboardReorder(rows, rowOf)
+  wirePointerReorder(rows, rowOf)
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
-    if (!r) return
+    if (!r || !isGraphExpression(r) || !e.target.matches('.row-input')) return
     r.source = e.target.value
     r.label = ''
     r.dashed = false
@@ -663,15 +973,30 @@ function wireRail() {
     const r = b && rowOf(b)
     if (!r) return
     if (b.classList.contains('swatch')) {
-      r.visible = !r.visible
-      b.setAttribute('aria-pressed', String(r.visible))
+      b.setAttribute('aria-pressed', String(toggleGraphRow(r)))
+      b.setAttribute('aria-label', visibilityLabel(r))
+      b.title = visibilityLabel(r)
+      announceGraphItem(r, r.visible ? 'shown' : 'hidden')
+      const preview = rowEl(r).querySelector('.row-item-preview')
+      if (preview) {
+        preview.hidden = !r.visible
+        return
+      }
+      if (!r.visible && graph.selected === r.id) closeCurveMenu()
+      if (!r.visible) graph.hover = null
       renderLegend()
     } else if (b.classList.contains('del')) {
+      const removedAt = state.rows.indexOf(r)
       state.rows = state.rows.filter(x => x !== r)
       if (r.pinned) clearPins()
+      else graph.pins = graph.pins.filter(pin => !pin.rowIds?.includes(r.id))
       if (!state.rows.length) addRow('')
+      const next = state.rows[Math.min(removedAt, state.rows.length - 1)]
+      state.active = next.id
       closeCurveMenu()
       renderRows()
+      rowEl(next).querySelector('.row-input, .row-kind').focus()
+      announceGraphItem(r, 'deleted')
     } else if (b.classList.contains('offer')) {
       state.sliders[b.dataset.param] = 1
       renderSliders()
@@ -679,12 +1004,7 @@ function wireRail() {
     }
     resample(false)
   }))
-  $('add-row').addEventListener('click', guard(() => {
-    const r = addRow('')
-    state.active = r.id
-    renderRows()
-    rowEl(r).querySelector('input').focus()
-  }))
+  wireAddGraphItem()
   const sl = $('sliders')
   sl.addEventListener('input', guard(e => {
     const name = e.target.closest('.slider').dataset.param
@@ -708,7 +1028,7 @@ function wireRail() {
       resample(false)
     }
   }))
-  const collapse = on => guard(() => { $('graph-pane').classList.toggle('collapsed', on); $('rail-open').hidden = !on; layoutGraph() })
+  const collapse = on => guard(() => { if (on) { showAddGraphItem(false); cancelRailDrag(); setKeyboardMove(null) } $('graph-pane').classList.toggle('collapsed', on); $('rail-open').hidden = !on; layoutGraph() })
   $('rail-toggle').addEventListener('click', collapse(true))
   $('rail-open').addEventListener('click', collapse(false))
 }
@@ -716,6 +1036,7 @@ function wireRail() {
 function applyPreset(p) {
   if (p.rows) {
     state.rows = []
+    state.nextNumber = 1
     state.sliders = { ...(p.sliders || {}) }
     for (const s of p.rows) addRow(s)
     clearPins()

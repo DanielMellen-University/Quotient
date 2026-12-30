@@ -1,0 +1,522 @@
+// QT-213 production browser scenarios, using the shared UI harness.
+import assert from 'node:assert/strict'
+
+async function click(page, selector) {
+  const center = await page.evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)})
+    if (!el) return null
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const rect = el.getBoundingClientRect()
+    return [rect.x + rect.width / 2, rect.y + rect.height / 2]
+  })()`)
+  assert.ok(center, 'missing control: ' + selector)
+  await page.clickAt(...center)
+}
+
+async function key(page, name, code, virtualKey, modifiers = 0) {
+  for (const type of ['rawKeyDown', 'keyUp']) {
+    await page.s.send('Input.dispatchKeyEvent', { type, key: name, code, windowsVirtualKeyCode: virtualKey, modifiers })
+  }
+}
+
+function rows(page) {
+  return page.evaluate(`[...document.querySelectorAll('#rows > .row')].map(el => ({
+    id: Number(el.dataset.id), number: Number(el.dataset.number), color: Number(el.dataset.color),
+    type: el.dataset.type, source: el.querySelector('.row-input')?.value ?? null,
+    visible: el.querySelector('.swatch').getAttribute('aria-pressed') === 'true',
+  }))`)
+}
+
+async function graph(page) {
+  await page.load()
+  await page.clickLabel('Graph')
+}
+
+async function add(page, type) {
+  await click(page, '#add-row')
+  await click(page, '#add-item-menu [data-type="' + type + '"]')
+}
+
+async function testKinds(page) {
+  await graph(page)
+  await click(page, '#add-row')
+  assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#add-item-menu [role="menuitem"]')].map(
+    el => [el.dataset.type, el.getAttribute('aria-keyshortcuts')])`),
+  [['expression', 'E'], ['note', 'N'], ['table', 'T'], ['folder', 'F'], ['image', 'I']])
+  await click(page, '#add-item-menu [data-type="expression"]')
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Math input 3')
+  for (const type of ['note', 'table', 'folder', 'image']) await add(page, type)
+  assert.deepEqual((await rows(page)).map(r => r.type), ['expression', 'expression', 'expression', 'note', 'table', 'folder', 'image'])
+  assert.deepEqual((await rows(page)).map(r => r.number), [1, 2, 3, 4, 5, 6, 7])
+  assert.equal(await page.evaluate('document.querySelector(".row-image-placeholder").textContent'), 'No image')
+  assert.equal(await page.evaluate('document.querySelector(".row-table-preview").rows.length'), 2)
+  return 'five typed additions, stable identity, no imported image'
+}
+
+async function testShortcuts(page) {
+  await graph(page)
+  await key(page, 'A', 'KeyA', 65, 9)
+  assert.equal(await page.evaluate('document.activeElement.dataset.type'), 'expression')
+  await key(page, 'ArrowUp', 'ArrowUp', 38)
+  assert.equal(await page.evaluate('document.activeElement.dataset.type'), 'image')
+  await page.key('Home')
+  await key(page, 'ArrowDown', 'ArrowDown', 40)
+  assert.equal(await page.evaluate('document.activeElement.dataset.type'), 'note')
+  await page.key('Escape')
+  assert.equal(await page.evaluate('document.activeElement.id'), 'add-row')
+  assert.equal(await page.evaluate('document.getElementById("add-item-menu").hidden'), true)
+  await key(page, 'ArrowUp', 'ArrowUp', 38)
+  assert.equal(await page.evaluate('document.activeElement.dataset.type'), 'image')
+  await key(page, 'n', 'KeyN', 78)
+  assert.equal((await rows(page)).at(-1).type, 'note')
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Note 3')
+  return 'direct shortcut, wrap, Home, Escape and focus recovery'
+}
+
+async function testVisibility(page) {
+  await graph(page)
+  await add(page, 'note')
+  const before = await rows(page)
+  await click(page, '.row[data-number="1"] .swatch')
+  await click(page, '.row[data-type="note"] .swatch')
+  assert.equal(await page.evaluate('document.querySelector(".row[data-type=note] .row-item-preview").hidden'), true)
+  assert.equal(await page.evaluate('document.querySelectorAll("#legend .legend-item").length'), 1)
+  assert.deepEqual(await rows(page), before.map((r, index) => ({ ...r, visible: index === 1 })))
+  await click(page, '.row[data-type="note"] .swatch')
+  await click(page, '.row[data-number="1"] .swatch')
+  assert.equal(await page.evaluate('document.querySelector(".row[data-type=note] .row-item-preview").hidden'), false)
+  assert.equal(await page.evaluate('document.querySelectorAll("#legend .legend-item").length'), 2)
+  assert.deepEqual(await rows(page), before)
+  return 'curve and note visibility change without losing source, color or number'
+}
+
+async function testReorder(page) {
+  await graph(page)
+  await add(page, 'note')
+  await click(page, '.row[data-number="1"] .swatch')
+  const before = await rows(page)
+  const [fromX, fromY, toY] = await page.evaluate(`(() => {
+    const from = document.querySelector('.row[data-number="1"] .row-reorder')
+    from.scrollIntoView({ block: 'nearest' })
+    window.__qt213OriginalInput = document.querySelector('.row[data-number="1"] input')
+    const grip = from.getBoundingClientRect()
+    const target = document.querySelector('.row[data-number="3"]').getBoundingClientRect()
+    return [grip.x + grip.width / 2, grip.y + grip.height / 2, target.y + target.height * .8]
+  })()`)
+  await page.drag(fromX, fromY, fromX, toY)
+  assert.deepEqual(await rows(page), [before[1], before[2], before[0]])
+  assert.equal(await page.evaluate('window.__qt213OriginalInput === document.querySelector(\'.row[data-number="1"] input\')'), true)
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Move expression 1')
+  await key(page, 'ArrowUp', 'ArrowUp', 38, 1)
+  assert.deepEqual(await rows(page), [before[1], before[0], before[2]])
+  await key(page, 'Enter', 'Enter', 13)
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-pressed")'), 'true')
+  await key(page, 'ArrowUp', 'ArrowUp', 38)
+  assert.deepEqual(await rows(page), before)
+  await key(page, 'ArrowDown', 'ArrowDown', 40)
+  assert.deepEqual(await rows(page), [before[1], before[0], before[2]])
+  await page.key('Escape')
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-pressed")'), 'false')
+  assert.equal(await page.evaluate('document.querySelector("#graph-list-status").textContent'), 'Expression 1 moved to position 2 of 3')
+  return 'real pointer drag, keyboard moves, same editor DOM and graph identity'
+}
+
+async function testNarrow(page) {
+  await graph(page)
+  await page.s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 740, deviceScaleFactor: 1, mobile: false })
+  try {
+    await add(page, 'table')
+    await click(page, '#add-row')
+    const size = await page.evaluate(`(() => {
+      const rail = document.getElementById('rail')
+      const pane = document.getElementById('graph-pane')
+      const canvas = document.getElementById('graph-canvas').getBoundingClientRect()
+      const add = document.getElementById('add-item-menu').getBoundingClientRect()
+      return { railWidth: rail.clientWidth, scrollWidth: rail.scrollWidth, graphWidth: canvas.width,
+        graphBottom: canvas.bottom, railTop: rail.getBoundingClientRect().top,
+        paneWidth: pane.clientWidth, addLeft: add.left, addRight: add.right }
+    })()`)
+    assert.equal(size.scrollWidth, size.railWidth)
+    assert.ok(size.graphWidth >= size.paneWidth - 1)
+    assert.ok(size.graphBottom <= size.railTop + 1)
+    assert.ok(size.addLeft >= 0 && size.addRight <= 390)
+    await page.key('Escape')
+  } finally {
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  return '390px: no horizontal rail overflow or overlap with graph'
+}
+
+async function testMenuIsolation(page) {
+  await graph(page)
+  const hotkey = () => key(page, 'A', 'KeyA', 65, 9)
+  const menuHidden = () => page.evaluate('document.querySelector("#add-item-menu").hidden')
+  const paletteHidden = () => page.evaluate('document.querySelector("#command-palette").hidden')
+  await key(page, 'k', 'KeyK', 75, 2)
+  assert.equal(await paletteHidden(), false)
+  await hotkey()
+  assert.equal(await menuHidden(), true)
+  assert.equal(await page.evaluate('document.activeElement.id'), 'palette-search')
+  await page.key('Escape')
+
+  await hotkey()
+  assert.equal(await menuHidden(), false)
+  await key(page, 'k', 'KeyK', 75, 4)
+  assert.equal(await paletteHidden(), false)
+  assert.equal(await menuHidden(), true)
+  await page.key('Escape')
+  assert.equal(await paletteHidden(), true)
+  assert.equal(await menuHidden(), true)
+  assert.equal(await page.evaluate('document.activeElement.id'), 'add-row')
+
+  for (const shift of [0, 8]) {
+    await hotkey()
+    await page.key('Tab', shift)
+    assert.equal(await menuHidden(), true)
+    assert.equal(await page.evaluate('!document.querySelector("#add-item-menu").contains(document.activeElement)'), true)
+  }
+  await hotkey()
+  await click(page, '#rail-toggle')
+  assert.equal(await menuHidden(), true)
+  await hotkey()
+  assert.equal(await menuHidden(), true)
+  await click(page, '#rail-open')
+  await hotkey()
+  await click(page, '.row[data-number="1"] .swatch')
+  assert.equal(await menuHidden(), true)
+
+  await hotkey()
+  await key(page, '3', 'Digit3', 51, 1)
+  assert.equal(await page.evaluate('document.querySelector("#surface").dataset.view'), 'split')
+  assert.equal(await menuHidden(), true)
+  await hotkey()
+  assert.equal(await menuHidden(), true)
+  await key(page, 'k', 'KeyK', 75, 2)
+  await hotkey()
+  assert.equal(await page.evaluate('document.activeElement.id'), 'palette-search')
+  assert.equal(await menuHidden(), true)
+  await page.key('Escape')
+  await page.clickLabel('Solve')
+  await hotkey()
+  assert.equal(await menuHidden(), true)
+  return 'Graph and Split modal priority; Tab, Shift+Tab, outside click, collapse and view changes'
+}
+
+const waitForFrame = page => page.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
+
+async function gripPoints(page, number, targetNumber) {
+  return page.evaluate(`(() => {
+    const grip = document.querySelector('.row[data-number="${number}"] .row-reorder')
+    grip.scrollIntoView({ block: 'nearest' })
+    const g = grip.getBoundingClientRect()
+    const t = document.querySelector('.row[data-number="${targetNumber}"]').getBoundingClientRect()
+    const rail = document.querySelector('#rail')
+    const box = rail.getBoundingClientRect()
+    const header = rail.querySelector('.rail-head').getBoundingClientRect()
+    return [g.x + g.width / 2, g.y + g.height / 2, t.top + t.height * .8, box.right + 25, (header.top + header.bottom) / 2]
+  })()`)
+}
+
+function mouse(page, type, x, y, button = 'left') {
+  return page.s.send('Input.dispatchMouseEvent', {
+    type, x, y, button, buttons: type === 'mouseReleased' ? 0 : button === 'left' ? 1 : 2, clickCount: 1,
+  })
+}
+
+async function safeRail(page) {
+  await waitForFrame(page)
+  assert.equal(await page.evaluate('document.querySelectorAll(".row-moving, .drop-before, .drop-after").length'), 0)
+}
+
+async function testPointerCancellation(page) {
+  await graph(page)
+  await add(page, 'note')
+  const before = await rows(page)
+  const [x, y, otherY, outsideX, headerY] = await gripPoints(page, 1, 3)
+  await page.evaluate(`document.querySelector('#rows').addEventListener('pointerdown', event => {
+    if (event.target.closest('.row-reorder') && event.isPrimary && event.button === 0) window.__qt213PointerId = event.pointerId
+  }, true)`)
+  const start = async () => {
+    await mouse(page, 'mousePressed', x, y)
+    await mouse(page, 'mouseMoved', x, otherY)
+    assert.equal(await page.evaluate('document.querySelectorAll(".row-moving").length'), 1)
+  }
+  const verify = async () => {
+    await safeRail(page)
+    assert.deepEqual(await rows(page), before)
+  }
+
+  await mouse(page, 'mousePressed', x, y, 'right')
+  await mouse(page, 'mouseMoved', x, otherY, 'right')
+  await mouse(page, 'mouseReleased', x, otherY, 'right')
+  await verify()
+  await page.key('Escape')
+  await mouse(page, 'mousePressed', x, y)
+  await mouse(page, 'mouseMoved', x, y + 2)
+  await mouse(page, 'mouseReleased', x, y + 2)
+  await verify()
+
+  await page.evaluate(`(() => {
+    const grip = document.querySelector('.row[data-number="1"] .row-reorder')
+    grip.setPointerCapture = () => { throw new DOMException('test capture refused', 'NotFoundError') }
+  })()`)
+  await mouse(page, 'mousePressed', x, y)
+  await mouse(page, 'mouseMoved', x, otherY)
+  await mouse(page, 'mouseReleased', x, otherY)
+  await page.evaluate(`delete document.querySelector('.row[data-number="1"] .row-reorder').setPointerCapture`)
+  await verify()
+  assert.equal(await page.errorBanner(), '')
+
+  await start()
+  await mouse(page, 'mouseMoved', outsideX, otherY)
+  await mouse(page, 'mouseReleased', outsideX, otherY)
+  await verify()
+  await start()
+  await mouse(page, 'mouseMoved', x, headerY)
+  await mouse(page, 'mouseReleased', x, headerY)
+  await verify()
+  await start()
+  await page.key('Escape')
+  await mouse(page, 'mouseReleased', x, otherY)
+  await verify()
+  await start()
+  await page.evaluate('window.dispatchEvent(new Event("blur"))')
+  await mouse(page, 'mouseReleased', x, otherY)
+  await verify()
+  await start()
+  await page.evaluate(`(() => {
+    const grip = document.querySelector('.row[data-number="1"] .row-reorder')
+    grip.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 42, clientX: 0, clientY: 0 }))
+    document.querySelector('#rail-toggle').click()
+  })()`)
+  await mouse(page, 'mouseReleased', x, otherY)
+  await verify()
+  await click(page, '#rail-open')
+
+  await start()
+  await page.evaluate(`(() => {
+    const grip = document.querySelector('.row[data-number="1"] .row-reorder')
+    const id = window.__qt213PointerId
+    if (grip.hasPointerCapture(id)) grip.releasePointerCapture(id)
+  })()`)
+  await mouse(page, 'mouseMoved', x, otherY - 2)
+  await mouse(page, 'mouseReleased', x, otherY)
+  await verify()
+
+  await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 })
+  try {
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 0 }] })
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: otherY, id: 0 }] })
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+    await verify()
+  } finally {
+    await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+  }
+
+  const belowRows = await page.evaluate(`(() => {
+    const r = document.querySelector('#add-row').getBoundingClientRect()
+    return r.y + r.height / 2
+  })()`)
+  await page.drag(x, y, x, belowRows)
+  await safeRail(page)
+  assert.deepEqual(await rows(page), [before[1], before[2], before[0]])
+  return 'right click, threshold, capture refusal/loss, outside/header, Escape, blur, collapse and touch cancellation; successful repeat'
+}
+
+async function testEditorTargets(page) {
+  await graph(page)
+  await add(page, 'note')
+  if (await page.evaluate('document.querySelector("#graph-keyboard .keyboard-toggle").getAttribute("aria-expanded") !== "true"')) {
+    await click(page, '#graph-keyboard .keyboard-toggle')
+  }
+  await click(page, '#graph-keyboard [role="tab"][aria-label="Numeric keypad"]')
+  const digit = '#graph-keyboard [data-scientific-key="7"]'
+  const before = await rows(page)
+  await click(page, digit)
+  assert.deepEqual(await rows(page), before, 'typed active row must not write into a different expression')
+  await click(page, '.row[data-number="3"] .row-reorder')
+  await key(page, 'ArrowUp', 'ArrowUp', 38, 1)
+  assert.deepEqual(await rows(page), [before[0], before[2], before[1]])
+  await click(page, digit)
+  assert.deepEqual(await rows(page), [before[0], before[2], before[1]], 'moving a typed row must not retarget Graph keyboard')
+  await click(page, '.row[data-number="3"] .del')
+  assert.deepEqual(await rows(page), before.slice(0, 2))
+
+  const selector = '#rows .row[data-id="' + before[0].id + '"] .row-input'
+  const field = `document.querySelector(${JSON.stringify(selector)})`
+  // Deleting the typed row and focusing its surviving neighbor can scroll
+  // the first input behind the rail header. Bring the same editor into view
+  // before driving native pointer/keyboard input.
+  await page.evaluate(`${field}.scrollIntoView({ block: 'center', inline: 'nearest' })`)
+  await click(page, selector)
+  assert.equal(await page.evaluate(`document.activeElement === ${field}`), true, 'the visible first editor must take focus')
+  await page.key('a', 2)
+  await page.s.send('Input.insertText', { text: 'x+234+5' })
+  await page.waitFor(async () => (await page.evaluate(`${field}.value`)).replace(/\s/g, '') === 'x+234+5',
+    3000, 'the edited source must contain the entire token before testing its selection')
+  const previousSolve = await page.evaluate('document.querySelector("#solve-input").value')
+  const selected = await page.evaluate(`(() => {
+    const field = ${field}
+    // Select a complete token at supported structured-editor boundaries.
+    const start = field.value.indexOf('234')
+    field.setSelectionRange(start, start + 3)
+    window.__qt213Field = field
+    window.__qt213Range = [start, start + 3, field.value]
+    return [start, field.value.slice(field.selectionStart, field.selectionEnd)]
+  })()`)
+  assert.ok(selected[0] >= 0, 'the selected token must exist in the edited source')
+  assert.equal(selected[1], '234')
+  await waitForFrame(page)
+  const [x, y, otherY] = await gripPoints(page, 1, 2)
+  await page.drag(x, y, x, otherY)
+  const exact = await page.evaluate(`(() => {
+    const field = ${field}
+    return [field === window.__qt213Field, field.selectionStart, field.selectionEnd, field.value]
+  })()`)
+  assert.deepEqual(exact, [true, ...await page.evaluate('window.__qt213Range')])
+  const moved = await rows(page)
+  assert.equal(moved[1].id, before[0].id)
+  assert.equal(moved[1].color, before[0].color)
+  assert.equal(moved[1].number, before[0].number)
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Move expression 1')
+  await click(page, digit)
+  const updated = await rows(page)
+  assert.equal(updated[1].source.replace(/\s/g, ''), 'x+7+5')
+  assert.equal(updated[0].source, before[1].source)
+  assert.equal(await page.evaluate('document.querySelector("#solve-input").value'), previousSolve)
+  return 'typed item and reordered editor retain independent keypad targeting and native selection'
+}
+
+async function testBindingPrecedence(page) {
+  await graph(page)
+  await page.replaceField('Math input 1', 'a = 1')
+  await page.replaceField('Math input 2', 'a = 3')
+  await add(page, 'expression')
+  await page.replaceField('Math input 3', 'y = a*sin(x)')
+  const pixels = async () => {
+    await waitForFrame(page)
+    return page.evaluate('document.querySelector("#graph-canvas").toDataURL()')
+  }
+  const before = await pixels()
+  await click(page, '.row[data-number="2"] .swatch')
+  assert.equal(await pixels(), before, 'visibility of a slider definition should not change the plotted binding')
+  await click(page, '.row[data-number="2"] .row-reorder')
+  await key(page, 'ArrowUp', 'ArrowUp', 38, 1)
+  assert.deepEqual((await rows(page)).map(r => r.number), [2, 1, 3])
+  assert.equal(await pixels(), before, 'reordering duplicate definitions must not change the dependent plot')
+  await key(page, 'ArrowUp', 'ArrowUp', 38, 1)
+  assert.deepEqual((await rows(page)).map(r => r.number), [2, 1, 3])
+  await page.replaceField('Math input 2', 'a = 2')
+  assert.notEqual(await pixels(), before, 'editing the winning definition must actually update the plot')
+  return 'hide/reorder preserves duplicate slider precedence; editing the winner changes the canvas'
+}
+
+async function testScrollEdges(page) {
+  await graph(page)
+  await page.s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 740, deviceScaleFactor: 1, mobile: false })
+  try {
+    for (const type of ['note', 'table', 'folder', 'image', 'note', 'table', 'folder', 'image']) await add(page, type)
+    const before = await rows(page)
+    for (const direction of [-1, 1]) {
+      const [x, y, edge, scroll] = await page.evaluate(`(() => {
+        const rail = document.querySelector('#rail')
+        rail.scrollTop = Math.min(rail.scrollHeight - rail.clientHeight - 70, 190)
+        const r = rail.getBoundingClientRect()
+        const h = rail.querySelector('.rail-head').getBoundingClientRect()
+        const grip = [...rail.querySelectorAll('.row-reorder')].find(el => {
+          const b = el.getBoundingClientRect()
+          return b.top > h.bottom + 12 && b.bottom < r.bottom - 15
+        })
+        if (!grip) return []
+        const g = grip.getBoundingClientRect()
+        return [g.x + g.width / 2, g.y + g.height / 2, ${direction} < 0 ? h.bottom + 4 : r.bottom - 4, rail.scrollTop]
+      })()`)
+      assert(Number.isFinite(x) && Math.abs(y - edge) >= 5, 'no visible grip to test the mobile edge')
+      await mouse(page, 'mousePressed', x, y)
+      await mouse(page, 'mouseMoved', x, edge)
+      await page.waitFor(async () => {
+        const next = await page.evaluate('document.querySelector("#rail").scrollTop')
+        return direction * (next - scroll) >= 12
+      }, 2500, 'rail did not scroll toward the active mobile edge')
+      await page.key('Escape')
+      const stopped = await page.evaluate('document.querySelector("#rail").scrollTop')
+      await new Promise(r => setTimeout(r, 150))
+      assert.equal(await page.evaluate('document.querySelector("#rail").scrollTop'), stopped)
+      await mouse(page, 'mouseReleased', x, edge)
+      await safeRail(page)
+      assert.deepEqual(await rows(page), before)
+    }
+  } finally {
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  return '390px mixed rail scrolls at both edges and stops cleanly after Escape'
+}
+
+async function testOwnedPins(page) {
+  await graph(page)
+  await click(page, '.row[data-number="2"] .swatch')
+  const center = await page.evaluate(`(() => {
+    const r = document.querySelector('#graph-canvas').getBoundingClientRect()
+    return [r.x + r.width/2, r.y + r.height/2]
+  })()`)
+  await page.clickAt(...center)
+  assert.equal(await page.evaluate('document.querySelector("#curve-menu").hidden'), false)
+  await click(page, '.row[data-number="1"] .swatch')
+  assert.equal(await page.evaluate('document.querySelector("#curve-menu").hidden'), true)
+  assert.equal(await page.evaluate('document.querySelectorAll("#legend .legend-item").length'), 0)
+  await page.load()
+  await page.clickLabel('x^2 - 5x + 6 = 0')
+  await page.clickLabel('Graph this')
+  const rootTexts = async () => {
+    await page.resetPainted()
+    await click(page, '#zoom-in')
+    await click(page, '#zoom-out')
+    await waitForFrame(page)
+    const seen = await page.paintedTexts()
+    return { two: seen.includes('(2, 0)'), three: seen.includes('(3, 0)') }
+  }
+  const swatch = '.row[data-number="1"] .swatch'
+  assert.deepEqual(await rootTexts(), { two: true, three: true })
+  const initial = await rows(page)
+  await click(page, swatch)
+  assert.deepEqual(await rootTexts(), { two: false, three: false })
+  assert.equal(await page.evaluate('document.querySelector("#curve-menu").hidden'), true)
+  await click(page, swatch)
+  assert.deepEqual(await rootTexts(), { two: true, three: true })
+  assert.deepEqual(await rows(page), initial)
+  return 'hide removes the curve’s pins and hit menu; show restores pins and row identity'
+}
+
+async function testAngleAndPackIntegration(page) {
+  await graph(page)
+  await add(page, 'table')
+  const initial = await rows(page)
+  if (await page.evaluate('document.querySelector("#graph-keyboard .keyboard-toggle").getAttribute("aria-expanded") !== "true"')) {
+    await click(page, '#graph-keyboard .keyboard-toggle')
+  }
+  await click(page, '#graph-keyboard [role="tab"][aria-label="Numeric keypad"]')
+  await click(page, '#graph-keyboard [data-angle-mode="deg"]')
+  assert.equal(await page.evaluate('document.querySelector("#graph-angle-mode").hidden'), false)
+  assert.equal(await page.evaluate('document.querySelector("#surface").dataset.angleMode'), 'deg')
+  assert.deepEqual(await rows(page), initial)
+  await click(page, '#graph-keyboard [data-angle-mode="rad"]')
+  assert.equal(await page.evaluate('document.querySelector("#graph-angle-mode").hidden'), true)
+  assert.equal(await page.evaluate('document.querySelector("#surface").dataset.angleMode'), 'rad')
+  await page.waitFor(() => page.evaluate('window.__quotientPacks.isLoaded("graph2d")'), 3000, 'graph2d pack did not finish loading')
+  return 'typed rows survive current Rad/Deg graph invalidation; emitted Graph 2D pack still loads'
+}
+
+export const graphRailScenarios = [
+  ['QT-213 Add Item creates every rail item type', testKinds],
+  ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
+  ['QT-213 item visibility preserves row identity and contents', testVisibility],
+  ['QT-213 pointer and keyboard reorder existing graph rows', testReorder],
+  ['QT-213 mobile list and Add Item stay within the rail', testNarrow],
+  ['QT-213 Add Item respects modal focus and hidden rail states', testMenuIsolation],
+  ['QT-213 pointer reordering cleans up cancelled and invalid drags', testPointerCancellation],
+  ['QT-213 math selection stays with an expression, not a typed item', testEditorTargets],
+  ['QT-213 reordering and hiding do not change duplicate slider precedence', testBindingPrecedence],
+  ['QT-213 mixed mobile rows cancel auto-scroll at both edges', testScrollEdges],
+  ['QT-213 hidden graph rows hide their plot pins without losing them', testOwnedPins],
+  ['QT-213 typed rows preserve angle settings and the graph pack', testAngleAndPackIntegration],
+].map(([name, fn]) => ({ name, fn }))

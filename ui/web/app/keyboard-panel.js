@@ -86,7 +86,10 @@ export function keyboardInput(dock) {
   if (!rows) return null
   const focused = owner.activeElement
   if (focused?.matches('input.row-input') && rows.contains(focused)) return focused
-  return rows.querySelector('.row.active input.row-input') || rows.querySelector('input.row-input')
+  const active = rows.querySelector('.row.active')
+  // A selected note, table, folder or image is not permission to edit the
+  // first curve. Only an unselected list can use the normal first-row fallback.
+  return active ? active.querySelector('input.row-input') : rows.querySelector('input.row-input')
 }
 
 function connectTemplateButton(button, dock, id) {
