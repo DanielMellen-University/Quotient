@@ -55,7 +55,8 @@ and zoom math use the layout graph size for the live viewport.
 `scripts/shell_golden.py` renders `ui/goldens/shell-desktop-light.svg`,
 `shell-desktop-dark.svg`, `shell-narrow-light.svg`, and
 `shell-narrow-dark.svg` from the design tokens, checked by
-`scripts/check-ui.sh`. These are headless layout and palette
+`scripts/check-ui.sh`, which fetches the pinned Blood UI packages
+itself (I016). These are headless layout and palette
 snapshots mirroring the shell, not raster screenshots of the GPU
 surface; the Blood surface tests pin the live frame structure
 (controls, names, quads) at the same sizes and themes.
