@@ -408,6 +408,11 @@ export class MathEditor {
     const caret = focused && !empty ? this.doc.caret : null
     const selection = caret ? selectionEnvelope(this.doc) : null
     this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, selection)
+    const syntax = this.syntaxResult
+    if (!empty && syntax?.kind === 'invalid' && syntax.source === text) {
+      const targets = syntaxTargets(text, this.doc, syntax.range, syntax.parserKind)
+      if (targets.size) paintSyntaxTargets(this.view, targets)
+    }
     // The native input keeps its selection for platform integration, but
     // only the typeset range should be painted when that range is visible.
     this.host.classList.toggle('mq-struct-selected', !!selection && selection.from < selection.to)
@@ -613,4 +618,20 @@ export function syntaxTargets(source, doc, range, parserKind) {
   }
   collect(written, displayed, [])
   return targets
+}
+
+// Decorate the existing editor DOM after rendering; the static gallery and
+// matrix layout are unchanged when no diagnostic is present.
+function paintSyntaxTargets(view, targets) {
+  for (const row of view.querySelectorAll('.mq-row')) {
+    for (const child of row.children) {
+      const index = child.dataset.index
+      if (index === undefined) continue
+      const key = row.dataset.path + '#' + index
+      if (targets.has(key)) child.classList.add('mq-syntax-error')
+      if (targets.has(key + ':opening')) {
+        child.firstElementChild?.firstElementChild?.classList.add('mq-syntax-opening')
+      }
+    }
+  }
 }
