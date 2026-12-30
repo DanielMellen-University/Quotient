@@ -16,20 +16,28 @@ export function mountViewport(dialog) {
   let panMode = false
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
-  status.hidden = true
-  try { renderer = createRenderer(canvas) } catch { renderer = null }
-  if (!renderer) {
-    dialog.dataset.state = 'unavailable'
-    status.textContent = '3D needs WebGL. The 2D graph is still available.'
-    status.hidden = false
-    return () => { delete dialog.dataset.state; status.hidden = true }
+  function showState(state, text = '') {
+    const ready = state === 'ready'
+    dialog.dataset.state = state
+    controls.hidden = !ready
+    instructions.hidden = !ready
+    canvas.tabIndex = ready ? 0 : -1
+    status.hidden = ready
+    status.textContent = text
+    if (!ready) for (const label of labels) label.hidden = true
   }
-
-  controls.hidden = false
-  instructions.hidden = false
-  dialog.dataset.state = 'ready'
+  function beginRenderer() {
+    try { renderer = createRenderer(canvas) } catch { renderer = null }
+    if (renderer) {
+      showState('ready')
+      schedule()
+    } else {
+      showState('unavailable', '3D needs WebGL. The 2D graph is still available.')
+    }
+  }
   function render(now) {
     frame = 0
+    if (!renderer) return
     if (inertia && reducedMotion.matches) inertia = null
     if (inertia) {
       const step = advanceOrbit(camera, inertia, now - inertia.at)
@@ -95,7 +103,7 @@ export function mountViewport(dialog) {
 
   // Capture this pointer so a drag can finish outside the canvas.
   canvas.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0 || gesture) return
+    if (!renderer || !event.isPrimary || event.button !== 0 || gesture) return
     inertia = null
     gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: panMode || event.shiftKey, at: event.timeStamp, motion: null }
     canvas.setPointerCapture(event.pointerId)
@@ -147,15 +155,26 @@ export function mountViewport(dialog) {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) cancelGesture()
   }, listen)
+  canvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault()
+    cancelGesture()
+    renderer?.dispose()
+    renderer = null
+    showState('lost', 'The 3D graphics context was lost. Waiting for it to recover.')
+  }, listen)
+  canvas.addEventListener('webglcontextrestored', () => {
+    renderer?.dispose()
+    beginRenderer()
+  }, listen)
   const resize = new ResizeObserver(schedule)
   resize.observe(canvas)
-  schedule()
+  beginRenderer()
   return () => {
     abort.abort()
     cancelGesture()
     resize.disconnect()
     cancelAnimationFrame(frame)
-    renderer.dispose()
+    renderer?.dispose()
     panTool.setAttribute('aria-pressed', 'false')
     delete canvas.dataset.tool
     controls.hidden = true

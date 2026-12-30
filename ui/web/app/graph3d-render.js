@@ -87,6 +87,10 @@ export function createRenderer(canvas) {
   function dispose() {
     if (disposed) return
     disposed = true
+    if (!gl.isContextLost()) {
+      gl.useProgram(null)
+      gl.bindBuffer(gl.ARRAY_BUFFER, null)
+    }
     gl.deleteBuffer(geometry)
     gl.deleteProgram(handle)
   }
