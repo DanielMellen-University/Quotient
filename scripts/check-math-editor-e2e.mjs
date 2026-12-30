@@ -119,6 +119,30 @@ scenario('QT-149 Solve uses untrimmed v2 source and precisely underlines a Unico
   return 'real core contract, exact span, focus and accessibility'
 })
 
+scenario('QT-149 leaves incomplete fraction and matrix cells neutral without suppressing ragged matrix errors', async page => {
+  await page.load()
+  await observeSyntaxCore(page)
+  for (const source of ['2/', '[[1,],[2,3]]']) {
+    await syntaxWrite(page, 'Math input', source)
+    const incomplete = await syntaxSettled(page, solveSyntaxField, 'incomplete')
+    assert(incomplete.invalid === null && !incomplete.marks.length && incomplete.message === 'Fill the empty math slots.',
+      'a real empty slot was painted as invalid')
+  }
+  const ragged = '[[1],[2,3]]'
+  await syntaxWrite(page, 'Math input', ragged)
+  const invalid = await syntaxSettled(page, solveSyntaxField, 'invalid')
+  assert(invalid.invalid === 'true' && /same width/i.test(invalid.message), 'artificial empty padding suppressed RaggedMatrix')
+  const requests = (await page.evaluate('globalThis.__qt149Requests')).map(req => req.input.source)
+  assert(!requests.includes('2/') && !requests.includes('[[1,],[2,3]]') && requests.includes(ragged),
+    'only the real malformed source should go to core')
+  for (const [text, intent] of [['y=x^2', 'Equation'], ['int(x,x)', 'Integral'], ['[[1,2],[3,4]]', 'Matrix']]) {
+    await syntaxWrite(page, 'Math input', text)
+    const valid = await syntaxSettled(page, solveSyntaxField, 'valid')
+    assert(valid.message === 'Detected: ' + intent && valid.invalid === null, 'incorrect parser-confirmed intent: ' + text)
+  }
+  return 'neutral structured placeholders, ragged matrix error, and three intents'
+})
+
 // END QT149 LIVE SYNTAX
 
 scenario('solve input shows a typeset view and keeps its value', async page => {
