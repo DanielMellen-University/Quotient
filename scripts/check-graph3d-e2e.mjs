@@ -121,18 +121,20 @@ async function open3D() {
 
 async function gesture(dx, dy, observeRelease = false) {
   const { cx, cy } = await rect(canvas)
+  // Record at the actual release before allowing a busy CI runner to delay
+  // the test client. In particular, don't insert a CDP query between the last
+  // movement and release: a paused pointer intentionally does not coast.
+  if (observeRelease) await call(() => {
+    delete window.__qt235.releaseIndex
+    document.getElementById('graph3d-canvas').addEventListener('pointerup', () => {
+      window.__qt235.releaseIndex = window.__qt235.frames.length
+    }, { once: true })
+  })
   const before = await nFrames()
   await mouse('mousePressed', cx, cy, { button: 'left', buttons: 1, clickCount: 1 })
   await mouse('mouseMoved', cx + dx / 2, cy + dy / 2, { button: 'left', buttons: 1 })
   await sleep(24)
   await mouse('mouseMoved', cx + dx, cy + dy, { button: 'left', buttons: 1 })
-  // The browser records the frame index at pointerup, even when rAF and CDP
-  // replies arrive in different orders on a busy runner.
-  if (observeRelease) await call(() => {
-    document.getElementById('graph3d-canvas').addEventListener('pointerup', () => {
-      window.__qt235.releaseIndex = window.__qt235.frames.length
-    }, { once: true })
-  })
   await mouse('mouseReleased', cx + dx, cy + dy, { button: 'left', buttons: 0, clickCount: 1 })
   return newFrame(before)
 }
@@ -204,6 +206,25 @@ try {
     await wait('Number.isInteger(__qt235.releaseIndex) && new Set(__qt235.frames.slice(__qt235.releaseIndex).map(f => JSON.stringify(f.matrix))).size >= 2', 'camera stopped at pointer release')
     assert.notDeepEqual((await last()).matrix.slice(0, 12), home.slice(0, 12))
     assert.equal(await ev(q(canvas) + ".hasAttribute('data-dragging')"), false)
+  })
+
+  await check('reduced-motion drag stops at release', async () => {
+    await session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    })
+    try {
+      await cell(named('home'))
+      await gesture(97, 27, true)
+      await wait('Number.isInteger(__qt235.releaseIndex)', 'pointer release was not observed')
+      const settled = (await last()).matrix
+      await sleep(240)
+      assert.deepEqual((await last()).matrix, settled)
+      const count = await ev('new Set(__qt235.frames.slice(__qt235.releaseIndex).map(f => JSON.stringify(f.matrix))).size')
+      assert(count <= 1, 'camera coasted despite reduced motion')
+      assert.notDeepEqual(settled.slice(0, 12), home.slice(0, 12))
+    } finally {
+      await session.send('Emulation.setEmulatedMedia', { features: [] })
+    }
   })
 
   await check('pan tool translates without rotating', async () => {
