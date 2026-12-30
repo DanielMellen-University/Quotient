@@ -814,6 +814,46 @@ async function testCollapsedCurveKeyboard(page) {
   return 'clicked curve stays selected, collapsed editor and unrelated inputs remain untouched'
 }
 
+async function testFolderBands(page) {
+  await page.load()
+  await page.replaceField('Math input', 'x^2 - 4 < 0')
+  await page.key('Enter')
+  await page.waitFor(async () => Boolean(await page.find('Graph this')), 5000, 'inequality was not graphable')
+  await page.evaluate(`(() => {
+    const fill = CanvasRenderingContext2D.prototype.fillRect
+    window.__qt214BandPaints = 0
+    CanvasRenderingContext2D.prototype.fillRect = function (x, y, width, height) {
+      if (this.canvas.id === 'graph-canvas' && Math.abs(this.globalAlpha - .12) < .0001 && width > 0 && height > 0) {
+        window.__qt214BandPaints++
+      }
+      return fill.call(this, x, y, width, height)
+    }
+  })()`)
+  await page.clickLabel('Graph this')
+  const owners = await rows(page)
+  assert.ok(owners.length > 0 && owners.every(row => row.type === 'expression'))
+  const folderNumber = owners.length + 1
+  await add(page, 'folder')
+  for (const row of owners) await dragRowTo(page, row.number, folderNumber, .5)
+  await add(page, 'expression')
+  await page.replaceField('Math input ' + (folderNumber + 1), 'y = 1')
+  const painted = async () => {
+    await waitForFrame(page)
+    await page.evaluate('window.__qt214BandPaints = 0')
+    await click(page, '#zoom-in')
+    await click(page, '#zoom-out')
+    await waitForFrame(page)
+    return await page.evaluate('window.__qt214BandPaints') > 0
+  }
+  assert.equal(await painted(), true, 'the original inequality band must be drawn before hiding')
+  await click(page, numberRow(folderNumber) + ' .swatch')
+  assert.equal(await page.evaluate('document.querySelectorAll("#legend .legend-item").length'), 1)
+  assert.equal(await painted(), false, 'hidden owners must not leave their shading on an unrelated curve')
+  await click(page, numberRow(folderNumber) + ' .swatch')
+  assert.equal(await painted(), true, 'show restores the original band')
+  return 'the inequality solution band follows its owners, not another visible curve'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -838,4 +878,5 @@ export const graphRailScenarios = [
   ['QT-214 folders and notes stay in memory during a workspace session', testFolderSession],
   ['QT-214 short in-row drag does not leave a folder', testFolderShortDrag],
   ['QT-214 clicking a collapsed curve does not activate its hidden editor', testCollapsedCurveKeyboard],
+  ['QT-214 folder hiding suppresses and restores owned inequality shading', testFolderBands],
 ].map(([name, fn]) => ({ name, fn }))

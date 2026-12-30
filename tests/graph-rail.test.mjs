@@ -325,3 +325,35 @@ test('pointer movement inside its own row or folder block is not a membership ch
   assert.deepEqual(graphDropTarget(state.rows, rects, folder.id, 121), { id: root.id, where: 'after' })
   assert.equal(child.parentId, folder.id)
 })
+
+
+test('owned bands hide with their curves and never shade an unrelated curve after reorder', () => {
+  const graph = Object.create(GraphView.prototype)
+  const fills = []
+  const canvas = {
+    fillRect(...rect) { fills.push(['band', ...rect]) },
+    beginPath() {}, moveTo() {},
+    lineTo(x, y) { fills.push(['curve', x, y]) },
+    fill() {},
+  }
+  const first = { id: 10, color: 2, segments: [[1, 3, 2, 5]] }
+  const other = { id: 20, color: 4, segments: [[1, 30, 2, 50]] }
+  Object.assign(graph, { theme: 'dark', w: 200, h: 100, sx: x => x, sy: y => y,
+    bands: [
+      { x0: 1, x1: 2, toAxis: false, rowIds: [10] },
+      { x0: 1, x1: 2, toAxis: true, rowIds: [10] },
+    ],
+  })
+  const paint = curves => {
+    graph.curves = curves
+    fills.length = 0
+    graph.drawFills(canvas, {})
+    return [...fills]
+  }
+  assert.deepEqual(paint([other]), [])
+  assert.deepEqual(paint([]), [])
+  const both = [['band', 1, 0, 1, 100], ['curve', 1, 3], ['curve', 2, 5], ['curve', 2, 0]]
+  assert.deepEqual(paint([other, first]), both)
+  assert.deepEqual(paint([first]), both)
+  assert.equal(graph.bands.length, 2)
+})

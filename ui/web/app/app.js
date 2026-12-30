@@ -584,11 +584,18 @@ function graphThis() {
     row.color = state.rows.length - 1
     row.pinned = true
   }
-  if (plan.region) addRow(tidy(plan.region))
+  const region = plan.region ? addRow(tidy(plan.region)) : null
   state.active = state.rows[0] ? state.rows[0].id : 0
   const pinnedRows = state.rows.filter(row => row.pinned).map(row => row.id)
   graph.pins = plan.pins.map(p => ({ ...p, rowIds: pinnedRows }))
-  graph.bands = plan.bands.map(([x0, x1]) => ({ x0: x0 ?? -Infinity, x1: x1 ?? Infinity, toAxis: plan.bandsToAxis }))
+  // Definite-integral shading belongs to the integrand, not to whichever
+  // unrelated curve happens to be first after a reorder or folder hide.
+  const bandRows = plan.bandsToAxis ? pinnedRows.slice(0, 1)
+    : pinnedRows.length ? pinnedRows : region ? [region.id] : []
+  graph.bands = plan.bands.map(([x0, x1]) => ({
+    x0: x0 ?? -Infinity, x1: x1 ?? Infinity, toAxis: plan.bandsToAxis,
+    rowIds: bandRows.length ? bandRows : undefined,
+  }))
   renderRows()
   if (state.view !== 'split') setView('graph')
   else layoutGraph()
