@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderMembers, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphFolderMembers, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -332,16 +332,21 @@ const ITEM_ICONS = {
 const REORDER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"/></svg>'
 const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 
-function graphItemShell(r, preview) {
+function graphItemShell(r, preview, editor = '') {
   const { label } = graphItemType(r.type)
   return '<div class="row-kind" tabindex="-1" aria-label="' + label + ' ' + r.number +
-    '"><strong class="row-kind-title">' + label + '</strong>' +
+    '"><strong class="row-kind-title">' + label + '</strong>' + editor +
     '<div class="row-item-preview"' + (r.visible ? '' : ' hidden') + '>' + preview + '</div></div>'
 }
 
 function folderCount(row) {
   const count = graphFolderMembers(state.rows, row).length
   return count + (count === 1 ? ' item' : ' items')
+}
+
+function notePreview(source) {
+  return source ? '<div class="note-preview">' + graphNoteHtml(source) + '</div>'
+    : '<span class="row-kind-empty">Empty note</span>'
 }
 
 function graphItemBody(r) {
@@ -351,13 +356,14 @@ function graphItemBody(r) {
       '<tbody><tr><td>—</td><td>—</td></tr></tbody></table>')
   }
   if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty folder-count">' +
-    folderCount(r) + '</span>').replace('<div class="row-item-preview"', '<input class="folder-title" aria-label="Folder name ' +
-      r.number + '" maxlength="80" placeholder="Untitled folder" value="' + esc(r.title) + '">' +
-      '<div class="row-item-preview"')
+    folderCount(r) + '</span>', '<input class="folder-title" aria-label="Folder name ' +
+      r.number + '" maxlength="80" placeholder="Untitled folder" value="' + esc(r.title) + '">')
   if (r.type === 'image') {
     return graphItemShell(r, '<span class="row-image-placeholder">' + ITEM_ICONS.image + 'No image</span>')
   }
-  if (r.type === 'note') return graphItemShell(r, '<span class="row-kind-empty">Empty note</span>')
+  if (r.type === 'note') return graphItemShell(r, notePreview(r.source),
+    '<textarea class="note-input" aria-label="Edit note ' + r.number + '" maxlength="' + GRAPH_NOTE_LIMIT +
+    '" rows="2" placeholder="Inline math: \\(x^2\\)">\n' + esc(r.source) + '</textarea>')
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
     '"><div class="row-sub"></div></div>'
@@ -934,6 +940,11 @@ function wireRail() {
   wirePointerReorder(rows, rowOf)
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
+    if (r?.type === 'note' && e.target.matches('.note-input')) {
+      r.source = e.target.value.slice(0, GRAPH_NOTE_LIMIT)
+      rowEl(r).querySelector('.row-item-preview').innerHTML = notePreview(r.source)
+      return
+    }
     if (r?.type === 'folder' && e.target.matches('.folder-title')) {
       r.title = e.target.value.slice(0, 80)
       return
