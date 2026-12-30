@@ -19,7 +19,8 @@ Node.js. The first build needs one download before the offline checks can run.
 `python3 scripts/optimize-wasm.py --fetch` downloads the pinned release archive
 and verifies its SHA-256 before extracting it into `build/tools/`.
 `scripts/check-engine.sh` does this automatically before switching to offline
-mode. Later builds reuse the cached copy. If the cache is empty, run the fetch
+mode. `scripts/check-ui.sh` prepares the same cached tool when it runs on its
+own. Later builds reuse the cached copy. If the cache is empty, run the fetch
 command manually before running an optimization step offline.
 
 The optimizer tries `-Os --converge` and `-Oz --converge` and keeps the

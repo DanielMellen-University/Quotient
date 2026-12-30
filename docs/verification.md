@@ -69,8 +69,9 @@ bash scripts/check-engine.sh build/engine
 bash scripts/check-ui.sh build/ui-check
 ```
 
-`scripts/check-engine.sh` also runs `scripts/check-ui.sh`, so the first
-command covers both suites.
+`scripts/check-engine.sh` and `scripts/check-ui.sh` are separate checks.
+Run both to cover both suites. The first is offline and checks the engine
+and packs; the second fetches its own pinned Blood UI packages.
 
 | Check | Result |
 |---|---|
