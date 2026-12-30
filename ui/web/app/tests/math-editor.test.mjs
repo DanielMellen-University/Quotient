@@ -792,3 +792,10 @@ test('syntax targets mark only the nested bad token and do not guess at zero-len
   const glyph = 'π+😀'
   assert.deepEqual([...syntaxTargets(glyph, documentFromTyping(glyph), { start: 2, end: 4 })], ['#2'])
 })
+
+test('unclosed visible fences target only the opener and invisible radical delimiters stay message-only', () => {
+  for (const [source, expected] of [['(x+y', ['#0:opening']], ['sqrt(3', []], ['√(3', []]]) {
+    const start = source.indexOf('(')
+    assert.deepEqual([...syntaxTargets(source, documentFromTyping(source), { start, end: start + 1 }, 'UnclosedDelimiter')], expected)
+  }
+})

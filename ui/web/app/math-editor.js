@@ -579,7 +579,7 @@ function sameSyntaxNode(parsed, visible) {
 
 // Resolve parser spans against freshly parsed source, never against source
 // ranges left on the visible tree by a structured edit or an undo.
-export function syntaxTargets(source, doc, range) {
+export function syntaxTargets(source, doc, range, parserKind) {
   const targets = new Set()
   if (!range || range.start === range.end) return targets
   const written = documentFromTyping(source).root
@@ -598,12 +598,17 @@ export function syntaxTargets(source, doc, range) {
       const span = sourceRange(node)
       if (!span || span.start >= range.end || span.end <= range.start) return
       const shown = visible.children[index]
+      const key = pathKey(path) + '#' + index
+      if (parserKind === 'UnclosedDelimiter' && range.start === span.start && range.end === span.start + 1) {
+        const glyph = { paren: '(', bracket: '[', matrix: '[', abs: '|', floor: '⌊', ceil: '⌈' }[node.type]
+        if (glyph === source[range.start]) { targets.add(key + ':opening'); return }
+      }
       const inner = slotNames(node).find(name => {
         const slot = sourceRange(getSlot(node, name))
         return slot && slot.start <= range.start && slot.end >= range.end && slotNames(shown).includes(name)
       })
       if (inner) collect(getSlot(node, inner), getSlot(shown, inner), path.concat({ index, slot: inner }))
-      else targets.add(pathKey(path) + '#' + index)
+      else if (parserKind !== 'UnclosedDelimiter' || shown.type === 'token') targets.add(key)
     })
   }
   collect(written, displayed, [])
