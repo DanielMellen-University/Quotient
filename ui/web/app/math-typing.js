@@ -698,12 +698,52 @@ export function documentFromMathClipboard({ structure = '', latex = '', plain = 
 }
 
 // undefined means ordinary expression text, null means an invalid grid.
+// Tokenize only top-level separators. Nested calls/lists keep their commas;
+// a tab outside quotes/brackets wins over comma as the column delimiter.
 export function matrixClipboardRows(plain) {
-  if (!/[\t\r\n]/.test(plain)) return undefined
+  if (!/[,\t\r\n]/.test(plain)) return undefined
   if (plain.length > MATH_CLIPBOARD_LIMIT) return null
   const text = plain.replace(/\r\n?/g, '\n').replace(/\n$/, '')
-  const data = text.split('\n').map(line => line.split('\t'))
-  if (data.length === 1 && data[0].length === 1) return undefined
+  const closing = { '(': ')', '[': ']', '{': '}' }
+  const stack = [], parts = []
+  let field = '', quoted = false, closedQuote = false, invalid = false, tabs = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quoted) {
+      if (ch !== '"') field += ch
+      else if (text[i + 1] === '"') { field += '"'; i++ }
+      else { quoted = false; closedQuote = true }
+      continue
+    }
+    if (!stack.length && (ch === ',' || ch === '\t' || ch === '\n')) {
+      parts.push([field, ch])
+      field = ''
+      tabs ||= ch === '\t'
+      closedQuote = false
+      continue
+    }
+    if (!stack.length && ch === '"' && !field.trim() && !closedQuote) { quoted = true; continue }
+    if (closedQuote && ch.trim()) invalid = true
+    if (Object.hasOwn(closing, ch)) stack.push(closing[ch])
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      if (stack.pop() !== ch) invalid = true
+    }
+    field += ch
+  }
+  if (!parts.length) return quoted && /^\s*"/.test(text) ? null : undefined
+  if (invalid || quoted || stack.length) return null
+  const data = [[]]
+  const delimiter = tabs ? '\t' : ','
+  let cell = ''
+  for (const [value, separator] of [...parts, [field, '\n']]) {
+    cell += value
+    if (separator === delimiter || separator === '\n') {
+      data.at(-1).push(cell)
+      cell = ''
+      if (separator === '\n') data.push([])
+    } else cell += separator
+  }
+  data.pop()
   const width = data[0].length
   if (data.length > MATRIX_EDIT_LIMIT || width > MATRIX_EDIT_LIMIT ||
       data.some(line => line.length !== width)) return null

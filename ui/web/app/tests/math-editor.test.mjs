@@ -621,3 +621,17 @@ test('matrix clipboard parses CRLF TSV, including empty fields and vector rows',
   assert.equal(matrixClipboardRows('1\n'), undefined)
   assert.equal(matrixClipboardRows(Array(17).fill('1').join('\t')), null)
 })
+
+test('matrix clipboard CSV preserves commas inside nested expressions and quoted fields', () => {
+  const cells = matrixClipboardRows('sin(x,y),"min(3,4)"\n[[1,2]],5')
+  assert.deepEqual(cells.map(line => line.length), [2, 2])
+  assert.equal(cells[0][0].children[0].value, 'sin')
+  assert.equal(cells[0][1].children[0].value, 'min')
+  assert.equal(cells[1][0].children[0].type, 'matrix')
+  assert.equal(matrixClipboardRows('sin(x,y)'), undefined)
+  assert.equal(matrixClipboardRows('[[1,2],[3,4]]'), undefined)
+  assert.equal(matrixClipboardRows('1,"min(3,4)'), null)
+  assert.equal(matrixClipboardRows('1,2]'), null)
+  assert.equal(matrixClipboardRows('1,2\n3'), null)
+  assert.deepEqual(matrixClipboardRows('sin(x,y)\t2\n3\t4').map(line => line.length), [2, 2])
+})
