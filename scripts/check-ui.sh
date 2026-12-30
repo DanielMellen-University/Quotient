@@ -22,6 +22,8 @@ export UI_CLANG=${UI_CLANG:-${BLOOD_CC:-$(command -v clang)}}
 export BLOOD_CC="$root/scripts/clang-ui.py"
 
 cd -- "$root"
+printf '%s\n' '+ blood pkg fetch'
+blood pkg fetch
 python3 scripts/design_golden.py --check
 python3 scripts/check-media.py
 python3 tests/test_design_golden.py
