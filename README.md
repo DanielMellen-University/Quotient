@@ -135,10 +135,13 @@ If Clang or `wasm-ld` is not on your PATH, set `BLOOD_CC` and `BLOOD_WASM_LD` to
 ### Run all checks
 
 ```sh
-bash scripts/check-engine.sh
+bash scripts/check-engine.sh build/engine
+bash scripts/check-ui.sh build/engine/ui
 ```
 
-This runs the engine and UI tests, builds the native library and the engine WASM module, checks the WASM size and memory budgets, runs the golden, corpus, and fuzz checks, runs the engine benchmarks, builds the web bundle, runs the graph performance and browser smoke checks, and builds the desktop binary.
+The engine check is offline and engine-only after preparing Binaryen. It tests the engine and its packs, builds the native library and the engine WASM module, checks the WASM size and memory budgets, runs the golden, corpus, and fuzz checks, and runs the engine benchmarks.
+
+The UI check fetches the pinned Blood UI packages itself. It runs the UI tests, builds the web bundle, runs the graph performance and browser smoke checks, and builds the desktop binary. Either command can run on its own; the output paths above let the UI check reuse the modules built by the engine check.
 
 ### Web build
 
@@ -148,7 +151,7 @@ bash scripts/build-ui-web.sh build/ui-web
 python3 -m http.server 8931 --directory build/ui-web
 ```
 
-`check-ui.sh` runs the UI tests and builds the bundle into `build/ui-check/web`. `build-ui-web.sh` builds just the bundle into the directory you give it. Open <http://localhost:8931/> to use the app. Browsers do not load WebAssembly from a `file://` page, so serve the folder over HTTP.
+`check-ui.sh` fetches the pinned Blood UI packages, runs the UI tests, and builds the bundle into `build/ui-check/web`. `build-ui-web.sh` builds just the bundle into the directory you give it. Open <http://localhost:8931/> to use the app. Browsers do not load WebAssembly from a `file://` page, so serve the folder over HTTP.
 
 To run the browser checks on their own:
 

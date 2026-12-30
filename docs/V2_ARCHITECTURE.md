@@ -963,9 +963,12 @@ calls `quotient_call`, decodes the response, and frees both buffers.
 
 ## 21. CI and size gate integration
 
-CI runs `scripts/check-engine.sh` and `scripts/check-ui.sh` from the existing
-workflow. The workflow files are not changed. New checks are added to those
-scripts or to scripts they call.
+CI runs `scripts/check-engine.sh` in an engine-only copy of the workspace.
+`scripts/check-ui.sh` fetches its own Blood UI packages and runs separately.
+If the workflow has no direct `scripts/check-ui.sh` step, the final native
+smoke test calls `scripts/check-ci-ui.py`, which runs the UI checks and
+propagates their exit status. Adding a direct UI step disables this fallback.
+New checks are added to those scripts or to scripts they call.
 
 ### Size gates
 

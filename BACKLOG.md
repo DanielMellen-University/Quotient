@@ -13,8 +13,8 @@ rules. A completion marker links the merged work by PR number.
 - **QT-007:** Clean engine::api module with versioned JSON contract and WASM cdylib ABI (done, #7)
 - **QT-008:** Engine test harness: golden runner, property helpers, and parser fuzz target (done, #12)
 - **QT-009:** UI Spike (Go/No-Go): Blood ui.web + Linux desktop prototype against the polish bar (done, GO, see docs/UI_SPIKE.md)
-- **QT-010:** Minimalist design system in Blood pkg/ui (tokens, light/dark palettes, motion)
-- **QT-011:** Blood ui.App&lt;Msg&gt; shell with Solve and Graph tabs and responsive layout
+- **QT-010:** Minimalist design system in Blood pkg/ui (tokens, light/dark palettes, motion) (done, #22)
+- **QT-011:** Blood ui.App&lt;Msg&gt; shell with Solve and Graph tabs and responsive layout (done, #23)
 - **QT-012:** Keyboard-first math input bar in Blood pkg/ui with live validation and error underlines
 - **QT-013:** Custom math typesetter v1 in Blood pkg/ui (fractions, exponents, subscripts, radicals)
 - **QT-014:** [Fallback only if QT-009 is no-go] Flutter 3.50.4 web scaffold and typed dart:js_interop WASM bridge
