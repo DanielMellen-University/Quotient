@@ -635,3 +635,14 @@ test('matrix clipboard CSV preserves commas inside nested expressions and quoted
   assert.equal(matrixClipboardRows('1,2\n3'), null)
   assert.deepEqual(matrixClipboardRows('sin(x,y)\t2\n3\t4').map(line => line.length), [2, 2])
 })
+
+test('plain spreadsheet rectangles may include independent TeX math cells', () => {
+  const csv = matrixClipboardRows(String.raw`\alpha,2` + '\n3,4')
+  assert.deepEqual(csv.map(line => line.map(slot => slot.children[0].value)), [['alpha', '2'], ['3', '4']])
+  const tsv = matrixClipboardRows(String.raw`\frac{1}{2}` + '\t2\n3\t4')
+  assert.equal(tsv[0][0].children[0].type, 'frac')
+  assert.deepEqual(tsv.map(line => line.length), [2, 2])
+  assert.equal(matrixClipboardRows(String.raw`$\alpha,2$`), undefined)
+  assert.equal(matrixClipboardRows(String.raw`\(x,y\)`), undefined)
+  assert.equal(matrixClipboardRows(String.raw`\[x,y\]`), undefined)
+})

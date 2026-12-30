@@ -15,7 +15,7 @@ import {
 import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertScientificKey, insertSizedMatrix, insertTemplateByName } from './math-templates.js'
-import { documentFromClipboardLatex, documentFromInputSelection, documentFromMathClipboard, documentFromTyping, matrixClipboardRows, offsetForPosition } from './math-typing.js'
+import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, matrixClipboardRows, offsetForPosition } from './math-typing.js'
 
 // A same-source selection refresh rebuilds spans, not user input. Carry
 // over keyboard-glyph provenance only at an unchanged matching token path.
@@ -199,8 +199,7 @@ export class MathEditor {
     this.sync()
     let pasted = documentFromMathClipboard({ latex, structure })
     if (!pasted && matrixCellAt(this.doc)) {
-      if (/\\[A-Za-z[]|^\s*\$/.test(plain)) pasted = documentFromClipboardLatex(plain)
-      const cells = pasted ? undefined : matrixClipboardRows(plain)
+      const cells = matrixClipboardRows(plain)
       if (cells !== undefined) {
         event.preventDefault()
         if (cells) this.applyEdit(doc => pasteMatrixCells(doc, cells))

@@ -684,7 +684,7 @@ export function documentFromMathClipboard({ structure = '', latex = '', plain = 
   const parsed = documentFromClipboardLatex(latex)
   if (parsed) return parsed
   if (typeof plain !== 'string' || !plain.trim() || plain.length > MATH_CLIPBOARD_LIMIT) return null
-  if (/\\[A-Za-z]|^\s*\$/.test(plain)) {
+  if (/\\[A-Za-z[(]|^\s*\$/.test(plain)) {
     const formatted = documentFromClipboardLatex(plain)
     if (formatted) return formatted
   }
@@ -703,6 +703,11 @@ export function documentFromMathClipboard({ structure = '', latex = '', plain = 
 export function matrixClipboardRows(plain) {
   if (!/[,\t\r\n]/.test(plain)) return undefined
   if (plain.length > MATH_CLIPBOARD_LIMIT) return null
+  const trimmed = plain.trim()
+  for (const [open, close] of [['$$', '$$'], ['$', '$'], ['\\(', '\\)'], ['\\[', '\\]']]) {
+    const end = trimmed.indexOf(close, open.length)
+    if (trimmed.startsWith(open) && end >= open.length && end === trimmed.length - close.length) return undefined
+  }
   const text = plain.replace(/\r\n?/g, '\n').replace(/\n$/, '')
   const closing = { '(': ')', '[': ']', '{': '}' }
   const stack = [], parts = []
@@ -748,7 +753,10 @@ export function matrixClipboardRows(plain) {
   if (data.length > MATRIX_EDIT_LIMIT || width > MATRIX_EDIT_LIMIT ||
       data.some(line => line.length !== width)) return null
   try {
-    return data.map(line => line.map(field => documentFromTyping(field.trim()).root))
+    return data.map(line => line.map(field => {
+      const source = field.trim()
+      return documentFromMathClipboard({ plain: source })?.root ?? emptyRow()
+    }))
   } catch {
     return null
   }

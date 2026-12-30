@@ -526,6 +526,20 @@ async function matrixCsvAndMathPaste(page) {
   assert.equal(await pasteCells(page, '8,9\n10,11', '\\frac{2}{3}'), true)
   assert.equal(await run(page, () => document.querySelectorAll('#solve-form .mq-cell .mq-frac').length), 1)
   assert.equal(await run(page, () => document.querySelectorAll('#solve-form .mq-cell').length), 4)
+  await page.key('z', 2)
+  const texCsv = String.raw`\alpha,2` + '\n3,4'
+  assert.equal(await pasteCells(page, texCsv), true)
+  assert.equal((await matrixSource(page)).replaceAll(/\s/g, ''), '[[alpha,2],[3,4]]')
+  await page.key('z', 2)
+  const texTsv = String.raw`\frac{1}{2}` + '\t2\n3\t4'
+  assert.equal(await pasteCells(page, texTsv), true)
+  assert.equal(await run(page, () => document.querySelectorAll('#solve-form .mq-cell .mq-frac').length), 1)
+  assert.equal((await matrixSource(page)).replaceAll(/\s/g, ''), '[[1/2,2],[3,4]]')
+  await page.key('z', 2)
+  assert.equal(await pasteCells(page, '1,2\n3,4', '', JSON.stringify({
+    version: 1, root: { type: 'row', children: [{ type: 'token', kind: 'number', value: '8' }] },
+  })), true)
+  assert.equal((await matrixSource(page)).replaceAll(/\s/g, ''), '[[8,],[,]]')
   return 'nested commas, ragged CSV rejection, and LaTeX precedence'
 }
 
