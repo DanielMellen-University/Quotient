@@ -422,6 +422,20 @@ scenario('QT266 changing the problem retires an unrelated pack retry', async sit
   return 'the old retry disappears; only explicit submit fetches the new domain'
 })
 
+scenario('QT266 a real scalar zero survives linalg result adaptation', async site => {
+  const page = await open(site, '')
+  await solveText(page, '[[0,2],[3,4]][1;1]')
+  await page.waitFor(async () => (await output(page)).answer === '0', 10000, 'the scalar zero was lost or treated as empty')
+  const snapshot = await page.evaluate(`(() => {
+    const answer = document.querySelector('#solve-output .answer'), card = answer.closest('.result')
+    return { exact: answer.dataset.answer, copy: !!card.querySelector('[data-act=copy]'),
+      graph: !!card.querySelector('[data-act=graph]'), verified: !!card.querySelector('.tag.ok') }
+  })()`)
+  assert(snapshot.exact === '0' && snapshot.copy && !snapshot.graph && !snapshot.verified, 'the card did not preserve the unverified, exact scalar result without graphing')
+  assert(site.packRequests('quotient_linalg.wasm') === 1, 'the scalar matrix indexing request did not use the real linalg pack')
+  return 'computed zero is visible and copyable, with no fabricated verification'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
