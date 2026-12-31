@@ -300,13 +300,14 @@ function cancelPendingSolve() {
   return true
 }
 
-async function solve() {
+async function solve(previous) {
   keyboardRetry = null
-  const text = $('solve-input').value.trim()
+  const text = previous?.text ?? $('solve-input').value.trim()
   const seq = ++solveSeq
-  const action = state.action
+  const action = previous?.action ?? state.action
   const angleMode = engine.angleMode
-  const op = state.operation ? getOperationSafe(state.operation) : operationForChip(action)
+  const opId = previous?.opId ?? state.operation
+  const op = opId ? getOperationSafe(opId) : operationForChip(action)
   const packId = packForOperation(op.id, text, t => packForSolve(t, action))
   pendingSolve = { seq, text }
   // Show the indicator only when this solve has to wait for a pack download.
@@ -353,13 +354,14 @@ async function solve() {
       } catch { /* preserve the bridge result for unsupported pack responses */ }
     }
   }
-  state.solved = { text, r, action, angleMode }
+  const replayPack = got.status === 'ready' && ['algebra', 'calculus', 'linalg'].includes(packId)
+  state.solved = { text, r, action, angleMode, opId: op.id, replayPack }
   $('solve-output').innerHTML = resultHtml(text, r)
-  if (state.view === 'split' && r.ok && r.plottable) graphThis()
+  if (!previous && state.view === 'split' && r.ok && r.plottable) graphThis()
 }
 
-function solveSafely() {
-  solve().catch(fail)
+function solveSafely(previous) {
+  solve(previous).catch(fail)
 }
 
 function useExample(ex) {
@@ -1390,6 +1392,10 @@ function wireAngleMode() {
     updateHint()
     if (!previous && !displayed) return
     state.solved = null
+    if (previous?.replayPack && !keyboardResult) {
+      solveSafely(previous)
+      return
+    }
     if (previous && !keyboardResult) {
       engine.bind(bindings())
       if (engine.angleMode === 'deg' || previous.action !== undefined || previous.curve) {

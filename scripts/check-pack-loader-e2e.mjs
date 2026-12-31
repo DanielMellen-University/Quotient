@@ -343,6 +343,23 @@ scenario('QT266 named calculus honors the active degree mode and its symbolic bo
   } finally { await angle('rad') }
 })
 
+scenario('QT266 angle changes replay the displayed matrix through its cached pack', async site => {
+  const page = await open(site, '')
+  const readAnswer = () => page.evaluate("document.querySelector('#solve-output .answer')?.dataset.answer || ''")
+  const angle = mode => page.evaluate(`import('./keyboard-panel.js').then(k => k.chooseAngleMode(${JSON.stringify(mode)}))`)
+  const want = '[[1 / 2, 0], [0, 1 / 4]]'
+  try {
+    await solveText(page, '[[2,0],[0,4]]^-1')
+    await page.waitFor(async () => (await readAnswer()) === want, 10000, 'the matrix answer did not reach the card')
+    for (const mode of ['deg', 'rad']) {
+      await angle(mode)
+      await page.waitFor(async () => (await readAnswer()) === want, 5000, 'angle change restored the old matrix error')
+      assert(site.packRequests('quotient_linalg.wasm') === 1, 'angle change redownloaded linalg')
+    }
+    return 'cached matrix inverse remains correct across both angle settings'
+  } finally { await angle('rad') }
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
