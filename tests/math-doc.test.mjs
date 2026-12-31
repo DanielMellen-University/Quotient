@@ -869,6 +869,18 @@ test('QT-143 every logic key reaches the current compiled parser with its intend
   }
 })
 
+test('A singleton beside a set operator retains its braces in the edited source', () => {
+  for (const [input, expected] of [
+    ['x∈{1}', 'x ∈ {1}'], ['{1}∪{2}', '{1} ∪ {2}'],
+    ['∁{x}', 'complement {x}'], ['x∉{y+1}', 'x ∉ {y + 1}'],
+  ]) {
+    const doc = documentFromTyping(input)
+    assert.equal(toEditorSource(doc), expected)
+    assert.equal(toEditorSource(documentFromTyping(expected)), expected)
+  }
+  assert.equal(toEditorSource(documentFromTyping('2{x+1}')), '2x + 1')
+})
+
 test('random edit sequences keep the invariants after every edit', () => {
   let seed = 11
   const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }

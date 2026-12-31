@@ -24,6 +24,8 @@ import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT, toEditorSource } fro
 const ACCENT_KIND = new Map(Object.entries(ACCENT_MARKS).map(([kind, mark]) => [mark, kind]))
 const LOGIC_ATOM = new Set(LOGIC_PREFIX_GLYPHS + '∅ℕℤℚℝℂ')
 const LOGIC_INFIX = new Set(LOGIC_INFIX_GLYPHS)
+const SET_CONTEXT = new Set('∈∉⊂⊆⊃⊇∪∩∁')
+const isSetContext = glyph => SET_CONTEXT.has(glyph)
 
 function lex(source) {
   const tokens = []
@@ -315,6 +317,8 @@ class TypingParser {
   // Braces around piecewise cases, sets, and restrictions are displayed.
   // Plain grouping braces, like those of scripts and radicals, stay hidden.
   literalBraces() {
+    const before = this.tokens[this.at - 2]?.text
+    if (isSetContext(before)) return true
     let depth = 0
     let nested = 0
     for (let k = 0; ; k++) {
@@ -322,7 +326,7 @@ class TypingParser {
       if (t.type === 'eof') return false
       if (t.type === '{') { nested++; depth++; continue }
       if (t.type === '}') {
-        if (nested === 0) return k === 0
+        if (nested === 0) return k === 0 || isSetContext(this.peek(k + 1).text)
         nested--
         depth--
         continue
