@@ -51,3 +51,50 @@ async function pointListScenario(page) {
 export const graphPointScenarios = [
   { name: 'QT216 real point-list rendering and inspection', fn: pointListScenario },
 ]
+
+async function typeField(page, selector, value) {
+  await control(page, selector)
+  await page.key('a', 2)
+  await page.s.send('Input.insertText', { text: value })
+}
+
+async function option(page, selector, value) {
+  await control(page, selector)
+  await page.evaluate('(() => {const e=document.querySelector(' + JSON.stringify(selector) + '); e.value=' +
+    JSON.stringify(value) + '; e.dispatchEvent(new Event("input",{bubbles:true})); e.blur()})()')
+}
+
+async function labelScenario(page) {
+  await graph(page)
+  const row = '.row[data-number="1"]'
+  await page.replaceField('Math input 1', '(1,2)')
+  await page.replaceField('Math input 2', 'y=a*x')
+  await page.clickLabel('Add slider: a')
+  await page.replaceField('Slider value-a', '2')
+  await control(page, row + ' .point-label-controls summary')
+  await typeField(page, row + ' [data-point-label="text"]', 'Point A')
+  await page.resetPainted()
+  await hover(page, 1, 2)
+  await painted(page, 'Point A  (1, 2)')
+  await typeField(page, row + ' [data-point-label="text"]', 'Area: ' + '$' + '{a}')
+  await option(page, row + ' [data-point-label="position"]', 'right')
+  await option(page, row + ' [data-point-label="size"]', 'large')
+  await option(page, row + ' [data-point-label="visibility"]', 'always')
+  await painted(page, 'Area: 2')
+  await page.resetPainted()
+  await page.replaceField('Slider value-a', '3')
+  await page.key('Tab')
+  await painted(page, 'Area: 3')
+  const point = await world(page, 1, 2)
+  const root = await page.evaluate('document.querySelector("#graph-canvas").getBoundingClientRect().x')
+  const labelX = await page.evaluate('window.__e2eTexts.findLast(v=>v.text === "Area: 3").x')
+  assert.ok(root + labelX > point[0], 'right-positioned label was not right of its point')
+  await option(page, row + ' [data-point-label="visibility"]', 'hidden')
+  await page.resetPainted()
+  await hover(page, 1, 2)
+  await painted(page, '(1, 2)')
+  assert.ok(!(await page.paintedTexts()).some(text => text.includes('Area:')), 'hidden label still painted')
+  return 'static text, live slider template, right and large choices, hidden label retains coordinates'
+}
+
+graphPointScenarios.push({ name: 'QT216 static and live point labels through the graph controls', fn: labelScenario })
