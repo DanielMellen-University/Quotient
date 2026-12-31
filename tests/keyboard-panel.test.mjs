@@ -3,7 +3,8 @@ import test from 'node:test'
 import { readFileSync } from "node:fs"
 import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardInput, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
-import { createDocument } from '../ui/web/app/math-doc.js'
+import { createDocument, token } from '../ui/web/app/math-doc.js'
+import { toEngineSource } from '../ui/web/app/math-serialize.js'
 import { insertNode, insertTemplate } from '../ui/web/app/math-edit.js'
 import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
 
@@ -133,5 +134,15 @@ test('Subset and superset keys preserve direction and properness', () => {
     ['subset', '⊂'], ['subseteq', '⊆'], ['superset', '⊃'], ['superseteq', '⊇'],
   ]) {
     assert.deepEqual(logicInsertion(key), { type: 'token', kind: 'operator', value })
+  }
+})
+
+test('Quantifier keys start statements without becoming ordinary names', () => {
+  for (const [key, value] of [['forall', '∀'], ['exists', '∃']]) {
+    const inserted = logicInsertion(key)
+    const doc = createDocument([inserted, token('x', 'identifier'), token(','),
+      token('x', 'identifier'), token('∈', 'operator'), token('ℝ')])
+    assert.equal(inserted.kind, 'symbol')
+    assert.equal(toEngineSource(doc).source, value + 'x, x ∈ ℝ')
   }
 })

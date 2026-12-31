@@ -184,7 +184,12 @@ logicFamily('membership', 'Membership and inclusion', [
   ['superseteq', '⊇', 'Is a superset of'],
 ])
 
-for (const name of ['forall', 'exists', 'and', 'or', 'not', 'xor', 'union', 'intersection', 'emptyset']) {
+logicFamily('quantifiers', 'Quantifiers', [
+  ['forall', '∀', 'For all', 'symbol'],
+  ['exists', '∃', 'There exists', 'symbol'],
+])
+
+for (const name of ['and', 'or', 'not', 'xor', 'union', 'intersection', 'emptyset']) {
   add(name, 'logic', () => ({ nodes: [id(name)] }))
 }
 
