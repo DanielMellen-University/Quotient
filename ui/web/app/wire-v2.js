@@ -37,7 +37,7 @@ function hostError(code, message, extra = {}) {
 // in the same codec without changing the pack or its schema.
 function usesHostNotation(node) {
   if (node.type === 'row') return node.children.some(usesHostNotation)
-  if (Object.hasOwn(ACCENT_MARKS, node.type) || limitApproachSign(node) || presetPostfix(node) === 'prime' ||
+  if (Object.hasOwn(ACCENT_MARKS, node.type) || limitApproachSign(node) || ['prime', 'double-prime'].includes(presetPostfix(node)) ||
       (node.type === 'token' && node.kind === 'symbol' && node.value === '∁')) return true
   return slotNames(node).some(name => usesHostNotation(getSlot(node, name)))
 }

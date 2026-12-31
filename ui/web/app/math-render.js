@@ -37,6 +37,7 @@ const UPRIGHT_FUNCTIONS = new Set([
 export function tokenGlyph(node) {
   if (node.kind === 'symbol' && node.value === 'deg') return '°'
   if (node.kind === 'symbol' && node.value === 'prime') return '′'
+  if (node.kind === 'symbol' && node.value === 'double-prime') return '″'
   if (GLYPHS[node.value] !== undefined && (node.kind !== 'identifier' || node.value.length > 1)) return GLYPHS[node.value]
   return node.value
 }

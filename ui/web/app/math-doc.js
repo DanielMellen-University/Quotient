@@ -111,7 +111,7 @@ export function presetPostfix(node) {
   if (node?.type !== 'sup' || node.upper.children.length !== 1) return null
   const mark = node.upper.children[0]
   return mark.type === 'token' && mark.kind === 'symbol' &&
-    (mark.value === 'deg' || mark.value === 'prime') ? mark.value : null
+    ['deg', 'prime', 'double-prime'].includes(mark.value) ? mark.value : null
 }
 
 // Editor rendering and clipboard text must show the same mathematical

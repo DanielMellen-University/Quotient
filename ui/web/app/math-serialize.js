@@ -64,7 +64,7 @@ function engineBase(base) {
 
 function notationSuffix(node) {
   const preset = presetPostfix(node)
-  return preset === 'deg' ? '°' : preset === 'prime' ? '′' : null
+  return preset === 'deg' ? '°' : preset === 'prime' ? '′' : preset === 'double-prime' ? '″' : null
 }
 
 let preserveDegreeMarks = false
@@ -73,7 +73,7 @@ function serializedPower(node, base, exponent) {
     if (!base) return '°'
     return preserveDegreeMarks ? '(' + base + ')°' : '(' + base + ' * pi / 180)'
   }
-  if (notationSuffix(node) === '′') return base + '′'
+  if (notationSuffix(node)) return base + notationSuffix(node)
   return base + '^' + exponent
 }
 
@@ -401,6 +401,7 @@ function latexToken(node) {
   const v = node.value
   if (node.kind === 'symbol' && v === 'deg') return BS + 'circ'
   if (node.kind === 'symbol' && v === 'prime') return BS + 'prime'
+  if (node.kind === 'symbol' && v === 'double-prime') return BS + 'prime' + BS + 'prime'
   if (Object.hasOwn(LOGIC_LATEX, v)) return BS + LOGIC_LATEX[v]
   if (Object.hasOwn(NUMBER_SET_LETTERS, v)) return BS + 'mathbb{' + NUMBER_SET_LETTERS[v] + '}'
   if (LATEX_SYMBOLS[v]) return LATEX_SYMBOLS[v]

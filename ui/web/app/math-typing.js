@@ -78,9 +78,11 @@ function lex(source) {
       i++
       continue
     }
-    if (ch === '′' || ch === "'") {
-      tokens.push({ type: 'prime', text: 'prime', start, end: i + 1 })
-      i++
+    if (ch === '′' || ch === "'" || ch === '″') {
+      const adjacent = (ch === '′' || ch === "'") && (source[i + 1] === '′' || source[i + 1] === "'")
+      const double = ch === '″' || adjacent
+      i += adjacent ? 2 : 1
+      tokens.push({ type: 'prime', text: double ? 'double-prime' : 'prime', start, end: i })
       continue
     }
     if (ACCENT_KIND.has(ch)) { tokens.push({ type: 'accent', text: ch, start, end: i + 1 }); i++; continue }

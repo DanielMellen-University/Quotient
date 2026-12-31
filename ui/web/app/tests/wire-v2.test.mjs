@@ -168,3 +168,13 @@ test('QT-144 prime travels as derivative notation, not a power of prime', async 
   assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: '(x^3)′' })
   if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'diff(x^3, x, 1)')
 })
+
+test('QT-144 double-prime carries second-order differentiation through the core parser', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser check skipped')
+  for (const spelling of ["f''(x)", 'f′′(x)', 'f″(x)']) {
+    const doc = documentFromTyping(spelling)
+    assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: 'f″(x)' })
+    if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'diff(f(x), x, 2)')
+  }
+})

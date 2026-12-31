@@ -1696,3 +1696,11 @@ test('QT-144 prime is a derivative mark and survives typed source round trips', 
   assert.equal(source(documentFromTyping(toEditorSource(doc))).source, '(x + y)′')
   assert.equal(source(documentFromTyping("f'(x)")).source, 'f′(x)')
 })
+
+test('QT-144 double-prime key captures the preceding call as one derivative operand', () => {
+  const doc = documentFromTyping('sin(x)')
+  insertTemplateByName(doc, 'double-prime', edit)
+  assert.equal(source(doc).source, '(sin(x))″')
+  assert.equal(toPlainText(doc), '(sin(x))″')
+  assert.ok(toLatex(doc).includes('\\prime\\prime'))
+})
