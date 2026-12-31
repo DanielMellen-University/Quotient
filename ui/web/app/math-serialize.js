@@ -397,6 +397,7 @@ function latexNode(node) {
   switch (node.type) {
     case 'token': return latexToken(node)
     case 'placeholder': return BS + 'square'
+    case 'overline': case 'vector': return BS + (node.type === 'overline' ? 'overline{' : 'vec{') + latexRow(node.body) + '}'
     case 'frac': return BS + 'frac{' + latexRow(node.numerator) + '}{' + latexRow(node.denominator) + '}'
     case 'sqrt': return BS + 'sqrt{' + latexRow(node.radicand) + '}'
     case 'nthroot': return BS + 'sqrt[' + latexRow(node.index) + ']{' + latexRow(node.radicand) + '}'

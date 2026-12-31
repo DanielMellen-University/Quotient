@@ -640,6 +640,9 @@ export function documentFromClipboardLatex(text) {
     if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
       return [frac(group('{', '}', depth), group('{', '}', depth))]
     }
+    if (name === 'overline' || name === 'bar' || name === 'vec') {
+      return [accent(name === 'vec' ? 'vector' : 'overline', group('{', '}', depth))]
+    }
     if (name === 'sqrt') {
       skip()
       const index = source[i] === '[' ? group('[', ']', depth) : null

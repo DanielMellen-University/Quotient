@@ -6,7 +6,7 @@ import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardIn
 import { accent, assertValid, createDocument, paren, row, token } from '../ui/web/app/math-doc.js'
 import { renderMath } from '../ui/web/app/math-render.js'
 import { documentFromMathClipboard, documentFromTyping, offsetForPosition } from '../ui/web/app/math-typing.js'
-import { toEditorSource, toEngineSource, toLatex, toPlainText } from '../ui/web/app/math-serialize.js'
+import { expressionClipboard, toEditorSource, toEngineSource, toLatex, toPlainText } from '../ui/web/app/math-serialize.js'
 import { backspaceExpression, deleteBackward, insertNotation, insertNode, insertTemplate, selectAll } from '../ui/web/app/math-edit.js'
 import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
 
@@ -349,4 +349,18 @@ test('Logic and number set LaTeX copies paste as their original mathematical sym
   const sets = documentFromTyping('∁A ⊂ ℂ ∪ ∅')
   assert.equal(toLatex(sets), String.raw`\complement A \subset \mathbb{C} \cup \emptyset`)
   assert.equal(toEditorSource(documentFromMathClipboard({ latex: toLatex(sets) })), 'complement A ⊂ ℂ ∪ ∅')
+})
+
+test('Accent clipboard formats keep their grouped operand and restore the editable slot', () => {
+  for (const [kind, name, mark] of [['overline', 'overline', '\u0304'], ['vector', 'vec', '\u20d7']]) {
+    const doc = documentFromTyping('(x+y)' + mark)
+    const data = expressionClipboard(doc.root)
+    assert.equal(data.latex, '\\' + name + '{x + y}')
+    for (const mime of ['latex', 'plain', 'structure']) {
+      const pasted = documentFromMathClipboard({ [mime]: data[mime] })
+      assert.equal(pasted.root.children[0].type, kind)
+      assert.equal(toEditorSource(pasted), '(x + y)' + mark)
+      assert.deepEqual(pasted.root.children[0].body.children.map(n => n.value), ['x', '+', 'y'])
+    }
+  }
 })
