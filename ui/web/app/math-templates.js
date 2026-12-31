@@ -204,6 +204,14 @@ logicFamily('sets', 'Set operations', [
   ['complement', '∁', 'Set complement', 'symbol'],
 ])
 
+logicFamily('number-sets', 'Number sets', [
+  ['number-set-n', 'ℕ', 'Natural numbers', 'symbol'],
+  ['number-set-z', 'ℤ', 'Integers', 'symbol'],
+  ['number-set-q', 'ℚ', 'Rational numbers', 'symbol'],
+  ['number-set-r', 'ℝ', 'Real numbers', 'symbol'],
+  ['number-set-c', 'ℂ', 'Complex numbers', 'symbol'],
+])
+
 export const LOGIC_KEY_FAMILIES = Object.freeze(logicFamilies)
 
 // Calculus tab

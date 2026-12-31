@@ -195,3 +195,14 @@ test('Complement keeps its visible glyph and writes a spaced parser prefix', () 
     assert.ok(toPlainText(doc).startsWith('∁'))
   }
 })
+
+test('Number set keys insert double-struck symbols rather than variables', () => {
+  for (const [key, value] of [
+    ['number-set-n', 'ℕ'], ['number-set-z', 'ℤ'], ['number-set-q', 'ℚ'],
+    ['number-set-r', 'ℝ'], ['number-set-c', 'ℂ'],
+  ]) {
+    const result = logicInsertion(key)
+    assert.deepEqual(result, { type: 'token', kind: 'symbol', value })
+    assert.equal(toEngineSource(createDocument([token('x', 'identifier'), logicInsertion('in'), result])).source, 'x ∈ ' + value)
+  }
+})
