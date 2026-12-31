@@ -548,6 +548,8 @@ function graphThis() {
   if (plan.region) addRow(tidy(plan.region))
   state.active = state.rows[0] ? state.rows[0].id : 0
   const pinnedRows = state.rows.filter(row => row.pinned).map(row => row.id)
+  graph.pointSelected = null
+  graph.pointHover = null
   graph.pins = plan.pins.map(p => ({ ...p, rowIds: pinnedRows }))
   graph.bands = plan.bands.map(([x0, x1]) => ({ x0: x0 ?? -Infinity, x1: x1 ?? Infinity, toAxis: plan.bandsToAxis }))
   renderRows()
@@ -974,6 +976,8 @@ function wireRail() {
     const r = rowOf(e.target)
     if (!r || !isGraphExpression(r) || !e.target.matches('.row-input')) return
     r.source = e.target.value
+    if (graph.pointSelected?.id === r.id) graph.pointSelected = null
+    if (graph.pointHover?.id === r.id) graph.pointHover = null
     r.label = ''
     r.dashed = false
     if (r.pinned) { r.pinned = false; clearPins() }
@@ -1156,7 +1160,12 @@ function wireShell() {
   $('opt-polar').addEventListener('change', e => { graph.polarGrid = e.target.checked; redraw() })
   $('opt-trace').addEventListener('change', e => { state.trace = e.target.checked; graph.hover = null; redraw() })
   document.addEventListener('keydown', guard(e => {
-    if (e.key === 'Escape') { showMenu(false); showSettings(false); closeCurveMenu(); showSeeAll(false); showPalette(false); return }
+    if (e.key === 'Escape') {
+      showMenu(false); showSettings(false); closeCurveMenu(); showSeeAll(false); showPalette(false)
+      graph.pointSelected = null
+      graph.pointHover = null
+      return
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyK') { e.preventDefault(); showPalette($('command-palette').hidden); return }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       const n = /^(?:Digit|Numpad)([123])$/.exec(e.code)
