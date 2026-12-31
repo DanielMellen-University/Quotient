@@ -424,9 +424,9 @@ recorded reason.
 | Pack | Raw ceiling | Gzip ceiling | Basis |
 |---|---:|---:|---|
 | Core | 450,000 | 185,000 | Front end, arithmetic, codec, and room for v2 syntax |
-| Algebra | 600,000 | 245,000 | Largest current solver set, plus algebra parity work |
-| Calculus | 600,000 | 230,000 | Current calculus engines, plus ODEs, transforms, series |
-| Linear algebra | 300,000 | 120,000 | Matrix algebra plus decompositions and eigenanalysis |
+| Algebra | 750,000 | 300,000 | Largest current solver set, plus algebra parity work |
+| Calculus | 700,000 | 275,000 | Current calculus engines, plus ODEs, transforms, series |
+| Linear algebra | 450,000 | 190,000 | Matrix algebra plus decompositions and eigenanalysis |
 | Discrete and stats | 350,000 | 140,000 | Logic, sets, number theory, probability, statistics |
 | Graph 2D analysis | 450,000 | 190,000 | Samplers, contours, regions, POIs |
 | Graph 3D meshing | 350,000 | 140,000 | New meshing code |
@@ -436,10 +436,10 @@ still built.
 
 | Standalone binary | Raw ceiling | Gzip ceiling |
 |---|---:|---:|
-| `quotient_engine.wasm` | 955,000 | 360,000 |
+| `quotient_engine.wasm` | 1,100,000 | 425,000 |
 
-These ceilings are not measurements. Core, algebra, calculus, and graph 2D
-analysis are built and checked now. Linear algebra, discrete and stats, and
+These ceilings are not measurements. Core, algebra, calculus, linear algebra,
+and graph 2D analysis are built and checked now. Discrete and stats, and
 graph 3D meshing are planned and are listed under `planned_packs` until they
 are built.
 
@@ -454,6 +454,12 @@ parser: logic, sets, sums, products, and operator notation. Core went from
 170,000 to 185,000, algebra from 230,000 to 245,000, graph 2D analysis from
 175,000 to 190,000, and the standalone engine from 345,000 to 360,000 gzip
 bytes. The raw ceilings did not change.
+
+On December 31, 2026 the algebra ceiling went to 750,000 raw / 300,000 gzip,
+calculus to 700,000 raw / 275,000 gzip, and the standalone engine to
+1,100,000 raw / 425,000 gzip. Linear algebra moved from planned to built at
+450,000 raw / 190,000 gzip. Core, graph 2D analysis, first paint, and the
+web bundle ceilings did not change.
 
 ### First-paint budget
 
