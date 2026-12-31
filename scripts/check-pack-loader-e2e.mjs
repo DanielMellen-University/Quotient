@@ -436,6 +436,25 @@ scenario('QT266 a real scalar zero survives linalg result adaptation', async sit
   return 'computed zero is visible and copyable, with no fabricated verification'
 })
 
+scenario('QT266 Graph-to-Solve retires the previous pack retry ownership', async site => {
+  site.modes['packs/quotient_linalg.wasm'] = '404'
+  const page = await open(site, '')
+  await solveText(page, '[[2,0],[0,4]]^-1')
+  await page.waitFor(async () => (await output(page)).retry, 5000, 'the matrix retry did not appear')
+  await page.clickLabel('Split-Screen')
+  const rect = await graphRect(page)
+  await page.clickAt(rect.x + rect.w / 2, rect.y + rect.h / 2)
+  await page.clickLabel('Roots')
+  await page.waitFor(async () => Boolean((await output(page)).answer), 5000, 'the newer graph result did not reach Solve')
+  const graphAnswer = (await output(page)).answer
+  await page.clickLabel('Math input')
+  await page.key('a', 2)
+  await site.session.send('Input.insertText', { text: 'x = 3' })
+  const edited = await output(page)
+  assert(edited.answer === graphAnswer && !edited.retry, 'editing retired a result that did not own the old retry')
+  return 'an old download failure does not clear newer graph work upon editing'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
