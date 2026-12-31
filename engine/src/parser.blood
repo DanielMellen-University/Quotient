@@ -233,6 +233,28 @@ priv fn call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseEr
     let max_child: u64 = 0u64
     if !(peek(cursor) is .Some(.RParen)) {
         loop {
+            let fname = cursor.tokens[token].text
+            if (fname == "limit" || fname == "lim") && args.len() == 1u64 && peek(cursor) is .Some(.Ident) && linear_limit_arrow(cursor) {
+                let variable = cursor.tokens[cursor.at].text.clone()
+                cursor.at += 1u64
+                cursor.at += arrow_here(cursor)
+                let saved = cursor.context
+                cursor.context = cursor.context | 16u64
+                let target = parse_bp(mut cursor, 1u64, depth + 1u64)?
+                cursor.context = saved
+                let side: quotient_engine.ast.LimitSide = .Both
+                if cursor.at < cursor.tokens.len() && (cursor.tokens[cursor.at].kind == .Plus || cursor.tokens[cursor.at].kind == .Minus) {
+                    side = if cursor.tokens[cursor.at].kind == .Plus { .Right } else { .Left }
+                    cursor.at += 1u64
+                } else if cursor.at + 1u64 < cursor.tokens.len() && cursor.tokens[cursor.at].kind == .Caret && (cursor.tokens[cursor.at + 1u64].kind == .Plus || cursor.tokens[cursor.at + 1u64].kind == .Minus) {
+                    side = if cursor.tokens[cursor.at + 1u64].kind == .Plus { .Right } else { .Left }
+                    cursor.at += 2u64
+                }
+                expect_close(mut cursor, .RParen, opener)?
+                let height = (if max_child > target.height { max_child } else { target.height }) + 1u64
+                check_height(height, cursor, token)?
+                return Node { expr: .Limit(quotient_engine.ast.boxed(args[0u64].clone()), variable, quotient_engine.ast.boxed(move target.expr), side), height: height }
+            }
             let arg = try {
                 parse_bp(mut cursor, 0u64, depth + 1u64)?
             } catch {
@@ -1281,6 +1303,9 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
             let right = parse_bp(mut cursor, bp + 1u64, depth + 1u64)?
             left = join_logic(move left, move right, logic, cursor, at)?
             chain_active = false
+        } else if (cursor.context & 16u64) != 0u64 && (op == .Plus || op == .Minus) && cursor.at + 1u64 < cursor.tokens.len() &&
+            (cursor.tokens[cursor.at + 1u64].kind == .RParen) {
+            break
         } else if infix(op) is .Some((lbp, rbp)) {
             if lbp < min_bp { break }
             let at = cursor.at
