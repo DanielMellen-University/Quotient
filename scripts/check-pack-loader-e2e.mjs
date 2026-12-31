@@ -321,6 +321,28 @@ scenario('QT266 named Indefinite integral invokes its real pack operation', asyn
   return 'the named Integral acts on plain x^2 instead of echoing it'
 })
 
+scenario('QT266 named calculus honors the active degree mode and its symbolic boundary', async site => {
+  const page = await open(site, '')
+  const angle = mode => page.evaluate(`import('./keyboard-panel.js').then(k => k.chooseAngleMode(${JSON.stringify(mode)}))`)
+  const input = async text => {
+    await page.clickLabel('Math input')
+    await page.key('a', 2)
+    await site.session.send('Input.insertText', { text })
+  }
+  try {
+    await angle('deg')
+    await input('x^2')
+    await clickOperation(page, 'calculus.derivative')
+    await page.waitFor(async () => (await output(page)).answer === '2x', 10000, 'angle-independent Derivative incorrectly took the degree fallback')
+    await input('sin(x)')
+    await clickOperation(page, 'calculus.derivative')
+    await page.waitFor(() => page.evaluate("/Switch to radians/.test(document.getElementById('solve-output').textContent)"), 5000, 'degree trigonometry was silently interpreted as radians')
+    assert(!(await output(page)).answer, 'unsupported symbolic degree derivative presented an answer')
+    assert(site.packRequests('quotient_calculus.wasm') === 1, 'degree mode redownloaded the calculus pack')
+    return 'ordinary derivative works; degree symbolic trig has a specific error'
+  } finally { await angle('rad') }
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

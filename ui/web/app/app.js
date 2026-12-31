@@ -323,15 +323,18 @@ async function solve() {
     return
   }
   let r
-  if (packId === 'linalg' && got.status === 'ready' && got.instance) {
+  const angleSensitive = TRIG.test(text) || text.includes('°')
+  const packAngleSafe = angleMode === 'rad' || !angleSensitive
+  if (packAngleSafe && packId === 'linalg' && got.status === 'ready' && got.instance) {
     try {
       const response = got.instance.call({ v: 2, op: 'linalg.matrix', input: { source: text } })
       r = packAnswer(response, 'Linear algebra') || packComputationError(response)
     } catch { /* ordinary solver still serves requests the pack cannot answer */ }
   }
   const namedRequest = namedPackInput(op, packId, text)
-  if (!r && angleMode === 'rad' && namedRequest && got.status === 'ready') {
-    r = namedPackAnswer(got.instance, namedRequest, op.label)
+  if (!r && namedRequest && got.status === 'ready') {
+    if (packAngleSafe) r = namedPackAnswer(got.instance, namedRequest, op.label)
+    else if (packId === 'calculus') r = { ok: false, error: UNSUPPORTED_DEGREES }
   }
   if (!r) {
     if (angleMode === 'deg') engine.bind(bindings())
