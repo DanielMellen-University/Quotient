@@ -1,6 +1,7 @@
 // Unit checks for the web app's pure helpers.
 import './keyboard-panel.test.mjs'
 import './graph-rail.test.mjs'
+import './graph-points.test.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
