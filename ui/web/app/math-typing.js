@@ -340,6 +340,16 @@ class TypingParser {
     }
   }
 
+  accentFollowsGroup() {
+    let level = 0
+    for (let i = 0; this.peek(i).type !== 'eof'; i++) {
+      const type = this.peek(i).type
+      if (type === '(') level++
+      else if (type === ')' && --level === 0) return this.peek(i + 1).type === 'accent'
+    }
+    return false
+  }
+
   primary(closers) {
     const t = this.peek()
     if (closers.includes(t.type) || t.type === 'logic') return []
@@ -347,7 +357,9 @@ class TypingParser {
     if (t.type === 'identifier') {
       this.next()
       const after = this.peek()
-      if (after.type === '(') return this.call(t.text)
+      // A space before an accented group is a separate factor, not a
+      // function name plus arguments. This also preserves its caret path.
+      if (after.type === '(' && (t.end === after.start || !this.accentFollowsGroup())) return this.call(t.text)
       return [span(token(t.text, typingWordKind(t.text)), t.start, t.end)]
     }
     if (t.type === '(') return [this.group('(', ')')]

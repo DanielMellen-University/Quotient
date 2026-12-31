@@ -173,7 +173,9 @@ function joinFactors(parts) {
       const prevEndsIdent = /[A-Za-z_][A-Za-z0-9_]*$/.test(prev.text)
       if (prev.prefixWord) sep = ' '
       else if (prevEndsWord && /^[0-9.]/.test(part.text)) sep = /[0-9]$/.test(prev.text) || !prevEndsIdent ? '*' : '*'
-      else if (part.text.startsWith('(') && prevEndsIdent && !prev.isCall) sep = '*'
+      // A space before an accented parenthesis is already a parser
+      // juxtaposition boundary. Don't invent an editable multiplication node.
+      else if (part.text.startsWith('(') && prevEndsIdent && !prev.isCall) sep = part.accent ? ' ' : '*'
       else if (prevEndsIdent && /^[A-Za-z_]/.test(part.text)) sep = ' '
       else if (/[)]$/.test(prev.text) && /^[0-9.]/.test(part.text)) sep = '*'
     }
@@ -223,7 +225,7 @@ function engineOperand(nodes, write = engineNode) {
     const text = write(node)
     const next = nodes[i + 1]
     const isCall = isCallPair(node, next)
-    parts.push({ text, isCall, prefixWord: node.type === 'token' && node.kind === 'symbol' && node.value === '∁' })
+    parts.push({ text, isCall, accent: Object.hasOwn(ACCENT_MARKS, node.type), prefixWord: node.type === 'token' && node.kind === 'symbol' && node.value === '∁' })
   }
   const merged = []
   for (let i = 0; i < parts.length; i++) {

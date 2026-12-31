@@ -374,3 +374,13 @@ test('Logic keys form six visible families with unique accessible names', () => 
   assert.equal(new Set(keys.map(key => key.label)).size, keys.length)
   assert.ok(keys.every(key => key.caption && key.label))
 })
+
+test('Caret offsets still map into an empty accent following an existing operand', () => {
+  const doc = createDocument([token('x', 'identifier')])
+  insertTemplateByName(doc, 'vector-arrow', logicEdit)
+  const source = toEditorSource(doc)
+  assert.equal(source, 'x ()\u20d7')
+  const parsed = documentFromTyping(source)
+  assert.equal(parsed.root.children.length, 2)
+  assert.equal(offsetForPosition(parsed, doc.caret, source.length), source.indexOf(')'))
+})
