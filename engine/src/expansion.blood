@@ -20,17 +20,7 @@ priv fn integer(value: i64) -> quotient_engine.ast.Expr {
     .Num(quotient_engine.rational.Rational.from_i64(value))
 }
 
-priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
-    if factors.is_empty() { return integer(1) }
-    if factors.len() == 1u64 { return factors[0u64].clone() }
-    .Mul(move factors)
-}
 
-priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
-    if terms.is_empty() { return integer(0) }
-    if terms.len() == 1u64 { return terms[0u64].clone() }
-    .Add(move terms)
-}
 
 pub const MAX_WORK_NODES: u64 = 512u64
 
@@ -81,7 +71,7 @@ priv fn product_at(factors: Vec<quotient_engine.ast.Expr>, index: u64, term: quo
     for i in 0u64..factors.len() {
         result.push(if i == index { term.clone() } else { factors[i].clone() })
     }
-    product(move result)
+    quotient_engine.shared.expr_product(move result)
 }
 
 /// Distribute over the first additive factor, without reordering the others.
@@ -97,7 +87,7 @@ pub fn distribute_once(tree: quotient_engine.ast.Expr) -> Option<quotient_engine
                     projected_product(factors, i, terms)?
                     let rows: Vec<quotient_engine.ast.Expr> = []
                     for term in terms { rows.push(product_at(factors, i, term)) }
-                    let result = sum(move rows)
+                    let result = quotient_engine.shared.expr_sum(move rows)
                     checked(result)?
                     return .Some(move result)
                 }
@@ -238,15 +228,20 @@ priv fn projected_terms(tree: quotient_engine.ast.Expr) -> u64 fails { ExpandErr
     }
 }
 
+priv fn replace_item(items: Vec<quotient_engine.ast.Expr>, index: u64, replacement: quotient_engine.ast.Expr) -> Vec<quotient_engine.ast.Expr> {
+    let result: Vec<quotient_engine.ast.Expr> = []
+    for j in 0u64..items.len() {
+        result.push(if j == index { replacement.clone() } else { items[j].clone() })
+    }
+    result
+}
+
 priv fn distribute_items(items: Vec<quotient_engine.ast.Expr>, multiply: bool) -> Option<quotient_engine.ast.Expr> fails { ExpandError } {
     if items.len() > (if multiply { MAX_FACTORS } else { MAX_TERMS }) { fail .WorkLimit }
     for i in 0u64..items.len() {
         if distribute_nested(items[i])? is .Some(next) {
-            let result: Vec<quotient_engine.ast.Expr> = []
-            for j in 0u64..items.len() {
-                result.push(if i == j { next.clone() } else { items[j].clone() })
-            }
-            return .Some(if multiply { product(move result) } else { sum(move result) })
+            let result = replace_item(items, i, next.clone())
+            return .Some(if multiply { quotient_engine.shared.expr_product(move result) } else { quotient_engine.shared.expr_sum(move result) })
         }
     }
     .None
@@ -264,7 +259,7 @@ priv fn distribute_nested(tree: quotient_engine.ast.Expr) -> Option<quotient_eng
         let child = std.Box.view(boxed)
         if child is .Add(terms) {
             if terms.len() > MAX_TERMS { fail .WorkLimit }
-            return distribute_once(product([integer(-1), std.Box.get(boxed)]))?
+            return distribute_once(quotient_engine.shared.expr_product([integer(-1), std.Box.get(boxed)]))?
         }
         if distribute_nested(child)? is .Some(next) {
             return .Some(.Neg(quotient_engine.ast.boxed(move next)))
@@ -363,7 +358,7 @@ test "repeated factors are charged before allocating an oversized cross product"
     for _ in 0u64..MAX_FACTORS { factors.push(.Var("x")) }
     let terms: Vec<quotient_engine.ast.Expr> = []
     for _ in 0u64..MAX_TERMS { terms.push(.Var("y")) }
-    let expression = product([.Mul(move factors), .Add(move terms)])
+    let expression = quotient_engine.shared.expr_product([.Mul(move factors), .Add(move terms)])
     assert try { let _ = distribute_once(expression)?; false } catch { e => e is .WorkLimit }
 }
 
@@ -401,12 +396,12 @@ priv fn binomial(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr, degre
             measure(b, mut work)?
             factors.push(power(b, offset))
         }
-        rows.push(product(move factors))
+        rows.push(quotient_engine.shared.expr_product(move factors))
         // The cap (12) bounds both the coefficient and intermediate product.
         if offset < degree { coefficient = coefficient * (degree - offset) / (offset + 1i64) }
         offset += 1i64
     }
-    let result = sum(move rows)
+    let result = quotient_engine.shared.expr_sum(move rows)
     checked(result)?
     move result
 }
@@ -439,10 +434,9 @@ priv fn applicable_exponent(exponent: quotient_engine.ast.Expr) -> Option<i64> f
 priv fn rewrite_power_items(items: Vec<quotient_engine.ast.Expr>, multiply: bool) -> Option<PowerRewrite> fails { ExpandError } {
     for i in 0u64..items.len() {
         if rewrite_power(items[i])? is .Some(found) {
-            let next: Vec<quotient_engine.ast.Expr> = []
-            for j in 0u64..items.len() { next.push(if i == j { found.next.clone() } else { items[j].clone() }) }
+            let next = replace_item(items, i, found.next.clone())
             return .Some(PowerRewrite {
-                next: if multiply { product(move next) } else { sum(move next) },
+                next: if multiply { quotient_engine.shared.expr_product(move next) } else { quotient_engine.shared.expr_sum(move next) },
                 rule: found.rule,
             })
         }
@@ -474,7 +468,7 @@ priv fn rewrite_power(tree: quotient_engine.ast.Expr) -> Option<PowerRewrite> fa
                     if applicable_exponent(std.Box.view(exponent))? is .Some(degree) {
                         let rows: Vec<quotient_engine.ast.Expr> = []
                         for factor in factors { rows.push(power(factor, degree)) }
-                        return .Some(PowerRewrite { next: product(move rows), rule: .PowerOfProduct })
+                        return .Some(PowerRewrite { next: quotient_engine.shared.expr_product(move rows), rule: .PowerOfProduct })
                     }
                 }
             }
@@ -535,7 +529,7 @@ priv fn normalize_sum(tree: quotient_engine.ast.Expr) -> quotient_engine.ast.Exp
     if tree is .Add(terms) {
         let rows: Vec<quotient_engine.ast.Expr> = []
         for term in terms { rows.push(display_term(term)?) }
-        return sum(move rows)
+        return quotient_engine.shared.expr_sum(move rows)
     }
     display_term(tree)?
 }
