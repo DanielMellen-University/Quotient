@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 
 const solve = { view: 'Solve', dock: '#solve-keyboard', input: '#solve-input' }
+const graph = { view: 'Graph', dock: '#graph-keyboard', input: '#rows input.row-input' }
 
 async function click(page, selector) {
   const point = await page.evaluate(`(() => {
@@ -173,6 +174,9 @@ const insertionCases = [
 async function everyKey(page, surface) {
   await open(page, surface)
   const original = (await state(page, surface)).source
+  const other = surface === solve ? graph : solve
+  const readOther = () => page.evaluate(`document.querySelector(${JSON.stringify(other.input)})?.value ?? null`)
+  const unaffected = await readOther()
   try {
     const mounted = await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(
       surface.dock + ' [data-keyboard-group="calculus"] [data-calculus-key]')})]
@@ -188,6 +192,7 @@ async function everyKey(page, surface) {
       for (const edit of edits) await page.key(edit)
       assert.equal((await state(page, surface)).source, expected, surface.view + ' ' + key)
     }
+    assert.equal(await readOther(), unaffected, 'Calculus keys edited the other workspace')
   } finally {
     await source(page, surface, original)
     await close(page, surface)
@@ -197,6 +202,7 @@ async function everyKey(page, surface) {
 
 export const calculusScenarios = [
   { name: 'QT-144 every Calculus key edits Solve', fn: page => everyKey(page, solve) },
+  { name: 'QT-144 every Calculus key edits Graph without touching Solve', fn: page => everyKey(page, graph) },
   { name: 'QT-144 triple integral keys retain three nested applications', fn: tripleIntegrals },
   { name: 'QT-144 double integral keys keep independent variables and bounds', fn: doubleIntegrals },
   { name: 'QT-144 single integral keys support bounded and unbounded input', fn: singleIntegrals },
