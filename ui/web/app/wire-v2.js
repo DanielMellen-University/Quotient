@@ -2,6 +2,7 @@
 // Encodes v2 requests from linear source or a structured math document and
 // normalizes v1 and v2 responses into typed results with kind tags.
 
+import { ACCENT_MARKS, getSlot, slotNames } from './math-doc.js'
 import { toEngineSource, toTree } from './math-serialize.js'
 
 export const PROTOCOL_V2 = 2
@@ -31,8 +32,18 @@ function hostError(code, message, extra = {}) {
   }
 }
 
+// The current pack tree schema predates these editor-only accent nodes and
+// the display-only complement glyph. Their established source spellings work
+// in the same codec without changing the pack or its schema.
+function usesHostNotation(node) {
+  if (node.type === 'row') return node.children.some(usesHostNotation)
+  if (Object.hasOwn(ACCENT_MARKS, node.type) ||
+      (node.type === 'token' && node.kind === 'symbol' && node.value === '∁')) return true
+  return slotNames(node).some(name => usesHostNotation(getSlot(node, name)))
+}
+
 // Build a v2 request. input.doc (an editor document) or input.tree sends the
-// structured tree; input.source sends text. Returns { ok, request } or
+// structured tree when supported; input.source sends text. Returns { ok, request } or
 // { ok: false, response } with an INCOMPLETE_INPUT error envelope.
 export function encodeV2Request(op, input = {}, settings = {}) {
   if (typeof op !== 'string' || op.length === 0) {
@@ -51,7 +62,10 @@ export function encodeV2Request(op, input = {}, settings = {}) {
         const slot = serialized.emptySlots.length ? serialized.emptySlots[0].path : 'root'
         return { ok: false, response: hostError('INCOMPLETE_INPUT', 'Structured input has an empty slot', { ...settings, slot }) }
       }
-      request.input = { tree: toTree(input.doc) }
+      const root = input.doc.root || input.doc
+      request.input = serialized.ok && usesHostNotation(root)
+        ? { source: serialized.source }
+        : { tree: toTree(input.doc) }
     } else {
       request.input = { tree: input.tree }
     }
