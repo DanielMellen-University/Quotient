@@ -735,9 +735,13 @@ domain pack.
 The Solve action chips, the See All picker next to them, and the command
 palette (Ctrl+K or Cmd+K) all read this registry. `operations-ui.js` renders
 the See All menu and the palette list. See All groups every entry under the
-nine math categories: Algebra, Pre-Calculus & Functions, Calculus, ODEs &
-Transforms, Series, Linear Algebra & Matrices, Logic & Sets, Probability &
-Statistics, and Number Theory. Auto keeps the text classifier for pack
+nine subjects: Pre-Algebra, Algebra, Pre-Calculus, Calculus, Functions,
+Matrices and Vectors, Trigonometry, Statistics, and Discrete Math. The menu
+marks which operations apply to the current input, and arrow keys move
+through the list. With an empty input, choosing an operation that has a
+template inserts that template. The palette also lists view commands
+(Switch to Solve, Switch to Graph, Switch to Split screen) and Toggle Dark
+Mode, and arrow keys move the selection. Auto keeps the text classifier for pack
 routing. Any other chosen operation routes to the pack named in its entry.
 
 ## 17. Existing engine module migration table
