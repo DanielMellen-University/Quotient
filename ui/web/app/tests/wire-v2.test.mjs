@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 import { encodeV2Request, normalizeResponse, callV2, RESULT_KINDS, tagV1Result } from '../wire-v2.js'
 import { fromLinearInput } from '../math-linear.js'
+import { documentFromTyping } from '../math-typing.js'
 
 
 test('encodes a v2 request from linear source', () => {
@@ -96,6 +97,24 @@ test('live round trip against the core pack', async t => {
   assert.equal(bad.error.code, 'PARSE_ERROR')
   assert.equal(bad.error.pack, 'core')
   assert.ok(bad.error.span.end >= bad.error.span.start)
+})
+
+test('QT-143 editor-only notation travels as parser-compatible wire source', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser check skipped')
+  for (const [text, source, expected] of [
+    ['(x+y)\u0304', '(x + y)\u0304', 'conjugate(x + y)'],
+    ['f(v\u20d7)', 'f(v\u20d7)', 'f(vector(v))'],
+    ['∁(A)', 'complement (A)', 'complement(A)'],
+  ]) {
+    const doc = documentFromTyping(text)
+    const encoded = encodeV2Request('core.parse', { doc })
+    assert.deepEqual(encoded.request.input, { source })
+    if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, expected)
+  }
+  const blank = encodeV2Request('core.parse', { doc: documentFromTyping('()\u20d7') })
+  assert.equal(blank.response.error.code, 'INCOMPLETE_INPUT')
+  assert.equal(blank.response.error.slot, '0.body')
 })
 
 test('golden request and response pairs match the core pack', async t => {
