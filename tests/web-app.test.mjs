@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
 import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
 import { getOperation } from '../ui/web/app/operation-registry.js'
-import { algebraPackInput, namedPackAnswer, namedPackInput, packAnswer, resultHtml, withAlgebraSolveDetails, withSolveDetails } from '../ui/web/app/solve.js'
+import { algebraPackInput, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, resultHtml, withAlgebraSolveDetails, withSolveDetails } from '../ui/web/app/solve.js'
 
 test('tidy rewrites engine sign spellings', () => {
   assert.equal(tidy('x^2 + -(5 * x) + 6'), 'x^2 - 5 * x + 6')
@@ -120,6 +120,15 @@ test('QT266 compact algebra never degrades an already working exact bridge resul
   const matching = packAnswer({ ok: true, result: { op: 'solve', text: bridge.text } }, 'Algebra')
   assert.equal(withAlgebraSolveDetails(matching, bridge).steps, bridge.steps)
   assert.equal(namedPackInput(getOperation('algebra.absolute_value'), 'algebra', 'abs(x)=2'), null)
+})
+
+test('QT266 matrix syntax distinguishes a computed zero from an unresolved function echo', () => {
+  const computed = matrixPackAnswer({ ok: true, result: { kind: 'number', text: '0' } }, '[[0]][1;1]')
+  assert.equal(computed.text, '0')
+  assert.equal(matrixPackAnswer({ ok: true, result: { kind: 'expression', text: 'det([[1, 2], [3, 4]])' } },
+    'det([[1,2],[3,4]])'), null)
+  const singular = matrixPackAnswer({ ok: false, error: { code: 'INVALID_REQUEST', message: 'Singular' } }, '[[1]]^-1')
+  assert.equal(singular.error, 'Singular')
 })
 
 test('mathHtml nests right-associative power chains inside one superscript', () => {

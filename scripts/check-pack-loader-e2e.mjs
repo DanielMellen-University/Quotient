@@ -479,6 +479,31 @@ scenario('QT266 existing named Algebra answers preserve exact formatting, workin
   return 'existing named Algebra routes retain the accurate signs, four steps and graph affordance'
 })
 
+scenario('QT266 named matrix operations never display the unchanged operand as their result', async site => {
+  const page = await open(site, '')
+  await page.clickLabel('Math input')
+  await page.key('a', 2)
+  await site.session.send('Input.insertText', { text: '[[2,0],[1,4]]' })
+  await page.evaluate(`(() => {
+    window.__qt266Writes = 0
+    new MutationObserver(() => window.__qt266Writes++)
+      .observe(document.getElementById('solve-output'), { childList: true, subtree: true })
+  })()`)
+  for (const id of ['linalg.inverse', 'linalg.determinant', 'linalg.transpose', 'linalg.rank', 'linalg.rref']) {
+    const previous = await page.evaluate('window.__qt266Writes')
+    await clickOperation(page, id)
+    await page.waitFor(() => page.evaluate(`window.__qt266Writes > ${previous} && !!document.querySelector('#solve-output .answer, #solve-output .error-card')`),
+      7000, 'a named operation did not settle: ' + id)
+    assert(!(await output(page)).answer, 'the uncomputed operand was presented as ' + id)
+  }
+  await page.clickLabel('Auto')
+  await solveText(page, 'det([[1,2],[3,4]])')
+  await page.waitFor(() => page.evaluate("!!document.querySelector('#solve-output .error-card')"), 5000, 'a symbolic determinant echo was presented as an answer')
+  assert(!(await output(page)).answer, 'determinant was not actually evaluated')
+  assert(site.packRequests('quotient_linalg.wasm') === 1, 'switching operations redownloaded the pack')
+  return 'no invented result for five unsupported named operations or a typed symbolic echo'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
