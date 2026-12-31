@@ -904,6 +904,22 @@ test('QT-143 plain-only clipboard keeps independent factors outside their accent
   assert.equal(toEditorSource(pastedCall), '(f(x))\u20d7')
 })
 
+test('QT-143 accents distinguish constant multiplication from an authored Greek call', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; AST check skipped')
+  for (const [typed, expected, meaning] of [
+    ['π(y+z)\u0304', 'pi (y + z)\u0304', 'pi * conjugate(y + z)'],
+    ['e(y+z)\u20d7', 'e (y + z)\u20d7', 'e * vector(y + z)'],
+    ['Γ(y+z)\u20d7', '(Γ(y + z))\u20d7', 'vector(Γ(y + z))'],
+  ]) {
+    const original = documentFromTyping(typed)
+    const pasted = documentFromMathClipboard({ plain: expressionClipboard(original.root).plain })
+    assert.equal(toEditorSource(original), expected)
+    assert.equal(toEditorSource(pasted), expected)
+    if (core) assert.equal(core.call({ v: 1, op: 'parse', input: expected }).result.text, meaning)
+  }
+})
+
 test('random edit sequences keep the invariants after every edit', () => {
   let seed = 11
   const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }

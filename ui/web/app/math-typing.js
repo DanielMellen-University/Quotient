@@ -359,8 +359,16 @@ class TypingParser {
       const after = this.peek()
       // A space before an accented group is a separate factor, not a
       // function name plus arguments. This also preserves its caret path.
-      if (after.type === '(' && (t.end === after.start || !this.accentFollowsGroup())) return this.call(t.text)
+      if (after.type === '(' && (!this.accentFollowsGroup() ||
+          (t.end === after.start && typingWordKind(t.text) === 'identifier'))) return this.call(t.text)
       return [span(token(t.text, typingWordKind(t.text)), t.start, t.end)]
+    }
+    // A directly authored Greek name can be the head of a call. Keep an
+    // adjacent group with that name before applying a postfix accent.
+    if (t.type === 'symbol' && /^\p{Script=Greek}$/u.test(t.text) &&
+        this.peek(1).type === '(' && t.end === this.peek(1).start) {
+      this.next()
+      return this.call(t.text)
     }
     if (t.type === '(') return [this.group('(', ')')]
     if (t.type === '[') {
