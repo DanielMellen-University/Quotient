@@ -57,3 +57,9 @@ test('operator round trip: degrees', () => {
   const marked = toDegreeMarkedSource(row([deg(n(30))]))
   assert.equal(parse(marked), '30 * (pi / 180)')
 })
+
+test('operator round trip: floor and ceiling', () => {
+  roundTrip([floor([id('x'), op('+'), n(1)])], 'floor(x + 1)')
+  roundTrip([ceil(floor(id('x')))], 'ceil(floor(x))')
+  assert.equal(parse('⌈⌊x⌋⌉'), 'ceil(floor(x))')
+})
