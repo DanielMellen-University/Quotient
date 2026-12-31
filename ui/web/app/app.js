@@ -30,6 +30,7 @@ let engine
 const packs = createPackLoader()
 let solveSeq = 0
 let pendingSolve = null
+let failedPackInput = null
 const graph = new GraphView($('graph-canvas'))
 let frameQueued = false
 let settleTimer = 0
@@ -293,6 +294,7 @@ function packErrorHtml(message) {
 
 function nextSolveOutput() {
   pendingSolve = null
+  failedPackInput = null
   keyboardRetry = null
   return ++solveSeq
 }
@@ -323,6 +325,7 @@ async function solve(previous) {
   pendingSolve = null
   if (got.status === 'error') {
     state.solved = null
+    failedPackInput = text
     $('solve-output').innerHTML = packErrorHtml(got.message)
     return
   }
@@ -1223,7 +1226,12 @@ function wireShell() {
   $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
   $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solveSafely() }))
   $('solve-input').addEventListener('input', guard(() => {
-    if (pendingSolve && pendingSolve.text !== $('solve-input').value.trim()) cancelPendingSolve()
+    const text = $('solve-input').value.trim()
+    if (pendingSolve && pendingSolve.text !== text) cancelPendingSolve()
+    if (failedPackInput !== null && failedPackInput !== text) {
+      nextSolveOutput()
+      $('solve-output').innerHTML = emptyHtml()
+    }
     updateHint()
   }))
   $('solve-input').addEventListener('keydown', guard(e => {

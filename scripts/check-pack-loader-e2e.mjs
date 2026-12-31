@@ -405,6 +405,23 @@ scenario('QT266 a fresh linalg retry shows the real inverse after an HTTP failur
   return 'one failed download, one successful retry, and the inverse is visible'
 })
 
+scenario('QT266 changing the problem retires an unrelated pack retry', async site => {
+  site.modes['packs/quotient_linalg.wasm'] = '404'
+  const page = await open(site, '')
+  await solveText(page, '[[2,0],[0,4]]^-1')
+  await page.waitFor(async () => (await output(page)).retry, 5000, 'no retry was shown for the failed matrix download')
+  await page.clickLabel('Math input')
+  await page.key('a', 2)
+  await site.session.send('Input.insertText', { text: 'x = 4' })
+  const afterEdit = await output(page)
+  assert(!afterEdit.retry && !afterEdit.error && !afterEdit.answer, 'an unrelated matrix retry survived editing')
+  assert(site.packRequests('quotient_algebra.wasm') === 0, 'editing implicitly sent another solve')
+  await page.key('Enter')
+  await page.waitFor(async () => (await output(page)).answer === 'x=4', 10000, 'the new problem could not be solved')
+  assert(site.packRequests('quotient_linalg.wasm') === 1, 'the abandoned matrix download was retried')
+  return 'the old retry disappears; only explicit submit fetches the new domain'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
