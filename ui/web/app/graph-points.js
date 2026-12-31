@@ -45,15 +45,19 @@ export function analyzePointList(parts, engine) {
 }
 
 export function plotPointList(parts, engine, view) {
-  const segments = []
-  for (const source of parts) {
+  const segments = [], pointKeys = []
+  for (const [index, source] of parts.entries()) {
     const result = engine.plot(source, view)
     if (!result.ok || result.kind !== 'point') continue
     for (const point of result.segments) {
-      if (point.length === 2 && point.every(Number.isFinite)) segments.push(point)
+      if (point.length === 2 && point.every(Number.isFinite)) {
+        segments.push(point)
+        pointKeys.push(index)
+        break
+      }
     }
   }
-  return { ok: segments.length !== 0, kind: 'point', segments }
+  return { ok: segments.length !== 0, kind: 'point', segments, pointKeys }
 }
 
 const TEMPLATE = /\$\{\s*([A-Za-z_][A-Za-z_0-9]*)\s*\}/g

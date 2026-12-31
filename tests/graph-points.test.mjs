@@ -31,7 +31,7 @@ test('QT216 resolves each scalar point through the existing graph bridge', () =>
   }
   const view = { x0: -4, x1: 4, y0: -4, y1: 4 }
   assert.deepEqual(analyzePointList(parts, engine), ['a', 'b'])
-  assert.deepEqual(plotPointList(parts, engine, view), { ok: true, kind: 'point', segments: [[2, 0]] })
+  assert.deepEqual(plotPointList(parts, engine, view), { ok: true, kind: 'point', segments: [[2, 0]], pointKeys: [0] })
   assert.deepEqual(seen, parts.map(part => [part, view]))
 })
 
@@ -41,7 +41,7 @@ test('QT216 never treats another sampled curve as a point', () => {
     plot: () => ({ ok: true, kind: 'parametric', segments: [[0, 1, 2, 3]] }),
   }
   assert.equal(analyzePointList(['(cos(t),sin(t))'], engine), null)
-  assert.deepEqual(plotPointList(['(cos(t),sin(t))'], engine, {}), { ok: false, kind: 'point', segments: [] })
+  assert.deepEqual(plotPointList(['(cos(t),sin(t))'], engine, {}), { ok: false, kind: 'point', segments: [], pointKeys: [] })
 })
 
 test('QT216 point labels substitute only finite own graph bindings', () => {
@@ -112,4 +112,13 @@ test('QT216 hits the nearest discrete point, never a nearby line', () => {
   assert.deepEqual(graph.hitPoint(13, 20), { id: 2, key: 3 })
   assert.deepEqual(graph.hitPoint(70, 80), { id: 1, key: 1 })
   assert.equal(graph.hitPoint(40, 40), null)
+})
+
+test('QT216 a list member keeps its source identity when another member is undefined', () => {
+  const engine = { plot: value => value === 'ok'
+    ? { ok: true, kind: 'point', segments: [[5, 6]] }
+    : { ok: false } }
+  const plot = plotPointList(['bad', 'ok'], engine, {})
+  assert.deepEqual(plot.segments, [[5, 6]])
+  assert.deepEqual(plot.pointKeys, [1])
 })

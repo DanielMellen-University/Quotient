@@ -505,7 +505,7 @@ function resample(coarse) {
       curves.push({
         id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments,
         fill: r.cache.fill, rects: r.cache.rects, endpoints: r.cache.endpoints,
-        dashed: r.dashed || r.cache.strict, pointStyle,
+        dashed: r.dashed || r.cache.strict, pointStyle, pointKeys: r.cache.pointKeys,
       })
     }
   }
