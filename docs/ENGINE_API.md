@@ -591,6 +591,12 @@ Both results carry a `StepLog` and plain notes. A zero denominator anywhere
 in the input is a `ZeroDenominator` error, and inputs that are not rational
 functions of one variable are refused.
 
+## Completing the square
+
+The algebra pack accepts the complete_square operation. The input is a quadratic expression, or a quadratic equation whose sides are moved to the left. The result holds vertex, the vertex form a(x + h)^2 + k, and solutions, the roots found by completing the square. Fractional coefficients stay exact. A negative discriminant is written with i. The steps show the factored form, the completed square, the vertex form, and the solutions.
+
+The same operation is available as algebra.complete_square on wire protocol v2. It is not part of the standalone engine dispatch.
+
 ## Quadratic equations
 
 `quotient_engine.api.solve_quadratic(source)` solves one equation of degree
