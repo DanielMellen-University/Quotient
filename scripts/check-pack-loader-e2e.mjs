@@ -3,10 +3,8 @@
 // bundle. Serves the bundle under a /Quotient/ prefix, like GitHub Pages,
 // opens it in headless Chrome, and records every request.
 //
-// Domain packs are not split out yet, so the server answers requests for
-// packs/quotient_algebra.wasm and packs/quotient_calculus.wasm with small
-// fixture modules that speak the pack ABI. The page treats those packs as
-// shipped when the URL has ?packs=algebra or ?packs=calculus.
+// Serves the real compiled domain packs, with per-pack transport controls for
+// loading, retry, and request ordering scenarios.
 //
 // Usage: node scripts/check-pack-loader-e2e.mjs [WEB_DIR]
 import { createServer } from 'node:http'
@@ -15,7 +13,6 @@ import { existsSync } from 'node:fs'
 import { join, extname, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findChrome, openBrowser, connect, Page } from './check-e2e.mjs'
-import { fixturePack } from '../tests/fixtures/pack-fixture.mjs'
 import { loadBudgets } from './size-budget.mjs'
 import { measureFirstPaint } from './first-paint.mjs'
 
@@ -34,10 +31,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 function assert(cond, message) { if (!cond) throw new Error(message) }
 
 // mode: 'ok' | '404' | 'drop' | 'hold'
-const fixtures = {
-  'packs/quotient_algebra.wasm': () => fixturePack('algebra'),
-  'packs/quotient_calculus.wasm': () => fixturePack('calculus'),
-}
+const controllable = new Set(['algebra', 'calculus', 'linalg'].map(id => 'packs/quotient_' + id + '.wasm'))
 
 async function serve(dir) {
   const state = { requests: [], modes: {}, held: [] }
@@ -48,13 +42,10 @@ async function serve(dir) {
     if (!path.startsWith(PREFIX)) { res.writeHead(404); res.end('outside prefix'); return }
     const rel = path.slice(PREFIX.length) || 'index.html'
     const mode = state.modes[rel] || 'ok'
-    if (fixtures[rel]) {
+    if (controllable.has(rel)) {
       if (mode === '404') { res.writeHead(404); res.end('not found'); return }
       if (mode === 'drop') { req.socket.destroy(); return }
       if (mode === 'hold') { await new Promise(r => state.held.push(r)) }
-      res.writeHead(200, { 'content-type': 'application/wasm', 'cache-control': 'no-store' })
-      res.end(fixtures[rel]())
-      return
     }
     try {
       const file = resolve(join(dir, rel))
@@ -204,6 +195,21 @@ scenario('QT266 shows the real lazy linalg answer instead of the legacy Solve fa
   assert(!(await output(page)).error, 'the successful inverse displayed a failure')
   assert(!await page.evaluate("!!document.querySelector('#solve-output [data-act=graph]')"), 'a matrix result offered Graph this')
   return 'exact matrix inverse displayed after one real WASM request'
+})
+
+scenario('QT266 Derivative uses the real lazy calculus answer, not an Auto simplification', async site => {
+  const page = await open(site, '')
+  await page.clickLabel('Math input')
+  await page.key('a', 2)
+  await site.session.send('Input.insertText', { text: 'x^2' })
+  await page.clickLabel('See All')
+  const position = await page.evaluate("(() => { const b = document.querySelector('#see-all-menu [data-op=\"calculus.derivative\"]'); b.scrollIntoView({block:'nearest'}); const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()")
+  await page.clickAt(...position)
+  const readAnswer = () => page.evaluate("document.querySelector('#solve-output .answer')?.dataset.answer || ''")
+  await page.waitFor(async () => (await readAnswer()) === '2 * x', 10000, 'the requested derivative was not shown')
+  assert(site.packRequests('quotient_calculus.wasm') === 1, 'expected one real calculus fetch')
+  assert(site.packRequests('quotient_algebra.wasm') === 0, 'Derivative loaded an unrelated pack')
+  return 'Derivative of x^2 is 2 * x, not the old x^2'
 })
 
 async function main() {

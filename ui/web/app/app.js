@@ -312,6 +312,12 @@ async function solve() {
       r = packAnswer(response, 'Linear algebra')
     } catch { /* ordinary solver still serves requests the pack cannot answer */ }
   }
+  if (!r && engine.angleMode === 'rad' && op.id === 'calculus.derivative' && got.status === 'ready') {
+    try {
+      const response = got.instance.call({ v: 2, op: 'calculus.diff', input: { source: text } })
+      r = packAnswer(response, 'Derivative')
+    } catch { /* continue to the existing Solve bridge if needed */ }
+  }
   if (!r) {
     if (engine.angleMode === 'deg') engine.bind(bindings())
     r = engine.solve(text, state.action)
