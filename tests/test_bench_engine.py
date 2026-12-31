@@ -167,5 +167,16 @@ class SinRunsTest(unittest.TestCase):
         self.assertEqual(bench.judge(doc), [])
         self.assertAlmostEqual(doc["cases"][1]["ratio"], 2.002 / 0.692, places=4)
 
+    def test_normal_runner_regression_below_2ms_fails_ratio(self):
+        doc = sample()
+        doc["cases"][0]["median_ms"] = 0.420
+        doc["cases"][0]["min_ms"] = 0.410
+        doc["cases"][0]["p95_ms"] = 0.440
+        doc["cases"][1]["median_ms"] = 1.800
+        doc["cases"][1]["min_ms"] = 1.780
+        doc["cases"][1]["p95_ms"] = 1.820
+        failures = bench.judge(doc)
+        self.assertEqual([c["id"] for c in failures], ["eval_sin_100k"])
+
 if __name__ == "__main__":
     unittest.main()
