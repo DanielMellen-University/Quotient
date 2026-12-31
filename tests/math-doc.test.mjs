@@ -525,7 +525,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { BASIC_TEMPLATES, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, SCIENTIFIC_KEYS, buildTemplate, insertScientificKey, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
+import { BASIC_TEMPLATES, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, LOGIC_KEY_FAMILIES, PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, SCIENTIFIC_KEYS, buildTemplate, insertScientificKey, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -832,6 +832,42 @@ test('every keyboard template serializes to syntax the parser accepts once fille
 })
 
 import { cloneDocument } from '../ui/web/app/math-doc.js'
+
+test('QT-143 every logic key reaches the current compiled parser with its intended meaning', async t => {
+  const core = await openCore()
+  if (!core) { t.skip('quotient_core.wasm not built'); return }
+  // Stored independently of the key table: test the operation, not just
+  // whether the current caption can be inserted and accepted as a variable.
+  const cases = [
+    ['in', 'x', 'A', 'in(x, A)'], ['notin', 'x', 'A', 'notin(x, A)'],
+    ['subset', 'A', 'B', 'subset(A, B)'], ['subseteq', 'A', 'B', 'subseteq(A, B)'],
+    ['superset', 'A', 'B', 'superset(A, B)'], ['superseteq', 'A', 'B', 'superseteq(A, B)'],
+    ['forall', '', 'x, x > 0', 'forall(x, x > 0)'], ['exists', '', 'x, x > 0', 'exists(x, x > 0)'],
+    ['and', 'p', 'q', 'and(p, q)'], ['or', 'p', 'q', 'or(p, q)'],
+    ['xor', 'p', 'q', 'xor(p, q)'], ['implies', 'p', 'q', 'implies(p, q)'],
+    ['not', '', 'p', 'not(p)'], ['union', 'A', 'B', 'union(A, B)'],
+    ['intersection', 'A', 'B', 'intersection(A, B)'],
+    ['emptyset', '', '', 'emptyset()'], ['complement', '', '(A)', 'complement(A)'],
+    ...['N', 'Z', 'Q', 'R', 'C'].map(letter => ['number-set-' + letter.toLowerCase(), '', '', 'numberset(' + letter + ')']),
+    ['conjugate-bar', '', 'x + y', 'conjugate(x + y)'],
+    ['vector-arrow', '', 'v', 'vector(v)'],
+  ]
+  assert.deepEqual(cases.map(([key]) => key), LOGIC_KEY_FAMILIES.flatMap(f => f.keys.map(k => k.id)))
+  for (const [key, head, tail, meaning] of cases) {
+    const doc = documentFromTyping(head)
+    insertTemplateByName(doc, key, edit)
+    if (tail) {
+      for (const child of documentFromTyping(tail).root.children) insertNode(doc, child)
+    }
+    const serialized = toEditorSource(valid(doc))
+    assert.equal(toEditorSource(documentFromTyping(serialized)), serialized, key + ' document round trip')
+    for (const input of [serialized, toEngineSource(doc).source]) {
+      const parsed = core.call({ v: 1, op: 'parse', input })
+      assert.equal(parsed.ok, true, key + ': ' + input + ': ' + JSON.stringify(parsed.error))
+      assert.equal(parsed.result.text, meaning, key + ': ' + input)
+    }
+  }
+})
 
 test('random edit sequences keep the invariants after every edit', () => {
   let seed = 11
