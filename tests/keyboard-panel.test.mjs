@@ -3,6 +3,26 @@ import test from 'node:test'
 import { readFileSync } from "node:fs"
 import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardInput, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
+import { createDocument } from '../ui/web/app/math-doc.js'
+import { insertNode, insertTemplate } from '../ui/web/app/math-edit.js'
+import { insertTemplateByName, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
+
+function verifyMatrixPresets(family, expected) {
+  const presets = MATRIX_PRESETS.filter(spec => spec.family === family)
+  assert.deepEqual(presets.map(({ rows, cols }) => [rows, cols]), expected)
+  for (const { id, rows, cols } of presets) {
+    const doc = createDocument()
+    insertTemplateByName(doc, id, { insertNode, insertTemplate })
+    const [value] = doc.root.children
+    assert.equal(value.type, 'matrix')
+    assert.deepEqual([value.rows, value.cols, doc.caret.path.at(-1).slot], [rows, cols, 'cell:0:0'])
+  }
+}
+
+test('Matrix exposes 2×2 through 5×5 square insertion keys', () => {
+  verifyMatrixPresets('Matrix', [[2, 2], [3, 3], [4, 4], [5, 5]])
+})
+
 test('keyboard panel has the nine approved tab names in order', () => {
   assert.deepEqual(KEYBOARD_TABS.map(tab => tab.label), [
     'Basic', 'Lowercase Greek', 'Uppercase Greek', 'sin cos', 'Operators',
@@ -82,4 +102,13 @@ test('keyboard targeting resolves the currently focused or active graph input wi
   selected = null
   assert.equal(keyboardInput(dock('graph-keyboard')), first)
   assert.equal(keyboardInput(dock('unknown')), null)
+})
+
+test('Matrix exposes row vector widths two through six', () => {
+  verifyMatrixPresets('Row vector', [[1, 2], [1, 3], [1, 4], [1, 5], [1, 6]])
+})
+
+test('Matrix exposes column vector heights two through seven', () => {
+  verifyMatrixPresets('Column vector', [[2, 1], [3, 1], [4, 1], [5, 1], [6, 1], [7, 1]])
+  assert.equal(new Set(MATRIX_PRESETS.map(key => key.id)).size, 15)
 })

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
-  CATEGORIES, OPERATIONS, getOperation, solveChips, pinnedOperations,
+  CATEGORIES, SUBJECTS, OPERATIONS, getOperation, solveChips, pinnedOperations,
 } from '../operation-registry.js'
 import { PACKS } from '../pack-loader.js'
 import { loadBudgets } from '../../../../scripts/size-budget.mjs'
@@ -170,9 +170,10 @@ test('chip indexes map to registry entries and Auto keeps classifier routing', (
   assert.equal(packForOperation('number.gcd', 'x', packForSolve), 'discrete')
 })
 
-test('See All markup lists every operation under its category', () => {
+test('See All markup lists every operation under its subject', () => {
   const html = seeAllHtml('')
-  for (const c of CATEGORIES) assert.ok(html.includes('aria-label="' + c.replace(/&/g, '&amp;') + '"') || html.includes('aria-label="' + c + '"'), 'missing category ' + c)
+  for (const c of SUBJECTS) assert.ok(html.includes('aria-label="' + c + '"'), 'missing subject ' + c)
+  for (const c of CATEGORIES) assert.ok(!html.includes('aria-label="' + c.replace(/&/g, '&amp;') + '"') || SUBJECTS.includes(c), 'old category heading ' + c)
   for (const op of OPERATIONS) assert.ok(html.includes('data-op="' + op.id + '"'), 'See All is missing ' + op.id)
   const filtered = seeAllHtml('eigen')
   assert.ok(filtered.includes('data-op="linalg.eigenvalues"'))

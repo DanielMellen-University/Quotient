@@ -26,6 +26,7 @@
 export const DELIMITERS = ['paren', 'bracket', 'abs', 'floor', 'ceil']
 export const BIGOPS = ['integral', 'sum', 'product', 'limit']
 export const DERIVATIVES = ['derivative', 'partial']
+export const MATRIX_EDIT_LIMIT = 16
 export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']
 
 // Editor-only provenance for the Square button's automatic 2. Symbols stay
@@ -261,6 +262,12 @@ export function setSlot(node, name, value) {
     return
   }
   node[name] = value
+}
+
+// Direct matrix cell source cannot distinguish these bare tokens from
+// delimiters. Commas inside an actual argument/list node are not bare.
+export function hasMatrixCellSeparator(row) {
+  return row.children.some(node => node.type === 'token' && /[,;]/.test(node.value))
 }
 
 export function isEmptyRow(r) {
