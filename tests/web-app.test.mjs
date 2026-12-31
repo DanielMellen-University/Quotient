@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
 import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
 import { getOperation } from '../ui/web/app/operation-registry.js'
-import { algebraPackInput, namedPackAnswer, namedPackInput, packAnswer, resultHtml, withSolveDetails } from '../ui/web/app/solve.js'
+import { algebraPackInput, namedPackAnswer, namedPackInput, packAnswer, resultHtml, withAlgebraSolveDetails, withSolveDetails } from '../ui/web/app/solve.js'
 
 test('tidy rewrites engine sign spellings', () => {
   assert.equal(tidy('x^2 + -(5 * x) + 6'), 'x^2 - 5 * x + 6')
@@ -110,6 +110,16 @@ test('QT266 keeps the fresh answer and graph handoff, and only preserves compati
   assert.equal(withSolveDetails(fresh, { ...bridge, text: fresh.text }).steps, bridge.steps)
   assert.equal(withSolveDetails(fresh, { ...bridge, op: 'simplify' }).text, bridge.text)
   assert.equal(withSolveDetails(fresh, { ok: false }).text, fresh.text)
+})
+
+test('QT266 compact algebra never degrades an already working exact bridge result', () => {
+  const bridge = { ok: true, text: 'x = -2.0, x = 2.0', op: 'solve', plottable: true, steps: [{ title: 'Absolute value' }] }
+  const approximate = packAnswer({ ok: true, result: { op: 'solve', text: 'x = -2.0, x = 1.9999999997526055' } }, 'Algebra')
+  assert.equal(withAlgebraSolveDetails(approximate, bridge), bridge)
+  assert.equal(withAlgebraSolveDetails(approximate, { ok: false }).text, approximate.text)
+  const matching = packAnswer({ ok: true, result: { op: 'solve', text: bridge.text } }, 'Algebra')
+  assert.equal(withAlgebraSolveDetails(matching, bridge).steps, bridge.steps)
+  assert.equal(namedPackInput(getOperation('algebra.absolute_value'), 'algebra', 'abs(x)=2'), null)
 })
 
 test('mathHtml nests right-associative power chains inside one superscript', () => {

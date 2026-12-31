@@ -2,7 +2,7 @@
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
-import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, namedPackAnswer, namedPackInput, packAnswer, packComputationError, resultHtml, withSolveDetails } from './solve.js'
+import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, namedPackAnswer, namedPackInput, packAnswer, packComputationError, resultHtml, withAlgebraSolveDetails, withSolveDetails } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
@@ -356,7 +356,7 @@ async function solve(previous) {
     if (angleMode === 'rad' && op.solveChip && packId === 'algebra' && got.status === 'ready') {
       try {
         const response = got.instance.call(algebraPackInput(text, op.engineCommand, bridge.op))
-        r = withSolveDetails(packAnswer(response, response?.result?.op || 'Algebra'), bridge)
+        r = withAlgebraSolveDetails(packAnswer(response, response?.result?.op || 'Algebra'), bridge)
       } catch { /* preserve the bridge result for unsupported pack responses */ }
     }
   }

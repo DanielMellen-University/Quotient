@@ -455,6 +455,30 @@ scenario('QT266 Graph-to-Solve retires the previous pack retry ownership', async
   return 'an old download failure does not clear newer graph work upon editing'
 })
 
+scenario('QT266 existing named Algebra answers preserve exact formatting, workings, and Graph this', async site => {
+  const page = await open(site, '')
+  const enter = async source => {
+    await page.clickLabel('Math input')
+    await page.key('a', 2)
+    await site.session.send('Input.insertText', { text: source })
+  }
+  const card = () => page.evaluate(`(() => { const root = document.getElementById('solve-output'); return {
+    answer: root.querySelector('.answer')?.dataset.answer,
+    steps: root.querySelectorAll('.step').length,
+    graph: !!root.querySelector('[data-act=graph]'),
+  } })()`)
+  await enter('abs(x)=2')
+  await clickOperation(page, 'algebra.absolute_value')
+  await page.waitFor(async () => (await card()).answer === 'x = -2.0, x = 2.0', 10000, 'the named absolute value computation lost the existing exact display')
+  const absolute = await card()
+  assert(absolute.steps === 4 && absolute.graph, 'the named absolute value computation lost its workings or graph handoff')
+  await enter('log(x, 2)')
+  await clickOperation(page, 'algebra.log_properties')
+  await page.waitFor(async () => (await card()).answer === 'log(x, 2)', 10000, 'the named logarithm calculation did not settle')
+  assert((await card()).graph, 'named logarithm properties lost its Graph this control')
+  return 'existing named Algebra routes retain the accurate signs, four steps and graph affordance'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

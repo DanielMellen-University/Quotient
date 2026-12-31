@@ -68,7 +68,6 @@ export function packAnswer(response, label) {
 // Route ready menu choices only where a shipped pack implements the same
 // command. A registry label alone is not a new pack operation.
 const MENU_PACK_COMMANDS = {
-  algebra: new Set(['simplify', 'expand', 'factor', 'solve']),
   calculus: new Set(['diff', 'integrate', 'limit']),
 }
 export function namedPackInput(op, pack, source) {
@@ -97,6 +96,14 @@ export function withSolveDetails(answer, bridge) {
     : answer.steps
   const meta = steps === bridge.steps ? bridge.meta : answer.meta
   return { ...answer, steps, meta, plottable: bridge.ok && bridge.plottable }
+}
+
+// A compact algebra route can return a less accurate approximation than the
+// working Solve bridge. Keep that existing result unless the fresh one agrees
+// exactly, or the bridge had no answer at all.
+export function withAlgebraSolveDetails(answer, bridge) {
+  if (answer && bridge.ok && answer.text !== bridge.text) return bridge
+  return withSolveDetails(answer, bridge)
 }
 
 // Computation errors are different from transport errors and are not retried
