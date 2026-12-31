@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
+import { ACCENT_MARKS, BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -111,6 +111,17 @@ function engineBigop(node) {
   return name + '(' + args.join(', ') + ')'
 }
 
+function accentSource(node, write) {
+  const body = write(node.body)
+  const only = singleToken(node.body)
+  // Postfix syntax applies to the preceding atom. Group a selection that
+  // comprises multiple nodes, or another structure whose precedence differs.
+  const atomic = only && (only.kind === 'identifier' || only.kind === 'number' ||
+    /^\p{L}$/u.test(only.value))
+  const alreadyGrouped = node.body.children.length === 1 && node.body.children[0].type === 'paren'
+  return (atomic || alreadyGrouped ? body : '(' + body + ')') + ACCENT_MARKS[node.type]
+}
+
 function engineNode(node) {
   switch (node.type) {
     case 'token': return node.kind === 'symbol' && node.value === '∁' ? 'complement' : node.value
@@ -121,6 +132,7 @@ function engineNode(node) {
     case 'abs': return 'abs(' + engineRow(node.body) + ')'
     case 'floor': return 'floor(' + engineRow(node.body) + ')'
     case 'ceil': return 'ceil(' + engineRow(node.body) + ')'
+    case 'overline': case 'vector': return accentSource(node, engineRow)
     case 'paren': case 'bracket': return '(' + engineRow(node.body) + ')'
     case 'sup': return serializedPower(node, engineBase(node.base), engineExponent(node.upper))
     case 'sub': return engineSubscript(node)
@@ -272,6 +284,7 @@ export function toEditorSource(doc) {
       case 'paren': return '(' + editableRow(node.body) + ')'
       case 'bracket': return '[' + editableRow(node.body) + ']'
       case 'abs': return '|' + editableRow(node.body) + '|'
+      case 'overline': case 'vector': return accentSource(node, editableRow)
       case 'floor': case 'ceil': return node.type + '(' + editableRow(node.body) + ')'
       case 'matrix': return '[' + node.cells.map(line => '[' + line.map(editableRow).join(', ') + ']').join(', ') + ']'
       default: return engineNode(node)
@@ -315,6 +328,7 @@ function plainNode(node) {
     case 'abs': return '|' + plainRow(node.body) + '|'
     case 'floor': return 'floor(' + plainRow(node.body) + ')'
     case 'ceil': return 'ceil(' + plainRow(node.body) + ')'
+    case 'overline': case 'vector': return accentSource(node, plainRow)
     case 'paren': return '(' + plainRow(node.body) + ')'
     case 'bracket': return '[' + plainRow(node.body) + ']'
     case 'sup': {

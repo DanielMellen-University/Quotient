@@ -14,6 +14,7 @@
 //   nthroot      index, radicand
 //   logbase      base, argument
 //   paren, bracket, abs, floor, ceil   body
+//   overline, vector                    body
 //   bigop        body, lower, upper, variable (integral, sum, product, limit)
 //   derivative   body, variable, order (derivative, partial)
 //   piecewise    value:i and condition:i per branch, otherwise when present
@@ -26,6 +27,7 @@
 export const DELIMITERS = ['paren', 'bracket', 'abs', 'floor', 'ceil']
 export const BIGOPS = ['integral', 'sum', 'product', 'limit']
 export const DERIVATIVES = ['derivative', 'partial']
+export const ACCENT_MARKS = Object.freeze({ overline: '\u0304', vector: '\u20d7' })
 export const MATRIX_EDIT_LIMIT = 16
 export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']
 
@@ -135,6 +137,11 @@ export const abs = body => delim('abs', body)
 export const floor = body => delim('floor', body)
 export const ceil = body => delim('ceil', body)
 
+export function accent(kind, body) {
+  if (!Object.hasOwn(ACCENT_MARKS, kind)) throw new Error('unknown accent ' + kind)
+  return { type: kind, body: slotRow(body) }
+}
+
 // slots lists which optional slots exist: lower, upper, variable.
 export function bigop(op, slots = {}, present = null) {
   if (!BIGOPS.includes(op)) throw new Error('unknown big operator ' + op)
@@ -212,7 +219,8 @@ export function slotNames(node) {
     case 'sqrt': return ['radicand']
     case 'nthroot': return ['index', 'radicand']
     case 'logbase': return ['base', 'argument']
-    case 'paren': case 'bracket': case 'abs': case 'floor': case 'ceil': return ['body']
+    case 'paren': case 'bracket': case 'abs': case 'floor': case 'ceil':
+    case 'overline': case 'vector': return ['body']
     case 'bigop': return ['lower', 'upper', 'body', 'variable'].filter(name => name === 'body' || node[name] !== undefined)
     case 'derivative': return ['body', 'variable', 'order'].filter(name => name === 'body' || node[name] !== undefined)
     case 'piecewise': {

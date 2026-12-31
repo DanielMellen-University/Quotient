@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFileSync } from "node:fs"
 import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardInput, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
-import { createDocument, paren, row, token } from '../ui/web/app/math-doc.js'
+import { accent, assertValid, createDocument, paren, row, token } from '../ui/web/app/math-doc.js'
 import { documentFromTyping } from '../ui/web/app/math-typing.js'
 import { toEditorSource, toEngineSource, toPlainText } from '../ui/web/app/math-serialize.js'
 import { insertNode, insertTemplate } from '../ui/web/app/math-edit.js'
@@ -232,4 +232,19 @@ test('Quantifiers, number sets and prefix glyphs survive a text reparse', () => 
   const authored = documentFromTyping('complement(A)')
   assert.equal(authored.root.children[0].kind, 'identifier')
   assert.equal(toEditorSource(authored), 'complement(A)')
+})
+
+test('Accent slots serialize a complete selected operand, not just its last term', () => {
+  const x = token('x', 'identifier')
+  const y = token('y', 'identifier')
+  const complex = createDocument([accent('overline', [x, token('+', 'operator'), y])])
+  assertValid(complex)
+  assert.equal(toEngineSource(complex).source, '(x + y)\u0304')
+  assert.equal(toEditorSource(complex), '(x + y)\u0304')
+  assert.equal(toPlainText(complex), '(x+y)\u0304')
+  assert.equal(toEngineSource(createDocument([accent('vector', [x])])).source, 'x\u20d7')
+  const blank = createDocument([accent('vector')])
+  assert.equal(toEditorSource(blank), '()\u20d7')
+  assert.equal(toEngineSource(blank).incomplete, true)
+  assert.throws(() => accent('constructor', [x]), /unknown accent/)
 })
