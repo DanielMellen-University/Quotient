@@ -390,6 +390,21 @@ scenario('QT266 a delayed older download failure cannot replace a newer answer',
   return 'older HTTP failure settles silently after the newer algebra solve'
 })
 
+scenario('QT266 a fresh linalg retry shows the real inverse after an HTTP failure', async site => {
+  site.modes['packs/quotient_linalg.wasm'] = '404'
+  const page = await open(site, '')
+  await solveText(page, '[[2,0],[0,4]]^-1')
+  await page.waitFor(async () => (await output(page)).error, 5000, 'the matrix download failure never reached the card')
+  const failed = await output(page)
+  assert(failed.retry && !failed.answer && /linear algebra pack.*HTTP 404/.test(failed.errorText), 'matrix download did not offer an accurate retry')
+  site.modes['packs/quotient_linalg.wasm'] = 'ok'
+  await page.clickLabel('Try again')
+  await page.waitFor(async () => (await output(page)).answer === '[[1/2,0],[0,1/4]]', 10000, 'retry fell back to the stale Solve failure')
+  assert(site.packRequests('quotient_linalg.wasm') === 2, 'expected exactly one failed request plus its successful retry')
+  assert(!(await output(page)).retry, 'retry remained after a valid result')
+  return 'one failed download, one successful retry, and the inverse is visible'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
