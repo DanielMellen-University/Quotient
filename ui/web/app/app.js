@@ -1,7 +1,7 @@
 // Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
-import { MAX_POINT_LABEL, POINT_LABEL_CHOICES, analyzePointList, plotPointList, pointList, resolvePointLabel } from './graph-points.js'
+import { MAX_POINT_LABEL, POINT_LABEL_CHOICES, analyzePointList, plotPointList, pointList, resolvePointLabel, updatePointLabel } from './graph-points.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
@@ -989,6 +989,10 @@ function wireRail() {
   wirePointerReorder(rows, rowOf)
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
+    if (r && e.target.matches('[data-point-label]')) {
+      if (updatePointLabel(r.pointLabel, e.target.dataset.pointLabel, e.target.value)) resample(false)
+      return
+    }
     if (!r || !isGraphExpression(r) || !e.target.matches('.row-input')) return
     r.source = e.target.value
     if (graph.pointSelected?.id === r.id) graph.pointSelected = null
