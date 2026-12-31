@@ -207,5 +207,11 @@ class SinRunsTest(unittest.TestCase):
         table = bench.markdown(doc)
         self.assertIn("2.40x / 4.0x", table)
 
+    def test_missing_baseline_fails_sin_ratio(self):
+        doc = sample()
+        doc["cases"] = [c for c in doc["cases"] if c["id"] != "eval_poly_100k"]
+        failures = bench.judge(doc)
+        self.assertEqual([c["id"] for c in failures], ["eval_sin_100k"])
+
 if __name__ == "__main__":
     unittest.main()
