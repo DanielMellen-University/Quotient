@@ -1391,3 +1391,117 @@ test('scientific factorial groups a selected expression and leaves ordinary call
   assert.equal(toEditorSource(valid(call)), 'sin(x)!')
   assert.equal(toEditorSource(documentFromTyping('3^2!')), '3^(2!)')
 })
+
+import { insertSizedMatrix } from '../ui/web/app/math-templates.js'
+
+test('custom matrix inserts exact bounded dimensions at the current slot', () => {
+  const doc = createDocument([frac()])
+  const parent = [{ index: 0, slot: 'numerator' }]
+  setCaret(doc, parent, 0)
+  assert.equal(insertSizedMatrix(doc, 7, 4), doc)
+  assert.deepEqual(doc.caret.path, [...parent, { index: 0, slot: 'cell:0:0' }])
+  const value = doc.root.children[0].numerator.children[0]
+  assert.deepEqual([value.rows, value.cols], [7, 4])
+  assert.ok(valid(doc))
+  const before = structuredClone(doc)
+  for (const [r, c] of [[0, 3], [3, -1], [1.5, 3], [3, 17], ['2', 3]]) {
+    assert.equal(insertSizedMatrix(doc, r, c), false)
+    assert.deepEqual(doc, before)
+  }
+})
+
+import { matrixCellAt, moveMatrixCellByTab, pasteMatrixCells, resizeMatrix } from '../ui/web/app/math-edit.js'
+
+const cellPath = (r, c, index = 0) => [{ index, slot: `cell:${r}:${c}` }]
+const filledGrid = () => createDocument([matrix(2, 2, [[[num(1)], [num(2)]], [[num(3)], [num(4)]]])])
+
+test('add row inserts empty cells below the active cell and preserves remaining values', () => {
+  const doc = filledGrid()
+  setCaret(doc, cellPath(0, 1), 1)
+  assert.equal(resizeMatrix(doc, 'row', 1), doc)
+  const [value] = doc.root.children
+  assert.deepEqual([value.rows, value.cols], [3, 2])
+  assert.deepEqual(value.cells.map(line => line.map(slot => slot.children[0].value)), [['1', '2'], [undefined, undefined], ['3', '4']])
+  assert.deepEqual(doc.caret, { path: cellPath(1, 1), offset: 0 })
+  assert.equal(matrixCellAt(doc).r, 1)
+  valid(doc)
+})
+
+test('add column keeps every row rectangular and enters the new column', () => {
+  const doc = filledGrid()
+  setCaret(doc, cellPath(1, 0), 0)
+  resizeMatrix(doc, 'column', 1)
+  const [value] = doc.root.children
+  assert.deepEqual(value.cells.map(line => line.map(slot => slot.children[0].value)), [['1', undefined, '2'], ['3', undefined, '4']])
+  assert.deepEqual(doc.caret.path, cellPath(1, 1))
+  valid(doc)
+})
+
+test('remove row retains the same column and refuses a zero-height matrix', () => {
+  const doc = filledGrid()
+  setCaret(doc, cellPath(1, 1), 0)
+  resizeMatrix(doc, 'row', -1)
+  assert.deepEqual(doc.caret.path, cellPath(0, 1))
+  assert.deepEqual(doc.root.children[0].cells.map(line => line.map(slot => slot.children[0].value)), [['1', '2']])
+  const before = structuredClone(doc)
+  assert.equal(resizeMatrix(doc, 'row', -1), false)
+  assert.deepEqual(doc, before)
+  valid(doc)
+})
+
+test('remove column preserves the other column across every row', () => {
+  const doc = filledGrid()
+  setCaret(doc, cellPath(1, 0), 0)
+  resizeMatrix(doc, 'column', -1)
+  assert.deepEqual(doc.caret.path, cellPath(1, 0))
+  assert.deepEqual(doc.root.children[0].cells.map(line => line.map(slot => slot.children[0].value)), [['2'], ['4']])
+  assert.equal(resizeMatrix(doc, 'column', -1), false)
+  valid(doc)
+})
+
+test('matrix resize is local to the innermost matrix and rejects spanning selections', () => {
+  const doc = createDocument([id('a'), matrix(1, 1, [[[matrix(2, 2)]]]), id('z')])
+  const nested = (r, c) => [...cellPath(0, 0, 1), ...cellPath(r, c)]
+  setCaret(doc, nested(1, 1), 0)
+  doc.anchor = { path: nested(0, 1), offset: 0 }
+  const before = structuredClone(doc)
+  assert.equal(resizeMatrix(doc, 'row', -1), false)
+  assert.deepEqual(doc, before)
+  setCaret(doc, nested(1, 1), 0)
+  assert.equal(resizeMatrix(doc, 'row', 1), doc)
+  const [a, outer, z] = doc.root.children
+  assert.deepEqual([a.value, outer.rows, outer.cols, z.value], ['a', 1, 1, 'z'])
+  assert.equal(outer.cells[0][0].children[0].rows, 3)
+  assert.deepEqual(doc.caret.path, nested(2, 1))
+  valid(doc)
+})
+
+test('matrix Tab visits filled cells in order and releases at both edges', () => {
+  const doc = filledGrid()
+  assert.equal(moveMatrixCellByTab(doc, 1), null)
+  setCaret(doc, cellPath(0, 0), 1)
+  assert.equal(moveMatrixCellByTab(doc, -1), false)
+  for (const [r, c] of [[0, 1], [1, 0], [1, 1]]) {
+    assert.equal(moveMatrixCellByTab(doc, 1), true)
+    assert.deepEqual(doc.caret, { path: cellPath(r, c), offset: 0 })
+  }
+  assert.equal(moveMatrixCellByTab(doc, 1), false)
+  assert.equal(moveMatrixCellByTab(doc, -1), true)
+  assert.deepEqual(doc.caret.path, cellPath(1, 0))
+  valid(doc)
+})
+
+test('grid paste is an atomic rectangle at the active cell', () => {
+  const doc = filledGrid()
+  const cells = [[row([num(5)]), emptyRow()]]
+  setCaret(doc, cellPath(1, 1), 1)
+  const before = structuredClone(doc)
+  assert.equal(pasteMatrixCells(doc, cells), false)
+  assert.deepEqual(doc, before)
+  setCaret(doc, cellPath(1, 0), 1)
+  assert.equal(pasteMatrixCells(doc, cells), doc)
+  assert.deepEqual(doc.root.children[0].cells.map(line => line.map(slot => slot.children[0].value)), [['1', '2'], ['5', undefined]])
+  assert.deepEqual(doc.caret, { path: cellPath(1, 1), offset: 0 })
+  assert.notEqual(doc.root.children[0].cells[1][0], cells[0][0])
+  valid(doc)
+})
