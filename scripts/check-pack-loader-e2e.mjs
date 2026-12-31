@@ -34,7 +34,7 @@ function assert(cond, message) { if (!cond) throw new Error(message) }
 const controllable = new Set(['algebra', 'calculus', 'linalg'].map(id => 'packs/quotient_' + id + '.wasm'))
 
 async function serve(dir) {
-  const state = { requests: [], modes: {}, held: [] }
+  const state = { requests: [], failures: [], modes: {}, held: [] }
   const server = createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
     if (path === '/favicon.ico' || path === PREFIX + 'favicon.ico') { res.writeHead(204); res.end(); return }
@@ -43,8 +43,8 @@ async function serve(dir) {
     const rel = path.slice(PREFIX.length) || 'index.html'
     const mode = state.modes[rel] || 'ok'
     if (controllable.has(rel)) {
-      if (mode === '404') { res.writeHead(404); res.end('not found'); return }
-      if (mode === 'drop') { req.socket.destroy(); return }
+      if (mode === '404') { state.failures.push({ path, code: '404' }); res.writeHead(404); res.end('not found'); return }
+      if (mode === 'drop') { state.failures.push({ path, code: 'ERR_' }); req.socket.destroy(); return }
       if (mode === 'hold') { await new Promise(r => state.held.push(r)) }
     }
     try {
@@ -71,6 +71,7 @@ async function serve(dir) {
 
 async function open(site, query) {
   site.requests.length = 0
+  site.failures.length = 0
   const page = new Page(site.session, site.base)
   await site.session.send('Page.navigate', { url: site.base + 'index.html' + query })
   await page.waitFor(() => page.evaluate("document.getElementById('surface') && document.getElementById('surface').dataset.ready === 'true'"), 15000, 'app did not boot at ' + query)
@@ -264,7 +265,7 @@ async function main() {
   try {
     site.session = await connect(target)
     for (const sc of scenarios) {
-      const before = { page: site.session.pageErrors.length, console: site.session.consoleErrors.length }
+      const before = { page: site.session.pageErrors.length, console: site.session.consoleErrors.length, traps: site.session.traps.length }
       const started = Date.now()
       site.modes = {}
       site.release()
@@ -273,16 +274,17 @@ async function main() {
         // Failed pack requests log a resource error in the console; only
         // those expected failures are allowed, and only in failure scenarios.
         const newConsole = site.session.consoleErrors.slice(before.console)
-        const unexpected = newConsole.filter(e => !(/packs\/quotient_(algebra|calculus)\.wasm/.test(e) && /404|ERR_/.test(e)))
+        const unexpected = newConsole.filter(e => !site.failures.some(({ path, code }) => e.includes(path) && e.includes(code)))
         const newPage = site.session.pageErrors.slice(before.page)
-        if (unexpected.length || newPage.length) throw new Error('errors: ' + newPage.concat(unexpected).join(' | '))
+        const traps = site.session.traps.slice(before.traps)
+        if (unexpected.length || newPage.length || traps.length) throw new Error('errors: ' + newPage.concat(unexpected, traps).join(' | '))
         console.log('PASS ' + sc.name + (detail ? ' (' + detail + ')' : '') + ' [' + (Date.now() - started) + ' ms]')
       } catch (err) {
         failed++
         console.log('FAIL ' + sc.name + ': ' + err.message)
       }
     }
-    console.log('totals: page errors ' + site.session.pageErrors.length + ', console errors ' + site.session.consoleErrors.length)
+    console.log('totals: page errors ' + site.session.pageErrors.length + ', console errors ' + site.session.consoleErrors.length + ', WASM traps ' + site.session.traps.length)
     for (const e of site.session.pageErrors) console.log('  page error: ' + e)
     for (const e of site.session.consoleErrors) console.log('  console error: ' + e)
     console.log('pack loader e2e: ' + (scenarios.length - failed) + '/' + scenarios.length + ' scenarios passed')
