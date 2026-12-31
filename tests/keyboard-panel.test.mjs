@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardInput, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
 import { accent, assertValid, createDocument, paren, row, token } from '../ui/web/app/math-doc.js'
+import { renderMath } from '../ui/web/app/math-render.js'
 import { documentFromTyping } from '../ui/web/app/math-typing.js'
 import { toEditorSource, toEngineSource, toPlainText } from '../ui/web/app/math-serialize.js'
 import { insertNode, insertTemplate } from '../ui/web/app/math-edit.js'
@@ -247,4 +248,14 @@ test('Accent slots serialize a complete selected operand, not just its last term
   assert.equal(toEditorSource(blank), '()\u20d7')
   assert.equal(toEngineSource(blank).incomplete, true)
   assert.throws(() => accent('constructor', [x]), /unknown accent/)
+})
+
+test('Both accents render a line above a real editable slot', () => {
+  for (const kind of ['overline', 'vector']) {
+    const doc = createDocument([accent(kind)])
+    const html = renderMath(doc)
+    assert.match(html, new RegExp('class="mq-accent mq-accent-' + kind + '"'))
+    assert.match(html, /mq-accent-line" aria-hidden="true"/)
+    assert.match(html, /data-slot="body".*data-path="0.body".*mq-ph/)
+  }
 })
