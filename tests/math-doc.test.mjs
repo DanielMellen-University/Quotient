@@ -1704,3 +1704,13 @@ test('QT-144 double-prime key captures the preceding call as one derivative oper
   assert.equal(toPlainText(doc), '(sin(x))″')
   assert.ok(toLatex(doc).includes('\\prime\\prime'))
 })
+
+test('QT-144 partial derivative prompts for the variable after capturing an expression', () => {
+  const doc = documentFromTyping('x^2*y')
+  selectAll(doc)
+  insertTemplateByName(doc, 'calculus-partial', edit)
+  assert.equal(pathKey(doc.caret.path), '0.variable')
+  assert.equal(source(doc).incomplete, true)
+  insertNode(doc, id('y'))
+  assert.equal(source(doc).source, 'partial(x^2 * y, y)')
+})
