@@ -233,6 +233,9 @@ export const CALCULUS_KEY_FAMILIES = Object.freeze([
     ['triple-integral', '∭', 'Indefinite triple integral'],
     ['bounded-triple-integral', '∭ₐᵇ', 'Definite triple integral'],
   ]],
+  ['aggregates', 'Sums and products', [
+    ['calculus-sum', '∑', 'Summation'],
+  ]],
 ].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
   keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
 
@@ -257,6 +260,14 @@ add('double-integral', 'calculus', () => integralTemplate(2, false))
 add('bounded-double-integral', 'calculus', () => integralTemplate(2, true))
 add('triple-integral', 'calculus', () => integralTemplate(3, false))
 add('bounded-triple-integral', 'calculus', () => integralTemplate(3, true))
+function aggregateTemplate(name) {
+  return {
+    nodes: [bigop(name, { variable: [id('k')] }, ['lower', 'upper', 'variable'])],
+    baseSlot: 'body', capturePrevious: false,
+  }
+}
+
+add('calculus-sum', 'calculus', () => aggregateTemplate('sum'))
 add('product', 'calculus', () => ({ nodes: [bigop('product', {}, ['lower', 'upper', 'variable'])] }))
 add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]), order: row([num(2)]) }, ['variable', 'order'])] }))
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
