@@ -7,6 +7,7 @@
 // children. Empty slots render a dashed placeholder box.
 
 import { DELIMITERS, getSlot, isEmptyRow, limitApproachSign, pathKey, postfixBaseIsAtomic, presetPostfix, samePath } from './math-doc.js'
+import { toPlainText } from './math-serialize.js'
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
@@ -216,10 +217,16 @@ function renderBigop(node, path, index, caret) {
 
 function renderDerivative(node, path, index, caret) {
   const d = node.kind === 'partial' ? '∂' : 'd'
-  const order = node.order !== undefined ? slot(node, 'order', path, index, caret, 'mq-order') : ''
+  // The numerator mirrors the denominator's one editable order slot.
+  // Creating a second row at the same path makes click/caret mapping ambiguous.
+  const order = node.order !== undefined ? slot(node, 'order', path, index, caret, 'mq-deriv-order') : ''
+  const mirror = node.order !== undefined
+    ? '<sup class="mq-deriv-order" aria-hidden="true">' +
+      (isEmptyRow(node.order) ? renderPlaceholder() : escapeHtml(toPlainText(node.order))) + '</sup>'
+    : ''
   const variable = node.variable !== undefined ? slot(node, 'variable', path, index, caret, 'mq-diff-var') : ''
   return '<span class="mq-deriv"><span class="mq-frac mq-deriv-frac">' +
-    '<span class="mq-slot mq-num-slot"><span class="mq-row"><span class="mq-tok mq-id">' + d + '</span>' + order + '</span></span>' +
+    '<span class="mq-slot mq-num-slot"><span class="mq-row"><span class="mq-tok mq-id">' + d + '</span>' + mirror + '</span></span>' +
     '<span class="mq-bar" aria-hidden="true"></span>' +
     '<span class="mq-slot mq-den-slot"><span class="mq-row"><span class="mq-tok mq-id">' + d + '</span>' + variable + order + '</span></span>' +
     '</span>' + slot(node, 'body', path, index, caret, 'mq-deriv-body') + '</span>'
