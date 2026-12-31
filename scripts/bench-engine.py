@@ -18,6 +18,10 @@ import subprocess
 import sys
 
 SCHEMA = "quotient.engine.benchmarks.v1"
+# The sin evaluation sits close to its budget on shared runners, so its
+# result is the median of several whole benchmark runs.
+SIN_CASE = "eval_sin_100k"
+SIN_RUNS = 5
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Budgets from docs/DESIGN.md section 9, keyed by case id.
@@ -95,6 +99,32 @@ def validate(doc):
     return errors
 
 
+def median(values):
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def combine_sin_runs(docs):
+    """Use the median across runs for the sin case, keeping min and p95 consistent."""
+    base = docs[0]
+    runs = []
+    for doc in docs:
+        match = [c for c in doc["cases"] if isinstance(c, dict) and c.get("id") == SIN_CASE]
+        if not match:
+            return base
+        runs.append(match[0])
+    target = [c for c in base["cases"] if c.get("id") == SIN_CASE][0]
+    medians = [float(c["median_ms"]) for c in runs]
+    target["median_ms"] = median(medians)
+    target["min_ms"] = min(float(target["min_ms"]), min(float(c["min_ms"]) for c in runs))
+    target["p95_ms"] = max(float(target["median_ms"]), median([float(c["p95_ms"]) for c in runs]))
+    base["sin_runs_ms"] = medians
+    return base
+
+
 def judge(doc):
     """Mark each case pass/fail on its median and return the gated failures."""
     failures = []
@@ -156,9 +186,14 @@ def main(argv):
     build(binary)
     if os.path.exists(raw):
         os.remove(raw)
-    subprocess.run([binary, raw], cwd=ROOT, check=True)
-    with open(raw, encoding="utf-8") as f:
-        doc = json.load(f)
+    docs = []
+    for _ in range(SIN_RUNS):
+        if os.path.exists(raw):
+            os.remove(raw)
+        subprocess.run([binary, raw], cwd=ROOT, check=True)
+        with open(raw, encoding="utf-8") as f:
+            docs.append(json.load(f))
+    doc = combine_sin_runs(docs)
     errors = validate(doc)
     if errors:
         for e in errors:
@@ -174,6 +209,10 @@ def main(argv):
     with open(md_path, "w", encoding="utf-8") as f:
         f.write(table)
     sys.stdout.write(table)
+    if "sin_runs_ms" in doc:
+        print("sin benchmark runs (ms): " + ", ".join("%.3f" % v for v in doc["sin_runs_ms"]) +
+              "; median of %d runs %.3f" % (len(doc["sin_runs_ms"]),
+                                           [c for c in doc["cases"] if c["id"] == SIN_CASE][0]["median_ms"]))
     print("wrote " + os.path.relpath(json_path, ROOT) + " and " + os.path.relpath(md_path, ROOT))
     if failures:
         for c in failures:
