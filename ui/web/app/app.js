@@ -2,7 +2,7 @@
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
-import { ACTIONS, EXAMPLES, emptyHtml, packAnswer, resultHtml } from './solve.js'
+import { ACTIONS, EXAMPLES, emptyHtml, packAnswer, packComputationError, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
@@ -309,7 +309,7 @@ async function solve() {
   if (packId === 'linalg' && got.status === 'ready' && got.instance) {
     try {
       const response = got.instance.call({ v: 2, op: 'linalg.matrix', input: { source: text } })
-      r = packAnswer(response, 'Linear algebra')
+      r = packAnswer(response, 'Linear algebra') || packComputationError(response)
     } catch { /* ordinary solver still serves requests the pack cannot answer */ }
   }
   if (!r && engine.angleMode === 'rad' && op.id === 'calculus.derivative' && got.status === 'ready') {

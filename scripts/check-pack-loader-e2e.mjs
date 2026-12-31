@@ -212,6 +212,19 @@ scenario('QT266 Derivative uses the real lazy calculus answer, not an Auto simpl
   return 'Derivative of x^2 is 2 * x, not the old x^2'
 })
 
+scenario('QT266 explains a singular matrix without pretending the pack download failed', async site => {
+  const page = await open(site, '')
+  await solveText(page, '[[1,2],[2,4]]^-1')
+  const readFailure = () => page.evaluate("document.querySelector('#solve-output .error-card')?.textContent || ''")
+  await page.waitFor(async () => /Cannot invert a singular 2x2 matrix/.test(await readFailure()), 10000, 'the real singular-matrix error was replaced')
+  const failed = await output(page)
+  assert(!failed.error && !failed.retry && !failed.answer, 'a computation error offered a pack retry or stale answer')
+  await solveText(page, '[[2,0],[0,4]]^-1')
+  await page.waitFor(async () => (await output(page)).answer === '[[1/2,0],[0,1/4]]', 10000, 'a valid matrix did not recover')
+  assert(site.packRequests('quotient_linalg.wasm') === 1, 'computation failure poisoned the loaded pack')
+  return 'specific domain error and the next input solved without redownloading'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

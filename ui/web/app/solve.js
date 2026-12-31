@@ -65,6 +65,14 @@ export function packAnswer(response, label) {
   }
 }
 
+// Computation errors are different from transport errors and are not retried
+// just by reloading a WASM file. An unknown operation can still fall back.
+export function packComputationError(response) {
+  const error = response?.error
+  if (response?.ok !== false || error?.code === 'UNKNOWN_OP' || typeof error?.message !== 'string' || !error.message.trim()) return null
+  return { ok: false, error: error.message }
+}
+
 export function resultHtml(problem, r) {
   if (!r.ok) return '<div class="card error-card"><strong>Could not solve that</strong><p>' + esc(r.error) + '</p></div>'
   const op = OPS[r.op] || r.op
