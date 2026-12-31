@@ -18,10 +18,25 @@ enum Node {
     Unary(str, Box<Node>),
     Binary(str, Box<Node>, Box<Node>),
     SubSup(Box<Node>, Box<Node>, Box<Node>),
-    BigOp(str, Box<Node>, Option<Box<Node>>, Option<Box<Node>>, Option<Box<Node>>),
-    Deriv(str, Box<Node>, Option<Box<Node>>, Option<Box<Node>>),
+    BigOp(Box<BigOpData>),
+    Deriv(Box<DerivData>),
     Piecewise(Vec<Branch>, Option<Box<Node>>),
     Matrix(Vec<Vec<Node>>),
+}
+
+struct BigOpData {
+    op: str,
+    body: Box<Node>,
+    lower: Option<Box<Node>>,
+    upper: Option<Box<Node>>,
+    variable: Option<Box<Node>>,
+}
+
+struct DerivData {
+    kind: str,
+    body: Box<Node>,
+    variable: Option<Box<Node>>,
+    order: Option<Box<Node>>,
 }
 
 struct Branch {
@@ -126,17 +141,21 @@ fn decode_node(value: quotient_engine.json_value.Json, depth: u64) -> Node fails
     if kind == "bigop" {
         let op = text_field(value, "op") ?? ""
         if op != "integral" && op != "sum" && op != "product" && op != "limit" { fail invalid("Structured tree has an unknown big operator") }
-        return .BigOp(op, boxed_slot(value, "body", depth)?,
-            optional_slot(value, "lower", depth)?,
-            optional_slot(value, "upper", depth)?,
-            optional_slot(value, "variable", depth)?)
+        return .BigOp(std.Box.new(BigOpData {
+            op: op, body: boxed_slot(value, "body", depth)?,
+            lower: optional_slot(value, "lower", depth)?,
+            upper: optional_slot(value, "upper", depth)?,
+            variable: optional_slot(value, "variable", depth)?,
+        }))
     }
     if kind == "derivative" {
         let dk = text_field(value, "kind") ?? ""
         if dk != "derivative" && dk != "partial" { fail invalid("Structured tree has an unknown derivative kind") }
-        return .Deriv(dk, boxed_slot(value, "body", depth)?,
-            optional_slot(value, "variable", depth)?,
-            optional_slot(value, "order", depth)?)
+        return .Deriv(std.Box.new(DerivData {
+            kind: dk, body: boxed_slot(value, "body", depth)?,
+            variable: optional_slot(value, "variable", depth)?,
+            order: optional_slot(value, "order", depth)?,
+        }))
     }
     if kind == "piecewise" {
         let branches: Vec<Branch> = []
@@ -568,12 +587,13 @@ fn engine_node(node: Node) -> str {
             if opt_row_text(otherwise) is .Some(o) { parts.push(o) }
             wrap_call("piecewise", join_args(parts))
         },
-        .BigOp(op, body, lower, upper, variable) => engine_bigop(op, view_node(body), lower, upper, variable),
-        .Deriv(kind, body, variable, order) => {
-            let args: Vec<str> = [boxed_row_text(body)]
-            if opt_row_text(variable) is .Some(v) { args.push(v) }
-            if opt_row_text(order) is .Some(o) { args.push(o) }
-            wrap_call(if kind == "partial" { "partial" } else { "diff" }, join_args(args))
+        .BigOp(data) => { let d = std.Box.view(data).to_owned(); engine_bigop(d.op, view_node(d.body), d.lower, d.upper, d.variable) },
+        .Deriv(data) => {
+            let d = std.Box.view(data).to_owned()
+            let args: Vec<str> = [boxed_row_text(d.body)]
+            if opt_row_text(d.variable) is .Some(v) { args.push(v) }
+            if opt_row_text(d.order) is .Some(o) { args.push(o) }
+            wrap_call(if d.kind == "partial" { "partial" } else { "diff" }, join_args(args))
         },
     }
 }
@@ -620,16 +640,18 @@ fn empty_in_child(child: Node, prefix: str, index: u64) -> Option<str> {
             if boxed_empty(l, prefix, index, "lower") is .Some(f) { return .Some(f) }
             boxed_empty(u, prefix, index, "upper")
         },
-        .BigOp(_, body, lower, upper, variable) => {
-            if opt_empty(lower, prefix, index, "lower") is .Some(f) { return .Some(f) }
-            if opt_empty(upper, prefix, index, "upper") is .Some(f) { return .Some(f) }
-            if boxed_empty(body, prefix, index, "body") is .Some(f) { return .Some(f) }
-            opt_empty(variable, prefix, index, "variable")
+        .BigOp(data) => {
+            let d = std.Box.view(data).to_owned()
+            if opt_empty(d.lower, prefix, index, "lower") is .Some(f) { return .Some(f) }
+            if opt_empty(d.upper, prefix, index, "upper") is .Some(f) { return .Some(f) }
+            if boxed_empty(d.body, prefix, index, "body") is .Some(f) { return .Some(f) }
+            opt_empty(d.variable, prefix, index, "variable")
         },
-        .Deriv(_, body, variable, order) => {
-            if boxed_empty(body, prefix, index, "body") is .Some(f) { return .Some(f) }
-            if opt_empty(variable, prefix, index, "variable") is .Some(f) { return .Some(f) }
-            opt_empty(order, prefix, index, "order")
+        .Deriv(data) => {
+            let d = std.Box.view(data).to_owned()
+            if boxed_empty(d.body, prefix, index, "body") is .Some(f) { return .Some(f) }
+            if opt_empty(d.variable, prefix, index, "variable") is .Some(f) { return .Some(f) }
+            opt_empty(d.order, prefix, index, "order")
         },
         .Piecewise(branches, otherwise) => {
             let b: u64 = 0u64
