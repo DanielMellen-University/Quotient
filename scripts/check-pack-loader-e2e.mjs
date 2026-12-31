@@ -194,6 +194,18 @@ scenario('a network error on one pack leaves other packs and solves working', as
   return 'network error contained, retry recovered'
 })
 
+scenario('QT266 shows the real lazy linalg answer instead of the legacy Solve failure', async site => {
+  const page = await open(site, '')
+  assert(site.packRequests('quotient_linalg.wasm') === 0, 'linalg was fetched before Solve')
+  await solveText(page, '[[2,0],[0,4]]^-1')
+  const readAnswer = () => page.evaluate("document.querySelector('#solve-output .answer')?.dataset.answer || ''")
+  await page.waitFor(async () => (await readAnswer()) === '[[1 / 2, 0], [0, 1 / 4]]', 10000, 'the matrix inverse is missing from the Solve card')
+  assert(site.packRequests('quotient_linalg.wasm') === 1, 'expected one real linalg fetch')
+  assert(!(await output(page)).error, 'the successful inverse displayed a failure')
+  assert(!await page.evaluate("!!document.querySelector('#solve-output [data-act=graph]')"), 'a matrix result offered Graph this')
+  return 'exact matrix inverse displayed after one real WASM request'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

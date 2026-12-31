@@ -41,6 +41,17 @@ export function emptyHtml() {
     '</div>'
 }
 
+// Convert a successful v2 pack response into the existing answer card shape.
+export function packAnswer(response, label) {
+  const result = response?.result
+  if (response?.ok !== true || typeof result?.text !== 'string' || !result.text.trim()) return null
+  return {
+    ok: true, text: result.text, latex: result.latex, op: result.op || label,
+    verified: result.verified === true, meta: 'Solved with ' + label, plottable: false,
+    steps: response.steps || [],
+  }
+}
+
 export function resultHtml(problem, r) {
   if (!r.ok) return '<div class="card error-card"><strong>Could not solve that</strong><p>' + esc(r.error) + '</p></div>'
   const op = OPS[r.op] || r.op

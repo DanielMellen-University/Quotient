@@ -2,7 +2,7 @@
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
-import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
+import { ACTIONS, EXAMPLES, emptyHtml, packAnswer, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
@@ -305,15 +305,17 @@ async function solve() {
     $('solve-output').innerHTML = packErrorHtml(got.message)
     return
   }
-  // Domain packs that are not split out yet, and loaded packs whose
-  // operations are not routed yet, are answered by the loaded engine.
-  // Call the linalg pack for matrix input. The displayed result still
-  // comes from the loaded engine, which keeps the same card format.
+  let r
   if (packId === 'linalg' && got.status === 'ready' && got.instance) {
-    try { got.instance.call({ v: 2, op: 'linalg.matrix', input: { source: text } }) } catch {}
+    try {
+      const response = got.instance.call({ v: 2, op: 'linalg.matrix', input: { source: text } })
+      r = packAnswer(response, 'Linear algebra')
+    } catch { /* ordinary solver still serves requests the pack cannot answer */ }
   }
-  if (engine.angleMode === 'deg') engine.bind(bindings())
-  const r = engine.solve(text, state.action)
+  if (!r) {
+    if (engine.angleMode === 'deg') engine.bind(bindings())
+    r = engine.solve(text, state.action)
+  }
   state.solved = { text, r, action: state.action, angleMode: engine.angleMode }
   $('solve-output').innerHTML = resultHtml(text, r)
   if (state.view === 'split' && r.ok && r.plottable) graphThis()
