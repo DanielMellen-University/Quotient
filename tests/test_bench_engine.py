@@ -122,5 +122,39 @@ class BudgetTests(unittest.TestCase):
         self.assertNotIn("\u2014", table)
 
 
+class SinRunsTest(unittest.TestCase):
+    def runs(self, medians):
+        docs = []
+        for m in medians:
+            doc = sample()
+            doc["cases"][1]["median_ms"] = m
+            doc["cases"][1]["p95_ms"] = m * 1.1
+            docs.append(doc)
+        return docs
+
+    def test_sin_uses_median_of_runs(self):
+        self.assertEqual(bench.SIN_RUNS, 5)
+        doc = bench.combine_sin_runs(self.runs([1.9, 2.4, 1.8, 2.5, 1.95]))
+        sin = doc["cases"][1]
+        self.assertAlmostEqual(sin["median_ms"], 1.95)
+        self.assertEqual(doc["sin_runs_ms"], [1.9, 2.4, 1.8, 2.5, 1.95])
+        self.assertLessEqual(sin["min_ms"], sin["median_ms"])
+        self.assertLessEqual(sin["median_ms"], sin["p95_ms"])
+        self.assertEqual(bench.validate(doc), [])
+        self.assertEqual(bench.judge(doc), [])
+
+    def test_sin_limit_is_unchanged(self):
+        doc = bench.combine_sin_runs(self.runs([2.1, 2.2, 2.3, 1.5, 1.6]))
+        failures = bench.judge(doc)
+        self.assertEqual([c["id"] for c in failures], ["eval_sin_100k"])
+        self.assertEqual(doc["cases"][1]["budget_ms"], 2.0)
+
+    def test_other_cases_keep_first_run(self):
+        docs = self.runs([1.0, 1.1, 1.2, 1.3, 1.4])
+        docs[3]["cases"][0]["median_ms"] = 1.7
+        doc = bench.combine_sin_runs(docs)
+        self.assertEqual(doc["cases"][0]["median_ms"], 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

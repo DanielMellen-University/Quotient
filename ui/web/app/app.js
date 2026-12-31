@@ -6,7 +6,7 @@ import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
-import { attachMathEditor, attachRowEditors } from './math-editor.js'
+import { attachMathEditor, attachRowEditors, mathEditorFor } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
 import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
@@ -82,7 +82,7 @@ let seeAllQuery = ''
 let keyboardRetry = null
 
 function renderSeeAll() {
-  $('see-all-menu').innerHTML = seeAllHtml(seeAllQuery)
+  $('see-all-menu').innerHTML = seeAllHtml(seeAllQuery, $('solve-input').value)
 }
 
 function showSeeAll(open, focusSearch = true) {
@@ -100,6 +100,12 @@ function chooseOperation(id) {
   if (!op) return
   const returnTo = $('see-all-btn')
   showSeeAll(false)
+  // QT-147: with an empty input, an operation with a template fills it in.
+  if (op.template.text && !$('solve-input').value.trim() && mathEditorFor($('solve-input'))) {
+    state.operation = null
+    mathEditorFor($('solve-input')).insertOperationTemplate(op.template.text)
+    return
+  }
   if (keyboardActions && (id === 'algebra.solve_for' || id === 'calculus.tangent') && $('solve-input').value.trim()) {
     state.operation = null
     state.action = 0
@@ -214,6 +220,23 @@ function mountActionBars() {
 /* Command palette (QT-132), Ctrl+K or Cmd+K */
 let paletteQuery = ''
 let paletteReturn = null
+
+function activatePaletteItem(button) {
+  showPalette(false)
+  const command = button.dataset.command
+  if (command === 'view.solve' || command === 'view.graph' || command === 'view.split') {
+    setView(command.slice(5))
+    const tab = document.querySelector('.tab[data-view="' + command.slice(5) + '"]')
+    tab?.focus()
+    return
+  }
+  if (command === 'theme.toggle') {
+    setTheme(state.theme === 'dark' ? 'light' : 'dark')
+    $('theme-btn').focus()
+    return
+  }
+  if (button.dataset.op) chooseOperation(button.dataset.op)
+}
 
 function renderPalette() {
   $('palette-results').innerHTML = paletteHtml(paletteQuery)
@@ -1060,6 +1083,21 @@ function wireShell() {
     const b = e.target.closest('button[data-op]')
     if (b) chooseOperation(b.dataset.op)
   }))
+  // QT-147: arrow keys move through the See All operations, Enter picks one.
+  $('see-all-menu').addEventListener('keydown', guard(e => {
+    if (e.isComposing || !['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return
+    const items = [...$('see-all-menu').querySelectorAll('button[data-op]')]
+    if (!items.length) return
+    const at = items.indexOf(document.activeElement)
+    let next = at
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = at < 0 ? 0 : Math.min(items.length - 1, at + 1)
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = at <= 0 ? -1 : at - 1
+    if (e.key === 'Home') next = 0
+    if (e.key === 'End') next = items.length - 1
+    e.preventDefault()
+    if (next < 0) $('see-all-search').focus()
+    else { items[next].focus(); items[next].scrollIntoView({ block: 'nearest' }) }
+  }))
   $('see-all-menu').addEventListener('input', guard(e => {
     if (e.target.id !== 'see-all-search') return
     seeAllQuery = e.target.value
@@ -1074,14 +1112,25 @@ function wireShell() {
 
   $('palette-search').addEventListener('input', guard(e => { paletteQuery = e.target.value; renderPalette() }))
   $('palette-search').addEventListener('keydown', guard(e => {
-    if (e.key !== 'Enter' || e.isComposing) return
+    if (e.isComposing) return
+    const items = [...$('palette-results').querySelectorAll('button[data-op], button[data-command]')]
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!items.length) return
+      e.preventDefault()
+      const at = items.findIndex(b => b.closest('[aria-selected="true"]'))
+      const next = e.key === 'ArrowDown' ? Math.min(items.length - 1, at + 1) : Math.max(0, at - 1)
+      for (const b of items) b.closest('[role="option"]').setAttribute('aria-selected', String(b === items[next]))
+      items[next].scrollIntoView({ block: 'nearest' })
+      return
+    }
+    if (e.key !== 'Enter') return
     e.preventDefault()
-    const first = $('palette-results').querySelector('button[data-op]')
-    if (first) { showPalette(false); chooseOperation(first.dataset.op) }
+    const picked = $('palette-results').querySelector('[aria-selected="true"] button') || items[0]
+    if (picked) activatePaletteItem(picked)
   }))
   $('palette-results').addEventListener('click', guard(e => {
-    const b = e.target.closest('button[data-op]')
-    if (b) { showPalette(false); chooseOperation(b.dataset.op) }
+    const b = e.target.closest('button[data-op], button[data-command]')
+    if (b) activatePaletteItem(b)
   }))
   $('command-palette').addEventListener('click', guard(e => { if (e.target.id === 'command-palette') showPalette(false) }))
   $('example-chips').innerHTML = EXAMPLES.map((ex, i) => '<button type="button" class="chip" data-i="' + i + '">' + esc(ex.text) + '</button>').join('')

@@ -4,8 +4,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDocument, frac, matrix, nthroot, piecewise, row, sqrt, sub, subsup, sup, token, validateDocument, paren, abs, floor, ceil, bracket, bigop, derivative, logbase } from '../math-doc.js'
 import { renderMath, tokenGlyph, escapeHtml } from '../math-render.js'
-import { caretForOffset, documentFromTyping, documentFromTypingAt } from '../math-typing.js'
-import { toLatex, toPlainText, toEngineSource } from '../math-serialize.js'
+import { caretForOffset, documentFromTyping, documentFromTypingAt, matrixClipboardRows, matrixSourceKeepsShape } from '../math-typing.js'
+import { toLatex, toPlainText, toEngineSource, toEditorSource } from '../math-serialize.js'
 
 const id = name => token(name, 'identifier')
 const num = value => token(String(value), 'number')
@@ -78,6 +78,16 @@ test('renders matrices as a bracketed grid', () => {
   assert.equal(count(out, 'class="mq-mrow"'), 2)
   assert.equal(count(out, 'mq-cell'), 6)
   assert.equal(count(out, 'mq-fence-bracket'), 2)
+})
+
+test('matrix editing marks only the matrix owning the live caret', () => {
+  const doc = createDocument([matrix(2, 3), matrix(3, 4)])
+  const caret = { path: [{ index: 1, slot: 'cell:0:0' }], offset: 0 }
+  assert.ok(!html(doc).includes('mq-matrix-live'))
+  const active = renderMath(doc, caret)
+  assert.equal(count(active, 'mq-matrix-live'), 1)
+  assert.equal(count(active, '--mq-cols:4'), 1)
+  assert.ok(!active.includes('--mq-cols:3'))
 })
 
 test('renders piecewise cases with conditions and otherwise', () => {
@@ -611,4 +621,62 @@ test('grouping braces remain hidden in scripts, radicals, and grouped expression
   const nested = documentFromTyping('x^{y_{2}}')
   assert.equal(nested.root.children[0].type, 'sup')
   assert.equal(nested.root.children[0].upper.children[0].type, 'sub')
+})
+
+test('matrix clipboard parses CRLF TSV, including empty fields and vector rows', () => {
+  const fields = matrixClipboardRows('1\t2\r\n\t4\r\n')
+  assert.deepEqual(fields.map(line => line.map(cell => cell.children[0].value)), [['1', '2'], [undefined, '4']])
+  assert.deepEqual(matrixClipboardRows('1\n2').map(line => line.length), [1, 1])
+  assert.equal(matrixClipboardRows('1\t2\n3'), null)
+  assert.equal(matrixClipboardRows('1\n'), undefined)
+  assert.equal(matrixClipboardRows(Array(17).fill('1').join('\t')), null)
+})
+
+test('matrix clipboard CSV preserves commas inside nested expressions and quoted fields', () => {
+  const cells = matrixClipboardRows('sin(x,y),"min(3,4)"\n[[1,2]],5')
+  assert.deepEqual(cells.map(line => line.length), [2, 2])
+  assert.equal(cells[0][0].children[0].value, 'sin')
+  assert.equal(cells[0][1].children[0].value, 'min')
+  assert.equal(cells[1][0].children[0].type, 'matrix')
+  assert.equal(matrixClipboardRows('sin(x,y)'), undefined)
+  assert.equal(matrixClipboardRows('[[1,2],[3,4]]'), undefined)
+  assert.equal(matrixClipboardRows('1,"min(3,4)'), null)
+  assert.equal(matrixClipboardRows('1,2]'), null)
+  assert.equal(matrixClipboardRows('1,2\n3'), null)
+  assert.deepEqual(matrixClipboardRows('sin(x,y)\t2\n3\t4').map(line => line.length), [2, 2])
+})
+
+test('plain spreadsheet rectangles may include independent TeX math cells', () => {
+  const csv = matrixClipboardRows(String.raw`\alpha,2` + '\n3,4')
+  assert.deepEqual(csv.map(line => line.map(slot => slot.children[0].value)), [['alpha', '2'], ['3', '4']])
+  const tsv = matrixClipboardRows(String.raw`\frac{1}{2}` + '\t2\n3\t4')
+  assert.equal(tsv[0][0].children[0].type, 'frac')
+  assert.deepEqual(tsv.map(line => line.length), [2, 2])
+  assert.equal(matrixClipboardRows(String.raw`$\alpha,2$`), undefined)
+  assert.equal(matrixClipboardRows(String.raw`\(x,y\)`), undefined)
+  assert.equal(matrixClipboardRows(String.raw`\[x,y\]`), undefined)
+})
+
+test('grid cells with nested commas round-trip without inventing matrix columns', () => {
+  for (const source of ['"a,b",2\n3,4', 'a,b\t2\n3\t4']) {
+    assert.equal(matrixClipboardRows(source), null)
+  }
+  const cells = matrixClipboardRows('"sin(x,y)","(a,b)"\n[[1,2]],7')
+  const value = createDocument([matrix(2, 2, cells)])
+  const reparsed = documentFromTyping(toEditorSource(value)).root.children[0]
+  assert.deepEqual([reparsed.rows, reparsed.cols], [2, 2])
+  assert.equal(reparsed.cells[0][0].children[1].type, 'paren')
+  assert.equal(reparsed.cells[0][1].children[0].type, 'paren')
+  assert.equal(reparsed.cells[1][0].children[0].type, 'matrix')
+})
+
+test('matrix paste rejects bare semicolons and detects topology loss after reparsing', () => {
+  assert.equal(matrixClipboardRows('"a;b",2\n3,4'), null)
+  assert.equal(matrixClipboardRows('a;b\t2\n3\t4'), null)
+  for (const separator of [',', ';']) {
+    const doc = createDocument([matrix(2, 2, [[row([id('a'), op(separator), id('b')]), num(2)], [num(3), num(4)]])])
+    assert.equal(matrixSourceKeepsShape(doc), false)
+  }
+  const valid = createDocument([matrix(2, 2, matrixClipboardRows('min(x,y),2\n[[1,2]],4'))])
+  assert.equal(matrixSourceKeepsShape(valid), true)
 })
