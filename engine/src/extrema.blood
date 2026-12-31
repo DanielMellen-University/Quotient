@@ -312,194 +312,31 @@ pub struct WireRequest {
     pub options: Options,
 }
 
-priv struct Cursor {
-    src: str,
-    at: u64,
-}
 
-priv fn skip_ws(mut cursor: Cursor) {
-    while cursor.at < cursor.src.len() && ascii_space(cursor.src.byte(cursor.at)) { cursor.at += 1u64 }
-}
+priv fn seen(keys: Vec<str>, key: str) -> bool { keys.contains(key) }
 
-priv fn peek(cursor: Cursor) -> u8 {
-    if cursor.at >= cursor.src.len() { 0u8 } else { cursor.src.byte(cursor.at) }
+priv fn map_scan(error: quotient_engine.json.ScanError) -> RequestError {
+    match error {
+        .BadJson => .InvalidJson,
+        .BadRequest(message) => .InvalidRequest(message.clone()),
+    }
 }
 
 priv fn slice(src: str, from: u64, to: u64) -> str fails { RequestError } {
-    src[from..to].clone()
+    try { quotient_engine.json.scan_slice(src, from, to)? } catch { error => fail map_scan(error) }
 }
 
-/// Read a JSON string, handling the common escapes and `\uXXXX`.
-priv fn read_string(mut cursor: Cursor) -> str fails { RequestError } {
-    if peek(cursor) != 34u8 { fail .InvalidJson }
-    cursor.at += 1u64
-    let out = std.bytes.Bytes.new()
-    while true {
-        if cursor.at >= cursor.src.len() { fail .InvalidJson }
-        let byte = cursor.src.byte(cursor.at)
-        cursor.at += 1u64
-        if byte == 34u8 { break }
-        if byte < 32u8 { fail .InvalidJson }
-        if byte != 92u8 {
-            out.push_byte(byte)
-            continue
-        }
-        if cursor.at >= cursor.src.len() { fail .InvalidJson }
-        let esc = cursor.src.byte(cursor.at)
-        cursor.at += 1u64
-        match esc {
-            34u8 => out.push_byte(34u8),
-            92u8 => out.push_byte(92u8),
-            47u8 => out.push_byte(47u8),
-            98u8 => out.push_byte(8u8),
-            102u8 => out.push_byte(12u8),
-            110u8 => out.push_byte(10u8),
-            114u8 => out.push_byte(13u8),
-            116u8 => out.push_byte(9u8),
-            117u8 => {
-                let code = 0u32
-                let k = 0u64
-                while k < 4u64 {
-                    if cursor.at >= cursor.src.len() { fail .InvalidJson }
-                    let h = cursor.src.byte(cursor.at)
-                    cursor.at += 1u64
-                    let digit = if h >= 48u8 && h <= 57u8 { (h - 48u8).to_u32() }
-                        else if h >= 97u8 && h <= 102u8 { (h - 87u8).to_u32() }
-                        else if h >= 65u8 && h <= 70u8 { (h - 55u8).to_u32() }
-                        else { fail .InvalidJson }
-                    code = code * 16u32 + digit
-                    k += 1u64
-                }
-                if code >= 0xD800u32 && code <= 0xDFFFu32 { fail .InvalidRequest("Unsupported unicode escape in find_extrema input") }
-                out.push_scalar(code)
-            },
-            _ => fail .InvalidJson,
-        }
-    }
-    std.bytes.Bytes.into_str(move out) ?? fail .InvalidJson
+priv fn read_string(mut cursor: quotient_engine.json.Scan) -> str fails { RequestError } {
+    try { quotient_engine.json.scan_string(mut cursor, "Unsupported unicode escape in find_extrema input")? } catch { error => fail map_scan(error) }
 }
 
-/// Read a JSON number and return it as f64.
-priv fn read_number(mut cursor: Cursor) -> f64 fails { RequestError } {
-    let start = cursor.at
-    if peek(cursor) == 45u8 { cursor.at += 1u64 }
-    let digits = 0u64
-    while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; digits += 1u64 }
-    if digits == 0u64 { fail .InvalidJson }
-    if peek(cursor) == 46u8 {
-        cursor.at += 1u64
-        let fraction = 0u64
-        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; fraction += 1u64 }
-        if fraction == 0u64 { fail .InvalidJson }
-    }
-    if peek(cursor) == 101u8 || peek(cursor) == 69u8 {
-        cursor.at += 1u64
-        if peek(cursor) == 43u8 || peek(cursor) == 45u8 { cursor.at += 1u64 }
-        let exponent = 0u64
-        while peek(cursor) >= 48u8 && peek(cursor) <= 57u8 { cursor.at += 1u64; exponent += 1u64 }
-        if exponent == 0u64 { fail .InvalidJson }
-    }
-    // Plain decimal conversion. Request numbers are viewport and slider
-    // settings, so a double rounding on long mantissas is acceptable.
-    let i = start
-    let negative = false
-    if cursor.src.byte(i) == 45u8 { negative = true; i += 1u64 }
-    let value: f64 = 0.0
-    while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
-        value = value * 10.0 + (cursor.src.byte(i) - 48u8).to_f64()
-        i += 1u64
-    }
-    if i < cursor.at && cursor.src.byte(i) == 46u8 {
-        i += 1u64
-        let scale: f64 = 0.1
-        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
-            value += (cursor.src.byte(i) - 48u8).to_f64() * scale
-            scale *= 0.1
-            i += 1u64
-        }
-    }
-    if i < cursor.at && (cursor.src.byte(i) == 101u8 || cursor.src.byte(i) == 69u8) {
-        i += 1u64
-        let negative_exponent = false
-        if cursor.src.byte(i) == 43u8 { i += 1u64 }
-        else if cursor.src.byte(i) == 45u8 { negative_exponent = true; i += 1u64 }
-        let exponent: f64 = 0.0
-        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
-            if exponent < 400.0 { exponent = exponent * 10.0 + (cursor.src.byte(i) - 48u8).to_f64() }
-            i += 1u64
-        }
-        let factor: f64 = 1.0
-        let step = 0.0
-        while step < exponent {
-            factor *= 10.0
-            step += 1.0
-        }
-        value = if negative_exponent { value / factor } else { value * factor }
-    }
-    if negative { -value } else { value }
+priv fn skip_value(mut cursor: quotient_engine.json.Scan, depth: u64) -> () fails { RequestError } {
+    try { quotient_engine.json.scan_skip_value(mut cursor, depth, "Unsupported unicode escape in find_extrema input")? } catch { error => fail map_scan(error) }
 }
 
-priv fn skip_literal(mut cursor: Cursor, word: str) -> bool {
-    let i = 0u64
-    while i < word.len() {
-        if cursor.at + i >= cursor.src.len() || cursor.src.byte(cursor.at + i) != word.byte(i) { return false }
-        i += 1u64
-    }
-    cursor.at += word.len()
-    true
+priv fn read_finite(mut cursor: quotient_engine.json.Scan, key: str) -> f64 fails { RequestError } {
+    try { quotient_engine.json.scan_finite(mut cursor, key, "Unsupported unicode escape in find_extrema input")? } catch { error => fail map_scan(error) }
 }
-
-/// Skip one JSON value that this request does not interpret, checking syntax.
-priv fn skip_value(mut cursor: Cursor, depth: u64) -> () fails { RequestError } {
-    if depth > 16u64 { fail .InvalidJson }
-    skip_ws(mut cursor)
-    let byte = peek(cursor)
-    if byte == 34u8 {
-        let _ = read_string(mut cursor)?
-    } else if byte == 123u8 || byte == 91u8 {
-        let close = if byte == 123u8 { 125u8 } else { 93u8 }
-        cursor.at += 1u64
-        skip_ws(mut cursor)
-        if peek(cursor) == close { cursor.at += 1u64; return }
-        while true {
-            if byte == 123u8 {
-                skip_ws(mut cursor)
-                let _ = read_string(mut cursor)?
-                skip_ws(mut cursor)
-                if peek(cursor) != 58u8 { fail .InvalidJson }
-                cursor.at += 1u64
-            }
-            skip_value(mut cursor, depth + 1u64)?
-            skip_ws(mut cursor)
-            if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
-            if peek(cursor) == close { cursor.at += 1u64; return }
-            fail .InvalidJson
-        }
-    } else if byte == 116u8 {
-        if !skip_literal(mut cursor, "true") { fail .InvalidJson }
-    } else if byte == 102u8 {
-        if !skip_literal(mut cursor, "false") { fail .InvalidJson }
-    } else if byte == 110u8 {
-        if !skip_literal(mut cursor, "null") { fail .InvalidJson }
-    } else {
-        let _ = read_number(mut cursor)?
-    }
-}
-
-priv fn read_finite(mut cursor: Cursor, key: str) -> f64 fails { RequestError } {
-    skip_ws(mut cursor)
-    let byte = peek(cursor)
-    if !(byte == 45u8 || (byte >= 48u8 && byte <= 57u8)) {
-        if byte == 0u8 || byte == 44u8 || byte == 125u8 { fail .InvalidJson }
-        skip_value(mut cursor, 0u64)?
-        fail .InvalidRequest("${key} must be a number")
-    }
-    let value = read_number(mut cursor)?
-    if !value.is_finite() { fail .InvalidRequest("${key} must be finite") }
-    value
-}
-
-priv fn seen(keys: Vec<str>, key: str) -> bool { keys.contains(key) }
 
 /// Decode a `find_extrema` input: a bare explicit row, or a JSON object
 /// with an `expr` field and optional viewport, sample count, angle mode,
@@ -512,29 +349,29 @@ pub fn parse_request(input: str) -> WireRequest fails { RequestError } {
         if trimmed.starts_with("[") { fail .InvalidRequest("find_extrema input must be an explicit curve or a JSON object") }
         return WireRequest { source: input.clone(), options: options }
     }
-    let cursor = Cursor { src: trimmed, at: 1u64 }
+    let cursor = quotient_engine.json.Scan { src: trimmed, at: 1u64 }
     let keys: Vec<str> = []
     let source: Option<str> = .None
-    skip_ws(mut cursor)
-    if peek(cursor) != 125u8 {
+    quotient_engine.json.scan_skip_ws(mut cursor)
+    if quotient_engine.json.scan_peek(cursor) != 125u8 {
         while true {
-            skip_ws(mut cursor)
-            if peek(cursor) != 34u8 { fail .InvalidJson }
+            quotient_engine.json.scan_skip_ws(mut cursor)
+            if quotient_engine.json.scan_peek(cursor) != 34u8 { fail .InvalidJson }
             let key = read_string(mut cursor)?
-            skip_ws(mut cursor)
-            if peek(cursor) != 58u8 { fail .InvalidJson }
+            quotient_engine.json.scan_skip_ws(mut cursor)
+            if quotient_engine.json.scan_peek(cursor) != 58u8 { fail .InvalidJson }
             cursor.at += 1u64
-            skip_ws(mut cursor)
+            quotient_engine.json.scan_skip_ws(mut cursor)
             if seen(keys, key) { fail .InvalidRequest("Unknown or duplicate find_extrema key") }
             keys.push(key.clone())
             if key == "expr" {
-                if peek(cursor) != 34u8 {
+                if quotient_engine.json.scan_peek(cursor) != 34u8 {
                     skip_value(mut cursor, 0u64)?
                     fail .InvalidRequest("expr must be a string")
                 }
                 source = .Some(read_string(mut cursor)?)
             } else if key == "mode" {
-                if peek(cursor) != 34u8 {
+                if quotient_engine.json.scan_peek(cursor) != 34u8 {
                     skip_value(mut cursor, 0u64)?
                     fail .InvalidRequest("mode must be a string")
                 }
@@ -556,29 +393,29 @@ pub fn parse_request(input: str) -> WireRequest fails { RequestError } {
                 }
                 options.samples = value.to_u64()
             } else if key == "vars" {
-                if peek(cursor) != 123u8 {
+                if quotient_engine.json.scan_peek(cursor) != 123u8 {
                     skip_value(mut cursor, 0u64)?
                     fail .InvalidRequest("vars must be an object of numbers")
                 }
                 cursor.at += 1u64
                 let names: Vec<str> = []
-                skip_ws(mut cursor)
-                if peek(cursor) == 125u8 { cursor.at += 1u64 }
+                quotient_engine.json.scan_skip_ws(mut cursor)
+                if quotient_engine.json.scan_peek(cursor) == 125u8 { cursor.at += 1u64 }
                 else {
                     while true {
-                        skip_ws(mut cursor)
-                        if peek(cursor) != 34u8 { fail .InvalidJson }
+                        quotient_engine.json.scan_skip_ws(mut cursor)
+                        if quotient_engine.json.scan_peek(cursor) != 34u8 { fail .InvalidJson }
                         let name = read_string(mut cursor)?
                         if names.contains(name) { fail .InvalidRequest("Duplicate slider name") }
                         names.push(name.clone())
-                        skip_ws(mut cursor)
-                        if peek(cursor) != 58u8 { fail .InvalidJson }
+                        quotient_engine.json.scan_skip_ws(mut cursor)
+                        if quotient_engine.json.scan_peek(cursor) != 58u8 { fail .InvalidJson }
                         cursor.at += 1u64
                         let value = read_finite(mut cursor, "vars")?
                         options.variables.insert(name, value)
-                        skip_ws(mut cursor)
-                        if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
-                        if peek(cursor) == 125u8 { cursor.at += 1u64; break }
+                        quotient_engine.json.scan_skip_ws(mut cursor)
+                        if quotient_engine.json.scan_peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+                        if quotient_engine.json.scan_peek(cursor) == 125u8 { cursor.at += 1u64; break }
                         fail .InvalidJson
                     }
                 }
@@ -586,15 +423,15 @@ pub fn parse_request(input: str) -> WireRequest fails { RequestError } {
                 skip_value(mut cursor, 0u64)?
                 fail .InvalidRequest("Unknown or duplicate find_extrema key")
             }
-            skip_ws(mut cursor)
-            if peek(cursor) == 44u8 { cursor.at += 1u64; continue }
-            if peek(cursor) == 125u8 { cursor.at += 1u64; break }
+            quotient_engine.json.scan_skip_ws(mut cursor)
+            if quotient_engine.json.scan_peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+            if quotient_engine.json.scan_peek(cursor) == 125u8 { cursor.at += 1u64; break }
             fail .InvalidJson
         }
     } else {
         cursor.at += 1u64
     }
-    skip_ws(mut cursor)
+    quotient_engine.json.scan_skip_ws(mut cursor)
     if cursor.at != cursor.src.len() { fail .InvalidJson }
     let .Some(expr) = source else { fail .InvalidRequest("find_extrema object needs an expr string") }
     if expr.is_empty() { fail .InvalidRequest("find_extrema needs an explicit curve") }
