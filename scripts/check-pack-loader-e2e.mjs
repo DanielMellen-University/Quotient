@@ -30,7 +30,7 @@ const TYPES = {
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 function assert(cond, message) { if (!cond) throw new Error(message) }
 
-// mode: 'ok' | '404' | 'drop' | 'hold'
+// mode: 'ok' | '404' | 'drop' | 'hold' | 'hold-404'
 const controllable = new Set(['algebra', 'calculus', 'linalg'].map(id => 'packs/quotient_' + id + '.wasm'))
 
 async function serve(dir) {
@@ -43,9 +43,9 @@ async function serve(dir) {
     const rel = path.slice(PREFIX.length) || 'index.html'
     const mode = state.modes[rel] || 'ok'
     if (controllable.has(rel)) {
-      if (mode === '404') { state.failures.push({ path, code: '404' }); res.writeHead(404); res.end('not found'); return }
+      if (mode === 'hold' || mode === 'hold-404') await new Promise(r => state.held.push(r))
+      if (mode === '404' || mode === 'hold-404') { state.failures.push({ path, code: '404' }); res.writeHead(404); res.end('not found'); return }
       if (mode === 'drop') { state.failures.push({ path, code: 'ERR_' }); req.socket.destroy(); return }
-      if (mode === 'hold') { await new Promise(r => state.held.push(r)) }
     }
     try {
       const file = resolve(join(dir, rel))
@@ -374,6 +374,20 @@ scenario('QT266 Clear retires the pending Solve, then uses the ready pack on a n
   await page.waitFor(async () => (await output(page)).answer === '[[1/4,0],[0,1/8]]', 5000, 'the cached pack could not solve a new matrix')
   assert(site.packRequests('quotient_linalg.wasm') === 1, 'Clear forced a second download')
   return 'old response canceled; next request reuses the warmed pack'
+})
+
+scenario('QT266 a delayed older download failure cannot replace a newer answer', async site => {
+  site.modes['packs/quotient_linalg.wasm'] = 'hold-404'
+  const page = await open(site, '')
+  await solveText(page, '[[2,0],[0,4]]^-1')
+  await page.waitFor(async () => (await output(page)).loading, 5000, 'the failing request was not held')
+  await solveText(page, 'x + 1 = 4')
+  await page.waitFor(async () => (await output(page)).answer === 'x=3', 10000, 'the new algebra answer did not render')
+  site.release()
+  await page.waitFor(() => page.evaluate("Boolean(window.__quotientPacks.failure('linalg'))"), 5000, 'the older request did not register a transport failure')
+  const out = await output(page)
+  assert(out.answer === 'x=3' && !out.error && !out.retry, 'the obsolete error replaced the newer answer')
+  return 'older HTTP failure settles silently after the newer algebra solve'
 })
 
 async function main() {
