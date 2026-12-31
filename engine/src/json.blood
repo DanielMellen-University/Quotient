@@ -894,3 +894,63 @@ pub fn scan_string(mut cursor: Scan, unicode_message: str) -> str fails { ScanEr
     std.bytes.Bytes.into_str(move out) ?? fail .BadJson
 }
 
+/// Read a JSON number and return it as f64.
+pub fn scan_number(mut cursor: Scan) -> f64 fails { ScanError } {
+    let start = cursor.at
+    if scan_peek(cursor) == 45u8 { cursor.at += 1u64 }
+    let digits = 0u64
+    while scan_peek(cursor) >= 48u8 && scan_peek(cursor) <= 57u8 { cursor.at += 1u64; digits += 1u64 }
+    if digits == 0u64 { fail .BadJson }
+    if scan_peek(cursor) == 46u8 {
+        cursor.at += 1u64
+        let fraction = 0u64
+        while scan_peek(cursor) >= 48u8 && scan_peek(cursor) <= 57u8 { cursor.at += 1u64; fraction += 1u64 }
+        if fraction == 0u64 { fail .BadJson }
+    }
+    if scan_peek(cursor) == 101u8 || scan_peek(cursor) == 69u8 {
+        cursor.at += 1u64
+        if scan_peek(cursor) == 43u8 || scan_peek(cursor) == 45u8 { cursor.at += 1u64 }
+        let exponent = 0u64
+        while scan_peek(cursor) >= 48u8 && scan_peek(cursor) <= 57u8 { cursor.at += 1u64; exponent += 1u64 }
+        if exponent == 0u64 { fail .BadJson }
+    }
+    // Plain decimal conversion. Request numbers are viewport and slider
+    // settings, so a double rounding on long mantissas is acceptable.
+    let i = start
+    let negative = false
+    if cursor.src.byte(i) == 45u8 { negative = true; i += 1u64 }
+    let value: f64 = 0.0
+    while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+        value = value * 10.0 + (cursor.src.byte(i) - 48u8).to_f64()
+        i += 1u64
+    }
+    if i < cursor.at && cursor.src.byte(i) == 46u8 {
+        i += 1u64
+        let scale: f64 = 0.1
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            value += (cursor.src.byte(i) - 48u8).to_f64() * scale
+            scale *= 0.1
+            i += 1u64
+        }
+    }
+    if i < cursor.at && (cursor.src.byte(i) == 101u8 || cursor.src.byte(i) == 69u8) {
+        i += 1u64
+        let negative_exponent = false
+        if cursor.src.byte(i) == 43u8 { i += 1u64 }
+        else if cursor.src.byte(i) == 45u8 { negative_exponent = true; i += 1u64 }
+        let exponent: f64 = 0.0
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            if exponent < 400.0 { exponent = exponent * 10.0 + (cursor.src.byte(i) - 48u8).to_f64() }
+            i += 1u64
+        }
+        let factor: f64 = 1.0
+        let step = 0.0
+        while step < exponent {
+            factor *= 10.0
+            step += 1.0
+        }
+        value = if negative_exponent { value / factor } else { value * factor }
+    }
+    if negative { -value } else { value }
+}
+
