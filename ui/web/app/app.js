@@ -510,6 +510,8 @@ function resample(coarse) {
     }
   }
   graph.curves = curves
+  if (!graph.pointByKey(graph.pointSelected)) graph.pointSelected = null
+  if (!graph.pointByKey(graph.pointHover)) graph.pointHover = null
   if (coarse) {
     clearTimeout(settleTimer)
     settleTimer = setTimeout(guard(() => resample(false)), 160)
@@ -641,9 +643,18 @@ function wireGraph() {
     }
     if (drag && pointers.has(e.pointerId)) {
       pointers.set(e.pointerId, [x, y])
-      if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) > 4) { drag.moved = true; cv.classList.add('dragging'); closeCurveMenu(); graph.hover = null }
+      if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) > 4) { drag.moved = true; cv.classList.add('dragging'); closeCurveMenu(); graph.hover = null; graph.pointHover = null }
       if (drag.moved) { graph.pan(x - drag.x, y - drag.y); resample(true) }
       drag.x = x; drag.y = y
+      return
+    }
+    const point = graph.hitPoint(x, y)
+    const wasPoint = graph.pointHover
+    graph.pointHover = point
+    if (point) {
+      cv.classList.add('on-curve')
+      graph.hover = null
+      redraw()
       return
     }
     const poi = graph.hitPoi(x, y)
@@ -651,7 +662,7 @@ function wireGraph() {
     const sel = graph.curves.find(c => c.id === graph.selected)
     const next = poi ? { x: poi.x, y: poi.y, color: sel ? sel.color : 0 } : hit ? { x: hit.x, y: hit.y, color: hit.color } : null
     cv.classList.toggle('on-curve', !!next)
-    if (next || graph.hover) { graph.hover = next; redraw() }
+    if (next || graph.hover || wasPoint) { graph.hover = next; redraw() }
   }))
   const up = guard(e => {
     const [x, y] = local(e)
@@ -661,6 +672,16 @@ function wireGraph() {
     const moved = drag.moved
     drag = null
     if (moved || e.type === 'pointercancel') return
+    const point = graph.hitPoint(x, y)
+    const pinned = graph.pointSelected
+    graph.pointSelected = point && (!pinned || pinned.id !== point.id || pinned.key !== point.key) ? point : null
+    if (point) {
+      closeCurveMenu()
+      graph.hover = null
+      if (!graph.pointSelected) graph.pointHover = null
+      redraw()
+      return
+    }
     const poi = graph.hitPoi(x, y)
     if (poi) {
       graph.pins.push({ x: poi.x, y: poi.y, label: '(' + fmt(poi.x, 3) + ', ' + fmt(poi.y, 3) + ')', closed: true, rowIds: [graph.selected] })
@@ -674,7 +695,14 @@ function wireGraph() {
   })
   cv.addEventListener('pointerup', up)
   cv.addEventListener('pointercancel', up)
-  cv.addEventListener('pointerleave', () => { $('readout').hidden = true; if (graph.hover) { graph.hover = null; redraw() } })
+  cv.addEventListener('pointerleave', () => {
+    $('readout').hidden = true
+    if (graph.hover || graph.pointHover) {
+      graph.hover = null
+      graph.pointHover = null
+      redraw()
+    }
+  })
   cv.addEventListener('wheel', guard(e => {
     e.preventDefault()
     const [x, y] = local(e)
