@@ -1,7 +1,7 @@
 // Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
-import { MAX_POINT_LABEL, MAX_TABLE_COORDINATE, POINT_LABEL_CHOICES, analyzePointList, plotPointList, plotPointTable, pointList, resolvePointLabel, tableCoordinate, updatePointLabel } from './graph-points.js'
+import { MAX_POINT_LABEL, MAX_POINT_LIST, MAX_TABLE_COORDINATE, POINT_LABEL_CHOICES, analyzePointList, plotPointList, plotPointTable, pointList, resolvePointLabel, tableCoordinate, updatePointLabel } from './graph-points.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
@@ -364,7 +364,8 @@ function graphItemBody(r) {
         '" data-point-index="' + i + '" placeholder="—" value="' + esc(pair[axis]) + '"></td>').join('') +
         '<td><button type="button" class="ghost point-table-delete" data-point-index="' + i +
         '" aria-label="Remove coordinate row ' + (i + 1) + '">×</button></td></tr>').join('') +
-      '</tbody></table><button type="button" class="ghost point-table-add">Add point</button>' + pointLabelControls(r))
+      '</tbody></table><button type="button" class="ghost point-table-add"' +
+      (r.pointTable.length >= MAX_POINT_LIST ? ' disabled' : '') + '>Add point</button>' + pointLabelControls(r))
   }
   if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty">0 items</span>')
   if (r.type === 'image') {
@@ -1040,6 +1041,25 @@ function wireRail() {
     const b = e.target.closest('button')
     const r = b && rowOf(b)
     if (!r) return
+    if (r.type === 'table' && (b.classList.contains('point-table-add') || b.classList.contains('point-table-delete'))) {
+      let index = Number(b.dataset.pointIndex)
+      if (b.classList.contains('point-table-add')) {
+        if (r.pointTable.length >= MAX_POINT_LIST) return
+        index = r.pointTable.length
+        r.pointTable.push({ x: '', y: '' })
+      } else {
+        if (!Number.isSafeInteger(index) || !r.pointTable[index]) return
+        r.pointTable.splice(index, 1)
+        if (!r.pointTable.length) r.pointTable.push({ x: '', y: '' })
+        if (graph.pointSelected?.id === r.id) graph.pointSelected = null
+        if (graph.pointHover?.id === r.id) graph.pointHover = null
+        index = Math.min(index, r.pointTable.length - 1)
+      }
+      renderRows()
+      rowEl(r).querySelector('[data-point-index="' + index + '"][data-point-cell="x"]').focus()
+      resample(false)
+      return
+    }
     if (b.classList.contains('swatch')) {
       b.setAttribute('aria-pressed', String(toggleGraphRow(r)))
       b.setAttribute('aria-label', visibilityLabel(r))
