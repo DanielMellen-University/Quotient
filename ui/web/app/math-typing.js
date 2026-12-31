@@ -78,6 +78,11 @@ function lex(source) {
       i++
       continue
     }
+    if (ch === '′' || ch === "'") {
+      tokens.push({ type: 'prime', text: 'prime', start, end: i + 1 })
+      i++
+      continue
+    }
     if (ACCENT_KIND.has(ch)) { tokens.push({ type: 'accent', text: ch, start, end: i + 1 }); i++; continue }
     if (LOGIC_ATOM.has(ch)) { tokens.push({ type: 'logical-atom', text: ch, start, end: i + 1 }); i++; continue }
     if (LOGIC_INFIX.has(ch)) { tokens.push({ type: 'logic', text: ch, start, end: i + 1 }); i++; continue }
@@ -290,6 +295,14 @@ class TypingParser {
       if (t.type === '!') {
         this.next()
         out = [...out, span(token('!', 'symbol'), t.start, t.end)]
+      } else if (t.type === 'prime' && out.length) {
+        this.next()
+        const start = out[0].start
+        const body = out.length === 1 && out[0].type === 'paren'
+          ? out[0].body
+          : this.slotRow(out, start, t.start)
+        const mark = span(token(t.text, 'symbol'), t.start, t.end)
+        out = [span(sup(body, this.slotRow([mark], t.start, t.end)), start, t.end)]
       } else if (t.type === 'accent' && out.length) {
         this.next()
         const start = out[0].start

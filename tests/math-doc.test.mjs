@@ -1687,3 +1687,12 @@ test('QT-144 second derivative presets an editable order without changing the ex
   insertNode(doc, num(3))
   assert.equal(source(doc).source, 'diff(x^3, x, 3)')
 })
+
+test('QT-144 prime is a derivative mark and survives typed source round trips', () => {
+  const doc = createDocument([id('x'), op('+'), id('y')])
+  selectAll(doc)
+  insertTemplateByName(doc, 'prime', edit)
+  assert.equal(source(doc).source, '(x + y)′')
+  assert.equal(source(documentFromTyping(toEditorSource(doc))).source, '(x + y)′')
+  assert.equal(source(documentFromTyping("f'(x)")).source, 'f′(x)')
+})

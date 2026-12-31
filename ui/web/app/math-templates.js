@@ -246,6 +246,7 @@ export const CALCULUS_KEY_FAMILIES = Object.freeze([
   ['derivatives', 'Derivatives', [
     ['calculus-ddx', 'd/dx', 'First derivative with respect to x'],
     ['second-derivative', 'd²/dx²', 'Second derivative with respect to x'],
+    ['prime', 'f′', 'Prime derivative mark'],
   ]],
 ].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
   keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))

@@ -160,3 +160,11 @@ test('QT-144 left-limit source distinguishes approach sign from a negative point
   assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: 'limit(x, t -> -1-)' })
   if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'limit(x, t -> (-1)-)')
 })
+
+test('QT-144 prime travels as derivative notation, not a power of prime', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser check skipped')
+  const doc = documentFromTyping('(x^3)′')
+  assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: '(x^3)′' })
+  if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'diff(x^3, x, 1)')
+})
