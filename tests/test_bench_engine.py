@@ -201,5 +201,11 @@ class SinRunsTest(unittest.TestCase):
         self.assertEqual(len(combined["sin_runs_ratio"]), 5)
         self.assertEqual(bench.judge(combined), [])
 
+    def test_markdown_shows_sin_ratio_budget(self):
+        doc = sample()
+        bench.judge(doc)
+        table = bench.markdown(doc)
+        self.assertIn("2.40x / 4.0x", table)
+
 if __name__ == "__main__":
     unittest.main()
