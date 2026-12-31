@@ -506,6 +506,354 @@ async function testAngleAndPackIntegration(page) {
   return 'typed rows survive current Rad/Deg graph invalidation; emitted Graph 2D pack still loads'
 }
 
+const numberRow = number => '.row[data-number="' + number + '"]'
+
+function folderTree(page) {
+  return page.evaluate(`[...document.querySelectorAll('#rows > .row')].map(row => ({
+    number: Number(row.dataset.number), id: Number(row.dataset.id), parent: Number(row.dataset.parentId || 0),
+    hidden: row.hidden, kind: row.dataset.type,
+  }))`)
+}
+
+async function keyboardRowMove(page, number, direction) {
+  const codes = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 }
+  await click(page, numberRow(number) + ' .row-reorder')
+  await key(page, direction, direction, codes[direction], 1)
+}
+
+async function editRowField(page, selector, value) {
+  await click(page, selector)
+  await page.key('a', 2)
+  await page.s.send('Input.insertText', { text: value })
+}
+
+async function testFolderTitle(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await editRowField(page, '.folder-title', '<Angles & roots>')
+  const [a, b, folder] = await folderTree(page)
+  assert.deepEqual([a.parent, b.parent, folder.parent], [0, 0, 0])
+  assert.equal(await page.evaluate('document.querySelector(".folder-count").textContent'), '0 items')
+  await keyboardRowMove(page, 2, 'ArrowRight')
+  assert.deepEqual((await folderTree(page)).map(row => [row.number, row.parent]), [[1, 0], [3, 0], [2, folder.id]])
+  assert.equal(await page.evaluate('document.querySelector(".folder-count").textContent'), '1 item')
+  assert.equal(await page.evaluate('document.querySelector(".folder-title").value'), '<Angles & roots>')
+  await keyboardRowMove(page, 2, 'ArrowLeft')
+  assert.deepEqual((await folderTree(page)).map(row => [row.number, row.parent]), [[1, 0], [3, 0], [2, 0]])
+  assert.equal(await page.evaluate('document.querySelector(".folder-count").textContent'), '0 items')
+  return 'rename, counted keyboard entry and exit, original row identities'
+}
+
+async function dragRowTo(page, fromNumber, targetNumber, fraction) {
+  const [x, y, to] = await page.evaluate(`(() => {
+    const grip = document.querySelector('${numberRow(fromNumber)} .row-reorder')
+    grip.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const a = grip.getBoundingClientRect()
+    const b = document.querySelector('${numberRow(targetNumber)}').getBoundingClientRect()
+    return [a.x + a.width / 2, a.y + a.height / 2, b.top + b.height * ${fraction}]
+  })()`)
+  await page.drag(x, y, x, to)
+  await safeRail(page)
+}
+
+async function testFolderDrag(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await page.replaceField('Math input 1', 'x+234+5')
+  await page.evaluate(`(() => {
+    const field = document.querySelector('.row[data-number="1"] .row-input')
+    const start = field.value.indexOf('234')
+    field.setSelectionRange(start, start + 3)
+    window.__qt214Selection = [field, start, start + 3]
+  })()`)
+  await waitForFrame(page)
+  const folder = (await folderTree(page)).find(r => r.number === 3)
+  await dragRowTo(page, 1, 3, .5)
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent]), [[2, 0], [3, 0], [1, folder.id]])
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Move expression 1')
+  await dragRowTo(page, 1, 3, .08)
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent]), [[2, 0], [1, 0], [3, 0]])
+  assert.equal(await page.evaluate(`(() => {
+    const [field, start, end] = window.__qt214Selection
+    return field === document.querySelector('.row[data-number="1"] .row-input') &&
+      field.selectionStart === start && field.selectionEnd === end
+  })()`), true)
+  return 'pointer header entry and edge exit preserve actual input node and native selection'
+}
+
+async function graphPixels(page) {
+  await waitForFrame(page)
+  return page.evaluate('document.querySelector("#graph-canvas").toDataURL()')
+}
+
+async function testFolderVisibility(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await keyboardRowMove(page, 2, 'ArrowRight')
+  await keyboardRowMove(page, 1, 'ArrowRight')
+  const pixels = await graphPixels(page)
+  const countLegend = () => page.evaluate('document.querySelectorAll("#legend .legend-item").length')
+  assert.equal(await countLegend(), 2)
+  await page.clickLabel('Math input 1')
+  await page.evaluate('document.querySelector(".folder-collapse").click()')
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Expand folder 3')
+  assert.deepEqual((await folderTree(page)).map(r => r.hidden), [false, true, true])
+  assert.equal(await countLegend(), 2)
+  assert.equal(await graphPixels(page), pixels)
+  await click(page, '.folder-collapse')
+  await click(page, numberRow(2) + ' .swatch')
+  assert.equal(await countLegend(), 1)
+  await click(page, numberRow(3) + ' .swatch')
+  assert.equal(await countLegend(), 0)
+  assert.equal(await page.evaluate('document.querySelector(".folder-count").parentElement.hidden'), false)
+  assert.notEqual(await graphPixels(page), pixels)
+  assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(numberRow(1) + ' .swatch') + ').getAttribute("aria-description")'), 'Hidden by folder 3')
+  await click(page, numberRow(3) + ' .swatch')
+  assert.equal(await countLegend(), 1)
+  assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(numberRow(1) + ' .swatch') + ').getAttribute("aria-description")'), 'In folder 3')
+  const restored = await rows(page)
+  assert.deepEqual(restored.map(r => [r.number, r.visible]), [[3, true], [2, false], [1, true]])
+  return 'collapse preserves curves; inherited hide restores only individually enabled children'
+}
+
+async function testFolderBlocks(page) {
+  await graph(page)
+  await add(page, 'note')
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowRight')
+  await keyboardRowMove(page, 4, 'ArrowUp')
+  const group = (await folderTree(page)).find(r => r.number === 4)
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent]), [[1, 0], [4, 0], [3, group.id], [2, 0]])
+  await add(page, 'folder')
+  await dragRowTo(page, 4, 5, .5)
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent]), [[1, 0], [2, 0], [5, 0], [4, 0], [3, group.id]])
+  await editRowField(page, '.note-input', 'Keep me')
+  await page.evaluate('window.__qt214Note = document.querySelector(".note-input")')
+  await click(page, numberRow(4) + ' .folder-collapse')
+  await click(page, numberRow(4) + ' .del')
+  assert.deepEqual((await folderTree(page)).map(r => [r.number, r.parent, r.hidden]), [[1, 0, false], [2, 0, false], [5, 0, false], [3, 0, false]])
+  assert.equal(await page.evaluate('window.__qt214Note === document.querySelector(".note-input") && window.__qt214Note.value === "Keep me"'), true)
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Note 3')
+  return 'root folder blocks do not nest; deleting a collapsed folder retains its actual editable child'
+}
+
+async function testFolderNotes(page) {
+  await graph(page)
+  const before = await rows(page)
+  await add(page, 'note')
+  const text = 'Raw x^2 <b>safe</b>\nInline \\(x^2 + 1\\), then \\(unfinished'
+  await editRowField(page, '.note-input', text)
+  const preview = await page.evaluate(`(() => {
+    const box = document.querySelector('.note-preview')
+    return { value: document.querySelector('.note-input').value, text: box.textContent, power: box.querySelector('sup').textContent,
+      unsafe: !!box.querySelector('b'), active: document.activeElement.className, curveCount: document.querySelectorAll('#legend .legend-item').length }
+  })()`)
+  assert.equal(preview.value, text)
+  assert.ok(preview.text.includes('Raw x^2 <b>safe</b>\nInline '))
+  assert.ok(preview.text.endsWith('then \\(unfinished'))
+  assert.equal(preview.power, '2')
+  assert.equal(preview.unsafe, false)
+  assert.equal(preview.active, 'note-input')
+  assert.equal(preview.curveCount, 2)
+  assert.deepEqual((await rows(page)).slice(0, 2), before)
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowRight')
+  await click(page, numberRow(4) + ' .swatch')
+  assert.equal(await page.evaluate('document.querySelector(".note-preview").closest(".row-item-preview").hidden'), true)
+  await click(page, numberRow(4) + ' .swatch')
+  assert.equal(await page.evaluate('document.querySelector(".note-input").value'), text)
+  assert.equal(await page.evaluate('document.querySelector(".note-preview").closest(".row-item-preview").hidden'), false)
+  return 'local note editing, escaped markup, delimited exponent, no expression/legend mutation'
+}
+
+async function testFolderPins(page) {
+  await page.load()
+  await page.clickLabel('x^2 - 5x + 6 = 0')
+  await page.clickLabel('Graph this')
+  await add(page, 'folder')
+  await keyboardRowMove(page, 1, 'ArrowRight')
+  const rootTexts = async () => {
+    await page.resetPainted()
+    await click(page, '#zoom-in')
+    await click(page, '#zoom-out')
+    await waitForFrame(page)
+    const seen = await page.paintedTexts()
+    return [seen.includes('(2, 0)'), seen.includes('(3, 0)')]
+  }
+  assert.deepEqual(await rootTexts(), [true, true])
+  await click(page, numberRow(2) + ' .swatch')
+  assert.deepEqual(await rootTexts(), [false, false])
+  await click(page, numberRow(2) + ' .swatch')
+  assert.deepEqual(await rootTexts(), [true, true])
+  return 'inherited hide suppresses drawn pins without erasing their ownership'
+}
+
+async function testFolderBinding(page) {
+  await graph(page)
+  await page.replaceField('Math input 1', 'a = 2')
+  await page.replaceField('Math input 2', 'y = a*sin(x)')
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowUp')
+  await keyboardRowMove(page, 1, 'ArrowRight')
+  const pixels = await graphPixels(page)
+  await click(page, numberRow(3) + ' .swatch')
+  assert.equal(await graphPixels(page), pixels)
+  await page.replaceField('Math input 1', 'a = 3')
+  assert.notEqual(await graphPixels(page), pixels)
+  return 'moving and hiding a slider definition does not change its binding precedence or editability'
+}
+
+async function testFolderCancel(page) {
+  await graph(page)
+  await page.s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 980, deviceScaleFactor: 1, mobile: false })
+  try {
+    await add(page, 'folder')
+    const expected = await folderTree(page)
+    const coords = await page.evaluate(`(() => {
+      const rail = document.querySelector('#rail')
+      const header = rail.querySelector('.rail-head').getBoundingClientRect()
+      const row = document.querySelector('.row[data-number="3"]')
+      const grip = document.querySelector('.row[data-number="2"] .row-reorder')
+      const a = grip.getBoundingClientRect(), b = row.getBoundingClientRect()
+      return [a.left + a.width / 2, a.top + a.height / 2, b.top + b.height / 2, header.bottom, rail.getBoundingClientRect().bottom]
+    })()`)
+    const [x, y, to, top, bottom] = coords
+    assert.ok(y > top && to < bottom && Math.abs(y - to) >= 5)
+    await mouse(page, 'mousePressed', x, y)
+    await mouse(page, 'mouseMoved', x, to)
+    assert.equal(await page.evaluate('document.querySelectorAll(".drop-inside").length'), 1)
+    await page.key('Escape')
+    await mouse(page, 'mouseReleased', x, to)
+    await safeRail(page)
+    assert.equal(await page.evaluate('document.querySelectorAll(".drop-inside").length'), 0)
+    assert.deepEqual(await folderTree(page), expected)
+    assert.equal(await page.evaluate('document.querySelector("#rail").scrollWidth === document.querySelector("#rail").clientWidth'), true)
+  } finally {
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  return 'phone-sized rail keeps pointer cancellation and consumes no horizontal space'
+}
+
+async function testFolderSession(page) {
+  await graph(page)
+  await add(page, 'note')
+  await editRowField(page, '.note-input', 'Synthetic note for this page')
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowRight')
+  await click(page, '.folder-collapse')
+  await page.clickLabel('Solve')
+  await page.clickLabel('Graph')
+  assert.deepEqual((await folderTree(page)).map(r => [r.kind, r.hidden]), [
+    ['expression', false], ['expression', false], ['folder', false], ['note', true],
+  ])
+  await click(page, '.folder-collapse')
+  assert.equal(await page.evaluate('document.querySelector(".note-input").value'), 'Synthetic note for this page')
+  await graph(page)
+  assert.deepEqual((await folderTree(page)).map(r => r.kind), ['expression', 'expression'])
+  return 'same-page view switching preserves membership and text; a fresh page starts with its default rows'
+}
+
+async function testFolderShortDrag(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await keyboardRowMove(page, 2, 'ArrowRight')
+  const simulate = async () => {
+    const expected = await folderTree(page)
+    assert.notEqual(expected.find(r => r.number === 2).parent, 0)
+    const [x, y, bottom] = await page.evaluate(`(() => {
+      const row = document.querySelector('.row[data-number="2"]')
+      const grip = row.querySelector('.row-reorder')
+      grip.scrollIntoView({ block: 'center' })
+      const rect = grip.getBoundingClientRect()
+      return [rect.left + rect.width / 2, rect.top + rect.height / 2, row.getBoundingClientRect().bottom]
+    })()`)
+    assert.ok(y + 6 < bottom)
+    await mouse(page, 'mousePressed', x, y)
+    await mouse(page, 'mouseMoved', x, y + 6)
+    assert.equal(await page.evaluate('document.querySelectorAll(".row-moving").length'), 1)
+    assert.equal(await page.evaluate('document.querySelectorAll(".drop-before, .drop-after, .drop-inside").length'), 0)
+    await mouse(page, 'mouseReleased', x, y + 6)
+    await safeRail(page)
+    assert.deepEqual(await folderTree(page), expected)
+  }
+  await simulate()
+  await add(page, 'expression')
+  await simulate()
+  return 'native 6px drag inside the child stays in its folder, at the rail end and before another root row'
+}
+
+async function testCollapsedCurveKeyboard(page) {
+  await graph(page)
+  await add(page, 'folder')
+  await keyboardRowMove(page, 3, 'ArrowUp')
+  await keyboardRowMove(page, 1, 'ArrowRight')
+  await click(page, numberRow(2) + ' .swatch')
+  await click(page, '.folder-collapse')
+  const before = await rows(page)
+  const solve = await page.evaluate('document.querySelector("#solve-input").value')
+  assert.equal(await page.evaluate('document.querySelectorAll("#legend .legend-item").length'), 1)
+  const center = await page.evaluate(`(() => {
+    const r = document.querySelector('#graph-canvas').getBoundingClientRect()
+    return [r.x + r.width / 2, r.y + r.height / 2]
+  })()`)
+  await page.clickAt(...center)
+  assert.equal(await page.evaluate('document.querySelector("#curve-menu").hidden'), false)
+  const owner = before.find(row => row.number === 1)
+  assert.equal(await page.evaluate('Number(document.querySelector("#curve-menu").dataset.id)'), owner.id)
+  assert.equal(await page.evaluate('document.querySelector("#rows .row.active").dataset.number'), '3')
+  if (await page.evaluate('document.querySelector("#graph-keyboard .keyboard-toggle").getAttribute("aria-expanded") !== "true"')) {
+    await click(page, '#graph-keyboard .keyboard-toggle')
+  }
+  await click(page, '#graph-keyboard [role="tab"][aria-label="Numeric keypad"]')
+  await click(page, '#graph-keyboard [data-scientific-key="7"]')
+  assert.deepEqual(await rows(page), before)
+  assert.equal(await page.evaluate('document.querySelector("#solve-input").value'), solve)
+  await click(page, '.folder-collapse')
+  await page.clickLabel('Math input 1')
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Math input 1')
+  return 'clicked curve stays selected, collapsed editor and unrelated inputs remain untouched'
+}
+
+async function testFolderBands(page) {
+  await page.load()
+  await page.replaceField('Math input', 'x^2 - 4 < 0')
+  await page.key('Enter')
+  await page.waitFor(async () => Boolean(await page.find('Graph this')), 5000, 'inequality was not graphable')
+  await page.evaluate(`(() => {
+    const fill = CanvasRenderingContext2D.prototype.fillRect
+    window.__qt214BandPaints = 0
+    CanvasRenderingContext2D.prototype.fillRect = function (x, y, width, height) {
+      if (this.canvas.id === 'graph-canvas' && Math.abs(this.globalAlpha - .12) < .0001 && width > 0 && height > 0) {
+        window.__qt214BandPaints++
+      }
+      return fill.call(this, x, y, width, height)
+    }
+  })()`)
+  await page.clickLabel('Graph this')
+  const owners = await rows(page)
+  assert.ok(owners.length > 0 && owners.every(row => row.type === 'expression'))
+  const folderNumber = owners.length + 1
+  await add(page, 'folder')
+  for (const row of owners) await dragRowTo(page, row.number, folderNumber, .5)
+  await add(page, 'expression')
+  await page.replaceField('Math input ' + (folderNumber + 1), 'y = 1')
+  const painted = async () => {
+    await waitForFrame(page)
+    await page.evaluate('window.__qt214BandPaints = 0')
+    await click(page, '#zoom-in')
+    await click(page, '#zoom-out')
+    await waitForFrame(page)
+    return await page.evaluate('window.__qt214BandPaints') > 0
+  }
+  assert.equal(await painted(), true, 'the original inequality band must be drawn before hiding')
+  await click(page, numberRow(folderNumber) + ' .swatch')
+  assert.equal(await page.evaluate('document.querySelectorAll("#legend .legend-item").length'), 1)
+  assert.equal(await painted(), false, 'hidden owners must not leave their shading on an unrelated curve')
+  await click(page, numberRow(folderNumber) + ' .swatch')
+  assert.equal(await painted(), true, 'show restores the original band')
+  return 'the inequality solution band follows its owners, not another visible curve'
+}
+
 export const graphRailScenarios = [
   ['QT-213 Add Item creates every rail item type', testKinds],
   ['QT-213 Add Item supports keyboard shortcuts and dismissal', testShortcuts],
@@ -519,4 +867,16 @@ export const graphRailScenarios = [
   ['QT-213 mixed mobile rows cancel auto-scroll at both edges', testScrollEdges],
   ['QT-213 hidden graph rows hide their plot pins without losing them', testOwnedPins],
   ['QT-213 typed rows preserve angle settings and the graph pack', testAngleAndPackIntegration],
+  ["QT-214 folder title and counts follow keyboard membership", testFolderTitle],
+  ["QT-214 pointer enters and exits a folder with the same editor node", testFolderDrag],
+  ["QT-214 collapse only changes rail projection; hidden folders preserve child toggles", testFolderVisibility],
+  ["QT-214 folder blocks move together and deletion retains their children", testFolderBlocks],
+  ["QT-214 notes escape markup and typeset explicit inline math without plotting", testFolderNotes],
+  ["QT-214 folder hide removes owned plot pins and restores them on show", testFolderPins],
+  ["QT-214 folder-hidden slider definitions still bind external curves", testFolderBinding],
+  ["QT-214 mobile folder-target cancellation clears the inside marker", testFolderCancel],
+  ['QT-214 folders and notes stay in memory during a workspace session', testFolderSession],
+  ['QT-214 short in-row drag does not leave a folder', testFolderShortDrag],
+  ['QT-214 clicking a collapsed curve does not activate its hidden editor', testCollapsedCurveKeyboard],
+  ['QT-214 folder hiding suppresses and restores owned inequality shading', testFolderBands],
 ].map(([name, fn]) => ({ name, fn }))

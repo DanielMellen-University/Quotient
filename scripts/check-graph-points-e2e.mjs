@@ -167,3 +167,53 @@ async function tableScenario(page) {
 }
 
 graphPointScenarios.push({ name: 'QT216 editable table coordinates through the compiled graph', fn: tableScenario })
+
+async function folderPointScenario(page) {
+  await graph(page)
+  const expression = '.row[data-number="2"]'
+  const table = '.row[data-type="table"]'
+  const folder = '.row[data-type="folder"]'
+  const status = () => page.evaluate('document.querySelector("#point-inspection-status").textContent')
+  async function moveIntoFolder(row) {
+    await control(page, row + ' .row-reorder')
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await page.s.send('Input.dispatchKeyEvent', {
+        type, key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, modifiers: 1,
+      })
+    }
+  }
+  await page.replaceField('Math input 2', '(-3,1)')
+  await control(page, '#add-row')
+  await control(page, '#add-item-menu [data-type="table"]')
+  await typeField(page, table + ' [data-point-cell="x"]', '3')
+  await typeField(page, table + ' [data-point-cell="y"]', '2')
+  await control(page, '#add-row')
+  await control(page, '#add-item-menu [data-type="folder"]')
+  await moveIntoFolder(table)
+  await moveIntoFolder(expression)
+  assert.equal(await page.evaluate('document.querySelector(".folder-count").textContent'), '2 items')
+  await page.clickAt(...await world(page, 3, 2))
+  assert.equal(await status(), '(3, 2)')
+  await control(page, folder + ' .folder-collapse')
+  assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(table) + ').hidden'), true)
+  assert.equal(await status(), '(3, 2)', 'collapse is a rail-only projection')
+  await control(page, folder + ' .swatch')
+  assert.equal(await status(), '', 'hiding the folder clears its selected table point')
+  await page.clickAt(...await world(page, -3, 1))
+  assert.equal(await status(), '', 'hidden expression point is no longer hittable')
+  await page.clickAt(...await world(page, 3, 2))
+  assert.equal(await status(), '', 'hidden table point is no longer hittable')
+  await control(page, folder + ' .folder-collapse')
+  await control(page, table + ' .swatch')
+  await control(page, folder + ' .swatch')
+  await page.clickAt(...await world(page, -3, 1))
+  assert.equal(await status(), '(-3, 1)', 'the individually shown expression point returns')
+  await page.clickAt(...await world(page, 3, 2))
+  assert.equal(await status(), '', 'the individually hidden table does not return')
+  await control(page, table + ' .swatch')
+  await page.clickAt(...await world(page, 3, 2))
+  assert.equal(await status(), '(3, 2)', 'reenabling the table restores its stored coordinates')
+  return 'actual expression and table points honor folder visibility, collapse and independent switches'
+}
+
+graphPointScenarios.push({ name: 'QT216 and QT214 preserve point ownership through folder visibility', fn: folderPointScenario })

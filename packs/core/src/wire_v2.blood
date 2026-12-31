@@ -25,13 +25,13 @@ fn quoted(value: str) -> str { quotient_engine.json.quoted(value) }
 pub fn failure(id: Option<str>, error: V2Error) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"v\":2,\"id\":")
-    if id is .Some(value) { out.push_str(quoted(value)) } else { out.push_str("null") }
+    if id is .Some(value) { quotient_engine.json.write_string(mut out, value) } else { out.push_str("null") }
     out.push_str(",\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":")
-    out.push_str(quoted(error.code))
+    quotient_engine.json.write_string(mut out, error.code)
     out.push_str(",\"kind\":")
-    out.push_str(quoted(error.kind))
+    quotient_engine.json.write_string(mut out, error.kind)
     out.push_str(",\"message\":")
-    out.push_str(quoted(error.message))
+    quotient_engine.json.write_string(mut out, error.message)
     out.push_str(",\"start\":")
     out.push_u64(error.start)
     out.push_str(",\"end\":")
@@ -41,7 +41,7 @@ pub fn failure(id: Option<str>, error: V2Error) -> str {
     out.push_str(",\"end\":")
     out.push_u64(error.end)
     out.push_str("},\"slot\":")
-    if error.slot is .Some(slot) { out.push_str(quoted(slot)) } else { out.push_str("null") }
+    if error.slot is .Some(slot) { quotient_engine.json.write_string(mut out, slot) } else { out.push_str("null") }
     out.push_str(",\"pack\":\"core\",\"retryable\":false}}")
     std.bytes.Bytes.into_str(move out) ?? "{}"
 }
@@ -50,7 +50,7 @@ pub fn failure(id: Option<str>, error: V2Error) -> str {
 pub fn success(id: Option<str>, result: str, steps: str) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"v\":2,\"id\":")
-    if id is .Some(value) { out.push_str(quoted(value)) } else { out.push_str("null") }
+    if id is .Some(value) { quotient_engine.json.write_string(mut out, value) } else { out.push_str("null") }
     out.push_str(",\"ok\":true,\"result\":")
     out.push_str(result)
     out.push_str(",\"steps\":")
@@ -210,10 +210,22 @@ fn typed_result(op: str, source: str, result: str) -> str {
     }
     if op == "classify" {
         // The v1 classify result uses kind for the graph shape; keep it as shape.
-        let renamed = result.replace("{\"kind\":", "{\"shape\":")
+        let renamed = rename_kind_to_shape(result)
         return quotient_core.results.tag("text", renamed)
     }
     quotient_core.results.tag("text", result)
+}
+
+fn rename_kind_to_shape(result: str) -> str {
+    let prefix = "{\"kind\":"
+    if result.starts_with(prefix) {
+        let rest = std.text.get_view(result, prefix.len(), result.len()) ?? ""
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"shape\":")
+        out.push_str(rest)
+        return std.bytes.Bytes.into_str(move out) ?? result.clone()
+    }
+    result.clone()
 }
 
 fn let_matrix(source: str) -> Option<str> {
@@ -234,7 +246,7 @@ fn run_operation_selected(id: Option<str>, op: str, source: str, selected: str) 
         return failure(id, v2_error("UNKNOWN_OP", "Unknown operation"))
     }
     let response = if selected.is_empty() {
-        quotient_core.wire.handle_v1(v1_request(v1_op, source))
+        quotient_core.wire.dispatch_v1(v1_op, source)
     } else {
         let evaluated = quotient_engine.evaluate_wire.handle_selected(source, v1_op == "eval_batch", selected)
         if evaluated.len() > quotient_engine.api.MAX_RESPONSE_BYTES {
@@ -284,7 +296,7 @@ fn write_value(mut out: std.bytes.Bytes, value: quotient_engine.json_value.Json)
         .Null => out.push_str("null"),
         .Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
         .Num(text) => out.push_str(text),
-        .Str(text) => out.push_str(quoted(text)),
+        .Str(text) => quotient_engine.json.write_string(mut out, text),
         .Arr(items) => {
             out.push_byte(91u8)
             let first = true
@@ -301,7 +313,7 @@ fn write_value(mut out: std.bytes.Bytes, value: quotient_engine.json_value.Json)
             for m in members {
                 if !first { out.push_byte(44u8) }
                 first = false
-                out.push_str(quoted(m.key))
+                quotient_engine.json.write_string(mut out, m.key)
                 out.push_byte(58u8)
                 write_value(mut out, m.value)
             }
@@ -393,4 +405,12 @@ test "core matrix operation matches the standalone engine" {
     assert result.contains("\"kind\":\"matrix\"") && result.contains("\"rows\":3")
     let element = quotient_core.wire.handle_request("{\"v\":2,\"op\":\"core.matrix\",\"input\":\"[[1, 2, 3]][1; 2]\"}")
     assert element.contains("\"kind\":\"expression\"")
+}
+
+test "v2 classify renames kind to shape without std.text.replace" {
+    let response = quotient_core.wire.handle_request("{\"v\":2,\"op\":\"core.classify\",\"input\":\"y = x^2\"}")
+    assert response.contains("\"kind\":\"text\"")
+    assert response.contains("\"shape\":\"explicit\"")
+    assert response.ends_with(",\"steps\":[],\"error\":null}")
+    assert quotient_engine.json_value.parse(response) is .Ok(_)
 }

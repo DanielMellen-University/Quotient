@@ -57,6 +57,57 @@ branches are not evaluated. Without a matching branch or fallback, the value
 is undefined. `plot_explicit` splits piecewise and restricted curves at their
 boundaries and returns `endpoints`, each with a `closed` flag.
 
+## Logic, sets, and quantifiers
+
+Logic and set operators are infix words or symbols. From loosest to tightest:
+`implies` (`->`, the right arrow, the double right arrow), then `or` and `xor`,
+then `and`, then membership and subset relations (`in`, `notin`, `subset`,
+`subseteq`, `superset`, `superseteq` and their symbols), then `union`, then
+`intersection`. `not` and `complement` are prefix operators. Each parses to a
+call node named after the operator, such as `and(x, y)` or `in(x, A)`.
+
+A brace group without a relation, colon, `if`, or `otherwise` is a set literal
+and parses to `set(...)`. `{}` is the empty set literal, and `emptyset` and the
+empty set symbol parse to `emptyset()`. A brace group with a relation stays a
+piecewise expression or condition, and a brace group after an expression stays
+a domain restriction, where `and` and `or` keep their earlier meaning.
+
+The double-struck letters for R, C, N, Z, and Q parse to `numberset(R)` and so
+on. The plain letters stay ordinary variables.
+
+A statement may start with `forall` or `exists`, or their symbols, followed by
+a variable, an optional `in` domain, and an optional comma. The quantifier
+applies to the rest of the statement, and the comma after it does not split
+the statement list. Nested quantifiers are allowed.
+
+A combining macron after an expression parses to `conjugate(...)`, and a
+combining right arrow above parses to `vector(...)`.
+
+LaTeX output uses the matching symbols, `\left\{...\right\}` for sets,
+`\mathbb{}` for number sets, `\overline{}` for the conjugate bar, and
+`\vec{}` for the vector arrow. Text output keeps the call form.
+
+## Mixed numbers, degrees, rounding, and arrows
+
+An integer followed by whitespace and a numeric fraction, such as `2 3/4`,
+is a mixed number and parses as the sum of the whole part and the fraction.
+A leading minus applies to the whole mixed number. `2 * 3/4` and
+`2(3)/(4)` remain multiplication. The structured editor writes a mixed
+number with the separating space.
+
+A postfix degree sign converts its operand to radians, so `30°` parses as
+`30 * (pi / 180)`. Operations that rewrite degree signs for the selected
+angle mode still do so before parsing. `!` is the factorial postfix.
+`⌊x⌋` and `⌈x⌉` parse as `floor(x)` and `ceil(x)`; each opening
+bracket must match its closing bracket.
+
+Limits accept `→` and `->` in subscript form, as in `lim_{x→0} x`, in
+linear form, as in `lim x → 0 x`, and in `limit(x, x → 0)`. A top-level
+statement that updates a variable or an indexed element with a numeric,
+arithmetic, or function value is an action: `a → a + 1` parses as
+`action(a, a + 1)`. Other arrows, including `⇒` and `implies`, keep
+their logical meaning.
+
 ## Vectors, matrix indexes, transpose, and inverse
 
 A row vector is a 1 by n matrix and a column vector is an n by 1 matrix.

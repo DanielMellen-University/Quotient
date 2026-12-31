@@ -59,31 +59,7 @@ pub struct RouteResult {
     pub steps: quotient_engine.steps.StepLog,
 }
 
-priv fn trim_ws(source: str) -> str {
-    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
-}
-
-priv fn is_blank(source: str) -> bool { trim_ws(source).is_empty() }
-
-priv fn split_semicolons(source: str) -> Vec<str> {
-    let bytes = std.bytes.of_str(source)
-    let parts: Vec<str> = []
-    let cur = std.bytes.Bytes.new()
-    let depth: i64 = 0
-    for i in 0u64..bytes.len() {
-        let b = bytes[i]
-        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1; cur.push_byte(b) }
-        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0 { depth -= 1 }; cur.push_byte(b) }
-        else if b == 59u8 && depth == 0 {
-            let piece = trim_ws(std.bytes.Bytes.into_str(move cur) ?? "")
-            if !piece.is_empty() { parts.push(piece) }
-            cur = std.bytes.Bytes.new()
-        } else { cur.push_byte(b) }
-    }
-    let tail = trim_ws(std.bytes.Bytes.into_str(move cur) ?? "")
-    if !tail.is_empty() { parts.push(tail) }
-    parts
-}
+priv fn is_blank(source: str) -> bool { quotient_engine.shared.trim_ws(source).is_empty() }
 
 priv fn is_equation_expr(expr: quotient_engine.ast.Expr) -> bool {
     match expr { .Rel(op, _, _) => op == .Eq, _ => false }
@@ -96,7 +72,7 @@ priv fn is_inequality_expr(expr: quotient_engine.ast.Expr) -> bool {
 /// Inspect the input AST and pick the intended solve operation.
 pub fn detect_intent(source: str) -> SolveOp fails { RouterError } {
     if is_blank(source) { fail .EmptyInput }
-    let semi = split_semicolons(source)
+    let semi = quotient_engine.shared.split_top_level(source, 59u8)
     if semi.len() >= 2u64 {
         for piece in semi {
             let parsed = match quotient_engine.parser.parse(piece) { .Ok(doc) => doc, .Err(err) => fail .Parse(err) }
@@ -120,14 +96,12 @@ pub fn detect_intent(source: str) -> SolveOp fails { RouterError } {
     .Simplify
 }
 
-priv fn abs_f64(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
-
 priv fn close_enough(a: f64, b: f64, tol: f64) -> bool {
     if !a.is_finite() || !b.is_finite() { return false }
-    let ma = abs_f64(a)
-    let mb = abs_f64(b)
+    let ma = quotient_engine.shared.abs_f64(a)
+    let mb = quotient_engine.shared.abs_f64(b)
     let scale = if ma > mb { if ma > 1.0 { ma } else { 1.0 } } else { if mb > 1.0 { mb } else { 1.0 } }
-    abs_f64(a - b) <= tol * scale
+    quotient_engine.shared.abs_f64(a - b) <= tol * scale
 }
 
 priv fn eval_expr(expr: quotient_engine.ast.Expr, vars: Map<str, f64>) -> Option<f64> {
@@ -220,7 +194,7 @@ priv fn verify_equation_identity(source: str, variable: str) -> bool {
 
 priv fn parse_system_equations(source: str) -> Vec<ParsedEquation> {
     let out: Vec<ParsedEquation> = []
-    for piece in split_semicolons(source) {
+    for piece in quotient_engine.shared.split_top_level(source, 59u8) {
         let parsed = match quotient_engine.parser.parse(piece) { .Ok(doc) => doc, .Err(_) => return [] }
         for stmt in parsed.statements {
             match stmt.expression {
@@ -255,8 +229,8 @@ priv fn verify_system_point(equations: Vec<ParsedEquation>, names: Vec<str>, val
 
 priv fn check_relation(op: quotient_engine.ast.RelOp, lhs: f64, rhs: f64) -> bool {
     if !lhs.is_finite() || !rhs.is_finite() { return false }
-    let ma = abs_f64(lhs)
-    let mb = abs_f64(rhs)
+    let ma = quotient_engine.shared.abs_f64(lhs)
+    let mb = quotient_engine.shared.abs_f64(rhs)
     let eps = 1.0e-7 * (if ma > mb { if ma > 1.0 { ma } else { 1.0 } } else { if mb > 1.0 { mb } else { 1.0 } })
     match op {
         .Lt => lhs < rhs + eps,
@@ -366,8 +340,8 @@ priv fn try_solve_poly(source: str) -> Option<RouteResult> {
     let numeric: Vec<f64> = []
     let latex_parts: Vec<str> = []
     for root in solved.roots {
-        latex_parts.push("${solved.variable} = ${root.latex}")
-        if abs_f64(root.imag) <= 1.0e-7 && root.real.is_finite() { numeric.push(root.real) }
+        latex_parts.push(quotient_engine.shared.join_parts([solved.variable.clone(), " = ", root.latex.clone()]))
+        if quotient_engine.shared.abs_f64(root.imag) <= 1.0e-7 && root.real.is_finite() { numeric.push(root.real) }
     }
     let latex = if latex_parts.is_empty() { solved.solution_text.clone() } else { join_str(latex_parts, ", ") }
     let verified = match solved.outcome {
@@ -389,7 +363,7 @@ priv fn try_solve_roots_fallback(source: str) -> Option<RouteResult> {
     let numeric: Vec<f64> = []
     let parts: Vec<str> = []
     for pt in found.roots {
-        if pt.x.is_finite() { numeric.push(pt.x); parts.push("x = ${pt.x}") }
+        if pt.x.is_finite() { numeric.push(pt.x); parts.push(quotient_engine.shared.join_parts(["x = ", std.text.show(pt.x)])) }
     }
     let text = if parts.is_empty() { "No real solution in [-100, 100]" } else { join_str(parts, ", ") }
     let verified = if numeric.is_empty() { true } else { verify_equation_roots(source, "x", numeric.clone(), 1.0e-4) }
@@ -439,7 +413,7 @@ priv fn try_solve_linear_system(source: str) -> Option<RouteResult> {
 pub fn route_system_compact(source: str) -> RouteResult fails { RouterError } {
     if is_blank(source) { fail .EmptyInput }
     if try_solve_linear_system(source) is .Some(res) { return res }
-    for piece in split_semicolons(source) {
+    for piece in quotient_engine.shared.split_top_level(source, 59u8) {
         match quotient_engine.parser.parse(piece) { .Ok(_) => {}, .Err(err) => fail .Parse(err) }
     }
     fail .Unsupported("System of equations could not be solved")
@@ -502,7 +476,7 @@ pub fn result_json(res: RouteResult) -> str {
     for i in 0u64..res.numeric.len() {
         if i > 0u64 { out.push_byte(44u8) }
         let v = res.numeric[i]
-        if v.is_finite() { out.push_str("${v}") } else { out.push_str("null") }
+        if v.is_finite() { out.push_str(std.text.show(v)) } else { out.push_str("null") }
     }
     out.push_str("],\"intervals\":[")
     for i in 0u64..res.intervals.len() {
@@ -543,7 +517,7 @@ priv fn try_solve_linear(source: str) -> Option<RouteResult> {
         .Unique => match solved.solution {
             .Some(expr) => {
                 let rendered = try { quotient_engine.ast.to_latex(expr)? } catch { _ => solved.solution_text.clone() }
-                latex = "${solved.variable} = ${rendered}"
+                latex = quotient_engine.shared.join_parts([solved.variable.clone(), " = ", rendered])
                 for v in constant_numeric(expr) { numeric.push(v) }
                 if !numeric.is_empty() { solved.verification.equal && verify_equation_roots(source, solved.variable.clone(), numeric.clone(), 1.0e-6) } else { solved.verification.equal }
             },
@@ -561,8 +535,8 @@ priv fn try_solve_quadratic(source: str) -> Option<RouteResult> {
     let numeric: Vec<f64> = []
     let latex_parts: Vec<str> = []
     for root in solved.roots {
-        latex_parts.push("${solved.variable} = ${root.latex}")
-        if abs_f64(root.imag) <= 1.0e-9 && root.real.is_finite() { numeric.push(root.real) }
+        latex_parts.push(quotient_engine.shared.join_parts([solved.variable.clone(), " = ", root.latex.clone()]))
+        if quotient_engine.shared.abs_f64(root.imag) <= 1.0e-9 && root.real.is_finite() { numeric.push(root.real) }
     }
     let latex = if latex_parts.is_empty() { solved.solution_text.clone() } else { join_str(latex_parts, ", ") }
     let verified = match solved.outcome {
@@ -581,7 +555,7 @@ priv fn try_solve_ratrad(source: str) -> Option<RouteResult> {
     for cand in solved.candidates {
         if cand.accepted {
             let rendered = try { quotient_engine.ast.to_latex(cand.exact)? } catch { _ => cand.text.clone() }
-            latex_parts.push("${solved.variable} = ${rendered}")
+            latex_parts.push(quotient_engine.shared.join_parts([solved.variable.clone(), " = ", rendered]))
             if cand.value.is_finite() { numeric.push(cand.value) }
         }
     }
@@ -599,7 +573,7 @@ priv fn try_solve_explog(source: str) -> Option<RouteResult> {
     let numeric: Vec<f64> = []
     let latex_parts: Vec<str> = []
     for item in solved.solutions {
-        latex_parts.push("${solved.variable} = ${item.latex}")
+        latex_parts.push(quotient_engine.shared.join_parts([solved.variable.clone(), " = ", item.latex.clone()]))
         if item.numeric.is_finite() { numeric.push(item.numeric) }
     }
     let latex = if latex_parts.is_empty() { solved.solution_text.clone() } else { join_str(latex_parts, ", ") }
@@ -616,7 +590,7 @@ priv fn try_solve_trig(source: str) -> Option<RouteResult> {
     let numeric: Vec<f64> = []
     let latex_parts: Vec<str> = []
     for angle in solved.principal { if angle.numeric.is_finite() { numeric.push(angle.numeric) } }
-    for fam in solved.families { latex_parts.push("${solved.variable} = ${fam.latex}") }
+    for fam in solved.families { latex_parts.push(quotient_engine.shared.join_parts([solved.variable.clone(), " = ", fam.latex.clone()])) }
     let text = if !solved.general_text.is_empty() { solved.general_text.clone() } else { solved.principal_text.clone() }
     let latex = if latex_parts.is_empty() { text.clone() } else { join_str(latex_parts, ", ") }
     let verified = match solved.outcome {
@@ -683,7 +657,7 @@ pub fn route_system(source: str) -> RouteResult fails { RouterError } {
     if is_blank(source) { fail .EmptyInput }
     if try_solve_linear_system(source) is .Some(res) { return res }
     if try_solve_nonlinear_system(source) is .Some(res) { return res }
-    for piece in split_semicolons(source) {
+    for piece in quotient_engine.shared.split_top_level(source, 59u8) {
         match quotient_engine.parser.parse(piece) { .Ok(_) => {}, .Err(err) => fail .Parse(err) }
     }
     fail .Unsupported("System of equations could not be solved")
@@ -725,7 +699,7 @@ priv fn sort_f64(values: Vec<f64>) -> Vec<f64> {
     }
     let dedup: Vec<f64> = []
     for v in out {
-        if dedup.is_empty() || abs_f64(v - dedup[dedup.len() - 1u64]) > 1.0e-6 {
+        if dedup.is_empty() || quotient_engine.shared.abs_f64(v - dedup[dedup.len() - 1u64]) > 1.0e-6 {
             dedup.push(v)
         }
     }
@@ -734,10 +708,10 @@ priv fn sort_f64(values: Vec<f64>) -> Vec<f64> {
 
 priv fn fmt_crit(value: f64) -> str {
     let rounded = if value >= 0.0 { (value + 0.5).to_i64() } else { (value - 0.5).to_i64() }
-    if abs_f64(value - rounded.to_f64()) < 1.0e-7 {
-        "${rounded}"
+    if quotient_engine.shared.abs_f64(value - rounded.to_f64()) < 1.0e-7 {
+        std.text.show(rounded)
     } else {
-        "${value}"
+        std.text.show(value)
     }
 }
 
@@ -749,7 +723,7 @@ priv fn collect_denom_roots(expr: quotient_engine.ast.Expr, var_name: str, mut p
             let den = try { quotient_engine.ast.boxed_child(den_box)? } catch { _ => return }
             collect_denom_roots(den, var_name, mut poles)
             let den_text = try { quotient_engine.ast.to_text(den)? } catch { _ => return }
-            let eq_src = "${den_text} = 0"
+            let eq_src = quotient_engine.shared.join_parts([den_text, " = 0"])
             if try_solve_linear(eq_src) is .Some(r) {
                 for v in r.numeric { poles.push(v) }
                 return
@@ -780,7 +754,7 @@ priv fn eval_rel_at(op: quotient_engine.ast.RelOp, left: quotient_engine.ast.Exp
     vars.insert(var_name.clone(), x)
     match (eval_expr(left, vars.clone()), eval_expr(right, vars)) {
         (.Some(a), .Some(b)) => {
-            let eps = 1.0e-7 * max_f64_1(abs_f64(a), abs_f64(b))
+            let eps = 1.0e-7 * max_f64_1(quotient_engine.shared.abs_f64(a), quotient_engine.shared.abs_f64(b))
             match op {
                 .Lt => a < b - eps,
                 .Le => a <= b + eps,
@@ -799,7 +773,7 @@ priv fn max_f64_1(a: f64, b: f64) -> f64 {
 }
 
 priv fn is_pole(poles: Vec<f64>, value: f64) -> bool {
-    for p in poles { if abs_f64(p - value) < 1.0e-6 { return true } }
+    for p in poles { if quotient_engine.shared.abs_f64(p - value) < 1.0e-6 { return true } }
     false
 }
 
@@ -830,7 +804,7 @@ pub fn route_inequality_compact(source: str) -> RouteResult fails { RouterError 
 
     let ltxt = try { quotient_engine.ast.to_text(left)? } catch { _ => fail .Limit("Format failed") }
     let rtxt = try { quotient_engine.ast.to_text(right)? } catch { _ => fail .Limit("Format failed") }
-    let eq_src = "${ltxt} = ${rtxt}"
+    let eq_src = quotient_engine.shared.join_parts([ltxt, " = ", rtxt])
 
     let crits: Vec<f64> = []
     let poles: Vec<f64> = []
@@ -892,8 +866,8 @@ pub fn route_inequality_compact(source: str) -> RouteResult fails { RouterError 
                 let hi_tex = if has_hi { hi_str.clone() } else { "\\infty" }
                 let lb = if lo_closed { "[" } else { "(" }
                 let rb = if hi_closed { "]" } else { ")" }
-                let iv_text = "${lb}${lo_str}, ${hi_str}${rb}"
-                let iv_tex = "${lb}${lo_tex}, ${hi_tex}${rb}"
+                let iv_text = quotient_engine.shared.join_parts([lb.clone(), lo_str.clone(), ", ", hi_str.clone(), rb.clone()])
+                let iv_tex = quotient_engine.shared.join_parts([lb, lo_tex, ", ", hi_tex, rb])
                 intervals.push(IntervalResult { lower: lo_str, lower_closed: lo_closed, upper: hi_str, upper_closed: hi_closed, text: iv_text.clone() })
                 parts.push(iv_text)
                 latex_parts.push(iv_tex)
@@ -906,7 +880,7 @@ pub fn route_inequality_compact(source: str) -> RouteResult fails { RouterError 
             for c_idx in 0u64..sorted.len() {
                 if !seg_ok[c_idx] && !seg_ok[c_idx + 1u64] && !is_pole(poles.clone(), sorted[c_idx]) && eval_rel_at(op, left, right, var_name.clone(), sorted[c_idx]) {
                     let cs = fmt_crit(sorted[c_idx])
-                    let iv_text = "[${cs}, ${cs}]"
+                    let iv_text = quotient_engine.shared.join_parts(["[", cs.clone(), ", ", cs.clone(), "]"])
                     intervals.push(IntervalResult { lower: cs.clone(), lower_closed: true, upper: cs.clone(), upper_closed: true, text: iv_text.clone() })
                     parts.push(iv_text.clone())
                     latex_parts.push(iv_text)

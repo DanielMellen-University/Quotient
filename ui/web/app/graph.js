@@ -227,12 +227,16 @@ export class GraphView {
 
   drawFills(c, p) {
     for (const band of this.bands) {
+      const owner = band.rowIds
+        ? band.rowIds.map(id => this.curves.find(curve => curve.id === id)).find(Boolean)
+        : this.curves[0]
+      if (band.rowIds && !owner) continue
       const x0 = Number.isFinite(band.x0) ? this.sx(band.x0) : 0
       const x1 = Number.isFinite(band.x1) ? this.sx(band.x1) : this.w
       c.fillStyle = curveColor(this.theme, 0)
       c.globalAlpha = 0.12
-      if (band.toAxis && this.curves[0]) {
-        for (const seg of this.curves[0].segments) {
+      if (band.toAxis && owner) {
+        for (const seg of owner.segments) {
           c.beginPath()
           let started = false, last = 0
           for (let i = 0; i < seg.length; i += 2) {

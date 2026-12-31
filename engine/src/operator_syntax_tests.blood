@@ -1,0 +1,64 @@
+namespace quotient_engine.operator_syntax_tests
+
+priv fn text(source: str) -> str {
+    match quotient_engine.parser.parse(source) {
+        .Ok(parsed) => try { quotient_engine.ast.to_text(parsed.statements[0u64].expression)? } catch { _ => "<format error>" },
+        .Err(_) => "<parse error>",
+    }
+}
+
+test "mixed numbers add the whole part and the fraction" {
+    assert text("2 3/4") == "2 + 3 / 4"
+    assert text("-2 3/4") == "-(2 + 3 / 4)" || text("-2 3/4") == "- (2 + 3 / 4)"
+}
+
+test "floor and ceiling brackets round their contents" {
+    assert text("⌊x + 1⌋") == "floor(x + 1)"
+    assert text("⌈⌊x⌋⌉") == "ceil(floor(x))"
+    assert text("⌊x⌉") == "<parse error>"
+    assert text("⌊x") == "<parse error>"
+}
+
+test "rounding brackets next to names multiply" {
+    assert text("x⌊y⌋") == "x * floor(y)"
+    assert text("sin(x)⌈y⌉") == "sin(x) * ceil(y)"
+    assert text("(x⌋") == "<parse error>"
+}
+
+test "degree postfix converts the preceding angle to radians" {
+    assert text("30°") == "30 * (pi / 180)"
+    assert text("(10 + 20)° + x") == "(10 + 20) * (pi / 180) + x"
+    assert text("°") == "°"
+}
+
+test "linear limits accept unicode and ASCII arrows" {
+    assert text("lim x → 0 sin(x)") == text("lim_{x→0} sin(x)")
+    assert text("lim x -> ∞ 1/x") == "limit(1 / x, x -> inf)"
+    assert text("lim x → 0+ 1/x") == "limit(1 / x, x -> 0+)"
+    assert text("lim x") == "lim * x"
+}
+
+test "limit call notation reparses arrows and one sided targets" {
+    assert text("limit(x + 1, x → 2)") == "limit(x + 1, x -> 2)"
+    let .Ok(a) = quotient_engine.parser.parse("limit(1 / x, x -> -1-)") else { assert false; return }
+    assert a.statements[0u64].expression is .Limit(_, _, _, .Left)
+    let .Ok(b) = quotient_engine.parser.parse(text("lim_{x→0+} 1 / x")) else { assert false; return }
+    assert b.statements[0u64].expression is .Limit(_, _, _, .Right)
+    assert text("limit(x, x -> a + 1)") == "limit(x, x -> a + 1)"
+}
+
+test "statement arrows parse assignments as actions" {
+    assert text("a → a + 1") == "action(a, a + 1)"
+    assert text("a -> 0") == "action(a, 0)"
+    assert text("L[1] → 2") == "action(L[1], 2)"
+    assert text("x → y") == "implies(x, y)"
+    assert text("x ⇒ 1") == "implies(x, 1)"
+    assert text("x > 0 → y > 1") == "implies(x > 0, y > 1)"
+}
+
+test "actions render as arrows in LaTeX" {
+    let .Ok(parsed) = quotient_engine.parser.parse("a → a + 1") else { assert false; return }
+    let latex = try { quotient_engine.ast.to_latex(parsed.statements[0u64].expression)? } catch { _ => "" }
+    assert latex.contains("a ") && latex.contains("to a + 1")
+    assert text(text("a → a + 1")) == "action(a, a + 1)"
+}

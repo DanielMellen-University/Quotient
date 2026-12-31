@@ -35,17 +35,7 @@ priv fn is_integer(value: quotient_engine.ast.Expr, expected: i64) -> bool {
     if value is .Num(n) { n == quotient_engine.rational.Rational.from_i64(expected) } else { false }
 }
 
-priv fn sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
-    if terms.is_empty() { return integer(0) }
-    if terms.len() == 1u64 { return terms[0u64].clone() }
-    .Add(move terms)
-}
 
-priv fn product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
-    if factors.is_empty() { return integer(1) }
-    if factors.len() == 1u64 { return factors[0u64].clone() }
-    .Mul(move factors)
-}
 
 priv fn mul_identity(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
     let kept: Vec<quotient_engine.ast.Expr> = []
@@ -53,7 +43,7 @@ priv fn mul_identity(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> 
         if !is_integer(factor, 1) { kept.push(factor.clone()) }
     }
     if kept.len() == factors.len() && kept.len() > 1u64 { return .None }
-    changed(product(move kept), .Simplify)
+    changed(quotient_engine.shared.expr_product(move kept), .Simplify)
 }
 
 priv fn changed(move next: quotient_engine.ast.Expr, rule: quotient_engine.steps.Rule) -> Option<Rewrite> {
@@ -74,7 +64,7 @@ priv fn add_identity(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
         if !is_integer(term, 0) { kept.push(term.clone()) }
     }
     if kept.len() == terms.len() && kept.len() > 1u64 { return .None }
-    changed(sum(move kept), .Simplify)
+    changed(quotient_engine.shared.expr_sum(move kept), .Simplify)
 }
 
 priv fn negative(child: quotient_engine.ast.Expr) -> Option<Rewrite> {
@@ -155,16 +145,25 @@ priv fn divide(left: quotient_engine.ast.Expr, right: quotient_engine.ast.Expr) 
     cancel_monomials(left, right)?
 }
 
-priv fn flatten_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
+priv fn flatten_nested(items: Vec<quotient_engine.ast.Expr>, products: bool) -> Option<Rewrite> {
     let flat: Vec<quotient_engine.ast.Expr> = []
     let nested = false
-    for term in terms {
-        if term is .Add(children) {
-            for child in children { flat.push(child.clone()) }
-            nested = true
-        } else { flat.push(term.clone()) }
+    for item in items {
+        if products {
+            if item is .Mul(children) {
+                for child in children { flat.push(child.clone()) }
+                nested = true
+            } else { flat.push(item.clone()) }
+        } else {
+            if item is .Add(children) {
+                for child in children { flat.push(child.clone()) }
+                nested = true
+            } else { flat.push(item.clone()) }
+        }
     }
-    if nested { changed(sum(move flat), .Simplify) } else { .None }
+    if !nested { return .None }
+    if products { changed(quotient_engine.shared.expr_product(move flat), .Simplify) }
+    else { changed(quotient_engine.shared.expr_sum(move flat), .Simplify) }
 }
 
 priv fn fold_exact_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> fails { SimplifyError } {
@@ -182,19 +181,7 @@ priv fn fold_exact_sum(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> 
     }
     if seen < 2u64 { return .None }
     if !value.is_zero() || remaining.is_empty() { remaining.push(.Num(move value)) }
-    changed(sum(move remaining), .Evaluate)
-}
-
-priv fn flatten_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> {
-    let flat: Vec<quotient_engine.ast.Expr> = []
-    let nested = false
-    for factor in factors {
-        if factor is .Mul(children) {
-            for child in children { flat.push(child.clone()) }
-            nested = true
-        } else { flat.push(factor.clone()) }
-    }
-    if nested { changed(product(move flat), .Simplify) } else { .None }
+    changed(quotient_engine.shared.expr_sum(move remaining), .Evaluate)
 }
 
 priv fn total_real(tree: quotient_engine.ast.Expr) -> bool {
@@ -244,7 +231,7 @@ priv fn fold_exact_product(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rew
         combined.push(.Num(move value))
     }
     for factor in remaining { combined.push(factor.clone()) }
-    changed(product(move combined), .Evaluate)
+    changed(quotient_engine.shared.expr_product(move combined), .Evaluate)
 }
 
 priv fn exponent_of(expr: quotient_engine.ast.Expr) -> Option<i64> {
@@ -392,7 +379,7 @@ priv fn from_monomial(number: quotient_engine.rational.Rational, variables: Vec<
     let magnitude = number.abs()
     if magnitude != quotient_engine.rational.Rational.one() { factors.push(.Num(move magnitude)) }
     for variable in variables { factors.push(variable_expr(variable.name, variable.degree)) }
-    let positive = product(move factors)
+    let positive = quotient_engine.shared.expr_product(move factors)
     if number.is_negative() { .Neg(quotient_engine.ast.boxed(move positive)) } else { move positive }
 }
 
@@ -430,7 +417,7 @@ priv fn combine_terms(terms: Vec<quotient_engine.ast.Expr>) -> Option<Rewrite> f
                                     if !c.is_zero() { combined.push(from_monomial(c, a.ordered)) }
                                 } else if k != j { combined.push(terms[k].clone()) }
                             }
-                            return changed(sum(move combined), .CombineLikeTerms)
+                            return changed(quotient_engine.shared.expr_sum(move combined), .CombineLikeTerms)
                         }
                     }
                 }
@@ -452,7 +439,7 @@ priv fn multiply_powers(factors: Vec<quotient_engine.ast.Expr>) -> Option<Rewrit
                             if k == i { combined.push(variable_expr(a.name, a.degree + b.degree)) }
                             else if k != j { combined.push(factors[k].clone()) }
                         }
-                        return changed(product(move combined), .MultiplyPowers)
+                        return changed(quotient_engine.shared.expr_product(move combined), .MultiplyPowers)
                     }
                 }
             }
@@ -466,7 +453,7 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
         .Add(terms) => {
             let identity = add_identity(terms)
             if identity.is_some() { return move identity }
-            let flattened = flatten_sum(terms)
+            let flattened = flatten_nested(terms, false)
             if flattened.is_some() { return move flattened }
             let exact = fold_exact_sum(terms)?
             if exact.is_some() { return move exact }
@@ -479,7 +466,7 @@ priv fn local(expr: quotient_engine.ast.Expr) -> Option<Rewrite> fails { Simplif
             if identity.is_some() { return move identity }
             let zero = absorb_zero(factors)
             if zero.is_some() { return move zero }
-            let flattened = flatten_product(factors)
+            let flattened = flatten_nested(factors, true)
             if flattened.is_some() { return move flattened }
             let exact = fold_exact_product(factors)?
             if exact.is_some() { return move exact }
