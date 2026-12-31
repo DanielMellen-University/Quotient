@@ -33,3 +33,25 @@ export function pointList(source) {
   })) return null
   return values
 }
+
+export function analyzePointList(parts, engine) {
+  const params = new Set()
+  for (const source of parts) {
+    const analysis = engine.analyze(source)
+    if (analysis.state !== 'valid' || analysis.kind !== 'point') return null
+    for (const param of analysis.params) params.add(param)
+  }
+  return [...params]
+}
+
+export function plotPointList(parts, engine, view) {
+  const segments = []
+  for (const source of parts) {
+    const result = engine.plot(source, view)
+    if (!result.ok || result.kind !== 'point') continue
+    for (const point of result.segments) {
+      if (point.length === 2 && point.every(Number.isFinite)) segments.push(point)
+    }
+  }
+  return { ok: segments.length !== 0, kind: 'point', segments }
+}

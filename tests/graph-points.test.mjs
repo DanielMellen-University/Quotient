@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_POINT_LIST, pointList } from '../ui/web/app/graph-points.js'
+import { MAX_POINT_LIST, analyzePointList, plotPointList, pointList } from '../ui/web/app/graph-points.js'
 
 test('QT216 keeps nested commas inside each point coordinate', () => {
   assert.deepEqual(pointList(' [ (sin(a), max(2, 3)), (0, (2 + 4)) ] '),
@@ -13,4 +13,33 @@ test('QT216 rejects malformed lists without changing non-list grammar', () => {
   }
   assert.equal(pointList('[' + Array(MAX_POINT_LIST + 1).fill('(0,0)').join(',') + ']'), null)
   assert.equal(pointList('[' + Array(MAX_POINT_LIST).fill('(0,0)').join(',') + ']').length, MAX_POINT_LIST)
+})
+
+test('QT216 resolves each scalar point through the existing graph bridge', () => {
+  const parts = ['(a,0)', '(a,b)']
+  const seen = []
+  const engine = {
+    analyze(source) {
+      return { state: 'valid', kind: 'point', params: source === parts[0] ? ['a'] : ['a', 'b'] }
+    },
+    plot(source, view) {
+      seen.push([source, view])
+      return source === parts[0]
+        ? { ok: true, kind: 'point', segments: [[2, 0], [NaN, 1], [1, 2, 3]] }
+        : { ok: false, kind: 'point', segments: [] }
+    },
+  }
+  const view = { x0: -4, x1: 4, y0: -4, y1: 4 }
+  assert.deepEqual(analyzePointList(parts, engine), ['a', 'b'])
+  assert.deepEqual(plotPointList(parts, engine, view), { ok: true, kind: 'point', segments: [[2, 0]] })
+  assert.deepEqual(seen, parts.map(part => [part, view]))
+})
+
+test('QT216 never treats another sampled curve as a point', () => {
+  const engine = {
+    analyze: () => ({ state: 'valid', kind: 'parametric', params: [] }),
+    plot: () => ({ ok: true, kind: 'parametric', segments: [[0, 1, 2, 3]] }),
+  }
+  assert.equal(analyzePointList(['(cos(t),sin(t))'], engine), null)
+  assert.deepEqual(plotPointList(['(cos(t),sin(t))'], engine, {}), { ok: false, kind: 'point', segments: [] })
 })
