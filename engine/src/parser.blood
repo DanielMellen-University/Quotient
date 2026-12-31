@@ -1088,8 +1088,57 @@ priv fn domain(mut cursor: Cursor) -> Vec<quotient_engine.ast.Expr> fails { Pars
     fail unclosed(cursor, opener)
 }
 
+priv fn quantifier(cursor: Cursor) -> str {
+    if cursor.at >= cursor.tokens.len() { return "" }
+    let t = cursor.tokens[cursor.at]
+    if t.kind != .Ident { return "" }
+    match t.text {
+        "forall" | "\u{2200}" => "forall",
+        "exists" | "\u{2203}" => "exists",
+        _ => "",
+    }
+}
+
+priv fn quantifier_statement(mut cursor: Cursor) -> Node fails { ParseError } {
+    let names: Vec<str> = []
+    let vars: Vec<quotient_engine.ast.Expr> = []
+    let domains: Vec<Option<quotient_engine.ast.Expr>> = []
+    while quantifier(cursor) != "" {
+        let name = quantifier(cursor)
+        let at = cursor.at
+        cursor.at += 1u64
+        if !(peek(cursor) is .Some(.Ident)) { fail cursor_error(cursor, .UnexpectedToken, "Expected a variable after the quantifier") }
+        let variable = cursor.tokens[cursor.at].text.clone()
+        cursor.at += 1u64
+        let dom: Option<quotient_engine.ast.Expr> = .None
+        if logic_infix(cursor) == "in" {
+            cursor.at += 1u64
+            let d = parse_bp(mut cursor, 6u64, 2u64)?
+            dom = .Some(move d.expr)
+        }
+        names.push(name)
+        vars.push(.Var(variable))
+        domains.push(move dom)
+        if peek(cursor) is .Some(.Comma) { cursor.at += 1u64 }
+        let _ = at
+    }
+    let body = parse_bp(mut cursor, 0u64, 1u64)?
+    let height = body.height
+    let result = move body.expr
+    let k = names.len()
+    while k > 0u64 {
+        k -= 1u64
+        let args: Vec<quotient_engine.ast.Expr> = [vars[k].clone()]
+        if domains[k] is .Some(d) { args.push(d.clone()) }
+        args.push(result)
+        height += 1u64
+        result = .Call(names[k].clone(), move args)
+    }
+    Node { expr: move result, height: height }
+}
+
 priv fn statement(mut cursor: Cursor) -> Statement fails { ParseError } {
-    let expression = parse_bp(mut cursor, 0u64, 1u64)?
+    let expression = if quantifier(cursor) != "" { quantifier_statement(mut cursor)? } else { parse_bp(mut cursor, 0u64, 1u64)? }
     let expansion_mode = cursor.expansion_juxtaposition
     cursor.expansion_juxtaposition = false
     let restrictions: Vec<quotient_engine.ast.Expr> =
