@@ -1,7 +1,7 @@
 // Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
-import { analyzePointList, plotPointList, pointList, resolvePointLabel } from './graph-points.js'
+import { MAX_POINT_LABEL, POINT_LABEL_CHOICES, analyzePointList, plotPointList, pointList, resolvePointLabel } from './graph-points.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
@@ -340,6 +340,20 @@ function graphItemShell(r, preview) {
     '<div class="row-item-preview"' + (r.visible ? '' : ' hidden') + '>' + preview + '</div></div>'
 }
 
+function pointLabelControls(r, hidden = false) {
+  const style = r.pointLabel
+  const select = (key, name) => '<label>' + name + '<select data-point-label="' + key + '">' +
+    Object.entries(POINT_LABEL_CHOICES[key]).map(([value, label]) =>
+      '<option value="' + value + '"' + (style[key] === value ? ' selected' : '') + '>' + label + '</option>').join('') +
+    '</select></label>'
+  return '<details class="point-label-controls"' + (hidden ? ' hidden' : '') +
+    '><summary>Point labels</summary><label>Label text<input data-point-label="text" type="text" maxlength="' +
+    MAX_POINT_LABEL + '" value="' + esc(style.text) + '" placeholder="Area: &#36;{a}"></label>' +
+    '<small>Use &#36;{a} for a live slider value.</small><div class="point-label-choices">' +
+    select('visibility', 'Visibility') + select('position', 'Position') + select('size', 'Size') +
+    '</div></details>'
+}
+
 function graphItemBody(r) {
   if (r.type === 'table') {
     return graphItemShell(r, '<table class="row-table-preview" aria-label="Empty x and y table">' +
@@ -353,7 +367,7 @@ function graphItemBody(r) {
   if (r.type === 'note') return graphItemShell(r, '<span class="row-kind-empty">Empty note</span>')
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
-    '"><div class="row-sub"></div></div>'
+    '"><div class="row-sub"></div>' + pointLabelControls(r, true) + '</div>'
 }
 
 function renderRows() {
@@ -395,6 +409,7 @@ function renderSub(r) {
   if (!el) return
   const a = analyzeGraphRow(r.source)
   const sub = el.querySelector('.row-sub')
+  el.querySelector('.point-label-controls').hidden = a.state !== 'valid' || a.kind !== 'point'
   if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>'; return }
   if (a.state === 'invalid') { sub.innerHTML = '<span class="err">' + esc(a.hint) + '</span>'; return }
   const bound = bindings()
