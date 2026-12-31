@@ -50,7 +50,7 @@ method used by the existing gate is named for each row.
 
 | Artifact | Raw bytes | Gzip bytes | Current budget |
 |---|---:|---:|---|
-| `quotient_engine.wasm` (`--opt z`) | 954,633 | 343,310 (Node `zlib.gzipSync`, as in `scripts/check-wasm-memory-audit.mjs`) | 955,000 raw / 345,000 gzip |
+| `quotient_engine.wasm` (`--opt z`) | 954,633 | 343,310 (Node `zlib.gzipSync`, as in `scripts/check-wasm-memory-audit.mjs`) | 955,000 raw / 360,000 gzip |
 | `surface.wasm` (live demo build, `0/quotient-live-demo` at `f47a2114`) | 3,432,165 | 1,156,329 (`gzip -c`) / 1,157,761 (Node `zlib`) | counted in the web bundle budget |
 | `surface.wasm` (from `scripts/check-engine.sh` output) | 3,320,029 | 1,116,323 (`gzip -c`) | counted in the web bundle budget |
 | Web bundle, live demo build (`scripts/build-ui-web.sh` method, sum of `gzip -c` per file) | n/a | 1,180,551 | 4,194,304 gzip |
@@ -423,12 +423,12 @@ recorded reason.
 
 | Pack | Raw ceiling | Gzip ceiling | Basis |
 |---|---:|---:|---|
-| Core | 450,000 | 170,000 | Front end, arithmetic, codec, and room for v2 syntax |
-| Algebra | 600,000 | 230,000 | Largest current solver set, plus algebra parity work |
+| Core | 450,000 | 185,000 | Front end, arithmetic, codec, and room for v2 syntax |
+| Algebra | 600,000 | 245,000 | Largest current solver set, plus algebra parity work |
 | Calculus | 600,000 | 230,000 | Current calculus engines, plus ODEs, transforms, series |
 | Linear algebra | 300,000 | 120,000 | Matrix algebra plus decompositions and eigenanalysis |
 | Discrete and stats | 350,000 | 140,000 | Logic, sets, number theory, probability, statistics |
-| Graph 2D analysis | 450,000 | 175,000 | Samplers, contours, regions, POIs |
+| Graph 2D analysis | 450,000 | 190,000 | Samplers, contours, regions, POIs |
 | Graph 3D meshing | 350,000 | 140,000 | New meshing code |
 
 The standalone engine keeps its own ceiling while `quotient_engine.wasm` is
@@ -436,7 +436,7 @@ still built.
 
 | Standalone binary | Raw ceiling | Gzip ceiling |
 |---|---:|---:|
-| `quotient_engine.wasm` | 955,000 | 345,000 |
+| `quotient_engine.wasm` | 955,000 | 360,000 |
 
 These ceilings are not measurements. Core, algebra, calculus, and graph 2D
 analysis are built and checked now. Linear algebra, discrete and stats, and
@@ -447,6 +447,13 @@ The graph 2D analysis budget was raised from 300,000 raw / 120,000 gzip bytes
 to 450,000 raw / 175,000 gzip bytes. The measured pack is 388,015 raw /
 160,046 gzip bytes, and the original estimate was made before measuring any
 pack. Only the graph 2D analysis budget changed.
+
+The gzip ceilings for core, algebra, graph 2D analysis, and the standalone
+engine were raised on December 29, 2026 to make room for the v2 syntax in the
+parser: logic, sets, sums, products, and operator notation. Core went from
+170,000 to 185,000, algebra from 230,000 to 245,000, graph 2D analysis from
+175,000 to 190,000, and the standalone engine from 345,000 to 360,000 gzip
+bytes. The raw ceilings did not change.
 
 ### First-paint budget
 
@@ -990,7 +997,7 @@ New checks are added to those scripts or to scripts they call.
   end test compares this file list with the requests a browser makes.
 - The check fails with the pack name and the overage when a pack or the
   first-paint total is over budget.
-- The existing standalone engine gate (955,000 raw / 345,000 gzip) stays in
+- The existing standalone engine gate (955,000 raw / 360,000 gzip) stays in
   place while `quotient_engine.wasm` is still built, and the 4 MB gzip web
   bundle budget in `scripts/build-ui-web.sh` stays in place.
 - Engine checks stay offline. Pack builds use the same pinned Blood 0.0.21
