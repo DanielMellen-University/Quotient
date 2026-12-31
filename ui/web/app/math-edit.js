@@ -3,7 +3,7 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, hasMatrixCellSeparator, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
+  LOGIC_INFIX_GLYPHS, LOGIC_PREFIX_GLYPHS, abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, hasMatrixCellSeparator, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
   rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, MATRIX_EDIT_LIMIT, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 
@@ -760,7 +760,8 @@ export function backspaceExpression(doc) {
   return doc
 }
 
-const TERM_BOUNDARIES = new Set(['+', '-', '=', '<', '>', '<=', '>=', '!=', ',', ';'])
+const LOGIC_BOUNDARIES = new Set(LOGIC_INFIX_GLYPHS + LOGIC_PREFIX_GLYPHS)
+const TERM_BOUNDARIES = new Set(['+', '-', '=', '<', '>', '<=', '>=', '!=', ',', ';', ...LOGIC_BOUNDARIES])
 
 export function insertNotation(doc, key) {
   if (!['/', '^', '_'].includes(key)) return false
@@ -769,7 +770,7 @@ export function insertNotation(doc, key) {
   const r = caretRow(doc)
   const end = doc.caret.offset
   let start = end
-  if (!selected && end > 0) {
+  if (!selected && end > 0 && !LOGIC_BOUNDARIES.has(r.children[end - 1].value)) {
     start--
     if (key === '/') {
       while (start > 0 && !TERM_BOUNDARIES.has(r.children[start - 1].value)) start--

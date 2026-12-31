@@ -7,7 +7,7 @@ import { accent, assertValid, createDocument, paren, row, token } from '../ui/we
 import { renderMath } from '../ui/web/app/math-render.js'
 import { documentFromMathClipboard, documentFromTyping, offsetForPosition } from '../ui/web/app/math-typing.js'
 import { toEditorSource, toEngineSource, toPlainText } from '../ui/web/app/math-serialize.js'
-import { backspaceExpression, deleteBackward, insertNode, insertTemplate, selectAll } from '../ui/web/app/math-edit.js'
+import { backspaceExpression, deleteBackward, insertNotation, insertNode, insertTemplate, selectAll } from '../ui/web/app/math-edit.js'
 import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
 
 function verifyMatrixPresets(family, expected) {
@@ -320,5 +320,21 @@ test('Backspace at the start of a filled accent unwraps instead of deleting its 
     backspaceExpression(doc)
     assert.deepEqual(doc.root.children, expression)
     assert.deepEqual(doc.caret, { path: [], offset: 0 })
+  }
+})
+
+test('Fraction and power notation cannot consume adjacent logic operators', () => {
+  const a = token('a', 'identifier')
+  const b = token('b', 'identifier')
+  for (const glyph of '∈∉⊂⊆⊃⊇∧∨⊕⇒∪∩') {
+    const relation = token(glyph, 'operator')
+    const doc = createDocument([a, relation, b])
+    insertNotation(doc, '/')
+    assert.deepEqual(doc.root.children.slice(0, 2), [a, relation])
+    assert.deepEqual(doc.root.children[2].numerator.children, [b])
+    const trailing = createDocument([a, relation])
+    insertNotation(trailing, '^')
+    assert.deepEqual(trailing.root.children.slice(0, 2), [a, relation])
+    assert.equal(trailing.root.children[2].base.children[0].type, 'placeholder')
   }
 })

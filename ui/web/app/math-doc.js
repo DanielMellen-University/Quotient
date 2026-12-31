@@ -27,6 +27,8 @@
 export const DELIMITERS = ['paren', 'bracket', 'abs', 'floor', 'ceil']
 export const BIGOPS = ['integral', 'sum', 'product', 'limit']
 export const DERIVATIVES = ['derivative', 'partial']
+export const LOGIC_INFIX_GLYPHS = '∈∉⊂⊆⊃⊇∧∨⊕⇒∪∩'
+export const LOGIC_PREFIX_GLYPHS = '∀∃¬∁'
 export const ACCENT_MARKS = Object.freeze({ overline: '\u0304', vector: '\u20d7' })
 export const MATRIX_EDIT_LIMIT = 16
 export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']

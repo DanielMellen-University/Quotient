@@ -15,15 +15,15 @@
 //   pi       shown as the symbol, <= >= != shown as single glyphs
 
 import {
-  ACCENT_MARKS, abs, accent, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
+  ACCENT_MARKS, LOGIC_INFIX_GLYPHS, LOGIC_PREFIX_GLYPHS, abs, accent, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
   floor, nthroot, paren, row, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
 import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT, toEditorSource } from './math-serialize.js'
 
 const ACCENT_KIND = new Map(Object.entries(ACCENT_MARKS).map(([kind, mark]) => [mark, kind]))
-const LOGIC_ATOM = new Set('∀∃¬∅∁ℕℤℚℝℂ')
-const LOGIC_INFIX = new Set('∈∉⊂⊆⊃⊇∧∨⊕⇒∪∩')
+const LOGIC_ATOM = new Set(LOGIC_PREFIX_GLYPHS + '∅ℕℤℚℝℂ')
+const LOGIC_INFIX = new Set(LOGIC_INFIX_GLYPHS)
 
 function lex(source) {
   const tokens = []
