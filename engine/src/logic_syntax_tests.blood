@@ -1,0 +1,220 @@
+namespace quotient_engine.logic_syntax_tests
+
+priv fn kinds(source: str) -> str {
+    match quotient_engine.lexer.lex(source) {
+        .Err(_) => "<lex error>",
+        .Ok(tokens) => {
+            let out = ""
+            for t in tokens { out.push(t.text); out.push(" ") }
+            out
+        },
+    }
+}
+
+test "combining bar, vector arrow, and double-struck number sets lex as identifiers" {
+    assert kinds("x\u{304}") == "x \u{304} "
+    assert kinds("v\u{20d7}") == "v \u{20d7} "
+    assert kinds("\u{211d} \u{2102} \u{2115} \u{2124} \u{211a}") == "\u{211d} \u{2102} \u{2115} \u{2124} \u{211a} "
+}
+
+priv fn text(source: str) -> str {
+    match quotient_engine.parser.parse(source) {
+        .Err(_) => "<parse error>",
+        .Ok(parsed) => {
+            let formatted = try { quotient_engine.ast.to_text(parsed.statements[0u64].expression)? } catch { _ => "<format error>" }
+            formatted
+        },
+    }
+}
+
+test "and and or parse as infix logic operators with and binding tighter" {
+    assert text("x and y") == "and(x, y)"
+    assert text("x \u{2227} y") == "and(x, y)"
+    assert text("x or y") == "or(x, y)"
+    assert text("x \u{2228} y") == "or(x, y)"
+    assert text("x or y and z") == "or(x, and(y, z))"
+    assert text("x and y and z") == "and(x, y, z)"
+    assert text("x = 1 and y = 2") == "and(x = 1, y = 2)"
+}
+
+test "and and or inside domain restrictions and piecewise conditions keep their meaning" {
+    assert text("x {x > 0 and y > 0}") == "x"
+    assert text("{x if x > 0 and x < 1, 0 otherwise}") == "piecewise(x if and(x > 0, x < 1); 0 otherwise)"
+    assert text("x and") == "<parse error>"
+}
+
+test "xor parses as an infix operator between or and and in precedence" {
+    assert text("x xor y") == "xor(x, y)"
+    assert text("x \u{2295} y") == "xor(x, y)"
+    assert text("x xor y and z") == "xor(x, and(y, z))"
+    assert text("x or y xor z") == "xor(or(x, y), z)"
+}
+
+test "implies parses from the word, the arrow symbols, and the ASCII arrow" {
+    assert text("x implies y") == "implies(x, y)"
+    assert text("x \u{2192} y") == "implies(x, y)"
+    assert text("x \u{21d2} y") == "implies(x, y)"
+    assert text("x -> y") == "implies(x, y)"
+    assert text("x -> y or z") == "implies(x, or(y, z))"
+    assert text("x - 1 > y") == "x + -1 > y"
+    assert text("x ->") == "<parse error>"
+}
+
+test "not parses as a prefix operator over comparisons and tighter than and" {
+    assert text("not x") == "not(x)"
+    assert text("\u{ac}x") == "not(x)"
+    assert text("not x > 1") == "not(x > 1)"
+    assert text("not x and y") == "and(not(x), y)"
+    assert text("not not x") == "not(not(x))"
+    assert text("not(x)") == "not(x)"
+    assert text("not") == "not"
+    assert text("not, x") == "not"
+    assert statements("not, x") == 2u64
+}
+
+test "membership and subset relations parse as relations below and" {
+    assert text("x in A") == "in(x, A)"
+    assert text("x \u{2208} A") == "in(x, A)"
+    assert text("x notin A") == "notin(x, A)"
+    assert text("x \u{2209} A") == "notin(x, A)"
+    assert text("A subset B") == "subset(A, B)"
+    assert text("A \u{2282} B") == "subset(A, B)"
+    assert text("A subseteq B") == "subseteq(A, B)"
+    assert text("A \u{2286} B") == "subseteq(A, B)"
+    assert text("A superset B") == "superset(A, B)"
+    assert text("A \u{2287} B") == "superseteq(A, B)"
+    assert text("A \u{2283} B") == "superset(A, B)"
+    assert text("\u{2308}x\u{2309}") == "x"
+    assert text("x in A and y in B") == "and(in(x, A), in(y, B))"
+    assert text("x + 1 in A") == "in(x + 1, A)"
+}
+
+test "union and intersection parse with intersection binding tighter" {
+    assert text("A union B") == "union(A, B)"
+    assert text("A \u{222a} B") == "union(A, B)"
+    assert text("A intersection B") == "intersection(A, B)"
+    assert text("A \u{2229} B") == "intersection(A, B)"
+    assert text("A union B intersection C") == "union(A, intersection(B, C))"
+    assert text("A union B union C") == "union(A, B, C)"
+    assert text("A union B subset C") == "subset(union(A, B), C)"
+    assert text("A \u{222a} B + C") == "union(A, B + C)"
+}
+
+test "complement and the empty set parse in prefix, word, and glyph forms" {
+    assert text("complement A") == "complement(A)"
+    assert text("complement(A)") == "complement(A)"
+    assert text("emptyset") == "emptyset()"
+    assert text("\u{2205}") == "emptyset()"
+    assert text("x in emptyset") == "in(x, emptyset())"
+}
+
+test "brace groups without conditions parse as set literals" {
+    assert text("{1, 2, 3}") == "set(1, 2, 3)"
+    assert text("{}") == "set()"
+    assert text("{1, 2,}") == "set(1, 2)"
+    assert text("{a, {b}}") == "set(a, set(b))"
+    assert text("{1, 2} union {2, 3}") == "union(set(1, 2), set(2, 3))"
+    assert text("x in {1, 2}") == "in(x, set(1, 2))"
+    assert text("{x if x > 0, -x otherwise}") == "piecewise(x if x > 0; -x otherwise)"
+    assert text("{1, 2") == "<parse error>"
+}
+
+test "an empty brace pair is the empty set literal" {
+    assert text("{}") == "set()"
+    assert text("{} union A") == "union(set(), A)"
+}
+
+test "double-struck number sets parse as number set nodes" {
+    assert text("\u{211d}") == "numberset(R)"
+    assert text("\u{2102}") == "numberset(C)"
+    assert text("\u{2115}") == "numberset(N)"
+    assert text("\u{2124}") == "numberset(Z)"
+    assert text("\u{211a}") == "numberset(Q)"
+    assert text("x in \u{211d}") == "in(x, numberset(R))"
+    assert text("R") == "R"
+}
+
+priv fn statements(source: str) -> u64 {
+    match quotient_engine.parser.parse(source) {
+        .Err(_) => 0u64,
+        .Ok(parsed) => parsed.statements.len(),
+    }
+}
+
+test "quantifiers parse in statement form with an optional comma or domain" {
+    assert text("forall x, x > 0") == "forall(x, x > 0)"
+    assert text("\u{2200}x (x > 0)") == "forall(x, x > 0)"
+    assert text("exists x, x^2 = 2") == "exists(x, x^2 = 2)"
+    assert text("\u{2203}x, x < 0") == "exists(x, x < 0)"
+    assert text("exists x in \u{211d}, x^2 = 2") == "exists(x, numberset(R), x^2 = 2)"
+    assert text("forall x, exists y, y > x") == "forall(x, exists(y, y > x))"
+    assert statements("forall x, x > 0") == 1u64
+    assert text("forall, x") == "forall"
+    assert text("forall") == "forall"
+}
+
+test "combining bar and vector arrow decorate the identifier before them" {
+    assert text("x\u{304}") == "conjugate(x)"
+    assert text("v\u{20d7}") == "vector(v)"
+    assert text("z\u{304} + 1") == "conjugate(z) + 1"
+    assert text("2v\u{20d7}") == "2 * vector(v)"
+    assert text("x\u{304}\u{304}") == "conjugate(conjugate(x))"
+    assert text("conjugate(x) in \u{2102}") == "in(conjugate(x), numberset(C))"
+}
+
+priv fn latex(source: str) -> str {
+    match quotient_engine.parser.parse(source) {
+        .Err(_) => "<parse error>",
+        .Ok(parsed) => {
+            let formatted = try { quotient_engine.ast.to_latex(parsed.statements[0u64].expression)? } catch { _ => "<format error>" }
+            formatted
+        },
+    }
+}
+
+test "logic connectives render with their LaTeX symbols" {
+    assert latex("x and y") == "x \\land y"
+    assert latex("x or y and z") == "x \\lor y \\land z"
+    assert latex("x xor y") == "x \\oplus y"
+    assert latex("x -> y") == "x \\to y"
+    assert text("x and y") == "and(x, y)"
+}
+
+test "membership, subset, union, and intersection render with their LaTeX symbols" {
+    assert latex("x in A") == "x \\in A"
+    assert latex("x notin A") == "x \\notin A"
+    assert latex("A subset B") == "A \\subset B"
+    assert latex("A subseteq B") == "A \\subseteq B"
+    assert latex("A superset B") == "A \\supset B"
+    assert latex("A superseteq B") == "A \\supseteq B"
+    assert latex("A union B") == "A \\cup B"
+    assert latex("A intersection B") == "A \\cap B"
+}
+
+test "set literals, the empty set, and number sets render in LaTeX" {
+    assert latex("{1, 2}") == "\\left\\{1, 2\\right\\}"
+    assert latex("{}") == "\\left\\{\\right\\}"
+    assert latex("emptyset") == "\\emptyset"
+    assert latex("\u{211d}") == "\\mathbb{R}"
+    assert latex("x in \u{2124}") == "x \\in \\mathbb{Z}"
+}
+
+test "decorations, complement, and not render in LaTeX" {
+    assert latex("x\u{304}") == "\\overline{x}"
+    assert latex("v\u{20d7}") == "\\vec{v}"
+    assert latex("complement A") == "A^{c}"
+    assert latex("not x") == "\\neg x"
+    assert latex("not x and y") == "\\neg x \\land y"
+}
+
+test "quantifiers render in LaTeX" {
+    assert latex("forall x, x > 0") == "\\forall x, x > 0"
+    assert latex("exists x in \u{211d}, x^2 = 2") == "\\exists x \\in \\mathbb{R}, x^{2} = 2"
+    assert latex("forall x, exists y, y > x") == "\\forall x, \\exists y, y > x"
+}
+
+test "a bare quantifier or prefix word with no operand stays an identifier" {
+    assert text("forall") == "forall"
+    assert text("exists") == "exists"
+    assert text("complement") == "complement"
+}

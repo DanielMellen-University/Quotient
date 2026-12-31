@@ -689,6 +689,62 @@ scenario('QT-149 keeps malformed coordinate pairs invalid and preserves plot fai
   return 'malformed pair stays invalid; valid non-finite pair keeps its separate plot error'
 })
 
+scenario('QT-149 delayed Solve feedback keeps the example shortcut stable', async page => {
+  await page.load()
+  const before = await syntaxEval(page, () => {
+    const input = document.getElementById('solve-input')
+    input.value = 'pi <= x >= 2, x != 3'
+    input.focus()
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    const button = [...document.querySelectorAll('#example-chips button')].find(el => el.textContent === 'x^2 - 5x + 6 = 0')
+    const { x, y, width, height } = button.getBoundingClientRect()
+    return { state: document.getElementById('solve-hint').dataset.validation, point: [x + width / 2, y + height / 2] }
+  })
+  assert(before.state === 'pending', 'test must acquire the real example target before parser feedback')
+  await page.waitFor(() => page.evaluate("document.getElementById('solve-hint').dataset.validation !== 'pending'"),
+    3500, 'Solve feedback did not settle')
+  const stillTarget = await syntaxEval(page, ([x, y]) =>
+    document.elementFromPoint(x, y)?.closest('#example-chips button')?.textContent, before.point)
+  assert(stillTarget === 'x^2 - 5x + 6 = 0', 'the parser response moved the example out from under the pointer')
+  await page.clickAt(...before.point)
+  assert(await page.evaluate("document.getElementById('solve-input').value") === 'x^2 - 5x + 6 = 0',
+    'the real example click must update the editor after diagnostics settle')
+  return 'the Solve action bar keeps the example shortcut in place'
+})
+
+scenario('QT-149 delayed Graph feedback does not move a pinned keyboard hit target', async page => {
+  await page.load()
+  await page.clickLabel('Graph')
+  if (await page.evaluate("document.querySelector('#graph-keyboard .keyboard-panel').hidden")) {
+    await syntaxClick(page, '#graph-keyboard .keyboard-toggle')
+  }
+  const before = await syntaxEval(page, () => {
+    const input = document.querySelector('.row[data-number="2"] .row-input')
+    input.value = 'cos[sin(x)]!'
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    const button = document.querySelector('#graph-keyboard [data-keyboard-template="power"]')
+    button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const { x, y, width, height } = button.getBoundingClientRect()
+    const hint = document.getElementById(input.getAttribute('aria-describedby'))
+    return { state: hint.dataset.validation, point: [x + width / 2, y + height / 2] }
+  })
+  assert(before.state === 'pending', 'test must acquire the actual target before parser feedback')
+  await syntaxSettled(page, graphSyntaxField(2), 'valid')
+  const stillTarget = await syntaxEval(page, ([x, y]) =>
+    document.elementFromPoint(x, y)?.closest('[data-keyboard-template]')?.dataset.keyboardTemplate,
+  before.point)
+  assert(stillTarget === 'power', 'the parser response moved the target out from under the pointer')
+  await page.clickAt(...before.point)
+  const value = await syntaxEval(page, () => {
+    const input = document.querySelector('.row[data-number="2"] .row-input')
+    return { source: input.value, focused: document.activeElement === input }
+  })
+  assert(value.source === '(cos[sin(x)]!)^' && value.focused, 'the actual pinned power click must preserve Graph source and focus')
+  return 'a real pending-to-valid response keeps the same pointer target and source edit'
+})
+
 // END QT149 LIVE SYNTAX
 
 const GALLERY = [

@@ -83,7 +83,7 @@ let seeAllQuery = ''
 let keyboardRetry = null
 
 function renderSeeAll() {
-  $('see-all-menu').innerHTML = seeAllHtml(seeAllQuery)
+  $('see-all-menu').innerHTML = seeAllHtml(seeAllQuery, $('solve-input').value)
 }
 
 function showSeeAll(open, focusSearch = true) {
@@ -101,6 +101,12 @@ function chooseOperation(id) {
   if (!op) return
   const returnTo = $('see-all-btn')
   showSeeAll(false)
+  // QT-147: with an empty input, an operation with a template fills it in.
+  if (op.template.text && !$('solve-input').value.trim() && mathEditorFor($('solve-input'))) {
+    state.operation = null
+    mathEditorFor($('solve-input')).insertOperationTemplate(op.template.text)
+    return
+  }
   if (keyboardActions && (id === 'algebra.solve_for' || id === 'calculus.tangent') && $('solve-input').value.trim()) {
     state.operation = null
     state.action = 0
@@ -215,6 +221,23 @@ function mountActionBars() {
 /* Command palette (QT-132), Ctrl+K or Cmd+K */
 let paletteQuery = ''
 let paletteReturn = null
+
+function activatePaletteItem(button) {
+  showPalette(false)
+  const command = button.dataset.command
+  if (command === 'view.solve' || command === 'view.graph' || command === 'view.split') {
+    setView(command.slice(5))
+    const tab = document.querySelector('.tab[data-view="' + command.slice(5) + '"]')
+    tab?.focus()
+    return
+  }
+  if (command === 'theme.toggle') {
+    setTheme(state.theme === 'dark' ? 'light' : 'dark')
+    $('theme-btn').focus()
+    return
+  }
+  if (button.dataset.op) chooseOperation(button.dataset.op)
+}
 
 function renderPalette() {
   $('palette-results').innerHTML = paletteHtml(paletteQuery)
@@ -366,7 +389,8 @@ function graphItemBody(r) {
   if (r.type === 'note') return graphItemShell(r, '<span class="row-kind-empty">Empty note</span>')
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
-    '"><div class="row-sub" id="row-hint-' + r.id + '" aria-live="polite"></div></div>'
+    '"><div class="row-sub" id="row-hint-' + r.id + '" aria-live="polite">' +
+    '<div class="row-validation"><span></span></div><div class="row-plot"></div></div></div>'
 }
 
 function renderRows() {
@@ -393,9 +417,10 @@ function renderRows() {
     editor.enableSyntaxValidation({
       check: checkGraphSyntax, descriptionId: 'row-hint-' + id,
       report: () => {
-        if (rowEl(item)?.querySelector('.row-input') === editor.input) renderSub(item)
+        if (rowEl(item)?.querySelector('.row-input') === editor.input) renderRowSyntax(item)
       },
     })
+    renderSub(item)
   }
   renderSliders()
   renderLegend()
@@ -403,38 +428,46 @@ function renderRows() {
 
 function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
 
-function renderSub(r) {
-  if (!isGraphExpression(r)) return
+function renderRowSyntax(r) {
   const el = rowEl(r)
-  if (!el) return
-  const sub = el.querySelector('.row-sub')
+  const sub = el?.querySelector('.row-sub')
+  if (!sub) return
   const result = mathEditorFor(el.querySelector('.row-input'))?.syntaxResult
   const syntax = result?.source === r.source ? result : null
-  sub.dataset.validation = syntax?.kind || 'pending'
-  if (!syntax || syntax.kind === 'pending') { sub.textContent = ''; return }
-  if (['empty', 'incomplete', 'invalid'].includes(syntax.kind)) {
-    const status = sub.ownerDocument.createElement('span')
-    if (syntax.kind === 'invalid') status.className = 'err'
-    status.textContent = syntaxStatusText(syntax, 'Enter an equation')
-    sub.replaceChildren(status)
-    return
+  const status = sub.querySelector('.row-validation > span')
+  const plot = sub.querySelector('.row-plot')
+  const kind = syntax?.kind || 'pending'
+  const intent = kind === 'valid' && syntax.intent
+  const message = intent || kind !== 'valid' && kind !== 'pending'
+    ? syntaxStatusText(syntax, 'Enter an equation') : ''
+  const className = kind === 'invalid' ? 'err' : intent ? 'validation-intent' : ''
+  if (sub.dataset.validation !== kind) sub.dataset.validation = kind
+  if (status.className !== className) status.className = className
+  if (status.textContent !== message) {
+    status.textContent = message
+    status.title = message
   }
+  // A debounced result must not move the Graph keyboard while the user
+  // reaches for it. Hide conflicting plot hints without collapsing the slot.
+  plot.inert = kind === 'invalid' || kind === 'incomplete'
+}
+
+function renderSub(r) {
+  if (!isGraphExpression(r)) return
+  const plot = rowEl(r)?.querySelector('.row-plot')
+  if (!plot) return
   const a = engine.analyze(r.source)
-  const intent = syntax.kind === 'valid' ? syntax.intent : ''
-  const availability = syntax.kind === 'unavailable' ? '<span>' + esc(syntaxStatusText(syntax)) + '</span>' : ''
-  if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>' + availability; return }
-  // Syntactically valid non-plottable input is not itself a syntax error.
-  if (a.state === 'invalid') {
-    sub.innerHTML = graphRowBadgesHtml(null, intent) + availability + '<span>' + esc(a.hint) + '</span>'
-    return
+  let html = ''
+  if (a.state === 'invalid') html = '<span>' + esc(a.hint) + '</span>'
+  if (a.state === 'valid') {
+    const bound = bindings()
+    const missing = a.params.filter(p => !(p in bound))
+    html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint) + graphRowBadgesHtml(a.kind)
+    for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
+    if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
   }
-  const bound = bindings()
-  const missing = a.params.filter(p => !(p in bound))
-  let html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint) +
-    graphRowBadgesHtml(a.kind, intent) + availability
-  for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
-  if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
-  sub.innerHTML = html
+  if (plot.innerHTML !== html) plot.innerHTML = html
+  renderRowSyntax(r)
 }
 
 function renderLegend() {
@@ -1101,6 +1134,21 @@ function wireShell() {
     const b = e.target.closest('button[data-op]')
     if (b) chooseOperation(b.dataset.op)
   }))
+  // QT-147: arrow keys move through the See All operations, Enter picks one.
+  $('see-all-menu').addEventListener('keydown', guard(e => {
+    if (e.isComposing || !['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return
+    const items = [...$('see-all-menu').querySelectorAll('button[data-op]')]
+    if (!items.length) return
+    const at = items.indexOf(document.activeElement)
+    let next = at
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = at < 0 ? 0 : Math.min(items.length - 1, at + 1)
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = at <= 0 ? -1 : at - 1
+    if (e.key === 'Home') next = 0
+    if (e.key === 'End') next = items.length - 1
+    e.preventDefault()
+    if (next < 0) $('see-all-search').focus()
+    else { items[next].focus(); items[next].scrollIntoView({ block: 'nearest' }) }
+  }))
   $('see-all-menu').addEventListener('input', guard(e => {
     if (e.target.id !== 'see-all-search') return
     seeAllQuery = e.target.value
@@ -1115,14 +1163,25 @@ function wireShell() {
 
   $('palette-search').addEventListener('input', guard(e => { paletteQuery = e.target.value; renderPalette() }))
   $('palette-search').addEventListener('keydown', guard(e => {
-    if (e.key !== 'Enter' || e.isComposing) return
+    if (e.isComposing) return
+    const items = [...$('palette-results').querySelectorAll('button[data-op], button[data-command]')]
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!items.length) return
+      e.preventDefault()
+      const at = items.findIndex(b => b.closest('[aria-selected="true"]'))
+      const next = e.key === 'ArrowDown' ? Math.min(items.length - 1, at + 1) : Math.max(0, at - 1)
+      for (const b of items) b.closest('[role="option"]').setAttribute('aria-selected', String(b === items[next]))
+      items[next].scrollIntoView({ block: 'nearest' })
+      return
+    }
+    if (e.key !== 'Enter') return
     e.preventDefault()
-    const first = $('palette-results').querySelector('button[data-op]')
-    if (first) { showPalette(false); chooseOperation(first.dataset.op) }
+    const picked = $('palette-results').querySelector('[aria-selected="true"] button') || items[0]
+    if (picked) activatePaletteItem(picked)
   }))
   $('palette-results').addEventListener('click', guard(e => {
-    const b = e.target.closest('button[data-op]')
-    if (b) { showPalette(false); chooseOperation(b.dataset.op) }
+    const b = e.target.closest('button[data-op], button[data-command]')
+    if (b) activatePaletteItem(b)
   }))
   $('command-palette').addEventListener('click', guard(e => { if (e.target.id === 'command-palette') showPalette(false) }))
   $('example-chips').innerHTML = EXAMPLES.map((ex, i) => '<button type="button" class="chip" data-i="' + i + '">' + esc(ex.text) + '</button>').join('')

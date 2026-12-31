@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, MATRIX_PRESETS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -92,7 +92,7 @@ export function keyboardInput(dock) {
   return active ? active.querySelector('input.row-input') : rows.querySelector('input.row-input')
 }
 
-function connectTemplateButton(button, dock, id) {
+function connectEditorButton(button, dock, activate) {
   const doc = dock.ownerDocument
   // Don't blur an active editor on mouse-down. Its live structured
   // selection remains intact until click; touch still scrolls naturally.
@@ -101,8 +101,13 @@ function connectTemplateButton(button, dock, id) {
         doc.activeElement === keyboardInput(dock)) event.preventDefault()
   })
   button.addEventListener('click', () => {
-    mathEditorFor(keyboardInput(dock))?.insertKeyboardTemplate(id)
+    const editor = mathEditorFor(keyboardInput(dock))
+    if (editor) activate(editor)
   })
+}
+
+function connectTemplateButton(button, dock, id) {
+  connectEditorButton(button, dock, editor => editor.insertKeyboardTemplate(id))
 }
 
 function mountBasicKeys(doc, dock, group) {
@@ -163,6 +168,136 @@ function mountGreekKeys(dock, group, keys) {
     group.append(button)
   }
 
+}
+
+function mountMatrixKeys(dock, group) {
+  for (const { id, rows, cols, family } of MATRIX_PRESETS) {
+    const size = `${rows}×${cols}`
+    const button = node(dock.ownerDocument, 'button', 'keyboard-template', size)
+    button.type = 'button'
+    button.dataset.matrixTemplate = id
+    button.setAttribute('aria-label', family + ' ' + size)
+    connectTemplateButton(button, dock, id)
+    group.append(button)
+  }
+  const tools = node(dock.ownerDocument, 'div', 'matrix-tools')
+  tools.setAttribute('role', 'group')
+  tools.setAttribute('aria-label', 'Edit matrix at the caret')
+  for (const axis of ['row', 'column']) {
+    for (const [verb, delta, sign] of [['Add', 1, '+'], ['Remove', -1, '−']]) {
+      const button = node(dock.ownerDocument, 'button', 'keyboard-template', sign + ' ' + axis)
+      button.type = 'button'
+      button.dataset.matrixResize = axis + ':' + delta
+      button.setAttribute('aria-label', verb + ' matrix ' + axis)
+      button.title = verb + ' matrix ' + axis + ' at the caret'
+      connectEditorButton(button, dock, editor => editor.resizeKeyboardMatrix(axis, delta))
+      tools.append(button)
+    }
+  }
+  group.append(tools)
+  return mountMatrixPicker(dock, group)
+}
+
+const MATRIX_PICKER_EDGE = 7
+
+function mountMatrixPicker(dock, group) {
+  const doc = dock.ownerDocument
+  const toggle = node(doc, 'button', 'keyboard-template', 'Custom')
+  toggle.type = 'button'
+  toggle.dataset.matrixCustom = ''
+  toggle.setAttribute('aria-expanded', 'false')
+  toggle.setAttribute('aria-label', 'Custom matrix size')
+  toggle.setAttribute('aria-controls', group.id + '-picker')
+  let picker
+  function close() {
+    picker?.parentElement.remove()
+    picker = null
+    toggle.setAttribute('aria-expanded', 'false')
+  }
+  toggle.addEventListener('click', () => {
+    if (picker) { close(); return }
+    const editor = mathEditorFor(keyboardInput(dock))
+    if (!editor) return
+    picker = node(doc, 'div')
+    picker.id = group.id + '-picker'
+    picker.setAttribute('role', 'grid')
+    picker.setAttribute('aria-label', 'Choose matrix dimensions')
+    const preview = node(doc, 'div', 'matrix-picker-preview')
+    const buttons = []
+    function show(rows, cols) {
+      preview.textContent = rows + ' × ' + cols + ' matrix'
+      for (const [i, button] of buttons.entries()) {
+        button.toggleAttribute('data-matrix-highlight', Math.floor(i / MATRIX_PICKER_EDGE) < rows &&
+          i % MATRIX_PICKER_EDGE < cols)
+      }
+    }
+    preview.id = picker.id + '-preview'
+    picker.setAttribute('aria-describedby', preview.id)
+    const wrapper = node(doc, 'div', 'matrix-picker')
+    wrapper.append(preview, picker)
+    for (let rows = 1; rows <= MATRIX_PICKER_EDGE; rows++) {
+      const line = node(doc, 'div', 'matrix-picker-row')
+      line.setAttribute('role', 'row')
+      for (let cols = 1; cols <= MATRIX_PICKER_EDGE; cols++) {
+        const size = `${rows}×${cols}`
+        const button = node(doc, 'button', 'keyboard-template', size)
+        button.type = 'button'
+        button.tabIndex = -1
+        button.dataset.matrixSize = size
+        button.setAttribute('aria-label', `Insert ${rows} by ${cols} matrix`)
+        button.addEventListener('pointerenter', event => {
+          if (event.pointerType !== 'touch') show(rows, cols)
+        })
+        button.addEventListener('focus', () => {
+          for (const key of buttons) key.tabIndex = key === button ? 0 : -1
+          show(rows, cols)
+        })
+        buttons.push(button)
+        button.addEventListener('click', () => {
+          close()
+          if (editor === mathEditorFor(keyboardInput(dock))) editor.insertKeyboardMatrix(rows, cols)
+          else toggle.focus({ preventScroll: true })
+        })
+        const cell = node(doc, 'div')
+        cell.setAttribute('role', 'gridcell')
+        cell.append(button)
+        line.append(cell)
+      }
+      picker.append(line)
+    }
+    toggle.setAttribute('aria-expanded', 'true')
+    group.append(wrapper)
+    picker.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        close()
+        toggle.focus({ preventScroll: true })
+        return
+      }
+      const index = buttons.indexOf(event.target)
+      if (index < 0) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        buttons[index].click()
+        return
+      }
+      const row = Math.floor(index / MATRIX_PICKER_EDGE)
+      const col = index % MATRIX_PICKER_EDGE
+      const target = {
+        ArrowUp: [row - 1, col], ArrowDown: [row + 1, col],
+        ArrowLeft: [row, col - 1], ArrowRight: [row, col + 1],
+        Home: [row, 0], End: [row, MATRIX_PICKER_EDGE - 1],
+      }[event.key]
+      if (!Array.isArray(target)) return
+      event.preventDefault()
+      const within = n => Math.max(0, Math.min(MATRIX_PICKER_EDGE - 1, n))
+      buttons[within(target[0]) * MATRIX_PICKER_EDGE + within(target[1])].focus()
+    })
+    buttons[0].focus()
+  })
+  group.append(toggle)
+  return close
 }
 
 const ANGLE_KEY = 'quotient.angleMode'
@@ -258,6 +393,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   tabList.setAttribute('role', 'tablist')
   tabList.setAttribute('aria-label', 'Math key groups')
   const groups = new Map()
+  let closeMatrixPicker
   for (const tab of KEYBOARD_TABS) {
     const button = node(doc, 'button', 'keyboard-tab', tab.caption || tab.label)
     button.id = panel.id + '-tab-' + tab.id
@@ -272,6 +408,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.dataset.keyboardGroup = tab.id
     if (tab.id === 'basic') mountBasicKeys(doc, dock, contents)
     else if (tab.id === 'trig') mountTrigGroup(dock, contents)
+    else if (tab.id === 'matrix') closeMatrixPicker = mountMatrixKeys(dock, contents)
     else if (tab.id === 'greek-lower') mountGreekKeys(dock, contents, GREEK_LOWER_KEYS)
     else if (tab.id === 'greek-upper') mountGreekKeys(dock, contents, GREEK_UPPER_KEYS)
     if (tab.id === 'numeric') mountScientificKeys(dock, contents)
@@ -325,6 +462,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   }
   function select(id) {
     prefs.tab = id
+    if (id !== 'matrix') closeMatrixPicker?.()
     for (const [groupId, { button, contents }] of groups) {
       const active = groupId === id
       button.setAttribute('aria-selected', String(active))
@@ -348,6 +486,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
   function setOpen(open) {
     prefs.open = open
     panel.hidden = !open
+    if (!open) closeMatrixPicker?.()
     toggle.setAttribute('aria-expanded', String(open))
     if (open) revealSelectedTab()
   }

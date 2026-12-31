@@ -7,15 +7,15 @@
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
 import { gapAtPoint, renderMath } from './math-render.js'
-import { cloneDocument, getSlot, GREEK_KEY_TOKEN, isEmptyRow, pathKey, slotNames } from './math-doc.js'
+import { cloneDocument, getSlot, GREEK_KEY_TOKEN, hasMatrixCellSeparator, isEmptyRow, pathKey, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
-  moveArrow, movePlaceholder, replaceExpression, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
+  hasSelection, matrixCellAt, moveArrow, moveMatrixCellByTab, movePlaceholder, pasteMatrixCells, placeholderPositions, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
 } from './math-edit.js'
 import { emptySlots, expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
-import { insertScientificKey, insertTemplateByName } from './math-templates.js'
-import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, offsetForPosition, sourceRange } from './math-typing.js'
+import { insertScientificKey, insertSizedMatrix, insertTemplateByName } from './math-templates.js'
+import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, matrixClipboardRows, matrixSourceKeepsShape, offsetForPosition, sourceRange } from './math-typing.js'
 
 // A same-source selection refresh rebuilds spans, not user input. Carry
 // over keyboard-glyph provenance only at an unchanged matching token path.
@@ -272,14 +272,28 @@ export class MathEditor {
     const plain = transfer.getData('text/plain')
     const latex = transfer.getData('text/latex') || transfer.getData('text/x-latex')
     const structure = transfer.getData(MATH_CLIPBOARD_TYPE)
-    const pasted = documentFromMathClipboard({ plain, latex, structure })
+    this.sync()
+    let pasted = documentFromMathClipboard({ latex, structure })
+    if (!pasted && matrixCellAt(this.doc)) {
+      const cells = matrixClipboardRows(plain)
+      if (cells !== undefined) {
+        event.preventDefault()
+        if (cells) this.applyEdit(doc => pasteMatrixCells(doc, cells) && matrixSourceKeepsShape(doc))
+        return
+      }
+    }
+    pasted ??= documentFromMathClipboard({ plain })
     if (!pasted) {
       if (plain.length > MATH_CLIPBOARD_LIMIT) event.preventDefault()
       return
     }
     event.preventDefault()
-    this.sync()
-    this.applyEdit(doc => replaceExpression(doc, pasted.root))
+    this.applyEdit(doc => {
+      const position = selectionEnvelope(doc) ?? doc.caret
+      const cell = matrixCellAt(doc, position)
+      if (cell && position.path.length === cell.depth + 1 && hasMatrixCellSeparator(pasted.root)) return false
+      return replaceExpression(doc, pasted.root) && (!cell || matrixSourceKeepsShape(doc))
+    })
   }
 
   beginPointer(event) {
@@ -316,6 +330,37 @@ export class MathEditor {
     this.input.focus({ preventScroll: true })
     this.sync()
     this.applyEdit(doc => insertTemplateByName(doc, name, { insertNode, insertTemplate }))
+  }
+
+  insertKeyboardMatrix(rows, cols) {
+    this.input.focus({ preventScroll: true })
+    this.sync()
+    this.applyEdit(doc => insertSizedMatrix(doc, rows, cols))
+  }
+
+  resizeKeyboardMatrix(axis, delta) {
+    this.input.focus({ preventScroll: true })
+    this.sync()
+    this.applyEdit(doc => resizeMatrix(doc, axis, delta))
+  }
+
+  // QT-147: insert an operation template such as factor([]) and put the
+  // caret in its first empty slot.
+  insertOperationTemplate(source) {
+    this.input.focus({ preventScroll: true })
+    this.sync()
+    this.applyEdit(doc => {
+      const parsed = documentFromTyping(source)
+      if (isEmptyRow(parsed.root)) return false
+      const start = doc.root.children.length
+      const atEnd = doc.caret.path.length === 0 && doc.caret.offset === start && !hasSelection(doc)
+      if (!replaceExpression(doc, parsed.root)) return false
+      const index = atEnd ? start : doc.caret.offset - parsed.root.children.length
+      const last = index + parsed.root.children.length
+      const slot = placeholderPositions(doc).find(p => p.path.length && p.path[0].index >= index && p.path[0].index < last)
+      if (slot) doc.caret = { path: slot.path, offset: 0 }
+      return true
+    })
   }
 
   pressScientificKey(key) {
@@ -409,7 +454,8 @@ export class MathEditor {
     }
     let handled
     if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) {
-      handled = movePlaceholder(this.doc, event.shiftKey ? -1 : 1)
+      const direction = event.shiftKey ? -1 : 1
+      handled = moveMatrixCellByTab(this.doc, direction) ?? movePlaceholder(this.doc, direction)
     } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'a') {
       selectAll(this.doc)
       handled = true
