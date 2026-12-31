@@ -236,8 +236,13 @@ export function insertTemplate(doc, node, options = {}) {
   const path = clonePath(doc.caret.path)
   insertNodes(doc, [copy])
   const index = doc.caret.offset - 1
-  const slot = firstEmptySlot(copy)
-  if (slot) enterSlot(doc, path, index, slot)
+  const target = options.focusSlotPath?.map((slot, i) => ({ index: i === 0 ? index : 0, slot }))
+  if (target && isEmptyRow(rowAt(doc.root, path.concat(target)))) {
+    setCaret(doc, path.concat(target), 0)
+  } else {
+    const slot = firstEmptySlot(copy)
+    if (slot) enterSlot(doc, path, index, slot)
+  }
   clearSelection(doc)
   return doc
 }

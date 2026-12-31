@@ -228,18 +228,31 @@ export const CALCULUS_KEY_FAMILIES = Object.freeze([
   ['integrals', 'Integrals', [
     ['calculus-integral', '∫', 'Indefinite integral'],
     ['calculus-definite-integral', '∫ₐᵇ', 'Definite integral'],
+    ['double-integral', '∬', 'Indefinite double integral'],
+    ['bounded-double-integral', '∬ₐᵇ', 'Definite double integral'],
   ]],
 ].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
   keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
 
-add('calculus-integral', 'calculus', () => ({
-  nodes: [bigop('integral', { variable: [id('x')] })], baseSlot: 'body', capturePrevious: false,
-}))
-add('calculus-definite-integral', 'calculus', () => ({
-  nodes: [bigop('integral', { variable: [id('x')] }, ['lower', 'upper', 'variable'])],
-  baseSlot: 'body', capturePrevious: false,
-}))
-add('double-integral', 'calculus', () => ({ nodes: [bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable'])] }))
+// Iterated integrals are nested applications, not a product of ∫ symbols.
+function integralTemplate(depth, bounded) {
+  const variables = ['x', 'y', 'z']
+  let body
+  for (let i = depth - 1; i >= 0; i--) {
+    const slots = { body: body ? [body] : undefined, variable: [id(variables[i])] }
+    body = bigop('integral', slots, bounded ? ['lower', 'upper', 'variable'] : ['variable'])
+  }
+  return {
+    nodes: [body],
+    ...(depth === 1 ? { baseSlot: 'body', capturePrevious: false } : {}),
+    ...(depth > 1 && !bounded ? { focusSlotPath: Array(depth).fill('body') } : {}),
+  }
+}
+
+add('calculus-integral', 'calculus', () => integralTemplate(1, false))
+add('calculus-definite-integral', 'calculus', () => integralTemplate(1, true))
+add('double-integral', 'calculus', () => integralTemplate(2, false))
+add('bounded-double-integral', 'calculus', () => integralTemplate(2, true))
 add('triple-integral', 'calculus', () => ({ nodes: [bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable'])] }))
 add('product', 'calculus', () => ({ nodes: [bigop('product', {}, ['lower', 'upper', 'variable'])] }))
 add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]), order: row([num(2)]) }, ['variable', 'order'])] }))
@@ -357,6 +370,7 @@ export function buildTemplate(name) {
     baseSlot: built.baseSlot || null,
     ...(built.capturePrevious === false ? { capturePrevious: false } : {}),
     ...(built.focusPath ? { focusPath: built.focusPath } : {}),
+    ...(built.focusSlotPath ? { focusSlotPath: built.focusSlotPath } : {}),
   }
 }
 
@@ -371,7 +385,9 @@ export function insertTemplateByName(doc, name, edit) {
   }
   if (nodes.length === 1) {
     if (GREEK_KEY_IDS.has(name)) nodes[0][GREEK_KEY_TOKEN] = true
-    edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot, capturePrevious: built.capturePrevious })
+    edit.insertTemplate(doc, nodes[0], {
+      baseSlot: built.baseSlot, capturePrevious: built.capturePrevious, focusSlotPath: built.focusSlotPath,
+    })
     return doc
   }
   // Calls are multiple adjacent nodes, but one editor action. Remove the
