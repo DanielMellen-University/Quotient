@@ -27,6 +27,7 @@ import { greekKeyboardScenarios } from './check-greek-keyboard-e2e.mjs'
 import { basicKeyboardScenarios } from './check-basic-keyboard-e2e.mjs'
 import { scientificKeypadScenarios } from './check-scientific-keypad-e2e.mjs'
 import { graphRailScenarios } from './check-graph-rail-e2e.mjs'
+import { graphPointScenarios } from './check-graph-points-e2e.mjs'
 import { keyboardLayoutScenarios } from './check-keyboard-layout-e2e.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -550,7 +551,7 @@ scenario('toggle dark mode', async page => {
   return 'dark ' + dark.luminance.toFixed(1) + ' -> light ' + light.luminance.toFixed(1) + ' -> dark'
 })
 
-scenarios.push(...keyboardScenarios, ...graphRailScenarios, ...keyboardLayoutScenarios)
+scenarios.push(...keyboardScenarios, ...graphRailScenarios, ...graphPointScenarios, ...keyboardLayoutScenarios)
 
 export async function runSuite(webDirPath, chromeBin, selected = scenarios) {
   const server = await serveBundle(webDirPath)
