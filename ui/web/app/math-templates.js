@@ -243,6 +243,9 @@ export const CALCULUS_KEY_FAMILIES = Object.freeze([
     ['calculus-limit-right', 'lim→0⁺', 'Limit as x approaches zero from the right'],
     ['calculus-limit-left', 'lim→0⁻', 'Limit as x approaches zero from the left'],
   ]],
+  ['derivatives', 'Derivatives', [
+    ['calculus-ddx', 'd/dx', 'First derivative with respect to x'],
+  ]],
 ].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
   keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
 
@@ -288,6 +291,16 @@ add('calculus-limit', 'calculus', () => limitTemplate())
 add('calculus-limit-infinity', 'calculus', () => limitTemplate([sym('inf')]))
 add('calculus-limit-right', 'calculus', () => limitTemplate([num(0)], 'right'))
 add('calculus-limit-left', 'calculus', () => limitTemplate([num(0)], 'left'))
+function leibnizTemplate(order) {
+  return {
+    nodes: [derivative('derivative', {
+      variable: [id('x')], ...(order === undefined ? {} : { order: [num(order)] }),
+    })],
+    baseSlot: 'body', capturePrevious: false,
+  }
+}
+
+add('calculus-ddx', 'calculus', () => leibnizTemplate())
 add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]), order: row([num(2)]) }, ['variable', 'order'])] }))
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('subsup', 'calculus', () => ({ nodes: [subsup(emptyRow(), emptyRow(), emptyRow())], baseSlot: 'base' }))

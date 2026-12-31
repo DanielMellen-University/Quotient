@@ -1667,3 +1667,12 @@ test('QT-144 left preset uses a prefilled point but an editable variable', () =>
   insertNode(doc, id('t'))
   assert.equal(source(doc).source, 'limit(x, t -> 0-)')
 })
+
+test('QT-144 Leibniz key differentiates the selected expression in a structured body', () => {
+  const doc = createDocument([sup([id('x')], [num(2)])])
+  selectAll(doc)
+  insertTemplateByName(doc, 'calculus-ddx', edit)
+  assert.equal(source(doc).source, 'diff(x^2, x)')
+  assert.equal(doc.root.children[0].body.children[0].type, 'sup')
+  assert.equal(toLatex(doc), '\\frac{d}{d x} \\left({x}^{2}\\right)')
+})
