@@ -144,7 +144,7 @@ class SinRunsTest(unittest.TestCase):
         self.assertEqual(bench.judge(doc), [])
 
     def test_sin_limit_is_unchanged(self):
-        doc = bench.combine_sin_runs(self.runs([2.1, 2.2, 2.3, 1.5, 1.6]))
+        doc = bench.combine_sin_runs(self.runs([2.1, 2.2, 2.3, 2.4, 2.5]))
         failures = bench.judge(doc)
         self.assertEqual([c["id"] for c in failures], ["eval_sin_100k"])
         self.assertEqual(doc["cases"][1]["budget_ms"], 2.0)

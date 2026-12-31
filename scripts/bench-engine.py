@@ -155,10 +155,19 @@ def sin_ratio(doc, case):
 
 
 def judge(doc):
-    """Mark each case pass/fail on its median and return the gated failures."""
+    """Mark each case pass/fail and return the gated failures."""
     failures = []
     for case in doc["cases"]:
-        case["pass"] = float(case["median_ms"]) <= float(case["budget_ms"])
+        if case["id"] == SIN_CASE:
+            ratio = sin_ratio(doc, case)
+            case["ratio_budget"] = SIN_RATIO_BUDGET
+            if ratio is None:
+                case["pass"] = False
+            else:
+                case["ratio"] = ratio
+                case["pass"] = ratio <= SIN_RATIO_BUDGET
+        else:
+            case["pass"] = float(case["median_ms"]) <= float(case["budget_ms"])
         if case["gated"] and not case["pass"]:
             failures.append(case)
     doc["passed"] = not failures
