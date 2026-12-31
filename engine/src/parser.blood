@@ -922,12 +922,40 @@ priv fn leibniz(mut cursor: Cursor, at: u64, depth: u64) -> Option<Node> fails {
     .None
 }
 
+priv fn integer_token(t: quotient_engine.lexer.Token) -> bool {
+    if t.kind != .Num || t.text.len() == 0u64 { return false }
+    for i in 0u64..t.text.len() {
+        let b = t.text.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+// A whole integer followed by a separated numeric fraction is one mixed number.
+priv fn mixed_number_here(cursor: Cursor, at: u64) -> bool {
+    let i = cursor.at
+    if i + 2u64 >= cursor.tokens.len() || i != at + 1u64 { return false }
+    let whole = cursor.tokens[at]
+    let num = cursor.tokens[i]
+    integer_token(whole) && integer_token(num) && whole.end < num.start &&
+        cursor.tokens[i + 1u64].text == "/" && integer_token(cursor.tokens[i + 2u64])
+}
+
+priv fn mixed_number(mut cursor: Cursor, at: u64) -> Node fails { ParseError } {
+    let i = cursor.at
+    let whole = number(cursor.tokens[at])?
+    let num = number(cursor.tokens[i])?
+    let den = number(cursor.tokens[i + 2u64])?
+    cursor.at = i + 3u64
+    Node { expr: .Add([move whole, .Div(quotient_engine.ast.boxed(move num), quotient_engine.ast.boxed(move den))]), height: 3u64 }
+}
+
 priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     if cursor.at == cursor.tokens.len() { fail at_end(cursor.source_end) }
     let at = cursor.at
     cursor.at += 1u64
     match cursor.tokens[at].kind {
-        .Num => leaf(number(cursor.tokens[at])?),
+        .Num => if mixed_number_here(cursor, at) { mixed_number(mut cursor, at)? } else { leaf(number(cursor.tokens[at])?) },
         .Ident => {
             let big = big_prefix(cursor, at)
             if big != "" {
