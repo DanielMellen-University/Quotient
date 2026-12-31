@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardInput, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
 import { createDocument, paren, row, token } from '../ui/web/app/math-doc.js'
+import { documentFromTyping } from '../ui/web/app/math-typing.js'
 import { toEditorSource, toEngineSource, toPlainText } from '../ui/web/app/math-serialize.js'
 import { insertNode, insertTemplate } from '../ui/web/app/math-edit.js'
 import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
@@ -204,5 +205,15 @@ test('Number set keys insert double-struck symbols rather than variables', () =>
     const result = logicInsertion(key)
     assert.deepEqual(result, { type: 'token', kind: 'symbol', value })
     assert.equal(toEngineSource(createDocument([token('x', 'identifier'), logicInsertion('in'), result])).source, 'x ∈ ' + value)
+  }
+})
+
+test('Logic infix glyphs retain operator boundaries on input reparse or plain paste', () => {
+  for (const glyph of '∈∉⊂⊆⊃⊇∧∨⊕⇒∪∩') {
+    const doc = documentFromTyping('x+1' + glyph + 'y^2')
+    assert.equal(doc.root.children[3].kind, 'operator', glyph)
+    assert.equal(toEditorSource(doc), 'x + 1 ' + glyph + ' y^2')
+    const unfinished = documentFromTyping(glyph + 'y')
+    assert.equal(unfinished.root.children[0].kind, 'operator')
   }
 })

@@ -21,6 +21,8 @@ import {
 
 import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT, toEditorSource } from './math-serialize.js'
 
+const LOGIC_INFIX = new Set('∈∉⊂⊆⊃⊇∧∨⊕⇒∪∩')
+
 function lex(source) {
   const tokens = []
   let i = 0
@@ -70,6 +72,7 @@ function lex(source) {
       i++
       continue
     }
+    if (LOGIC_INFIX.has(ch)) { tokens.push({ type: 'logic', text: ch, start, end: i + 1 }); i++; continue }
     if (ch === '=' || ch === '<' || ch === '>') { tokens.push({ type: 'relation', text: ch, start, end: i + 1 }); i++; continue }
     if ('+-*/^_()!,[]{}|'.includes(ch)) { tokens.push({ type: ch, text: ch, start, end: i + 1 }); i++; continue }
     tokens.push({ type: 'symbol', text: ch, start, end: i + 1 })
@@ -106,11 +109,11 @@ class TypingParser {
   // Parses a sequence until a closer or the end. closers lists tokens that end it.
   sequence(closers) {
     const out = []
-    out.push(...this.relation(closers))
+    out.push(...this.logic(closers))
     while (this.peek().type === ',' && !closers.includes(',')) {
       this.next()
       out.push(span(token(',', 'symbol'), this.behind() - 1, this.behind()))
-      out.push(...this.relation(closers))
+      out.push(...this.logic(closers))
     }
     return out
   }
@@ -118,6 +121,17 @@ class TypingParser {
   // A slot row built from sequence output, remembering its source span.
   slotRow(children, start, end) {
     return span(children.length ? row(children) : emptyRow(), start, end)
+  }
+
+  // Precedence is evaluated by the engine. Keep each authored connective as
+  // an operator in the edit tree, including when either side is unfinished.
+  logic(closers) {
+    const out = this.relation(closers)
+    while (this.peek().type === 'logic' && !closers.includes('logic')) {
+      const t = this.next()
+      out.push(span(token(t.text, 'operator'), t.start, t.end), ...this.relation(closers))
+    }
+    return out
   }
 
   relation(closers) {
@@ -306,7 +320,7 @@ class TypingParser {
 
   primary(closers) {
     const t = this.peek()
-    if (closers.includes(t.type)) return []
+    if (closers.includes(t.type) || t.type === 'logic') return []
     if (t.type === 'number') { this.next(); return [span(token(t.text, 'number'), t.start, t.end)] }
     if (t.type === 'identifier') {
       this.next()
