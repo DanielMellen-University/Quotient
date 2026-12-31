@@ -1,5 +1,11 @@
 namespace quotient_engine.calculus_router
 
+priv fn cat(parts: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    for part in parts { out.push_str(part) }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
 /// Supported Phase 4 calculus router operations.
 @derive(Copy, Eq)
 pub enum CalculusOp {
@@ -98,7 +104,7 @@ pub fn result_json(res: CalculusResult) -> str {
     for i in 0u64..res.numeric.len() {
         if i > 0u64 { out.push_byte(44u8) }
         let v = res.numeric[i]
-        if v.is_finite() { out.push_str("${v}") } else { out.push_str("null") }
+        if v.is_finite() { out.push_str(std.text.show(v)) } else { out.push_str("null") }
     }
     out.push_str(if res.verified { "],\"verified\":true}" } else { "],\"verified\":false}" })
     std.bytes.Bytes.into_str(move out) ?? "{}"
@@ -232,26 +238,26 @@ pub fn glyph_calculus_form(source: str) -> Option<(CalculusOp, str)> {
     if e is .Limit(body, v, point, side) {
         let b = try { quotient_engine.ast.boxed_child(body)? } catch { _ => return .None }
         let pt = try { quotient_engine.ast.boxed_child(point)? } catch { _ => return .None }
-        return .Some((.Limit, "limit(${text_of(b)}, ${v}, ${text_of(pt)}${side_suffix(side)})"))
+        return .Some((.Limit, cat(["limit(", text_of(b), ", ", v.clone(), ", ", text_of(pt), side_suffix(side), ")"])))
     }
     if e is .Call(pname, pargs) {
         if pname == "partial" && pargs.len() >= 1u64 {
             let pv = if pargs.len() >= 2u64 && pargs[1u64] is .Var(pn) { pn.clone() } else { "x" }
-            return .Some((.Diff, "diff(${text_of(pargs[0u64].clone())}, ${pv})"))
+            return .Some((.Diff, cat(["diff(", text_of(pargs[0u64].clone()), ", ", pv.clone(), ")"])))
         }
     }
     if e is .Deriv(body, v, order) {
         let b = try { quotient_engine.ast.boxed_child(body)? } catch { _ => return .None }
-        return .Some((.Diff, "diff(${text_of(b)}, ${v}, ${std.text.show(order)})"))
+        return .Some((.Diff, cat(["diff(", text_of(b), ", ", v.clone(), ", ", std.text.show(order), ")"])))
     }
     if e is .Integral(body, v, bounds) {
         let b = try { quotient_engine.ast.boxed_child(body)? } catch { _ => return .None }
         if bounds is .Some(bd) {
             let lo = try { quotient_engine.ast.boxed_child(bd.lower)? } catch { _ => return .None }
             let hi = try { quotient_engine.ast.boxed_child(bd.upper)? } catch { _ => return .None }
-            return .Some((.DefiniteIntegral, "int(${text_of(b)}, ${v}, ${text_of(lo)}, ${text_of(hi)})"))
+            return .Some((.DefiniteIntegral, cat(["int(", text_of(b), ", ", v.clone(), ", ", text_of(lo), ", ", text_of(hi), ")"])))
         }
-        return .Some((.Integrate, "int(${text_of(b)}, ${v})"))
+        return .Some((.Integrate, cat(["int(", text_of(b), ", ", v.clone(), ")"])))
     }
     .None
 }
@@ -607,8 +613,8 @@ pub fn route_critical_points(source: str) -> CalculusResult fails { CalculusErro
     for i in 0u64..res.critical_points.len() {
         let cp = res.critical_points[i]
         nums.push(cp.x_value)
-        let item = "${res.variable} = ${cp.x_text} (${quotient_engine.diff_higher.kind_words(cp.kind)})"
-        text = if i == 0u64 { item } else { "${text}, ${item}" }
+        let item = cat([res.variable.clone(), " = ", cp.x_text.clone(), " (", quotient_engine.diff_higher.kind_words(cp.kind), ")"])
+        text = if i == 0u64 { item } else { cat([text, ", ", item]) }
     }
     CalculusResult { op: .CriticalPoints, text: text.clone(), latex: text, numeric: nums, verified: true, steps: res.log }
 }
@@ -657,7 +663,7 @@ priv fn num_i64(n: i64) -> quotient_engine.ast.Expr { .Num(quotient_engine.ratio
 
 priv fn fmt_num(v: f64) -> str {
     let r = if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
-    if abs_f64(v - r.to_f64()) < 1e-9 && abs_f64(v) < 1e12 { std.text.show(r) } else { "${v}" }
+    if abs_f64(v - r.to_f64()) < 1e-9 && abs_f64(v) < 1e12 { std.text.show(r) } else { std.text.show(v) }
 }
 
 priv fn expr_has_var(expr: quotient_engine.ast.Expr, v: str) -> bool {
@@ -784,7 +790,7 @@ priv fn implicit_res(source: str) -> quotient_engine.ast.Expr fails { CalculusEr
 
 
 priv fn fmt_signed(c: f64) -> str {
-    if abs_f64(c) < 1e-9 { "" } else if c > 0.0 { " + ${fmt_num(c)}" } else { " - ${fmt_num(-c)}" }
+    if abs_f64(c) < 1e-9 { "" } else if c > 0.0 { cat([" + ", fmt_num(c)]) } else { cat([" - ", fmt_num(-c)]) }
 }
 priv fn wasm_strip_fn(source: str) -> str {
     match split_fn_call(source) { .Some((_, body)) => body, .None => trim_ws(source) }
@@ -830,7 +836,7 @@ priv fn wasm_route_integrate(s: str) -> CalculusResult fails { CalculusError } {
     let .Some(anti_raw) = compact_antideriv(simplify_expr(parse_one_expr(e_str)?), v) else { fail .Unsupported("integrand") }; let anti = simplify_expr(anti_raw)
     let bt = try { quotient_engine.ast.to_text(anti.clone())? } catch { _ => "" }
     let bl = try { quotient_engine.ast.to_latex(anti)? } catch { _ => bt.clone() }
-    mk_res(.Integrate, "${bt} + C", "${bl} + C", [], e_str)
+    mk_res(.Integrate, cat([bt, " + C"]), cat([bl, " + C"]), [], e_str)
 }
 
 priv fn wasm_subst(expr: quotient_engine.ast.Expr, v: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { CalculusError } {
@@ -998,7 +1004,7 @@ priv fn wasm_route_tangent(s: str) -> CalculusResult fails { CalculusError } {
         let fy = try { quotient_engine.numeric.evaluate(wasm_diff(f, "y")?, vars, .Rad)? } catch { _ => fail .InvalidRequest("undef") }
         if !fx.is_finite() || !fy.is_finite() { fail .InvalidRequest("The derivative is undefined at this point") }
         if abs_f64(fx) < 1e-9 && abs_f64(fy) < 1e-9 { fail .InvalidRequest("The curve has no unique tangent at this singular point") }
-        if abs_f64(fy) < 1e-9 { return mk_txt(.Tangent, "x = ${fmt_num(x0)}", [x0, y0], e_str) }
+        if abs_f64(fy) < 1e-9 { return mk_txt(.Tangent, cat(["x = ", fmt_num(x0)]), [x0, y0], e_str) }
         m = -fx / fy
     } else {
         if args.len() == 3u64 && trim_ws(args[1u64].clone()) != "x" { fail .InvalidRequest("Tangent needs a function of x and one value of x") }
@@ -1011,7 +1017,7 @@ priv fn wasm_route_tangent(s: str) -> CalculusResult fails { CalculusError } {
     }
     let b = y0 - m * x0
     if !m.is_finite() || !b.is_finite() { fail .InvalidRequest("The tangent line is undefined at this point") }
-    let t = if abs_f64(m) < 1e-9 { "y = ${fmt_num(b)}" } else { "y = ${fmt_num(m)}*x${fmt_signed(b)}" }
+    let t = if abs_f64(m) < 1e-9 { cat(["y = ", fmt_num(b)]) } else { cat(["y = ", fmt_num(m), "*x", fmt_signed(b)]) }
     mk_txt(.Tangent, t, [x0, y0, m], e_str)
 }
 
@@ -1031,8 +1037,8 @@ priv fn wasm_route_critical(s: str) -> CalculusResult fails { CalculusError } {
     for i in 0u64..xs.len() {
         let x0 = xs[i]; let v2 = eval_at(d2f.clone(), v, x0) ?? 0.0
         let kind = if v2 > 1e-7 { "local minimum" } else if v2 < -1e-7 { "local maximum" } else { "stationary inflection" }
-        let item = "${v} = ${fmt_num(x0)} (${kind})"
-        text = if i == 0u64 { item } else { "${text}, ${item}" }
+        let item = cat([v.clone(), " = ", fmt_num(x0), " (", kind, ")"])
+        text = if i == 0u64 { item } else { cat([text, ", ", item]) }
     }
     mk_txt(.CriticalPoints, text, xs, e_str)
 }
@@ -1059,20 +1065,20 @@ priv fn wasm_route_ode(s: str) -> CalculusResult fails { CalculusError } {
         let bt = try { quotient_engine.ast.to_text(anti.clone())? } catch { _ => "" }
         if has_ivp {
             let c = y0 - (eval_at(anti, "x", x0) ?? 0.0)
-            return mk_txt(.Ode, "y = ${bt}${fmt_signed(c)}", [c], parts[0u64].clone())
+            return mk_txt(.Ode, cat(["y = ", bt.clone(), fmt_signed(c)]), [c], parts[0u64].clone())
         }
-        return mk_txt(.Ode, "y = ${bt} + C", [], parts[0u64].clone())
+        return mk_txt(.Ode, cat(["y = ", bt, " + C"]), [], parts[0u64].clone())
     }
     if !expr_has_var(rhs.clone(), "x") {
         let kv = eval_constant_opt(simplify_expr(.Div(bx(rhs), bx(.Var("y")))))
         if !kv.is_empty() {
             let k = kv[0u64]
-            let ep = if abs_f64(k - 1.0) < 1e-9 { "e^x" } else { "e^(${fmt_num(k)}*x)" }
+            let ep = if abs_f64(k - 1.0) < 1e-9 { "e^x" } else { cat(["e^(", fmt_num(k), "*x)"]) }
             if has_ivp {
                 let c = if abs_f64(x0) < 1e-9 { y0 } else { y0 * (eval_at(.Pow(bx(.Const(.E)), bx(.Float(-k * x0))), "x", 0.0) ?? 1.0) }
-                return mk_txt(.Ode, if abs_f64(c - 1.0) < 1e-9 { "y = ${ep}" } else { "y = ${fmt_num(c)}*${ep}" }, [c], parts[0u64].clone())
+                return mk_txt(.Ode, if abs_f64(c - 1.0) < 1e-9 { cat(["y = ", ep.clone()]) } else { cat(["y = ", fmt_num(c), "*", ep.clone()]) }, [c], parts[0u64].clone())
             }
-            return mk_txt(.Ode, "y = C*${ep}", [], parts[0u64].clone())
+            return mk_txt(.Ode, cat(["y = C*", ep]), [], parts[0u64].clone())
         }
     }
     fail .Unsupported("ODE")
