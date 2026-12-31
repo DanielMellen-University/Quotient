@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
 import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
-import { packAnswer, resultHtml } from '../ui/web/app/solve.js'
+import { packAnswer, resultHtml, withSolveDetails } from '../ui/web/app/solve.js'
 
 test('tidy rewrites engine sign spellings', () => {
   assert.equal(tidy('x^2 + -(5 * x) + 6'), 'x^2 - 5 * x + 6')
@@ -57,6 +57,21 @@ test('QT266 pack steps use the Solve card fields for displayed formulas and subs
   const html = resultHtml('x^2', r)
   assert.match(html, /class="formula"><span class="math">2<i>x<\/i>/)
   assert.match(html, /Decrease exponent: <span class="math"><i>x<\/i>/)
+})
+
+test('QT266 keeps the fresh answer and graph handoff, and only preserves compatible bridge workings', () => {
+  const fresh = packAnswer({ ok: true, result: { text: 'x^3 / 3 + C', op: 'integrate' },
+    steps: [{ title: 'Integrate', after_text: 'x^3 / 3 + C' }] }, 'integrate')
+  const bridge = { ok: true, text: '(1 / 3) * x^3 + C', op: 'integrate', plottable: true, steps: [
+    { title: 'Old format' }, { title: 'Old format second step' },
+  ], meta: 'Legacy metadata' }
+  const rendered = withSolveDetails(fresh, bridge)
+  assert.equal(rendered.text, fresh.text)
+  assert.equal(rendered.steps, fresh.steps)
+  assert.equal(rendered.plottable, true)
+  assert.equal(withSolveDetails(fresh, { ...bridge, text: fresh.text }).steps, bridge.steps)
+  assert.equal(withSolveDetails(fresh, { ...bridge, op: 'simplify' }).text, bridge.text)
+  assert.equal(withSolveDetails(fresh, { ok: false }).text, fresh.text)
 })
 
 test('mathHtml nests right-associative power chains inside one superscript', () => {

@@ -65,6 +65,17 @@ export function packAnswer(response, label) {
   }
 }
 
+// The old bridge still owns graph hand-off and can supply richer workings
+// for an equivalent answer. The displayed answer comes from the current pack.
+export function withSolveDetails(answer, bridge) {
+  if (!answer || (bridge.ok && bridge.op !== answer.op)) return bridge
+  const steps = bridge.ok && bridge.text === answer.text && bridge.steps.length > answer.steps.length
+    ? bridge.steps
+    : answer.steps
+  const meta = steps === bridge.steps ? bridge.meta : answer.meta
+  return { ...answer, steps, meta, plottable: bridge.ok && bridge.plottable }
+}
+
 // Computation errors are different from transport errors and are not retried
 // just by reloading a WASM file. An unknown operation can still fall back.
 export function packComputationError(response) {

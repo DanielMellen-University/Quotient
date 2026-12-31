@@ -225,6 +225,16 @@ scenario('QT266 explains a singular matrix without pretending the pack download 
   return 'specific domain error and the next input solved without redownloading'
 })
 
+scenario('QT266 an Auto integral renders the current calculus pack answer and keeps Graph this', async site => {
+  const page = await open(site, '')
+  await solveText(page, 'int(x^2, x)')
+  const readAnswer = () => page.evaluate("document.querySelector('#solve-output .answer')?.dataset.answer || ''")
+  await page.waitFor(async () => (await readAnswer()) === 'x^3 / 3 + C', 10000, 'the card used the legacy integral format')
+  assert(await page.find('Graph this'), 'the valid graph handoff disappeared')
+  assert(site.packRequests('quotient_calculus.wasm') === 1, 'Auto integral did not load exactly one calculus pack')
+  return 'fresh pack result differs from legacy formatting, with graph handoff'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

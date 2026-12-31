@@ -2,7 +2,7 @@
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
-import { ACTIONS, EXAMPLES, emptyHtml, packAnswer, packComputationError, resultHtml } from './solve.js'
+import { ACTIONS, EXAMPLES, emptyHtml, packAnswer, packComputationError, resultHtml, withSolveDetails } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
@@ -320,7 +320,14 @@ async function solve() {
   }
   if (!r) {
     if (engine.angleMode === 'deg') engine.bind(bindings())
-    r = engine.solve(text, state.action)
+    const bridge = engine.solve(text, state.action)
+    r = bridge
+    if (engine.angleMode === 'rad' && op.id === 'solve.auto' && packId === 'calculus' && got.status === 'ready') {
+      try {
+        const response = got.instance.call({ v: 2, op: 'calculus.auto', input: { source: text } })
+        r = withSolveDetails(packAnswer(response, response?.result?.op || 'Calculus'), bridge)
+      } catch { /* an unavailable pack answer cannot replace a supported bridge result */ }
+    }
   }
   state.solved = { text, r, action: state.action, angleMode: engine.angleMode }
   $('solve-output').innerHTML = resultHtml(text, r)
