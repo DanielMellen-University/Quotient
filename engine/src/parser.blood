@@ -1488,9 +1488,49 @@ priv fn quantifier_statement(mut cursor: Cursor) -> Node fails { ParseError } {
     Node { expr: move result, height: height }
 }
 
+// A statement that updates a variable or a list element with an arithmetic value.
+priv fn action_start(mut cursor: Cursor) -> bool {
+    let saved = cursor.at
+    if saved >= cursor.tokens.len() || cursor.tokens[saved].kind != .Ident { return false }
+    let i = saved + 1u64
+    if i < cursor.tokens.len() && cursor.tokens[i].kind == .LBracket {
+        let depth = 1u64
+        i += 1u64
+        while i < cursor.tokens.len() && depth > 0u64 {
+            if cursor.tokens[i].kind == .LBracket { depth += 1u64 }
+            if cursor.tokens[i].kind == .RBracket { depth -= 1u64 }
+            i += 1u64
+        }
+    }
+    cursor.at = i
+    let found = arrow_here(cursor) != 0u64
+    cursor.at = saved
+    found
+}
+
+priv fn assignment_value(e: quotient_engine.ast.Expr) -> bool {
+    match e {
+        .Num(_) | .Float(_) | .Const(_) | .Add(_) | .Mul(_) | .Div(_, _) | .Pow(_, _) | .Neg(_) | .Matrix(_) => true,
+        .Call(name, _) => !(name == "and" || name == "or" || name == "xor" || name == "not" || name == "implies" ||
+            name == "in" || name == "notin" || name == "subset" || name == "subseteq" || name == "superset" ||
+            name == "superseteq" || name == "forall" || name == "exists" || name == "action"),
+        _ => false,
+    }
+}
+
 priv fn statement(mut cursor: Cursor) -> Statement fails { ParseError } {
     let quantified = quantifier(cursor) != "" && cursor.at + 1u64 < cursor.tokens.len() && cursor.tokens[cursor.at + 1u64].kind == .Ident
+    let possible_action = !quantified && action_start(mut cursor)
     let expression = if quantified { quantifier_statement(mut cursor)? } else { parse_bp(mut cursor, 0u64, 1u64)? }
+    if possible_action && expression.expr is .Call(name, args) {
+        if name == "implies" && args.len() == 2u64 && assignment_value(args[1u64]) {
+            let target = args[0u64]
+            let assignable = target is .Var(_) || (target is .Call(n, _) && (n == "at" || n == "at_row" || n == "at_column"))
+            if assignable {
+                expression.expr = .Call("action", args.clone())
+            }
+        }
+    }
     let expansion_mode = cursor.expansion_juxtaposition
     cursor.expansion_juxtaposition = false
     let restrictions: Vec<quotient_engine.ast.Expr> =
