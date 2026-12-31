@@ -4,15 +4,20 @@ import assert from 'node:assert/strict'
 const solve = { view: 'Solve', dock: '#solve-keyboard', input: '#solve-input' }
 const graph = { view: 'Graph', dock: '#graph-keyboard', input: '#rows input.row-input' }
 
-async function click(page, selector) {
+async function position(page, selector) {
   const point = await page.evaluate(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)})
     if (!el?.getClientRects().length) return null
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     const r = el.getBoundingClientRect()
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }
   })()`)
   assert.ok(point, 'visible control missing: ' + selector)
+  return point
+}
+
+async function click(page, selector) {
+  const point = await position(page, selector)
   await page.clickAt(point.x, point.y)
 }
 
@@ -200,7 +205,55 @@ async function everyKey(page, surface) {
   return 'all 17 named key clicks and their completed structured sources'
 }
 
+async function mobileBounds(page) {
+  await page.s.send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+  })
+  await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  const original = (await state(page, solve)).source
+  async function touch(selector) {
+    const { x, y, w, h } = await position(page, selector)
+    assert.ok(w >= 44 && h >= 44, 'Calculus touch target is too small')
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  try {
+    await page.waitFor(() => page.evaluate('innerWidth === 390'), 3000, 'Calculus mobile viewport')
+    await open(page, solve)
+    const layout = await page.evaluate(`(() => {
+      const group = document.querySelector('#solve-keyboard [data-keyboard-group="calculus"]')
+      return {
+        fits: group.scrollWidth <= group.clientWidth + 1,
+        names: [...group.querySelectorAll('[data-calculus-family]')].map(el =>
+          document.getElementById(el.getAttribute('aria-labelledby'))?.textContent),
+      }
+    })()`)
+    assert.deepEqual(layout, { fits: true, names: ['Integrals', 'Sums and products', 'Limits', 'Derivatives'] })
+    await source(page, solve, '')
+    await touch('#solve-keyboard [data-calculus-key="double-integral"]')
+    await page.waitFor(() => state(page, solve).then(s => s.slot === '0.body/0.body'), 3000, 'touch did not enter the inner integrand')
+    const bounds = '#solve-keyboard [data-calculus-bounds]'
+    await touch(bounds)
+    await page.waitFor(() => state(page, solve).then(s => s.slot === '0.body/0.lower'), 3000, 'inner bounds did not open')
+    assert.equal((await state(page, solve)).source, 'int(int(, y, , ), x)')
+    await touch(bounds)
+    await page.waitFor(() => state(page, solve).then(s => s.source === 'int(int(, y), x)'), 3000, 'blank bounds were not removed')
+    await page.key('z', 2)
+    assert.equal((await state(page, solve)).source, 'int(int(, y, , ), x)')
+    await page.key('0')
+    await touch(bounds)
+    assert.equal((await state(page, solve)).source, 'int(int(, y, 0, ), x)', 'touch erased an authored bound')
+  } finally {
+    await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await source(page, solve, original)
+    await close(page, solve)
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  return 'four labelled families fit 390px; touch toggles nested blanks with undo and no data loss'
+}
+
 export const calculusScenarios = [
+  { name: 'QT-144 mobile Calculus touch preserves per-integral bounds and undo', fn: mobileBounds },
   { name: 'QT-144 every Calculus key edits Solve', fn: page => everyKey(page, solve) },
   { name: 'QT-144 every Calculus key edits Graph without touching Solve', fn: page => everyKey(page, graph) },
   { name: 'QT-144 triple integral keys retain three nested applications', fn: tripleIntegrals },
