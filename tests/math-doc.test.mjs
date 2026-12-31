@@ -1727,3 +1727,18 @@ test('QT-144 multi-integral keys wrap the selected expression into the innermost
   assert.equal(pathKey(bounded.caret.path), '0.lower')
   assert.equal(toEditorSource(bounded), 'int(int(x * y, y, , ), x, , )')
 })
+
+test('QT-144 optional bounds apply only to the current integral and do not discard numbers', () => {
+  const doc = documentFromTyping('int(int(x,y),x)')
+  setCaret(doc, [{ index: 0, slot: 'body' }, { index: 0, slot: 'body' }], 1)
+  assert.equal(edit.toggleIntegralBounds(doc), true)
+  assert.equal(pathKey(doc.caret.path), '0.body/0.lower')
+  assert.equal(toEditorSource(doc), 'int(int(x, y, , ), x)')
+  assert.equal(edit.toggleIntegralBounds(doc), true)
+  assert.equal(toEditorSource(doc), 'int(int(x, y), x)')
+  assert.equal(edit.toggleIntegralBounds(doc), true)
+  insertNode(doc, num(0))
+  assert.equal(edit.toggleIntegralBounds(doc), false)
+  assert.equal(toEditorSource(doc), 'int(int(x, y, 0, ), x)')
+  assert.equal(edit.toggleIntegralBounds(createDocument([id('x')])), false)
+})

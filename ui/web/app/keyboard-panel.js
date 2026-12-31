@@ -195,6 +195,15 @@ function mountCalculusKeys(dock, contents) {
       connectTemplateButton(button, dock, id)
       family.append(button)
     }
+    if (id === 'integrals') {
+      const bounds = node(doc, 'button', 'keyboard-template keyboard-integral-bounds', 'Bounds')
+      bounds.type = 'button'
+      bounds.dataset.calculusBounds = ''
+      bounds.setAttribute('aria-label', 'Toggle bounds for the integral at the caret')
+      bounds.title = 'Add bounds, or remove them when both are empty'
+      connectEditorButton(bounds, dock, editor => editor.toggleKeyboardIntegralBounds())
+      family.append(bounds)
+    }
     contents.append(family)
   }
 }

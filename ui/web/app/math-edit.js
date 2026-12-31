@@ -251,6 +251,30 @@ export function insertTemplate(doc, node, options = {}) {
   return doc
 }
 
+// The closest integral owns the command, even if the caret is inside a
+// fraction or another editor structure. Populated bounds are never erased.
+export function toggleIntegralBounds(doc) {
+  for (let path = doc.caret.path; path.length; path = path.slice(0, -1)) {
+    const parent = parentOf(doc.root, path)
+    const node = parent?.node
+    if (node?.type !== 'bigop' || node.op !== 'integral') continue
+    const surrounding = path.slice(0, -1)
+    if (node.lower !== undefined || node.upper !== undefined) {
+      if ((node.lower !== undefined && !isEmptyRow(node.lower)) ||
+          (node.upper !== undefined && !isEmptyRow(node.upper))) return false
+      delete node.lower
+      delete node.upper
+      setCaret(doc, [...surrounding, { index: parent.index, slot: 'body' }], 0)
+    } else {
+      node.lower = emptyRow()
+      node.upper = emptyRow()
+      setCaret(doc, [...surrounding, { index: parent.index, slot: 'lower' }], 0)
+    }
+    return true
+  }
+  return false
+}
+
 function structureIsEmpty(node) {
   return slotNames(node).every(name => {
     const slot = getSlot(node, name)
