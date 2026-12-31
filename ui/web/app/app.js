@@ -128,6 +128,7 @@ function chooseOperation(id) {
 }
 
 function runRegistryOperation(op) {
+  cancelPendingSolve()
   const text = $('solve-input').value.trim()
   const check = validateOperationInputs(op.id, text)
   if (!check.ok) {

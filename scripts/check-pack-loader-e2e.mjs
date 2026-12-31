@@ -83,6 +83,17 @@ async function solveText(page, text) {
   await page.replaceField('Math input', text)
 }
 
+async function clickOperation(page, id) {
+  await page.clickLabel('See All')
+  const position = await page.evaluate(`(() => {
+    const b = [...document.querySelectorAll('#see-all-menu [data-op]')].find(node => node.dataset.op === ${JSON.stringify(id)})
+    b.scrollIntoView({ block: 'nearest' })
+    const r = b.getBoundingClientRect()
+    return [r.x + r.width / 2, r.y + r.height / 2]
+  })()`)
+  await page.clickAt(...position)
+}
+
 const output = page => page.evaluate("(() => { const o = document.getElementById('solve-output'); return { loading: !!o.querySelector('.pack-loading'), loadingText: (o.querySelector('.pack-loading') || {}).textContent || '', error: !!o.querySelector('.pack-error'), errorText: (o.querySelector('.pack-error') || {}).textContent || '', answer: ((o.querySelector('.answer') || {}).textContent || '').replace(/\\s+/g, ''), retry: !!o.querySelector('[data-act=retry-pack]') } })()")
 
 const scenarios = []
@@ -203,9 +214,7 @@ scenario('QT266 Derivative uses the real lazy calculus answer, not an Auto simpl
   await page.clickLabel('Math input')
   await page.key('a', 2)
   await site.session.send('Input.insertText', { text: 'x^2' })
-  await page.clickLabel('See All')
-  const position = await page.evaluate("(() => { const b = document.querySelector('#see-all-menu [data-op=\"calculus.derivative\"]'); b.scrollIntoView({block:'nearest'}); const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()")
-  await page.clickAt(...position)
+  await clickOperation(page, 'calculus.derivative')
   const readAnswer = () => page.evaluate("document.querySelector('#solve-output .answer')?.dataset.answer || ''")
   await page.waitFor(async () => (await readAnswer()) === '2 * x', 10000, 'the requested derivative was not shown')
   assert(site.packRequests('quotient_calculus.wasm') === 1, 'expected one real calculus fetch')
@@ -264,6 +273,22 @@ scenario('QT266 the latest chip owns a shared lazy download', async site => {
   await page.waitFor(async () => (await readAnswer()) === 'x^2 + 2 * x + 1', 10000, 'the previous Auto intent won after switching to Expand')
   assert(site.packRequests('quotient_algebra.wasm') === 1, 'the final solve used a different download')
   return 'a single response is applied only to the last chip'
+})
+
+scenario('QT266 a newer operation validation card survives the older download', async site => {
+  site.modes['packs/quotient_algebra.wasm'] = 'hold'
+  const page = await open(site, '')
+  await solveText(page, 'x^2')
+  await page.waitFor(async () => (await output(page)).loading, 5000, 'the original Solve did not wait')
+  await clickOperation(page, 'calculus.definite_integral')
+  const validation = () => page.evaluate("document.querySelector('#solve-output .error-card')?.textContent || ''")
+  await page.waitFor(async () => /Definite integral/.test(await validation()), 5000, 'the newer validation card did not appear')
+  const message = await validation()
+  site.release()
+  await page.waitFor(() => page.evaluate("window.__quotientPacks.isLoaded('algebra')"), 5000, 'the released pack did not finish')
+  assert(await validation() === message, 'the older pack replaced newer operation validation')
+  assert(site.packRequests('quotient_calculus.wasm') === 0, 'incomplete input loaded another pack')
+  return 'incomplete operation stays visible after the earlier request finishes'
 })
 
 async function main() {
