@@ -151,3 +151,12 @@ test('QT-144 one-sided limit keeps its direction through the compiled core wire 
   assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: 'limit((1)/(x), x -> 0+)' })
   if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'limit(1 / x, x -> 0+)')
 })
+
+test('QT-144 left-limit source distinguishes approach sign from a negative point', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser check skipped')
+  const doc = documentFromTyping('limit(x, t -> -1-)')
+  assert.equal(doc.root.children[0].side, 'left')
+  assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: 'limit(x, t -> -1-)' })
+  if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'limit(x, t -> (-1)-)')
+})

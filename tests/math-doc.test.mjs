@@ -1656,3 +1656,14 @@ test('QT-144 approaches from the right survive structured editing and both clipb
   const changed = documentFromTyping('limit(x^2, y → a+1+)')
   assert.equal(source(changed).source, 'limit(x^2, y -> a + 1+)')
 })
+
+test('QT-144 left preset uses a prefilled point but an editable variable', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'calculus-limit-left', edit)
+  assert.equal(pathKey(doc.caret.path), '0.body')
+  insertNode(doc, id('x'))
+  setCaret(doc, [{ index: 0, slot: 'variable' }], 1)
+  edit.backspaceExpression(doc)
+  insertNode(doc, id('t'))
+  assert.equal(source(doc).source, 'limit(x, t -> 0-)')
+})
