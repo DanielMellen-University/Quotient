@@ -252,6 +252,20 @@ scenario('QT266 editing while linalg loads abandons the old result and the spinn
   return 'completed lazy load cannot update a changed, unsubmitted input'
 })
 
+scenario('QT266 the latest chip owns a shared lazy download', async site => {
+  site.modes['packs/quotient_algebra.wasm'] = 'hold'
+  const page = await open(site, '')
+  await solveText(page, '(x+1)^2')
+  await page.waitFor(async () => (await output(page)).loading, 5000, 'the first Solve did not start the held pack')
+  await page.clickLabel('Expand')
+  assert(site.packRequests('quotient_algebra.wasm') === 1, 'changing chips redownloaded the shared pack')
+  site.release()
+  const readAnswer = () => page.evaluate("document.querySelector('#solve-output .answer')?.dataset.answer || ''")
+  await page.waitFor(async () => (await readAnswer()) === 'x^2 + 2 * x + 1', 10000, 'the previous Auto intent won after switching to Expand')
+  assert(site.packRequests('quotient_algebra.wasm') === 1, 'the final solve used a different download')
+  return 'a single response is applied only to the last chip'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

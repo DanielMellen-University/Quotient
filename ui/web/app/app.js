@@ -1237,7 +1237,7 @@ function wireShell() {
     state.action = Number(b.dataset.i)
     state.operation = null
     renderActions()
-    if (state.solved) solveSafely()
+    if (state.solved || pendingSolve?.seq === solveSeq) solveSafely()
   }))
 
   $('see-all-btn').addEventListener('click', guard(() => showSeeAll($('see-all-menu').hidden)))
