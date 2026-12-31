@@ -107,6 +107,17 @@ export function packComputationError(response) {
   return { ok: false, error: error.message }
 }
 
+// A deliberately selected operation must not display a different, legacy
+// operation just because the first pack response could not be rendered.
+export function namedPackAnswer(instance, request, label) {
+  try {
+    const response = instance.call(request)
+    const answer = packAnswer(response, label) || packComputationError(response)
+    if (answer) return answer
+  } catch { /* A computation failure is not a failed download. */ }
+  return { ok: false, error: label + ' could not return an answer for this input.' }
+}
+
 export function resultHtml(problem, r) {
   if (!r.ok) return '<div class="card error-card"><strong>Could not solve that</strong><p>' + esc(r.error) + '</p></div>'
   const op = OPS[r.op] || r.op

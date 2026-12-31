@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
 import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
 import { getOperation } from '../ui/web/app/operation-registry.js'
-import { algebraPackInput, namedPackInput, packAnswer, resultHtml, withSolveDetails } from '../ui/web/app/solve.js'
+import { algebraPackInput, namedPackAnswer, namedPackInput, packAnswer, resultHtml, withSolveDetails } from '../ui/web/app/solve.js'
 
 test('tidy rewrites engine sign spellings', () => {
   assert.equal(tidy('x^2 + -(5 * x) + 6'), 'x^2 - 5 * x + 6')
@@ -76,6 +76,25 @@ test('QT266 named Solve commands are sent only to their shipped matching route',
   assert.equal(namedPackInput(getOperation('calculus.derivative'), 'algebra', 'x^2'), null)
   assert.equal(namedPackInput(getOperation('solve.auto'), 'algebra', 'x^2'), null)
   assert.equal(namedPackInput(getOperation('series.sum'), 'calculus', 'x^2'), null)
+})
+
+test('QT266 named computation failures do not turn into successful Auto results', () => {
+  const request = { v: 2, op: 'calculus.diff', input: { source: 'x + @' } }
+  const invalid = { call(sent) {
+    assert.deepEqual(sent, request)
+    return { ok: false, error: { code: 'PARSE_ERROR', message: 'Invalid character' } }
+  } }
+  assert.deepEqual(namedPackAnswer(invalid, request, 'Derivative'), { ok: false, error: 'Invalid character' })
+  const unknown = { call() { return { ok: false, error: { code: 'UNKNOWN_OP', message: 'Unknown operation' } } } }
+  const malformedOrInterrupted = [
+    unknown,
+    { call() { return { ok: true, result: {} } } },
+    { call() { throw new Error('Unexpected ABI response') } },
+  ]
+  for (const instance of malformedOrInterrupted) {
+    assert.deepEqual(namedPackAnswer(instance, request, 'Derivative'),
+      { ok: false, error: 'Derivative could not return an answer for this input.' })
+  }
 })
 
 test('QT266 keeps the fresh answer and graph handoff, and only preserves compatible bridge workings', () => {

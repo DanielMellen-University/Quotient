@@ -2,7 +2,7 @@
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
-import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, namedPackInput, packAnswer, packComputationError, resultHtml, withSolveDetails } from './solve.js'
+import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, namedPackAnswer, namedPackInput, packAnswer, packComputationError, resultHtml, withSolveDetails } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
@@ -331,10 +331,7 @@ async function solve() {
   }
   const namedRequest = namedPackInput(op, packId, text)
   if (!r && angleMode === 'rad' && namedRequest && got.status === 'ready') {
-    try {
-      const response = got.instance.call(namedRequest)
-      r = packAnswer(response, op.label)
-    } catch { /* continue to the existing Solve bridge if needed */ }
+    r = namedPackAnswer(got.instance, namedRequest, op.label)
   }
   if (!r) {
     if (angleMode === 'deg') engine.bind(bindings())
