@@ -115,7 +115,80 @@ async function everyKey(page, surface) {
   return 'all 24 visible, named keys inserted through real pointer events'
 }
 
+async function accentEditing(page) {
+  await open(page, solve)
+  const original = await sourceFor(page, solve)
+  try {
+    await setSource(page, solve, 'x')
+    await click(page, selector(solve, 'vector-arrow'))
+    let now = await state(page, solve)
+    assert.equal(now.source, 'x ()\u20d7')
+    assert.equal(now.caret, '1.body')
+    assert.equal(await page.evaluate("document.querySelector('#solve-input').selectionStart"), 3)
+    await page.key('Backspace')
+    assert.equal(await sourceFor(page, solve), 'x')
+    await click(page, selector(solve, 'vector-arrow'))
+    await page.key('y')
+    now = await state(page, solve)
+    assert.equal(now.source, 'x y\u20d7')
+    assert.equal(now.caret, '1.body')
+    await page.key('z', 2)
+    assert.equal(await sourceFor(page, solve), 'x ()\u20d7')
+    await page.key('z', 2)
+    assert.equal(await sourceFor(page, solve), 'x')
+
+    await setSource(page, solve, '1+x+y', 2, 5)
+    await click(page, selector(solve, 'conjugate-bar'))
+    assert.equal(await sourceFor(page, solve), '1 + (x + y)\u0304')
+    await page.key('z', 2)
+    assert.equal(await sourceFor(page, solve), '1+x+y')
+    await page.key('z', 10)
+    assert.equal(await sourceFor(page, solve), '1 + (x + y)\u0304')
+  } finally {
+    await setSource(page, solve, original)
+    await close(page, solve)
+  }
+  return 'next-slot caret, blank cancellation, partial selection, undo and redo'
+}
+
+async function mobileTouch(page) {
+  await page.s.send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+  })
+  await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  const original = await sourceFor(page, solve)
+  try {
+    await page.waitFor(() => page.evaluate('innerWidth === 390'), 3000, 'Logic mobile viewport')
+    await open(page, solve)
+    await setSource(page, solve, 'v', 0, 1)
+    const key = selector(solve, 'vector-arrow')
+    const { x, y, w, h } = await point(page, key)
+    assert.ok(w >= 44 && h >= 44, 'accent touch target too small')
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    await page.s.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.waitFor(() => sourceFor(page, solve).then(text => text === 'v\u20d7'), 3000, 'touch missed the vector key or lost its selection')
+    const layout = await page.evaluate(`(() => {
+      const board = document.querySelector('#solve-keyboard [data-keyboard-group="logic"]')
+      const names = [...board.querySelectorAll('[data-logic-family]')].map(group =>
+        document.getElementById(group.getAttribute('aria-labelledby'))?.textContent)
+      return { fits: board.scrollWidth <= board.clientWidth + 1, names }
+    })()`)
+    assert.deepEqual(layout, { fits: true, names: [
+      'Membership and inclusion', 'Quantifiers', 'Logical connectives',
+      'Set operations', 'Number sets', 'Conjugate and vector accents',
+    ] })
+  } finally {
+    await setSource(page, solve, original)
+    await close(page, solve)
+    await page.s.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await page.s.send('Emulation.clearDeviceMetricsOverride')
+  }
+  return '390px target reached by touch; visible named families fit the dock'
+}
+
 export const logicScenarios = [
   { name: 'QT-143 every Logic key edits Solve', fn: page => everyKey(page, solve) },
   { name: 'QT-143 every Logic key edits the active Graph row', fn: page => everyKey(page, graph) },
+  { name: 'QT-143 accents preserve caret, partial selection, undo and redo', fn: accentEditing },
+  { name: 'QT-143 mobile touch inserts vector accent without overflow', fn: mobileTouch },
 ]
