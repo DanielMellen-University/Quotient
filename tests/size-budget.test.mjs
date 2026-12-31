@@ -159,7 +159,7 @@ test("fails on malformed budget files", (t) => {
 
 test("fails on unknown packs", (t) => {
   const f = fixture(t);
-  for (const id of ["unknown", "linalg", "toString", "__proto__"]) {
+  for (const id of ["unknown", "discrete", "toString", "__proto__"]) {
     const result = f.run("--pack", id, join(f.engine, "quotient_core.wasm"));
     assert.equal(result.code, 1, result.all);
     assert.match(result.err, /Unknown pack/);
@@ -182,7 +182,7 @@ test("reports each pack and counts only first-paint downloads", (t) => {
   const f = fixture(t);
   const standalone = join(f.engine, "quotient_engine.wasm");
   const first = gzipTotal(f.web, initialFiles);
-  const whole = first + gzipTotal(f.web, ["lazy.js", "packs/quotient_algebra.wasm", "packs/quotient_calculus.wasm", "packs/quotient_graph2d.wasm"]);
+  const whole = first + gzipTotal(f.web, ["lazy.js", "packs/quotient_algebra.wasm", "packs/quotient_calculus.wasm", "packs/quotient_graph2d.wasm", "packs/quotient_linalg.wasm"]);
   f.budgets.download.first_paint.gzip = first;
   f.budgets.download.web_bundle.gzip = whole;
   f.save();

@@ -307,6 +307,11 @@ async function solve() {
   }
   // Domain packs that are not split out yet, and loaded packs whose
   // operations are not routed yet, are answered by the loaded engine.
+  // Call the linalg pack for matrix input. The displayed result still
+  // comes from the loaded engine, which keeps the same card format.
+  if (packId === 'linalg' && got.status === 'ready' && got.instance) {
+    try { got.instance.call({ v: 2, op: 'linalg.matrix', input: { source: text } }) } catch {}
+  }
   if (engine.angleMode === 'deg') engine.bind(bindings())
   const r = engine.solve(text, state.action)
   state.solved = { text, r, action: state.action, angleMode: engine.angleMode }
