@@ -15,23 +15,20 @@ fn v2_error(code: str, message: str) -> V2Error {
     V2Error { code: code.clone(), kind: "", message: message.clone(), start: 0u64, end: 0u64, slot: .None }
 }
 
-fn quoted(value: str) -> str { quotient_engine.json.quoted(value) }
-
-fn id_text(id: Option<str>) -> str {
-    if id is .Some(value) { return quoted(value) }
-    "null"
+fn write_id(mut out: std.bytes.Bytes, id: Option<str>) {
+    if id is .Some(value) { quotient_engine.json.write_string(mut out, value) } else { out.push_str("null") }
 }
 
 fn failure(id: Option<str>, error: V2Error) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"v\":2,\"id\":")
-    out.push_str(id_text(id))
+    write_id(mut out, id)
     out.push_str(",\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":")
-    out.push_str(quoted(error.code))
+    quotient_engine.json.write_string(mut out, error.code)
     out.push_str(",\"kind\":")
-    out.push_str(quoted(error.kind))
+    quotient_engine.json.write_string(mut out, error.kind)
     out.push_str(",\"message\":")
-    out.push_str(quoted(error.message))
+    quotient_engine.json.write_string(mut out, error.message)
     out.push_str(",\"start\":")
     out.push_u64(error.start)
     out.push_str(",\"end\":")
@@ -41,7 +38,7 @@ fn failure(id: Option<str>, error: V2Error) -> str {
     out.push_str(",\"end\":")
     out.push_u64(error.end)
     out.push_str("},\"slot\":")
-    if error.slot is .Some(slot) { out.push_str(quoted(slot)) } else { out.push_str("null") }
+    if error.slot is .Some(slot) { quotient_engine.json.write_string(mut out, slot) } else { out.push_str("null") }
     out.push_str(",\"pack\":\"algebra\",\"retryable\":false}}")
     std.bytes.Bytes.into_str(move out) ?? "{}"
 }
@@ -61,7 +58,7 @@ fn is_v2(value: quotient_algebra.json_value.Json) -> bool {
 /// Map a v2 operation id, namespaced or a v1 alias, to the v1 algebra route.
 fn algebra_operation(op: str) -> Option<str> {
     let name = if op.starts_with("algebra.") { match std.text.get_view(op, 8u64, op.len()) { .Some(view) => view.to_owned(), .None => "" } } else { op.clone() }
-    if name == "simplify" || name == "expand" || name == "factor" || name == "solve" || name == "system" || name == "inequality" || name == "auto" || name == "solve_linear" || name == "solve_quadratic" {
+    if name == "simplify" || name == "expand" || name == "factor" || name == "solve" || name == "system" || name == "inequality" || name == "auto" || name == "solve_linear" || name == "solve_quadratic" || name == "complete_square" {
         return .Some(name.clone())
     }
     .None
@@ -97,9 +94,9 @@ fn read_input(input: quotient_algebra.json_value.Json) -> Result<str, V2Error> {
 fn v1_request(op: str, input: str) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"v\":1,\"op\":")
-    out.push_str(quoted(op))
+    quotient_engine.json.write_string(mut out, op)
     out.push_str(",\"input\":")
-    out.push_str(quoted(input))
+    quotient_engine.json.write_string(mut out, input)
     out.push_byte(125u8)
     std.bytes.Bytes.into_str(move out) ?? ""
 }
@@ -115,9 +112,23 @@ fn kind_for(op: str, result: quotient_algebra.json_value.Json) -> str {
 
 /// Byte offset just after the top-level "key": in a v1 envelope.
 fn after_key(text: str, key: str) -> Option<u64> {
-    let needle = "\"${key}\":"
-    let found = try { text.find(needle)? } catch { _ => return .None }
-    .Some(found + needle.len())
+    let span = key.len() + 3u64
+    if text.len() < span { return .None }
+    let last = text.len() - span
+    let i = 0u64
+    while i <= last {
+        if text.byte(i) == 34u8 && text.byte(i + key.len() + 1u64) == 34u8 && text.byte(i + key.len() + 2u64) == 58u8 {
+            let same = true
+            let k = 0u64
+            while k < key.len() {
+                if text.byte(i + 1u64 + k) != key.byte(k) { same = false }
+                k += 1u64
+            }
+            if same { return .Some(i + span) }
+        }
+        i += 1u64
+    }
+    .None
 }
 
 /// Rewrite a v1 response as a v2 response, keeping result and steps text.
@@ -129,7 +140,7 @@ fn lift(id: Option<str>, op: str, response: str) -> str {
     let ok = quotient_algebra.json_value.member(parsed, "ok")
     let out = std.bytes.Bytes.new()
     out.push_str("{\"v\":2,\"id\":")
-    out.push_str(id_text(id))
+    write_id(mut out, id)
     if ok is .Some(.Bool(true)) {
         let .Some(result_at) = after_key(response, "result") else { return failure(id, v2_error("FORMAT_ERROR", "Response could not be rendered")) }
         let .Some(steps_at) = after_key(response, "steps") else { return failure(id, v2_error("FORMAT_ERROR", "Response could not be rendered")) }

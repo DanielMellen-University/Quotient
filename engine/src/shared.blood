@@ -1,0 +1,101 @@
+namespace quotient_engine.shared
+
+pub fn join_parts(parts: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    for part in parts { out.push_str(part) }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+pub fn trim_ws(source: str) -> str {
+    std.text.trim_bytes(source, |b| b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8)
+}
+
+pub fn abs_f64(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
+
+pub fn valid_axis(lo: f64, hi: f64) -> bool {
+    let span = hi - lo
+    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
+}
+
+pub fn has_key(keys: Vec<str>, key: str) -> bool { keys.contains(key) }
+
+pub fn bare_axis(expr: quotient_engine.ast.Expr, name: str) -> bool {
+    expr is .Var(found) && found == name
+}
+
+pub fn opposite_signs(a: f64, b: f64) -> bool {
+    (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
+}
+
+pub fn ascii_space(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+pub fn ascii_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+pub fn expr_product(move factors: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if factors.is_empty() { return .Num(quotient_engine.rational.Rational.from_i64(1)) }
+    if factors.len() == 1u64 { return factors[0u64].clone() }
+    .Mul(move factors)
+}
+
+pub fn expr_sum(move terms: Vec<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr {
+    if terms.is_empty() { return .Num(quotient_engine.rational.Rational.from_i64(0)) }
+    if terms.len() == 1u64 { return terms[0u64].clone() }
+    .Add(move terms)
+}
+
+pub fn split_top_level(source: str, delim: u8) -> Vec<str> {
+    let bytes = std.bytes.of_str(source)
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let depth: i64 = 0
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if b == 40u8 || b == 91u8 || b == 123u8 { depth += 1; cur.push_byte(b) }
+        else if b == 41u8 || b == 93u8 || b == 125u8 { if depth > 0 { depth -= 1 }; cur.push_byte(b) }
+        else if b == delim && depth == 0 {
+            let p = quotient_engine.shared.trim_ws(std.bytes.Bytes.into_str(move cur) ?? "")
+            if !p.is_empty() { parts.push(p) }
+            cur = std.bytes.Bytes.new()
+        } else { cur.push_byte(b) }
+    }
+    let tail = quotient_engine.shared.trim_ws(std.bytes.Bytes.into_str(move cur) ?? "")
+    if !tail.is_empty() { parts.push(tail) }
+    parts
+}
+
+pub enum NamesError {
+    Internal,
+    Limit,
+}
+
+pub fn collect_names(value: quotient_engine.ast.Expr, mut out: Vec<str>, calls: bool, limited: bool, limit: u64) fails { NamesError } {
+    match value {
+        .Var(name) => {
+            if !out.contains(name) {
+                out.push(name.clone())
+                if limited && out.len() > limit { fail .Limit }
+            }
+        },
+        .Add(terms) => { for term in terms { collect_names(term, mut out, calls, limited, limit)? } },
+        .Mul(factors) => { for factor in factors { collect_names(factor, mut out, calls, limited, limit)? } },
+        .Div(a, b) => {
+            collect_names(expr_child(a)?, mut out, calls, limited, limit)?
+            collect_names(expr_child(b)?, mut out, calls, limited, limit)?
+        },
+        .Pow(a, b) => {
+            collect_names(expr_child(a)?, mut out, calls, limited, limit)?
+            collect_names(expr_child(b)?, mut out, calls, limited, limit)?
+        },
+        .Neg(a) => collect_names(expr_child(a)?, mut out, calls, limited, limit)?,
+        .Call(_, args) => {
+            if calls {
+                for arg in args { collect_names(arg, mut out, calls, limited, limit)? }
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn expr_child(value: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { NamesError } {
+    try { quotient_engine.ast.boxed_child(value)? } catch { _ => fail .Internal }
+}

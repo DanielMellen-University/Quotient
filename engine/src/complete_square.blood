@@ -1,0 +1,96 @@
+namespace quotient_engine.complete_square
+
+pub enum SquareError { Parse, Statement, NotQuadratic, ZeroLeading, Limit }
+
+pub struct SquareResult {
+    pub variable: str,
+    pub vertex_text: str,
+    pub solutions: str,
+    pub steps: quotient_engine.steps.StepLog,
+}
+
+
+
+priv fn snap(text: str) -> quotient_engine.steps.Snapshot {
+    quotient_engine.steps.snapshot(text, text)
+}
+
+priv fn record(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: str, after: str) {
+    let _ = try { log.push(rule, snap(before), snap(after))? } catch { _ => false }
+}
+
+priv fn polynomial_part(expression: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { SquareError } {
+    match expression {
+        .Rel(op, left, right) => {
+            if op is .Eq {
+                let lhs = try { quotient_engine.ast.boxed_child(left)? } catch { _ => fail .Limit }
+                let rhs = try { quotient_engine.ast.boxed_child(right)? } catch { _ => fail .Limit }
+                .Add([lhs, .Neg(quotient_engine.ast.boxed(rhs))])
+            } else {
+                fail .NotQuadratic
+            }
+        },
+        _ => expression,
+    }
+}
+
+pub fn complete_square_source(source: str) -> SquareResult fails { SquareError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(document) => document,
+        .Err(_) => fail .Parse,
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let entry = parsed.statements[0u64]
+    let expression = polynomial_part(entry.expression)?
+    let names = try { quotient_engine.ast.free_vars(expression)? } catch { _ => fail .NotQuadratic }
+    if names.len() > 1u64 { fail .NotQuadratic }
+    let variable = if names.is_empty() { "x" } else { names[0u64].clone() }
+    let expanded = try { quotient_engine.expansion.expand(expression)? } catch { _ => fail .NotQuadratic }
+    let poly = try { quotient_engine.polynomial.poly_from_ast(expanded.expression, variable)? } catch { _ => fail .NotQuadratic }
+    if (poly.degree() ?? 0u64) != 2u64 { fail .NotQuadratic }
+    let a = poly.coefficient(2u64)
+    let b = poly.coefficient(1u64)
+    let c = poly.coefficient(0u64)
+    if a.is_zero() { fail .ZeroLeading }
+    let two = try { quotient_engine.rational.Rational.new(std.bigint.BigInt.from_i64(2), std.bigint.BigInt.one())? } catch { _ => fail .Limit }
+    let half = try { b.div(a)? } catch { _ => fail .Limit }
+    let h = try { half.div(two)? } catch { _ => fail .Limit }
+    let h2 = try { h.mul(h)? } catch { _ => fail .Limit }
+    let ah2 = try { a.mul(h2)? } catch { _ => fail .Limit }
+    let k = try { c.sub(ah2)? } catch { _ => fail .Limit }
+
+    let inside = if h.is_zero() { variable.clone() } else if h.is_negative() { quotient_engine.shared.join_parts([variable.clone(), " - ", h.abs().to_str()]) } else { quotient_engine.shared.join_parts([variable.clone(), " + ", h.to_str()]) }
+    let lead = if a == quotient_engine.rational.Rational.one() { "" } else if a.neg() == quotient_engine.rational.Rational.one() { "-" } else { quotient_engine.shared.join_parts([a.to_str(), " * "]) }
+    let tail = if k.is_zero() { "" } else if k.is_negative() { quotient_engine.shared.join_parts([" - ", k.abs().to_str()]) } else { quotient_engine.shared.join_parts([" + ", k.to_str()]) }
+    let vertex = quotient_engine.shared.join_parts([lead, "(", inside.clone(), ")^2", tail])
+    let start = try { quotient_engine.ast.to_text(entry.expression)? } catch { _ => fail .Limit }
+    let factored = quotient_engine.shared.join_parts([a.to_str(), " * (", variable.clone(), "^2 + ", half.to_str(), " * ", variable.clone(), ") + ", c.to_str()])
+    let completed = quotient_engine.shared.join_parts([a.to_str(), " * ((", inside.clone(), ")^2 - ", h2.to_str(), ") + ", c.to_str()])
+    let steps = quotient_engine.steps.StepLog.new()
+    record(mut steps, .Factor, start, factored.clone())
+    record(mut steps, .Simplify, factored, completed.clone())
+    record(mut steps, .Simplify, completed, vertex.clone())
+
+    let negk = k.neg()
+    let rhs = try { negk.div(a)? } catch { _ => fail .Limit }
+    let center = h.neg().to_str()
+    let solutions = if rhs.is_negative() {
+        let root = simplified_root(rhs.abs())
+        quotient_engine.shared.join_parts([variable.clone(), " = ", center.clone(), " +/- ", root, " * i"])
+    } else if rhs.is_zero() {
+        quotient_engine.shared.join_parts([variable.clone(), " = ", center.clone()])
+    } else {
+        let root = simplified_root(rhs)
+        quotient_engine.shared.join_parts([variable.clone(), " = ", center.clone(), " +/- ", root])
+    }
+    record(mut steps, .Evaluate, vertex.clone(), solutions.clone())
+    SquareResult { variable: variable, vertex_text: vertex, solutions: solutions, steps: steps }
+}
+
+priv fn simplified_root(value: quotient_engine.rational.Rational) -> str {
+    let raw = quotient_engine.shared.join_parts(["sqrt(", value.to_str(), ")"])
+    match (try quotient_engine.api.simplify_source(raw)) {
+        .Ok(result) => try { quotient_engine.ast.to_text(result.result.expression)? } catch { _ => raw.clone() },
+        .Err(_) => raw,
+    }
+}
