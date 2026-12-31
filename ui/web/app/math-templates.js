@@ -245,6 +245,7 @@ export const CALCULUS_KEY_FAMILIES = Object.freeze([
   ]],
   ['derivatives', 'Derivatives', [
     ['calculus-ddx', 'd/dx', 'First derivative with respect to x'],
+    ['second-derivative', 'd²/dx²', 'Second derivative with respect to x'],
   ]],
 ].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
   keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
@@ -301,7 +302,7 @@ function leibnizTemplate(order) {
 }
 
 add('calculus-ddx', 'calculus', () => leibnizTemplate())
-add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]), order: row([num(2)]) }, ['variable', 'order'])] }))
+add('second-derivative', 'calculus', () => leibnizTemplate(2))
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('subsup', 'calculus', () => ({ nodes: [subsup(emptyRow(), emptyRow(), emptyRow())], baseSlot: 'base' }))
 

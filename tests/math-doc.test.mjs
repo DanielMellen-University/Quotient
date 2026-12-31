@@ -1676,3 +1676,14 @@ test('QT-144 Leibniz key differentiates the selected expression in a structured 
   assert.equal(doc.root.children[0].body.children[0].type, 'sup')
   assert.equal(toLatex(doc), '\\frac{d}{d x} \\left({x}^{2}\\right)')
 })
+
+test('QT-144 second derivative presets an editable order without changing the expression', () => {
+  const doc = createDocument([sup([id('x')], [num(3)])])
+  selectAll(doc)
+  insertTemplateByName(doc, 'second-derivative', edit)
+  assert.equal(source(doc).source, 'diff(x^3, x, 2)')
+  setCaret(doc, [{ index: 0, slot: 'order' }], 1)
+  edit.backspaceExpression(doc)
+  insertNode(doc, num(3))
+  assert.equal(source(doc).source, 'diff(x^3, x, 3)')
+})
