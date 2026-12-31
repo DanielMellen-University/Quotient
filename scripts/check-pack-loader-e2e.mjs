@@ -360,6 +360,22 @@ scenario('QT266 angle changes replay the displayed matrix through its cached pac
   } finally { await angle('rad') }
 })
 
+scenario('QT266 Clear retires the pending Solve, then uses the ready pack on a new request', async site => {
+  site.modes['packs/quotient_linalg.wasm'] = 'hold'
+  const page = await open(site, '')
+  await solveText(page, '[[2,0],[0,4]]^-1')
+  await page.waitFor(async () => (await output(page)).loading, 5000, 'the pack was not held')
+  await page.clickLabel('Clear input')
+  assert(!(await output(page)).loading, 'Clear left a spinner behind')
+  site.release()
+  await page.waitFor(() => page.evaluate("window.__quotientPacks.isLoaded('linalg')"), 5000, 'the released pack did not finish')
+  assert(!(await output(page)).answer, 'Clear was undone by an old response')
+  await solveText(page, '[[4,0],[0,8]]^-1')
+  await page.waitFor(async () => (await output(page)).answer === '[[1/4,0],[0,1/8]]', 5000, 'the cached pack could not solve a new matrix')
+  assert(site.packRequests('quotient_linalg.wasm') === 1, 'Clear forced a second download')
+  return 'old response canceled; next request reuses the warmed pack'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

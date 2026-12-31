@@ -158,7 +158,7 @@ function mountActionBars() {
     isAvailable: id => packs.isAvailable(id),
     load: id => packs.load(id),
     onChange: fn => packs.onChange(fn),
-    begin: () => { keyboardRetry = null; return ++solveSeq },
+    begin: nextSolveOutput,
     isCurrent: ticket => ticket === solveSeq,
     loading(pack) {
       state.solved = null
@@ -193,9 +193,8 @@ function mountActionBars() {
     ...base,
     readInput: () => $('solve-input').value,
     cancelled: () => {
-      solveSeq++
+      nextSolveOutput()
       state.solved = null
-      keyboardRetry = null
       $('solve-output').innerHTML = emptyHtml()
     },
     activate: id => solveActions.run(id),
@@ -292,18 +291,22 @@ function packErrorHtml(message) {
     '<div class="result-actions"><button type="button" class="secondary" data-act="retry-pack">Try again</button></div></div>'
 }
 
+function nextSolveOutput() {
+  pendingSolve = null
+  keyboardRetry = null
+  return ++solveSeq
+}
+
 function cancelPendingSolve() {
   if (pendingSolve?.seq !== solveSeq) return false
-  pendingSolve = null
-  solveSeq++
+  nextSolveOutput()
   if ($('solve-output').querySelector('.pack-loading')) $('solve-output').innerHTML = emptyHtml()
   return true
 }
 
 async function solve(previous) {
-  keyboardRetry = null
   const text = previous?.text ?? $('solve-input').value.trim()
-  const seq = ++solveSeq
+  const seq = nextSolveOutput()
   const action = previous?.action ?? state.action
   const angleMode = engine.angleMode
   const opId = previous?.opId ?? state.operation
@@ -1228,8 +1231,7 @@ function wireShell() {
   }))
   $('clear-btn').addEventListener('click', guard(() => {
     keyboardActions?.cancel()
-    solveSeq++
-    keyboardRetry = null
+    nextSolveOutput()
     $('solve-input').value = ''
     state.solved = null
     $('solve-output').innerHTML = emptyHtml()
@@ -1377,8 +1379,7 @@ function wireAngleMode() {
     const keyboardResult = !!$('solve-output').querySelector('[data-keyboard-result]')
     engine.setAngleMode(mode)
     angleModeLabel(mode)
-    solveSeq++
-    keyboardRetry = null
+    nextSolveOutput()
     for (const r of state.rows) { r.cache = null; r.key = '' }
     // Remove overlays derived in the previous mode before computing new ones.
     clearPins()
