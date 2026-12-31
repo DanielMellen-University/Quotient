@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
+import { ACCENT_MARKS, BIGOPS, DERIVATIVES, LOGIC_LATEX, NUMBER_SET_LETTERS, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -111,9 +111,20 @@ function engineBigop(node) {
   return name + '(' + args.join(', ') + ')'
 }
 
+function accentSource(node, write) {
+  const body = write(node.body)
+  const only = singleToken(node.body)
+  // Postfix syntax applies to the preceding atom. Group a selection that
+  // comprises multiple nodes, or another structure whose precedence differs.
+  const atomic = only && (only.kind === 'identifier' || only.kind === 'number' ||
+    /^\p{L}$/u.test(only.value))
+  const alreadyGrouped = node.body.children.length === 1 && node.body.children[0].type === 'paren'
+  return (atomic || alreadyGrouped ? body : '(' + body + ')') + ACCENT_MARKS[node.type]
+}
+
 function engineNode(node) {
   switch (node.type) {
-    case 'token': return node.value
+    case 'token': return node.kind === 'symbol' && node.value === '∁' ? 'complement' : node.value
     case 'frac': return '(' + engineRow(node.numerator) + ')/(' + engineRow(node.denominator) + ')'
     case 'sqrt': return 'sqrt(' + engineRow(node.radicand) + ')'
     case 'nthroot': return 'nthroot(' + engineRow(node.index) + ', ' + engineRow(node.radicand) + ')'
@@ -121,6 +132,7 @@ function engineNode(node) {
     case 'abs': return 'abs(' + engineRow(node.body) + ')'
     case 'floor': return 'floor(' + engineRow(node.body) + ')'
     case 'ceil': return 'ceil(' + engineRow(node.body) + ')'
+    case 'overline': case 'vector': return accentSource(node, engineRow)
     case 'paren': case 'bracket': return '(' + engineRow(node.body) + ')'
     case 'sup': return serializedPower(node, engineBase(node.base), engineExponent(node.upper))
     case 'sub': return engineSubscript(node)
@@ -150,6 +162,12 @@ function engineNode(node) {
 
 // Joins juxtaposed factors. Writes * when adjacency would change meaning,
 // for example (x + 1)2, or x(y), which the parser reads as a call.
+// Adjacent parentheses after a name select the engine's function-call
+// syntax, even when the parenthesized operand carries an accent.
+function needsAccentBoundary(previous, next) {
+  return /[\p{L}_][\p{L}0-9_]*$/u.test(previous) && next.startsWith('(')
+}
+
 function joinFactors(parts) {
   let out = ''
   for (let i = 0; i < parts.length; i++) {
@@ -159,7 +177,11 @@ function joinFactors(parts) {
       const prev = parts[i - 1]
       const prevEndsWord = /[A-Za-z0-9_]$/.test(prev.text)
       const prevEndsIdent = /[A-Za-z_][A-Za-z0-9_]*$/.test(prev.text)
-      if (prevEndsWord && /^[0-9.]/.test(part.text)) sep = /[0-9]$/.test(prev.text) || !prevEndsIdent ? '*' : '*'
+      if (prev.prefixWord) sep = ' '
+      else if (prevEndsWord && /^[0-9.]/.test(part.text)) sep = /[0-9]$/.test(prev.text) || !prevEndsIdent ? '*' : '*'
+      // A space before an accented parenthesis is already a parser
+      // juxtaposition boundary. Don't invent an editable multiplication node.
+      else if (part.accent && needsAccentBoundary(prev.text, part.text)) sep = ' '
       else if (part.text.startsWith('(') && prevEndsIdent && !prev.isCall) sep = '*'
       else if (prevEndsIdent && /^[A-Za-z_]/.test(part.text)) sep = ' '
       else if (/[)]$/.test(prev.text) && /^[0-9.]/.test(part.text)) sep = '*'
@@ -210,7 +232,7 @@ function engineOperand(nodes, write = engineNode) {
     const text = write(node)
     const next = nodes[i + 1]
     const isCall = isCallPair(node, next)
-    parts.push({ text, isCall })
+    parts.push({ text, isCall, accent: Object.hasOwn(ACCENT_MARKS, node.type), prefixWord: node.type === 'token' && node.kind === 'symbol' && node.value === '∁' })
   }
   const merged = []
   for (let i = 0; i < parts.length; i++) {
@@ -271,6 +293,7 @@ export function toEditorSource(doc) {
       case 'paren': return '(' + editableRow(node.body) + ')'
       case 'bracket': return '[' + editableRow(node.body) + ']'
       case 'abs': return '|' + editableRow(node.body) + '|'
+      case 'overline': case 'vector': return accentSource(node, editableRow)
       case 'floor': case 'ceil': return node.type + '(' + editableRow(node.body) + ')'
       case 'matrix': return '[' + node.cells.map(line => '[' + line.map(editableRow).join(', ') + ']').join(', ') + ']'
       default: return engineNode(node)
@@ -292,7 +315,8 @@ function plainRow(r) {
     // Keep distinct source tokens distinct after a plain-only paste. A
     // single authored identifier is already one piece and is never split.
     const joinsName = /[A-Za-z_][A-Za-z0-9_]*$/.test(previous) && /^[A-Za-z0-9_]/.test(next)
-    if (joinsName || (i > 0 && mixedNumberAt(r.children, i - 1) !== null)) parts.push(' ')
+    const joinsAccent = Object.hasOwn(ACCENT_MARKS, node.type) && needsAccentBoundary(previous, next)
+    if (joinsName || joinsAccent || (i > 0 && mixedNumberAt(r.children, i - 1) !== null)) parts.push(' ')
     parts.push(next)
     previous = next
   }
@@ -314,6 +338,7 @@ function plainNode(node) {
     case 'abs': return '|' + plainRow(node.body) + '|'
     case 'floor': return 'floor(' + plainRow(node.body) + ')'
     case 'ceil': return 'ceil(' + plainRow(node.body) + ')'
+    case 'overline': case 'vector': return accentSource(node, plainRow)
     case 'paren': return '(' + plainRow(node.body) + ')'
     case 'bracket': return '[' + plainRow(node.body) + ']'
     case 'sup': {
@@ -365,6 +390,8 @@ function latexToken(node) {
   const v = node.value
   if (node.kind === 'symbol' && v === 'deg') return BS + 'circ'
   if (node.kind === 'symbol' && v === 'prime') return BS + 'prime'
+  if (Object.hasOwn(LOGIC_LATEX, v)) return BS + LOGIC_LATEX[v]
+  if (Object.hasOwn(NUMBER_SET_LETTERS, v)) return BS + 'mathbb{' + NUMBER_SET_LETTERS[v] + '}'
   if (LATEX_SYMBOLS[v]) return LATEX_SYMBOLS[v]
   if (GREEK.includes(v)) return BS + v
   if (node.kind === 'identifier' && v.length > 1) return BS + 'mathrm{' + v.replace(/_/g, BS + '_') + '}'
@@ -380,6 +407,7 @@ function latexNode(node) {
   switch (node.type) {
     case 'token': return latexToken(node)
     case 'placeholder': return BS + 'square'
+    case 'overline': case 'vector': return BS + (node.type === 'overline' ? 'overline{' : 'vec{') + latexRow(node.body) + '}'
     case 'frac': return BS + 'frac{' + latexRow(node.numerator) + '}{' + latexRow(node.denominator) + '}'
     case 'sqrt': return BS + 'sqrt{' + latexRow(node.radicand) + '}'
     case 'nthroot': return BS + 'sqrt[' + latexRow(node.index) + ']{' + latexRow(node.radicand) + '}'
