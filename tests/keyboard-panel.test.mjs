@@ -146,3 +146,11 @@ test('Quantifier keys start statements without becoming ordinary names', () => {
     assert.equal(toEngineSource(doc).source, value + 'x, x ∈ ℝ')
   }
 })
+
+test('Connectives remain token boundaries inside a compound expression', () => {
+  const doc = createDocument([
+    token('p', 'identifier'), logicInsertion('and'), token('q', 'identifier'),
+    logicInsertion('or'), token('r', 'identifier'),
+  ])
+  assert.equal(toEngineSource(doc).source, 'p ∧ q ∨ r')
+})

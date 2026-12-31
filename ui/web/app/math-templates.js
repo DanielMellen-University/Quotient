@@ -189,7 +189,12 @@ logicFamily('quantifiers', 'Quantifiers', [
   ['exists', '∃', 'There exists', 'symbol'],
 ])
 
-for (const name of ['and', 'or', 'not', 'xor', 'union', 'intersection', 'emptyset']) {
+logicFamily('connectives', 'Logical connectives', [
+  ['and', '∧', 'Logical and'],
+  ['or', '∨', 'Logical or'],
+])
+
+for (const name of ['not', 'xor', 'union', 'intersection', 'emptyset']) {
   add(name, 'logic', () => ({ nodes: [id(name)] }))
 }
 
