@@ -178,5 +178,14 @@ class SinRunsTest(unittest.TestCase):
         failures = bench.judge(doc)
         self.assertEqual([c["id"] for c in failures], ["eval_sin_100k"])
 
+    def test_ratio_equal_to_budget_passes(self):
+        doc = sample()
+        doc["cases"][0]["median_ms"] = 0.450
+        doc["cases"][1]["median_ms"] = 1.800
+        doc["cases"][1]["min_ms"] = 1.700
+        doc["cases"][1]["p95_ms"] = 1.900
+        self.assertEqual(bench.judge(doc), [])
+        self.assertAlmostEqual(doc["cases"][1]["ratio"], 4.0)
+
 if __name__ == "__main__":
     unittest.main()
