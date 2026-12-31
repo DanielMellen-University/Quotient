@@ -833,6 +833,54 @@ priv fn wasm_route_integrate(s: str) -> CalculusResult fails { CalculusError } {
     mk_res(.Integrate, "${bt} + C", "${bl} + C", [], e_str)
 }
 
+priv fn wasm_subst(expr: quotient_engine.ast.Expr, v: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { CalculusError } {
+    match expr {
+        .Var(n) => if n == v { value.clone() } else { .Var(n.clone()) },
+        .Add(xs) => { let o: Vec<quotient_engine.ast.Expr> = []; for it in xs { o.push(wasm_subst(it, v, value.clone())?) }; .Add(move o) },
+        .Mul(xs) => { let o: Vec<quotient_engine.ast.Expr> = []; for it in xs { o.push(wasm_subst(it, v, value.clone())?) }; .Mul(move o) },
+        .Div(a, b) => .Div(bx(wasm_subst(unbx(a)?, v, value.clone())?), bx(wasm_subst(unbx(b)?, v, value.clone())?)),
+        .Pow(a, b) => .Pow(bx(wasm_subst(unbx(a)?, v, value.clone())?), bx(wasm_subst(unbx(b)?, v, value.clone())?)),
+        .Neg(a) => .Neg(bx(wasm_subst(unbx(a)?, v, value.clone())?)),
+        .Call(n, xs) => { let o: Vec<quotient_engine.ast.Expr> = []; for it in xs { o.push(wasm_subst(it, v, value.clone())?) }; .Call(n.clone(), move o) },
+        _ => expr.clone(),
+    }
+}
+
+priv fn wasm_other_symbol(expr: quotient_engine.ast.Expr, v: str) -> bool {
+    let names = try { quotient_engine.ast.free_vars(expr.clone())? } catch { _ => return false }
+    for n in names { if n != v { return true } }
+    false
+}
+
+priv fn wasm_nested_call(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Call(n, xs) { return (n == "int" || n == "integrate" || n == "definite_integral") && xs.len() == 4u64 }
+    false
+}
+
+priv fn wasm_definite_value(expr: quotient_engine.ast.Expr, v: str, lo: quotient_engine.ast.Expr, hi: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { CalculusError } {
+    let reduced = expr.clone()
+    if wasm_nested_call(expr.clone()) {
+        if expr is .Call(_, xs) {
+            let iv = if xs[1u64] is .Var(name) { name.clone() } else { fail .InvalidRequest("variable") }
+            reduced = wasm_definite_value(xs[0u64].clone(), iv, xs[2u64].clone(), xs[3u64].clone())?
+        }
+    }
+    if wasm_other_symbol(reduced.clone(), v) {
+        let .Some(anti) = compact_antideriv(reduced.clone(), v) else { fail .Unsupported("integrand") }
+        let upper = wasm_subst(anti.clone(), v, hi.clone())?
+        let lower = wasm_subst(anti, v, lo.clone())?
+        return simplify_expr(.Add([upper, .Neg(bx(lower))]))
+    }
+    let vars: Map<str, f64> = Map.new()
+    let a = try { quotient_engine.numeric.evaluate(lo, vars, .Rad)? } catch { _ => fail .InvalidRequest("lower bound") }
+    let b = try { quotient_engine.numeric.evaluate(hi, vars, .Rad)? } catch { _ => fail .InvalidRequest("upper bound") }
+    if abs_f64(a - b) < 1e-12 { return num_i64(0) }
+    let h = (b - a) / 200.0
+    let sum = (eval_at(reduced.clone(), v, a) ?? 0.0) + (eval_at(reduced.clone(), v, b) ?? 0.0)
+    for i in 1..200 { sum = sum + (if i % 2 == 0 { 2.0 } else { 4.0 }) * (eval_at(reduced.clone(), v, a + i.to_f64() * h) ?? 0.0) }
+    .Float(sum * h / 3.0)
+}
+
 priv fn wasm_route_definite(s: str) -> CalculusResult fails { CalculusError } {
     let e_str = ""; let v = "x"; let lo_s = ""; let hi_s = ""
     if starts_with(s, "int_") {
@@ -853,12 +901,11 @@ priv fn wasm_route_definite(s: str) -> CalculusResult fails { CalculusError } {
         else { fail .InvalidRequest("definite_integral") }
     }
     let expr = simplify_expr(parse_one_expr(e_str)?)
-    let a = eval_constant_f64(lo_s)?; let b = eval_constant_f64(hi_s)?
-    if abs_f64(a - b) < 1e-12 { return mk_num(.DefiniteIntegral, 0.0, e_str) }
-    let h = (b - a) / 200.0
-    let sum = (eval_at(expr.clone(), v, a) ?? 0.0) + (eval_at(expr.clone(), v, b) ?? 0.0)
-    for i in 1..200 { sum = sum + (if i % 2 == 0 { 2.0 } else { 4.0 }) * (eval_at(expr.clone(), v, a + i.to_f64() * h) ?? 0.0) }
-    mk_num(.DefiniteIntegral, sum * h / 3.0, e_str)
+    let lo = parse_one_expr(lo_s)?
+    let hi = parse_one_expr(hi_s)?
+    let value = wasm_definite_value(expr, v, lo, hi)?
+    if value is .Float(n) { return mk_num(.DefiniteIntegral, n, e_str) }
+    mk_expr(.DefiniteIntegral, value, e_str)
 }
 
 priv fn wasm_route_limit(s: str) -> CalculusResult fails { CalculusError } {
