@@ -29,6 +29,7 @@ const state = {
 let engine
 const packs = createPackLoader()
 let solveSeq = 0
+let pendingSolve = null
 const graph = new GraphView($('graph-canvas'))
 let frameQueued = false
 let settleTimer = 0
@@ -290,16 +291,31 @@ function packErrorHtml(message) {
     '<div class="result-actions"><button type="button" class="secondary" data-act="retry-pack">Try again</button></div></div>'
 }
 
+function cancelPendingSolve() {
+  if (pendingSolve?.seq !== solveSeq) return false
+  pendingSolve = null
+  solveSeq++
+  if ($('solve-output').querySelector('.pack-loading')) $('solve-output').innerHTML = emptyHtml()
+  return true
+}
+
 async function solve() {
   keyboardRetry = null
   const text = $('solve-input').value.trim()
   const seq = ++solveSeq
-  const op = state.operation ? getOperationSafe(state.operation) : operationForChip(state.action)
-  const packId = packForOperation(op.id, text, t => packForSolve(t, state.action))
+  const action = state.action
+  const angleMode = engine.angleMode
+  const op = state.operation ? getOperationSafe(state.operation) : operationForChip(action)
+  const packId = packForOperation(op.id, text, t => packForSolve(t, action))
+  pendingSolve = { seq, text }
   // Show the indicator only when this solve has to wait for a pack download.
-  if (packs.isAvailable(packId) && !packs.isLoaded(packId)) $('solve-output').innerHTML = packLoadingHtml(packId)
+  if (packs.isAvailable(packId) && !packs.isLoaded(packId)) {
+    state.solved = null
+    $('solve-output').innerHTML = packLoadingHtml(packId)
+  }
   const got = await packs.load(packId)
   if (seq !== solveSeq) return
+  pendingSolve = null
   if (got.status === 'error') {
     state.solved = null
     $('solve-output').innerHTML = packErrorHtml(got.message)
@@ -312,30 +328,30 @@ async function solve() {
       r = packAnswer(response, 'Linear algebra') || packComputationError(response)
     } catch { /* ordinary solver still serves requests the pack cannot answer */ }
   }
-  if (!r && engine.angleMode === 'rad' && op.id === 'calculus.derivative' && got.status === 'ready') {
+  if (!r && angleMode === 'rad' && op.id === 'calculus.derivative' && got.status === 'ready') {
     try {
       const response = got.instance.call({ v: 2, op: 'calculus.diff', input: { source: text } })
       r = packAnswer(response, 'Derivative')
     } catch { /* continue to the existing Solve bridge if needed */ }
   }
   if (!r) {
-    if (engine.angleMode === 'deg') engine.bind(bindings())
-    const bridge = engine.solve(text, state.action)
+    if (angleMode === 'deg') engine.bind(bindings())
+    const bridge = engine.solve(text, action)
     r = bridge
-    if (engine.angleMode === 'rad' && op.id === 'solve.auto' && packId === 'calculus' && got.status === 'ready') {
+    if (angleMode === 'rad' && op.id === 'solve.auto' && packId === 'calculus' && got.status === 'ready') {
       try {
         const response = got.instance.call({ v: 2, op: 'calculus.auto', input: { source: text } })
         r = withSolveDetails(packAnswer(response, response?.result?.op || 'Calculus'), bridge)
       } catch { /* an unavailable pack answer cannot replace a supported bridge result */ }
     }
-    if (engine.angleMode === 'rad' && op.solveChip && packId === 'algebra' && got.status === 'ready') {
+    if (angleMode === 'rad' && op.solveChip && packId === 'algebra' && got.status === 'ready') {
       try {
         const response = got.instance.call(algebraPackInput(text, op.engineCommand, bridge.op))
         r = withSolveDetails(packAnswer(response, response?.result?.op || 'Algebra'), bridge)
       } catch { /* preserve the bridge result for unsupported pack responses */ }
     }
   }
-  state.solved = { text, r, action: state.action, angleMode: engine.angleMode }
+  state.solved = { text, r, action, angleMode }
   $('solve-output').innerHTML = resultHtml(text, r)
   if (state.view === 'split' && r.ok && r.plottable) graphThis()
 }
@@ -1198,7 +1214,10 @@ function wireShell() {
   for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', guard(() => setView(t.dataset.view)))
   $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
   $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solveSafely() }))
-  $('solve-input').addEventListener('input', guard(updateHint))
+  $('solve-input').addEventListener('input', guard(() => {
+    if (pendingSolve && pendingSolve.text !== $('solve-input').value.trim()) cancelPendingSolve()
+    updateHint()
+  }))
   $('solve-input').addEventListener('keydown', guard(e => {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solveSafely() }
   }))

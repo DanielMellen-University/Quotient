@@ -235,6 +235,22 @@ scenario('QT266 an Auto integral renders the current calculus pack answer and ke
   return 'fresh pack result differs from legacy formatting, with graph handoff'
 })
 
+scenario('QT266 editing while linalg loads abandons the old result and the spinner', async site => {
+  site.modes['packs/quotient_linalg.wasm'] = 'hold'
+  const page = await open(site, '')
+  await solveText(page, '[[2,0],[0,4]]^-1')
+  await page.waitFor(async () => (await output(page)).loading, 5000, 'the held pack did not show loading')
+  await page.clickLabel('Math input')
+  await page.key('a', 2)
+  await site.session.send('Input.insertText', { text: 'x + 9' })
+  assert(!(await output(page)).loading, 'the obsolete spinner survived editing')
+  site.release()
+  await page.waitFor(() => page.evaluate("window.__quotientPacks.isLoaded('linalg')"), 5000, 'the released pack did not finish')
+  assert(!(await output(page)).answer, 'an obsolete matrix response replaced the edited problem')
+  assert(site.packRequests('quotient_linalg.wasm') === 1, 'editing reloaded the existing pack')
+  return 'completed lazy load cannot update a changed, unsubmitted input'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')
