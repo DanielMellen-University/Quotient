@@ -239,6 +239,7 @@ export const CALCULUS_KEY_FAMILIES = Object.freeze([
   ]],
   ['limits', 'Limits', [
     ['calculus-limit', 'lim', 'Limit at a point'],
+    ['calculus-limit-infinity', 'lim→∞', 'Limit as x approaches infinity'],
   ]],
 ].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
   keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
@@ -282,6 +283,7 @@ function limitTemplate(target) {
 }
 
 add('calculus-limit', 'calculus', () => limitTemplate())
+add('calculus-limit-infinity', 'calculus', () => limitTemplate([sym('inf')]))
 add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]), order: row([num(2)]) }, ['variable', 'order'])] }))
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('subsup', 'calculus', () => ({ nodes: [subsup(emptyRow(), emptyRow(), emptyRow())], baseSlot: 'base' }))

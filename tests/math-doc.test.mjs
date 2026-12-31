@@ -1631,3 +1631,12 @@ test('QT-144 limit leaves the approach point editable and preserves the expressi
   assert.equal(source(doc).source, 'limit(x, x, 2)')
   assert.equal(toLatex(doc), '\\lim_{x\\to 2} x')
 })
+
+test('QT-144 infinity preset places the caret in the function body', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'calculus-limit-infinity', edit)
+  assert.equal(pathKey(doc.caret.path), '0.body')
+  insertNode(doc, id('x'))
+  assert.equal(source(doc).source, 'limit(x, x, inf)')
+  assert.equal(toLatex(doc), '\\lim_{x\\to \\infty} x')
+})
