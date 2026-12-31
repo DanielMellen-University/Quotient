@@ -1,7 +1,7 @@
 // Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
-import { MAX_POINT_LABEL, MAX_TABLE_COORDINATE, POINT_LABEL_CHOICES, analyzePointList, plotPointList, pointList, resolvePointLabel, updatePointLabel } from './graph-points.js'
+import { MAX_POINT_LABEL, MAX_TABLE_COORDINATE, POINT_LABEL_CHOICES, analyzePointList, plotPointList, plotPointTable, pointList, resolvePointLabel, tableCoordinate, updatePointLabel } from './graph-points.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
@@ -495,6 +495,10 @@ function loadGraphPack() {
   })
 }
 
+function graphPointStyle(row, bound) {
+  return { ...row.pointLabel, text: resolvePointLabel(row.pointLabel.text, bound, fmt) }
+}
+
 function resample(coarse) {
   if (state.view === 'solve' || graph.w <= 1) return
   loadGraphPack()
@@ -504,7 +508,13 @@ function resample(coarse) {
   const wide = graph.bounds(0.5)
   const curves = []
   for (const r of state.rows) {
-    if (!isGraphExpression(r) || !r.visible || !r.source.trim()) continue
+    if (!r.visible) continue
+    if (r.type === 'table') {
+      const plot = plotPointTable(r.pointTable)
+      if (plot.ok) curves.push({ ...plot, id: r.id, color: r.color, pointStyle: graphPointStyle(r, b) })
+      continue
+    }
+    if (!isGraphExpression(r) || !r.source.trim()) continue
     const a = analyzeGraphRow(r.source)
     if (a.state !== 'valid' || a.kind === 'slider') continue
     const params = a.params.map(p => p + '=' + b[p]).join(',')
@@ -521,8 +531,7 @@ function resample(coarse) {
       if (!c || c.ok !== res.ok) renderSub(r)
     }
     if (r.cache.ok) {
-      const pointStyle = r.cache.kind === 'point'
-        ? { ...r.pointLabel, text: resolvePointLabel(r.pointLabel.text, b, fmt) } : null
+      const pointStyle = r.cache.kind === 'point' ? graphPointStyle(r, b) : null
       curves.push({
         id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments,
         fill: r.cache.fill, rects: r.cache.rects, endpoints: r.cache.endpoints,
@@ -995,6 +1004,16 @@ function wireRail() {
   wirePointerReorder(rows, rowOf)
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
+    if (r?.type === 'table' && e.target.matches('[data-point-cell]')) {
+      const axis = e.target.dataset.pointCell
+      const cell = r.pointTable[Number(e.target.dataset.pointIndex)]
+      if (cell && (axis === 'x' || axis === 'y')) {
+        cell[axis] = e.target.value.slice(0, MAX_TABLE_COORDINATE)
+        e.target.setAttribute('aria-invalid', String(!!cell[axis].trim() && tableCoordinate(cell[axis]) === null))
+        resample(false)
+      }
+      return
+    }
     if (r && e.target.matches('[data-point-label]')) {
       if (updatePointLabel(r.pointLabel, e.target.dataset.pointLabel, e.target.value)) resample(false)
       return
@@ -1029,6 +1048,7 @@ function wireRail() {
       const preview = rowEl(r).querySelector('.row-item-preview')
       if (preview) {
         preview.hidden = !r.visible
+        if (r.type === 'table') resample(false)
         return
       }
       if (!r.visible && graph.selected === r.id) closeCurveMenu()
