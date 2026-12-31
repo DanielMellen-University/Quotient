@@ -165,10 +165,26 @@ add('factorial', 'operators', () => ({ nodes: [sym('!')] }))
 add('floor', 'operators', () => ({ nodes: [floor(emptyRow())] }))
 add('ceil', 'operators', () => ({ nodes: [ceil(emptyRow())] }))
 
-// Logic and sets tab
-for (const name of ['in', 'notin', 'forall', 'exists', 'and', 'or', 'not', 'xor', 'union', 'intersection', 'subset', 'emptyset']) {
+// Logic and sets tab. Keep the key metadata and its insertion in one place.
+const logicFamilies = []
+function logicFamily(id, label, definitions) {
+  const keys = definitions.map(([id, caption, label, kind = 'operator']) => {
+    add(id, 'logic', () => ({ nodes: [token(caption, kind)] }))
+    return Object.freeze({ id, caption, label })
+  })
+  logicFamilies.push(Object.freeze({ id, label, keys: Object.freeze(keys) }))
+}
+
+logicFamily('membership', 'Membership and inclusion', [
+  ['in', '∈', 'Is an element of'],
+  ['notin', '∉', 'Is not an element of'],
+])
+
+for (const name of ['forall', 'exists', 'and', 'or', 'not', 'xor', 'union', 'intersection', 'subset', 'emptyset']) {
   add(name, 'logic', () => ({ nodes: [id(name)] }))
 }
+
+export const LOGIC_KEY_FAMILIES = Object.freeze(logicFamilies)
 
 // Calculus tab
 add('double-integral', 'calculus', () => ({ nodes: [bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable'])] }))

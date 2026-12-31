@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, MATRIX_PRESETS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, LOGIC_KEY_FAMILIES, MATRIX_PRESETS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -147,6 +147,26 @@ function mountTrigGroup(dock, contents) {
       button.dataset.trigKey = name
       button.setAttribute('aria-label', 'Insert ' + name)
       connectTemplateButton(button, dock, name)
+      family.append(button)
+    }
+    contents.append(family)
+  }
+}
+
+function mountLogicKeys(dock, contents) {
+  const doc = dock.ownerDocument
+  for (const { id, label, keys } of LOGIC_KEY_FAMILIES) {
+    const family = node(doc, 'div', 'keyboard-logic-family')
+    family.dataset.logicFamily = id
+    family.setAttribute('role', 'group')
+    family.setAttribute('aria-label', label)
+    for (const key of keys) {
+      const button = node(doc, 'button', 'keyboard-template', key.caption)
+      button.type = 'button'
+      button.dataset.logicKey = key.id
+      button.setAttribute('aria-label', key.label)
+      button.title = key.label
+      connectTemplateButton(button, dock, key.id)
       family.append(button)
     }
     contents.append(family)
@@ -407,6 +427,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.setAttribute('aria-labelledby', button.id)
     contents.dataset.keyboardGroup = tab.id
     if (tab.id === 'basic') mountBasicKeys(doc, dock, contents)
+    else if (tab.id === 'logic') mountLogicKeys(dock, contents)
     else if (tab.id === 'trig') mountTrigGroup(dock, contents)
     else if (tab.id === 'matrix') closeMatrixPicker = mountMatrixKeys(dock, contents)
     else if (tab.id === 'greek-lower') mountGreekKeys(dock, contents, GREEK_LOWER_KEYS)

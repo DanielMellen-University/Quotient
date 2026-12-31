@@ -5,7 +5,7 @@ import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardIn
 
 import { createDocument } from '../ui/web/app/math-doc.js'
 import { insertNode, insertTemplate } from '../ui/web/app/math-edit.js'
-import { insertTemplateByName, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
+import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
 
 function verifyMatrixPresets(family, expected) {
   const presets = MATRIX_PRESETS.filter(spec => spec.family === family)
@@ -111,4 +111,19 @@ test('Matrix exposes row vector widths two through six', () => {
 test('Matrix exposes column vector heights two through seven', () => {
   verifyMatrixPresets('Column vector', [[2, 1], [3, 1], [4, 1], [5, 1], [6, 1], [7, 1]])
   assert.equal(new Set(MATRIX_PRESETS.map(key => key.id)).size, 15)
+})
+
+function logicInsertion(id, children = []) {
+  const doc = createDocument(children)
+  doc.caret.offset = children.length
+  insertTemplateByName(doc, id, { insertNode, insertTemplate })
+  return doc.root.children.at(-1)
+}
+
+test('Logic membership keys insert actual relation glyphs as operator tokens', () => {
+  const family = LOGIC_KEY_FAMILIES.find(item => item.id === 'membership')
+  assert.deepEqual(family.keys.slice(0, 2).map(key => key.id), ['in', 'notin'])
+  for (const [key, value] of [['in', '∈'], ['notin', '∉']]) {
+    assert.deepEqual(logicInsertion(key), { type: 'token', kind: 'operator', value })
+  }
 })
