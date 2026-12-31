@@ -21,6 +21,8 @@ SCHEMA = "quotient.engine.benchmarks.v1"
 # The sin evaluation sits close to its budget on shared runners, so its
 # result is the median of several whole benchmark runs.
 SIN_CASE = "eval_sin_100k"
+SIN_BASELINE_CASE = "eval_poly_100k"
+SIN_RATIO_BUDGET = 4.0
 SIN_RUNS = 5
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
