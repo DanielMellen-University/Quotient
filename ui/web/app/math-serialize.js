@@ -169,10 +169,35 @@ function joinFactors(parts) {
   return out
 }
 
+function integerRow(r) {
+  const t = singleToken(r)
+  return t !== null && t.kind === 'number' && /^[0-9]+$/.test(t.value) ? t.value : null
+}
+
+function mixedNumberAt(nodes, i) {
+  const whole = nodes[i]
+  const fraction = nodes[i + 1]
+  if (whole?.type !== 'token' || whole.kind !== 'number' || !/^[0-9]+$/.test(whole.value)) return null
+  if (fraction?.type !== 'frac') return null
+  const numerator = integerRow(fraction.numerator)
+  const denominator = integerRow(fraction.denominator)
+  if (numerator === null || denominator === null) return null
+  return whole.value + ' ' + numerator + '/' + denominator
+}
+
 function engineOperand(nodes, write = engineNode) {
   const parts = []
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]
+    const mixed = mixedNumberAt(nodes, i)
+    if (mixed !== null) {
+      // Group the mixed number when it stands beside another factor or a factorial.
+      const after = nodes[i + 2]
+      const grouped = (parts.length > 0 && !parts[parts.length - 1].prefix) || after !== undefined
+      parts.push({ text: grouped ? '(' + mixed + ')' : mixed })
+      i++
+      continue
+    }
     if (node.type === 'token' && node.value === '!') {
       if (parts.length) parts[parts.length - 1].text += '!'
       else parts.push({ text: '!' })
