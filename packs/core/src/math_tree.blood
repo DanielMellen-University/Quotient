@@ -34,11 +34,6 @@ struct Branch {
     condition: Option<Node>,
 }
 
-struct Step {
-    index: u64,
-    slot: str,
-}
-
 const MAX_DEPTH: u64 = 64u64
 
 fn invalid(message: str) -> TreeError { TreeError { code: "INVALID_REQUEST", message: message.clone(), slot: .None } }
@@ -56,24 +51,16 @@ fn text_field(value: quotient_engine.json_value.Json, key: str) -> Option<str> {
     .None
 }
 
-fn path_key(path: Vec<Step>) -> str {
-    if path.is_empty() { return "root" }
+fn step_path(prefix: str, index: u64, slot: str) -> str {
     let out = std.bytes.Bytes.new()
-    let first = true
-    for step in path {
-        if !first { out.push_byte(47u8) }
-        first = false
-        out.push_u64(step.index)
-        out.push_byte(46u8)
-        out.push_str(step.slot)
+    if prefix.len() > 0u64 {
+        out.push_str(prefix)
+        out.push_byte(47u8)
     }
+    out.push_u64(index)
+    out.push_byte(46u8)
+    out.push_str(slot)
     std.bytes.Bytes.into_str(move out) ?? "root"
-}
-
-fn child_path(path: Vec<Step>, index: u64, slot: str) -> Vec<Step> {
-    let next = path.clone()
-    next.push(Step { index: index, slot: slot.clone() })
-    next
 }
 
 fn decode_row(value: quotient_engine.json_value.Json, depth: u64) -> Node fails { TreeError } {
@@ -613,76 +600,91 @@ fn engine_node(node: Node) -> str {
     }
 }
 
-fn first_some(a: Option<str>, move b: Option<str>) -> Option<str> {
-    if a is .Some(v) { return .Some(v.clone()) }
-    b
-}
-
-fn find_empty(node: Node, path: Vec<Step>) -> Option<str> {
+fn find_empty(node: Node, prefix: str) -> Option<str> {
     if node is .Row(children) {
-        if is_empty_row(node) { return .Some(path_key(path)) }
+        if is_empty_row(node) { return .Some(if prefix.len() == 0u64 { "root" } else { prefix.clone() }) }
         let index: u64 = 0u64
         for child in children {
-            if empty_in_child(child, path.clone(), index) is .Some(found) { return .Some(found) }
+            if empty_in_child(child, prefix, index) is .Some(found) { return .Some(found) }
             index += 1u64
         }
     }
     .None
 }
 
-fn slot_empty(node: Node, path: Vec<Step>, index: u64, name: str) -> Option<str> {
-    find_empty(node, child_path(path, index, name))
+fn slot_empty(node: Node, prefix: str, index: u64, name: str) -> Option<str> {
+    find_empty(node, step_path(prefix, index, name))
 }
 
-fn boxed_empty(node: Box<Node>, path: Vec<Step>, index: u64, name: str) -> Option<str> {
-    find_empty(view_node(node), child_path(path, index, name))
+fn boxed_empty(node: Box<Node>, prefix: str, index: u64, name: str) -> Option<str> {
+    find_empty(view_node(node), step_path(prefix, index, name))
 }
 
-fn opt_empty(node: Option<Box<Node>>, path: Vec<Step>, index: u64, name: str) -> Option<str> {
-    if node is .Some(n) { return boxed_empty(n, path, index, name) }
+fn opt_empty(node: Option<Box<Node>>, prefix: str, index: u64, name: str) -> Option<str> {
+    if node is .Some(n) { return boxed_empty(n, prefix, index, name) }
     .None
 }
 
-fn empty_in_child(child: Node, path: Vec<Step>, index: u64) -> Option<str> {
+fn empty_in_child(child: Node, prefix: str, index: u64) -> Option<str> {
     match child {
         .Row(_) => .None,
         .Token(_, _) => .None,
         .Placeholder => .None,
-        .Frac(n, d) => first_some(boxed_empty(n, path.clone(), index, "numerator"), boxed_empty(d, path.clone(), index, "denominator")),
-        .Sup(b, u) => first_some(boxed_empty(b, path.clone(), index, "base"), boxed_empty(u, path.clone(), index, "upper")),
-        .Sub(b, l) => first_some(boxed_empty(b, path.clone(), index, "base"), boxed_empty(l, path.clone(), index, "lower")),
-        .SubSup(b, l, u) => first_some(boxed_empty(b, path.clone(), index, "base"), first_some(boxed_empty(l, path.clone(), index, "lower"), boxed_empty(u, path.clone(), index, "upper"))),
-        .Sqrt(r) => boxed_empty(r, path.clone(), index, "radicand"),
-        .NthRoot(i, r) => first_some(boxed_empty(i, path.clone(), index, "index"), boxed_empty(r, path.clone(), index, "radicand")),
-        .LogBase(b, a) => first_some(boxed_empty(b, path.clone(), index, "base"), boxed_empty(a, path.clone(), index, "argument")),
-        .Delim(_, body) => boxed_empty(body, path.clone(), index, "body"),
+        .Frac(n, d) => {
+            if boxed_empty(n, prefix, index, "numerator") is .Some(f) { return .Some(f) }
+            boxed_empty(d, prefix, index, "denominator")
+        },
+        .Sup(b, u) => {
+            if boxed_empty(b, prefix, index, "base") is .Some(f) { return .Some(f) }
+            boxed_empty(u, prefix, index, "upper")
+        },
+        .Sub(b, l) => {
+            if boxed_empty(b, prefix, index, "base") is .Some(f) { return .Some(f) }
+            boxed_empty(l, prefix, index, "lower")
+        },
+        .SubSup(b, l, u) => {
+            if boxed_empty(b, prefix, index, "base") is .Some(f) { return .Some(f) }
+            if boxed_empty(l, prefix, index, "lower") is .Some(f) { return .Some(f) }
+            boxed_empty(u, prefix, index, "upper")
+        },
+        .Sqrt(r) => boxed_empty(r, prefix, index, "radicand"),
+        .NthRoot(i, r) => {
+            if boxed_empty(i, prefix, index, "index") is .Some(f) { return .Some(f) }
+            boxed_empty(r, prefix, index, "radicand")
+        },
+        .LogBase(b, a) => {
+            if boxed_empty(b, prefix, index, "base") is .Some(f) { return .Some(f) }
+            boxed_empty(a, prefix, index, "argument")
+        },
+        .Delim(_, body) => boxed_empty(body, prefix, index, "body"),
         .BigOp(_, body, lower, upper, variable) => {
-            first_some(opt_empty(lower, path.clone(), index, "lower"),
-                first_some(opt_empty(upper, path.clone(), index, "upper"),
-                    first_some(boxed_empty(body, path.clone(), index, "body"), opt_empty(variable, path.clone(), index, "variable"))))
+            if opt_empty(lower, prefix, index, "lower") is .Some(f) { return .Some(f) }
+            if opt_empty(upper, prefix, index, "upper") is .Some(f) { return .Some(f) }
+            if boxed_empty(body, prefix, index, "body") is .Some(f) { return .Some(f) }
+            opt_empty(variable, prefix, index, "variable")
         },
         .Deriv(_, body, variable, order) => {
-            first_some(boxed_empty(body, path.clone(), index, "body"),
-                first_some(opt_empty(variable, path.clone(), index, "variable"), opt_empty(order, path.clone(), index, "order")))
+            if boxed_empty(body, prefix, index, "body") is .Some(f) { return .Some(f) }
+            if opt_empty(variable, prefix, index, "variable") is .Some(f) { return .Some(f) }
+            opt_empty(order, prefix, index, "order")
         },
         .Piecewise(branches, otherwise) => {
             let b: u64 = 0u64
             for branch in branches {
-                if slot_empty(branch.value, path.clone(), index, join_index("value:", b)) is .Some(found) { return .Some(found) }
+                if slot_empty(branch.value, prefix, index, join_index("value:", b)) is .Some(f) { return .Some(f) }
                 if branch.condition is .Some(c) {
-                    if slot_empty(c, path.clone(), index, join_index("condition:", b)) is .Some(found) { return .Some(found) }
+                    if slot_empty(c, prefix, index, join_index("condition:", b)) is .Some(f) { return .Some(f) }
                 }
                 b += 1u64
             }
-            if otherwise is .Some(o) { return boxed_empty(o, path.clone(), index, "otherwise") }
-            .None
+            opt_empty(otherwise, prefix, index, "otherwise")
         },
         .Matrix(rows) => {
             let r: u64 = 0u64
             for line in rows {
                 let c: u64 = 0u64
                 for cell in line {
-                    if slot_empty(cell, path.clone(), index, cell_name(r, c)) is .Some(found) { return .Some(found) }
+                    if slot_empty(cell, prefix, index, cell_name(r, c)) is .Some(f) { return .Some(f) }
                     c += 1u64
                 }
                 r += 1u64
@@ -701,7 +703,7 @@ pub fn tree_to_source(tree: quotient_engine.json_value.Json) -> Result<str, Tree
             if text_field(root_value, "type") is .None { root_value = inner }
         }
         let root = decode_row(root_value, 0u64)?
-        if find_empty(root, []) is .Some(slot_key) {
+        if find_empty(root, "") is .Some(slot_key) {
             fail TreeError { code: "INCOMPLETE_INPUT", message: "Structured input has an empty slot", slot: .Some(slot_key) }
         }
         .Ok(row_text(root))
