@@ -69,3 +69,9 @@ test('operator round trip: factorials', () => {
   roundTrip([paren([n(2), op('+'), n(3)]), op('!')], 'factorial(2 + 3)')
   roundTrip([floor(id('x')), op('!')], 'factorial(floor(x))')
 })
+
+test('operator round trip: limit arrows', () => {
+  roundTrip([token('lim', 'identifier'), id('x'), token('→', 'symbol'), n(0), id('x')], 'limit(x, x -> 0)')
+  roundTrip([id('lim'), id('x'), op('->'), token('∞', 'symbol'), paren([n(1), op('/'), id('x')])], 'limit(1 / x, x -> inf)')
+  roundTrip([bigop('limit', { body: id('x'), variable: id('x'), lower: n(0) })], 'limit(x, x, 0)')
+})
