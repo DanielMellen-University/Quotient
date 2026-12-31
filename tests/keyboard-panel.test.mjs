@@ -162,3 +162,10 @@ test('Implication does not insert the assignment arrow', () => {
   ])
   assert.equal(toEngineSource(doc).source, 'p ⇒ q ⊕ r')
 })
+
+test('Negation is a prefix glyph rather than a binary connective', () => {
+  const negation = logicInsertion('not')
+  const doc = createDocument([negation, token('p', 'identifier'), logicInsertion('and'), token('q', 'identifier')])
+  assert.equal(negation.kind, 'symbol')
+  assert.equal(toEngineSource(doc).source, '¬p ∧ q')
+})

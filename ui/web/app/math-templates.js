@@ -194,9 +194,10 @@ logicFamily('connectives', 'Logical connectives', [
   ['or', '∨', 'Logical or'],
   ['xor', '⊕', 'Exclusive or'],
   ['implies', '⇒', 'Implies'],
+  ['not', '¬', 'Logical not', 'symbol'],
 ])
 
-for (const name of ['not', 'union', 'intersection', 'emptyset']) {
+for (const name of ['union', 'intersection', 'emptyset']) {
   add(name, 'logic', () => ({ nodes: [id(name)] }))
 }
 
