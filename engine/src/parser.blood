@@ -648,6 +648,52 @@ priv fn join_logic(move left: Node, move right: Node, name: str, cursor: Cursor,
     Node { expr: .Call(name.clone(), [move left.expr, move right.expr]), height: height }
 }
 
+priv fn set_or_piecewise(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { ParseError } {
+    // A brace group is a set literal unless it has a relation, a colon, if, or otherwise.
+    let nesting = 0u64
+    let i = cursor.at
+    let piecewise_form = false
+    while i < cursor.tokens.len() {
+        let t = cursor.tokens[i]
+        match t.kind {
+            .LParen | .LBracket | .LBrace => nesting += 1u64,
+            .RParen | .RBracket => if nesting > 0u64 { nesting -= 1u64 },
+            .RBrace => {
+                if nesting == 0u64 { break }
+                nesting -= 1u64
+            },
+            .Colon | .Eq | .Lt | .Le | .Gt | .Ge => if nesting == 0u64 { piecewise_form = true },
+            .Ident => if nesting == 0u64 && (t.text == "if" || t.text == "otherwise") { piecewise_form = true },
+            _ => (),
+        }
+        i += 1u64
+    }
+    if piecewise_form { return piecewise(mut cursor, opener, depth)? }
+    let items: Vec<quotient_engine.ast.Expr> = []
+    let maximum = 0u64
+    if !(peek(cursor) is .Some(.RBrace)) {
+        loop {
+            let item = try {
+                parse_bp(mut cursor, 0u64, depth + 1u64)?
+            } catch {
+                error => {
+                    if error.kind == .UnexpectedEnd { fail unclosed(cursor, opener) }
+                    fail move error
+                },
+            }
+            if item.height > maximum { maximum = item.height }
+            items.push(move item.expr)
+            if !(peek(cursor) is .Some(.Comma)) { break }
+            cursor.at += 1u64
+            if peek(cursor) is .Some(.RBrace) { break }
+        }
+    }
+    expect_close(mut cursor, .RBrace, opener)?
+    let height = maximum + 1u64
+    check_height(height, cursor, opener)?
+    Node { expr: .Call("set", move items), height: height }
+}
+
 priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     if cursor.at == cursor.tokens.len() { fail at_end(cursor.source_end) }
     let at = cursor.at
@@ -675,7 +721,7 @@ priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
         .Plus => parse_bp(mut cursor, 30u64, depth + 1u64)?,
         .LParen => group(mut cursor, at, depth)?,
         .LBracket => matrix(mut cursor, at, depth)?,
-        .LBrace => piecewise(mut cursor, at, depth)?,
+        .LBrace => set_or_piecewise(mut cursor, at, depth)?,
         _ => fail at_token(.UnexpectedToken, "Expected expression", cursor.tokens[at]),
     }
 }
