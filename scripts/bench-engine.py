@@ -142,6 +142,18 @@ def combine_sin_runs(docs):
     return base
 
 
+def sin_ratio(doc, case):
+    if "ratio" in case and isinstance(case["ratio"], (int, float)):
+        return float(case["ratio"])
+    base = find_case(doc, SIN_BASELINE_CASE)
+    if base is None:
+        return None
+    denom = float(base["median_ms"])
+    if denom <= 0.0:
+        return None
+    return float(case["median_ms"]) / denom
+
+
 def judge(doc):
     """Mark each case pass/fail on its median and return the gated failures."""
     failures = []
