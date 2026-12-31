@@ -109,16 +109,23 @@ def median(values):
     return (ordered[mid - 1] + ordered[mid]) / 2.0
 
 
+def find_case(doc, cid):
+    for c in doc.get("cases", []):
+        if isinstance(c, dict) and c.get("id") == cid:
+            return c
+    return None
+
+
 def combine_sin_runs(docs):
     """Use the median across runs for the sin case, keeping min and p95 consistent."""
     base = docs[0]
     runs = []
     for doc in docs:
-        match = [c for c in doc["cases"] if isinstance(c, dict) and c.get("id") == SIN_CASE]
-        if not match:
+        sin_case = find_case(doc, SIN_CASE)
+        if sin_case is None:
             return base
-        runs.append(match[0])
-    target = [c for c in base["cases"] if c.get("id") == SIN_CASE][0]
+        runs.append(sin_case)
+    target = find_case(base, SIN_CASE)
     medians = [float(c["median_ms"]) for c in runs]
     target["median_ms"] = median(medians)
     target["min_ms"] = min(float(target["min_ms"]), min(float(c["min_ms"]) for c in runs))
