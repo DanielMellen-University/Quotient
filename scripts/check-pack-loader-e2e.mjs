@@ -504,6 +504,35 @@ scenario('QT266 named matrix operations never display the unchanged operand as t
   return 'no invented result for five unsupported named operations or a typed symbolic echo'
 })
 
+scenario('QT266 an explicitly typed integral retains working radian fallback and the degree boundary', async site => {
+  const page = await open(site, '')
+  const angle = mode => page.evaluate(`import('./keyboard-panel.js').then(k => k.chooseAngleMode(${JSON.stringify(mode)}))`)
+  const enter = async text => {
+    await page.clickLabel('Math input')
+    await page.key('a', 2)
+    await site.session.send('Input.insertText', { text })
+  }
+  const readCard = () => page.evaluate("document.getElementById('solve-output').textContent")
+  try {
+    await enter('1/(1+x^2)')
+    await clickOperation(page, 'calculus.integral')
+    await page.waitFor(async () => /integrand/.test(await readCard()), 7000, 'an unsupported plain integrand was replaced with an unrelated answer')
+    assert(!(await output(page)).answer, 'simplifying the plain integrand was presented as integrating it')
+    await angle('deg')
+    await enter('int(1/(1+x^2), x)')
+    await clickOperation(page, 'calculus.integral')
+    await page.waitFor(async () => /Switch to radians/.test(await readCard()), 7000, 'the explicit integral lost the degree-mode symbolic guard')
+    assert(!(await output(page)).answer, 'generated inverse trigonometry was visible in degree mode')
+    await angle('rad')
+    await page.waitFor(async () => (await output(page)).answer === 'atan(x)+C', 7000, 'radian replay did not preserve the working integral')
+    assert(await page.find('Graph this'), 'the valid existing graph handoff was lost')
+    const steps = await page.evaluate("document.querySelectorAll('#solve-output .step').length")
+    assert(steps >= 2, 'the existing integration explanation was dropped')
+    assert(site.packRequests('quotient_calculus.wasm') === 1, 'the mode change redownloaded the compact pack')
+    return 'unsupported compact integral uses only the equivalent bridge operation, with radians, steps and graph semantics intact'
+  } finally { await angle('rad') }
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

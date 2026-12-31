@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
 import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
 import { getOperation } from '../ui/web/app/operation-registry.js'
-import { algebraPackInput, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, resultHtml, withAlgebraSolveDetails, withSolveDetails } from '../ui/web/app/solve.js'
+import { algebraPackInput, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, packAnswerUsesRadianTrig, resultHtml, withAlgebraSolveDetails, withSolveDetails } from '../ui/web/app/solve.js'
 
 test('tidy rewrites engine sign spellings', () => {
   assert.equal(tidy('x^2 + -(5 * x) + 6'), 'x^2 - 5 * x + 6')
@@ -129,6 +129,25 @@ test('QT266 matrix syntax distinguishes a computed zero from an unresolved funct
     'det([[1,2],[3,4]])'), null)
   const singular = matrixPackAnswer({ ok: false, error: { code: 'INVALID_REQUEST', message: 'Singular' } }, '[[1]]^-1')
   assert.equal(singular.error, 'Singular')
+})
+
+test('QT266 degree-mode output guard sees generated inverse trig and nested intermediates', () => {
+  assert.equal(packAnswerUsesRadianTrig({ text: 'atan(x) + C' }), true)
+  assert.equal(packAnswerUsesRadianTrig({ text: 'arctan2(y, x)' }), true)
+  assert.equal(packAnswerUsesRadianTrig({ text: '0', steps: [{ substeps: [{ after: 'sin(x)' }] }] }), true)
+  assert.equal(packAnswerUsesRadianTrig({ text: 'sinh(x) + αatan + atan_rate + cos2' }), false)
+})
+
+test('QT266 recognized limitations can reuse a working result of the same named operation', () => {
+  const request = { v: 2, op: 'calculus.integrate', input: { source: 'int(1/(1+x^2), x)' } }
+  const unsupported = { call() { return { ok: false, error: { code: 'UNSUPPORTED', message: 'integrand' } } } }
+  const existing = { text: 'atan(x) + C', op: 'integrate', ok: true, plottable: true }
+  assert.equal(namedPackAnswer(unsupported, request, 'Indefinite integral', () => existing), existing)
+  assert.deepEqual(namedPackAnswer(unsupported, request, 'Indefinite integral', () => null),
+    { ok: false, error: 'integrand' })
+  const invalid = { call() { return { ok: false, error: { code: 'PARSE_ERROR', message: 'Bad input' } } } }
+  assert.deepEqual(namedPackAnswer(invalid, request, 'Indefinite integral', () => existing),
+    { ok: false, error: 'Bad input' })
 })
 
 test('mathHtml nests right-associative power chains inside one superscript', () => {

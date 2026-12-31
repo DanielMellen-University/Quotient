@@ -2,7 +2,7 @@
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
-import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, resultHtml, withAlgebraSolveDetails, withSolveDetails } from './solve.js'
+import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, packAnswerUsesRadianTrig, resultHtml, withAlgebraSolveDetails, withSolveDetails } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
@@ -340,9 +340,18 @@ async function solve(previous) {
   }
   const namedRequest = namedPackInput(op, packId, text)
   if (!r && namedRequest && got.status === 'ready') {
-    if (packAngleSafe) r = namedPackAnswer(got.instance, namedRequest, op.label)
-    else if (packId === 'calculus') r = { ok: false, error: UNSUPPORTED_DEGREES }
+    if (packAngleSafe) {
+      r = namedPackAnswer(got.instance, namedRequest, op.label, () => {
+        if (angleMode === 'deg') engine.bind(bindings())
+        const existing = engine.solve(text, action)
+        // Only reuse the bridge if the submitted expression actually ran the
+        // requested operation. A plain integrand being simplified is not an integral.
+        if (existing.ok && 'calculus.' + existing.op === namedRequest.op) return existing
+        return angleMode === 'deg' && existing.error === UNSUPPORTED_DEGREES ? existing : null
+      })
+    } else if (packId === 'calculus') r = { ok: false, error: UNSUPPORTED_DEGREES }
   }
+  if (angleMode === 'deg' && r?.ok && packAnswerUsesRadianTrig(r)) r = { ok: false, error: UNSUPPORTED_DEGREES }
   if (!r) {
     if (angleMode === 'deg') engine.bind(bindings())
     const bridge = engine.solve(text, action)

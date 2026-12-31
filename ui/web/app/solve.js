@@ -125,13 +125,33 @@ export function matrixPackAnswer(response, source) {
   return packAnswer(response, 'Linear algebra') || packComputationError(response)
 }
 
+// Keep the same symbolic degree boundary as the web bridge, including
+// trigonometry introduced by the answer or nested explanation steps.
+const TRIG_NAMES = new Set(('sin cos tan csc sec cot asin acos atan acsc asec acot atan2 arctan2 arcsin arccos arctan arccsc arcsec arccot').split(' '))
+function hasRadianTrig(text) {
+  return typeof text === 'string' &&
+    (text.match(/[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*/g) || []).some(name => TRIG_NAMES.has(name))
+}
+function stepsUseRadianTrig(steps = []) {
+  return steps.some(step => [step.title, step.explanation, step.before, step.after].some(hasRadianTrig) || stepsUseRadianTrig(step.substeps))
+}
+export function packAnswerUsesRadianTrig(answer) {
+  return hasRadianTrig(answer.text) || stepsUseRadianTrig(answer.steps)
+}
+
 // A deliberately selected operation must not display a different, legacy
 // operation just because the first pack response could not be rendered.
-export function namedPackAnswer(instance, request, label) {
+export function namedPackAnswer(instance, request, label, onUnsupported) {
   try {
     const response = instance.call(request)
-    const answer = packAnswer(response, label) || packComputationError(response)
+    const answer = packAnswer(response, label)
     if (answer) return answer
+    if (response?.error?.code === 'UNSUPPORTED') {
+      const existing = onUnsupported?.()
+      if (existing) return existing
+    }
+    const error = packComputationError(response)
+    if (error) return error
   } catch { /* A computation failure is not a failed download. */ }
   return { ok: false, error: label + ' could not return an answer for this input.' }
 }
