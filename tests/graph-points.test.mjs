@@ -122,3 +122,22 @@ test('QT216 a list member keeps its source identity when another member is undef
   assert.deepEqual(plot.segments, [[5, 6]])
   assert.deepEqual(plot.pointKeys, [1])
 })
+
+test('QT216 inspection tracks current coordinates and keeps hidden labels hidden', () => {
+  const graph = Object.assign(Object.create(GraphView.prototype), {
+    theme: 'dark', sx: x => x, sy: y => y, w: 100, h: 100, placed: [],
+    pointSelected: { id: 4, key: 3 }, pointHover: { id: 4, key: 3 },
+    curves: [{ id: 4, kind: 'point', color: 0, pointKeys: [3], segments: [[8, 9]],
+      pointStyle: { text: 'A', visibility: 'inspect' } }],
+  })
+  graph.dot = () => {}
+  const labels = []
+  graph.pill = (_c, _p, label) => labels.push(label)
+  graph.drawInspectedPoints({}, PALETTE.dark)
+  graph.curves[0].segments = [[8, 12]]
+  graph.curves[0].pointStyle.visibility = 'hidden'
+  graph.drawInspectedPoints({}, PALETTE.dark)
+  graph.curves[0].pointKeys = [2]
+  graph.drawInspectedPoints({}, PALETTE.dark)
+  assert.deepEqual(labels, ['A  (8, 9)', '(8, 12)'])
+})

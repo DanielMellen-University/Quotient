@@ -59,6 +59,8 @@ export class GraphView {
     this.bands = []
     this.pois = []
     this.hover = null
+    this.pointHover = null
+    this.pointSelected = null
     this.selected = 0
     this.showGrid = true
     this.polarGrid = false
@@ -134,6 +136,7 @@ export class GraphView {
     this.drawPois(c, p)
     this.drawPins(c, p)
     this.drawPointLabels(c, p)
+    this.drawInspectedPoints(c, p)
     if (this.hover) this.drawHover(c, p)
   }
 
@@ -395,6 +398,32 @@ export class GraphView {
     const color = curveColor(this.theme, h.color)
     this.dot(c, p, x, y, color, true, 6)
     this.pill(c, p, '(' + fmt(h.x, 3) + ', ' + fmt(h.y, 3) + ')', x, y, color, (this.placed || []).slice())
+  }
+
+  pointByKey(ref) {
+    if (!ref) return null
+    const curve = this.curves.find(value => value.kind === 'point' && value.id === ref.id)
+    if (!curve) return null
+    const index = curve.pointKeys ? curve.pointKeys.indexOf(ref.key) : ref.key
+    const pair = curve.segments[index]
+    return pair ? { curve, x: pair[0], y: pair[1] } : null
+  }
+
+  drawInspectedPoints(c, p) {
+    const pinned = this.pointSelected, hovered = this.pointHover
+    const same = pinned && hovered && pinned.id === hovered.id && pinned.key === hovered.key
+    for (const ref of [pinned, ...(same ? [] : [hovered])]) {
+      const point = this.pointByKey(ref)
+      if (!point) continue
+      const { curve, x: wx, y: wy } = point
+      const x = this.sx(wx), y = this.sy(wy)
+      if (!this.visible(x, y)) continue
+      const color = curveColor(this.theme, curve.color), style = curve.pointStyle
+      const coords = '(' + fmt(wx, 3) + ', ' + fmt(wy, 3) + ')'
+      const label = style?.visibility === 'inspect' ? style.text.trim() : ''
+      this.dot(c, p, x, y, color, true, 6.5)
+      this.pill(c, p, label ? label + '  ' + coords : coords, x, y, color, this.placed || [], style)
+    }
   }
 
   hitPoint(px, py, radius = 10) {
