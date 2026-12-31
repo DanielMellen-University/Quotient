@@ -63,3 +63,21 @@ export function resolvePointLabel(source, bindings, format = String) {
   return source.slice(0, MAX_POINT_LABEL).replace(TEMPLATE, (_, name) =>
     Object.hasOwn(bindings, name) && Number.isFinite(bindings[name]) ? format(bindings[name]) : '?')
 }
+
+export const POINT_LABEL_DEFAULTS = Object.freeze({ text: '', visibility: 'inspect', position: 'auto', size: 'medium' })
+export const POINT_LABEL_CHOICES = Object.freeze({
+  visibility: Object.freeze({ inspect: 'On hover or click', always: 'Always', hidden: 'Hidden' }),
+  position: Object.freeze({ auto: 'Auto', above: 'Above', below: 'Below', left: 'Left', right: 'Right' }),
+  size: Object.freeze({ small: 'Small', medium: 'Medium', large: 'Large' }),
+})
+
+export function updatePointLabel(style, field, value) {
+  if (typeof value !== 'string') return false
+  if (field === 'text') {
+    style.text = value.slice(0, MAX_POINT_LABEL)
+    return true
+  }
+  if (!Object.hasOwn(POINT_LABEL_CHOICES, field) || !Object.hasOwn(POINT_LABEL_CHOICES[field], value)) return false
+  style[field] = value
+  return true
+}

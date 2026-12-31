@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_POINT_LABEL, MAX_POINT_LIST, analyzePointList, plotPointList, pointList, resolvePointLabel } from '../ui/web/app/graph-points.js'
+import { MAX_POINT_LABEL, MAX_POINT_LIST, POINT_LABEL_DEFAULTS, updatePointLabel, analyzePointList, plotPointList, pointList, resolvePointLabel } from '../ui/web/app/graph-points.js'
 
 test('QT216 keeps nested commas inside each point coordinate', () => {
   assert.deepEqual(pointList(' [ (sin(a), max(2, 3)), (0, (2 + 4)) ] '),
@@ -51,4 +51,16 @@ test('QT216 point labels substitute only finite own graph bindings', () => {
   assert.equal(resolvePointLabel(source, bindings, n => n.toFixed(2)), '2.00: Area 7.13; ? ? ?')
   assert.equal(resolvePointLabel('literal <b> ' + d + '{a + 2}', bindings), 'literal <b> ' + d + '{a + 2}')
   assert.equal(resolvePointLabel('a'.repeat(300), {}).length, MAX_POINT_LABEL)
+})
+
+test('QT216 label preferences accept only known choices and stay row-local', () => {
+  const style = { ...POINT_LABEL_DEFAULTS }
+  assert.equal(updatePointLabel(style, 'visibility', 'always'), true)
+  assert.equal(updatePointLabel(style, 'position', 'right'), true)
+  assert.equal(updatePointLabel(style, 'size', 'large'), true)
+  assert.equal(updatePointLabel(style, 'text', 'point'), true)
+  assert.equal(updatePointLabel(style, '__proto__', 'always'), false)
+  assert.equal(updatePointLabel(style, 'position', 'constructor'), false)
+  assert.deepEqual(style, { text: 'point', visibility: 'always', position: 'right', size: 'large' })
+  assert.equal(POINT_LABEL_DEFAULTS.visibility, 'inspect')
 })
