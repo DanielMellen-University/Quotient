@@ -156,3 +156,15 @@ test('QT216 table rows only plot complete finite pairs with stable row identity'
     { x: '', y: '7' }, { x: '0', y: '0' }, { x: '1e999', y: '2' }, { x: '-2', y: '.5' },
   ]), { ok: true, kind: 'point', segments: [[0, 0], [-2, .5]], pointKeys: [1, 3] })
 })
+
+test('QT216 discrete points never hit the generic calculus curve target', () => {
+  const graph = Object.assign(Object.create(GraphView.prototype), {
+    sx: x => x, sy: y => y, wx: x => x, wy: y => y,
+    curves: [{ id: 4, kind: 'point', segments: [[20, 40]] }],
+  })
+  assert.equal(graph.hitPoint(31, 40), null)
+  assert.equal(graph.hit(31, 40, 14), null)
+  assert.deepEqual(graph.hitPoint(20, 40), { id: 4, key: 0 })
+  graph.curves.push({ id: 5, kind: 'explicit', segments: [[0, 40, 40, 40]], color: 1 })
+  assert.equal(graph.hit(31, 40, 14)?.curve.id, 5)
+})

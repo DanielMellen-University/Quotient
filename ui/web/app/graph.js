@@ -446,6 +446,7 @@ export class GraphView {
   hit(px, py, radius = 10) {
     let best = null, bestD = radius * radius
     for (const curve of this.curves) {
+      if (curve.kind === 'point') continue
       for (const seg of curve.segments) {
         for (let i = 0; i < seg.length; i += 2) {
           const ax = this.sx(seg[i]), ay = this.sy(seg[i + 1])
