@@ -117,7 +117,40 @@ async function doubleIntegrals(page) {
   return 'inner body focus, four distinct bounds, nested double-integral wire order'
 }
 
+async function tripleIntegrals(page) {
+  await open(page, solve)
+  const original = (await state(page, solve)).source
+  try {
+    await source(page, solve, '')
+    await press(page, solve, 'triple-integral')
+    assert.deepEqual(await state(page, solve), {
+      source: 'int(int(int(, z), y), x)', focused: true, slot: '0.body/0.body/0.body', integrals: 3,
+    })
+    await page.key('x')
+    assert.equal((await state(page, solve)).source, 'int(int(int(x, z), y), x)')
+
+    await source(page, solve, '')
+    await press(page, solve, 'bounded-triple-integral')
+    assert.equal((await state(page, solve)).integrals, 3)
+    for (const [value, next] of [
+      ['0', '0.upper'], ['1', '0.body/0.lower'], ['0', '0.body/0.upper'],
+      ['2', '0.body/0.body/0.lower'], ['0', '0.body/0.body/0.upper'], ['3', '0.body/0.body/0.body'],
+    ]) {
+      await page.key(value)
+      await page.key('Tab')
+      assert.equal((await state(page, solve)).slot, next)
+    }
+    await page.key('1')
+    assert.equal((await state(page, solve)).source, 'int(int(int(1, z, 0, 3), y, 0, 2), x, 0, 1)')
+  } finally {
+    await source(page, solve, original)
+    await close(page, solve)
+  }
+  return 'inner-to-outer differentials and six reachable bound slots'
+}
+
 export const calculusScenarios = [
+  { name: 'QT-144 triple integral keys retain three nested applications', fn: tripleIntegrals },
   { name: 'QT-144 double integral keys keep independent variables and bounds', fn: doubleIntegrals },
   { name: 'QT-144 single integral keys support bounded and unbounded input', fn: singleIntegrals },
 ]

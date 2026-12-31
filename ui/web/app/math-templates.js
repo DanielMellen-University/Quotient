@@ -230,6 +230,8 @@ export const CALCULUS_KEY_FAMILIES = Object.freeze([
     ['calculus-definite-integral', '∫ₐᵇ', 'Definite integral'],
     ['double-integral', '∬', 'Indefinite double integral'],
     ['bounded-double-integral', '∬ₐᵇ', 'Definite double integral'],
+    ['triple-integral', '∭', 'Indefinite triple integral'],
+    ['bounded-triple-integral', '∭ₐᵇ', 'Definite triple integral'],
   ]],
 ].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
   keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
@@ -253,7 +255,8 @@ add('calculus-integral', 'calculus', () => integralTemplate(1, false))
 add('calculus-definite-integral', 'calculus', () => integralTemplate(1, true))
 add('double-integral', 'calculus', () => integralTemplate(2, false))
 add('bounded-double-integral', 'calculus', () => integralTemplate(2, true))
-add('triple-integral', 'calculus', () => ({ nodes: [bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable'])] }))
+add('triple-integral', 'calculus', () => integralTemplate(3, false))
+add('bounded-triple-integral', 'calculus', () => integralTemplate(3, true))
 add('product', 'calculus', () => ({ nodes: [bigop('product', {}, ['lower', 'upper', 'variable'])] }))
 add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]), order: row([num(2)]) }, ['variable', 'order'])] }))
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
