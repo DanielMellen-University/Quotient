@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { openEngine } from './wasm-client.mjs'
-import { frac, row, sup, token } from '../../ui/web/app/math-doc.js'
-import { toEditorSource, toEngineSource, toTree } from '../../ui/web/app/math-serialize.js'
+import { bigop, ceil, floor, frac, paren, row, sub, sup, token } from '../../ui/web/app/math-doc.js'
+import { toDegreeMarkedSource, toEditorSource, toEngineSource, toTree } from '../../ui/web/app/math-serialize.js'
 
 const engine = openEngine(readFileSync(process.argv[2]))
 const corePath = process.argv[3]
@@ -48,4 +48,12 @@ test('operator round trip: explicit multiplication stays multiplication', () => 
   roundTrip([n(2), op('*'), f(3, 4)], '2 * 3 / 4')
   roundTrip([n(2), n(3)], '2 * 3')
   roundTrip([id('x'), f(3, 4)], 'x * 3 / 4')
+})
+
+test('operator round trip: degrees', () => {
+  const deg = base => sup(base, token('deg', 'symbol'))
+  roundTrip([deg(n(30))], '30 * pi / 180')
+  roundTrip([deg([n(10), op('+'), n(20)])], '(10 + 20) * pi / 180')
+  const marked = toDegreeMarkedSource(row([deg(n(30))]))
+  assert.equal(parse(marked), '30 * (pi / 180)')
 })
