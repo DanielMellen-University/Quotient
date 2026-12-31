@@ -63,3 +63,9 @@ test('operator round trip: floor and ceiling', () => {
   roundTrip([ceil(floor(id('x')))], 'ceil(floor(x))')
   assert.equal(parse('⌈⌊x⌋⌉'), 'ceil(floor(x))')
 })
+
+test('operator round trip: factorials', () => {
+  roundTrip([n(5), op('!')], 'factorial(5)')
+  roundTrip([paren([n(2), op('+'), n(3)]), op('!')], 'factorial(2 + 3)')
+  roundTrip([floor(id('x')), op('!')], 'factorial(floor(x))')
+})
