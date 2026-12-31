@@ -262,7 +262,11 @@ def main(argv):
     print("wrote " + os.path.relpath(json_path, ROOT) + " and " + os.path.relpath(md_path, ROOT))
     if failures:
         for c in failures:
-            print("budget miss: %s median %.3f ms > %.1f ms" % (c["id"], c["median_ms"], c["budget_ms"]), file=sys.stderr)
+            if c["id"] == SIN_CASE and "ratio" in c:
+                print("budget miss: %s ratio %.3fx > %.1fx (median %.3f ms)" % (
+                    c["id"], c["ratio"], SIN_RATIO_BUDGET, c["median_ms"]), file=sys.stderr)
+            else:
+                print("budget miss: %s median %.3f ms > %.1f ms" % (c["id"], c["median_ms"], c["budget_ms"]), file=sys.stderr)
         if enforce:
             return 1
         print("report-only: budget misses recorded, not enforced")
