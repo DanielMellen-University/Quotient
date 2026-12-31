@@ -75,3 +75,13 @@ test('operator round trip: limit arrows', () => {
   roundTrip([id('lim'), id('x'), op('->'), token('∞', 'symbol'), paren([n(1), op('/'), id('x')])], 'limit(1 / x, x -> inf)')
   roundTrip([bigop('limit', { body: id('x'), variable: id('x'), lower: n(0) })], 'limit(x, x, 0)')
 })
+
+test('operator round trip: action arrows', () => {
+  roundTrip([id('a'), token('→', 'symbol'), id('a'), op('+'), n(1)], 'action(a, a + 1)')
+  roundTrip([id('a'), op('->'), n(3)], 'action(a, 3)')
+})
+
+test('operator round trip: implication arrows', () => {
+  roundTrip([id('x'), op('⇒'), n(1)], 'implies(x, 1)')
+  roundTrip([id('x'), op('→'), id('y')], 'implies(x, y)')
+})
