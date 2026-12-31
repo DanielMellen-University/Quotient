@@ -178,9 +178,13 @@ function logicFamily(id, label, definitions) {
 logicFamily('membership', 'Membership and inclusion', [
   ['in', '∈', 'Is an element of'],
   ['notin', '∉', 'Is not an element of'],
+  ['subset', '⊂', 'Is a proper subset of'],
+  ['subseteq', '⊆', 'Is a subset of'],
+  ['superset', '⊃', 'Is a proper superset of'],
+  ['superseteq', '⊇', 'Is a superset of'],
 ])
 
-for (const name of ['forall', 'exists', 'and', 'or', 'not', 'xor', 'union', 'intersection', 'subset', 'emptyset']) {
+for (const name of ['forall', 'exists', 'and', 'or', 'not', 'xor', 'union', 'intersection', 'emptyset']) {
   add(name, 'logic', () => ({ nodes: [id(name)] }))
 }
 

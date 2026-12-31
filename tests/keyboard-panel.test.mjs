@@ -127,3 +127,11 @@ test('Logic membership keys insert actual relation glyphs as operator tokens', (
     assert.deepEqual(logicInsertion(key), { type: 'token', kind: 'operator', value })
   }
 })
+
+test('Subset and superset keys preserve direction and properness', () => {
+  for (const [key, value] of [
+    ['subset', '⊂'], ['subseteq', '⊆'], ['superset', '⊃'], ['superseteq', '⊇'],
+  ]) {
+    assert.deepEqual(logicInsertion(key), { type: 'token', kind: 'operator', value })
+  }
+})
