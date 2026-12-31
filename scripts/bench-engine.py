@@ -186,8 +186,12 @@ def markdown(doc):
             result = "FAIL"
         else:
             result = "over budget (not gated)"
-        lines.append("| %s | %.3f | %.3f | %.3f | %.1f | %s |" % (
-            c["label"], c["median_ms"], c["min_ms"], c["p95_ms"], c["budget_ms"], result))
+        if c["id"] == SIN_CASE and "ratio" in c and "ratio_budget" in c:
+            budget_cell = "%.2fx / %.1fx" % (c["ratio"], c["ratio_budget"])
+        else:
+            budget_cell = "%.1f" % c["budget_ms"]
+        lines.append("| %s | %.3f | %.3f | %.3f | %s | %s |" % (
+            c["label"], c["median_ms"], c["min_ms"], c["p95_ms"], budget_cell, result))
     lines.append("")
     lines.append("Native release build (Blood 0.0.21 `--release`, -O3). Budgets from `docs/DESIGN.md` section 9.")
     return "\n".join(lines) + "\n"
