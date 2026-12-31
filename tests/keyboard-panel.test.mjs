@@ -7,7 +7,7 @@ import { accent, assertValid, createDocument, paren, row, token } from '../ui/we
 import { renderMath } from '../ui/web/app/math-render.js'
 import { documentFromTyping } from '../ui/web/app/math-typing.js'
 import { toEditorSource, toEngineSource, toPlainText } from '../ui/web/app/math-serialize.js'
-import { insertNode, insertTemplate } from '../ui/web/app/math-edit.js'
+import { insertNode, insertTemplate, selectAll } from '../ui/web/app/math-edit.js'
 import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
 
 function verifyMatrixPresets(family, expected) {
@@ -258,4 +258,23 @@ test('Both accents render a line above a real editable slot', () => {
     assert.match(html, /mq-accent-line" aria-hidden="true"/)
     assert.match(html, /data-slot="body".*data-path="0.body".*mq-ph/)
   }
+})
+
+const logicEdit = { insertNode, insertTemplate }
+
+test('Conjugate bar wraps a selection or opens a slot without capturing the previous operand', () => {
+  const x = token('x', 'identifier')
+  const y = token('y', 'identifier')
+  const selected = createDocument([x, token('+', 'operator'), y])
+  selectAll(selected)
+  insertTemplateByName(selected, 'conjugate-bar', logicEdit)
+  assert.equal(toEngineSource(selected).source, '(x + y)\u0304')
+  assert.deepEqual(selected.caret, { path: [], offset: 1 })
+  const next = createDocument([x])
+  insertTemplateByName(next, 'conjugate-bar', logicEdit)
+  assert.equal(next.root.children[0].value, 'x')
+  assert.equal(next.root.children[1].type, 'overline')
+  assert.deepEqual(next.caret, { path: [{ index: 1, slot: 'body' }], offset: 0 })
+  insertNode(next, y)
+  assert.equal(toEngineSource(next).source, 'x y\u0304')
 })

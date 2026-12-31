@@ -218,7 +218,7 @@ function precedingTemplateBase(r, end) {
 export function insertTemplate(doc, node, options = {}) {
   const copy = cloneNode(node)
   const baseSlot = options.baseSlot
-  if (baseSlot && !hasSelection(doc) && isEmptyRow(getSlot(copy, baseSlot))) {
+  if (baseSlot && options.capturePrevious !== false && !hasSelection(doc) && isEmptyRow(getSlot(copy, baseSlot))) {
     const r = caretRow(doc)
     const end = doc.caret.offset
     const start = precedingTemplateBase(r, end)

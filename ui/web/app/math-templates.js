@@ -3,7 +3,7 @@
 // caret into its first empty slot (see insertTemplate in math-edit.js).
 
 import {
-  abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
+  ACCENT_MARKS, abs, accent, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
   matrix, MATRIX_EDIT_LIMIT, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 import { deleteExpressionSelection, setCaret } from './math-edit.js'
@@ -169,7 +169,11 @@ add('ceil', 'operators', () => ({ nodes: [ceil(emptyRow())] }))
 const logicFamilies = []
 function logicFamily(id, label, definitions) {
   const keys = definitions.map(([id, caption, label, kind = 'operator']) => {
-    add(id, 'logic', () => ({ nodes: [token(caption, kind)] }))
+    if (Object.hasOwn(ACCENT_MARKS, kind)) {
+      add(id, 'logic', () => ({ nodes: [accent(kind)], baseSlot: 'body', capturePrevious: false }))
+    } else {
+      add(id, 'logic', () => ({ nodes: [token(caption, kind)] }))
+    }
     return Object.freeze({ id, caption, label })
   })
   logicFamilies.push(Object.freeze({ id, label, keys: Object.freeze(keys) }))
@@ -210,6 +214,10 @@ logicFamily('number-sets', 'Number sets', [
   ['number-set-q', 'ℚ', 'Rational numbers', 'symbol'],
   ['number-set-r', 'ℝ', 'Real numbers', 'symbol'],
   ['number-set-c', 'ℂ', 'Complex numbers', 'symbol'],
+])
+
+logicFamily('accents', 'Conjugate and vector accents', [
+  ['conjugate-bar', 'x̄', 'Conjugate bar', 'overline'],
 ])
 
 export const LOGIC_KEY_FAMILIES = Object.freeze(logicFamilies)
@@ -328,7 +336,12 @@ export function buildTemplate(name) {
   const t = templates.get(name)
   if (!t) throw new Error('unknown template ' + name)
   const built = t.build()
-  return { nodes: built.nodes, baseSlot: built.baseSlot || null, ...(built.focusPath ? { focusPath: built.focusPath } : {}) }
+  return {
+    nodes: built.nodes,
+    baseSlot: built.baseSlot || null,
+    ...(built.capturePrevious === false ? { capturePrevious: false } : {}),
+    ...(built.focusPath ? { focusPath: built.focusPath } : {}),
+  }
 }
 
 // Inserts a keyboard template at the caret. Multi-node templates insert each
@@ -342,7 +355,7 @@ export function insertTemplateByName(doc, name, edit) {
   }
   if (nodes.length === 1) {
     if (GREEK_KEY_IDS.has(name)) nodes[0][GREEK_KEY_TOKEN] = true
-    edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
+    edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot, capturePrevious: built.capturePrevious })
     return doc
   }
   // Calls are multiple adjacent nodes, but one editor action. Remove the
