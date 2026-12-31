@@ -113,7 +113,7 @@ function engineBigop(node) {
 
 function engineNode(node) {
   switch (node.type) {
-    case 'token': return node.value
+    case 'token': return node.kind === 'symbol' && node.value === '∁' ? 'complement' : node.value
     case 'frac': return '(' + engineRow(node.numerator) + ')/(' + engineRow(node.denominator) + ')'
     case 'sqrt': return 'sqrt(' + engineRow(node.radicand) + ')'
     case 'nthroot': return 'nthroot(' + engineRow(node.index) + ', ' + engineRow(node.radicand) + ')'
@@ -159,7 +159,8 @@ function joinFactors(parts) {
       const prev = parts[i - 1]
       const prevEndsWord = /[A-Za-z0-9_]$/.test(prev.text)
       const prevEndsIdent = /[A-Za-z_][A-Za-z0-9_]*$/.test(prev.text)
-      if (prevEndsWord && /^[0-9.]/.test(part.text)) sep = /[0-9]$/.test(prev.text) || !prevEndsIdent ? '*' : '*'
+      if (prev.prefixWord) sep = ' '
+      else if (prevEndsWord && /^[0-9.]/.test(part.text)) sep = /[0-9]$/.test(prev.text) || !prevEndsIdent ? '*' : '*'
       else if (part.text.startsWith('(') && prevEndsIdent && !prev.isCall) sep = '*'
       else if (prevEndsIdent && /^[A-Za-z_]/.test(part.text)) sep = ' '
       else if (/[)]$/.test(prev.text) && /^[0-9.]/.test(part.text)) sep = '*'
@@ -210,7 +211,7 @@ function engineOperand(nodes, write = engineNode) {
     const text = write(node)
     const next = nodes[i + 1]
     const isCall = isCallPair(node, next)
-    parts.push({ text, isCall })
+    parts.push({ text, isCall, prefixWord: node.type === 'token' && node.kind === 'symbol' && node.value === '∁' })
   }
   const merged = []
   for (let i = 0; i < parts.length; i++) {

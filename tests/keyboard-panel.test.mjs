@@ -3,8 +3,8 @@ import test from 'node:test'
 import { readFileSync } from "node:fs"
 import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardInput, keyboardTabForKey, readKeyboardPreference, writeKeyboardPreference } from '../ui/web/app/keyboard-panel.js'
 
-import { createDocument, token } from '../ui/web/app/math-doc.js'
-import { toEngineSource } from '../ui/web/app/math-serialize.js'
+import { createDocument, paren, row, token } from '../ui/web/app/math-doc.js'
+import { toEditorSource, toEngineSource, toPlainText } from '../ui/web/app/math-serialize.js'
 import { insertNode, insertTemplate } from '../ui/web/app/math-edit.js'
 import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
 
@@ -183,4 +183,15 @@ test('Empty set is a complete, editable symbol beside another set', () => {
   const doc = createDocument([token('A', 'identifier'), logicInsertion('union'), empty])
   assert.deepEqual(empty, { type: 'token', kind: 'symbol', value: '∅' })
   assert.equal(toEngineSource(doc).source, 'A ∪ ∅')
+})
+
+test('Complement keeps its visible glyph and writes a spaced parser prefix', () => {
+  const complement = logicInsertion('complement')
+  const arg = token('A', 'identifier')
+  for (const [operand, expected] of [[arg, 'complement A'], [paren(row([arg])), 'complement (A)']]) {
+    const doc = createDocument([complement, operand])
+    assert.equal(toEngineSource(doc).source, expected)
+    assert.equal(toEditorSource(doc), expected)
+    assert.ok(toPlainText(doc).startsWith('∁'))
+  }
 })

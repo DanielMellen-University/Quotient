@@ -201,6 +201,7 @@ logicFamily('sets', 'Set operations', [
   ['union', '∪', 'Union'],
   ['intersection', '∩', 'Intersection'],
   ['emptyset', '∅', 'Empty set', 'symbol'],
+  ['complement', '∁', 'Set complement', 'symbol'],
 ])
 
 export const LOGIC_KEY_FAMILIES = Object.freeze(logicFamilies)
