@@ -76,7 +76,7 @@ fn child_path(path: Vec<Step>, index: u64, slot: str) -> Vec<Step> {
     next
 }
 
-fn decode_row(value: quotient_engine.json_value.Json, path: Vec<Step>, depth: u64) -> Node fails { TreeError } {
+fn decode_row(value: quotient_engine.json_value.Json, depth: u64) -> Node fails { TreeError } {
     if depth > MAX_DEPTH { fail invalid("Structured tree is nested deeper than 64") }
     if text_field(value, "type") is .Some(kind) {
         if kind != "row" { fail invalid("Structured tree slot does not hold a row") }
@@ -93,10 +93,8 @@ fn decode_row(value: quotient_engine.json_value.Json, path: Vec<Step>, depth: u6
             }
         }
         if placeholders > 0u64 && items.len() != 1u64 { fail invalid("Structured tree placeholder beside other children") }
-        let index: u64 = 0u64
         for item in items {
-            children.push(decode_node(item, path.clone(), index, depth)?)
-            index += 1u64
+            children.push(decode_node(item, depth)?)
         }
     } else {
         fail invalid("Structured tree row has no children")
@@ -104,19 +102,19 @@ fn decode_row(value: quotient_engine.json_value.Json, path: Vec<Step>, depth: u6
     .Row(move children)
 }
 
-fn slot(value: quotient_engine.json_value.Json, name: str, path: Vec<Step>, index: u64, depth: u64) -> Node fails { TreeError } {
+fn slot(value: quotient_engine.json_value.Json, name: str, depth: u64) -> Node fails { TreeError } {
     let .Some(child) = field(value, name) else { fail invalid("Structured tree node is missing a slot") }
-    decode_row(child, child_path(path, index, name), depth + 1u64)?
+    decode_row(child, depth + 1u64)?
 }
 
-fn optional_slot(value: quotient_engine.json_value.Json, name: str, path: Vec<Step>, index: u64, depth: u64) -> Option<Box<Node>> fails { TreeError } {
+fn optional_slot(value: quotient_engine.json_value.Json, name: str, depth: u64) -> Option<Box<Node>> fails { TreeError } {
     if field(value, name) is .Some(child) {
-        return .Some(boxed(decode_row(child, child_path(path, index, name), depth + 1u64)?))
+        return .Some(boxed(decode_row(child, depth + 1u64)?))
     }
     .None
 }
 
-fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u64, depth: u64) -> Node fails { TreeError } {
+fn decode_node(value: quotient_engine.json_value.Json, depth: u64) -> Node fails { TreeError } {
     let .Some(kind) = text_field(value, "type") else { fail invalid("Structured tree node has no type") }
     if kind == "placeholder" { return .Placeholder }
     if kind == "row" { fail invalid("Structured tree has a nested row") }
@@ -130,41 +128,41 @@ fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u
         return .Token(token_kind, text)
     }
     if kind == "frac" {
-        return .Frac(boxed(slot(value, "numerator", path.clone(), index, depth)?), boxed(slot(value, "denominator", path.clone(), index, depth)?))
+        return .Frac(boxed(slot(value, "numerator", depth)?), boxed(slot(value, "denominator", depth)?))
     }
     if kind == "sup" {
-        return .Sup(boxed(slot(value, "base", path.clone(), index, depth)?), boxed(slot(value, "upper", path.clone(), index, depth)?))
+        return .Sup(boxed(slot(value, "base", depth)?), boxed(slot(value, "upper", depth)?))
     }
     if kind == "sub" {
-        return .Sub(boxed(slot(value, "base", path.clone(), index, depth)?), boxed(slot(value, "lower", path.clone(), index, depth)?))
+        return .Sub(boxed(slot(value, "base", depth)?), boxed(slot(value, "lower", depth)?))
     }
     if kind == "subsup" {
-        return .SubSup(boxed(slot(value, "base", path.clone(), index, depth)?), boxed(slot(value, "lower", path.clone(), index, depth)?), boxed(slot(value, "upper", path.clone(), index, depth)?))
+        return .SubSup(boxed(slot(value, "base", depth)?), boxed(slot(value, "lower", depth)?), boxed(slot(value, "upper", depth)?))
     }
-    if kind == "sqrt" { return .Sqrt(boxed(slot(value, "radicand", path.clone(), index, depth)?)) }
+    if kind == "sqrt" { return .Sqrt(boxed(slot(value, "radicand", depth)?)) }
     if kind == "nthroot" {
-        return .NthRoot(boxed(slot(value, "index", path.clone(), index, depth)?), boxed(slot(value, "radicand", path.clone(), index, depth)?))
+        return .NthRoot(boxed(slot(value, "index", depth)?), boxed(slot(value, "radicand", depth)?))
     }
     if kind == "logbase" {
-        return .LogBase(boxed(slot(value, "base", path.clone(), index, depth)?), boxed(slot(value, "argument", path.clone(), index, depth)?))
+        return .LogBase(boxed(slot(value, "base", depth)?), boxed(slot(value, "argument", depth)?))
     }
     if kind == "paren" || kind == "bracket" || kind == "abs" || kind == "floor" || kind == "ceil" {
-        return .Delim(kind, boxed(slot(value, "body", path.clone(), index, depth)?))
+        return .Delim(kind, boxed(slot(value, "body", depth)?))
     }
     if kind == "bigop" {
         let op = text_field(value, "op") ?? ""
         if op != "integral" && op != "sum" && op != "product" && op != "limit" { fail invalid("Structured tree has an unknown big operator") }
-        return .BigOp(op, boxed(slot(value, "body", path.clone(), index, depth)?),
-            optional_slot(value, "lower", path.clone(), index, depth)?,
-            optional_slot(value, "upper", path.clone(), index, depth)?,
-            optional_slot(value, "variable", path.clone(), index, depth)?)
+        return .BigOp(op, boxed(slot(value, "body", depth)?),
+            optional_slot(value, "lower", depth)?,
+            optional_slot(value, "upper", depth)?,
+            optional_slot(value, "variable", depth)?)
     }
     if kind == "derivative" {
         let dk = text_field(value, "kind") ?? ""
         if dk != "derivative" && dk != "partial" { fail invalid("Structured tree has an unknown derivative kind") }
-        return .Deriv(dk, boxed(slot(value, "body", path.clone(), index, depth)?),
-            optional_slot(value, "variable", path.clone(), index, depth)?,
-            optional_slot(value, "order", path.clone(), index, depth)?)
+        return .Deriv(dk, boxed(slot(value, "body", depth)?),
+            optional_slot(value, "variable", depth)?,
+            optional_slot(value, "order", depth)?)
     }
     if kind == "piecewise" {
         let branches: Vec<Branch> = []
@@ -173,11 +171,11 @@ fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u
             let b: u64 = 0u64
             for item in items {
                 let .Some(v) = field(item, "value") else { fail invalid("Structured tree piecewise branch has no value") }
-                let value_node = decode_row(v, child_path(path.clone(), index, join_index("value:", b)), depth + 1u64)?
+                let value_node = decode_row(v, depth + 1u64)?
                 let condition: Option<Node> = .None
                 if field(item, "condition") is .Some(c) {
                     if !(c is .Null) {
-                        condition = .Some(decode_row(c, child_path(path.clone(), index, join_index("condition:", b)), depth + 1u64)?)
+                        condition = .Some(decode_row(c, depth + 1u64)?)
                     }
                 }
                 branches.push(Branch { value: value_node, condition: move condition })
@@ -186,7 +184,7 @@ fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u
         } else {
             fail invalid("Structured tree piecewise has no branches")
         }
-        let otherwise = optional_slot(value, "otherwise", path.clone(), index, depth)?
+        let otherwise = optional_slot(value, "otherwise", depth)?
         return .Piecewise(move branches, move otherwise)
     }
     if kind == "matrix" {
@@ -198,7 +196,7 @@ fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u
                 if line is .Arr(entries) {
                     let c: u64 = 0u64
                     for entry in entries {
-                        cells.push(decode_row(entry, child_path(path.clone(), index, cell_name(r, c)), depth + 1u64)?)
+                        cells.push(decode_row(entry, depth + 1u64)?)
                         c += 1u64
                     }
                 } else {
@@ -698,7 +696,7 @@ pub fn tree_to_source(tree: quotient_engine.json_value.Json) -> Result<str, Tree
         if field(root_value, "root") is .Some(inner) {
             if text_field(root_value, "type") is .None { root_value = inner }
         }
-        let root = decode_row(root_value, [], 0u64)?
+        let root = decode_row(root_value, 0u64)?
         if find_empty(root, []) is .Some(slot_key) {
             fail TreeError { code: "INCOMPLETE_INPUT", message: "Structured input has an empty slot", slot: .Some(slot_key) }
         }
