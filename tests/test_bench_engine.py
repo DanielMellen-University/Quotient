@@ -156,5 +156,16 @@ class SinRunsTest(unittest.TestCase):
         self.assertEqual(doc["cases"][0]["median_ms"], 0.5)
 
 
+    def test_slow_runner_passes_within_ratio(self):
+        doc = sample()
+        doc["cases"][0]["median_ms"] = 0.692
+        doc["cases"][0]["min_ms"] = 0.682
+        doc["cases"][0]["p95_ms"] = 0.722
+        doc["cases"][1]["median_ms"] = 2.002
+        doc["cases"][1]["min_ms"] = 1.998
+        doc["cases"][1]["p95_ms"] = 2.007
+        self.assertEqual(bench.judge(doc), [])
+        self.assertAlmostEqual(doc["cases"][1]["ratio"], 2.002 / 0.692, places=4)
+
 if __name__ == "__main__":
     unittest.main()
