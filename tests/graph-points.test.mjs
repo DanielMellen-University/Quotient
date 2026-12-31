@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_POINT_LIST, analyzePointList, plotPointList, pointList } from '../ui/web/app/graph-points.js'
+import { MAX_POINT_LABEL, MAX_POINT_LIST, analyzePointList, plotPointList, pointList, resolvePointLabel } from '../ui/web/app/graph-points.js'
 
 test('QT216 keeps nested commas inside each point coordinate', () => {
   assert.deepEqual(pointList(' [ (sin(a), max(2, 3)), (0, (2 + 4)) ] '),
@@ -42,4 +42,13 @@ test('QT216 never treats another sampled curve as a point', () => {
   }
   assert.equal(analyzePointList(['(cos(t),sin(t))'], engine), null)
   assert.deepEqual(plotPointList(['(cos(t),sin(t))'], engine, {}), { ok: false, kind: 'point', segments: [] })
+})
+
+test('QT216 point labels substitute only finite own graph bindings', () => {
+  const bindings = Object.assign(Object.create({ inherited: 4 }), { a: 2, A: 7.125, bad: Infinity })
+  const d = '$'
+  const source = d + '{a}: Area ' + d + '{A}; ' + d + '{inherited} ' + d + '{bad} ' + d + '{missing}'
+  assert.equal(resolvePointLabel(source, bindings, n => n.toFixed(2)), '2.00: Area 7.13; ? ? ?')
+  assert.equal(resolvePointLabel('literal <b> ' + d + '{a + 2}', bindings), 'literal <b> ' + d + '{a + 2}')
+  assert.equal(resolvePointLabel('a'.repeat(300), {}).length, MAX_POINT_LABEL)
 })

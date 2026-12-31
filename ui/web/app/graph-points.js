@@ -55,3 +55,11 @@ export function plotPointList(parts, engine, view) {
   }
   return { ok: segments.length !== 0, kind: 'point', segments }
 }
+
+const TEMPLATE = /\$\{\s*([A-Za-z_][A-Za-z_0-9]*)\s*\}/g
+export const MAX_POINT_LABEL = 96
+
+export function resolvePointLabel(source, bindings, format = String) {
+  return source.slice(0, MAX_POINT_LABEL).replace(TEMPLATE, (_, name) =>
+    Object.hasOwn(bindings, name) && Number.isFinite(bindings[name]) ? format(bindings[name]) : '?')
+}
