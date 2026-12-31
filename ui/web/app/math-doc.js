@@ -29,6 +29,12 @@ export const BIGOPS = ['integral', 'sum', 'product', 'limit']
 export const DERIVATIVES = ['derivative', 'partial']
 export const LOGIC_INFIX_GLYPHS = '∈∉⊂⊆⊃⊇∧∨⊕⇒∪∩'
 export const LOGIC_PREFIX_GLYPHS = '∀∃¬∁'
+export const LOGIC_LATEX = Object.freeze({
+  '∈': 'in', '∉': 'notin', '⊂': 'subset', '⊆': 'subseteq', '⊃': 'supset', '⊇': 'supseteq',
+  '∧': 'land', '∨': 'lor', '⊕': 'oplus', '⇒': 'Rightarrow', '∪': 'cup', '∩': 'cap',
+  '∀': 'forall', '∃': 'exists', '¬': 'neg', '∁': 'complement', '∅': 'emptyset',
+})
+export const NUMBER_SET_LETTERS = Object.freeze({ 'ℕ': 'N', 'ℤ': 'Z', 'ℚ': 'Q', 'ℝ': 'R', 'ℂ': 'C' })
 export const ACCENT_MARKS = Object.freeze({ overline: '\u0304', vector: '\u20d7' })
 export const MATRIX_EDIT_LIMIT = 16
 export const TOKEN_KINDS = ['number', 'identifier', 'operator', 'symbol']

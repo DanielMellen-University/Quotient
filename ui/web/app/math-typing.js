@@ -15,7 +15,7 @@
 //   pi       shown as the symbol, <= >= != shown as single glyphs
 
 import {
-  ACCENT_MARKS, LOGIC_INFIX_GLYPHS, LOGIC_PREFIX_GLYPHS, abs, accent, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
+  ACCENT_MARKS, LOGIC_INFIX_GLYPHS, LOGIC_LATEX, LOGIC_PREFIX_GLYPHS, NUMBER_SET_LETTERS, abs, accent, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
   floor, nthroot, paren, row, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
@@ -594,6 +594,8 @@ export function documentFromInputSelection(value, start, end = start, direction 
 }
 
 const LATEX_WORDS = new Set(('alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega').split(' '))
+const LATEX_LOGIC = new Map(Object.entries(LOGIC_LATEX).map(([glyph, name]) => [name, glyph]))
+const LATEX_NUMBER_SETS = new Map(Object.entries(NUMBER_SET_LETTERS).map(([glyph, letter]) => [letter, glyph]))
 const LATEX_OPERATORS = new Map([
   ['cdot', '*'], ['times', '*'], ['div', '/'], ['le', '<='], ['leq', '<='],
   ['ge', '>='], ['geq', '>='], ['ne', '!='], ['neq', '!='], ['infty', 'inf'],
@@ -659,6 +661,14 @@ export function documentFromClipboardLatex(text) {
       if (closing !== pair[0]) fail()
       return [pair[1](content)]
     }
+    if (name === 'mathbb') {
+      const items = nodes(group('{', '}', depth))
+      const glyph = items.length === 1 && LATEX_NUMBER_SETS.get(items[0].value)
+      if (!glyph) fail()
+      return [token(glyph)]
+    }
+    const logic = LATEX_LOGIC.get(name)
+    if (logic) return [token(logic, LOGIC_INFIX.has(logic) ? 'operator' : 'symbol')]
     if (LATEX_WORDS.has(name)) return [token(name, 'identifier')]
     if (LATEX_OPERATORS.has(name)) return [token(LATEX_OPERATORS.get(name), name === 'infty' ? 'symbol' : 'operator')]
     if (name === ',' || name === '!' || name === ';' || name === ' ') return []
