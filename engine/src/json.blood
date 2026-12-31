@@ -840,3 +840,57 @@ pub fn scan_peek(cursor: Scan) -> u8 {
     if cursor.at >= cursor.src.len() { 0u8 } else { cursor.src.byte(cursor.at) }
 }
 
+pub fn scan_slice(src: str, from: u64, to: u64) -> str fails { ScanError } {
+    src[from..to].clone()
+}
+
+/// Read a JSON string, handling the common escapes and `\uXXXX`.
+pub fn scan_string(mut cursor: Scan, unicode_message: str) -> str fails { ScanError } {
+    if scan_peek(cursor) != 34u8 { fail .BadJson }
+    cursor.at += 1u64
+    let out = std.bytes.Bytes.new()
+    while true {
+        if cursor.at >= cursor.src.len() { fail .BadJson }
+        let byte = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        if byte == 34u8 { break }
+        if byte < 32u8 { fail .BadJson }
+        if byte != 92u8 {
+            out.push_byte(byte)
+            continue
+        }
+        if cursor.at >= cursor.src.len() { fail .BadJson }
+        let esc = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        match esc {
+            34u8 => out.push_byte(34u8),
+            92u8 => out.push_byte(92u8),
+            47u8 => out.push_byte(47u8),
+            98u8 => out.push_byte(8u8),
+            102u8 => out.push_byte(12u8),
+            110u8 => out.push_byte(10u8),
+            114u8 => out.push_byte(13u8),
+            116u8 => out.push_byte(9u8),
+            117u8 => {
+                let code = 0u32
+                let k = 0u64
+                while k < 4u64 {
+                    if cursor.at >= cursor.src.len() { fail .BadJson }
+                    let h = cursor.src.byte(cursor.at)
+                    cursor.at += 1u64
+                    let digit = if h >= 48u8 && h <= 57u8 { (h - 48u8).to_u32() }
+                        else if h >= 97u8 && h <= 102u8 { (h - 87u8).to_u32() }
+                        else if h >= 65u8 && h <= 70u8 { (h - 55u8).to_u32() }
+                        else { fail .BadJson }
+                    code = code * 16u32 + digit
+                    k += 1u64
+                }
+                if code >= 0xD800u32 && code <= 0xDFFFu32 { fail .BadRequest(unicode_message.clone()) }
+                out.push_scalar(code)
+            },
+            _ => fail .BadJson,
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? fail .BadJson
+}
+
