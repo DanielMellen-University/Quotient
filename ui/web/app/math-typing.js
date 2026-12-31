@@ -15,12 +15,13 @@
 //   pi       shown as the symbol, <= >= != shown as single glyphs
 
 import {
-  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
+  ACCENT_MARKS, abs, accent, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
   floor, nthroot, paren, row, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
 import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT, toEditorSource } from './math-serialize.js'
 
+const ACCENT_KIND = new Map(Object.entries(ACCENT_MARKS).map(([kind, mark]) => [mark, kind]))
 const LOGIC_ATOM = new Set('∀∃¬∅∁ℕℤℚℝℂ')
 const LOGIC_INFIX = new Set('∈∉⊂⊆⊃⊇∧∨⊕⇒∪∩')
 
@@ -75,6 +76,7 @@ function lex(source) {
       i++
       continue
     }
+    if (ACCENT_KIND.has(ch)) { tokens.push({ type: 'accent', text: ch, start, end: i + 1 }); i++; continue }
     if (LOGIC_ATOM.has(ch)) { tokens.push({ type: 'logical-atom', text: ch, start, end: i + 1 }); i++; continue }
     if (LOGIC_INFIX.has(ch)) { tokens.push({ type: 'logic', text: ch, start, end: i + 1 }); i++; continue }
     if (ch === '=' || ch === '<' || ch === '>') { tokens.push({ type: 'relation', text: ch, start, end: i + 1 }); i++; continue }
@@ -281,9 +283,21 @@ class TypingParser {
 
   postfix(closers) {
     let out = this.primary(closers)
-    while (this.peek().type === '!') {
-      this.next()
-      out = [...out, span(token('!', 'symbol'), this.behind() - 1, this.behind())]
+    for (;;) {
+      const t = this.peek()
+      if (t.type === '!') {
+        this.next()
+        out = [...out, span(token('!', 'symbol'), t.start, t.end)]
+      } else if (t.type === 'accent' && out.length) {
+        this.next()
+        const start = out[0].start
+        // The serializer adds parens before a mark to delimit a compound
+        // operand. Reuse the row inside them; don't nest new shells on reload.
+        const body = out.length === 1 && out[0].type === 'paren'
+          ? out[0].body
+          : this.slotRow(out, start, t.start)
+        out = [span(accent(ACCENT_KIND.get(t.text), body), start, t.end)]
+      } else break
     }
     return out
   }

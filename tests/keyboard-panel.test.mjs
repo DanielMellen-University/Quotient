@@ -5,7 +5,7 @@ import { DEFAULT_KEYBOARD_TAB, KEYBOARD_TABS, browserKeyboardStorage, keyboardIn
 
 import { accent, assertValid, createDocument, paren, row, token } from '../ui/web/app/math-doc.js'
 import { renderMath } from '../ui/web/app/math-render.js'
-import { documentFromTyping } from '../ui/web/app/math-typing.js'
+import { documentFromMathClipboard, documentFromTyping, offsetForPosition } from '../ui/web/app/math-typing.js'
 import { toEditorSource, toEngineSource, toPlainText } from '../ui/web/app/math-serialize.js'
 import { deleteBackward, insertNode, insertTemplate, selectAll } from '../ui/web/app/math-edit.js'
 import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
@@ -292,4 +292,22 @@ test('Vector arrow opens a distinct editable slot and cancels cleanly on backspa
   insertTemplateByName(doc, 'vector-arrow', logicEdit)
   assert.equal(doc.root.children[0].type, 'vector')
   assert.equal(toEngineSource(doc).source, 'x\u20d7')
+})
+
+test('Typed and plain-pasted accent marks reconstruct the same grouped body', () => {
+  for (const [input, expected, kind] of [
+    ['x\u0304', 'x\u0304', 'overline'],
+    ['(x+y)\u20d7', '(x + y)\u20d7', 'vector'],
+    ['f(x)\u0304', '(f(x))\u0304', 'overline'],
+    ['x!\u20d7', '(x!)\u20d7', 'vector'],
+    ['()\u0304', '()\u0304', 'overline'],
+  ]) {
+    const doc = documentFromMathClipboard({ plain: input })
+    assert.equal(doc.root.children[0].type, kind)
+    assert.equal(toEditorSource(doc), expected)
+    assert.equal(toEditorSource(documentFromTyping(expected)), expected)
+  }
+  const next = documentFromTyping('()\u20d7')
+  next.caret = { path: [{ index: 0, slot: 'body' }], offset: 0 }
+  assert.equal(offsetForPosition(next, next.caret, 3), 1)
 })
