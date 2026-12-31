@@ -71,6 +71,11 @@ function setView(view) {
   for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-pressed', String(t.dataset.view === view))
   closeCurveMenu()
   if (view !== 'solve') layoutGraph()
+  else {
+    graph.pointHover = null
+    graph.pointSelected = null
+    syncPointInspectionStatus()
+  }
 }
 
 function getOperationSafe(id) {
@@ -543,6 +548,7 @@ function resample(coarse) {
   graph.curves = curves
   if (!graph.pointByKey(graph.pointSelected)) graph.pointSelected = null
   if (!graph.pointByKey(graph.pointHover)) graph.pointHover = null
+  syncPointInspectionStatus()
   if (coarse) {
     clearTimeout(settleTimer)
     settleTimer = setTimeout(guard(() => resample(false)), 160)
@@ -581,6 +587,7 @@ function graphThis() {
   const pinnedRows = state.rows.filter(row => row.pinned).map(row => row.id)
   graph.pointSelected = null
   graph.pointHover = null
+  syncPointInspectionStatus()
   graph.pins = plan.pins.map(p => ({ ...p, rowIds: pinnedRows }))
   graph.bands = plan.bands.map(([x0, x1]) => ({ x0: x0 ?? -Infinity, x1: x1 ?? Infinity, toAxis: plan.bandsToAxis }))
   renderRows()
@@ -649,6 +656,16 @@ function runCurveAction(index) {
 }
 
 /* Pointer handling */
+function syncPointInspectionStatus() {
+  const live = $('point-inspection-status')
+  const point = graph.pointByKey(graph.pointSelected)
+  const style = point?.curve.pointStyle
+  const text = point
+    ? [style?.visibility === 'hidden' ? '' : style?.text?.trim(), '(' + fmt(point.x, 3) + ', ' + fmt(point.y, 3) + ')'].filter(Boolean).join(' ')
+    : ''
+  if (live.textContent !== text) live.textContent = text
+}
+
 function wireGraph() {
   const cv = graph.canvas
   const pointers = new Map()
@@ -708,15 +725,11 @@ function wireGraph() {
     const point = graph.hitPoint(x, y)
     const pinned = graph.pointSelected
     graph.pointSelected = point && (!pinned || pinned.id !== point.id || pinned.key !== point.key) ? point : null
+    syncPointInspectionStatus()
     if (point) {
       closeCurveMenu()
       graph.hover = null
       if (!graph.pointSelected) graph.pointHover = null
-      const inspected = graph.pointByKey(graph.pointSelected)
-      const shown = inspected?.curve.pointStyle
-      $('point-inspection-status').textContent = inspected
-        ? [shown?.visibility === 'hidden' ? '' : shown?.text?.trim(), '(' + fmt(inspected.x, 3) + ', ' + fmt(inspected.y, 3) + ')'].filter(Boolean).join(' ')
-        : 'Point selection cleared'
       redraw()
       return
     }
@@ -1234,6 +1247,7 @@ function wireShell() {
       showMenu(false); showSettings(false); closeCurveMenu(); showSeeAll(false); showPalette(false)
       graph.pointSelected = null
       graph.pointHover = null
+      syncPointInspectionStatus()
       return
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyK') { e.preventDefault(); showPalette($('command-palette').hidden); return }
