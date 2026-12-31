@@ -64,16 +64,26 @@ async function option(page, selector, value) {
     JSON.stringify(value) + '; e.dispatchEvent(new Event("input",{bubbles:true})); e.blur()})()')
 }
 
+async function changeSlider(page, value) {
+  const selector = '#sliders .slider[data-param=a] .slider-value'
+  const input = 'document.querySelector(' + JSON.stringify(selector) + ')'
+  assert.equal(await page.evaluate('(() => {const e=' + input +
+    '; if (!e) return false; e.scrollIntoView({block:"nearest"}); e.focus(); e.select();' +
+    'return document.activeElement === e})()'), true)
+  await page.s.send('Input.insertText', { text: String(value) })
+  assert.equal(await page.evaluate(input + '.value'), String(value))
+  await page.evaluate(input + '.blur()')
+  await page.waitFor(() => page.evaluate('Number(document.querySelector("#sliders .slider[data-param=a] input[type=range]").value) === ' + value),
+    6000, 'the slider did not commit its numeric input')
+}
+
 async function labelScenario(page) {
   await graph(page)
   const row = '.row[data-number="1"]'
   await page.replaceField('Math input 1', '(1,2)')
   await page.replaceField('Math input 2', 'y=a*x')
   await page.clickLabel('Add slider: a')
-  await page.replaceField('Slider value-a', '2')
-  await page.key('Tab')
-  await page.waitFor(() => page.evaluate('Number(document.querySelector("#sliders .slider[data-param=a] input[type=range]").value) === 2'),
-    6000, 'the slider did not commit its numeric input')
+  await changeSlider(page, 2)
   await control(page, row + ' .point-label-controls summary')
   await typeField(page, row + ' [data-point-label="text"]', 'Point A')
   await page.resetPainted()
@@ -87,8 +97,7 @@ async function labelScenario(page) {
   await page.clickAt(...await world(page, 1, 2))
   assert.equal(await page.evaluate('document.querySelector("#point-inspection-status").textContent'), 'Area: 2 (1, 2)')
   await page.resetPainted()
-  await page.replaceField('Slider value-a', '3')
-  await page.key('Tab')
+  await changeSlider(page, 3)
   await painted(page, 'Area: 3')
   assert.equal(await page.evaluate('document.querySelector("#point-inspection-status").textContent'), 'Area: 3 (1, 2)')
   const point = await world(page, 1, 2)
