@@ -1,6 +1,7 @@
 // Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
+import { analyzePointList, plotPointList, pointList } from './graph-points.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
@@ -377,13 +378,22 @@ function renderRows() {
   renderLegend()
 }
 
+function analyzeGraphRow(source) {
+  const pointSources = pointList(source)
+  if (!pointSources) return engine.analyze(source)
+  const params = analyzePointList(pointSources, engine)
+  return params === null
+    ? { state: 'invalid', hint: 'A point list needs coordinate pairs, such as [(1,2),(3,4)].' }
+    : { state: 'valid', kind: 'point', params, pointSources, hint: 'Point list' }
+}
+
 function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
 
 function renderSub(r) {
   if (!isGraphExpression(r)) return
   const el = rowEl(r)
   if (!el) return
-  const a = engine.analyze(r.source)
+  const a = analyzeGraphRow(r.source)
   const sub = el.querySelector('.row-sub')
   if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>'; return }
   if (a.state === 'invalid') { sub.innerHTML = '<span class="err">' + esc(a.hint) + '</span>'; return }
@@ -474,7 +484,7 @@ function resample(coarse) {
   const curves = []
   for (const r of state.rows) {
     if (!isGraphExpression(r) || !r.visible || !r.source.trim()) continue
-    const a = engine.analyze(r.source)
+    const a = analyzeGraphRow(r.source)
     if (a.state !== 'valid' || a.kind === 'slider') continue
     const params = a.params.map(p => p + '=' + b[p]).join(',')
     const key = engine.angleMode + '|' + r.source + '|' + params + '|' + (a.kind === 'point' ? JSON.stringify(b) : '')
@@ -484,7 +494,7 @@ function resample(coarse) {
       const heavy = a.kind === 'implicit' || a.kind === 'inequality'
       const useCoarse = coarse && heavy
       const area = heavy ? graph.bounds(0.1) : wide
-      const res = engine.plot(r.source, area, useCoarse)
+      const res = a.pointSources ? plotPointList(a.pointSources, engine, area) : engine.plot(r.source, area, useCoarse)
       r.cache = { ...res, view: area, scale: graph.scale, coarse: useCoarse, angleMode: engine.angleMode }
       r.key = key
       if (!c || c.ok !== res.ok) renderSub(r)
