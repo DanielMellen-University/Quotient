@@ -96,11 +96,11 @@ function directedLimitSource(node, write) {
     write(node.lower) + limitApproachSign(node) + ')'
 }
 
-function engineBigop(node) {
-  const body = engineRow(node.body)
-  const variable = node.variable !== undefined ? engineRow(node.variable) : null
-  const lower = node.lower !== undefined ? engineRow(node.lower) : null
-  const upper = node.upper !== undefined ? engineRow(node.upper) : null
+function bigopSource(node, write) {
+  const body = write(node.body)
+  const variable = node.variable !== undefined ? write(node.variable) : null
+  const lower = node.lower !== undefined ? write(node.lower) : null
+  const upper = node.upper !== undefined ? write(node.upper) : null
   if (node.op === 'integral') {
     const args = [body, variable === null ? 'x' : variable]
     if (lower !== null || upper !== null) args.push(lower === null ? '' : lower, upper === null ? '' : upper)
@@ -108,13 +108,21 @@ function engineBigop(node) {
   }
   if (node.op === 'limit') {
     const side = limitApproachSign(node)
-    if (side) return directedLimitSource(node, engineRow)
+    if (side) return directedLimitSource(node, write)
     return 'limit(' + [body, variable ?? 'x', lower ?? '0'].join(', ') + ')'
   }
   const name = node.op === 'product' ? 'product' : 'sum'
   const args = [body]
   if (variable !== null || lower !== null || upper !== null) args.push(variable === null ? 'k' : variable)
   if (lower !== null || upper !== null) args.push(lower === null ? '' : lower, upper === null ? '' : upper)
+  return name + '(' + args.join(', ') + ')'
+}
+
+function derivativeSource(node, write) {
+  const name = node.kind === 'partial' ? 'partial' : 'diff'
+  const args = [write(node.body)]
+  if (node.variable !== undefined) args.push(write(node.variable))
+  if (node.order !== undefined) args.push(write(node.order))
   return name + '(' + args.join(', ') + ')'
 }
 
@@ -155,14 +163,8 @@ function engineNode(node) {
       if (node.otherwise !== undefined) parts.push(engineRow(node.otherwise))
       return 'piecewise(' + parts.join(', ') + ')'
     }
-    case 'bigop': return engineBigop(node)
-    case 'derivative': {
-      const name = node.kind === 'partial' ? 'partial' : 'diff'
-      const args = [engineRow(node.body)]
-      if (node.variable !== undefined) args.push(engineRow(node.variable))
-      if (node.order !== undefined) args.push(engineRow(node.order))
-      return name + '(' + args.join(', ') + ')'
-    }
+    case 'bigop': return bigopSource(node, engineRow)
+    case 'derivative': return derivativeSource(node, engineRow)
     default: throw new Error('cannot serialize node ' + node.type)
   }
 }
@@ -303,7 +305,8 @@ export function toEditorSource(doc) {
       case 'overline': case 'vector': return accentSource(node, editableRow)
       case 'floor': case 'ceil': return node.type + '(' + editableRow(node.body) + ')'
       case 'matrix': return '[' + node.cells.map(line => '[' + line.map(editableRow).join(', ') + ']').join(', ') + ']'
-      case 'bigop': return limitApproachSign(node) ? directedLimitSource(node, editableRow) : engineNode(node)
+      case 'bigop': return bigopSource(node, editableRow)
+      case 'derivative': return derivativeSource(node, editableRow)
       default: return engineNode(node)
     }
   }
@@ -335,6 +338,12 @@ function group(text) {
   return /^[A-Za-z0-9_.]+$/.test(text) ? text : '(' + text + ')'
 }
 
+// The ordinary call spelling also lets plain-only clipboard targets recover
+// all calculus slots. Empty arguments restore empty editor rows, not arrays.
+function plainCalculusArgument(row) {
+  return toEditorSource(row)
+}
+
 function plainNode(node) {
   switch (node.type) {
     case 'token': return node.value
@@ -363,23 +372,8 @@ function plainNode(node) {
       if (node.otherwise !== undefined) parts.push(plainRow(node.otherwise) + ' otherwise')
       return '{ ' + parts.join('; ') + ' }'
     }
-    case 'bigop': {
-      // Use parseable arrow notation in plain-only copies, too.
-      const side = limitApproachSign(node)
-      if (side) return directedLimitSource(node, plainRow)
-      let text = node.op
-      if (node.lower !== undefined || node.variable !== undefined) {
-        text += '[' + (node.variable !== undefined ? plainRow(node.variable) + (node.lower !== undefined ? ' = ' : '') : '') + (node.lower !== undefined ? plainRow(node.lower) : '') + ']'
-      }
-      if (node.upper !== undefined) text += ' to ' + plainRow(node.upper)
-      return text + '(' + plainRow(node.body) + ')'
-    }
-    case 'derivative': {
-      let text = node.kind === 'partial' ? 'partial' : 'd/d' + (node.variable !== undefined ? plainRow(node.variable) : 'x')
-      if (node.order !== undefined) text += '^' + group(plainRow(node.order))
-      if (node.kind === 'partial' && node.variable !== undefined) text += '/partial ' + plainRow(node.variable)
-      return text + '(' + plainRow(node.body) + ')'
-    }
+    case 'bigop': return bigopSource(node, plainCalculusArgument)
+    case 'derivative': return derivativeSource(node, plainCalculusArgument)
     default: return ''
   }
 }

@@ -1742,3 +1742,15 @@ test('QT-144 optional bounds apply only to the current integral and do not disca
   assert.equal(toEditorSource(doc), 'int(int(x, y, 0, ), x)')
   assert.equal(edit.toggleIntegralBounds(createDocument([id('x')])), false)
 })
+
+test('QT-144 plain-only copies restore nested bounds, sums, products and derivative slots', () => {
+  for (const text of [
+    'int(int(x*y,y,0,2),x)', 'sum(k^2,k,1,n)', 'product(k,k,1,n)',
+    'diff(x^3,x,2)', 'partial((x+1)/y,y)', 'limit(x,x,inf)', 'int(,x,0,)',
+  ]) {
+    const doc = documentFromTyping(text)
+    const pasted = documentFromMathClipboard({ plain: toPlainText(doc) })
+    assert.deepEqual(source(pasted), source(doc), text)
+    assert.deepEqual(slotNames(pasted.root.children[0]), slotNames(doc.root.children[0]), text)
+  }
+})
