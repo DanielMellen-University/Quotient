@@ -712,6 +712,11 @@ function wireGraph() {
       closeCurveMenu()
       graph.hover = null
       if (!graph.pointSelected) graph.pointHover = null
+      const inspected = graph.pointByKey(graph.pointSelected)
+      const shown = inspected?.curve.pointStyle
+      $('point-inspection-status').textContent = inspected
+        ? [shown?.visibility === 'hidden' ? '' : shown?.text?.trim(), '(' + fmt(inspected.x, 3) + ', ' + fmt(inspected.y, 3) + ')'].filter(Boolean).join(' ')
+        : 'Point selection cleared'
       redraw()
       return
     }
