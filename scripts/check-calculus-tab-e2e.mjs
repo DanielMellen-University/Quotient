@@ -149,7 +149,54 @@ async function tripleIntegrals(page) {
   return 'inner-to-outer differentials and six reachable bound slots'
 }
 
+const fill = (...values) => values.flatMap((value, i) => i ? ['Tab', value] : [value])
+const insertionCases = [
+  ['calculus-integral', 'int(x, x)'],
+  ['calculus-definite-integral', 'int(x, x, 0, 1)', fill('0', '1')],
+  ['double-integral', 'int(int(x, y), x)'],
+  ['bounded-double-integral', 'int(int(x, y, 0, 2), x, 0, 1)', fill('0', '1', '0', '2')],
+  ['triple-integral', 'int(int(int(x, z), y), x)'],
+  ['bounded-triple-integral', 'int(int(int(x, z, 0, 3), y, 0, 2), x, 0, 1)', fill('0', '1', '0', '2', '0', '3')],
+  ['calculus-sum', 'sum(x, k, 1, 4)', fill('1', '4')],
+  ['product', 'product(x, k, 1, 4)', fill('1', '4')],
+  ['calculus-limit', 'limit(x, x, 2)', ['2']],
+  ['calculus-limit-infinity', 'limit(x, x, inf)'],
+  ['calculus-limit-right', 'limit(x, x -> 0+)'],
+  ['calculus-limit-left', 'limit(x, x -> 0-)'],
+  ['calculus-ddx', 'diff(x, x)'],
+  ['second-derivative', 'diff(x, x, 2)'],
+  ['prime', 'x′'],
+  ['double-prime', 'x″'],
+  ['calculus-partial', 'partial(x, y)', ['y']],
+]
+
+async function everyKey(page, surface) {
+  await open(page, surface)
+  const original = (await state(page, surface)).source
+  try {
+    const mounted = await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(
+      surface.dock + ' [data-keyboard-group="calculus"] [data-calculus-key]')})]
+      .map(key => [key.dataset.calculusKey, key.getAttribute('aria-label')])`)
+    assert.deepEqual(mounted.map(([id]) => id).sort(), insertionCases.map(([id]) => id).sort())
+    assert.equal(mounted.length, 17)
+    assert.equal(new Set(mounted.map(([, label]) => label)).size, 17)
+    assert.ok(mounted.every(([, label]) => label))
+    for (const [key, expected, edits = []] of insertionCases) {
+      await source(page, surface, 'x', 0, 1)
+      await press(page, surface, key)
+      assert.equal((await state(page, surface)).focused, true, key + ' lost editor focus')
+      for (const edit of edits) await page.key(edit)
+      assert.equal((await state(page, surface)).source, expected, surface.view + ' ' + key)
+    }
+  } finally {
+    await source(page, surface, original)
+    await close(page, surface)
+  }
+  return 'all 17 named key clicks and their completed structured sources'
+}
+
 export const calculusScenarios = [
+  { name: 'QT-144 every Calculus key edits Solve', fn: page => everyKey(page, solve) },
   { name: 'QT-144 triple integral keys retain three nested applications', fn: tripleIntegrals },
   { name: 'QT-144 double integral keys keep independent variables and bounds', fn: doubleIntegrals },
   { name: 'QT-144 single integral keys support bounded and unbounded input', fn: singleIntegrals },
