@@ -313,10 +313,15 @@ export class GraphView {
     }
   }
 
-  pill(c, p, label, x, y, color, placed) {
-    c.font = '600 12.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif'
-    const w = Math.ceil(c.measureText(label).width) + 20, h = 26
+  pill(c, p, label, x, y, color, placed, style = null) {
+    const size = style?.size === 'small' ? 11 : style?.size === 'large' ? 16 : 12.5
+    c.font = '600 ' + size + 'px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif'
+    const measured = Math.ceil(c.measureText(label).width) + 20
+    const w = style ? Math.min(measured, Math.max(22, this.w - 12)) : measured
+    const h = style ? Math.max(26, Math.ceil(size * 2)) : 26
     const spots = [[x - w / 2, y - h - 12], [x - w / 2, y + 12], [x + 12, y - h / 2], [x - w - 12, y - h / 2], [x + 8, y - h - 10], [x - w - 8, y - h - 10], [x + 8, y + 10], [x - w - 8, y + 10]]
+    const preferred = ['above', 'below', 'right', 'left'].indexOf(style?.position)
+    if (preferred > 0) spots.unshift(spots.splice(preferred, 1)[0])
     let best = null
     for (const [sx, sy] of spots) {
       const r = { x: Math.min(Math.max(sx, 6), this.w - w - 6), y: Math.min(Math.max(sy, 6), this.h - h - 6), w, h }
@@ -334,7 +339,8 @@ export class GraphView {
     c.restore()
     c.lineWidth = 1.25; c.strokeStyle = color || p.pillBorder; c.stroke()
     c.fillStyle = p.pillText; c.textAlign = 'center'; c.textBaseline = 'middle'
-    c.fillText(label, best.x + w / 2, best.y + h / 2 + 0.5)
+    if (style) c.fillText(label, best.x + w / 2, best.y + h / 2 + 0.5, w - 12)
+    else c.fillText(label, best.x + w / 2, best.y + h / 2 + 0.5)
   }
 
   dot(c, p, x, y, color, closed = true, r = 5.5) {

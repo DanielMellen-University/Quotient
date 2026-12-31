@@ -64,3 +64,23 @@ test('QT216 label preferences accept only known choices and stay row-local', () 
   assert.deepEqual(style, { text: 'point', visibility: 'always', position: 'right', size: 'large' })
   assert.equal(POINT_LABEL_DEFAULTS.visibility, 'inspect')
 })
+
+import { GraphView, PALETTE } from '../ui/web/app/graph.js'
+
+test('QT216 label pill respects position and size and constrains long text', () => {
+  const graph = Object.assign(Object.create(GraphView.prototype), { theme: 'dark', w: 160, h: 180 })
+  const boxes = [], text = []
+  const c = {
+    measureText: () => ({ width: 40 }), save() {}, restore() {}, beginPath() {}, fill() {}, stroke() {},
+    roundRect(...args) { boxes.push(args) },
+    fillText(...args) { text.push(args) },
+  }
+  graph.pill(c, PALETTE.dark, 'A', 70, 80, '#ffffff', [], { position: 'right', size: 'large' })
+  assert.deepEqual(boxes[0].slice(0, 4), [82, 64, 60, 32])
+  assert.match(c.font, /16px/)
+  assert.equal(text[0][3], 48)
+  c.measureText = () => ({ width: 500 })
+  graph.pill(c, PALETTE.dark, 'long', 70, 80, '#ffffff', [], { position: 'below', size: 'small' })
+  assert.deepEqual(boxes[1].slice(0, 4), [6, 92, 148, 26])
+  assert.match(c.font, /11px/)
+})
