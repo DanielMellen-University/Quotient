@@ -837,6 +837,8 @@ printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-outp
 grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-core-pack.log"
 printf '%s\n' '+ node scripts/check-core-pack.mjs QUOTIENT_CORE.WASM QUOTIENT_ENGINE.WASM'
 node "$root/scripts/check-core-pack.mjs" "$out/quotient_core.wasm" "$out/quotient_engine.wasm"
+printf '%s\n' '+ node engine/tests/operator-roundtrip.mjs QUOTIENT_ENGINE.WASM QUOTIENT_CORE.WASM'
+node "$root/engine/tests/operator-roundtrip.mjs" "$out/quotient_engine.wasm" "$out/quotient_core.wasm"
 
 # QT-121: build the algebra WASM pack, run its Blood unit tests, and check
 # its size budget, ABI, and solve parity against the standalone engine.
