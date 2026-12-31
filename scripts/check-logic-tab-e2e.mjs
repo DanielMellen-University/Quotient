@@ -186,9 +186,49 @@ async function mobileTouch(page) {
   return '390px target reached by touch; visible named families fit the dock'
 }
 
+async function plainClipboard(page) {
+  await page.clickLabel('Solve')
+  const original = await sourceFor(page, solve)
+  try {
+    for (const [name, mark] of [
+      ['x', '\u20d7'], ['x', '\u0304'], ['pi', '\u0304'], ['Γ', '\u20d7'],
+    ]) {
+      const source = name + ' (y + z)' + mark
+      await setSource(page, solve, source)
+      await page.key('a', 2)
+      const plain = await page.evaluate(`(() => {
+        const input = document.querySelector('#solve-input')
+        const data = new DataTransfer()
+        input.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true}))
+        return data.getData('text/plain')
+      })()`)
+      assert.equal(plain, name + ' (y+z)' + mark, 'copy fused the name to the accented group')
+      await setSource(page, solve, '')
+      const pasted = await page.evaluate(`(() => {
+        const input = document.querySelector('#solve-input')
+        const data = new DataTransfer()
+        data.setData('text/plain', ${JSON.stringify(plain)})
+        input.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}))
+        const host = input.closest('.mq-host')
+        return {
+          source: input.value,
+          atEnd: input.selectionStart === input.value.length && input.selectionEnd === input.value.length,
+          sibling: host.querySelector('.mq-math > .mq-row > .mq-child > .mq-tok')?.textContent,
+          accentBody: host.querySelector('.mq-accent-body')?.textContent,
+        }
+      })()`)
+      assert.deepEqual(pasted, {source, atEnd: true, sibling: name === 'pi' ? 'π' : name, accentBody: 'y+z'})
+    }
+  } finally {
+    await setSource(page, solve, original)
+  }
+  return 'both accent operands, constant and Greek prefixes survive in-memory plain-only copy/paste'
+}
+
 export const logicScenarios = [
   { name: 'QT-143 every Logic key edits Solve', fn: page => everyKey(page, solve) },
   { name: 'QT-143 every Logic key edits the active Graph row', fn: page => everyKey(page, graph) },
   { name: 'QT-143 accents preserve caret, partial selection, undo and redo', fn: accentEditing },
   { name: 'QT-143 mobile touch inserts vector accent without overflow', fn: mobileTouch },
+  { name: 'QT-143 plain-only clipboard preserves accented juxtaposition', fn: plainClipboard },
 ]
