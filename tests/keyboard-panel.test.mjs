@@ -217,3 +217,19 @@ test('Logic infix glyphs retain operator boundaries on input reparse or plain pa
     assert.equal(unfinished.root.children[0].kind, 'operator')
   }
 })
+
+test('Quantifiers, number sets and prefix glyphs survive a text reparse', () => {
+  for (const [text, output] of [
+    ['∀x ∈ ℕ, ¬(x ∈ ∅)', '∀x ∈ ℕ, ¬(x ∈ ∅)'],
+    ['∃x ∈ ℚ, x ∈ ℝ', '∃x ∈ ℚ, x ∈ ℝ'],
+    ['∁(A) ∪ ∅', 'complement (A) ∪ ∅'],
+    ['complement A ∩ ℂ', 'complement A ∩ ℂ'],
+  ]) {
+    const doc = documentFromTyping(text)
+    assert.equal(toEditorSource(doc), output)
+    assert.equal(toEditorSource(documentFromTyping(output)), output)
+  }
+  const authored = documentFromTyping('complement(A)')
+  assert.equal(authored.root.children[0].kind, 'identifier')
+  assert.equal(toEditorSource(authored), 'complement(A)')
+})

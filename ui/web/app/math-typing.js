@@ -21,6 +21,7 @@ import {
 
 import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT, toEditorSource } from './math-serialize.js'
 
+const LOGIC_ATOM = new Set('∀∃¬∅∁ℕℤℚℝℂ')
 const LOGIC_INFIX = new Set('∈∉⊂⊆⊃⊇∧∨⊕⇒∪∩')
 
 function lex(source) {
@@ -51,7 +52,9 @@ function lex(source) {
     if (/[A-Za-z]/.test(ch)) {
       let j = i + 1
       while (j < source.length && /[A-Za-z]/.test(source[j])) j++
-      tokens.push({ type: 'identifier', text: source.slice(i, j), start, end: j })
+      const word = source.slice(i, j)
+      if (word === 'complement' && source[j] !== '(') tokens.push({ type: 'logical-atom', text: '∁', start, end: j })
+      else tokens.push({ type: 'identifier', text: word, start, end: j })
       i = j
       continue
     }
@@ -72,6 +75,7 @@ function lex(source) {
       i++
       continue
     }
+    if (LOGIC_ATOM.has(ch)) { tokens.push({ type: 'logical-atom', text: ch, start, end: i + 1 }); i++; continue }
     if (LOGIC_INFIX.has(ch)) { tokens.push({ type: 'logic', text: ch, start, end: i + 1 }); i++; continue }
     if (ch === '=' || ch === '<' || ch === '>') { tokens.push({ type: 'relation', text: ch, start, end: i + 1 }); i++; continue }
     if ('+-*/^_()!,[]{}|'.includes(ch)) { tokens.push({ type: ch, text: ch, start, end: i + 1 }); i++; continue }
@@ -160,7 +164,7 @@ class TypingParser {
 
   startsTerm(t, closers) {
     if (closers.includes(t.type) || CLOSERS.has(t.type)) return false
-    return ['number', 'identifier', '(', '[', '|', 'sqrt', '{'].includes(t.type)
+    return ['number', 'identifier', 'logical-atom', '(', '[', '|', 'sqrt', '{'].includes(t.type)
   }
 
   product(closers) {
