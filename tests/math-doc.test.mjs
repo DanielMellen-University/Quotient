@@ -1640,3 +1640,19 @@ test('QT-144 infinity preset places the caret in the function body', () => {
   assert.equal(source(doc).source, 'limit(x, x, inf)')
   assert.equal(toLatex(doc), '\\lim_{x\\to \\infty} x')
 })
+
+test('QT-144 approaches from the right survive structured editing and both clipboard forms', () => {
+  const doc = createDocument([frac([num(1)], [id('x')])])
+  selectAll(doc)
+  insertTemplateByName(doc, 'calculus-limit-right', edit)
+  assert.equal(source(doc).source, 'limit((1)/(x), x -> 0+)')
+  assert.equal(doc.root.children[0].side, 'right')
+  assert.equal(toLatex(doc), '\\lim_{x\\to 0^{+}} \\frac{1}{x}')
+  const clips = expressionClipboard(doc.root)
+  for (const restored of [documentFromTyping(toEditorSource(doc)), documentFromTyping(clips.plain), documentFromMathClipboard(clips)]) {
+    assert.equal(restored.root.children[0].side, 'right')
+    assert.equal(source(restored).source, source(doc).source)
+  }
+  const changed = documentFromTyping('limit(x^2, y → a+1+)')
+  assert.equal(source(changed).source, 'limit(x^2, y -> a + 1+)')
+})

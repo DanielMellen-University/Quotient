@@ -6,7 +6,7 @@
 // child carries data-index, so the caret can be placed at a gap between
 // children. Empty slots render a dashed placeholder box.
 
-import { DELIMITERS, getSlot, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, samePath } from './math-doc.js'
+import { DELIMITERS, getSlot, isEmptyRow, limitApproachSign, pathKey, postfixBaseIsAtomic, presetPostfix, samePath } from './math-doc.js'
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
@@ -181,6 +181,8 @@ function renderBigop(node, path, index, caret) {
       under = '<span class="mq-limit-under">'
       if (node.variable !== undefined) under += slot(node, 'variable', path, index, caret, 'mq-limit-var')
       if (node.lower !== undefined) under += '<span class="mq-tok mq-op">→</span>' + slot(node, 'lower', path, index, caret, 'mq-limit-to')
+      const side = limitApproachSign(node)
+      if (side) under += '<sup class="mq-limit-side">' + (side === '-' ? '−' : '+') + '</sup>'
       under += '</span>'
     }
     return '<span class="mq-bigop mq-limit"><span class="mq-limit-head"><span class="mq-opname">lim</span>' + under + '</span>' +

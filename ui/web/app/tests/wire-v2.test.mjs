@@ -143,3 +143,11 @@ async function openCore() {
   return openEngine(readFileSync(path))
 }
 
+
+test('QT-144 one-sided limit keeps its direction through the compiled core wire path', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser check skipped')
+  const doc = documentFromTyping('limit(1/x, x -> 0+)')
+  assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: 'limit((1)/(x), x -> 0+)' })
+  if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'limit(1 / x, x -> 0+)')
+})

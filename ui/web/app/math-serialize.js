@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { ACCENT_MARKS, BIGOPS, DERIVATIVES, LOGIC_LATEX, NUMBER_SET_LETTERS, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
+import { ACCENT_MARKS, BIGOPS, DERIVATIVES, LOGIC_LATEX, NUMBER_SET_LETTERS, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, limitApproachSign, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -91,6 +91,11 @@ function engineSubscript(node) {
   return engineRow(node.base) + '_' + engineRow(node.lower)
 }
 
+function directedLimitSource(node, write) {
+  return 'limit(' + write(node.body) + ', ' + write(node.variable) + ' -> ' +
+    write(node.lower) + limitApproachSign(node) + ')'
+}
+
 function engineBigop(node) {
   const body = engineRow(node.body)
   const variable = node.variable !== undefined ? engineRow(node.variable) : null
@@ -102,7 +107,9 @@ function engineBigop(node) {
     return 'int(' + args.join(', ') + ')'
   }
   if (node.op === 'limit') {
-    return 'limit(' + [body, variable === null ? 'x' : variable, lower === null ? '0' : lower].join(', ') + ')'
+    const side = limitApproachSign(node)
+    if (side) return directedLimitSource(node, engineRow)
+    return 'limit(' + [body, variable ?? 'x', lower ?? '0'].join(', ') + ')'
   }
   const name = node.op === 'product' ? 'product' : 'sum'
   const args = [body]
@@ -296,6 +303,7 @@ export function toEditorSource(doc) {
       case 'overline': case 'vector': return accentSource(node, editableRow)
       case 'floor': case 'ceil': return node.type + '(' + editableRow(node.body) + ')'
       case 'matrix': return '[' + node.cells.map(line => '[' + line.map(editableRow).join(', ') + ']').join(', ') + ']'
+      case 'bigop': return limitApproachSign(node) ? directedLimitSource(node, editableRow) : engineNode(node)
       default: return engineNode(node)
     }
   }
@@ -356,6 +364,9 @@ function plainNode(node) {
       return '{ ' + parts.join('; ') + ' }'
     }
     case 'bigop': {
+      // Use parseable arrow notation in plain-only copies, too.
+      const side = limitApproachSign(node)
+      if (side) return directedLimitSource(node, plainRow)
       let text = node.op
       if (node.lower !== undefined || node.variable !== undefined) {
         text += '[' + (node.variable !== undefined ? plainRow(node.variable) + (node.lower !== undefined ? ' = ' : '') : '') + (node.lower !== undefined ? plainRow(node.lower) : '') + ']'
@@ -435,7 +446,8 @@ function latexNode(node) {
       let text = symbol
       if (node.op === 'limit') {
         if (node.variable !== undefined || node.lower !== undefined) {
-          text += '_{' + (node.variable !== undefined ? latexRow(node.variable) : '') + (node.lower !== undefined ? BS + 'to ' + latexRow(node.lower) : '') + '}'
+          text += '_{' + (node.variable !== undefined ? latexRow(node.variable) : '') + (node.lower !== undefined ? BS + 'to ' + latexRow(node.lower) : '') +
+            (limitApproachSign(node) ? '^{' + limitApproachSign(node) + '}' : '') + '}'
         }
       } else if (node.lower !== undefined || (node.op !== 'integral' && node.variable !== undefined)) {
         text += '_{' + (node.op !== 'integral' && node.variable !== undefined ? latexRow(node.variable) + (node.lower !== undefined ? ' = ' : '') : '') + (node.lower !== undefined ? latexRow(node.lower) : '') + '}'
@@ -545,6 +557,10 @@ export function expressionFromClipboardJson(text) {
     if (type === 'bigop') {
       if (!BIGOPS.includes(n.op)) invalid()
       clean.op = n.op
+      if (n.side !== undefined) {
+        if (!limitApproachSign(n) || !n.variable || !n.lower) invalid()
+        clean.side = n.side
+      }
     }
     if (type === 'derivative') {
       if (!DERIVATIVES.includes(n.kind)) invalid()

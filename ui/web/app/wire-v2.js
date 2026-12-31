@@ -2,7 +2,7 @@
 // Encodes v2 requests from linear source or a structured math document and
 // normalizes v1 and v2 responses into typed results with kind tags.
 
-import { ACCENT_MARKS, getSlot, slotNames } from './math-doc.js'
+import { ACCENT_MARKS, getSlot, limitApproachSign, slotNames } from './math-doc.js'
 import { toEngineSource, toTree } from './math-serialize.js'
 
 export const PROTOCOL_V2 = 2
@@ -37,7 +37,7 @@ function hostError(code, message, extra = {}) {
 // in the same codec without changing the pack or its schema.
 function usesHostNotation(node) {
   if (node.type === 'row') return node.children.some(usesHostNotation)
-  if (Object.hasOwn(ACCENT_MARKS, node.type) ||
+  if (Object.hasOwn(ACCENT_MARKS, node.type) || limitApproachSign(node) ||
       (node.type === 'token' && node.kind === 'symbol' && node.value === '∁')) return true
   return slotNames(node).some(name => usesHostNotation(getSlot(node, name)))
 }

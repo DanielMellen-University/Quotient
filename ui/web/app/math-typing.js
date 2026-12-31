@@ -433,6 +433,32 @@ class TypingParser {
     return span(sqrt(this.slotRow(body, start, end)), start, end)
   }
 
+  // The engine's two-argument arrow spelling carries the approach side.
+  // Reconstruct that notation without turning the trailing sign into a sum.
+  arrowLimit(nameTok, body) {
+    const variable = this.peek()
+    if (variable.type !== 'identifier') return null
+    const arrow = this.peek(1).text === '→' ? 1
+      : this.peek(1).text === '-' && this.peek(2).text === '>' ? 2 : 0
+    if (!arrow) return null
+    const saved = this.at
+    this.at += 1 + arrow
+    const start = this.here()
+    const target = this.sequence([')', ','])
+    const close = this.peek()
+    if (close.type !== ')' && close.type !== 'eof') { this.at = saved; return null }
+    const last = target.at(-1)
+    const side = target.length > 1 && last.type === 'token' && last.kind === 'operator'
+      ? (last.value === '+' ? 'right' : last.value === '-' ? 'left' : undefined)
+      : undefined
+    const end = side ? target.pop().start : close.start
+    if (close.type === ')') this.next()
+    return [span(bigop('limit', {
+      body, variable: this.slotRow([span(token(variable.text, 'identifier'), variable.start, variable.end)], variable.start, variable.end),
+      lower: this.slotRow(target, start, end),
+    }, ['variable', 'lower'], side), nameTok.start, this.behind())]
+  }
+
   call(name) {
     const nameTok = this.tokens[this.at - 1]
     this.next()
@@ -449,6 +475,10 @@ class TypingParser {
       readArg()
       while (this.peek().type === ',') {
         this.next()
+        if ((name === 'limit' || name === 'lim') && args.length === 1) {
+          const result = this.arrowLimit(nameTok, this.slotRow(args[0], spans[0].start, spans[0].end))
+          if (result) return result
+        }
         readArg()
       }
     }

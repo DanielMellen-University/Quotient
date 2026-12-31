@@ -26,6 +26,13 @@
 
 export const DELIMITERS = ['paren', 'bracket', 'abs', 'floor', 'ceil']
 export const BIGOPS = ['integral', 'sum', 'product', 'limit']
+export const LIMIT_SIGNS = Object.freeze({ left: '-', right: '+' })
+
+export function limitApproachSign(node) {
+  return node?.type === 'bigop' && node.op === 'limit' && Object.hasOwn(LIMIT_SIGNS, node.side)
+    ? LIMIT_SIGNS[node.side]
+    : ''
+}
 export const DERIVATIVES = ['derivative', 'partial']
 export const LOGIC_INFIX_GLYPHS = '∈∉⊂⊆⊃⊇∧∨⊕⇒∪∩'
 export const LOGIC_PREFIX_GLYPHS = '∀∃¬∁'
@@ -151,13 +158,18 @@ export function accent(kind, body) {
 }
 
 // slots lists which optional slots exist: lower, upper, variable.
-export function bigop(op, slots = {}, present = null) {
+export function bigop(op, slots = {}, present = null, side) {
   if (!BIGOPS.includes(op)) throw new Error('unknown big operator ' + op)
   const node = { type: 'bigop', op, body: slotRow(slots.body) }
+  if (side !== undefined) {
+    if (op !== 'limit' || !Object.hasOwn(LIMIT_SIGNS, side)) throw new Error('invalid limit approach side')
+    node.side = side
+  }
   const has = present || ['lower', 'upper', 'variable'].filter(name => slots[name] !== undefined)
   for (const name of ['lower', 'upper', 'variable']) {
     if (has.includes(name)) node[name] = slotRow(slots[name])
   }
+  if (side !== undefined && (!node.variable || !node.lower)) throw new Error('limit approach needs a variable and point')
   return node
 }
 

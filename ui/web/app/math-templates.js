@@ -240,6 +240,7 @@ export const CALCULUS_KEY_FAMILIES = Object.freeze([
   ['limits', 'Limits', [
     ['calculus-limit', 'lim', 'Limit at a point'],
     ['calculus-limit-infinity', 'lim→∞', 'Limit as x approaches infinity'],
+    ['calculus-limit-right', 'lim→0⁺', 'Limit as x approaches zero from the right'],
   ]],
 ].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
   keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
@@ -275,15 +276,16 @@ function aggregateTemplate(name) {
 add('calculus-sum', 'calculus', () => aggregateTemplate('sum'))
 add('product', 'calculus', () => aggregateTemplate('product'))
 
-function limitTemplate(target) {
+function limitTemplate(target, side) {
   return {
-    nodes: [bigop('limit', { variable: [id('x')], lower: target }, ['lower', 'variable'])],
+    nodes: [bigop('limit', { variable: [id('x')], lower: target }, ['lower', 'variable'], side)],
     baseSlot: 'body', capturePrevious: false,
   }
 }
 
 add('calculus-limit', 'calculus', () => limitTemplate())
 add('calculus-limit-infinity', 'calculus', () => limitTemplate([sym('inf')]))
+add('calculus-limit-right', 'calculus', () => limitTemplate([num(0)], 'right'))
 add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]), order: row([num(2)]) }, ['variable', 'order'])] }))
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('subsup', 'calculus', () => ({ nodes: [subsup(emptyRow(), emptyRow(), emptyRow())], baseSlot: 'base' }))
