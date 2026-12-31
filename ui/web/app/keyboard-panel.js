@@ -159,7 +159,10 @@ function mountLogicKeys(dock, contents) {
     const family = node(doc, 'div', 'keyboard-logic-family')
     family.dataset.logicFamily = id
     family.setAttribute('role', 'group')
-    family.setAttribute('aria-label', label)
+    const heading = node(doc, 'span', 'keyboard-logic-name', label)
+    heading.id = contents.id + '-family-' + id
+    family.setAttribute('aria-labelledby', heading.id)
+    family.append(heading)
     for (const key of keys) {
       const button = node(doc, 'button', 'keyboard-template', key.caption)
       button.type = 'button'

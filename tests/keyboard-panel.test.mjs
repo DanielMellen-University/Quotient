@@ -364,3 +364,13 @@ test('Accent clipboard formats keep their grouped operand and restore the editab
     }
   }
 })
+
+test('Logic keys form six visible families with unique accessible names', () => {
+  const order = ['membership', 'quantifiers', 'connectives', 'sets', 'number-sets', 'accents']
+  assert.deepEqual(LOGIC_KEY_FAMILIES.map(family => family.id), order)
+  const keys = LOGIC_KEY_FAMILIES.flatMap(family => family.keys)
+  assert.equal(keys.length, 24)
+  assert.equal(new Set(keys.map(key => key.id)).size, keys.length)
+  assert.equal(new Set(keys.map(key => key.label)).size, keys.length)
+  assert.ok(keys.every(key => key.caption && key.label))
+})
