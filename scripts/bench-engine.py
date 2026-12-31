@@ -252,9 +252,13 @@ def main(argv):
         f.write(table)
     sys.stdout.write(table)
     if "sin_runs_ms" in doc:
+        sin_c = find_case(doc, SIN_CASE)
         print("sin benchmark runs (ms): " + ", ".join("%.3f" % v for v in doc["sin_runs_ms"]) +
-              "; median of %d runs %.3f" % (len(doc["sin_runs_ms"]),
-                                           [c for c in doc["cases"] if c["id"] == SIN_CASE][0]["median_ms"]))
+              "; median of %d runs %.3f" % (len(doc["sin_runs_ms"]), sin_c["median_ms"]))
+    if "sin_runs_ratio" in doc:
+        sin_c = find_case(doc, SIN_CASE)
+        print("sin/poly ratio runs: " + ", ".join("%.3f" % v for v in doc["sin_runs_ratio"]) +
+              "; median %.3fx (budget %.1fx)" % (sin_c["ratio"], SIN_RATIO_BUDGET))
     print("wrote " + os.path.relpath(json_path, ROOT) + " and " + os.path.relpath(md_path, ROOT))
     if failures:
         for c in failures:
