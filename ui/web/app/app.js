@@ -359,6 +359,10 @@ function pointLabelControls(r, hidden = false) {
     '</div></details>'
 }
 
+function isInvalidTableCoordinate(text) {
+  return !!text.trim() && tableCoordinate(text) === null
+}
+
 function graphItemBody(r) {
   if (r.type === 'table') {
     return graphItemShell(r, '<table class="row-table-preview point-table" aria-label="x and y points for Table ' +
@@ -366,7 +370,8 @@ function graphItemBody(r) {
       r.pointTable.map((pair, i) => '<tr>' + ['x', 'y'].map(axis =>
         '<td><input type="text" inputmode="decimal" maxlength="' + MAX_TABLE_COORDINATE +
         '" aria-label="' + axis + ' coordinate ' + (i + 1) + '" data-point-cell="' + axis +
-        '" data-point-index="' + i + '" placeholder="—" value="' + esc(pair[axis]) + '"></td>').join('') +
+        '" data-point-index="' + i + '" aria-invalid="' + String(isInvalidTableCoordinate(pair[axis])) +
+        '" placeholder="—" value="' + esc(pair[axis]) + '"></td>').join('') +
         '<td><button type="button" class="ghost point-table-delete" data-point-index="' + i +
         '" aria-label="Remove coordinate row ' + (i + 1) + '">×</button></td></tr>').join('') +
       '</tbody></table><button type="button" class="ghost point-table-add"' +
@@ -1028,7 +1033,7 @@ function wireRail() {
       const cell = r.pointTable[Number(e.target.dataset.pointIndex)]
       if (cell && (axis === 'x' || axis === 'y')) {
         cell[axis] = e.target.value.slice(0, MAX_TABLE_COORDINATE)
-        e.target.setAttribute('aria-invalid', String(!!cell[axis].trim() && tableCoordinate(cell[axis]) === null))
+        e.target.setAttribute('aria-invalid', String(isInvalidTableCoordinate(cell[axis])))
         resample(false)
       }
       return
