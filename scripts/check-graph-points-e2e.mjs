@@ -98,3 +98,42 @@ async function labelScenario(page) {
 }
 
 graphPointScenarios.push({ name: 'QT216 static and live point labels through the graph controls', fn: labelScenario })
+
+async function tableScenario(page) {
+  await graph(page)
+  await control(page, '#add-row')
+  await control(page, '#add-item-menu [data-type="table"]')
+  const row = '.row[data-type="table"]'
+  const cell = (axis, i) => row + ' [data-point-cell="' + axis + '"][data-point-index="' + i + '"]'
+  await typeField(page, cell('x', 0), '-3')
+  await typeField(page, cell('y', 0), '1')
+  await page.resetPainted()
+  await hover(page, -3, 1)
+  await painted(page, '(-3, 1)')
+  await control(page, row + ' .point-table-add')
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'x coordinate 2')
+  await typeField(page, cell('x', 1), '1e999')
+  assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(cell('x', 1)) + ').getAttribute("aria-invalid")'), 'true')
+  await typeField(page, cell('x', 1), '2')
+  await typeField(page, cell('y', 1), '-2')
+  await page.resetPainted()
+  await hover(page, 2, -2)
+  await painted(page, '(2, -2)')
+  await control(page, row + ' .point-label-controls summary')
+  await typeField(page, row + ' [data-point-label="text"]', 'Measured')
+  await option(page, row + ' [data-point-label="visibility"]', 'always')
+  await painted(page, 'Measured')
+  await control(page, row + ' .point-table-delete[data-point-index="0"]')
+  assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'x coordinate 1')
+  await page.resetPainted()
+  await hover(page, 2, -2)
+  await painted(page, '(2, -2)')
+  await control(page, row + ' .swatch')
+  await page.resetPainted()
+  await hover(page, 2, -2)
+  await page.clickLabel('Reset view')
+  assert.ok(!(await page.paintedTexts()).includes('Measured'), 'hidden table point label still painted')
+  return 'add, validate, label and remove table pairs; focus and hide preserve the graph'
+}
+
+graphPointScenarios.push({ name: 'QT216 editable table coordinates through the compiled graph', fn: tableScenario })
