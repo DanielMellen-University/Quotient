@@ -154,3 +154,11 @@ test('Connectives remain token boundaries inside a compound expression', () => {
   ])
   assert.equal(toEngineSource(doc).source, 'p ∧ q ∨ r')
 })
+
+test('Implication does not insert the assignment arrow', () => {
+  const doc = createDocument([
+    token('p', 'identifier'), logicInsertion('implies'), token('q', 'identifier'),
+    logicInsertion('xor'), token('r', 'identifier'),
+  ])
+  assert.equal(toEngineSource(doc).source, 'p ⇒ q ⊕ r')
+})
