@@ -985,7 +985,28 @@ priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
             Node { expr: .Neg(quotient_engine.ast.boxed(move child.expr)), height: height }
         },
         .Plus => parse_bp(mut cursor, 30u64, depth + 1u64)?,
-        .LParen => group(mut cursor, at, depth)?,
+        .LParen => {
+            let fence = cursor.tokens[at].text
+            if fence == "⌊" || fence == "⌈" {
+                let inner = try {
+                    parse_bp(mut cursor, 0u64, depth + 1u64)?
+                } catch {
+                    error => {
+                        if error.kind == .UnexpectedEnd { fail cursor_error(cursor, .UnclosedDelimiter, "Unclosed floor or ceiling bracket") }
+                        fail move error
+                    },
+                }
+                let close = if fence == "⌊" { "⌋" } else { "⌉" }
+                if cursor.at >= cursor.tokens.len() { fail cursor_error(cursor, .UnclosedDelimiter, "Unclosed floor or ceiling bracket") }
+                if cursor.tokens[cursor.at].kind != .RParen || cursor.tokens[cursor.at].text != close {
+                    fail cursor_error(cursor, .MismatchedDelimiter, "Expected a matching floor or ceiling bracket")
+                }
+                cursor.at += 1u64
+                let height = inner.height + 1u64
+                check_height(height, cursor, at)?
+                Node { expr: .Call(if fence == "⌊" { "floor" } else { "ceil" }, [move inner.expr]), height: height }
+            } else { group(mut cursor, at, depth)? }
+        },
         .LBracket => matrix(mut cursor, at, depth)?,
         .LBrace => set_or_piecewise(mut cursor, at, depth)?,
         _ => fail at_token(.UnexpectedToken, "Expected expression", cursor.tokens[at]),
