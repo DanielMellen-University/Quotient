@@ -6,6 +6,7 @@ import { pinnedTemplateScenarios } from './check-pinned-template-e2e.mjs'
 import { testCombinedTrigGoldens, trigScenarios } from './check-trig-tab-e2e.mjs'
 import { greekKeyboardScenarios } from './check-greek-keyboard-e2e.mjs'
 import { logicScenarios } from './check-logic-tab-e2e.mjs'
+import { calculusScenarios } from './check-calculus-tab-e2e.mjs'
 import { scientificKeypadScenarios } from './check-scientific-keypad-e2e.mjs'
 
 const labels = [
@@ -268,4 +269,5 @@ export const keyboardScenarios = [
   ...greekKeyboardScenarios,
   ...scientificKeypadScenarios,
   ...logicScenarios,
+  ...calculusScenarios,
 ]

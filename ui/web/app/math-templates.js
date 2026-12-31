@@ -223,7 +223,22 @@ logicFamily('accents', 'Conjugate and vector accents', [
 
 export const LOGIC_KEY_FAMILIES = Object.freeze(logicFamilies)
 
-// Calculus tab
+// Calculus uses shared insertions where the notation already exists.
+export const CALCULUS_KEY_FAMILIES = Object.freeze([
+  ['integrals', 'Integrals', [
+    ['calculus-integral', '∫', 'Indefinite integral'],
+    ['calculus-definite-integral', '∫ₐᵇ', 'Definite integral'],
+  ]],
+].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
+  keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
+
+add('calculus-integral', 'calculus', () => ({
+  nodes: [bigop('integral', { variable: [id('x')] })], baseSlot: 'body', capturePrevious: false,
+}))
+add('calculus-definite-integral', 'calculus', () => ({
+  nodes: [bigop('integral', { variable: [id('x')] }, ['lower', 'upper', 'variable'])],
+  baseSlot: 'body', capturePrevious: false,
+}))
 add('double-integral', 'calculus', () => ({ nodes: [bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable'])] }))
 add('triple-integral', 'calculus', () => ({ nodes: [bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable'])] }))
 add('product', 'calculus', () => ({ nodes: [bigop('product', {}, ['lower', 'upper', 'variable'])] }))

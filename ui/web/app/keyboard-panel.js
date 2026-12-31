@@ -2,7 +2,7 @@
 import { mathEditorFor } from './math-editor.js'
 import { createDocument } from './math-doc.js'
 import { renderMath } from './math-render.js'
-import { BASIC_TEMPLATES, buildTemplate, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, LOGIC_KEY_FAMILIES, MATRIX_PRESETS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
+import { BASIC_TEMPLATES, buildTemplate, CALCULUS_KEY_FAMILIES, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, LOGIC_KEY_FAMILIES, MATRIX_PRESETS, PINNED_TOP_TEMPLATES, TRIG_KEY_FAMILIES, SCIENTIFIC_KEYS } from './math-templates.js'
 
 export const KEYBOARD_TABS = Object.freeze([
   ['basic', 'Basic', 'Basic'],
@@ -170,6 +170,29 @@ function mountLogicKeys(dock, contents) {
       button.setAttribute('aria-label', key.label)
       button.title = key.label
       connectTemplateButton(button, dock, key.id)
+      family.append(button)
+    }
+    contents.append(family)
+  }
+}
+
+function mountCalculusKeys(dock, contents) {
+  const doc = dock.ownerDocument
+  for (const { id, label, keys } of CALCULUS_KEY_FAMILIES) {
+    const family = node(doc, 'div', 'keyboard-calculus-family')
+    family.dataset.calculusFamily = id
+    family.setAttribute('role', 'group')
+    const heading = node(doc, 'span', 'keyboard-calculus-name', label)
+    heading.id = contents.id + '-family-' + id
+    family.setAttribute('aria-labelledby', heading.id)
+    family.append(heading)
+    for (const { id, caption, label } of keys) {
+      const button = node(doc, 'button', 'keyboard-template', caption)
+      button.type = 'button'
+      button.dataset.calculusKey = id
+      button.setAttribute('aria-label', label)
+      button.title = label
+      connectTemplateButton(button, dock, id)
       family.append(button)
     }
     contents.append(family)
@@ -431,6 +454,7 @@ export function mountMathKeyboard(dock, storage = browserKeyboardStorage(dock.ow
     contents.dataset.keyboardGroup = tab.id
     if (tab.id === 'basic') mountBasicKeys(doc, dock, contents)
     else if (tab.id === 'logic') mountLogicKeys(dock, contents)
+    else if (tab.id === 'calculus') mountCalculusKeys(dock, contents)
     else if (tab.id === 'trig') mountTrigGroup(dock, contents)
     else if (tab.id === 'matrix') closeMatrixPicker = mountMatrixKeys(dock, contents)
     else if (tab.id === 'greek-lower') mountGreekKeys(dock, contents, GREEK_LOWER_KEYS)
