@@ -1620,3 +1620,14 @@ test('QT-144 product preserves the chosen expression and both bounds', () => {
   assert.equal(source(doc).source, 'product(k, k, 1, 4)')
   assert.equal(doc.root.children[0].variable.children[0].value, 'k')
 })
+
+test('QT-144 limit leaves the approach point editable and preserves the expression', () => {
+  const doc = createDocument([id('x')])
+  selectAll(doc)
+  insertTemplateByName(doc, 'calculus-limit', edit)
+  assert.equal(pathKey(doc.caret.path), '0.lower')
+  assert.equal(source(doc).incomplete, true)
+  insertNode(doc, num(2))
+  assert.equal(source(doc).source, 'limit(x, x, 2)')
+  assert.equal(toLatex(doc), '\\lim_{x\\to 2} x')
+})
