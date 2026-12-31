@@ -723,6 +723,7 @@ function runCurveAction(index) {
     toast('<span class="toast-lead">' + lead + '</span>' + mathHtml(answer))
     return
   }
+  cancelPendingSolve()
   state.solved = { text: res.problem, angleMode: engine.angleMode, curve: { id: row.id, index }, r: { ok: true, text: answer, op: res.action, verified: false, meta: res.steps.length + ' steps recorded', plottable: false, steps: res.steps } }
   $('solve-input').value = res.problem
   updateHint()

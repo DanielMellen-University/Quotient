@@ -12,7 +12,7 @@ import { readFile, stat, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, extname, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { findChrome, openBrowser, connect, Page } from './check-e2e.mjs'
+import { findChrome, openBrowser, connect, graphRect, Page } from './check-e2e.mjs'
 import { loadBudgets } from './size-budget.mjs'
 import { measureFirstPaint } from './first-paint.mjs'
 
@@ -289,6 +289,24 @@ scenario('QT266 a newer operation validation card survives the older download', 
   assert(await validation() === message, 'the older pack replaced newer operation validation')
   assert(site.packRequests('quotient_calculus.wasm') === 0, 'incomplete input loaded another pack')
   return 'incomplete operation stays visible after the earlier request finishes'
+})
+
+scenario('QT266 Graph-to-Solve owns the card after a held Solve', async site => {
+  site.modes['packs/quotient_linalg.wasm'] = 'hold'
+  const page = await open(site, '')
+  await solveText(page, '[[2,0],[0,4]]^-1')
+  await page.waitFor(async () => (await output(page)).loading, 5000, 'the older Solve did not wait')
+  await page.clickLabel('Split-Screen')
+  const rect = await graphRect(page)
+  await page.clickAt(rect.x + rect.w / 2, rect.y + rect.h / 2)
+  await page.clickLabel('Roots')
+  const readCard = () => page.evaluate("document.getElementById('solve-output').textContent")
+  await page.waitFor(async () => /roots/i.test(await readCard()), 5000, 'the graph result did not enter Solve')
+  const graphAnswer = await readCard()
+  site.release()
+  await page.waitFor(() => page.evaluate("window.__quotientPacks.isLoaded('linalg')"), 5000, 'the released pack did not finish')
+  assert(await readCard() === graphAnswer, 'older linalg replaced the latest graph result')
+  return 'the visible roots result survives completion of a prior matrix request'
 })
 
 async function main() {
