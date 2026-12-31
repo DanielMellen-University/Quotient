@@ -197,7 +197,12 @@ logicFamily('connectives', 'Logical connectives', [
   ['not', '¬', 'Logical not', 'symbol'],
 ])
 
-for (const name of ['union', 'intersection', 'emptyset']) {
+logicFamily('sets', 'Set operations', [
+  ['union', '∪', 'Union'],
+  ['intersection', '∩', 'Intersection'],
+])
+
+for (const name of ['emptyset']) {
   add(name, 'logic', () => ({ nodes: [id(name)] }))
 }
 

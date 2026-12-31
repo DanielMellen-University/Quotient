@@ -169,3 +169,11 @@ test('Negation is a prefix glyph rather than a binary connective', () => {
   assert.equal(negation.kind, 'symbol')
   assert.equal(toEngineSource(doc).source, '¬p ∧ q')
 })
+
+test('Union and intersection compose without converting operands to concatenated names', () => {
+  const doc = createDocument([
+    token('A', 'identifier'), logicInsertion('union'), token('B', 'identifier'),
+    logicInsertion('intersection'), token('C', 'identifier'),
+  ])
+  assert.equal(toEngineSource(doc).source, 'A ∪ B ∩ C')
+})
