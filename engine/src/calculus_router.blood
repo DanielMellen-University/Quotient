@@ -646,7 +646,6 @@ pub fn route_auto(source: str) -> CalculusResult fails { CalculusError } {
     route(op, source)?
 }
 
-priv fn abs_f64(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
 priv fn bx(move e: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move e) }
 priv fn unbx(b: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { CalculusError } {
     try { quotient_engine.ast.boxed_child(b)? } catch { _ => fail .Internal("box") }
@@ -655,7 +654,7 @@ priv fn num_i64(n: i64) -> quotient_engine.ast.Expr { .Num(quotient_engine.ratio
 
 priv fn fmt_num(v: f64) -> str {
     let r = if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
-    if abs_f64(v - r.to_f64()) < 1e-9 && abs_f64(v) < 1e12 { std.text.show(r) } else { std.text.show(v) }
+    if quotient_engine.shared.abs_f64(v - r.to_f64()) < 1e-9 && quotient_engine.shared.abs_f64(v) < 1e12 { std.text.show(r) } else { std.text.show(v) }
 }
 
 priv fn expr_has_var(expr: quotient_engine.ast.Expr, v: str) -> bool {
@@ -782,7 +781,7 @@ priv fn implicit_res(source: str) -> quotient_engine.ast.Expr fails { CalculusEr
 
 
 priv fn fmt_signed(c: f64) -> str {
-    if abs_f64(c) < 1e-9 { "" } else if c > 0.0 { quotient_engine.shared.join_parts([" + ", fmt_num(c)]) } else { quotient_engine.shared.join_parts([" - ", fmt_num(-c)]) }
+    if quotient_engine.shared.abs_f64(c) < 1e-9 { "" } else if c > 0.0 { quotient_engine.shared.join_parts([" + ", fmt_num(c)]) } else { quotient_engine.shared.join_parts([" - ", fmt_num(-c)]) }
 }
 priv fn wasm_strip_fn(source: str) -> str {
     match split_fn_call(source) { .Some((_, body)) => body, .None => quotient_engine.shared.trim_ws(source) }
@@ -872,7 +871,7 @@ priv fn wasm_definite_value(expr: quotient_engine.ast.Expr, v: str, lo: quotient
     let vars: Map<str, f64> = Map.new()
     let a = try { quotient_engine.numeric.evaluate(lo, vars, .Rad)? } catch { _ => fail .InvalidRequest("lower bound") }
     let b = try { quotient_engine.numeric.evaluate(hi, vars, .Rad)? } catch { _ => fail .InvalidRequest("upper bound") }
-    if abs_f64(a - b) < 1e-12 { return num_i64(0) }
+    if quotient_engine.shared.abs_f64(a - b) < 1e-12 { return num_i64(0) }
     let h = (b - a) / 200.0
     let sum = (eval_at(reduced.clone(), v, a) ?? 0.0) + (eval_at(reduced.clone(), v, b) ?? 0.0)
     for i in 1..200 { sum = sum + (if i % 2 == 0 { 2.0 } else { 4.0 }) * (eval_at(reduced.clone(), v, a + i.to_f64() * h) ?? 0.0) }
@@ -927,16 +926,16 @@ priv fn wasm_route_limit(s: str) -> CalculusResult fails { CalculusError } {
     if expr is .Div(nb, db) {
         let num = unbx(nb)?; let den = unbx(db)?
         for _ in 0..3 {
-            if eval_at(num.clone(), v, pt) is .Some(n0) && eval_at(den.clone(), v, pt) is .Some(d0) && abs_f64(n0) < 1e-9 && abs_f64(d0) < 1e-9 {
+            if eval_at(num.clone(), v, pt) is .Some(n0) && eval_at(den.clone(), v, pt) is .Some(d0) && quotient_engine.shared.abs_f64(n0) < 1e-9 && quotient_engine.shared.abs_f64(d0) < 1e-9 {
                 num = wasm_diff(num, v)?; den = wasm_diff(den, v)?
                 if eval_at(.Div(bx(num.clone()), bx(den.clone())), v, pt) is .Some(lv) { return mk_num(.Limit, lv, e_str) }
             } else { break }
         }
     }
     let rv = eval_at(expr.clone(), v, pt + 1e-7); let lv = eval_at(expr, v, pt - 1e-7)
-    let chosen: Option<f64> = if side > 0 { rv } else if side < 0 { lv } else if rv is .Some(r) && lv is .Some(l) && abs_f64(r - l) < 1e-2 * (1.0 + abs_f64(r)) { .Some(0.5 * (r + l)) } else { .None }
+    let chosen: Option<f64> = if side > 0 { rv } else if side < 0 { lv } else if rv is .Some(r) && lv is .Some(l) && quotient_engine.shared.abs_f64(r - l) < 1e-2 * (1.0 + quotient_engine.shared.abs_f64(r)) { .Some(0.5 * (r + l)) } else { .None }
     if chosen is .Some(val) {
-        if abs_f64(val) > 1e5 { return mk_txt(.Limit, if val > 0.0 { "+inf" } else { "-inf" }, [], e_str) }
+        if quotient_engine.shared.abs_f64(val) > 1e5 { return mk_txt(.Limit, if val > 0.0 { "+inf" } else { "-inf" }, [], e_str) }
         return mk_num(.Limit, val, e_str)
     }
     mk_txt(.Limit, "Does not exist", [], e_str)
@@ -955,14 +954,14 @@ priv fn wasm_route_series(s: str) -> CalculusResult fails { CalculusError } {
     }
     if order < 0 || order > 10 { fail .Limit("order") }
     let cur = parse_one_expr(e_str)?; let c_val = eval_constant_f64(c_s)?
-    let dx: quotient_engine.ast.Expr = if abs_f64(c_val) < 1e-12 { .Var(v.clone()) } else { .Add([.Var(v.clone()), .Neg(bx(parse_one_expr(c_s)?))]) }
+    let dx: quotient_engine.ast.Expr = if quotient_engine.shared.abs_f64(c_val) < 1e-12 { .Var(v.clone()) } else { .Add([.Var(v.clone()), .Neg(bx(parse_one_expr(c_s)?))]) }
     let terms: Vec<quotient_engine.ast.Expr> = []; let fact: i64 = 1
     for k in 0..(order + 1) {
         if k > 1 { fact = fact * k }
         let at_c = eval_at(cur.clone(), v, c_val) ?? 0.0
-        if abs_f64(at_c) >= 1e-12 {
+        if quotient_engine.shared.abs_f64(at_c) >= 1e-12 {
             let ri = if at_c >= 0.0 { (at_c + 0.5).to_i64() } else { (at_c - 0.5).to_i64() }
-            let coeff: quotient_engine.ast.Expr = if abs_f64(at_c - ri.to_f64()) < 1e-9 { simplify_expr(.Div(bx(num_i64(ri)), bx(num_i64(fact)))) } else { .Float(at_c / fact.to_f64()) }
+            let coeff: quotient_engine.ast.Expr = if quotient_engine.shared.abs_f64(at_c - ri.to_f64()) < 1e-9 { simplify_expr(.Div(bx(num_i64(ri)), bx(num_i64(fact)))) } else { .Float(at_c / fact.to_f64()) }
             terms.push(simplify_expr(.Mul([coeff, .Pow(bx(dx.clone()), bx(num_i64(k)))])))
         }
         if k < order { cur = simplify_expr(wasm_diff(cur, v)?) }
@@ -991,12 +990,12 @@ priv fn wasm_route_tangent(s: str) -> CalculusResult fails { CalculusError } {
         if sides.len() != 2u64 { fail .InvalidRequest("Expected equation") }
         let left = tangent_value(parse_one_expr(sides[0u64].clone())?, x0, y0)?
         let right = tangent_value(parse_one_expr(sides[1u64].clone())?, x0, y0)?
-        if abs_f64(left - right) > 1e-9 { fail .InvalidRequest("The point does not lie on the curve") }
+        if quotient_engine.shared.abs_f64(left - right) > 1e-9 { fail .InvalidRequest("The point does not lie on the curve") }
         let fx = try { quotient_engine.numeric.evaluate(wasm_diff(f.clone(), "x")?, vars.clone(), .Rad)? } catch { _ => fail .InvalidRequest("undef") }
         let fy = try { quotient_engine.numeric.evaluate(wasm_diff(f, "y")?, vars, .Rad)? } catch { _ => fail .InvalidRequest("undef") }
         if !fx.is_finite() || !fy.is_finite() { fail .InvalidRequest("The derivative is undefined at this point") }
-        if abs_f64(fx) < 1e-9 && abs_f64(fy) < 1e-9 { fail .InvalidRequest("The curve has no unique tangent at this singular point") }
-        if abs_f64(fy) < 1e-9 { return mk_txt(.Tangent, quotient_engine.shared.join_parts(["x = ", fmt_num(x0)]), [x0, y0], e_str) }
+        if quotient_engine.shared.abs_f64(fx) < 1e-9 && quotient_engine.shared.abs_f64(fy) < 1e-9 { fail .InvalidRequest("The curve has no unique tangent at this singular point") }
+        if quotient_engine.shared.abs_f64(fy) < 1e-9 { return mk_txt(.Tangent, quotient_engine.shared.join_parts(["x = ", fmt_num(x0)]), [x0, y0], e_str) }
         m = -fx / fy
     } else {
         if args.len() == 3u64 && quotient_engine.shared.trim_ws(args[1u64].clone()) != "x" { fail .InvalidRequest("Tangent needs a function of x and one value of x") }
@@ -1009,7 +1008,7 @@ priv fn wasm_route_tangent(s: str) -> CalculusResult fails { CalculusError } {
     }
     let b = y0 - m * x0
     if !m.is_finite() || !b.is_finite() { fail .InvalidRequest("The tangent line is undefined at this point") }
-    let t = if abs_f64(m) < 1e-9 { quotient_engine.shared.join_parts(["y = ", fmt_num(b)]) } else { quotient_engine.shared.join_parts(["y = ", fmt_num(m), "*x", fmt_signed(b)]) }
+    let t = if quotient_engine.shared.abs_f64(m) < 1e-9 { quotient_engine.shared.join_parts(["y = ", fmt_num(b)]) } else { quotient_engine.shared.join_parts(["y = ", fmt_num(m), "*x", fmt_signed(b)]) }
     mk_txt(.Tangent, t, [x0, y0, m], e_str)
 }
 
@@ -1022,7 +1021,7 @@ priv fn wasm_route_critical(s: str) -> CalculusResult fails { CalculusError } {
     let d2f = simplify_expr(wasm_diff(df.clone(), v)?)
     let xs: Vec<f64> = []
     if (try quotient_engine.roots.find_expression(df, Map.new(), quotient_engine.roots.Options { x_min: -50.0, x_max: 50.0, samples: 400u64, mode: .Rad })) is .Ok(fd) {
-        for r in fd.roots { if r.x.is_finite() && (xs.is_empty() || abs_f64(r.x - xs[xs.len() - 1u64]) > 1e-5) { xs.push(r.x) } }
+        for r in fd.roots { if r.x.is_finite() && (xs.is_empty() || quotient_engine.shared.abs_f64(r.x - xs[xs.len() - 1u64]) > 1e-5) { xs.push(r.x) } }
     }
     if xs.is_empty() { return mk_txt(.CriticalPoints, "none", [], e_str) }
     let text = ""
@@ -1065,10 +1064,10 @@ priv fn wasm_route_ode(s: str) -> CalculusResult fails { CalculusError } {
         let kv = eval_constant_opt(simplify_expr(.Div(bx(rhs), bx(.Var("y")))))
         if !kv.is_empty() {
             let k = kv[0u64]
-            let ep = if abs_f64(k - 1.0) < 1e-9 { "e^x" } else { quotient_engine.shared.join_parts(["e^(", fmt_num(k), "*x)"]) }
+            let ep = if quotient_engine.shared.abs_f64(k - 1.0) < 1e-9 { "e^x" } else { quotient_engine.shared.join_parts(["e^(", fmt_num(k), "*x)"]) }
             if has_ivp {
-                let c = if abs_f64(x0) < 1e-9 { y0 } else { y0 * (eval_at(.Pow(bx(.Const(.E)), bx(.Float(-k * x0))), "x", 0.0) ?? 1.0) }
-                return mk_txt(.Ode, if abs_f64(c - 1.0) < 1e-9 { quotient_engine.shared.join_parts(["y = ", ep.clone()]) } else { quotient_engine.shared.join_parts(["y = ", fmt_num(c), "*", ep.clone()]) }, [c], parts[0u64].clone())
+                let c = if quotient_engine.shared.abs_f64(x0) < 1e-9 { y0 } else { y0 * (eval_at(.Pow(bx(.Const(.E)), bx(.Float(-k * x0))), "x", 0.0) ?? 1.0) }
+                return mk_txt(.Ode, if quotient_engine.shared.abs_f64(c - 1.0) < 1e-9 { quotient_engine.shared.join_parts(["y = ", ep.clone()]) } else { quotient_engine.shared.join_parts(["y = ", fmt_num(c), "*", ep.clone()]) }, [c], parts[0u64].clone())
             }
             return mk_txt(.Ode, quotient_engine.shared.join_parts(["y = C*", ep]), [], parts[0u64].clone())
         }
