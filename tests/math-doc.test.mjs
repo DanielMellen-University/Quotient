@@ -1606,3 +1606,17 @@ test('QT-144 summation preserves the chosen expression and both bounds', () => {
   assert.equal(source(doc).source, 'sum(k, k, 1, 4)')
   assert.equal(doc.root.children[0].variable.children[0].value, 'k')
 })
+
+test('QT-144 product preserves the chosen expression and both bounds', () => {
+  const doc = createDocument([id('k')])
+  setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 1 })
+  insertTemplateByName(doc, 'product', edit)
+  assert.equal(pathKey(doc.caret.path), '0.lower')
+  assert.equal(source(doc).incomplete, true)
+  insertNode(doc, num(1))
+  assert.equal(edit.movePlaceholder(doc, 1), true)
+  assert.equal(pathKey(doc.caret.path), '0.upper')
+  insertNode(doc, num(4))
+  assert.equal(source(doc).source, 'product(k, k, 1, 4)')
+  assert.equal(doc.root.children[0].variable.children[0].value, 'k')
+})

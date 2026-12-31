@@ -235,6 +235,7 @@ export const CALCULUS_KEY_FAMILIES = Object.freeze([
   ]],
   ['aggregates', 'Sums and products', [
     ['calculus-sum', '∑', 'Summation'],
+    ['product', '∏', 'Product'],
   ]],
 ].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
   keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
@@ -268,7 +269,7 @@ function aggregateTemplate(name) {
 }
 
 add('calculus-sum', 'calculus', () => aggregateTemplate('sum'))
-add('product', 'calculus', () => ({ nodes: [bigop('product', {}, ['lower', 'upper', 'variable'])] }))
+add('product', 'calculus', () => aggregateTemplate('product'))
 add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]), order: row([num(2)]) }, ['variable', 'order'])] }))
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('subsup', 'calculus', () => ({ nodes: [subsup(emptyRow(), emptyRow(), emptyRow())], baseSlot: 'base' }))
