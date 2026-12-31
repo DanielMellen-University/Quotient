@@ -92,6 +92,10 @@ def validate(doc):
             errors.append(cid + " ran fewer than 5 iterations")
         if case["work"] <= 0:
             errors.append(cid + " did no measured work (engine call failed or returned nothing)")
+        if "ratio" in case:
+            r = case["ratio"]
+            if isinstance(r, bool) or not isinstance(r, (int, float)) or not math.isfinite(float(r)) or float(r) <= 0.0:
+                errors.append(cid + " ratio is not a positive finite number")
     for cid in REQUIRED:
         match = [c for c in cases if isinstance(c, dict) and c.get("id") == cid]
         if not match:
