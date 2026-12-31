@@ -9,7 +9,7 @@ import { paletteHtml, seeAllHtml } from './operations-ui.js'
 import { attachMathEditor, attachRowEditors, mathEditorFor } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
-import { appendGraphRow, GRAPH_ITEM_TYPES, graphItemForKey, graphItemType, graphMenuIndex, graphDropIndex, graphRailScrollStep, isGraphExpression, moveGraphRow, toggleGraphRow, visibilityLabel } from './graph-rail.js'
+import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropTarget, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, graphKeyboardTarget, isGraphExpression, placeGraphItem, removeGraphItem, toggleGraphRow, visibilityLabel } from './graph-rail.js'
 
 const $ = id => document.getElementById(id)
 const root = $('surface')
@@ -307,6 +307,11 @@ async function solve() {
   }
   // Domain packs that are not split out yet, and loaded packs whose
   // operations are not routed yet, are answered by the loaded engine.
+  // Call the linalg pack for matrix input. The displayed result still
+  // comes from the loaded engine, which keeps the same card format.
+  if (packId === 'linalg' && got.status === 'ready' && got.instance) {
+    try { got.instance.call({ v: 2, op: 'linalg.matrix', input: { source: text } }) } catch {}
+  }
   if (engine.angleMode === 'deg') engine.bind(bindings())
   const r = engine.solve(text, state.action)
   state.solved = { text, r, action: state.action, angleMode: engine.angleMode }
@@ -355,11 +360,25 @@ const ITEM_ICONS = {
 const REORDER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"/></svg>'
 const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 
-function graphItemShell(r, preview) {
+function graphItemShell(r, preview, editor = '') {
   const { label } = graphItemType(r.type)
   return '<div class="row-kind" tabindex="-1" aria-label="' + label + ' ' + r.number +
-    '"><strong class="row-kind-title">' + label + '</strong>' +
+    '"><strong class="row-kind-title">' + label + '</strong>' + editor +
     '<div class="row-item-preview"' + (r.visible ? '' : ' hidden') + '>' + preview + '</div></div>'
+}
+
+function folderCollapseLabel(row) {
+  return (row.collapsed ? 'Expand' : 'Collapse') + ' folder ' + row.number
+}
+
+function folderCount(row) {
+  const count = graphFolderMembers(state.rows, row).length
+  return count + (count === 1 ? ' item' : ' items')
+}
+
+function notePreview(source) {
+  return source ? '<div class="note-preview">' + graphNoteHtml(source) + '</div>'
+    : '<span class="row-kind-empty">Empty note</span>'
 }
 
 function graphItemBody(r) {
@@ -368,11 +387,17 @@ function graphItemBody(r) {
       '<thead><tr><th scope="col">x</th><th scope="col">y</th></tr></thead>' +
       '<tbody><tr><td>—</td><td>—</td></tr></tbody></table>')
   }
-  if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty">0 items</span>')
+  if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty folder-count">' +
+    folderCount(r) + '</span>', '<input class="folder-title" aria-label="Folder name ' +
+      r.number + '" maxlength="80" placeholder="Untitled folder" value="' + esc(r.title) + '">' +
+      '<button type="button" class="folder-collapse" aria-expanded="' + !r.collapsed + '" aria-label="' +
+      folderCollapseLabel(r) + '">' + (r.collapsed ? 'Show items' : 'Collapse items') + '</button>')
   if (r.type === 'image') {
     return graphItemShell(r, '<span class="row-image-placeholder">' + ITEM_ICONS.image + 'No image</span>')
   }
-  if (r.type === 'note') return graphItemShell(r, '<span class="row-kind-empty">Empty note</span>')
+  if (r.type === 'note') return graphItemShell(r, notePreview(r.source),
+    '<textarea class="note-input" aria-label="Edit note ' + r.number + '" maxlength="' + GRAPH_NOTE_LIMIT +
+    '" rows="2" placeholder="Inline math: \\(x^2\\)">\n' + esc(r.source) + '</textarea>')
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
     '"><div class="row-sub"></div></div>'
@@ -391,16 +416,50 @@ function renderRows() {
     graphItemBody(r) +
     '<div class="row-actions"><button type="button" class="icon-only row-reorder" aria-label="Move ' +
     graphItemType(r.type).label.toLowerCase() + ' ' + r.number +
-    '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-pressed="false" title="Drag, or use Alt + Up or Down">' + REORDER + '</button>' +
+    '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight" aria-pressed="false" title="Drag, or use Alt + arrows to move in, out, up or down">' + REORDER + '</button>' +
     '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
     ' ' + r.number + '" title="Delete">' + CROSS + '</button></div></div>').join('')
   for (const r of state.rows) renderSub(r)
   attachRowEditors($('rows'))
+  refreshFolderRail()
   renderSliders()
   renderLegend()
 }
 
 function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
+
+function refreshFolderRail() {
+  let focusFolder
+  const focused = document.activeElement
+  for (const row of state.rows) {
+    const el = rowEl(row)
+    if (!el) continue
+    const folder = graphFolderOf(state.rows, row)
+    el.hidden = !graphRowInRail(state.rows, row)
+    if (folder) el.dataset.parentId = folder.id
+    else delete el.dataset.parentId
+    const inherited = folder?.visible === false
+    el.toggleAttribute('data-folder-hidden', inherited)
+    const badge = el.querySelector('.swatch')
+    if (folder) badge.setAttribute('aria-description', (inherited ? 'Hidden by folder ' : 'In folder ') + folder.number)
+    else badge.removeAttribute('aria-description')
+    const preview = el.querySelector('.row-item-preview')
+    if (preview) preview.hidden = row.type !== 'folder' && !graphRowShown(state.rows, row)
+    if (el.hidden) {
+      if (state.active === row.id) state.active = folder.id
+      if (el.contains(focused)) focusFolder = folder
+    }
+    if (row.type === 'folder') {
+      const button = el.querySelector('.folder-collapse')
+      button.setAttribute('aria-expanded', String(!row.collapsed))
+      button.setAttribute('aria-label', folderCollapseLabel(row))
+      button.textContent = row.collapsed ? 'Show items' : 'Collapse items'
+      el.querySelector('.folder-count').textContent = folderCount(row)
+    }
+  }
+  for (const el of $('rows').children) el.classList.toggle('active', Number(el.dataset.id) === state.active)
+  if (focusFolder) rowEl(focusFolder)?.querySelector('.folder-collapse').focus({ preventScroll: true })
+}
 
 function renderSub(r) {
   if (!isGraphExpression(r)) return
@@ -420,7 +479,7 @@ function renderSub(r) {
 }
 
 function renderLegend() {
-  $('legend').innerHTML = state.rows.filter(r => isGraphExpression(r) && r.visible && r.source.trim()).map(r =>
+  $('legend').innerHTML = state.rows.filter(r => isGraphExpression(r) && graphRowShown(state.rows, r) && r.source.trim()).map(r =>
     '<div class="legend-item" data-color="' + r.color + '" style="--c:' + curveColor(state.theme, r.color) + '"><i class="dot"></i>' + mathHtml(r.label || r.source) + '</div>').join('')
 }
 
@@ -496,7 +555,7 @@ function resample(coarse) {
   const wide = graph.bounds(0.5)
   const curves = []
   for (const r of state.rows) {
-    if (!isGraphExpression(r) || !r.visible || !r.source.trim()) continue
+    if (!isGraphExpression(r) || !graphRowShown(state.rows, r) || !r.source.trim()) continue
     const a = engine.analyze(r.source)
     if (a.state !== 'valid' || a.kind === 'slider') continue
     const params = a.params.map(p => p + '=' + b[p]).join(',')
@@ -513,6 +572,11 @@ function resample(coarse) {
       if (!c || c.ok !== res.ok) renderSub(r)
     }
     if (r.cache.ok) curves.push({ id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments, fill: r.cache.fill, rects: r.cache.rects, endpoints: r.cache.endpoints, dashed: r.dashed || r.cache.strict })
+  }
+  if (graph.selected && !curves.some(curve => curve.id === graph.selected)) closeCurveMenu()
+  if (graph.hover && graph.curves.some(old => !curves.some(curve => curve.id === old.id))) {
+    graph.hover = null
+    graph.canvas.classList.remove('on-curve')
   }
   graph.curves = curves
   if (coarse) {
@@ -548,11 +612,18 @@ function graphThis() {
     row.color = state.rows.length - 1
     row.pinned = true
   }
-  if (plan.region) addRow(tidy(plan.region))
+  const region = plan.region ? addRow(tidy(plan.region)) : null
   state.active = state.rows[0] ? state.rows[0].id : 0
   const pinnedRows = state.rows.filter(row => row.pinned).map(row => row.id)
   graph.pins = plan.pins.map(p => ({ ...p, rowIds: pinnedRows }))
-  graph.bands = plan.bands.map(([x0, x1]) => ({ x0: x0 ?? -Infinity, x1: x1 ?? Infinity, toAxis: plan.bandsToAxis }))
+  // Definite-integral shading belongs to the integrand, not to whichever
+  // unrelated curve happens to be first after a reorder or folder hide.
+  const bandRows = plan.bandsToAxis ? pinnedRows.slice(0, 1)
+    : pinnedRows.length ? pinnedRows : region ? [region.id] : []
+  graph.bands = plan.bands.map(([x0, x1]) => ({
+    x0: x0 ?? -Infinity, x1: x1 ?? Infinity, toAxis: plan.bandsToAxis,
+    rowIds: bandRows.length ? bandRows : undefined,
+  }))
   renderRows()
   if (state.view !== 'split') setView('graph')
   else layoutGraph()
@@ -570,8 +641,11 @@ function closeCurveMenu() {
 
 function openCurveMenu(row, px, py) {
   graph.selected = row.id
-  state.active = row.id
-  for (const el of document.querySelectorAll('.row')) el.classList.toggle('active', Number(el.dataset.id) === row.id)
+  // Collapsing is a list operation: the curve can still be clicked, but
+  // the Graph dock must not target its hidden editor.
+  const railRow = graphRowInRail(state.rows, row) ? row : graphFolderOf(state.rows, row)
+  state.active = railRow.id
+  for (const el of $('rows').children) el.classList.toggle('active', Number(el.dataset.id) === state.active)
   const a = engine.analyze(row.source)
   engine.bind(bindings())
   graph.pois = a.kind === 'explicit' ? engine.poi(row.source, graph.bounds()).points.filter(p => !graph.pins.some(q => Math.hypot(graph.sx(q.x) - graph.sx(p.x), graph.sy(q.y) - graph.sy(p.y)) < 6)) : []
@@ -783,16 +857,36 @@ function setKeyboardMove(id) {
   }
 }
 
-function placeGraphRow(row, index) {
-  const moving = rowEl(row)
-  if (!moving || !moveGraphRow(state.rows, row.id, index)) return false
-  const after = state.rows[index + 1]
+function placeGraphItemAt(row, target) {
+  const el = rowEl(row)
+  const oldParent = row.parentId
+  if (!el || !target || !placeGraphItem(state.rows, row.id, target.id, target.where)) return false
+  const members = graphFolderMembers(state.rows, row)
+  const position = state.rows.indexOf(row)
+  const related = [el, ...members.map(rowEl)]
+  const following = state.rows[position + related.length]
+  let before = following ? rowEl(following) : null
+  const list = $('rows')
   const keepKeyboardMode = keyboardMoveId === row.id
-  $('rows').insertBefore(moving, after ? rowEl(after) : null)
-  moving.querySelector('.row-reorder').focus({ preventScroll: true })
-  if (keepKeyboardMode) setKeyboardMove(row.id)
-  moving.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  announceGraphItem(row, 'moved to position ' + (index + 1) + ' of ' + state.rows.length)
+  for (let i = related.length - 1; i >= 0; i--) {
+    const node = related[i]
+    if (node.nextElementSibling !== before) {
+      if (list.moveBefore) list.moveBefore(node, before)
+      else list.insertBefore(node, before)
+    }
+    before = node
+  }
+  refreshFolderRail()
+  const folder = graphFolderOf(state.rows, row)
+  const focus = el.hidden ? rowEl(folder).querySelector('.folder-collapse') : el.querySelector('.row-reorder')
+  focus.focus({ preventScroll: true })
+  if (!el.hidden && keepKeyboardMode) setKeyboardMove(row.id)
+  else setKeyboardMove(null)
+  focus.closest('.row').scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  const detail = oldParent !== row.parentId && folder ? 'moved into folder ' + folder.number
+    : oldParent !== row.parentId ? 'moved out of its folder'
+    : 'moved to position ' + (position + 1) + ' of ' + state.rows.length
+  announceGraphItem(row, detail)
   renderLegend()
   resample(false)
   return true
@@ -821,10 +915,10 @@ function wireKeyboardReorder(rows, rowOf) {
       setKeyboardMove(null)
       return
     }
-    const delta = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0
-    if (delta === 0 || (!event.altKey && keyboardMoveId !== row.id)) return
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key) ||
+        (!event.altKey && keyboardMoveId !== row.id)) return
     event.preventDefault()
-    placeGraphRow(row, state.rows.indexOf(row) + delta)
+    placeGraphItemAt(row, graphKeyboardTarget(state.rows, row, event.key))
   }))
   rows.addEventListener('focusout', event => {
     if (event.relatedTarget?.closest('.row-reorder') === event.target) return
@@ -846,7 +940,7 @@ function wirePointerReorder(rows, rowOf) {
   }
 
   function clearMarker() {
-    marker?.classList.remove('drop-before', 'drop-after')
+    marker?.classList.remove('drop-before', 'drop-after', 'drop-inside')
     marker = null
   }
 
@@ -855,15 +949,19 @@ function wirePointerReorder(rows, rowOf) {
     const rect = railDropBounds()
     if (event.clientX < rect.left || event.clientX >= rect.right ||
         event.clientY < rect.top || event.clientY >= rect.bottom) return null
-    const regions = [...rows.children].map(el => {
+    const regions = [...rows.children].filter(el => !el.hidden).map(el => {
       const { top, bottom } = el.getBoundingClientRect()
       return { id: Number(el.dataset.id), top, bottom }
     })
-    const to = graphDropIndex(regions, drag.row.id, event.clientY)
-    if (to === null || to === state.rows.indexOf(drag.row)) return to
-    const others = state.rows.filter(row => row !== drag.row)
-    marker = rowEl(others[to] ?? others.at(-1))
-    marker?.classList.add(to < others.length ? 'drop-before' : 'drop-after')
+    const to = graphDropTarget(state.rows, regions, drag.row.id, event.clientY)
+    if (!to) return null
+    const item = state.rows.find(row => row.id === to.id)
+    const folder = drag.row.type === 'folder' ? graphFolderOf(state.rows, item) : null
+    const target = folder ?? item
+    const edge = to.where === 'after' && target.type === 'folder'
+      ? graphFolderMembers(state.rows, target).filter(row => graphRowInRail(state.rows, row)).at(-1) : null
+    marker = rowEl(edge ?? target)
+    marker?.classList.add('drop-' + to.where)
     return to
   }
 
@@ -924,7 +1022,7 @@ function wirePointerReorder(rows, rowOf) {
     const { row, active } = drag
     const to = active && commit ? showDrop(event) : null
     cancelRailDrag()
-    if (to !== null) placeGraphRow(row, to)
+    if (to !== null) placeGraphItemAt(row, to)
   }
 
   document.addEventListener('keydown', guard(event => {
@@ -949,6 +1047,15 @@ function wireRail() {
   wirePointerReorder(rows, rowOf)
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
+    if (r?.type === 'note' && e.target.matches('.note-input')) {
+      r.source = e.target.value.slice(0, GRAPH_NOTE_LIMIT)
+      rowEl(r).querySelector('.row-item-preview').innerHTML = notePreview(r.source)
+      return
+    }
+    if (r?.type === 'folder' && e.target.matches('.folder-title')) {
+      r.title = e.target.value.slice(0, 80)
+      return
+    }
     if (!r || !isGraphExpression(r) || !e.target.matches('.row-input')) return
     r.source = e.target.value
     r.label = ''
@@ -969,30 +1076,45 @@ function wireRail() {
     const b = e.target.closest('button')
     const r = b && rowOf(b)
     if (!r) return
+    if (b.classList.contains('folder-collapse') && r.type === 'folder') {
+      cancelRailDrag()
+      setKeyboardMove(null)
+      r.collapsed = !r.collapsed
+      refreshFolderRail()
+      announceGraphItem(r, r.collapsed ? 'collapsed' : 'expanded')
+      return
+    }
     if (b.classList.contains('swatch')) {
       b.setAttribute('aria-pressed', String(toggleGraphRow(r)))
       b.setAttribute('aria-label', visibilityLabel(r))
       b.title = visibilityLabel(r)
       announceGraphItem(r, r.visible ? 'shown' : 'hidden')
-      const preview = rowEl(r).querySelector('.row-item-preview')
-      if (preview) {
-        preview.hidden = !r.visible
-        return
-      }
-      if (!r.visible && graph.selected === r.id) closeCurveMenu()
-      if (!r.visible) graph.hover = null
+      refreshFolderRail()
+      if (!isGraphExpression(r) && r.type !== 'folder') return
       renderLegend()
     } else if (b.classList.contains('del')) {
-      const removedAt = state.rows.indexOf(r)
-      state.rows = state.rows.filter(x => x !== r)
+      const removedEl = rowEl(r)
+      cancelRailDrag()
+      setKeyboardMove(null)
+      const removedAt = removeGraphItem(state.rows, r.id)
       if (r.pinned) clearPins()
       else graph.pins = graph.pins.filter(pin => !pin.rowIds?.includes(r.id))
-      if (!state.rows.length) addRow('')
-      const next = state.rows[Math.min(removedAt, state.rows.length - 1)]
-      state.active = next.id
+      if (!state.rows.length) {
+        const next = addRow('')
+        state.active = next.id
+        renderRows()
+        rowEl(next).querySelector('.row-input').focus()
+      } else {
+        removedEl.remove()
+        const next = state.rows.slice(removedAt).find(row => graphRowInRail(state.rows, row))
+          ?? state.rows.findLast(row => graphRowInRail(state.rows, row))
+        state.active = next.id
+        refreshFolderRail()
+        rowEl(next).querySelector('.row-input, .row-kind').focus()
+        renderLegend()
+        for (const row of state.rows) renderSub(row)
+      }
       closeCurveMenu()
-      renderRows()
-      rowEl(next).querySelector('.row-input, .row-kind').focus()
       announceGraphItem(r, 'deleted')
     } else if (b.classList.contains('offer')) {
       state.sliders[b.dataset.param] = 1

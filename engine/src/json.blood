@@ -818,3 +818,199 @@ pub fn parse_explicit_input(source: str) -> Result<ExplicitInput, RequestError> 
     opts.mode = raw.options.mode
     .Ok(ExplicitInput { expressions: move raw.expressions, bindings: move raw.bindings, options: opts })
 }
+
+
+pub struct Scan {
+    pub src: str,
+    pub at: u64,
+}
+
+pub enum ScanError {
+    BadJson,
+    BadRequest(str),
+}
+
+priv fn scan_space(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }
+
+pub fn scan_skip_ws(mut cursor: Scan) {
+    while cursor.at < cursor.src.len() && scan_space(cursor.src.byte(cursor.at)) { cursor.at += 1u64 }
+}
+
+pub fn scan_peek(cursor: Scan) -> u8 {
+    if cursor.at >= cursor.src.len() { 0u8 } else { cursor.src.byte(cursor.at) }
+}
+
+pub fn scan_slice(src: str, from: u64, to: u64) -> str fails { ScanError } {
+    src[from..to].clone()
+}
+
+/// Read a JSON string, handling the common escapes and `\uXXXX`.
+pub fn scan_string(mut cursor: Scan, unicode_message: str) -> str fails { ScanError } {
+    if scan_peek(cursor) != 34u8 { fail .BadJson }
+    cursor.at += 1u64
+    let out = std.bytes.Bytes.new()
+    while true {
+        if cursor.at >= cursor.src.len() { fail .BadJson }
+        let byte = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        if byte == 34u8 { break }
+        if byte < 32u8 { fail .BadJson }
+        if byte != 92u8 {
+            out.push_byte(byte)
+            continue
+        }
+        if cursor.at >= cursor.src.len() { fail .BadJson }
+        let esc = cursor.src.byte(cursor.at)
+        cursor.at += 1u64
+        match esc {
+            34u8 => out.push_byte(34u8),
+            92u8 => out.push_byte(92u8),
+            47u8 => out.push_byte(47u8),
+            98u8 => out.push_byte(8u8),
+            102u8 => out.push_byte(12u8),
+            110u8 => out.push_byte(10u8),
+            114u8 => out.push_byte(13u8),
+            116u8 => out.push_byte(9u8),
+            117u8 => {
+                let code = 0u32
+                let k = 0u64
+                while k < 4u64 {
+                    if cursor.at >= cursor.src.len() { fail .BadJson }
+                    let h = cursor.src.byte(cursor.at)
+                    cursor.at += 1u64
+                    let digit = if h >= 48u8 && h <= 57u8 { (h - 48u8).to_u32() }
+                        else if h >= 97u8 && h <= 102u8 { (h - 87u8).to_u32() }
+                        else if h >= 65u8 && h <= 70u8 { (h - 55u8).to_u32() }
+                        else { fail .BadJson }
+                    code = code * 16u32 + digit
+                    k += 1u64
+                }
+                if code >= 0xD800u32 && code <= 0xDFFFu32 { fail .BadRequest(unicode_message.clone()) }
+                out.push_scalar(code)
+            },
+            _ => fail .BadJson,
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? fail .BadJson
+}
+
+/// Read a JSON number and return it as f64.
+pub fn scan_number(mut cursor: Scan) -> f64 fails { ScanError } {
+    let start = cursor.at
+    if scan_peek(cursor) == 45u8 { cursor.at += 1u64 }
+    let digits = 0u64
+    while scan_peek(cursor) >= 48u8 && scan_peek(cursor) <= 57u8 { cursor.at += 1u64; digits += 1u64 }
+    if digits == 0u64 { fail .BadJson }
+    if scan_peek(cursor) == 46u8 {
+        cursor.at += 1u64
+        let fraction = 0u64
+        while scan_peek(cursor) >= 48u8 && scan_peek(cursor) <= 57u8 { cursor.at += 1u64; fraction += 1u64 }
+        if fraction == 0u64 { fail .BadJson }
+    }
+    if scan_peek(cursor) == 101u8 || scan_peek(cursor) == 69u8 {
+        cursor.at += 1u64
+        if scan_peek(cursor) == 43u8 || scan_peek(cursor) == 45u8 { cursor.at += 1u64 }
+        let exponent = 0u64
+        while scan_peek(cursor) >= 48u8 && scan_peek(cursor) <= 57u8 { cursor.at += 1u64; exponent += 1u64 }
+        if exponent == 0u64 { fail .BadJson }
+    }
+    // Plain decimal conversion. Request numbers are viewport and slider
+    // settings, so a double rounding on long mantissas is acceptable.
+    let i = start
+    let negative = false
+    if cursor.src.byte(i) == 45u8 { negative = true; i += 1u64 }
+    let value: f64 = 0.0
+    while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+        value = value * 10.0 + (cursor.src.byte(i) - 48u8).to_f64()
+        i += 1u64
+    }
+    if i < cursor.at && cursor.src.byte(i) == 46u8 {
+        i += 1u64
+        let scale: f64 = 0.1
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            value += (cursor.src.byte(i) - 48u8).to_f64() * scale
+            scale *= 0.1
+            i += 1u64
+        }
+    }
+    if i < cursor.at && (cursor.src.byte(i) == 101u8 || cursor.src.byte(i) == 69u8) {
+        i += 1u64
+        let negative_exponent = false
+        if cursor.src.byte(i) == 43u8 { i += 1u64 }
+        else if cursor.src.byte(i) == 45u8 { negative_exponent = true; i += 1u64 }
+        let exponent: f64 = 0.0
+        while i < cursor.at && cursor.src.byte(i) >= 48u8 && cursor.src.byte(i) <= 57u8 {
+            if exponent < 400.0 { exponent = exponent * 10.0 + (cursor.src.byte(i) - 48u8).to_f64() }
+            i += 1u64
+        }
+        let factor: f64 = 1.0
+        let step = 0.0
+        while step < exponent {
+            factor *= 10.0
+            step += 1.0
+        }
+        value = if negative_exponent { value / factor } else { value * factor }
+    }
+    if negative { -value } else { value }
+}
+
+pub fn scan_skip_literal(mut cursor: Scan, word: str) -> bool {
+    let i = 0u64
+    while i < word.len() {
+        if cursor.at + i >= cursor.src.len() || cursor.src.byte(cursor.at + i) != word.byte(i) { return false }
+        i += 1u64
+    }
+    cursor.at += word.len()
+    true
+}
+
+/// Skip one JSON value that this request does not interpret, checking syntax.
+pub fn scan_skip_value(mut cursor: Scan, depth: u64, unicode_message: str) -> () fails { ScanError } {
+    if depth > 16u64 { fail .BadJson }
+    scan_skip_ws(mut cursor)
+    let byte = scan_peek(cursor)
+    if byte == 34u8 {
+        let _ = scan_string(mut cursor, unicode_message.clone())?
+    } else if byte == 123u8 || byte == 91u8 {
+        let close = if byte == 123u8 { 125u8 } else { 93u8 }
+        cursor.at += 1u64
+        scan_skip_ws(mut cursor)
+        if scan_peek(cursor) == close { cursor.at += 1u64; return }
+        while true {
+            if byte == 123u8 {
+                scan_skip_ws(mut cursor)
+                let _ = scan_string(mut cursor, unicode_message.clone())?
+                scan_skip_ws(mut cursor)
+                if scan_peek(cursor) != 58u8 { fail .BadJson }
+                cursor.at += 1u64
+            }
+            scan_skip_value(mut cursor, depth + 1u64, unicode_message.clone())?
+            scan_skip_ws(mut cursor)
+            if scan_peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+            if scan_peek(cursor) == close { cursor.at += 1u64; return }
+            fail .BadJson
+        }
+    } else if byte == 116u8 {
+        if !scan_skip_literal(mut cursor, "true") { fail .BadJson }
+    } else if byte == 102u8 {
+        if !scan_skip_literal(mut cursor, "false") { fail .BadJson }
+    } else if byte == 110u8 {
+        if !scan_skip_literal(mut cursor, "null") { fail .BadJson }
+    } else {
+        let _ = scan_number(mut cursor)?
+    }
+}
+
+pub fn scan_finite(mut cursor: Scan, key: str, unicode_message: str) -> f64 fails { ScanError } {
+    scan_skip_ws(mut cursor)
+    let byte = scan_peek(cursor)
+    if !(byte == 45u8 || (byte >= 48u8 && byte <= 57u8)) {
+        if byte == 0u8 || byte == 44u8 || byte == 125u8 { fail .BadJson }
+        scan_skip_value(mut cursor, 0u64, unicode_message.clone())?
+        fail .BadRequest("${key} must be a number")
+    }
+    let value = scan_number(mut cursor)?
+    if !value.is_finite() { fail .BadRequest("${key} must be finite") }
+    value
+}
+

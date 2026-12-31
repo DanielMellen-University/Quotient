@@ -87,6 +87,27 @@ LaTeX output uses the matching symbols, `\left\{...\right\}` for sets,
 `\mathbb{}` for number sets, `\overline{}` for the conjugate bar, and
 `\vec{}` for the vector arrow. Text output keeps the call form.
 
+## Mixed numbers, degrees, rounding, and arrows
+
+An integer followed by whitespace and a numeric fraction, such as `2 3/4`,
+is a mixed number and parses as the sum of the whole part and the fraction.
+A leading minus applies to the whole mixed number. `2 * 3/4` and
+`2(3)/(4)` remain multiplication. The structured editor writes a mixed
+number with the separating space.
+
+A postfix degree sign converts its operand to radians, so `30°` parses as
+`30 * (pi / 180)`. Operations that rewrite degree signs for the selected
+angle mode still do so before parsing. `!` is the factorial postfix.
+`⌊x⌋` and `⌈x⌉` parse as `floor(x)` and `ceil(x)`; each opening
+bracket must match its closing bracket.
+
+Limits accept `→` and `->` in subscript form, as in `lim_{x→0} x`, in
+linear form, as in `lim x → 0 x`, and in `limit(x, x → 0)`. A top-level
+statement that updates a variable or an indexed element with a numeric,
+arithmetic, or function value is an action: `a → a + 1` parses as
+`action(a, a + 1)`. Other arrows, including `⇒` and `implies`, keep
+their logical meaning.
+
 ## Vectors, matrix indexes, transpose, and inverse
 
 A row vector is a 1 by n matrix and a column vector is an n by 1 matrix.

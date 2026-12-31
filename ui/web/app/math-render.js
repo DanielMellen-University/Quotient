@@ -255,6 +255,10 @@ export function renderNode(node, path = [], index = 0, caret = null) {
         '</span>'
     case 'paren': case 'bracket': case 'abs': case 'floor': case 'ceil':
       return renderDelim(node, path, index, caret)
+    case 'overline': case 'vector':
+      return '<span class="mq-accent mq-accent-' + node.type + '">' +
+        '<span class="mq-accent-line" aria-hidden="true"></span>' +
+        slot(node, 'body', path, index, caret, 'mq-accent-body') + '</span>'
     case 'logbase':
       return renderLogbase(node, path, index, caret)
     case 'matrix':

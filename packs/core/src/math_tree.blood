@@ -15,28 +15,33 @@ enum Node {
     Row(Vec<Node>),
     Token(str, str),
     Placeholder,
-    Frac(Box<Node>, Box<Node>),
-    Sup(Box<Node>, Box<Node>),
-    Sub(Box<Node>, Box<Node>),
+    Unary(str, Box<Node>),
+    Binary(str, Box<Node>, Box<Node>),
     SubSup(Box<Node>, Box<Node>, Box<Node>),
-    Sqrt(Box<Node>),
-    NthRoot(Box<Node>, Box<Node>),
-    LogBase(Box<Node>, Box<Node>),
-    Delim(str, Box<Node>),
-    BigOp(str, Box<Node>, Option<Box<Node>>, Option<Box<Node>>, Option<Box<Node>>),
-    Deriv(str, Box<Node>, Option<Box<Node>>, Option<Box<Node>>),
+    BigOp(Box<BigOpData>),
+    Deriv(Box<DerivData>),
     Piecewise(Vec<Branch>, Option<Box<Node>>),
     Matrix(Vec<Vec<Node>>),
+}
+
+struct BigOpData {
+    op: str,
+    body: Box<Node>,
+    lower: Option<Box<Node>>,
+    upper: Option<Box<Node>>,
+    variable: Option<Box<Node>>,
+}
+
+struct DerivData {
+    kind: str,
+    body: Box<Node>,
+    variable: Option<Box<Node>>,
+    order: Option<Box<Node>>,
 }
 
 struct Branch {
     value: Node,
     condition: Option<Node>,
-}
-
-struct Step {
-    index: u64,
-    slot: str,
 }
 
 const MAX_DEPTH: u64 = 64u64
@@ -56,27 +61,19 @@ fn text_field(value: quotient_engine.json_value.Json, key: str) -> Option<str> {
     .None
 }
 
-fn path_key(path: Vec<Step>) -> str {
-    if path.is_empty() { return "root" }
+fn step_path(prefix: str, index: u64, slot: str) -> str {
     let out = std.bytes.Bytes.new()
-    let first = true
-    for step in path {
-        if !first { out.push_byte(47u8) }
-        first = false
-        out.push_u64(step.index)
-        out.push_byte(46u8)
-        out.push_str(step.slot)
+    if prefix.len() > 0u64 {
+        out.push_str(prefix)
+        out.push_byte(47u8)
     }
+    out.push_u64(index)
+    out.push_byte(46u8)
+    out.push_str(slot)
     std.bytes.Bytes.into_str(move out) ?? "root"
 }
 
-fn child_path(path: Vec<Step>, index: u64, slot: str) -> Vec<Step> {
-    let next = path.clone()
-    next.push(Step { index: index, slot: slot.clone() })
-    next
-}
-
-fn decode_row(value: quotient_engine.json_value.Json, path: Vec<Step>, depth: u64) -> Node fails { TreeError } {
+fn decode_row(value: quotient_engine.json_value.Json, depth: u64) -> Node fails { TreeError } {
     if depth > MAX_DEPTH { fail invalid("Structured tree is nested deeper than 64") }
     if text_field(value, "type") is .Some(kind) {
         if kind != "row" { fail invalid("Structured tree slot does not hold a row") }
@@ -93,10 +90,8 @@ fn decode_row(value: quotient_engine.json_value.Json, path: Vec<Step>, depth: u6
             }
         }
         if placeholders > 0u64 && items.len() != 1u64 { fail invalid("Structured tree placeholder beside other children") }
-        let index: u64 = 0u64
         for item in items {
-            children.push(decode_node(item, path.clone(), index, depth)?)
-            index += 1u64
+            children.push(decode_node(item, depth)?)
         }
     } else {
         fail invalid("Structured tree row has no children")
@@ -104,19 +99,23 @@ fn decode_row(value: quotient_engine.json_value.Json, path: Vec<Step>, depth: u6
     .Row(move children)
 }
 
-fn slot(value: quotient_engine.json_value.Json, name: str, path: Vec<Step>, index: u64, depth: u64) -> Node fails { TreeError } {
+fn slot(value: quotient_engine.json_value.Json, name: str, depth: u64) -> Node fails { TreeError } {
     let .Some(child) = field(value, name) else { fail invalid("Structured tree node is missing a slot") }
-    decode_row(child, child_path(path, index, name), depth + 1u64)?
+    decode_row(child, depth + 1u64)?
 }
 
-fn optional_slot(value: quotient_engine.json_value.Json, name: str, path: Vec<Step>, index: u64, depth: u64) -> Option<Box<Node>> fails { TreeError } {
+fn boxed_slot(value: quotient_engine.json_value.Json, name: str, depth: u64) -> Box<Node> fails { TreeError } {
+    boxed(slot(value, name, depth)?)
+}
+
+fn optional_slot(value: quotient_engine.json_value.Json, name: str, depth: u64) -> Option<Box<Node>> fails { TreeError } {
     if field(value, name) is .Some(child) {
-        return .Some(boxed(decode_row(child, child_path(path, index, name), depth + 1u64)?))
+        return .Some(boxed(decode_row(child, depth + 1u64)?))
     }
     .None
 }
 
-fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u64, depth: u64) -> Node fails { TreeError } {
+fn decode_node(value: quotient_engine.json_value.Json, depth: u64) -> Node fails { TreeError } {
     let .Some(kind) = text_field(value, "type") else { fail invalid("Structured tree node has no type") }
     if kind == "placeholder" { return .Placeholder }
     if kind == "row" { fail invalid("Structured tree has a nested row") }
@@ -129,42 +128,34 @@ fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u
         }
         return .Token(token_kind, text)
     }
-    if kind == "frac" {
-        return .Frac(boxed(slot(value, "numerator", path.clone(), index, depth)?), boxed(slot(value, "denominator", path.clone(), index, depth)?))
-    }
-    if kind == "sup" {
-        return .Sup(boxed(slot(value, "base", path.clone(), index, depth)?), boxed(slot(value, "upper", path.clone(), index, depth)?))
-    }
-    if kind == "sub" {
-        return .Sub(boxed(slot(value, "base", path.clone(), index, depth)?), boxed(slot(value, "lower", path.clone(), index, depth)?))
-    }
-    if kind == "subsup" {
-        return .SubSup(boxed(slot(value, "base", path.clone(), index, depth)?), boxed(slot(value, "lower", path.clone(), index, depth)?), boxed(slot(value, "upper", path.clone(), index, depth)?))
-    }
-    if kind == "sqrt" { return .Sqrt(boxed(slot(value, "radicand", path.clone(), index, depth)?)) }
-    if kind == "nthroot" {
-        return .NthRoot(boxed(slot(value, "index", path.clone(), index, depth)?), boxed(slot(value, "radicand", path.clone(), index, depth)?))
-    }
-    if kind == "logbase" {
-        return .LogBase(boxed(slot(value, "base", path.clone(), index, depth)?), boxed(slot(value, "argument", path.clone(), index, depth)?))
-    }
+    if kind == "frac" { return .Binary(kind, boxed_slot(value, "numerator", depth)?, boxed_slot(value, "denominator", depth)?) }
+    if kind == "sup" { return .Binary(kind, boxed_slot(value, "base", depth)?, boxed_slot(value, "upper", depth)?) }
+    if kind == "sub" { return .Binary(kind, boxed_slot(value, "base", depth)?, boxed_slot(value, "lower", depth)?) }
+    if kind == "subsup" { return .SubSup(boxed_slot(value, "base", depth)?, boxed_slot(value, "lower", depth)?, boxed_slot(value, "upper", depth)?) }
+    if kind == "sqrt" { return .Unary(kind, boxed_slot(value, "radicand", depth)?) }
+    if kind == "nthroot" { return .Binary(kind, boxed_slot(value, "index", depth)?, boxed_slot(value, "radicand", depth)?) }
+    if kind == "logbase" { return .Binary(kind, boxed_slot(value, "base", depth)?, boxed_slot(value, "argument", depth)?) }
     if kind == "paren" || kind == "bracket" || kind == "abs" || kind == "floor" || kind == "ceil" {
-        return .Delim(kind, boxed(slot(value, "body", path.clone(), index, depth)?))
+        return .Unary(kind, boxed_slot(value, "body", depth)?)
     }
     if kind == "bigop" {
         let op = text_field(value, "op") ?? ""
         if op != "integral" && op != "sum" && op != "product" && op != "limit" { fail invalid("Structured tree has an unknown big operator") }
-        return .BigOp(op, boxed(slot(value, "body", path.clone(), index, depth)?),
-            optional_slot(value, "lower", path.clone(), index, depth)?,
-            optional_slot(value, "upper", path.clone(), index, depth)?,
-            optional_slot(value, "variable", path.clone(), index, depth)?)
+        return .BigOp(std.Box.new(BigOpData {
+            op: op, body: boxed_slot(value, "body", depth)?,
+            lower: optional_slot(value, "lower", depth)?,
+            upper: optional_slot(value, "upper", depth)?,
+            variable: optional_slot(value, "variable", depth)?,
+        }))
     }
     if kind == "derivative" {
         let dk = text_field(value, "kind") ?? ""
         if dk != "derivative" && dk != "partial" { fail invalid("Structured tree has an unknown derivative kind") }
-        return .Deriv(dk, boxed(slot(value, "body", path.clone(), index, depth)?),
-            optional_slot(value, "variable", path.clone(), index, depth)?,
-            optional_slot(value, "order", path.clone(), index, depth)?)
+        return .Deriv(std.Box.new(DerivData {
+            kind: dk, body: boxed_slot(value, "body", depth)?,
+            variable: optional_slot(value, "variable", depth)?,
+            order: optional_slot(value, "order", depth)?,
+        }))
     }
     if kind == "piecewise" {
         let branches: Vec<Branch> = []
@@ -173,11 +164,11 @@ fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u
             let b: u64 = 0u64
             for item in items {
                 let .Some(v) = field(item, "value") else { fail invalid("Structured tree piecewise branch has no value") }
-                let value_node = decode_row(v, child_path(path.clone(), index, join_index("value:", b)), depth + 1u64)?
+                let value_node = decode_row(v, depth + 1u64)?
                 let condition: Option<Node> = .None
                 if field(item, "condition") is .Some(c) {
                     if !(c is .Null) {
-                        condition = .Some(decode_row(c, child_path(path.clone(), index, join_index("condition:", b)), depth + 1u64)?)
+                        condition = .Some(decode_row(c, depth + 1u64)?)
                     }
                 }
                 branches.push(Branch { value: value_node, condition: move condition })
@@ -186,7 +177,7 @@ fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u
         } else {
             fail invalid("Structured tree piecewise has no branches")
         }
-        let otherwise = optional_slot(value, "otherwise", path.clone(), index, depth)?
+        let otherwise = optional_slot(value, "otherwise", depth)?
         return .Piecewise(move branches, move otherwise)
     }
     if kind == "matrix" {
@@ -198,7 +189,7 @@ fn decode_node(value: quotient_engine.json_value.Json, path: Vec<Step>, index: u
                 if line is .Arr(entries) {
                     let c: u64 = 0u64
                     for entry in entries {
-                        cells.push(decode_row(entry, child_path(path.clone(), index, cell_name(r, c)), depth + 1u64)?)
+                        cells.push(decode_row(entry, depth + 1u64)?)
                         c += 1u64
                     }
                 } else {
@@ -237,7 +228,6 @@ fn cell_name(r: u64, c: u64) -> str {
 struct Part {
     text: str,
     is_call: bool,
-    prefix: bool,
 }
 
 fn is_empty_row(node: Node) -> bool {
@@ -290,15 +280,20 @@ fn row_text(node: Node) -> str {
     if is_empty_row(node) { return "" }
     if node is .Row(children) {
         let (operands, operators) = split_row(children)
-        let out = engine_operand(operands[0].clone())
+        let out = std.bytes.Bytes.new()
+        out.push_str(engine_operand(operands[0].clone()))
         let i: u64 = 0u64
         for op in operators {
-            let right = engine_operand(operands[i + 1u64].clone())
-            if op == "," { out = "${out}, ${right}" }
-            else { out = "${out} ${op} ${right}" }
+            if op == "," { out.push_str(", ") }
+            else {
+                out.push_byte(32u8)
+                out.push_str(op)
+                out.push_byte(32u8)
+            }
+            out.push_str(engine_operand(operands[i + 1u64].clone()))
             i += 1u64
         }
-        return out
+        return std.bytes.Bytes.into_str(move out) ?? ""
     }
     ""
 }
@@ -328,67 +323,102 @@ fn starts_ident(text: str) -> bool {
 }
 
 fn join_factors(parts: Vec<Part>) -> str {
-    let out = ""
+    let out = std.bytes.Bytes.new()
     let i: u64 = 0u64
     for part in parts {
-        let sep = ""
         if i > 0u64 {
             let prev = parts[i - 1u64].clone()
-            if ends_word(prev.text) && starts_digit(part.text) { sep = "*" }
-            else if part.text.starts_with("(") && ends_ident(prev.text) && !prev.is_call { sep = "*" }
-            else if ends_ident(prev.text) && starts_ident(part.text) { sep = " " }
-            else if prev.text.ends_with(")") && starts_digit(part.text) { sep = "*" }
+            if ends_word(prev.text) && starts_digit(part.text) { out.push_byte(42u8) }
+            else if part.text.starts_with("(") && ends_ident(prev.text) && !prev.is_call { out.push_byte(42u8) }
+            else if ends_ident(prev.text) && starts_ident(part.text) { out.push_byte(32u8) }
+            else if prev.text.ends_with(")") && starts_digit(part.text) { out.push_byte(42u8) }
         }
-        out = "${out}${sep}${part.text}"
+        out.push_str(part.text)
         i += 1u64
     }
-    out
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+fn integer_row(node: Node) -> str {
+    if single_token(node) is .Some((kind, value)) {
+        if kind == "number" && is_digits(value) { return value.clone() }
+    }
+    ""
+}
+
+fn is_digits(value: str) -> bool {
+    if value.len() == 0u64 { return false }
+    for k in 0u64..value.len() {
+        let b = value.byte(k)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+fn mixed_number_at(nodes: Vec<Node>, i: u64) -> str {
+    if i + 1u64 >= nodes.len() { return "" }
+    if nodes[i] is .Token(kind, value) {
+        if kind == "number" && is_digits(value) {
+            if nodes[i + 1u64] is .Binary(bk, n, d) && bk == "frac" {
+                let a = integer_row(std.Box.view(n))
+                let b = integer_row(std.Box.view(d))
+                if a != "" && b != "" { return join_pair(join_pair(value, " ", a), "/", b) }
+            }
+        }
+    }
+    ""
 }
 
 fn engine_operand(nodes: Vec<Node>) -> str {
     let parts: Vec<Part> = []
+    let pending_prefix = ""
     let i: u64 = 0u64
+    let skip = false
     for node in nodes {
+        if skip { skip = false; i += 1u64; continue }
+        let mixed = mixed_number_at(nodes, i)
+        if mixed != "" {
+            let grouped = !parts.is_empty() || i + 2u64 < nodes.len()
+            let written = if grouped { wrap_parens(mixed) } else { mixed.clone() }
+            let text = if pending_prefix != "" { join_pair(pending_prefix, "", written) } else { written }
+            pending_prefix = ""
+            parts.push(Part { text: text, is_call: false })
+            skip = true
+            i += 1u64
+            continue
+        }
         if node is .Token(_, value) {
             if value == "!" {
                 if !parts.is_empty() {
                     let last = parts.len() - 1u64
-                    let joined = "${parts[last].text}!"
-                    parts[last].text = joined
-                } else { parts.push(Part { text: "!", is_call: false, prefix: false }) }
+                    parts[last].text = join_pair(parts[last].text, "!", "")
+                } else {
+                    parts.push(Part { text: join_pair(pending_prefix, "", "!"), is_call: false })
+                    pending_prefix = ""
+                }
                 i += 1u64
                 continue
             }
-            if (value == "-" || value == "+") && parts.is_empty() && i == 0u64 {
-                parts.push(Part { text: value.clone(), is_call: false, prefix: true })
+            if (value == "-" || value == "+") && parts.is_empty() && pending_prefix == "" && i == 0u64 {
+                pending_prefix = value.clone()
                 i += 1u64
                 continue
             }
         }
-        let text = engine_node(node)
+        let raw_text = engine_node(node)
+        let text = if pending_prefix != "" { join_pair(pending_prefix, "", raw_text) } else { raw_text }
+        pending_prefix = ""
         let is_call = false
         if node is .Token(kind, _) {
             if kind == "identifier" && i + 1u64 < nodes.len() {
-                let next = nodes[i + 1u64]
-                if next is .Delim(d, _) { is_call = d == "paren" || d == "bracket" }
+                if nodes[i + 1u64] is .Unary(d, _) { is_call = d == "paren" || d == "bracket" }
             }
         }
-        parts.push(Part { text: text, is_call: is_call, prefix: false })
+        parts.push(Part { text: text, is_call: is_call })
         i += 1u64
     }
-    let merged: Vec<Part> = []
-    let j: u64 = 0u64
-    while j < parts.len() {
-        if parts[j].prefix && j + 1u64 < parts.len() {
-            let next = parts[j + 1u64].clone()
-            merged.push(Part { text: "${parts[j].text}${next.text}", is_call: next.is_call, prefix: false })
-            j += 2u64
-        } else {
-            merged.push(parts[j].clone())
-            j += 1u64
-        }
-    }
-    join_factors(merged)
+    if pending_prefix != "" { parts.push(Part { text: pending_prefix, is_call: false }) }
+    join_factors(parts)
 }
 
 fn engine_base(base: Node) -> str {
@@ -399,10 +429,11 @@ fn engine_base(base: Node) -> str {
     if base is .Row(children) {
         if children.len() == 1u64 && !is_empty_row(base) {
             let t = children[0]
-            if t is .Delim(_, _) || t is .Sqrt(_) || t is .NthRoot(_, _) || t is .Matrix(_) || t is .Frac(_, _) { return text }
+            if t is .Unary(_, _) || t is .Matrix(_) { return text }
+            if t is .Binary(bk, _, _) && (bk == "nthroot" || bk == "frac") { return text }
         }
     }
-    "(${text})"
+    wrap_parens(text)
 }
 
 fn engine_exponent(upper: Node) -> str {
@@ -411,13 +442,12 @@ fn engine_exponent(upper: Node) -> str {
     }
     if upper is .Row(children) {
         if children.len() == 1u64 && !is_empty_row(upper) {
-            if children[0] is .Delim(d, _) {
+            if children[0] is .Unary(d, _) {
                 if d == "paren" || d == "bracket" { return row_text(upper) }
             }
         }
     }
-    let text = row_text(upper)
-    "(${text})"
+    wrap_parens(row_text(upper))
 }
 
 fn is_alnum(text: str) -> bool {
@@ -434,56 +464,74 @@ fn is_alnum(text: str) -> bool {
 fn engine_subscript(base: Node, lower: Node) -> str {
     if single_token(base) is .Some((bk, bv)) {
         if single_token(lower) is .Some((_, lv)) {
-            if bk == "identifier" && is_alnum(lv) { return "${bv}_${lv}" }
+            if bk == "identifier" && is_alnum(lv) { return join_pair(bv, "_", lv) }
         }
     }
-    let b = row_text(base)
-    let l = row_text(lower)
-    "${b}_${l}"
+    join_pair(row_text(base), "_", row_text(lower))
 }
 
 fn join_args(args: Vec<str>) -> str {
-    let out = ""
+    let out = std.bytes.Bytes.new()
     let first = true
     for a in args {
-        if !first { out = "${out}, " }
+        if !first { out.push_str(", ") }
         first = false
-        out = "${out}${a}"
+        out.push_str(a)
     }
-    out
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+fn boxed_row_text(node: Box<Node>) -> str { row_text(view_node(node)) }
+
+fn opt_row_text(node: Option<Box<Node>>) -> Option<str> {
+    if node is .Some(v) { return .Some(boxed_row_text(v)) }
+    .None
+}
+
+fn wrap_parens(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(40u8)
+    out.push_str(text)
+    out.push_byte(41u8)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+fn wrap_call(name: str, body: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(name)
+    out.push_byte(40u8)
+    out.push_str(body)
+    out.push_byte(41u8)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+fn join_pair(a: str, sep: str, b: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(a)
+    out.push_str(sep)
+    out.push_str(b)
+    std.bytes.Bytes.into_str(move out) ?? ""
 }
 
 fn engine_bigop(op: str, body: Node, lower: Option<Box<Node>>, upper: Option<Box<Node>>, variable: Option<Box<Node>>) -> str {
     let body_text = row_text(body)
-    let var_text: Option<str> = .None
-    if variable is .Some(v) { var_text = .Some(row_text(view_node(v))) }
-    let lower_text: Option<str> = .None
-    if lower is .Some(v) { lower_text = .Some(row_text(view_node(v))) }
-    let upper_text: Option<str> = .None
-    if upper is .Some(v) { upper_text = .Some(row_text(view_node(v))) }
+    let var_text = opt_row_text(variable)
+    let lower_text = opt_row_text(lower)
+    let upper_text = opt_row_text(upper)
+    let has_bounds = lower_text is .Some(_) || upper_text is .Some(_)
     if op == "integral" {
         let args: Vec<str> = [body_text, var_text ?? "x"]
-        if lower_text is .Some(_) || upper_text is .Some(_) {
-            args.push(lower_text ?? "")
-            args.push(upper_text ?? "")
-        }
-        let joined = join_args(args)
-        return "int(${joined})"
+        if has_bounds { args.push(lower_text ?? ""); args.push(upper_text ?? "") }
+        return wrap_call("int", join_args(args))
     }
     if op == "limit" {
-        let args: Vec<str> = [body_text, var_text ?? "x", lower_text ?? "0"]
-        let joined = join_args(args)
-        return "limit(${joined})"
+        return wrap_call("limit", join_args([body_text, var_text ?? "x", lower_text ?? "0"]))
     }
     let name = if op == "product" { "product" } else { "sum" }
     let args: Vec<str> = [body_text]
-    if var_text is .Some(_) || lower_text is .Some(_) || upper_text is .Some(_) { args.push(var_text ?? "k") }
-    if lower_text is .Some(_) || upper_text is .Some(_) {
-        args.push(lower_text ?? "")
-        args.push(upper_text ?? "")
-    }
-    let joined = join_args(args)
-    "${name}(${joined})"
+    if var_text is .Some(_) || has_bounds { args.push(var_text ?? "k") }
+    if has_bounds { args.push(lower_text ?? ""); args.push(upper_text ?? "") }
+    wrap_call(name, join_args(args))
 }
 
 fn engine_node(node: Node) -> str {
@@ -491,53 +539,34 @@ fn engine_node(node: Node) -> str {
         .Token(_, value) => value.clone(),
         .Placeholder => "",
         .Row(_) => row_text(node),
-        .Frac(n, d) => {
-            let a = row_text(view_node(n))
-            let b = row_text(view_node(d))
-            "(${a})/(${b})"
+        .Unary(kind, body) => {
+            let text = boxed_row_text(body)
+            if kind == "sqrt" || kind == "abs" || kind == "floor" || kind == "ceil" { wrap_call(kind, text) }
+            else { wrap_parens(text) }
         },
-        .Sqrt(r) => {
-            let a = row_text(view_node(r))
-            "sqrt(${a})"
+        .Binary(kind, a, b) => {
+            if kind == "frac" { return join_pair(wrap_parens(boxed_row_text(a)), "/", wrap_parens(boxed_row_text(b))) }
+            if kind == "nthroot" { return wrap_call("nthroot", join_pair(boxed_row_text(a), ", ", boxed_row_text(b))) }
+            if kind == "logbase" { return wrap_call("log", join_pair(boxed_row_text(b), ", ", boxed_row_text(a))) }
+            if kind == "sub" { return engine_subscript(view_node(a), view_node(b)) }
+            let base_t = engine_base(view_node(a))
+            let upper_t = engine_exponent(view_node(b))
+            if single_token(view_node(b)) is .Some((mark_kind, mark)) {
+                if mark_kind == "symbol" && mark == "deg" && base_t != "" {
+                    return wrap_parens(join_pair(base_t, " * pi / 180", ""))
+                }
+            }
+            join_pair(base_t, "^", upper_t)
         },
-        .NthRoot(i, r) => {
-            let a = row_text(view_node(i))
-            let b = row_text(view_node(r))
-            "nthroot(${a}, ${b})"
-        },
-        .LogBase(b, a) => {
-            let base = row_text(view_node(b))
-            let arg = row_text(view_node(a))
-            "log(${arg}, ${base})"
-        },
-        .Delim(kind, body) => {
-            let text = row_text(view_node(body))
-            if kind == "abs" { "abs(${text})" }
-            else if kind == "floor" { "floor(${text})" }
-            else if kind == "ceil" { "ceil(${text})" }
-            else { "(${text})" }
-        },
-        .Sup(base, upper) => {
-            let b = engine_base(view_node(base))
-            let u = engine_exponent(view_node(upper))
-            "${b}^${u}"
-        },
-        .Sub(base, lower) => engine_subscript(view_node(base), view_node(lower)),
-        .SubSup(base, lower, upper) => {
-            let s = engine_subscript(view_node(base), view_node(lower))
-            let u = engine_exponent(view_node(upper))
-            "${s}^${u}"
-        },
+        .SubSup(base, lower, upper) => join_pair(engine_subscript(view_node(base), view_node(lower)), "^", engine_exponent(view_node(upper))),
         .Matrix(rows) => {
             let lines: Vec<str> = []
             for line in rows {
                 let cells: Vec<str> = []
                 for cell in line { cells.push(row_text(cell)) }
-                let joined = join_args(cells)
-                lines.push("[${joined}]")
+                lines.push(join_pair("[", join_args(cells), "]"))
             }
-            let joined = join_args(lines)
-            "[${joined}]"
+            join_pair("[", join_args(lines), "]")
         },
         .Piecewise(branches, otherwise) => {
             let parts: Vec<str> = []
@@ -545,92 +574,92 @@ fn engine_node(node: Node) -> str {
                 parts.push(row_text(b.value))
                 if b.condition is .Some(c) { parts.push(row_text(c)) }
             }
-            if otherwise is .Some(o) { parts.push(row_text(view_node(o))) }
-            let joined = join_args(parts)
-            "piecewise(${joined})"
+            if opt_row_text(otherwise) is .Some(o) { parts.push(o) }
+            wrap_call("piecewise", join_args(parts))
         },
-        .BigOp(op, body, lower, upper, variable) => engine_bigop(op, view_node(body), lower, upper, variable),
-        .Deriv(kind, body, variable, order) => {
-            let args: Vec<str> = [row_text(view_node(body))]
-            if variable is .Some(v) { args.push(row_text(view_node(v))) }
-            if order is .Some(o) { args.push(row_text(view_node(o))) }
-            let name = if kind == "partial" { "partial" } else { "diff" }
-            let joined = join_args(args)
-            "${name}(${joined})"
+        .BigOp(data) => { let d = std.Box.view(data).to_owned(); engine_bigop(d.op, view_node(d.body), d.lower, d.upper, d.variable) },
+        .Deriv(data) => {
+            let d = std.Box.view(data).to_owned()
+            let args: Vec<str> = [boxed_row_text(d.body)]
+            if opt_row_text(d.variable) is .Some(v) { args.push(v) }
+            if opt_row_text(d.order) is .Some(o) { args.push(o) }
+            wrap_call(if d.kind == "partial" { "partial" } else { "diff" }, join_args(args))
         },
     }
 }
 
-fn first_some(a: Option<str>, move b: Option<str>) -> Option<str> {
-    if a is .Some(v) { return .Some(v.clone()) }
-    b
-}
-
-fn find_empty(node: Node, path: Vec<Step>) -> Option<str> {
+fn find_empty(node: Node, prefix: str) -> Option<str> {
     if node is .Row(children) {
-        if is_empty_row(node) { return .Some(path_key(path)) }
+        if is_empty_row(node) { return .Some(if prefix.len() == 0u64 { "root" } else { prefix.clone() }) }
         let index: u64 = 0u64
         for child in children {
-            if empty_in_child(child, path.clone(), index) is .Some(found) { return .Some(found) }
+            if empty_in_child(child, prefix, index) is .Some(found) { return .Some(found) }
             index += 1u64
         }
     }
     .None
 }
 
-fn slot_empty(node: Node, path: Vec<Step>, index: u64, name: str) -> Option<str> {
-    find_empty(node, child_path(path, index, name))
+fn slot_empty(node: Node, prefix: str, index: u64, name: str) -> Option<str> {
+    find_empty(node, step_path(prefix, index, name))
 }
 
-fn boxed_empty(node: Box<Node>, path: Vec<Step>, index: u64, name: str) -> Option<str> {
-    find_empty(view_node(node), child_path(path, index, name))
+fn boxed_empty(node: Box<Node>, prefix: str, index: u64, name: str) -> Option<str> {
+    find_empty(view_node(node), step_path(prefix, index, name))
 }
 
-fn opt_empty(node: Option<Box<Node>>, path: Vec<Step>, index: u64, name: str) -> Option<str> {
-    if node is .Some(n) { return boxed_empty(n, path, index, name) }
+fn opt_empty(node: Option<Box<Node>>, prefix: str, index: u64, name: str) -> Option<str> {
+    if node is .Some(n) { return boxed_empty(n, prefix, index, name) }
     .None
 }
 
-fn empty_in_child(child: Node, path: Vec<Step>, index: u64) -> Option<str> {
+fn empty_in_child(child: Node, prefix: str, index: u64) -> Option<str> {
     match child {
         .Row(_) => .None,
         .Token(_, _) => .None,
         .Placeholder => .None,
-        .Frac(n, d) => first_some(boxed_empty(n, path.clone(), index, "numerator"), boxed_empty(d, path.clone(), index, "denominator")),
-        .Sup(b, u) => first_some(boxed_empty(b, path.clone(), index, "base"), boxed_empty(u, path.clone(), index, "upper")),
-        .Sub(b, l) => first_some(boxed_empty(b, path.clone(), index, "base"), boxed_empty(l, path.clone(), index, "lower")),
-        .SubSup(b, l, u) => first_some(boxed_empty(b, path.clone(), index, "base"), first_some(boxed_empty(l, path.clone(), index, "lower"), boxed_empty(u, path.clone(), index, "upper"))),
-        .Sqrt(r) => boxed_empty(r, path.clone(), index, "radicand"),
-        .NthRoot(i, r) => first_some(boxed_empty(i, path.clone(), index, "index"), boxed_empty(r, path.clone(), index, "radicand")),
-        .LogBase(b, a) => first_some(boxed_empty(b, path.clone(), index, "base"), boxed_empty(a, path.clone(), index, "argument")),
-        .Delim(_, body) => boxed_empty(body, path.clone(), index, "body"),
-        .BigOp(_, body, lower, upper, variable) => {
-            first_some(opt_empty(lower, path.clone(), index, "lower"),
-                first_some(opt_empty(upper, path.clone(), index, "upper"),
-                    first_some(boxed_empty(body, path.clone(), index, "body"), opt_empty(variable, path.clone(), index, "variable"))))
+        .Unary(kind, body) => boxed_empty(body, prefix, index, if kind == "sqrt" { "radicand" } else { "body" }),
+        .Binary(kind, a, b) => {
+            let s1 = if kind == "frac" { "numerator" } else if kind == "nthroot" { "index" } else { "base" }
+            let s2 = if kind == "frac" { "denominator" } else if kind == "sup" { "upper" } else if kind == "sub" { "lower" } else if kind == "nthroot" { "radicand" } else { "argument" }
+            if boxed_empty(a, prefix, index, s1) is .Some(f) { return .Some(f) }
+            boxed_empty(b, prefix, index, s2)
         },
-        .Deriv(_, body, variable, order) => {
-            first_some(boxed_empty(body, path.clone(), index, "body"),
-                first_some(opt_empty(variable, path.clone(), index, "variable"), opt_empty(order, path.clone(), index, "order")))
+        .SubSup(b, l, u) => {
+            if boxed_empty(b, prefix, index, "base") is .Some(f) { return .Some(f) }
+            if boxed_empty(l, prefix, index, "lower") is .Some(f) { return .Some(f) }
+            boxed_empty(u, prefix, index, "upper")
+        },
+        .BigOp(data) => {
+            let d = std.Box.view(data).to_owned()
+            if opt_empty(d.lower, prefix, index, "lower") is .Some(f) { return .Some(f) }
+            if opt_empty(d.upper, prefix, index, "upper") is .Some(f) { return .Some(f) }
+            if boxed_empty(d.body, prefix, index, "body") is .Some(f) { return .Some(f) }
+            opt_empty(d.variable, prefix, index, "variable")
+        },
+        .Deriv(data) => {
+            let d = std.Box.view(data).to_owned()
+            if boxed_empty(d.body, prefix, index, "body") is .Some(f) { return .Some(f) }
+            if opt_empty(d.variable, prefix, index, "variable") is .Some(f) { return .Some(f) }
+            opt_empty(d.order, prefix, index, "order")
         },
         .Piecewise(branches, otherwise) => {
             let b: u64 = 0u64
             for branch in branches {
-                if slot_empty(branch.value, path.clone(), index, join_index("value:", b)) is .Some(found) { return .Some(found) }
+                if slot_empty(branch.value, prefix, index, join_index("value:", b)) is .Some(f) { return .Some(f) }
                 if branch.condition is .Some(c) {
-                    if slot_empty(c, path.clone(), index, join_index("condition:", b)) is .Some(found) { return .Some(found) }
+                    if slot_empty(c, prefix, index, join_index("condition:", b)) is .Some(f) { return .Some(f) }
                 }
                 b += 1u64
             }
-            if otherwise is .Some(o) { return boxed_empty(o, path.clone(), index, "otherwise") }
-            .None
+            opt_empty(otherwise, prefix, index, "otherwise")
         },
         .Matrix(rows) => {
             let r: u64 = 0u64
             for line in rows {
                 let c: u64 = 0u64
                 for cell in line {
-                    if slot_empty(cell, path.clone(), index, cell_name(r, c)) is .Some(found) { return .Some(found) }
+                    if slot_empty(cell, prefix, index, cell_name(r, c)) is .Some(f) { return .Some(f) }
                     c += 1u64
                 }
                 r += 1u64
@@ -648,8 +677,8 @@ pub fn tree_to_source(tree: quotient_engine.json_value.Json) -> Result<str, Tree
         if field(root_value, "root") is .Some(inner) {
             if text_field(root_value, "type") is .None { root_value = inner }
         }
-        let root = decode_row(root_value, [], 0u64)?
-        if find_empty(root, []) is .Some(slot_key) {
+        let root = decode_row(root_value, 0u64)?
+        if find_empty(root, "") is .Some(slot_key) {
             fail TreeError { code: "INCOMPLETE_INPUT", message: "Structured input has an empty slot", slot: .Some(slot_key) }
         }
         .Ok(row_text(root))

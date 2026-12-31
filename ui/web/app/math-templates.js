@@ -3,7 +3,7 @@
 // caret into its first empty slot (see insertTemplate in math-edit.js).
 
 import {
-  abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
+  ACCENT_MARKS, abs, accent, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
   matrix, MATRIX_EDIT_LIMIT, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 import { deleteExpressionSelection, setCaret } from './math-edit.js'
@@ -165,10 +165,63 @@ add('factorial', 'operators', () => ({ nodes: [sym('!')] }))
 add('floor', 'operators', () => ({ nodes: [floor(emptyRow())] }))
 add('ceil', 'operators', () => ({ nodes: [ceil(emptyRow())] }))
 
-// Logic and sets tab
-for (const name of ['in', 'notin', 'forall', 'exists', 'and', 'or', 'not', 'xor', 'union', 'intersection', 'subset', 'emptyset']) {
-  add(name, 'logic', () => ({ nodes: [id(name)] }))
+// Logic and sets tab. Keep the key metadata and its insertion in one place.
+const logicFamilies = []
+function logicFamily(id, label, definitions) {
+  const keys = definitions.map(([id, caption, label, kind = 'operator']) => {
+    if (Object.hasOwn(ACCENT_MARKS, kind)) {
+      add(id, 'logic', () => ({ nodes: [accent(kind)], baseSlot: 'body', capturePrevious: false }))
+    } else {
+      add(id, 'logic', () => ({ nodes: [token(caption, kind)] }))
+    }
+    return Object.freeze({ id, caption, label })
+  })
+  logicFamilies.push(Object.freeze({ id, label, keys: Object.freeze(keys) }))
 }
+
+logicFamily('membership', 'Membership and inclusion', [
+  ['in', '∈', 'Is an element of'],
+  ['notin', '∉', 'Is not an element of'],
+  ['subset', '⊂', 'Is a proper subset of'],
+  ['subseteq', '⊆', 'Is a subset of'],
+  ['superset', '⊃', 'Is a proper superset of'],
+  ['superseteq', '⊇', 'Is a superset of'],
+])
+
+logicFamily('quantifiers', 'Quantifiers', [
+  ['forall', '∀', 'For all', 'symbol'],
+  ['exists', '∃', 'There exists', 'symbol'],
+])
+
+logicFamily('connectives', 'Logical connectives', [
+  ['and', '∧', 'Logical and'],
+  ['or', '∨', 'Logical or'],
+  ['xor', '⊕', 'Exclusive or'],
+  ['implies', '⇒', 'Implies'],
+  ['not', '¬', 'Logical not', 'symbol'],
+])
+
+logicFamily('sets', 'Set operations', [
+  ['union', '∪', 'Union'],
+  ['intersection', '∩', 'Intersection'],
+  ['emptyset', '∅', 'Empty set', 'symbol'],
+  ['complement', '∁', 'Set complement', 'symbol'],
+])
+
+logicFamily('number-sets', 'Number sets', [
+  ['number-set-n', 'ℕ', 'Natural numbers', 'symbol'],
+  ['number-set-z', 'ℤ', 'Integers', 'symbol'],
+  ['number-set-q', 'ℚ', 'Rational numbers', 'symbol'],
+  ['number-set-r', 'ℝ', 'Real numbers', 'symbol'],
+  ['number-set-c', 'ℂ', 'Complex numbers', 'symbol'],
+])
+
+logicFamily('accents', 'Conjugate and vector accents', [
+  ['conjugate-bar', 'x̄', 'Conjugate bar', 'overline'],
+  ['vector-arrow', 'v⃗', 'Vector arrow', 'vector'],
+])
+
+export const LOGIC_KEY_FAMILIES = Object.freeze(logicFamilies)
 
 // Calculus tab
 add('double-integral', 'calculus', () => ({ nodes: [bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable'])] }))
@@ -284,7 +337,12 @@ export function buildTemplate(name) {
   const t = templates.get(name)
   if (!t) throw new Error('unknown template ' + name)
   const built = t.build()
-  return { nodes: built.nodes, baseSlot: built.baseSlot || null, ...(built.focusPath ? { focusPath: built.focusPath } : {}) }
+  return {
+    nodes: built.nodes,
+    baseSlot: built.baseSlot || null,
+    ...(built.capturePrevious === false ? { capturePrevious: false } : {}),
+    ...(built.focusPath ? { focusPath: built.focusPath } : {}),
+  }
 }
 
 // Inserts a keyboard template at the caret. Multi-node templates insert each
@@ -298,7 +356,7 @@ export function insertTemplateByName(doc, name, edit) {
   }
   if (nodes.length === 1) {
     if (GREEK_KEY_IDS.has(name)) nodes[0][GREEK_KEY_TOKEN] = true
-    edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot })
+    edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot, capturePrevious: built.capturePrevious })
     return doc
   }
   // Calls are multiple adjacent nodes, but one editor action. Remove the

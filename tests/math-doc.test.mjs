@@ -358,7 +358,7 @@ test('wrap selection in fraction, radical, superscript, and parentheses', () => 
   assert.equal(none.caret.path[0].slot, 'radicand')
 })
 
-import { toEditorSource, toEngineSource } from '../ui/web/app/math-serialize.js'
+import { expressionClipboard, toEditorSource, toEngineSource } from '../ui/web/app/math-serialize.js'
 
 function source(doc) {
   return toEngineSource(doc)
@@ -525,7 +525,7 @@ test('linear fractions become fraction nodes and powers become superscripts', ()
   assert.equal(fromLinearInput('int(x, x, 0, 1)').doc.root.children[0].type, 'bigop')
 })
 
-import { BASIC_TEMPLATES, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, SCIENTIFIC_KEYS, buildTemplate, insertScientificKey, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
+import { BASIC_TEMPLATES, GREEK_LOWER_KEYS, GREEK_UPPER_KEYS, LOGIC_KEY_FAMILIES, PINNED_TOP_TEMPLATES, SCIENTIFIC_DIGITS, SCIENTIFIC_KEYS, buildTemplate, insertScientificKey, insertTemplateByName, templateNames, TRIG_KEY_FAMILIES } from '../ui/web/app/math-templates.js'
 import * as edit from '../ui/web/app/math-edit.js'
 
 test('keyboard templates cover the Symbolab tabs', () => {
@@ -832,6 +832,93 @@ test('every keyboard template serializes to syntax the parser accepts once fille
 })
 
 import { cloneDocument } from '../ui/web/app/math-doc.js'
+
+test('QT-143 every logic key reaches the current compiled parser with its intended meaning', async t => {
+  const core = await openCore()
+  if (!core) { t.skip('quotient_core.wasm not built'); return }
+  // Stored independently of the key table: test the operation, not just
+  // whether the current caption can be inserted and accepted as a variable.
+  const cases = [
+    ['in', 'x', 'A', 'in(x, A)'], ['notin', 'x', 'A', 'notin(x, A)'],
+    ['subset', 'A', 'B', 'subset(A, B)'], ['subseteq', 'A', 'B', 'subseteq(A, B)'],
+    ['superset', 'A', 'B', 'superset(A, B)'], ['superseteq', 'A', 'B', 'superseteq(A, B)'],
+    ['forall', '', 'x, x > 0', 'forall(x, x > 0)'], ['exists', '', 'x, x > 0', 'exists(x, x > 0)'],
+    ['and', 'p', 'q', 'and(p, q)'], ['or', 'p', 'q', 'or(p, q)'],
+    ['xor', 'p', 'q', 'xor(p, q)'], ['implies', 'p', 'q', 'implies(p, q)'],
+    ['not', '', 'p', 'not(p)'], ['union', 'A', 'B', 'union(A, B)'],
+    ['intersection', 'A', 'B', 'intersection(A, B)'],
+    ['emptyset', '', '', 'emptyset()'], ['complement', '', '(A)', 'complement(A)'],
+    ...['N', 'Z', 'Q', 'R', 'C'].map(letter => ['number-set-' + letter.toLowerCase(), '', '', 'numberset(' + letter + ')']),
+    ['conjugate-bar', '', 'x + y', 'conjugate(x + y)'],
+    ['vector-arrow', '', 'v', 'vector(v)'],
+  ]
+  assert.deepEqual(cases.map(([key]) => key), LOGIC_KEY_FAMILIES.flatMap(f => f.keys.map(k => k.id)))
+  for (const [key, head, tail, meaning] of cases) {
+    const doc = documentFromTyping(head)
+    insertTemplateByName(doc, key, edit)
+    if (tail) {
+      for (const child of documentFromTyping(tail).root.children) insertNode(doc, child)
+    }
+    const serialized = toEditorSource(valid(doc))
+    assert.equal(toEditorSource(documentFromTyping(serialized)), serialized, key + ' document round trip')
+    for (const input of [serialized, toEngineSource(doc).source]) {
+      const parsed = core.call({ v: 1, op: 'parse', input })
+      assert.equal(parsed.ok, true, key + ': ' + input + ': ' + JSON.stringify(parsed.error))
+      assert.equal(parsed.result.text, meaning, key + ': ' + input)
+    }
+  }
+})
+
+test('A singleton beside a set operator retains its braces in the edited source', () => {
+  for (const [input, expected] of [
+    ['x∈{1}', 'x ∈ {1}'], ['{1}∪{2}', '{1} ∪ {2}'],
+    ['∁{x}', 'complement {x}'], ['x∉{y+1}', 'x ∉ {y + 1}'],
+  ]) {
+    const doc = documentFromTyping(input)
+    assert.equal(toEditorSource(doc), expected)
+    assert.equal(toEditorSource(documentFromTyping(expected)), expected)
+  }
+  assert.equal(toEditorSource(documentFromTyping('2{x+1}')), '2x + 1')
+})
+
+test('QT-143 plain-only clipboard keeps independent factors outside their accent', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; AST check skipped')
+  for (const [prefix, mark, expected] of [
+    ['x', '\u20d7', 'x * vector(y + z)'],
+    ['x', '\u0304', 'x * conjugate(y + z)'],
+    ['π', '\u0304', 'pi * conjugate(y + z)'],
+    ['Γ', '\u20d7', 'Γ * vector(y + z)'],
+  ]) {
+    const original = documentFromTyping(prefix + ' (y + z)' + mark)
+    const { plain } = expressionClipboard(original.root)
+    assert.equal(plain, (prefix === 'π' ? 'pi' : prefix) + ' (y+z)' + mark)
+    const pasted = documentFromMathClipboard({ plain })
+    assert.equal(pasted.root.children.length, 2)
+    assert.equal(toEditorSource(pasted), toEditorSource(original))
+    if (core) assert.equal(core.call({ v: 1, op: 'parse', input: toEditorSource(pasted) }).result.text, expected)
+  }
+  const call = documentFromTyping('f(x)\u20d7')
+  const pastedCall = documentFromMathClipboard({ plain: expressionClipboard(call.root).plain })
+  assert.equal(pastedCall.root.children.length, 1)
+  assert.equal(toEditorSource(pastedCall), '(f(x))\u20d7')
+})
+
+test('QT-143 accents distinguish constant multiplication from an authored Greek call', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; AST check skipped')
+  for (const [typed, expected, meaning] of [
+    ['π(y+z)\u0304', 'pi (y + z)\u0304', 'pi * conjugate(y + z)'],
+    ['e(y+z)\u20d7', 'e (y + z)\u20d7', 'e * vector(y + z)'],
+    ['Γ(y+z)\u20d7', '(Γ(y + z))\u20d7', 'vector(Γ(y + z))'],
+  ]) {
+    const original = documentFromTyping(typed)
+    const pasted = documentFromMathClipboard({ plain: expressionClipboard(original.root).plain })
+    assert.equal(toEditorSource(original), expected)
+    assert.equal(toEditorSource(pasted), expected)
+    if (core) assert.equal(core.call({ v: 1, op: 'parse', input: expected }).result.text, meaning)
+  }
+})
 
 test('random edit sequences keep the invariants after every edit', () => {
   let seed = 11

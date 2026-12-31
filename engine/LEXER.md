@@ -48,7 +48,7 @@ spelling as the token text.
   postfix exponent, so `x⁻¹` is `x^(-1)` and `x²³` is `x^23`.
 - Prime marks ′, ″, and ‴ are bang tokens whose text is one to three
   apostrophes. The parser reads them as postfix derivatives of order 1 to 3.
-- Floor and ceiling brackets ⌊ ⌋ ⌈ ⌉ are parenthesis tokens, so they group.
+- Floor and ceiling brackets ⌊ ⌋ ⌈ ⌉ are parenthesis tokens that keep their original text, and the parser reads them as floor and ceiling.
 - °, ∫, ∑, ∏, ∂, the set and logic symbols, and the arrows are identifier
   tokens that keep their glyph spelling, so they parse as names until a
   later syntax gives them meaning.

@@ -69,13 +69,9 @@ priv struct Prepared {
     shape: Shape,
 }
 
-priv fn valid_axis(lo: f64, hi: f64) -> bool {
-    let span = hi - lo
-    lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0
-}
 
 pub fn valid_options(options: Options) -> bool {
-    valid_axis(options.x_min, options.x_max) && valid_axis(options.y_min, options.y_max)
+    quotient_engine.shared.valid_axis(options.x_min, options.x_max) && quotient_engine.shared.valid_axis(options.y_min, options.y_max)
 }
 
 priv fn mentions(expr: quotient_engine.ast.Expr, name: str) -> bool fails { PoiError } {
@@ -94,9 +90,6 @@ priv fn clone_expr(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr f
     }
 }
 
-priv fn bare_axis(expr: quotient_engine.ast.Expr, name: str) -> bool {
-    expr is .Var(found) && found == name
-}
 
 priv fn eval_constant(expr: quotient_engine.ast.Expr, bindings: Map<str, f64>, mode: quotient_engine.numeric.AngleMode) -> f64 fails { PoiError } {
     try {
@@ -120,16 +113,16 @@ priv fn prepare(curve: Curve, bindings: Map<str, f64>, mode: quotient_engine.num
         if op != .Eq { fail .Shape }
         let left = std.Box.view(left_box)
         let right = std.Box.view(right_box)
-        if bare_axis(left, "y") && !mentions(right, "y")? {
+        if quotient_engine.shared.bare_axis(left, "y") && !mentions(right, "y")? {
             return Prepared { id: curve.id.clone(), shape: .Function(clone_expr(right)?) }
         }
-        if bare_axis(right, "y") && !mentions(left, "y")? {
+        if quotient_engine.shared.bare_axis(right, "y") && !mentions(left, "y")? {
             return Prepared { id: curve.id.clone(), shape: .Function(clone_expr(left)?) }
         }
-        if bare_axis(left, "x") && !mentions(right, "x")? && !mentions(right, "y")? {
+        if quotient_engine.shared.bare_axis(left, "x") && !mentions(right, "x")? && !mentions(right, "y")? {
             return Prepared { id: curve.id.clone(), shape: .Vertical(eval_constant(right, bindings, mode)?) }
         }
-        if bare_axis(right, "x") && !mentions(left, "x")? && !mentions(left, "y")? {
+        if quotient_engine.shared.bare_axis(right, "x") && !mentions(left, "x")? && !mentions(left, "y")? {
             return Prepared { id: curve.id.clone(), shape: .Vertical(eval_constant(left, bindings, mode)?) }
         }
         fail .Shape
@@ -191,9 +184,6 @@ priv fn target_value(target: Target, x: f64, ctx: Context) -> f64 fails { PoiErr
 
 priv fn finite(value: f64) -> bool { value.is_finite() }
 
-priv fn sign_change(a: f64, b: f64) -> bool {
-    (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
-}
 
 /// Largest magnitude among finite probe values, used to scale zero checks.
 priv fn local_scale(values: Vec<f64>) -> f64 {
@@ -215,7 +205,7 @@ priv fn bisect(target: Target, mut a: f64, mut b: f64, fa_in: f64, ctx: Context)
         let fm = target_value(target, m, ctx)?
         if fm == 0.0 { return m }
         if !finite(fm) { break }
-        if sign_change(fa, fm) {
+        if quotient_engine.shared.opposite_signs(fa, fm) {
             b = m
         } else {
             a = m
@@ -282,7 +272,7 @@ priv fn brent(target: Target, a_in: f64, b_in: f64, fa_in: f64, fb_in: f64, ctx:
         d = c
         c = b
         fc = fb
-        if sign_change(fa, fs) {
+        if quotient_engine.shared.opposite_signs(fa, fs) {
             b = s
             fb = fs
         } else {
@@ -405,7 +395,7 @@ priv fn find_zeros(target: Target, lo: f64, hi: f64, ctx: Context) -> Vec<f64> f
         if finite(h0) && finite(h1) && !overlap[k] && !overlap[k + 1u64] {
             if h0 == 0.0 {
                 if continuous_near(target, xs[k], ctx)? { push_unique(mut zeros, xs[k], epsilon) }
-            } else if sign_change(h0, h1) {
+            } else if quotient_engine.shared.opposite_signs(h0, h1) {
                 let root = brent(target, xs[k], xs[k + 1u64], h0, h1, ctx)?
                 let hr = target_value(target, root, ctx)?
                 if finite(hr) && hr.abs() <= 1e-6 * scale && continuous_near(target, root, ctx)? {

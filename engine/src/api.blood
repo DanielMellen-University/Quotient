@@ -165,17 +165,41 @@ priv fn validate_explicit_bindings(bindings: Map<str, f64>) fails { ExplicitErro
     }
 }
 
+priv fn explicit_clone(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { ExplicitError } {
+    try {
+        quotient_engine.ast.expr_clone(expr)?
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
+priv fn explicit_mentions_y(expr: quotient_engine.ast.Expr) -> bool fails { ExplicitError } {
+    try {
+        quotient_engine.ast.free_vars(expr)?.contains("y")
+    } catch {
+        error => fail .Evaluation(.InvalidExpression(error)),
+    }
+}
+
 /// Parse one explicit curve `f(x)`, `y = f(x)`, or `f(x) = y`.
 pub fn parse_explicit_curve(source: str) -> quotient_engine.ast.Expr fails { ExplicitError } {
-    try {
-        quotient_engine.extrema.curve_of(source)?
-    } catch {
-        error => match error {
-            .Parse(parsed) => fail .Parse(parsed),
-            .Evaluation(eval_err) => fail .Evaluation(eval_err),
-            _ => fail .Shape,
-        },
+    let graph = match quotient_engine.parser.parse_graph(source) {
+        .Ok(parsed) => parsed,
+        .Err(error) => fail .Parse(error),
     }
+    let .Single(row) = graph else { fail .Shape }
+    if !row.restrictions.is_empty() { fail .Shape }
+    let expr = row.expression
+    if expr is .Rel(op, left_box, right_box) {
+        if !(op is .Eq) { fail .Shape }
+        let left = explicit_clone(std.Box.view(left_box))?
+        let right = explicit_clone(std.Box.view(right_box))?
+        if left is .Var(ln) && ln == "y" && !explicit_mentions_y(right)? { return right }
+        if right is .Var(rn) && rn == "y" && !explicit_mentions_y(left)? { return left }
+        fail .Shape
+    }
+    if explicit_mentions_y(expr)? { fail .Shape }
+    expr
 }
 
 priv fn sample_compiled_curve(program: quotient_engine.numeric.CompiledExpr, options: quotient_engine.sampler.Options, mut segments: Vec<Vec<quotient_engine.sampler.Point>>) -> u64 {
