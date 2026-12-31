@@ -187,5 +187,19 @@ class SinRunsTest(unittest.TestCase):
         self.assertEqual(bench.judge(doc), [])
         self.assertAlmostEqual(doc["cases"][1]["ratio"], 4.0)
 
+    def test_combine_sin_runs_uses_median_of_per_run_ratios(self):
+        docs = []
+        for poly_m, sin_m in [(0.4, 1.0), (0.6, 1.8), (0.5, 1.25), (0.7, 2.0), (0.45, 1.17)]:
+            doc = sample()
+            doc["cases"][0]["median_ms"] = poly_m
+            doc["cases"][1]["median_ms"] = sin_m
+            doc["cases"][1]["p95_ms"] = sin_m * 1.1
+            docs.append(doc)
+        combined = bench.combine_sin_runs(docs)
+        # Per-run ratios: 2.5, 3.0, 2.5, 2.8571..., 2.6 -> median 2.6
+        self.assertAlmostEqual(combined["cases"][1]["ratio"], 2.6, places=4)
+        self.assertEqual(len(combined["sin_runs_ratio"]), 5)
+        self.assertEqual(bench.judge(combined), [])
+
 if __name__ == "__main__":
     unittest.main()
