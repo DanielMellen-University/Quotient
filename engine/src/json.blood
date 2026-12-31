@@ -954,3 +954,50 @@ pub fn scan_number(mut cursor: Scan) -> f64 fails { ScanError } {
     if negative { -value } else { value }
 }
 
+pub fn scan_skip_literal(mut cursor: Scan, word: str) -> bool {
+    let i = 0u64
+    while i < word.len() {
+        if cursor.at + i >= cursor.src.len() || cursor.src.byte(cursor.at + i) != word.byte(i) { return false }
+        i += 1u64
+    }
+    cursor.at += word.len()
+    true
+}
+
+/// Skip one JSON value that this request does not interpret, checking syntax.
+pub fn scan_skip_value(mut cursor: Scan, depth: u64, unicode_message: str) -> () fails { ScanError } {
+    if depth > 16u64 { fail .BadJson }
+    scan_skip_ws(mut cursor)
+    let byte = scan_peek(cursor)
+    if byte == 34u8 {
+        let _ = scan_string(mut cursor, unicode_message.clone())?
+    } else if byte == 123u8 || byte == 91u8 {
+        let close = if byte == 123u8 { 125u8 } else { 93u8 }
+        cursor.at += 1u64
+        scan_skip_ws(mut cursor)
+        if scan_peek(cursor) == close { cursor.at += 1u64; return }
+        while true {
+            if byte == 123u8 {
+                scan_skip_ws(mut cursor)
+                let _ = scan_string(mut cursor, unicode_message.clone())?
+                scan_skip_ws(mut cursor)
+                if scan_peek(cursor) != 58u8 { fail .BadJson }
+                cursor.at += 1u64
+            }
+            scan_skip_value(mut cursor, depth + 1u64, unicode_message.clone())?
+            scan_skip_ws(mut cursor)
+            if scan_peek(cursor) == 44u8 { cursor.at += 1u64; continue }
+            if scan_peek(cursor) == close { cursor.at += 1u64; return }
+            fail .BadJson
+        }
+    } else if byte == 116u8 {
+        if !scan_skip_literal(mut cursor, "true") { fail .BadJson }
+    } else if byte == 102u8 {
+        if !scan_skip_literal(mut cursor, "false") { fail .BadJson }
+    } else if byte == 110u8 {
+        if !scan_skip_literal(mut cursor, "null") { fail .BadJson }
+    } else {
+        let _ = scan_number(mut cursor)?
+    }
+}
+
