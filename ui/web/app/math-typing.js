@@ -15,11 +15,11 @@
 //   pi       shown as the symbol, <= >= != shown as single glyphs
 
 import {
-  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, matrix,
+  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
   floor, nthroot, paren, row, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
-import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT } from './math-serialize.js'
+import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT, toEditorSource } from './math-serialize.js'
 
 function lex(source) {
   const tokens = []
@@ -684,7 +684,7 @@ export function documentFromMathClipboard({ structure = '', latex = '', plain = 
   const parsed = documentFromClipboardLatex(latex)
   if (parsed) return parsed
   if (typeof plain !== 'string' || !plain.trim() || plain.length > MATH_CLIPBOARD_LIMIT) return null
-  if (/\\[A-Za-z]|^\s*\$/.test(plain)) {
+  if (/\\[A-Za-z[(]|^\s*\$/.test(plain)) {
     const formatted = documentFromClipboardLatex(plain)
     if (formatted) return formatted
   }
@@ -694,5 +694,91 @@ export function documentFromMathClipboard({ structure = '', latex = '', plain = 
   } catch {
     // Extremely deep or malformed input should not affect the active editor.
     return null
+  }
+}
+
+// undefined means ordinary expression text, null means an invalid grid.
+// Tokenize only top-level separators. Nested calls/lists keep their commas;
+// a tab outside quotes/brackets wins over comma as the column delimiter.
+export function matrixClipboardRows(plain) {
+  if (!/[,\t\r\n]/.test(plain)) return undefined
+  if (plain.length > MATH_CLIPBOARD_LIMIT) return null
+  const trimmed = plain.trim()
+  for (const [open, close] of [['$$', '$$'], ['$', '$'], ['\\(', '\\)'], ['\\[', '\\]']]) {
+    const end = trimmed.indexOf(close, open.length)
+    if (trimmed.startsWith(open) && end >= open.length && end === trimmed.length - close.length) return undefined
+  }
+  const text = plain.replace(/\r\n?/g, '\n').replace(/\n$/, '')
+  const closing = { '(': ')', '[': ']', '{': '}' }
+  const stack = [], parts = []
+  let field = '', quoted = false, closedQuote = false, invalid = false, tabs = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quoted) {
+      if (ch !== '"') field += ch
+      else if (text[i + 1] === '"') { field += '"'; i++ }
+      else { quoted = false; closedQuote = true }
+      continue
+    }
+    if (!stack.length && (ch === ',' || ch === '\t' || ch === '\n')) {
+      parts.push([field, ch])
+      field = ''
+      tabs ||= ch === '\t'
+      closedQuote = false
+      continue
+    }
+    if (!stack.length && ch === '"' && !field.trim() && !closedQuote) { quoted = true; continue }
+    if (closedQuote && ch.trim()) invalid = true
+    if (Object.hasOwn(closing, ch)) stack.push(closing[ch])
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      if (stack.pop() !== ch) invalid = true
+    }
+    field += ch
+  }
+  if (!parts.length) return quoted && /^\s*"/.test(text) ? null : undefined
+  if (invalid || quoted || stack.length) return null
+  const data = [[]]
+  const delimiter = tabs ? '\t' : ','
+  let cell = ''
+  for (const [value, separator] of [...parts, [field, '\n']]) {
+    cell += value
+    if (separator === delimiter || separator === '\n') {
+      data.at(-1).push(cell)
+      cell = ''
+      if (separator === '\n') data.push([])
+    } else cell += separator
+  }
+  data.pop()
+  const width = data[0].length
+  if (data.length > MATRIX_EDIT_LIMIT || width > MATRIX_EDIT_LIMIT ||
+      data.some(line => line.length !== width)) return null
+  try {
+    const cells = data.map(line => line.map(field => {
+      const source = field.trim()
+      const parsed = documentFromMathClipboard({ plain: source })
+      if (!parsed && source) throw new Error('Invalid matrix cell')
+      return parsed?.root ?? emptyRow()
+    }))
+    if (cells.some(line => line.some(hasMatrixCellSeparator))) return null
+    return cells
+  } catch {
+    return null
+  }
+}
+
+// A single edit may introduce a nested matrix or change token boundaries.
+// Confirm exact dimensions and cell nesting when the visible source is
+// parsed again, before committing a clipboard edit into the editor history.
+export function matrixSourceKeepsShape(doc) {
+  function shape(row) {
+    return row.children.flatMap(node => node.type === 'matrix'
+      ? [[node.rows, node.cols, node.cells.map(line => line.map(shape))]]
+      : slotNames(node).flatMap(slot => shape(getSlot(node, slot))))
+  }
+  try {
+    const reparsed = documentFromTyping(toEditorSource(doc))
+    return JSON.stringify(shape(doc.root)) === JSON.stringify(shape(reparsed.root))
+  } catch {
+    return false
   }
 }

@@ -147,7 +147,12 @@ function renderMatrix(node, path, index, caret) {
     }
     cells += '</span>'
   }
-  return '<span class="mq-matrix" data-rows="' + node.rows + '" data-cols="' + node.cols + '">' +
+  const cell = caret?.path[path.length]
+  const editing = cell?.index === index && cell.slot.startsWith('cell:') &&
+    samePath(caret.path.slice(0, path.length), path)
+  const className = editing ? 'mq-matrix mq-matrix-live' : 'mq-matrix'
+  const style = editing ? ' style="--mq-cols:' + node.cols + '"' : ''
+  return '<span class="' + className + '" data-rows="' + node.rows + '" data-cols="' + node.cols + '"' + style + '>' +
     fence('bracket', 'l') + '<span class="mq-grid">' + cells + '</span>' + fence('bracket', 'r') + '</span>'
 }
 

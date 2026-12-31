@@ -3,8 +3,8 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
-  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
+  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, hasMatrixCellSeparator, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
+  rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, MATRIX_EDIT_LIMIT, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 
 function pos(path, offset) {
@@ -512,6 +512,89 @@ export function wrapSelection(doc, kind, make) {
   if (slot) enterSlot(doc, path, index, slot)
   clearSelection(doc)
   return doc
+}
+
+// A matrix action belongs to the innermost matrix that actually owns a
+// cell in the caret path, not a sibling or a matrix enclosing that one.
+export function matrixCellAt(doc, position = doc.caret) {
+  let row = doc.root, cell = null
+  for (const [depth, { index, slot }] of position.path.entries()) {
+    const value = row.children[index]
+    if (!value) return null
+    row = getSlot(value, slot)
+    if (!row) return null
+    if (value.type === 'matrix') {
+      const [, r, c] = slot.split(':')
+      cell = { value, r: Number(r), c: Number(c), depth, index }
+    }
+  }
+  return cell
+}
+
+function hasMatrixCellSelection(doc, cell) {
+  if (!hasSelection(doc)) return true
+  const anchor = matrixCellAt(doc, doc.anchor)
+  return anchor?.value === cell.value && anchor.r === cell.r && anchor.c === cell.c
+}
+
+export function resizeMatrix(doc, axis, delta) {
+  const cell = matrixCellAt(doc)
+  if (!cell || !hasMatrixCellSelection(doc, cell) || !['row', 'column'].includes(axis) || ![1, -1].includes(delta)) return false
+  const { value, r, c, depth, index } = cell
+  let nextR = r, nextC = c
+  if (axis === 'row') {
+    if (delta > 0) {
+      if (value.rows >= MATRIX_EDIT_LIMIT) return false
+      value.cells.splice(++nextR, 0, Array.from({ length: value.cols }, () => emptyRow()))
+    } else {
+      if (value.rows === 1) return false
+      value.cells.splice(r, 1)
+      nextR = Math.min(r, value.rows - 2)
+    }
+    value.rows += delta
+  } else {
+    if (delta > 0) {
+      if (value.cols >= MATRIX_EDIT_LIMIT) return false
+      nextC++
+      for (const line of value.cells) line.splice(nextC, 0, emptyRow())
+    } else {
+      if (value.cols === 1) return false
+      for (const line of value.cells) line.splice(c, 1)
+      nextC = Math.min(c, value.cols - 2)
+    }
+    value.cols += delta
+  }
+  return setCaret(doc, [...doc.caret.path.slice(0, depth), { index, slot: `cell:${nextR}:${nextC}` }], 0)
+}
+
+// All rows are prepared before editing. An out-of-bounds grid is never
+// clipped and never rewrites the surrounding expression.
+export function pasteMatrixCells(doc, cells) {
+  const cell = matrixCellAt(doc)
+  const width = cells[0]?.length
+  if (!cell || !hasMatrixCellSelection(doc, cell) || !width ||
+      cells.some(line => line.length !== width || line.some(hasMatrixCellSeparator))) return false
+  const { value, r, c, depth, index } = cell
+  if (r + cells.length > value.rows || c + width > value.cols) return false
+  for (const [dr, line] of cells.entries()) {
+    for (const [dc, row] of line.entries()) value.cells[r + dr][c + dc] = cloneNode(row)
+  }
+  const lastR = r + cells.length - 1, lastC = c + width - 1
+  const path = [...doc.caret.path.slice(0, depth), { index, slot: `cell:${lastR}:${lastC}` }]
+  return setCaret(doc, path, endOffset(value.cells[lastR][lastC]))
+}
+
+// Matrix tabs visit filled as well as empty cells. A null result means
+// the caret is outside a matrix; false lets the browser move focus at edges.
+export function moveMatrixCellByTab(doc, direction) {
+  const cell = matrixCellAt(doc)
+  if (!cell) return null
+  const { value, r, c, depth, index } = cell
+  const next = r * value.cols + c + direction
+  if (next < 0 || next >= value.rows * value.cols) return false
+  const slot = `cell:${Math.floor(next / value.cols)}:${next % value.cols}`
+  setCaret(doc, [...doc.caret.path.slice(0, depth), { index, slot }], 0)
+  return true
 }
 
 // Tab follows reading order and releases native focus at either end.

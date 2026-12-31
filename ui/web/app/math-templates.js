@@ -4,7 +4,7 @@
 
 import {
   abs, bigop, bracket, ceil, delim, derivative, emptyRow, floor, frac, logbase,
-  matrix, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
+  matrix, MATRIX_EDIT_LIMIT, nthroot, paren, piecewise, row, sqrt, sub, subsup, sup, token, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 import { deleteExpressionSelection, setCaret } from './math-edit.js'
 
@@ -178,11 +178,17 @@ add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', {
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('subsup', 'calculus', () => ({ nodes: [subsup(emptyRow(), emptyRow(), emptyRow())], baseSlot: 'base' }))
 
-// Matrix tab
-for (let n = 2; n <= 5; n++) add('matrix-' + n + 'x' + n, 'matrix', () => matrixTemplate(n, n))
-for (let n = 2; n <= 6; n++) add('row-vector-' + n, 'matrix', () => matrixTemplate(1, n))
-for (let n = 2; n <= 7; n++) add('column-vector-' + n, 'matrix', () => matrixTemplate(n, 1))
-add('matrix-custom', 'matrix', () => matrixTemplate(2, 3))
+// Matrix tab: use the same dimensions for the keys and their insertions.
+export const MATRIX_PRESETS = Object.freeze([
+  ...Array.from({ length: 4 }, (_, i) => ['matrix-' + (i + 2) + 'x' + (i + 2), i + 2, i + 2, 'Matrix']),
+  ...Array.from({ length: 5 }, (_, i) => ['row-vector-' + (i + 2), 1, i + 2, 'Row vector']),
+  ...Array.from({ length: 6 }, (_, i) => ['column-vector-' + (i + 2), i + 2, 1, 'Column vector']),
+].map(([id, rows, cols, family]) => Object.freeze({ id, rows, cols, family })))
+for (const { id, rows, cols } of MATRIX_PRESETS) add(id, 'matrix', () => matrixTemplate(rows, cols))
+export function insertSizedMatrix(doc, rows, cols) {
+  if (![rows, cols].every(n => Number.isInteger(n) && n >= 1 && n <= MATRIX_EDIT_LIMIT)) return false
+  return insertTemplate(doc, matrix(rows, cols))
+}
 
 // Numeric keypad
 // Physical calculator order, separate from the internal template inventory.
