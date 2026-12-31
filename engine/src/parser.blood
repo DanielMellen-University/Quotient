@@ -705,6 +705,223 @@ priv fn set_or_piecewise(mut cursor: Cursor, opener: u64, depth: u64) -> Node fa
     Node { expr: .Call("set", move items), height: height }
 }
 
+
+priv fn sub_token(cursor: Cursor) -> bool {
+    cursor.at < cursor.tokens.len() && cursor.tokens[cursor.at].kind == .Ident && cursor.tokens[cursor.at].text.starts_with("_")
+}
+
+
+priv fn differential(text: str) -> str {
+    if text.len() >= 2u64 && text.starts_with("d") { return text[1u64..text.len()].clone() }
+    ""
+}
+
+priv fn strip_differentials(move e: quotient_engine.ast.Expr) -> (quotient_engine.ast.Expr, str) {
+    if e is .Mul(factors) {
+        let diffs: Vec<str> = []
+        let kept: Vec<quotient_engine.ast.Expr> = []
+        for f in factors {
+            if f is .Var(name) {
+                let v = differential(name.clone())
+                if v != "" {
+                    diffs.push(v)
+                    continue
+                }
+            }
+            kept.push(f.clone())
+        }
+        if diffs.len() == 0u64 { return (move e, "") }
+        let found = diffs[0u64].clone()
+        for i in 1u64..diffs.len() {
+            let d = diffs[i].clone()
+            kept.push(.Var("d${d}"))
+        }
+        if kept.len() == 1u64 { return (kept[0u64].clone(), found) }
+        if kept.len() == 0u64 { return (.Num(quotient_engine.rational.Rational.from_i64(1)), found) }
+        return (.Mul(move kept), found)
+    }
+    if e is .Var(name) {
+        let v = differential(name.clone())
+        if v != "" { return (.Num(quotient_engine.rational.Rational.from_i64(1)), v) }
+    }
+    (move e, "")
+}
+
+priv fn big_prefix(cursor: Cursor, at: u64) -> str {
+    let t = cursor.tokens[at]
+    if t.kind != .Ident { return "" }
+    match t.text {
+        "\u{2211}" => "sum",
+        "\u{220f}" => "product",
+        "\u{222b}" => "integral",
+        "lim" => if cursor.at < cursor.tokens.len() && (sub_token(cursor) || peek(cursor) is .Some(.LBrace) || peek(cursor) is .Some(.Ident) && cursor.tokens[cursor.at].text == "\u{2192}") { "limit" } else { "" },
+        _ => if t.text.starts_with("lim_") && t.text.len() >= 4u64 { "limit" } else { "" },
+
+    }
+}
+
+priv fn arrow_here(cursor: Cursor) -> u64 {
+    if cursor.at >= cursor.tokens.len() { return 0u64 }
+    let t = cursor.tokens[cursor.at]
+    if t.kind == .Ident && t.text == "\u{2192}" { return 1u64 }
+    if t.kind == .Minus && cursor.at + 1u64 < cursor.tokens.len() && cursor.tokens[cursor.at + 1u64].kind == .Gt && cursor.tokens[cursor.at + 1u64].start == t.end { return 2u64 }
+    0u64
+}
+
+priv fn big_operator(mut cursor: Cursor, at: u64, depth: u64, name: str) -> Node fails { ParseError } {
+    let index = ""
+    let lower: Option<quotient_engine.ast.Expr> = .None
+    let upper: Option<quotient_engine.ast.Expr> = .None
+    let side: quotient_engine.ast.LimitSide = .Both
+    let attached = cursor.tokens[at].text.starts_with("lim_")
+    if sub_token(cursor) || attached || (name == "limit" && peek(cursor) is .Some(.LBrace)) {
+        let rest = ""
+        if attached {
+            let sub = cursor.tokens[at].text.clone()
+            rest = sub[4u64..sub.len()].clone()
+        } else if sub_token(cursor) {
+            let sub = cursor.tokens[cursor.at].text.clone()
+            cursor.at += 1u64
+            rest = sub[1u64..sub.len()].clone()
+        }
+        let grouped = peek(cursor) is .Some(.LBrace) && rest == ""
+        if grouped { cursor.at += 1u64 }
+        if name == "limit" {
+            if rest != "" { index = rest.clone() } else {
+                if !(peek(cursor) is .Some(.Ident)) { fail cursor_error(cursor, .UnexpectedToken, "Expected a limit variable") }
+                index = cursor.tokens[cursor.at].text.clone()
+                cursor.at += 1u64
+            }
+            let skip = arrow_here(cursor)
+            if skip == 0u64 { fail cursor_error(cursor, .UnexpectedToken, "Expected an arrow in the limit") }
+            cursor.at += skip
+            let target = parse_bp(mut cursor, 51u64, depth + 1u64)?
+            lower = .Some(move target.expr)
+            if cursor.at + 1u64 < cursor.tokens.len() && cursor.tokens[cursor.at].kind == .Caret && (cursor.tokens[cursor.at + 1u64].kind == .Plus || cursor.tokens[cursor.at + 1u64].kind == .Minus) {
+                side = if cursor.tokens[cursor.at + 1u64].kind == .Plus { .Right } else { .Left }
+                cursor.at += 2u64
+            } else if cursor.at < cursor.tokens.len() && cursor.tokens[cursor.at].start == cursor.tokens[cursor.at - 1u64].end && (cursor.tokens[cursor.at].kind == .Plus || cursor.tokens[cursor.at].kind == .Minus) {
+                side = if cursor.tokens[cursor.at].kind == .Plus { .Right } else { .Left }
+                cursor.at += 1u64
+            }
+        } else if name == "integral" {
+            if rest != "" {
+                lower = .Some(.Num(quotient_engine.rational.Rational.from_i64(0)))
+                let lo = parse_bp_text(rest)?
+                lower = .Some(move lo)
+            } else {
+                let lo = parse_bp(mut cursor, if grouped { 0u64 } else { 51u64 }, depth + 1u64)?
+                lower = .Some(move lo.expr)
+            }
+        } else {
+            if rest != "" { index = rest.clone() } else {
+                if !(peek(cursor) is .Some(.Ident)) { fail cursor_error(cursor, .UnexpectedToken, "Expected an index variable") }
+                index = cursor.tokens[cursor.at].text.clone()
+                cursor.at += 1u64
+            }
+            if peek(cursor) is .Some(.Eq) {
+                cursor.at += 1u64
+                let lo = parse_bp(mut cursor, if grouped { 0u64 } else { 51u64 }, depth + 1u64)?
+                lower = .Some(move lo.expr)
+            }
+        }
+        if grouped { expect_close(mut cursor, .RBrace, at)? }
+    }
+    if peek(cursor) is .Some(.Caret) {
+        cursor.at += 1u64
+        let grouped = peek(cursor) is .Some(.LBrace)
+        if grouped { cursor.at += 1u64 }
+        let hi = parse_bp(mut cursor, if grouped { 0u64 } else { 41u64 }, depth + 1u64)?
+        upper = .Some(move hi.expr)
+        if grouped { expect_close(mut cursor, .RBrace, at)? }
+    }
+    let saved_context = cursor.context
+    if name == "integral" { cursor.context = cursor.context | 8u64 }
+    let leading_diff = name == "integral" && cursor.at < cursor.tokens.len() && cursor.tokens[cursor.at].kind == .Ident && differential(cursor.tokens[cursor.at].text) != ""
+    let body = if leading_diff { Node { expr: .Num(quotient_engine.rational.Rational.from_i64(1)), height: 1u64 } } else { parse_bp(mut cursor, 11u64, depth + 1u64)? }
+    cursor.context = saved_context
+    let body_expr = move body.expr
+    let height = body.height + 1u64
+    check_height(height, cursor, at)?
+    if name == "integral" {
+        let variable = "x"
+        if leading_diff {
+            variable = differential(cursor.tokens[cursor.at].text)
+            cursor.at += 1u64
+        } else if cursor.at < cursor.tokens.len() && cursor.tokens[cursor.at].kind == .Ident && differential(cursor.tokens[cursor.at].text) != "" {
+            variable = differential(cursor.tokens[cursor.at].text)
+            cursor.at += 1u64
+        }
+        if cursor.at + 1u64 < cursor.tokens.len() && cursor.tokens[cursor.at].kind == .Ident && cursor.tokens[cursor.at].text == "d" && cursor.tokens[cursor.at + 1u64].kind == .Ident {
+            variable = cursor.tokens[cursor.at + 1u64].text.clone()
+            cursor.at += 2u64
+        }
+        let bounds: Option<quotient_engine.ast.IntegralBounds> = .None
+        if lower is .Some(lo) {
+            if upper is .Some(hi) {
+                bounds = .Some(quotient_engine.ast.IntegralBounds { lower: quotient_engine.ast.boxed(move lo), upper: quotient_engine.ast.boxed(move hi) })
+            }
+        }
+        return Node { expr: .Integral(quotient_engine.ast.boxed(body_expr.clone()), variable, move bounds), height: height }
+    }
+    if name == "limit" {
+        let target = lower ?? .Const(.Inf)
+        return Node { expr: .Limit(quotient_engine.ast.boxed(body_expr.clone()), if index == "" { "x" } else { index.clone() }, quotient_engine.ast.boxed(move target), side), height: height }
+    }
+    let args: Vec<quotient_engine.ast.Expr> = [body_expr.clone(), .Var(if index == "" { "k" } else { index.clone() })]
+    if lower is .Some(lo) { args.push(move lo) }
+    if upper is .Some(hi) { args.push(move hi) }
+    Node { expr: .Call(name.clone(), move args), height: height }
+}
+
+priv fn parse_bp_text(text: str) -> quotient_engine.ast.Expr fails { ParseError } {
+    let parsed = quotient_engine.parser.parse(text)?
+    quotient_engine.ast.expr_clone(parsed.statements[0u64].expression) ?? .Num(quotient_engine.rational.Rational.zero())
+}
+
+priv fn leibniz(mut cursor: Cursor, at: u64, depth: u64) -> Option<Node> fails { ParseError } {
+    let t = cursor.tokens[at]
+    if t.kind != .Ident || (t.text != "d" && t.text != "\u{2202}") { return .None }
+    let partial = t.text == "\u{2202}"
+    let order: u32 = 1u32
+    let i = cursor.at
+    if peek(cursor) is .Some(.Caret) && i + 1u64 < cursor.tokens.len() && cursor.tokens[i + 1u64].kind == .Num {
+        order = 2u32
+        i += 2u64
+    }
+    if i >= cursor.tokens.len() || cursor.tokens[i].kind != .Slash { return .None }
+    i += 1u64
+    if i >= cursor.tokens.len() || cursor.tokens[i].kind != .Ident { return .None }
+    let d2 = cursor.tokens[i].text
+    if d2.starts_with("d") && d2.len() > 1u64 {
+        let variable = d2[1u64..d2.len()].clone()
+        i += 1u64
+        if i + 1u64 < cursor.tokens.len() && cursor.tokens[i].kind == .Caret { i += 2u64 }
+        if i >= cursor.tokens.len() { return .None }
+        cursor.at = i
+        let body = parse_bp(mut cursor, 21u64, depth + 1u64)?
+        let height = body.height + 1u64
+        check_height(height, cursor, at)?
+        return .Some(Node { expr: .Deriv(quotient_engine.ast.boxed(move body.expr), variable, order), height: height })
+    }
+    if d2 != "d" && d2 != "\u{2202}" { return .None }
+    i += 1u64
+    if i < cursor.tokens.len() && cursor.tokens[i].kind == .Ident {
+        let variable = cursor.tokens[i].text.clone()
+        i += 1u64
+        if i + 1u64 < cursor.tokens.len() && cursor.tokens[i].kind == .Caret { i += 2u64 }
+        cursor.at = i
+        let body = parse_bp(mut cursor, 21u64, depth + 1u64)?
+        let height = body.height + 1u64
+        check_height(height, cursor, at)?
+        if partial || d2 == "\u{2202}" {
+            return .Some(Node { expr: .Call("partial", [move body.expr, .Var(variable)]), height: height })
+        }
+        return .Some(Node { expr: .Deriv(quotient_engine.ast.boxed(move body.expr), variable, order), height: height })
+    }
+    .None
+}
+
 priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     if cursor.at == cursor.tokens.len() { fail at_end(cursor.source_end) }
     let at = cursor.at
@@ -712,6 +929,13 @@ priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     match cursor.tokens[at].kind {
         .Num => leaf(number(cursor.tokens[at])?),
         .Ident => {
+            let big = big_prefix(cursor, at)
+            if big != "" {
+                return big_operator(mut cursor, at, depth, big)?
+            }
+            if leibniz(mut cursor, at, depth)? is .Some(node) {
+                return move node
+            }
             let prefix_word = cursor.tokens[at].text
             let prefix_operand = cursor.at < cursor.tokens.len() && !(peek(cursor) is .Some(.Comma))
             if (prefix_word == "not" || prefix_word == "\u{ac}" || prefix_word == "complement") && !called_name(cursor, at) && prefix_operand {
@@ -940,6 +1164,24 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
                 check_height(height, cursor, at)?
                 cursor.at += 1u64
                 left = Node { expr: .Deriv(quotient_engine.ast.boxed(move left.expr), variable, order), height: height }
+                if peek(cursor) is .Some(.LParen) && left.expr is .Deriv(f, v, o) {
+                    if std.Box.view(f) is .Var(fname) {
+                        let opener = cursor.at
+                        cursor.at += 1u64
+                        let args: Vec<quotient_engine.ast.Expr> = []
+                        if !(peek(cursor) is .Some(.RParen)) {
+                            loop {
+                                let arg = parse_bp(mut cursor, 0u64, depth + 1u64)?
+                                args.push(move arg.expr)
+                                if !(peek(cursor) is .Some(.Comma)) { break }
+                                cursor.at += 1u64
+                            }
+                        }
+                        expect_close(mut cursor, .RParen, opener)?
+                        let dv = if args.len() == 1u64 && args[0u64] is .Var(a) { a.clone() } else { v.clone() }
+                        left = Node { expr: .Deriv(quotient_engine.ast.boxed(.Call(fname.clone(), move args)), dv, o), height: height + 1u64 }
+                    }
+                }
                 continue
             }
             let next = at + 1u64
@@ -986,7 +1228,7 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
                 left = assemble(op, move left, move right, cursor, at)?
             }
             chain_active = relation_op(op) is .Some(_)
-        } else if (op == .Ident || op == .LParen) && 20u64 >= min_bp && !(op == .Ident && stops_juxtaposition(cursor)) && !(op == .Ident && cursor.context != 2u64 && logic_infix(cursor) != "") && !(op == .Minus && cursor.context != 2u64 && logic_infix(cursor) != "") {
+        } else if (op == .Ident || op == .LParen) && 20u64 >= min_bp && !(op == .Ident && stops_juxtaposition(cursor)) && !((cursor.context & 8u64) != 0u64 && op == .Ident && differential(cursor.tokens[cursor.at].text) != "") && !(op == .Ident && cursor.context != 2u64 && logic_infix(cursor) != "") && !(op == .Minus && cursor.context != 2u64 && logic_infix(cursor) != "") {
             let at = cursor.at
             // Juxtaposition has the same binding as an explicit star. Its operand
             // consumes the next token; no synthetic token changes source spans.
