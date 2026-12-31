@@ -41,14 +41,27 @@ export function emptyHtml() {
     '</div>'
 }
 
+// Pack wire steps spell their source fields differently from the Solve bridge.
+function packSteps(steps) {
+  return Array.isArray(steps) ? steps.map(step => ({
+    ...step,
+    before: step.before_text ?? step.before,
+    after: step.after_text ?? step.after,
+    substeps: packSteps(step.substeps),
+  })) : []
+}
+
 // Convert a successful v2 pack response into the existing answer card shape.
 export function packAnswer(response, label) {
   const result = response?.result
   if (response?.ok !== true || typeof result?.text !== 'string' || !result.text.trim()) return null
+  const steps = packSteps(response.steps)
+  const meta = 'Solved with ' + label + (steps.length
+    ? ', ' + steps.length + ' step' + (steps.length === 1 ? '' : 's') + ' recorded'
+    : '')
   return {
     ok: true, text: result.text, latex: result.latex, op: result.op || label,
-    verified: result.verified === true, meta: 'Solved with ' + label, plottable: false,
-    steps: response.steps || [],
+    verified: result.verified === true, meta, plottable: false, steps,
   }
 }
 

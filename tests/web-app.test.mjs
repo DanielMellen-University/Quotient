@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
 import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
-import { resultHtml } from '../ui/web/app/solve.js'
+import { packAnswer, resultHtml } from '../ui/web/app/solve.js'
 
 test('tidy rewrites engine sign spellings', () => {
   assert.equal(tidy('x^2 + -(5 * x) + 6'), 'x^2 - 5 * x + 6')
@@ -41,6 +41,22 @@ test('resultHtml shows Graph this only for plottable answers', () => {
   const r = { ok: true, text: 'x = 2', op: 'solve', verified: true, meta: 'Solved with solve', plottable: true, steps: [] }
   assert.ok(resultHtml('x = 2', r).includes('Graph this'))
   assert.ok(!resultHtml('x = 2', { ...r, plottable: false }).includes('Graph this'))
+})
+
+test('QT266 pack steps use the Solve card fields for displayed formulas and substeps', () => {
+  const r = packAnswer({
+    ok: true,
+    result: { kind: 'expression', text: '2 * x', verified: true },
+    steps: [{ rule: 'diff_power', title: 'Apply the power rule', before_text: 'x^2', after_text: '2 * x',
+      substeps: [{ title: 'Decrease exponent', after_text: 'x' }] }],
+  }, 'Derivative')
+  assert.equal(r.steps[0].before, 'x^2')
+  assert.equal(r.steps[0].after, '2 * x')
+  assert.equal(r.steps[0].substeps[0].after, 'x')
+  assert.equal(r.meta, 'Solved with Derivative, 1 step recorded')
+  const html = resultHtml('x^2', r)
+  assert.match(html, /class="formula"><span class="math">2<i>x<\/i>/)
+  assert.match(html, /Decrease exponent: <span class="math"><i>x<\/i>/)
 })
 
 test('mathHtml nests right-associative power chains inside one superscript', () => {
