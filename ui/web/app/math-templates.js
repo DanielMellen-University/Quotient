@@ -218,6 +218,7 @@ logicFamily('number-sets', 'Number sets', [
 
 logicFamily('accents', 'Conjugate and vector accents', [
   ['conjugate-bar', 'x̄', 'Conjugate bar', 'overline'],
+  ['vector-arrow', 'v⃗', 'Vector arrow', 'vector'],
 ])
 
 export const LOGIC_KEY_FAMILIES = Object.freeze(logicFamilies)

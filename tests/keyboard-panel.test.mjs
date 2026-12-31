@@ -7,7 +7,7 @@ import { accent, assertValid, createDocument, paren, row, token } from '../ui/we
 import { renderMath } from '../ui/web/app/math-render.js'
 import { documentFromTyping } from '../ui/web/app/math-typing.js'
 import { toEditorSource, toEngineSource, toPlainText } from '../ui/web/app/math-serialize.js'
-import { insertNode, insertTemplate, selectAll } from '../ui/web/app/math-edit.js'
+import { deleteBackward, insertNode, insertTemplate, selectAll } from '../ui/web/app/math-edit.js'
 import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
 
 function verifyMatrixPresets(family, expected) {
@@ -277,4 +277,19 @@ test('Conjugate bar wraps a selection or opens a slot without capturing the prev
   assert.deepEqual(next.caret, { path: [{ index: 1, slot: 'body' }], offset: 0 })
   insertNode(next, y)
   assert.equal(toEngineSource(next).source, 'x y\u0304')
+})
+
+test('Vector arrow opens a distinct editable slot and cancels cleanly on backspace', () => {
+  const x = token('x', 'identifier')
+  const doc = createDocument([x])
+  insertTemplateByName(doc, 'vector-arrow', logicEdit)
+  assert.equal(toEngineSource(doc).incomplete, true)
+  assert.deepEqual(doc.caret.path, [{ index: 1, slot: 'body' }])
+  deleteBackward(doc)
+  assert.deepEqual(doc.root.children, [x])
+  assert.deepEqual(doc.caret, { path: [], offset: 1 })
+  selectAll(doc)
+  insertTemplateByName(doc, 'vector-arrow', logicEdit)
+  assert.equal(doc.root.children[0].type, 'vector')
+  assert.equal(toEngineSource(doc).source, 'x\u20d7')
 })
