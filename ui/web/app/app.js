@@ -2,7 +2,7 @@
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
-import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, packAnswer, packComputationError, resultHtml, withSolveDetails } from './solve.js'
+import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, namedPackInput, packAnswer, packComputationError, resultHtml, withSolveDetails } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
@@ -329,10 +329,11 @@ async function solve() {
       r = packAnswer(response, 'Linear algebra') || packComputationError(response)
     } catch { /* ordinary solver still serves requests the pack cannot answer */ }
   }
-  if (!r && angleMode === 'rad' && op.id === 'calculus.derivative' && got.status === 'ready') {
+  const namedRequest = namedPackInput(op, packId, text)
+  if (!r && angleMode === 'rad' && namedRequest && got.status === 'ready') {
     try {
-      const response = got.instance.call({ v: 2, op: 'calculus.diff', input: { source: text } })
-      r = packAnswer(response, 'Derivative')
+      const response = got.instance.call(namedRequest)
+      r = packAnswer(response, op.label)
     } catch { /* continue to the existing Solve bridge if needed */ }
   }
   if (!r) {

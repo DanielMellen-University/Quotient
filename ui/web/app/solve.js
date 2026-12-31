@@ -65,6 +65,17 @@ export function packAnswer(response, label) {
   }
 }
 
+// Route ready menu choices only where a shipped pack implements the same
+// command. A registry label alone is not a new pack operation.
+const MENU_PACK_COMMANDS = {
+  algebra: new Set(['simplify', 'expand', 'factor', 'solve']),
+  calculus: new Set(['diff', 'integrate', 'limit']),
+}
+export function namedPackInput(op, pack, source) {
+  if (op.solveChip || op.status !== 'ready' || op.pack !== pack || !MENU_PACK_COMMANDS[pack]?.has(op.engineCommand)) return null
+  return { v: 2, op: pack + '.' + op.engineCommand, input: { source } }
+}
+
 // The bridge unwraps these four input forms before dispatch. Use the same
 // source and action for the algebra pack, including Solve on systems/inequalities.
 export function algebraPackInput(source, command, detected) {

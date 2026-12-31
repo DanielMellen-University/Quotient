@@ -309,6 +309,18 @@ scenario('QT266 Graph-to-Solve owns the card after a held Solve', async site => 
   return 'the visible roots result survives completion of a prior matrix request'
 })
 
+scenario('QT266 named Indefinite integral invokes its real pack operation', async site => {
+  const page = await open(site, '')
+  await page.clickLabel('Math input')
+  await page.key('a', 2)
+  await site.session.send('Input.insertText', { text: 'x^2' })
+  await clickOperation(page, 'calculus.integral')
+  const readAnswer = () => page.evaluate("document.querySelector('#solve-output .answer')?.dataset.answer || ''")
+  await page.waitFor(async () => (await readAnswer()) === 'x^3 / 3 + C', 10000, 'the named integral was replaced by a simplification')
+  assert(site.packRequests('quotient_calculus.wasm') === 1, 'the named operation did not use one calculus download')
+  return 'the named Integral acts on plain x^2 instead of echoing it'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

@@ -5,7 +5,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
 import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
-import { algebraPackInput, packAnswer, resultHtml, withSolveDetails } from '../ui/web/app/solve.js'
+import { getOperation } from '../ui/web/app/operation-registry.js'
+import { algebraPackInput, namedPackInput, packAnswer, resultHtml, withSolveDetails } from '../ui/web/app/solve.js'
 
 test('tidy rewrites engine sign spellings', () => {
   assert.equal(tidy('x^2 + -(5 * x) + 6'), 'x^2 - 5 * x + 6')
@@ -66,6 +67,15 @@ test('QT266 algebra pack uses the selected operation and respects Solve wrappers
   assert.equal(algebraPackInput('x + y = 3, x - y = 1', 'solve', 'system').op, 'algebra.system')
   assert.equal(algebraPackInput('x^2 - 5x + 6 = 0', 'auto', 'solve').op, 'algebra.auto')
   assert.equal(algebraPackInput('factor( )', 'expand', '').input.source, 'factor( )')
+})
+
+test('QT266 named Solve commands are sent only to their shipped matching route', () => {
+  assert.deepEqual(namedPackInput(getOperation('calculus.integral'), 'calculus', 'x^2'),
+    { v: 2, op: 'calculus.integrate', input: { source: 'x^2' } })
+  assert.equal(namedPackInput(getOperation('calculus.implicit_derivative'), 'calculus', 'x^2+y^2=1'), null)
+  assert.equal(namedPackInput(getOperation('calculus.derivative'), 'algebra', 'x^2'), null)
+  assert.equal(namedPackInput(getOperation('solve.auto'), 'algebra', 'x^2'), null)
+  assert.equal(namedPackInput(getOperation('series.sum'), 'calculus', 'x^2'), null)
 })
 
 test('QT266 keeps the fresh answer and graph handoff, and only preserves compatible bridge workings', () => {
