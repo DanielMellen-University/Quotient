@@ -168,6 +168,9 @@ priv fn group(mut cursor: Cursor, opener: u64, depth: u64) -> Node fails { Parse
     if cursor.context == 2u64 && condition_expr(expression.expr) && logic_word(cursor) != "" {
         expression = join_conditions(mut cursor, opener, depth, start, move expression)?
     }
+    if cursor.at < cursor.tokens.len() && (cursor.tokens[cursor.at].text == "⌋" || cursor.tokens[cursor.at].text == "⌉") {
+        fail cursor_error(cursor, .MismatchedDelimiter, "Expected closing parenthesis")
+    }
     expect_close(mut cursor, .RParen, opener)?
     move expression
 }
@@ -230,6 +233,28 @@ priv fn call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseEr
     let max_child: u64 = 0u64
     if !(peek(cursor) is .Some(.RParen)) {
         loop {
+            let fname = cursor.tokens[token].text
+            if (fname == "limit" || fname == "lim") && args.len() == 1u64 && peek(cursor) is .Some(.Ident) && linear_limit_arrow(cursor) {
+                let variable = cursor.tokens[cursor.at].text.clone()
+                cursor.at += 1u64
+                cursor.at += arrow_here(cursor)
+                let saved = cursor.context
+                cursor.context = cursor.context | 16u64
+                let target = parse_bp(mut cursor, 1u64, depth + 1u64)?
+                cursor.context = saved
+                let side: quotient_engine.ast.LimitSide = .Both
+                if cursor.at < cursor.tokens.len() && (cursor.tokens[cursor.at].kind == .Plus || cursor.tokens[cursor.at].kind == .Minus) {
+                    side = if cursor.tokens[cursor.at].kind == .Plus { .Right } else { .Left }
+                    cursor.at += 1u64
+                } else if cursor.at + 1u64 < cursor.tokens.len() && cursor.tokens[cursor.at].kind == .Caret && (cursor.tokens[cursor.at + 1u64].kind == .Plus || cursor.tokens[cursor.at + 1u64].kind == .Minus) {
+                    side = if cursor.tokens[cursor.at + 1u64].kind == .Plus { .Right } else { .Left }
+                    cursor.at += 2u64
+                }
+                expect_close(mut cursor, .RParen, opener)?
+                let height = (if max_child > target.height { max_child } else { target.height }) + 1u64
+                check_height(height, cursor, token)?
+                return Node { expr: .Limit(quotient_engine.ast.boxed(args[0u64].clone()), variable, quotient_engine.ast.boxed(move target.expr), side), height: height }
+            }
             let arg = try {
                 parse_bp(mut cursor, 0u64, depth + 1u64)?
             } catch {
@@ -290,7 +315,7 @@ priv fn algebra_group(cursor: Cursor, token: u64) -> bool {
 priv fn name_or_call(mut cursor: Cursor, token: u64, depth: u64) -> Node fails { ParseError } {
     let name = symbol(cursor.tokens[token].text)
     if name is .Var(_) && peek(cursor) is .Some(.LParen) &&
-        cursor.tokens[token].end == cursor.tokens[cursor.at].start && !algebra_group(cursor, token) {
+        cursor.tokens[token].end == cursor.tokens[cursor.at].start && !rounding_open(cursor.tokens[cursor.at].text) && !algebra_group(cursor, token) {
         let node = call(mut cursor, token, depth)?
         return vector_call(move node)?
     }
@@ -608,8 +633,10 @@ priv fn number_set(text: str) -> str {
     }
 }
 
+priv fn rounding_open(text: str) -> bool { text == "⌊" || text == "⌈" }
+
 priv fn called_name(cursor: Cursor, at: u64) -> bool {
-    cursor.at < cursor.tokens.len() && cursor.tokens[cursor.at].kind == .LParen && cursor.tokens[at].end == cursor.tokens[cursor.at].start
+    cursor.at < cursor.tokens.len() && cursor.tokens[cursor.at].kind == .LParen && cursor.tokens[at].end == cursor.tokens[cursor.at].start && !rounding_open(cursor.tokens[cursor.at].text)
 }
 
 priv fn logic_infix(cursor: Cursor) -> str {
@@ -754,10 +781,18 @@ priv fn big_prefix(cursor: Cursor, at: u64) -> str {
         "\u{2211}" => "sum",
         "\u{220f}" => "product",
         "\u{222b}" => "integral",
-        "lim" => if cursor.at < cursor.tokens.len() && (sub_token(cursor) || peek(cursor) is .Some(.LBrace) || peek(cursor) is .Some(.Ident) && cursor.tokens[cursor.at].text == "\u{2192}") { "limit" } else { "" },
+        "lim" => if cursor.at < cursor.tokens.len() && (sub_token(cursor) || peek(cursor) is .Some(.LBrace) || (cursor.tokens[cursor.at].kind == .Ident && linear_limit_arrow(cursor))) { "limit" } else { "" },
         _ => if t.text.starts_with("lim_") && t.text.len() >= 4u64 { "limit" } else { "" },
 
     }
+}
+
+priv fn linear_limit_arrow(cursor: Cursor) -> bool {
+    let i = cursor.at + 1u64
+    if i >= cursor.tokens.len() { return false }
+    let t = cursor.tokens[i]
+    if t.kind == .Ident && t.text == "→" { return true }
+    t.kind == .Minus && i + 1u64 < cursor.tokens.len() && cursor.tokens[i + 1u64].kind == .Gt && cursor.tokens[i + 1u64].start == t.end
 }
 
 priv fn arrow_here(cursor: Cursor) -> u64 {
@@ -774,7 +809,8 @@ priv fn big_operator(mut cursor: Cursor, at: u64, depth: u64, name: str) -> Node
     let upper: Option<quotient_engine.ast.Expr> = .None
     let side: quotient_engine.ast.LimitSide = .Both
     let attached = cursor.tokens[at].text.starts_with("lim_")
-    if sub_token(cursor) || attached || (name == "limit" && peek(cursor) is .Some(.LBrace)) {
+    let linear = name == "limit" && cursor.tokens[at].text == "lim" && !sub_token(cursor) && peek(cursor) is .Some(.Ident) && linear_limit_arrow(cursor)
+    if linear || sub_token(cursor) || attached || (name == "limit" && peek(cursor) is .Some(.LBrace)) {
         let rest = ""
         if attached {
             let sub = cursor.tokens[at].text.clone()
@@ -922,12 +958,40 @@ priv fn leibniz(mut cursor: Cursor, at: u64, depth: u64) -> Option<Node> fails {
     .None
 }
 
+priv fn integer_token(t: quotient_engine.lexer.Token) -> bool {
+    if t.kind != .Num || t.text.len() == 0u64 { return false }
+    for i in 0u64..t.text.len() {
+        let b = t.text.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+// A whole integer followed by a separated numeric fraction is one mixed number.
+priv fn mixed_number_here(cursor: Cursor, at: u64) -> bool {
+    let i = cursor.at
+    if i + 2u64 >= cursor.tokens.len() || i != at + 1u64 { return false }
+    let whole = cursor.tokens[at]
+    let num = cursor.tokens[i]
+    integer_token(whole) && integer_token(num) && whole.end < num.start &&
+        cursor.tokens[i + 1u64].text == "/" && integer_token(cursor.tokens[i + 2u64])
+}
+
+priv fn mixed_number(mut cursor: Cursor, at: u64) -> Node fails { ParseError } {
+    let i = cursor.at
+    let whole = number(cursor.tokens[at])?
+    let num = number(cursor.tokens[i])?
+    let den = number(cursor.tokens[i + 2u64])?
+    cursor.at = i + 3u64
+    Node { expr: .Add([move whole, .Div(quotient_engine.ast.boxed(move num), quotient_engine.ast.boxed(move den))]), height: 3u64 }
+}
+
 priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
     if cursor.at == cursor.tokens.len() { fail at_end(cursor.source_end) }
     let at = cursor.at
     cursor.at += 1u64
     match cursor.tokens[at].kind {
-        .Num => leaf(number(cursor.tokens[at])?),
+        .Num => if mixed_number_here(cursor, at) { mixed_number(mut cursor, at)? } else { leaf(number(cursor.tokens[at])?) },
         .Ident => {
             let big = big_prefix(cursor, at)
             if big != "" {
@@ -957,7 +1021,28 @@ priv fn prefix(mut cursor: Cursor, depth: u64) -> Node fails { ParseError } {
             Node { expr: .Neg(quotient_engine.ast.boxed(move child.expr)), height: height }
         },
         .Plus => parse_bp(mut cursor, 30u64, depth + 1u64)?,
-        .LParen => group(mut cursor, at, depth)?,
+        .LParen => {
+            let fence = cursor.tokens[at].text
+            if fence == "⌊" || fence == "⌈" {
+                let inner = try {
+                    parse_bp(mut cursor, 0u64, depth + 1u64)?
+                } catch {
+                    error => {
+                        if error.kind == .UnexpectedEnd { fail cursor_error(cursor, .UnclosedDelimiter, "Unclosed floor or ceiling bracket") }
+                        fail move error
+                    },
+                }
+                let close = if fence == "⌊" { "⌋" } else { "⌉" }
+                if cursor.at >= cursor.tokens.len() { fail cursor_error(cursor, .UnclosedDelimiter, "Unclosed floor or ceiling bracket") }
+                if cursor.tokens[cursor.at].kind != .RParen || cursor.tokens[cursor.at].text != close {
+                    fail cursor_error(cursor, .MismatchedDelimiter, "Expected a matching floor or ceiling bracket")
+                }
+                cursor.at += 1u64
+                let height = inner.height + 1u64
+                check_height(height, cursor, at)?
+                Node { expr: .Call(if fence == "⌊" { "floor" } else { "ceil" }, [move inner.expr]), height: height }
+            } else { group(mut cursor, at, depth)? }
+        },
         .LBracket => matrix(mut cursor, at, depth)?,
         .LBrace => set_or_piecewise(mut cursor, at, depth)?,
         _ => fail at_token(.UnexpectedToken, "Expected expression", cursor.tokens[at]),
@@ -1155,6 +1240,16 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
             chain_active = false
             continue
         }
+        if op == .Ident && 50u64 >= min_bp && cursor.tokens[cursor.at].text == "°" {
+            let at = cursor.at
+            cursor.at += 1u64
+            let height = left.height + 2u64
+            check_height(height, cursor, at)?
+            let radians: quotient_engine.ast.Expr = .Div(quotient_engine.ast.boxed(.Const(.Pi)), quotient_engine.ast.boxed(.Num(quotient_engine.rational.Rational.from_i64(180))))
+            left = Node { expr: .Mul([move left.expr, move radians]), height: height }
+            chain_active = false
+            continue
+        }
         if op == .Bang && 50u64 >= min_bp {
             let at = cursor.at
             if cursor.tokens[at].text != "!" {
@@ -1164,7 +1259,7 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
                 check_height(height, cursor, at)?
                 cursor.at += 1u64
                 left = Node { expr: .Deriv(quotient_engine.ast.boxed(move left.expr), variable, order), height: height }
-                if peek(cursor) is .Some(.LParen) && left.expr is .Deriv(f, v, o) {
+                if peek(cursor) is .Some(.LParen) && !rounding_open(cursor.tokens[cursor.at].text) && left.expr is .Deriv(f, v, o) {
                     if std.Box.view(f) is .Var(fname) {
                         let opener = cursor.at
                         cursor.at += 1u64
@@ -1208,6 +1303,9 @@ priv fn parse_bp(mut cursor: Cursor, min_bp: u64, depth: u64) -> Node fails { Pa
             let right = parse_bp(mut cursor, bp + 1u64, depth + 1u64)?
             left = join_logic(move left, move right, logic, cursor, at)?
             chain_active = false
+        } else if (cursor.context & 16u64) != 0u64 && (op == .Plus || op == .Minus) && cursor.at + 1u64 < cursor.tokens.len() &&
+            (cursor.tokens[cursor.at + 1u64].kind == .RParen) {
+            break
         } else if infix(op) is .Some((lbp, rbp)) {
             if lbp < min_bp { break }
             let at = cursor.at
@@ -1390,9 +1488,49 @@ priv fn quantifier_statement(mut cursor: Cursor) -> Node fails { ParseError } {
     Node { expr: move result, height: height }
 }
 
+// A statement that updates a variable or a list element with an arithmetic value.
+priv fn action_start(mut cursor: Cursor) -> bool {
+    let saved = cursor.at
+    if saved >= cursor.tokens.len() || cursor.tokens[saved].kind != .Ident { return false }
+    let i = saved + 1u64
+    if i < cursor.tokens.len() && cursor.tokens[i].kind == .LBracket {
+        let depth = 1u64
+        i += 1u64
+        while i < cursor.tokens.len() && depth > 0u64 {
+            if cursor.tokens[i].kind == .LBracket { depth += 1u64 }
+            if cursor.tokens[i].kind == .RBracket { depth -= 1u64 }
+            i += 1u64
+        }
+    }
+    cursor.at = i
+    let found = arrow_here(cursor) != 0u64
+    cursor.at = saved
+    found
+}
+
+priv fn assignment_value(e: quotient_engine.ast.Expr) -> bool {
+    match e {
+        .Num(_) | .Float(_) | .Const(_) | .Add(_) | .Mul(_) | .Div(_, _) | .Pow(_, _) | .Neg(_) | .Matrix(_) => true,
+        .Call(name, _) => !(name == "and" || name == "or" || name == "xor" || name == "not" || name == "implies" ||
+            name == "in" || name == "notin" || name == "subset" || name == "subseteq" || name == "superset" ||
+            name == "superseteq" || name == "forall" || name == "exists" || name == "action"),
+        _ => false,
+    }
+}
+
 priv fn statement(mut cursor: Cursor) -> Statement fails { ParseError } {
     let quantified = quantifier(cursor) != "" && cursor.at + 1u64 < cursor.tokens.len() && cursor.tokens[cursor.at + 1u64].kind == .Ident
+    let possible_action = !quantified && action_start(mut cursor)
     let expression = if quantified { quantifier_statement(mut cursor)? } else { parse_bp(mut cursor, 0u64, 1u64)? }
+    if possible_action && expression.expr is .Call(name, args) {
+        if name == "implies" && args.len() == 2u64 && assignment_value(args[1u64]) {
+            let target = args[0u64]
+            let assignable = target is .Var(_) || (target is .Call(n, _) && (n == "at" || n == "at_row" || n == "at_column"))
+            if assignable {
+                expression.expr = .Call("action", args.clone())
+            }
+        }
+    }
     let expansion_mode = cursor.expansion_juxtaposition
     cursor.expansion_juxtaposition = false
     let restrictions: Vec<quotient_engine.ast.Expr> =

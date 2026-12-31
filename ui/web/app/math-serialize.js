@@ -169,10 +169,35 @@ function joinFactors(parts) {
   return out
 }
 
+function integerRow(r) {
+  const t = singleToken(r)
+  return t !== null && t.kind === 'number' && /^[0-9]+$/.test(t.value) ? t.value : null
+}
+
+function mixedNumberAt(nodes, i) {
+  const whole = nodes[i]
+  const fraction = nodes[i + 1]
+  if (whole?.type !== 'token' || whole.kind !== 'number' || !/^[0-9]+$/.test(whole.value)) return null
+  if (fraction?.type !== 'frac') return null
+  const numerator = integerRow(fraction.numerator)
+  const denominator = integerRow(fraction.denominator)
+  if (numerator === null || denominator === null) return null
+  return whole.value + ' ' + numerator + '/' + denominator
+}
+
 function engineOperand(nodes, write = engineNode) {
   const parts = []
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]
+    const mixed = mixedNumberAt(nodes, i)
+    if (mixed !== null) {
+      // Group the mixed number when it stands beside another factor or a factorial.
+      const after = nodes[i + 2]
+      const grouped = (parts.length > 0 && !parts[parts.length - 1].prefix) || after !== undefined
+      parts.push({ text: grouped ? '(' + mixed + ')' : mixed })
+      i++
+      continue
+    }
     if (node.type === 'token' && node.value === '!') {
       if (parts.length) parts[parts.length - 1].text += '!'
       else parts.push({ text: '!' })
@@ -260,13 +285,14 @@ function plainRow(r) {
   if (isEmptyRow(r)) return '[]'
   let previous = ''
   const parts = []
-  for (const node of r.children) {
+  for (let i = 0; i < r.children.length; i++) {
+    const node = r.children[i]
     const next = plainNode(node)
     if (!next) continue
     // Keep distinct source tokens distinct after a plain-only paste. A
     // single authored identifier is already one piece and is never split.
     const joinsName = /[A-Za-z_][A-Za-z0-9_]*$/.test(previous) && /^[A-Za-z0-9_]/.test(next)
-    if (joinsName) parts.push(' ')
+    if (joinsName || (i > 0 && mixedNumberAt(r.children, i - 1) !== null)) parts.push(' ')
     parts.push(next)
     previous = next
   }
