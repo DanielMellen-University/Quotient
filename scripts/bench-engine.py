@@ -127,10 +127,18 @@ def combine_sin_runs(docs):
         runs.append(sin_case)
     target = find_case(base, SIN_CASE)
     medians = [float(c["median_ms"]) for c in runs]
+    ratios = []
+    for doc, sin_c in zip(docs, runs):
+        poly_c = find_case(doc, SIN_BASELINE_CASE)
+        if poly_c is not None and float(poly_c["median_ms"]) > 0.0:
+            ratios.append(float(sin_c["median_ms"]) / float(poly_c["median_ms"]))
     target["median_ms"] = median(medians)
     target["min_ms"] = min(float(target["min_ms"]), min(float(c["min_ms"]) for c in runs))
     target["p95_ms"] = max(float(target["median_ms"]), median([float(c["p95_ms"]) for c in runs]))
     base["sin_runs_ms"] = medians
+    if ratios:
+        base["sin_runs_ratio"] = ratios
+        target["ratio"] = median(ratios)
     return base
 
 
