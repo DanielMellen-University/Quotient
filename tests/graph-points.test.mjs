@@ -99,3 +99,17 @@ test('QT216 always-visible labels paint only eligible on-screen points', () => {
   graph.drawPointLabels({}, PALETTE.dark)
   assert.deepEqual(labels, [['area', 30, 40]])
 })
+
+test('QT216 hits the nearest discrete point, never a nearby line', () => {
+  const graph = Object.assign(Object.create(GraphView.prototype), {
+    sx: x => x, sy: y => y,
+    curves: [
+      { id: 1, kind: 'point', segments: [[10, 20], [70, 80]] },
+      { id: 2, kind: 'point', pointKeys: [3], segments: [[10, 20]] },
+      { id: 3, kind: 'explicit', segments: [[13, 20, 40, 40]] },
+    ],
+  })
+  assert.deepEqual(graph.hitPoint(13, 20), { id: 2, key: 3 })
+  assert.deepEqual(graph.hitPoint(70, 80), { id: 1, key: 1 })
+  assert.equal(graph.hitPoint(40, 40), null)
+})

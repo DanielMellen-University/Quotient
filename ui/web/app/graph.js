@@ -397,6 +397,22 @@ export class GraphView {
     this.pill(c, p, '(' + fmt(h.x, 3) + ', ' + fmt(h.y, 3) + ')', x, y, color, (this.placed || []).slice())
   }
 
+  hitPoint(px, py, radius = 10) {
+    let best = null, distance = radius * radius
+    // Later rows paint on top; use that order for overlapping points.
+    for (let i = this.curves.length - 1; i >= 0; i--) {
+      const curve = this.curves[i]
+      if (curve.kind !== 'point') continue
+      for (const [index, [x, y]] of curve.segments.entries()) {
+        const d = (this.sx(x) - px) ** 2 + (this.sy(y) - py) ** 2
+        if (d >= distance) continue
+        distance = d
+        best = { id: curve.id, key: curve.pointKeys?.[index] ?? index }
+      }
+    }
+    return best
+  }
+
   // Nearest point on any curve within radius pixels.
   hit(px, py, radius = 10) {
     let best = null, bestD = radius * radius
