@@ -229,15 +229,19 @@ export function insertTemplate(doc, node, options = {}) {
     }
   }
   if (hasSelection(doc)) {
-    const picked = baseSlot && selectedExpression(doc)
+    const nested = options.selectionSlotPath && rowAt({ type: 'row', children: [copy] },
+      options.selectionSlotPath.map(slot => ({ index: 0, slot })))
+    const picked = (baseSlot || nested) && selectedExpression(doc)
     deleteExpressionSelection(doc)
-    if (picked) copy[baseSlot] = picked
+    if (picked && nested) nested.children = picked.children
+    else if (picked) copy[baseSlot] = picked
   }
   const path = clonePath(doc.caret.path)
   insertNodes(doc, [copy])
   const index = doc.caret.offset - 1
   const target = options.focusSlotPath?.map((slot, i) => ({ index: i === 0 ? index : 0, slot }))
-  if (target && isEmptyRow(rowAt(doc.root, path.concat(target)))) {
+  const focusedRow = target && rowAt(doc.root, path.concat(target))
+  if (focusedRow && isEmptyRow(focusedRow)) {
     setCaret(doc, path.concat(target), 0)
   } else {
     const slot = firstEmptySlot(copy)

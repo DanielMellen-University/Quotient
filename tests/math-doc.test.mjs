@@ -1714,3 +1714,16 @@ test('QT-144 partial derivative prompts for the variable after capturing an expr
   insertNode(doc, id('y'))
   assert.equal(source(doc).source, 'partial(x^2 * y, y)')
 })
+
+test('QT-144 multi-integral keys wrap the selected expression into the innermost body', () => {
+  const selected = documentFromTyping('x*y')
+  selectAll(selected)
+  insertTemplateByName(selected, 'triple-integral', edit)
+  assert.equal(source(selected).source, 'int(int(int(x * y, z), y), x)')
+  assert.equal(pathKey(selected.caret.path), '')
+  const bounded = documentFromTyping('x*y')
+  selectAll(bounded)
+  insertTemplateByName(bounded, 'bounded-double-integral', edit)
+  assert.equal(pathKey(bounded.caret.path), '0.lower')
+  assert.equal(toEditorSource(bounded), 'int(int(x * y, y, , ), x, , )')
+})

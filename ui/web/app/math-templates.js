@@ -264,6 +264,7 @@ function integralTemplate(depth, bounded) {
   return {
     nodes: [body],
     ...(depth === 1 ? { baseSlot: 'body', capturePrevious: false } : {}),
+    ...(depth > 1 ? { selectionSlotPath: Array(depth).fill('body') } : {}),
     ...(depth > 1 && !bounded ? { focusSlotPath: Array(depth).fill('body') } : {}),
   }
 }
@@ -425,6 +426,7 @@ export function buildTemplate(name) {
     ...(built.capturePrevious === false ? { capturePrevious: false } : {}),
     ...(built.focusPath ? { focusPath: built.focusPath } : {}),
     ...(built.focusSlotPath ? { focusSlotPath: built.focusSlotPath } : {}),
+    ...(built.selectionSlotPath ? { selectionSlotPath: built.selectionSlotPath } : {}),
   }
 }
 
@@ -440,7 +442,8 @@ export function insertTemplateByName(doc, name, edit) {
   if (nodes.length === 1) {
     if (GREEK_KEY_IDS.has(name)) nodes[0][GREEK_KEY_TOKEN] = true
     edit.insertTemplate(doc, nodes[0], {
-      baseSlot: built.baseSlot, capturePrevious: built.capturePrevious, focusSlotPath: built.focusSlotPath,
+      baseSlot: built.baseSlot, capturePrevious: built.capturePrevious,
+      focusSlotPath: built.focusSlotPath, selectionSlotPath: built.selectionSlotPath,
     })
     return doc
   }
