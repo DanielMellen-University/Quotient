@@ -285,13 +285,14 @@ function plainRow(r) {
   if (isEmptyRow(r)) return '[]'
   let previous = ''
   const parts = []
-  for (const node of r.children) {
+  for (let i = 0; i < r.children.length; i++) {
+    const node = r.children[i]
     const next = plainNode(node)
     if (!next) continue
     // Keep distinct source tokens distinct after a plain-only paste. A
     // single authored identifier is already one piece and is never split.
     const joinsName = /[A-Za-z_][A-Za-z0-9_]*$/.test(previous) && /^[A-Za-z0-9_]/.test(next)
-    if (joinsName) parts.push(' ')
+    if (joinsName || (i > 0 && mixedNumberAt(r.children, i - 1) !== null)) parts.push(' ')
     parts.push(next)
     previous = next
   }

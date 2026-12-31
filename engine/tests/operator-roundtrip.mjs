@@ -85,3 +85,10 @@ test('operator round trip: implication arrows', () => {
   roundTrip([id('x'), op('⇒'), n(1)], 'implies(x, 1)')
   roundTrip([id('x'), op('→'), id('y')], 'implies(x, y)')
 })
+
+test('operator round trip: plain text separates mixed numbers', async () => {
+  const { toPlainText } = await import('../../ui/web/app/math-serialize.js')
+  const plain = toPlainText(row([n(2), f(3, 4)]))
+  assert.equal(plain, '2 3/4')
+  assert.equal(parse(plain), '2 + 3 / 4')
+})
