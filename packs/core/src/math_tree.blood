@@ -491,37 +491,57 @@ fn join_args(args: Vec<str>) -> str {
     std.bytes.Bytes.into_str(move out) ?? ""
 }
 
+fn boxed_row_text(node: Box<Node>) -> str { row_text(view_node(node)) }
+
+fn opt_row_text(node: Option<Box<Node>>) -> Option<str> {
+    if node is .Some(v) { return .Some(boxed_row_text(v)) }
+    .None
+}
+
+fn wrap_parens(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(40u8)
+    out.push_str(text)
+    out.push_byte(41u8)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+fn wrap_call(name: str, body: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(name)
+    out.push_byte(40u8)
+    out.push_str(body)
+    out.push_byte(41u8)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+fn join_pair(a: str, sep: str, b: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(a)
+    out.push_str(sep)
+    out.push_str(b)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
 fn engine_bigop(op: str, body: Node, lower: Option<Box<Node>>, upper: Option<Box<Node>>, variable: Option<Box<Node>>) -> str {
     let body_text = row_text(body)
-    let var_text: Option<str> = .None
-    if variable is .Some(v) { var_text = .Some(row_text(view_node(v))) }
-    let lower_text: Option<str> = .None
-    if lower is .Some(v) { lower_text = .Some(row_text(view_node(v))) }
-    let upper_text: Option<str> = .None
-    if upper is .Some(v) { upper_text = .Some(row_text(view_node(v))) }
+    let var_text = opt_row_text(variable)
+    let lower_text = opt_row_text(lower)
+    let upper_text = opt_row_text(upper)
+    let has_bounds = lower_text is .Some(_) || upper_text is .Some(_)
     if op == "integral" {
         let args: Vec<str> = [body_text, var_text ?? "x"]
-        if lower_text is .Some(_) || upper_text is .Some(_) {
-            args.push(lower_text ?? "")
-            args.push(upper_text ?? "")
-        }
-        let joined = join_args(args)
-        return "int(${joined})"
+        if has_bounds { args.push(lower_text ?? ""); args.push(upper_text ?? "") }
+        return wrap_call("int", join_args(args))
     }
     if op == "limit" {
-        let args: Vec<str> = [body_text, var_text ?? "x", lower_text ?? "0"]
-        let joined = join_args(args)
-        return "limit(${joined})"
+        return wrap_call("limit", join_args([body_text, var_text ?? "x", lower_text ?? "0"]))
     }
     let name = if op == "product" { "product" } else { "sum" }
     let args: Vec<str> = [body_text]
-    if var_text is .Some(_) || lower_text is .Some(_) || upper_text is .Some(_) { args.push(var_text ?? "k") }
-    if lower_text is .Some(_) || upper_text is .Some(_) {
-        args.push(lower_text ?? "")
-        args.push(upper_text ?? "")
-    }
-    let joined = join_args(args)
-    "${name}(${joined})"
+    if var_text is .Some(_) || has_bounds { args.push(var_text ?? "k") }
+    if has_bounds { args.push(lower_text ?? ""); args.push(upper_text ?? "") }
+    wrap_call(name, join_args(args))
 }
 
 fn engine_node(node: Node) -> str {
@@ -529,58 +549,35 @@ fn engine_node(node: Node) -> str {
         .Token(_, value) => value.clone(),
         .Placeholder => "",
         .Row(_) => row_text(node),
-        .Frac(n, d) => {
-            let a = row_text(view_node(n))
-            let b = row_text(view_node(d))
-            "(${a})/(${b})"
-        },
-        .Sqrt(r) => {
-            let a = row_text(view_node(r))
-            "sqrt(${a})"
-        },
-        .NthRoot(i, r) => {
-            let a = row_text(view_node(i))
-            let b = row_text(view_node(r))
-            "nthroot(${a}, ${b})"
-        },
-        .LogBase(b, a) => {
-            let base = row_text(view_node(b))
-            let arg = row_text(view_node(a))
-            "log(${arg}, ${base})"
-        },
+        .Frac(n, d) => join_pair(wrap_parens(boxed_row_text(n)), "/", wrap_parens(boxed_row_text(d))),
+        .Sqrt(r) => wrap_call("sqrt", boxed_row_text(r)),
+        .NthRoot(i, r) => wrap_call("nthroot", join_pair(boxed_row_text(i), ", ", boxed_row_text(r))),
+        .LogBase(b, a) => wrap_call("log", join_pair(boxed_row_text(a), ", ", boxed_row_text(b))),
         .Delim(kind, body) => {
-            let text = row_text(view_node(body))
-            if kind == "abs" { "abs(${text})" }
-            else if kind == "floor" { "floor(${text})" }
-            else if kind == "ceil" { "ceil(${text})" }
-            else { "(${text})" }
+            let text = boxed_row_text(body)
+            if kind == "abs" || kind == "floor" || kind == "ceil" { wrap_call(kind, text) }
+            else { wrap_parens(text) }
         },
         .Sup(base, upper) => {
             let b = engine_base(view_node(base))
             let u = engine_exponent(view_node(upper))
             if single_token(view_node(upper)) is .Some((mark_kind, mark)) {
                 if mark_kind == "symbol" && mark == "deg" && b != "" {
-                    return "(${b} * pi / 180)"
+                    return wrap_parens(join_pair(b, " * pi / 180", ""))
                 }
             }
-            "${b}^${u}"
+            join_pair(b, "^", u)
         },
         .Sub(base, lower) => engine_subscript(view_node(base), view_node(lower)),
-        .SubSup(base, lower, upper) => {
-            let s = engine_subscript(view_node(base), view_node(lower))
-            let u = engine_exponent(view_node(upper))
-            "${s}^${u}"
-        },
+        .SubSup(base, lower, upper) => join_pair(engine_subscript(view_node(base), view_node(lower)), "^", engine_exponent(view_node(upper))),
         .Matrix(rows) => {
             let lines: Vec<str> = []
             for line in rows {
                 let cells: Vec<str> = []
                 for cell in line { cells.push(row_text(cell)) }
-                let joined = join_args(cells)
-                lines.push("[${joined}]")
+                lines.push(join_pair("[", join_args(cells), "]"))
             }
-            let joined = join_args(lines)
-            "[${joined}]"
+            join_pair("[", join_args(lines), "]")
         },
         .Piecewise(branches, otherwise) => {
             let parts: Vec<str> = []
@@ -588,18 +585,15 @@ fn engine_node(node: Node) -> str {
                 parts.push(row_text(b.value))
                 if b.condition is .Some(c) { parts.push(row_text(c)) }
             }
-            if otherwise is .Some(o) { parts.push(row_text(view_node(o))) }
-            let joined = join_args(parts)
-            "piecewise(${joined})"
+            if opt_row_text(otherwise) is .Some(o) { parts.push(o) }
+            wrap_call("piecewise", join_args(parts))
         },
         .BigOp(op, body, lower, upper, variable) => engine_bigop(op, view_node(body), lower, upper, variable),
         .Deriv(kind, body, variable, order) => {
-            let args: Vec<str> = [row_text(view_node(body))]
-            if variable is .Some(v) { args.push(row_text(view_node(v))) }
-            if order is .Some(o) { args.push(row_text(view_node(o))) }
-            let name = if kind == "partial" { "partial" } else { "diff" }
-            let joined = join_args(args)
-            "${name}(${joined})"
+            let args: Vec<str> = [boxed_row_text(body)]
+            if opt_row_text(variable) is .Some(v) { args.push(v) }
+            if opt_row_text(order) is .Some(o) { args.push(o) }
+            wrap_call(if kind == "partial" { "partial" } else { "diff" }, join_args(args))
         },
     }
 }
