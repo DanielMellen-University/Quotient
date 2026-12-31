@@ -65,6 +65,18 @@ export function packAnswer(response, label) {
   }
 }
 
+// The bridge unwraps these four input forms before dispatch. Use the same
+// source and action for the algebra pack, including Solve on systems/inequalities.
+export function algebraPackInput(source, command, detected) {
+  const wrapped = /^(factor|simplify|expand|solve)\(([\s\S]*)\)$/.exec(source)
+  if (wrapped?.[2].trim()) {
+    command = wrapped[1]
+    source = wrapped[2].trim()
+  }
+  if (command === 'solve' && (detected === 'system' || detected === 'inequality')) command = detected
+  return { v: 2, op: 'algebra.' + command, input: { source } }
+}
+
 // The old bridge still owns graph hand-off and can supply richer workings
 // for an equivalent answer. The displayed answer comes from the current pack.
 export function withSolveDetails(answer, bridge) {
