@@ -176,6 +176,16 @@ const insertionCases = [
   ['calculus-partial', 'partial(x, y)', ['y']],
 ]
 
+function compiledCall(page, packId, op, source) {
+  return page.evaluate(`(async () => {
+    const { createPackLoader } = await import('./pack-loader.js')
+    window.__qt144Packs ??= createPackLoader()
+    const result = await window.__qt144Packs.load(${JSON.stringify(packId)})
+    if (result.status !== 'ready') return { ok: false, error: result }
+    return result.instance.call({ v: 2, op: ${JSON.stringify(op)}, input: { source: ${JSON.stringify(source)} } })
+  })()`)
+}
+
 async function everyKey(page, surface) {
   await open(page, surface)
   const original = (await state(page, surface)).source
@@ -195,14 +205,17 @@ async function everyKey(page, surface) {
       await press(page, surface, key)
       assert.equal((await state(page, surface)).focused, true, key + ' lost editor focus')
       for (const edit of edits) await page.key(edit)
-      assert.equal((await state(page, surface)).source, expected, surface.view + ' ' + key)
+      const text = (await state(page, surface)).source
+      assert.equal(text, expected, surface.view + ' ' + key)
+      const parsed = await compiledCall(page, 'core', 'core.parse', text)
+      assert.equal(parsed.ok, true, key + ' did not pass the compiled parser: ' + JSON.stringify(parsed.error))
     }
     assert.equal(await readOther(), unaffected, 'Calculus keys edited the other workspace')
   } finally {
     await source(page, surface, original)
     await close(page, surface)
   }
-  return 'all 17 named key clicks and their completed structured sources'
+  return 'all 17 key clicks, structured sources, and compiled core parses'
 }
 
 async function mobileBounds(page) {
@@ -252,11 +265,48 @@ async function mobileBounds(page) {
   return 'four labelled families fit 390px; touch toggles nested blanks with undo and no data loss'
 }
 
+async function compiledCalculus(page) {
+  await open(page, solve)
+  const original = (await state(page, solve)).source
+  try {
+    for (const [operand, key, expected] of [
+      ['1/x', 'calculus-limit-right', '+inf'],
+      ['1/x', 'calculus-limit-left', '-inf'],
+      ['x^3', 'double-prime', '6 * x'],
+      ['x^2', 'calculus-ddx', '2 * x'],
+    ]) {
+      await source(page, solve, operand, 0, operand.length)
+      await press(page, solve, key)
+      const text = (await state(page, solve)).source
+      const calculated = await compiledCall(page, 'calculus', 'calculus.auto', text)
+      assert.equal(calculated.ok, true, key + ' calculus pack error: ' + JSON.stringify(calculated.error))
+      assert.equal(calculated.result.text, expected)
+    }
+
+    await source(page, solve, '1', 0, 1)
+    await press(page, solve, 'bounded-triple-integral')
+    for (const edit of fill('0', '1', '0', '2', '0', '3')) await page.key(edit)
+    const text = (await state(page, solve)).source
+    const actual = await compiledCall(page, 'calculus', 'calculus.auto', text)
+    assert.equal(actual.result?.text, '6', JSON.stringify(actual.error))
+    await click(page, '#action-chips button[data-i="0"]')
+    await page.clickLabel('Solve now')
+    await page.waitFor(() => page.evaluate(
+      "document.querySelector('#solve-output .answer')?.textContent.trim() === '6'"), 3500,
+    'the bounded triple integral did not display 6 in the Solve answer')
+  } finally {
+    await source(page, solve, original)
+    await close(page, solve)
+  }
+  return 'actual ±∞, first/second derivatives, and visible triple-integral result 6'
+}
+
 export const calculusScenarios = [
   { name: 'QT-144 mobile Calculus touch preserves per-integral bounds and undo', fn: mobileBounds },
   { name: 'QT-144 every Calculus key edits Solve', fn: page => everyKey(page, solve) },
   { name: 'QT-144 every Calculus key edits Graph without touching Solve', fn: page => everyKey(page, graph) },
   { name: 'QT-144 triple integral keys retain three nested applications', fn: tripleIntegrals },
   { name: 'QT-144 double integral keys keep independent variables and bounds', fn: doubleIntegrals },
+  { name: 'QT-144 authored expressions execute with the compiled Calculus pack', fn: compiledCalculus },
   { name: 'QT-144 single integral keys support bounded and unbounded input', fn: singleIntegrals },
 ]
