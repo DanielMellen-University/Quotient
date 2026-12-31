@@ -200,11 +200,8 @@ logicFamily('connectives', 'Logical connectives', [
 logicFamily('sets', 'Set operations', [
   ['union', '∪', 'Union'],
   ['intersection', '∩', 'Intersection'],
+  ['emptyset', '∅', 'Empty set', 'symbol'],
 ])
-
-for (const name of ['emptyset']) {
-  add(name, 'logic', () => ({ nodes: [id(name)] }))
-}
 
 export const LOGIC_KEY_FAMILIES = Object.freeze(logicFamilies)
 

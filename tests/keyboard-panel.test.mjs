@@ -177,3 +177,10 @@ test('Union and intersection compose without converting operands to concatenated
   ])
   assert.equal(toEngineSource(doc).source, 'A ∪ B ∩ C')
 })
+
+test('Empty set is a complete, editable symbol beside another set', () => {
+  const empty = logicInsertion('emptyset')
+  const doc = createDocument([token('A', 'identifier'), logicInsertion('union'), empty])
+  assert.deepEqual(empty, { type: 'token', kind: 'symbol', value: '∅' })
+  assert.equal(toEngineSource(doc).source, 'A ∪ ∅')
+})
