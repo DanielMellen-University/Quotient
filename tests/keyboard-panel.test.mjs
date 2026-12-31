@@ -7,7 +7,7 @@ import { accent, assertValid, createDocument, paren, row, token } from '../ui/we
 import { renderMath } from '../ui/web/app/math-render.js'
 import { documentFromMathClipboard, documentFromTyping, offsetForPosition } from '../ui/web/app/math-typing.js'
 import { toEditorSource, toEngineSource, toPlainText } from '../ui/web/app/math-serialize.js'
-import { deleteBackward, insertNode, insertTemplate, selectAll } from '../ui/web/app/math-edit.js'
+import { backspaceExpression, deleteBackward, insertNode, insertTemplate, selectAll } from '../ui/web/app/math-edit.js'
 import { insertTemplateByName, LOGIC_KEY_FAMILIES, MATRIX_PRESETS } from '../ui/web/app/math-templates.js'
 
 function verifyMatrixPresets(family, expected) {
@@ -310,4 +310,15 @@ test('Typed and plain-pasted accent marks reconstruct the same grouped body', ()
   const next = documentFromTyping('()\u20d7')
   next.caret = { path: [{ index: 0, slot: 'body' }], offset: 0 }
   assert.equal(offsetForPosition(next, next.caret, 3), 1)
+})
+
+test('Backspace at the start of a filled accent unwraps instead of deleting its expression', () => {
+  for (const kind of ['overline', 'vector']) {
+    const expression = [token('x', 'identifier'), token('+', 'operator'), token('y', 'identifier')]
+    const doc = createDocument([accent(kind, expression)])
+    doc.caret = { path: [{ index: 0, slot: 'body' }], offset: 0 }
+    backspaceExpression(doc)
+    assert.deepEqual(doc.root.children, expression)
+    assert.deepEqual(doc.caret, { path: [], offset: 0 })
+  }
 })

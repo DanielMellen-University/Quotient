@@ -745,7 +745,7 @@ export function backspaceExpression(doc) {
     return doc
   }
   const peel = ['frac', 'sub', 'sup', 'subsup'].includes(parent.node.type) && isEmptyRow(active) ||
-    ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil'].includes(parent.node.type)
+    ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil', 'overline', 'vector'].includes(parent.node.type)
   if (!peel || structureIsEmpty(parent.node)) return deleteBackward(doc)
   const nodes = []
   let offset = 0
