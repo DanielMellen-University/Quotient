@@ -1,7 +1,7 @@
 // Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
-import { analyzePointList, plotPointList, pointList } from './graph-points.js'
+import { analyzePointList, plotPointList, pointList, resolvePointLabel } from './graph-points.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
@@ -499,7 +499,15 @@ function resample(coarse) {
       r.key = key
       if (!c || c.ok !== res.ok) renderSub(r)
     }
-    if (r.cache.ok) curves.push({ id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments, fill: r.cache.fill, rects: r.cache.rects, endpoints: r.cache.endpoints, dashed: r.dashed || r.cache.strict })
+    if (r.cache.ok) {
+      const pointStyle = r.cache.kind === 'point'
+        ? { ...r.pointLabel, text: resolvePointLabel(r.pointLabel.text, b, fmt) } : null
+      curves.push({
+        id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments,
+        fill: r.cache.fill, rects: r.cache.rects, endpoints: r.cache.endpoints,
+        dashed: r.dashed || r.cache.strict, pointStyle,
+      })
+    }
   }
   graph.curves = curves
   if (coarse) {

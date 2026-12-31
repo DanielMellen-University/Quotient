@@ -133,6 +133,7 @@ export class GraphView {
     this.drawEndpoints(c, p)
     this.drawPois(c, p)
     this.drawPins(c, p)
+    this.drawPointLabels(c, p)
     if (this.hover) this.drawHover(c, p)
   }
 
@@ -365,6 +366,19 @@ export class GraphView {
       this.pill(c, p, mathPlain(pin.label), x, y, color, placed)
     }
     this.placed = placed
+  }
+
+  drawPointLabels(c, p) {
+    const placed = this.placed || []
+    for (const curve of this.curves) {
+      const style = curve.pointStyle
+      if (curve.kind !== 'point' || style?.visibility !== 'always' || !style.text.trim()) continue
+      const color = curveColor(this.theme, curve.color)
+      for (const [wx, wy] of curve.segments) {
+        const x = this.sx(wx), y = this.sy(wy)
+        if (this.visible(x, y)) this.pill(c, p, style.text, x, y, color, placed, style)
+      }
+    }
   }
 
   drawPois(c, p) {

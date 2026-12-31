@@ -84,3 +84,18 @@ test('QT216 label pill respects position and size and constrains long text', () 
   assert.deepEqual(boxes[1].slice(0, 4), [6, 92, 148, 26])
   assert.match(c.font, /11px/)
 })
+
+test('QT216 always-visible labels paint only eligible on-screen points', () => {
+  const graph = Object.assign(Object.create(GraphView.prototype), {
+    w: 80, h: 80, theme: 'dark', sx: x => x, sy: y => y,
+    curves: [
+      { kind: 'point', color: 0, segments: [[30, 40], [300, 400]], pointStyle: { text: 'area', visibility: 'always' } },
+      { kind: 'point', color: 1, segments: [[15, 25]], pointStyle: { text: 'secret', visibility: 'hidden' } },
+      { kind: 'parametric', color: 1, segments: [[15, 25]], pointStyle: { text: 'not a point', visibility: 'always' } },
+    ],
+  })
+  const labels = []
+  graph.pill = (_c, _p, label, x, y) => labels.push([label, x, y])
+  graph.drawPointLabels({}, PALETTE.dark)
+  assert.deepEqual(labels, [['area', 30, 40]])
+})
