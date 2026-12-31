@@ -358,7 +358,7 @@ test('wrap selection in fraction, radical, superscript, and parentheses', () => 
   assert.equal(none.caret.path[0].slot, 'radicand')
 })
 
-import { toEditorSource, toEngineSource } from '../ui/web/app/math-serialize.js'
+import { expressionClipboard, toEditorSource, toEngineSource } from '../ui/web/app/math-serialize.js'
 
 function source(doc) {
   return toEngineSource(doc)
@@ -879,6 +879,29 @@ test('A singleton beside a set operator retains its braces in the edited source'
     assert.equal(toEditorSource(documentFromTyping(expected)), expected)
   }
   assert.equal(toEditorSource(documentFromTyping('2{x+1}')), '2x + 1')
+})
+
+test('QT-143 plain-only clipboard keeps independent factors outside their accent', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; AST check skipped')
+  for (const [prefix, mark, expected] of [
+    ['x', '\u20d7', 'x * vector(y + z)'],
+    ['x', '\u0304', 'x * conjugate(y + z)'],
+    ['π', '\u0304', 'pi * conjugate(y + z)'],
+    ['Γ', '\u20d7', 'Γ * vector(y + z)'],
+  ]) {
+    const original = documentFromTyping(prefix + ' (y + z)' + mark)
+    const { plain } = expressionClipboard(original.root)
+    assert.equal(plain, (prefix === 'π' ? 'pi' : prefix) + ' (y+z)' + mark)
+    const pasted = documentFromMathClipboard({ plain })
+    assert.equal(pasted.root.children.length, 2)
+    assert.equal(toEditorSource(pasted), toEditorSource(original))
+    if (core) assert.equal(core.call({ v: 1, op: 'parse', input: toEditorSource(pasted) }).result.text, expected)
+  }
+  const call = documentFromTyping('f(x)\u20d7')
+  const pastedCall = documentFromMathClipboard({ plain: expressionClipboard(call.root).plain })
+  assert.equal(pastedCall.root.children.length, 1)
+  assert.equal(toEditorSource(pastedCall), '(f(x))\u20d7')
 })
 
 test('random edit sequences keep the invariants after every edit', () => {

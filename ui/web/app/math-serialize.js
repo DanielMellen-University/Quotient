@@ -162,6 +162,12 @@ function engineNode(node) {
 
 // Joins juxtaposed factors. Writes * when adjacency would change meaning,
 // for example (x + 1)2, or x(y), which the parser reads as a call.
+// Adjacent parentheses after a name select the engine's function-call
+// syntax, even when the parenthesized operand carries an accent.
+function needsAccentBoundary(previous, next) {
+  return /[\p{L}_][\p{L}0-9_]*$/u.test(previous) && next.startsWith('(')
+}
+
 function joinFactors(parts) {
   let out = ''
   for (let i = 0; i < parts.length; i++) {
@@ -175,7 +181,8 @@ function joinFactors(parts) {
       else if (prevEndsWord && /^[0-9.]/.test(part.text)) sep = /[0-9]$/.test(prev.text) || !prevEndsIdent ? '*' : '*'
       // A space before an accented parenthesis is already a parser
       // juxtaposition boundary. Don't invent an editable multiplication node.
-      else if (part.text.startsWith('(') && prevEndsIdent && !prev.isCall) sep = part.accent ? ' ' : '*'
+      else if (part.accent && needsAccentBoundary(prev.text, part.text)) sep = ' '
+      else if (part.text.startsWith('(') && prevEndsIdent && !prev.isCall) sep = '*'
       else if (prevEndsIdent && /^[A-Za-z_]/.test(part.text)) sep = ' '
       else if (/[)]$/.test(prev.text) && /^[0-9.]/.test(part.text)) sep = '*'
     }
@@ -308,7 +315,8 @@ function plainRow(r) {
     // Keep distinct source tokens distinct after a plain-only paste. A
     // single authored identifier is already one piece and is never split.
     const joinsName = /[A-Za-z_][A-Za-z0-9_]*$/.test(previous) && /^[A-Za-z0-9_]/.test(next)
-    if (joinsName || (i > 0 && mixedNumberAt(r.children, i - 1) !== null)) parts.push(' ')
+    const joinsAccent = Object.hasOwn(ACCENT_MARKS, node.type) && needsAccentBoundary(previous, next)
+    if (joinsName || joinsAccent || (i > 0 && mixedNumberAt(r.children, i - 1) !== null)) parts.push(' ')
     parts.push(next)
     previous = next
   }
