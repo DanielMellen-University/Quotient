@@ -684,7 +684,7 @@ priv fn run(integrand: quotient_engine.ast.Expr, requested: str, lower: quotient
         let at_upper = simplify(substitute(copy_expr(anti)?, variable, copy_expr(upper)?)?)?
         let at_lower = simplify(substitute(copy_expr(anti)?, variable, copy_expr(lower)?)?)?
         let difference = simplify(.Add([copy_expr(at_upper)?, .Neg(boxed(copy_expr(at_lower)?))]))?
-        if let_finite(copy_expr(difference)?) {
+        if let_finite(copy_expr(difference)?) || (!depends(copy_expr(difference)?, variable)? && symbolic_finite(copy_expr(difference)?)?) {
             let use_float = has_float(lower)? || has_float(upper)? || has_float(difference)?
             record(mut trace, "antiderivative", "Find an antiderivative", "Find an antiderivative of the integrand with the indefinite integration rules.", text(integrand)?,
                 found.antiderivative_text.clone())?
@@ -696,6 +696,10 @@ priv fn run(integrand: quotient_engine.ast.Expr, requested: str, lower: quotient
                     return finish(variable, integrand, lower, upper, .Numeric, .Float(v), v, "ftc", 0.0, reversed, found.antiderivative_text.clone(), move trace)?
                 }
             }
+            if numeric(copy_expr(difference)?) is .None && !depends(copy_expr(difference)?, variable)? && symbolic_finite(copy_expr(difference)?)? {
+                record(mut trace, "simplify_result", "Keep the symbolic difference", "The difference still contains other symbols, so keep it exact.", evaluated, text(difference)?)?
+                return finish(variable, integrand, lower, upper, .Exact, difference, std.f64.NAN, "ftc", 0.0, reversed, found.antiderivative_text.clone(), move trace)?
+            }
             let .Some(v) = numeric(copy_expr(difference)?) else {
                 return numeric_fallback(variable, integrand, lower, upper, lo, hi, reversed, start, move trace)?
             }
@@ -704,6 +708,17 @@ priv fn run(integrand: quotient_engine.ast.Expr, requested: str, lower: quotient
         }
     }
     numeric_fallback(variable, integrand, lower, upper, lo, hi, reversed, start, move trace)?
+}
+
+
+priv fn symbolic_finite(value: quotient_engine.ast.Expr) -> bool fails { DefiniteError } {
+    let bindings: Map<str, f64> = Map.new()
+    let names = try { quotient_engine.ast.free_vars(copy_expr(value)?)? } catch { _ => fail .Internal }
+    for name in names { bindings.insert(name.clone(), 1.0) }
+    try {
+        let v = quotient_engine.numeric.evaluate(copy_expr(value)?, bindings, .Rad)?
+        v.is_finite()
+    } catch { _ => false }
 }
 
 priv fn let_finite(value: quotient_engine.ast.Expr) -> bool {
