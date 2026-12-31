@@ -57,7 +57,7 @@ class StageTest(unittest.TestCase):
             "build/tools/binaryen": "cached tool\n",
             "build/old-output": "old\n",
         }
-        for member in ("packs/graph2d", "packs/calculus", "packs/algebra",
+        for member in ("packs/graph2d", "packs/linalg", "packs/calculus", "packs/algebra",
                        "packs/core", "engine", "ui", "bench"):
             files[f"{member}/package.blood"] = read(f"{member}/package.blood")
         for name, content in files.items():
@@ -85,7 +85,7 @@ class StageTest(unittest.TestCase):
         result = self.stage(out)
         self.assertEqual(result.returncode, 0, result.stderr)
         stage = out / "engine-stage"
-        for member in ("packs/graph2d", "packs/calculus", "packs/algebra",
+        for member in ("packs/graph2d", "packs/linalg", "packs/calculus", "packs/algebra",
                        "packs/core", "engine", "bench"):
             self.assertTrue((stage / member / "package.blood").is_file(), member)
             self.assertIn(f'"{member}"', (stage / "workspace.blood").read_text())
