@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_POINT_LABEL, MAX_POINT_LIST, POINT_LABEL_DEFAULTS, updatePointLabel, analyzePointList, plotPointList, pointList, resolvePointLabel } from '../ui/web/app/graph-points.js'
+import { MAX_POINT_LABEL, MAX_POINT_LIST, POINT_LABEL_DEFAULTS, updatePointLabel, tableCoordinate, plotPointTable, analyzePointList, plotPointList, pointList, resolvePointLabel } from '../ui/web/app/graph-points.js'
 
 test('QT216 keeps nested commas inside each point coordinate', () => {
   assert.deepEqual(pointList(' [ (sin(a), max(2, 3)), (0, (2 + 4)) ] '),
@@ -140,4 +140,19 @@ test('QT216 inspection tracks current coordinates and keeps hidden labels hidden
   graph.curves[0].pointKeys = [2]
   graph.drawInspectedPoints({}, PALETTE.dark)
   assert.deepEqual(labels, ['A  (8, 9)', '(8, 12)'])
+})
+
+test('QT216 table coordinates accept finite decimals and scientific notation only', () => {
+  for (const [text, value] of [['0', 0], [' -.5 ', -.5], ['+2.', 2], ['1e-4', .0001]]) {
+    assert.equal(tableCoordinate(text), value)
+  }
+  for (const text of ['', ' ', '-', '3/2', '0x10', 'Infinity', '1e999', '1 2']) {
+    assert.equal(tableCoordinate(text), null, text)
+  }
+})
+
+test('QT216 table rows only plot complete finite pairs with stable row identity', () => {
+  assert.deepEqual(plotPointTable([
+    { x: '', y: '7' }, { x: '0', y: '0' }, { x: '1e999', y: '2' }, { x: '-2', y: '.5' },
+  ]), { ok: true, kind: 'point', segments: [[0, 0], [-2, .5]], pointKeys: [1, 3] })
 })

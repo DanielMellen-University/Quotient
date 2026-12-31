@@ -25,6 +25,7 @@ export function appendGraphRow(state, source = '', opts = {}) {
     id: state.nextId++, number: state.nextNumber++, type, source, color: opts.color ?? color,
     visible: true, dashed: !!opts.dashed, label: opts.label || '', cache: null, key: '',
     pointLabel: { ...POINT_LABEL_DEFAULTS },
+    ...(type === 'table' ? { pointTable: [{ x: '', y: '' }] } : {}),
   }
   state.rows.push(row)
   return row

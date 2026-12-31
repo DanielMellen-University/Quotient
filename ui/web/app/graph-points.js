@@ -85,3 +85,24 @@ export function updatePointLabel(style, field, value) {
   style[field] = value
   return true
 }
+
+const TABLE_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
+export const MAX_TABLE_COORDINATE = 32
+
+export function tableCoordinate(value) {
+  const text = value.trim()
+  if (!TABLE_NUMBER.test(text)) return null
+  const n = Number(text)
+  return Number.isFinite(n) ? n : null
+}
+
+export function plotPointTable(cells) {
+  const segments = [], pointKeys = []
+  for (const [index, row] of cells.entries()) {
+    const x = tableCoordinate(row.x), y = tableCoordinate(row.y)
+    if (x === null || y === null) continue
+    segments.push([x, y])
+    pointKeys.push(index)
+  }
+  return { ok: segments.length !== 0, kind: 'point', segments, pointKeys }
+}
