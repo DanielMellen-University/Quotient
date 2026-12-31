@@ -116,12 +116,13 @@ export function packComputationError(response) {
 
 // Matrix syntax can parse a named function without implementing it. A
 // symbolic echo of the submitted command is not a computed matrix answer.
+function hasNamedMatrixCall(source) {
+  if (typeof source !== 'string') return false
+  const calls = source.matchAll(/([A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)\s*(?=\()/g)
+  return [...calls].some(([, name]) => /^(?:det|inv|inverse|transpose|eigen\w*|rref|rank|matrix)$/i.test(name))
+}
 export function matrixPackAnswer(response, source) {
-  const named = /^\s*(det|inv|inverse|transpose|eigen\w*|rref|rank|matrix)\s*\(/i
-  const requested = named.exec(source)?.[1]
-  const answered = response?.result?.kind === 'expression' && typeof response.result.text === 'string'
-    ? named.exec(response.result.text)?.[1] : null
-  if (requested && answered && requested.toLowerCase() === answered.toLowerCase()) return null
+  if (response?.result?.kind === 'expression' && hasNamedMatrixCall(source) && hasNamedMatrixCall(response.result.text)) return null
   return packAnswer(response, 'Linear algebra') || packComputationError(response)
 }
 

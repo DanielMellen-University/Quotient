@@ -533,6 +533,22 @@ scenario('QT266 an explicitly typed integral retains working radian fallback and
   } finally { await angle('rad') }
 })
 
+scenario('QT266 nested and parenthesized matrix calls do not become symbolic success echoes', async site => {
+  const page = await open(site, '')
+  for (const source of ['(det([[2,0],[1,4]]))', '1+det([[2,0],[1,4]])', '(inv([[2,0],[1,4]]))']) {
+    await page.clickLabel('Clear input')
+    await solveText(page, source)
+    await page.waitFor(() => page.evaluate("!!document.querySelector('#solve-output .answer, #solve-output .error-card')"),
+      7000, 'the real pack did not settle ' + source)
+    assert(!(await output(page)).answer, 'uncomputed symbolic expression was presented as success: ' + source)
+  }
+  await page.clickLabel('Clear input')
+  await solveText(page, '[[0,2],[3,4]][1;1]')
+  await page.waitFor(async () => (await output(page)).answer === '0', 5000, 'the lexical guard hid a computed scalar')
+  assert(site.packRequests('quotient_linalg.wasm') === 1, 'the shared real linalg pack was fetched more than once')
+  return 'three symbolic echoes are refused and the genuine scalar remains visible'
+})
+
 async function main() {
   if (!existsSync(join(webDir, 'index.html')) || !existsSync(join(webDir, 'packs/quotient_core.wasm'))) {
     console.error('no ui.web bundle with packs at ' + webDir + '; run scripts/build-ui-web.sh first')

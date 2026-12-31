@@ -127,6 +127,12 @@ test('QT266 matrix syntax distinguishes a computed zero from an unresolved funct
   assert.equal(computed.text, '0')
   assert.equal(matrixPackAnswer({ ok: true, result: { kind: 'expression', text: 'det([[1, 2], [3, 4]])' } },
     'det([[1,2],[3,4]])'), null)
+  assert.equal(matrixPackAnswer({ ok: true, result: { kind: 'expression', text: '1 + det([[1, 2], [3, 4]])' } },
+    '(1+det([[1,2],[3,4]]))'), null)
+  assert.equal(matrixPackAnswer({ ok: true, result: { kind: 'expression', text: 'inv([[1]]) + x' } },
+    'x + (inv([[1]]))'), null)
+  assert.equal(matrixPackAnswer({ ok: true, result: { kind: 'expression', text: 'notdet(x)' } },
+    'notdet(x)').text, 'notdet(x)')
   const singular = matrixPackAnswer({ ok: false, error: { code: 'INVALID_REQUEST', message: 'Singular' } }, '[[1]]^-1')
   assert.equal(singular.error, 'Singular')
 })
