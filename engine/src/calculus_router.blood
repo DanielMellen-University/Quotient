@@ -969,8 +969,73 @@ priv fn compound_limit(expr: quotient_engine.ast.Expr, variable: str, point: str
     .None
 }
 
+
+priv fn replace_var(expr: quotient_engine.ast.Expr, name: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if expr is .Var(v) && v == name { return value.clone() }
+    if expr is .Neg(inner) {
+        let child = try { unbx(inner)? } catch { _ => return expr.clone() }
+        return .Neg(bx(replace_var(child, name, value.clone())))
+    }
+    if expr is .Add(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for item in items { out.push(replace_var(item.clone(), name, value.clone())) }
+        return .Add(out)
+    }
+    if expr is .Mul(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for item in items { out.push(replace_var(item.clone(), name, value.clone())) }
+        return .Mul(out)
+    }
+    if expr is .Div(a, b) {
+        let left = try { unbx(a)? } catch { _ => return expr.clone() }
+        let right = try { unbx(b)? } catch { _ => return expr.clone() }
+        return .Div(bx(replace_var(left, name, value.clone())), bx(replace_var(right, name, value.clone())))
+    }
+    if expr is .Pow(a, b) {
+        let base = try { unbx(a)? } catch { _ => return expr.clone() }
+        let exp = try { unbx(b)? } catch { _ => return expr.clone() }
+        return .Pow(bx(replace_var(base, name, value.clone())), bx(replace_var(exp, name, value.clone())))
+    }
+    if expr is .Call(fname, args) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for arg in args { out.push(replace_var(arg.clone(), name, value.clone())) }
+        return .Call(fname.clone(), out)
+    }
+    expr.clone()
+}
+
+priv fn path_text(expr: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr) -> Option<str> {
+    let got = try { quotient_engine.limits.limit(expr, variable, point, .Both)? } catch { _ => return .None }
+    .Some(got.value_text)
+}
+
 priv fn wasm_route_limit(s: str) -> CalculusResult fails { CalculusError } {
     let args = quotient_engine.shared.split_top_level(wasm_strip_fn(s), 44u8)
+    if args.len() == 5u64 {
+        let body = parse_one_expr(args[0u64].clone())?
+        let vx = req_var(args[1u64].clone())?
+        let vy = req_var(args[3u64].clone())?
+        let px = parse_one_expr(args[2u64].clone())?
+        let py = parse_one_expr(args[4u64].clone())?
+        let zero = num_i64(0)
+        let along_y = replace_var(body.clone(), vy.clone(), py.clone())
+        let along_x = replace_var(body.clone(), vx.clone(), px.clone())
+        let along_diag = replace_var(body.clone(), vy.clone(), .Var(vx.clone()))
+        let a = path_text(along_y, vx.clone(), px.clone())
+        let b = path_text(along_x, vy.clone(), py.clone())
+        let c = path_text(along_diag, vx.clone(), px.clone())
+        let _ = zero
+        if a is .Some(av) && b is .Some(bv) && av != bv {
+            return mk_txt(.Limit, "Does not exist", [], args[0u64].clone())
+        }
+        if a is .Some(av) && c is .Some(cv) && av != cv {
+            return mk_txt(.Limit, "Does not exist", [], args[0u64].clone())
+        }
+        if a is .Some(av) && b is .Some(bv) && c is .Some(cv) && av == bv && bv == cv {
+            return mk_txt(.Limit, av, [], args[0u64].clone())
+        }
+        fail .Unsupported("limit")
+    }
     let v = ""; let raw_pt = ""
     if args.len() == 2u64 {
         let sp = args[1u64].clone()
