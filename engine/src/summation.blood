@@ -269,6 +269,46 @@ priv fn abs_less_than_one(r: quotient_engine.rational.Rational) -> bool {
     quotient_engine.rational.Rational.is_negative(diff)
 }
 
+
+priv fn subst_index(expr: quotient_engine.ast.Expr, variable: str, value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    if expr is .Var(name) && name == variable { return num(value) }
+    if expr is .Neg(inner) {
+        if unbx(inner) is .Some(child) { return .Neg(bx(subst_index(child.clone(), variable, value.clone()))) }
+        return expr.clone()
+    }
+    if expr is .Add(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for item in items { out.push(subst_index(item.clone(), variable.clone(), value.clone())) }
+        return .Add(out)
+    }
+    if expr is .Mul(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for item in items { out.push(subst_index(item.clone(), variable.clone(), value.clone())) }
+        return .Mul(out)
+    }
+    if expr is .Div(a, b) {
+        if unbx(a) is .Some(left) && unbx(b) is .Some(right) {
+            return .Div(bx(subst_index(left.clone(), variable.clone(), value.clone())), bx(subst_index(right.clone(), variable, value.clone())))
+        }
+        return expr.clone()
+    }
+    if expr is .Pow(a, b) {
+        if unbx(a) is .Some(base) && unbx(b) is .Some(exp) {
+            return .Pow(bx(subst_index(base.clone(), variable.clone(), value.clone())), bx(subst_index(exp.clone(), variable, value.clone())))
+        }
+        return expr.clone()
+    }
+    if expr is .Call(name, args) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        let bound_here = (name == "sum" || name == "product") && args.len() == 4u64 && args[1u64] is .Var(idx) && idx == variable
+        for arg in args {
+            if bound_here { out.push(arg.clone()) } else { out.push(subst_index(arg.clone(), variable.clone(), value.clone())) }
+        }
+        return .Call(name.clone(), out)
+    }
+    expr.clone()
+}
+
 priv fn finite_sum(expr: quotient_engine.ast.Expr, variable: str, lo: i64, hi: i64, product: bool) -> Option<quotient_engine.rational.Rational> {
     if hi < lo {
         if product { return .Some(quotient_engine.rational.Rational.one()) }
@@ -278,7 +318,8 @@ priv fn finite_sum(expr: quotient_engine.ast.Expr, variable: str, lo: i64, hi: i
     let total = if product { quotient_engine.rational.Rational.one() } else { quotient_engine.rational.Rational.zero() }
     let k = lo
     while k <= hi {
-        let .Some(term) = eval_exact(expr.clone(), variable, quotient_engine.rational.Rational.from_i64(k)) else { return .None }
+        let placed = subst_index(expr.clone(), variable.clone(), quotient_engine.rational.Rational.from_i64(k))
+        let .Some(term) = eval_exact(placed, variable, quotient_engine.rational.Rational.from_i64(k)) else { return .None }
         if product {
             total = try { quotient_engine.rational.Rational.mul(total, term)? } catch { _ => return .None }
         } else {
@@ -723,4 +764,13 @@ test "nested sums can be used as bounds" {
     assert quotient_engine.ast.to_text(b.expr)? == "12"
     let c = try { evaluate("product(k, k, 1, sum(j, j, 1, 3))", true)? } catch { _ => { assert false; return } }
     assert quotient_engine.ast.to_text(c.expr)? == "720"
+}
+
+test "nested sums can depend on the outer index" {
+    let a = try { evaluate("sum(sum(j, j, 1, k), k, 1, 3)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(a.expr)? == "10"
+    let b = try { evaluate("sum(sum(j, j, 1, k), k, 1, 4)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(b.expr)? == "20"
+    let c = try { evaluate("product(sum(j, j, 1, k), k, 1, 3)", true)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(c.expr)? == "18"
 }
