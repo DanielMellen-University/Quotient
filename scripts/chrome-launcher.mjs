@@ -256,7 +256,7 @@ export async function closeChrome(chrome, { failed = false, signal = 'SIGKILL' }
   if (!state) throw new Error('Chrome process was not started by the shared launcher')
   if (state.closing) return state.closing
   await stop(state, signal)
-  if (failed || state.failure && !state.expectedClose) {
+  if (failed) {
     printStderr(state, 'Chrome diagnostics for failed browser check')
   }
   await cleanup(state)
