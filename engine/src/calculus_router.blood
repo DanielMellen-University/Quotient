@@ -833,6 +833,30 @@ priv fn wasm_route_integrate(s: str) -> CalculusResult fails { CalculusError } {
 }
 
 
+priv fn fold_known_trig(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { CalculusError } {
+    match expr {
+        .Add(xs) => { let o: Vec<quotient_engine.ast.Expr> = []; for it in xs { o.push(fold_known_trig(it)?) }; .Add(move o) },
+        .Mul(xs) => { let o: Vec<quotient_engine.ast.Expr> = []; for it in xs { o.push(fold_known_trig(it)?) }; .Mul(move o) },
+        .Div(a, b) => .Div(bx(fold_known_trig(unbx(a)?)?), bx(fold_known_trig(unbx(b)?)?)),
+        .Pow(a, b) => .Pow(bx(fold_known_trig(unbx(a)?)?), bx(fold_known_trig(unbx(b)?)?)),
+        .Neg(a) => .Neg(bx(fold_known_trig(unbx(a)?)?)),
+        .Call(n, xs) => {
+            let o: Vec<quotient_engine.ast.Expr> = []
+            for it in xs { o.push(fold_known_trig(it)?) }
+            if o.len() == 1u64 {
+                let arg = o[0u64].clone()
+                let zero = arg is .Num(z) && quotient_engine.rational.Rational.is_zero(z)
+                let pi = arg is .Const(.Pi)
+                if n == "cos" && zero { return num_i64(1) }
+                if n == "cos" && pi { return num_i64(-1) }
+                if n == "sin" && (zero || pi) { return num_i64(0) }
+            }
+            .Call(n.clone(), move o)
+        },
+        _ => expr.clone(),
+    }
+}
+
 priv fn wasm_subst(expr: quotient_engine.ast.Expr, v: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { CalculusError } {
     match expr {
         .Var(n) => if n == v { value.clone() } else { .Var(n.clone()) },
@@ -869,7 +893,7 @@ priv fn wasm_definite_value(expr: quotient_engine.ast.Expr, v: str, lo: quotient
         let .Some(anti) = compact_antideriv(reduced.clone(), v) else { fail .Unsupported("integrand") }
         let upper = wasm_subst(anti.clone(), v, hi.clone())?
         let lower = wasm_subst(anti, v, lo.clone())?
-        return simplify_expr(.Add([upper, .Neg(bx(lower))]))
+        return simplify_expr(fold_known_trig(simplify_expr(.Add([upper, .Neg(bx(lower))])))?)
     }
     let vars: Map<str, f64> = Map.new()
     let a = try { quotient_engine.numeric.evaluate(lo, vars, .Rad)? } catch { _ => fail .InvalidRequest("lower bound") }
