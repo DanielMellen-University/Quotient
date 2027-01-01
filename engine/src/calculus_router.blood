@@ -851,15 +851,10 @@ priv fn wasm_other_symbol(expr: quotient_engine.ast.Expr, v: str) -> bool {
     false
 }
 
-priv fn wasm_nested_call(expr: quotient_engine.ast.Expr) -> bool {
-    if expr is .Call(n, xs) { return (n == "int" || n == "integral" || n == "integrate" || n == "definite_integral") && xs.len() == 4u64 }
-    false
-}
-
 priv fn wasm_definite_value(expr: quotient_engine.ast.Expr, v: str, lo: quotient_engine.ast.Expr, hi: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr fails { CalculusError } {
     let reduced = expr.clone()
-    if wasm_nested_call(expr.clone()) {
-        if expr is .Call(_, xs) {
+    if expr is .Call(n, xs) {
+        if (n == "int" || n == "integral" || n == "integrate" || n == "definite_integral") && xs.len() == 4u64 {
             let iv = if xs[1u64] is .Var(name) { name.clone() } else { fail .InvalidRequest("variable") }
             reduced = wasm_definite_value(xs[0u64].clone(), iv, xs[2u64].clone(), xs[3u64].clone())?
         }
@@ -908,13 +903,6 @@ priv fn wasm_route_definite(s: str) -> CalculusResult fails { CalculusError } {
 }
 
 
-priv fn bounded_trig(expr: quotient_engine.ast.Expr) -> bool {
-    if expr is .Call(name, args) {
-        if (name == "sin" || name == "cos") && args.len() == 1u64 { return true }
-    }
-    false
-}
-
 priv fn squeeze_zero(expr: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr, side: quotient_engine.ast.LimitSide) -> bool {
     let factors: Vec<quotient_engine.ast.Expr> = []
     match expr {
@@ -924,7 +912,7 @@ priv fn squeeze_zero(expr: quotient_engine.ast.Expr, variable: str, point: quoti
     let saw_bounded = false
     let rest: Vec<quotient_engine.ast.Expr> = []
     for factor in factors {
-        if bounded_trig(factor.clone()) { saw_bounded = true }
+        if factor is .Call(name, args) && (name == "sin" || name == "cos") && args.len() == 1u64 { saw_bounded = true }
         else { rest.push(factor.clone()) }
     }
     if !saw_bounded || rest.len() == 0u64 { return false }
@@ -962,9 +950,7 @@ priv fn reciprocal_shift(expr: quotient_engine.ast.Expr, variable: str) -> Optio
         else if item is .Div(a, b) {
             let top = try { unbx(a)? } catch { _ => return .None }
             let bottom = try { unbx(b)? } catch { _ => return .None }
-            if true {
-                if bottom is .Var(name) && name == variable { coeff = as_number(top.clone()) }
-            }
+            if bottom is .Var(name) && name == variable { coeff = as_number(top.clone()) }
         }
     }
     if one && coeff is .Some(c) { return .Some(c) }
@@ -976,55 +962,19 @@ priv fn compound_limit(expr: quotient_engine.ast.Expr, variable: str, point: str
     if expr is .Pow(a, b) {
         let base = try { unbx(a)? } catch { _ => return .None }
         let exponent = try { unbx(b)? } catch { _ => return .None }
-        if true {
-            if reciprocal_shift(base.clone(), variable.clone()) is .Some(c) {
-                if linear_coeff(exponent.clone(), variable) is .Some(k) {
-                    let power = try { quotient_engine.rational.Rational.mul(c, k)? } catch { _ => return .None }
-                    if quotient_engine.rational.Rational.to_str(power.clone()) == "1" {
-                        return .Some(.Const(.E))
-                    }
-                    return .Some(.Pow(bx(.Const(.E)), bx(.Num(power))))
+        if reciprocal_shift(base.clone(), variable.clone()) is .Some(c) {
+            if linear_coeff(exponent.clone(), variable) is .Some(k) {
+                let power = try { quotient_engine.rational.Rational.mul(c, k)? } catch { _ => return .None }
+                if quotient_engine.rational.Rational.to_str(power.clone()) == "1" {
+                    return .Some(.Const(.E))
                 }
+                return .Some(.Pow(bx(.Const(.E)), bx(.Num(power))))
             }
         }
     }
     .None
 }
 
-
-priv fn replace_var(expr: quotient_engine.ast.Expr, name: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
-    if expr is .Var(v) && v == name { return value.clone() }
-    if expr is .Neg(inner) {
-        let child = try { unbx(inner)? } catch { _ => return expr.clone() }
-        return .Neg(bx(replace_var(child, name, value.clone())))
-    }
-    if expr is .Add(items) {
-        let out: Vec<quotient_engine.ast.Expr> = []
-        for item in items { out.push(replace_var(item.clone(), name, value.clone())) }
-        return .Add(out)
-    }
-    if expr is .Mul(items) {
-        let out: Vec<quotient_engine.ast.Expr> = []
-        for item in items { out.push(replace_var(item.clone(), name, value.clone())) }
-        return .Mul(out)
-    }
-    if expr is .Div(a, b) {
-        let left = try { unbx(a)? } catch { _ => return expr.clone() }
-        let right = try { unbx(b)? } catch { _ => return expr.clone() }
-        return .Div(bx(replace_var(left, name, value.clone())), bx(replace_var(right, name, value.clone())))
-    }
-    if expr is .Pow(a, b) {
-        let base = try { unbx(a)? } catch { _ => return expr.clone() }
-        let exp = try { unbx(b)? } catch { _ => return expr.clone() }
-        return .Pow(bx(replace_var(base, name, value.clone())), bx(replace_var(exp, name, value.clone())))
-    }
-    if expr is .Call(fname, args) {
-        let out: Vec<quotient_engine.ast.Expr> = []
-        for arg in args { out.push(replace_var(arg.clone(), name, value.clone())) }
-        return .Call(fname.clone(), out)
-    }
-    expr.clone()
-}
 
 priv fn path_text(expr: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr) -> Option<str> {
     let got = try { quotient_engine.limits.limit(expr, variable, point, .Both)? } catch { _ => return .None }
@@ -1039,14 +989,12 @@ priv fn wasm_route_limit(s: str) -> CalculusResult fails { CalculusError } {
         let vy = req_var(args[3u64].clone())?
         let px = parse_one_expr(args[2u64].clone())?
         let py = parse_one_expr(args[4u64].clone())?
-        let zero = num_i64(0)
-        let along_y = replace_var(body.clone(), vy.clone(), py.clone())
-        let along_x = replace_var(body.clone(), vx.clone(), px.clone())
-        let along_diag = replace_var(body.clone(), vy.clone(), .Var(vx.clone()))
+        let along_y = try { wasm_subst(body.clone(), vy.clone(), py.clone())? } catch { _ => body.clone() }
+        let along_x = try { wasm_subst(body.clone(), vx.clone(), px.clone())? } catch { _ => body.clone() }
+        let along_diag = try { wasm_subst(body.clone(), vy.clone(), .Var(vx.clone()))? } catch { _ => body.clone() }
         let a = path_text(along_y, vx.clone(), px.clone())
         let b = path_text(along_x, vy.clone(), py.clone())
         let c = path_text(along_diag, vx.clone(), px.clone())
-        let _ = zero
         if a is .Some(av) && b is .Some(bv) && av != bv {
             return mk_txt(.Limit, "Does not exist", [], args[0u64].clone())
         }
