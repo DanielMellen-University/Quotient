@@ -8,11 +8,12 @@
 //
 // Usage: node scripts/check-pack-loader-e2e.mjs [WEB_DIR]
 import { createServer } from 'node:http'
-import { readFile, stat, rm } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, extname, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findChrome, openBrowser, connect, graphRect, Page } from './check-e2e.mjs'
+import { closeChrome } from './chrome-launcher.mjs'
 import { loadBudgets } from './size-budget.mjs'
 import { measureFirstPaint } from './first-paint.mjs'
 
@@ -557,8 +558,9 @@ async function main() {
   const chromeBin = findChrome()
   if (!chromeBin) { console.error('no Chrome or Chromium binary found'); return 1 }
   const site = await serve(webDir)
-  const { chrome, page: target, profile } = await openBrowser(chromeBin)
+  const { chrome, page: target } = await openBrowser(chromeBin)
   let failed = 0
+  let completed = false
   try {
     site.session = await connect(target)
     for (const sc of scenarios) {
@@ -585,11 +587,11 @@ async function main() {
     for (const e of site.session.pageErrors) console.log('  page error: ' + e)
     for (const e of site.session.consoleErrors) console.log('  console error: ' + e)
     console.log('pack loader e2e: ' + (scenarios.length - failed) + '/' + scenarios.length + ' scenarios passed')
+    completed = true
   } finally {
     try { site.session?.ws.close() } catch {}
-    chrome.kill('SIGKILL')
     site.server.close()
-    await rm(profile, { recursive: true, force: true }).catch(() => {})
+    await closeChrome(chrome, { failed: !completed || failed !== 0 })
   }
   return failed ? 1 : 0
 }

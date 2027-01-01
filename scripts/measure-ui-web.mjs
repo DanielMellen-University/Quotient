@@ -5,7 +5,7 @@
 // Prints one JSON object: frame p95 during pan and zoom, keystroke to
 // paint latency, accessibility control names, focus traversal order, and
 // screenshot paths at 1x and 2x device pixel ratio.
-import { spawn } from 'node:child_process'
+import { openBrowser, closeChrome, STARTUP_TIMEOUT_MS } from './chrome-launcher.mjs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -17,27 +17,10 @@ if (!url || !chromeBin) {
   process.exit(2)
 }
 await mkdir(outDir, { recursive: true })
-const port = 9333
-const chrome = spawn(chromeBin, [
-  '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
-  // No WebGPU flags: SwiftShader WebGPU loses the device in headless
-  // Chromium, while the Canvas 2D fallback is stable and measurable.
-  `--remote-debugging-port=${port}`,
-  '--window-size=960,760', 'about:blank',
-], { stdio: 'ignore' })
-
 const sleep = ms => new Promise(r => setTimeout(r, ms))
-async function waitJson(path, opts) {
-  for (let i = 0; i < 50; i++) {
-    try {
-      const r = await fetch(`http://127.0.0.1:${port}${path}`, opts)
-      if (r.ok) return await r.json()
-    } catch {}
-    await sleep(200)
-  }
-  throw new Error(`Chrome DevTools endpoint ${path} never came up`)
-}
 
+let chrome = null
+let failed = true
 let ws, seq = 0
 const pending = new Map()
 function cdp(method, params = {}) {
@@ -59,7 +42,14 @@ async function shot(name) {
 const p95 = xs => xs.slice().sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * 0.95))]
 
 try {
-  const target = await waitJson(`/json/new?${encodeURIComponent(url)}`, { method: 'PUT' })
+  // No WebGPU flags: SwiftShader WebGPU loses the device in headless
+  // Chromium, while the Canvas 2D fallback is stable and measurable.
+  const browser = await openBrowser(chromeBin, [], { windowSize: '960,760' })
+  chrome = browser.chrome
+  const port = browser.port
+  const response = await fetch('http://127.0.0.1:' + port + '/json/new?' + encodeURIComponent(url), { method: 'PUT', signal: AbortSignal.timeout(STARTUP_TIMEOUT_MS) })
+  if (!response.ok) throw new Error('could not open Chrome page: HTTP ' + response.status)
+  const target = await response.json()
   ws = new WebSocket(target.webSocketDebuggerUrl)
   ws.onmessage = ev => {
     const msg = JSON.parse(ev.data)
@@ -201,7 +191,8 @@ try {
     longtasksDuringGraph: await evaluate(`window.__longtasks || 0`),
     screenshots: shots,
   }, null, 2))
+  failed = false
 } finally {
   try { ws?.close() } catch {}
-  chrome.kill('SIGTERM')
+  await closeChrome(chrome, { failed, signal: 'SIGTERM' })
 }

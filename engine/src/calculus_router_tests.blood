@@ -278,3 +278,394 @@ test "the WASM route keeps a sum with a free symbol" {
     let r = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x+y, y, 0, 2)")? } catch { _ => { assert false; return } }
     assert r.text == "x * 2 + 2"
 }
+
+
+test "finite sums and products are exact" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Series, "sum(k, k, 1, 10)")? } catch { _ => { assert false; return } }
+    assert a.text == "55"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Series, "sum(1/k, k, 1, 3)")? } catch { _ => { assert false; return } }
+    assert b.text == "11/6"
+    let c = try { quotient_engine.calculus_router.route_wasm(.Series, "product(k, k, 1, 5)")? } catch { _ => { assert false; return } }
+    assert c.text == "120"
+}
+
+test "polynomial sum formulas keep the symbolic bound" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Series, "sum(k, k, 1, n)")? } catch { _ => { assert false; return } }
+    assert a.text == "n * (n + 1) / 2"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Series, "sum(k^2, k, 1, n)")? } catch { _ => { assert false; return } }
+    assert b.text == "n * (n + 1) * (2 * n + 1) / 6"
+}
+
+test "infinite geometric and telescoping sums" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Series, "sum((1/2)^k, k, 0, inf)")? } catch { _ => { assert false; return } }
+    assert a.text == "2"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Series, "sum(1/(k*(k + 1)), k, 1, inf)")? } catch { _ => { assert false; return } }
+    assert b.text == "1"
+    let c = try { quotient_engine.calculus_router.route_wasm(.Series, "sum(2^k, k, 0, inf)")? } catch { _ => { assert false; return } }
+    assert c.text == "diverges"
+}
+
+test "nested sums and sigma notation evaluate" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Series, "sum(sum(k, k, 1, 3), j, 1, 2)")? } catch { _ => { assert false; return } }
+    assert a.text == "12"
+    assert quotient_engine.calculus_router.detect_calculus_intent("sum(k, k, 1, 4)") is .Some(.Series)
+}
+
+test "limits at infinity use the limit engine" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(1/x, x, inf)")? } catch { _ => { assert false; return } }
+    assert a.text == "0"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((3*x^2 + 1)/(x^2 - 5), x, inf)")? } catch { _ => { assert false; return } }
+    assert b.text == "3"
+    let c = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(x^2, x, inf)")? } catch { _ => { assert false; return } }
+    assert c.text == "+inf"
+    let d = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(1/x, x, -inf)")? } catch { _ => { assert false; return } }
+    assert d.text == "0"
+}
+
+test "WASM limits show factoring steps" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((x^2 - 4)/(x - 2), x, 2)")? } catch { _ => { assert false; return } }
+    assert a.text == "4"
+    assert a.steps.step_count() >= 1u64
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((x^3 - 1)/(x - 1), x, 1)")? } catch { _ => { assert false; return } }
+    assert b.text == "3"
+}
+
+test "WASM limits rationalize square root differences" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((sqrt(x + 1) - 1)/x, x, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/2"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((sqrt(x) - 2)/(x - 4), x, 4)")? } catch { _ => { assert false; return } }
+    assert b.text == "1/4"
+}
+
+test "WASM one-sided limits keep the side" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(1/x, x, 0+)")? } catch { _ => { assert false; return } }
+    assert a.text == "+inf"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(1/x, x, 0-)")? } catch { _ => { assert false; return } }
+    assert b.text == "-inf"
+    let c = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(1/x, x, 0)")? } catch { _ => { assert false; return } }
+    assert c.text == "Does not exist"
+    let d = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(abs(x)/x, x, 0)")? } catch { _ => { assert false; return } }
+    assert d.text == "Does not exist"
+}
+
+test "squeeze theorem sends bounded oscillations times zero to zero" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(x*sin(1/x), x, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "0"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(x^2*cos(1/x), x, 0)")? } catch { _ => { assert false; return } }
+    assert b.text == "0"
+}
+
+test "compound limits at infinity give powers of e" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((1+1/x)^x, x, inf)")? } catch { _ => { assert false; return } }
+    assert a.text == "e"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((1+2/x)^x, x, inf)")? } catch { _ => { assert false; return } }
+    assert b.text == "e^2"
+    let c = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((1+1/x)^(3*x), x, inf)")? } catch { _ => { assert false; return } }
+    assert c.text == "e^3"
+}
+
+test "limits at negative infinity of rational functions" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((x^2 + 1)/(2*x^2 - 3), x, -inf)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/2"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(x/(x + 1), x, inf)")? } catch { _ => { assert false; return } }
+    assert b.text == "1"
+}
+
+test "standard trigonometric limits" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(sin(x)/x, x, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "1"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(sin(3*x)/x, x, 0)")? } catch { _ => { assert false; return } }
+    assert b.text == "3"
+    let c = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((1 - cos(x))/x, x, 0)")? } catch { _ => { assert false; return } }
+    assert c.text == "0"
+}
+
+test "exponential and logarithmic limits at infinity" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(ln(x)/x, x, inf)")? } catch { _ => { assert false; return } }
+    assert a.text == "0"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(x/exp(x), x, inf)")? } catch { _ => { assert false; return } }
+    assert b.text == "0"
+    let c = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(exp(-x), x, inf)")? } catch { _ => { assert false; return } }
+    assert c.text == "0"
+}
+
+test "infinite limits at poles" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(1/x^2, x, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "+inf"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(1/x, x, 0+)")? } catch { _ => { assert false; return } }
+    assert b.text == "+inf"
+}
+
+test "sequence limits at infinity" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((2*n + 1)/(n - 3), n, inf)")? } catch { _ => { assert false; return } }
+    assert a.text == "2"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(1/n, n, inf)")? } catch { _ => { assert false; return } }
+    assert b.text == "0"
+}
+
+test "two-variable limits compare paths" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(x*y/(x^2 + y^2), x, 0, y, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "Does not exist"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(x^2 + y^2, x, 0, y, 0)")? } catch { _ => { assert false; return } }
+    assert b.text == "0"
+    let c = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((x^2 + y^2)/(x^2 - y^2), x, 0, y, 0)")? } catch { _ => { assert false; return } }
+    assert c.text == "Does not exist"
+}
+
+test "arrow syntax limits still evaluate" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((x^2 - 1)/(x - 1), x -> 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "2"
+}
+
+test "direct substitution limits" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(x^2 + 1, x, 2)")? } catch { _ => { assert false; return } }
+    assert a.text == "5"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(sqrt(x + 1), x, 3)")? } catch { _ => { assert false; return } }
+    assert b.text == "2"
+}
+
+test "oscillating limits at infinity do not exist" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(sin(x), x, inf)")? } catch { _ => { assert false; return } }
+    assert a.text == "Does not exist"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(cos(x), x, inf)")? } catch { _ => { assert false; return } }
+    assert b.text == "Does not exist"
+}
+
+test "one-sided absolute value limits" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(abs(x)/x, x, 0+)")? } catch { _ => { assert false; return } }
+    assert a.text == "1"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(abs(x)/x, x, 0-)")? } catch { _ => { assert false; return } }
+    assert b.text == "-1"
+}
+
+test "square root limits at infinity" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit(sqrt(x), x, inf)")? } catch { _ => { assert false; return } }
+    assert a.text == "+inf"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((x^2 - 9)/(x - 3), x, 3)")? } catch { _ => { assert false; return } }
+    assert b.text == "6"
+}
+
+test "limit steps name the method" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((x^2 - 4)/(x - 2), x, 2)")? } catch { _ => { assert false; return } }
+    assert a.steps.step_count() >= 2u64
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((sqrt(x) - 2)/(x - 4), x, 4)")? } catch { _ => { assert false; return } }
+    assert b.steps.step_count() >= 2u64
+}
+
+test "compound limit from negative infinity" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((1 + 1/x)^x, x, -inf)")? } catch { _ => { assert false; return } }
+    assert a.text == "e"
+    let b = try { quotient_engine.calculus_router.route_wasm(.Limit, "limit((1 + 1/x)^(2*x), x, inf)")? } catch { _ => { assert false; return } }
+    assert b.text == "e^2"
+}
+
+test "definite integrals with numeric bounds stay exact" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x^2, x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/3"
+    let b = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(x, y, 0, x), x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert b.text == "1/3"
+}
+
+test "iterated integrals over variable bounds stay exact" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(x + y, y, 0, x), x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/2"
+    let b = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x^2/2, x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert b.text == "1/6"
+    let c = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x*x, x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert c.text == "1/3"
+}
+
+test "double and triple integral notation evaluates" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "∫_0^1 ∫_0^2 x y dy dx")? } catch { _ => { assert false; return } }
+    assert a.text == "1"
+    let b = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "∫_0^1 ∫_0^x y dy dx")? } catch { _ => { assert false; return } }
+    assert b.text == "1/6"
+    let c = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "integral(integral(integral(1, z, 0, 1), y, 0, 1), x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert c.text == "1"
+}
+
+test "rectangular double integrals" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(x + y, x, 0, 1), y, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1"
+    let b = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(x*y, x, 0, 2), y, 0, 3)")? } catch { _ => { assert false; return } }
+    assert b.text == "9"
+}
+
+test "type one and type two regions" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(1, y, 0, 1 - x), x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/2"
+    let b = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(x, y, x, 1), x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert b.text == "1/6"
+}
+
+test "polar double integrals include the radius factor" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(r, r, 0, 1), theta, 0, 2*pi)")? } catch { _ => { assert false; return } }
+    assert a.text == "pi"
+    let b = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "∫_0^(2*pi) ∫_0^1 r dr dtheta")? } catch { _ => { assert false; return } }
+    assert b.text == "pi"
+}
+
+test "triple integrals over a box" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(int(1, x, 0, 1), y, 0, 1), z, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1"
+    let b = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(int(x, x, 0, 1), y, 0, 2), z, 0, 3)")? } catch { _ => { assert false; return } }
+    assert b.text == "3"
+}
+
+test "cylindrical triple integrals" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(int(r, z, 0, 1), r, 0, 1), theta, 0, 2*pi)")? } catch { _ => { assert false; return } }
+    assert a.text == "pi"
+}
+
+test "reversed inner bounds on a triangular region" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(1, x, y, 1), y, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/2"
+}
+
+test "polar integral of r squared" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(r^2, r, 0, 1), theta, 0, 2*pi)")? } catch { _ => { assert false; return } }
+    assert a.text == "(2/3) * pi"
+}
+
+test "spherical volume integral is numerically correct" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(int(rho^2*sin(phi), rho, 0, 1), phi, 0, pi), theta, 0, 2*pi)")? } catch { _ => { assert false; return } }
+    assert a.numeric.len() == 1u64
+    assert quotient_engine.shared.abs_f64(a.numeric[0u64] - 4.1887902047863905) < 1e-9
+}
+
+test "double integrals of sums of squares" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(x^2 + y^2, x, 0, 1), y, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "2/3"
+}
+
+test "double integrals with an outer variable bound" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(y, x, 0, y), y, 0, 2)")? } catch { _ => { assert false; return } }
+    assert a.text == "8/3"
+}
+
+test "triple integrals of sums" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(int(x + y + z, x, 0, 1), y, 0, 1), z, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "3/2"
+    let b = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "∫_0^1 ∫_0^1 ∫_0^1 1 dz dy dx")? } catch { _ => { assert false; return } }
+    assert b.text == "1"
+}
+
+test "polar integrals over a semicircle" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(r, r, 0, 2), theta, 0, pi)")? } catch { _ => { assert false; return } }
+    assert a.text == "2 * pi"
+}
+
+test "double integral of x over a rectangle" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(x, x, 0, 2), y, 0, 3)")? } catch { _ => { assert false; return } }
+    assert a.text == "6"
+}
+
+test "region between a parabola and a line" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(1, y, x^2, x), x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/6"
+}
+
+test "double integral of x with constant inner bounds" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(x, y, 0, 2), x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1"
+}
+
+test "triple integral of z over a box" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(int(z, z, 0, 2), y, 0, 1), x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "2"
+}
+
+test "polar integral of r cubed" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(r^3, r, 0, 1), theta, 0, 2*pi)")? } catch { _ => { assert false; return } }
+    assert a.text == "(1/2) * pi"
+}
+
+test "Test x times (1 - x) squared is exact" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x*(1-x)^2, x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/12"
+}
+
+test "Test the unit sphere volume simplifies" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(int(rho^2*sin(phi), rho, 0, 1), phi, 0, pi), theta, 0, 2*pi)")? } catch { _ => { assert false; return } }
+    assert a.text == "(4/3) * pi"
+}
+
+test "Test sine from zero to pi is exact" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(sin(x), x, 0, pi)")? } catch { _ => { assert false; return } }
+    assert a.text == "2"
+}
+
+test "Test cosine from zero to pi is exact" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(cos(x), x, 0, pi)")? } catch { _ => { assert false; return } }
+    assert a.text == "0"
+}
+
+test "Test (1 - x) squared integrates exactly" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int((1-x)^2, x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/3"
+}
+
+test "Test x times (1 - x) cubed is exact" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x*(1-x)^3, x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/20"
+}
+
+test "Test x times (x + 1) squared is exact" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x*(x+1)^2, x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "17/12"
+}
+
+test "Test (x + 1) squared integrates exactly" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int((x+1)^2, x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "7/3"
+}
+
+test "Test sine over an empty interval is zero" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(sin(x), x, 0, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "0"
+}
+
+test "Test cosine from pi back to zero is zero" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(cos(x), x, pi, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "0"
+}
+
+test "Test sine from pi back to zero is negative two" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(sin(x), x, pi, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "-2"
+}
+
+test "Test x times (1 - x) squared up to two" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x*(1-x)^2, x, 0, 2)")? } catch { _ => { assert false; return } }
+    assert a.text == "2/3"
+}
+
+test "Test a nested integral of x times (1 - x) squared" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(x*(1-x)^2, x, 0, 1), y, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/12"
+}
+
+test "Test x squared still integrates exactly" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x^2, x, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1/3"
+}
+
+test "Test a constant double integral stays exact" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(int(1, x, 0, 1), y, 0, 1)")? } catch { _ => { assert false; return } }
+    assert a.text == "1"
+}
+
+test "Test sine of pi over a reversed bound" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(sin(x), x, pi, pi)")? } catch { _ => { assert false; return } }
+    assert a.text == "0"
+}
+
+test "Test cosine from zero to zero" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(cos(x), x, 0, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "0"
+}
+
+test "Test x times (1 - x) squared from one to zero" {
+    let a = try { quotient_engine.calculus_router.route_wasm(.DefiniteIntegral, "int(x*(1-x)^2, x, 1, 0)")? } catch { _ => { assert false; return } }
+    assert a.text == "-1/12"
+}

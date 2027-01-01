@@ -5,12 +5,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connect, findChrome, openBrowser, Page } from './check-e2e.mjs'
+import { closeChrome } from './chrome-launcher.mjs'
 import { cameraAxes, createCamera, FIELD_OF_VIEW, projectPoint } from '../ui/web/app/graph3d-camera.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -80,6 +81,7 @@ const observer = `(() => {
 })()`;
 
 let browser, session, page
+let completed = false
 const q = sel => 'document.querySelector(' + J(sel) + ')'
 const ev = expr => page.evaluate(expr)
 const call = (fn, ...args) => ev('(' + fn.toString() + ')(...' + J(args) + ')')
@@ -322,10 +324,10 @@ try {
   assert.deepEqual(session.pageErrors, [], 'uncaught page errors')
   assert.deepEqual(session.consoleErrors, [], 'console errors')
   assert.deepEqual(traps, [], 'WASM traps')
+  completed = true
   console.log('QT-235 browser: ' + passed + ' passed with requested SwiftShader WebGL; no hardware performance claim')
 } finally {
   session?.ws.close()
-  browser?.chrome.kill('SIGKILL')
   server.close()
-  if (browser?.profile) await rm(browser.profile, { recursive: true, force: true }).catch(() => {})
+  await closeChrome(browser?.chrome, { failed: !completed })
 }

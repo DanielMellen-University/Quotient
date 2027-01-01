@@ -11,7 +11,7 @@
 // rewrite the golden images.
 //
 // Usage: node scripts/check-math-editor-e2e.mjs [WEB_DIR] [--update-goldens]
-import { writeFile, mkdir, rm } from 'node:fs/promises'
+import { writeFile, mkdir } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,6 +21,7 @@ import { inflateSync } from 'node:zlib'
 import { createServer } from 'node:http'
 import { stat } from 'node:fs/promises'
 import { findChrome, serveBundle, openBrowser, connect, Page } from './check-e2e.mjs'
+import { closeChrome } from './chrome-launcher.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
@@ -1021,8 +1022,9 @@ async function main() {
   }
   const server = await serveWithFonts(webDir)
   const baseUrl = 'http://127.0.0.1:' + server.address().port
-  const { chrome, page: target, profile } = await openBrowser(chromeBin)
+  const { chrome, page: target } = await openBrowser(chromeBin)
   let failed = 0
+  let completed = false
   let session = null
   try {
     session = await connect(target)
@@ -1069,12 +1071,12 @@ async function main() {
     for (const e of session.consoleErrors) console.log('  console error: ' + e)
     const total = scenarios.length + 2
     console.log('math editor e2e: ' + (total - failed) + '/' + total + ' checks passed')
-    return failed === 0 && errors === 0
+    completed = failed === 0 && errors === 0
+    return completed
   } finally {
     try { session?.ws.close() } catch {}
-    chrome.kill('SIGKILL')
     server.close()
-    await rm(profile, { recursive: true, force: true }).catch(() => {})
+    await closeChrome(chrome, { failed: !completed })
   }
 }
 
