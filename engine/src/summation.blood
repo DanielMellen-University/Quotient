@@ -61,6 +61,13 @@ priv fn is_neg_inf(expr: quotient_engine.ast.Expr) -> bool {
     false
 }
 
+
+priv fn rational_i64(value: quotient_engine.rational.Rational) -> Option<i64> {
+    let text = quotient_engine.rational.Rational.to_str(value)
+    if text.contains("/") { return .None }
+    try { return .Some(text.parse_i64()?) } catch { _ => return .None }
+}
+
 priv fn eval_exact(expr: quotient_engine.ast.Expr, variable: str, value: quotient_engine.rational.Rational) -> Option<quotient_engine.rational.Rational> {
     if expr is .Num(r) { return .Some(r.clone()) }
     if expr is .Var(name) {
@@ -100,7 +107,11 @@ priv fn eval_exact(expr: quotient_engine.ast.Expr, variable: str, value: quotien
         let .Some(base) = unbx(a) else { return .None }
         let .Some(exp) = unbx(b) else { return .None }
         let .Some(bv) = eval_exact(base, variable, value.clone()) else { return .None }
-        let .Some(ev) = as_i64(exp) else { return .None }
+        let .Some(ev) = as_i64(exp.clone()) else {
+            let .Some(power) = eval_exact(exp, variable, value.clone()) else { return .None }
+            let .Some(ei) = rational_i64(power) else { return .None }
+            return .Some(try { quotient_engine.rational.Rational.pow_i64(bv, ei)? } catch { _ => return .None })
+        }
         return .Some(try { quotient_engine.rational.Rational.pow_i64(bv, ev)? } catch { _ => return .None })
     }
     if expr is .Call(name, args) {
@@ -411,6 +422,14 @@ fn evaluate_parts(args: Vec<quotient_engine.ast.Expr>, product: bool) -> quotien
                 let first = try { quotient_engine.rational.Rational.mul(lead, ratio)? } catch { _ => fail SumError { message: "ratio" } }
                 return .Mul([num(first), body])
             }
+            if lo > 1 {
+                let start = try { quotient_engine.rational.Rational.pow_i64(ratio.clone(), lo)? } catch { _ => fail SumError { message: "ratio" } }
+                let first = try { quotient_engine.rational.Rational.mul(lead, start)? } catch { _ => fail SumError { message: "ratio" } }
+                let span = lo - 1
+                let tail_exp: quotient_engine.ast.Expr = if span == 1 { upper.clone() } else { .Add([upper.clone(), num(quotient_engine.rational.Rational.from_i64(1 - span))]) }
+                let body: quotient_engine.ast.Expr = .Add([num(one), .Neg(bx(.Pow(bx(num(ratio.clone())), bx(tail_exp))))])
+                return .Mul([num(first), body])
+            }
         }
     }
     fail SumError { message: "unsupported sum" }
@@ -519,4 +538,22 @@ test "infinite geometric sums can start above one" {
     assert quotient_engine.ast.to_text(c.expr)? == "1/6"
     let d = try { evaluate("sum(2^k, k, 2, inf)", false)? } catch { _ => { assert false; return } }
     assert quotient_engine.ast.to_text(d.expr)? == "diverges"
+}
+
+test "finite geometric sums evaluate variable exponents" {
+    let a = try { evaluate("sum((1/2)^k, k, 1, 5)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(a.expr)? == "31/32"
+    let b = try { evaluate("sum((1/2)^k, k, 3, 5)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(b.expr)? == "7/32"
+    let c = try { evaluate("sum(2^k, k, 0, 4)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(c.expr)? == "31"
+    let d = try { evaluate("product((1/2)^k, k, 1, 3)", true)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(d.expr)? == "1/64"
+}
+
+test "finite geometric formulas can start above one" {
+    let a = try { evaluate("sum((1/2)^k, k, 2, n)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(a.expr)? == "(1/2) * (1 + -(1/2)^n)"
+    let b = try { evaluate("sum((1/2)^k, k, 3, n)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(b.expr)? == "(1/4) * (1 + -(1/2)^(n + -1))"
 }
