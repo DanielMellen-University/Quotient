@@ -5,7 +5,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { tidy, mathHtml, proseHtml, describeStep, graphRowBadgesHtml } from '../ui/web/app/mathfmt.js'
 import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
-import { resultHtml } from '../ui/web/app/solve.js'
+import { getOperation } from '../ui/web/app/operation-registry.js'
+import { algebraPackInput, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, packAnswerUsesRadianTrig, resultHtml, withAlgebraSolveDetails, withSolveDetails } from '../ui/web/app/solve.js'
 
 test('tidy rewrites engine sign spellings', () => {
   assert.equal(tidy('x^2 + -(5 * x) + 6'), 'x^2 - 5 * x + 6')
@@ -53,6 +54,118 @@ test('resultHtml shows Graph this only for plottable answers', () => {
   const r = { ok: true, text: 'x = 2', op: 'solve', verified: true, meta: 'Solved with solve', plottable: true, steps: [] }
   assert.ok(resultHtml('x = 2', r).includes('Graph this'))
   assert.ok(!resultHtml('x = 2', { ...r, plottable: false }).includes('Graph this'))
+})
+
+test('QT266 pack steps use the Solve card fields for displayed formulas and substeps', () => {
+  const r = packAnswer({
+    ok: true,
+    result: { kind: 'expression', text: '2 * x', verified: true },
+    steps: [{ rule: 'diff_power', title: 'Apply the power rule', before_text: 'x^2', after_text: '2 * x',
+      substeps: [{ title: 'Decrease exponent', after_text: 'x' }] }],
+  }, 'Derivative')
+  assert.equal(r.steps[0].before, 'x^2')
+  assert.equal(r.steps[0].after, '2 * x')
+  assert.equal(r.steps[0].substeps[0].after, 'x')
+  assert.equal(r.meta, 'Solved with Derivative, 1 step recorded')
+  const html = resultHtml('x^2', r)
+  assert.match(html, /class="formula"><span class="math">2<i>x<\/i>/)
+  assert.match(html, /Decrease exponent: <span class="math"><i>x<\/i>/)
+})
+
+test('QT266 algebra pack uses the selected operation and respects Solve wrappers', () => {
+  assert.deepEqual(algebraPackInput('factor(x^3 - 8)', 'auto', 'factor'),
+    { v: 2, op: 'algebra.factor', input: { source: 'x^3 - 8' } })
+  assert.equal(algebraPackInput('x^2 - 4 < 0', 'solve', 'inequality').op, 'algebra.inequality')
+  assert.equal(algebraPackInput('x + y = 3, x - y = 1', 'solve', 'system').op, 'algebra.system')
+  assert.equal(algebraPackInput('x^2 - 5x + 6 = 0', 'auto', 'solve').op, 'algebra.auto')
+  assert.equal(algebraPackInput('factor( )', 'expand', '').input.source, 'factor( )')
+})
+
+test('QT266 named Solve commands are sent only to their shipped matching route', () => {
+  assert.deepEqual(namedPackInput(getOperation('calculus.integral'), 'calculus', 'x^2'),
+    { v: 2, op: 'calculus.integrate', input: { source: 'x^2' } })
+  assert.equal(namedPackInput(getOperation('calculus.implicit_derivative'), 'calculus', 'x^2+y^2=1'), null)
+  assert.equal(namedPackInput(getOperation('calculus.derivative'), 'algebra', 'x^2'), null)
+  assert.equal(namedPackInput(getOperation('solve.auto'), 'algebra', 'x^2'), null)
+  assert.equal(namedPackInput(getOperation('series.sum'), 'calculus', 'x^2'), null)
+})
+
+test('QT266 named computation failures do not turn into successful Auto results', () => {
+  const request = { v: 2, op: 'calculus.diff', input: { source: 'x + @' } }
+  const invalid = { call(sent) {
+    assert.deepEqual(sent, request)
+    return { ok: false, error: { code: 'PARSE_ERROR', message: 'Invalid character' } }
+  } }
+  assert.deepEqual(namedPackAnswer(invalid, request, 'Derivative'), { ok: false, error: 'Invalid character' })
+  const unknown = { call() { return { ok: false, error: { code: 'UNKNOWN_OP', message: 'Unknown operation' } } } }
+  const malformedOrInterrupted = [
+    unknown,
+    { call() { return { ok: true, result: {} } } },
+    { call() { throw new Error('Unexpected ABI response') } },
+  ]
+  for (const instance of malformedOrInterrupted) {
+    assert.deepEqual(namedPackAnswer(instance, request, 'Derivative'),
+      { ok: false, error: 'Derivative could not return an answer for this input.' })
+  }
+})
+
+test('QT266 keeps the fresh answer and graph handoff, and only preserves compatible bridge workings', () => {
+  const fresh = packAnswer({ ok: true, result: { text: 'x^3 / 3 + C', op: 'integrate' },
+    steps: [{ title: 'Integrate', after_text: 'x^3 / 3 + C' }] }, 'integrate')
+  const bridge = { ok: true, text: '(1 / 3) * x^3 + C', op: 'integrate', plottable: true, steps: [
+    { title: 'Old format' }, { title: 'Old format second step' },
+  ], meta: 'Legacy metadata' }
+  const rendered = withSolveDetails(fresh, bridge)
+  assert.equal(rendered.text, fresh.text)
+  assert.equal(rendered.steps, fresh.steps)
+  assert.equal(rendered.plottable, true)
+  assert.equal(withSolveDetails(fresh, { ...bridge, text: fresh.text }).steps, bridge.steps)
+  assert.equal(withSolveDetails(fresh, { ...bridge, op: 'simplify' }).text, bridge.text)
+  assert.equal(withSolveDetails(fresh, { ok: false }).text, fresh.text)
+})
+
+test('QT266 compact algebra never degrades an already working exact bridge result', () => {
+  const bridge = { ok: true, text: 'x = -2.0, x = 2.0', op: 'solve', plottable: true, steps: [{ title: 'Absolute value' }] }
+  const approximate = packAnswer({ ok: true, result: { op: 'solve', text: 'x = -2.0, x = 1.9999999997526055' } }, 'Algebra')
+  assert.equal(withAlgebraSolveDetails(approximate, bridge), bridge)
+  assert.equal(withAlgebraSolveDetails(approximate, { ok: false }).text, approximate.text)
+  const matching = packAnswer({ ok: true, result: { op: 'solve', text: bridge.text } }, 'Algebra')
+  assert.equal(withAlgebraSolveDetails(matching, bridge).steps, bridge.steps)
+  assert.equal(namedPackInput(getOperation('algebra.absolute_value'), 'algebra', 'abs(x)=2'), null)
+})
+
+test('QT266 matrix syntax distinguishes a computed zero from an unresolved function echo', () => {
+  const computed = matrixPackAnswer({ ok: true, result: { kind: 'number', text: '0' } }, '[[0]][1;1]')
+  assert.equal(computed.text, '0')
+  assert.equal(matrixPackAnswer({ ok: true, result: { kind: 'expression', text: 'det([[1, 2], [3, 4]])' } },
+    'det([[1,2],[3,4]])'), null)
+  assert.equal(matrixPackAnswer({ ok: true, result: { kind: 'expression', text: '1 + det([[1, 2], [3, 4]])' } },
+    '(1+det([[1,2],[3,4]]))'), null)
+  assert.equal(matrixPackAnswer({ ok: true, result: { kind: 'expression', text: 'inv([[1]]) + x' } },
+    'x + (inv([[1]]))'), null)
+  assert.equal(matrixPackAnswer({ ok: true, result: { kind: 'expression', text: 'notdet(x)' } },
+    'notdet(x)').text, 'notdet(x)')
+  const singular = matrixPackAnswer({ ok: false, error: { code: 'INVALID_REQUEST', message: 'Singular' } }, '[[1]]^-1')
+  assert.equal(singular.error, 'Singular')
+})
+
+test('QT266 degree-mode output guard sees generated inverse trig and nested intermediates', () => {
+  assert.equal(packAnswerUsesRadianTrig({ text: 'atan(x) + C' }), true)
+  assert.equal(packAnswerUsesRadianTrig({ text: 'arctan2(y, x)' }), true)
+  assert.equal(packAnswerUsesRadianTrig({ text: '0', steps: [{ substeps: [{ after: 'sin(x)' }] }] }), true)
+  assert.equal(packAnswerUsesRadianTrig({ text: 'sinh(x) + αatan + atan_rate + cos2' }), false)
+})
+
+test('QT266 recognized limitations can reuse a working result of the same named operation', () => {
+  const request = { v: 2, op: 'calculus.integrate', input: { source: 'int(1/(1+x^2), x)' } }
+  const unsupported = { call() { return { ok: false, error: { code: 'UNSUPPORTED', message: 'integrand' } } } }
+  const existing = { text: 'atan(x) + C', op: 'integrate', ok: true, plottable: true }
+  assert.equal(namedPackAnswer(unsupported, request, 'Indefinite integral', () => existing), existing)
+  assert.deepEqual(namedPackAnswer(unsupported, request, 'Indefinite integral', () => null),
+    { ok: false, error: 'integrand' })
+  const invalid = { call() { return { ok: false, error: { code: 'PARSE_ERROR', message: 'Bad input' } } } }
+  assert.deepEqual(namedPackAnswer(invalid, request, 'Indefinite integral', () => existing),
+    { ok: false, error: 'Bad input' })
 })
 
 test('mathHtml nests right-associative power chains inside one superscript', () => {
