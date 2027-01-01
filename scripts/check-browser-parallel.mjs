@@ -22,6 +22,7 @@ const jobs = [
   { name: 'keyboard-actions', args: ['check-keyboard-actions-e2e.mjs', web] },
   { name: 'math-editor', args: ['check-math-editor-e2e.mjs', web] },
   { name: 'pack-loader', args: ['check-pack-loader-e2e.mjs', web] },
+  { name: 'graph3d', args: ['check-graph3d-e2e.mjs', web] },
 ]
 
 const NL = String.fromCharCode(10)
