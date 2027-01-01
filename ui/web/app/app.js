@@ -2,7 +2,7 @@
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { esc, mathHtml, tidy } from './mathfmt.js'
-import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
+import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, packAnswerUsesRadianTrig, resultHtml, withAlgebraSolveDetails, withSolveDetails } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
@@ -29,6 +29,8 @@ const state = {
 let engine
 const packs = createPackLoader()
 let solveSeq = 0
+let pendingSolve = null
+let failedPackInput = null
 const graph = new GraphView($('graph-canvas'))
 let frameQueued = false
 let settleTimer = 0
@@ -127,6 +129,7 @@ function chooseOperation(id) {
 }
 
 function runRegistryOperation(op) {
+  nextSolveOutput()
   const text = $('solve-input').value.trim()
   const check = validateOperationInputs(op.id, text)
   if (!check.ok) {
@@ -156,7 +159,7 @@ function mountActionBars() {
     isAvailable: id => packs.isAvailable(id),
     load: id => packs.load(id),
     onChange: fn => packs.onChange(fn),
-    begin: () => { keyboardRetry = null; return ++solveSeq },
+    begin: nextSolveOutput,
     isCurrent: ticket => ticket === solveSeq,
     loading(pack) {
       state.solved = null
@@ -191,9 +194,8 @@ function mountActionBars() {
     ...base,
     readInput: () => $('solve-input').value,
     cancelled: () => {
-      solveSeq++
+      nextSolveOutput()
       state.solved = null
-      keyboardRetry = null
       $('solve-output').innerHTML = emptyHtml()
     },
     activate: id => solveActions.run(id),
@@ -290,37 +292,91 @@ function packErrorHtml(message) {
     '<div class="result-actions"><button type="button" class="secondary" data-act="retry-pack">Try again</button></div></div>'
 }
 
-async function solve() {
+function nextSolveOutput() {
+  pendingSolve = null
+  failedPackInput = null
   keyboardRetry = null
-  const text = $('solve-input').value.trim()
-  const seq = ++solveSeq
-  const op = state.operation ? getOperationSafe(state.operation) : operationForChip(state.action)
-  const packId = packForOperation(op.id, text, t => packForSolve(t, state.action))
+  return ++solveSeq
+}
+
+function cancelPendingSolve() {
+  if (pendingSolve?.seq !== solveSeq) return false
+  nextSolveOutput()
+  if ($('solve-output').querySelector('.pack-loading')) $('solve-output').innerHTML = emptyHtml()
+  return true
+}
+
+async function solve(previous) {
+  const text = previous?.text ?? $('solve-input').value.trim()
+  const seq = nextSolveOutput()
+  const action = previous?.action ?? state.action
+  const angleMode = engine.angleMode
+  const opId = previous?.opId ?? state.operation
+  const op = opId ? getOperationSafe(opId) : operationForChip(action)
+  const packId = packForOperation(op.id, text, t => packForSolve(t, action))
+  pendingSolve = { seq, text }
   // Show the indicator only when this solve has to wait for a pack download.
-  if (packs.isAvailable(packId) && !packs.isLoaded(packId)) $('solve-output').innerHTML = packLoadingHtml(packId)
+  if (packs.isAvailable(packId) && !packs.isLoaded(packId)) {
+    state.solved = null
+    $('solve-output').innerHTML = packLoadingHtml(packId)
+  }
   const got = await packs.load(packId)
   if (seq !== solveSeq) return
+  pendingSolve = null
   if (got.status === 'error') {
     state.solved = null
+    failedPackInput = text
     $('solve-output').innerHTML = packErrorHtml(got.message)
     return
   }
-  // Domain packs that are not split out yet, and loaded packs whose
-  // operations are not routed yet, are answered by the loaded engine.
-  // Call the linalg pack for matrix input. The displayed result still
-  // comes from the loaded engine, which keeps the same card format.
-  if (packId === 'linalg' && got.status === 'ready' && got.instance) {
-    try { got.instance.call({ v: 2, op: 'linalg.matrix', input: { source: text } }) } catch {}
+  let r
+  const angleSensitive = TRIG.test(text) || text.includes('°')
+  const packAngleSafe = angleMode === 'rad' || !angleSensitive
+  if (packAngleSafe && op.id === 'solve.auto' && packId === 'linalg' && got.status === 'ready' && got.instance) {
+    try {
+      const response = got.instance.call({ v: 2, op: 'linalg.matrix', input: { source: text } })
+      r = matrixPackAnswer(response, text)
+    } catch { /* ordinary solver still serves requests the pack cannot answer */ }
   }
-  if (engine.angleMode === 'deg') engine.bind(bindings())
-  const r = engine.solve(text, state.action)
-  state.solved = { text, r, action: state.action, angleMode: engine.angleMode }
+  const namedRequest = namedPackInput(op, packId, text)
+  if (!r && namedRequest && got.status === 'ready') {
+    if (packAngleSafe) {
+      r = namedPackAnswer(got.instance, namedRequest, op.label, () => {
+        if (angleMode === 'deg') engine.bind(bindings())
+        const existing = engine.solve(text, action)
+        // Only reuse the bridge if the submitted expression actually ran the
+        // requested operation. A plain integrand being simplified is not an integral.
+        if (existing.ok && 'calculus.' + existing.op === namedRequest.op) return existing
+        return angleMode === 'deg' && existing.error === UNSUPPORTED_DEGREES ? existing : null
+      })
+    } else if (packId === 'calculus') r = { ok: false, error: UNSUPPORTED_DEGREES }
+  }
+  if (angleMode === 'deg' && r?.ok && packAnswerUsesRadianTrig(r)) r = { ok: false, error: UNSUPPORTED_DEGREES }
+  if (!r) {
+    if (angleMode === 'deg') engine.bind(bindings())
+    const bridge = engine.solve(text, action)
+    r = bridge
+    if (angleMode === 'rad' && op.id === 'solve.auto' && packId === 'calculus' && got.status === 'ready') {
+      try {
+        const response = got.instance.call({ v: 2, op: 'calculus.auto', input: { source: text } })
+        r = withSolveDetails(packAnswer(response, response?.result?.op || 'Calculus'), bridge)
+      } catch { /* an unavailable pack answer cannot replace a supported bridge result */ }
+    }
+    if (angleMode === 'rad' && op.solveChip && packId === 'algebra' && got.status === 'ready') {
+      try {
+        const response = got.instance.call(algebraPackInput(text, op.engineCommand, bridge.op))
+        r = withAlgebraSolveDetails(packAnswer(response, response?.result?.op || 'Algebra'), bridge)
+      } catch { /* preserve the bridge result for unsupported pack responses */ }
+    }
+  }
+  const replayPack = got.status === 'ready' && ['algebra', 'calculus', 'linalg'].includes(packId)
+  state.solved = { text, r, action, angleMode, opId: op.id, replayPack }
   $('solve-output').innerHTML = resultHtml(text, r)
-  if (state.view === 'split' && r.ok && r.plottable) graphThis()
+  if (!previous && state.view === 'split' && r.ok && r.plottable) graphThis()
 }
 
-function solveSafely() {
-  solve().catch(fail)
+function solveSafely(previous) {
+  solve(previous).catch(fail)
 }
 
 function useExample(ex) {
@@ -685,6 +741,7 @@ function runCurveAction(index) {
     toast('<span class="toast-lead">' + lead + '</span>' + mathHtml(answer))
     return
   }
+  nextSolveOutput()
   state.solved = { text: res.problem, angleMode: engine.angleMode, curve: { id: row.id, index }, r: { ok: true, text: answer, op: res.action, verified: false, meta: res.steps.length + ' steps recorded', plottable: false, steps: res.steps } }
   $('solve-input').value = res.problem
   updateHint()
@@ -1177,14 +1234,21 @@ function wireShell() {
   for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', guard(() => setView(t.dataset.view)))
   $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
   $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solveSafely() }))
-  $('solve-input').addEventListener('input', guard(updateHint))
+  $('solve-input').addEventListener('input', guard(() => {
+    const text = $('solve-input').value.trim()
+    if (pendingSolve && pendingSolve.text !== text) cancelPendingSolve()
+    if (failedPackInput !== null && failedPackInput !== text) {
+      nextSolveOutput()
+      $('solve-output').innerHTML = emptyHtml()
+    }
+    updateHint()
+  }))
   $('solve-input').addEventListener('keydown', guard(e => {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solveSafely() }
   }))
   $('clear-btn').addEventListener('click', guard(() => {
     keyboardActions?.cancel()
-    solveSeq++
-    keyboardRetry = null
+    nextSolveOutput()
     $('solve-input').value = ''
     state.solved = null
     $('solve-output').innerHTML = emptyHtml()
@@ -1197,7 +1261,7 @@ function wireShell() {
     state.action = Number(b.dataset.i)
     state.operation = null
     renderActions()
-    if (state.solved) solveSafely()
+    if (state.solved || pendingSolve?.seq === solveSeq) solveSafely()
   }))
 
   $('see-all-btn').addEventListener('click', guard(() => showSeeAll($('see-all-menu').hidden)))
@@ -1332,8 +1396,7 @@ function wireAngleMode() {
     const keyboardResult = !!$('solve-output').querySelector('[data-keyboard-result]')
     engine.setAngleMode(mode)
     angleModeLabel(mode)
-    solveSeq++
-    keyboardRetry = null
+    nextSolveOutput()
     for (const r of state.rows) { r.cache = null; r.key = '' }
     // Remove overlays derived in the previous mode before computing new ones.
     clearPins()
@@ -1347,6 +1410,10 @@ function wireAngleMode() {
     updateHint()
     if (!previous && !displayed) return
     state.solved = null
+    if (previous?.replayPack && !keyboardResult) {
+      solveSafely(previous)
+      return
+    }
     if (previous && !keyboardResult) {
       engine.bind(bindings())
       if (engine.angleMode === 'deg' || previous.action !== undefined || previous.curve) {
