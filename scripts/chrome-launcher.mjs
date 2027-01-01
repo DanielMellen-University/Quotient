@@ -129,12 +129,13 @@ async function stop(state, signal = 'SIGKILL') {
   }
 }
 
-async function cleanup(state, signal = 'SIGKILL') {
+async function cleanup(state, signal = 'SIGKILL', failed = false) {
   if (state.closing) return state.closing
   state.closing = (async () => {
     await stop(state, signal)
+    if (failed) printStderr(state, 'Chrome diagnostics for failed browser check')
     state.chrome?.stderr?.destroy()
-    await removeProfile(state.profile)
+    if (profiles.has(state.profile)) await removeProfile(state.profile)
     active.delete(state)
   })()
   return state.closing
@@ -255,11 +256,7 @@ export async function closeChrome(chrome, { failed = false, signal = 'SIGKILL' }
   const state = browsers.get(chrome)
   if (!state) throw new Error('Chrome process was not started by the shared launcher')
   if (state.closing) return state.closing
-  await stop(state, signal)
-  if (failed) {
-    printStderr(state, 'Chrome diagnostics for failed browser check')
-  }
-  await cleanup(state)
+  return cleanup(state, signal, failed)
 }
 
 process.on('exit', () => {
