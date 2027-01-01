@@ -885,6 +885,32 @@ priv fn wasm_route_definite(s: str) -> CalculusResult fails { CalculusError } {
     mk_expr(.DefiniteIntegral, value, e_str)
 }
 
+
+priv fn bounded_trig(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Call(name, args) {
+        if (name == "sin" || name == "cos") && args.len() == 1u64 { return true }
+    }
+    false
+}
+
+priv fn squeeze_zero(expr: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr, side: quotient_engine.ast.LimitSide) -> bool {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    match expr {
+        .Mul(items) => { for item in items { factors.push(item.clone()) } },
+        _ => return false,
+    }
+    let saw_bounded = false
+    let rest: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        if bounded_trig(factor.clone()) { saw_bounded = true }
+        else { rest.push(factor.clone()) }
+    }
+    if !saw_bounded || rest.len() == 0u64 { return false }
+    let other: quotient_engine.ast.Expr = if rest.len() == 1u64 { rest[0u64].clone() } else { .Mul(rest) }
+    let got = try { quotient_engine.limits.limit(other, variable, point, side)? } catch { _ => return false }
+    got.value_text == "0"
+}
+
 priv fn wasm_route_limit(s: str) -> CalculusResult fails { CalculusError } {
     let args = quotient_engine.shared.split_top_level(wasm_strip_fn(s), 44u8)
     let v = ""; let raw_pt = ""
@@ -904,7 +930,12 @@ priv fn wasm_route_limit(s: str) -> CalculusResult fails { CalculusError } {
     let e_str = args[0u64].clone(); let expr = parse_one_expr(e_str)?
     let point_expr = parse_one_expr(pt_s)?
     let limit_side: quotient_engine.ast.LimitSide = if side > 0 { .Right } else if side < 0 { .Left } else { .Both }
-    let native = try { quotient_engine.limits.limit(expr.clone(), v.clone(), point_expr, limit_side)? } catch { _ => fail .Unsupported("limit") }
+    let native = try { quotient_engine.limits.limit(expr.clone(), v.clone(), point_expr.clone(), limit_side)? } catch { _ => {
+        if squeeze_zero(expr.clone(), v.clone(), point_expr.clone(), limit_side) {
+            return mk_txt(.Limit, "0", [], e_str)
+        }
+        fail .Unsupported("limit")
+    } }
     let latex = match native.value {
         .Some(val) => try { quotient_engine.ast.to_latex(val)? } catch { _ => native.value_text.clone() },
         .None => match native.kind { .PositiveInfinity => "+\\infty", .NegativeInfinity => "-\\infty", .DoesNotExist => "\\text{Does not exist}", .Finite => native.value_text.clone() },
