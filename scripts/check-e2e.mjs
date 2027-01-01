@@ -101,14 +101,14 @@ export const RECORDER = `(() => {
   })
 })()`
 
-async function launchChrome(chromeBin, attempt) {
+async function launchChrome(chromeBin, attempt, extraArgs) {
   let dbgPort = 0
   const profile = await mkdtemp(join(tmpdir(), 'quotient-e2e-'))
   const chrome = spawn(chromeBin, [
     '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
     '--no-first-run', '--no-default-browser-check', '--disable-extensions',
     '--user-data-dir=' + profile,
-    '--remote-debugging-port=0', '--window-size=1280,900', 'about:blank',
+    '--remote-debugging-port=0', '--window-size=1280,900', ...extraArgs, 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] })
   let stderr = ''
   chrome.stderr.setEncoding('utf8')
@@ -137,11 +137,11 @@ async function launchChrome(chromeBin, attempt) {
   throw new Error('Chrome DevTools endpoint never came up (attempt ' + attempt + ')' + (stderr.trim() ? ': ' + stderr.trim() : ''))
 }
 
-export async function openBrowser(chromeBin) {
+export async function openBrowser(chromeBin, extraArgs = []) {
   let last = null
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      return await launchChrome(chromeBin, attempt)
+      return await launchChrome(chromeBin, attempt, extraArgs)
     } catch (err) {
       last = err
       await sleep(500)
