@@ -12,7 +12,7 @@ jobs:
   engine:
     name: Blood 0.0.21 native and WASM
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       BLOOD_CC: /usr/bin/clang-19
       BLOOD_WASM_LD: /usr/lib/llvm-19/bin/wasm-ld
@@ -34,12 +34,45 @@ jobs:
         run: |
           python3 scripts/check-design.py
           python3 tests/test_design.py
-      - name: Install LLVM 19 on the ephemeral runner
+      - name: Identify runner platform for LLVM cache
+        id: llvm-platform
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-19 lld-19
+          . /etc/os-release
+          printf 'key=llvm19-debs-v1-%s-%s-%s\n' "$ID" "$VERSION_ID" "$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
+      - name: Restore cached LLVM 19 packages
+        id: llvm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/llvm19-debs
+          key: ${{ steps.llvm-platform.outputs.key }}
+      - name: Install LLVM 19 on the ephemeral runner
+        id: llvm-install
+        env:
+          LLVM_CACHE_HIT: ${{ steps.llvm-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cache="$HOME/llvm19-debs"
+          if [[ "$LLVM_CACHE_HIT" == true ]] && compgen -G "$cache/*.deb" > /dev/null &&
+             sudo apt-get install -y --no-install-recommends --no-download "$cache"/*.deb; then
+            echo 'Installed LLVM 19 from cached packages.'
+          else
+            sudo rm -rf "$cache"
+            sudo mkdir -p "$cache/partial"
+            sudo apt-get update
+            sudo apt-get -o Dir::Cache::archives="$cache" install -y --download-only --no-install-recommends clang-19 lld-19
+            sudo apt-get install -y --no-install-recommends --no-download "$cache"/*.deb
+            sudo rm -rf "$cache/partial" "$cache/lock"
+            sudo chown -R "$(id -u):$(id -g)" "$cache"
+            echo 'save=true' >> "$GITHUB_OUTPUT"
+          fi
           "$BLOOD_CC" --version
           "$BLOOD_WASM_LD" --version
+      - name: Save LLVM 19 packages to cache
+        if: steps.llvm-install.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/llvm19-debs
+          key: ${{ steps.llvm-platform.outputs.key }}
       - name: Install and verify Blood 0.0.21
         run: |
           root="$RUNNER_TEMP/quotient-blood"
@@ -49,3 +82,65 @@ jobs:
         run: bash scripts/check-engine.sh "$RUNNER_TEMP/quotient-engine"
       - name: Test rejection of incompatible native ABI fixtures
         run: python3 tests/test_native_smoke.py
+
+  ui:
+    name: Blood 0.0.21 UI checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BLOOD_CC: /usr/bin/clang-19
+      BLOOD_WASM_LD: /usr/lib/llvm-19/bin/wasm-ld
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Identify runner platform for LLVM cache
+        id: llvm-platform
+        run: |
+          . /etc/os-release
+          printf 'key=llvm19-debs-v1-%s-%s-%s\n' "$ID" "$VERSION_ID" "$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
+      - name: Restore cached LLVM 19 packages
+        id: llvm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/llvm19-debs
+          key: ${{ steps.llvm-platform.outputs.key }}
+      - name: Install LLVM 19 on the ephemeral runner
+        id: llvm-install
+        env:
+          LLVM_CACHE_HIT: ${{ steps.llvm-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cache="$HOME/llvm19-debs"
+          if [[ "$LLVM_CACHE_HIT" == true ]] && compgen -G "$cache/*.deb" > /dev/null &&
+             sudo apt-get install -y --no-install-recommends --no-download "$cache"/*.deb; then
+            echo 'Installed LLVM 19 from cached packages.'
+          else
+            sudo rm -rf "$cache"
+            sudo mkdir -p "$cache/partial"
+            sudo apt-get update
+            sudo apt-get -o Dir::Cache::archives="$cache" install -y --download-only --no-install-recommends clang-19 lld-19
+            sudo apt-get install -y --no-install-recommends --no-download "$cache"/*.deb
+            sudo rm -rf "$cache/partial" "$cache/lock"
+            sudo chown -R "$(id -u):$(id -g)" "$cache"
+            echo 'save=true' >> "$GITHUB_OUTPUT"
+          fi
+          "$BLOOD_CC" --version
+          "$BLOOD_WASM_LD" --version
+      - name: Save LLVM 19 packages to cache
+        if: steps.llvm-install.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/llvm19-debs
+          key: ${{ steps.llvm-platform.outputs.key }}
+      - name: Install and verify Blood 0.0.21
+        run: |
+          root="$RUNNER_TEMP/quotient-blood"
+          bash scripts/install-blood.sh "$root"
+          echo "$root/toolchains/v0.0.21" >> "$GITHUB_PATH"
+      - name: Run UI checks in their own job
+        run: bash scripts/check-ui.sh "$RUNNER_TEMP/quotient-ui"
