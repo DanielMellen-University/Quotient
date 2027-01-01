@@ -3,11 +3,12 @@
 // Usage: node scripts/check-keyboard-actions-e2e.mjs [WEB_DIR]
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { readFile, rm } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, extname, resolve, dirname, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findChrome, openBrowser, connect, Page } from './check-e2e.mjs'
+import { closeChrome } from './chrome-launcher.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const webDir = resolve(process.argv[2] || join(root, 'build/ui-check/web'))
@@ -603,8 +604,9 @@ async function main() {
   const chromeBin = findChrome()
   if (!chromeBin) { console.error('no Chrome or Chromium binary found'); return 1 }
   const server = await serve()
-  const { chrome, page: target, profile } = await openBrowser(chromeBin)
+  const { chrome, page: target } = await openBrowser(chromeBin)
   let failed = 0
+  let completed = false
   try {
     session = await connect(target)
     page = new Page(session, 'http://127.0.0.1:' + server.address().port + PREFIX)
@@ -623,12 +625,12 @@ async function main() {
       }
     }
     console.log('keyboard actions e2e: ' + (scenarios.length - failed) + '/' + scenarios.length + ' scenarios passed')
+    completed = true
   } finally {
     try { session?.ws.close() } catch {}
-    chrome.kill('SIGKILL')
     server.closeAllConnections()
     server.close()
-    await rm(profile, { recursive: true, force: true }).catch(() => {})
+    await closeChrome(chrome, { failed: !completed || failed !== 0 })
   }
   return failed ? 1 : 0
 }
