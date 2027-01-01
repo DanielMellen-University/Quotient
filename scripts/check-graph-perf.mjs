@@ -9,7 +9,8 @@
 //    intervals. Without a browser it prints a skip line and still passes on
 //    the native benchmark, so CI needs no extra browser binaries.
 // Usage: node scripts/check-graph-perf.mjs [WEB_DIR]
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
+import { openBrowser, closeChrome } from './chrome-launcher.mjs'
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -84,22 +85,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 async function runBrowser(chromeBin) {
   const server = await serve(webDir)
   const port = server.address().port
-  const dbgPort = 9400 + Math.floor(Math.random() * 400)
-  const chrome = spawn(chromeBin, [
-    '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
-    '--remote-debugging-port=' + dbgPort, '--window-size=960,760', 'about:blank',
-  ], { stdio: 'ignore' })
+  let chrome = null
+  let failed = true
   try {
-    let targets = null
-    for (let i = 0; i < 60 && !targets; i++) {
-      try {
-        const r = await fetch('http://127.0.0.1:' + dbgPort + '/json')
-        if (r.ok) targets = await r.json()
-      } catch {}
-      if (!targets) await sleep(200)
-    }
-    if (!targets) throw new Error('Chrome DevTools endpoint never came up')
-    const page = targets.find(t => t.type === 'page')
+    const browser = await openBrowser(chromeBin, [], { windowSize: '960,760' })
+    chrome = browser.chrome
+    const page = browser.page
     const ws = new WebSocket(page.webSocketDebuggerUrl)
     let seq = 0
     const pending = new Map()
@@ -168,10 +159,11 @@ async function runBrowser(chromeBin) {
     console.log('browser pan/zoom frame interval: p50 ' + p50.toFixed(3) + ' ms, p95 ' + p95.toFixed(3) + ' ms over ' + (frames || []).length + ' frames')
     console.log('browser HUD: ' + JSON.stringify(hudText))
     ws.close()
+    failed = false
     return { p50, p95 }
   } finally {
-    chrome.kill('SIGKILL')
     server.close()
+    await closeChrome(chrome, { failed })
   }
 }
 

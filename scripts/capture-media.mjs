@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findChrome, serveBundle, openBrowser, connect, Page, graphRect } from './check-e2e.mjs'
+import { closeChrome } from './chrome-launcher.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const webDir = resolve(process.argv[2] || join(root, 'build/ui-web'))
@@ -22,7 +23,7 @@ if (!existsSync(join(webDir, 'surface.wasm'))) {
 await rm(outDir, { recursive: true, force: true })
 await mkdir(outDir, { recursive: true })
 const server = await serveBundle(webDir)
-const { chrome, page: target, profile } = await openBrowser(findChrome())
+const { chrome, page: target } = await openBrowser(findChrome())
 const session = await connect(target)
 const page = new Page(session, 'http://127.0.0.1:' + server.address().port)
 const sequences = {}
@@ -85,6 +86,7 @@ async function addExpression(source) {
   await page.replaceField(created[0], source)
 }
 
+let completed = false
 try {
   await open(1440, 900, 1)
   await page.clickLabel('x^2 - 5x + 6 = 0')
@@ -150,9 +152,9 @@ try {
   const errors = session.pageErrors.concat(session.consoleErrors)
   if (errors.length) throw new Error('browser errors during capture: ' + errors.join(' | '))
   console.log('wrote media frames to ' + outDir)
+  completed = true
 } finally {
   try { session.ws.close() } catch {}
-  chrome.kill('SIGKILL')
   server.close()
-  await rm(profile, { recursive: true, force: true }).catch(() => {})
+  await closeChrome(chrome, { failed: !completed })
 }
