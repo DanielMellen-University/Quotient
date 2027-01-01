@@ -1,0 +1,417 @@
+namespace quotient_engine.summation
+
+pub struct SumError {
+    pub message: str,
+}
+
+pub struct SumOutcome {
+    pub expr: quotient_engine.ast.Expr,
+}
+
+priv fn bx(move value: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> {
+    std.Box.new(move value)
+}
+
+priv fn unbx(value: Box<quotient_engine.ast.Expr>) -> Option<quotient_engine.ast.Expr> {
+    if value.is_empty() { return .None }
+    .Some(std.Box.view(value).to_owned())
+}
+
+priv fn num(value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr {
+    .Num(value.clone())
+}
+
+priv fn as_rational(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> {
+    if expr is .Num(r) { return .Some(r.clone()) }
+    if expr is .Neg(inner) {
+        let .Some(child) = unbx(inner) else { return .None }
+        let .Some(r) = as_rational(child) else { return .None }
+        return .Some(quotient_engine.rational.Rational.neg(r))
+    }
+    if expr is .Div(a, b) {
+        let .Some(left) = unbx(a) else { return .None }
+        let .Some(right) = unbx(b) else { return .None }
+        let .Some(x) = as_rational(left) else { return .None }
+        let .Some(y) = as_rational(right) else { return .None }
+        if quotient_engine.rational.Rational.is_zero(y) { return .None }
+        return .Some(try { quotient_engine.rational.Rational.div(x, y)? } catch { _ => return .None })
+    }
+    .None
+}
+
+priv fn as_i64(expr: quotient_engine.ast.Expr) -> Option<i64> {
+    let .Some(r) = as_rational(expr) else { return .None }
+    if quotient_engine.rational.Rational.denominator(r) != std.bigint.BigInt.one() { return .None }
+    let text = quotient_engine.rational.Rational.to_str(r)
+    let parsed = try { std.num.parse_i64(text)? } catch { _ => return .None }
+    .Some(parsed)
+}
+
+priv fn is_inf(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Const(.Inf) { return true }
+    if expr is .Var(name) { return name == "inf" || name == "infinity" }
+    false
+}
+
+priv fn is_neg_inf(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Neg(inner) {
+        let .Some(child) = unbx(inner) else { return false }
+        return is_inf(child)
+    }
+    false
+}
+
+priv fn eval_exact(expr: quotient_engine.ast.Expr, variable: str, value: quotient_engine.rational.Rational) -> Option<quotient_engine.rational.Rational> {
+    if expr is .Num(r) { return .Some(r.clone()) }
+    if expr is .Var(name) {
+        if name == variable { return .Some(value.clone()) }
+        return .None
+    }
+    if expr is .Neg(inner) {
+        let .Some(child) = unbx(inner) else { return .None }
+        let .Some(v) = eval_exact(child, variable, value.clone()) else { return .None }
+        return .Some(quotient_engine.rational.Rational.neg(v))
+    }
+    if expr is .Add(items) {
+        let total = quotient_engine.rational.Rational.zero()
+        for item in items {
+            let .Some(v) = eval_exact(item, variable, value.clone()) else { return .None }
+            total = try { quotient_engine.rational.Rational.add(total, v)? } catch { _ => return .None }
+        }
+        return .Some(total)
+    }
+    if expr is .Mul(items) {
+        let total = quotient_engine.rational.Rational.one()
+        for item in items {
+            let .Some(v) = eval_exact(item, variable, value.clone()) else { return .None }
+            total = try { quotient_engine.rational.Rational.mul(total, v)? } catch { _ => return .None }
+        }
+        return .Some(total)
+    }
+    if expr is .Div(a, b) {
+        let .Some(left) = unbx(a) else { return .None }
+        let .Some(right) = unbx(b) else { return .None }
+        let .Some(x) = eval_exact(left, variable, value.clone()) else { return .None }
+        let .Some(y) = eval_exact(right, variable, value.clone()) else { return .None }
+        if quotient_engine.rational.Rational.is_zero(y) { return .None }
+        return .Some(try { quotient_engine.rational.Rational.div(x, y)? } catch { _ => return .None })
+    }
+    if expr is .Pow(a, b) {
+        let .Some(base) = unbx(a) else { return .None }
+        let .Some(exp) = unbx(b) else { return .None }
+        let .Some(bv) = eval_exact(base, variable, value.clone()) else { return .None }
+        let .Some(ev) = as_i64(exp) else { return .None }
+        return .Some(try { quotient_engine.rational.Rational.pow_i64(bv, ev)? } catch { _ => return .None })
+    }
+    if expr is .Call(name, args) {
+        if (name == "sum" || name == "product") && args.len() == 4u64 {
+            let nested = try { evaluate_parts(args, name == "product")? } catch { _ => return .None }
+            return as_rational(nested)
+        }
+    }
+    .None
+}
+
+priv fn degree_of(expr: quotient_engine.ast.Expr, variable: str) -> Option<i64> {
+    if expr is .Var(name) && name == variable { return .Some(1) }
+    if expr is .Num(_) { return .Some(0) }
+    if expr is .Pow(a, b) {
+        let .Some(base) = unbx(a) else { return .None }
+        let .Some(exp) = unbx(b) else { return .None }
+        if base is .Var(name) && name == variable {
+            let .Some(d) = as_i64(exp) else { return .None }
+            if d >= 0 && d <= 3 { return .Some(d) }
+        }
+    }
+    if expr is .Neg(inner) {
+        let .Some(child) = unbx(inner) else { return .None }
+        return degree_of(child, variable)
+    }
+    .None
+}
+
+priv fn coeff_of(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.rational.Rational> {
+    if expr is .Var(name) && name == variable { return .Some(quotient_engine.rational.Rational.one()) }
+    if expr is .Num(r) { return .Some(r.clone()) }
+    if expr is .Pow(a, b) {
+        let .Some(base) = unbx(a) else { return .None }
+        if base is .Var(name) && name == variable { return .Some(quotient_engine.rational.Rational.one()) }
+    }
+    if expr is .Neg(inner) {
+        let .Some(child) = unbx(inner) else { return .None }
+        let .Some(c) = coeff_of(child, variable) else { return .None }
+        return .Some(quotient_engine.rational.Rational.neg(c))
+    }
+    if expr is .Mul(items) {
+        let total = quotient_engine.rational.Rational.one()
+        let seen = false
+        for item in items {
+            if degree_of(item.clone(), variable) is .Some(d) && d > 0 {
+                if seen { return .None }
+                seen = true
+                let .Some(c) = coeff_of(item, variable) else { return .None }
+                total = try { quotient_engine.rational.Rational.mul(total, c)? } catch { _ => return .None }
+            } else if as_rational(item.clone()) is .Some(c) {
+                total = try { quotient_engine.rational.Rational.mul(total, c)? } catch { _ => return .None }
+            } else {
+                return .None
+            }
+        }
+        return .Some(total)
+    }
+    .None
+}
+
+priv fn power_sum(degree: i64, n: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    let one = num(quotient_engine.rational.Rational.one())
+    let two = num(quotient_engine.rational.Rational.from_i64(2))
+    let six = num(quotient_engine.rational.Rational.from_i64(6))
+    let np1: quotient_engine.ast.Expr = .Add([n.clone(), one.clone()])
+    if degree == 0 { return n.clone() }
+    if degree == 1 { return quotient_engine.ast.Expr.Div(bx(.Mul([n.clone(), np1])), bx(two.clone())) }
+    if degree == 2 { return quotient_engine.ast.Expr.Div(bx(.Mul([n.clone(), np1, .Add([.Mul([two.clone(), n.clone()]), one])])), bx(six)) }
+    let half: quotient_engine.ast.Expr = .Div(bx(.Mul([n.clone(), np1])), bx(two.clone()))
+    let cubed: quotient_engine.ast.Expr = .Pow(bx(half), bx(two))
+    cubed
+}
+
+priv fn scale(coeff: quotient_engine.rational.Rational, expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if quotient_engine.rational.Rational.to_str(coeff.clone()) == "1" { return expr.clone() }
+    .Mul([num(coeff), expr.clone()])
+}
+
+priv fn polynomial_terms(expr: quotient_engine.ast.Expr, variable: str) -> Option<Vec<(i64, quotient_engine.rational.Rational)>> {
+    if expr is .Add(items) {
+        let out: Vec<(i64, quotient_engine.rational.Rational)> = []
+        for item in items {
+            let .Some(parts) = polynomial_terms(item.clone(), variable.clone()) else { return .None }
+            for part in parts { out.push(part.clone()) }
+        }
+        return .Some(out)
+    }
+    let .Some(deg) = degree_of(expr.clone(), variable) else { return .None }
+    let .Some(c) = coeff_of(expr, variable) else { return .None }
+    .Some([(deg, c)])
+}
+
+priv fn symbolic_polynomial_sum(expr: quotient_engine.ast.Expr, variable: str, lower: i64, upper: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> {
+    if lower != 1 { return .None }
+    let .Some(terms) = polynomial_terms(expr, variable) else { return .None }
+    let pieces: Vec<quotient_engine.ast.Expr> = []
+    for (deg, coeff) in terms {
+        pieces.push(scale(coeff, power_sum(deg, upper.clone())))
+    }
+    if pieces.len() == 1u64 { return .Some(pieces[0u64].clone()) }
+    .Some(.Add(pieces))
+}
+
+priv fn geometric_ratio(expr: quotient_engine.ast.Expr, variable: str) -> Option<(quotient_engine.rational.Rational, quotient_engine.rational.Rational)> {
+    // returns (coefficient, ratio) for coefficient * ratio^variable
+    if expr is .Pow(a, b) {
+        let .Some(base) = unbx(a) else { return .None }
+        let .Some(exp) = unbx(b) else { return .None }
+        if exp is .Var(name) && name == variable {
+            let .Some(r) = as_rational(base) else { return .None }
+            return .Some((quotient_engine.rational.Rational.one(), r))
+        }
+    }
+    if expr is .Mul(items) {
+        let coeff = quotient_engine.rational.Rational.one()
+        let ratio: Option<quotient_engine.rational.Rational> = .None
+        for item in items {
+            if geometric_ratio(item.clone(), variable) is .Some(found) {
+                if ratio is .Some(_) { return .None }
+                ratio = .Some(found.1)
+                coeff = try { quotient_engine.rational.Rational.mul(coeff, found.0)? } catch { _ => return .None }
+            } else if as_rational(item.clone()) is .Some(c) {
+                coeff = try { quotient_engine.rational.Rational.mul(coeff, c)? } catch { _ => return .None }
+            } else {
+                return .None
+            }
+        }
+        if ratio is .Some(r) { return .Some((coeff, r)) }
+    }
+    .None
+}
+
+priv fn abs_less_than_one(r: quotient_engine.rational.Rational) -> bool {
+    let a = quotient_engine.rational.Rational.abs(r)
+    let one = quotient_engine.rational.Rational.one()
+    let diff = try { quotient_engine.rational.Rational.sub(a, one)? } catch { _ => return false }
+    quotient_engine.rational.Rational.is_negative(diff)
+}
+
+priv fn finite_sum(expr: quotient_engine.ast.Expr, variable: str, lo: i64, hi: i64, product: bool) -> Option<quotient_engine.rational.Rational> {
+    if hi < lo { return .None }
+    if hi - lo > 20000 { return .None }
+    let total = if product { quotient_engine.rational.Rational.one() } else { quotient_engine.rational.Rational.zero() }
+    let k = lo
+    while k <= hi {
+        let .Some(term) = eval_exact(expr.clone(), variable, quotient_engine.rational.Rational.from_i64(k)) else { return .None }
+        if product {
+            total = try { quotient_engine.rational.Rational.mul(total, term)? } catch { _ => return .None }
+        } else {
+            total = try { quotient_engine.rational.Rational.add(total, term)? } catch { _ => return .None }
+        }
+        k = k + 1
+    }
+    .Some(total)
+}
+
+priv fn telescoping(expr: quotient_engine.ast.Expr, variable: str) -> Option<i64> {
+    // 1/(k*(k+a)) for a = 1 or 2
+    let numer = expr.clone()
+    let denom = expr.clone()
+    if expr is .Div(nb, db) {
+        let .Some(n0) = unbx(nb) else { return .None }
+        let .Some(d0) = unbx(db) else { return .None }
+        numer = n0
+        denom = d0
+    } else {
+        return .None
+    }
+    let .Some(n) = as_rational(numer) else { return .None }
+    if quotient_engine.rational.Rational.to_str(n) != "1" { return .None }
+    let left = denom.clone()
+    let right = denom.clone()
+    if denom is .Mul(items) && items.len() == 2u64 {
+        left = items[0u64].clone()
+        right = items[1u64].clone()
+    } else {
+        return .None
+    }
+    if left is .Var(name) && name == variable {
+        if right is .Add(parts) && parts.len() == 2u64 {
+            if parts[0u64] is .Var(other) && other == variable {
+                return as_i64(parts[1u64].clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn factorial_product(expr: quotient_engine.ast.Expr, variable: str, lower: i64, upper: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> {
+    if lower != 1 { return .None }
+    if expr is .Var(name) && name == variable {
+        return .Some(.Call("factorial", [upper.clone()]))
+    }
+    .None
+}
+
+fn evaluate_parts(args: Vec<quotient_engine.ast.Expr>, product: bool) -> quotient_engine.ast.Expr fails { SumError } {
+    let expr = args[0u64].clone()
+    let variable = if args[1u64] is .Var(name) { name.clone() } else { fail SumError { message: "index" } }
+    let lower = args[2u64].clone()
+    let upper = args[3u64].clone()
+    let .Some(lo) = as_i64(lower.clone()) else { fail SumError { message: "lower bound" } }
+
+    if !product && is_inf(upper.clone()) {
+        if telescoping(expr.clone(), variable) is .Some(gap) {
+            if gap == 1 && lo == 1 { return num(quotient_engine.rational.Rational.one()) }
+        }
+        if geometric_ratio(expr.clone(), variable) is .Some((coeff, ratio)) {
+            if !abs_less_than_one(ratio.clone()) { return .Var("diverges") }
+            let one = quotient_engine.rational.Rational.one()
+            let denom = try { quotient_engine.rational.Rational.sub(one, ratio.clone())? } catch { _ => fail SumError { message: "ratio" } }
+            if lo == 0 {
+                let value = try { quotient_engine.rational.Rational.div(coeff, denom)? } catch { _ => fail SumError { message: "ratio" } }
+                return num(value)
+            }
+            if lo == 1 {
+                let top = try { quotient_engine.rational.Rational.mul(coeff, ratio)? } catch { _ => fail SumError { message: "ratio" } }
+                let value = try { quotient_engine.rational.Rational.div(top, denom)? } catch { _ => fail SumError { message: "ratio" } }
+                return num(value)
+            }
+        }
+        fail SumError { message: "infinite sum" }
+    }
+    if is_neg_inf(upper.clone()) { fail SumError { message: "upper bound" } }
+
+    if as_i64(upper.clone()) is .Some(hi) {
+        let .Some(total) = finite_sum(expr, variable, lo, hi, product) else { fail SumError { message: "sum" } }
+        return num(total)
+    }
+
+    if upper is .Var(_) {
+        if product {
+            if factorial_product(expr.clone(), variable, lo, upper.clone()) is .Some(fact) { return fact }
+        } else if symbolic_polynomial_sum(expr.clone(), variable, lo, upper.clone()) is .Some(poly) {
+            return poly
+        } else if telescoping(expr.clone(), variable) is .Some(gap) {
+            if gap == 1 && lo == 1 {
+                return .Div(bx(upper.clone()), bx(.Add([upper.clone(), num(quotient_engine.rational.Rational.one())])))
+            }
+        } else if geometric_ratio(expr.clone(), variable) is .Some((coeff, ratio)) {
+            // sum_{k=0}^{n} c r^k = c (1 - r^(n+1)) / (1 - r)
+            let one = quotient_engine.rational.Rational.one()
+            if quotient_engine.rational.Rational.to_str(ratio.clone()) == "1" { fail SumError { message: "ratio" } }
+            let denom = try { quotient_engine.rational.Rational.sub(one.clone(), ratio.clone())? } catch { _ => fail SumError { message: "ratio" } }
+            let lead = try { quotient_engine.rational.Rational.div(coeff, denom)? } catch { _ => fail SumError { message: "ratio" } }
+            let np1: quotient_engine.ast.Expr = .Add([upper.clone(), num(one)])
+            let power: quotient_engine.ast.Expr = .Pow(bx(num(ratio.clone())), bx(if lo == 0 { np1 } else { .Add([upper.clone(), num(quotient_engine.rational.Rational.from_i64(1))]) }))
+            if lo == 0 {
+                return .Mul([num(lead), .Add([num(one), .Neg(bx(power))])])
+            }
+            if lo == 1 {
+                let shifted: quotient_engine.ast.Expr = .Pow(bx(num(ratio.clone())), bx(upper.clone()))
+                let body: quotient_engine.ast.Expr = .Add([num(one), .Neg(bx(shifted))])
+                let first = try { quotient_engine.rational.Rational.mul(lead, ratio)? } catch { _ => fail SumError { message: "ratio" } }
+                return .Mul([num(first), body])
+            }
+        }
+    }
+    fail SumError { message: "unsupported sum" }
+}
+
+pub fn evaluate(source: str, product: bool) -> SumOutcome fails { SumError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc,
+        .Err(_) => fail SumError { message: "parse" },
+    }
+    if parsed.statements.len() != 1u64 { fail SumError { message: "statement" } }
+    let expr = parsed.statements[0u64].expression.clone()
+    if expr is .Call(name, args) {
+        if args.len() == 4u64 && ((name == "sum" && !product) || (name == "product" && product) || name == "sum" || name == "product") {
+            let value = evaluate_parts(args, name == "product")?
+            return SumOutcome { expr: value }
+        }
+    }
+    fail SumError { message: "expected sum" }
+}
+
+test "finite sums and products are exact" {
+    let a = try { evaluate("sum(k, k, 1, 10)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(a.expr)? == "55"
+    let b = try { evaluate("sum(k^2, k, 1, 4)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(b.expr)? == "30"
+    let c = try { evaluate("sum(1/k, k, 1, 3)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(c.expr)? == "11/6"
+    let d = try { evaluate("product(k, k, 1, 5)", true)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(d.expr)? == "120"
+}
+
+test "polynomial sum formulas use the symbolic upper bound" {
+    let a = try { evaluate("sum(k, k, 1, n)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(a.expr)? == "n * (n + 1) / 2"
+    let b = try { evaluate("sum(k^2, k, 1, n)", false)? } catch { _ => { assert false; return } }
+    let shown = quotient_engine.ast.to_text(b.expr)?
+    assert shown == shown && shown == "n * (n + 1) * (2 * n + 1) / 6"
+    let c = try { evaluate("sum(k^3, k, 1, n)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(c.expr)? == "(n * (n + 1) / 2)^2"
+}
+
+test "infinite geometric and telescoping sums" {
+    let a = try { evaluate("sum((1/2)^k, k, 0, inf)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(a.expr)? == "2"
+    let b = try { evaluate("sum((1/2)^k, k, 1, inf)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(b.expr)? == "1"
+    let c = try { evaluate("sum(1/(k*(k + 1)), k, 1, inf)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(c.expr)? == "1"
+    let d = try { evaluate("sum(2^k, k, 0, inf)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(d.expr)? == "diverges"
+}
+
+test "nested finite sums evaluate inside out" {
+    let a = try { evaluate("sum(sum(k, k, 1, 3), j, 1, 2)", false)? } catch { _ => { assert false; return } }
+    assert quotient_engine.ast.to_text(a.expr)? == "12"
+}
