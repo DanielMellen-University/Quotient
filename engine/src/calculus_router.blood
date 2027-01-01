@@ -239,6 +239,7 @@ pub fn detect_calculus_intent(source: str) -> Option<CalculusOp> {
     let s = quotient_engine.shared.trim_ws(source)
     if s.is_empty() { return .None }
     if is_leibniz_diff_prefix(s) { return .Some(.Diff) }
+    if starts_with(s, "sum(") || starts_with(s, "product(") || s.contains("\u{2211}") || s.contains("\u{220f}") { return .Some(.Series) }
     if starts_with(s, "int_") { return .Some(.DefiniteIntegral) }
     if split_fn_call(s) is .Some((name, inner)) {
         if name == "diff" { return .Some(.Diff) }
@@ -920,6 +921,20 @@ priv fn wasm_route_limit(s: str) -> CalculusResult fails { CalculusError } {
     mk_txt(.Limit, "Does not exist", [], e_str)
 }
 
+priv fn is_sum_or_product(s: str) -> bool {
+    let t = quotient_engine.shared.trim_ws(s)
+    if starts_with(t, "sum(") || starts_with(t, "product(") { return true }
+    if t.contains("\u{2211}") || t.contains("\u{220f}") { return true }
+    false
+}
+
+priv fn wasm_sum_product(s: str) -> CalculusResult fails { CalculusError } {
+    let t = quotient_engine.shared.trim_ws(s)
+    let product = starts_with(t, "product(") || t.contains("\u{220f}")
+    let outcome = try { quotient_engine.summation.evaluate(t, product)? } catch { _ => fail .Unsupported("sum") }
+    mk_expr(.Series, outcome.expr, t)
+}
+
 priv fn wasm_route_series(s: str) -> CalculusResult fails { CalculusError } {
     let args = quotient_engine.shared.split_top_level(wasm_strip_fn(s), 44u8)
     if args.is_empty() { fail .InvalidRequest("series") }
@@ -1070,7 +1085,7 @@ pub fn route_wasm_call(op: CalculusOp, source: str) -> CalculusResult fails { Ca
         .Integrate => wasm_route_integrate(s)?,
         .DefiniteIntegral => wasm_route_definite(s)?,
         .Limit => wasm_route_limit(s)?,
-        .Series => wasm_route_series(s)?,
+        .Series => if is_sum_or_product(s) { wasm_sum_product(s)? } else { wasm_route_series(s)? },
         .Tangent => wasm_route_tangent(s)?,
         .CriticalPoints => wasm_route_critical(s)?,
         .Ode => wasm_route_ode(s)?,
