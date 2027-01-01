@@ -41,6 +41,122 @@ export function emptyHtml() {
     '</div>'
 }
 
+// Pack wire steps spell their source fields differently from the Solve bridge.
+function packSteps(steps) {
+  return Array.isArray(steps) ? steps.map(step => ({
+    ...step,
+    before: step.before_text ?? step.before,
+    after: step.after_text ?? step.after,
+    substeps: packSteps(step.substeps),
+  })) : []
+}
+
+// Convert a successful v2 pack response into the existing answer card shape.
+export function packAnswer(response, label) {
+  const result = response?.result
+  if (response?.ok !== true || typeof result?.text !== 'string' || !result.text.trim()) return null
+  const steps = packSteps(response.steps)
+  const meta = 'Solved with ' + label + (steps.length
+    ? ', ' + steps.length + ' step' + (steps.length === 1 ? '' : 's') + ' recorded'
+    : '')
+  return {
+    ok: true, text: result.text, latex: result.latex, op: result.op || label,
+    verified: result.verified === true, meta, plottable: false, steps,
+  }
+}
+
+// Route ready menu choices only where a shipped pack implements the same
+// command. A registry label alone is not a new pack operation.
+const MENU_PACK_COMMANDS = {
+  calculus: new Set(['diff', 'integrate', 'limit']),
+}
+export function namedPackInput(op, pack, source) {
+  if (op.solveChip || op.status !== 'ready' || op.pack !== pack || !MENU_PACK_COMMANDS[pack]?.has(op.engineCommand)) return null
+  return { v: 2, op: pack + '.' + op.engineCommand, input: { source } }
+}
+
+// The bridge unwraps these four input forms before dispatch. Use the same
+// source and action for the algebra pack, including Solve on systems/inequalities.
+export function algebraPackInput(source, command, detected) {
+  const wrapped = /^(factor|simplify|expand|solve)\(([\s\S]*)\)$/.exec(source)
+  if (wrapped?.[2].trim()) {
+    command = wrapped[1]
+    source = wrapped[2].trim()
+  }
+  if (command === 'solve' && (detected === 'system' || detected === 'inequality')) command = detected
+  return { v: 2, op: 'algebra.' + command, input: { source } }
+}
+
+// The old bridge still owns graph hand-off and can supply richer workings
+// for an equivalent answer. The displayed answer comes from the current pack.
+export function withSolveDetails(answer, bridge) {
+  if (!answer || (bridge.ok && bridge.op !== answer.op)) return bridge
+  const steps = bridge.ok && bridge.text === answer.text && bridge.steps.length > answer.steps.length
+    ? bridge.steps
+    : answer.steps
+  const meta = steps === bridge.steps ? bridge.meta : answer.meta
+  return { ...answer, steps, meta, plottable: bridge.ok && bridge.plottable }
+}
+
+// A compact algebra route can return a less accurate approximation than the
+// working Solve bridge. Keep that existing result unless the fresh one agrees
+// exactly, or the bridge had no answer at all.
+export function withAlgebraSolveDetails(answer, bridge) {
+  if (answer && bridge.ok && answer.text !== bridge.text) return bridge
+  return withSolveDetails(answer, bridge)
+}
+
+// Computation errors are different from transport errors and are not retried
+// just by reloading a WASM file. An unknown operation can still fall back.
+export function packComputationError(response) {
+  const error = response?.error
+  if (response?.ok !== false || error?.code === 'UNKNOWN_OP' || typeof error?.message !== 'string' || !error.message.trim()) return null
+  return { ok: false, error: error.message }
+}
+
+// Matrix syntax can parse a named function without implementing it. A
+// symbolic echo of the submitted command is not a computed matrix answer.
+function hasNamedMatrixCall(source) {
+  if (typeof source !== 'string') return false
+  const calls = source.matchAll(/([A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)\s*(?=\()/g)
+  return [...calls].some(([, name]) => /^(?:det|inv|inverse|transpose|eigen\w*|rref|rank|matrix)$/i.test(name))
+}
+export function matrixPackAnswer(response, source) {
+  if (response?.result?.kind === 'expression' && hasNamedMatrixCall(source) && hasNamedMatrixCall(response.result.text)) return null
+  return packAnswer(response, 'Linear algebra') || packComputationError(response)
+}
+
+// Keep the same symbolic degree boundary as the web bridge, including
+// trigonometry introduced by the answer or nested explanation steps.
+const TRIG_NAMES = new Set(('sin cos tan csc sec cot asin acos atan acsc asec acot atan2 arctan2 arcsin arccos arctan arccsc arcsec arccot').split(' '))
+function hasRadianTrig(text) {
+  return typeof text === 'string' &&
+    (text.match(/[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*/g) || []).some(name => TRIG_NAMES.has(name))
+}
+function stepsUseRadianTrig(steps = []) {
+  return steps.some(step => [step.title, step.explanation, step.before, step.after].some(hasRadianTrig) || stepsUseRadianTrig(step.substeps))
+}
+export function packAnswerUsesRadianTrig(answer) {
+  return hasRadianTrig(answer.text) || stepsUseRadianTrig(answer.steps)
+}
+
+// A deliberately selected operation must not display a different, legacy
+// operation just because the first pack response could not be rendered.
+export function namedPackAnswer(instance, request, label, onUnsupported) {
+  try {
+    const response = instance.call(request)
+    const answer = packAnswer(response, label)
+    if (answer) return answer
+    if (response?.error?.code === 'UNSUPPORTED') {
+      const existing = onUnsupported?.()
+      if (existing) return existing
+    }
+    const error = packComputationError(response)
+    if (error) return error
+  } catch { /* A computation failure is not a failed download. */ }
+  return { ok: false, error: label + ' could not return an answer for this input.' }
+}
+
 export function resultHtml(problem, r) {
   if (!r.ok) return '<div class="card error-card"><strong>Could not solve that</strong><p>' + esc(r.error) + '</p></div>'
   const op = OPS[r.op] || r.op
